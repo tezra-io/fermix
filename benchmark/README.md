@@ -93,7 +93,10 @@ tests. Behavioral and capability E2E commands do not invoke it implicitly. It is
 same set on every machine, the gate and CI included: no test in it reads or writes a
 service it did not start itself, so an Opik that happens to be up changes nothing
 (`bin/test_experiments.py` holds the Opik writer to its requests against a server of
-its own).
+its own), and no test skips by what the machine holds. A run that passes prints
+nothing of the code it tests: a test of a failure path reads what the code logs or
+prints and asserts it, so a traceback in the output always means a failure.
+`bin/test_developer_set.py` holds the set to both.
 
 `make opik-live` is the one check that writes to a live Opik, and it runs only when
 someone asks for it. It writes to the Opik and project a runner would (`config.yaml`'s

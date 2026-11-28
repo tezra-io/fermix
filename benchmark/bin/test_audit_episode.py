@@ -741,7 +741,7 @@ class LifecycleTest(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    unittest.main(buffer=True)
 
 class PolicyPinningTest(unittest.TestCase):
     def test_image_policy_mismatch_fails_before_preflight_and_key_lookup(self):

@@ -9,17 +9,16 @@ Hermetic. The writer talks to a server this file starts on a loopback port of it
 own, which records each request and answers only what the test scripted; a request no
 test scripted is answered 500. No Opik is read or written here, on any machine: the
 round trip against a live one is `bin/live_opik_writeback.py`, which runs only when
-someone asks for it (`make opik-live`). The shapes asserted here are the ones that
+someone asks for it (`make opik-live`; `bin/test_developer_set.py` holds it out of the
+tests loop). The shapes asserted here are the ones that
 module's docstring lists as checked against a live Opik, so a change to one is a change
 to both. Run: `uv run bin/test_experiments.py`.
 """
 from __future__ import annotations
 
-import glob
 import http.server
 import json
 import os
-import re
 import sys
 import threading
 import urllib.error
@@ -224,50 +223,6 @@ def test_a_server_that_cannot_be_reached_or_read_raises_the_writers_own_error(
     with pytest.raises(ex.OpikWriteError) as raised:
         ex.ExperimentWriter("http://opik.invalid/api/v1/private").dataset_id("cap tasks")
     assert raised.value.__cause__ is failure
-
-
-# --- the developer tests are the same set on every machine -------------------
-
-# A test that skips by what the machine holds is a different gate on each machine.
-# This file once ran its writes whenever a local Opik answered: the gate then wrote
-# to the developer's own Opik, CI skipped the same tests, and two gates at once
-# shared its fixed names. test_pricing.py once read the leaderboard store a
-# capability run leaves under reports/ and skipped where there was none. No developer
-# test skips now; one that must read a store or a service makes its own.
-LIVE_CHECK = os.path.join(HERE, "live_opik_writeback.py")
-# Matched by the call's own name, so an import under another name is caught too.
-SKIP = re.compile(r"\bskipif\(|\.skip\(|\bimportorskip\(|\.skipTest\(|"
-                  r"\bmark\.skip\b|\bunittest\.skip")
-
-
-def test_no_developer_test_skips_by_what_the_machine_holds():
-    found = {}
-    for path in sorted(glob.glob(os.path.join(HERE, "test_*.py"))):
-        with open(path, encoding="utf-8") as fh:
-            count = len(SKIP.findall(fh.read()))
-        if count:
-            found[os.path.basename(path)] = count
-    assert found == {}
-
-
-def test_the_tests_loop_runs_every_test_file_and_nothing_else():
-    # `make tests` is what the gate and CI run. The live Opik check is no test file,
-    # so it can never be in this loop.
-    with open(os.path.join(os.path.dirname(HERE), "Makefile"), encoding="utf-8") as fh:
-        [loop] = [line for line in fh.read().splitlines()
-                  if line.lstrip().startswith("@for t in ")]
-    named = loop.split(" in ", 1)[1].split(";", 1)[0].split()
-    files = [os.path.basename(path)[len("test_"):-len(".py")]
-             for path in glob.glob(os.path.join(HERE, "test_*.py"))]
-    assert sorted(named) == sorted(files)
-    assert not os.path.basename(LIVE_CHECK).startswith("test_") and os.path.isfile(LIVE_CHECK)
-
-
-def test_the_live_check_never_decides_by_itself_whether_to_run():
-    # Asked for, it runs: an Opik that is down is its failure, and no skip hides it.
-    with open(LIVE_CHECK, encoding="utf-8") as fh:
-        source = fh.read()
-    assert not SKIP.search(source)
 
 
 # --- what the live check leaves behind, with no Opik ---------------------------
