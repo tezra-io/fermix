@@ -275,8 +275,13 @@ defmodule FermixCore.Meetings.SessionTest do
   # One test per row of the C2 §2.2 transition table. Every collaborator is a
   # stub injected through `Session.start_link/1`: no browser, no socket, no
   # provider call, and no file outside a per-test SafeRm root.
-
-  use ExUnit.Case, async: true
+  #
+  # async: false — each test starts the meetings tree, whose registry has one
+  # process-wide name, and the test's end stops it. An async test that asks
+  # whether the notetaker is in a meeting (a move's review, through
+  # `Meetings.in_progress/1`) would see this file's meetings, or read the
+  # registry as it stops.
+  use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
 
