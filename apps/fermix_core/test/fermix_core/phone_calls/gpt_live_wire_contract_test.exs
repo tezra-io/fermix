@@ -92,12 +92,16 @@ defmodule FermixCore.PhoneCalls.GptLiveWireContractTest do
       frames = Enum.map(events, &Jason.encode!(&1["event"])) ++ [Jason.encode!(replayed)]
       base = pusher!(frames)
 
+      # The step limits are real timers: at the arrival bound, neither runs
+      # out while this test still waits for the stand-in.
       assert {:ok, pid} =
                Sideband.start_link(
                  session_id: "live_sim_0123456789abcdef",
                  api_key: "sk-eval-invented-phone-0094",
                  ws_base_url: base,
-                 egress: @direct
+                 egress: @direct,
+                 sideband_connect_ms: @arrival_ms,
+                 sideband_handshake_read_ms: @arrival_ms
                )
 
       assert_receive {:phone_sideband, ^pid, :attached}, @arrival_ms

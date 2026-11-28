@@ -18,7 +18,9 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   `opts` are the transport's wiring, decided once by the composition root
   (`FermixCore.Application.phone_call_transport_opts/2`) and handed to every
   call's worker and to the Manager's cleanup: the origins (`:base_url`,
-  `:ws_base_url`) and the egress (`:egress`, a test's), passed through to
+  `:ws_base_url`), the egress (`:egress`, a test's) and the sideband's two
+  step limits (`:sideband_connect_ms`, `:sideband_handshake_read_ms`, a
+  test's as well: `Sideband.start_link/1` says why), passed through to
   `OpenAILive` and `Sideband`, or `refused: reason`, a build that must place
   no call through this transport (a test build, or a development build whose
   eval fixture origin is set and not honoured). A refused transport sends
@@ -54,7 +56,7 @@ defmodule FermixCore.PhoneCalls.CallTransport do
         }
 
   @http_opts [:base_url, :ws_base_url, :egress]
-  @ws_opts [:ws_base_url, :egress]
+  @ws_opts [:ws_base_url, :egress, :sideband_connect_ms, :sideband_handshake_read_ms]
 
   @doc "Places the call: one `POST /v1/live/sessions`, never retried."
   @spec create_session(OpenAILive.create_request(), keyword()) :: OpenAILive.create_result()

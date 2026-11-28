@@ -234,10 +234,14 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
 
     {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
 
+    # The sideband's step limits are real timers: at the arrival bound,
+    # neither runs out while a test still waits for the stand-in.
     [
       base_url: "http://127.0.0.1:#{port}",
       ws_base_url: "ws://127.0.0.1:#{port}",
-      egress: Egress.new([])
+      egress: Egress.new([]),
+      sideband_connect_ms: @arrival_ms,
+      sideband_handshake_read_ms: @arrival_ms
     ]
   end
 

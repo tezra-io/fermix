@@ -20,7 +20,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
   `Limits.sideband_handshake_read_ms/0`. Those are per step; the owner bounds
   the whole attach with its own timer (`attach_deadline_ms/0` is their sum)
   and stops a sideband that has not reported `:attached` by then with
-  `stop/1`.
+  `stop/1`. Both step limits are real timers, so `start_link/1` takes them
+  from a caller whose far end is not the vendor.
 
   The sideband never reconnects. The vendor replays only the last 3 seconds on
   an attach (OpenAI, *Telephony and SIP*), so a second attach is not a resume,
@@ -110,6 +111,14 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
   (`OpenAILive.sendable_api_key?/1`) is refused before dialing
   (`{:error, {:invalid, :api_key}}`). `:secrets` (default none) are the
   call's other credentials, scrubbed from every message beside the key.
+
+  `:sideband_connect_ms` and `:sideband_handshake_read_ms` (defaults: the
+  `Limits` of those names) bound the attach's two steps, as
+  `connect_options/1` reads them. Production hands neither. A test that
+  attaches to a local stand-in hands both its own arrival bound: a stand-in
+  answers when a busy machine gets to it, which can be later than the vendor
+  is given, and a limit that runs out first fails the attach under a test
+  still waiting for it.
   """
   @spec start_link(keyword()) :: {:ok, pid()} | {:error, term()}
   def start_link(opts) when is_list(opts) do
@@ -117,6 +126,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
     api_key = Keyword.fetch!(opts, :api_key)
     secrets = opts |> Keyword.get(:secrets, []) |> secrets!()
     egress = Keyword.get_lazy(opts, :egress, &Egress.active/0)
+    connect = connect_options(opts)
 
     url = attach_url(Keyword.get(opts, :ws_base_url, @ws_base_url), session_id)
 
@@ -127,9 +137,41 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
          {:ok, start_opts} <-
            OpenAILiveClient.start_options(url, OpenAILiveClient.headers(api_key)) do
       state = %{owner: self(), seen: Events.new_seen(), attached?: false, scrub: scrub}
-      WebSockex.start_link(url, __MODULE__, state, start_opts ++ connect_options())
+      WebSockex.start_link(url, __MODULE__, state, start_opts ++ connect)
     end
     |> started(scrub)
+  end
+
+  @doc """
+  How WebSockex is told to make one attach: in the sideband's own process, so
+  `start_link/1` returns before the dial; a dial that fails reported through
+  `handle_disconnect/2`; and the two step limits, under the names WebSockex
+  reads. The limits are `opts[:sideband_connect_ms]` and
+  `opts[:sideband_handshake_read_ms]`, each the `Limits` of its name when
+  absent. One that is not a positive number of milliseconds raises.
+  """
+  @spec connect_options(keyword()) :: keyword()
+  def connect_options(opts) when is_list(opts) do
+    [
+      async: true,
+      handle_initial_conn_failure: true,
+      socket_connect_timeout:
+        step_limit!(opts, :sideband_connect_ms, &Limits.sideband_connect_ms/0),
+      socket_recv_timeout:
+        step_limit!(opts, :sideband_handshake_read_ms, &Limits.sideband_handshake_read_ms/0)
+    ]
+  end
+
+  defp step_limit!(opts, key, default) do
+    case Keyword.get_lazy(opts, key, default) do
+      ms when is_integer(ms) and ms > 0 ->
+        ms
+
+      other ->
+        raise ArgumentError,
+              "a sideband's #{inspect(key)} must be a positive number of milliseconds, " <>
+                "got: #{inspect(other)}"
+    end
   end
 
   defp started({:ok, pid}, _scrub), do: {:ok, pid}
@@ -247,15 +289,6 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
   def handle_disconnect(%{reason: reason}, state) do
     notify(state, {:closed, close_reason(reason, state.scrub)})
     {:ok, state}
-  end
-
-  defp connect_options do
-    [
-      async: true,
-      handle_initial_conn_failure: true,
-      socket_connect_timeout: Limits.sideband_connect_ms(),
-      socket_recv_timeout: Limits.sideband_handshake_read_ms()
-    ]
   end
 
   defp write(sideband, payload, event_id) do

@@ -107,10 +107,14 @@ defmodule FermixCore.PhoneCalls.CallTransportTest do
 
     {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
 
+    # The sideband's step limits are real timers: at the arrival bound,
+    # neither runs out while a test still waits for the stand-in.
     origins = [
       base_url: "http://127.0.0.1:#{port}",
       ws_base_url: "ws://127.0.0.1:#{port}",
-      egress: Egress.new([])
+      egress: Egress.new([]),
+      sideband_connect_ms: @arrival_ms,
+      sideband_handshake_read_ms: @arrival_ms
     ]
 
     %{repo: repo, registry: registry, origins: origins, clock: :atomics.new(1, [])}
@@ -298,6 +302,18 @@ defmodule FermixCore.PhoneCalls.CallTransportTest do
     assert row.provider_session_id == @session
     assert row.closure_reason == "close_requested"
     assert row.dtmf_keys == 1
+  end
+
+  # Shown by the sideband's refusal: it raises on a limit that is no number of
+  # milliseconds, and a key the transport dropped would dial the stand-in.
+  test "the wiring's step limits reach the sideband", ctx do
+    credentials = %{api_key: "sk-invented-phone-key", sip_password: "pw-Invented-0094"}
+
+    for key <- [:sideband_connect_ms, :sideband_handshake_read_ms] do
+      assert_raise ArgumentError, ~r/#{key}/, fn ->
+        CallTransport.attach(@session, credentials, Keyword.put(ctx.origins, key, 0))
+      end
+    end
   end
 
   describe "the Manager's cleanup (manager_hangup)" do

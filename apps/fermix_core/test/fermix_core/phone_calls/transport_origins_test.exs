@@ -226,7 +226,16 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
       port = stand!()
       record_port!(home, port)
       System.put_env(@flag, "http://127.0.0.1:#{port}")
-      opts = CoreApplication.phone_call_transport_opts(:dev, home: home) ++ [egress: @direct]
+
+      # The sideband's step limits are real timers: at the arrival bound,
+      # neither runs out while this test still waits for the stand-in.
+      opts =
+        CoreApplication.phone_call_transport_opts(:dev, home: home) ++
+          [
+            egress: @direct,
+            sideband_connect_ms: @arrival_ms,
+            sideband_handshake_read_ms: @arrival_ms
+          ]
 
       assert {:ok, pid} = CallTransport.attach(@session, @credentials, opts)
 

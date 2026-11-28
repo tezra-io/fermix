@@ -12,6 +12,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Net.Egress
+  alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.OpenAILive.Controls
   alias FermixCore.PhoneCalls.OpenAILive.Sideband
 
@@ -83,10 +84,20 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
     "ws://127.0.0.1:#{port}"
   end
 
+  # The sideband's two step limits are real timers, and the stand-in answers
+  # when the runner gets to it. Handed the arrival bound, neither can run out
+  # while a test still waits for the attach.
   defp start_sideband(base, opts \\ []) do
     Sideband.start_link(
       Keyword.merge(
-        [session_id: @session, api_key: @api_key, ws_base_url: base, egress: @direct],
+        [
+          session_id: @session,
+          api_key: @api_key,
+          ws_base_url: base,
+          egress: @direct,
+          sideband_connect_ms: @arrival_ms,
+          sideband_handshake_read_ms: @arrival_ms
+        ],
         opts
       )
     )
@@ -177,6 +188,32 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
 
       assert {:error, :proxy_unsupported_transport} =
                start_sideband("wss://api.openai.com", egress: proxied)
+    end
+
+    # Read back from the connection WebSockex builds: an option it does not
+    # know it drops without a word, and the attach would run on its defaults.
+    test "each step of an attach is bounded by its limit, or by the one its caller hands it" do
+      conn = fn opts -> WebSockex.Conn.new("ws://127.0.0.1:1", Sideband.connect_options(opts)) end
+
+      assert %WebSockex.Conn{socket_connect_timeout: connect, socket_recv_timeout: read} =
+               conn.([])
+
+      assert connect == Limits.sideband_connect_ms()
+      assert read == Limits.sideband_handshake_read_ms()
+
+      assert %WebSockex.Conn{socket_connect_timeout: 11_000, socket_recv_timeout: 12_000} =
+               conn.(sideband_connect_ms: 11_000, sideband_handshake_read_ms: 12_000)
+    end
+
+    test "a step limit that is no positive number of milliseconds is refused before dialing" do
+      for key <- [:sideband_connect_ms, :sideband_handshake_read_ms],
+          limit <- [0, -1, 2.5, :infinity, "5000"] do
+        assert_raise ArgumentError, ~r/#{key}/, fn ->
+          start_sideband("ws://127.0.0.1:1", [{key, limit}])
+        end
+      end
+
+      refute_received {:phone_sideband, _sideband, _payload}
     end
 
     # A listener that takes the connection and never answers the upgrade: the
