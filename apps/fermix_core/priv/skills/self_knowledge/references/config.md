@@ -7,7 +7,7 @@
 | Pane | Holds |
 |---|---|
 | Providers | each provider's sign-in or key, **Model**, **Reasoning effort**, **Fast mode** (OpenAI, Anthropic), **Details…** > **Use as primary**; Model behavior > **Sub-agent model** |
-| Personality | About you: **Your name**, **Time zone**, **Style**, **Call the assistant**; **Suggest new skills from tasks you repeat**; **Check in on things you plan to do by a date** (open loops) |
+| Personality | About you: **Your name**, **Time zone**, **Style**, **Call the assistant**; **Suggest new skills from tasks you repeat**; **Open loops** |
 | Memory | **Compact a conversation at**, **Review memory every** |
 | Channels | each chat channel; Editors > **Accept editor connections** (ACP) |
 | Integrations | plugins, MCP servers, plugin sign-in clients |

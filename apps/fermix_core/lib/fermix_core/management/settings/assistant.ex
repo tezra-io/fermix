@@ -207,8 +207,9 @@ defmodule FermixCore.Management.Settings.Assistant do
     Row.new(
       "open_loops_enabled",
       :toggle,
-      "Check in on things you plan to do by a date",
-      footer: "A check-in arrives in the chat where you mentioned it.",
+      "Open loops",
+      footer:
+        "Check in on things you plan to do by a date. A check-in arrives in the chat where you mentioned it.",
       value: snapshot |> Source.core(:open_loops) |> OpenLoopsConfig.enabled?(),
       restart: Row.restart?(:open_loops)
     )

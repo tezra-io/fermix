@@ -178,8 +178,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   has open loops running after this update. Fermix 0.20 stored a switched-off
   setting by removing it, so every home without an `enabled = false` line
   written by hand has them on now, including one where you had turned them
-  off. To turn them off, switch off **Check in on things you plan to do by a
-  date** under About you in the Fermix app's settings, or with no app run
+  off. To turn them off, switch off **Open loops** under About you in the
+  Fermix app's settings, or with no app run
   `fermix settings set personalization open_loops_enabled=false`, or set
   `enabled = false` under `[fermix_core.open_loops]`; then restart. Browser
   setup's Personalization tab no longer has this switch. A check-in
