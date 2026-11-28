@@ -79,6 +79,18 @@ defmodule FermixChannels.Desktop.ComputerFamilyTest do
     end
   end
 
+  # A computer's entry reaches the live view by a cast from the primary's side
+  # of its session, some time after the desktop's relay reports the session up.
+  # The registry says when its view changes.
+  defp await_computer(registry) do
+    assert_receive :computers_changed, 10_000
+
+    case Registry.live(registry)[DesktopRail.device_id()] do
+      nil -> await_computer(registry)
+      computer -> computer
+    end
+  end
+
   test "a computer's offers reach the home's live view, and again when they change", ctx do
     primary =
       DesktopRail.primary!(families: %{computer: {ComputerFamily, registry: ctx.registry}})
@@ -134,7 +146,7 @@ defmodule FermixChannels.Desktop.ComputerFamilyTest do
     assert {:error, {:not_taken, "invoke_result"}} = Relay.send_event(desktop.relay, result, "{}")
 
     assert %{connected: true} = Relay.status(desktop.relay)
-    assert Registry.live(ctx.registry)[DesktopRail.device_id()].offers == []
+    assert await_computer(ctx.registry).offers == []
   end
 
   describe "the family alone" do

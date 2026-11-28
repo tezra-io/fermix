@@ -1385,13 +1385,19 @@ defmodule FermixCore.Management.SettingsTest do
     end
 
     # Open loops run unless they are switched off, and the switch is a row both
-    # apps show. A home with no `[fermix_core.open_loops]` section publishes it
-    # on; turning it off writes the disable and turning it on removes it again.
+    # apps show, named for the feature and described under its name. A home
+    # with no `[fermix_core.open_loops]` section publishes it on; turning it off
+    # writes the disable and turning it on removes it again.
     test "the open-loops switch is published on by default and writes only the disable" do
       Application.put_env(:fermix_core, :open_loops, [])
 
-      assert %{"kind" => "toggle", "value" => true} =
-               row("personalization", "open_loops_enabled")
+      assert %{
+               "kind" => "toggle",
+               "value" => true,
+               "label" => "Open loops",
+               "footer" =>
+                 "Check in on things you plan to do by a date. A check-in arrives in the chat where you mentioned it."
+             } = row("personalization", "open_loops_enabled")
 
       assert {:ok, _result} = Settings.apply("personalization", %{"open_loops_enabled" => false})
       assert %{"value" => false} = row("personalization", "open_loops_enabled")
@@ -2644,7 +2650,6 @@ defmodule FermixCore.Management.SettingsTest do
     test "presence comes from the settings file alone, never a keychain read" do
       Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.CountingSecretWriter)
       :ok = FermixTestSupport.CountingSecretWriter.watch()
-      on_exit(fn -> FermixTestSupport.CountingSecretWriter.unwatch() end)
 
       rows = env_rows(sandbox_with_every_shape())
 

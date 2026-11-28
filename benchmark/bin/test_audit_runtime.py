@@ -400,7 +400,7 @@ class MemoryReviewSettleTest(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    unittest.main(buffer=True)
 
 class CopiedPolicyHashTest(unittest.TestCase):
     def test_context_digest_uses_copied_bytes(self):

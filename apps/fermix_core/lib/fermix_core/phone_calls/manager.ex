@@ -48,11 +48,7 @@ defmodule FermixCore.PhoneCalls.Manager do
       the owner's release, never a row in hand.
     * **Cancel (`cancel/3`)** stops new work: a call not yet dispatched ends at
       once with nothing dialed (its later dispatch claim fails); a dispatched
-      one is asked to stop and reads `stopping` until its end is known. A
-      Manager that is not the home's daemon (`daemon: false`, a command that
-      booted the tree) stops only a call it tracks itself, and answers
-      `{:error, :owned_by_running_engine}` for any other, as it does for the
-      owner's word that a call ended.
+      one is asked to stop and reads `stopping` until its end is known.
     * **The off switch (`disable/1`)**, serialized with admission here: no new
       start, admitted work that has not dispatched ends with nothing dialed,
       a live call is asked to stop. Cleanup, status, recovery and report
@@ -142,6 +138,7 @@ defmodule FermixCore.PhoneCalls.Manager do
 
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.Call.Printable
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Delivery
@@ -154,9 +151,9 @@ defmodule FermixCore.PhoneCalls.Manager do
   alias FermixCore.PhoneCalls.Telemetry
 
   @end_statuses ~w(ended failed dispatch_unknown closure_unconfirmed)
-  # What the off switch did: calls it ended with nothing dialed, calls it asked
-  # to stop, and calls it left to the home's running engine.
-  @no_stops %{cancelled: 0, stopping: 0, running_engine: 0}
+  # What the off switch did: calls it ended with nothing dialed, and calls it
+  # asked to stop.
+  @no_stops %{cancelled: 0, stopping: 0}
   @cleanup_resends Limits.max_cleanup_retries()
   # The uncertainty note of a call settled by its recorded closure.
   @closed_unread "The call ended, but what was said was never read, so the result is unknown."
@@ -329,7 +326,12 @@ defmodule FermixCore.PhoneCalls.Manager do
     do: Logger.info("engine stop: the phone call in progress ended before the stop")
 
   defp log_stop_drain(other),
-    do: Logger.warning("engine stop: phone calls not drained (#{inspect(other)})")
+    do:
+      Logger.warning("engine stop: phone calls not drained (#{inspect(printable_drain(other))})")
+
+  # A Manager that died under the drain left its crash reason.
+  defp printable_drain({:no_answer, reason}), do: {:no_answer, Printable.reason(reason)}
+  defp printable_drain(other), do: other
 
   defp await_drain(pid) do
     ref = Process.monitor(pid)
@@ -451,6 +453,34 @@ defmodule FermixCore.PhoneCalls.Manager do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # A crash report, and `:sys.get_status/1`, print the state, the message being
+  # handled (a call's bare request) and the reason. The state holds no call's
+  # words; a start's request carries the brief, an end report and a retried
+  # write what was said, a task's answer the vendor's words, and a crash's
+  # exception the value it quotes, so each prints as its codes
+  # (`Call.Printable.reason/1`). OTP reports a crash's stack past this
+  # callback, with the top frame's arguments of a function clause it fails.
+  @impl true
+  def format_status(status) when is_map(status) do
+    status
+    |> Map.replace_lazy(:message, &printable_message/1)
+    |> Map.replace_lazy(:reason, &Printable.reason/1)
+  end
+
+  defp printable_message({:start_call, _request}), do: {:start_call, :redacted}
+
+  defp printable_message({:phone_call_ended, call_id, _report}),
+    do: {:phone_call_ended, call_id, :redacted}
+
+  defp printable_message({:phone_call_retry_write, call_id, op, attempt}),
+    do: {:phone_call_retry_write, call_id, Printable.reason(op), attempt}
+
+  defp printable_message({:DOWN, ref, :process, pid, reason}),
+    do: {:DOWN, ref, :process, pid, Printable.reason(reason)}
+
+  defp printable_message({ref, _result}) when is_reference(ref), do: {ref, :redacted}
+  defp printable_message(message), do: message
 
   # --- admission ------------------------------------------------------------------
 
@@ -638,7 +668,10 @@ defmodule FermixCore.PhoneCalls.Manager do
         Limits.result_extraction_timeout_ms()
 
   defp start_failed(row, reason, state) do
-    Logger.error("phone call #{row.id} worker did not start: #{inspect(reason)}")
+    Logger.error(
+      "phone call #{row.id} worker did not start: #{inspect(Printable.reason(reason))}"
+    )
+
     state = fail_undispatched(row.id, "worker_start_failed", state)
     {{:error, {:call_start_failed, reason}}, state}
   end
@@ -827,7 +860,8 @@ defmodule FermixCore.PhoneCalls.Manager do
 
   defp log_rejected(state, call_id, reason) do
     Logger.error(
-      "phone call #{call_id} settlement refused by the ledger (#{inspect(reason)}); " <>
+      "phone call #{call_id} settlement refused by the ledger " <>
+        "(#{inspect(Printable.reason(reason))}); " <>
         "its row is left for the next boot"
     )
 
@@ -836,7 +870,8 @@ defmodule FermixCore.PhoneCalls.Manager do
 
   defp refused_end_report(call_id, reason, state) do
     Logger.error(
-      "phone call #{call_id} end report refused (#{inspect(reason)}); settling by its row"
+      "phone call #{call_id} end report refused (#{inspect(Printable.reason(reason))}); " <>
+        "settling by its row"
     )
 
     settle_id(call_id, "invalid_end_report", state)
@@ -914,7 +949,8 @@ defmodule FermixCore.PhoneCalls.Manager do
   # row is the next boot's to settle, by what it proves then.
   defp worker_gone(%{stopping?: true} = state, call_id, reason) do
     Logger.warning(
-      "phone call #{call_id} worker ended by the engine's stop (#{inspect(reason)}); " <>
+      "phone call #{call_id} worker ended by the engine's stop " <>
+        "(#{inspect(Printable.reason(reason))}); " <>
         "its row is left for the next boot"
     )
 
@@ -924,7 +960,11 @@ defmodule FermixCore.PhoneCalls.Manager do
   defp worker_gone(state, call_id, reason), do: lost_worker(call_id, reason, state)
 
   defp lost_worker(call_id, reason, state) do
-    Logger.warning("phone call #{call_id} worker ended without its report: #{inspect(reason)}")
+    Logger.warning(
+      "phone call #{call_id} worker ended without its report: " <>
+        inspect(Printable.reason(reason))
+    )
+
     settle_id(call_id, "worker_lost", state)
   end
 
@@ -1073,13 +1113,21 @@ defmodule FermixCore.PhoneCalls.Manager do
   end
 
   defp record_cleanup_error(call_id, reason, state) do
-    Logger.warning("phone call #{call_id} hang-up request failed: #{inspect(reason)}")
+    Logger.warning("phone call #{call_id} hang-up request failed: #{cleanup_failure(reason)}")
 
     case Ledger.record_cleanup_error(call_id, Delivery.bounded_error(reason), server: state.repo) do
       {:ok, _row} -> state
       {:error, other} -> log_terminal_error(call_id, other, state)
     end
   end
+
+  # The log keeps a failed hang-up's kind and, when an answer came back, its
+  # HTTP status (the rule at `log_call_end/1`), and any other reason by its
+  # shape; the vendor's words stay on the row's `cleanup_error`.
+  defp cleanup_failure({:rejected, status, _vendor}), do: "rejected, HTTP #{status}"
+  defp cleanup_failure({:unknown, {:http_status, status, _vendor}}), do: "unknown, HTTP #{status}"
+  defp cleanup_failure({:unknown, {:unexpected_status, status}}), do: "unknown, HTTP #{status}"
+  defp cleanup_failure(reason), do: inspect(Printable.reason(reason))
 
   # --- cancel and the off switch ----------------------------------------------------
 
@@ -1090,14 +1138,10 @@ defmodule FermixCore.PhoneCalls.Manager do
     end
   end
 
-  # A Manager that is not the home's running engine (a command that booted
-  # the tree in a process of its own) tracks no worker of the daemon's, so it
-  # settles nothing it does not track: the running engine owns that call.
   defp cancel_row(%{status: status} = row, why, state) do
     cond do
       Ledger.terminal?(status) -> {{:error, :already_terminal}, state}
       Map.has_key?(state.calls, row.id) -> stop_tracked(row, why, state)
-      not state.daemon? -> {{:error, :owned_by_running_engine}, state}
       true -> stop_untracked(row, why, state)
     end
   end
@@ -1243,9 +1287,6 @@ defmodule FermixCore.PhoneCalls.Manager do
       {{:error, :already_terminal}, state} ->
         {counts, state}
 
-      {{:error, :owned_by_running_engine}, state} ->
-        {Map.update!(counts, :running_engine, &(&1 + 1)), state}
-
       {{:error, reason}, state} ->
         {counts, log_terminal_error(row.id, reason, state)}
     end
@@ -1334,9 +1375,6 @@ defmodule FermixCore.PhoneCalls.Manager do
   end
 
   # --- the owner's word that a call ended -------------------------------------------
-
-  defp release_on_owners_word(_call_id, _owner_id, _now, %{daemon?: false}),
-    do: {:error, :owned_by_running_engine}
 
   defp release_on_owners_word(call_id, owner_id, now, state) do
     with {:ok, row} <- Ledger.get_for_owner(call_id, owner_id, opts(state)),
@@ -1429,7 +1467,6 @@ defmodule FermixCore.PhoneCalls.Manager do
       delivery_opts: Keyword.get(opts, :delivery_opts, []),
       continuation_opts: [dispatcher: Keyword.get(opts, :continuation_dispatcher)],
       reconcile?: Keyword.get(opts, :reconcile, true),
-      daemon?: Keyword.get(opts, :daemon, true),
       timer_enabled?: Keyword.get(opts, :timer_enabled, true),
       prune_interval_ms: Keyword.get(opts, :prune_interval_ms, Limits.prune_interval_ms()),
       drain_schedule: Keyword.get(opts, :drain_schedule, &schedule_self/2),

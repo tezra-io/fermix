@@ -1,4 +1,6 @@
+import contextlib
 import gc
+import io
 import json
 import os
 import sqlite3
@@ -256,8 +258,12 @@ class ProxyTest(unittest.TestCase):
             if args[4] != 'in_flight':
                 raise OSError('disk full')
             return original(*args)
-        with patch.object(audit_proxy, 'save_evidence', side_effect=fail_terminal):
+        # The proxy says the write failed once, on its own stderr, before it closes the
+        # connection the request reads to its end. Held and read here, off the run's output.
+        with patch.object(audit_proxy, 'save_evidence', side_effect=fail_terminal), \
+                contextlib.redirect_stderr(io.StringIO()) as said:
             self.assertEqual(self.request()[0], 200)
+        self.assertEqual(said.getvalue(), 'audit proxy evidence write failed\n')
         previous = len(Upstream.requests)
         self.assertEqual(self.request()[0], 503)
         self.assertEqual(len(Upstream.requests), previous)
@@ -391,4 +397,4 @@ class ProxyTest(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    unittest.main(buffer=True)

@@ -76,16 +76,25 @@ defmodule FermixCore.Capabilities.AccessGate do
        host command reaches these rules only after outside content, so it
        parks at 6, and its prompt names what was read, never the channel).
 
-  The fourth kind only refuses (M84): a `browser` call of `act` kind `sign_in`
-  (`gate_kind/2`). It runs only on the owner's own attended turn, never from a
-  delegated worker, a cue or scheduled run (a job row naming `browser` does not
-  admit it), or a shared Buzz channel (`sign_in_not_allowed`), and never on a
-  voice turn (`sign_in_not_on_voice`): the model that read the page would
-  phrase the question, and a page can play a spoken yes. An admitted sign-in is
-  never parked. Its own call asks the owner with `ask_in_call/3` and waits for
-  the answer in the turn's process, since the pane task, its refs and its tab
-  end with the turn. Every confirm and deny path answers such a record by
-  message (`confirm_in_call/2`, `deny/2`) instead of running a recorded call.
+  The fourth kind runs or is refused and never parks (M84): a `browser` call of
+  `act` kind `sign_in` (`gate_kind/2`). It runs on the owner's own attended
+  turn, and in an operator scheduled run whose job row names `browser` (rule
+  3's consent, given when the owner set the job up); never from a delegated
+  worker, a cue run, a guest's job or a shared Buzz channel
+  (`sign_in_not_allowed`), and never on a voice turn (`sign_in_not_on_voice`):
+  the model that read the page would phrase the question, and a page can play a
+  spoken yes. On the owner's turn its own call asks them with `ask_in_call/3`
+  and waits for the answer in the turn's process, since the pane task, its refs
+  and its tab end with the turn. A scheduled run's asks no one
+  (`job_sign_in?/1`): the login typed is one the owner saved in the Fermix app
+  for the page's own site, and a job naming `browser` is set up, changed or
+  started only from a turn that could sign in itself (`check_job_tools/3`).
+  When that turn read outside content, setting such a job up or changing its
+  task asks the owner first, in the call (`confirm_sign_in_job/4`), with
+  Always allow as a third answer, which turns that question off.
+  Every confirm and deny path answers a waiting record by message
+  (`confirm_in_call/2`, `deny/2`, `always_in_call/2`) instead of running a
+  recorded call.
 
   Two related questions live here too: `owner_consent_turn?/1`, whether a turn
   may change what a watcher reads or what a task may do (with
@@ -130,6 +139,7 @@ defmodule FermixCore.Capabilities.AccessGate do
   alias FermixCore.Cues.MandateGate
   alias FermixCore.Harness.Authorization
   alias FermixCore.Harness.Ledger
+  alias FermixCore.Jobs.SignInConfirm
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.CommandTool
   alias FermixCore.Sandbox.OsSandbox
@@ -150,6 +160,10 @@ defmodule FermixCore.Capabilities.AccessGate do
   @max_command_chars 2_000
   @max_outcome_chars 400
   @max_source_labels 5
+  @max_job_name_chars 60
+  # The stamp a decided call carries once a scheduled run's job row let it
+  # through (`dispatch_label/1`), which `job_sign_in?/1` reads back.
+  @scheduled_label "scheduled"
   @after_confirm "Once you confirm, Fermix runs exactly this command."
   @after_confirm_in_call "Fermix goes ahead only once you confirm."
   # An effect outside the machine: the owner reads a whole rendering (a phone
@@ -232,7 +246,8 @@ defmodule FermixCore.Capabilities.AccessGate do
   @type decision :: :dispatch | :chained | {:confirm, surface()} | {:refuse, refusal()}
   @type gate_kind :: :access_sensitive | :host_command | :external_effect | :sign_in | nil
   @type in_call_result ::
-          {:ok, :confirmed} | {:error, :denied | :unanswered | {:not_delivered, term()}}
+          {:ok, :confirmed | :always}
+          | {:error, :denied | :unanswered | {:not_delivered, term()}}
 
   @doc """
   Called by `Capability.execute/3` before the executor. `{:dispatch, context}`
@@ -439,6 +454,13 @@ defmodule FermixCore.Capabilities.AccessGate do
   token}`) or the owner's own inbox (`owner_inbox_approval_fn`, the request
   marked `in_call: true`).
 
+  `opts`: `always: true` offers Always allow as a third answer
+  (`always_in_call/2`, which answers `{:ok, :always}`): the approval line
+  names `/always` too, this chat is sent the prompt as a spec whose
+  `actions` carry the three answers' words (`always_actions/0`), and the
+  inbox request is marked `always: true`. Without it the question offers
+  none, and `always_in_call/2` leaves it waiting.
+
   The record (`Pending.park_in_call/3`, in the context's `:access_pending`
   store) names this process, which then waits at most `timeout_ms`, no longer
   than the confirmation window (`Pending.ttl_ms/0`; a longer bound raises), for
@@ -452,16 +474,19 @@ defmodule FermixCore.Capabilities.AccessGate do
   could not be asked (`:no_surface`, `:voice`, `:too_many_pending`, the owner
   inbox's own reason); the record is dropped first.
   """
-  @spec ask_in_call(String.t(), map(), pos_integer()) :: in_call_result()
-  def ask_in_call(prompt, context, timeout_ms)
+  @spec ask_in_call(String.t(), map(), pos_integer(), keyword()) :: in_call_result()
+  def ask_in_call(prompt, context, timeout_ms, opts \\ [])
       when is_binary(prompt) and prompt != "" and is_map(context) and is_integer(timeout_ms) and
-             timeout_ms > 0 do
+             timeout_ms > 0 and is_list(opts) do
     if timeout_ms > Pending.ttl_ms(),
       do: raise(ArgumentError, "ask_in_call waits at most #{Pending.ttl_ms()} ms")
 
+    always = Keyword.get(opts, :always, false)
+    unless is_boolean(always), do: raise(ArgumentError, "always must be a boolean")
+
     with {:ok, surface} <- in_call_surface(context),
-         {:ok, id} <- park_in_call(context),
-         :ok <- deliver_in_call(surface, id, visible(prompt), context) do
+         {:ok, id} <- park_in_call(context, always),
+         :ok <- deliver_in_call(surface, id, visible(prompt), context, always) do
       await_answer(id, context, timeout_ms)
     end
   end
@@ -482,6 +507,39 @@ defmodule FermixCore.Capabilities.AccessGate do
         {:error, :not_in_call}
     end
   end
+
+  @doc """
+  The owner's Always allow to a call waiting in `ask_in_call/4` that offers
+  it: its process is answered `:always` and its record ends.
+  `{:error, :not_offered}` when the waiting call offers no Always allow (a
+  sign-in's): nothing changes, and it keeps waiting for a yes or a no.
+  `{:error, :not_in_call}` when `id` names no such live wait.
+  """
+  @spec always_in_call(String.t(), GenServer.server()) ::
+          :ok | {:error, :not_offered | :not_in_call}
+  def always_in_call(id, pending \\ Pending) when is_binary(id) do
+    case Pending.always_in_call(id, pending) do
+      :ok ->
+        Logger.info("access_gate: intent #{id} always allowed in its call")
+        :ok
+
+      {:error, reason} when reason in [:not_offered, :not_in_call] ->
+        {:error, reason}
+    end
+  end
+
+  @doc "Whether `id` names a call waiting in `ask_in_call/4` that offers Always allow."
+  @spec offers_always?(String.t(), GenServer.server()) :: boolean()
+  def offers_always?(id, pending \\ Pending) when is_binary(id),
+    do: Pending.offers_always?(id, pending)
+
+  @doc """
+  The words of the three answers a question that offers Always allow shows
+  where a chat draws buttons: the two-button prompt's Approve and Deny, and
+  Always allow.
+  """
+  @spec always_actions() :: %{confirm: String.t(), deny: String.t(), always_allow: String.t()}
+  def always_actions, do: %{confirm: "Approve", deny: "Deny", always_allow: "Always allow"}
 
   @doc """
   The owner's no, from any deny path, answered with the kind of request it
@@ -544,12 +602,27 @@ defmodule FermixCore.Capabilities.AccessGate do
   nothing resumes; for a call waiting in `ask_in_call/3` (`:in_call`) that call
   goes ahead only on a yes; for a parked effect outside the machine
   (`{:effect, promise}`) the line ends with what its own rendering promises,
-  and says the longer window it waits for.
+  and says the longer window it waits for. `opts`: `always: true` names
+  `/always` beside `/confirm`, for a call waiting in `ask_in_call/4` that
+  offers it.
   """
-  @spec approval_line(String.t(), map(), :parked | :in_call | {:effect, String.t()}) ::
-          String.t()
-  def approval_line(token, context, kind \\ :parked) when is_binary(token) and is_map(context),
-    do: RequestDirectoryAccess.approval_line(token, context, after_confirm(kind), expires(kind))
+  @spec approval_line(
+          String.t(),
+          map(),
+          :parked | :in_call | {:effect, String.t()},
+          keyword()
+        ) :: String.t()
+  def approval_line(token, context, kind \\ :parked, opts \\ [])
+      when is_binary(token) and is_map(context) and is_list(opts) do
+    always = Keyword.get(opts, :always, false)
+
+    if always and kind != :in_call,
+      do: raise(ArgumentError, "only a call waiting in ask_in_call/4 offers always")
+
+    RequestDirectoryAccess.approval_line(token, context, after_confirm(kind), expires(kind),
+      always: always
+    )
+  end
 
   defp after_confirm(:parked), do: @after_confirm
   defp after_confirm(:in_call), do: @after_confirm_in_call
@@ -597,6 +670,19 @@ defmodule FermixCore.Capabilities.AccessGate do
   the kernel does not hold it, from a tainted turn) may be set up, changed,
   resumed or run now only from a turn that would run that tool directly.
 
+  So may a job of the owner's naming `browser`, whose runs sign in to websites
+  unasked: only from a turn that could sign in itself, which is the owner's
+  own attended turn, a voice turn included (it is refused a sign-in of its own
+  only because the question is not asked aloud, and a job's sign-in asks no
+  one), or a run of a job that itself names `browser`. What the turn read does
+  not count, as it does not for a sign-in of the turn's own: a turn reads a
+  job's last run before it changes the job, and a Computer History note is in
+  the turn before its first word. Whose job it is decides, not who asks:
+  `job_trust` is the trust the job runs at, an existing job's own
+  (`check_job_access/2` hands it on) or, for a job being set up, the caller's
+  (`Registry.run_trust/1`, the default). A guest's job never signs in, so it
+  is set up, changed and started as before.
+
   A job can also reach host commands its list does not name: an empty list is
   the full operator surface (`Jobs.Runner` narrows `[]` to nil), and a job that
   can run now or resume a job (`run_job_now`, `resume_job`) can start, from its
@@ -609,13 +695,16 @@ defmodule FermixCore.Capabilities.AccessGate do
   through it. A `subagents` worker takes the job's own list and widens nothing.
   Unknown names and every other tool pass.
   """
-  @spec check_job_tools([String.t()], map()) :: :ok | {:error, String.t()}
-  def check_job_tools(names, context) when is_list(names) and is_map(context) do
+  @spec check_job_tools([String.t()], map(), :operator | :guest | nil) ::
+          :ok | {:error, String.t()}
+  def check_job_tools(names, context, job_trust \\ nil)
+      when is_list(names) and is_map(context) and job_trust in [:operator, :guest, nil] do
     registry = Map.get(context, :capability_registry) || CapabilityRegistry
+    trust = job_trust || CapabilityRegistry.run_trust(context)
 
-    case Enum.find(names, &blocked_job_tool?(registry, &1, context)) do
+    case Enum.find(names, &blocked_job_tool?(registry, &1, context, trust)) do
       nil -> check_wider_surface(registry, names, context)
-      name -> {:error, job_refusal(name)}
+      name -> {:error, job_refusal(registry, name)}
     end
   end
 
@@ -641,6 +730,117 @@ defmodule FermixCore.Capabilities.AccessGate do
     registry
     |> CapabilityRegistry.list()
     |> Enum.filter(&(gate_kind(&1, %{}) == :host_command))
+  end
+
+  @doc """
+  For `schedule_job`, and `update_job` when it changes what the job is told to
+  do (its task, or the skill its runs follow), once every other check of the
+  call has passed, the job's own validity included: the owner's question about a job of
+  theirs that names `browser`, whose runs sign in to websites with the logins
+  they saved, asking no one. A page the owner's own turn read could have asked
+  for such a job, so after outside content the owner is asked once, in the
+  call (`ask_in_call/4`, offering Always allow). A yes sets the job up or
+  changes it; Always allow does too, and turns the question off for every job
+  from then on (`Jobs.SignInConfirm.stop_asking/1`, or the context's
+  `:stop_sign_in_confirm_fn` when a caller hands one in); a write that fails
+  is logged, and the job still goes ahead. A no, no answer in the window, or a
+  turn that cannot be asked (a voice call) leaves the job as it was, and the
+  sentence says so.
+
+  Asked only when all hold: the job runs at operator trust (`:job_trust`, as
+  `check_job_tools/3` takes it) and `names` holds the built-in `browser` (a
+  job with no list never signs in); the turn is not a scheduled run's; the
+  turn read outside content (a context the loop never stamped counts as
+  having read); and the setting says ask (`Jobs.SignInConfirm.asks?/1`).
+  Running or resuming a job never asks. `:change` (`:set_up`, the default, or
+  `:changed`) picks the sentences.
+  """
+  @spec confirm_sign_in_job(String.t(), [String.t()], map(), keyword()) ::
+          :ok | {:error, String.t()}
+  def confirm_sign_in_job(job_name, names, context, opts \\ [])
+      when is_binary(job_name) and is_list(names) and is_map(context) and is_list(opts) do
+    change = Keyword.get(opts, :change, :set_up)
+    job_trust = Keyword.get(opts, :job_trust)
+
+    unless change in [:set_up, :changed] and job_trust in [:operator, :guest, nil],
+      do: raise(ArgumentError, "bad options: #{inspect(opts)}")
+
+    if sign_in_job_question?(names, context, job_trust) do
+      change
+      |> sign_in_job_question(shown_job_name(job_name))
+      |> ask_in_call(context, Timeouts.sign_in_approval(), always: true)
+      |> sign_in_job_answer(change, context)
+    else
+      :ok
+    end
+  end
+
+  # A new job is called new, and a change is called a change, so a job the
+  # owner already allowed is never changed behind the question they know.
+  defp sign_in_job_question(:set_up, name),
+    do: ~s(Let the new job "#{name}" sign in to websites with your saved logins on its own?)
+
+  defp sign_in_job_question(:changed, name) do
+    ~s(Change what the job "#{name}" does? It signs in to websites with your saved ) <>
+      "logins on its own."
+  end
+
+  # The name is the model's words inside the owner's question: escaped, cut
+  # short, and with no double quote of its own, so it stays one quoted span and
+  # cannot carry a sentence.
+  defp shown_job_name(name),
+    do: name |> visible() |> String.replace("\"", "'") |> bounded(@max_job_name_chars)
+
+  defp sign_in_job_question?(names, context, job_trust) do
+    (job_trust || CapabilityRegistry.run_trust(context)) == :operator and
+      Enum.any?(names, &builtin_browser?(registry(context), &1)) and
+      not Authorization.scheduled?(context) and not read_nothing?(context) and
+      SignInConfirm.asks?(context)
+  end
+
+  # The match the job rule makes (`blocked_job_tool?/4`): the built-in's
+  # module, so no plugin tool of that name is one.
+  defp builtin_browser?(registry, name) when is_binary(name),
+    do:
+      match?(
+        {:ok, %Capability{metadata: %{tool_module: Browser}}},
+        CapabilityRegistry.find(registry, name)
+      )
+
+  defp builtin_browser?(_registry, _name), do: false
+
+  defp sign_in_job_answer({:ok, :confirmed}, _change, _context), do: :ok
+
+  defp sign_in_job_answer({:ok, :always}, _change, context) do
+    stop = Map.get(context, :stop_sign_in_confirm_fn, &SignInConfirm.stop_asking/0)
+
+    case stop.() do
+      :ok ->
+        Logger.info("access_gate: the owner turned off the question about jobs that sign in")
+
+      {:error, reason} ->
+        Logger.warning(
+          "access_gate: the owner's Always allow for jobs that sign in was not saved: " <>
+            inspect(reason)
+        )
+    end
+
+    :ok
+  end
+
+  defp sign_in_job_answer({:error, :denied}, change, _context),
+    do: {:error, sign_in_job_denied_text(change)}
+
+  defp sign_in_job_answer({:error, :unanswered}, change, _context),
+    do: {:error, sign_in_job_unanswered_text(change)}
+
+  defp sign_in_job_answer({:error, {:not_delivered, reason}}, change, _context) do
+    Logger.info(
+      "access_gate: the question about a job that signs in was not delivered: " <>
+        inspect(reason)
+    )
+
+    {:error, sign_in_job_not_delivered_text(change)}
   end
 
   @doc """
@@ -737,8 +937,9 @@ defmodule FermixCore.Capabilities.AccessGate do
 
   defp effect_call?(capability, args), do: effect_module!(capability).effect_call?(args)
 
-  # A sign-in only refuses: it never parks, and an admitted one asks the owner
-  # from its own call. Who is refused is `sign_in_refusal/1`'s answer.
+  # A sign-in runs or is refused and never parks: an admitted one asks the
+  # owner from its own call, or no one when its job's row is their consent
+  # (`job_sign_in?/1`). Who is refused is `sign_in_refusal/1`'s answer.
   defp sign_in_decision(context) do
     case sign_in_refusal(context) do
       nil ->
@@ -753,21 +954,41 @@ defmodule FermixCore.Capabilities.AccessGate do
     end
   end
 
-  # In order: no owner is in a worker's, a cue run's or a scheduled run's loop
-  # (a job row naming `browser` is never read), only the owner's attended turn
-  # may sign in, and other people post in a shared Buzz channel. A voice turn is
-  # a live call's (`voice_call_id`) or one its origin marks as voice.
+  # In order: no owner is in a worker's or a cue run's loop, a scheduled run
+  # signs in on its job's row alone, only the owner's attended turn may sign in
+  # otherwise, and other people post in a shared Buzz channel. A voice turn is a
+  # live call's (`voice_call_id`) or one its origin marks as voice.
   defp sign_in_refusal(context) do
     cond do
       Access.worker?(context) -> :worker
       cue_run?(context) -> :cue_run
-      Authorization.scheduled?(context) -> :scheduled
+      Authorization.scheduled?(context) -> scheduled_sign_in_refusal(context)
       not Access.attended_operator_turn?(context) -> :unattended
       shared_channel?(context) -> :shared_channel
       voice_turn?(context) -> :voice
       true -> nil
     end
   end
+
+  # Rule 3 for a sign-in: an operator scheduled run whose job row names
+  # `browser` signs in, the owner's consent given when they set the job up. A
+  # guest's job never does, and its row is not read.
+  defp scheduled_sign_in_refusal(context) do
+    if scheduled_operator?(context) and scheduled_decision(Browser.name(), context) == :dispatch,
+      do: nil,
+      else: :scheduled
+  end
+
+  @doc """
+  Whether the sign-in in `context` is a scheduled run's that `admit/3` let
+  through on its job's row: the owner's consent given when they set the job
+  up, so the call asks no one (`Browser.SignIn`). Read from the stamp
+  `admit/3` puts on the context of a decided call it dispatches, so a call
+  that did not come through the gate is never one.
+  """
+  @spec job_sign_in?(map()) :: boolean()
+  def job_sign_in?(context) when is_map(context),
+    do: Map.get(context, :access_gate) == @scheduled_label and Authorization.scheduled?(context)
 
   @doc """
   Whether `context` is a voice turn: a live call's own (`voice_call_id`), or
@@ -983,7 +1204,7 @@ defmodule FermixCore.Capabilities.AccessGate do
   defp apply_decision({:refuse, reason}, call), do: refuse(call, reason)
 
   defp dispatch_label(context),
-    do: if(Authorization.scheduled?(context), do: "scheduled", else: "direct")
+    do: if(Authorization.scheduled?(context), do: @scheduled_label, else: "direct")
 
   defp admit_confirmed(%{capability: capability, args: args, context: context} = call, digest) do
     if digest == digest(capability.name, args) do
@@ -1230,9 +1451,9 @@ defmodule FermixCore.Capabilities.AccessGate do
     end
   end
 
-  defp park_in_call(context) do
+  defp park_in_call(context, always) do
     case Pending.park_in_call(
-           %{session_id: Map.get(context, :session_id)},
+           %{session_id: Map.get(context, :session_id), always: always},
            self(),
            pending(context)
          ) do
@@ -1247,11 +1468,11 @@ defmodule FermixCore.Capabilities.AccessGate do
 
   # A fresh id has no live token, so the channel store answers `:new`; anything
   # else, or an inbox that cannot be reached, ends the ask before it waits.
-  defp deliver_in_call(:this_chat, id, prompt, context) do
+  defp deliver_in_call(:this_chat, id, prompt, context, always) do
     case context.approval_fn.(%{access_sensitive: id}) do
       {:ok, token, :new} ->
-        text = prompt <> "\n\n" <> approval_line(token, context, :in_call)
-        context.reply_fn.({:approval_prompt, text, token})
+        text = prompt <> "\n\n" <> approval_line(token, context, :in_call, always: always)
+        context.reply_fn.(in_call_prompt(text, token, always))
         :ok
 
       {:ok, _token, :existing} ->
@@ -1259,13 +1480,26 @@ defmodule FermixCore.Capabilities.AccessGate do
     end
   end
 
-  defp deliver_in_call(:owner_inbox, id, prompt, context) do
-    case context.owner_inbox_approval_fn.(%{access_sensitive: id, prompt: prompt, in_call: true}) do
+  defp deliver_in_call(:owner_inbox, id, prompt, context, always) do
+    case context.owner_inbox_approval_fn.(in_call_request(id, prompt, always)) do
       {:ok, _token, :new} -> :ok
       {:ok, _token, :existing} -> not_delivered(id, context, :existing_token)
       {:error, reason} -> not_delivered(id, context, reason)
     end
   end
+
+  defp in_call_request(id, prompt, false),
+    do: %{access_sensitive: id, prompt: prompt, in_call: true}
+
+  defp in_call_request(id, prompt, true),
+    do: %{access_sensitive: id, prompt: prompt, in_call: true, always: true}
+
+  # A question that offers Always allow goes as a spec whose `actions` a chat
+  # with buttons draws; every other as the two-button prompt.
+  defp in_call_prompt(text, token, false), do: {:approval_prompt, text, token}
+
+  defp in_call_prompt(text, token, true),
+    do: {:approval_prompt, %{kind: :sandbox, text: text, token: token, actions: always_actions()}}
 
   defp not_delivered(id, context, reason) do
     Logger.warning("access_gate: intent #{id} not delivered: #{inspect(reason)}")
@@ -1326,6 +1560,11 @@ defmodule FermixCore.Capabilities.AccessGate do
   defp answered(id, :denied) do
     Logger.info("access_gate: intent #{id} denied by the owner")
     {:error, :denied}
+  end
+
+  defp answered(id, :always) do
+    Logger.info("access_gate: intent #{id} always allowed by the owner")
+    {:ok, :always}
   end
 
   defp unanswered(id, context, timeout_ms) do
@@ -1440,14 +1679,26 @@ defmodule FermixCore.Capabilities.AccessGate do
     |> bounded(@max_outcome_chars)
   end
 
-  defp blocked_job_tool?(registry, name, context) when is_binary(name) do
+  defp blocked_job_tool?(registry, name, context, job_trust) when is_binary(name) do
     case CapabilityRegistry.find(registry, name) do
-      {:ok, %Capability{} = capability} -> held_for_job?(capability, context)
-      :error -> false
+      {:ok, %Capability{metadata: %{tool_module: Browser}}} ->
+        job_trust == :operator and not sign_in_job_turn?(context)
+
+      {:ok, %Capability{} = capability} ->
+        held_for_job?(capability, context)
+
+      :error ->
+        false
     end
   end
 
-  defp blocked_job_tool?(_registry, _name, _context), do: false
+  defp blocked_job_tool?(_registry, _name, _context, _job_trust), do: false
+
+  # Whether this turn may set up, change or start a job of the owner's that
+  # names `browser`, which signs in unasked: one that could sign in itself
+  # (`sign_in_refusal/1`). A voice turn is one: the question it cannot ask
+  # aloud is one a job never asks.
+  defp sign_in_job_turn?(context), do: sign_in_refusal(context) in [nil, :voice]
 
   # Whether this turn could not run `capability` itself, so a job naming it may
   # not be set up from here either. No call's arguments: a job's run is never
@@ -1836,9 +2087,9 @@ defmodule FermixCore.Capabilities.AccessGate do
 
   defp refusal_text(:sign_in, :sign_in_not_allowed, _call) do
     "Not signed in: Fermix signs in to a website only when the owner asks in their own " <>
-      "chat or the Fermix app, never from a delegated worker, a cue, a scheduled job or a " <>
-      "shared channel. Ask the owner to request the sign-in from their own chat or the " <>
-      "Fermix app. (sign_in_not_allowed)"
+      "chat or the Fermix app, or in a scheduled job of theirs whose allowed tools name " <>
+      "browser, never from a delegated worker, a cue or a shared channel. Ask the owner to " <>
+      "request the sign-in from their own chat or the Fermix app. (sign_in_not_allowed)"
   end
 
   defp refusal_text(:sign_in, :sign_in_not_on_voice, _call) do
@@ -1953,6 +2204,38 @@ defmodule FermixCore.Capabilities.AccessGate do
     "#{tool} was not sent: it needs the owner's confirmation and Fermix has no private chat " <>
       "to ask them on. Ask from the Fermix app, your own chat, or by voice."
   end
+
+  defp job_refusal(registry, name) do
+    case CapabilityRegistry.find(registry, name) do
+      {:ok, %Capability{metadata: %{tool_module: Browser}}} -> sign_in_job_refusal()
+      _command -> job_refusal(name)
+    end
+  end
+
+  defp sign_in_job_refusal do
+    "A scheduled job that names browser signs in to websites with the logins you saved, so " <>
+      "it can be set up, changed or run now only when you ask directly, from your own " <>
+      "chat, app or voice. Ask again directly. A job that does not use the browser can be " <>
+      "given allowed tools that leave it out."
+  end
+
+  defp sign_in_job_denied_text(change) do
+    "The owner said no, so the job was not #{undone(change)}. Do not ask again; tell the " <>
+      "owner it was not done."
+  end
+
+  defp sign_in_job_unanswered_text(change) do
+    "The owner did not answer within #{div(Timeouts.sign_in_approval(), 1_000)} seconds, so " <>
+      "the job was not #{undone(change)}. Tell the owner, and ask again once they are back."
+  end
+
+  defp sign_in_job_not_delivered_text(change) do
+    "Fermix could not ask the owner about this job here, so it was not #{undone(change)}. " <>
+      "Ask the owner to make the request from their own chat or the Fermix app."
+  end
+
+  defp undone(:set_up), do: "set up"
+  defp undone(:changed), do: "changed"
 
   defp job_refusal(tool) do
     "A scheduled job that may run #{tool} can be set up, changed or run now only when you " <>

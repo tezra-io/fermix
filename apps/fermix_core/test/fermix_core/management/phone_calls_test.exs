@@ -103,8 +103,26 @@ defmodule FermixCore.Management.PhoneCallsTest do
     end
   end
 
+  # A call manager that stops under any request, its reason a crash whose
+  # frame holds a call's number. A stop for shutdown leaves no crash report of
+  # its own, so the only line that can print the reason is the caller's.
+  defmodule StoppingManager do
+    use GenServer
+
+    def start_link(name), do: GenServer.start_link(__MODULE__, nil, name: name)
+
+    @impl true
+    def init(nil), do: {:ok, nil}
+
+    @impl true
+    def handle_call(_request, _from, state) do
+      frame = {Manager, :cancel_row, [%{destination: "+12125550101"}], [line: 1]}
+      {:stop, {:shutdown, {:function_clause, [frame]}}, state}
+    end
+  end
+
   setup do
-    Process.register(self(), @sink)
+    FermixTestSupport.NamedTest.register!(@sink)
     envs = for app <- @apps, do: {app, Application.get_all_env(app)}
     fermix_home = System.get_env("FERMIX_HOME")
     home = SafeRm.make_tmp_dir!("management_phone_calls")
@@ -632,6 +650,25 @@ defmodule FermixCore.Management.PhoneCallsTest do
       assert {:ok, [%{id: ^unresolved}]} = Ledger.unresolved(@t0, server: ctx.repo)
     end
 
+    test "a call manager that exits under the stop is said, and logged by its codes", ctx do
+      seed!(ctx, phone_calls: phone(true))
+      id = seed_call!(ctx, "main-stop-5", [:claim])
+      name = :"management_phone_stopping_#{ctx.unique}"
+      start_supervised!(Supervisor.child_spec({StoppingManager, name}, restart: :temporary))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, :unavailable, %{"sentence" => sentence}} =
+                   route(ctx, "phone_calls.stop", %{"call_id" => id}, %{name: name})
+
+          assert sentence =~ "could not reach the part of it that places calls"
+        end)
+
+      assert log =~ "the call manager exited: {{:shutdown, {:function_clause, [{"
+      assert log =~ ":cancel_row, 1,"
+      refute log =~ "5550101"
+    end
+
     test "a call in progress with no call manager running says so", ctx do
       seed!(ctx, phone_calls: phone(true))
       id = seed_call!(ctx, "main-stop-4", [:claim])
@@ -639,7 +676,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
       assert {:error, :unavailable, %{"sentence" => sentence}} =
                route(ctx, "phone_calls.stop", %{"call_id" => id})
 
-      assert sentence == "Phone calls are not running here, so no call is in progress to stop."
+      assert sentence == "Phone calls are not running here, so Fermix could not stop the call."
     end
   end
 
@@ -813,51 +850,6 @@ defmodule FermixCore.Management.PhoneCallsTest do
       %{properties: %{action: %{enum: actions}}} = PhoneCallTool.parameters()
 
       assert actions == ~w(start status cancel)
-    end
-  end
-
-  # A process that is not the home's running engine (a setup page served
-  # from another tree, a command that booted one) owns no worker of the
-  # daemon's: it says the call is the running Fermix's, and changes nothing.
-  describe "a call the running engine owns" do
-    # As `FermixCore.Application.phone_calls_opts/2` starts one outside the
-    # daemon: no boot reconciliation, no timers.
-    @not_the_daemon [daemon: false, reconcile: false]
-
-    test "is stopped and confirmed there, in the stop's own sentences", ctx do
-      seed!(ctx, phone_calls: phone(true))
-      live = seed_call!(ctx, "main-elsewhere-1", [:claim, :session])
-      manager = start_manager(ctx, @not_the_daemon)
-
-      assert {:error, :unavailable, %{"capability" => "phone_calls", "sentence" => stop}} =
-               route(ctx, "phone_calls.stop", %{"call_id" => live}, manager)
-
-      assert stop == "That call belongs to the Fermix that is running, so it is stopped there."
-      assert stop == Report.owned_elsewhere(:stop)
-      assert is_nil(row!(ctx, live).cancel_requested_at)
-
-      step!(ctx, live, {:end, "closure_unconfirmed"})
-
-      assert {:error, :unavailable, %{"sentence" => confirm}} =
-               route(ctx, "phone_calls.recovery.confirm", %{"call_id" => live}, manager)
-
-      assert confirm ==
-               "That call belongs to the Fermix that is running, so its end is confirmed there."
-
-      assert is_nil(row!(ctx, live).slot_released_at)
-    end
-
-    test "the off switch says the running engine still has the call", ctx do
-      seed_ready!(ctx)
-      seed_call!(ctx, "main-elsewhere-2", [:claim, :session])
-      manager = start_manager(ctx, @not_the_daemon)
-
-      assert {:ok, result} = apply_phone(ctx, %{"phone_calls_enabled" => false}, manager)
-
-      assert result["side_effects"] == [
-               "The Fermix that is running still has 1 call, and applies the switch when it " <>
-                 "reads the setting."
-             ]
     end
   end
 

@@ -12,6 +12,9 @@ defmodule FermixChannels.BrowserHost.SignInEndToEndTest do
   answer, or when the turn is stopped, and a later tool call of the same step
   runs only after the answer.
 
+  A scheduled run has no one to ask: it types the login when its job's row
+  names `browser`, and nothing when it does not.
+
   Sync: it drives the browser tree's own availability process and profile
   registry, the gate's own store of waiting calls and the channel's token
   store, as the owner's commands find them.
@@ -96,6 +99,16 @@ defmodule FermixChannels.BrowserHost.SignInEndToEndTest do
         model: "scripted"
       }
     end
+  end
+
+  # The rows of the jobs a scheduled run below is a run of: one the owner set
+  # up naming `browser`, and one with no list of its own.
+  defmodule BrowserJob do
+    def get_job("job_e2e", _opts), do: {:ok, %{allowed_tools: ["web_search", "browser"]}}
+  end
+
+  defmodule OpenJob do
+    def get_job("job_e2e", _opts), do: {:ok, %{allowed_tools: []}}
   end
 
   # Stands in for `computer_use`, a later call in the same step: when it runs,
@@ -316,12 +329,205 @@ defmodule FermixChannels.BrowserHost.SignInEndToEndTest do
     assert request_types(connection) == ["tab.open", "page.login_for"]
   end
 
+  # ── a job's run ──────────────────────────────────────────────────────────
+
+  test "a scheduled run whose job names browser types the saved login, and no one is asked",
+       ctx do
+    connection = attach_app(ctx)
+    :ok = register(ctx, connection)
+    session = session()
+    TelemetryCapture.attach([[:fermix, :tool, :exec]], session_id: session)
+
+    run = start_run(ctx, session, BrowserJob, [[open()], [{"browser", @sign_in}]])
+
+    assert {{:ok, %{response: "Done."}}, results} = Task.await(run)
+    refute_received {:asked, _waiter, _request}
+    refute_received {:prompt, _part}
+
+    assert request_types(connection) == ["tab.open", "page.login_for", "page.sign_in"]
+
+    signed = results |> Enum.at(1) |> Map.fetch!(:output)
+    assert signed =~ ~s("filled":["username","password"])
+    assert signed =~ ~s("site":"example.com")
+
+    # The call's one event says whose consent let it through.
+    sign_ins = for {:telemetry, _, _, %{tool: "browser", kind: "sign_in"} = m} <- drain(), do: m
+    assert [%{success: true, access_gate: "scheduled", site: "example.com"}] = sign_ins
+  end
+
+  test "a scheduled run with no saved login for the page says where the owner adds one", ctx do
+    connection = attach_app(ctx, no_login: true)
+    :ok = register(ctx, connection)
+    run = start_run(ctx, session(), BrowserJob, [[open()], [{"browser", @sign_in}]])
+
+    assert {{:ok, _result}, results} = Task.await(run)
+    output = results |> Enum.at(1) |> Map.fetch!(:output)
+    assert output =~ "sign_in_no_login"
+    assert output =~ "Settings > Browser > Website logins"
+    assert request_types(connection) == ["tab.open", "page.login_for"]
+  end
+
+  test "a scheduled run whose job names no browser is refused before the app is asked", ctx do
+    connection = attach_app(ctx)
+    :ok = register(ctx, connection)
+    run = start_run(ctx, session(), OpenJob, [[open()], [{"browser", @sign_in}]])
+
+    assert {{:ok, _result}, results} = Task.await(run)
+    refute_received {:asked, _waiter, _request}
+    output = results |> Enum.at(1) |> Map.fetch!(:output)
+    assert output =~ "(sign_in_not_allowed)"
+    assert output =~ "a scheduled job of theirs whose allowed tools name browser"
+    assert request_types(connection) == ["tab.open"]
+  end
+
+  # ── a job set up after a page ────────────────────────────────────────────
+
+  # The owner's decision: a turn that read outside content and then sets up a
+  # job that signs in asks the owner once, with Always allow as a third
+  # answer, which turns the question off for every job after it. The setting
+  # is read from what runs, as the owner's own settings are; the turn's
+  # Always allow applies it there (the write to the home's file is
+  # `SignInConfirmTest`'s).
+  test "after a page, the owner's /always sets the job up and the next one is not asked", ctx do
+    previous_jobs = Application.get_env(:fermix_core, :jobs, [])
+    Application.put_env(:fermix_core, :jobs, Keyword.delete(previous_jobs, :confirm_sign_in_jobs))
+    on_exit(fn -> Application.put_env(:fermix_core, :jobs, previous_jobs) end)
+
+    repo = start_jobs_repo()
+    :ok = register_job_tools(ctx)
+
+    turn =
+      start_job_turn(ctx, repo, [
+        [{"read_page", %{}}],
+        [{"schedule_job", browser_job("Order check")}],
+        [{"schedule_job", browser_job("Order check, weekly")}]
+      ])
+
+    assert_receive {:asked, _waiter, %{access_sensitive: _id}}
+    assert_receive {:prompt, {:approval_prompt, %{text: text, token: token, actions: actions}}}
+
+    assert text =~
+             ~s(Let the new job "Order check" sign in to websites with your saved logins on its own?)
+
+    assert text =~ "`/always #{token}` approves and stops this question."
+    assert actions.always_allow == "Always allow"
+
+    assert :ok = chat("/always #{token}")
+    assert_receive {:chat_reply, "Approved. Fermix will not ask this again."}
+
+    assert {{:ok, %{response: "Done."}}, results} = Task.await(turn, 10_000)
+    refute_received {:asked, _waiter, _request}
+
+    assert [_read, first, second] = Enum.map(results, &Map.fetch!(&1, :output))
+    assert Jason.decode!(first)["name"] == "Order check"
+    assert Jason.decode!(second)["name"] == "Order check, weekly"
+
+    assert {:ok, jobs} = FermixCore.Jobs.Registry.list_jobs(repo: repo)
+    assert jobs |> Enum.map(& &1.name) |> Enum.sort() == ["Order check", "Order check, weekly"]
+    assert Enum.all?(jobs, &(&1.allowed_tools == ["browser"]))
+  end
+
+  # Stands in for a tool that reads a page someone else wrote.
+  def read_page(_args, _context),
+    do: {:ok, %{success: true, output: "A page someone else wrote.", error: nil}}
+
+  defp register_job_tools(ctx) do
+    read_page =
+      Capability.new(%{
+        name: "read_page",
+        description: "Read a page.",
+        parameters: %{"type" => "object"},
+        kind: :builtin,
+        executor: {__MODULE__, :read_page, []},
+        policy_class: :network
+      })
+
+    for tool <- [FermixCore.Tools.Browser, FermixCore.Tools.ScheduleJob] do
+      :ok = CapabilityRegistry.register(ctx.registry, BuiltinCapability.from_tool_module(tool))
+    end
+
+    CapabilityRegistry.register(ctx.registry, read_page)
+  end
+
+  defp browser_job(name) do
+    %{
+      "name" => name,
+      "schedule" => "every 15 minutes",
+      "task" => "Read the newest order on the account page.",
+      "allowed_tools" => ["browser"]
+    }
+  end
+
+  defp start_jobs_repo do
+    unique = System.unique_integer([:positive])
+    db_path = Path.join(System.tmp_dir!(), "fermix-sign-in-job-#{unique}.db")
+    repo = :"sign_in_job_repo_#{unique}"
+    start_supervised!({FermixCore.Memory.Repo, name: repo, enabled: true, database_path: db_path})
+
+    on_exit(fn ->
+      Enum.each([db_path, "#{db_path}-wal", "#{db_path}-shm"], &FermixTestSupport.SafeRm.rm/1)
+    end)
+
+    repo
+  end
+
+  # The owner's chat turn of `start_turn/3`, with the jobs store it sets jobs
+  # up in, and an Always allow that applies the setting to what runs.
+  defp start_job_turn(ctx, repo, steps) do
+    stop_asking = fn ->
+      jobs = Application.get_env(:fermix_core, :jobs, [])
+      Application.put_env(:fermix_core, :jobs, Keyword.put(jobs, :confirm_sign_in_jobs, false))
+    end
+
+    start_turn(ctx, session(), steps, %{
+      memory_repo: repo,
+      memory_agent_id: "main",
+      stop_sign_in_confirm_fn: stop_asking
+    })
+  end
+
+  # A run of the owner's job `job_e2e`, in its own process as the runner runs
+  # one: no chat, no approval closure, and its job's row behind `jobs`.
+  defp start_run(ctx, session, jobs, steps) do
+    conversation = {:scheduled_job, "job_e2e", "run_#{System.unique_integer([:positive])}"}
+    {:ok, scope} = Scope.owner_key(%{source_trust: :operator, conversation_key: conversation})
+    pane = Scope.pane_key(scope, conversation)
+    on_exit(fn -> ProfileManager.stop_owner(pane) end)
+
+    context = %{
+      agent_name: "scheduled:job_e2e",
+      session_id: session,
+      source_trust: :operator,
+      conversation_key: conversation,
+      job_id: "job_e2e",
+      trigger: "schedule",
+      jobs_registry: jobs,
+      capability_registry: ctx.registry
+    }
+
+    Task.Supervisor.async_nolink(ctx.turns, fn ->
+      Process.put(:script, steps ++ [:done])
+
+      result =
+        AgentLoop.run(
+          messages: [%{role: "user", content: "Check the account page."}],
+          adapter: ScriptedAdapter,
+          adapter_opts: [model: "scripted"],
+          capability_registry: ctx.registry,
+          trust: :operator,
+          context: context
+        )
+
+      {result, Process.get(:tool_results, [])}
+    end)
+  end
+
   # ── the turn ─────────────────────────────────────────────────────────────
 
   # The owner's own chat turn, in its own process as the queue runs one: the
   # approval closure is the gateway's, and it reports the waiting call and its
   # record; the reply closure reports what the owner is shown.
-  defp start_turn(ctx, session, steps) do
+  defp start_turn(ctx, session, steps, extra \\ %{}) do
     test = self()
 
     origin = %{
@@ -332,20 +538,24 @@ defmodule FermixChannels.BrowserHost.SignInEndToEndTest do
       resume: nil
     }
 
-    context = %{
-      agent_name: "main",
-      session_id: session,
-      source_trust: :operator,
-      computer_use_origin: :interactive,
-      conversation_key: ctx.conversation,
-      chat_type: "private",
-      capability_registry: ctx.registry,
-      reply_fn: fn part -> send(test, {:prompt, part}) end,
-      approval_fn: fn request ->
-        send(test, {:asked, self(), request})
-        SandboxCommand.store_pending_grant(request, origin)
-      end
-    }
+    context =
+      Map.merge(
+        %{
+          agent_name: "main",
+          session_id: session,
+          source_trust: :operator,
+          computer_use_origin: :interactive,
+          conversation_key: ctx.conversation,
+          chat_type: "private",
+          capability_registry: ctx.registry,
+          reply_fn: fn part -> send(test, {:prompt, part}) end,
+          approval_fn: fn request ->
+            send(test, {:asked, self(), request})
+            SandboxCommand.store_pending_grant(request, origin)
+          end
+        },
+        extra
+      )
 
     Task.Supervisor.async_nolink(ctx.turns, fn ->
       Process.put(:script, steps ++ [:done])

@@ -107,8 +107,8 @@ redacting logger, attaches telemetry, and starts the core tree under
    `RestartState`, `Sandbox.EnvHealth`)
 8. `AgentSupervisor` and `MainAgent`
 9. the job, meeting, and temporal schedulers with their delivery supervisors,
-   `OpenLoops.Scheduler` and `OpenLoops.CheckInSupervisor` (outside
-   `mix test`, on a primary with open loops and memory on),
+   `OpenLoops.Scheduler` and `OpenLoops.CheckInSupervisor` (on a primary
+   with open loops and memory on),
    `Harness.Supervisor`, and `PhoneCalls.Supervisor` (always, primary-only)
 10. children gated by config, platform or role: the daemon socket
     (`Fermix.CLI.Daemon` and the management workers), the native host,
@@ -121,6 +121,13 @@ redacting logger, attaches telemetry, and starts the core tree under
     `Home.Snapshot.Scheduler`
 12. `Cues.Supervisor`, last, only with cues enabled (see `FermixCore.Cues`
     below)
+
+Items 9 to 12 are the daemon's own: they settle at their start the rows no
+worker of their VM holds, tick, claim work or serve, which only the home's one
+engine may do. So a boot that is not a daemon's, and holds no lock (`fermix
+memory`, a supervised `fermix setup`, `iex -S mix`, `mix run`, `mix test`),
+stops after `MainAgent` (`FermixCore.Application.supervision_children/3`),
+whether or not a daemon serves the home beside it.
 
 Architecture Invariant: core is the only place where agent runtime state, memory
 state, prompt composition, capability state, and provider calls meet. Channels
@@ -1138,8 +1145,8 @@ model run that may call exactly `memory_recall`, `open_loop_list` and
 `open_loop_respond`, whose one decision (speak, silent, later, close) only code
 carries out, sending at most one message. `OpenLoops.Reactions` records what
 the owner said next, read back as their own words. The two processes start
-in every boot of the tree outside `mix test`, on a primary with open loops and
-memory on, read once at boot.
+in the home's daemon, on a primary with open loops and memory on, read once at
+boot.
 
 Architecture Invariant: a check-in's model causes only the decisions in
 `open_loop_respond`'s list, and it can never note or settle a loop; the
@@ -1673,11 +1680,11 @@ Where a build's calls go is decided once, at the composition root
 (`FermixCore.Application.phone_call_transport_opts/2`, handed to every worker and
 to the Manager's cleanup): the vendor in a release, a development build's eval
 fixture origin when it is set and honoured, and a refusal of every call in a
-test build. The transport reads no environment. Boot reconciliation, pruning
-and the delivery ticks run only in the home's daemon process, and a Manager in
-any other process (a command that booted the tree) stops only the calls it
-tracks itself and releases no slot, answering `:owned_by_running_engine` for
-the daemon's.
+test build. The transport reads no environment. The subtree runs only in the
+home's daemon (`Application.daemon_children/2`), so boot reconciliation,
+pruning and the delivery ticks run there and nowhere else; where no Manager
+runs, `Management.PhoneCalls` answers a stop or a confirmation `unavailable`
+with its own sentence and changes nothing.
 
 Architecture Invariant: a mandate dials at most once. The row is written before
 any network I/O, the create is `Net.HttpClient.request_once/3` and is never

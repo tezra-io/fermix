@@ -36,6 +36,7 @@ defmodule FermixChannels.Companion.TurnsTest do
   alias FermixCore.Companion.Timeline
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
+  alias FermixCore.PhoneCalls.Continuation, as: PhoneCallContinuation
   alias FermixCore.Realtime.CallRegistry
   alias FermixCore.Realtime.DeviceIdentity
   alias FermixCore.ReplyBlocks
@@ -822,7 +823,7 @@ defmodule FermixChannels.Companion.TurnsTest do
 
   describe "a command that replies after ingest returns (R2-1)" do
     setup do
-      Process.register(self(), :companion_turns_test)
+      FermixTestSupport.NamedTest.register!(:companion_turns_test)
       work = start_supervised!({Task.Supervisor, []}, id: :background_work)
       start_supervised!({WorkRegistry, name: @work_registry, work_supervisor: work})
       :ok
@@ -1099,7 +1100,7 @@ defmodule FermixChannels.Companion.TurnsTest do
   # again (R3-4).
   describe "an inline settlement that fails" do
     setup do
-      Process.register(self(), :companion_turns_test)
+      FermixTestSupport.NamedTest.register!(:companion_turns_test)
       :ok
     end
 
@@ -1835,20 +1836,11 @@ defmodule FermixChannels.Companion.TurnsTest do
 
   defp request(id), do: RepoTimeline.get_client_request("main", id, [])
 
-  # A finished phone call's notice for the Mac chat, as core hands it over.
+  # A finished phone call's notice for the Mac chat, as core builds it.
   defp report_notice do
-    %{
-      platform: "companion",
-      destination: "main",
-      thread: nil,
-      client_origin: nil,
-      content: "[phone call pc_1 finished]\nanswered",
-      metadata: %{
-        harness_continuation: true,
-        harness_continuation_depth: 1,
-        phone_call_result: "pc_1"
-      }
-    }
+    row = %{id: "pc_1", status: "ended", platform: "companion", destination: "main", thread: nil}
+    {:ok, notice} = PhoneCallContinuation.notice(row)
+    notice
   end
 
   # A finished coding run's notice for the Mac chat.

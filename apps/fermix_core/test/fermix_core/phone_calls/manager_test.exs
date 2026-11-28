@@ -63,6 +63,16 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
     def cancel(_pid, _why), do: :ok
   end
 
+  # A worker whose start crashes as a function clause does: the top frame
+  # carries its argument, here the number the brief dials.
+  defmodule CrashingStart do
+    def start_link(args),
+      do: {:error, {:function_clause, [{__MODULE__, :init, [args.brief.destination], [line: 1]}]}}
+
+    def prompt_version, do: "phone-test-1"
+    def cancel(_pid, _why), do: :ok
+  end
+
   # A store that answers the ledger's requests with `{:error, :busy}` while
   # its script says so, then as an empty store would: the Repo's own reply
   # shapes, for the requests the Manager's boot and prune make.
@@ -152,7 +162,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
   end
 
   setup do
-    Process.register(self(), @sink)
+    FermixTestSupport.NamedTest.register!(@sink)
     unique = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-phone-manager-#{unique}.db")
     repo = :"phone_manager_repo_#{unique}"
@@ -767,35 +777,6 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
     end
   end
 
-  describe "a Manager that is not the home's running engine" do
-    # The daemon's own call: a row this Manager tracks no worker for.
-    test "settles nothing it does not track: a stop, the off switch, the owner's word", ctx do
-      claim = fn id -> {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo) end
-
-      session = fn id ->
-        {:ok, _row} = Ledger.record_session(id, "sess_daemon_1", @t0, server: ctx.repo)
-      end
-
-      live = seed!(ctx, "req-daemon-1", [claim, session])
-      manager = start_manager(ctx, daemon: false, reconcile: false)
-
-      assert {:error, :owned_by_running_engine} =
-               Manager.cancel(live, "default", manager.manager)
-
-      assert %{cancelled: 0, stopping: 0, running_engine: 1} = Manager.disable(manager.manager)
-      assert row!(ctx, live).status == "connecting"
-      refute_received {:hangup, _session}
-
-      {:ok, _row} =
-        Ledger.terminalize(live, "closure_unconfirmed", %{ended_at: @t0}, server: ctx.repo)
-
-      assert {:error, :owned_by_running_engine} =
-               Manager.confirm_ended(live, "default", @t0, manager.manager)
-
-      assert is_nil(row!(ctx, live).slot_released_at)
-    end
-  end
-
   describe "whether a call holds the slot" do
     # The fact is the ledger's own answer every time, never the row in hand: a
     # late terminal write for one call cannot free the slot another holds.
@@ -957,6 +938,154 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
       refute Ledger.holds_slot?(row, @t0)
       refute Manager.slot_held?(@t0, manager.manager)
     end
+  end
+
+  # The general log keeps codes, never a call's words (the rule at the
+  # Manager's `log_call_end/1`): a worker's exit by its shape, every frame by
+  # arity, and a refused hang-up by its kind and HTTP status. The row keeps
+  # the vendor's words.
+  describe "the general log" do
+    @dialed "5550101"
+
+    test "a worker lost to a crash is logged by its shape, never its frames' arguments", ctx do
+      manager = start_manager(ctx)
+      call = start_call!(manager)
+      frame = {FakeCall, :handle_info, [{:dial, "+12125550101"}, %{}], [file: ~c"x.ex", line: 7]}
+
+      log =
+        capture_log(fn ->
+          assert {:monitored_by, monitors} = Process.info(call.pid, :monitored_by)
+          assert manager.pid in monitors
+          Process.exit(call.pid, {:function_clause, [frame]})
+          assert_receive {:telemetry, [:fermix, :phone_call, :run_error], _measurements, _meta}
+        end)
+
+      assert log =~ "worker ended without its report: {:function_clause, [{"
+      assert log =~ ":handle_info, 2,"
+      refute log =~ @dialed
+    end
+
+    test "a worker whose start crashed is logged by its shape", ctx do
+      manager = start_manager(ctx, call_module: CrashingStart)
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:call_start_failed, _reason}} =
+                   Manager.start_call(request(), manager.manager)
+        end)
+
+      assert log =~ "worker did not start: {:function_clause, [{"
+      assert log =~ ":init, 1,"
+      refute log =~ @dialed
+    end
+
+    test "a refused hang-up is logged by its kind and status; the row keeps the words", ctx do
+      vendor = %{message: "Number +1 212 555 0101 is not on this call", code: nil, type: nil}
+      {call, log} = failed_hangup!(ctx, {:rejected, 422, vendor}, "sess_refused_1")
+
+      assert log =~ "hang-up request failed: rejected, HTTP 422"
+      refute log =~ "555 0101"
+      assert row!(ctx, call.id).cleanup_error =~ "Number +1 212 555 0101 is not on this call"
+    end
+
+    test "a hang-up answered with a status it does not expect is logged with that status", ctx do
+      {_call, log} = failed_hangup!(ctx, {:unknown, {:unexpected_status, 302}}, "sess_moved_1")
+
+      assert log =~ "hang-up request failed: unknown, HTTP 302"
+    end
+
+    test "an end report the ledger refuses is logged by its codes, never the refused value",
+         ctx do
+      manager = start_manager(ctx)
+      call = start_call!(manager)
+      facts = "agreed with Calloway Bistro, call back on +1 212 555 0101"
+      report = %{status: "ended", outcome: "unknown", outcome_facts: facts}
+
+      log =
+        capture_log(fn ->
+          :ok = in_worker(call, &Manager.report_end(&1.manager, &1.call_id, report))
+          assert_receive {:telemetry, [:fermix, :phone_call, _closer], _measurements, _meta}
+        end)
+
+      assert log =~ "end report refused ({:invalid, :outcome_facts, :redacted})"
+      refute log =~ "Calloway"
+      refute log =~ "555 0101"
+    end
+
+    # The engine's stop drains through this seam, which the test points at a
+    # Manager that dies on the drain with a crash's frames in its reason.
+    test "a stop's drain the Manager died on is logged by the exit's codes", ctx do
+      reason = {:function_clause, [{Manager, :begin_drain, [%{destination: "+12125550101"}], []}]}
+      name = :"phone_stop_manager_#{ctx.unique}"
+      pid = spawn(fn -> receive do: ({:phone_call_drain, _from, _ref} -> exit(reason)) end)
+      Process.register(pid, name)
+      previous = Application.fetch_env(:fermix_core, :phone_calls_stop_manager)
+      Application.put_env(:fermix_core, :phone_calls_stop_manager, name)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:fermix_core, :phone_calls_stop_manager, value)
+          :error -> Application.delete_env(:fermix_core, :phone_calls_stop_manager)
+        end
+      end)
+
+      log = capture_log(fn -> assert {:no_answer, _reason} = Manager.drain_for_stop() end)
+
+      assert log =~ "phone calls not drained ({:no_answer, {:function_clause, [{"
+      assert log =~ ":begin_drain, 1,"
+      refute log =~ @dialed
+    end
+
+    # A crash report prints the message being handled and the reason: here a
+    # start's request, which carries the brief, and an exception whose message
+    # quotes a value of it. (A crash's frames, which OTP reports past
+    # `format_status/1`, carry arities here: the exception was raised.)
+    test "a crash report of the Manager prints none of a call's words", ctx do
+      manager = start_manager(ctx)
+      brief = %{brief!() | tool_grants: [%{"note" => "Calloway Bistro, +1 212 555 0101"}]}
+      request = request(%{brief: brief, brief_hash: Brief.hash(brief)})
+
+      log =
+        capture_log(fn ->
+          assert {{%ArgumentError{}, _stack}, _call} =
+                   catch_exit(Manager.start_call(request, manager.manager))
+        end)
+
+      assert log =~ "terminating"
+      assert log =~ "{:start_call, :redacted}"
+      refute log =~ @dialed
+      refute log =~ "555 0101"
+      refute log =~ "Calloway"
+    end
+  end
+
+  # A cleanup hang-up for a lost worker's known session that fails with
+  # `result`, and the log of the Manager handling its answer.
+  defp failed_hangup!(ctx, result, session) do
+    test = self()
+
+    manager =
+      start_manager(ctx,
+        hangup: fn session_id ->
+          send(test, {:hangup, session_id, self()})
+          {:error, result}
+        end
+      )
+
+    call = start_call!(manager)
+    {:ok, _row} = session!(call, session)
+
+    log =
+      capture_log(fn ->
+        assert kill!(call, manager).status == "closure_unconfirmed"
+        assert_receive {:hangup, ^session, task}
+        # The task hands the Manager its answer before it exits.
+        ref = Process.monitor(task)
+        assert_receive {:DOWN, ^ref, :process, ^task, _why}
+        _state = :sys.get_state(manager.pid)
+      end)
+
+    {call, log}
   end
 
   describe "cancel/3" do

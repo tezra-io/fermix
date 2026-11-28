@@ -65,6 +65,7 @@ defmodule FermixCore.Management.PhoneCalls do
   alias FermixCore.Memory.Config, as: MemoryConfig
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.PhoneCallsSql
+  alias FermixCore.PhoneCalls.Call.Printable
   alias FermixCore.PhoneCalls.CallHold
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
@@ -106,7 +107,7 @@ defmodule FermixCore.Management.PhoneCalls do
   ]
 
   @not_found_sentence "No phone call of yours has that id."
-  @not_running_sentence "Phone calls are not running here, so no call is in progress to stop."
+  @not_running_sentence "Phone calls are not running here, so Fermix could not stop the call."
   @manager_unreachable_sentence "Fermix could not reach the part of it that places calls. " <>
                                   "See the daemon log."
   @unreadable_sentence "Fermix could not read its phone call records. See the daemon log."
@@ -418,8 +419,6 @@ defmodule FermixCore.Management.PhoneCalls do
 
   defp confirm_refused(_call_id, :disabled), do: memory_off()
 
-  defp confirm_refused(_call_id, :owned_by_running_engine), do: owned_elsewhere(:confirm)
-
   defp confirm_refused(call_id, reason) do
     Logger.error(
       "management phone calls: #{call_id} could not be released: #{Redaction.format(reason)}"
@@ -472,7 +471,6 @@ defmodule FermixCore.Management.PhoneCalls do
     case manager_call(opts, &Manager.cancel(row.id, row.owner_id, &1)) do
       {:ok, {:ok, stopped}} when stopped in [:cancelled, :stopping] -> {:ok, stopped}
       {:ok, {:error, :already_terminal}} -> ended_meanwhile(row.id, opts)
-      {:ok, {:error, :owned_by_running_engine}} -> owned_elsewhere(:stop)
       {:ok, {:error, reason}} -> cancel_failed(row.id, reason)
       :not_running -> {:error, {:unavailable, @capability, @not_running_sentence}}
       {:error, sentence} -> {:error, {:unavailable, @capability, sentence}}
@@ -488,10 +486,6 @@ defmodule FermixCore.Management.PhoneCalls do
       end
     end
   end
-
-  # This process is not the home's running engine, which owns the call.
-  defp owned_elsewhere(what),
-    do: {:error, {:unavailable, @capability, Report.owned_elsewhere(what)}}
 
   defp cancel_failed(call_id, reason) do
     Logger.error(
@@ -509,7 +503,8 @@ defmodule FermixCore.Management.PhoneCalls do
   to end (`PhoneCalls.Manager.disable/1`); on reopens admission and nothing
   else (`enable/1`), so an unresolved call keeps its slot and nothing is
   redialed. Answers what the owner did not type, in their words. Where no call
-  manager runs, no call is in progress, and there is nothing to say.
+  manager runs (only the home's daemon runs one), this process stops nothing,
+  and there is nothing to say.
   """
   @spec apply_enabled(boolean(), keyword()) :: [String.t()]
   def apply_enabled(on?, opts \\ [])
@@ -530,15 +525,12 @@ defmodule FermixCore.Management.PhoneCalls do
     end
   end
 
-  # What the switch stopped here, and the calls the running engine still owns
-  # when this process is not it (`running_engine`).
-  defp stopped_sentences(%{cancelled: cancelled, stopping: stopping} = stopped) do
-    running = Map.get(stopped, :running_engine, 0)
-
+  # What the switch stopped.
+  defp stopped_sentences(%{cancelled: cancelled, stopping: stopping}) do
     Enum.flat_map(
       [{cancelled, @undispatched_stopped_sentence}, {stopping, @live_stopped_sentence}],
       fn {n, sentence} -> if n > 0, do: [sentence], else: [] end
-    ) ++ if(running > 0, do: [Report.running_engine_calls(running)], else: [])
+    )
   end
 
   # Turning phone calls on is no evidence that an earlier call ended.
@@ -635,7 +627,8 @@ defmodule FermixCore.Management.PhoneCalls do
   # -- helpers -------------------------------------------------------------------------
 
   # The call manager, where it runs. One that exits under the call is said, and
-  # logged with what it answered.
+  # logged by the exit's codes (`Call.Printable.reason/1`): a crash's frames
+  # carry their arguments.
   defp manager_call(opts, fun) do
     server = Keyword.get(opts, :manager, Manager)
 
@@ -645,7 +638,10 @@ defmodule FermixCore.Management.PhoneCalls do
     end
   catch
     :exit, reason ->
-      Logger.error("management phone calls: the call manager exited: #{Redaction.format(reason)}")
+      Logger.error(
+        "management phone calls: the call manager exited: #{inspect(Printable.reason(reason))}"
+      )
+
       {:error, @manager_unreachable_sentence}
   end
 

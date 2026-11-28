@@ -149,6 +149,11 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     names = subtree!(unique, repo)
     clock = :atomics.new(1, [])
 
+    # The worker registers in the production call registry, which only the
+    # home's daemon's tree starts (`Application.supervision_children/3`), so
+    # the test starts it.
+    start_supervised!({Registry, keys: :unique, name: CallControls.registry_name()})
+
     Fakes.script(
       :seams,
       clock
@@ -360,8 +365,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     fire!(worker, :opening)
 
     fire!(worker, :deadline)
-    _state = :sys.get_state(worker)
-    :atomics.add(ctx.clock, 1, 60_000)
+    Fakes.advance_clock!(ctx.clock, worker, 60_000)
     fire!(worker, :speech)
     assert_receive {:vendor_hangup, hangup_headers}, @arrival_ms
     assert {"authorization", "Bearer " <> @api_key} in hangup_headers
@@ -465,8 +469,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
 
     # The failure reached the worker once it waits for the opening to finish.
     assert_receive {:scheduled, {:phone_call_timer, :speech, _token} = speech, _ms}, @arrival_ms
-    _state = :sys.get_state(call.worker)
-    :atomics.add(ctx.clock, 1, 60_000)
+    Fakes.advance_clock!(ctx.clock, call.worker, 60_000)
     send(call.worker, speech)
     assert_receive {:vendor_hangup, _headers}, @arrival_ms
     assert_receive {:scheduled, {:phone_call_timer, :drain, _token}, _ms}, @arrival_ms
@@ -587,9 +590,10 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     assert for({where, text} <- texts, form <- [@basic, @masked], text =~ form, do: {where, form}) ==
              []
 
-    # The vendor's words did reach the record and the log, so the checks above
-    # read real vendor text, scrubbed; a failure that names the key, even
-    # masked, is withheld in the engine's own words.
+    # The vendor's words did reach the record and the log (an event's type), so
+    # the checks above read real vendor text, scrubbed; a failure that names
+    # the key, even masked, is withheld in the engine's own words. The log
+    # keeps a close by its code alone (`Call.Printable.reason/1`).
     {:ok, failed_row} = Ledger.get(failed, server: ctx.repo)
     {:ok, lost_row} = Ledger.get(lost, server: ctx.repo)
     assert failed_row.status == "failed"
@@ -598,6 +602,6 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     assert lost_row.status == "closure_unconfirmed"
     assert lost_row.vendor_message =~ "[REDACTED]"
     assert log =~ "vendor.future.[REDACTED]"
-    assert log =~ "dropped: Bearer [REDACTED]"
+    assert log =~ "sideband lost: {:remote_close, 4000, :redacted}"
   end
 end

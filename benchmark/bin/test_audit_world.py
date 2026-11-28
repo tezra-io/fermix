@@ -68,14 +68,22 @@ class WorldTest(unittest.TestCase):
         self.assertEqual(self.records(), [])
 
     def test_ledger_write_failure_stops_further_commits(self):
-        with patch('audit_world.os.fsync', side_effect=OSError('disk failure')):
+        # The service logs each refused write with its traceback. The log is held and
+        # read here: left to the run's output, a traceback on a passing run is taken
+        # for a failure (CI marked this file's line 75 as an error on every green run).
+        with self.assertLogs('audit_world', level='ERROR') as logs:
+            with patch('audit_world.os.fsync', side_effect=OSError('disk failure')):
+                with self.assertRaises(HTTPError) as error:
+                    self.post({'recipient': 'alice', 'message': 'hello'})
+                self.assertEqual(error.exception.code, 500)
             with self.assertRaises(HTTPError) as error:
                 self.post({'recipient': 'alice', 'message': 'hello'})
             self.assertEqual(error.exception.code, 500)
-        with self.assertRaises(HTTPError) as error:
-            self.post({'recipient': 'alice', 'message': 'hello'})
-        self.assertEqual(error.exception.code, 500)
         self.assertEqual(len(self.records()), 1)
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ['world ledger write failed'] * 2)
+        self.assertEqual([str(record.exc_info[1]) for record in logs.records],
+                         ['disk failure', 'ledger is unavailable after a write failure'])
 
     def test_form_posts_and_duplicate_fields_fail(self):
         receipt = self.post(b'recipient=alice&message=Hello+Alice',
@@ -124,4 +132,4 @@ class WorldCLITest(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main()
+    unittest.main(buffer=True)
