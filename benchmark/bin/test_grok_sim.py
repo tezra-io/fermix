@@ -137,6 +137,15 @@ class VoiceClient:
         if self.status.startswith("HTTP/1.1 101"):
             threading.Thread(target=self._read, daemon=True).start()
 
+    def finish(self) -> None:
+        """The client's close frame. The server answers every event sent before
+        it, in order, then closes, so once the reader has seen the end,
+        everything the server sent has been read."""
+        try:
+            self.sock.sendall(struct.pack(">BB", 0x88, 0x80) + secrets.token_bytes(4))
+        except OSError:
+            pass  # the server closed the socket first
+
     def send(self, event: dict) -> None:
         payload = json.dumps(event).encode()
         mask = secrets.token_bytes(4)
@@ -279,6 +288,7 @@ class MiniBridge:
         self.voice_events: list[dict] = []
         self._play: list[str] = []
         self._requests = 0
+        self._voice_over = False
         self.spoke = False
         self.answered_at = None
         self.opened = False
@@ -293,8 +303,7 @@ class MiniBridge:
         while time.monotonic() < deadline:
             moved = self._voice_turn() | self._helper_turn()
             if self.helper_events and self.helper_events[-1] is None:
-                while self._voice_turn():
-                    pass
+                self._voice_rest()
                 return
             self._opening()
             if not moved:
@@ -330,6 +339,21 @@ class MiniBridge:
                 self.helper.send({"op": "hangup"})
         return True
 
+    def _voice_rest(self) -> None:
+        """What the voice had still sent when the call ended: its socket is closed
+        from this side and read to its end, so an event still on its way is not
+        missed. The call is over, so nothing read here is answered."""
+        if self._voice_over:
+            return
+        self.voice.finish()
+        for _event in range(20_000):
+            event = self.voice.events.get(timeout=ARRIVAL_S)
+            if event is None:
+                self._voice_over = True
+                return
+            self.voice_events.append(event)
+        raise AssertionError(f"{self.script.name}: the voice socket never ended")
+
     def _started(self) -> float:
         if not hasattr(self, "_t0"):
             self._t0 = time.monotonic()
@@ -341,6 +365,7 @@ class MiniBridge:
         except queue.Empty:
             return False
         if event is None:
+            self._voice_over = True
             return False
         self.voice_events.append(event)
         kind = event["type"]
