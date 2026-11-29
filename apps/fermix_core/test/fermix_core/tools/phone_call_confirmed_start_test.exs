@@ -26,7 +26,7 @@ defmodule FermixCore.Tools.PhoneCallConfirmedStartTest do
     use GenServer
 
     def start_link(args), do: GenServer.start_link(__MODULE__, args)
-    def prompt_version, do: "phone-confirmed-1"
+    def prompt_version(_profile), do: "phone-confirmed-1"
     def cancel(_pid, _why), do: :ok
 
     @impl true
@@ -59,7 +59,7 @@ defmodule FermixCore.Tools.PhoneCallConfirmedStartTest do
       {FermixCore.PhoneCalls.Supervisor,
        call_module: IdleCall,
        call_args: %{test_pid: self()},
-       hangup: fn _session -> {:error, :never_hung_up_here} end,
+       hangup: fn _row -> {:error, :never_hung_up_here} end,
        names: names,
        repo: repo,
        readiness: fn -> :ready end,

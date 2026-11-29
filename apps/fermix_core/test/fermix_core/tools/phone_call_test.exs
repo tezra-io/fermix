@@ -16,6 +16,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Limits
@@ -73,7 +74,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
   defmodule NeverStarted do
     def start_link(_args), do: {:error, :never_started_here}
     def cancel(_pid, _why), do: :ok
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
   end
 
   # A store that tells the test it was asked, and answers that it is off.
@@ -300,14 +301,15 @@ defmodule FermixCore.Tools.PhoneCallTest do
     end
 
     test "a brief too large for the call's prompt is refused with its size and the bound", ctx do
-      big = {:error, {:prompt_too_large, :input, 30_123}}
+      bound = Prompt.bounds(CarrierProfile.default()).input
+      big = {:error, {:prompt_too_large, :input, 30_123, bound}}
       large = start_supervised!({StubManager, {self(), big}}, id: :large_manager)
 
       text =
         refusal(PhoneCall.execute(start_args(), owner_turn(ctx, %{phone_call_manager: large})))
 
       assert text =~ "too long to give the call whole"
-      assert text =~ "30123 bytes, past the #{Prompt.bounds().input}"
+      assert text =~ "30123 bytes, past the #{bound}"
       assert text =~ "no attempt was used"
     end
 
@@ -466,7 +468,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
             {nil, "The call is still being placed, so Fermix ends it as soon as OpenAI"}
           ] do
         id = seed_call!(ctx, "default")
-        {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo)
+        {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
         if session, do: {:ok, _row} = Ledger.record_session(id, session, @t0, server: ctx.repo)
 
         body =
@@ -589,7 +591,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
       held = boot_manager!(ctx, "held")
       assert PhoneCall.advertise?(off_turn(ctx, held, @t0))
 
-      expires = DateTime.add(@t0, Limits.slot_hold_ms(), :millisecond)
+      expires = DateTime.add(@t0, Limits.slot_hold_ms(CarrierProfile.default()), :millisecond)
       assert PhoneCall.advertise?(off_turn(ctx, held, DateTime.add(expires, -1, :second)))
       refute PhoneCall.advertise?(off_turn(ctx, held, expires))
 
@@ -789,7 +791,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
       {Manager,
        name: name,
        call_module: NeverStarted,
-       hangup: fn _session -> {:error, :never_hung_up_here} end,
+       hangup: fn _row -> {:error, :never_hung_up_here} end,
        repo: ctx.repo,
        now_fn: fn -> @t0 end,
        timer_enabled: false}
@@ -805,7 +807,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
   # slot until its expiry.
   defp seed_unresolved!(ctx) do
     id = seed_call!(ctx, "default")
-    {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo)
+    {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
     {:ok, _row} = Ledger.terminalize(id, "dispatch_unknown", %{ended_at: @t0}, server: ctx.repo)
     id
   end

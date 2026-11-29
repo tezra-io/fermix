@@ -31,7 +31,7 @@ defmodule FermixCore.PhoneCalls.DrainTest do
       do: Call.start_link(Map.merge(args, PhoneCallFakes.scripted(:seams, %{})))
 
     def cancel(pid, why), do: Call.cancel(pid, why)
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
   end
 
   defmodule SinkDispatcher do
@@ -73,7 +73,7 @@ defmodule FermixCore.PhoneCalls.DrainTest do
       Keyword.merge(
         [
           call_module: ShimCall,
-          hangup: fn session_id ->
+          hangup: fn %{provider_session_id: session_id} ->
             send(test, {:manager_hangup, session_id})
             :ok
           end,
@@ -148,11 +148,12 @@ defmodule FermixCore.PhoneCalls.DrainTest do
     )
 
     assert_receive {:attach, sideband, @session, _api_key}
-    send(call.worker, {:phone_sideband, sideband, :attached})
+    send(call.worker, {:phone_call_transport, sideband, :attached})
 
     send(
       call.worker,
-      {:phone_sideband, sideband, {:event, {:answered, %{session_id: @session, event_id: nil}}}}
+      {:phone_call_transport, sideband,
+       {:event, {:answered, %{session_id: @session, event_id: nil}}}}
     )
 
     # Nobody speaks within the opening's wait: the opening goes once.
@@ -222,7 +223,7 @@ defmodule FermixCore.PhoneCalls.DrainTest do
     assert_receive {:hangup, _task, @session}
 
     closed = %{reason: "close_requested", seconds: 41.0, event_id: nil}
-    send(call.worker, {:phone_sideband, call.sideband, {:event, {:session_closed, closed}}})
+    send(call.worker, {:phone_call_transport, call.sideband, {:event, {:session_closed, closed}}})
 
     assert :drained = Task.await(drainer)
     row = row!(ctx.repo, call.id)

@@ -1601,7 +1601,7 @@ ledger's own answer, never a row in hand.
 `start_call/2` re-reads readiness (`Readiness`: phone calls on, this engine
 the primary, durable memory on, a sendable OpenAI Platform key, the owner's
 Telnyx caller number and trunk credentials in `[fermix_core.phone_calls]`
-(`PhoneCalls.Config`, whose `credentials/1` resolves them for the call's I/O),
+(`PhoneCalls.Config`, whose `credentials/2` resolves them for the call's I/O),
 an egress route the call's control connection can take, and a backend for its
 turns), checks the server-owned authorization evidence
 (the owner request's identity, `Agents.RequestIdentity`, and the brief's hash:
@@ -1610,14 +1610,21 @@ the same request and mandate find their existing call) and the brief's grants
 `Memory.Repo`, laid down by migration 67, which 68 rebuilds once on a store
 that had its first shape: the request's own call, the one-call slot and the
 day's attempts, which count only calls that may have dialed, in one
-transaction) before it starts a `:temporary` `PhoneCalls.Call`.
+transaction) before it starts a `:temporary` `PhoneCalls.Call`. The row
+records the certified profile the call runs on, the one the settings choose
+(`Config.profile/1`, a `CarrierProfile`: the voice engine, its model, its
+transport and its prompt policy; one today, GPT-Live through the owner's
+Telnyx connection).
 
 The worker is that one process over parts of its own (`Call.Delegations`,
 `Call.Keypad`, `Call.Ending`, `Call.Timers`, `Call.Tasks`, `Call.EndReport`,
 `Call.LastWords`, `Call.Printable`), and other modules reach it only through
-`PhoneCalls.CallControls`. It claims the dispatch, sends the one create through
-`CallTransport` (`OpenAILive`, `OpenAILive.Sideband`), records the session id
-before anything else, attaches the sideband, and once the call is answered
+`PhoneCalls.CallControls`. It reaches its engine only through the
+`CallTransport` seam, by the transport its row's profile names
+(`OpenAILive.Transport` over `OpenAILive` and `OpenAILive.Sideband` for
+GPT-Live), and names no engine of its own. It claims the dispatch, sends the one
+create, records the session id before anything else, attaches the call's
+connection, and once the call is answered
 waits `Limits.opening_wait_ms/0` for the recipient to speak first: their words
 mean the voice answers them from its instructions, and only silence sends the
 opening line, once. It runs each delegation as one scoped backend turn
@@ -1677,14 +1684,17 @@ does not ask yet).
 `Management.PhoneCalls` the apps'.
 
 Where a build's calls go is decided once, at the composition root
-(`FermixCore.Application.phone_call_transport_opts/2`, handed to every worker and
-to the Manager's cleanup): the vendor in a release, a development build's eval
-fixture origin when it is set and honoured, and a refusal of every call in a
-test build. The transport reads no environment. The subtree runs only in the
-home's daemon (`Application.daemon_children/2`), so boot reconciliation,
-pruning and the delivery ticks run there and nowhere else; where no Manager
-runs, `Management.PhoneCalls` answers a stop or a confirmation `unavailable`
-with its own sentence and changes nothing.
+(`FermixCore.Application.phone_call_transport_opts/2`, one keyword handed to
+every worker and to the Manager's cleanup, each transport taking its own keys
+from it): the vendor in a release, a development build's eval fixture origin
+when it is set and honoured, and a refusal of every call in a test build. The
+transport reads no environment. The Manager's cleanup of a row no worker owns
+(`CallTransport.cleanup_hangup/2`) goes through the transport the row's own
+profile names, and refuses a row whose profile this engine does not know.
+The subtree runs only in the home's daemon (`Application.daemon_children/2`),
+so boot reconciliation, pruning and the delivery ticks run there and nowhere
+else; where no Manager runs, `Management.PhoneCalls` answers a stop or a
+confirmation `unavailable` with its own sentence and changes nothing.
 
 Architecture Invariant: a mandate dials at most once. The row is written before
 any network I/O, the create is `Net.HttpClient.request_once/3` and is never

@@ -30,6 +30,8 @@ defmodule FermixCore.PhoneCalls.Manager do
       slot free; dispatch claimed with no session id → `dispatch_unknown`; a
       known provider session → `closure_unconfirmed`, and this process's
       cleanup request for that session through the injected `:hangup`,
+      handed the row so the hang-up goes through the transport its own
+      profile names (`CallTransport.cleanup_hangup/2` in production),
       asynchronously, only when the row counts no hang-up request already,
       sent again only while it provably never left
       (`Limits.max_cleanup_retries/0`, each counted on the row first).
@@ -93,18 +95,22 @@ defmodule FermixCore.PhoneCalls.Manager do
 
   It must also export `cancel(pid, :owner | :disabled | :shutdown) :: :ok`, asynchronous
   (the Manager never waits on it), after which it stops new work, requests the
-  hang-up of a known session, drains, and reports; and `prompt_version/0`, the
-  version of its telephone instructions, snapshotted on the row at admission.
+  hang-up of a known session, drains, and reports; and
+  `prompt_version(CarrierProfile.t()) :: String.t()`, the version of its
+  telephone instructions on a call of that profile, snapshotted on the row at
+  admission. The row's profile is the one the settings choose at admission
+  (`PhoneCalls.Config.profile/1`): its `model` and `carrier_profile` are
+  stamped from it.
 
   It writes its own non-terminal steps through `PhoneCalls.Ledger` with
-  `server: repo`, each guarded: `claim_dispatch/3` immediately before the one
-  create request, which it sends only on `{:ok, _}` (a row cancelled or
+  `server: repo`, each guarded: `claim_dispatch/4` (with its row's profile)
+  immediately before the one create request, which it sends only on `{:ok, _}` (a row cancelled or
   disabled first answers `{:error, {:not_admitted, status}}`);
   `record_session/4` as soon as the create returns a session id, before
   attaching; `advance/4` for ringing, answered and closing; `consume/3` before
   each backend turn, keypad key or cleanup attempt, acting only on `{:ok, _}`;
   `record_usage/4` for each cumulative usage snapshot; `record_closure/3` the
-  moment the provider says the call closed (`session.closed`), before any
+  moment the provider says the call closed (a `session_closed` event), before any
   result is read, so a restart cannot lose a verified end. Every one of them
   can answer `{:error, :timeout}` (the store did not answer within its
   bound): a write that pays for a side effect is then not made, so the side
@@ -139,7 +145,6 @@ defmodule FermixCore.PhoneCalls.Manager do
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.Call.Printable
-  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Delivery
   alias FermixCore.PhoneCalls.Grants
@@ -197,7 +202,7 @@ defmodule FermixCore.PhoneCalls.Manager do
   Admits a call and starts its worker; answers its id and admission state.
   Refusals: `:disabled`, `{:needs_setup, reasons}`, `{:authorization_evidence,
   field}`, `{:tools_not_grantable, [{tool, why}]}` (`PhoneCalls.Grants`),
-  `{:prompt_too_large, :instructions | :input, bytes}` (the brief would
+  `{:prompt_too_large, :instructions | :input, bytes, max}` (the brief would
   not reach the voice model whole), `{:slot_held, call_id}`,
   `{:daily_attempts_exhausted, n}`,
   `{:call_start_failed, reason}`, or the ledger's own error. The same request
@@ -489,8 +494,10 @@ defmodule FermixCore.PhoneCalls.Manager do
          :ok <- ready(state),
          :ok <- check_evidence(request),
          :ok <- grants_allowed(request.brief),
-         :ok <- prompt_fits(request.brief, state),
-         {:ok, attrs} <- admission_attrs(request, state),
+         config = state.config.(),
+         profile = Config.profile(config),
+         :ok <- prompt_fits(request.brief, profile, state),
+         {:ok, attrs} <- admission_attrs(request, config, profile, state),
          {:ok, admission} <- admit_row(attrs, state) do
       start_admitted(admission, request.brief, state)
     else
@@ -521,13 +528,13 @@ defmodule FermixCore.PhoneCalls.Manager do
   end
 
   # The one rule for a brief too large to send: the call's own prompt is
-  # rendered as the worker will render it, and refused here, before any row
-  # or attempt exists, when either part passes its bound. Sent whole or not at
-  # all; the worker renders again at dispatch.
-  defp prompt_fits(brief, state) do
-    case Prompt.render(brief, now: now(state)) do
+  # rendered as the worker will render it, on the admitting profile, and
+  # refused here, before any row or attempt exists, when either part passes
+  # its bound. Sent whole or not at all; the worker renders again at dispatch.
+  defp prompt_fits(brief, profile, state) do
+    case Prompt.render(brief, profile, now: now(state)) do
       {:ok, _rendered} -> :ok
-      {:error, {:prompt_too_large, _part, _bytes} = reason} -> {:error, reason}
+      {:error, {:prompt_too_large, _part, _bytes, _max} = reason} -> {:error, reason}
     end
   end
 
@@ -578,7 +585,7 @@ defmodule FermixCore.PhoneCalls.Manager do
     with {:ok, _grantable} <- Grants.resolve(grants), do: :ok
   end
 
-  defp admission_attrs(%{brief: brief, snapshot: snapshot} = request, state)
+  defp admission_attrs(%{brief: brief, snapshot: snapshot} = request, config, profile, state)
        when is_map(snapshot) do
     {:ok,
      Map.merge(
@@ -600,15 +607,16 @@ defmodule FermixCore.PhoneCalls.Manager do
          access_intent: Map.get(request, :access_intent),
          mandate: Brief.to_map(brief),
          mandate_hash: Brief.hash(brief),
-         model: CarrierProfile.model(),
-         voice: state.config.().voice,
-         prompt_version: state.call_module.prompt_version(),
-         carrier_profile: CarrierProfile.id()
+         model: profile.model,
+         voice: config.voice,
+         prompt_version: state.call_module.prompt_version(profile),
+         carrier_profile: profile.id
        }
      )}
   end
 
-  defp admission_attrs(_request, _state), do: {:error, {:authorization_evidence, :snapshot}}
+  defp admission_attrs(_request, _config, _profile, _state),
+    do: {:error, {:authorization_evidence, :snapshot}}
 
   defp start_admitted({:existing, row}, _brief, state) do
     {{:ok, %{call_id: row.id, state: row.status, reused: true}}, state}
@@ -1033,12 +1041,10 @@ defmodule FermixCore.PhoneCalls.Manager do
   # or does not answer (its cap among them) sends nothing.
   defp request_cleanup(state, row), do: request_cleanup(state, row, 1)
 
-  defp request_cleanup(state, %{id: call_id, provider_session_id: session_id}, attempt) do
+  defp request_cleanup(state, %{id: call_id} = row, attempt) do
     with {:ok, _row} <- Ledger.consume(call_id, :cleanup_attempts, server: state.repo),
          %Task{ref: ref} <-
-           Task.Supervisor.async_nolink(state.handoff_supervisor, fn ->
-             state.hangup.(session_id)
-           end) do
+           Task.Supervisor.async_nolink(state.handoff_supervisor, fn -> state.hangup.(row) end) do
       %{state | cleanups: Map.put(state.cleanups, ref, {call_id, attempt})}
     else
       other -> log_cleanup_unsent(call_id, other, state)

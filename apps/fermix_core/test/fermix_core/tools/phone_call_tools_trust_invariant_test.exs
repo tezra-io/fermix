@@ -82,7 +82,7 @@ defmodule FermixCore.Tools.PhoneCallToolsTrustInvariantTest do
     end
 
     def cancel(_pid, _why), do: :ok
-    def prompt_version, do: "phone-invariant-1"
+    def prompt_version(_profile), do: "phone-invariant-1"
   end
 
   # A backend turn's model: names what it was offered, presses a key and
@@ -179,7 +179,7 @@ defmodule FermixCore.Tools.PhoneCallToolsTrustInvariantTest do
     start_supervised!(
       {FermixCore.PhoneCalls.Supervisor,
        call_module: NoCall,
-       hangup: fn _session -> {:error, :never_hung_up_here} end,
+       hangup: fn _row -> {:error, :never_hung_up_here} end,
        names: names,
        repo: repo,
        now_fn: fn -> @t0 end,

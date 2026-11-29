@@ -13,9 +13,9 @@ defmodule FermixTestSupport.PhoneCallFakes do
     * `{:create, task, request}` — the one create. The task waits for the
       test's answer, `answer(task, result)`, unless `:create` is scripted
       `{:result, result}` or `:crash`.
-    * `{:attach, sideband, session_id, api_key}` — a fake sideband process,
+    * `{:attach, sideband, session_id, api_key}` — a fake connection process,
       linked to the worker. The test speaks for it by sending the worker
-      `{:phone_sideband, sideband, payload}`. Sent `:close` by the worker
+      `{:phone_call_transport, sideband, payload}`. Sent `:close` by the worker
       (`{:closed_by_worker, sideband}`), it answers `{:closed, :local_close}`
       and exits normally; sent `{:exit, reason}`, it exits with `reason` and
       says nothing; it ends with its owner.
@@ -23,7 +23,7 @@ defmodule FermixTestSupport.PhoneCallFakes do
       `{:said, delegation_id, text}`.
     * `{:hangup, task, session_id}` — answered `{:ok, :accepted}` at once
       unless `:hangup` is scripted `:wait` (then `answer/2`) or
-      `{:result, result}`.
+      `{:result, result}`. `{:cleanup_hangup, session_id}`, answered `:ok`.
     * `{:delegate_run, request}`, and `{:delegate_cancel, call_id, id}` then
       `{:delegate_cancel_from, pid}`, the stop answered `:ok` at once unless
       `:delegate_cancel` is scripted `:wait`. A turn's stop and a hangup are
@@ -44,6 +44,7 @@ defmodule FermixTestSupport.PhoneCallFakes do
   test that never answers cannot hang one.
   """
 
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Readiness
 
@@ -100,8 +101,8 @@ defmodule FermixTestSupport.PhoneCallFakes do
   end
 
   @doc "Invented credentials, resolved as the worker's seam is."
-  @spec credentials(Config.t()) :: {:ok, map()}
-  def credentials(%Config{}) do
+  @spec credentials(Config.t(), CarrierProfile.t()) :: {:ok, map()}
+  def credentials(%Config{}, %CarrierProfile{}) do
     {:ok,
      %{
        api_key: "sk-invented-phone-key",
@@ -143,7 +144,7 @@ defmodule FermixTestSupport.PhoneCallFakes do
       ledger: __MODULE__.Ledger,
       readiness: &readiness/1,
       config: &config/0,
-      credentials: &credentials/1,
+      credentials: &credentials/2,
       schedule: &schedule/2,
       monotonic: fn -> :atomics.get(clock, 1) end
     }
@@ -281,10 +282,16 @@ defmodule FermixTestSupport.PhoneCallFakes do
     end
 
     @impl true
-    def hangup(session_id, _api_key, _opts) do
+    def hangup(session_id, _credentials, _opts) do
       PhoneCallFakes.record({:hangup, session_id})
       PhoneCallFakes.notify({:hangup, self(), session_id})
       PhoneCallFakes.answered(:hangup, {:result, {:ok, :accepted}}, session_id)
+    end
+
+    @impl true
+    def cleanup_hangup(session_id, _opts) do
+      PhoneCallFakes.notify({:cleanup_hangup, session_id})
+      :ok
     end
   end
 
@@ -298,7 +305,7 @@ defmodule FermixTestSupport.PhoneCallFakes do
 
     defp loop(owner, monitor) do
       receive do
-        :close -> send(owner, {:phone_sideband, self(), {:closed, :local_close}})
+        :close -> send(owner, {:phone_call_transport, self(), {:closed, :local_close}})
         {:exit, reason} -> exit(reason)
         {:DOWN, ^monitor, :process, ^owner, _reason} -> :ok
       end
@@ -335,7 +342,8 @@ defmodule FermixTestSupport.PhoneCallFakes do
 
     @real FermixCore.PhoneCalls.Ledger
 
-    def claim_dispatch(id, now, opts), do: through(:claim_dispatch, [id, now, opts])
+    def claim_dispatch(id, profile, now, opts),
+      do: through(:claim_dispatch, [id, profile, now, opts])
 
     def record_session(id, session, now, opts),
       do: through(:record_session, [id, session, now, opts])

@@ -1,47 +1,141 @@
 defmodule FermixCore.PhoneCalls.CarrierProfile do
   @moduledoc """
-  The one carrier configuration phone calls are certified for (M94 §3): the
-  owner's own Telnyx credential connection, dialed out by GPT-Live.
+  The carrier configurations phone calls are certified for (M94 §3), each one
+  profile: the owner's own Telnyx credential connection and the voice engine
+  that calls through it. Every admitted call records the id of the profile it
+  runs on (`carrier_profile` on its row), and everything that call does
+  afterwards reads that profile, never the settings of the moment.
 
-  Every value here is a constant of the engine, never a setting. The trunk
-  address above all: the owner types the connection's username and password,
-  never a host, so OpenAI is only ever told to present that password to
-  Telnyx. Telnyx signs TLS for `sip.telnyx.com` on port 5061, and OpenAI's
-  create request takes the trunk as `sips:host[:port]`, so the address is
-  `sips:sip.telnyx.com:5061`.
+  Every value of a profile is a constant of its certification, never a
+  setting: the voice engine and the model, the transport the call's worker
+  reaches it through (`PhoneCalls.CallTransport`), the engine's and its
+  vendor's names, the provider whose API key the call authenticates with, the
+  prompt policy its telephone instructions follow (`PhoneCalls.Prompt`), and
+  the provider's own limits on a call's life, the only bound on a call once
+  Fermix is gone, which the slot an unresolved call holds is built on
+  (`PhoneCalls.Limits.slot_hold_ms/1`).
 
-  The model is pinned, not followed: a call runs on the model this profile was
-  certified with, so a newer Live model reaches phone calls only through a
-  change here. It must be one the Live engine ships, which compilation checks
-  against `Realtime.Config`, the engine's one model and voice catalog.
+  The model is pinned, not followed: a call runs on the model its profile was
+  certified with, so a newer model reaches phone calls only through a change
+  here. It must be one the profile's engine ships, which compilation checks
+  against `Realtime.Config`, the engines' one model and voice catalog.
+
+  `telnyx_credential_v1` is GPT-Live dialing out through the connection:
+  OpenAI rings it out and stops a call still ringing at 3 minutes, and a
+  connected call at 2 hours, whether or not Fermix runs.
+
+  The connection's credential is the owner's, typed once and shared by every
+  profile, so its rule (`check_credential/2`) lives here: what the settings
+  may save and what an engine may send are one rule.
   """
 
   alias FermixCore.Realtime.Config, as: RealtimeConfig
 
-  @id "telnyx_credential_v1"
-  @trunk_address "sips:sip.telnyx.com:5061"
-  # The `Realtime.Config` engine whose catalog holds the model and the voices.
-  @voice_engine "openai_live"
-  @model "gpt-live-1"
+  @minute 60 * 1000
+  @hour 60 * @minute
 
-  unless @model in RealtimeConfig.valid_models(@voice_engine) do
+  @enforce_keys [
+    :id,
+    :voice_engine,
+    :model,
+    :transport,
+    :engine_name,
+    :vendor_name,
+    :api_key_provider,
+    :prompt_policy,
+    :provider_ringing_limit_ms,
+    :provider_connected_limit_ms
+  ]
+  defstruct @enforce_keys
+
+  @type t :: %__MODULE__{
+          id: String.t(),
+          voice_engine: String.t(),
+          model: String.t(),
+          transport: module(),
+          engine_name: String.t(),
+          vendor_name: String.t(),
+          api_key_provider: atom(),
+          prompt_policy: String.t(),
+          provider_ringing_limit_ms: pos_integer(),
+          provider_connected_limit_ms: pos_integer()
+        }
+
+  # Each certified profile, the first the one a section that names none runs
+  # on. `voice_engine` is the `Realtime.Config` engine whose catalog holds the
+  # model and the voices.
+  @profiles [
+    %{
+      id: "telnyx_credential_v1",
+      voice_engine: "openai_live",
+      model: "gpt-live-1",
+      transport: FermixCore.PhoneCalls.OpenAILive.Transport,
+      engine_name: "GPT-Live",
+      vendor_name: "OpenAI",
+      api_key_provider: :openai,
+      prompt_policy: "gpt-live.1",
+      provider_ringing_limit_ms: 3 * @minute,
+      provider_connected_limit_ms: 2 * @hour
+    }
+  ]
+
+  for %{id: id, voice_engine: engine, model: model} <- @profiles,
+      model not in RealtimeConfig.valid_models(engine) do
     raise CompileError,
-      description: "CarrierProfile: #{@model} is not a model the #{@voice_engine} engine ships"
+      description: "CarrierProfile #{id}: #{model} is not a model the #{engine} engine ships"
   end
 
-  @doc "The certified profile's id, which each admitted call records."
-  @spec id() :: String.t()
-  def id, do: @id
+  # A SIP digest credential's bounds, as OpenAI's create reference sets them:
+  # a username of at most 256 bytes, a password of at most 4096, neither
+  # carrying CR, LF or NUL.
+  @max_username_bytes 256
+  @max_password_bytes 4_096
 
-  @doc "The trunk OpenAI dials out through: `trunk.provider_url` in the create request."
-  @spec trunk_address() :: String.t()
-  def trunk_address, do: @trunk_address
+  @doc "Every certified profile."
+  @spec all() :: [t(), ...]
+  def all, do: Enum.map(@profiles, &struct!(__MODULE__, &1))
 
-  @doc "The Live model a phone call runs on."
-  @spec model() :: String.t()
-  def model, do: @model
+  @doc "The profile `id` names, or `:error` for an id this engine does not know."
+  @spec fetch(term()) :: {:ok, t()} | :error
+  def fetch(id) do
+    case Enum.find(all(), &(&1.id == id)) do
+      %__MODULE__{} = profile -> {:ok, profile}
+      nil -> :error
+    end
+  end
 
-  @doc "The engine whose voice catalog (`Realtime.Config.valid_voices/1`) phone voices come from."
-  @spec voice_engine() :: String.t()
-  def voice_engine, do: @voice_engine
+  @doc "The profile `id` names. Raises for an id this engine does not know."
+  @spec fetch!(String.t()) :: t()
+  def fetch!(id) when is_binary(id) do
+    case fetch(id) do
+      {:ok, profile} -> profile
+      :error -> raise ArgumentError, "no certified carrier profile is named #{inspect(id)}"
+    end
+  end
+
+  @doc "The profile a phone-call section that names none runs on."
+  @spec default() :: t()
+  def default, do: hd(all())
+
+  @doc """
+  The rule for the connection's credential: 1 to #{@max_username_bytes}
+  bytes for the `username`, 1 to #{@max_password_bytes} for the `password`,
+  none of CR, LF or NUL. `:ok`, or why not: `:empty`, `:too_long`,
+  `:control_characters`, `:not_a_string`. Pure and explicit, so the
+  settings' check (`PhoneCalls.Config`) and every engine's request are one
+  rule.
+  """
+  @spec check_credential(:username | :password, term()) ::
+          :ok | {:error, :empty | :too_long | :control_characters | :not_a_string}
+  def check_credential(kind, value) when kind in [:username, :password] do
+    max = if kind == :username, do: @max_username_bytes, else: @max_password_bytes
+
+    cond do
+      not is_binary(value) -> {:error, :not_a_string}
+      value == "" -> {:error, :empty}
+      byte_size(value) > max -> {:error, :too_long}
+      String.contains?(value, ["\r", "\n", <<0>>]) -> {:error, :control_characters}
+      true -> :ok
+    end
+  end
 end

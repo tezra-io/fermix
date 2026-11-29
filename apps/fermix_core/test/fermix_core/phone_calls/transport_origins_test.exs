@@ -2,7 +2,8 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
   @moduledoc """
   Where a build's phone calls go, decided once at the composition root
   (`FermixCore.Application.phone_call_transport_opts/2`) and handed to every
-  call's worker and to the Manager's cleanup through `PhoneCalls.CallTransport`:
+  call's worker and to the Manager's cleanup, through the transport a call's
+  profile names (`PhoneCalls.CallTransport`; GPT-Live's `OpenAILive.Transport`):
   only a development build reads `FERMIX_EVAL_FIXTURE_ORIGIN`, and there every
   create, hangup and attach goes to that loopback origin, the eval runners'
   simulated GPT-Live endpoint, or is refused; a release always gets the
@@ -26,6 +27,7 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
   alias FermixCore.Application, as: CoreApplication
   alias FermixCore.Net.Egress
   alias FermixCore.PhoneCalls.CallTransport
+  alias FermixCore.PhoneCalls.OpenAILive.Transport
   alias FermixTestSupport.SafeRm
 
   @flag "FERMIX_EVAL_FIXTURE_ORIGIN"
@@ -196,11 +198,11 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
       opts = CoreApplication.phone_call_transport_opts(:dev, home: home) ++ [egress: @direct]
 
       assert {:ok, %{session_id: @session, http_status: 201}} =
-               CallTransport.create_session(request(), opts)
+               Transport.create_session(request(), opts)
 
       assert_receive {:stand_saw, "POST", "127.0.0.1", ^port, "/v1/live/sessions"}, @arrival_ms
 
-      assert {:ok, :accepted} = CallTransport.hangup(@session, @api_key, opts)
+      assert {:ok, :accepted} = Transport.hangup(@session, @credentials, opts)
 
       assert_receive {:stand_saw, "POST", "127.0.0.1", ^port, "/v1/live/sessions/" <> hangup},
                      @arrival_ms
@@ -237,12 +239,12 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
             sideband_handshake_read_ms: @arrival_ms
           ]
 
-      assert {:ok, pid} = CallTransport.attach(@session, @credentials, opts)
+      assert {:ok, pid} = Transport.attach(@session, @credentials, opts)
 
       assert_receive {:stand_saw, "GET", "127.0.0.1", ^port, path}, @arrival_ms
       assert path == "/v1/live/sessions/#{@session}/attach"
-      assert_receive {:phone_sideband, ^pid, :attached}, @arrival_ms
-      CallTransport.stop(pid)
+      assert_receive {:phone_call_transport, ^pid, :attached}, @arrival_ms
+      Transport.stop(pid)
     end
 
     test "the sideband refuses a variable it does not honour", %{home: home} do
@@ -250,7 +252,7 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
       opts = CoreApplication.phone_call_transport_opts(:dev, home: home) ++ [egress: @direct]
 
       assert {:error, {:eval_fixture_origin, {:eval_fixture_manifest_missing, _value, _path}}} =
-               CallTransport.attach(@session, @credentials, opts)
+               Transport.attach(@session, @credentials, opts)
     end
 
     test "the Manager's cleanup goes over the same wiring", %{home: home} do
@@ -259,8 +261,10 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
       System.put_env(@flag, "http://127.0.0.1:#{port}/")
       opts = CoreApplication.phone_call_transport_opts(:dev, home: home)
 
+      row = %{carrier_profile: "telnyx_credential_v1", provider_session_id: @session}
+
       assert {:error, {:not_sent, {:eval_fixture_origin, _refusal}}} =
-               CallTransport.hangup(@session, @api_key, opts)
+               CallTransport.cleanup_hangup(row, opts)
 
       refute_received {:stand_saw, _method, _host, _port, _path}
     end
@@ -268,9 +272,9 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
 
   # Every create, hangup and attach over `opts` is refused for `reason`.
   defp refused_everywhere!(opts, reason) do
-    assert {:error, {:not_sent, ^reason}} = CallTransport.create_session(request(), opts)
-    assert {:error, {:not_sent, ^reason}} = CallTransport.hangup(@session, @api_key, opts)
-    assert {:error, ^reason} = CallTransport.attach(@session, @credentials, opts)
+    assert {:error, {:not_sent, ^reason}} = Transport.create_session(request(), opts)
+    assert {:error, {:not_sent, ^reason}} = Transport.hangup(@session, @credentials, opts)
+    assert {:error, ^reason} = Transport.attach(@session, @credentials, opts)
   end
 
   defp environment_reads do
@@ -289,16 +293,13 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
     %{
       api_key: @api_key,
       model: "gpt-live-1",
-      instructions: "Ask whether a table for two is free at seven on 2026-12-04.",
-      input: [],
       voice: "marin",
+      instructions: "Ask whether a table for two is free at seven on 2026-12-04.",
+      context: [],
       destination: "+12125550147",
-      trunk: %{
-        provider_url: "sips:sip.invented-carrier.test:5061",
-        username: "invented-user-94",
-        password: "pw-Invented-0094",
-        caller_number: "+16465550108"
-      }
+      caller_number: "+16465550108",
+      sip_username: "invented-user-94",
+      sip_password: "pw-Invented-0094"
     }
   end
 

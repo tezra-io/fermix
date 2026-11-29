@@ -7,6 +7,7 @@ defmodule FermixCore.PhoneCalls.OutcomeReportTest do
 
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Outcome
   alias FermixCore.PhoneCalls.Outcome.Claim
@@ -105,7 +106,7 @@ defmodule FermixCore.PhoneCalls.OutcomeReportTest do
     }
 
     {:ok, {:admitted, row}} = Ledger.admit(attrs, @t0, ctx.opts)
-    {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+    {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
     {:ok, _row} = Ledger.record_session(row.id, "sess_#{row.id}", @t0, ctx.opts)
 
     assert {:ok, _row} =

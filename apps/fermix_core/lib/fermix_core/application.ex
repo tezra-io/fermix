@@ -959,12 +959,13 @@ defmodule FermixCore.Application do
 
   # The phone-call subtree's wiring, decided here once (M94 §04): the
   # per-call worker; what every call's worker is handed beside the Manager's
-  # own args (the transport's wiring, `phone_call_transport_opts/2`, and the
-  # backend a call's turns run on, `config :fermix_core, :phone_calls_delegate`
-  # read through `PhoneCalls.Delegate.configured/0`; with none, `Readiness`
-  # refuses every call); and the Manager's cleanup for a known session no
-  # worker owns, one single-attempt hangup over the same wiring, its key
-  # resolved when it runs.
+  # own args (the transports' wiring, `phone_call_transport_opts/2`, one
+  # keyword each transport takes its own keys from, and the backend a call's
+  # turns run on, `config :fermix_core, :phone_calls_delegate` read through
+  # `PhoneCalls.Delegate.configured/0`; with none, `Readiness` refuses every
+  # call); and the Manager's cleanup for a known session no worker owns, one
+  # single-attempt hangup over the same wiring through the transport the
+  # row's own profile names, its key resolved when it runs.
   #
   # Only the home's daemon starts the subtree (`daemon_children/2`), so its
   # boot reconciliation, retention prune and delivery ticks run in the home's
@@ -987,7 +988,7 @@ defmodule FermixCore.Application do
     [
       call_module: PhoneCallWorker,
       call_args: %{transport_opts: transport_opts, delegate: delegate},
-      hangup: fn session_id -> PhoneCallTransport.manager_hangup(session_id, transport_opts) end
+      hangup: fn row -> PhoneCallTransport.cleanup_hangup(row, transport_opts) end
     ]
   end
 

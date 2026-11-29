@@ -27,6 +27,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
   alias FermixCore.Management.Settings.Row
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Limits
@@ -71,7 +72,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
     use GenServer
 
     def start_link(args), do: GenServer.start_link(__MODULE__, args)
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
 
     def cancel(pid, why) do
       send(pid, {:cancel, why})
@@ -178,7 +179,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
       assert %{"read_only" => true, "kind" => "text"} = row(rows, "phone_calls_status")
 
       assert Enum.map(row(rows, "phone_calls_voice")["options"], & &1["value"]) ==
-               Config.voices()
+               Config.voices(CarrierProfile.default())
 
       assert row(rows, "phone_calls_enabled")["value"] == true
       assert row(rows, "phone_calls_caller_number")["value"] == @caller
@@ -223,7 +224,9 @@ defmodule FermixCore.Management.PhoneCallsTest do
 
       assert row(rows, "phone_calls_enabled")["value"] == false
       assert row(rows, "phone_calls_caller_number")["value"] == ""
-      assert row(rows, "phone_calls_voice")["value"] == Config.default_voice()
+
+      assert row(rows, "phone_calls_voice")["value"] ==
+               Config.default_voice(CarrierProfile.default())
     end
 
     test "a Grok-only home shows the OpenAI key and reads Needs setup naming it", ctx do
@@ -686,7 +689,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
       id = seed_call!(ctx, "main-recovery-1", [:claim, {:end, "dispatch_unknown"}])
 
       assert {:ok, %{"calls" => [view]}} = route(ctx, "phone_calls.recovery.get")
-      release_at = DateTime.add(@t0, Limits.slot_hold_ms(), :millisecond)
+      release_at = DateTime.add(@t0, Limits.slot_hold_ms(CarrierProfile.default()), :millisecond)
 
       assert %{
                "call_id" => ^id,
@@ -727,7 +730,9 @@ defmodule FermixCore.Management.PhoneCallsTest do
     test "a call whose slot passed OpenAI's limit is no longer listed", ctx do
       seed!(ctx, phone_calls: phone(true))
       seed_call!(ctx, "main-recovery-3", [:claim, {:end, "dispatch_unknown"}])
-      later = DateTime.add(@t0, Limits.slot_hold_ms() + 1_000, :millisecond)
+
+      later =
+        DateTime.add(@t0, Limits.slot_hold_ms(CarrierProfile.default()) + 1_000, :millisecond)
 
       assert {:ok, %{"calls" => []}} =
                PhoneCalls.recovery(Keyword.put(phone_opts(ctx), :now, later))
@@ -812,7 +817,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
               %{"sentence" => "That call has no unconfirmed end to confirm."}} = confirm.(id)
 
       expired = seed_call!(ctx, "main-confirm-7", [:claim, {:end, "dispatch_unknown"}])
-      later = DateTime.add(@t0, Limits.slot_hold_ms(), :millisecond)
+      later = DateTime.add(@t0, Limits.slot_hold_ms(CarrierProfile.default()), :millisecond)
       opts = Keyword.put(phone_opts(ctx, manager), :now, later)
 
       assert {:error, :unavailable,
@@ -1116,7 +1121,8 @@ defmodule FermixCore.Management.PhoneCallsTest do
     row.id
   end
 
-  defp step!(ctx, id, :claim), do: {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo)
+  defp step!(ctx, id, :claim),
+    do: {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
 
   defp step!(ctx, id, :session),
     do: {:ok, _row} = Ledger.record_session(id, "sess_seeded", @t0, server: ctx.repo)
@@ -1166,7 +1172,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
       {Manager,
        name: names.name,
        call_module: FakeCall,
-       hangup: fn _session_id -> :ok end,
+       hangup: fn _row -> :ok end,
        repo: ctx.repo,
        call_supervisor: names.calls,
        handoff_supervisor: names.handoff,
@@ -1216,7 +1222,11 @@ defmodule FermixCore.Management.PhoneCallsTest do
   end
 
   defp claim!(call),
-    do: FakeCall.run(call.pid, &Ledger.claim_dispatch(&1.call_id, @t0, server: &1.repo))
+    do:
+      FakeCall.run(
+        call.pid,
+        &Ledger.claim_dispatch(&1.call_id, CarrierProfile.default(), @t0, server: &1.repo)
+      )
 
   defp session!(call, session_id) do
     {:ok, _row} = claim!(call)

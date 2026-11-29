@@ -1,52 +1,122 @@
 defmodule FermixCore.PhoneCalls.CallTransport do
   @moduledoc """
   What a phone call's worker (`PhoneCalls.Call`) does on the wire, as one
-  seam: the callbacks below, and this module's own implementation of them
-  over the GPT-Live adapter (`OpenAILive`, `OpenAILive.Sideband`), the
-  production transport. A test hands the worker a fake that implements the
-  same callbacks and can reach no network, or runs this module itself against
-  local stand-ins of the vendor.
+  seam: the callbacks below, the shapes they take and answer, the events a
+  call's connection reports, and the one dispatch the Manager's cleanup
+  needs. Each certified profile names its transport (`CarrierProfile`'s
+  `transport`), and a worker reaches its engine only through the transport
+  its row's profile names; `OpenAILive.Transport` is GPT-Live's. A test hands
+  the worker a fake that implements the same callbacks and can reach no
+  network.
 
-  Every call here is one attempt: `create_session/2` places at most one call
-  and is never repeated, `hangup/3` is the documented control sent once, and
-  the sideband never reconnects. Credentials are arguments, resolved by the
-  caller at the moment of the I/O; nothing here reads or keeps them. The
-  sideband is handed both of a call's credentials, the API key it dials with
-  and the trunk password, so that no word the vendor says during the call
-  reaches the worker holding either (`OpenAILive.scrubber/1`).
+  Every call through a transport is one attempt: `create_session/2` places
+  at most one call and is never repeated, `hangup/3` is sent once, and a
+  call's connection never reconnects. Credentials are arguments, resolved by
+  the worker at the moment of the I/O; no transport reads or keeps them, and
+  no word its engine says reaches the worker holding one.
 
-  `opts` are the transport's wiring, decided once by the composition root
-  (`FermixCore.Application.phone_call_transport_opts/2`) and handed to every
-  call's worker and to the Manager's cleanup: the origins (`:base_url`,
-  `:ws_base_url`), the egress (`:egress`, a test's) and the sideband's two
-  step limits (`:sideband_connect_ms`, `:sideband_handshake_read_ms`, a
-  test's as well: `Sideband.start_link/1` says why), passed through to
-  `OpenAILive` and `Sideband`, or `refused: reason`, a build that must place
-  no call through this transport (a test build, or a development build whose
-  eval fixture origin is set and not honoured). A refused transport sends
-  nothing: every create and hangup is `{:error, {:not_sent, reason}}`, every
-  attach `{:error, reason}`, and the vendor is never the fallback.
+  `opts` are the transports' wiring, decided once by the composition root
+  (`FermixCore.Application.phone_call_transport_opts/2`) and handed whole to
+  every call's worker and to the Manager's cleanup: one flat keyword, each
+  transport taking its own keys from it. `refused: reason` applies to every
+  transport: a build that must place no call (a test build, or a development
+  build whose eval fixture origin is set and not honoured) sends nothing, so
+  every create and hangup is `{:error, {:not_sent, reason}}` and every attach
+  `{:error, reason}`, and the vendor is never the fallback.
 
-  `manager_hangup/2` is the `:hangup` function `PhoneCalls.Manager` runs for a
-  row no live worker owns: one single-attempt hangup of a known session, its
-  key resolved when it runs.
+  ## Results
+
+  A create (`t:create_result/0`) and a hangup (`t:hangup_result/0`) answer
+  in one vocabulary: `{:rejected, status, vendor}` when the provider's own
+  answer proves it did not act, `{:not_sent, reason}` when the request
+  provably never left (and may be sent again), `{:unknown, reason}` for
+  anything else, which may have reached the provider. `vendor` is the
+  provider's own words (`t:vendor/0`). A created session is known by its
+  `session_id` alone, kept exactly as the provider gave it. A hangup the
+  provider says had nothing to end is `{:ok, {:already_ended, status,
+  vendor}}`, which is not proof that the call ended.
+
+  ## The call's connection
+
+  `attach/3` starts the call's connection, linked to the worker, and returns
+  at once. Every message it sends its owner is `t:message/0`,
+  `{:phone_call_transport, connection_pid, payload}`:
+
+    * `:attached` — the connection is up. Events follow.
+    * `{:attach_failed, reason}` — it never came up.
+    * `{:event, event}` — one event, in arrival order, each at most once.
+    * `{:invalid_frame, description}` — something that was no event, with a
+      bounded description and never the raw frame.
+    * `{:closed, reason}` — the connection ended. Whether a `session_closed`
+      event came before it is what tells a confirmed end from an unconfirmed
+      one.
+
+  The connection exits after `{:attach_failed, _}` or `{:closed, _}`, its
+  message always arriving before the exit signal, so the worker traps exits
+  and acts on the message. `stop/1` ends one that did not attach in time,
+  with no exit signal after it.
+
+  ## Events
+
+  Each event is one tuple of the vocabulary below (`t:event/0`). A transport
+  never reorders events, never fills a missing field with a made-up value (a
+  missing offset is `nil`, never `0`) and never infers a transition the
+  provider did not state: `answered` with no `ringing` before it stays
+  exactly that. Every map carries the provider's `event_id`, `nil` when it
+  gave none.
+
+    * `{:ringing, %{session_id, event_id}}` — the carrier reports ringing or
+      early media.
+    * `{:answered, %{session_id, event_id}}` — the outbound leg answered and
+      media is established. Answered says nothing about who answered (a
+      person, a menu, voicemail).
+    * `{:call_failed, %{session_id, code, message, param, event_id}}` — the
+      call's setup failed after the session started, in the provider's words.
+    * `{:transcript, %{speaker, text, start_ms, end_ms, event_id}}` — one
+      transcript fragment, verbatim: `:remote` for what the voice heard on the
+      call, `:assistant` for what it said. A fragment is not a complete turn
+      and may contain recognition mistakes.
+    * `{:delegation, %{id, target, offset_ms, event_id}}` — the voice hands a
+      request to Fermix. It carries no request text; the request is in the
+      transcript. Only a `target` of `nil` or `"client"` is Fermix's to
+      answer.
+    * `{:usage, %{seconds, cumulative: true, context_usage_ratio, event_id}}`
+      — `seconds` is the running total: it replaces the previous value, never
+      adds to it.
+    * `{:dtmf_sent, %{key, client_event_id, event_id}}` — the acknowledgement
+      of one keypad press; `client_event_id` is the id `send_dtmf/2` answered.
+    * `{:dtmf_received, %{key, event_id}}` — the called party pressed a key.
+    * `{:append_acked, %{kind, client_event_id, event_id}}` — the
+      acknowledgement of something sent to the voice; `kind` is
+      `:instructions`, `:thinking` or `:commentary`.
+    * `{:session_started, %{session_id, expires_at, event_id}}` — the session
+      started; `expires_at` is Unix seconds.
+    * `{:session_closed, %{reason, seconds, event_id}}` — the provider closed
+      the session, the only event that confirms the call ended. `seconds` is
+      the final cumulative usage, `nil` when absent. `reason` is one of this
+      seam's words, which `Call.Ending` reads: `remote_hangup` (the called
+      party hung up), `close_requested` (Fermix asked), `expired` (the
+      provider's own limit on a call), `connection_lost` (the provider lost
+      the call) and `content` (closed for what was said); any other reason
+      reads as a close the provider did not explain.
+    * `{:vendor_error, %{type, code, message, param, client_event_id, event_id}}`
+      — an error in the provider's words. `client_event_id` names what it
+      refuses (a keypad press, something sent to the voice).
+    * `{:malformed, type, event}` — an event of a known type without the field
+      needed to act on it, or one with no type.
+    * `{:unknown, type, event}` — every other event: kept observable, never a
+      transition.
+
+  ## The Manager's cleanup
+
+  `cleanup_hangup/2` is the `:hangup` function `PhoneCalls.Manager` runs for a
+  row no live worker owns: the row's own profile names the transport, and
+  that transport's `c:cleanup_hangup/2` sends one hangup of the known
+  session, its credentials resolved when it runs. A row whose profile this
+  engine does not know is refused, never sent through another transport.
   """
 
-  alias FermixCore.PhoneCalls.Config
-  alias FermixCore.PhoneCalls.OpenAILive
-  alias FermixCore.PhoneCalls.OpenAILive.Sideband
-
-  @callback create_session(OpenAILive.create_request(), keyword()) ::
-              OpenAILive.create_result()
-  @callback attach(session_id :: String.t(), credentials(), keyword()) ::
-              {:ok, pid()} | {:error, term()}
-  @callback attach_deadline_ms() :: pos_integer()
-  @callback send_dtmf(pid(), String.t()) :: Sideband.send_result() | {:error, :invalid_dtmf_key}
-  @callback send_commentary(pid(), String.t() | nil, String.t()) :: Sideband.send_result()
-  @callback close(pid()) :: :ok
-  @callback stop(pid()) :: :ok
-  @callback hangup(session_id :: String.t(), api_key :: String.t(), keyword()) ::
-              OpenAILive.hangup_result()
+  alias FermixCore.PhoneCalls.CarrierProfile
 
   @typedoc "A call's credentials, as the worker resolves them for one I/O."
   @type credentials :: %{
@@ -55,106 +125,161 @@ defmodule FermixCore.PhoneCalls.CallTransport do
           optional(atom()) => term()
         }
 
-  @http_opts [:base_url, :ws_base_url, :egress]
-  @ws_opts [:ws_base_url, :egress, :sideband_connect_ms, :sideband_handshake_read_ms]
+  @typedoc """
+  Everything one create needs, explicit: the key it authenticates with, the
+  model and voice the row was admitted with, the telephone instructions, the
+  texts the session knows from its start (`PhoneCalls.Prompt`'s `context`:
+  the brief, then how the call opens), the number dialed and the owner's
+  connection it is dialed through.
+  """
+  @type create_request :: %{
+          api_key: String.t(),
+          model: String.t(),
+          voice: String.t(),
+          instructions: String.t(),
+          context: [String.t()],
+          destination: String.t(),
+          caller_number: String.t(),
+          sip_username: String.t(),
+          sip_password: String.t()
+        }
 
-  @doc "Places the call: one `POST /v1/live/sessions`, never retried."
-  @spec create_session(OpenAILive.create_request(), keyword()) :: OpenAILive.create_result()
-  def create_session(request, opts) when is_map(request) and is_list(opts) do
-    with :ok <- wired(opts),
-         do: OpenAILive.create_session(request, Keyword.take(opts, @http_opts))
-  end
+  @typedoc "The provider's own words: each `nil` when it gave none."
+  @type vendor :: %{
+          message: String.t() | nil,
+          code: String.t() | nil,
+          type: String.t() | nil
+        }
+
+  @type created :: %{required(:session_id) => String.t(), optional(atom()) => term()}
+
+  @type create_result ::
+          {:ok, created()}
+          | {:error, {:rejected, pos_integer(), vendor()}}
+          | {:error, {:not_sent, term()}}
+          | {:error, {:unknown, term()}}
+
+  @type hangup_result ::
+          {:ok, :accepted}
+          | {:ok, {:already_ended, pos_integer(), vendor()}}
+          | {:error, {:rejected, pos_integer(), vendor()}}
+          | {:error, {:not_sent, term()}}
+          | {:error, {:unknown, term()}}
+
+  @type cleanup_result ::
+          :ok
+          | {:error,
+             {:not_sent, term()} | {:unknown, term()} | {:rejected, pos_integer(), vendor()}}
+
+  @typedoc "`{:ok, event_id}` once sent; otherwise whether it provably never left."
+  @type send_result :: {:ok, String.t()} | {:error, {:not_sent, term()} | {:unknown, term()}}
+
+  @type event_id :: String.t() | nil
+  @type speaker :: :remote | :assistant
+  @type append_kind :: :instructions | :thinking | :commentary
+
+  @type event ::
+          {:ringing, %{session_id: String.t() | nil, event_id: event_id()}}
+          | {:answered, %{session_id: String.t() | nil, event_id: event_id()}}
+          | {:call_failed, map()}
+          | {:transcript,
+             %{
+               speaker: speaker(),
+               text: String.t(),
+               start_ms: non_neg_integer() | nil,
+               end_ms: non_neg_integer() | nil,
+               event_id: event_id()
+             }}
+          | {:delegation,
+             %{
+               id: String.t(),
+               target: String.t() | nil,
+               offset_ms: non_neg_integer() | nil,
+               event_id: event_id()
+             }}
+          | {:usage,
+             %{
+               seconds: number(),
+               cumulative: true,
+               context_usage_ratio: number() | nil,
+               event_id: event_id()
+             }}
+          | {:dtmf_sent,
+             %{key: String.t() | nil, client_event_id: event_id(), event_id: event_id()}}
+          | {:dtmf_received, %{key: String.t() | nil, event_id: event_id()}}
+          | {:append_acked,
+             %{kind: append_kind(), client_event_id: event_id(), event_id: event_id()}}
+          | {:session_started, map()}
+          | {:session_closed,
+             %{reason: String.t() | nil, seconds: number() | nil, event_id: event_id()}}
+          | {:vendor_error, map()}
+          | {:malformed, String.t() | nil, map()}
+          | {:unknown, String.t(), map()}
+
+  @type payload ::
+          :attached
+          | {:attach_failed, term()}
+          | {:event, event()}
+          | {:invalid_frame, term()}
+          | {:closed, term()}
+
+  @typedoc "What a call's connection sends its owner."
+  @type message :: {:phone_call_transport, pid(), payload()}
+
+  @doc "Places the call: one create, never retried."
+  @callback create_session(create_request(), opts :: keyword()) :: create_result()
 
   @doc """
-  Attaches the sideband to `session_id` with the call's API key, linked to the
-  caller; every word it hands the caller is scrubbed of the key and the trunk
-  password.
+  Starts the call's connection to `session_id`, linked to the caller, which
+  receives `t:message/0`s.
   """
-  @spec attach(String.t(), credentials(), keyword()) :: {:ok, pid()} | {:error, term()}
-  def attach(session_id, %{api_key: api_key, sip_password: password}, opts)
-      when is_binary(session_id) and is_binary(api_key) and is_binary(password) and
-             is_list(opts) do
-    case wired(opts) do
-      :ok ->
-        opts
-        |> Keyword.take(@ws_opts)
-        |> Keyword.merge(session_id: session_id, api_key: api_key, secrets: [password])
-        |> Sideband.start_link()
+  @callback attach(session_id :: String.t(), credentials(), opts :: keyword()) ::
+              {:ok, pid()} | {:error, term()}
 
-      {:error, {:not_sent, reason}} ->
-        {:error, reason}
-    end
-  end
-
-  @doc "The bound on a whole attach (the sideband's connect plus its upgrade read)."
-  @spec attach_deadline_ms() :: pos_integer()
-  def attach_deadline_ms, do: Sideband.attach_deadline_ms()
+  @doc "The bound on a whole attach, which the worker times."
+  @callback attach_deadline_ms() :: pos_integer()
 
   @doc "Presses one keypad key, once."
-  @spec send_dtmf(pid(), String.t()) :: Sideband.send_result() | {:error, :invalid_dtmf_key}
-  def send_dtmf(sideband, key) when is_pid(sideband) and is_binary(key),
-    do: Sideband.send_dtmf(sideband, key)
+  @callback send_dtmf(connection :: pid(), key :: String.t()) ::
+              send_result() | {:error, :invalid_dtmf_key}
 
-  @doc "Spoken context: a delegation's result, or with `nil` something for the whole call."
-  @spec send_commentary(pid(), String.t() | nil, String.t()) :: Sideband.send_result()
-  def send_commentary(sideband, delegation_id, content)
-      when is_pid(sideband) and is_binary(content),
-      do: Sideband.send_commentary(sideband, delegation_id, content)
+  @doc "Something for the voice to say: a delegation's result, or with `nil` for the whole call."
+  @callback send_commentary(connection :: pid(), delegation_id :: String.t() | nil, String.t()) ::
+              send_result()
 
-  @doc "Closes the sideband socket normally. Not ending the call: that is `hangup/3`."
-  @spec close(pid()) :: :ok
-  def close(sideband) when is_pid(sideband), do: Sideband.close(sideband)
+  @doc "Closes the connection normally. Not ending the call: that is `c:hangup/3`."
+  @callback close(connection :: pid()) :: :ok
 
-  @doc "Stops a sideband that never attached in time; no exit signal follows."
-  @spec stop(pid()) :: :ok
-  def stop(sideband) when is_pid(sideband), do: Sideband.stop(sideband)
+  @doc "Stops a connection that never attached in time; no exit signal follows."
+  @callback stop(connection :: pid()) :: :ok
 
-  @doc "The documented hangup control for `session_id`, sent once."
-  @spec hangup(String.t(), String.t(), keyword()) :: OpenAILive.hangup_result()
-  def hangup(session_id, api_key, opts)
-      when is_binary(session_id) and is_binary(api_key) and is_list(opts) do
-    with :ok <- wired(opts) do
-      opts
-      |> Keyword.take([:base_url, :egress])
-      |> Keyword.put(:api_key, api_key)
-      |> then(&OpenAILive.hangup(session_id, &1))
-    end
-  end
+  @doc "Ends the call `session_id` names, sent once."
+  @callback hangup(session_id :: String.t(), credentials(), opts :: keyword()) ::
+              hangup_result()
 
   @doc """
-  The Manager's cleanup for a known session no worker owns: one hangup over
-  the transport's wiring `opts`, the OpenAI Platform key resolved now (a
-  refused transport resolves none). `:ok` when the vendor accepted it or said
-  there was nothing to hang up (which is not proof that the call ended);
-  otherwise the error, in the transport's words. A hangup that was never sent
-  (a refused transport, a key that does not resolve, an argument no request
-  could carry) is `{:error, {:not_sent, reason}}`, which the Manager may send
-  again; every other error may have reached the vendor.
+  One hangup of a known session no worker owns, its credentials resolved
+  now: `:ok` when the provider accepted it or said there was nothing to hang
+  up; otherwise the error.
   """
-  @spec manager_hangup(String.t(), keyword()) ::
-          :ok | {:error, {:not_sent, term()} | {:unknown, term()} | {:rejected, term(), term()}}
-  def manager_hangup(session_id, opts)
+  @callback cleanup_hangup(session_id :: String.t(), opts :: keyword()) :: cleanup_result()
+
+  @doc """
+  The Manager's cleanup for `row`, a known session no worker owns: one
+  hangup through the transport its own profile names (`CarrierProfile`),
+  over the wiring `opts`. `:ok` when the provider accepted it or said there
+  was nothing to hang up (which is not proof that the call ended); otherwise
+  the error. A hangup that was never sent (a refused transport, a key that
+  does not resolve, an argument no request could carry, a profile this
+  engine does not know) is `{:error, {:not_sent, reason}}`; every other error
+  may have reached the provider.
+  """
+  @spec cleanup_hangup(map(), keyword()) :: cleanup_result()
+  def cleanup_hangup(%{carrier_profile: profile_id, provider_session_id: session_id}, opts)
       when is_binary(session_id) and session_id != "" and is_list(opts) do
-    with :ok <- wired(opts),
-         {:ok, api_key} <- cleanup_key(),
-         {:ok, _accepted_or_ended} <- hangup(session_id, api_key, opts) do
-      :ok
-    end
-  end
-
-  # A key that does not resolve sends nothing: the hangup provably never left.
-  defp cleanup_key do
-    case Config.openai_api_key() do
-      {:ok, api_key} -> {:ok, api_key}
-      {:error, reason} -> {:error, {:not_sent, reason}}
-    end
-  end
-
-  # A transport the composition root refused sends nothing and reads nothing.
-  defp wired(opts) do
-    case Keyword.fetch(opts, :refused) do
-      {:ok, reason} -> {:error, {:not_sent, reason}}
-      :error -> :ok
+    case CarrierProfile.fetch(profile_id) do
+      {:ok, profile} -> profile.transport.cleanup_hangup(session_id, opts)
+      :error -> {:error, {:not_sent, {:unknown_carrier_profile, profile_id}}}
     end
   end
 end

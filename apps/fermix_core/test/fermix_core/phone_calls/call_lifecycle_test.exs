@@ -31,7 +31,7 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       do: Call.start_link(Map.merge(args, PhoneCallFakes.scripted(:seams, %{})))
 
     def cancel(pid, why), do: Call.cancel(pid, why)
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
   end
 
   # A finished call's report goes here, never into a gateway.
@@ -96,7 +96,7 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       Keyword.merge(
         [
           call_module: ShimCall,
-          hangup: fn session_id ->
+          hangup: fn %{provider_session_id: session_id} ->
             send(test, {:manager_hangup, session_id})
             :ok
           end,
@@ -168,11 +168,12 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
     )
 
     assert_receive {:attach, sideband, @session, _api_key}
-    send(call.worker, {:phone_sideband, sideband, :attached})
+    send(call.worker, {:phone_call_transport, sideband, :attached})
 
     send(
       call.worker,
-      {:phone_sideband, sideband, {:event, {:answered, %{session_id: @session, event_id: nil}}}}
+      {:phone_call_transport, sideband,
+       {:event, {:answered, %{session_id: @session, event_id: nil}}}}
     )
 
     # Nobody speaks within the opening's wait: the opening goes once.
@@ -240,7 +241,11 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       call = names |> start_call!() |> live!()
 
       closed = %{reason: "remote_hangup", seconds: 95.0, event_id: nil}
-      send(call.worker, {:phone_sideband, call.sideband, {:event, {:session_closed, closed}}})
+
+      send(
+        call.worker,
+        {:phone_call_transport, call.sideband, {:event, {:session_closed, closed}}}
+      )
 
       meta = closer!()
       assert meta.status == "ended"
@@ -297,7 +302,12 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       call = names |> start_call!() |> live!()
 
       closed = %{reason: "remote_hangup", seconds: 30, event_id: nil}
-      send(call.worker, {:phone_sideband, call.sideband, {:event, {:session_closed, closed}}})
+
+      send(
+        call.worker,
+        {:phone_call_transport, call.sideband, {:event, {:session_closed, closed}}}
+      )
+
       assert_receive {:extract, _entries, _facts, _opts}
       row = row!(repo, call.id)
       assert %DateTime{} = row.closed_at
@@ -386,7 +396,9 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
                delegate: nil
              }
 
-      assert {:error, {:not_sent, :test_build}} = Keyword.fetch!(opts, :hangup).(@session)
+      # Handed a row, it hangs up through the row's own profile's transport.
+      row = %{carrier_profile: "telnyx_credential_v1", provider_session_id: @session}
+      assert {:error, {:not_sent, :test_build}} = Keyword.fetch!(opts, :hangup).(row)
     end
 
     test "a fresh home with phone calls off and no rows: it boots and refuses a start", ctx do

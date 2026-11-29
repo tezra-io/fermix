@@ -45,8 +45,8 @@ defmodule FermixCore.PhoneCalls.Call.Printable do
   is the bare request, as OTP hands it to `format_status/1`.
   """
   @spec message(term()) :: term()
-  def message({:phone_sideband, pid, {:event, event}}),
-    do: {:phone_sideband, pid, {:event, event(event)}}
+  def message({:phone_call_transport, pid, {:event, event}}),
+    do: {:phone_call_transport, pid, {:event, event(event)}}
 
   def message({:phone_call_delegation, call_id, id, {:ok, %{reply: _} = answer}}),
     do: {:phone_call_delegation, call_id, id, {:ok, %{answer | reply: :redacted}}}

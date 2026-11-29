@@ -8,6 +8,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Limits
@@ -32,7 +33,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
     use GenServer
 
     def start_link(args), do: GenServer.start_link(__MODULE__, args)
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(%CarrierProfile{}), do: "phone-test-1"
 
     def cancel(pid, why) do
       send(pid, {:cancel, why})
@@ -59,7 +60,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
   defmodule RefusingStart do
     def start_link(_args), do: {:error, :no_engine}
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
     def cancel(_pid, _why), do: :ok
   end
 
@@ -69,7 +70,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
     def start_link(args),
       do: {:error, {:function_clause, [{__MODULE__, :init, [args.brief.destination], [line: 1]}]}}
 
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
     def cancel(_pid, _why), do: :ok
   end
 
@@ -191,7 +192,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
         [
           name: names.manager,
           call_module: FakeCall,
-          hangup: fn session_id ->
+          hangup: fn %{provider_session_id: session_id} ->
             send(test, {:hangup, session_id})
             :ok
           end,
@@ -301,7 +302,12 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
   defp in_worker(call, fun), do: FakeCall.run(call.pid, fun)
 
-  defp claim!(call), do: in_worker(call, &Ledger.claim_dispatch(&1.call_id, @t0, server: &1.repo))
+  defp claim!(call),
+    do:
+      in_worker(
+        call,
+        &Ledger.claim_dispatch(&1.call_id, CarrierProfile.default(), @t0, server: &1.repo)
+      )
 
   defp session!(call, session_id) do
     {:ok, _row} = claim!(call)
@@ -447,13 +453,14 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
       manager = start_manager(ctx)
       big = oversized_brief!()
 
-      assert {:error, {:prompt_too_large, :input, bytes}} =
+      assert {:error, {:prompt_too_large, :input, bytes, max}} =
                Manager.start_call(
                  request(%{brief: big, brief_hash: Brief.hash(big)}),
                  manager.manager
                )
 
-      assert bytes > Prompt.bounds().input
+      assert max == Prompt.bounds(CarrierProfile.default()).input
+      assert bytes > max
       assert {:ok, []} = Ledger.list_recent("default", server: ctx.repo)
       refute_received {:started, _id, _pid, _args}
     end
@@ -730,7 +737,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
       manager =
         start_manager(ctx,
-          hangup: fn session_id ->
+          hangup: fn %{provider_session_id: session_id} ->
             send(test, {:hangup, session_id})
             {:error, {:not_sent, :nxdomain}}
           end,
@@ -760,7 +767,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
       manager =
         start_manager(ctx,
-          hangup: fn session_id ->
+          hangup: fn %{provider_session_id: session_id} ->
             send(test, {:hangup, session_id})
             {:error, {:unknown, :timeout}}
           end,
@@ -842,7 +849,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
       assert kill!(call, manager).status == "dispatch_unknown"
       _state = :sys.get_state(manager.pid)
 
-      expires = DateTime.add(@t0, Limits.slot_hold_ms(), :millisecond)
+      expires = DateTime.add(@t0, Limits.slot_hold_ms(CarrierProfile.default()), :millisecond)
       assert Manager.slot_held?(DateTime.add(expires, -1, :second), manager.manager)
       refute Manager.slot_held?(expires, manager.manager)
     end
@@ -882,7 +889,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
       manager =
         start_manager(ctx,
-          hangup: fn session_id ->
+          hangup: fn %{provider_session_id: session_id} ->
             send(test, {:hangup, session_id})
             {:error, :session_unreachable}
           end
@@ -1066,7 +1073,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
     manager =
       start_manager(ctx,
-        hangup: fn session_id ->
+        hangup: fn %{provider_session_id: session_id} ->
           send(test, {:hangup, session_id, self()})
           {:error, result}
         end
@@ -1193,7 +1200,9 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
       do: {:ok, _row} = Ledger.terminalize(id, "ended", %{ended_at: @t0}, server: ctx.repo)
 
     test "settles every row no worker owns by what it proves, and redials nothing", ctx do
-      claim = fn id -> {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo) end
+      claim = fn id ->
+        {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
+      end
 
       session = fn id ->
         {:ok, _row} = Ledger.record_session(id, "sess_boot_1", @t0, server: ctx.repo)
@@ -1219,7 +1228,9 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
     end
 
     test "a call whose closure was recorded ends ended at it, unread, with no hang-up", ctx do
-      claim = fn id -> {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo) end
+      claim = fn id ->
+        {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
+      end
 
       session = fn id ->
         {:ok, _row} = Ledger.record_session(id, "sess_boot_6", @t0, server: ctx.repo)
@@ -1249,7 +1260,10 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
     end
 
     test "an undispatched row ends failed and a claimed one dispatch_unknown", ctx do
-      claim = fn id -> {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo) end
+      claim = fn id ->
+        {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
+      end
+
       undispatched = seed!(ctx, "main-boot-4", [])
       TelemetryCapture.attach(@events, parent_session: "main-boot-4")
       manager = start_manager(ctx, reconcile: true)
@@ -1264,7 +1278,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
         {Manager,
          name: :"phone_manager_again_#{ctx.unique}",
          call_module: FakeCall,
-         hangup: fn _session -> :ok end,
+         hangup: fn _row -> :ok end,
          repo: ctx.repo,
          call_supervisor: manager.calls,
          handoff_supervisor: manager.handoff,

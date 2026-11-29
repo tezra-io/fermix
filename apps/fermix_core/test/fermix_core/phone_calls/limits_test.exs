@@ -2,6 +2,7 @@ defmodule FermixCore.PhoneCalls.LimitsTest do
   # Pure module: constants only, no app env, no settings.
   use ExUnit.Case, async: true
 
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Limits
 
   # launchd's default `ExitTimeOut`, which applies under the Mac app, whose
@@ -52,8 +53,10 @@ defmodule FermixCore.PhoneCalls.LimitsTest do
   test "the slot is measured from the latest moment a session could have started" do
     assert Limits.max_create_wait_ms() == 90 * 1000
 
-    assert Limits.slot_hold_ms() ==
-             Limits.max_create_wait_ms() + Limits.provider_lifetime_bound_ms()
+    profile = CarrierProfile.default()
+
+    assert Limits.slot_hold_ms(profile) ==
+             Limits.max_create_wait_ms() + Limits.provider_lifetime_bound_ms(profile)
   end
 
   # The engine gets a fixed window to stop before SIGKILL: what the CLI's own
@@ -92,13 +95,15 @@ defmodule FermixCore.PhoneCalls.LimitsTest do
   end
 
   # What bounds a call once Fermix is gone (design D2): the provider's
-  # documented limits, which the slot release waits out for an unresolved call.
+  # documented limits, its profile's, which the slot release waits out for an
+  # unresolved call.
   test "the provider's documented remote bounds" do
-    assert Limits.provider_ringing_limit_ms() == 3 * 60 * 1000
-    assert Limits.provider_connected_limit_ms() == 2 * 60 * 60 * 1000
+    profile = CarrierProfile.default()
+    assert profile.provider_ringing_limit_ms == 3 * 60 * 1000
+    assert profile.provider_connected_limit_ms == 2 * 60 * 60 * 1000
 
-    assert Limits.provider_lifetime_bound_ms() ==
-             Limits.provider_ringing_limit_ms() + Limits.provider_connected_limit_ms()
+    assert Limits.provider_lifetime_bound_ms(profile) ==
+             profile.provider_ringing_limit_ms + profile.provider_connected_limit_ms
   end
 
   test "retention" do

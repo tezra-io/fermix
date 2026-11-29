@@ -513,7 +513,8 @@ defmodule FermixCore.Tools.PhoneCall do
   # admission itself runs, before the Manager is asked and before the owner is
   # asked to confirm one (`confirmation/2`): readiness, the brief, where its
   # report goes (`Delivery.snapshot/3`), the request's identity, the grants
-  # (`Grants.resolve/1`) and the call's prompt fitting (`Prompt.render/2`). The
+  # (`Grants.resolve/1`) and the call's prompt fitting (`Prompt.render/3`, on
+  # the profile the settings choose, `Config.profile/1`). The
   # Manager checks the grants and the prompt again, as the authority; nothing
   # here writes.
   defp admissible(args, context) do
@@ -523,7 +524,7 @@ defmodule FermixCore.Tools.PhoneCall do
            Delivery.snapshot(context, AccessGate.voice_turn?(context), snapshot_opts(context)),
          {:ok, ids} <- request_ids(context),
          {:ok, _grantable} <- Grants.resolve(brief.tool_grants),
-         {:ok, _rendered} <- Prompt.render(brief, now: now(context)) do
+         {:ok, _rendered} <- Prompt.render(brief, profile(context), now: now(context)) do
       {:ok, %{brief: brief, snapshot: snapshot, ids: ids}}
     end
   end
@@ -658,6 +659,7 @@ defmodule FermixCore.Tools.PhoneCall do
   # --- seams ---------------------------------------------------------------------
 
   defp config(context), do: Map.get(context, :phone_call_config, &Config.get/0).()
+  defp profile(context), do: context |> config() |> Config.profile()
   defp manager(context), do: Map.get(context, :phone_call_manager, Manager)
   defp repo(context), do: Map.get(context, :memory_repo) || Repo
   defp owner(context), do: Map.get(context, :memory_owner_id) || MemoryConfig.owner_id()
@@ -717,11 +719,11 @@ defmodule FermixCore.Tools.PhoneCall do
   defp sentence({:unsupported_origin, _kind}),
     do: "A call can only be started from the owner's own chat or voice." <> @nothing
 
-  defp sentence({:prompt_too_large, part, bytes}),
+  defp sentence({:prompt_too_large, part, bytes, max}),
     do:
       "The brief is too long to give the call whole: its #{prompt_part(part)} would be " <>
-        "#{bytes} bytes, past the #{Map.fetch!(Prompt.bounds(), part)} the voice model takes. " <>
-        "Shorten it and ask again." <> @nothing
+        "#{bytes} bytes, past the #{max} the voice model takes. Shorten it and ask again." <>
+        @nothing
 
   defp sentence({:call_start_failed, _reason}),
     do: "The call could not start; nothing was dialed."

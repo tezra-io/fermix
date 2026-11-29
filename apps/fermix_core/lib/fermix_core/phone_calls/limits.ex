@@ -14,8 +14,9 @@ defmodule FermixCore.PhoneCalls.Limits do
   Durations are milliseconds, for an injected monotonic clock and for the
   absolute deadlines a call persists; retention is in days. The local timers
   bound a call only while Fermix runs. Once Fermix is gone, the provider's
-  documented limits are the only bound on a call (decision D2), so they are
-  stated here too, for the slot an unresolved call holds.
+  documented limits are the only bound on a call (decision D2): they are each
+  certified profile's (`CarrierProfile`), and the slot an unresolved call
+  holds is built on them here.
 
   ## What lives here
 
@@ -27,13 +28,13 @@ defmodule FermixCore.PhoneCalls.Limits do
   property of a vendor's interface, or a size derived from one, because it
   moves when the vendor's documentation does, not when the feature changes
   its mind. They are the field shapes and sizes OpenAI's create reference
-  documents (`OpenAILive`), the event names and the keypad's keys
-  (`OpenAILive.Controls`), how far back the sideband replays
-  (`OpenAILive.Sideband`), the instructions and input a call's prompt may
-  send (`Prompt`, from the create reference's token caps) and the reply a
-  call speaks (`Disclosure`, under the vendor's 500-token append limit). The
-  provider's limits on a call's life are here, because the slot an uncertain
-  call holds is built on them. A parameter of an algorithm is no bound at
+  documents (`OpenAILive`), the event names (`OpenAILive.Controls`), how far
+  back the sideband replays (`OpenAILive.Sideband`), the instructions and
+  context a call's prompt may send (`Prompt`, each prompt policy's, from its
+  vendor's token caps), the reply a call speaks (`Disclosure`, under the
+  vendor's 500-token append limit) and the provider's limits on a call's
+  life (`CarrierProfile`). The keypad's keys are the telephone's
+  (`Call.Keypad`). A parameter of an algorithm is no bound at
   all and stays beside its code: it shapes how a result is computed, never
   how long a call waits, how often it tries or how much it keeps, sends or
   shows. `Outcome.Record`'s fitting rounds (8) and smallest value (16 bytes)
@@ -44,6 +45,8 @@ defmodule FermixCore.PhoneCalls.Limits do
   only by a migration.
   """
 
+  alias FermixCore.PhoneCalls.CarrierProfile
+
   @minute 60 * 1000
   @hour 60 * @minute
 
@@ -51,7 +54,7 @@ defmodule FermixCore.PhoneCalls.Limits do
 
   # Reached: a new start is refused before dispatch, an uncertain dispatch
   # included. A mandate is dialed at most once: its row leaves `admitted` by
-  # the one dispatch claim (`Ledger.claim_dispatch/3`), so a timeout or a lost
+  # the one dispatch claim (`Ledger.claim_dispatch/4`), so a timeout or a lost
   # response never creates again.
   @spec max_outstanding_calls() :: pos_integer()
   def max_outstanding_calls, do: 1
@@ -397,25 +400,20 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec max_create_wait_ms() :: pos_integer()
   def max_create_wait_ms, do: 90 * 1000
 
-  # OpenAI ends a call still ringing at this age, whether or not Fermix runs.
-  @spec provider_ringing_limit_ms() :: pos_integer()
-  def provider_ringing_limit_ms, do: 3 * @minute
-
-  # OpenAI ends a connected call at this age, whether or not Fermix runs.
-  @spec provider_connected_limit_ms() :: pos_integer()
-  def provider_connected_limit_ms, do: 2 * @hour
-
   # Reached after the latest a session could have started (the dispatch claim
   # plus `max_create_wait_ms/0`): an unresolved call's slot may be released,
-  # its outcome unknown.
-  @spec provider_lifetime_bound_ms() :: pos_integer()
-  def provider_lifetime_bound_ms, do: provider_ringing_limit_ms() + provider_connected_limit_ms()
+  # its outcome unknown. The provider ends a call still ringing, and a
+  # connected one, at the ages its profile names, whether or not Fermix runs.
+  @spec provider_lifetime_bound_ms(CarrierProfile.t()) :: pos_integer()
+  def provider_lifetime_bound_ms(%CarrierProfile{} = profile),
+    do: profile.provider_ringing_limit_ms + profile.provider_connected_limit_ms
 
   # How long an uncertain call holds the slot after its dispatch claim: the
   # latest its session could start, then the provider's own bound on it, so
   # the slot never frees while the provider could still hold the call.
-  @spec slot_hold_ms() :: pos_integer()
-  def slot_hold_ms, do: max_create_wait_ms() + provider_lifetime_bound_ms()
+  @spec slot_hold_ms(CarrierProfile.t()) :: pos_integer()
+  def slot_hold_ms(%CarrierProfile{} = profile),
+    do: max_create_wait_ms() + provider_lifetime_bound_ms(profile)
 
   # -- retention -----------------------------------------------------------------
 

@@ -6,7 +6,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
 
   Two calls run through the real pieces: the `phone_call` tool on an owner's
   turn, `PhoneCalls.Manager`, the `PhoneCalls.Call` worker and the production
-  `PhoneCalls.CallTransport` (`OpenAILive`, `OpenAILive.Sideband`) against one
+  `OpenAILive.Transport` (`OpenAILive`, `OpenAILive.Sideband`) against one
   loopback stand-in of the vendor (Bandit), the real hand-off, report and
   management views. The API key and the trunk password are invented and
   distinctive, and the vendor quotes them back in its failures: the first
@@ -39,6 +39,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
   alias FermixCore.Memory.Repo
   alias FermixCore.Net.Egress
   alias FermixCore.PhoneCalls.CallControls
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Report
@@ -122,7 +123,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
       do: Call.start_link(Map.merge(args, FermixTestSupport.PhoneCallFakes.scripted(:seams, %{})))
 
     def cancel(pid, why), do: Call.cancel(pid, why)
-    def prompt_version, do: "phone-leak-1"
+    def prompt_version(_profile), do: "phone-leak-1"
   end
 
   # A finished call's notice goes to the test, never into a gateway.
@@ -162,7 +163,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
       |> Map.merge(%{
         transport_opts: origins,
         config: &config/0,
-        credentials: &credentials/1,
+        credentials: &credentials/2,
         registry: CallControls.registry_name()
       })
     )
@@ -181,7 +182,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     }
   end
 
-  defp credentials(%Config{}),
+  defp credentials(%Config{}, %CarrierProfile{}),
     do: {:ok, %{api_key: @api_key, sip_username: "fermixtrunk01", sip_password: @password}}
 
   defp repo!(unique) do
@@ -258,7 +259,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     start_supervised!(
       {FermixCore.PhoneCalls.Supervisor,
        call_module: LeakCall,
-       hangup: fn session_id ->
+       hangup: fn %{provider_session_id: session_id} ->
          Fakes.notify({:manager_hangup, session_id})
          :ok
        end,
@@ -606,6 +607,6 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     assert lost_row.status == "closure_unconfirmed"
     assert lost_row.vendor_message =~ "[REDACTED]"
     assert log =~ "vendor.future.[REDACTED]"
-    assert log =~ "sideband lost: {:remote_close, 4000, :redacted}"
+    assert log =~ "connection lost: {:remote_close, 4000, :redacted}"
   end
 end

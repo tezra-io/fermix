@@ -80,7 +80,7 @@ defmodule FermixCore.Management.PhoneCalls do
   @methods ~w(phone_calls.status phone_calls.list phone_calls.stop phone_calls.recovery.get
                phone_calls.recovery.confirm)
   @call_id_params ~w(call_id)
-  @engine %{"name" => "GPT-Live", "carrier" => "Telnyx"}
+  @carrier "Telnyx"
 
   @summary_states ~w(disabled needs_setup ready calling stopping placement_unknown
                       termination_unconfirmed)
@@ -183,7 +183,7 @@ defmodule FermixCore.Management.PhoneCalls do
          "readiness" => readiness_view(facts.readiness),
          "call" => facts.call && call_view(facts.call, facts.now),
          "summary" => summary_view(facts),
-         "engine" => engine_view()
+         "engine" => engine_view(Config.profile(facts.config))
        }}
     end
   end
@@ -197,9 +197,9 @@ defmodule FermixCore.Management.PhoneCalls do
     with {:ok, facts} <- facts(opts), do: {:ok, summary_view(facts)}
   end
 
-  @doc "The engine that calls, as a row shows it: its name and the model it runs."
-  @spec engine_label() :: String.t()
-  def engine_label, do: "#{@engine["name"]} · #{CarrierProfile.model()}"
+  @doc "The engine that calls on `profile`, as a row shows it: its name and the model it runs."
+  @spec engine_label(CarrierProfile.t()) :: String.t()
+  def engine_label(%CarrierProfile{} = profile), do: "#{profile.engine_name} · #{profile.model}"
 
   defp facts(opts) do
     config = Keyword.get_lazy(opts, :config, &Config.get/0)
@@ -279,7 +279,8 @@ defmodule FermixCore.Management.PhoneCalls do
     Enum.join(Enum.reject([view.headline, view.slot], &is_nil/1), " ")
   end
 
-  defp engine_view, do: Map.put(@engine, "model", CarrierProfile.model())
+  defp engine_view(profile),
+    do: %{"name" => profile.engine_name, "model" => profile.model, "carrier" => @carrier}
 
   # -- the calls -------------------------------------------------------------------
 

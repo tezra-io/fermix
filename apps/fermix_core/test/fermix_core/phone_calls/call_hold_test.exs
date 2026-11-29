@@ -11,6 +11,7 @@ defmodule FermixCore.PhoneCalls.CallHoldTest do
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.CallHold
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Ledger
 
   @t0 ~U[2031-03-04 15:00:00.000000Z]
@@ -220,7 +221,7 @@ defmodule FermixCore.PhoneCalls.CallHoldTest do
   end
 
   defp claim!(id, ctx) do
-    {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo)
+    {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
     id
   end
 end

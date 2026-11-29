@@ -1,11 +1,13 @@
 defmodule FermixCore.PhoneCalls.CallTransportTest do
   @moduledoc """
-  The real worker over the real wire: `PhoneCalls.Call` with the production
-  `PhoneCalls.CallTransport`, `OpenAILive` and `OpenAILive.Sideband`, against
-  one local stand-in of the vendor (Bandit, loopback only) that answers the
-  create and the hangup and holds the sideband WebSocket. Only the backend
-  turn, the outcome reader and the clocks are fakes, so a mismatch between
-  the worker and what the transport sends or reads fails here.
+  The real worker over the real wire: `PhoneCalls.Call` with the transport
+  its row's profile names, `OpenAILive.Transport` (`OpenAILive`,
+  `OpenAILive.Sideband`), against one local stand-in of the vendor (Bandit,
+  loopback only) that answers the create and the hangup and holds the
+  sideband WebSocket; and the Manager's cleanup, `CallTransport.cleanup_hangup/2`,
+  routed by the row's profile to the same stand-in. Only the backend turn,
+  the outcome reader and the clocks are fakes, so a mismatch between the
+  worker and what the transport sends or reads fails here.
 
   async: false: the fakes report to a registered sink, and the Manager's
   cleanup case establishes and restores the provider keys' app env. Every
@@ -21,6 +23,7 @@ defmodule FermixCore.PhoneCalls.CallTransportTest do
   alias FermixCore.PhoneCalls.CallControls
   alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.Ledger
+  alias FermixCore.PhoneCalls.OpenAILive
   alias FermixTestSupport.PhoneCallFakes, as: Fakes
 
   @arrival_ms 10_000
@@ -311,12 +314,16 @@ defmodule FermixCore.PhoneCalls.CallTransportTest do
 
     for key <- [:sideband_connect_ms, :sideband_handshake_read_ms] do
       assert_raise ArgumentError, ~r/#{key}/, fn ->
-        CallTransport.attach(@session, credentials, Keyword.put(ctx.origins, key, 0))
+        OpenAILive.Transport.attach(@session, credentials, Keyword.put(ctx.origins, key, 0))
       end
     end
   end
 
-  describe "the Manager's cleanup (manager_hangup)" do
+  # A row as the Manager hands its cleanup one: a known session, its profile.
+  defp cleanup_row(profile \\ "telnyx_credential_v1"),
+    do: %{id: "pc_0a1b2c3d4e5f", carrier_profile: profile, provider_session_id: @session}
+
+  describe "the Manager's cleanup (cleanup_hangup)" do
     setup do
       saved = Application.fetch_env(:fermix_core, :providers)
 
@@ -333,7 +340,7 @@ defmodule FermixCore.PhoneCalls.CallTransportTest do
     test "hangs up a known session once, with the key resolved as it runs", ctx do
       Application.put_env(:fermix_core, :providers, openai: [api_key: "sk-invented-cleanup"])
 
-      assert :ok = CallTransport.manager_hangup(@session, ctx.origins)
+      assert :ok = CallTransport.cleanup_hangup(cleanup_row(), ctx.origins)
       assert_receive {:vendor_hangup, headers}, @arrival_ms
       assert {"authorization", "Bearer sk-invented-cleanup"} in headers
       refute_received {:vendor_hangup, _headers}
@@ -345,7 +352,7 @@ defmodule FermixCore.PhoneCalls.CallTransportTest do
       Application.put_env(:fermix_core, :providers, [])
 
       assert {:error, {:not_sent, :openai_api_key_missing}} =
-               CallTransport.manager_hangup(@session, ctx.origins)
+               CallTransport.cleanup_hangup(cleanup_row(), ctx.origins)
 
       refute_received {:vendor_hangup, _headers}
     end
@@ -356,7 +363,7 @@ defmodule FermixCore.PhoneCalls.CallTransportTest do
       )
 
       assert {:error, {:not_sent, {:invalid, :api_key}}} =
-               CallTransport.manager_hangup(@session, ctx.origins)
+               CallTransport.cleanup_hangup(cleanup_row(), ctx.origins)
 
       refute_received {:vendor_hangup, _headers}
     end
@@ -367,7 +374,20 @@ defmodule FermixCore.PhoneCalls.CallTransportTest do
       Application.put_env(:fermix_core, :providers, openai: [api_key: :not_a_key])
 
       assert {:error, {:not_sent, :test_build}} =
-               CallTransport.manager_hangup(@session, ctx.origins ++ [refused: :test_build])
+               CallTransport.cleanup_hangup(cleanup_row(), ctx.origins ++ [refused: :test_build])
+
+      refute_received {:vendor_hangup, _headers}
+    end
+
+    # Never a guess: a row this engine has no profile for is sent through no
+    # transport at all, and says so in words that name the profile.
+    test "a row whose profile this engine does not know is refused, never sent", ctx do
+      Application.put_env(:fermix_core, :providers, openai: [api_key: "sk-invented-cleanup"])
+
+      for profile <- ["telnyx_invented_v9", nil] do
+        assert {:error, {:not_sent, {:unknown_carrier_profile, ^profile}}} =
+                 CallTransport.cleanup_hangup(cleanup_row(profile), ctx.origins)
+      end
 
       refute_received {:vendor_hangup, _headers}
     end

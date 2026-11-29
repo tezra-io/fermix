@@ -36,11 +36,12 @@ defmodule FermixCore.PhoneCalls.Ledger do
     * **The slot** (`Limits.max_outstanding_calls/0` calls at once) is held
       by every non-terminal row, and by an uncertain row
       until it is released on the owner's word (`release_slot/4`) or the
-      provider's own bound on one call (`Limits.provider_lifetime_bound_ms/0`:
-      its ringing limit plus its connected limit) has passed since the latest
-      moment its session could have started, the dispatch claim plus
-      `Limits.max_create_wait_ms/0` (`Limits.slot_hold_ms/0`, written as
-      `slot_expires_at`), so it never frees early. Neither release touches its
+      provider's own bound on one call (`Limits.provider_lifetime_bound_ms/1`
+      of the call's profile: its ringing limit plus its connected limit) has
+      passed since the latest moment its session could have started, the
+      dispatch claim plus `Limits.max_create_wait_ms/0`
+      (`Limits.slot_hold_ms/1`, written as `slot_expires_at`), so it never
+      frees early. Neither release touches its
       outcome: a `dispatch_unknown` row's is always `unknown`, and a
       `closure_unconfirmed` row keeps what was read.
     * **The day** is the rolling window `Limits.attempt_window_ms/0` ending at
@@ -62,7 +63,7 @@ defmodule FermixCore.PhoneCalls.Ledger do
   ## Transitions
 
   The per-call worker writes its own non-terminal steps, each a guarded
-  forward-only reducer: `claim_dispatch/3` (only from `admitted`, and durable
+  forward-only reducer: `claim_dispatch/4` (only from `admitted`, and durable
   before any network I/O), `record_session/4`,
   `advance/4` (ringing is optional; a delayed event never regresses a row),
   `consume/3`, `record_usage/4`, and `record_closure/3`, the provider's own
@@ -80,6 +81,7 @@ defmodule FermixCore.PhoneCalls.Ledger do
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.PhoneCallsSql
   alias FermixCore.Memory.Repo.TemporalSql
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.Text
 
@@ -158,18 +160,20 @@ defmodule FermixCore.PhoneCalls.Ledger do
   @doc """
   The dispatch claim: `admitted` → `dispatching`, with the call's absolute
   deadline (`Limits.call_deadline_ms/0` from the claim) and the slot's
-  expiry, written before any network I/O. The ring window is the session's,
-  stamped by `record_session/4`. A row no
+  expiry (`Limits.slot_hold_ms/1` of `profile`, the call's own), written
+  before any network I/O. The ring window is the session's, stamped by
+  `record_session/4`. A row no
   longer `admitted` (cancelled, disabled, already claimed) answers
   `{:error, {:not_admitted, status}}` and must not be dialed.
   """
-  @spec claim_dispatch(String.t(), DateTime.t(), server_opts()) ::
+  @spec claim_dispatch(String.t(), CarrierProfile.t(), DateTime.t(), server_opts()) ::
           {:ok, row()} | {:error, {:not_admitted, String.t()} | :not_found | term()}
-  def claim_dispatch(id, %DateTime{} = now, opts \\ []) when is_binary(id) and is_list(opts) do
+  def claim_dispatch(id, %CarrierProfile{} = profile, %DateTime{} = now, opts \\ [])
+      when is_binary(id) and is_list(opts) do
     fields = %{
       dispatch_claimed_at: stamp(now),
       call_deadline_at: stamp(DateTime.add(now, Limits.call_deadline_ms(), :millisecond)),
-      slot_expires_at: stamp(DateTime.add(now, Limits.slot_hold_ms(), :millisecond))
+      slot_expires_at: stamp(DateTime.add(now, Limits.slot_hold_ms(profile), :millisecond))
     }
 
     {:claim_dispatch, id, fields} |> call(opts) |> decode_one()

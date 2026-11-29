@@ -13,8 +13,8 @@ defmodule FermixCore.PhoneCalls.CallControls do
   request never reaches it.
   """
 
+  alias FermixCore.PhoneCalls.Call.Keypad
   alias FermixCore.PhoneCalls.Limits
-  alias FermixCore.PhoneCalls.OpenAILive.Controls
 
   @registry FermixCore.PhoneCalls.CallRegistry
   @finish_reasons [:done, :needs_owner, :cannot_proceed, :voicemail]
@@ -86,7 +86,7 @@ defmodule FermixCore.PhoneCalls.CallControls do
 
   defp valid_keys(keys) do
     cond do
-      not Controls.dtmf_keys?(keys) -> {:error, :invalid_key}
+      not Keypad.dtmf_keys?(keys) -> {:error, :invalid_key}
       String.length(keys) > Limits.max_dtmf_keys() -> {:error, :too_many_keys}
       true -> :ok
     end

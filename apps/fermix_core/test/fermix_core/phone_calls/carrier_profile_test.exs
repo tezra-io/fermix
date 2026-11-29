@@ -1,0 +1,80 @@
+defmodule FermixCore.PhoneCalls.CarrierProfileTest do
+  # Pure: the certified profiles are constants of the engine.
+  use ExUnit.Case, async: true
+
+  alias FermixCore.PhoneCalls.CarrierProfile
+  alias FermixCore.PhoneCalls.OpenAILive
+  alias FermixCore.Realtime.Config, as: RealtimeConfig
+
+  describe "the registry" do
+    test "one profile is certified: GPT-Live through the owner's Telnyx credential connection" do
+      assert [%CarrierProfile{} = profile] = CarrierProfile.all()
+
+      assert profile == %CarrierProfile{
+               id: "telnyx_credential_v1",
+               voice_engine: "openai_live",
+               model: "gpt-live-1",
+               transport: OpenAILive.Transport,
+               engine_name: "GPT-Live",
+               vendor_name: "OpenAI",
+               api_key_provider: :openai,
+               prompt_policy: "gpt-live.1",
+               provider_ringing_limit_ms: 3 * 60 * 1000,
+               provider_connected_limit_ms: 2 * 60 * 60 * 1000
+             }
+    end
+
+    test "the default is the one a section that names none runs on" do
+      assert CarrierProfile.default() == hd(CarrierProfile.all())
+    end
+
+    test "fetch/1 finds a profile by the id a row records, and knows no other" do
+      assert {:ok, %CarrierProfile{id: "telnyx_credential_v1"}} =
+               CarrierProfile.fetch("telnyx_credential_v1")
+
+      for unknown <- ["telnyx_credential_v0", "", nil, :telnyx_credential_v1],
+          do: assert(CarrierProfile.fetch(unknown) == :error)
+    end
+
+    test "fetch!/1 raises for an id this engine does not know, naming it" do
+      assert %CarrierProfile{id: "telnyx_credential_v1"} =
+               CarrierProfile.fetch!("telnyx_credential_v1")
+
+      assert_raise ArgumentError, ~r/"telnyx_invented_v9"/, fn ->
+        CarrierProfile.fetch!("telnyx_invented_v9")
+      end
+    end
+
+    test "every profile names a model its engine ships and a transport of the seam" do
+      for profile <- CarrierProfile.all() do
+        assert profile.model in RealtimeConfig.valid_models(profile.voice_engine)
+        assert Code.ensure_loaded?(profile.transport)
+        assert function_exported?(profile.transport, :cleanup_hangup, 2)
+      end
+    end
+  end
+
+  describe "check_credential/2, the connection's one rule" do
+    test "a username of 1 to 256 bytes and a password of 1 to 4096" do
+      assert CarrierProfile.check_credential(:username, String.duplicate("u", 256)) == :ok
+      assert CarrierProfile.check_credential(:password, String.duplicate("p", 4_096)) == :ok
+
+      assert CarrierProfile.check_credential(:username, String.duplicate("u", 257)) ==
+               {:error, :too_long}
+
+      assert CarrierProfile.check_credential(:password, String.duplicate("p", 4_097)) ==
+               {:error, :too_long}
+    end
+
+    test "never empty, never a line break or NUL, always a string" do
+      for kind <- [:username, :password] do
+        assert CarrierProfile.check_credential(kind, "") == {:error, :empty}
+        assert CarrierProfile.check_credential(kind, nil) == {:error, :not_a_string}
+
+        for bad <- ["pw\r1", "pw\n1", "pw" <> <<0>> <> "1"],
+            do:
+              assert(CarrierProfile.check_credential(kind, bad) == {:error, :control_characters})
+      end
+    end
+  end
+end

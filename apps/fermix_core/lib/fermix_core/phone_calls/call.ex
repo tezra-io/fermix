@@ -5,7 +5,7 @@ defmodule FermixCore.PhoneCalls.Call do
   sends `PhoneCalls.Manager` the call's one end report. It meets the
   Manager's worker contract (`PhoneCalls.Manager`'s moduledoc): started
   `:temporary` with the Manager's args, `cancel/2` asynchronous,
-  `prompt_version/0` the telephone instructions' version.
+  `prompt_version/1` the telephone instructions' version.
 
   This module is the process: thin callbacks over what the call does next.
   What is one concept of its own lives beside it, pure or nearly so:
@@ -15,7 +15,9 @@ defmodule FermixCore.PhoneCalls.Call do
   and `Call.Tasks` (its timers and its linked tasks) and `Call.Printable`
   (what its status prints). The controls a backend turn uses reach it
   through `PhoneCalls.CallControls`. Every bound it enforces is
-  `PhoneCalls.Limits`'.
+  `PhoneCalls.Limits`'. It reaches its engine only through
+  `PhoneCalls.CallTransport`, by the transport its row's profile names
+  (`CarrierProfile`), and names no engine of its own.
 
   Its callbacks never wait: the create request (which can wait up to a minute
   for its answer), each hangup request, the outcome extraction and each stop
@@ -24,7 +26,7 @@ defmodule FermixCore.PhoneCalls.Call do
   every timer is delivered as a message. So it answers a cancel, a keypad
   press or a finish at every moment, and nothing on its way to a hangup calls
   into another application. Its only blocking calls are the ledger's, each
-  bounded (`{:error, :timeout}`), and the sideband's local frame sends.
+  bounded (`{:error, :timeout}`), and the connection's local frame sends.
 
   ## States
 
@@ -32,7 +34,7 @@ defmodule FermixCore.PhoneCalls.Call do
       (`PhoneCalls.Readiness`, the one decision admission and the settings
       status use), over the section read once for the dispatch and the
       backend this worker was handed; then the credentials are resolved, the
-      prompt rendered, and `Ledger.claim_dispatch/3` written. Any refusal
+      prompt rendered, and `Ledger.claim_dispatch/4` written. Any refusal
       ends here as `failed` with nothing dialed, what is missing in
       Readiness's own words. On the claim, exactly ONE create request starts,
       in a task.
@@ -43,7 +45,7 @@ defmodule FermixCore.PhoneCalls.Call do
       sent again. A session id is recorded (`record_session/4`) before
       anything else; with a cancel remembered, the session is only closed
       (hung up), never attached.
-    * `attaching`: the sideband is started at once, bounded by the
+    * `attaching`: the call's connection is started at once, bounded by the
       transport's attach deadline. The row's persisted ringing and call
       deadlines are armed. A late or failed attach ends the call.
     * `live`: events are reduced forward only. Ringing is optional;
@@ -61,11 +63,11 @@ defmodule FermixCore.PhoneCalls.Call do
     * `ending`, from any end (`Call.Ending`'s causes): backend work is
       stopped first; a reply still being spoken gets a bounded wait; the row
       advances to `closing`; `consume(:cleanup_attempts)`; ONE hangup request
-      (none once `session.closed` came, and sent again only when it provably
-      never left); then the sideband is kept for `Limits.terminal_drain_ms/0`
-      to receive `session.closed`, which is written the moment it arrives
+      (none once the session closed, and sent again only when it provably
+      never left); then the connection is kept for `Limits.terminal_drain_ms/0`
+      to receive the session's close, which is written the moment it arrives
       (`Ledger.record_closure/3`), so a confirmed end survives the worker.
-    * `finalizing`: the sideband is closed and the one outcome extraction
+    * `finalizing`: the connection is closed and the one outcome extraction
       runs, bounded by its own timeout and `Limits.result_extraction_grace_ms/0`
       more. Then the one end report goes to the Manager and the worker exits
       normally.
@@ -108,11 +110,13 @@ defmodule FermixCore.PhoneCalls.Call do
   `:transport_opts` (the transport's wiring) and `:delegate` (the backend a
   call's turns run on; `nil` when none is configured, which Readiness
   refuses, so such a call dials nothing). The rest are production values
-  unless a test names its own: `:transport` (`PhoneCalls.CallTransport`),
+  unless a test names its own: `:transport` (the transport the row's profile
+  names, `CarrierProfile.fetch!/1` of its `carrier_profile`),
   `:readiness` (`&Readiness.current/1`, handed `:config` and
   `:call_backend?`), `:outcome` (`PhoneCalls.Outcome`),
   `:prompt` (`PhoneCalls.Prompt`), `:config` (`&PhoneCalls.Config.get/0`),
-  `:credentials` (`PhoneCalls.Config.credentials/1`), `:ledger` (`PhoneCalls.Ledger`),
+  `:credentials` (`PhoneCalls.Config.credentials/2`, handed the section and
+  the row's profile), `:ledger` (`PhoneCalls.Ledger`),
   `:schedule` (`Process.send_after/3` to itself), `:monotonic`
   (milliseconds) and `:registry` (`CallControls.registry_name/0`).
   """
@@ -131,7 +135,6 @@ defmodule FermixCore.PhoneCalls.Call do
   alias FermixCore.PhoneCalls.Call.Tasks
   alias FermixCore.PhoneCalls.Call.Timers
   alias FermixCore.PhoneCalls.CallControls
-  alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Delegate
@@ -183,6 +186,7 @@ defmodule FermixCore.PhoneCalls.Call do
     :session_id,
     :parent_session,
     :registry,
+    :profile,
     :transport,
     :transport_opts,
     :delegate,
@@ -198,7 +202,7 @@ defmodule FermixCore.PhoneCalls.Call do
     phase: :dispatching,
     dispatch: :none,
     provider_session: nil,
-    sideband: nil,
+    connection: nil,
     attached?: false,
     progress: :none,
     answered?: false,
@@ -247,9 +251,9 @@ defmodule FermixCore.PhoneCalls.Call do
   def cancel(pid, why) when is_pid(pid) and why in [:owner, :disabled, :shutdown],
     do: GenServer.cast(pid, {:cancel, why})
 
-  @doc "The version of the telephone instructions a call runs on."
-  @spec prompt_version() :: String.t()
-  def prompt_version, do: Prompt.version()
+  @doc "The version of the telephone instructions a call of `profile` runs on."
+  @spec prompt_version(CarrierProfile.t()) :: String.t()
+  def prompt_version(%CarrierProfile{} = profile), do: Prompt.version(profile)
 
   # --- GenServer ------------------------------------------------------------------
 
@@ -303,10 +307,11 @@ defmodule FermixCore.PhoneCalls.Call do
   end
 
   @impl true
-  def handle_info({:phone_sideband, pid, payload}, %{sideband: pid} = state) when is_pid(pid),
-    do: state |> sideband(payload) |> noreply()
+  def handle_info({:phone_call_transport, pid, payload}, %{connection: pid} = state)
+      when is_pid(pid),
+      do: state |> connection(payload) |> noreply()
 
-  def handle_info({:phone_sideband, _stopped, _payload}, state), do: noreply(state)
+  def handle_info({:phone_call_transport, _stopped, _payload}, state), do: noreply(state)
 
   def handle_info({:phone_call_timer, kind, token}, state),
     do: state |> timer(kind, token) |> noreply()
@@ -320,8 +325,8 @@ defmodule FermixCore.PhoneCalls.Call do
   def handle_info({:DOWN, ref, :process, _pid, reason}, state),
     do: state |> task_message(ref, {:down, reason}) |> noreply()
 
-  def handle_info({:EXIT, pid, reason}, %{sideband: pid} = state) when is_pid(pid),
-    do: state |> sideband_closed({:exited, reason}) |> noreply()
+  def handle_info({:EXIT, pid, reason}, %{connection: pid} = state) when is_pid(pid),
+    do: state |> connection_closed({:exited, reason}) |> noreply()
 
   def handle_info({:EXIT, _pid, _reason}, state), do: noreply(state)
   def handle_info(_other, state), do: noreply(state)
@@ -336,9 +341,9 @@ defmodule FermixCore.PhoneCalls.Call do
     backend? = match?({:ok, _module}, Delegate.checked(state.delegate))
 
     with :ok <- ready(state.readiness.(config: config, call_backend?: backend?)),
-         {:ok, creds} <- state.credentials.(config),
-         {:ok, rendered} <- state.prompt.render(state.brief, now: now(state)),
-         {:ok, row} <- state.ledger.claim_dispatch(state.call_id, now(state), server: state.repo) do
+         {:ok, creds} <- state.credentials.(config, state.profile),
+         {:ok, rendered} <- state.prompt.render(state.brief, state.profile, now: now(state)),
+         {:ok, row} <- claim_dispatch(state) do
       start_create(
         %{state | row: row, opening: rendered.opening},
         create_request(state, creds, rendered)
@@ -359,24 +364,26 @@ defmodule FermixCore.PhoneCalls.Call do
   # was sent, so nothing was dialed.
   defp undispatched(:timeout), do: "dispatch_claim_timeout"
   defp undispatched(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp undispatched({:prompt_too_large, part, _bytes}), do: "prompt_too_large: #{part}"
+  defp undispatched({:prompt_too_large, part, _bytes, _max}), do: "prompt_too_large: #{part}"
   defp undispatched({:not_admitted, status}), do: "dispatch_claim_refused: #{status}"
   defp undispatched(reason), do: "dispatch_claim_failed: " <> describe(reason)
 
+  defp claim_dispatch(state),
+    do: state.ledger.claim_dispatch(state.call_id, state.profile, now(state), server: state.repo)
+
+  # The seam's request (`t:PhoneCalls.CallTransport.create_request/0`): the
+  # transport makes its engine's own of it.
   defp create_request(state, creds, rendered) do
     %{
       api_key: creds.api_key,
       model: state.row.model,
-      instructions: rendered.instructions,
-      input: rendered.input,
       voice: state.row.voice,
+      instructions: rendered.instructions,
+      context: rendered.context,
       destination: state.brief.destination,
-      trunk: %{
-        provider_url: CarrierProfile.trunk_address(),
-        username: creds.sip_username,
-        password: creds.sip_password,
-        caller_number: state.brief.caller_number
-      }
+      caller_number: state.brief.caller_number,
+      sip_username: creds.sip_username,
+      sip_password: creds.sip_password
     }
   end
 
@@ -427,16 +434,16 @@ defmodule FermixCore.PhoneCalls.Call do
   end
 
   defp attach(state) do
-    # The sideband is handed both credentials and keeps only their scrub, so
-    # every vendor word reaches this worker free of them.
-    with {:ok, credentials} <- state.credentials.(state.config.()),
+    # The connection is handed both credentials, so that no vendor word it
+    # passes on reaches this worker holding either.
+    with {:ok, credentials} <- state.credentials.(state.config.(), state.profile),
          {:ok, pid} <-
            state.transport.attach(state.provider_session, credentials, state.transport_opts) do
-      %{state | phase: :attaching, sideband: pid}
+      %{state | phase: :attaching, connection: pid}
       |> arm(:attach, state.transport.attach_deadline_ms())
     else
       {:error, reason} ->
-        Logger.warning("phone call #{state.call_id} sideband not started: #{printable(reason)}")
+        Logger.warning("phone call #{state.call_id} connection not started: #{printable(reason)}")
         begin_end(state, :attach_failed)
     end
   end
@@ -447,37 +454,38 @@ defmodule FermixCore.PhoneCalls.Call do
     |> arm_at(:deadline, state.row.call_deadline_at)
   end
 
-  # --- the sideband -------------------------------------------------------------------
+  # --- the call's connection ----------------------------------------------------------
 
-  defp sideband(state, :attached), do: %{disarm(state, :attach) | phase: :live, attached?: true}
+  defp connection(state, :attached),
+    do: %{disarm(state, :attach) | phase: :live, attached?: true}
 
-  defp sideband(state, {:attach_failed, reason}) do
+  defp connection(state, {:attach_failed, reason}) do
     Logger.warning("phone call #{state.call_id} attach failed: #{printable(reason)}")
-    begin_end(%{state | sideband: nil}, :attach_failed)
+    begin_end(%{state | connection: nil}, :attach_failed)
   end
 
-  defp sideband(state, {:event, event}), do: event(event, state)
+  defp connection(state, {:event, event}), do: event(event, state)
 
-  defp sideband(state, {:invalid_frame, description}) do
-    Logger.debug("phone call #{state.call_id} invalid sideband frame: #{printable(description)}")
+  defp connection(state, {:invalid_frame, description}) do
+    Logger.debug("phone call #{state.call_id} invalid frame: #{printable(description)}")
     state
   end
 
-  defp sideband(state, {:closed, reason}), do: sideband_closed(state, reason)
+  defp connection(state, {:closed, reason}), do: connection_closed(state, reason)
 
-  defp sideband_closed(state, reason) do
-    state = %{state | sideband: nil, attached?: false}
+  defp connection_closed(state, reason) do
+    state = %{state | connection: nil, attached?: false}
 
     case state.ending do
-      nil -> lost_sideband(state, reason)
+      nil -> lost_connection(state, reason)
       %Ending{stage: :speech} -> state |> disarm(:speech) |> close_call()
       %Ending{stage: :draining} -> finalize(state)
       %Ending{} -> state
     end
   end
 
-  defp lost_sideband(state, reason) do
-    Logger.warning("phone call #{state.call_id} sideband lost: #{printable(reason)}")
+  defp lost_connection(state, reason) do
+    Logger.warning("phone call #{state.call_id} connection lost: #{printable(reason)}")
     begin_end(state, :sideband_lost)
   end
 
@@ -773,7 +781,7 @@ defmodule FermixCore.PhoneCalls.Call do
       else: Map.put(usage, "turns_unmeasured", backend.unmeasured)
   end
 
-  defp say(%{sideband: pid, attached?: true} = state, delegation_id, text)
+  defp say(%{connection: pid, attached?: true} = state, delegation_id, text)
        when is_pid(pid) and is_binary(text) do
     case state.transport.send_commentary(pid, delegation_id, text) do
       {:ok, _event_id} -> %{state | last_assistant_ms: state.monotonic.()}
@@ -825,7 +833,7 @@ defmodule FermixCore.PhoneCalls.Call do
   end
 
   defp send_key(state, key) do
-    case state.transport.send_dtmf(state.sideband, key) do
+    case state.transport.send_dtmf(state.connection, key) do
       {:ok, event_id} ->
         %{state | keypad: Keypad.pressing(state.keypad, key, event_id)}
         |> arm(:dtmf_ack, Limits.dtmf_ack_timeout_ms())
@@ -931,9 +939,9 @@ defmodule FermixCore.PhoneCalls.Call do
     |> await_speech()
   end
 
-  defp stop_attaching(%{attached?: false, sideband: pid} = state) when is_pid(pid) do
+  defp stop_attaching(%{attached?: false, connection: pid} = state) when is_pid(pid) do
     state.transport.stop(pid)
-    %{state | sideband: nil}
+    %{state | connection: nil}
   end
 
   defp stop_attaching(state), do: state
@@ -1002,17 +1010,17 @@ defmodule FermixCore.PhoneCalls.Call do
     %{transport: transport, transport_opts: opts, credentials: credentials, config: config} =
       state
 
-    session_id = state.provider_session
+    %{provider_session: session_id, profile: profile} = state
 
     %{state | hangup_started_ms: state.hangup_started_ms || state.monotonic.()}
     |> start_task(:hangup, fn ->
-      hangup_once(transport, opts, credentials.(config.()), session_id)
+      hangup_once(transport, opts, credentials.(config.(), profile), session_id)
     end)
     |> arm(:hangup_watchdog, hangup_wait_ms(state))
   end
 
-  defp hangup_once(transport, opts, {:ok, %{api_key: api_key}}, session_id),
-    do: transport.hangup(session_id, api_key, opts)
+  defp hangup_once(transport, opts, {:ok, credentials}, session_id),
+    do: transport.hangup(session_id, credentials, opts)
 
   defp hangup_once(_transport, _opts, {:error, reason}, _session_id),
     do: {:error, {:not_sent, reason}}
@@ -1067,18 +1075,18 @@ defmodule FermixCore.PhoneCalls.Call do
   # ending phase, which it leaves for good, and it is `extract/1`'s only
   # caller, so no call reads its outcome twice.
   defp finalize(%{phase: :ending} = state) do
-    %{close_sideband(state) | tasks: Tasks.shutdown(state.tasks, :hangup)}
+    %{close_connection(state) | tasks: Tasks.shutdown(state.tasks, :hangup)}
     |> disarm_all()
     |> Map.put(:phase, :finalizing)
     |> extract()
   end
 
-  defp close_sideband(%{sideband: pid} = state) when is_pid(pid) do
+  defp close_connection(%{connection: pid} = state) when is_pid(pid) do
     state.transport.close(pid)
-    %{state | sideband: nil, attached?: false}
+    %{state | connection: nil, attached?: false}
   end
 
-  defp close_sideband(state), do: state
+  defp close_connection(state), do: state
 
   defp put_stage(state, stage), do: %{state | ending: Ending.put_stage(state.ending, stage)}
 
@@ -1318,10 +1326,12 @@ defmodule FermixCore.PhoneCalls.Call do
 
   defp build_state(args) do
     %Brief{} = brief = Map.fetch!(args, :brief)
+    %{carrier_profile: profile_id} = row = Map.fetch!(args, :row)
+    profile = CarrierProfile.fetch!(profile_id)
 
     struct!(__MODULE__,
       call_id: Map.fetch!(args, :call_id),
-      row: Map.fetch!(args, :row),
+      row: row,
       brief: brief,
       manager: Map.fetch!(args, :manager),
       repo: Map.fetch!(args, :repo),
@@ -1329,7 +1339,8 @@ defmodule FermixCore.PhoneCalls.Call do
       session_id: Map.fetch!(args, :session_id),
       parent_session: Map.fetch!(args, :parent_session),
       registry: Map.get(args, :registry, CallControls.registry_name()),
-      transport: Map.get(args, :transport, CallTransport),
+      profile: profile,
+      transport: Map.get(args, :transport, profile.transport),
       transport_opts: Map.get(args, :transport_opts, []),
       delegate: Map.get(args, :delegate),
       readiness: Map.get(args, :readiness, &Readiness.current/1),
@@ -1337,7 +1348,7 @@ defmodule FermixCore.PhoneCalls.Call do
       outcome: Map.get(args, :outcome, Outcome),
       prompt: Map.get(args, :prompt, Prompt),
       config: Map.get(args, :config, &Config.get/0),
-      credentials: Map.get(args, :credentials, &Config.credentials/1),
+      credentials: Map.get(args, :credentials, &Config.credentials/2),
       monotonic: Map.get(args, :monotonic, &monotonic_ms/0),
       timers: Timers.new(Map.get(args, :schedule, &send_after/2)),
       tasks: Tasks.new()

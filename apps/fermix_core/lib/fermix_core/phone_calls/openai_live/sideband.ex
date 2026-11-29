@@ -29,7 +29,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
 
   ## Messages to the owner
 
-  Every message is `{:phone_sideband, sideband_pid, payload}`, its payload
+  Every message is `{:phone_call_transport, sideband_pid, payload}`, the
+  seam's message (`t:PhoneCalls.CallTransport.message/0`), its payload
   passed whole through `OpenAILive.scrubber/1` over the call's API key and
   the further `:secrets` it was started with (its trunk password): no word
   the vendor sends (an error's message, a failure's, a close reason, an
@@ -62,6 +63,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
   use WebSockex
 
   alias FermixCore.Net.Egress
+  alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.OpenAILive
   alias FermixCore.PhoneCalls.OpenAILive.Controls
@@ -75,9 +77,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
   # media path.
   @forbidden_types ["session.start", "session.input_audio.append"]
 
-  @type reason :: term()
-  @type send_result ::
-          {:ok, String.t()} | {:error, {:not_sent, reason()} | {:unknown, reason()}}
+  @type send_result :: CallTransport.send_result()
 
   @doc "Where the production sideband attaches."
   @spec ws_base_url() :: String.t()
@@ -104,7 +104,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
 
   `:ws_base_url` (default `ws_base_url/0`; which origin a build's calls use is
   the composition root's decision, handed down through
-  `PhoneCalls.CallTransport`) and `:egress` (default `Egress.active/0`). A
+  `OpenAILive.Transport`) and `:egress` (default `Egress.active/0`). A
   destination the configured proxy would carry is refused
   (`{:error, :proxy_unsupported_transport}`): a WebSocket cannot tunnel, and
   nothing dials around the proxy. A key no request could carry
@@ -210,8 +210,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
 
   @doc """
   Presses one keypad key, once, with a fresh correlating `event_id`.
-  `{:ok, event_id}` when written; wait for `Controls.dtmf_outcome/2` to read
-  `:acknowledged` before the next key, and never resend on a missing one.
+  `{:ok, event_id}` when written; wait for `Call.Keypad.dtmf_outcome/2` to
+  read `:acknowledged` before the next key, and never resend on a missing one.
   """
   @spec send_dtmf(pid(), String.t()) :: send_result() | {:error, :invalid_dtmf_key}
   def send_dtmf(sideband, key) when is_pid(sideband) and is_binary(key) do
@@ -386,5 +386,5 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
     do: term |> scrub.() |> inspect(limit: 5, printable_limit: @describe_limit)
 
   defp notify(%{owner: owner, scrub: scrub}, payload),
-    do: send(owner, {:phone_sideband, self(), scrub.(payload)})
+    do: send(owner, {:phone_call_transport, self(), scrub.(payload)})
 end

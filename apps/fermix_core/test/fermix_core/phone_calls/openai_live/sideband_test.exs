@@ -12,8 +12,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Net.Egress
+  alias FermixCore.PhoneCalls.Call.Keypad
   alias FermixCore.PhoneCalls.Limits
-  alias FermixCore.PhoneCalls.OpenAILive.Controls
   alias FermixCore.PhoneCalls.OpenAILive.Sideband
 
   @arrival_ms 10_000
@@ -106,7 +106,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
   defp attach! do
     base = vendor!(:accept)
     assert {:ok, sideband} = start_sideband(base)
-    assert_receive {:phone_sideband, ^sideband, :attached}, @arrival_ms
+    assert_receive {:phone_call_transport, ^sideband, :attached}, @arrival_ms
     assert_receive {:vendor_socket, socket}, @arrival_ms
     %{sideband: sideband, socket: socket}
   end
@@ -116,13 +116,13 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
   defp attach_with_password! do
     base = vendor!(:accept)
     assert {:ok, sideband} = start_sideband(base, secrets: ["pw-Invented-0002"])
-    assert_receive {:phone_sideband, ^sideband, :attached}, @arrival_ms
+    assert_receive {:phone_call_transport, ^sideband, :attached}, @arrival_ms
     assert_receive {:vendor_socket, socket}, @arrival_ms
     %{sideband: sideband, socket: socket}
   end
 
   defp event!(sideband) do
-    assert_receive {:phone_sideband, ^sideband, {:event, event}}, @arrival_ms
+    assert_receive {:phone_call_transport, ^sideband, {:event, event}}, @arrival_ms
     event
   end
 
@@ -153,7 +153,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
       base = vendor!(:refuse)
       assert {:ok, sideband} = start_sideband(base)
 
-      assert_receive {:phone_sideband, ^sideband, {:attach_failed, {:http_status, 404, _phrase}}},
+      assert_receive {:phone_call_transport, ^sideband,
+                      {:attach_failed, {:http_status, 404, _phrase}}},
                      @arrival_ms
 
       assert_receive {:EXIT, ^sideband, _reason}, @arrival_ms
@@ -165,7 +166,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
     test "nothing listening is an attach failure naming the transport reason" do
       assert {:ok, sideband} = start_sideband("ws://127.0.0.1:1")
 
-      assert_receive {:phone_sideband, ^sideband, {:attach_failed, {:transport, :econnrefused}}},
+      assert_receive {:phone_call_transport, ^sideband,
+                      {:attach_failed, {:transport, :econnrefused}}},
                      @arrival_ms
 
       assert_receive {:EXIT, ^sideband, _reason}, @arrival_ms
@@ -180,7 +182,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
                  start_sideband("ws://127.0.0.1:1", api_key: key)
       end
 
-      refute_received {:phone_sideband, _sideband, _payload}
+      refute_received {:phone_call_transport, _sideband, _payload}
     end
 
     test "a route through the proxy is refused before dialing" do
@@ -213,7 +215,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
         end
       end
 
-      refute_received {:phone_sideband, _sideband, _payload}
+      refute_received {:phone_call_transport, _sideband, _payload}
     end
 
     # A listener that takes the connection and never answers the upgrade: the
@@ -228,7 +230,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
 
       assert :ok = Sideband.stop(sideband)
       assert_receive {:DOWN, ^ref, :process, ^sideband, :killed}, @arrival_ms
-      refute_received {:phone_sideband, ^sideband, _payload}
+      refute_received {:phone_call_transport, ^sideband, _payload}
       refute_received {:EXIT, ^sideband, _reason}
     end
   end
@@ -254,7 +256,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
       assert {:ringing, %{event_id: "event_call_1"}} = event!(sideband)
       assert {:answered, %{event_id: "event_call_2"}} = event!(sideband)
       assert {:usage, %{event_id: "marker_1"}} = event!(sideband)
-      refute_received {:phone_sideband, ^sideband, {:event, _duplicate}}
+      refute_received {:phone_call_transport, ^sideband, {:event, _duplicate}}
     end
 
     test "progress out of order arrives in that order, and a missed ringing is not invented" do
@@ -296,7 +298,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
       ])
 
       assert {:usage, %{event_id: "marker_1"}} = event!(sideband)
-      refute_received {:phone_sideband, ^sideband, {:event, _audio}}
+      refute_received {:phone_call_transport, ^sideband, {:event, _audio}}
     end
 
     test "a frame that is not a JSON object is reported, bounded, and the socket stays up" do
@@ -304,10 +306,10 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
 
       send(socket, {:push, ["not json", "[1,2]"]})
 
-      assert_receive {:phone_sideband, ^sideband, {:invalid_frame, {:decode_failed, _}}},
+      assert_receive {:phone_call_transport, ^sideband, {:invalid_frame, {:decode_failed, _}}},
                      @arrival_ms
 
-      assert_receive {:phone_sideband, ^sideband, {:invalid_frame, {:not_an_object, _}}},
+      assert_receive {:phone_call_transport, ^sideband, {:invalid_frame, {:not_an_object, _}}},
                      @arrival_ms
 
       push(socket, [marker(1)])
@@ -342,7 +344,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
         }
       ])
 
-      assert :acknowledged = Controls.dtmf_outcome(event_id, event!(sideband))
+      assert :acknowledged = Keypad.dtmf_outcome(event_id, event!(sideband))
     end
 
     test "a refused key comes back as the vendor's error for that send" do
@@ -364,7 +366,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
 
       assert {:refused,
               %{code: "dtmf_not_supported", message: "DTMF is only available on SIP calls."}} =
-               Controls.dtmf_outcome(event_id, event!(sideband))
+               Keypad.dtmf_outcome(event_id, event!(sideband))
     end
 
     # No acknowledgement: the owner sees other events and nothing for the key,
@@ -375,7 +377,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
       assert_receive {:vendor_got, %{"event_id" => ^event_id}}, @arrival_ms
 
       push(socket, [marker(1)])
-      assert :unrelated = Controls.dtmf_outcome(event_id, event!(sideband))
+      assert :unrelated = Keypad.dtmf_outcome(event_id, event!(sideband))
 
       assert {:ok, next_id} = Sideband.send_commentary(sideband, nil, "One moment.")
       assert_receive {:vendor_got, next}, @arrival_ms
@@ -444,7 +446,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
     test "every message to the owner is free of the key and the trunk password" do
       base = vendor!(:accept)
       assert {:ok, sideband} = start_sideband(base, secrets: [@password])
-      assert_receive {:phone_sideband, ^sideband, :attached}, @arrival_ms
+      assert_receive {:phone_call_transport, ^sideband, :attached}, @arrival_ms
       assert_receive {:vendor_socket, socket}, @arrival_ms
       quoted = ~s(Bearer #{@api_key} for #{@password}; {"key":"#{@api_key}"})
 
@@ -473,8 +475,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
                {:session_closed, _}
              ] = events
 
-      assert_receive {:phone_sideband, ^sideband, {:invalid_frame, frame}}, @arrival_ms
-      assert_receive {:phone_sideband, ^sideband, {:closed, closed}}, @arrival_ms
+      assert_receive {:phone_call_transport, ^sideband, {:invalid_frame, frame}}, @arrival_ms
+      assert_receive {:phone_call_transport, ^sideband, {:closed, closed}}, @arrival_ms
 
       for message <- events ++ [frame, closed] do
         printed = inspect(message, limit: :infinity, printable_limit: :infinity)
@@ -576,7 +578,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
 
       send(socket, {:close, 1000, ""})
 
-      assert_receive {:phone_sideband, ^sideband, {:closed, {:remote_close, 1000, _text}}},
+      assert_receive {:phone_call_transport, ^sideband, {:closed, {:remote_close, 1000, _text}}},
                      @arrival_ms
 
       assert_receive {:EXIT, ^sideband, :normal}, @arrival_ms
@@ -590,11 +592,11 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
 
       send(socket, {:close, 1011, "upstream gone"})
 
-      assert_receive {:phone_sideband, ^sideband,
+      assert_receive {:phone_call_transport, ^sideband,
                       {:closed, {:remote_close, 1011, "upstream gone"}}},
                      @arrival_ms
 
-      refute_received {:phone_sideband, ^sideband, {:event, {:session_closed, _closed}}}
+      refute_received {:phone_call_transport, ^sideband, {:event, {:session_closed, _closed}}}
       assert_receive {:EXIT, ^sideband, _reason}, @arrival_ms
     end
 
@@ -603,7 +605,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
 
       Process.exit(socket, :kill)
 
-      assert_receive {:phone_sideband, ^sideband, {:closed, :connection_lost}}, @arrival_ms
+      assert_receive {:phone_call_transport, ^sideband, {:closed, :connection_lost}}, @arrival_ms
       assert_receive {:EXIT, ^sideband, _reason}, @arrival_ms
     end
 
@@ -611,7 +613,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.SidebandTest do
       %{sideband: sideband} = attach!()
 
       assert :ok = Sideband.close(sideband)
-      assert_receive {:phone_sideband, ^sideband, {:closed, :local_close}}, @arrival_ms
+      assert_receive {:phone_call_transport, ^sideband, {:closed, :local_close}}, @arrival_ms
       assert_receive {:EXIT, ^sideband, :normal}, @arrival_ms
 
       assert {:error, {:not_sent, :sideband_down}} = Sideband.send_dtmf(sideband, "1")

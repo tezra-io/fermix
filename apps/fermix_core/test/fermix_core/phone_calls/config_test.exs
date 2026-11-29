@@ -23,7 +23,7 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
                  sip_password: nil
                } = Config.normalize(raw)
 
-        assert voice == RealtimeConfig.default_voice(CarrierProfile.voice_engine())
+        assert voice == RealtimeConfig.default_voice(CarrierProfile.default().voice_engine)
       end
     end
 
@@ -66,11 +66,11 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
     end
 
     test "every GPT-Live voice the engine ships is accepted, and nothing else" do
-      for voice <- RealtimeConfig.valid_voices(CarrierProfile.voice_engine()) do
+      for voice <- RealtimeConfig.valid_voices(CarrierProfile.default().voice_engine) do
         assert Config.normalize(voice: voice).voice == voice
       end
 
-      refute "eve" in RealtimeConfig.valid_voices(CarrierProfile.voice_engine())
+      refute "eve" in RealtimeConfig.valid_voices(CarrierProfile.default().voice_engine)
       assert {:error, [{:voice, :unknown_voice}]} = Config.validate(voice: "eve")
     end
 
@@ -172,7 +172,7 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
     end
 
     test "the default voice is not pinned into the file" do
-      default = RealtimeConfig.default_voice(CarrierProfile.voice_engine())
+      default = RealtimeConfig.default_voice(CarrierProfile.default().voice_engine)
       assert Config.to_keyword(struct!(Config.normalize(nil), voice: default)) == []
     end
   end
@@ -241,21 +241,23 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
 
     # One vocabulary for what is missing: a credential read answers in the
     # words `Readiness` names each requirement with.
-    test "credentials/1 resolves all three, or names the first missing in Readiness's words" do
+    test "credentials/2 resolves all three, or names the first missing in Readiness's words" do
       Application.put_env(:fermix_core, :providers, openai: [api_key: "sk-invented"])
       set = struct!(Config.normalize(nil), sip_username: "fermixtrunk01", sip_password: "pw-1")
+      profile = Config.profile(set)
 
-      assert Config.credentials(set) ==
+      assert Config.credentials(set, profile) ==
                {:ok,
                 %{api_key: "sk-invented", sip_username: "fermixtrunk01", sip_password: "pw-1"}}
 
-      assert Config.credentials(%{set | sip_username: nil}) == {:error, :sip_username_missing}
+      assert Config.credentials(%{set | sip_username: nil}, profile) ==
+               {:error, :sip_username_missing}
 
-      assert Config.credentials(%{set | sip_password: "@keyring"}) ==
+      assert Config.credentials(%{set | sip_password: "@keyring"}, profile) ==
                {:error, :sip_password_missing}
 
       Application.put_env(:fermix_core, :providers, [])
-      assert Config.credentials(set) == {:error, :openai_api_key_missing}
+      assert Config.credentials(set, profile) == {:error, :openai_api_key_missing}
 
       for word <- [:openai_api_key_missing, :sip_username_missing, :sip_password_missing] do
         assert word in Readiness.reasons()
@@ -263,17 +265,24 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
     end
   end
 
-  describe "the certified carrier profile" do
-    test "is the Telnyx credential connection over TLS, never an owner-typed host" do
-      assert CarrierProfile.id() == "telnyx_credential_v1"
-      assert CarrierProfile.trunk_address() == "sips:sip.telnyx.com:5061"
-      refute :trunk_address in Config.config_keys()
-      refute :provider_url in Config.config_keys()
+  describe "profile/1" do
+    test "a section that names no profile runs on the default one, GPT-Live's" do
+      for config <- [Config.normalize(nil), Config.normalize(enabled: true, voice: "cedar")] do
+        assert Config.profile(config) == CarrierProfile.default()
+        assert Config.profile(config).id == "telnyx_credential_v1"
+      end
     end
 
-    test "names a GPT-Live model the engine ships" do
-      assert CarrierProfile.model() == "gpt-live-1"
-      assert CarrierProfile.model() in RealtimeConfig.valid_models(CarrierProfile.voice_engine())
+    test "the engine, the model and the trunk are no settings of the section" do
+      for key <- [:engine, :model, :carrier_profile, :trunk_address, :provider_url],
+          do: refute(key in Config.config_keys())
+    end
+
+    test "the voices and the default voice are the profile's engine's catalog" do
+      profile = CarrierProfile.default()
+      assert Config.voices(profile) == RealtimeConfig.valid_voices(profile.voice_engine)
+      assert Config.default_voice(profile) == RealtimeConfig.default_voice(profile.voice_engine)
+      assert Config.normalize(nil).voice == Config.default_voice(profile)
     end
   end
 

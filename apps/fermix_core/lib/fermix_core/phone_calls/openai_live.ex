@@ -63,7 +63,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   the process environment or configuration: which origins a build's calls go
   to is the composition root's decision (`FermixCore.Application`, which
   wires a development build's eval fixture origin and refuses every call in a
-  test build), handed down through `PhoneCalls.CallTransport`.
+  test build), handed down through `OpenAILive.Transport`.
 
   ## Credentials
 
@@ -83,6 +83,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
 
   alias FermixCore.Net.Egress
   alias FermixCore.Net.HttpClient
+  alias FermixCore.PhoneCalls.CallTransport
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.OpenAILive.Sideband
   alias FermixCore.PhoneCalls.UsNumbers
@@ -108,8 +110,6 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   # `sips:host[:port][;transport=tcp]`: no userinfo, path, headers or other
   # parameters (create reference).
   @provider_url ~r/\Asips:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?(?:;transport=tcp)?\z/
-  @max_username_bytes 256
-  @max_password_bytes 4_096
   @max_input_items 128
   @max_session_id_bytes 512
 
@@ -130,11 +130,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
           trunk: trunk()
         }
 
-  @type vendor :: %{
-          message: String.t() | nil,
-          code: String.t() | nil,
-          type: String.t() | nil
-        }
+  @type vendor :: CallTransport.vendor()
 
   @type created :: %{
           session_id: String.t(),
@@ -148,12 +144,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
           | {:error, {:not_sent, term()}}
           | {:error, {:unknown, term()}}
 
-  @type hangup_result ::
-          {:ok, :accepted}
-          | {:ok, {:already_ended, pos_integer(), vendor()}}
-          | {:error, {:rejected, pos_integer(), vendor()}}
-          | {:error, {:not_sent, term()}}
-          | {:error, {:unknown, term()}}
+  @type hangup_result :: CallTransport.hangup_result()
 
   @doc "The production API origin."
   @spec api_base_url() :: String.t()
@@ -346,27 +337,6 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   end
 
   @doc """
-  The create reference's rule for a trunk credential: 1 to
-  #{@max_username_bytes} bytes for the `username`, 1 to #{@max_password_bytes}
-  for the `password`, none of CR, LF or NUL. `:ok`, or why not: `:empty`,
-  `:too_long`, `:control_characters`, `:not_a_string`. Pure and explicit, so
-  the settings' check (`PhoneCalls.Config`) and this request's are one rule.
-  """
-  @spec check_credential(:username | :password, term()) ::
-          :ok | {:error, :empty | :too_long | :control_characters | :not_a_string}
-  def check_credential(kind, value) when kind in [:username, :password] do
-    max = if kind == :username, do: @max_username_bytes, else: @max_password_bytes
-
-    cond do
-      not is_binary(value) -> {:error, :not_a_string}
-      value == "" -> {:error, :empty}
-      byte_size(value) > max -> {:error, :too_long}
-      String.contains?(value, ["\r", "\n", <<0>>]) -> {:error, :control_characters}
-      true -> :ok
-    end
-  end
-
-  @doc """
   Whether `key` can be sent as a bearer token at all: printable ASCII with no
   space. A stored key with a trailing line break is the common failure; it is
   refused before any request (`{:not_sent, {:invalid, :api_key}}`) rather than
@@ -414,13 +384,16 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
 
   defp validate_trunk(%{} = trunk) do
     with :ok <- check(provider_url?(trunk[:provider_url]), :provider_url),
-         :ok <- check(check_credential(:username, trunk[:username]) == :ok, :username),
-         :ok <- check(check_credential(:password, trunk[:password]) == :ok, :password) do
+         :ok <- check(credential?(:username, trunk[:username]), :username),
+         :ok <- check(credential?(:password, trunk[:password]), :password) do
       check(UsNumbers.e164?(trunk[:caller_number]), :caller_number)
     end
   end
 
   defp validate_trunk(_trunk), do: {:error, {:not_sent, {:invalid, :trunk}}}
+
+  # The connection's one credential rule, which the settings keep too.
+  defp credential?(kind, value), do: CarrierProfile.check_credential(kind, value) == :ok
 
   defp check(true, _field), do: :ok
   defp check(false, field), do: {:error, {:not_sent, {:invalid, field}}}

@@ -7,6 +7,7 @@ defmodule FermixCore.PhoneCalls.OwnerReleaseTest do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Memory.Repo
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Ledger
   alias FermixTestSupport.PhoneCallStores
 
@@ -53,7 +54,7 @@ defmodule FermixCore.PhoneCalls.OwnerReleaseTest do
   # A call that dialed and whose end OpenAI never confirmed.
   defp unconfirmed!(opts) do
     {:ok, {:admitted, row}} = Ledger.admit(attrs(), @t0, opts)
-    {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, opts)
+    {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, opts)
     {:ok, _row} = Ledger.record_session(row.id, "sess_invented_7", at(1), opts)
     {:ok, row} = Ledger.terminalize(row.id, "closure_unconfirmed", %{ended_at: at(60)}, opts)
     row

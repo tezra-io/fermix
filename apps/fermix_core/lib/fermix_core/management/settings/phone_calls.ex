@@ -7,13 +7,14 @@ defmodule FermixCore.Management.Settings.PhoneCalls do
   The rows: whether Fermix may place calls; the summary of where phone calls
   stand (`Management.PhoneCalls.summary/1`, read-only); the engine that calls,
   GPT-Live, a fact and not a picker; the voice the people called hear, from
-  the engine's one catalog (`PhoneCalls.Config.voices/0`); the owner's caller
+  the engine's one catalog (`PhoneCalls.Config.voices/1`); the owner's caller
   number; the Telnyx connection's username; its password, a secret row bound
   to `:phone_calls_sip_password`; and the OpenAI key, a second row for the
   `openai_api_key` secret the OpenAI provider and Talk to Fermix already use,
   never a second credential, shown whichever provider Talk to Fermix uses. The
-  trunk address, the model, the limits and the retention are constants of the
-  engine (`PhoneCalls.CarrierProfile`, `PhoneCalls.Limits`) and no rows.
+  engine, its model and its trunk address, the limits and the retention are
+  constants of the engine (the profile the section runs on,
+  `PhoneCalls.Config.profile/1`, and `PhoneCalls.Limits`) and no rows.
 
   The section is the home's, not a computer's: it is no machine section, so
   after a move every app shows the server's. It is its own: no row here reads
@@ -101,6 +102,7 @@ defmodule FermixCore.Management.Settings.PhoneCalls do
 
   def rows("phone_calls", snapshot, opts) when is_map(snapshot) and is_list(opts) do
     config = Config.normalize(Source.core(snapshot, :phone_calls))
+    profile = Config.profile(config)
     restart = Row.restart?(:phone_calls)
 
     [
@@ -112,18 +114,18 @@ defmodule FermixCore.Management.Settings.PhoneCalls do
       status_row(config, Keyword.get(opts, :phone_calls, []), restart),
       Row.new("phone_calls_engine", :text, "Calls with",
         footer: @engine_footer,
-        value: PhoneCallFacts.engine_label(),
+        value: PhoneCallFacts.engine_label(profile),
         read_only: true,
         restart: restart
       )
-    ] ++ setup_rows(config, snapshot, restart)
+    ] ++ setup_rows(config, profile, snapshot, restart)
   end
 
-  defp setup_rows(config, snapshot, restart) do
+  defp setup_rows(config, profile, snapshot, restart) do
     [
       Row.new("phone_calls_voice", :choice, "Voice",
         value: config.voice,
-        options: Enum.map(Config.voices(), &Row.option(&1, String.capitalize(&1))),
+        options: Enum.map(Config.voices(profile), &Row.option(&1, String.capitalize(&1))),
         restart: restart
       ),
       Row.new("phone_calls_caller_number", :text, "Caller number",

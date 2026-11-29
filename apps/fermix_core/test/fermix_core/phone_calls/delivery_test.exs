@@ -7,6 +7,7 @@ defmodule FermixCore.PhoneCalls.DeliveryTest do
 
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Call.Ending
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Continuation
   alias FermixCore.PhoneCalls.Delivery
   alias FermixCore.PhoneCalls.DeliveryWorker
@@ -107,7 +108,7 @@ defmodule FermixCore.PhoneCalls.DeliveryTest do
       )
 
     {:ok, {:admitted, row}} = Ledger.admit(attrs, @t0, server: ctx.repo)
-    {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, server: ctx.repo)
+    {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, server: ctx.repo)
 
     {:ok, ended} =
       Ledger.terminalize(

@@ -59,6 +59,7 @@ defmodule FermixCore.PhoneCalls.Report do
 
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Memory.Repo.PhoneCallsSql
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.Outcome
@@ -566,10 +567,12 @@ defmodule FermixCore.PhoneCalls.Report do
       "or until OpenAI's own limit on a call passes, #{lifetime()} after the dial."
   end
 
-  # The slot's own hold (`Limits.slot_hold_ms/0`), in whole minutes rounded
-  # up, so the sentence never names a moment before the slot frees.
+  # The slot's own hold (`Limits.slot_hold_ms/1`), in whole minutes rounded
+  # up, so the sentence never names a moment before the slot frees. These
+  # words name OpenAI's limit, so the hold is the GPT-Live profile's, the
+  # default one.
   defp lifetime do
-    minutes = div(Limits.slot_hold_ms() + 59_999, 60_000)
+    minutes = div(Limits.slot_hold_ms(CarrierProfile.default()) + 59_999, 60_000)
     "#{count(div(minutes, 60), "hour")} and #{count(rem(minutes, 60), "minute")}"
   end
 

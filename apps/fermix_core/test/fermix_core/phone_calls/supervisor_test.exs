@@ -5,6 +5,7 @@ defmodule FermixCore.PhoneCalls.SupervisorTest do
 
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Manager
@@ -19,7 +20,7 @@ defmodule FermixCore.PhoneCalls.SupervisorTest do
     use GenServer
 
     def start_link(args), do: GenServer.start_link(__MODULE__, args)
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
     def cancel(_pid, _why), do: :ok
     def run(pid, fun), do: GenServer.call(pid, {:run, fun})
 
@@ -58,7 +59,7 @@ defmodule FermixCore.PhoneCalls.SupervisorTest do
     start_supervised!(
       {FermixCore.PhoneCalls.Supervisor,
        call_module: FakeCall,
-       hangup: fn session_id ->
+       hangup: fn %{provider_session_id: session_id} ->
          send(test, {:hangup, session_id})
          :ok
        end,
@@ -127,7 +128,12 @@ defmodule FermixCore.PhoneCalls.SupervisorTest do
 
     assert {:ok, %{call_id: id}} = Manager.start_call(request, ctx.names.manager)
     assert_receive {:started, ^id, worker}
-    {:ok, _row} = FakeCall.run(worker, &Ledger.claim_dispatch(&1.call_id, @t0, server: &1.repo))
+
+    {:ok, _row} =
+      FakeCall.run(
+        worker,
+        &Ledger.claim_dispatch(&1.call_id, CarrierProfile.default(), @t0, server: &1.repo)
+      )
 
     {:ok, _row} =
       FakeCall.run(worker, &Ledger.record_session(&1.call_id, "sess_sup_1", @t0, server: &1.repo))

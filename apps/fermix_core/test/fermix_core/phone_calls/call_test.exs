@@ -11,9 +11,11 @@ defmodule FermixCore.PhoneCalls.CallTest do
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.Call
   alias FermixCore.PhoneCalls.CallControls
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Limits
+  alias FermixCore.PhoneCalls.OpenAILive
   alias FermixCore.PhoneCalls.Outcome
   alias FermixCore.PhoneCalls.Readiness
   alias FermixTestSupport.PhoneCallFakes, as: Fakes
@@ -23,7 +25,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
   @session "sess_invented_1"
 
   defmodule PromptTooLarge do
-    def render(_brief, _opts), do: {:error, {:prompt_too_large, :input, 40_000}}
+    def render(_brief, _profile, _opts), do: {:error, {:prompt_too_large, :input, 40_000, 24_576}}
   end
 
   setup do
@@ -139,7 +141,9 @@ defmodule FermixCore.PhoneCalls.CallTest do
     call
   end
 
-  defp sideband!(call, payload), do: send(call.pid, {:phone_sideband, call.sideband, payload})
+  defp sideband!(call, payload),
+    do: send(call.pid, {:phone_call_transport, call.sideband, payload})
+
   defp event!(call, event), do: sideband!(call, {:event, event})
 
   defp said!(call, speaker, text, start_ms \\ nil, end_ms \\ nil) do
@@ -257,19 +261,21 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert row.status == "dispatching"
       assert %DateTime{} = row.dispatch_claimed_at
 
+      # The seam's request, naming nothing of an engine: the transport makes
+      # its own of it (GPT-Live's: `OpenAILive.TransportTest`).
+      assert request |> Map.keys() |> Enum.sort() ==
+               ~w(api_key caller_number context destination instructions model sip_password
+                  sip_username voice)a
+
       assert request.model == "gpt-live-1"
       assert request.voice == "marin"
       assert request.destination == "+12125550101"
       assert request.api_key == "sk-invented-phone-key"
-      assert [_brief_text, _opening] = request.input
+      assert [_brief_text, _how_it_opens] = request.context
       assert request.instructions =~ "Delegation policy"
-
-      assert request.trunk == %{
-               provider_url: "sips:sip.telnyx.com:5061",
-               username: "fermixtrunk01",
-               password: "invented-trunk-secret",
-               caller_number: Fakes.caller()
-             }
+      assert request.caller_number == Fakes.caller()
+      assert request.sip_username == "fermixtrunk01"
+      assert request.sip_password == "invented-trunk-secret"
 
       assert_receive {:scheduled, {:phone_call_timer, :create_watchdog, _token}, 90_000}
 
@@ -304,7 +310,8 @@ defmodule FermixCore.PhoneCalls.CallTest do
     end
 
     test "a credential missing at the I/O boundary: failed, nothing claimed or dialed", ctx do
-      call = start!(ctx, %{credentials: fn %Config{} -> {:error, :sip_password_missing} end})
+      missing = fn %Config{}, %CarrierProfile{} -> {:error, :sip_password_missing} end
+      call = start!(ctx, %{credentials: missing})
 
       report = ended!(call)
       assert report.failure_reason == "sip_password_missing"
@@ -438,7 +445,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
     # crash's codes alone.
     test "a create task that crashes is recorded by the crash's codes, never its request", ctx do
       crash = fn request ->
-        args = [request.api_key, request.trunk.password, request.destination]
+        args = [request.api_key, request.sip_password, request.destination]
         exit({:shutdown, {:function_clause, [{Fakes.Transport, :create_session, args, []}]}})
       end
 
@@ -477,6 +484,37 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert request.voice == "cedar"
       Fakes.answer(task, {:error, {:not_sent, :proxy_unsupported_transport}})
       ended!(call)
+    end
+
+    # Shown by the refusal only the GPT-Live transport gives over this wiring:
+    # the fake transport would have told the sink of the create instead.
+    test "with no transport in its start args, it dials through its row's profile's", ctx do
+      brief = brief!()
+      row = admit!(ctx, brief, "marin")
+
+      args =
+        %{
+          call_id: row.id,
+          row: row,
+          brief: brief,
+          manager: self(),
+          repo: ctx.repo,
+          now_fn: fn -> @t0 end,
+          session_id: "phone_call_" <> row.id,
+          parent_session: row.request_id,
+          registry: ctx.registry,
+          transport_opts: [refused: :test_build]
+        }
+        |> Map.merge(Map.delete(Fakes.seams(ctx.clock), :transport))
+
+      assert CarrierProfile.fetch!(row.carrier_profile).transport == OpenAILive.Transport
+
+      {:ok, pid} = Call.start_link(args)
+      report = ended!(%{pid: pid, id: row.id})
+
+      assert report.status == "failed"
+      assert report.failure_reason == "create_not_sent: :test_build"
+      refute_received {:create, _task, _request}
     end
   end
 
@@ -846,7 +884,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
         end)
 
       assert ended!(call).failure_reason == "sideband_lost"
-      assert log =~ "sideband lost: {:exited, {:function_clause, [{"
+      assert log =~ "connection lost: {:exited, {:function_clause, [{"
       assert log =~ ":handle_frame, 1,"
       refute log =~ "4417"
     end
@@ -1806,7 +1844,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
       handled = [
         {:phone_call_delegation, call.id, "del_1",
          {:ok, %{reply: "The account ends in 4417.", backend_usage: nil}}},
-        {:phone_sideband, call.sideband,
+        {:phone_call_transport, call.sideband,
          {:event,
           {:transcript,
            %{speaker: :remote, text: "It ends 4417", start_ms: 1, end_ms: 2, event_id: nil}}}},

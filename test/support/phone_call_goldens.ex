@@ -18,6 +18,7 @@ defmodule FermixTestSupport.PhoneCallGoldens do
 
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.Setup.ConfigStore
@@ -127,7 +128,7 @@ defmodule FermixTestSupport.PhoneCallGoldens do
      name: name,
      repo: repo,
      call_module: FermixCore.PhoneCalls.Call,
-     hangup: fn _session_id -> :ok end,
+     hangup: fn _row -> :ok end,
      now_fn: fn -> @now end,
      reconcile: false,
      timer_enabled: false}
@@ -170,7 +171,10 @@ defmodule FermixTestSupport.PhoneCallGoldens do
 
   defp seed(:in_progress, repo) do
     admit!(repo, @in_progress, "main-golden-1")
-    {:ok, _row} = Ledger.claim_dispatch(@in_progress, @dialed_at, server: repo)
+
+    {:ok, _row} =
+      Ledger.claim_dispatch(@in_progress, CarrierProfile.default(), @dialed_at, server: repo)
+
     {:ok, _row} = Ledger.record_session(@in_progress, "sess_golden_1", @dialed_at, server: repo)
     {:ok, _row} = Ledger.advance(@in_progress, "active", @dialed_at, server: repo)
     {:ok, _row} = Ledger.record_usage(@in_progress, %{"seconds" => 41}, 41, server: repo)
@@ -179,7 +183,10 @@ defmodule FermixTestSupport.PhoneCallGoldens do
 
   defp seed(:history, repo) do
     admit!(repo, @ended, "main-golden-2")
-    {:ok, _row} = Ledger.claim_dispatch(@ended, @dialed_at, server: repo)
+
+    {:ok, _row} =
+      Ledger.claim_dispatch(@ended, CarrierProfile.default(), @dialed_at, server: repo)
+
     {:ok, _row} = Ledger.record_session(@ended, "sess_golden_2", @dialed_at, server: repo)
 
     {:ok, _row} =
@@ -197,7 +204,10 @@ defmodule FermixTestSupport.PhoneCallGoldens do
       )
 
     admit!(repo, @unconfirmed, "main-golden-3")
-    {:ok, _row} = Ledger.claim_dispatch(@unconfirmed, @now, server: repo)
+
+    {:ok, _row} =
+      Ledger.claim_dispatch(@unconfirmed, CarrierProfile.default(), @now, server: repo)
+
     {:ok, _row} = Ledger.record_session(@unconfirmed, "sess_golden_3", @now, server: repo)
 
     {:ok, _row} =
@@ -208,7 +218,7 @@ defmodule FermixTestSupport.PhoneCallGoldens do
 
   defp seed(:lost, repo) do
     admit!(repo, @lost, "main-golden-4")
-    {:ok, _row} = Ledger.claim_dispatch(@lost, @dialed_at, server: repo)
+    {:ok, _row} = Ledger.claim_dispatch(@lost, CarrierProfile.default(), @dialed_at, server: repo)
 
     {:ok, _row} =
       Ledger.terminalize(@lost, "dispatch_unknown", %{ended_at: @dialed_at}, server: repo)
