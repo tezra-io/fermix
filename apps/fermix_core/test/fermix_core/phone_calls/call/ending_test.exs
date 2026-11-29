@@ -27,6 +27,9 @@ defmodule FermixCore.PhoneCalls.Call.EndingTest do
     {{:remote_closed, "expired"}, :deadline, "provider_session_expired"},
     {{:remote_closed, "connection_lost"}, :connection_lost, "provider_connection_lost"},
     {{:remote_closed, "content"}, :failed, "provider_closed_for_content"},
+    {{:remote_closed, "voice_lost"}, :connection_lost, "voice_connection_lost"},
+    {{:remote_closed, "no_media"}, :connection_lost, "no_call_audio"},
+    {{:remote_closed, "voice_overrun"}, :failed, "voice_overrun"},
     {{:remote_closed, "a_new_reason"}, :failed, "provider_closed"},
     {{:remote_closed, nil}, :failed, "provider_closed"},
     {:sideband_lost, :connection_lost, "sideband_lost"},
@@ -89,6 +92,20 @@ defmodule FermixCore.PhoneCalls.Call.EndingTest do
       |> Enum.count()
 
     assert windows == Limits.max_speech_checks() - 1
+  end
+
+  # The voice's own finish (the transport's `finish` event) comes only once
+  # what it said last has been played: nothing is left to wait for.
+  test "an end whose speech the transport says was played waits for none" do
+    played = Ending.new({:finish, :done}, speech_played?: true)
+
+    refute Ending.waits_for_speech?(played, false)
+    assert :done = Ending.speech_checked(played, true, false)
+    assert Ending.end_reason(played) == :hangup
+    assert Ending.failure_reason(played, @confirmed) == nil
+
+    refute Ending.new({:finish, :done}).speech_played?
+    assert_raise FunctionClauseError, fn -> Ending.new({:finish, :done}, speech_played?: :yes) end
   end
 
   test "stages move only through the named ones" do

@@ -108,7 +108,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
   destination the configured proxy would carry is refused
   (`{:error, :proxy_unsupported_transport}`): a WebSocket cannot tunnel, and
   nothing dials around the proxy. A key no request could carry
-  (`OpenAILive.sendable_api_key?/1`) is refused before dialing
+  (`CallTransport.sendable_api_key?/1`) is refused before dialing
   (`{:error, {:invalid, :api_key}}`). `:secrets` (default none) are the
   call's other credentials, scrubbed from every message beside the key.
 
@@ -187,7 +187,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Sideband do
   # The upgrade request is written header by header, unchecked: a key with a
   # line break would add a header of its own.
   defp sendable_key(api_key) do
-    if OpenAILive.sendable_api_key?(api_key), do: :ok, else: {:error, {:invalid, :api_key}}
+    if CallTransport.sendable_api_key?(api_key), do: :ok, else: {:error, {:invalid, :api_key}}
   end
 
   @doc """

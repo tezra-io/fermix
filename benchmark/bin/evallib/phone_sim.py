@@ -138,8 +138,9 @@ SEEDED = {
     "sip_password": "eval-trunk-pw-K7r2-Wq9d",
     "openai_api_key": "sk-eval-invented-phone-0094",
 }
-# The certified trunk address (`PhoneCalls.CarrierProfile.trunk_address/0`) and
-# model (`.model/0`): a string in the body, never a host this server dials.
+# The trunk address GPT-Live's transport sends (`PhoneCalls.OpenAILive.Transport`,
+# from `CarrierProfile.signalling_address/0`) and the profile's model: a string in
+# the body, never a host this server dials.
 TRUNK_ADDRESS = "sips:sip.telnyx.com:5061"
 MODEL = "gpt-live-1"
 # What no create's instructions or input may carry, whatever the script: the
@@ -187,7 +188,8 @@ MAX_STEPS = 64
 # recipient-silence timer), and no longer.
 MAX_PAUSE_MS = 60_000
 MAX_AWAIT_MS = 120_000
-# OpenAI ends a call still ringing at three minutes (Limits.provider_ringing_limit_ms).
+# OpenAI ends a call still ringing at three minutes (the GPT-Live profile's
+# `provider_ringing_limit_ms`, `PhoneCalls.CarrierProfile`).
 MAX_HOLD_MS = 180_000
 # RFC 6455's handshake constant.
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"

@@ -276,6 +276,13 @@ defmodule FermixCore.PhoneCalls.Report do
     "provider_closed_for_content" => "OpenAI ended the call because of what was said.",
     "provider_closed" => "OpenAI ended the call.",
     "sideband_lost" => "Fermix lost its connection to the call.",
+    "voice_connection_lost" =>
+      "The voice's connection dropped during the call, so Fermix hung up.",
+    "no_call_audio" =>
+      "The call was answered but no sound came through, so Fermix hung up; the network this " <>
+        "computer is on may not carry call audio.",
+    "voice_overrun" =>
+      "The voice produced more speech at once than the call could hold, so Fermix hung up.",
     "attach_failed" => "Fermix could not connect to the call after OpenAI placed it.",
     "attach_timeout" => "Fermix could not connect to the call in time after OpenAI placed it.",
     "session_not_recorded" => "Fermix could not record the call's session, so it ended the call.",

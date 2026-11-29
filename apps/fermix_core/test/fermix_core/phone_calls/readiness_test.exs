@@ -185,7 +185,7 @@ defmodule FermixCore.PhoneCalls.ReadinessTest do
       assert Readiness.current(opts) == :ready
     end
 
-    # The transport's own rule (`OpenAILive.sendable_api_key?/1`): a bearer
+    # The transports' own rule (`CallTransport.sendable_api_key?/1`): a bearer
     # token is printable ASCII with no space, so a key saved with a trailing
     # line break is found here, not when a call ends `create_not_sent`.
     test "a stored OpenAI key the transport would refuse is found before any call" do

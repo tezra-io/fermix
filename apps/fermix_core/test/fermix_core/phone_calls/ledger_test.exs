@@ -539,6 +539,43 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
                Ledger.record_session(ctx.id, "sess_other", at(3), ctx.opts)
     end
 
+    # The carrier's own id, when the transport knows it: written with the
+    # session id, once, exactly as the carrier gave it.
+    test "the carrier's call id is recorded in the same step, once, as given", ctx do
+      carrier = "v3:Invented-Call-Id_0094@sip.example"
+      opts = Keyword.put(ctx.opts, :carrier_call_id, carrier)
+
+      assert {:ok, row} = Ledger.record_session(ctx.id, "sess_invented_8", at(1), opts)
+      assert {row.status, row.provider_session_id} == {"connecting", "sess_invented_8"}
+      assert row.carrier_call_id == carrier
+      assert {:ok, ^row} = Ledger.get(ctx.id, ctx.opts)
+
+      assert {:ok, ^row} = Ledger.record_session(ctx.id, "sess_invented_8", at(2), opts)
+
+      for other <- [ctx.opts, Keyword.put(ctx.opts, :carrier_call_id, "another-call-id")] do
+        assert {:error, :session_mismatch} =
+                 Ledger.record_session(ctx.id, "sess_invented_8", at(3), other)
+      end
+    end
+
+    test "a carrier call id no surface could show as it is is refused, and nothing written",
+         ctx do
+      too_long = String.duplicate("c", Limits.max_carrier_call_id_bytes() + 1)
+
+      for bad <- [too_long, "", "with space", "line\nbreak", "café", 42] do
+        opts = Keyword.put(ctx.opts, :carrier_call_id, bad)
+
+        assert {:error, {:invalid, :carrier_call_id, ^bad}} =
+                 Ledger.record_session(ctx.id, "sess_invented_9", at(1), opts)
+      end
+
+      longest = String.duplicate("c", Limits.max_carrier_call_id_bytes())
+      opts = Keyword.put(ctx.opts, :carrier_call_id, longest)
+
+      assert {:ok, %{carrier_call_id: ^longest}} =
+               Ledger.record_session(ctx.id, "sess_invented_9", at(1), opts)
+    end
+
     test "steps go forward only; ringing is optional and a late one changes nothing", ctx do
       {:ok, _row} = Ledger.record_session(ctx.id, "sess_invented_4", at(1), ctx.opts)
 

@@ -26,7 +26,11 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
 
   The connection's credential is the owner's, typed once and shared by every
   profile, so its rule (`check_credential/2`) lives here: what the settings
-  may save and what an engine may send are one rule.
+  may save and what an engine may send are one rule. So does where the
+  carrier takes a call request (`signalling_address/0`), a fact of the
+  certified carrier and never a setting: the owner types the connection's
+  username and password, never a host, so that password is only ever
+  presented to Telnyx.
   """
 
   alias FermixCore.Realtime.Config, as: RealtimeConfig
@@ -85,6 +89,10 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
       description: "CarrierProfile #{id}: #{model} is not a model the #{engine} engine ships"
   end
 
+  # Telnyx's SIP signalling over TLS: it signs TLS for `sip.telnyx.com`, on
+  # port 5061.
+  @signalling_address %{host: "sip.telnyx.com", port: 5061}
+
   # A SIP digest credential's bounds, as OpenAI's create reference sets them:
   # a username of at most 256 bytes, a password of at most 4096, neither
   # carrying CR, LF or NUL.
@@ -116,6 +124,15 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
   @doc "The profile a phone-call section that names none runs on."
   @spec default() :: t()
   def default, do: hd(all())
+
+  @doc """
+  Where the certified carrier takes a call request: Telnyx's SIP signalling,
+  over TLS, at `host` and `port`. Each engine writes it in its own form: the
+  one that dials through a vendor names it as the vendor's create request
+  takes a trunk, the one that dials itself connects to it.
+  """
+  @spec signalling_address() :: %{host: String.t(), port: pos_integer()}
+  def signalling_address, do: @signalling_address
 
   @doc """
   The rule for the connection's credential: 1 to #{@max_username_bytes}

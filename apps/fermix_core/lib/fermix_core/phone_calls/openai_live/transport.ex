@@ -9,12 +9,14 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
   `create_request/1` turns the seam's request into GPT-Live's own: the texts
   the session knows from its start become `developer` messages in `input`,
   where the vendor puts context a session needs from the start, and the
-  connection becomes the create's `trunk`. The trunk's address is a constant
-  of this transport, never a setting: the owner types the connection's
-  username and password, never a host, so OpenAI is only ever told to present
-  that password to Telnyx. Telnyx signs TLS for `sip.telnyx.com` on port
-  5061, and OpenAI's create request takes the trunk as `sips:host[:port]`, so
-  the address is `sips:sip.telnyx.com:5061`.
+  connection becomes the create's `trunk`. The trunk's address is the
+  certified carrier's signalling address
+  (`CarrierProfile.signalling_address/0`), never a setting, so OpenAI is only
+  ever told to present the connection's password to Telnyx. OpenAI's create
+  request takes the trunk as `sips:host[:port]`, so the address is
+  `sips:sip.telnyx.com:5061`. The seam's telemetry identifiers have no place
+  in GPT-Live's create: the vendor's session calls no model provider through
+  Fermix.
 
   The sideband is handed both of a call's credentials, the API key it
   attaches with and the trunk password, so that no word the vendor says
@@ -23,17 +25,18 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
   From the wiring `opts` it takes the origins (`:base_url`, `:ws_base_url`),
   the egress (`:egress`, a test's) and the sideband's two step limits
   (`:sideband_connect_ms`, `:sideband_handshake_read_ms`, a test's as well:
-  `Sideband.start_link/1` says why), and keeps `refused:` as the seam says.
+  `Sideband.start_link/1` says why), and keeps `refused:` as the seam says
+  (`CallTransport.wired/1`).
   """
 
   @behaviour FermixCore.PhoneCalls.CallTransport
 
   alias FermixCore.PhoneCalls.CallTransport
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.OpenAILive
   alias FermixCore.PhoneCalls.OpenAILive.Sideband
 
-  @trunk_address "sips:sip.telnyx.com:5061"
   @http_opts [:base_url, :ws_base_url, :egress]
   @ws_opts [:ws_base_url, :egress, :sideband_connect_ms, :sideband_handshake_read_ms]
 
@@ -41,7 +44,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
   @impl CallTransport
   @spec create_session(CallTransport.create_request(), keyword()) :: OpenAILive.create_result()
   def create_session(request, opts) when is_map(request) and is_list(opts) do
-    with :ok <- wired(opts),
+    with :ok <- CallTransport.wired(opts),
          do: OpenAILive.create_session(create_request(request), Keyword.take(opts, @http_opts))
   end
 
@@ -60,7 +63,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
       voice: Map.get(request, :voice),
       destination: Map.get(request, :destination),
       trunk: %{
-        provider_url: @trunk_address,
+        provider_url: trunk_address(),
         username: Map.get(request, :sip_username),
         password: Map.get(request, :sip_password),
         caller_number: Map.get(request, :caller_number)
@@ -79,7 +82,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
   def attach(session_id, %{api_key: api_key, sip_password: password}, opts)
       when is_binary(session_id) and is_binary(api_key) and is_binary(password) and
              is_list(opts) do
-    case wired(opts) do
+    case CallTransport.wired(opts) do
       :ok ->
         opts
         |> Keyword.take(@ws_opts)
@@ -139,7 +142,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
   @spec cleanup_hangup(String.t(), keyword()) :: CallTransport.cleanup_result()
   def cleanup_hangup(session_id, opts)
       when is_binary(session_id) and session_id != "" and is_list(opts) do
-    with :ok <- wired(opts),
+    with :ok <- CallTransport.wired(opts),
          {:ok, api_key} <- cleanup_key(),
          {:ok, _accepted_or_ended} <- send_hangup(session_id, api_key, opts) do
       :ok
@@ -147,7 +150,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
   end
 
   defp send_hangup(session_id, api_key, opts) do
-    with :ok <- wired(opts) do
+    with :ok <- CallTransport.wired(opts) do
       opts
       |> Keyword.take([:base_url, :egress])
       |> Keyword.put(:api_key, api_key)
@@ -175,11 +178,10 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
       "content" => [%{"type" => "input_text", "text" => text}]
     }
 
-  # A transport the composition root refused sends nothing and reads nothing.
-  defp wired(opts) do
-    case Keyword.fetch(opts, :refused) do
-      {:ok, reason} -> {:error, {:not_sent, reason}}
-      :error -> :ok
-    end
+  # The certified carrier's signalling address as OpenAI's create request
+  # takes a trunk: `sips:host:port`.
+  defp trunk_address do
+    %{host: host, port: port} = CarrierProfile.signalling_address()
+    "sips:#{host}:#{port}"
   end
 end

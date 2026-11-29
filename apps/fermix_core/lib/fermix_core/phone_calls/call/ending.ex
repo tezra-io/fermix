@@ -24,6 +24,9 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   | `{:remote_closed, "expired"}` | `:deadline` | `provider_session_expired` |
   | `{:remote_closed, "connection_lost"}` | `:connection_lost` | `provider_connection_lost` |
   | `{:remote_closed, "content"}` | `:failed` | `provider_closed_for_content` |
+  | `{:remote_closed, "voice_lost"}` | `:connection_lost` | `voice_connection_lost` |
+  | `{:remote_closed, "no_media"}` | `:connection_lost` | `no_call_audio` |
+  | `{:remote_closed, "voice_overrun"}` | `:failed` | `voice_overrun` |
   | `{:remote_closed, _other}` | `:failed` | `provider_closed` |
   | `:sideband_lost`, `:attach_failed`, `:attach_timeout`, `:session_not_recorded` | `:connection_lost` | the cause's own name |
 
@@ -31,12 +34,18 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   turn, and only such a call can read `finished` (`Outcome.extract/4`). A
   bound of the call's is `:deadline`, its limit of backend turns among them,
   and a close the provider gave no reason Fermix knows for is `:failed`, as
-  its close for content is.
+  its close for content is. Of the three ends a transport that carries the
+  call's audio decides itself (`PhoneCalls.CallTransport`'s close words),
+  the voice's connection dropping and an answered call with no audio read
+  as a lost connection, and a voice that outran the call's play queue as a
+  failure.
 
   The stages, in order and each skippable: `:speech` (a reply still being
-  spoken gets `Limits.max_speech_checks/0` quiet windows, none on voicemail
-  or once the engine is stopping), `:hangup` (one request, sent again only
-  when it provably never left) and `:draining` (`session.closed` awaited).
+  spoken gets `Limits.max_speech_checks/0` quiet windows, none on voicemail,
+  once the engine is stopping, or when the transport said the speech has
+  been played: `new/2`'s `speech_played?`), `:hangup` (one request, sent
+  again only when it provably never left) and `:draining` (`session.closed`
+  awaited).
   """
 
   alias FermixCore.PhoneCalls.Limits
@@ -44,7 +53,7 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   @connection_causes [:sideband_lost, :attach_failed, :attach_timeout, :session_not_recorded]
 
   @enforce_keys [:cause]
-  defstruct [:cause, stage: nil, speech_checks: 0]
+  defstruct [:cause, stage: nil, speech_checks: 0, speech_played?: false]
 
   @type cause ::
           :no_answer
@@ -64,13 +73,22 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   @type end_reason ::
           :no_answer | :deadline | :cancelled | :hangup | :voicemail | :failed | :connection_lost
   @type stage :: nil | :speech | :hangup | :draining
-  @type t :: %__MODULE__{cause: cause(), stage: stage(), speech_checks: non_neg_integer()}
+  @type t :: %__MODULE__{
+          cause: cause(),
+          stage: stage(),
+          speech_checks: non_neg_integer(),
+          speech_played?: boolean()
+        }
 
-  @doc "An end for `cause`, before any stage."
-  @spec new(cause()) :: t()
-  def new(cause) do
+  @doc """
+  An end for `cause`, before any stage. `opts[:speech_played?]` (default
+  `false`): the transport said what the voice said last has been played, so
+  the end waits for no speech.
+  """
+  @spec new(cause(), keyword()) :: t()
+  def new(cause, opts \\ []) when is_list(opts) do
     {_end_reason, _word} = words(cause)
-    %__MODULE__{cause: cause}
+    %__MODULE__{cause: cause, speech_played?: played!(Keyword.get(opts, :speech_played?, false))}
   end
 
   @doc "The end at `stage`."
@@ -84,6 +102,7 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
 
   @doc "Whether this end waits for a reply still being spoken at all."
   @spec waits_for_speech?(t(), boolean()) :: boolean()
+  def waits_for_speech?(%__MODULE__{speech_played?: true}, _engine_stopping?), do: false
   def waits_for_speech?(%__MODULE__{cause: {:finish, :voicemail}}, _engine_stopping?), do: false
   def waits_for_speech?(%__MODULE__{}, engine_stopping?), do: not engine_stopping?
 
@@ -120,6 +139,8 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
     end
   end
 
+  defp played!(played?) when is_boolean(played?), do: played?
+
   defp stopped(word, cause, true) when cause != {:cancelled, :shutdown},
     do: join(word, "engine_stopped")
 
@@ -151,5 +172,8 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   defp remote_closed("expired"), do: {:deadline, "provider_session_expired"}
   defp remote_closed("connection_lost"), do: {:connection_lost, "provider_connection_lost"}
   defp remote_closed("content"), do: {:failed, "provider_closed_for_content"}
+  defp remote_closed("voice_lost"), do: {:connection_lost, "voice_connection_lost"}
+  defp remote_closed("no_media"), do: {:connection_lost, "no_call_audio"}
+  defp remote_closed("voice_overrun"), do: {:failed, "voice_overrun"}
   defp remote_closed(_other), do: {:failed, "provider_closed"}
 end

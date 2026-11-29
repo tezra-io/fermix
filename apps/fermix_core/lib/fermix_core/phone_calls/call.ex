@@ -42,7 +42,8 @@ defmodule FermixCore.PhoneCalls.Call do
       cancel here is only remembered. Rejected or provably not sent →
       `failed`, in the vendor's words; its answer lost or no answer by
       `Limits.max_create_wait_ms/0` → `dispatch_unknown`. Nothing is ever
-      sent again. A session id is recorded (`record_session/4`) before
+      sent again. A session id is recorded (`record_session/4`, with the
+      carrier's own id for the call when the transport gave one) before
       anything else; with a cancel remembered, the session is only closed
       (hung up), never attached.
     * `attaching`: the call's connection is started at once, bounded by the
@@ -59,7 +60,8 @@ defmodule FermixCore.PhoneCalls.Call do
       memory (`Limits.max_transcript_bytes/0`), never logged. Delegations run
       one scoped backend turn each through the `PhoneCalls.Delegate` the
       start args name; the keypad and the finish request come from that turn.
-      A finish begins the ending at once.
+      A finish begins the ending at once, and so does the voice's own
+      (`finish` from the transport, on an engine whose voice ends a call).
     * `ending`, from any end (`Call.Ending`'s causes): backend work is
       stopped first; a reply still being spoken gets a bounded wait; the row
       advances to `closing`; `consume(:cleanup_attempts)`; ONE hangup request
@@ -102,6 +104,15 @@ defmodule FermixCore.PhoneCalls.Call do
   reaches no one. Every other running turn is stopped. A turn retired at the
   end counts as a backend turn whose usage is unknown, as a turn past its
   time does.
+
+  The voice can end the call itself, on an engine that lets it (the
+  transport's `finish` event, for one of the reasons a backend turn's finish
+  takes and with no note). It is taken as a backend turn's finish is, while
+  the call is live and not already ending, with no finishing turn, so every
+  running turn is stopped; and the hangup does not wait for speech to go
+  quiet, since the transport sends it only once what the voice said last
+  has been played. A `finish` with any other reason is malformed: logged,
+  never acted on.
 
   ## Start args and seams
 
@@ -147,6 +158,8 @@ defmodule FermixCore.PhoneCalls.Call do
 
   # A turn's handle: random bytes, never a bound.
   @handle_bytes 18
+
+  @finish_reasons CallControls.finish_reasons()
 
   # What the voice is given to say when a backend turn cannot answer. Each is
   # a sentence the person called may hear: never the engine's own words.
@@ -383,7 +396,9 @@ defmodule FermixCore.PhoneCalls.Call do
       destination: state.brief.destination,
       caller_number: state.brief.caller_number,
       sip_username: creds.sip_username,
-      sip_password: creds.sip_password
+      sip_password: creds.sip_password,
+      session_id: state.session_id,
+      parent_session: state.parent_session
     }
   end
 
@@ -396,8 +411,8 @@ defmodule FermixCore.PhoneCalls.Call do
     |> arm(:create_watchdog, Limits.max_create_wait_ms())
   end
 
-  defp created(state, {:ok, %{session_id: session_id}}) when is_binary(session_id),
-    do: session_created(state, session_id)
+  defp created(state, {:ok, %{session_id: session_id} = created}) when is_binary(session_id),
+    do: session_created(state, session_id, Map.get(created, :carrier_call_id))
 
   defp created(state, {:error, {:rejected, status, vendor}}),
     do: report(state, :rejected, "create_rejected: HTTP #{status}", vendor_words(vendor))
@@ -411,16 +426,22 @@ defmodule FermixCore.PhoneCalls.Call do
   defp created(state, other),
     do: report(state, :unknown, "create_unknown: " <> describe({:unexpected, other}))
 
-  defp session_created(state, session_id) do
+  defp session_created(state, session_id, carrier_call_id) do
     state = %{state | dispatch: :created, provider_session: session_id, progress: :connecting}
+    opts = carrier_call(carrier_call_id, server: state.repo)
 
     # A refusal and a store that did not answer alike: the session is hung up
     # by the id in hand and never attached.
-    case state.ledger.record_session(state.call_id, session_id, now(state), server: state.repo) do
+    case state.ledger.record_session(state.call_id, session_id, now(state), opts) do
       {:ok, row} -> after_session(%{state | row: row})
       {:error, reason} -> session_not_recorded(state, reason)
     end
   end
+
+  # The carrier's own id for the call, recorded beside the session's only
+  # when the transport gave one.
+  defp carrier_call(nil, opts), do: opts
+  defp carrier_call(id, opts), do: Keyword.put(opts, :carrier_call_id, id)
 
   # A create that was cancelled in flight: its session is only closed.
   defp after_session(%{cancel: why} = state) when why in [:owner, :disabled, :shutdown],
@@ -497,6 +518,15 @@ defmodule FermixCore.PhoneCalls.Call do
 
   defp event({:transcript, fragment}, state), do: fragment(state, fragment)
   defp event({:delegation, delegation}, state), do: delegation(state, delegation)
+
+  defp event({:finish, %{reason: reason}}, state) when reason in @finish_reasons,
+    do: voice_finished(state, reason)
+
+  defp event({:finish, _malformed}, state) do
+    Logger.warning("phone call #{state.call_id} malformed finish event not acted on")
+    state
+  end
+
   defp event({:usage, usage}, state), do: usage(state, usage)
   defp event({:session_closed, closed}, state), do: session_closed(state, closed)
   defp event({:dtmf_sent, _ack} = event, state), do: keypad_event(state, event)
@@ -881,6 +911,21 @@ defmodule FermixCore.PhoneCalls.Call do
   defp finish_ready(%{phase: :live, ending: nil}), do: :ok
   defp finish_ready(_state), do: {:error, :not_active}
 
+  # The voice ended the conversation itself: taken as a backend turn's finish
+  # is, with no note and no finishing turn, and with no wait for speech, which
+  # the transport says has been played.
+  defp voice_finished(state, reason) do
+    case finish_ready(state) do
+      :ok ->
+        %{state | finish: %{reason: reason, note: nil}}
+        |> begin_end({:finish, reason}, speech_played?: true)
+
+      {:error, :not_active} ->
+        Logger.debug("phone call #{state.call_id} voice's finish not acted on: not active")
+        state
+    end
+  end
+
   # The conversation is over: the ending begins now, for every reason. The
   # finishing turn is retired, never stopped (`stopped_turn/2`), and its reply
   # never said; the hangup waits only for the voice's own speech to go quiet
@@ -929,10 +974,12 @@ defmodule FermixCore.PhoneCalls.Call do
 
   # --- ending ------------------------------------------------------------------------------
 
-  defp begin_end(%{ending: %Ending{}} = state, _cause), do: state
+  defp begin_end(state, cause), do: begin_end(state, cause, [])
 
-  defp begin_end(state, cause) do
-    %{state | phase: :ending, ending: Ending.new(cause)}
+  defp begin_end(%{ending: %Ending{}} = state, _cause, _opts), do: state
+
+  defp begin_end(state, cause, opts) do
+    %{state | phase: :ending, ending: Ending.new(cause, opts)}
     |> disarm_all()
     |> stop_attaching()
     |> stop_backend_work()

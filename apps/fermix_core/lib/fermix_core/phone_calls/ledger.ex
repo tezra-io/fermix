@@ -19,10 +19,11 @@ defmodule FermixCore.PhoneCalls.Ledger do
   `ended`, `failed`, `dispatch_unknown` and `closure_unconfirmed` are terminal;
   the last two are uncertain (the remote call is not proven gone).
 
-  The `carrier_call_id` column has no writer: no event the transport
-  normalizes carries the carrier's own call id, and that id is never derived
-  from the provider session id. It stays in the schema, read as `nil`, for the
-  carrier id a later transport may report.
+  `carrier_call_id` is the carrier's own id for the call, written once, with
+  the session id (`record_session/4`), when the transport knows it, so a
+  refusal in the log can be matched to the call in the carrier's portal. It
+  is never derived from the provider session id: a transport that does not
+  know it (GPT-Live's) leaves it `nil`.
 
   ## Admission (`admit/3`)
 
@@ -87,6 +88,9 @@ defmodule FermixCore.PhoneCalls.Ledger do
 
   @id_prefix "pc_"
   @id_bytes 6
+  # A carrier's call id is printable ASCII with no space, a SIP Call-ID's own
+  # alphabet: what every surface that shows it can print as it is.
+  @carrier_call_id_shape ~r/\A[\x21-\x7E]+\z/
 
   @timestamp_columns ~w(created_at dispatch_claimed_at connecting_at ringing_at answered_at
                         closing_at ended_at call_deadline_at ringing_deadline_at slot_expires_at
@@ -186,13 +190,42 @@ defmodule FermixCore.PhoneCalls.Ledger do
   never eats it; the same id again answers the row
   unchanged; another id is `{:error, :session_mismatch}`, and a row never
   dispatched is `{:error, :not_dispatched}`.
+
+  `opts[:carrier_call_id]`, when the transport knows it, is the carrier's own
+  id for the call, written in the same step and as given: printable ASCII
+  with no space, at most `Limits.max_carrier_call_id_bytes/0` bytes, else
+  `{:error, {:invalid, :carrier_call_id, id}}` and nothing is written.
+  Recorded once like the session id, so the same session again with another
+  carrier id is `:session_mismatch` too.
   """
-  @spec record_session(String.t(), String.t(), DateTime.t(), server_opts()) ::
-          {:ok, row()} | {:error, :session_mismatch | :not_dispatched | :not_found | term()}
+  @spec record_session(String.t(), String.t(), DateTime.t(), keyword()) ::
+          {:ok, row()}
+          | {:error,
+             :session_mismatch
+             | :not_dispatched
+             | :not_found
+             | {:invalid, :carrier_call_id, term()}
+             | term()}
   def record_session(id, session_id, %DateTime{} = now, opts \\ [])
       when is_binary(id) and is_binary(session_id) and session_id != "" and is_list(opts) do
     ring_until = stamp(DateTime.add(now, Limits.ringing_timeout_ms(), :millisecond))
-    {:record_session, id, session_id, stamp(now), ring_until} |> call(opts) |> decode_one()
+
+    with {:ok, carrier_call_id} <- carrier_call_id(Keyword.get(opts, :carrier_call_id)) do
+      {:record_session, id, session_id, carrier_call_id, stamp(now), ring_until}
+      |> call(opts)
+      |> decode_one()
+    end
+  end
+
+  # Kept exactly as the carrier wrote it, so never cut: an id that does not
+  # fit is refused whole.
+  defp carrier_call_id(nil), do: {:ok, nil}
+
+  defp carrier_call_id(id) do
+    if is_binary(id) and byte_size(id) <= Limits.max_carrier_call_id_bytes() and
+         Regex.match?(@carrier_call_id_shape, id),
+       do: {:ok, id},
+       else: {:error, {:invalid, :carrier_call_id, id}}
   end
 
   @doc """

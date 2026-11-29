@@ -328,6 +328,13 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec max_closure_reason_bytes() :: pos_integer()
   def max_closure_reason_bytes, do: 120
 
+  # The carrier's own id for a call, kept beside its session id. Reached: the
+  # id is refused, never cut (a cut id would match no call in the carrier's
+  # portal), so the session is not recorded and the call is hung up. A SIP
+  # Call-ID or a carrier's call id is a fraction of it.
+  @spec max_carrier_call_id_bytes() :: pos_integer()
+  def max_carrier_call_id_bytes, do: 256
+
   # How many of the owner's calls a recent list shows. Reached: older ones
   # are left out of it.
   @spec max_recent_calls() :: pos_integer()
@@ -390,6 +397,56 @@ defmodule FermixCore.PhoneCalls.Limits do
   # event once. Reached: the oldest id is forgotten.
   @spec max_seen_event_ids() :: pos_integer()
   def max_seen_event_ids, do: 1_024
+
+  # -- the voice bridge ----------------------------------------------------------
+  #
+  # A call whose engine Fermix carries the audio for (Grok's: the phone
+  # helper hands the bridge one 20 ms frame of the call every 20 ms, and the
+  # bridge carries it to the voice and the voice's speech back). The helper
+  # reports an answered call on which no audio has arrived from the carrier
+  # for 5 s; the bridge hangs up the moment it does, so that wait is the
+  # helper's alone and there is no second timer for it here.
+
+  # How long the voice session may take to open, before anything is dialed.
+  # Reached: the call fails with nothing dialed.
+  @spec voice_session_open_ms() :: pos_integer()
+  def voice_session_open_ms, do: 15 * 1000
+
+  # How long the phone helper may take to report that the call request has
+  # left. Reached: whether the call was placed is unknown, and it is never
+  # dialed again.
+  @spec dial_report_wait_ms() :: pos_integer()
+  def dial_report_wait_ms, do: 15 * 1000
+
+  # How long a bridge whose create has answered lives with nothing attached
+  # to it. Reached: the bridge hangs up the call and ends.
+  @spec unattached_bridge_ms() :: pos_integer()
+  def unattached_bridge_ms, do: 10 * 1000
+
+  # The bound on attaching to a bridge, which the call's worker times.
+  # Reached: the attach failed.
+  @spec bridge_attach_ms() :: pos_integer()
+  def bridge_attach_ms, do: 5 * 1000
+
+  # The speech the call's play queue may hold, in 20 ms frames: 120 s.
+  # Reached: the voice outran the call, and the bridge hangs up rather than
+  # drop speech unheard.
+  @spec max_play_queue_frames() :: pos_integer()
+  def max_play_queue_frames, do: 6_000
+
+  # After the called party stops speaking, how long the voice's own reply may
+  # take to start before Fermix asks it to continue with what it owes.
+  # Counted in the helper's 20 ms audio ticks, never on a timer. Reached: the
+  # continuation is asked for.
+  @spec speech_end_grace_ms() :: pos_integer()
+  def speech_end_grace_ms, do: 1_500
+
+  # How long a continuation Fermix asked for may go unanswered before it is
+  # asked again, at most twice (`Realtime.GrokTurn`'s own bound on attempts).
+  # Counted in the helper's 20 ms audio ticks, never on a timer. Reached: the
+  # continuation is asked for again, or given up once the attempts are spent.
+  @spec continuation_wait_ms() :: pos_integer()
+  def continuation_wait_ms, do: 5 * 1000
 
   # -- the provider's documented remote bounds -----------------------------------
 

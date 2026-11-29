@@ -11,6 +11,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.TransportTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Net.Egress
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.OpenAILive
   alias FermixCore.PhoneCalls.OpenAILive.Transport
 
@@ -34,15 +35,22 @@ defmodule FermixCore.PhoneCalls.OpenAILive.TransportTest do
       destination: raw["destination"],
       caller_number: raw["trunk"]["caller_number"],
       sip_username: raw["trunk"]["username"],
-      sip_password: raw["trunk"]["password"]
+      sip_password: raw["trunk"]["password"],
+      session_id: "phone_call_pc_0a1b2c3d4e5f",
+      parent_session: "main-invented-0094"
     }
   end
 
+  # The seam's telemetry identifiers are for a transport whose engine calls
+  # a model provider itself: GPT-Live's create carries neither.
   test "the seam's request makes exactly the exemplar's create body" do
     request = neutral(@wire["create"]["request"])
 
     assert OpenAILive.create_body(Transport.create_request(request)) ==
              @wire["create"]["body"]
+
+    refute inspect(Transport.create_request(request)) =~ "phone_call_pc_0a1b2c3d4e5f"
+    refute inspect(Transport.create_request(request)) =~ "main-invented-0094"
   end
 
   test "each context text is one developer message; the trunk is the Telnyx connection" do
@@ -67,6 +75,9 @@ defmodule FermixCore.PhoneCalls.OpenAILive.TransportTest do
                ]
              }
            ]
+
+    %{host: host, port: port} = CarrierProfile.signalling_address()
+    assert {host, port} == {"sip.telnyx.com", 5061}
 
     assert created.trunk == %{
              provider_url: "sips:sip.telnyx.com:5061",

@@ -264,8 +264,13 @@ defmodule FermixCore.PhoneCalls.CallTest do
       # The seam's request, naming nothing of an engine: the transport makes
       # its own of it (GPT-Live's: `OpenAILive.TransportTest`).
       assert request |> Map.keys() |> Enum.sort() ==
-               ~w(api_key caller_number context destination instructions model sip_password
-                  sip_username voice)a
+               ~w(api_key caller_number context destination instructions model parent_session
+                  session_id sip_password sip_username voice)a
+
+      # The call's telemetry identifiers, for an engine that calls a model
+      # provider itself and reports it correlated to this call.
+      assert request.session_id == "phone_call_" <> call.id
+      assert request.parent_session == row!(ctx, call.id).request_id
 
       assert request.model == "gpt-live-1"
       assert request.voice == "marin"
@@ -578,6 +583,42 @@ defmodule FermixCore.PhoneCalls.CallTest do
         report = ended!(call)
         assert report.status == "closure_unconfirmed"
         assert report.failure_reason == "attach_failed"
+      end)
+
+      refute_received {:attach, _sideband, _session, _key}
+    end
+
+    test "the carrier's own call id, when the transport gives one, is recorded with the session",
+         ctx do
+      call = start!(ctx)
+      {task, _request} = create!()
+
+      Fakes.answer(
+        task,
+        {:ok, %{session_id: @session, carrier_call_id: "invented-call-0094@carrier.test"}}
+      )
+
+      assert_receive {:attach, _sideband, @session, _key}
+      row = row!(ctx, call.id)
+
+      assert {row.provider_session_id, row.carrier_call_id} ==
+               {@session, "invented-call-0094@carrier.test"}
+    end
+
+    test "a create that names no carrier call id leaves the row's empty", ctx do
+      call = ctx |> start!() |> created!()
+      assert is_nil(row!(ctx, call.id).carrier_call_id)
+    end
+
+    test "a carrier call id the ledger refuses is hung up by the session, never attached", ctx do
+      capture_log(fn ->
+        call = start!(ctx)
+        {task, _request} = create!()
+        Fakes.answer(task, {:ok, %{session_id: @session, carrier_call_id: "no spaces allowed"}})
+
+        assert_receive {:hangup, _task, @session}
+        assert ended!(call).failure_reason == "session_not_recorded"
+        assert is_nil(row!(ctx, call.id).provider_session_id)
       end)
 
       refute_received {:attach, _sideband, _session, _key}
@@ -1536,6 +1577,102 @@ defmodule FermixCore.PhoneCalls.CallTest do
       # The finish stopped the turn that asked: its handle is spent.
       assert {:error, :stale_handle} =
                CallControls.finish(call.id, request.handle, :done, nil, opts)
+    end
+  end
+
+  # --- the voice's own finish ----------------------------------------------------------
+  #
+  # On an engine whose voice ends a call (the transport's `finish` event): taken
+  # as a backend turn's finish is, with no note and no finishing turn, and the
+  # hangup does not wait for speech, which the transport sends only once played.
+
+  defp voice_finish!(call, reason),
+    do: event!(call, {:finish, %{reason: reason, event_id: nil}})
+
+  describe "the voice's finish" do
+    test "ends the call at once, with no wait for speech the transport says was played", ctx do
+      # The opening was just said, so by the worker's clock the voice is
+      # still speaking: a backend turn's finish would wait for it.
+      call = live!(ctx)
+      voice_finish!(call, :done)
+
+      assert_receive {:hangup, _task, @session}
+      refute_received {:scheduled, {:phone_call_timer, :speech, _token}, _ms}
+
+      report = hung_up_and_closed_after_hangup!(call, 61)
+      assert_receive {:extract, _entries, %{answered: true, end_reason: :hangup}, _opts}
+      assert report.status == "ended"
+      assert is_nil(report.failure_reason)
+      # The voice's finish carries no note.
+      assert is_nil(report.outcome_facts)
+    end
+
+    test "each of the call's reasons ends it as a backend turn's finish would", ctx do
+      for {reason, end_reason, failure} <- [
+            {:needs_owner, :hangup, nil},
+            {:cannot_proceed, :hangup, "cannot_proceed"},
+            {:voicemail, :voicemail, nil}
+          ] do
+        call = live!(ctx)
+        voice_finish!(call, reason)
+
+        assert_receive {:hangup, _task, @session}
+        report = hung_up_and_closed_after_hangup!(call, 7)
+        assert_receive {:extract, _entries, %{end_reason: ^end_reason}, _opts}
+        assert report.failure_reason == failure, inspect(reason)
+        {:ok, _row} = Ledger.terminalize(call.id, "ended", %{ended_at: @t0}, server: ctx.repo)
+      end
+    end
+
+    test "stops every backend turn running, since no turn asked for it", ctx do
+      call = live!(ctx)
+      running!(call, "del_1")
+      voice_finish!(call, :done)
+
+      assert_receive {:delegate_cancel, _call_id, "del_1"}
+      assert_receive {:hangup, _task, @session}
+      report = hung_up_and_closed_after_hangup!(call, 12)
+      assert report.backend_usage == %{"turns" => 1, "turns_unmeasured" => 1}
+    end
+
+    test "is acted on only while the call is live and not already ending", ctx do
+      call = ctx |> start!() |> created!()
+      voice_finish!(call, :done)
+      sync!(call)
+      refute_received {:hangup, _task, _session}
+
+      attached!(call)
+      event!(call, {:answered, %{session_id: @session, event_id: "evt_answered"}})
+      quiet!(ctx, call)
+      Call.cancel(call.pid, :owner)
+      assert_receive {:hangup, _task, @session}
+
+      voice_finish!(call, :cannot_proceed)
+      report = hung_up_and_closed_after_hangup!(call, 3)
+      assert report.failure_reason == "cancelled_by_owner"
+      refute_received {:hangup, _task, _session}
+    end
+
+    test "a finish with any other reason is malformed: logged by its kind, never acted on",
+         ctx do
+      call = live!(ctx)
+
+      log =
+        capture_log(fn ->
+          voice_finish!(call, :hold_on)
+          event!(call, {:finish, %{reason: "Calloway Bistro said goodbye", event_id: nil}})
+          event!(call, {:finish, :done})
+          sync!(call)
+        end)
+
+      assert log =~ "malformed finish event not acted on"
+      refute log =~ "Calloway"
+      refute_received {:hangup, _task, _session}
+      assert sync!(call).ending == nil
+
+      quiet!(ctx, call)
+      Call.cancel(call.pid, :owner)
+      hung_up_and_closed!(call, 2)
     end
   end
 

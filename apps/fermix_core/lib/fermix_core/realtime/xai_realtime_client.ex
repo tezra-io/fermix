@@ -20,8 +20,16 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
       vendor never searches on its own or speaks unprompted into a silence.
     * Resumption is off: a lost connection ends the call rather than replaying
       turns from a vendor cache.
-    * Audio is JSON/base64 in both directions. A binary frame means the vendor
-      switched transport under us, and is reported, never guessed at.
+    * Audio is JSON/base64 in both directions, in the format each caller
+      names per direction: PCM16 for Talk to Fermix (`pcm_format/1`), G.711
+      mu-law for a phone call (`pcmu_format/0`). A binary frame means the
+      vendor switched transport under us, and is reported, never guessed at.
+
+  Two processes drive this socket, each its own call: `GrokSessionServer`
+  (Talk to Fermix) and a phone call's voice bridge. What both read of the
+  wire is here once: a vendor error's one line (`error_text/1`) and a
+  finished response as a provider call (`provider_call/4`, the metadata the
+  caller hands `Providers.Telemetry.emit_call/3`, the one emitter).
 
   Decoding is strict. A known event missing a field the session acts on is a
   protocol error naming the event and the field, not an invitation to guess at
@@ -34,12 +42,13 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
 
   alias FermixCore.Net.Egress
   alias FermixCore.Net.Tls
-  alias FermixCore.Realtime.Config
   alias FermixCore.Text
 
   @base_url "wss://api.x.ai/v1/realtime"
   @handshake_timeout_ms 5_000
-  @audio_rate 24_000
+
+  # The PCM rates the vendor's `session.update` takes.
+  @pcm_rates [8_000, 11_025, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000]
 
   # The largest text frame this socket will parse. An audio delta is a fraction
   # of this; anything larger is a fault, and parsing it would put megabytes of
@@ -73,6 +82,21 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
           param: String.t() | nil
         }
 
+  @typedoc "One direction's audio format, as `pcm_format/1` or `pcmu_format/0` builds it."
+  @type audio_format :: %{type: String.t(), rate: pos_integer()} | %{type: String.t()}
+
+  @typedoc """
+  What a session is configured with: its instructions, its voice, its
+  function tools (never a hosted one) and the audio format of each
+  direction.
+  """
+  @type session_config :: %{
+          instructions: String.t(),
+          voice: String.t(),
+          tools: [map()],
+          audio: %{input: audio_format(), output: audio_format()}
+        }
+
   @type server_event ::
           {:session_created, String.t()}
           | {:conversation_created, String.t()}
@@ -97,18 +121,68 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
   @spec max_frame_bytes() :: pos_integer()
   def max_frame_bytes, do: @max_frame_bytes
 
+  @doc """
+  Opens the socket to `opts[:url]` with `opts[:headers]`, linked to the
+  caller, which `opts[:parent]` names as the one its events go to. A
+  destination the configured proxy (`:egress`, default `Egress.active/0`)
+  would carry is refused: this socket cannot tunnel, so it never dials
+  around the proxy.
+
+  By default the connect happens inside this call. Three options change
+  that, each read by `connect_options/1`: `async: true` returns as soon as
+  the socket's process exists, and the connect runs in it, a failed one
+  ending that process with `{:error, reason}`, which the linked caller sees
+  as its `EXIT`; `:connect_ms` bounds the TCP and TLS connect and
+  `:handshake_read_ms` each read of the upgrade response. A test that dials a
+  local stand-in hands both limits its own arrival bound.
+  """
   @spec start_link(keyword()) :: {:ok, pid()} | {:error, term()}
   def start_link(opts) when is_list(opts) do
     url = Keyword.fetch!(opts, :url)
     headers = Keyword.fetch!(opts, :headers)
     parent = Keyword.fetch!(opts, :parent)
     egress = Keyword.get_lazy(opts, :egress, &Egress.active/0)
+    connect = connect_options(opts)
 
-    # This socket cannot tunnel, so behind a proxy it refuses rather than dial
-    # around it.
     with :ok <- Egress.ensure_direct(url, egress),
          {:ok, start_opts} <- start_options(url, headers) do
-      WebSockex.start_link(url, __MODULE__, %{parent: parent}, start_opts)
+      WebSockex.start_link(url, __MODULE__, %{parent: parent}, start_opts ++ connect)
+    end
+  end
+
+  @doc """
+  The `WebSockex` options `opts` add to `start_options/2`'s, under the names
+  WebSockex reads: `async: true` (with `handle_initial_conn_failure: true`,
+  so a failed connect ends the socket's own process with its reason),
+  `socket_connect_timeout` from `:connect_ms` and `socket_recv_timeout` from
+  `:handshake_read_ms`. None given adds none. A limit that is not a positive
+  number of milliseconds, or an `:async` that is not a boolean, raises.
+  """
+  @spec connect_options(keyword()) :: keyword()
+  def connect_options(opts) when is_list(opts) do
+    async(Keyword.get(opts, :async, false)) ++
+      step_limit(opts, :connect_ms, :socket_connect_timeout) ++
+      step_limit(opts, :handshake_read_ms, :socket_recv_timeout)
+  end
+
+  defp async(false), do: []
+  defp async(true), do: [async: true, handle_initial_conn_failure: true]
+
+  defp async(other),
+    do: raise(ArgumentError, "an xAI socket's :async must be a boolean, got: #{inspect(other)}")
+
+  defp step_limit(opts, key, option) do
+    case Keyword.fetch(opts, key) do
+      :error ->
+        []
+
+      {:ok, ms} when is_integer(ms) and ms > 0 ->
+        [{option, ms}]
+
+      {:ok, other} ->
+        raise ArgumentError,
+              "an xAI socket's #{inspect(key)} must be a positive number of milliseconds, " <>
+                "got: #{inspect(other)}"
     end
   end
 
@@ -170,15 +244,23 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
   end
 
   @doc """
-  The one configuration a Grok call sends.
+  The one configuration a Grok session sends, from `config`
+  (`t:session_config/0`).
 
   Reasoning is pinned to `high` until `none` is qualified separately. Turn
   detection is plain server VAD with no `idle_timeout_ms`: an idle timer makes
   the vendor start check-in turns of its own, which this design leaves out.
+  Every tool is a function the session answers itself: a hosted xAI tool is
+  refused here.
   """
-  @spec session_update_event(Config.t(), String.t(), [map()]) :: map()
-  def session_update_event(%Config{engine: "xai_realtime", voice: voice}, instructions, tools)
-      when is_binary(voice) and is_binary(instructions) and is_list(tools) do
+  @spec session_update_event(session_config()) :: map()
+  def session_update_event(%{
+        instructions: instructions,
+        voice: voice,
+        tools: tools,
+        audio: %{input: input, output: output}
+      })
+      when is_binary(instructions) and is_binary(voice) and voice != "" and is_list(tools) do
     %{
       type: "session.update",
       session: %{
@@ -187,25 +269,57 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
         turn_detection: %{type: "server_vad"},
         reasoning: %{effort: "high"},
         resumption: %{enabled: false},
-        tools: tools,
+        tools: Enum.map(tools, &function_tool!/1),
         audio: %{
-          input: %{format: pcm_format()},
-          output: %{format: pcm_format()}
+          input: %{format: audio_format!(input)},
+          output: %{format: audio_format!(output)}
         }
       }
     }
   end
 
+  @doc "PCM16 at `rate` Hz, one of the rates the vendor takes."
+  @spec pcm_format(pos_integer()) :: audio_format()
+  def pcm_format(rate) when rate in @pcm_rates, do: %{type: "audio/pcm", rate: rate}
+
   @doc """
-  One microphone chunk.
+  G.711 mu-law at 8 kHz, telephone audio: the vendor's `audio/pcmu`, which
+  takes no rate.
+  """
+  @spec pcmu_format() :: audio_format()
+  def pcmu_format, do: %{type: "audio/pcmu"}
+
+  defp function_tool!(%{type: "function"} = tool), do: tool
+
+  defp function_tool!(tool),
+    do: raise(ArgumentError, "a Grok session takes function tools only, got: #{inspect(tool)}")
+
+  defp audio_format!(%{type: "audio/pcm", rate: rate} = format) when rate in @pcm_rates,
+    do: format
+
+  defp audio_format!(%{type: "audio/pcmu"} = format) when map_size(format) == 1, do: format
+
+  defp audio_format!(format),
+    do: raise(ArgumentError, "not an audio format a Grok session takes: #{inspect(format)}")
+
+  @doc """
+  One microphone chunk of PCM16.
 
   PCM16 samples are two bytes, so an odd-length chunk is a corrupted frame and
   is refused here rather than shifted onto the provider's decoder.
   """
   @spec audio_append_event(binary()) :: map()
-  def audio_append_event(pcm) when is_binary(pcm) and rem(byte_size(pcm), 2) == 0 do
-    %{type: "input_audio_buffer.append", audio: Base.encode64(pcm)}
-  end
+  def audio_append_event(pcm) when is_binary(pcm) and rem(byte_size(pcm), 2) == 0,
+    do: pcm |> Base.encode64() |> encoded_audio_append_event()
+
+  @doc """
+  One chunk of audio already in the wire's base64, as a caller that holds it
+  so (a phone call's 20 ms frames, as the phone helper hands them) sends it,
+  never decoded and encoded again.
+  """
+  @spec encoded_audio_append_event(String.t()) :: map()
+  def encoded_audio_append_event(audio) when is_binary(audio) and audio != "",
+    do: %{type: "input_audio_buffer.append", audio: audio}
 
   @doc """
   A text item of conversation context under a client-chosen id.
@@ -286,6 +400,55 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
       audio_end_ms: audio_end_ms
     }
   end
+
+  @doc """
+  A vendor `error` event (`t:vendor_error/0`) as one line: its code, else its
+  type, then its message, each when present; `"provider error"` when it
+  carries neither.
+  """
+  @spec error_text(vendor_error()) :: String.t()
+  def error_text(%{code: code, type: type, message: message})
+      when (is_binary(code) or is_nil(code)) and (is_binary(type) or is_nil(type)) and
+             (is_binary(message) or is_nil(message)) do
+    [code || type, message]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(": ")
+    |> case do
+      "" -> "provider error"
+      text -> text
+    end
+  end
+
+  @doc """
+  One finished response (`response.done`) as a provider call: the metadata
+  `Providers.Telemetry.emit_call/3` takes, with the vendor's own token counts
+  when its `usage` gave them, never a fabricated count and never what was
+  said. A response cut short by the caller speaking (`cancelled`) is the wire
+  working, not a provider failure.
+  """
+  @spec provider_call(String.t(), String.t(), String.t(), map() | nil) :: map()
+  def provider_call(model, agent, status, usage)
+      when is_binary(model) and is_binary(agent) and is_binary(status) and
+             (is_map(usage) or is_nil(usage)) do
+    %{
+      provider: :xai,
+      model: model,
+      status: if(status in ["completed", "cancelled"], do: :ok, else: :error),
+      agent: agent,
+      tokens: tokens(usage)
+    }
+  end
+
+  defp tokens(%{} = usage) do
+    prompt = count(Map.get(usage, "input_tokens"))
+    completion = count(Map.get(usage, "output_tokens"))
+    %{prompt: prompt, completion: completion, total: prompt + completion}
+  end
+
+  defp tokens(nil), do: %{}
+
+  defp count(value) when is_integer(value) and value >= 0, do: value
+  defp count(_absent), do: 0
 
   @doc """
   Map one server frame to a tagged tuple.
@@ -493,8 +656,6 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
 
   defp part_type("assistant"), do: "text"
   defp part_type(role) when role in ["system", "user"], do: "input_text"
-
-  defp pcm_format, do: %{type: "audio/pcm", rate: @audio_rate}
 
   # Valid JSON that is not an object is reported, never matched away: a
   # CaseClauseError here would kill the socket, and with resumption off a dead

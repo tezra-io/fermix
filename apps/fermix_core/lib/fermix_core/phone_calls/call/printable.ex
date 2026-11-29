@@ -7,8 +7,9 @@ defmodule FermixCore.PhoneCalls.Call.Printable do
 
   Taken out: what was said (each fragment becomes its size), the mandate (the
   brief, and the row's copy of it), the opening line, reply text, finish
-  notes, keypad keys, vendor words and every turn's handle. The credentials
-  are never in the state at all.
+  notes, keypad keys, vendor words, the reason of a voice's finish that is
+  none of the call's reasons, and every turn's handle. The credentials are
+  never in the state at all.
 
   `reason/1` is the one rule for printing any phone-call process's reason
   where it outlives that process: the Manager's and the delivery worker's
@@ -19,6 +20,9 @@ defmodule FermixCore.PhoneCalls.Call.Printable do
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.Call.Delegations
   alias FermixCore.PhoneCalls.Call.Keypad
+  alias FermixCore.PhoneCalls.CallControls
+
+  @finish_reasons CallControls.finish_reasons()
 
   @doc "The worker's state without the call's words."
   @spec state(map()) :: map()
@@ -84,6 +88,10 @@ defmodule FermixCore.PhoneCalls.Call.Printable do
 
   defp event({kind, %{message: _} = map}) when kind in [:call_failed, :vendor_error],
     do: {kind, %{map | message: :redacted}}
+
+  # One of the call's reasons is a code; anything else in its place may be words.
+  defp event({:finish, %{reason: reason}} = finish) when reason in @finish_reasons, do: finish
+  defp event({:finish, _malformed}), do: {:finish, :redacted}
 
   defp event(event), do: event
 

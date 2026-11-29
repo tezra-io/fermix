@@ -79,6 +79,26 @@ defmodule FermixCore.PhoneCalls.Call.PrintableTest do
   end
 
   describe "message/1" do
+    # The voice's finish carries one of the call's reasons, a code, and is
+    # printed as it is; anything else in its place may be words.
+    test "a voice's finish keeps its reason when it is one of the call's, and only then" do
+      for reason <- [:done, :needs_owner, :cannot_proceed, :voicemail] do
+        message =
+          {:phone_call_transport, self(), {:event, {:finish, %{reason: reason, event_id: nil}}}}
+
+        assert Printable.message(message) == message
+      end
+
+      odd =
+        {:phone_call_transport, self(),
+         {:event, {:finish, %{reason: "Calloway Bistro", event_id: nil}}}}
+
+      printed = Printable.message(odd)
+
+      assert printed == {:phone_call_transport, self(), {:event, {:finish, :redacted}}}
+      refute_words(printed)
+    end
+
     test "a process's exit or a task's end the worker handles prints its reason by its codes" do
       reason = {:function_clause, [@frame]}
       ref = make_ref()

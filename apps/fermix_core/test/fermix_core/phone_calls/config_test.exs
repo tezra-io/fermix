@@ -239,6 +239,40 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
       assert Config.openai_api_key() == {:ok, "sk-invented"}
     end
 
+    test "xai_api_key/0 reads the SpaceXAI provider's key, never OpenAI's" do
+      Application.put_env(:fermix_core, :providers, openai: [api_key: "sk-invented"])
+      assert Config.xai_api_key() == {:error, :xai_api_key_missing}
+
+      Application.put_env(:fermix_core, :providers,
+        xai: [api_key: "@keyring"],
+        openai: [api_key: "sk-invented"]
+      )
+
+      assert Config.xai_api_key() == {:error, :xai_api_key_missing}
+
+      Application.put_env(:fermix_core, :providers, xai: [api_key: "xai-invented"])
+      assert Config.xai_api_key() == {:ok, "xai-invented"}
+    end
+
+    # No Grok profile is certified yet; one built by hand authenticates with
+    # the SpaceXAI key, the trunk's credentials the same.
+    test "credentials/2 for a profile that authenticates with SpaceXAI resolves its key" do
+      set = struct!(Config.normalize(nil), sip_username: "fermixtrunk01", sip_password: "pw-1")
+      grok = %{Config.profile(set) | api_key_provider: :xai}
+
+      Application.put_env(:fermix_core, :providers,
+        openai: [api_key: "sk-invented"],
+        xai: [api_key: "xai-invented"]
+      )
+
+      assert Config.credentials(set, grok) ==
+               {:ok,
+                %{api_key: "xai-invented", sip_username: "fermixtrunk01", sip_password: "pw-1"}}
+
+      Application.put_env(:fermix_core, :providers, openai: [api_key: "sk-invented"])
+      assert Config.credentials(set, grok) == {:error, :xai_api_key_missing}
+    end
+
     # One vocabulary for what is missing: a credential read answers in the
     # words `Readiness` names each requirement with.
     test "credentials/2 resolves all three, or names the first missing in Readiness's words" do

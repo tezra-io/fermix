@@ -31,6 +31,14 @@ defmodule FermixCore.PhoneCalls.CallControls do
   def registry_name, do: @registry
 
   @doc """
+  The reasons a call ends on, whoever ends it: a backend turn through
+  `finish/5`, or the voice itself on an engine that lets it
+  (`PhoneCalls.CallTransport`'s `finish` event).
+  """
+  @spec finish_reasons() :: [finish_reason(), ...]
+  def finish_reasons, do: @finish_reasons
+
+  @doc """
   Presses `keys` on the call, for its running backend turn (`handle`). One
   key per event, each consuming one of the call's `Limits.max_dtmf_keys/0`
   first, each waiting for its acknowledgement

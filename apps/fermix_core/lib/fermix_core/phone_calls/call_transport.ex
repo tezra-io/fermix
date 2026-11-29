@@ -22,7 +22,12 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   transport: a build that must place no call (a test build, or a development
   build whose eval fixture origin is set and not honoured) sends nothing, so
   every create and hangup is `{:error, {:not_sent, reason}}` and every attach
-  `{:error, reason}`, and the vendor is never the fallback.
+  `{:error, reason}`, and the vendor is never the fallback. `wired/1` is that
+  one check, for every transport to make before any I/O.
+
+  An API key is sent as a bearer token, whatever the engine, so what such a
+  header can carry is one rule here (`sendable_api_key?/1`), shared by every
+  transport and by `PhoneCalls.Readiness`.
 
   ## Results
 
@@ -32,7 +37,9 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   provably never left (and may be sent again), `{:unknown, reason}` for
   anything else, which may have reached the provider. `vendor` is the
   provider's own words (`t:vendor/0`). A created session is known by its
-  `session_id` alone, kept exactly as the provider gave it. A hangup the
+  `session_id` alone, kept exactly as the provider gave it; a transport that
+  knows the carrier's own id for the call adds it as `carrier_call_id`, kept
+  as the carrier gave it and never derived from the session id. A hangup the
   provider says had nothing to end is `{:ok, {:already_ended, status,
   vendor}}`, which is not proof that the call ended.
 
@@ -80,6 +87,12 @@ defmodule FermixCore.PhoneCalls.CallTransport do
       request to Fermix. It carries no request text; the request is in the
       transcript. Only a `target` of `nil` or `"client"` is Fermix's to
       answer.
+    * `{:finish, %{reason, event_id}}` — the voice itself ended the
+      conversation, for one of the reasons a call ends on
+      (`CallControls.finish_reasons/0`: `:done`, `:needs_owner`,
+      `:cannot_proceed`, `:voicemail`), and whatever it said last has been
+      played to the called party: the transport sends it only then. Any
+      other `reason` is a malformed event.
     * `{:usage, %{seconds, cumulative: true, context_usage_ratio, event_id}}`
       — `seconds` is the running total: it replaces the previous value, never
       adds to it.
@@ -98,7 +111,12 @@ defmodule FermixCore.PhoneCalls.CallTransport do
       party hung up), `close_requested` (Fermix asked), `expired` (the
       provider's own limit on a call), `connection_lost` (the provider lost
       the call) and `content` (closed for what was said); any other reason
-      reads as a close the provider did not explain.
+      reads as a close the provider did not explain. A transport that
+      carries the call's audio itself hangs up on its own for three causes,
+      each with its own word: `voice_lost` (the voice's own connection
+      dropped mid-call), `no_media` (the call was answered and no audio
+      arrived from the carrier) and `voice_overrun` (the voice produced more
+      speech than the call's play queue may hold).
     * `{:vendor_error, %{type, code, message, param, client_event_id, event_id}}`
       — an error in the provider's words. `client_event_id` names what it
       refuses (a keypad press, something sent to the voice).
@@ -116,7 +134,12 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   engine does not know is refused, never sent through another transport.
   """
 
+  alias FermixCore.PhoneCalls.CallControls
   alias FermixCore.PhoneCalls.CarrierProfile
+
+  # A bearer token is printable ASCII with no space: the only bytes an HTTP/1
+  # header value, and a WebSocket's unchecked upgrade request, can carry.
+  @api_key_shape ~r/\A[\x21-\x7E]+\z/
 
   @typedoc "A call's credentials, as the worker resolves them for one I/O."
   @type credentials :: %{
@@ -130,7 +153,10 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   model and voice the row was admitted with, the telephone instructions, the
   texts the session knows from its start (`PhoneCalls.Prompt`'s `context`:
   the brief, then how the call opens), the number dialed and the owner's
-  connection it is dialed through.
+  connection it is dialed through, and the call's telemetry identifiers
+  (`session_id`, and `parent_session`, the turn that asked for the call), for
+  a transport whose engine calls a model provider itself and reports each
+  such call correlated to this one.
   """
   @type create_request :: %{
           api_key: String.t(),
@@ -141,7 +167,9 @@ defmodule FermixCore.PhoneCalls.CallTransport do
           destination: String.t(),
           caller_number: String.t(),
           sip_username: String.t(),
-          sip_password: String.t()
+          sip_password: String.t(),
+          session_id: String.t(),
+          parent_session: String.t() | nil
         }
 
   @typedoc "The provider's own words: each `nil` when it gave none."
@@ -151,7 +179,11 @@ defmodule FermixCore.PhoneCalls.CallTransport do
           type: String.t() | nil
         }
 
-  @type created :: %{required(:session_id) => String.t(), optional(atom()) => term()}
+  @type created :: %{
+          required(:session_id) => String.t(),
+          optional(:carrier_call_id) => String.t(),
+          optional(atom()) => term()
+        }
 
   @type create_result ::
           {:ok, created()}
@@ -197,6 +229,7 @@ defmodule FermixCore.PhoneCalls.CallTransport do
                offset_ms: non_neg_integer() | nil,
                event_id: event_id()
              }}
+          | {:finish, %{reason: CallControls.finish_reason(), event_id: event_id()}}
           | {:usage,
              %{
                seconds: number(),
@@ -263,6 +296,31 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   up; otherwise the error.
   """
   @callback cleanup_hangup(session_id :: String.t(), opts :: keyword()) :: cleanup_result()
+
+  @doc """
+  Whether the composition root wired this transport to send at all: `:ok`,
+  or `{:error, {:not_sent, reason}}` when `opts` carry `refused: reason` (see
+  the module doc). Every transport asks it before any I/O, so a refused
+  build sends nothing and reads no key.
+  """
+  @spec wired(keyword()) :: :ok | {:error, {:not_sent, term()}}
+  def wired(opts) when is_list(opts) do
+    case Keyword.fetch(opts, :refused) do
+      {:ok, reason} -> {:error, {:not_sent, reason}}
+      :error -> :ok
+    end
+  end
+
+  @doc """
+  Whether `key` can be sent as a bearer token at all: printable ASCII with no
+  space. A stored key with a trailing line break is the common failure; every
+  transport refuses such a key before any request (`{:not_sent, {:invalid,
+  :api_key}}`, or before it dials) rather than have its HTTP or WebSocket
+  client raise, whose error would quote it back, and `PhoneCalls.Readiness`
+  names it before a call is asked for.
+  """
+  @spec sendable_api_key?(term()) :: boolean()
+  def sendable_api_key?(key), do: is_binary(key) and Regex.match?(@api_key_shape, key)
 
   @doc """
   The Manager's cleanup for `row`, a known session no worker owns: one

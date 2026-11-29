@@ -106,6 +106,26 @@ defmodule FermixCore.PhoneCalls.LimitsTest do
              profile.provider_ringing_limit_ms + profile.provider_connected_limit_ms
   end
 
+  # A call whose engine Fermix carries the audio for (M108 §07): the play
+  # queue's bound in 20 ms frames, and the two waits the bridge counts in the
+  # phone helper's 20 ms ticks.
+  test "the voice bridge" do
+    assert Limits.voice_session_open_ms() == 15 * 1000
+    assert Limits.dial_report_wait_ms() == 15 * 1000
+    assert Limits.unattached_bridge_ms() == 10 * 1000
+    assert Limits.bridge_attach_ms() == 5 * 1000
+    assert Limits.max_play_queue_frames() * 20 == 120 * 1000
+    assert Limits.speech_end_grace_ms() == 1_500
+    assert Limits.continuation_wait_ms() == 5 * 1000
+
+    for ms <- [Limits.speech_end_grace_ms(), Limits.continuation_wait_ms()],
+        do: assert(rem(ms, 20) == 0)
+  end
+
+  test "a carrier's call id is kept whole, within its bound" do
+    assert Limits.max_carrier_call_id_bytes() == 256
+  end
+
   test "retention" do
     assert Limits.outcome_retention_days() == 90
     assert Limits.excerpt_retention_days() == 7

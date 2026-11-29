@@ -23,15 +23,16 @@ defmodule FermixCore.PhoneCalls.Readiness do
   call's own state does. A SpaceXAI key never makes phone calls ready.
 
   A stored OpenAI key that no request could carry (a key saved with a trailing
-  line break, say) is its own reason, decided by the transport's one rule
-  (`OpenAILive.sendable_api_key?/1`), so it is found before any attempt rather
-  than when every call ends unsent. A missing key is only missing. The trunk's
-  username and password need no such reason: `Config` refuses, on every read
-  and write, any value the transport could not send.
+  line break, say) is its own reason, decided by the transports' one rule
+  (`CallTransport.sendable_api_key?/1`), so it is found before any attempt
+  rather than when every call ends unsent. A missing key is only missing. The
+  trunk's username and password need no such reason: `Config` refuses, on
+  every read and write, any value the transport could not send.
   """
 
   alias FermixCore.Home.Role
   alias FermixCore.Memory.Config, as: MemoryConfig
+  alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Delegate
   alias FermixCore.PhoneCalls.OpenAILive
@@ -185,7 +186,7 @@ defmodule FermixCore.PhoneCalls.Readiness do
   # A stored key the transport would refuse; no key is not this reason.
   defp openai_api_key_unsendable? do
     case Config.openai_api_key() do
-      {:ok, key} -> not OpenAILive.sendable_api_key?(key)
+      {:ok, key} -> not CallTransport.sendable_api_key?(key)
       {:error, :openai_api_key_missing} -> false
     end
   end

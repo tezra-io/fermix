@@ -54,6 +54,14 @@ defmodule FermixCore.PhoneCalls.CarrierProfileTest do
     end
   end
 
+  describe "signalling_address/0" do
+    # Telnyx signs TLS for this host on this port; GPT-Live names it as its
+    # create's trunk (`OpenAILive.TransportTest`).
+    test "the certified carrier takes a call request at Telnyx's SIP signalling, over TLS" do
+      assert CarrierProfile.signalling_address() == %{host: "sip.telnyx.com", port: 5061}
+    end
+  end
+
   describe "check_credential/2, the connection's one rule" do
     test "a username of 1 to 256 bytes and a password of 1 to 4096" do
       assert CarrierProfile.check_credential(:username, String.duplicate("u", 256)) == :ok

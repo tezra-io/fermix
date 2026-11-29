@@ -6,6 +6,7 @@ defmodule FermixCore.PhoneCalls.PromptTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CallControls
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Grants
   alias FermixCore.PhoneCalls.Limits
@@ -65,20 +66,47 @@ defmodule FermixCore.PhoneCalls.PromptTest do
     brief
   end
 
-  defp rendered(params) do
-    {:ok, rendered} = Prompt.render(brief(params), profile(), now: @now)
+  defp rendered(params, profile \\ profile()) do
+    {:ok, rendered} = Prompt.render(brief(params), profile, now: @now)
     rendered
   end
 
   # The one certified profile, GPT-Live's.
   defp profile, do: CarrierProfile.default()
 
+  # No Grok profile is certified yet: one built by hand, for its prompt policy.
+  defp grok_profile do
+    %CarrierProfile{
+      id: "grok_invented_v0",
+      voice_engine: "xai_realtime",
+      model: "grok-voice-3.0",
+      transport: FermixCore.PhoneCalls.OpenAILive.Transport,
+      engine_name: "Grok",
+      vendor_name: "xAI",
+      api_key_provider: :xai,
+      prompt_policy: "grok.1",
+      provider_ringing_limit_ms: 3 * 60 * 1000,
+      provider_connected_limit_ms: 2 * 60 * 60 * 1000
+    }
+  end
+
+  # The lines of one labelled list of the delegation policy.
+  defp listed(instructions, label) do
+    [_before, rest] = String.split(instructions, label <> "\n", parts: 2)
+    [lines | _after] = String.split(rest, "\n\n", parts: 2)
+    String.split(lines, "\n")
+  end
+
+  # Everything before the delegation policy: the same on every engine.
+  defp before_delegation(instructions),
+    do: instructions |> String.split("Delegation policy:", parts: 2) |> hd()
+
   defp context_texts(%{context: context}), do: context
 
   # The three inputs a call runs on, one after another, as the golden file
   # holds them.
-  defp composite(params) do
-    rendered = rendered(params)
+  defp composite(params, profile \\ profile()) do
+    rendered = rendered(params, profile)
     [brief_text, how_it_opens] = context_texts(rendered)
 
     Enum.join(
@@ -122,6 +150,105 @@ defmodule FermixCore.PhoneCalls.PromptTest do
 
     test "the owner's own phone" do
       assert composite(owner_params()) == golden("prompt_owner.txt")
+    end
+
+    test "a business brief, on Grok" do
+      assert composite(business_params(), grok_profile()) == golden("prompt_grok_business.txt")
+    end
+
+    test "the owner's own phone, on Grok" do
+      assert composite(owner_params(), grok_profile()) == golden("prompt_grok_owner.txt")
+    end
+  end
+
+  # `grok.1`: how the voice hands work to Fermix through Grok's two
+  # functions. Everything else a call runs on is the same words on both
+  # engines.
+  describe "the grok.1 policy" do
+    test "everything but the delegation policy is shared, word for word" do
+      for params <- [business_params(), owner_params()] do
+        gpt_live = rendered(params)
+        grok = rendered(params, grok_profile())
+
+        assert before_delegation(grok.instructions) == before_delegation(gpt_live.instructions)
+        assert grok.context == gpt_live.context
+        assert grok.opening == gpt_live.opening
+      end
+    end
+
+    test "ask_fermix is called in GPT-Live's cases of backend work, and the end of the call is not one" do
+      params = business_params(%{"tool_grants" => ["web_search"]})
+      gpt_live = rendered(params).instructions
+      grok = rendered(params, grok_profile()).instructions
+
+      call_over =
+        Enum.filter(listed(gpt_live, "Generate <|SpawnThinking|> when:"), &(&1 =~ "call is over"))
+
+      assert [_one] = call_over
+
+      assert listed(grok, "Call ask_fermix when:") ==
+               listed(gpt_live, "Generate <|SpawnThinking|> when:") -- call_over
+
+      assert listed(grok, "Do not call ask_fermix when:") ==
+               listed(gpt_live, "Do not generate <|SpawnThinking|> when:") ++
+                 ["- The call is over: end it yourself with end_call."]
+
+      assert listed(grok, "What the call can do:") == backend_tools(gpt_live)
+    end
+
+    test "end_call names every reason a call ends on, voicemail at once, and nothing after it" do
+      grok = rendered(business_params(), grok_profile()).instructions
+
+      reasons =
+        listed(
+          grok,
+          "Call end_call once the conversation is over and you have said goodbye, with the reason it ends:"
+        )
+
+      assert Enum.map(reasons, &(&1 |> String.split(":") |> hd())) ==
+               ["- done", "- needs_owner", "- cannot_proceed"]
+
+      assert grok =~ "call end_call at once with the reason voicemail"
+      assert grok =~ "Say nothing after you call end_call."
+
+      for reason <- CallControls.finish_reasons(),
+          do: assert(grok =~ Atom.to_string(reason))
+    end
+
+    test "the voice says it is checking only to a person, and never guesses the result" do
+      grok = rendered(business_params(), grok_profile()).instructions
+
+      assert grok =~ "ask_fermix takes no arguments: Fermix reads the conversation itself."
+
+      assert grok =~
+               "When you call it with a person on the line, say in the same reply one short " <>
+                 "line that you are checking."
+
+      assert grok =~ "Do not guess the result while waiting"
+    end
+
+    test "no model control token, and no GPT-Live label" do
+      for params <- [business_params(), owner_params()] do
+        grok = rendered(params, grok_profile()).instructions
+
+        refute grok =~ "<|"
+        refute grok =~ "SpawnThinking"
+        refute grok =~ "Backend tools:"
+      end
+    end
+
+    test "the version names the policy, and differs from GPT-Live's" do
+      assert Prompt.version(grok_profile()) =~
+               ~r/\Aphone\.1\+brief\.#{Brief.schema()}\+grok\.1\+[0-9a-f]{12}\z/
+
+      refute Prompt.version(grok_profile()) == Prompt.version(profile())
+      assert rendered(business_params(), grok_profile()).version == Prompt.version(grok_profile())
+    end
+
+    test "its bounds are Fermix's own, the same two numbers, and a maximal brief fits them" do
+      assert Prompt.bounds(grok_profile()) == %{instructions: 32_768, input: 24_576}
+      assert {:ok, rendered} = Prompt.render(maximal_brief("x"), grok_profile(), now: @now)
+      assert byte_size(rendered.instructions) <= Prompt.bounds(grok_profile()).instructions
     end
   end
 

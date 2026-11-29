@@ -17,10 +17,10 @@ defmodule FermixCore.PhoneCalls.Config do
   `sip_password` is a secret (`Setup.SecretPaths`, `:phone_calls_sip_password`):
   the file holds its store's sentinel, and application environment the value
   resolved out of that store at boot, or the sentinel when the store could not
-  be read. `sip_password/1` and the profile's API key (`credentials/2`; for
-  GPT-Live `openai_api_key/0`) are the credential reads, shared by readiness
-  and by the call's I/O boundary. GPT-Live reuses the OpenAI provider's
-  Platform key; a SpaceXAI key never stands in for it.
+  be read. `sip_password/1` and the profile's API key (`credentials/2`: for
+  GPT-Live `openai_api_key/0`, for Grok `xai_api_key/0`) are the credential
+  reads, shared by readiness and by the call's I/O boundary. Each engine
+  reuses its provider's own key, and neither stands in for the other.
 
   The settings file's loader runs `normalize/1` (which raises naming the
   section, each key and why) and the persist path writes `to_keyword/1`, its
@@ -154,7 +154,11 @@ defmodule FermixCore.PhoneCalls.Config do
   """
   @spec credentials(t(), CarrierProfile.t()) ::
           {:ok, %{api_key: String.t(), sip_username: String.t(), sip_password: String.t()}}
-          | {:error, :openai_api_key_missing | :sip_username_missing | :sip_password_missing}
+          | {:error,
+             :openai_api_key_missing
+             | :xai_api_key_missing
+             | :sip_username_missing
+             | :sip_password_missing}
   def credentials(%__MODULE__{} = config, %CarrierProfile{api_key_provider: provider}) do
     with {:ok, api_key} <- api_key(provider),
          {:ok, username} <- sip_username(config),
@@ -165,6 +169,7 @@ defmodule FermixCore.PhoneCalls.Config do
 
   # The API key slot a profile authenticates with.
   defp api_key(:openai), do: openai_api_key()
+  defp api_key(:xai), do: xai_api_key()
 
   defp sip_username(%__MODULE__{sip_username: username})
        when is_binary(username) and username != "",
@@ -186,14 +191,21 @@ defmodule FermixCore.PhoneCalls.Config do
   no key.
   """
   @spec openai_api_key() :: {:ok, String.t()} | {:error, :openai_api_key_missing}
-  def openai_api_key do
-    case CoreConfig.provider_api_key(:openai) do
-      {:ok, key} -> if SecretWriter.sentinel?(key), do: missing_key(), else: {:ok, key}
-      {:error, :not_configured} -> missing_key()
+  def openai_api_key, do: provider_key(:openai, :openai_api_key_missing)
+
+  @doc """
+  The SpaceXAI key Grok calls authenticate with: the `xai` provider's, the
+  existing `:xai_api_key` secret. An unresolved sentinel is no key.
+  """
+  @spec xai_api_key() :: {:ok, String.t()} | {:error, :xai_api_key_missing}
+  def xai_api_key, do: provider_key(:xai, :xai_api_key_missing)
+
+  defp provider_key(provider, missing) do
+    case CoreConfig.provider_api_key(provider) do
+      {:ok, key} -> if SecretWriter.sentinel?(key), do: {:error, missing}, else: {:ok, key}
+      {:error, :not_configured} -> {:error, missing}
     end
   end
-
-  defp missing_key, do: {:error, :openai_api_key_missing}
 
   defp field(:enabled, nil), do: {:ok, false}
   defp field(:enabled, value) when is_boolean(value), do: {:ok, value}
