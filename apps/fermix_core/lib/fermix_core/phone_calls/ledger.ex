@@ -274,7 +274,8 @@ defmodule FermixCore.PhoneCalls.Ledger do
   end
 
   @doc """
-  Keeps the provider's own word that the call ended (`session.closed`): when
+  Keeps the provider's own word that the call ended (the transport's
+  `session_closed`): when
   (`at`), why (`reason`, at most `Limits.max_closure_reason_bytes/0`) and the final voice time
   (`voice_seconds`, `whole_voice_seconds/1`), written the moment it arrives, before any
   outcome is read. Guarded and idempotent: only on a live row whose session is

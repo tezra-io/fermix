@@ -83,6 +83,75 @@ defmodule FermixCore.PhoneCalls.ConfigStoreTest do
     assert Config.get() == Config.normalize(live)
   end
 
+  # The same rule on Grok: the engine written, the voice its own.
+  test "save then load round-trips a Grok section's app-env shape", %{home: home} do
+    live =
+      Config.to_keyword(%Config{
+        enabled: true,
+        engine: "xai_realtime",
+        voice: "rex",
+        caller_number: @caller,
+        sip_username: "fermixtrunk01",
+        sip_password: "invented-trunk-password"
+      })
+
+    assert live[:engine] == "xai_realtime"
+    Application.put_env(:fermix_core, :phone_calls, live)
+    assert :ok = ConfigStore.save_snapshot(snapshot(live))
+
+    contents = File.read!(Path.join(home, "config.toml"))
+    assert contents =~ ~s(engine = "xai_realtime")
+    assert contents =~ ~s(voice = "rex")
+
+    assert {:ok, loaded} = ConfigStore.load_runtime_config()
+    section = Keyword.fetch!(loaded.fermix_core, :phone_calls)
+    assert Enum.sort(section) == Enum.sort(live)
+
+    ConfigStore.apply_snapshot(loaded)
+    assert Config.get() == Config.normalize(live)
+    assert Config.profile(Config.get()).id == "telnyx_credential_grok_v1"
+  end
+
+  # A home whose section predates the engine setting: it loads as GPT-Live
+  # with the voice it chose, and saving it back writes no engine.
+  test "a home that never set an engine keeps GPT-Live and its voice on upgrade", %{home: home} do
+    write_config(home, """
+    [fermix_core.phone_calls]
+    enabled = true
+    voice = "cedar"
+    caller_number = "#{@caller}"
+    """)
+
+    assert {:ok, loaded} = ConfigStore.load_runtime_config()
+    ConfigStore.apply_snapshot(loaded)
+
+    assert %Config{enabled: true, engine: "openai_live", voice: "cedar"} = config = Config.get()
+    assert Config.profile(config).id == "telnyx_credential_v1"
+
+    assert :ok = ConfigStore.save_snapshot(loaded)
+
+    [_before, section] =
+      home
+      |> Path.join("config.toml")
+      |> File.read!()
+      |> String.split("[fermix_core.phone_calls]\n")
+
+    assert section ==
+             "enabled = true\nvoice = \"cedar\"\ncaller_number = \"#{@caller}\"\n"
+  end
+
+  test "load refuses a voice the chosen engine does not have, naming its voices", %{home: home} do
+    write_config(home, """
+    [fermix_core.phone_calls]
+    engine = "xai_realtime"
+    voice = "cedar"
+    """)
+
+    assert_raise ArgumentError, ~r/\[fermix_core\.phone_calls\].*voice must be one of eve/s, fn ->
+      ConfigStore.load_runtime_config()
+    end
+  end
+
   test "the default section writes nothing to the file", %{home: home} do
     assert :ok = ConfigStore.save_snapshot(snapshot([]))
     refute File.read!(Path.join(home, "config.toml")) =~ "[fermix_core.phone_calls]"

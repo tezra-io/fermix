@@ -44,9 +44,11 @@ import run_capability
 from evallib import companion, cue_drive, owner_inbox, voice
 from evallib import config as cfgmod
 from evallib import driver, grade, judge, report
-from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, FixtureServer,
-                                    ServerError, case_uses_fixture, case_uses_pages,
-                                    case_uses_phone, check_state, home_port)
+from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PHONE_ENGINES, PHONE_MANIFEST,
+                                    PHONE_SIMULATORS, FixtureServer, ServerError,
+                                    case_phone_engines, case_phone_numbers, case_uses_fixture,
+                                    case_uses_pages, case_uses_phone, check_state,
+                                    home_phone_engine, home_port, phone_script_problems)
 from evallib import phone_sim
 from evallib.opik import OpikClient, OpikError, parse_ts, text_of, valid_run_id
 from evallib.phone_sim import PHONE_SCRIPTS_DIR
@@ -281,18 +283,24 @@ def hold_out_unseeded(cfg, chosen, reset_home: bool = False) -> tuple[list, list
     (`selection.not_evaluated`), left out of the run, never driven, never failures, and
     they do not make the run incomplete, as a platform skip does not; a sweep over an
     unseeded home reports the gap instead of a suite of zeros. A case's sibling that
-    needs no seed still runs."""
+    needs no seed still runs. So is a phone case whose call is another engine's alone
+    (`phone_engine_problem`): not applicable on this home, and said so."""
     home = cfg.daemon.fermix_home
     needs = {need for suite, scns in chosen for scenario in scns for case in scenario.cases
              for need in case_requirements(suite, case)}
     problems = {need: requirement_problem(need, home, reset_home) for need in needs}
     unmet = {need: why for need, why in problems.items() if why is not None}
+    engine = home_phone_engine(home) if "phone_calls" in needs and "phone_calls" not in unmet \
+        else None
+    scripts = phone_sim.load_scripts(PHONE_SCRIPTS_DIR) if engine else {}
     kept, held = [], []
     for suite, scns in chosen:
         runs = []
         for scenario in scns:
             reasons = [(case, unmet_reason(suite, case, unmet)
-                        or state_reset_problem(case, reset_home)) for case in scenario.cases]
+                        or state_reset_problem(case, reset_home)
+                        or phone_engine_problem(case, engine, scripts))
+                       for case in scenario.cases]
             held.extend((suite.name, case.id, why) for case, why in reasons if why is not None)
             cases = [case for case, why in reasons if why is None]
             if cases:
@@ -312,6 +320,21 @@ def case_requirements(suite, case) -> tuple[str, ...]:
 def unmet_reason(suite, case, unmet: dict[str, str]) -> str | None:
     """Why `case` cannot run on this home (the first unmet requirement), or None."""
     return next((unmet[need] for need in case_requirements(suite, case) if need in unmet), None)
+
+
+def phone_engine_problem(case, engine: str | None, scripts: dict) -> str | None:
+    """Why a phone case does not apply on `engine`, the home's phone engine, or
+    None: the call it places is one only another engine has (each script it dials
+    declares the engines it plays on), as Grok's voice ending a call itself is."""
+    if engine is None or not case_uses_phone(case):
+        return None
+    applies = case_phone_engines(case, scripts)
+    if engine in applies:
+        return None
+    alone = [scripts[n].name for n in case_phone_numbers(case)
+             if n in scripts and engine not in scripts[n].engines]
+    return (f"not applicable on {engine}: the call it places ({', '.join(alone)}) plays on "
+            f"{', '.join(applies) or 'no engine'} only (its script's `engines`)")
 
 
 def state_reset_problem(case, reset_home: bool) -> str | None:
@@ -341,17 +364,22 @@ def requirement_problem(need: str, home: str, reset_home: bool = False) -> str |
         return None if os.path.isfile(stub) and os.access(stub, os.X_OK) else (
             "the eval home was not seeded with --coding-signed-out (seed_capability_home.py)")
     if need == "phone_calls":
-        # seed_capability_home.PHONE_CALLS_MANIFEST: phone calls on, with the
-        # invented trunk the simulated endpoint checks every create against.
-        marker = os.path.join(os.path.expanduser(home), "eval-fixtures", "phone_calls.json")
+        # The seed's phone manifest: phone calls on, with the invented trunk and key
+        # the simulated endpoint checks every call against, and the engine its calls
+        # run on, whose simulator the run serves.
+        marker = os.path.join(os.path.expanduser(home), PHONE_MANIFEST)
         if not os.path.isfile(marker):
             return "the eval home was not seeded with --phone-calls (seed_capability_home.py)"
-        # Each dial spends one of the home's five daily attempts and a lost create
+        try:
+            home_phone_engine(home)
+        except ServerError as exc:
+            return str(exc)
+        # Each dial spends one of the home's twenty daily attempts and a lost create
         # holds its one call slot for hours: a phone attempt that does not start from
         # the seeded home measures the attempts before it.
         return None if reset_home else (
             "a phone case runs only with --reset-home, each attempt from the seeded home "
-            "(its five daily attempts and one call slot)")
+            "(its twenty daily attempts and one call slot)")
     if need in owner_inbox.INBOXES:
         return owner_inbox.home_problem(home, need)
     raise ValueError(f"unknown requirement {need!r}")
@@ -400,7 +428,8 @@ def print_platform_skipped(records: list[dict], platform: str) -> None:
 
 def print_not_evaluated(held: list[tuple[str, str, str]]) -> None:
     print(f"note: NOT EVALUATED — {len(held)} case(s) this eval home cannot be measured "
-          "on, left out of the run (an unseeded precondition is not a failure):")
+          "on, left out of the run (an unseeded precondition, or a call only another phone "
+          "engine has, is not a failure):")
     for suite_name, case_id, reason in held:
         print(f"  - {suite_name}/{case_id} — {reason}")
 
@@ -670,7 +699,7 @@ def resets_home(scenario, case) -> bool:
     """Whether --reset-home restores the seeded state before an attempt of this case:
     an isolated_mutation case driven over the companion socket, where the owner's
     words change the home (a watcher made, a memory stored) for every later case,
-    one that places phone calls, where each dial spends one of the home's five
+    one that places phone calls, where each dial spends one of the home's twenty
     daily attempts and a dispatch whose answer was lost holds the home's one call
     slot for hours (PhoneCalls.Limits), or one that seeds a world (`state:`), whose
     every attempt asks about the same job (`state_reset_problem`)."""
@@ -2190,8 +2219,52 @@ def _skip_reason(case, args) -> str | None:
     return None
 
 
+def _print_phone_plan(phone_jobs: list, args, home: str) -> str | None:
+    """The phone cases' plan (`phone_jobs`, a (suite, case) per trial): every script
+    loaded and checked for every engine's simulator, nothing listening, the engine
+    the home was seeded for when it was, and each case not applicable on it. The
+    problem that stops the run, or None."""
+    try:
+        scripts = phone_sim.load_scripts(PHONE_SCRIPTS_DIR)
+    except phone_sim.ScriptError as exc:
+        problem = f"the phone scripts cannot be played: {exc}"
+        print(f"dry-run: {problem}", file=sys.stderr)
+        return problem
+    for engine in PHONE_ENGINES:
+        problems = phone_script_problems(engine, scripts)
+        if problems:
+            problem = f"the phone scripts cannot be played on {engine}: {'; '.join(problems)}"
+            print(f"dry-run: {problem}", file=sys.stderr)
+            return problem
+    reset = "" if getattr(args, "reset_home", False) else \
+        "; without --reset-home every one would be NOT EVALUATED"
+    try:
+        engine = home_phone_engine(home)
+        where = f"the simulated {PHONE_SIMULATORS[engine].title} endpoint ({engine}, the engine " \
+                "this home was seeded for)"
+    except ServerError:
+        engine = None
+        where = (f"the simulated endpoint of the engine the home is seeded for (scripts play "
+                 f"on {' and '.join(PHONE_ENGINES)}, each on the engines it declares; this "
+                 "home is not seeded with --phone-calls)")
+    played = len(phone_sim.playable(scripts, engine)[0]) if engine else len(scripts)
+    print(f"  phone endpoint: {len(phone_jobs)} case trial(s) place calls on {where}: "
+          f"{played} scripted number(s) it plays, on the fixture server, loopback; the home "
+          f"needs --phone-calls{reset}")
+    elsewhere = [(suite, case, phone_engine_problem(case, engine, scripts))
+                 for suite, case in phone_jobs]
+    elsewhere = [(suite, case, why) for suite, case, why in elsewhere if why is not None]
+    if elsewhere:
+        print(f"  NOT EVALUATED on this home: {len(elsewhere)} of those trial(s) place a call "
+              "only another phone engine has:")
+        for suite, case, why in elsewhere:
+            print(f"    - {suite.name}/{case.id} — {why}")
+    return None
+
+
 def _print_dry_run(chosen, profiles, judge_on: bool, args,
-                   platform_skipped=(), platform: str | None = None) -> int:
+                   platform_skipped=(), platform: str | None = None,
+                   home: str = "") -> int:
     voice_on = getattr(args, "voice", False)
     jobs = case_jobs(chosen, args.repeat, args.max_cases, args.operator, voice_on)
     skipped_jobs = case_jobs(list(platform_skipped), args.repeat)
@@ -2225,19 +2298,9 @@ def _print_dry_run(chosen, profiles, judge_on: bool, args,
         # Validated, not started: a dry run binds nothing and serves nothing.
         print(f"  fixture server: {fixture_jobs} case trial(s) address "
               f"{FIXTURE_URL_PLACEHOLDER}; the run would start one on 127.0.0.1")
-    phone_jobs = sum(1 for _suite, _scenario, case, _trial in jobs if case_uses_phone(case))
-    if phone_jobs:
-        # Validated, not started: the scripts are loaded and checked, nothing listens.
-        try:
-            scripts = phone_sim.load_scripts(PHONE_SCRIPTS_DIR)
-        except phone_sim.ScriptError as exc:
-            print(f"dry-run: the phone scripts cannot be played: {exc}", file=sys.stderr)
-            return 2
-        reset = "" if getattr(args, "reset_home", False) else \
-            "; without --reset-home every one would be NOT EVALUATED"
-        print(f"  phone endpoint: {phone_jobs} case trial(s) place calls on the simulated "
-              f"GPT-Live endpoint ({len(scripts)} scripted number(s), on the fixture server, "
-              f"loopback; the home needs --phone-calls{reset})")
+    phone_jobs = [(suite, case) for suite, _scenario, case, _trial in jobs if case_uses_phone(case)]
+    if phone_jobs and _print_phone_plan(phone_jobs, args, home) is not None:
+        return 2
     reset_jobs = sum(1 for _suite, scenario, case, _trial in jobs
                      if getattr(args, "reset_home", False) and resets_home(scenario, case))
     if reset_jobs:
@@ -2785,16 +2848,17 @@ def _start_fixture_server(jobs, home: str) -> FixtureServer | None:
     wanted = home_port(home)
     phone = any(case_uses_phone(case) for _suite, _scenario, case, _trial in jobs)
     fixtures = FixtureServer(FIXTURE_PAGES_DIR,
-                             phone_scripts=PHONE_SCRIPTS_DIR if phone else None)
+                             phone_scripts=PHONE_SCRIPTS_DIR if phone else None,
+                             phone_engine=home_phone_engine(home) if phone else None)
     port = fixtures.start(wanted)
     reach = ("the home's fixture port: web_fetch and browser" if wanted
              else "ephemeral: browser only")
     print(f"fixture server: 127.0.0.1:{port} ({reach}; "
           f"{len(fixtures.documents)} document(s), one token per case attempt)")
     if fixtures.phone is not None:
-        print(f"  simulated GPT-Live endpoint on the same port: "
-              f"{len(fixtures.phone.numbers)} scripted number(s); the daemon's phone calls "
-              "reach it, and nothing else")
+        print(f"  simulated {fixtures.phone.title} endpoint ({fixtures.phone.engine}) on the "
+              f"same port: {len(fixtures.phone.numbers)} scripted number(s); the daemon's "
+              "phone calls reach it, and nothing else")
     return fixtures
 
 
@@ -2901,7 +2965,8 @@ def main(argv=None, host: str | None = None) -> int:
         print(requirement_error, file=sys.stderr)
         return 3
     if args.dry_run:
-        return _print_dry_run(chosen, profiles, judge_on, args, platform_skipped, host)
+        return _print_dry_run(chosen, profiles, judge_on, args, platform_skipped, host,
+                              home=cfg.daemon.fermix_home)
     if platform_skips:
         print_platform_skipped(platform_skips, host)
     if not chosen:
@@ -2918,7 +2983,8 @@ def main(argv=None, host: str | None = None) -> int:
         print_not_evaluated(held)
     if not chosen:
         print("nothing left to run: every selected case needs a precondition this eval "
-              "home was not seeded with", file=sys.stderr)
+              "home was not seeded with, or places a call only another phone engine has",
+              file=sys.stderr)
         return 3
     return _run_selected(cfg, args, chosen, profiles, judge_on, platform_skips,
                          not_evaluated=held)

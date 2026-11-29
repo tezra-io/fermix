@@ -20,6 +20,11 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   | `{:finish, :voicemail}` | `:voicemail` | none |
   | `:core_turn_limit` | `:deadline` | `core_turn_limit_reached` |
   | `:call_failed` | `:failed` | `call_failed` |
+  | `{:call_failed, "carrier_unanswered"}` | `:connection_lost` | `carrier_unanswered` |
+  | `{:call_failed, "carrier_connection_lost"}` | `:connection_lost` | `carrier_connection_lost` |
+  | `{:call_failed, "encryption_not_agreed"}` | `:failed` | `encryption_not_agreed` |
+  | `{:call_failed, "audio_not_agreed"}` | `:failed` | `audio_not_agreed` |
+  | `{:call_failed, _other}` | `:failed` | `call_failed` |
   | `{:remote_closed, "remote_hangup" or "close_requested"}` | `:hangup` | none |
   | `{:remote_closed, "expired"}` | `:deadline` | `provider_session_expired` |
   | `{:remote_closed, "connection_lost"}` | `:connection_lost` | `provider_connection_lost` |
@@ -42,19 +47,31 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   the three ends a transport that carries the call's audio decides itself (`PhoneCalls.CallTransport`'s close words),
   the voice's connection dropping and an answered call with no audio read
   as a lost connection, and a voice that outran the call's play queue as a
-  failure.
+  failure. A `call_failed` is the provider's own failure, in its words
+  (`:call_failed`), unless the transport found the failure itself and names
+  it (`failed_cause/1`): a carrier that never answered, or a connection to it
+  lost before it did, reads as a lost connection, and an answer whose audio
+  or its encryption the call could not carry as a failure.
 
   The stages, in order and each skippable: `:speech` (a reply still being
   spoken gets `Limits.max_speech_checks/0` quiet windows, none on voicemail,
   once the engine is stopping, or when the transport said the speech has
   been played: `new/2`'s `speech_played?`), `:hangup` (one request, sent
-  again only when it provably never left) and `:draining` (`session.closed`
+  again only when it provably never left) and `:draining` (`session_closed`
   awaited).
   """
 
   alias FermixCore.PhoneCalls.Limits
 
   @connection_causes [:sideband_lost, :attach_failed, :attach_timeout, :session_not_recorded]
+  # The failures a transport finds itself, by the word its `call_failed`
+  # names each with (`PhoneCalls.CallTransport`), and what each proved.
+  @found_failures [
+    {"carrier_unanswered", :connection_lost},
+    {"carrier_connection_lost", :connection_lost},
+    {"encryption_not_agreed", :failed},
+    {"audio_not_agreed", :failed}
+  ]
 
   @enforce_keys [:cause]
   defstruct [:cause, stage: nil, speech_checks: 0, speech_played?: false]
@@ -68,6 +85,7 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
           | {:finish, :done | :needs_owner | :cannot_proceed | :voicemail}
           | :core_turn_limit
           | :call_failed
+          | {:call_failed, String.t()}
           | {:remote_closed, String.t() | nil}
           | :sideband_lost
           | :attach_failed
@@ -94,6 +112,18 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
     {_end_reason, _word} = words(cause)
     %__MODULE__{cause: cause, speech_played?: played!(Keyword.get(opts, :speech_played?, false))}
   end
+
+  @doc """
+  The cause a `call_failed` event gives: the failure the transport found and
+  named (its `reason`), or, with none, the provider's own.
+  """
+  @spec failed_cause(map()) :: :call_failed | {:call_failed, String.t()}
+  def failed_cause(%{reason: reason}) when is_binary(reason), do: {:call_failed, reason}
+  def failed_cause(%{} = _failure), do: :call_failed
+
+  @doc "The words a transport's `call_failed` names a failure it found itself with."
+  @spec failed_causes() :: [String.t(), ...]
+  def failed_causes, do: Enum.map(@found_failures, &elem(&1, 0))
 
   @doc "The end at `stage`."
   @spec put_stage(t(), stage()) :: t()
@@ -165,6 +195,7 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   defp words({:finish, reason}) when reason in [:done, :needs_owner], do: {:hangup, nil}
   defp words(:core_turn_limit), do: {:deadline, "core_turn_limit_reached"}
   defp words(:call_failed), do: {:failed, "call_failed"}
+  defp words({:call_failed, reason}) when is_binary(reason), do: found_failure(reason)
   defp words({:remote_closed, reason}), do: remote_closed(reason)
 
   defp words(cause) when cause in @connection_causes,
@@ -183,4 +214,12 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   defp remote_closed("busy"), do: {:no_answer, "line_busy"}
   defp remote_closed("declined"), do: {:no_answer, "call_declined"}
   defp remote_closed(_other), do: {:failed, "provider_closed"}
+
+  # A word the seam does not name is the provider's own failure.
+  defp found_failure(reason) do
+    case List.keyfind(@found_failures, reason, 0) do
+      {word, end_reason} -> {end_reason, word}
+      nil -> words(:call_failed)
+    end
+  end
 end

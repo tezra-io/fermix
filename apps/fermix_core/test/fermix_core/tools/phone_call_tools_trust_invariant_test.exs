@@ -536,12 +536,14 @@ defmodule FermixCore.Tools.PhoneCallToolsTrustInvariantTest do
 
     test "a device-role engine refuses start, and never runs the phone subtree", ctx do
       readiness = fn ->
+        # A device engine runs no phone-call subtree: no wiring to judge.
         Readiness.current(
-          openai_api_key?: true,
+          api_key?: true,
           sip_password?: true,
           primary?: false,
           durable_memory?: true,
-          call_backend?: true
+          call_backend?: true,
+          transport_opts: :none
         )
       end
 
@@ -564,10 +566,12 @@ defmodule FermixCore.Tools.PhoneCallToolsTrustInvariantTest do
 
       readiness = fn ->
         Readiness.current(
-          openai_api_key?: true,
+          api_key?: true,
           sip_password?: true,
           primary?: true,
-          call_backend?: true
+          call_backend?: true,
+          route?: true,
+          phone_helper?: true
         )
       end
 

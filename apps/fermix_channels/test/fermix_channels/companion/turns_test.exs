@@ -1838,7 +1838,15 @@ defmodule FermixChannels.Companion.TurnsTest do
 
   # A finished phone call's notice for the Mac chat, as core builds it.
   defp report_notice do
-    row = %{id: "pc_1", status: "ended", platform: "companion", destination: "main", thread: nil}
+    row = %{
+      id: "pc_1",
+      status: "ended",
+      carrier_profile: "telnyx_credential_v1",
+      platform: "companion",
+      destination: "main",
+      thread: nil
+    }
+
     {:ok, notice} = PhoneCallContinuation.notice(row)
     notice
   end

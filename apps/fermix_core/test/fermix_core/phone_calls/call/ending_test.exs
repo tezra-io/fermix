@@ -22,6 +22,11 @@ defmodule FermixCore.PhoneCalls.Call.EndingTest do
     {{:finish, :voicemail}, :voicemail, nil},
     {:core_turn_limit, :deadline, "core_turn_limit_reached"},
     {:call_failed, :failed, "call_failed"},
+    {{:call_failed, "carrier_unanswered"}, :connection_lost, "carrier_unanswered"},
+    {{:call_failed, "carrier_connection_lost"}, :connection_lost, "carrier_connection_lost"},
+    {{:call_failed, "encryption_not_agreed"}, :failed, "encryption_not_agreed"},
+    {{:call_failed, "audio_not_agreed"}, :failed, "audio_not_agreed"},
+    {{:call_failed, "a_new_reason"}, :failed, "call_failed"},
     {{:remote_closed, "remote_hangup"}, :hangup, nil},
     {{:remote_closed, "close_requested"}, :hangup, nil},
     {{:remote_closed, "expired"}, :deadline, "provider_session_expired"},
@@ -47,6 +52,20 @@ defmodule FermixCore.PhoneCalls.Call.EndingTest do
       assert Ending.end_reason(ending) == end_reason, inspect(cause)
       assert Ending.failure_reason(ending, @confirmed) == word, inspect(cause)
     end
+  end
+
+  # The seam's `call_failed` names a failure the transport found itself
+  # (`CallTransport`); one that names none is the provider's own, as every
+  # GPT-Live failure is.
+  test "a call_failed event gives the failure it names, or the provider's own" do
+    assert Ending.failed_cause(%{reason: "audio_not_agreed", code: nil, message: nil}) ==
+             {:call_failed, "audio_not_agreed"}
+
+    assert Ending.failed_cause(%{code: "sip_trunk_error", message: "OpenAI's words"}) ==
+             :call_failed
+
+    assert Ending.failed_causes() ==
+             ~w(carrier_unanswered carrier_connection_lost encryption_not_agreed audio_not_agreed)
   end
 
   test "a cause outside the vocabulary is refused at once" do

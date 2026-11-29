@@ -70,6 +70,14 @@ defmodule FermixCore.PhoneCalls.Grok.Utterances do
     release(%{utterances | ticks: utterances.ticks + 1, awaiting: awaiting})
   end
 
+  @doc """
+  Whether the utterance `item_id` has started and is still tracked: open, or
+  ended and awaiting its transcription.
+  """
+  @spec started?(t(), item_id()) :: boolean()
+  def started?(%__MODULE__{} = utterances, item_id) when is_binary(item_id),
+    do: Map.has_key?(utterances.open, item_id) or Map.has_key?(utterances.awaiting, item_id)
+
   @doc "The called party started speaking, as xAI's `item_id`."
   @spec speech_started(t(), item_id()) :: t()
   def speech_started(%__MODULE__{} = utterances, item_id) when is_binary(item_id),

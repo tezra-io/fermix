@@ -28,13 +28,15 @@ defmodule FermixCore.PhoneCalls.Limits do
   property of a vendor's interface, or a size derived from one, because it
   moves when the vendor's documentation does, not when the feature changes
   its mind. They are the field shapes and sizes OpenAI's create reference
-  documents (`OpenAILive`), the event names (`OpenAILive.Controls`), how far
-  back the sideband replays (`OpenAILive.Sideband`), the instructions and
-  context a call's prompt may send (`Prompt`, each prompt policy's, from its
-  vendor's token caps), the reply a call speaks (`Disclosure`, under the
-  vendor's 500-token append limit) and the provider's limits on a call's
-  life (`CarrierProfile`). The keypad's keys are the telephone's
-  (`Call.Keypad`). A parameter of an algorithm is no bound at
+  documents (`OpenAILive`), GPT-Live's event names (`OpenAILive.Controls`),
+  how far back its sideband replays (`OpenAILive.Sideband`), xAI's wire for
+  a phone call (`Grok.Voice`), the phone helper's protocol
+  (`PhoneLeg.Protocol`), the instructions and context a call's prompt may
+  send (`Prompt`, each prompt policy's, from its vendor's token caps), the
+  reply a call speaks (`Disclosure`, under GPT-Live's 500-token append
+  limit) and the provider's limits on a call's life (`CarrierProfile`). The
+  keypad's keys are the telephone's (`Call.Keypad`). A parameter of an
+  algorithm is no bound at
   all and stays beside its code: it shapes how a result is computed, never
   how long a call waits, how often it tries or how much it keeps, sends or
   shows. `Outcome.Record`'s fitting rounds (8) and smallest value (16 bytes)
@@ -166,8 +168,9 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec max_speech_checks() :: pos_integer()
   def max_speech_checks, do: 6
 
-  # A hangup's own receive bound is 15 s (`OpenAILive`). Reached: the request
-  # is stopped and its result unknown; it is never sent again.
+  # GPT-Live's hangup request has its own 15 s receive bound (`OpenAILive`);
+  # Grok's answers at once. Reached: the request is stopped and its result
+  # unknown; it is never sent again.
   @spec hangup_wait_ms() :: pos_integer()
   def hangup_wait_ms, do: 30 * 1000
 
@@ -366,7 +369,7 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec max_report_vendor_bytes() :: pos_integer()
   def max_report_vendor_bytes, do: 300
 
-  # -- the transport -----------------------------------------------------------------
+  # -- GPT-Live's transport (`OpenAILive`, `OpenAILive.Sideband`) -----------------
 
   # The create request's wait for its response: the session initializes, and
   # answers, before anyone picks up; the vendor's own initialization timeout

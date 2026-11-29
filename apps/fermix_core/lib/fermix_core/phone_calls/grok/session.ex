@@ -51,7 +51,8 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
 
   `{:event, event}` in the seam's vocabulary (`PhoneCalls.CallTransport`):
   `ringing`, `answered` and the carrier's own failures and ends
-  (`Grok.Carrier`); what the called party said and what the voice said,
+  (`Grok.Carrier`); the called party's each speech start, from the answer
+  on; what the called party said and what the voice said,
   each once the called party has heard it, delegations, the voice's own
   finish and its errors (`Grok.Conversation`); keypad acknowledgements and
   refusals (`Grok.Carrier`). `{:invalid_frame, reason}` for a frame of the
@@ -442,8 +443,14 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
 
   defp call_event(state, :ringing), do: report(state, Carrier.progress(:ringing, state.id))
 
-  defp call_event(state, :answered),
-    do: report(%{state | answered?: true}, Carrier.progress(:answered, state.id))
+  defp call_event(state, :answered) do
+    conversation = Conversation.call_answered(state.conversation)
+
+    report(
+      %{state | answered?: true, conversation: conversation},
+      Carrier.progress(:answered, state.id)
+    )
+  end
 
   defp call_event(state, {:key_sent, id}) do
     {key, keys} = Map.pop(state.keys, id)

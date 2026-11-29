@@ -421,7 +421,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
   # Every place a finished call leaves text, by name.
   defp surfaces(ctx, ids) do
     views = [repo: ctx.repo, manager: ctx.names.manager, now: @t0, owner_id: "default"]
-    status_opts = views ++ [config: config(), readiness: [openai_api_key?: true]]
+    status_opts = views ++ [config: config(), readiness: [api_key?: true]]
 
     per_call =
       Enum.flat_map(ids, fn id ->

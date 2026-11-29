@@ -81,7 +81,25 @@ defmodule FermixCore.PhoneCalls.CallTransport do
       media is established. Answered says nothing about who answered (a
       person, a menu, voicemail).
     * `{:call_failed, %{session_id, code, message, param, event_id}}` — the
-      call's setup failed after the session started, in the provider's words.
+      call's setup failed after the session started, in the provider's words
+      (on a transport that dials the carrier itself, the carrier's: its final
+      status and its reason phrase). A transport that found the failure
+      itself, with no answer in anyone's words, adds `reason`, one of this
+      seam's words, and carries no `code` or `message`:
+      `carrier_unanswered` (the call request left and the carrier never
+      answered it), `carrier_connection_lost` (the connection to the carrier
+      dropped before its answer), `encryption_not_agreed` and
+      `audio_not_agreed` (the carrier answered with audio, or encryption for
+      it, the call could not carry, so it was hung up at once). None proves
+      the call is gone. Any other `reason` reads as the provider's own
+      failure (`Call.Ending.failed_cause/1`).
+    * `{:remote_speech_started, %{event_id}}` — the called party began to
+      speak. It carries no words: theirs follow in `:remote` transcript
+      fragments, which a transport whose engine transcribes an utterance only
+      once it ends (Grok's) sends only then. A transport that knows when the
+      called party starts speaking reports it once per utterance and never
+      before `answered`; one whose transcript streams as they speak
+      (GPT-Live's) never does.
     * `{:transcript, %{speaker, text, start_ms, end_ms, event_id}}` — one
       transcript fragment, verbatim: `:remote` for what the voice heard on the
       call, `:assistant` for what it said. A fragment is not a complete turn
@@ -126,11 +144,23 @@ defmodule FermixCore.PhoneCalls.CallTransport do
       it does when nobody picks up.
     * `{:vendor_error, %{type, code, message, param, client_event_id, event_id}}`
       — an error in the provider's words. `client_event_id` names what it
-      refuses (a keypad press, something sent to the voice).
+      refuses (a keypad press, something sent to the voice). A refusal that
+      is no provider's words (a key a transport that carries the keypad
+      itself could not send) names its reason in `type` and carries no
+      `code` or `message`, so the words the worker keeps stay the provider's.
     * `{:malformed, type, event}` — an event of a known type without the field
       needed to act on it, or one with no type.
     * `{:unknown, type, event}` — every other event: kept observable, never a
       transition.
+
+  ## What readiness asks
+
+  `PhoneCalls.Readiness` asks the chosen profile's transport, before any call
+  is asked for, the two things only the transport knows: whether everything
+  a call dials would go around the network proxy (`c:route/1`, the very
+  check its `create_session/2` makes before it sends), and whether this
+  install carries the phone helper its calls run on (`c:phone_helper?/1`,
+  `true` for a transport whose calls run on none).
 
   ## The Manager's cleanup
 
@@ -231,6 +261,7 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   @type event ::
           {:ringing, %{session_id: String.t() | nil, event_id: event_id()}}
           | {:answered, %{session_id: String.t() | nil, event_id: event_id()}}
+          | {:remote_speech_started, %{event_id: event_id()}}
           | {:call_failed, map()}
           | {:transcript,
              %{
@@ -314,6 +345,22 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   up; otherwise the error.
   """
   @callback cleanup_hangup(session_id :: String.t(), opts :: keyword()) :: cleanup_result()
+
+  @doc """
+  Whether a call placed now could reach everything it dials directly, over
+  `opts` (`:egress`, the active one by default): `:ok`, or `{:error,
+  {:not_sent, :proxy_unsupported_transport}}` when the network proxy would
+  carry one of them, which a call's connection cannot go through. The check
+  `c:create_session/2` makes before it sends.
+  """
+  @callback route(opts :: keyword()) :: :ok | {:error, {:not_sent, :proxy_unsupported_transport}}
+
+  @doc """
+  Whether this install carries the phone helper this transport's calls run
+  on, as the helper's own start plans it (`PhoneCalls.PhoneLeg.available?/1`);
+  `true` for a transport whose calls run on none.
+  """
+  @callback phone_helper?(opts :: keyword()) :: boolean()
 
   @doc """
   The processes this transport's calls run in, as child specs the phone-call

@@ -1231,11 +1231,11 @@ daemon onto anything else.
 | `accessories.check.stop` | `accessory_id` | Ends any running check and answers the status. An owner decision. Device-class. Minimum version `2`. |
 | `accessories.calibrate` | `accessory_id`, `op` (`begin`, `nudge`, `set_zero`, `cancel`), `axis` and `steps` (`nudge` only: `pan` or `tilt`, −64 to 64 and not 0) | Calibrate head, one step at a time, on an attached robot with head motion and no call. Progress shows in the accessory's `state.calibration`. Answers the status. An owner decision. Device-class. Minimum version `2`. |
 | `accessories.set` | `accessory_id`, `volume`, `brightness` (each 0 to 100), `motion` (boolean, robots with head motion only), at least one | Changes the robot's own settings and answers the status; the robot reports the values it took in `state`. An owner decision. Device-class. Minimum version `2`. |
-| `phone_calls.status` | none | Phone calls as they stand (see *Phone calls*): `enabled`, `readiness` (`ready`, and each `missing` requirement with its sentence, read as if phone calls were on), `call` (the owner's call holding the one-call slot, or null), the `summary` (`state`, `label`, `sentence`) and the `engine` that calls. Answered with phone calls off. The home's: a linked computer forwards it, and a device with no link refuses it as retired. Minimum version `2`. |
-| `phone_calls.list` | none | The owner's recent calls, newest first, at most 20, each a call view: state, outcome, uncertainty and the three costs labelled apart. No destination number. With durable memory off, `unavailable` {`capability`: `phone_calls`, `sentence`}. Placed as `phone_calls.status`. Minimum version `2`. |
+| `phone_calls.status` | none | Phone calls as they stand (see *Phone calls*): `enabled`, `readiness` (`ready`, and each `missing` requirement with its sentence, read as if phone calls were on), `call` (the owner's call holding the one-call slot, or null), the `summary` (`state`, `label`, `sentence`) and the `engine` the section calls with (`name`, `model`, `carrier`). Answered with phone calls off. The home's: a linked computer forwards it, and a device with no link refuses it as retired. Minimum version `2`. |
+| `phone_calls.list` | none | The owner's recent calls, newest first, at most 20, each a call view: state, outcome, uncertainty, the three costs labelled apart and the engine the call ran on. No destination number. With durable memory off, `unavailable` {`capability`: `phone_calls`, `sentence`}. Placed as `phone_calls.status`. Minimum version `2`. |
 | `phone_calls.stop` | `call_id` | The owner's stop of a call in progress, the path the `phone_call` tool's cancel takes: one not yet dialed ends with nothing dialed (`stop`: `cancelled`), one dialed is asked to end and reads `stopping` until its end is known (`stop`: `stopping`). Answers `{stop, sentence, call}`. Another owner's id, or none the ledger holds, is `invalid_params` on `call_id` with the sentence; a call already over is `unavailable` {`capability`: `phone_calls`, `sentence`}, which for an unresolved call says its end is unresolved, that it holds the call slot and the two ways out. Only the home's daemon runs the call manager: a process where none runs (a source run of the engine serving the setup page) stops nothing and answers `unavailable` with the sentence that phone calls are not running there. An owner decision. Placed as `phone_calls.status`. Minimum version `2`. |
 | `phone_calls.recovery.get` | none | Every unresolved call of the owner's (whether it was placed is unknown, or its end is unconfirmed) that still holds the slot, with what is known of it and the steps at Telnyx meanwhile (see *Phone calls*). Placed as `phone_calls.status`. Minimum version `2`. |
-| `phone_calls.recovery.confirm` | `call_id` | The owner's word that an unresolved call has ended, which they checked in their Telnyx portal: its slot is released, recorded on the call with the reason `owner_confirmed` and the time; the outcome already recorded for the call is unchanged. Answers `{sentence, call}`. If the owner is wrong, a second call can be placed while the first is still up, bounded by the connection's one channel if the owner set it as the setup asks. Only a call whose termination is unconfirmed and that still holds the slot: one in progress, one already over or released, and one past OpenAI's own limit are `unavailable` {`capability`: `phone_calls`, `sentence`}, as is the word given where no call manager runs, which records nothing; another owner's is `invalid_params` on `call_id`. An owner decision, in the apps and `fermix settings phone-calls confirm-ended` alone: no tool reaches it. Placed as `phone_calls.status`. Minimum version `2`. |
+| `phone_calls.recovery.confirm` | `call_id` | The owner's word that an unresolved call has ended, which they checked in their Telnyx portal: its slot is released, recorded on the call with the reason `owner_confirmed` and the time; the outcome already recorded for the call is unchanged. Answers `{sentence, call}`. If the owner is wrong, a second call can be placed while the first is still up, bounded by the connection's one channel if the owner set it as the setup asks. Only a call whose termination is unconfirmed and that still holds the slot: one in progress, one already over or released, and one past the own limit of the engine it ran on are `unavailable` {`capability`: `phone_calls`, `sentence`}, as is the word given where no call manager runs, which records nothing; another owner's is `invalid_params` on `call_id`. An owner decision, in the apps and `fermix settings phone-calls confirm-ended` alone: no tool reaches it. Placed as `phone_calls.status`. Minimum version `2`. |
 
 Notes that the shapes alone do not carry:
 
@@ -2647,35 +2647,56 @@ timeout.
 ## Phone calls
 
 `phone_calls.*` and the `phone_calls` settings section are what Settings,
-Phone calls shows (M94 §12): Fermix placing an outbound call through
-the owner's own Telnyx number, with GPT-Live conducting it. The section is the
-home's, never a computer's, so after a move every app shows and changes the
-server's, and the methods are the home's too: a linked computer forwards them,
-and a device with no link refuses them as retired (*After a move*). The app
-renders every word as the daemon sends it and derives no state of its own.
+Phone calls shows (M94 §12, M108 §09): Fermix placing an outbound call
+through the owner's own Telnyx number, with the voice engine the owner chose
+conducting it. On GPT-Live, the default, OpenAI places the call through the
+connection and holds it; on Grok, Fermix itself places the call over the
+connection through its phone helper and carries the call's audio to
+SpaceXAI's voice. The section is the home's, never a computer's, so after a
+move every app shows and changes the server's, and the methods are the
+home's too: a linked computer forwards them, and a device with no link
+refuses them as retired (*After a move*). The app renders every word as the
+daemon sends it and derives no state of its own.
 
 **The section.** `phone_calls`, pane `phone_calls`, independent of Talk to
 Fermix: it stays visible and usable whatever Talk to Fermix's switch and engine,
 a write of either section never rewrites the other's values or secret
-references, and there is no master Voice switch. Its rows, in order:
+references, either engine can call whichever one Talk to Fermix speaks with,
+and there is no master Voice switch. Its rows, in order:
 `phone_calls_enabled` (the switch), `phone_calls_status` (read-only: the
 summary's `label` as its value and `sentence` as its footer),
-`phone_calls_engine` (read-only: the engine that calls, a fact of this build
-and not a picker; a surface may leave it undrawn while it has one possible
-value), `phone_calls_voice` (the engine's voices),
-`phone_calls_caller_number` (the owner's Telnyx number, E.164),
-`phone_calls_sip_username` (the Telnyx connection's username),
+`phone_calls_engine` (the engine that calls: a closed choice, one option per
+engine this build certifies, `openai_live` (GPT-Live) and `xai_realtime`
+(Grok), each labelled with the engine's name and its model; `openai_live` is
+the value a home that never chose reads), `phone_calls_voice` (the chosen
+engine's voices), `phone_calls_caller_number` (the owner's Telnyx number,
+E.164), `phone_calls_sip_username` (the Telnyx connection's username),
 `phone_calls_sip_password` (a secret: `secret.set` id
-`phone_calls_sip_password`) and `openai_api_key` (a second row for the OpenAI
-provider's own key, never a second credential, shown whichever engine Talk to
-Fermix uses). The trunk address, the model, the limits and the retention are
-constants of the engine and no rows. No phone row asks for a restart; the
-OpenAI key's row carries the provider section's rule, because its write is the
-provider's. A row's footer is there only where the owner would make a
-mistake without it, and null otherwise (the voice, the connection password,
-whose one line the username's footer gives the pair). A value the section
-refuses is `invalid_params` on the row's key with the owner's sentence, and
-nothing is written.
+`phone_calls_sip_password`; both engines call through the same connection)
+and the chosen engine's key: `openai_api_key` on GPT-Live, `xai_api_key` on
+Grok (a second row for that provider's own key, never a second credential,
+shown whichever engine Talk to Fermix uses). Only the chosen engine's key is
+a row, as only the chosen engine's voices are options. The trunk address,
+the model, the limits and the retention are constants of the engine and no
+rows. No phone row asks for a restart, the engine's included: the next call
+runs on the engine the section names. The key's row carries the provider
+section's rule, because its write is the provider's. A row's footer is there
+only where the owner would make a mistake without it, and null otherwise
+(the voice, the connection password, whose one line the username's footer
+gives the pair). A value the section refuses is `invalid_params` on the
+row's key with the owner's sentence, and nothing is written.
+
+**Changing the engine.** `settings.apply` of `phone_calls_engine` carries the
+saved voice with it, as Talk to Fermix's model does: a voice the new engine
+also has is kept, and one it lacks lands on that engine's default, which
+`applied` then names as `phone_calls_voice` and `side_effects` says. The
+section's row list follows the engine (its voices and its key row), so a
+client reads the section again once `phone_calls_engine` is applied. Every
+value of one write is checked against the rows published before it, so a
+voice of the engine being chosen is refused beside it: choose the engine,
+read the section again, then choose its voice. A call keeps the engine it
+was admitted on, which its record names, so a change during a call moves
+only the next one and holds nothing new.
 
 **The off switch.** `settings.apply` of `phone_calls_enabled` is one operation:
 the section is written first, and only once that write has landed does the
@@ -2691,9 +2712,11 @@ leaves Talk to Fermix as it is. `settings.reload` applies the switch the same
 way.
 
 **What a call in progress holds.** While a call is in progress, `secret.set`
-and `secret.clear` of `openai_api_key` or `phone_calls_sip_password` answer
-`unavailable` {`capability`: `phone_calls`, `sentence`} and change nothing:
-the call reads both, and its hang-up reads the key. So does
+and `secret.clear` of the key its own engine reads (`openai_api_key` for a
+GPT-Live call, `xai_api_key` for a Grok call) or of
+`phone_calls_sip_password` answer `unavailable` {`capability`:
+`phone_calls`, `sentence`} and change nothing: the call reads both, and its
+hang-up reads the key. The other engine's key is not held. So does
 `lifecycle.prepare_restart`, the owner's restart, which would hang the call
 up with no outcome read. A trunk password longer
 than 4096 bytes, or with a line break or NUL in it, is `invalid_params` on
@@ -2701,22 +2724,33 @@ than 4096 bytes, or with a line break or NUL in it, is `invalid_params` on
 
 **Three facts and a summary.** `phone_calls.status` keeps apart whether the
 owner turned phone calls on (`enabled`), whether the setup is complete
-(`readiness`, read as if they were on, each missing requirement one of
-`not_primary`, `durable_memory_off`, `openai_api_key_missing`,
+(`readiness`, read as if they were on, for the engine the section calls
+with, each missing requirement with its sentence), and the call holding the
+one-call slot (`call`). The requirements both engines have are
+`not_primary`, `durable_memory_off`, `caller_number_missing`,
+`sip_username_missing`, `sip_password_missing` and `call_backend_missing`
+(this engine runs no backend for a call's own turns; a release always
+configures one). GPT-Live's own are `openai_api_key_missing`,
 `openai_api_key_unsendable` (the stored key holds a character a request
-cannot carry), `caller_number_missing`, `sip_username_missing`,
-`sip_password_missing`, `egress_proxy_unsupported` (the network proxy would
-carry the call's live control connection, which cannot tunnel),
-`call_backend_missing` (this engine runs no backend for a call's own turns; a
-release always configures one), each with its sentence; a SpaceXAI key never
-satisfies the OpenAI one), and the call
-holding the one-call slot (`call`). The summary's `state` reads them as one
-word, the call first: `calling`, `stopping` (it was asked to end),
-`placement_unknown` (OpenAI never said whether it placed the call) or
-`termination_unconfirmed` while an uncertain call holds the slot, whether
-phone calls are on or off; then `disabled`, `needs_setup` and `ready`. The
-section's status row shows the summary's `label`, or `Unreadable` with the
-sentence when the call records cannot be read.
+cannot carry) and `egress_proxy_unsupported` (the network proxy would carry
+the call's live control connection to OpenAI, which cannot tunnel). Grok's
+own are `xai_api_key_missing`, `xai_api_key_unsendable`,
+`xai_egress_proxy_unsupported` (the network proxy would carry the voice's
+connection to SpaceXAI and the call's connections to Telnyx, none of which
+can tunnel) and `phone_helper_missing` (this install carries no phone
+helper, which a Grok call runs on). A SpaceXAI key never satisfies the
+OpenAI one, nor the other way round, and an engine never meets the other's
+requirements. A client that does not know a requirement shows its sentence
+as it is. `engine` is the engine the section calls with: `name` (`GPT-Live`
+or `Grok`), the `model` its certified profile runs, and the `carrier`,
+`Telnyx`. The summary's `state` reads the three facts as one word, the call
+first: `calling`, `stopping` (it was asked to end), `placement_unknown`
+(whoever answers the dial never said whether it placed the call: OpenAI on
+GPT-Live, Telnyx on Grok) or `termination_unconfirmed` while an uncertain
+call holds the slot, whether phone calls are on or off; then `disabled`,
+`needs_setup` and `ready`. The section's status row shows the summary's
+`label`, or `Unreadable` with the sentence when the call records cannot be
+read.
 
 **Who a sentence speaks to.** A call's sentences (its report, its call
 view, a stop and its refusal) are the ones a model relays to the owner and
@@ -2726,10 +2760,13 @@ in a settings surface (what they can do, what their write did) say "you".
 
 **A call view.** `phone_calls.list`, `phone_calls.stop`,
 `phone_calls.recovery.confirm` and the status's `call` carry one shape, in
-the words the call's own report uses (one view of the call renders both):
+the words the call's own report uses (one view of the call renders both),
+which are those of the engine the call ran on:
 `call_id`, `state` (the ledger's, or `stopping` for a call not yet over that
-was asked to end), `placed` (`yes`, `no`: nothing reached OpenAI or it
-refused, or `unknown`: OpenAI never said), `contact_name`,
+was asked to end), `placed` (`yes`; `no`: nothing went out, or the call was
+refused before it was placed, on GPT-Live nothing reached OpenAI or it
+refused, on Grok nothing was dialed; or `unknown`: whoever answers the dial
+never said), `contact_name`,
 `destination_kind` (`owner` or `business`), `outcome` and its sentence
 (null for a call never placed, which the state's sentence already says),
 `uncertain` (the remote call is not proven gone: `dispatch_unknown`,
@@ -2742,24 +2779,42 @@ where none reported any; no turn reports a cost), each with its sentence,
 unknown never zero; a call never placed claims none, so its sentences and
 `voice_state` are null), `why_stopped` (one sentence per
 failure the engine wrote, null for an ordinary end), `failure_reason` (the
-engine's code, for support, never prose to show), `vendor_message` (OpenAI's
-own words as one line, outside text), `report` and the two times. It carries
-no destination number and no credential.
+engine's code, for support, never prose to show), `vendor_message` (the own
+words of whoever refused or failed the call, as one line, outside text:
+OpenAI's on GPT-Live; on Grok, Telnyx's where it did not connect the call
+and SpaceXAI's where it refused the call's voice; null where Fermix found the
+failure itself), `report`, the two times, and `engine_name` (`GPT-Live` or
+`Grok`: the engine the call was admitted on, by its own record, whatever the
+section calls with now). `engine_name` came after the methods, so it is
+optional: a client that finds none names no engine for the call. A call
+view carries no destination number and no credential.
 
 **The recovery view.** `phone_calls.recovery.get` answers, for each
 unresolved call: when it was attempted (`attempted_at`), the destination its
-brief permitted, the provider's session id and the carrier's call id where
-they are really known (null otherwise, never derived), `slot_release_at`
-(OpenAI's own limit on a call after the dial: its ringing limit and its
-connected limit), the state's `sentence`, the `release` sentence, and
-`containment`: the owner's steps at Telnyx (end the call or turn the
-connection off in the Telnyx portal; the connection's daily spend limit and
-its one channel, if the owner set them as the setup asks, bound it meanwhile;
-once the portal shows it ended, the owner confirms it). Two things release
-the slot: the owner's word that the call ended
+brief permitted, its session id on its engine (`provider_session_id`:
+OpenAI's on GPT-Live, Fermix's own id for the call's bridge on Grok) and
+Telnyx's call id (`carrier_call_id`, which a Grok call records and a
+GPT-Live call does not), each where it is really known (null otherwise,
+never derived), `engine_name` (as the call view's, optional the same way),
+`slot_release_at` (the dial plus the bound of the call's own engine: on
+GPT-Live OpenAI's own limit on a call, its ringing limit and its connected
+limit; on Grok Telnyx's own limit on a call with no sound, which Telnyx does
+not publish, so this build holds it at its certified profile's placeholder
+until a real call measures it), the state's `sentence`, the `release`
+sentence, and `containment`: the owner's steps at Telnyx (end the call or
+turn the connection off in the Telnyx portal; the connection's daily spend
+limit and its one channel, if the owner set them as the setup asks, bound
+it meanwhile; once the portal shows it ended, the owner confirms it). Two
+things release the slot: the owner's word that the call ended
 (`phone_calls.recovery.confirm`), which leaves the outcome already recorded
-unchanged, and OpenAI's limit passing. Nothing else on this wire marks a
-call ended.
+unchanged, and that bound passing. Nothing else on this wire marks a call
+ended.
+
+**Versions.** None of this moved the protocol version or a method's
+minimum. `phone_calls_engine` is a settings row of a published kind, drawn
+and written as every row is; `Grok` and the requirements only Grok needs
+are values of fields these methods always carried; and `engine_name` is an
+optional field with a defined absent rendering.
 
 ## Error codes
 

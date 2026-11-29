@@ -38,9 +38,10 @@ defmodule FermixCore.PhoneCalls.Grok.Transport do
   From the wiring `opts` it takes, beside `refused:` (`CallTransport.wired/1`):
 
     * `:grok_refused` — every call is refused with this reason, as
-      `refused:` refuses every transport's: a build that sends GPT-Live to a
-      stand-in with no Grok one (the composition root's development build
-      on the eval fixture) never sends a Grok call to the vendor.
+      `refused:` refuses every transport's: a build whose Grok stand-in is
+      not there (the composition root's development build on the eval
+      fixture, its checkout holding no simulated phone helper) never sends a
+      Grok call to the vendor.
     * `:xai_ws_base_url` — the voice socket's origin, default the vendor's
       (`XAIRealtimeClient.ws_base_url/0`); `:egress`, a test's; and the
       socket's two step limits, `:xai_connect_ms` and `:xai_handshake_read_ms`
@@ -99,14 +100,25 @@ defmodule FermixCore.PhoneCalls.Grok.Transport do
   through. The very check `create_session/2` makes before it starts
   anything, over the same wiring (`opts`), for readiness to make first.
   """
+  @impl CallTransport
   @spec route(keyword()) :: :ok | {:error, {:not_sent, :proxy_unsupported_transport}}
-  def route(opts \\ []) when is_list(opts) do
+  def route(opts) when is_list(opts) do
     egress = Keyword.get_lazy(opts, :egress, &Egress.active/0)
 
     if Enum.all?(destinations(opts), &(Egress.ensure_direct(&1, egress) == :ok)),
       do: :ok,
       else: {:error, {:not_sent, :proxy_unsupported_transport}}
   end
+
+  @doc """
+  Whether the phone helper a call's bridge starts is in this install (the
+  wiring's `:sip_helper_path`, default the release's), as the leg's own start
+  plans it (`PhoneLeg.available?/1`), for readiness to find before any call.
+  """
+  @impl CallTransport
+  @spec phone_helper?(keyword()) :: boolean()
+  def phone_helper?(opts) when is_list(opts),
+    do: PhoneLeg.available?(binary_path: helper_path(opts))
 
   @doc "Places the call: one bridge, one dial, never retried."
   @impl CallTransport
@@ -254,9 +266,12 @@ defmodule FermixCore.PhoneCalls.Grok.Transport do
       socket_opts: socket_opts(opts),
       server: server(opts),
       stun: Keyword.get(opts, :stun_address, @stun),
-      helper_path: Keyword.get_lazy(opts, :sip_helper_path, &PhoneLeg.default_binary_path/0)
+      helper_path: helper_path(opts)
     ] ++ Keyword.take(Keyword.get(opts, :grok_session, []), @session_seams)
   end
+
+  defp helper_path(opts),
+    do: Keyword.get_lazy(opts, :sip_helper_path, &PhoneLeg.default_binary_path/0)
 
   defp socket_opts(opts) do
     opts

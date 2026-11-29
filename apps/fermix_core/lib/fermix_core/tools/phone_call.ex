@@ -460,6 +460,7 @@ defmodule FermixCore.Tools.PhoneCall do
          {:ok, started} <- start_call(request(brief, snapshot, ids, context), context) do
       {:ok, started_result(started, snapshot)}
     else
+      {:error, {:slot_held, holder}} -> error({:slot_held, holder, holder_limit(holder, context)})
       {:error, reason} -> error(reason)
     end
   end
@@ -570,10 +571,28 @@ defmodule FermixCore.Tools.PhoneCall do
   defp owner_row(call_id, context),
     do: Ledger.get_for_owner(call_id, owner(context), server: repo(context), on_timeout: :error)
 
+  # The bound the call holding the slot is held to, by its own row
+  # (`Report.slot_limit/1`); a row that could not be read names none.
+  defp holder_limit(holder, context) do
+    case owner_row(holder, context) do
+      {:ok, row} ->
+        Report.slot_limit(row)
+
+      {:error, reason} ->
+        Logger.warning(
+          "phone_call start: the call holding the slot was not read: " <>
+            inspect(Printable.reason(reason))
+        )
+
+        nil
+    end
+  end
+
   # Readiness first: the brief takes the configured caller number, which a
-  # call needing setup may not have.
+  # call needing setup may not have. Judged as admission judges it: on the
+  # section this turn reads, with the wiring the call manager hands its calls.
   defp ready(context) do
-    case Map.get(context, :phone_call_readiness, &Readiness.current/0).() do
+    case Map.get(context, :phone_call_readiness, fn -> readiness(context) end).() do
       :ready -> :ok
       :disabled -> {:error, :disabled}
       {:needs_setup, reasons} -> {:error, {:needs_setup, reasons}}
@@ -659,6 +678,14 @@ defmodule FermixCore.Tools.PhoneCall do
   # --- seams ---------------------------------------------------------------------
 
   defp config(context), do: Map.get(context, :phone_call_config, &Config.get/0).()
+
+  defp readiness(context),
+    do:
+      Readiness.current(
+        config: config(context),
+        transport_opts: Manager.transport_opts(manager(context))
+      )
+
   defp profile(context), do: context |> config() |> Config.profile()
   defp manager(context), do: Map.get(context, :phone_call_manager, Manager)
   defp repo(context), do: Map.get(context, :memory_repo) || Repo
@@ -697,11 +724,11 @@ defmodule FermixCore.Tools.PhoneCall do
         "may use only #{Enum.join(Grants.grantable(), " and ")}, and its keypad and hang-up " <>
         "come with every call." <> @nothing
 
-  defp sentence({:slot_held, holder}),
+  defp sentence({:slot_held, holder, limit}),
     do:
       "Another call, #{holder}, holds the one call Fermix places at a time until it ends, " <>
-        "or, if its termination is unconfirmed, until the owner confirms it ended or " <>
-        "OpenAI's own limit on a call passes. Check it with status." <> @nothing
+        "or, if its termination is unconfirmed, until the owner confirms it ended" <>
+        limit_passes(limit) <> ". Check it with status." <> @nothing
 
   defp sentence({:daily_attempts_exhausted, _count}),
     do:
@@ -758,6 +785,10 @@ defmodule FermixCore.Tools.PhoneCall do
   defp sentence(:missing_call_id), do: "status and cancel need the call's call_id."
   defp sentence(:not_found), do: "No phone call of the owner's has that id."
   defp sentence(reason), do: "The phone call failed: #{inspect(reason)}"
+
+  # The slot holder's own bound, where its row was read.
+  defp limit_passes(nil), do: ""
+  defp limit_passes(limit), do: " or #{limit} passes"
 
   defp prompt_part(:input), do: "text"
   defp prompt_part(:instructions), do: "instructions, which name the tools it grants,"

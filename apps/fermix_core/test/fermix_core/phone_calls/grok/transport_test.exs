@@ -26,6 +26,7 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
   alias FermixCore.PhoneCalls.Call
   alias FermixCore.PhoneCalls.CallControls
   alias FermixCore.PhoneCalls.CallTransport
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Grok
   alias FermixCore.PhoneCalls.Grok.Transport
   alias FermixCore.PhoneCalls.Ledger
@@ -341,6 +342,52 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
     assert row.carrier_call_id == "invented-call-id-1"
   end
 
+  # The called party opens the call and speaks for longer than the opening's
+  # wait. xAI transcribes them only once they stop, but the bridge reports
+  # their speech start, so the worker hears them from it: the voice's own
+  # opening is never sent over them, and the one opening is theirs.
+  test "a greeting longer than the opening's wait is the call's one opening", ctx do
+    call = start!(ctx, voice!())
+    assert_receive {:voice_socket, socket}, @arrival_ms
+    got!("session.update")
+    got!("conversation.item.create")
+    got!("conversation.item.create")
+    attaching!()
+    FakeSipHelper.say!(ctx.helper, [~s({"event":"ringing"}), ~s({"event":"answered"})])
+    assert_receive {:scheduled, {:phone_call_timer, :silence, _token}, _ms}, @arrival_ms
+    assert_receive {:scheduled, {:phone_call_timer, :opening, _token} = opening, _ms}, @arrival_ms
+
+    tick!(ctx, 2)
+    push(socket, [%{"type" => "input_audio_buffer.speech_started", "item_id" => "item_u1"}])
+    # The worker heard them begin: their silence timer is armed again.
+    assert_receive {:scheduled, {:phone_call_timer, :silence, _token}, _ms}, @arrival_ms
+
+    # The opening's wait passes while they still speak, and they speak on.
+    send(call.pid, opening)
+    tick!(ctx, 5)
+
+    push(socket, [
+      %{"type" => "input_audio_buffer.speech_stopped", "item_id" => "item_u1"},
+      %{
+        "type" => "conversation.item.input_audio_transcription.completed",
+        "item_id" => "item_u1",
+        "transcript" => "Calloway Bistro, good evening, this is Dana, how can I help you?"
+      }
+    ])
+
+    assert_receive {:scheduled, {:phone_call_timer, :silence, _token}, _ms}, @arrival_ms
+    state = :sys.get_state(call.pid)
+    refute state.opening_sent?
+
+    assert [%{speaker: :remote, text: "Calloway Bistro, good evening" <> _rest}] =
+             state.transcript
+
+    refute_received {:voice_got, %{"type" => "conversation.item.create"}}
+
+    fire!(call, :deadline)
+    assert ended!(call).failure_reason == "call_deadline_reached"
+  end
+
   describe "the failure rows (M108 §08)" do
     test "xAI refuses the key: failed, nothing dialed, in xAI's words", ctx do
       call = start!(ctx, voice!(401))
@@ -428,27 +475,51 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
         assert row.closure_reason == closure
         assert row.carrier_call_id == "invented-call-id-1"
         assert Enum.count(FakeSipHelper.ops(ctx.helper), &(&1["op"] == "dial")) == 1
-        assert Report.reason_sentence(word) in Report.sentences()
+        grok = CarrierProfile.fetch!("telnyx_credential_grok_v1")
+        assert Report.reason_sentence(grok, word) in Report.sentences()
       end
     end
 
-    test "the connection dropped before any answer: never dialed again, its end unconfirmed",
-         ctx do
-      call = start!(ctx, voice!())
-      assert_receive {:voice_socket, _socket}, @arrival_ms
-      attaching!()
+    # A failure the helper found itself, with no status from Telnyx: its own
+    # failure word, nothing quoted, and its end unconfirmed, since Telnyx
+    # never said the call is gone.
+    for {reason, word, detail} <- [
+          {"connection_lost", "carrier_connection_lost", "the connection dropped"},
+          {"no_answer_from_carrier", "carrier_unanswered", "no final answer within 32 s"},
+          {"srtp_not_agreed", "encryption_not_agreed", "the answer offers no SRTP"},
+          {"media_not_agreed", "audio_not_agreed", "the answer offers no PCMU audio"}
+        ] do
+      @found {reason, word, detail}
+      test "#{reason} after the request left: #{word}, nothing quoted, its end unconfirmed",
+           ctx do
+        {reason, word, detail} = @found
+        call = start!(ctx, voice!())
+        assert_receive {:voice_socket, _socket}, @arrival_ms
+        attaching!()
 
-      FakeSipHelper.say!(ctx.helper, [
-        ~s({"event":"failed","sent":true,"status":null,"reason":"connection_lost","detail":"the connection dropped"})
-      ])
+        failed = %{
+          "event" => "failed",
+          "sent" => true,
+          "status" => nil,
+          "reason" => reason,
+          "detail" => detail
+        }
 
-      report = ended!(call)
-      assert report.status == "closure_unconfirmed"
-      assert report.failure_reason == "call_failed"
-      assert report.vendor_message == "the connection dropped"
-      row = row!(ctx, call)
-      assert row.carrier_call_id == "invented-call-id-1"
-      assert Enum.count(FakeSipHelper.ops(ctx.helper), &(&1["op"] == "dial")) == 1
+        FakeSipHelper.say!(ctx.helper, [Jason.encode!(failed)])
+
+        report = ended!(call)
+        assert report.status == "closure_unconfirmed"
+        assert report.failure_reason == word
+        assert report.vendor_message == nil
+        row = row!(ctx, call)
+        assert row.carrier_call_id == "invented-call-id-1"
+        assert Enum.count(FakeSipHelper.ops(ctx.helper), &(&1["op"] == "dial")) == 1
+
+        grok = CarrierProfile.fetch!("telnyx_credential_grok_v1")
+        sentence = Report.reason_sentence(grok, word)
+        assert sentence in Report.sentences()
+        refute sentence == Report.reason_sentence(grok, "flux_capacitor")
+      end
     end
 
     test "answered, and no audio arrives: ended by Fermix, with that reason", ctx do
@@ -542,6 +613,13 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
       bypass_voice = Egress.new(proxy: "http://proxy.test:3128", proxy_bypass: ["api.x.ai"])
       vendor = Keyword.drop(opts, [:carrier_address, :egress]) ++ [egress: bypass_voice]
       assert Transport.route(vendor) == {:error, {:not_sent, :proxy_unsupported_transport}}
+    end
+
+    # Readiness's question (`CallTransport.phone_helper?/1`): the plan the
+    # bridge's leg makes, over the wiring's helper.
+    test "the phone helper is there where the leg could start it, and missing otherwise", ctx do
+      assert Transport.phone_helper?(wiring(ctx, "ws://127.0.0.1:1"))
+      refute Transport.phone_helper?(sip_helper_path: Path.join(ctx.tmp_dir, "no-fermix-sip"))
     end
 
     test "a session that is gone has nothing to end, and cannot be attached", ctx do

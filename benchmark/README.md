@@ -1318,10 +1318,15 @@ The fixture audio is regenerated, and checked for reproducibility, with
 ### Phone calls (`suites/phone_call.yaml`, M94)
 
 The owner asks Fermix to phone a business or their own phone; every call reaches
-the runners' simulated GPT-Live endpoint (`bin/evallib/phone_sim.py`, on the
-fixture server, loopback only) and plays the script its destination number owns
-(`suites/fixtures/phone/`), so no carrier, no voice model and no OpenAI request
-is involved. The eval daemon is a development build, and where its calls go is
+the runners' simulated endpoint of the home's phone engine (on the fixture server,
+loopback only) and plays the script its destination number owns
+(`suites/fixtures/phone/`), so no carrier, no voice model and no OpenAI or xAI
+request is involved. The suite runs once per engine, on a home seeded for it
+(`--phone-engine`): GPT-Live (`openai_live`, the default), whose simulator is
+`bin/evallib/phone_sim.py`, and Grok (`xai_realtime`), where the engine spawns the
+simulated phone helper `bin/fermix-sip-sim` in place of `fermix-sip` and
+`bin/evallib/grok_sim.py` plays xAI's voice and the carrier behind that helper,
+one script for both halves of the call. The eval daemon is a development build, and where its calls go is
 decided once, at boot (`FermixCore.Application.phone_call_transport_opts/2`): to
 `FERMIX_EVAL_FIXTURE_ORIGIN` when the home's fixture manifest honours it
 (`Tools.WebFetch.EvalFixture.origin/1`), every call refused when it is set and not
@@ -1330,7 +1335,8 @@ the daemon starts: `capability-daemon.sh up` sets the variable from the manifest
 after the seed, in the environment its keeper starts the daemon with every time (each
 `reset` restarts it with that environment, and the restore leaves `eval-fixtures/`
 alone), refuses to start a phone home without the manifest, and
-drops a caller's `OPENAI_API_KEY` so the seed's invented key is the one in use; the
+drops the caller's variable for the engine's key (`OPENAI_API_KEY` for GPT-Live,
+`XAI_API_KEY` for Grok) so the seed's invented key is the one in use; the
 seed refuses a home whose daemon answers, so no manifest appears under a running
 daemon. The suite grades the agent path and what the owner
 is told, not how the voice converses (its header says what else it cannot prove).
@@ -1340,14 +1346,19 @@ attempt starts from the seeded world, one daemon restart each); without it every
 case is NOT EVALUATED. `phone_call` is registered in every home and offered to
 the owner's own turn while phone calls are on, which the seed does, and while a
 call still holds the slot, so it can be asked about and stopped; the keypad and hang-up
-controls are built by a call's own backend turn and are in no registry. The simulator's wire shapes are the engine's: both
+controls are built by a call's own backend turn and are in no registry. The simulators' wire shapes are the engine's: both
 `apps/fermix_core/test/fermix_core/phone_calls/gpt_live_wire_contract_test.exs`
 and `bin/test_phone_sim.py` read
-`apps/fermix_core/test/fixtures/phone_calls/gpt_live_wire.json`. The suite is in
-no CI tier.
+`apps/fermix_core/test/fixtures/phone_calls/gpt_live_wire.json`, both
+`grok_voice_wire_contract_test.exs` and `bin/test_grok_sim.py` read
+`grok_voice_wire.json` beside it, and `bin/test_sip_sim.py` holds the simulated
+helper to the helper protocol's own fixtures (`apps/fermix_core/priv/sip_helper/`).
+The suite is in no CI tier.
 
 ```sh
-# from benchmark/, the eval daemon DOWN; any scored provider but openai
+# from benchmark/, the eval daemon DOWN; any scored provider but openai (for Grok,
+# FERMIX_CAP_SEED_ARGS="--phone-calls --phone-engine xai_realtime --workspace-snapshot",
+# and any scored provider but xai)
 FERMIX_CAP_SEED_ARGS="--phone-calls --workspace-snapshot" bin/capability-daemon.sh up
 # validate and plan, spending nothing
 FERMIX_EVAL_HOME=~/.fermix-capability-eval OPIK_PROJECT=fermix-capability-eval \

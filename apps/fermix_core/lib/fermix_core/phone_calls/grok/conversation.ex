@@ -9,7 +9,9 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
     * `{:send, event}`: one event to the voice;
     * `{:play, frame}`: one frame to the phone (`PhoneLeg.play/2`);
     * `:clear_line`: the phone drops what it holds to play (`PhoneLeg.clear/1`);
-    * `{:report, event}`: one of the seam's events for the worker;
+    * `{:report, event}`: one of the seam's events for the worker, the
+      called party's speech start among them (`remote_speech_started`, once
+      per utterance, from the call's answer on: `call_answered/1`);
     * `{:end, cause}`: the bridge hangs up for `cause`, a close word of the
       seam's (`voice_overrun`);
     * `{:warn, what}`: something to log that changes nothing.
@@ -66,12 +68,15 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
           utterances: Utterances.t(),
           vad_left: pos_integer() | nil,
           continuation: {String.t(), pos_integer()} | nil,
-          pending: MapSet.t(String.t())
+          pending: MapSet.t(String.t()),
+          answered?: boolean()
         }
 
   defstruct playout: Playout.new(),
             turn: GrokTurn.new(),
             utterances: Utterances.new(),
+            # Whether the call was answered: the called party is heard from then.
+            answered?: false,
             # Ticks left of the grace after the called party stopped speaking.
             vad_left: nil,
             # The continuation asked for, and the ticks left for it to start.
@@ -82,6 +87,10 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
   @doc "A conversation not yet begun."
   @spec new() :: t()
   def new, do: %__MODULE__{}
+
+  @doc "The call was answered: from here on the called party can be heard."
+  @spec call_answered(t()) :: t()
+  def call_answered(%__MODULE__{} = conversation), do: %{conversation | answered?: true}
 
   @doc "Whether nothing is left to play or to report."
   @spec drained?(t()) :: boolean()
@@ -140,6 +149,8 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
   # -- the voice's events ------------------------------------------------------
 
   defp on({:speech_started, item_id}, conversation) do
+    started = speech_started(conversation, item_id)
+
     conversation = %{
       conversation
       | turn: GrokTurn.speech_started(conversation.turn),
@@ -148,8 +159,8 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
     }
 
     if Playout.drained?(conversation.playout),
-      do: {[], conversation},
-      else: barge_in(conversation)
+      do: {started, conversation},
+      else: with_effects(started, barge_in(conversation))
   end
 
   defp on({:speech_stopped, item_id}, conversation) do
@@ -203,6 +214,18 @@ defmodule FermixCore.PhoneCalls.Grok.Conversation do
     do: {[report(event, @no_offsets)], conversation}
 
   defp on(_not_the_conversation, conversation), do: {[], conversation}
+
+  # The worker hears the called party begin an utterance before xAI has
+  # transcribed a word of it: once an utterance, on an answered call.
+  defp speech_started(%{answered?: true} = conversation, item_id) do
+    if Utterances.started?(conversation.utterances, item_id),
+      do: [],
+      else: [{:report, {:remote_speech_started, %{event_id: nil}}}]
+  end
+
+  defp speech_started(_unanswered, _item_id), do: []
+
+  defp with_effects(first, {effects, conversation}), do: {first ++ effects, conversation}
 
   defp queued(conversation, {:ok, playout}), do: {[], %{conversation | playout: playout}}
   defp queued(conversation, {:error, :overrun}), do: {[{:end, "voice_overrun"}], conversation}

@@ -64,6 +64,10 @@ defmodule FermixCore.PhoneCalls.GptLiveWireContractTest do
         normalized = Events.normalize(event)
         assert elem(normalized, 0) == String.to_existing_atom(tag), type
         refute elem(normalized, 0) in [:unknown, :malformed], type
+        # GPT-Live's transcript streams as the recipient speaks: it never
+        # reports a speech start of its own (`CallTransport`), so no exemplar
+        # names that event.
+        refute tag == "remote_speech_started", type
       end
     end
 

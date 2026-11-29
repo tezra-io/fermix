@@ -928,13 +928,18 @@ def test_phone_calls_turn_the_section_on_with_invented_values_in_the_homes_file_
     assert cfg["fermix_core"]["providers"]["ollama"]["primary"] is True
     secrets_dir = home / "secrets"
     assert oct(secrets_dir.stat().st_mode & 0o777) == "0o700"
-    for name, value in seed.PHONE_SECRETS.items():
+    stored = seed.phone_secrets("openai_live")
+    assert stored == {"PHONE_CALLS_SIP_PASSWORD": seed.PHONE_SEEDED["sip_password"],
+                      "OPENAI_API_KEY": seed.PHONE_SEEDED["openai_api_key"]}
+    for name, value in stored.items():
         path = secrets_dir / name
         assert path.read_text() == value and oct(path.stat().st_mode & 0o777) == "0o600"
     manifest = json.loads((home / seed.PHONE_CALLS_MANIFEST).read_text())
     assert manifest["caller_number"] == phone["caller_number"]
-    assert manifest["secrets"] == sorted(seed.PHONE_SECRETS)
-    assert not any(value in json.dumps(manifest) for value in seed.PHONE_SECRETS.values())
+    assert manifest["secrets"] == sorted(stored)
+    # The default engine, named for the runners, and the variable the daemon script drops.
+    assert manifest["engine"] == "openai_live" and manifest["api_key_env"] == "OPENAI_API_KEY"
+    assert not any(value in json.dumps(manifest) for value in stored.values())
     # The fixture manifest records that its origin is where the daemon's calls go.
     fixtures = json.loads((home / seed.FIXTURE_MANIFEST).read_text())
     assert set(fixtures) == {"port", "phone_calls"} and fixtures["phone_calls"] is True
@@ -953,7 +958,7 @@ def test_a_seed_without_phone_calls_takes_them_away(tmp_path, monkeypatch):
     assert "phone_calls" not in off["fermix_core"]
     assert "openai" not in off["fermix_core"]["providers"]
     assert not (home / seed.PHONE_CALLS_MANIFEST).exists()
-    assert not any((home / "secrets" / name).exists() for name in seed.PHONE_SECRETS)
+    assert not any((home / "secrets" / name).exists() for name in seed.phone_secrets("openai_live"))
     # Only the phone seed's own files go; the cue tokens beside them are rewritten.
     assert any((home / "secrets").glob("cue_source.*.token")) and cue_token.parent.is_dir()
 
@@ -1081,6 +1086,81 @@ def test_phone_calls_refuse_a_home_that_needs_the_real_openai_key(tmp_path, monk
     with pytest.raises(SystemExit):
         seed.main()
     assert not (home / seed.PHONE_CALLS_MANIFEST).exists()
+
+
+def test_grok_phone_calls_choose_the_engine_and_put_the_spacexai_key_in_the_xai_slot(
+        tmp_path, monkeypatch, capsys):
+    # M108: the engine chosen, the voice left at the engine's default, and the
+    # invented SpaceXAI key in the xai provider's own slot, never the openai one.
+    home = tmp_path / "x-eval"
+    cfg = _seed_phone(monkeypatch, home, "--phone-calls", "--phone-engine", "xai_realtime")
+    phone = cfg["fermix_core"]["phone_calls"]
+    assert phone == {"enabled": True, "engine": "xai_realtime", "caller_number": "+16465550108",
+                     "sip_username": "fermix-eval-trunk-94", "sip_password": "@file"}
+    providers = cfg["fermix_core"]["providers"]
+    assert providers["xai"] == {"api_key": "@file"} and "openai" not in providers
+    assert providers["ollama"]["primary"] is True
+    stored = seed.phone_secrets("xai_realtime")
+    assert stored == {"PHONE_CALLS_SIP_PASSWORD": seed.PHONE_SEEDED["sip_password"],
+                      "XAI_API_KEY": seed.PHONE_SEEDED["xai_api_key"]}
+    for name, value in stored.items():
+        assert (home / "secrets" / name).read_text() == value
+    assert not (home / "secrets" / "OPENAI_API_KEY").exists()
+    manifest = json.loads((home / seed.PHONE_CALLS_MANIFEST).read_text())
+    assert manifest["engine"] == "xai_realtime" and manifest["api_key_env"] == "XAI_API_KEY"
+    assert manifest["secrets"] == sorted(stored)
+    # Both simulators the engine's calls reach are in the checkout the manifest names.
+    for path in (manifest["simulator"], manifest["helper"]):
+        assert os.path.isfile(os.path.join(seed.REPO_DIR, path)), path
+    assert "on xai_realtime" in capsys.readouterr().out
+
+
+def test_a_phone_seed_on_another_engine_takes_the_earlier_engines_key_away(tmp_path, monkeypatch):
+    home = tmp_path / "x-eval"
+    _seed_phone(monkeypatch, home, "--phone-calls", "--phone-engine", "xai_realtime")
+    _seed_phone(monkeypatch, home, "--phone-calls")
+    assert (home / "secrets" / "OPENAI_API_KEY").exists()
+    assert not (home / "secrets" / "XAI_API_KEY").exists()
+    _seed_phone(monkeypatch, home)
+    assert not any((home / "secrets" / name).exists()
+                   for engine in seed.PHONE_KEY_PROVIDERS for name in seed.phone_secrets(engine))
+
+
+@pytest.mark.parametrize("flags", [("--provider", "xai", "--model", "grok-x"),
+                                   ("--provider", "ollama", "--model", "brindle-7b", "--voice"),
+                                   ("--provider", "ollama", "--model", "brindle-7b",
+                                    "--voice", "--voice-engine", "xai_realtime")])
+def test_grok_phone_calls_refuse_a_home_that_needs_the_real_spacexai_key(tmp_path, monkeypatch,
+                                                                        flags):
+    # The same reasoning as GPT-Live's: the scored xai provider, or the Grok voice
+    # engine (the default with --voice), would read the invented key.
+    home = tmp_path / "x-eval"
+    monkeypatch.setattr(sys, "argv", ["seed_capability_home.py", str(home), *flags,
+                                      "--phone-calls", "--phone-engine", "xai_realtime"])
+    with pytest.raises(SystemExit):
+        seed.main()
+    assert not (home / seed.PHONE_CALLS_MANIFEST).exists()
+
+
+def test_a_grok_phone_home_may_score_openai_and_talk_on_gpt_live(tmp_path, monkeypatch):
+    # The keys are apart: the engine whose slot the seed fills is the only refusal.
+    assert seed.phone_calls_error("openai", "openai_live", "xai_realtime") is None
+    assert seed.phone_calls_error("xai", "xai_realtime", "openai_live") is None
+    assert seed.phone_calls_error("xai", None, "xai_realtime") is not None
+
+
+def test_the_phone_engine_needs_phone_calls(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["seed_capability_home.py", str(tmp_path / "x-eval"),
+                                      "--provider", "ollama", "--model", "brindle-7b",
+                                      "--phone-engine", "xai_realtime"])
+    with pytest.raises(SystemExit):
+        seed.main()
+
+
+def test_every_phone_engine_the_seed_knows_is_one_the_runners_simulate():
+    from evallib.fixture_server import PHONE_ENGINES
+    assert set(seed.PHONE_KEY_PROVIDERS) == set(PHONE_ENGINES) == set(seed.PHONE_SIMULATED_BY)
+    assert seed.DEFAULT_PHONE_ENGINE in PHONE_ENGINES
 
 
 if __name__ == "__main__":

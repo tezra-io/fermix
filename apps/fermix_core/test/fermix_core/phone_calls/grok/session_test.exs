@@ -709,20 +709,27 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       end
     end
 
+    # The failure is named in the seam's words and quotes nothing: the
+    # helper's own description of it is no one's words.
     test "no final answer, or a lost connection, closes nothing: the end is unconfirmed", ctx do
-      call = live!(ctx)
-      session = call.session
+      for {reason, word} <- [
+            no_answer_from_carrier: "carrier_unanswered",
+            connection_lost: "carrier_connection_lost"
+          ] do
+        call = live!(ctx)
+        session = call.session
 
-      leg(
-        call,
-        {:failed, %{sent: true, status: nil, reason: :no_answer_from_carrier, detail: ""}}
-      )
+        leg(
+          call,
+          {:failed, %{sent: true, status: nil, reason: reason, detail: "the helper's own words"}}
+        )
 
-      assert {:call_failed, %{code: "no_answer_from_carrier", message: nil}} = event!(call)
-      leg(call, {:down, :finished})
-      assert_receive {:phone_call_transport, ^session, {:closed, {:phone_leg, :finished}}}
-      refute_received {:phone_call_transport, ^session, {:event, {:session_closed, _closed}}}
-      stopped!(call)
+        assert {:call_failed, %{reason: ^word, code: nil, message: nil}} = event!(call)
+        leg(call, {:down, :finished})
+        assert_receive {:phone_call_transport, ^session, {:closed, {:phone_leg, :finished}}}
+        refute_received {:phone_call_transport, ^session, {:event, {:session_closed, _closed}}}
+        stopped!(call)
+      end
     end
 
     test "an end the carrier confirmed closes the session under its word; one it did not, nothing",
@@ -771,8 +778,13 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       assert {:ok, "k2"} = Session.press(call.session, "#")
       leg(call, {:key_failed, "k2", :not_negotiated})
 
-      assert {:vendor_error, %{client_event_id: "k2", code: "not_negotiated", type: "key_failed"}} =
-               event!(call)
+      assert {:vendor_error,
+              %{
+                client_event_id: "k2",
+                type: "key_failed:not_negotiated",
+                code: nil,
+                message: nil
+              }} = event!(call)
     end
 
     test "a key the leg will not take is not sent, in the leg's words", ctx do
@@ -816,6 +828,7 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       call = live!(ctx)
       tick!(call)
       deliver(call, speech(:started, "item_u"))
+      assert {:remote_speech_started, %{event_id: nil}} = event!(call)
       tick!(call, 2)
       deliver(call, speech(:stopped, "item_u"))
 
@@ -840,6 +853,7 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
       call = live!(ctx)
       session = call.session
       deliver(call, speech(:started, "item_u"))
+      assert {:remote_speech_started, %{event_id: nil}} = event!(call)
       deliver(call, speech(:stopped, "item_u"))
       deliver(call, words("resp_3", "item_c", "Hello?"))
       ticks = div(Limits.transcript_order_wait_ms(), 20)
@@ -851,6 +865,48 @@ defmodule FermixCore.PhoneCalls.Grok.SessionTest do
 
       deliver(call, transcript("item_u", "Hi."))
       assert {:transcript, %{speaker: :remote, text: "Hi."}} = event!(call)
+    end
+
+    # The called party began to speak: the worker hears that before any of
+    # their words, once per utterance, and only on an answered call.
+    test "the called party's speech start is reported once per utterance, carrying no words",
+         ctx do
+      call = live!(ctx)
+      session = call.session
+      tick!(call)
+      deliver(call, speech(:started, "item_u"))
+      assert {:remote_speech_started, %{event_id: nil}} = event!(call)
+
+      deliver(call, speech(:started, "item_u"))
+      deliver(call, speech(:stopped, "item_u"))
+      _state = :sys.get_state(session)
+      refute_received {:phone_call_transport, ^session, {:event, {:remote_speech_started, _}}}
+
+      deliver(call, speech(:started, "item_v"))
+      assert {:remote_speech_started, %{event_id: nil}} = event!(call)
+    end
+
+    test "no speech start is reported before the call is answered", ctx do
+      call = placed!(ctx)
+      session = call.session
+      :ok = Session.attach(session, self())
+      assert_receive {:phone_call_transport, ^session, :attached}
+      deliver(call, speech(:started, "item_u"))
+      _state = :sys.get_state(session)
+      refute_received {:phone_call_transport, ^session, {:event, {:remote_speech_started, _}}}
+    end
+
+    # Held for a worker not yet attached, in order, as every event is.
+    test "a speech start before the worker attaches is held behind the answer", ctx do
+      call = placed!(ctx)
+      session = call.session
+      leg(call, :answered)
+      deliver(call, speech(:started, "item_u"))
+      _state = :sys.get_state(session)
+      :ok = Session.attach(session, self())
+      assert_receive {:phone_call_transport, ^session, :attached}
+      assert {:answered, _progress} = event!(call)
+      assert {:remote_speech_started, %{event_id: nil}} = event!(call)
     end
 
     test "a transcription of nothing is no words", ctx do

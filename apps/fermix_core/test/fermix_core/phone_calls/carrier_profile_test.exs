@@ -23,6 +23,7 @@ defmodule FermixCore.PhoneCalls.CarrierProfileTest do
                vendor_name: "OpenAI",
                api_key_provider: :openai,
                prompt_policy: "gpt-live.1",
+               telephone: :vendor,
                provider_ringing_limit_ms: 3 * 60 * 1000,
                provider_connected_limit_ms: 2 * 60 * 60 * 1000
              }
@@ -37,15 +38,28 @@ defmodule FermixCore.PhoneCalls.CarrierProfileTest do
                vendor_name: "SpaceXAI",
                api_key_provider: :xai,
                prompt_policy: "grok.1",
+               telephone: :fermix,
                provider_ringing_limit_ms: 3 * 60 * 1000,
                provider_connected_limit_ms: 10 * 60 * 1000
              }
     end
 
-    # Nothing selects Grok yet: a later stage adds the setting.
-    test "the settings choose GPT-Live, whatever the section holds" do
+    test "the section's engine chooses its profile, GPT-Live's when it names none" do
       assert Config.profile(%Config{}).id == "telnyx_credential_v1"
       assert Config.profile(%Config{enabled: true}) == CarrierProfile.default()
+
+      assert Config.profile(%Config{engine: "xai_realtime", voice: "eve"}).id ==
+               "telnyx_credential_grok_v1"
+    end
+
+    test "for_engine/1 finds the one profile of each engine, and knows no other" do
+      assert CarrierProfile.engines() == ["openai_live", "xai_realtime"]
+
+      for profile <- CarrierProfile.all(),
+          do: assert(CarrierProfile.for_engine(profile.voice_engine) == {:ok, profile})
+
+      for unknown <- ["openai_realtime", "", nil, :openai_live],
+          do: assert(CarrierProfile.for_engine(unknown) == :error)
     end
 
     test "the ids are unique, and each prompt policy renders" do

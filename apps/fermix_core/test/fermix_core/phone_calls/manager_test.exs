@@ -176,6 +176,28 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
     %{repo: repo, unique: unique}
   end
 
+  # The Manager's own readiness, judged with the wiring it hands every worker
+  # (`call_args`' `transport_opts`), on the section its own config reads.
+  defp start_own_readiness_manager(ctx, wiring) do
+    name = :"phone_manager_own_#{System.unique_integer([:positive])}"
+    grok = %Config{enabled: true, engine: "xai_realtime", voice: "eve", caller_number: @caller}
+
+    start_supervised!(
+      {Manager,
+       name: name,
+       call_module: FakeCall,
+       hangup: fn _row -> :ok end,
+       repo: ctx.repo,
+       config: fn -> grok end,
+       call_args: %{transport_opts: wiring},
+       now_fn: fn -> @t0 end,
+       timer_enabled: false},
+      id: name
+    )
+
+    name
+  end
+
   defp start_manager(ctx, overrides \\ []) do
     names = %{
       handoff: :"phone_handoff_#{ctx.unique}",
@@ -359,6 +381,31 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
     voice_seconds: 30,
     usage_state: "voice_duration_confirmed"
   }
+
+  # The wiring a call runs with is decided once, by the composition root, and
+  # handed to the Manager with its workers' args: admission judges with it,
+  # and every other reader asks for it here (`transport_opts/1`).
+  describe "the wiring" do
+    @tag :tmp_dir
+    test "admission judges the helper of the wiring it hands its workers", ctx do
+      helper = Path.join(ctx.tmp_dir, "fermix-sip")
+      File.write!(helper, "#!/bin/sh\n")
+
+      for {wiring, missing?} <- [
+            {[sip_helper_path: helper], false},
+            {[sip_helper_path: Path.join(ctx.tmp_dir, "none-here")], true}
+          ] do
+        manager = start_own_readiness_manager(ctx, wiring)
+        assert Manager.transport_opts(manager) == wiring
+        assert {:error, {:needs_setup, reasons}} = Manager.start_call(request(), manager)
+        assert :phone_helper_missing in reasons == missing?, inspect(wiring)
+      end
+    end
+
+    test "where no Manager runs, there is no wiring to judge with", ctx do
+      assert Manager.transport_opts(:"phone_manager_absent_#{ctx.unique}") == :none
+    end
+  end
 
   describe "start_call/2" do
     test "admits, starts one temporary worker with the documented args, accepted locally", ctx do

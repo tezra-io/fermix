@@ -67,7 +67,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
     brief
   end
 
-  defp admit!(ctx, brief, voice) do
+  defp admit!(ctx, brief, voice, profile \\ CarrierProfile.default()) do
     attrs = %{
       request_id: "main-#{System.unique_integer([:positive])}",
       owner_id: "default",
@@ -78,10 +78,10 @@ defmodule FermixCore.PhoneCalls.CallTest do
       destination: "40017",
       mandate: Brief.to_map(brief),
       mandate_hash: Brief.hash(brief),
-      model: "gpt-live-1",
+      model: profile.model,
       voice: voice,
       prompt_version: "phone-test-1",
-      carrier_profile: "telnyx_credential_v1"
+      carrier_profile: profile.id
     }
 
     {:ok, {:admitted, row}} = Ledger.admit(attrs, @t0, server: ctx.repo)
@@ -89,11 +89,13 @@ defmodule FermixCore.PhoneCalls.CallTest do
   end
 
   # Starts a worker linked to this test, which stands in for the Manager.
-  # `:row_voice` in `overrides` is the voice the row was admitted with.
+  # `:row_voice` in `overrides` is the voice the row was admitted with, and
+  # `:row_profile` its profile.
   defp start!(ctx, overrides \\ %{}, prepare \\ fn _id -> :ok end) do
     brief = brief!()
     {voice, overrides} = Map.pop(overrides, :row_voice, "marin")
-    row = admit!(ctx, brief, voice)
+    {profile, overrides} = Map.pop(overrides, :row_profile, CarrierProfile.default())
+    row = admit!(ctx, brief, voice, profile)
     prepare.(row.id)
 
     args =
@@ -221,6 +223,27 @@ defmodule FermixCore.PhoneCalls.CallTest do
   # Moves the monotonic clock past any speech the worker has taken in, so an
   # end does not wait for it.
   defp quiet!(ctx, call), do: Fakes.advance_clock!(ctx.clock, call.pid, 60_000)
+
+  defp vendor_error!(call, message, code) do
+    event!(
+      call,
+      {:vendor_error,
+       %{
+         type: "invalid_request_error",
+         code: code,
+         message: message,
+         param: nil,
+         client_event_id: nil,
+         event_id: nil
+       }}
+    )
+  end
+
+  # The recipient hangs up: a confirmed close, nothing kept by it.
+  defp close_out!(call) do
+    closed!(call, 30, "remote_hangup")
+    assert_receive {:extract, _entries, _facts, _opts}
+  end
 
   defp ended!(call) do
     pid = call.pid
@@ -353,11 +376,106 @@ defmodule FermixCore.PhoneCalls.CallTest do
       call = start!(ctx, %{readiness: readiness})
       assert_receive {:readiness, inputs}
       assert Keyword.fetch!(inputs, :config) == Fakes.config()
+      assert Keyword.fetch!(inputs, :profile) == CarrierProfile.default()
       assert Keyword.fetch!(inputs, :call_backend?) == true
       {task, _request} = create!()
       Fakes.answer(task, {:error, {:not_sent, :econnrefused}})
       assert ended!(call).failure_reason =~ "create_not_sent"
       refute_received {:readiness, _again}
+    end
+
+    # The row decides, never the setting of the moment (M108 §09): a section
+    # whose engine changed since admission changes nothing the call reads,
+    # its readiness, its credentials and its create all the row's profile's.
+    for {row_id, section_engine, section_voice} <- [
+          {"telnyx_credential_v1", "xai_realtime", "eve"},
+          {"telnyx_credential_grok_v1", "openai_live", "marin"}
+        ] do
+      @moved {row_id, section_engine, section_voice}
+      test "a call admitted on #{row_id} keeps its profile when the section moves to " <>
+             section_engine,
+           ctx do
+        {row_id, section_engine, section_voice} = @moved
+        profile = CarrierProfile.fetch!(row_id)
+        row_voice = Config.default_voice(profile)
+        test = self()
+
+        readiness = fn inputs ->
+          send(test, {:readiness, inputs})
+          Fakes.readiness(inputs)
+        end
+
+        credentials = fn config, used ->
+          send(test, {:credentials, used})
+          Fakes.credentials(config, used)
+        end
+
+        section = fn -> %{Fakes.config() | engine: section_engine, voice: section_voice} end
+
+        wiring = [sip_helper_path: "/invented/fermix-sip", base_url: "http://127.0.0.1:9"]
+
+        call =
+          start!(ctx, %{
+            row_profile: profile,
+            row_voice: row_voice,
+            readiness: readiness,
+            credentials: credentials,
+            config: section,
+            transport_opts: wiring
+          })
+
+        assert_receive {:readiness, inputs}
+        assert Keyword.fetch!(inputs, :profile) == profile
+        # Judged in the world the call runs in: the worker's own wiring.
+        assert Keyword.fetch!(inputs, :transport_opts) == wiring
+        assert Keyword.fetch!(inputs, :config).engine == section_engine
+        assert_receive {:credentials, ^profile}
+
+        {task, request} = create!()
+        assert {request.model, request.voice} == {profile.model, row_voice}
+        assert row!(ctx, call.id).carrier_profile == row_id
+
+        Fakes.answer(task, {:error, {:not_sent, :econnrefused}})
+        assert ended!(call).failure_reason =~ "create_not_sent"
+      end
+    end
+
+    # The worker's check at dispatch reads the helper where its own wiring
+    # says the call's bridge will start it, not where a release keeps it.
+    for {label, present?} <- [{"there", true}, {"missing", false}] do
+      @present present?
+      @tag :tmp_dir
+      test "readiness at dispatch judges the helper of the worker's own wiring: #{label}", ctx do
+        helper = Path.join(ctx.tmp_dir, "fermix-sip")
+        if @present, do: File.write!(helper, "#!/bin/sh\n")
+
+        host = [
+          api_key?: true,
+          api_key_unsendable?: false,
+          sip_password?: true,
+          primary?: true,
+          durable_memory?: true,
+          route?: true
+        ]
+
+        call =
+          start!(ctx, %{
+            row_profile: CarrierProfile.fetch!("telnyx_credential_grok_v1"),
+            row_voice: "eve",
+            readiness: fn inputs -> Readiness.current(inputs ++ host) end,
+            config: fn -> %{Fakes.config() | engine: "xai_realtime", voice: "eve"} end,
+            transport_opts: [sip_helper_path: helper]
+          })
+
+        if @present do
+          {task, _request} = create!()
+          Fakes.answer(task, {:error, {:not_sent, :econnrefused}})
+          assert ended!(call).failure_reason =~ "create_not_sent"
+        else
+          assert ended!(call).failure_reason == "phone_helper_missing"
+          refute_received {:create, _task, _request}
+        end
+      end
     end
 
     for {name, delegate} <- [none: nil, not_a_delegate: String] do
@@ -729,6 +847,26 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert hung_up_and_closed!(call, 3).status == "ended"
     end
 
+    # Every message names its connection, and the worker acts only on its
+    # own: one from a connection it never attached, or has let go, changes
+    # nothing, whatever it says.
+    test "a message from a connection that is not the call's own is ignored", ctx do
+      call = live!(ctx)
+      other = %{call | sideband: self()}
+
+      said!(other, :remote, "Words from another connection.")
+      closed!(other, 12, "remote_hangup")
+      sideband!(other, {:closed, :connection_lost})
+
+      assert sync!(call).transcript_bytes == 0
+      assert row!(ctx, call.id).status == "active"
+      refute_received {:hangup, _task, _session}
+
+      quiet!(ctx, call)
+      Call.cancel(call.pid, :owner)
+      assert hung_up_and_closed!(call, 3).status == "ended"
+    end
+
     test "the recipient's words make the call active when answered was missed", ctx do
       call = ctx |> start!() |> created!() |> attached!()
       event!(call, {:ringing, %{session_id: @session, event_id: "evt_ringing"}})
@@ -779,6 +917,52 @@ defmodule FermixCore.PhoneCalls.CallTest do
       send(call.pid, opening)
       sync!(call)
       refute_received {:said, nil, _opening}
+    end
+
+    # A transport that knows the recipient began to speak says so before any
+    # of their words (Grok's, whose transcription comes when they stop): the
+    # recipient is heard from then on, exactly as by their first words.
+    test "a speech start within the wait means no opening, however late the words come", ctx do
+      call = ctx |> start!() |> created!() |> attached!()
+      event!(call, {:answered, %{session_id: @session, event_id: "evt_answered"}})
+      assert_receive {:scheduled, {:phone_call_timer, :opening, _token} = opening, 2_000}
+
+      event!(call, {:remote_speech_started, %{event_id: nil}})
+      send(call.pid, opening)
+      sync!(call)
+      refute_received {:said, nil, _opening}
+
+      # Their words arrive long after the wait: still no opening.
+      said!(call, :remote, "Calloway Bistro, good evening, how can I help you today?")
+      send(call.pid, opening)
+      sync!(call)
+      refute_received {:said, nil, _opening}
+      refute :sys.get_state(call.pid).opening_sent?
+    end
+
+    test "a speech start after the opening was said changes nothing of the opening", ctx do
+      call = live!(ctx)
+      event!(call, {:remote_speech_started, %{event_id: nil}})
+      sync!(call)
+      refute_received {:said, nil, _again}
+      assert row!(ctx, call.id).status == "active"
+    end
+
+    test "a speech start makes the call active when answered was missed", ctx do
+      call = ctx |> start!() |> created!() |> attached!()
+      event!(call, {:ringing, %{session_id: @session, event_id: "evt_ringing"}})
+      event!(call, {:remote_speech_started, %{event_id: nil}})
+
+      sync!(call)
+      assert row!(ctx, call.id).status == "active"
+      refute_received {:scheduled, {:phone_call_timer, :opening, _token}, _ms}
+      refute_received {:said, nil, _opening}
+      # It carries no words: nothing is added to the transcript.
+      assert :sys.get_state(call.pid).transcript == []
+
+      quiet!(ctx, call)
+      Call.cancel(call.pid, :owner)
+      hung_up_and_closed!(call, 4)
     end
 
     test "nothing is sent once the call is ending", ctx do
@@ -892,6 +1076,57 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert report.status == "failed"
       assert report.vendor_message == "Busy Here"
       assert report.failure_reason == "call_failed"
+    end
+
+    # A transport that found the failure itself names it (`CallTransport`'s
+    # `call_failed` reason): its own failure word, nothing of its own to
+    # quote, and whatever the vendor said before it kept as it was.
+    test "a failure the transport named ends in its own word, its kept words the vendor's", ctx do
+      call = ctx |> start!() |> created!() |> attached!()
+      vendor_error!(call, "Conversation item not found.", "item_not_found")
+
+      event!(
+        call,
+        {:call_failed,
+         %{
+           session_id: @session,
+           reason: "audio_not_agreed",
+           code: nil,
+           message: nil,
+           param: nil,
+           event_id: nil
+         }}
+      )
+
+      assert_receive {:hangup, _task, @session}
+      capture_log(fn -> sideband!(call, {:closed, :local_close}) end)
+      report = ended!(call)
+      assert_receive {:extract, [], %{answered: false, end_reason: :failed}, _opts}
+      assert report.status == "closure_unconfirmed"
+      assert report.failure_reason == "audio_not_agreed"
+      assert report.vendor_message == "Conversation item not found."
+    end
+
+    # An error that carries no words of its own (a refused key's on Grok,
+    # whose reason is its type) leaves the words kept before it; GPT-Live's
+    # one difference: an error with neither a message nor a code no longer
+    # erases the words of an earlier one.
+    test "an error with no words keeps the words an earlier one kept", ctx do
+      call = live!(ctx)
+      vendor_error!(call, "Conversation item not found.", "item_not_found")
+      vendor_error!(call, nil, nil)
+      close_out!(call)
+
+      assert ended!(call).vendor_message == "Conversation item not found."
+    end
+
+    test "an error's code is its words where it gave no message", ctx do
+      call = live!(ctx)
+      vendor_error!(call, "Conversation item not found.", "item_not_found")
+      vendor_error!(call, nil, "rate_limited")
+      close_out!(call)
+
+      assert ended!(call).vendor_message == "rate_limited"
     end
   end
 

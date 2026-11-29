@@ -3,14 +3,17 @@ defmodule FermixCore.PhoneCalls.Transcript do
   A phone call's transcript as the prompt and the outcome read it (M94 §7,
   §11).
 
-  An entry is one transcript fragment exactly as the sideband delivered it
-  (`OpenAILive.Events`' `{:transcript, ...}`), in arrival order: `:remote` is
-  the called party (`session.input_transcript.delta`), `:assistant` is the
-  voice model (`session.output_transcript.delta`). A fragment is not a
-  complete turn and carries its own spacing, so `turns/1` joins consecutive
-  fragments of one speaker exactly as they came, into one turn with the first
-  fragment's start and the last one's end. Arrival order is not speech order:
-  two turns can overlap in time, which only their offsets show.
+  An entry is one transcript fragment exactly as the call's connection
+  delivered it (the seam's `{:transcript, ...}`, `CallTransport`), in arrival
+  order: `:remote` is the called party, `:assistant` is the voice model (on
+  GPT-Live the sideband's `session.input_transcript.delta` and
+  `session.output_transcript.delta`; on Grok a whole utterance of the called
+  party's once it ends, and the voice's words once they are played). A
+  fragment is not a complete turn and carries its own spacing, so `turns/1`
+  joins consecutive fragments of one speaker exactly as they came, into one
+  turn with the first fragment's start and the last one's end. Arrival order
+  is not speech order: two turns can overlap in time, which only their
+  offsets show.
 
   A turn's words are its runs of letters and digits, lowercased. Two readers
   use the turns. `window/2` renders them for a backend turn, newest last,

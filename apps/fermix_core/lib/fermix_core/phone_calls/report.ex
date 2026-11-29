@@ -11,18 +11,32 @@ defmodule FermixCore.PhoneCalls.Report do
       starts from (`PhoneCalls.Continuation`). The same facts, with everything
       that came from outside inside an untrusted-content frame
       (`Capabilities.UntrustedContent`): what the recipient said and what was
-      taken from it (`phone_call_recipient`), and OpenAI's own words
-      (`phone_call_provider`).
+      taken from it (`phone_call_recipient`), and the vendor's or the
+      carrier's own words (`phone_call_provider`).
     * `status_view/2`, the `phone_call` tool's status, for a model: the view as
       JSON-safe data, the outside words framed as in `notice/1`.
 
   `Management.PhoneCalls` draws its call views from `view/2` too, so the apps
   say a call in these words.
 
+  A call is said by the facts of its row's own profile (`carrier_profile`,
+  `CarrierProfile`), never the setting of the moment, and the sentences that
+  differ between engines are each defined once, as words of those facts
+  (`words/1`): who is the telephone on the call (`telephone`), the vendor's
+  name and the slot's hold (`Limits.slot_hold_ms/1`). On GPT-Live, OpenAI is
+  the telephone: it places the call, ends it when Fermix asks, confirms its
+  end and its voice time, and its own limit on a call bounds one Fermix has
+  lost hold of. On Grok, Fermix is: nothing is placed until Fermix dials,
+  Telnyx answers Fermix directly and acknowledges its hang-up, Fermix times
+  the voice itself, and Telnyx's own limit on a call with no sound bounds
+  one Fermix has lost hold of. Every row is a ledger row, which always names
+  its profile: one that names none, or one this engine does not certify,
+  raises.
+
   One vocabulary: the person on the line is the recipient, Fermix's voice on
-  the call is the assistant, the voice provider is OpenAI, a call whose end
-  OpenAI never confirmed has its termination unconfirmed, and a request to
-  the owner's agent during a call is a backend turn. The reader rule: a model
+  the call is the assistant, the voice provider is the profile's vendor, a
+  call whose end was never confirmed has its termination unconfirmed, and a
+  request to the owner's agent during a call is a backend turn. The reader rule: a model
   relays these sentences and a person reads them in the apps, so they never
   address their reader. They name the owner, or say what happened without a
   subject. A surface only the owner reads (`Management.PhoneCalls`' own
@@ -36,22 +50,25 @@ defmodule FermixCore.PhoneCalls.Report do
   Bookkeeping the owner has no use for (the commitment word, the key lists)
   is not shown. Each fact is said once: a call never placed has no outcome
   line, a call nobody answered says nothing was agreed, and the outcome's
-  reason is left out where why the call stopped already says it.
+  reason is left out where why the call stopped already says it, in its own
+  words or more exactly (a busy line, a declined call: how nobody answered).
 
   The view is truthful about what is known. A call is `placed` `:yes`, `:no`
-  (never sent to OpenAI, refused by it, or not yet dialed) or `:unknown`
-  (OpenAI never said, its answer lost or one that named nothing); a call
-  never placed says so and claims no voice time, carrier charge or backend
-  work. The three costs stay apart and unknown stays unknown. Why a call
-  stopped is one sentence per failure word the worker and the manager write
-  (`reason_sentence/1`, every word in `reasons/0`): a setup the call found
-  missing at its dispatch is said in `PhoneCalls.Readiness`'s own words
-  (`Readiness.sentence/1`, the one owner of those sentences), and a word not
-  among them is said by a sentence that claims nothing about it. Text that
-  came from outside (the recipient's words, the outcome's facts, its note and
-  its uncertainty, OpenAI's words) is one bounded line each, wherever it is
-  shown. The backend's work is its turns and, where the turns reported them,
-  their tokens: no turn reports a cost.
+  (nothing went out, it was refused before it was placed, or it is not yet
+  dialed) or `:unknown` (whoever answers the dial never said, its answer lost
+  or one that named nothing); a call never placed says so and claims no voice
+  time, carrier charge or backend work. The three costs stay apart and
+  unknown stays unknown. Why a call stopped is one sentence per failure word
+  the worker and the manager write (`reason_sentence/2`, every word in
+  `reasons/0`): a setup the call found missing at its dispatch is said in
+  `PhoneCalls.Readiness`'s own words (`Readiness.sentence/1`, the one owner of
+  those sentences), and a word not among them, or one the row's engine never
+  writes, is said by a sentence that claims nothing about it. Text that came
+  from outside (the recipient's words, the outcome's facts, its note and its
+  uncertainty, the vendor's or the carrier's words) is one bounded line each,
+  wherever it is shown, and the words kept from outside are said as whose
+  they are, by the row's failure word. The backend's work is its turns and, where
+  the turns reported them, their tokens: no turn reports a cost.
 
   A stop has one set of sentences (`stop_sentence/2`, `stop_refusal/2`), used
   by the `phone_call` tool's cancel and by `Management.PhoneCalls`' stop.
@@ -182,6 +199,7 @@ defmodule FermixCore.PhoneCalls.Report do
     "unknown" => "Fermix could not tell what was agreed, if anything."
   }
   @unreached "Nobody was reached, so nothing was agreed."
+  @uncarried "The call was answered, but its audio could not be carried, so nothing was agreed."
   # The outcome's own word, short, for a one-line list (`label`).
   @outcome_labels %{
     "confirmed" => "Confirmed",
@@ -203,40 +221,24 @@ defmodule FermixCore.PhoneCalls.Report do
   @ended "The call ended."
   @failed "The call failed."
   @not_dialed "Nothing was dialed."
-  @placement_unknown "Whether the call was placed is unknown, because OpenAI never said. Fermix " <>
-                       "never dials it again."
-  @termination_unconfirmed "Fermix asked OpenAI to end the call, and its termination is " <>
-                             "unconfirmed."
-  @termination_unasked "Fermix lost hold of the call before it asked OpenAI to end it, and " <>
-                         "its termination is unconfirmed."
   @owner_released "The call was confirmed ended from the Telnyx portal, so its call slot is " <>
                     "free. The outcome already recorded is unchanged."
-  @expired "OpenAI's own limit on a call has passed, so its call slot is free."
 
   # The stop's sentences, for the tool's cancel and the apps' Stop alike.
   @stop_cancelled "The call had not been placed yet, so it was stopped and nothing was dialed."
   @stop_follows " It reads stopping until its end is known, and its report follows."
-  @stop_asked "Fermix asked OpenAI to end the call." <>
-                @stop_follows <> " Stopping a call does not undo anything agreed on it."
-  @stop_in_flight "The call is still being placed, so Fermix ends it as soon as OpenAI " <>
-                    "answers the dial." <> @stop_follows
+  @stop_undoes " Stopping a call does not undo anything agreed on it."
   @stop_before_dial "Fermix told the call to stop before it is placed." <> @stop_follows
   @stop_told "Fermix told the call to stop." <> @stop_follows
   @stop_ended "That call has already ended."
-  @slot_ways_out " It holds the call slot until it is confirmed ended, in the recovery view " <>
-                   "or with the settings command, or until OpenAI's own limit on " <>
-                   "a call passes."
-  @stop_placement_unknown "Fermix already stopped its part of that call, and whether it was " <>
-                            "placed is unknown, because OpenAI never said." <> @slot_ways_out
-  @stop_termination_unconfirmed "Fermix already stopped its part of that call, and its " <>
-                                  "termination is unconfirmed." <> @slot_ways_out
+  @stop_unconfirmed "Fermix already stopped its part of that call, and its termination is " <>
+                      "unconfirmed."
 
   @carrier_placed "Carrier charges: Telnyx bills the minutes to the account the call went " <>
                     "through, and Fermix does not know them."
   @carrier_unknown "Carrier charges: if the call was placed, Telnyx bills its minutes to the " <>
                      "account it went through."
   @voice_pending "Voice time is not known yet."
-  @voice_unknown "Voice time is unknown: the final figure never arrived."
   @voice_placement_unknown "Voice time is unknown."
 
   # The failure words the worker (`PhoneCalls.Call`) and the manager write,
@@ -245,7 +247,8 @@ defmodule FermixCore.PhoneCalls.Report do
   # `engine_stopped`, a failed request to end the call adds `hangup …`), and
   # a part may add `: detail`, which is never shown.
   # A setup the call found missing at its dispatch is written in Readiness's
-  # own words, said by `Readiness.sentence/1` and never here.
+  # own words, said by `Readiness.sentence/1` and never here. The words whose
+  # facts are the engine's are `words/1`'s.
   @reasons %{
     "prompt_too_large" => "The brief was too long to give the call, so nothing was dialed.",
     "dispatch_claim_timeout" =>
@@ -272,11 +275,6 @@ defmodule FermixCore.PhoneCalls.Report do
     "core_turn_limit_reached" =>
       "The call used every backend turn a call may take, so Fermix " <>
         "ended it.",
-    "call_failed" => "OpenAI reported that the call failed.",
-    "provider_session_expired" => "OpenAI ended the call at its own limit on a call.",
-    "provider_connection_lost" => "OpenAI lost its connection to the call.",
-    "provider_closed_for_content" => "OpenAI ended the call because of what was said.",
-    "provider_closed" => "OpenAI ended the call.",
     "sideband_lost" => "Fermix lost its connection to the call.",
     "voice_connection_lost" =>
       "The voice's connection dropped during the call, so Fermix hung up.",
@@ -285,12 +283,21 @@ defmodule FermixCore.PhoneCalls.Report do
         "computer is on may not carry call audio.",
     "voice_overrun" =>
       "The voice produced more speech at once than the call could hold, so Fermix hung up.",
-    "attach_failed" => "Fermix could not connect to the call after OpenAI placed it.",
-    "attach_timeout" => "Fermix could not connect to the call in time after OpenAI placed it.",
+    "carrier_unanswered" =>
+      "Telnyx never answered the call request, so Fermix gave up on it; whether the phone " <>
+        "rang is unknown.",
+    "carrier_connection_lost" =>
+      "Fermix's connection to Telnyx dropped before Telnyx answered the call request; " <>
+        "whether the phone rang is unknown.",
+    "encryption_not_agreed" =>
+      "Telnyx answered the call request, but it and Fermix could not agree on encrypting the " <>
+        "call's audio, so Fermix hung up at once; the connection's encryption setting at " <>
+        "Telnyx and what Fermix requires did not agree.",
+    "audio_not_agreed" =>
+      "Telnyx answered the call request with audio Fermix cannot carry, so Fermix hung up at " <>
+        "once; the connection's audio settings at Telnyx and what Fermix can carry did not " <>
+        "agree.",
     "session_not_recorded" => "Fermix could not record the call's session, so it ended the call.",
-    "create_rejected" => "OpenAI refused to place the call.",
-    "create_not_sent" => "Fermix could not send the call to OpenAI.",
-    "create_unknown" => "OpenAI never said whether it placed the call.",
     "worker_start_failed" => "The call could not start.",
     "admission_unanswered" =>
       "Fermix's record of calls did not answer in time, so the call was not placed.",
@@ -299,11 +306,26 @@ defmodule FermixCore.PhoneCalls.Report do
   }
   @unknown_reason "The call stopped before it finished."
   @end_request_failed "Fermix's request to end the call failed."
-  # The codes that mean nothing went out to OpenAI, or OpenAI placed nothing;
-  # every Readiness word is one too (`never_placed?/1`).
+  # The codes that mean nothing went out, or the call was refused before it
+  # was placed; every Readiness word is one too (`never_placed?/1`).
   @never_placed ~w(create_not_sent create_rejected worker_start_failed admission_unanswered
                    prompt_too_large dispatch_claim_timeout dispatch_claim_refused
                    dispatch_claim_failed)
+  # An outcome's reason that why the call stopped says more exactly: a busy
+  # line, a declined call, a carrier that never answered or whose answer the
+  # call could not carry each say how nobody was reached.
+  @said_more_exactly %{
+    "not_answered" => ~w(line_busy call_declined carrier_unanswered carrier_connection_lost
+         encryption_not_agreed audio_not_agreed)
+  }
+
+  # The failure words of a call the carrier answered and Fermix hung up on at
+  # once, its audio never carried: answered, so not one nobody answered,
+  # whatever the outcome's reading of a call with no `answered` says.
+  @answered_uncarried ~w(encryption_not_agreed audio_not_agreed)
+
+  # The carrier every certified profile calls through.
+  @carrier "Telnyx"
 
   @type placed :: :yes | :no | :unknown
   @type view :: map()
@@ -317,11 +339,13 @@ defmodule FermixCore.PhoneCalls.Report do
   @spec view(map(), DateTime.t() | nil) :: view()
   def view(%{id: id, status: status} = row, now \\ nil)
       when is_binary(id) and is_binary(status) do
+    words = words_of(row)
     placed = placed(row)
     outcome = Map.get(row, :outcome) || "unknown"
     outcome_facts = Map.get(row, :outcome_facts) || %{}
-    code = reason_code(Map.get(row, :failure_reason))
-    stopped = stop_sentences(Map.get(row, :failure_reason))
+    failure_reason = Map.get(row, :failure_reason)
+    code = reason_code(failure_reason)
+    stopped = stop_sentences(failure_reason, words)
 
     %{
       id: id,
@@ -333,11 +357,11 @@ defmodule FermixCore.PhoneCalls.Report do
       contact_name: mandate(row, "contact_name"),
       destination: mandate(row, "destination"),
       destination_kind: mandate(row, "destination_kind"),
-      headline: headline(row, placed),
+      headline: headline(row, placed, words),
       label: label(row, outcome, placed, code, outcome_facts),
       outcome: outcome,
-      outcome_sentence: outcome_sentence(outcome, placed, unreached?(code, outcome_facts)),
-      outcome_reason: outcome_reason(outcome_facts, stopped),
+      outcome_sentence: outcome_sentence(outcome, placed, reach(code, outcome_facts)),
+      outcome_reason: outcome_reason(outcome_facts, stopped, reason_codes(failure_reason)),
       facts: facts(outcome_facts),
       confirmed_how: confirmed_how(outcome_facts),
       not_checked: not_checked(outcome_facts),
@@ -346,11 +370,12 @@ defmodule FermixCore.PhoneCalls.Report do
       excerpts: excerpts(Map.get(row, :evidence)),
       unread?: unread?(Map.get(outcome_facts, "reason")),
       still_uncertain: line(Map.get(row, :outcome_uncertainty), Limits.max_record_text_bytes()),
-      slot: slot_sentence(row, now),
-      usage: usage(row, placed),
-      failure_reason: Map.get(row, :failure_reason),
+      slot: slot_sentence(row, now, words),
+      usage: usage(row, placed, words),
+      failure_reason: failure_reason,
       why_stopped: said(stopped),
       provider_words: line(Map.get(row, :vendor_message), Limits.max_report_vendor_bytes()),
+      provider_lead: said_by(words, code),
       end_request_words: line(Map.get(row, :cleanup_error), Limits.max_report_vendor_bytes()),
       report: Map.get(row, :report_status),
       created_at: Map.get(row, :created_at),
@@ -413,55 +438,66 @@ defmodule FermixCore.PhoneCalls.Report do
 
   def reason_code(_none), do: nil
 
-  @doc "Every failure word `reason_sentence/1` has its own sentence for."
+  @doc """
+  Every failure word `reason_sentence/2` has its own sentence for, on some
+  certified profile.
+  """
   @spec reasons() :: [String.t(), ...]
-  def reasons, do: Map.keys(@reasons) ++ Enum.map(Readiness.reasons(), &Atom.to_string/1)
+  def reasons do
+    engine_words = Enum.flat_map(CarrierProfile.all(), &Map.keys(words(&1).reasons))
+
+    Enum.uniq(
+      Map.keys(@reasons) ++ engine_words ++ Enum.map(Readiness.reasons(), &Atom.to_string/1)
+    )
+  end
 
   @doc """
-  Why a call stopped: one sentence for each part of `reason`, in its order
-  and none twice (the cause, then what the end added to it: the engine
-  stopping, a request to end the call that failed). A word with no sentence
-  of its own is said truthfully and claims nothing about it. `nil` for no
-  reason.
+  Why a call of `profile` stopped: one sentence for each part of `reason`, in
+  its order and none twice (the cause, then what the end added to it: the
+  engine stopping, a request to end the call that failed). A word with no
+  sentence of its own on that profile is said truthfully and claims nothing
+  about it. `nil` for no reason.
   """
-  @spec reason_sentence(String.t() | nil) :: String.t() | nil
-  def reason_sentence(reason), do: reason |> stop_sentences() |> said()
+  @spec reason_sentence(CarrierProfile.t(), String.t() | nil) :: String.t() | nil
+  def reason_sentence(%CarrierProfile{} = profile, reason),
+    do: reason |> stop_sentences(words(profile)) |> said()
 
-  @doc "Every sentence the view can say, for the copy gate."
+  @doc """
+  The bound past which an unresolved call of `subject` (a row, or a
+  profile) frees the call slot, as its sentences name it: on GPT-Live
+  "OpenAI's own limit on a call". For a sentence that restates the slot's
+  ways out.
+  """
+  @spec slot_limit(CarrierProfile.t() | map()) :: String.t()
+  def slot_limit(%CarrierProfile{} = profile), do: words(profile).limit
+  def slot_limit(%{} = row), do: row |> profile() |> slot_limit()
+
+  @doc "Every sentence the view can say, on every certified profile, for the copy gate."
   @spec sentences() :: [String.t(), ...]
   def sentences do
     Map.values(@outcome_sentences) ++
       Map.values(@progress) ++
       Map.values(@reasons) ++
+      Enum.flat_map(CarrierProfile.all(), &engine_sentences/1) ++
       [
         @stopping,
         @ended,
         @failed,
         @not_dialed,
-        @placement_unknown,
-        @termination_unconfirmed,
-        @termination_unasked,
         @unreached,
+        @uncarried,
         @owner_released,
         @stop_cancelled,
-        @stop_asked,
-        @stop_in_flight,
         @stop_before_dial,
         @stop_told,
         @stop_ended,
-        @stop_placement_unknown,
-        @stop_termination_unconfirmed,
         @not_checked_other,
-        @expired,
-        slot_held_sentence(),
         @carrier_placed,
         @carrier_unknown,
         @voice_pending,
-        @voice_unknown,
         @voice_placement_unknown,
         @unknown_reason,
         @end_request_failed,
-        "Voice time: #{span(154)}, confirmed by OpenAI.",
         "Voice time so far: at least #{span(41)}.",
         "Voice time: at least #{span(41)}. The final figure never arrived.",
         backend_sentence(0, nil, 0),
@@ -482,6 +518,7 @@ defmodule FermixCore.PhoneCalls.Report do
         "Placement unknown",
         "Not dialed",
         "Nobody answered",
+        "Audio not carried",
         "Voicemail",
         "Result not read",
         "Termination unconfirmed",
@@ -490,8 +527,152 @@ defmodule FermixCore.PhoneCalls.Report do
       ]
   end
 
-  # A call is placed once OpenAI took the create; never placed when nothing
-  # was sent or OpenAI refused it, and unknown when OpenAI never said.
+  # Every sentence of one profile's words, each slot and voice time as the
+  # view says it.
+  defp engine_sentences(profile) do
+    words = words(profile)
+
+    Map.values(words.reasons) ++
+      [
+        placement_unknown_sentence(words),
+        words.termination_unconfirmed,
+        words.termination_unasked,
+        expired_sentence(words),
+        slot_held_sentence(words),
+        stop_asked_sentence(words),
+        stop_in_flight_sentence(words),
+        stop_placement_unknown_sentence(words),
+        stop_termination_unconfirmed_sentence(words),
+        voice_time_sentence(words, 154),
+        words.voice_unknown
+      ]
+  end
+
+  # --- the engine's words -----------------------------------------------------------
+
+  # The row's own profile: every ledger row names one, and one this engine
+  # does not certify cannot be said truthfully.
+  defp profile(%{carrier_profile: id}) when is_binary(id), do: CarrierProfile.fetch!(id)
+
+  defp profile(%{id: id}),
+    do: raise(ArgumentError, "phone call #{id} names no carrier profile, so it cannot be said")
+
+  defp words_of(row), do: row |> profile() |> words()
+
+  # The words whose facts are the profile's, each sentence defined once: who
+  # is the telephone on the call, the vendor's name, and the slot's own hold.
+  # The words a profile has no sentence for here are ones its engine never
+  # writes (on Grok, OpenAI's closes for content, for a lost connection or
+  # for no reason), said by `@unknown_reason`, which claims nothing.
+  defp words(%CarrierProfile{telephone: :vendor, vendor_name: vendor} = profile) do
+    unanswered = "#{vendor} never said"
+
+    %{
+      lifetime: lifetime(profile),
+      limit: "#{vendor}'s own limit on a call",
+      unanswered: unanswered,
+      termination_unconfirmed:
+        "Fermix asked #{vendor} to end the call, and its termination is unconfirmed.",
+      termination_unasked:
+        "Fermix lost hold of the call before it asked #{vendor} to end it, and its " <>
+          "termination is unconfirmed.",
+      stop_asked: "Fermix asked #{vendor} to end the call.",
+      stop_in_flight:
+        "The call is still being placed, so Fermix ends it as soon as #{vendor} answers the dial.",
+      voice_timed: "confirmed by #{vendor}",
+      voice_unknown: "Voice time is unknown: the final figure never arrived.",
+      said_by: {"#{vendor} said", %{}},
+      reasons: %{
+        "call_failed" => "#{vendor} reported that the call failed.",
+        "provider_session_expired" => "#{vendor} ended the call at its own limit on a call.",
+        "provider_connection_lost" => "#{vendor} lost its connection to the call.",
+        "provider_closed_for_content" => "#{vendor} ended the call because of what was said.",
+        "provider_closed" => "#{vendor} ended the call.",
+        "attach_failed" => "Fermix could not connect to the call after #{vendor} placed it.",
+        "attach_timeout" =>
+          "Fermix could not connect to the call in time after #{vendor} placed it.",
+        "create_rejected" => "#{vendor} refused to place the call.",
+        "create_not_sent" => "Fermix could not send the call to #{vendor}.",
+        "create_unknown" => "#{vendor} never said whether it placed the call."
+      }
+    }
+  end
+
+  # Fermix is the telephone: the vendor only opens the voice, before the
+  # dial, so its refusal dials nothing, and the carrier answers the rest.
+  # The words kept from outside are the carrier's when it refused the call
+  # (`call_failed`, its status and reason phrase) and the vendor's otherwise:
+  # a failure Fermix found itself, and a key it could not send, keep none
+  # (`Grok.Carrier`).
+  defp words(%CarrierProfile{telephone: :fermix, vendor_name: vendor} = profile) do
+    unanswered = "#{@carrier} never answered Fermix's call request"
+
+    %{
+      lifetime: lifetime(profile),
+      limit: "#{@carrier}'s own limit on a call with no sound",
+      unanswered: unanswered,
+      termination_unconfirmed:
+        "Fermix hung up the call, and #{@carrier} never acknowledged it, so its termination " <>
+          "is unconfirmed.",
+      termination_unasked:
+        "Fermix lost hold of the call before it hung up, and its termination is unconfirmed.",
+      stop_asked: "Fermix is hanging up the call.",
+      stop_in_flight:
+        "The call is still being placed, so Fermix hangs up as soon as #{@carrier} answers " <>
+          "the call request.",
+      voice_timed: "timed by Fermix",
+      voice_unknown: "Voice time is unknown: the call's end was never confirmed.",
+      said_by: {"#{vendor} said", %{"call_failed" => "#{@carrier} said"}},
+      reasons: %{
+        "call_failed" => "#{@carrier} did not connect the call.",
+        "provider_session_expired" =>
+          "The phone helper ended the call at its own limit on a call.",
+        "attach_failed" => "Fermix could not connect to the call after placing it.",
+        "attach_timeout" => "Fermix could not connect to the call in time after placing it.",
+        "create_rejected" =>
+          "#{vendor} refused to start the call's voice, so nothing was dialed.",
+        "create_not_sent" => "Fermix could not start the call, so nothing was dialed.",
+        "create_unknown" => "#{unanswered}."
+      }
+    }
+  end
+
+  defp said_by(%{said_by: {lead, by_code}}, code), do: Map.get(by_code, code, lead)
+
+  defp expired_sentence(words), do: "#{words.limit} has passed, so its call slot is free."
+
+  defp slot_held_sentence(words) do
+    "Fermix holds the call slot until the call is confirmed ended from the Telnyx portal, " <>
+      "or until #{words.limit} passes, #{words.lifetime} after the dial."
+  end
+
+  defp slot_ways_out(words) do
+    " It holds the call slot until it is confirmed ended, in the recovery view or with the " <>
+      "settings command, or until #{words.limit} passes."
+  end
+
+  defp stop_asked_sentence(words), do: words.stop_asked <> @stop_follows <> @stop_undoes
+  defp stop_in_flight_sentence(words), do: words.stop_in_flight <> @stop_follows
+
+  defp placement_unknown_sentence(words) do
+    "Whether the call was placed is unknown, because #{words.unanswered}. Fermix never " <>
+      "dials it again."
+  end
+
+  defp stop_placement_unknown_sentence(words) do
+    "Fermix already stopped its part of that call, and whether it was placed is unknown, " <>
+      "because #{words.unanswered}." <> slot_ways_out(words)
+  end
+
+  defp stop_termination_unconfirmed_sentence(words),
+    do: @stop_unconfirmed <> slot_ways_out(words)
+
+  defp voice_time_sentence(words, seconds),
+    do: "Voice time: #{span(seconds)}, #{words.voice_timed}."
+
+  # A call is placed once whoever answers the dial took it; never placed when
+  # nothing went out or it was refused before it was placed, and unknown when
+  # the dial's answer never came.
   defp placed(%{status: "dispatch_unknown"}), do: :unknown
   defp placed(%{status: "admitted"}), do: :no
 
@@ -524,6 +705,10 @@ defmodule FermixCore.PhoneCalls.Report do
 
   defp unknown_label("dispatch_unknown", _placed, _code, _reason), do: "Placement unknown"
   defp unknown_label(_status, :no, _code, _reason), do: "Not dialed"
+
+  defp unknown_label(_status, _placed, code, _reason) when code in @answered_uncarried,
+    do: "Audio not carried"
+
   defp unknown_label(_status, _placed, "no_answer", _reason), do: "Nobody answered"
   defp unknown_label(_status, _placed, _code, "not_answered"), do: "Nobody answered"
   defp unknown_label(_status, _placed, _code, "voicemail"), do: "Voicemail"
@@ -538,66 +723,64 @@ defmodule FermixCore.PhoneCalls.Report do
   defp unknown_label("failed", _placed, _code, _reason), do: "Failed"
   defp unknown_label(_status, _placed, _code, _reason), do: "Outcome unknown"
 
-  defp headline(%{status: "dispatch_unknown"}, _placed), do: @placement_unknown
+  defp headline(%{status: "dispatch_unknown"}, _placed, words),
+    do: placement_unknown_sentence(words)
 
-  defp headline(%{status: "closure_unconfirmed"} = row, _placed) do
+  defp headline(%{status: "closure_unconfirmed"} = row, _placed, words) do
     if (Map.get(row, :cleanup_attempts) || 0) > 0,
-      do: @termination_unconfirmed,
-      else: @termination_unasked
+      do: words.termination_unconfirmed,
+      else: words.termination_unasked
   end
 
-  defp headline(%{status: "ended"}, _placed), do: @ended
-  defp headline(%{status: "failed"}, :no), do: @not_dialed
-  defp headline(%{status: "failed"}, _placed), do: @failed
+  defp headline(%{status: "ended"}, _placed, _words), do: @ended
+  defp headline(%{status: "failed"}, :no, _words), do: @not_dialed
+  defp headline(%{status: "failed"}, _placed, _words), do: @failed
 
-  defp headline(row, _placed) do
+  defp headline(row, _placed, _words) do
     if Map.get(row, :cancel_requested_at),
       do: @stopping,
       else: Map.fetch!(@progress, row.status)
   end
 
   # Only an uncertain call holds the slot past its end, and how that hold ends
-  # is said.
-  defp slot_sentence(%{status: status} = row, now) do
+  # is said, by the row's own bound.
+  defp slot_sentence(%{status: status} = row, now, words) do
     cond do
       status not in PhoneCallsSql.uncertain_statuses() -> nil
       Map.get(row, :slot_release_reason) == "owner_confirmed" -> @owner_released
       not is_nil(Map.get(row, :slot_released_at)) -> nil
-      expired?(row, now) -> @expired
-      true -> slot_held_sentence()
+      expired?(row, now) -> expired_sentence(words)
+      true -> slot_held_sentence(words)
     end
   end
 
   defp expired?(_row, nil), do: false
   defp expired?(row, now), do: not Ledger.holds_slot?(row, now)
 
-  defp slot_held_sentence do
-    "Fermix holds the call slot until the call is confirmed ended from the Telnyx portal, " <>
-      "or until OpenAI's own limit on a call passes, #{lifetime()} after the dial."
+  # The profile's own slot hold (`Limits.slot_hold_ms/1`), in whole minutes
+  # rounded up, so the sentence never names a moment before the slot frees.
+  defp lifetime(profile) do
+    minutes = div(Limits.slot_hold_ms(profile) + 59_999, 60_000)
+    duration(div(minutes, 60), rem(minutes, 60))
   end
 
-  # The slot's own hold (`Limits.slot_hold_ms/1`), in whole minutes rounded
-  # up, so the sentence never names a moment before the slot frees. These
-  # words name OpenAI's limit, so the hold is the GPT-Live profile's, the
-  # default one.
-  defp lifetime do
-    minutes = div(Limits.slot_hold_ms(CarrierProfile.default()) + 59_999, 60_000)
-    "#{count(div(minutes, 60), "hour")} and #{count(rem(minutes, 60), "minute")}"
-  end
+  defp duration(0, minutes), do: count(minutes, "minute")
+  defp duration(hours, 0), do: count(hours, "hour")
+  defp duration(hours, minutes), do: "#{count(hours, "hour")} and #{count(minutes, "minute")}"
 
   # --- usage ------------------------------------------------------------------------
 
-  defp usage(_row, :no) do
+  defp usage(_row, :no, _words) do
     %{voice: nil, carrier: nil, backend: nil, seconds: nil, state: nil, turns: 0, tokens: nil}
   end
 
-  defp usage(row, placed) do
+  defp usage(row, placed, words) do
     turns = Map.get(row, :core_turns) || 0
     backend = Map.get(row, :backend_usage) || %{}
     tokens = whole(Map.get(backend, "total_tokens"))
 
     %{
-      voice: voice_sentence(row, placed),
+      voice: voice_sentence(row, placed, words),
       carrier: if(placed == :yes, do: @carrier_placed, else: @carrier_unknown),
       backend: backend_sentence(turns, tokens, whole(Map.get(backend, "turns_unmeasured")) || 0),
       seconds: Map.get(row, :voice_seconds),
@@ -607,14 +790,14 @@ defmodule FermixCore.PhoneCalls.Report do
     }
   end
 
-  defp voice_sentence(_row, :unknown), do: @voice_placement_unknown
+  defp voice_sentence(_row, :unknown, _words), do: @voice_placement_unknown
 
-  defp voice_sentence(row, :yes) do
+  defp voice_sentence(row, :yes, words) do
     seconds = Map.get(row, :voice_seconds)
 
     case {Map.get(row, :usage_state), seconds} do
       {"voice_duration_confirmed", s} when is_integer(s) ->
-        "Voice time: #{span(s)}, confirmed by OpenAI."
+        voice_time_sentence(words, s)
 
       {"provisional", s} when is_integer(s) ->
         "Voice time so far: at least #{span(s)}."
@@ -626,7 +809,7 @@ defmodule FermixCore.PhoneCalls.Report do
         "Voice time: at least #{span(s)}. The final figure never arrived."
 
       {_incomplete, _none} ->
-        @voice_unknown
+        words.voice_unknown
     end
   end
 
@@ -652,27 +835,27 @@ defmodule FermixCore.PhoneCalls.Report do
   # --- why it stopped -------------------------------------------------------------
 
   # One sentence for each part of a reason, none of them twice.
-  defp stop_sentences(reason) when is_binary(reason) do
+  defp stop_sentences(reason, words) when is_binary(reason) do
     reason
     |> String.split(";")
     |> Enum.map(&String.trim/1)
     |> Enum.reject(&(&1 == ""))
-    |> Enum.map(&part_sentence/1)
+    |> Enum.map(&part_sentence(&1, words))
     |> Enum.uniq()
   end
 
-  defp stop_sentences(_none), do: []
+  defp stop_sentences(_none, _words), do: []
 
   defp said([]), do: nil
   defp said(sentences), do: Enum.join(sentences, " ")
 
-  defp part_sentence("hangup" <> _detail), do: @end_request_failed
+  defp part_sentence("hangup" <> _detail, _words), do: @end_request_failed
 
-  defp part_sentence(part) do
+  defp part_sentence(part, words) do
     code = reason_code(part)
 
     case readiness_reason(code) do
-      nil -> Map.get(@reasons, code, @unknown_reason)
+      nil -> Map.get(words.reasons, code) || Map.get(@reasons, code, @unknown_reason)
       reason -> Readiness.sentence(reason)
     end
   end
@@ -750,16 +933,25 @@ defmodule FermixCore.PhoneCalls.Report do
 
   defp matched(facts), do: Map.get(@matched, Map.get(facts, "matched"))
 
-  # Why the outcome is what it is, unless one of the sentences of why the
-  # call stopped already says it.
-  defp outcome_reason(facts, stopped) do
+  # Why the outcome is what it is, unless why the call stopped already says
+  # it: one of its sentences is the same one, or one of its words says it
+  # more exactly.
+  defp outcome_reason(facts, stopped, stop_codes) do
     case Map.get(facts, "reason") do
-      nil -> nil
-      code -> @outcome_reasons |> Map.get(code, @outcome_reason_other) |> unless_in(stopped)
+      nil ->
+        nil
+
+      code ->
+        @outcome_reasons
+        |> Map.get(code, @outcome_reason_other)
+        |> unless_said(code, stopped, stop_codes)
     end
   end
 
-  defp unless_in(sentence, sentences), do: if(sentence in sentences, do: nil, else: sentence)
+  defp unless_said(sentence, code, stopped, stop_codes) do
+    exact = Map.get(@said_more_exactly, code, [])
+    if sentence in stopped or Enum.any?(exact, &(&1 in stop_codes)), do: nil, else: sentence
+  end
 
   # A result never read, by the worker or by a reader that failed
   # (`Outcome.unread_reasons/0`, the one list): its evidence is the call's
@@ -769,9 +961,16 @@ defmodule FermixCore.PhoneCalls.Report do
 
   defp unread?(_none), do: false
 
-  # Nobody was on the line: no answer, or a voicemail.
-  defp unreached?(failure_code, facts),
-    do: failure_code == "no_answer" or Map.get(facts, "reason") in ["not_answered", "voicemail"]
+  # Who the call reached, by why it stopped first: answered and its audio
+  # never carried; nobody on the line (no answer, or a voicemail); or
+  # someone.
+  defp reach(failure_code, _facts) when failure_code in @answered_uncarried, do: :uncarried
+
+  defp reach(failure_code, facts) do
+    if failure_code == "no_answer" or Map.get(facts, "reason") in ["not_answered", "voicemail"],
+      do: :unreached,
+      else: :reached
+  end
 
   defp not_checked(facts),
     do:
@@ -780,12 +979,13 @@ defmodule FermixCore.PhoneCalls.Report do
       |> Enum.map(&Map.get(@not_checked, &1, @not_checked_other))
       |> Enum.uniq()
 
-  # A call never placed has no outcome to tell; one that reached nobody agreed
-  # nothing.
-  defp outcome_sentence(_outcome, :no, _unreached?), do: nil
-  defp outcome_sentence("unknown", _placed, true), do: @unreached
+  # A call never placed has no outcome to tell; one that reached nobody, or
+  # whose audio was never carried, agreed nothing.
+  defp outcome_sentence(_outcome, :no, _reach), do: nil
+  defp outcome_sentence("unknown", _placed, :unreached), do: @unreached
+  defp outcome_sentence("unknown", _placed, :uncarried), do: @uncarried
 
-  defp outcome_sentence(outcome, _placed, _unreached?),
+  defp outcome_sentence(outcome, _placed, _reach),
     do: Map.get(@outcome_sentences, outcome, @outcome_sentences["unknown"])
 
   # What was said, each excerpt one bounded line, a piece of another excerpt
@@ -882,7 +1082,7 @@ defmodule FermixCore.PhoneCalls.Report do
       v.slot,
       usage_lines(v),
       v.why_stopped && "Why it stopped: " <> v.why_stopped,
-      v.provider_words && ~s(OpenAI said: "#{v.provider_words}"),
+      v.provider_words && ~s(#{v.provider_lead}: "#{v.provider_words}"),
       v.end_request_words && ~s(The request to end the call answered: "#{v.end_request_words}")
     ]
     |> lines()
@@ -952,8 +1152,8 @@ defmodule FermixCore.PhoneCalls.Report do
 
   @doc """
   The report a model reads, for a terminal `row`: the same facts as `text/1`,
-  with the recipient's words, what was taken from them and OpenAI's words each
-  inside an untrusted-content frame. Pure.
+  with the recipient's words, what was taken from them and the vendor's or
+  the carrier's words each inside an untrusted-content frame. Pure.
   """
   @spec notice(map()) :: String.t()
   def notice(%{id: id} = row) when is_binary(id) do
@@ -985,7 +1185,7 @@ defmodule FermixCore.PhoneCalls.Report do
 
   defp provider_frame(v) do
     lines =
-      if(v.provider_words, do: ["OpenAI said: " <> v.provider_words], else: []) ++
+      if(v.provider_words, do: [v.provider_lead <> ": " <> v.provider_words], else: []) ++
         if(v.end_request_words,
           do: ["The request to end the call answered: " <> v.end_request_words],
           else: []
@@ -1041,32 +1241,46 @@ defmodule FermixCore.PhoneCalls.Report do
   answering `:cancelled` or `:stopping`), from the call's row as it reads
   after the stop, or `nil` when it could not be read: a call not yet placed
   was told to stop before it is, one whose dial is in flight is ended as
-  soon as OpenAI answers it, and one OpenAI placed was asked to end.
+  soon as whoever answers the dial answers it, and one placed is being
+  ended (on GPT-Live, OpenAI was asked to end it; on Grok, Fermix hangs up).
   """
   @spec stop_sentence(:cancelled | :stopping, map() | nil) :: String.t()
   def stop_sentence(:cancelled, _row), do: @stop_cancelled
 
-  def stop_sentence(:stopping, %{provider_session_id: session}) when is_binary(session),
-    do: @stop_asked
+  def stop_sentence(:stopping, %{provider_session_id: session} = row) when is_binary(session),
+    do: row |> words_of() |> stop_asked_sentence()
 
   def stop_sentence(:stopping, %{status: "admitted"}), do: @stop_before_dial
-  def stop_sentence(:stopping, %{status: status}) when is_binary(status), do: @stop_in_flight
+
+  def stop_sentence(:stopping, %{status: status} = row) when is_binary(status),
+    do: row |> words_of() |> stop_in_flight_sentence()
+
   def stop_sentence(:stopping, nil), do: @stop_told
 
   @doc """
   Why `row` cannot be stopped at `now`, or `nil` when it can (it is not yet
   over). A call whose end is unresolved and that still holds the call slot
   says so, and says the two ways out: its end confirmed (the recovery view,
-  or the settings command), or OpenAI's own limit passing.
+  or the settings command), or its own profile's bound passing
+  (`slot_limit/1`).
   """
   @spec stop_refusal(map(), DateTime.t()) :: String.t() | nil
   def stop_refusal(%{status: status} = row, %DateTime{} = now) when is_binary(status) do
     cond do
-      not Ledger.terminal?(status) -> nil
-      not Ledger.holds_slot?(row, now) -> @stop_ended
-      status == "dispatch_unknown" -> @stop_placement_unknown
-      status == "closure_unconfirmed" -> @stop_termination_unconfirmed
-      true -> @stop_ended
+      not Ledger.terminal?(status) ->
+        nil
+
+      not Ledger.holds_slot?(row, now) ->
+        @stop_ended
+
+      status == "dispatch_unknown" ->
+        row |> words_of() |> stop_placement_unknown_sentence()
+
+      status == "closure_unconfirmed" ->
+        row |> words_of() |> stop_termination_unconfirmed_sentence()
+
+      true ->
+        @stop_ended
     end
   end
 

@@ -10,10 +10,17 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
   setting: the voice engine and the model, the transport the call's worker
   reaches it through (`PhoneCalls.CallTransport`), the engine's and its
   vendor's names, the provider whose API key the call authenticates with, the
-  prompt policy its telephone instructions follow (`PhoneCalls.Prompt`), and
-  the provider's own limits on a call's life, the only bound on a call once
-  Fermix is gone, which the slot an unresolved call holds is built on
-  (`PhoneCalls.Limits.slot_hold_ms/1`).
+  prompt policy its telephone instructions follow (`PhoneCalls.Prompt`), who
+  is the telephone on the call (`telephone`: `:vendor`, the voice's vendor,
+  which places the call through the connection, holds it and ends it when
+  asked, or `:fermix`, Fermix itself through its phone helper, the carrier
+  answering it directly), and the provider's own limits on a call's life, the
+  only bound on a call once Fermix is gone, which the slot an unresolved call
+  holds is built on (`PhoneCalls.Limits.slot_hold_ms/1`). How a call is said
+  follows from these facts (`PhoneCalls.Report`).
+
+  Each certified profile is one voice engine's, so the section's `engine`
+  setting chooses it (`for_engine/1`, through `PhoneCalls.Config.profile/1`).
 
   The model is pinned, not followed: a call runs on the model its profile was
   certified with, so a newer model reaches phone calls only through a change
@@ -33,8 +40,7 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
   minutes for one still ringing are the SIP standard's bound on a proxy's
   unanswered request, and the 10 minutes for a connected call a guess: both
   are unmeasured placeholders, to be set from a real call's measurements.
-  Nothing selects this profile yet (`PhoneCalls.Config.profile/1` answers
-  the default).
+  A section whose `engine` is `xai_realtime` runs on it.
 
   The connection's credential is the owner's, typed once and shared by every
   profile, so its rule (`check_credential/2`) lives here: what the settings
@@ -59,10 +65,14 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
     :vendor_name,
     :api_key_provider,
     :prompt_policy,
+    :telephone,
     :provider_ringing_limit_ms,
     :provider_connected_limit_ms
   ]
   defstruct @enforce_keys
+
+  @typedoc "Who is the telephone on a call: the voice's vendor, or Fermix itself."
+  @type telephone :: :vendor | :fermix
 
   @type t :: %__MODULE__{
           id: String.t(),
@@ -73,6 +83,7 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
           vendor_name: String.t(),
           api_key_provider: atom(),
           prompt_policy: String.t(),
+          telephone: telephone(),
           provider_ringing_limit_ms: pos_integer(),
           provider_connected_limit_ms: pos_integer()
         }
@@ -90,6 +101,7 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
       vendor_name: "OpenAI",
       api_key_provider: :openai,
       prompt_policy: "gpt-live.1",
+      telephone: :vendor,
       provider_ringing_limit_ms: 3 * @minute,
       provider_connected_limit_ms: 2 * @hour
     },
@@ -102,6 +114,7 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
       vendor_name: "SpaceXAI",
       api_key_provider: :xai,
       prompt_policy: "grok.1",
+      telephone: :fermix,
       # Unmeasured placeholders (the module doc): set them from a real call.
       provider_ringing_limit_ms: 3 * @minute,
       provider_connected_limit_ms: 10 * @minute
@@ -112,6 +125,13 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
       model not in RealtimeConfig.valid_models(engine) do
     raise CompileError,
       description: "CarrierProfile #{id}: #{model} is not a model the #{engine} engine ships"
+  end
+
+  # The section chooses a profile by its engine, so no engine is certified twice.
+  @engines Enum.map(@profiles, & &1.voice_engine)
+  if @engines != Enum.uniq(@engines) do
+    raise CompileError,
+      description: "CarrierProfile: an engine is certified twice: #{inspect(@engines)}"
   end
 
   # Telnyx's SIP signalling over TLS: it signs TLS for `sip.telnyx.com`, on
@@ -146,9 +166,25 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
     end
   end
 
-  @doc "The profile a phone-call section that names none runs on."
+  @doc "The profile a phone-call section that names no engine runs on."
   @spec default() :: t()
   def default, do: hd(all())
+
+  @doc "The voice engines a phone-call section may choose, the default's first."
+  @spec engines() :: [String.t(), ...]
+  def engines, do: @engines
+
+  @doc """
+  The certified profile of the voice engine `engine` (a `Realtime.Config`
+  engine), or `:error` for an engine no profile is certified for.
+  """
+  @spec for_engine(term()) :: {:ok, t()} | :error
+  def for_engine(engine) do
+    case Enum.find(all(), &(&1.voice_engine == engine)) do
+      %__MODULE__{} = profile -> {:ok, profile}
+      nil -> :error
+    end
+  end
 
   @doc """
   Where the certified carrier takes a call request: Telnyx's SIP signalling,

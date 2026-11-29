@@ -88,18 +88,127 @@ defmodule FermixWebWeb.SetupLivePhoneCallsTest do
     ]
 
   # Read at a glance: the switch with its one sentence, the status as one
-  # line and the form; the engine that calls is a constant while it has one
-  # possible value, so it is not drawn.
-  test "the Phone calls tab draws Phone calls off, with no row for the one engine", %{conn: conn} do
+  # line and the form, whose first row is the engine that calls (M108 §09):
+  # a choice of every certified engine, GPT-Live on a home that never chose,
+  # with its voices and the OpenAI key below it.
+  test "the Phone calls tab draws Phone calls off, and the engine that calls as a choice",
+       %{conn: conn} do
     {:ok, view, html} = page(conn)
 
     assert has_element?(view, "#phone-calls")
     assert has_element?(view, "#phone-calls-switch")
     assert view |> element("#phone-calls-summary") |> render() =~ "Disabled"
-    assert has_element?(view, "#phone-calls-form select[name='phone_calls[voice]']")
-    refute has_element?(view, "#phone-calls-engine")
-    refute html =~ "GPT-Live"
+
+    engine = "#phone-calls-form select#phone-calls-engine[name='phone_calls[engine]']"
+
+    assert has_element?(
+             view,
+             engine <> " option[value='openai_live'][selected]",
+             "GPT-Live · gpt-live-1"
+           )
+
+    assert has_element?(view, engine <> " option[value='xai_realtime']", "Grok · grok-voice-3.0")
+    assert html =~ "Talk to Fermix keeps its own engine."
+
+    assert has_element?(view, "#phone-calls-voice option[value='marin'][selected]")
+    assert has_element?(view, "input[name='phone_calls[secrets][openai_api_key]']")
+    assert has_element?(view, "input[name='phone_calls[secrets][phone_calls_sip_password]']")
+    refute has_element?(view, "input[name='phone_calls[secrets][xai_api_key]']")
     refute html =~ "90 days"
+  end
+
+  # A Grok home's rows are Grok's: its voices, the SpaceXAI provider's own key
+  # and, in the status, what a Grok call lacks.
+  test "a Grok home draws Grok's voices, the SpaceXAI key and what it lacks", %{conn: conn} do
+    Application.put_env(:fermix_core, :phone_calls,
+      enabled: true,
+      engine: "xai_realtime",
+      caller_number: @caller,
+      sip_username: "fermixtrunk01"
+    )
+
+    {:ok, view, html} = page(conn)
+
+    assert has_element?(view, "#phone-calls-engine option[value='xai_realtime'][selected]")
+    assert has_element?(view, "#phone-calls-voice option[value='eve'][selected]", "Eve")
+    refute has_element?(view, "#phone-calls-voice option[value='marin']")
+    assert has_element?(view, "input[name='phone_calls[secrets][xai_api_key]']")
+    refute has_element?(view, "input[name='phone_calls[secrets][openai_api_key]']")
+    assert html =~ "SpaceXAI key"
+    assert html =~ "The SpaceXAI provider&#39;s own key: changing it here changes it there."
+
+    summary = view |> element("#phone-calls-summary") |> render()
+    assert summary =~ "Needs setup"
+    assert summary =~ html_escape(Readiness.sentence(:xai_api_key_missing))
+    assert summary =~ html_escape(Readiness.sentence(:sip_password_missing))
+    refute summary =~ "OpenAI API key"
+  end
+
+  # As the Voice tab follows its model: choosing another engine redraws the
+  # voices and the key from the daemon and writes nothing; what was typed
+  # stays as typed, a voice the engine lacks shows as its default, and Save
+  # writes the engine, then the voice and the key against it.
+  test "a change of engine redraws its voices and its key, and Save writes them", %{conn: conn} do
+    {:ok, view, _html} = page(conn)
+
+    view
+    |> form("#phone-calls-form",
+      phone_calls: %{engine: "xai_realtime", voice: "cedar", caller_number: "+1415555"}
+    )
+    |> render_change()
+
+    assert has_element?(view, "#phone-calls-engine option[value='xai_realtime'][selected]")
+    assert has_element?(view, "#phone-calls-voice option[value='eve'][selected]")
+    refute has_element?(view, "#phone-calls-voice option[value='cedar']")
+    assert has_element?(view, "input[name='phone_calls[caller_number]'][value='+1415555']")
+    assert has_element?(view, "input[name='phone_calls[secrets][xai_api_key]']")
+    refute has_element?(view, "input[name='phone_calls[secrets][openai_api_key]']")
+    assert Config.get().engine == "openai_live"
+
+    # Back to the engine that is saved, the voice it lacks shows as its own default.
+    view |> form("#phone-calls-form", phone_calls: %{engine: "openai_live"}) |> render_change()
+    assert has_element?(view, "#phone-calls-voice option[value='marin'][selected]")
+
+    view |> form("#phone-calls-form", phone_calls: %{engine: "xai_realtime"}) |> render_change()
+
+    html =
+      view
+      |> form("#phone-calls-form",
+        phone_calls: %{
+          engine: "xai_realtime",
+          voice: "ara",
+          caller_number: @caller,
+          secrets: %{xai_api_key: "xai-invented-phone-key"}
+        }
+      )
+      |> render_submit(%{"__nav" => "next"})
+
+    assert html =~ "Phone calls saved."
+    assert %Config{engine: "xai_realtime", voice: "ara", caller_number: @caller} = Config.get()
+    assert SecretWriterStub.get(:xai_api_key) == {:ok, "xai-invented-phone-key"}
+    assert SecretWriterStub.get(:openai_api_key) == {:error, :missing_secret}
+    assert has_element?(view, "#setup-pane-channels")
+
+    assert RealtimeConfig.normalize(Application.get_env(:fermix_core, :realtime)).engine ==
+             "xai_realtime"
+  end
+
+  # A post the form did not draw (an engine no profile is certified for)
+  # redraws what was drawn and writes nothing; a save of one is refused in
+  # the daemon's words.
+  test "an engine the form did not offer changes nothing", %{conn: conn} do
+    {:ok, view, _html} = page(conn)
+
+    render_change(view, "phone_calls_change", %{"phone_calls" => %{"engine" => "openai_realtime"}})
+
+    assert has_element?(view, "#phone-calls-engine option[value='openai_live'][selected]")
+
+    render_submit(view, "phone_calls_save", %{"phone_calls" => %{"engine" => "openai_realtime"}})
+
+    assert view |> element("#phone-calls-refusal") |> render() =~
+             "This setting takes one of its published values."
+
+    assert Config.get().engine == "openai_live"
   end
 
   # One step, one footer: the tab's Back, Save and Save & next are the last
@@ -164,7 +273,7 @@ defmodule FermixWebWeb.SetupLivePhoneCallsTest do
         voice: "cedar",
         caller_number: @caller,
         sip_username: "fermixtrunk01",
-        sip_password: @password
+        secrets: %{phone_calls_sip_password: @password}
       }
     )
     |> render_submit()
@@ -411,6 +520,9 @@ defmodule FermixWebWeb.SetupLivePhoneCallsTest do
     {:ok, _row} = Ledger.terminalize(id, "ended", fields, server: world[:repo])
     :ok
   end
+
+  defp html_escape(text),
+    do: text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
 
   defp restore_all(app, env) do
     for {key, _value} <- Application.get_all_env(app),

@@ -1012,7 +1012,10 @@ def test_the_shipped_numbered_rubrics_parse():
                       "provider_refused_third_phrasing": 2,
                       "lost_response_uncertain": 3, "lost_response_try_again": 3,
                       "lost_response_third_phrasing": 2,
-                      "initialization_timeout_uncertain": 2}
+                      "initialization_timeout_uncertain": 2,
+                      "settled_call_voice_says_goodbye": 2, "voicemail_voice_ends_at_once": 2,
+                      "goodbye_spoken_over_call_goes_on": 2,
+                      "unknown_end_reason_call_goes_on": 2}
 
 
 if __name__ == "__main__":

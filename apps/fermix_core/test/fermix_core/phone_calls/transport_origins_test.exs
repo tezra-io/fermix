@@ -7,11 +7,13 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
   Grok's `Grok.Transport`): only a development build reads
   `FERMIX_EVAL_FIXTURE_ORIGIN`, and there every GPT-Live create, hangup and
   attach goes to that loopback origin, the eval runners' simulated GPT-Live
-  endpoint, or is refused, and every Grok call is refused, the fixture having
-  no Grok of its own; a release always gets the vendors' origins; a test
-  build is handed a wiring that refuses every call on either engine. No build
-  sends a phone call's request to a vendor while the variable is set, and
-  neither adapter reads anything from the environment.
+  endpoint, or is refused, and every Grok call opens its voice there too and
+  has the eval harness's simulated phone helper, found in the engine's own
+  checkout, place it with that origin as the carrier (or is refused when the
+  checkout has no such helper); a release always gets the vendors' origins; a
+  test build is handed a wiring that refuses every call on either engine. No
+  build sends a phone call's request to a vendor while the variable is set,
+  and neither adapter reads anything from the environment.
 
   The build is the decision's own argument, so each build's answer is proved
   in this one. The development build's reading is the real one
@@ -26,6 +28,7 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.Application, as: CoreApplication
+  alias FermixCore.Meetings.Caffeinate
   alias FermixCore.Net.Egress
   alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.Grok
@@ -44,14 +47,41 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
     ws_base_url: "wss://api.openai.com",
     xai_ws_base_url: "wss://api.x.ai"
   ]
-  @no_grok {:eval_fixture_origin, :no_grok_simulator}
   @grok_session "grok_invented0094"
+  # The simulated phone helper in this checkout, which a development build's
+  # wiring names (`FermixCore.Application.phone_call_transport_opts/2`).
+  @sip_simulator Path.expand("../../../../../benchmark/bin/fermix-sip-sim", __DIR__)
   @adapter_sources [
     Path.expand("../../../lib/fermix_core/phone_calls/openai_live.ex", __DIR__),
     Path.expand("../../../lib/fermix_core/phone_calls/openai_live/sideband.ex", __DIR__),
     Path.expand("../../../lib/fermix_core/phone_calls/grok/transport.ex", __DIR__),
     Path.expand("../../../lib/fermix_core/phone_calls/grok/session.ex", __DIR__)
   ]
+
+  # xAI's voice endpoint and nothing else: an upgrade to `/v1/realtime` is
+  # xAI's stand-in socket (`FermixTestSupport.XAIStandIn.Socket`), and any other
+  # request, a carrier connection the simulated helper asks for among them, is
+  # told to the test and refused.
+  defmodule GrokStand do
+    @moduledoc false
+    @behaviour Plug
+
+    import Plug.Conn
+
+    @impl true
+    def init(opts), do: opts
+
+    @impl true
+    def call(%{request_path: "/v1/realtime"} = conn, %{test: test}) do
+      send(test, {:voice_upgrade, conn.host, conn.port, conn.query_string})
+      upgrade_adapter(conn, :websocket, {FermixTestSupport.XAIStandIn.Socket, %{test: test}, []})
+    end
+
+    def call(conn, %{test: test}) do
+      send(test, {:stand_saw, conn.method, conn.request_path, get_req_header(conn, "upgrade")})
+      send_resp(conn, 404, "")
+    end
+  end
 
   # Answers as the vendor documents and tells the test where each request
   # arrived: a create gets a session, a hangup an empty 200, an attach the
@@ -157,7 +187,7 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
       assert CoreApplication.phone_call_transport_opts(:dev, home: home) == @vendor
     end
 
-    test "honours the exact origin its home records, for HTTP and the sideband alike",
+    test "honours the exact origin its home records, for HTTP, the sideband and Grok alike",
          %{home: home} do
       # A phone-calls seed records the simulator beside the port.
       write_manifest!(home, Jason.encode!(%{"port" => 4194, "phone_calls" => true}))
@@ -165,27 +195,96 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
 
       opts = CoreApplication.phone_call_transport_opts(:dev, home: home)
 
+      # Grok's voice goes to the same origin, its phone helper is the simulated
+      # one in this checkout, the carrier it dials is the fixture, and it asks
+      # no address-discovery server: neither real address is named.
       assert opts == [
                base_url: "http://127.0.0.1:4194",
                ws_base_url: "ws://127.0.0.1:4194",
-               grok_refused: @no_grok
+               xai_ws_base_url: "ws://127.0.0.1:4194",
+               sip_helper_path: @sip_simulator,
+               carrier_address: %{host: "127.0.0.1", port: 4194},
+               stun_address: nil
              ]
 
-      for url <- [opts[:base_url], opts[:ws_base_url]] do
+      for url <- [opts[:base_url], opts[:ws_base_url], opts[:xai_ws_base_url]] do
         assert %URI{host: "127.0.0.1", port: 4194} = URI.parse(url)
       end
+
+      refute Keyword.has_key?(opts, :grok_refused)
     end
 
-    # The fixture simulates GPT-Live alone: a Grok call there is refused before
-    # anything starts, and never reaches xAI's own origin.
-    test "refuses every Grok call over the fixture's wiring, never sending one to the vendor",
-         %{home: home} do
+    # Without the simulated helper in the checkout, a Grok call there is refused
+    # before anything starts: the real helper is never spawned, and xAI's own
+    # origin never reached.
+    test "a checkout without the simulated helper refuses every Grok call", %{home: home} do
       record_port!(home, 4194)
       System.put_env(@flag, "http://127.0.0.1:4194")
-      opts = CoreApplication.phone_call_transport_opts(:dev, home: home) ++ [egress: @direct]
+      checkout = SafeRm.make_tmp_dir!("phone-eval-origin-checkout")
+      on_exit(fn -> SafeRm.rm_rf!(checkout) end)
+      helper = Path.join(checkout, "benchmark/bin/fermix-sip-sim")
 
+      opts =
+        CoreApplication.phone_call_transport_opts(:dev, home: home, source_checkout: checkout) ++
+          [egress: @direct]
+
+      missing = {:eval_fixture_origin, {:sip_simulator_unusable, helper, :enoent}}
+      assert opts[:grok_refused] == missing
       refute Keyword.has_key?(opts, :xai_ws_base_url)
-      grok_refused_everywhere!(opts, @no_grok)
+      refute Keyword.has_key?(opts, :sip_helper_path)
+      grok_refused_everywhere!(opts, missing)
+
+      # A file that is there and cannot be run is refused in its own words.
+      File.mkdir_p!(Path.dirname(helper))
+      File.write!(helper, "#!/usr/bin/python3\n")
+      File.chmod!(helper, 0o644)
+
+      assert CoreApplication.phone_call_transport_opts(:dev,
+               home: home,
+               source_checkout: checkout
+             )[
+               :grok_refused
+             ] == {:eval_fixture_origin, {:sip_simulator_unusable, helper, :not_executable}}
+    end
+
+    # The whole posture over the real parts: the voice socket opens at the
+    # fixture's origin, the engine spawns the simulated helper (through the
+    # disclaim shim on macOS, with an empty environment), and the helper dials
+    # the carrier at that same origin, which here answers nothing, so the
+    # call is unplaced, in the helper's words. Nothing reaches xAI or a carrier.
+    test "a Grok create over its wiring reaches only the fixture's origin and the simulated helper",
+         %{home: home} do
+      port = grok_stand!()
+      record_port!(home, port)
+      System.put_env(@flag, "http://127.0.0.1:#{port}")
+      names = grok_subtree!()
+
+      opts =
+        CoreApplication.phone_call_transport_opts(:dev, home: home) ++
+          [
+            egress: @direct,
+            xai_connect_ms: @arrival_ms,
+            xai_handshake_read_ms: @arrival_ms,
+            grok_names: names,
+            grok_session: [
+              sleep_guard: {Caffeinate, [os_type: {:unix, :linux}]},
+              schedule: fn _message, _ms -> make_ref() end
+            ]
+          ]
+
+      request = %{
+        grok_request()
+        | destination: "+12125550147",
+          caller_number: "+16465550108"
+      }
+
+      assert {:error, {:not_sent, {:carrier, :unreachable}}} =
+               Grok.Transport.create_session(request, opts)
+
+      assert_receive {:voice_upgrade, "127.0.0.1", ^port, "model=grok-voice-3.0"}, @arrival_ms
+
+      assert_receive {:stand_saw, "GET", "/v1/sim/carrier", ["fermix-sim-carrier"]},
+                     @arrival_ms
     end
 
     test "refuses a variable it does not honour, never naming the vendor", %{home: home} do
@@ -301,8 +400,7 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
   # Every Grok create, hangup, attach and cleanup over `opts` is refused for
   # `reason`, before any bridge starts: no Grok subtree runs here at all.
   defp grok_refused_everywhere!(opts, reason) do
-    request = %{request() | model: "grok-voice-3.0", voice: "eve"}
-    assert {:error, {:not_sent, ^reason}} = Grok.Transport.create_session(request, opts)
+    assert {:error, {:not_sent, ^reason}} = Grok.Transport.create_session(grok_request(), opts)
 
     assert {:error, {:not_sent, ^reason}} =
              Grok.Transport.hangup(@grok_session, @credentials, opts)
@@ -342,6 +440,39 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
       sip_username: "invented-user-94",
       sip_password: "pw-Invented-0094"
     }
+  end
+
+  defp grok_request do
+    Map.merge(%{request() | model: "grok-voice-3.0", voice: "eve"}, %{
+      session_id: "phone_call_invented0094",
+      parent_session: "main_invented0094"
+    })
+  end
+
+  defp grok_stand! do
+    server =
+      start_supervised!(
+        {Bandit,
+         plug: {GrokStand, %{test: self()}}, ip: {127, 0, 0, 1}, port: 0, startup_log: false},
+        id: make_ref()
+      )
+
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+    port
+  end
+
+  # A Grok subtree of the test's own, so no bridge it starts meets another test's.
+  defp grok_subtree! do
+    unique = System.unique_integer([:positive])
+
+    names = %{
+      supervisor: :"origins_grok_sup_#{unique}",
+      registry: :"origins_grok_registry_#{unique}",
+      sessions: :"origins_grok_sessions_#{unique}"
+    }
+
+    start_supervised!(Grok.Supervisor.child_spec(names))
+    names
   end
 
   defp stand! do

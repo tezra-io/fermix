@@ -64,27 +64,45 @@ defmodule FermixCore.PhoneCalls.Grok.CarrierTest do
       end
     end
 
-    test "no final answer, a lost connection or audio it could not carry closes nothing" do
-      for reason <- [
-            :no_answer_from_carrier,
-            :connection_lost,
-            :srtp_not_agreed,
-            :media_not_agreed
+    # A failure the helper found itself, with no answer in the carrier's
+    # words: it names which in the seam's words, quotes nothing (the helper's
+    # own description is no one's words), and closes nothing, since the
+    # carrier never said the call is gone.
+    test "no final answer, a lost connection or audio it could not carry: named, closing nothing" do
+      for {reason, word} <- [
+            no_answer_from_carrier: "carrier_unanswered",
+            connection_lost: "carrier_connection_lost",
+            srtp_not_agreed: "encryption_not_agreed",
+            media_not_agreed: "audio_not_agreed"
           ] do
-        assert [{:call_failed, %{code: code}}] = Carrier.failed(@session, failed(reason, nil), 3)
-        assert code == Atom.to_string(reason)
+        assert Carrier.failed(@session, failed(reason, nil), 3) ==
+                 [
+                   {:call_failed,
+                    %{
+                      session_id: @session,
+                      reason: word,
+                      code: nil,
+                      message: nil,
+                      param: nil,
+                      event_id: nil
+                    }}
+                 ]
       end
     end
 
+    # A refusal is the carrier's final answer, its words its own: the status,
+    # then its reason phrase, and no word of the helper's.
     test "the carrier's words keep its status before them, and nothing is invented" do
-      assert [{:call_failed, %{code: "403", message: "403 Forbidden D35"}} | _closed] =
+      assert [{:call_failed, %{code: "403", message: "403 Forbidden D35"} = refused} | _closed] =
                Carrier.failed(@session, %{failed(:rejected, 403) | detail: "Forbidden D35"}, 0)
+
+      refute Map.has_key?(refused, :reason)
 
       assert [{:call_failed, %{code: "480", message: "480"}} | _closed] =
                Carrier.failed(@session, %{failed(:rejected, 480) | detail: ""}, 0)
 
-      assert [{:call_failed, %{code: "connection_lost", message: nil}}] =
-               Carrier.failed(@session, %{failed(:connection_lost, nil) | detail: ""}, 0)
+      assert [{:call_failed, %{code: nil, message: "Unauthorized"}} | _closed] =
+               Carrier.failed(@session, %{failed(:unauthorized, nil) | detail: "Unauthorized"}, 0)
     end
   end
 
@@ -103,11 +121,21 @@ defmodule FermixCore.PhoneCalls.Grok.CarrierTest do
     end
   end
 
+  # A refused key is the phone's answer, not a vendor's words: its reason is
+  # the error's type, and it carries no message or code a row could keep.
   test "keys: acknowledged under the press's id, refused in the keypad's shape" do
     assert Carrier.key_sent("k3", "7") ==
              {:dtmf_sent, %{key: "7", client_event_id: "k3", event_id: nil}}
 
-    assert {:vendor_error, %{client_event_id: "k4", code: "call_ended", type: "key_failed"}} =
-             Carrier.key_failed("k4", :call_ended)
+    assert Carrier.key_failed("k4", :call_ended) ==
+             {:vendor_error,
+              %{
+                type: "key_failed:call_ended",
+                code: nil,
+                message: nil,
+                param: nil,
+                client_event_id: "k4",
+                event_id: nil
+              }}
   end
 end

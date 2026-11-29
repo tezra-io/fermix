@@ -43,6 +43,22 @@ defmodule FermixCore.PhoneCalls.OpenAILive.TransportTest do
 
   # The seam's telemetry identifiers are for a transport whose engine calls
   # a model provider itself: GPT-Live's create carries neither.
+  # Readiness's two questions (`CallTransport.route/1`, `phone_helper?/1`):
+  # the sideband, a WebSocket, must be dialed directly, and OpenAI carries the
+  # call, so no phone helper is needed.
+  test "readiness asks of it the sideband's route and no phone helper" do
+    proxy = "http://proxy.invented.test:3128"
+
+    assert Transport.route(egress: Egress.new(proxy: proxy)) ==
+             {:error, {:not_sent, :proxy_unsupported_transport}}
+
+    assert Transport.route(egress: Egress.new(proxy: proxy, proxy_bypass: ["api.openai.com"])) ==
+             :ok
+
+    assert Transport.route(@nowhere) == :ok
+    assert Transport.phone_helper?(sip_helper_path: "/nonexistent/fermix-invented/fermix-sip")
+  end
+
   test "the seam's request makes exactly the exemplar's create body" do
     request = neutral(@wire["create"]["request"])
 

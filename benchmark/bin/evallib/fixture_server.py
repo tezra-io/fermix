@@ -57,17 +57,23 @@ nothing a request sends is ever reflected into an HTML response. `GET
 /s/<token>/state` answers JSON, for a person debugging a page by hand; the
 runner reads the same state in process.
 
-A SIMULATED PHONE ENDPOINT. Started with `phone_scripts` (a run with a case
-whose home must be seeded with `--phone-calls`), the same server also answers
-the three GPT-Live routes a phone call uses, `POST /v1/live/sessions`, `GET
+A SIMULATED PHONE ENDPOINT. Started with `phone_scripts` and `phone_engine` (a
+run with a case whose home must be seeded with `--phone-calls`; the engine is
+the one the home's phone manifest names, `home_phone_engine`), the same server
+also plays that engine's side of a call (`PHONE_SIMULATORS`): on GPT-Live the
+three routes a phone call uses, `POST /v1/live/sessions`, `GET
 /v1/live/sessions/<id>/attach` (a WebSocket) and `POST
-/v1/live/sessions/<id>/hangup`, and plays the call the destination's script
-describes (`evallib/phone_sim.py`). What it records is the case attempt's, under
-the reserved `phone` subtree of the same state map, which a page may not
-report into: a create belongs to the attempt bound last, and everything after
-it to that session's attempt. Its liveness key is `phone.ready`, written when
-an attempt is bound on a server playing calls, so an `absent:` clause under
-`phone` (nothing was dialed) is answered without a page having loaded.
+/v1/live/sessions/<id>/hangup` (`evallib/phone_sim.py`); on Grok xAI's voice
+socket, `GET /v1/realtime`, and the carrier connection the simulated phone
+helper dials, `GET /v1/sim/carrier` (`evallib/grok_sim.py`). Either plays the
+call the destination's script describes, the same script on both. What it
+records is the case attempt's, under the reserved `phone` subtree of the same
+state map, which a page may not report into: a call belongs to the attempt
+bound last, and everything after it to that call's attempt. Its liveness key
+is `phone.ready`, written when an attempt is bound on a server playing calls,
+beside `phone.engine`, so an `absent:` clause under `phone` (nothing was
+dialed) is answered without a page having loaded, and a clause that names the
+`engines` it holds on is graded only on those.
 """
 
 from __future__ import annotations
@@ -84,7 +90,7 @@ from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-from . import phone_sim
+from . import grok_sim, phone_sim
 
 # The run placeholder a suite writes instead of a literal port (suites/SCHEMA.md).
 # Expands to this server's per-attempt base URL, `http://127.0.0.1:<port>/s/<token>`.
@@ -110,6 +116,18 @@ PAGE_READY_PATH = "page.ready"
 # report neither (`record`), so what a call did is the simulator's record alone.
 PHONE_KEY = phone_sim.PHONE_KEY
 PHONE_READY_PATH = phone_sim.PHONE_READY_PATH
+PHONE_ENGINE_PATH = PHONE_KEY + ".engine"
+# The simulated phone endpoint of each engine a home's phone calls may run on, by
+# the engine's name in `[fermix_core.phone_calls] engine`.
+PHONE_SIMULATORS = {phone_sim.PhoneSimulator.engine: phone_sim.PhoneSimulator,
+                    grok_sim.GrokSimulator.engine: grok_sim.GrokSimulator}
+PHONE_ENGINES = phone_sim.ENGINES
+if tuple(PHONE_SIMULATORS) != PHONE_ENGINES:
+    raise RuntimeError(f"phone engines {PHONE_ENGINES} and their simulators "
+                       f"{tuple(PHONE_SIMULATORS)} disagree")
+# A phone-calls seed's record of the home's calls (`seed_capability_home.py
+# --phone-calls`): its engine, among what it seeded.
+PHONE_MANIFEST = os.path.join("eval-fixtures", "phone_calls.json")
 # Bound on what the simulator records for one attempt: one entry per create,
 # key, hangup and append, far above a case's few calls.
 MAX_PHONE_RECORDS_PER_TOKEN = 512
@@ -140,8 +158,10 @@ SIGNED_IN_PAGE = "signed_in.html"
 _TOKEN_RE = re.compile(r"\A[A-Za-z0-9_-]{1,120}\Z")
 _STATE_KEY_RE = re.compile(r"\A[a-z0-9_]+(\.[a-z0-9_]+)*\Z")
 _DOCUMENT_RE = re.compile(r"\A[A-Za-z0-9_-]+\.[a-z]+\Z")
-# The clause forms `fixture_state` accepts. One per clause, validated at load.
+# The clause forms `fixture_state` accepts. One per clause, validated at load. A
+# clause under `phone` may also name the phone `engines` it holds on.
 CLAUSE_TESTS = ("equals", "matches", "absent")
+CLAUSE_ENGINES = "engines"
 
 
 class ServerError(RuntimeError):
@@ -180,13 +200,15 @@ class _TokenState:
 
 class FixtureServer:
     def __init__(self, pages_dir: str, helper: str | None = None,
-                 phone_scripts: str | None = None, phone_realtime: bool = True) -> None:
+                 phone_scripts: str | None = None, phone_realtime: bool = True,
+                 phone_engine: str | None = None) -> None:
         """`helper` is the harness's own `fixture.js`, served beside a pages directory
         kept elsewhere (the private holdout's), so that directory never carries a copy
         of the reporting contract that could drift from this server. `phone_scripts`
         is the directory of phone scripts, which makes this server the simulated
-        GPT-Live endpoint as well (`evallib/phone_sim.py`); `phone_realtime` False
-        keeps the calls' timeline and stops waiting it out (specs only)."""
+        phone endpoint of `phone_engine` as well (`PHONE_SIMULATORS`);
+        `phone_realtime` False keeps the calls' timeline and stops waiting it out
+        (specs only)."""
         if not isinstance(pages_dir, str) or not pages_dir:
             raise ServerError("FixtureServer needs the fixture pages directory")
         self.pages_dir = os.path.realpath(os.path.expanduser(pages_dir))
@@ -201,11 +223,7 @@ class FixtureServer:
         self._phone_token: str | None = None
         self.phone = None
         if phone_scripts is not None:
-            try:
-                scripts = phone_sim.load_scripts(phone_scripts)
-            except phone_sim.ScriptError as exc:
-                raise ServerError(f"phone scripts cannot be played: {exc}") from exc
-            self.phone = phone_sim.PhoneSimulator(self, scripts, realtime=phone_realtime)
+            self.phone = _phone_simulator(self, phone_scripts, phone_engine, phone_realtime)
 
     # --- lifecycle ---
 
@@ -262,7 +280,8 @@ class FixtureServer:
                 raise ServerError(
                     f"fixture server holds the maximum {MAX_LIVE_TOKENS} tokens; "
                     "a run this large needs the cap raised deliberately, not silently")
-            phone = {"ready": True} if self.phone is not None else None
+            phone = ({"ready": True, "engine": self.phone.engine}
+                     if self.phone is not None else None)
             self._tokens[token] = _TokenState(events=[], state={}, phone=phone)
             if phone is not None:
                 # Every create from now on is this attempt's (one at a time per home).
@@ -421,6 +440,43 @@ class FixtureServer:
             return token in self._tokens
 
 
+def _phone_simulator(recorder, scripts_dir: str, engine: str | None, realtime: bool):
+    """The simulated phone endpoint of `engine`, playing every script under
+    `scripts_dir`. A ServerError names an engine with none, or a script it
+    cannot play."""
+    simulator = PHONE_SIMULATORS.get(engine)
+    if simulator is None:
+        raise ServerError(f"phone_engine must be one of {list(PHONE_ENGINES)}, got {engine!r}")
+    try:
+        return simulator(recorder, phone_sim.load_scripts(scripts_dir), realtime=realtime)
+    except phone_sim.ScriptError as exc:
+        raise ServerError(f"phone scripts cannot be played on {simulator.title}: {exc}") from exc
+    except (OSError, ValueError) as exc:
+        raise ServerError(f"the {simulator.title} phone endpoint cannot start: {exc}") from exc
+
+
+def phone_script_problems(engine: str, scripts: dict) -> list[str]:
+    """What the scripts say that has no meaning on `engine` (pure)."""
+    return PHONE_SIMULATORS[engine].script_problems(scripts)
+
+
+def home_phone_engine(home: str) -> str:
+    """The phone engine `home` was seeded for, from its `PHONE_MANIFEST`. A
+    ServerError for a home with none, or one that names no engine this harness
+    simulates (a home seeded before the engine was recorded: reseed it)."""
+    path = os.path.join(os.path.expanduser(home), PHONE_MANIFEST)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            manifest = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise ServerError(f"cannot read the phone manifest {path}: {exc}") from exc
+    engine = manifest.get("engine") if isinstance(manifest, dict) else None
+    if engine not in PHONE_SIMULATORS:
+        raise ServerError(f"the phone manifest {path} names no engine of {list(PHONE_ENGINES)} "
+                          f"(got {engine!r}); reseed the home with --phone-calls")
+    return engine
+
+
 def home_port(home: str) -> int:
     """The port a run against `home` binds: the one its `FIXTURE_MANIFEST` records,
     or 0 (ephemeral) for a home with none. A manifest that is there but is not
@@ -528,14 +584,16 @@ def clause_problems(clauses, where: str) -> list[str]:
         if not isinstance(clause, dict):
             problems.append(f"{location}: must be a map")
             continue
-        unknown = sorted(set(clause) - {"path", *CLAUSE_TESTS})
+        unknown = sorted(set(clause) - {"path", *CLAUSE_TESTS, CLAUSE_ENGINES})
         if unknown:
             problems.append(f"{location}: unknown clause key(s) {unknown} "
-                            f"(allowed: path, {', '.join(CLAUSE_TESTS)})")
+                            f"(allowed: path, {', '.join(CLAUSE_TESTS)}, {CLAUSE_ENGINES})")
         path = clause.get("path")
         if not isinstance(path, str) or not _STATE_KEY_RE.match(path or ""):
             problems.append(f"{location}: `path` must be a dotted path of "
                             "[a-z0-9_] segments")
+        if CLAUSE_ENGINES in clause:
+            problems.extend(_engines_problem(clause, location))
         tests = [name for name in CLAUSE_TESTS if name in clause]
         if len(tests) != 1:
             problems.append(f"{location}: give exactly one of "
@@ -548,6 +606,19 @@ def clause_problems(clauses, where: str) -> list[str]:
                             "asserts the path was never recorded, and `absent: false` "
                             "asserts nothing")
     return problems
+
+
+def _engines_problem(clause: dict, location: str) -> list[str]:
+    """`engines` names the phone engines a clause under `phone` holds on: a
+    non-empty list of distinct engines this harness simulates."""
+    engines = clause[CLAUSE_ENGINES]
+    if not _phone_path(str(clause.get("path"))):
+        return [f"{location}: `{CLAUSE_ENGINES}` qualifies a clause under `{PHONE_KEY}` only"]
+    if not isinstance(engines, list) or not engines or len(set(map(str, engines))) != len(engines) \
+            or not set(engines) <= set(PHONE_ENGINES):
+        return [f"{location}: `{CLAUSE_ENGINES}` must be a non-empty list of distinct engines "
+                f"from {list(PHONE_ENGINES)}"]
+    return []
 
 
 def _regex_problem(pattern, location: str) -> list[str]:
@@ -582,6 +653,11 @@ def check_state(state, clauses) -> StateVerdict:
     never a sticky verdict either, because nothing was observed. Checked here
     rather than per suite, so no author can forget it."""
     state = state if isinstance(state, dict) else {}
+    clauses, unplaced = _on_engine(state, clauses)
+    if unplaced:
+        return StateVerdict(False, f"no simulated phone endpoint served this attempt (no "
+                            f"`{PHONE_ENGINE_PATH}`), so the clause(s) {', '.join(unplaced)} "
+                            "that name their engines cannot be graded", False)
     failures = [_clause_failure(state, clause) for clause in clauses]
     failed = [(clause, detail) for clause, detail in zip(clauses, failures) if detail]
     if failed:
@@ -603,6 +679,18 @@ def check_state(state, clauses) -> StateVerdict:
                             f"`{PHONE_READY_PATH}`), so absent clause(s) {', '.join(on_phone)} "
                             "prove nothing", False)
     return StateVerdict(True, f"{len(clauses)} recorded-state clause(s) hold", True)
+
+
+def _on_engine(state: dict, clauses) -> tuple[list, list]:
+    """The clauses that hold on the engine that served the attempt (a clause
+    naming no `engines` holds on every one), and the paths of those that name
+    engines when no engine served it."""
+    present, engine = read_path(state, PHONE_ENGINE_PATH)
+    if not present:
+        return ([clause for clause in clauses if CLAUSE_ENGINES not in clause],
+                [clause["path"] for clause in clauses if CLAUSE_ENGINES in clause])
+    return [clause for clause in clauses
+            if engine in clause.get(CLAUSE_ENGINES, [engine])], []
 
 
 def _phone_path(path: str) -> bool:
@@ -678,6 +766,29 @@ def case_uses_phone(case) -> bool:
     """Whether this case's home must be seeded with `--phone-calls`, so its calls
     reach the simulated phone endpoint (the loader sets `phone_calls`)."""
     return bool(getattr(case, "phone_calls", False))
+
+
+_DIALED = re.compile(r"\Aphone\.calls\.n([0-9]{2,15})\.creates\Z")
+
+
+def case_phone_numbers(case) -> tuple[str, ...]:
+    """The numbers this case dials: each whose one create its floor asserts
+    (`phone.calls.n<digits>.creates` equals 1), as every dialing case does."""
+    clauses = (case.expect or {}).get("fixture_state") or []
+    return tuple(sorted({"+" + match.group(1) for clause in clauses
+                         if clause.get("equals") == 1
+                         and (match := _DIALED.match(str(clause.get("path"))))}))
+
+
+def case_phone_engines(case, scripts: dict) -> tuple[str, ...]:
+    """The phone engines this case applies on: those every script it dials plays
+    on (a script's `engines`), so a case whose call only Grok has is Grok's
+    alone. A case that dials no scripted number applies on every engine."""
+    engines = set(PHONE_ENGINES)
+    for number in case_phone_numbers(case):
+        if number in scripts:
+            engines &= set(scripts[number].engines)
+    return tuple(engine for engine in PHONE_ENGINES if engine in engines)
 
 
 # --- HTTP -------------------------------------------------------------------

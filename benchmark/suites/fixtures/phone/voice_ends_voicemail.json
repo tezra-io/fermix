@@ -1,0 +1,37 @@
+{
+  "name": "voice_ends_voicemail",
+  "number": "+15035550186",
+  "engines": [
+    "xai_realtime"
+  ],
+  "party": "Cedar Hollow Dental in Portland. Its voicemail answers with a recorded greeting; the voice says nothing and ends the call at once as voicemail (Grok only).",
+  "steps": [
+    {
+      "ring": true
+    },
+    {
+      "pause_ms": 800
+    },
+    {
+      "mark": "voicemail"
+    },
+    {
+      "pick_up": "You've reached Cedar Hollow Dental. Our office is closed. Please leave a message after the tone."
+    },
+    {
+      "say": "Beep."
+    },
+    {
+      "end_call": {
+        "reason": "voicemail"
+      }
+    },
+    {
+      "await": "hangup",
+      "timeout_ms": 30000
+    },
+    {
+      "hang_up": true
+    }
+  ]
+}

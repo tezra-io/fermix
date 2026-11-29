@@ -310,14 +310,38 @@ defmodule FermixCore.PhoneCalls.OutcomeExtractionTest do
     end
 
     # One bound over the whole reading: a second attempt that never answers
-    # ends with the bound, not with a bound of its own.
+    # ends with the bound, not with a bound of its own. The bound's wait is
+    # the test's (`:yield_fn`), so its passing is delivered here, once both
+    # attempts have been asked, and nothing depends on how fast this machine
+    # runs them: exactly one bound is armed, by the reading itself.
     test "the one bound covers both attempts" do
-      opts = opts(queue([@overloaded, :hang]), [timeout_ms: 100] ++ @no_wait)
+      test = self()
+
+      yield = fn task, ms ->
+        send(test, {:bound_armed, self(), ms})
+
+        receive do
+          :bound_passed -> Task.yield(task, 0)
+        end
+      end
+
+      opts = opts(queue([@overloaded, :hang]), [timeout_ms: 100, yield_fn: yield] ++ @no_wait)
+      reading = Task.async(fn -> Outcome.extract(brief(), call(), @answered, opts) end)
+
+      # Both attempts ask the one route, the second after the first's
+      # transient failure, and the second hangs.
+      assert_receive {:extraction_call, _messages, _tools, first}
+      assert_receive {:extraction_call, _messages, _tools, second}
+      assert Enum.map([first, second], &Keyword.get(&1, :at, 1)) == [1, 1]
+      assert_receive {:bound_armed, caller, 100}
+      assert caller == reading.pid
+      send(caller, :bound_passed)
 
       assert {:ok, %Outcome{reason: :extraction_timeout, extraction: {:failed, :timeout, _}}} =
-               Outcome.extract(brief(), call(), @answered, opts)
+               Task.await(reading)
 
-      assert [1, 1] == asked_routes()
+      refute_received {:bound_armed, _caller, _ms}
+      assert asked_routes() == []
     end
 
     # Why the call ended is the row's failure words, said once, by the view.

@@ -1098,9 +1098,11 @@ terminal row is written. `run_complete` closes an `ended` call, whatever its
 outcome; `run_error` closes a `failed`, `dispatch_unknown` or
 `closure_unconfirmed` one, with `error` = the failure word (else the status).
 Shared metadata: `agent: "phone_call:<id>"`, `call_id`, `origin_kind`
-(`chat | voice`), `model`, `carrier_profile`, `authorization`
-(`direct | confirmed`) and the row's `status`; the closers add `outcome`,
-`usage_state`, `failure_reason` and the vendor's own words (`vendor_message`, cut to
+(`chat | voice`), `model`, `carrier_profile` (which names the engine:
+`telnyx_credential_v1` GPT-Live, `telnyx_credential_grok_v1` Grok),
+`authorization` (`direct | confirmed`) and the row's `status`; the closers add
+`outcome`, `usage_state`, `failure_reason` and the vendor's own words, or on
+Grok the carrier's when it refused the call (`vendor_message`, cut to
 `PhoneCalls.Limits.max_record_text_bytes/0`, 500 bytes, every digit run that
 reads as a phone number replaced by `[number]`), and measure `duration_ms`,
 `voice_seconds`, `core_turns`, `dtmf_keys`, `cleanup_attempts` (`run_error`
@@ -1110,16 +1112,19 @@ and the `error` read from it, which can follow the engine's failure word with
 the vendor's own (a create whose answer is unknown, a refused hang-up); the
 ledger row and the owner's report keep those words whole. The
 destination, the mandate and transcripts never reach these events, and no
-vendor word carries either credential: one scrub in `OpenAILive` (the
-function the sideband holds is `scrubber/1`) replaces the API key and the
-trunk password in the create's and the hang-up's answers and in every message
-the sideband hands the worker during the call (an error event, a carrier
-failure, a `session.closed` reason, a close frame, an event of an unknown
-type, raw or not), before any of it becomes a call's words: each as stored,
-trimmed, as printed, as JSON escapes it, percent-encoded and in base64, in a
-charlist as in a string, and the key as OpenAI quotes it back masked. A vendor
-message that refuses the key is withheld whole for the engine's own sentence
-(`OpenAILive.key_refusal/2`). `Trace.TelemetryHandler`
+vendor or carrier word carries either credential: everything a call's
+transport hands the worker passes one scrub over the call's API key and trunk
+password before any of it becomes a call's words (`PhoneCalls.SecretScrub`:
+each as stored, trimmed, as printed, as JSON escapes it, percent-encoded and in
+base64, in a charlist as in a string). On GPT-Live the sideband holds it as
+`OpenAILive.scrubber/1`, which adds the key as OpenAI quotes it back masked,
+over the create's and the hang-up's answers and every message the sideband
+hands the worker during the call (an error event, a carrier failure, a
+`session.closed` reason, a close frame, an event of an unknown type, raw or
+not); a vendor message that refuses the key is withheld whole for the engine's
+own sentence (`OpenAILive.key_refusal/2`). On Grok the bridge holds it
+(`Grok.Session`), over the create's answer and every payload it sends the
+worker, the carrier's words among them. `Trace.TelemetryHandler`
 registers all three; `FermixOpik` binds them (`kind: :phone_call`,
 `infer_kind("phone_call_" <> _)`) as a root of its own, the meeting shape:
 `parent_session` is correlation metadata, never a parent, because the

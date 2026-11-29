@@ -8,9 +8,15 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   alias FermixCore.Delivery.OwnerInbox
   alias FermixCore.Management.PhoneCalls, as: ManagementPhoneCalls
   alias FermixCore.NativeHost.Server, as: NativeHostServer
+  alias FermixCore.PhoneCalls.CallControls, as: PhoneCallControls
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Grants, as: PhoneCallGrants
+  alias FermixCore.PhoneCalls.Grok.Transport, as: GrokCallTransport
   alias FermixCore.PhoneCalls.Limits, as: PhoneCallLimits
+  alias FermixCore.PhoneCalls.OpenAILive.Sideband, as: PhoneCallSideband
+  alias FermixCore.PhoneCalls.Readiness, as: PhoneCallReadiness
   alias FermixCore.Plugins.Registry, as: PluginRegistry
+  alias FermixCore.Realtime.XAIRealtimeClient
   alias FermixCore.Temporal.Registry, as: TemporalRegistry
   alias FermixCore.Trace
   alias FermixCore.Trips.Lookup, as: TripLookup
@@ -513,6 +519,60 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
       assert reference =~ "`fermix settings #{Enum.join(verb, " ")}`"
       refute match?({:usage, _why}, SettingsArgs.parse(verb)), inspect(verb)
     end
+  end
+
+  # M108: the engines, the setting that chooses one and what a Grok call
+  # does differently are read from the certified profiles and their
+  # transports, so a new engine, model, host or bound fails here until the
+  # reference follows.
+  test "documents the phone-call engines: the setting, what each needs and what differs" do
+    body = File.read!(self_knowledge_path())
+    config = File.read!(config_reference_path())
+
+    reference =
+      "phone_calls" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
+
+    assert body =~ "with GPT-Live (the default) or Grok, the owner's choice"
+
+    for profile <- CarrierProfile.all() do
+      assert reference =~ "`#{profile.voice_engine}` (#{profile.engine_name})"
+      assert reference =~ "`#{profile.model}`"
+      assert config =~ "`#{profile.voice_engine}`, #{profile.engine_name}"
+    end
+
+    assert CarrierProfile.default().engine_name == "GPT-Live"
+    assert reference =~ "is the default: a home that never chose calls with it"
+
+    # Every place a call dials that a proxy cannot carry, each engine's.
+    hosts = [
+      URI.parse(PhoneCallSideband.ws_base_url()).host,
+      URI.parse(XAIRealtimeClient.ws_base_url()).host,
+      CarrierProfile.signalling_address().host,
+      GrokCallTransport.stun_address().host
+    ]
+
+    for host <- hosts, do: assert(reference =~ "`#{host}`")
+
+    assert :phone_helper_missing in PhoneCallReadiness.reasons()
+    assert reference =~ "the phone helper (Grok only; no released build carries it yet"
+    assert reference =~ "No real call has been placed on Grok yet."
+
+    finish =
+      Enum.map_join(PhoneCallControls.finish_reasons(), ", ", fn reason ->
+        reason |> Atom.to_string() |> String.replace("_", " ")
+      end)
+
+    assert reference =~ "(#{finish})"
+
+    # The slot an unresolved call holds, by each profile's own bound, as the
+    # report rounds it; Grok's is a placeholder and says so.
+    {:ok, grok} = CarrierProfile.for_engine("xai_realtime")
+    assert div(PhoneCallLimits.slot_hold_ms(grok) + 59_999, 60_000) == 15
+    assert reference =~ "15 minutes from the dial, a placeholder"
+
+    gpt_live_hold = PhoneCallLimits.slot_hold_ms(CarrierProfile.default())
+    assert gpt_live_hold > 2 * 3_600_000 and gpt_live_hold < 3 * 3_600_000
+    assert reference =~ "a little over two hours from the dial"
   end
 
   test "the events_reminders reference names every reminder platform and the derived order" do

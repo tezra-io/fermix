@@ -52,14 +52,16 @@ defmodule FermixTestSupport.PhoneCallFakes do
   @script FermixTestSupport.PhoneCallFakes.Script
   @answer_timeout_ms 10_000
   @caller "+14155550142"
-  # Everything readiness reads beside the section and the backend, set up.
+  # Everything readiness reads beside the section, the profile and the
+  # backend, set up: whichever profile the worker hands it is ready here.
   @ready_host %{
-    openai_api_key?: true,
-    openai_api_key_unsendable?: false,
+    api_key?: true,
+    api_key_unsendable?: false,
     sip_password?: true,
     primary?: true,
     durable_memory?: true,
-    control_route?: true
+    route?: true,
+    phone_helper?: true
   }
 
   @doc "Registers the calling test as the sink every fake reports to."
@@ -113,8 +115,8 @@ defmodule FermixTestSupport.PhoneCallFakes do
 
   @doc """
   The readiness seam: the real decision over `inputs` (the worker's
-  `:config` and `:call_backend?`) on a host where everything else is set up,
-  or the status `:readiness` is scripted to.
+  `:config`, its row's `:profile` and `:call_backend?`) on a host where
+  everything else is set up, or the status `:readiness` is scripted to.
   """
   @spec readiness(keyword()) :: Readiness.status()
   def readiness(inputs) when is_list(inputs) do
@@ -293,6 +295,14 @@ defmodule FermixTestSupport.PhoneCallFakes do
       PhoneCallFakes.notify({:cleanup_hangup, session_id})
       :ok
     end
+
+    # Readiness over these fakes is decided on the ready host's own inputs
+    # (`readiness/1`), so neither question is ever asked of this transport.
+    @impl true
+    def route(_opts), do: :ok
+
+    @impl true
+    def phone_helper?(_opts), do: true
   end
 
   defmodule Sideband do

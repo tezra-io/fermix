@@ -175,6 +175,7 @@ defmodule FermixCore.PhoneCalls.DeliveryTest do
         status: "ended",
         outcome: "options",
         usage_state: "incomplete",
+        carrier_profile: "telnyx_credential_v1",
         origin_kind: "chat",
         platform: "telegram",
         destination: "40017",

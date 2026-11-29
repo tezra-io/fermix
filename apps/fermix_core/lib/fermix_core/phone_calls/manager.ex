@@ -7,9 +7,10 @@ defmodule FermixCore.PhoneCalls.Manager do
   ledger is its only blocking dependency.
 
     * **Admission (`start_call/2`).** Admission open (`disable/1` closes it),
-      readiness re-read on every start (`Readiness.current/0`: enablement,
+      readiness re-read on every start (`Readiness.current/1`: enablement,
       role, durable memory and every setting the call needs, so a caller
-      holding an old tool list is still refused), the server-owned
+      holding an old tool list is still refused, judged with the wiring this
+      Manager hands every worker, `transport_opts/1`), the server-owned
       authorization evidence present and matching the brief, then
       `Ledger.admit/3` (the request's own call, the slot, the day's attempts,
       one transaction). Only then does a worker start, as a `:temporary` child
@@ -266,7 +267,8 @@ defmodule FermixCore.PhoneCalls.Manager do
   tool see the slot free. Only the owner's own call whose termination is
   unconfirmed and that still holds the slot: `:not_found` for another
   owner's, `:in_progress` for one not yet over, `{:not_releasable, status}`
-  for one already over, released, or past OpenAI's own limit.
+  for one already over, released, or past its own profile's limit on a call
+  (`Limits.slot_hold_ms/1`).
   """
   @spec confirm_ended(String.t(), String.t(), DateTime.t(), GenServer.server()) ::
           {:ok, map()}
@@ -369,6 +371,27 @@ defmodule FermixCore.PhoneCalls.Manager do
   end
 
   @doc """
+  The wiring this subtree's calls run with: the composition root's, decided
+  once (`FermixCore.Application.phone_calls_opts/1`) and handed to every
+  worker as its `call_args`' `transport_opts`, for a reader that judges a
+  call before it runs (`PhoneCalls.Readiness`). `:none` where no Manager
+  runs as `server` (a computer that only connects to the home, a tree-less
+  CLI) or it holds no wiring: no call of that process could run.
+  """
+  @spec transport_opts(GenServer.server()) :: keyword() | :none
+  def transport_opts(server \\ __MODULE__) do
+    if GenServer.whereis(server), do: GenServer.call(server, :transport_opts), else: :none
+  catch
+    :exit, reason ->
+      Logger.warning(
+        "phone calls: the call manager did not answer for its wiring: " <>
+          inspect(Printable.reason(reason))
+      )
+
+      :none
+  end
+
+  @doc """
   Whether a call holds the one-call slot at `now`, as the Manager registered
   as `server` last saw it: a call not yet terminal, or an uncertain one until
   its slot expires. What the `phone_call` tool offers status and stop by
@@ -416,6 +439,7 @@ defmodule FermixCore.PhoneCalls.Manager do
   end
 
   def handle_call(:enable, _from, state), do: {:reply, :ok, admit_as(state, :open)}
+  def handle_call(:transport_opts, _from, state), do: {:reply, state.wiring, state}
 
   def handle_call({:confirm_ended, call_id, owner_id, now}, _from, state) do
     reply = release_on_owners_word(call_id, owner_id, now, state)
@@ -917,7 +941,8 @@ defmodule FermixCore.PhoneCalls.Manager do
   # Manager just wrote: its id, status, outcome and, in the daemon's own code
   # words, why it stopped (`Report.reason_codes/1`, never the detail beside a
   # code), its voice seconds and backend turns. Never a name, a number, the
-  # brief, anything said on the call, OpenAI's own words or a credential.
+  # brief, anything said on the call, the vendor's or the carrier's own words
+  # or a credential.
   defp log_call_end(row) do
     reason =
       case Report.reason_codes(Map.get(row, :failure_reason)) do
@@ -1457,6 +1482,10 @@ defmodule FermixCore.PhoneCalls.Manager do
   # --- state ------------------------------------------------------------------------
 
   defp build_state(opts) do
+    call_args = Keyword.get(opts, :call_args, %{})
+    config = Keyword.get(opts, :config, &Config.get/0)
+    wiring = Map.get(call_args, :transport_opts, :none)
+
     %{
       name: Keyword.get(opts, :name, __MODULE__),
       call_module: Keyword.fetch!(opts, :call_module),
@@ -1464,11 +1493,12 @@ defmodule FermixCore.PhoneCalls.Manager do
       repo: Keyword.get(opts, :repo, Repo),
       call_supervisor: Keyword.get(opts, :call_supervisor, FermixCore.PhoneCalls.CallSupervisor),
       call_registry: Keyword.get(opts, :call_registry, FermixCore.PhoneCalls.CallRegistry),
-      call_args: Keyword.get(opts, :call_args, %{}),
+      call_args: call_args,
+      wiring: wiring,
       handoff_supervisor:
         Keyword.get(opts, :handoff_supervisor, FermixCore.PhoneCalls.HandoffSupervisor),
-      readiness: Keyword.get(opts, :readiness, &Readiness.current/0),
-      config: Keyword.get(opts, :config, &Config.get/0),
+      readiness: Keyword.get_lazy(opts, :readiness, fn -> own_readiness(config, wiring) end),
+      config: config,
       now_fn: Keyword.get(opts, :now_fn, &DateTime.utc_now/0),
       delivery_opts: Keyword.get(opts, :delivery_opts, []),
       continuation_opts: [dispatcher: Keyword.get(opts, :continuation_dispatcher)],
@@ -1488,6 +1518,11 @@ defmodule FermixCore.PhoneCalls.Manager do
       cleanups: %{}
     }
   end
+
+  # Admission's readiness: the section this Manager admits by, judged with
+  # the wiring it hands its workers.
+  defp own_readiness(config, wiring),
+    do: fn -> Readiness.current(config: config.(), transport_opts: wiring) end
 
   defp fetch_hangup!(opts) do
     case Keyword.fetch!(opts, :hangup) do

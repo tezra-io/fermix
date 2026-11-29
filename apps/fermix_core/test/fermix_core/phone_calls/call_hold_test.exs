@@ -16,6 +16,7 @@ defmodule FermixCore.PhoneCalls.CallHoldTest do
 
   @t0 ~U[2031-03-04 15:00:00.000000Z]
   @caller "+14155550142"
+  @grok CarrierProfile.fetch!("telnyx_credential_grok_v1")
 
   # A ledger whose every read fails, as a corrupt store answers.
   defmodule BrokenRepo do
@@ -44,8 +45,18 @@ defmodule FermixCore.PhoneCalls.CallHoldTest do
     %{repo: repo, unique: unique}
   end
 
-  test "holds the OpenAI key and the trunk password, and nothing else" do
-    assert Enum.sort(CallHold.keys()) == [:openai_api_key, :phone_calls_sip_password]
+  test "a call holds its own profile's key and the trunk password, and nothing else" do
+    assert CallHold.keys(CarrierProfile.fetch!("telnyx_credential_v1")) ==
+             [:openai_api_key, :phone_calls_sip_password]
+
+    assert CallHold.keys(CarrierProfile.fetch!("telnyx_credential_grok_v1")) ==
+             [:xai_api_key, :phone_calls_sip_password]
+
+    assert Enum.sort(CallHold.keys()) == [
+             :openai_api_key,
+             :phone_calls_sip_password,
+             :xai_api_key
+           ]
   end
 
   test "with no call nothing is held", ctx do
@@ -73,11 +84,40 @@ defmodule FermixCore.PhoneCalls.CallHoldTest do
              CallHold.check_credentials([:telegram_bot_token, :openai_api_key], repo: ctx.repo)
   end
 
-  test "the SpaceXAI key and unrelated secrets are never held", ctx do
+  test "a GPT-Live call never holds the SpaceXAI key or an unrelated secret", ctx do
     admit!(ctx, "main-hold-2")
 
     for key <- [:xai_api_key, :telegram_bot_token, :transcription_openai_api_key] do
       assert CallHold.check_credentials([key], repo: ctx.repo) == :ok, "#{key} was held"
+    end
+  end
+
+  # The row's own profile decides (M108 §09): a Grok call reads the SpaceXAI
+  # key at its dispatch and its hang-up, never the OpenAI one.
+  test "a Grok call holds the SpaceXAI key and the trunk password, never the OpenAI key", ctx do
+    admit!(ctx, "main-hold-grok", @t0, @grok) |> claim!(ctx, @grok)
+
+    assert {:error, {:credential_held, :xai_api_key, sentence}} =
+             CallHold.check_credentials([:xai_api_key], repo: ctx.repo)
+
+    assert sentence =~ "A phone call is in progress and uses this key."
+
+    assert {:error, {:credential_held, :phone_calls_sip_password, _sentence}} =
+             CallHold.check_credentials([:phone_calls_sip_password], repo: ctx.repo)
+
+    for key <- [:openai_api_key, :telegram_bot_token] do
+      assert CallHold.check_credentials([key], repo: ctx.repo) == :ok, "#{key} was held"
+    end
+  end
+
+  # A row this engine certifies no profile for may read any of them, so it
+  # holds every one: the hold fails closed, as for a ledger it cannot read.
+  test "a row whose profile this engine does not know holds every key a call can read", ctx do
+    admit!(ctx, "main-hold-unknown", @t0, %{id: "telnyx_invented_v9", model: "gpt-live-1"})
+
+    for key <- CallHold.keys() do
+      assert {:error, {:credential_held, ^key, _sentence}} =
+               CallHold.check_credentials([key], repo: ctx.repo)
     end
   end
 
@@ -184,7 +224,7 @@ defmodule FermixCore.PhoneCalls.CallHoldTest do
     end
   end
 
-  defp admit!(ctx, request_id, at \\ @t0) do
+  defp admit!(ctx, request_id, at \\ @t0, profile \\ CarrierProfile.default()) do
     {:ok, brief} =
       Brief.new(
         %{
@@ -210,18 +250,18 @@ defmodule FermixCore.PhoneCalls.CallHoldTest do
       destination: "40017",
       mandate: Brief.to_map(brief),
       mandate_hash: Brief.hash(brief),
-      model: "gpt-live-1",
+      model: profile.model,
       voice: "marin",
       prompt_version: "phone-test-1",
-      carrier_profile: "telnyx_credential_v1"
+      carrier_profile: profile.id
     }
 
     {:ok, {:admitted, row}} = Ledger.admit(attrs, at, server: ctx.repo)
     row.id
   end
 
-  defp claim!(id, ctx) do
-    {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
+  defp claim!(id, ctx, profile \\ CarrierProfile.default()) do
+    {:ok, _row} = Ledger.claim_dispatch(id, profile, @t0, server: ctx.repo)
     id
   end
 end

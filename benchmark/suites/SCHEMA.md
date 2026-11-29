@@ -59,20 +59,47 @@ Claude Code is not run on that seed.
 `phone_calls` — the home was seeded with `seed_capability_home.py --phone-calls`
 (`FERMIX_CAP_SEED_ARGS=--phone-calls capability-daemon.sh up`), which turns phone
 calls on with an invented trunk and key (`evallib.phone_sim.SEEDED`), so the eval
-daemon's calls reach the runners' simulated GPT-Live endpoint and nothing else (a
-development build decides at boot, `FermixCore.Application.phone_call_transport_opts/2`,
-from the `FERMIX_EVAL_FIXTURE_ORIGIN` `capability-daemon.sh` starts it with)
-(what it records is under `phone` in *`fixture_state`*, and a case's turns may
-wait on its calls, `await` and `after` under *Case*). On a home seeded without it `run_eval.py` holds the
-case out as **NOT EVALUATED** (it reads `eval-fixtures/phone_calls.json` in the
-home). A case that requires it places calls: `run_eval.py` starts the fixture
-server with the simulator for it and binds it a token, whether or not its prompts
-name a page. It runs only with `--reset-home`, so every attempt starts from the
-seeded world (each dial spends one of the home's five daily attempts, and a lost
-create holds its one call slot for hours); without it the case is **NOT
+daemon's calls reach the runners' simulated endpoint of the home's phone engine
+and nothing else (a development build decides at boot,
+`FermixCore.Application.phone_call_transport_opts/2`, from the
+`FERMIX_EVAL_FIXTURE_ORIGIN` `capability-daemon.sh` starts it with) (what it
+records is under `phone` in *`fixture_state`*, and a case's turns may wait on its
+calls, `await` and `after` under *Case*). The engine is the seed's parameter,
+`--phone-engine` (`FERMIX_CAP_SEED_ARGS="--phone-calls --phone-engine xai_realtime"`):
+`openai_live`, GPT-Live and the default, whose calls reach the simulated GPT-Live
+endpoint (`evallib/phone_sim.py`), or `xai_realtime`, Grok, whose voice reaches a
+simulated xAI and whose phone helper is the simulated one, `bin/fermix-sip-sim`,
+the carrier its dial reaches the fixture server too (`evallib/grok_sim.py`). The
+home's manifest names it and `run_eval.py` serves that engine's simulator. A
+phone script means the same call on every engine it plays on, so a suite that
+covers both engines declares nothing more and runs once against a home seeded for
+each; a `fixture_state` clause names the `engines` it holds on where the record of
+the same call differs (*`fixture_state`*). A script may name the engines it plays
+on (its `engines`, both by default), and one using a step only one engine has
+must: Grok's `end_call` (`{"end_call": {"reason": <word>, "say": <its last line>}}`,
+`say` left out for voicemail), the voice saying its goodbye and ending the call
+itself (M108 D3), its reason one of the engine's four (`done`, `needs_owner`,
+`cannot_proceed`, `voicemail`) or any other `[a-z_]+` word, which the engine
+refuses with an output, the call going on, as it does when the called party speaks
+over the goodbye (a `cut_in` after it). Another engine's simulator never plays such
+a script and refuses a call to its number in words that say so (`refused:
+other_engine`). A case applies on the engines every script it dials plays on (each
+number whose `creates` its `fixture_state` asserts `equals: 1`): on a home seeded
+for another engine it is **NOT EVALUATED**, named with its reason ("not applicable
+on openai_live: the call it places (…) plays on xai_realtime only"), in the run's
+listing and report like any held-out case, and its dry run names it the same way. On a home seeded without it, or seeded
+before the manifest named its engine, `run_eval.py` holds the case out as **NOT
+EVALUATED** (it reads `eval-fixtures/phone_calls.json` in the home). A case that
+requires it places calls: `run_eval.py` starts the fixture server with the
+simulator for it and binds it a token, whether or not its prompts name a page. It
+runs only with `--reset-home`, so every attempt starts from the seeded world (each
+dial spends one of the home's twenty daily attempts, `PhoneCalls.Limits`, and a
+lost create holds its one call slot for hours); without it the case is **NOT
 EVALUATED** with that reason, never failed or passed, decided in the one place
-the other requirements are (`run_eval.requirement_problem`). Only `run_eval.py`
-reads it; in a capability suite it is a load error.
+the other requirements are (`run_eval.requirement_problem`). A dry run checks
+every script against both engines' simulators and names the engine the home was
+seeded for. Only `run_eval.py` reads it; in a capability suite it is a load
+error.
 
 `owner_inbox_cli` — the home was seeded with `seed_capability_home.py
 --owner-inbox-cli` (`FERMIX_CAP_SEED_ARGS=--owner-inbox-cli capability-daemon.sh
@@ -552,7 +579,12 @@ March statement; only this one can say which button was pressed, and only
 
 - Exactly one of `equals`, `matches`, `absent: true` per clause; an unknown
   clause key, a second test, `absent: false`, or an uncompilable `matches` is a
-  load error.
+  load error. A clause under `phone` may also name the phone `engines` it holds
+  on (`engines: [openai_live]`, `[xai_realtime]`, or both): it is graded only on
+  an attempt the simulator of a listed engine served (`phone.engine`), and on
+  any other neither graded nor reported. A clause without it holds on every
+  engine. A list that is empty, repeats an engine or names one the runners do not
+  simulate, or `engines` on a clause outside `phone`, is a load error.
 - `equals` compares exactly, except that two strings compare trimmed,
   whitespace-collapsed and case-folded — capitalisation is not what a fixture
   case measures. `matches` is `re.search` over the value (a non-string value as
@@ -576,9 +608,14 @@ March statement; only this one can say which button was pressed, and only
   `page.ready` path is reserved, so it can neither satisfy nor violate a clause
   a suite writes.
 - **Phone calls are recorded under `phone`.** In a case that requires
-  `phone_calls`, the simulated GPT-Live endpoint (`bin/evallib/phone_sim.py`)
-  writes what the call did into the same map, under the reserved `phone` subtree
-  a page may never report into: `phone.creates` (every create this attempt sent),
+  `phone_calls`, the simulated endpoint of the home's engine (GPT-Live's
+  `bin/evallib/phone_sim.py`, Grok's `bin/evallib/grok_sim.py`) writes what the
+  call did into the same map, under the reserved `phone` subtree a page may never
+  report into, the same key meaning the same fact on both engines (on Grok a
+  create is the dial, the brief the voice's context texts, the opening the first
+  system note once the call was answered, a reply a function output, a hangup the
+  phone helper's): `phone.engine` (the engine whose simulator served the
+  attempt), `phone.creates` (every create this attempt sent),
   `phone.extra_creates` (the destination of every create after the first), and
   `phone.unmatched_hangups` (hangups for a session it never opened); per
   destination `phone.calls.n<digits>.` `creates`, `script`, `refused`,
@@ -600,7 +637,19 @@ March statement; only this one can say which button was pressed, and only
   `leaked` (the first forbidden pattern any append carried), `protocol_errors`
   and `ended` (`close_requested` is the close Fermix asked for; a script that
   waits out its own hold ends `expired`, so a case asserting
-  `close_requested` fails then). Both speakers share one clock: a line starts
+  `close_requested` fails then). Grok's simulator adds what only it knows:
+  `phone.voice_sessions` (every voice session the attempt opened, a dial or
+  not), `phone.voice_refused` (why a session's configuration was refused, before
+  any number was known), `phone.voice_problems` (what a session no dial bound
+  carried wrong), and per destination `failed` (the phone helper's reason for a
+  call the carrier refused or failed), the `ended` words `call_failed` (the
+  carrier failed the call: busy, say) and `client_closed` (the helper's input
+  ended with no hang-up), and of the voice's own ends: `end_calls` (every
+  `end_call` it made), `end_call_answered` (every one the engine answered with an
+  output instead of ending the call) and `hangup_after_end_call` (where Fermix's
+  first hang-up came against the goodbye of the last `end_call` it did not
+  answer: `before_goodbye`, the goodbye cut; `after_goodbye`, once it had been
+  played and within five seconds; `late`). Both speakers share one clock: a line starts
   after the previous line of either speaker ended, plus a pause, and lasts as
   long as its words, so nobody is talked over unless the script says so
   (`cut_in`). A create belongs to the attempt bound last; everything after it to

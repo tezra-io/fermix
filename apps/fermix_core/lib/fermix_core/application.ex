@@ -96,6 +96,11 @@ defmodule FermixCore.Application do
   # side effect, so it is gated OUT of `:test` here (never in `mix test`).
   @compiled_env Mix.env()
 
+  # The engine's own source checkout, which a development build runs from, and
+  # the eval harness's simulated phone helper in it (`phone_call_transport_opts/2`).
+  @source_checkout Path.expand("../../../..", __DIR__)
+  @sip_simulator Path.join(["benchmark", "bin", "fermix-sip-sim"])
+
   # What `start/2` hands `prep_stop/1` and `stop/1`: the home's lock a daemon
   # boot holds for the life of the application, nil on any other boot.
   @type state :: %{home_lock: Lock.t() | nil}
@@ -995,13 +1000,14 @@ defmodule FermixCore.Application do
 
   # Where a build's phone calls go, decided here and nowhere else: the
   # vendors' origins in a release; in a development build, the eval runners'
-  # simulated GPT-Live endpoint when `FERMIX_EVAL_FIXTURE_ORIGIN` is set and
-  # honoured (`Tools.WebFetch.EvalFixture.origin/1`, `opts[:home]` the home
-  # whose manifest is read), with every Grok call refused, since the fixture
-  # simulates no Grok; a refusal of every call when it is set and not
-  # honoured (never the vendor), the vendors' when it is unset; and in a test
-  # build a refusal of every call, so a test that misses a seam cannot reach
-  # a vendor through the tree's transport.
+  # simulated endpoints when `FERMIX_EVAL_FIXTURE_ORIGIN` is set and honoured
+  # (`Tools.WebFetch.EvalFixture.origin/1`, `opts[:home]` the home whose
+  # manifest is read): GPT-Live's, and Grok's as `grok_simulator_wiring/2`
+  # wires it; a refusal of every call when it is set and not honoured (never
+  # the vendor), the vendors' when it is unset; and in a test build a refusal
+  # of every call, so a test that misses a seam cannot reach a vendor through
+  # the tree's transport. `opts[:source_checkout]` is the checkout the
+  # simulated phone helper is found in, the engine's own by default.
   @doc false
   @spec phone_call_transport_opts(atom(), keyword()) :: keyword()
   def phone_call_transport_opts(build, opts \\ [])
@@ -1014,11 +1020,10 @@ defmodule FermixCore.Application do
         vendor_phone_origins()
 
       {:ok, "http://" <> authority = origin} ->
-        [
-          base_url: origin,
-          ws_base_url: "ws://" <> authority,
-          grok_refused: {:eval_fixture_origin, :no_grok_simulator}
-        ]
+        checkout = Keyword.get(opts, :source_checkout, @source_checkout)
+
+        [base_url: origin, ws_base_url: "ws://" <> authority] ++
+          grok_simulator_wiring(origin, checkout)
 
       {:error, refusal} ->
         [refused: {:eval_fixture_origin, refusal}]
@@ -1026,6 +1031,41 @@ defmodule FermixCore.Application do
   end
 
   def phone_call_transport_opts(_release, _opts), do: vendor_phone_origins()
+
+  # Grok on the eval fixture: the voice's socket to the fixture's simulated
+  # xAI, the phone helper the simulated one in this checkout (never a path the
+  # environment or a home's file names), the carrier's address the fixture's,
+  # which is the simulated helper's carrier, and no address-discovery server,
+  # so neither real address is named. A checkout without the simulated helper
+  # refuses every Grok call: never the real helper, never the vendor.
+  defp grok_simulator_wiring(origin, checkout) do
+    %URI{host: host, port: port, authority: authority} = URI.parse(origin)
+    helper = Path.join(checkout, @sip_simulator)
+
+    case runnable(helper) do
+      :ok ->
+        [
+          xai_ws_base_url: "ws://" <> authority,
+          sip_helper_path: helper,
+          carrier_address: %{host: host, port: port},
+          stun_address: nil
+        ]
+
+      {:error, reason} ->
+        [grok_refused: {:eval_fixture_origin, {:sip_simulator_unusable, helper, reason}}]
+    end
+  end
+
+  # Whether a file is there that can be run, or why not (`:enoent` when it is
+  # not there at all).
+  defp runnable(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular, mode: mode}} when :erlang.band(mode, 0o111) != 0 -> :ok
+      {:ok, %File.Stat{type: :regular}} -> {:error, :not_executable}
+      {:ok, %File.Stat{type: type}} -> {:error, {:not_a_file, type}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp vendor_phone_origins,
     do: [

@@ -86,6 +86,7 @@ defmodule FermixCore.PhoneCalls.PromptTest do
       vendor_name: "xAI",
       api_key_provider: :xai,
       prompt_policy: "grok.1",
+      telephone: :fermix,
       provider_ringing_limit_ms: 3 * 60 * 1000,
       provider_connected_limit_ms: 2 * 60 * 60 * 1000
     }

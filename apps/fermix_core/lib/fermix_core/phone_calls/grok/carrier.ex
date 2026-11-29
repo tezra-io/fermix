@@ -14,15 +14,22 @@ defmodule FermixCore.PhoneCalls.Grok.Carrier do
   After `trying`, a final answer that the called party's line was busy (SIP
   486 or 600) or that they declined the call (603) is no failure: the call
   ended as one nobody answered does (M108 §08), and is the confirmed end
-  alone, a `session_closed` for `busy` or `declined`. Every other `failed` is
-  the seam's `call_failed`, with the carrier's status and its own words, and
-  the failures that prove no call exists (`rejected`, `unauthorized`,
-  `unreachable`: the carrier's final answer, or a request that never left)
-  are followed by a `session_closed`, so the worker records a confirmed end.
-  The others (no final answer at all, a connection lost before one, a call
-  answered whose audio the helper could not carry and ended at once) prove
-  nothing about the carrier's side and close nothing: the worker settles
-  them as unconfirmed.
+  alone, a `session_closed` for `busy` or `declined`. The carrier's other
+  final answers (`rejected`, `unauthorized`, and `unreachable`, a request
+  that never left) are the seam's `call_failed` in the carrier's own words,
+  its status before its reason phrase and nothing of the helper's, followed
+  by a `session_closed`, so the worker records a confirmed end. The failures
+  the helper found itself, with no status from the carrier (no final answer
+  at all, a connection lost before one, a call answered whose audio or its
+  encryption the helper could not carry and ended at once), are no one's
+  words: each is a `call_failed` naming which in the seam's words
+  (`carrier_unanswered`, `carrier_connection_lost`, `encryption_not_agreed`,
+  `audio_not_agreed`), quoting nothing, and since they prove nothing about
+  the carrier's side they close nothing: the worker settles them as
+  unconfirmed.
+
+  A key the leg could not send is the keypad's refusal (`key_failed/2`): the
+  helper's reason is its type, and it carries no words a row could keep.
 
   An `ended` closes the session only where the carrier confirmed it:
   `remote` is `remote_hangup`; `local` acknowledged is the word of whoever
@@ -36,8 +43,14 @@ defmodule FermixCore.PhoneCalls.Grok.Carrier do
   alias FermixCore.PhoneCalls.PhoneLeg
   alias FermixCore.PhoneCalls.PhoneLeg.Protocol
 
-  # The failures whose answer proves the carrier holds no call.
-  @no_call [:rejected, :unauthorized, :unreachable]
+  # The failures the helper found itself, with no carrier status, each by its
+  # name in the seam (`CallTransport`'s `call_failed` reason).
+  @found %{
+    no_answer_from_carrier: "carrier_unanswered",
+    connection_lost: "carrier_connection_lost",
+    srtp_not_agreed: "encryption_not_agreed",
+    media_not_agreed: "audio_not_agreed"
+  }
   # The carrier's final answers that end a call the called party did not
   # take: Busy Here and Busy Everywhere, then Decline.
   @busy [486, 600]
@@ -70,9 +83,10 @@ defmodule FermixCore.PhoneCalls.Grok.Carrier do
 
   @doc """
   The seam's events for a `failed` after `trying`: a busy line or a declined
-  call's `session_closed` alone; else `call_failed`, then `session_closed`
-  when the failure proves no call exists. `seconds` is how long the voice
-  session was connected.
+  call's `session_closed` alone; a failure the helper found itself, its
+  `call_failed` naming it, alone; else the carrier's `call_failed` in its own
+  words, then `session_closed`, since its answer proves no call exists.
+  `seconds` is how long the voice session was connected.
   """
   @spec failed(String.t(), Protocol.failed(), number()) :: [CallTransport.event(), ...]
   def failed(session_id, %{reason: :rejected, status: status}, seconds)
@@ -83,19 +97,34 @@ defmodule FermixCore.PhoneCalls.Grok.Carrier do
       when is_binary(session_id) and status in @declined,
       do: [closed("declined", seconds)]
 
-  def failed(session_id, %{reason: reason, status: status, detail: detail}, seconds)
+  def failed(session_id, %{reason: reason}, seconds)
+      when is_binary(session_id) and is_map_key(@found, reason) and is_number(seconds) do
+    [
+      {:call_failed,
+       %{
+         session_id: session_id,
+         reason: Map.fetch!(@found, reason),
+         code: nil,
+         message: nil,
+         param: nil,
+         event_id: nil
+       }}
+    ]
+  end
+
+  def failed(session_id, %{status: status, detail: detail}, seconds)
       when is_binary(session_id) and is_number(seconds) do
     failure =
       {:call_failed,
        %{
          session_id: session_id,
-         code: code(status, reason),
+         code: code(status),
          message: words(status, detail),
          param: nil,
          event_id: nil
        }}
 
-    if reason in @no_call, do: [failure, closed("call_failed", seconds)], else: [failure]
+    [failure, closed("call_failed", seconds)]
   end
 
   @doc """
@@ -124,14 +153,15 @@ defmodule FermixCore.PhoneCalls.Grok.Carrier do
 
   @doc """
   The seam's refusal of the key the leg could not send as `id`, naming it as
-  `Call.Keypad` matches a refusal: the helper's reason is its code.
+  `Call.Keypad` matches a refusal: the helper's reason is its type, and it
+  carries no message or code, since it is no vendor's words.
   """
   @spec key_failed(String.t(), Protocol.key_failure()) :: CallTransport.event()
   def key_failed(id, reason) when is_binary(id) and is_atom(reason) do
     {:vendor_error,
      %{
-       type: "key_failed",
-       code: Atom.to_string(reason),
+       type: "key_failed:" <> Atom.to_string(reason),
+       code: nil,
        message: nil,
        param: nil,
        client_event_id: id,
@@ -139,10 +169,9 @@ defmodule FermixCore.PhoneCalls.Grok.Carrier do
      }}
   end
 
-  # The carrier's final status where it gave one, else the helper's word for
-  # what happened.
-  defp code(status, _reason) when is_integer(status), do: Integer.to_string(status)
-  defp code(nil, reason), do: Atom.to_string(reason)
+  # The carrier's final status, where it gave one.
+  defp code(status) when is_integer(status), do: Integer.to_string(status)
+  defp code(nil), do: nil
 
   # The carrier's own words, its status before them as a status line puts it.
   defp words(nil, ""), do: nil

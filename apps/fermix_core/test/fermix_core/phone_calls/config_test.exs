@@ -74,6 +74,55 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
       assert {:error, [{:voice, :unknown_voice}]} = Config.validate(voice: "eve")
     end
 
+    test "an engine is GPT-Live's unless the section names Grok's, and nothing else" do
+      assert Config.normalize(nil).engine == "openai_live"
+      assert Config.normalize(engine: "openai_live").engine == "openai_live"
+      assert Config.normalize(%{"engine" => "xai_realtime"}).engine == "xai_realtime"
+
+      for engine <- ["openai_realtime", "grok", "", " xai_realtime"] do
+        assert Config.validate(engine: engine) == {:error, [{:engine, :unknown_engine}]},
+               inspect(engine)
+      end
+
+      assert Config.validate(engine: :xai_realtime) == {:error, [{:engine, :not_a_string}]}
+
+      error = assert_raise ArgumentError, fn -> Config.normalize(engine: "openai_realtime") end
+      assert error.message =~ "engine must be one of openai_live, xai_realtime"
+    end
+
+    # The voice is the chosen engine's: Grok's catalog shares no voice with
+    # GPT-Live's, and an unset voice is the engine's own default.
+    test "the voice is the chosen engine's, its default when unset" do
+      grok_voices = RealtimeConfig.valid_voices("xai_realtime")
+
+      assert Config.normalize(engine: "xai_realtime").voice == "eve"
+
+      for voice <- grok_voices,
+          do: assert(Config.normalize(engine: "xai_realtime", voice: voice).voice == voice)
+
+      assert Config.validate(engine: "xai_realtime", voice: "marin") ==
+               {:error, [{:voice, :unknown_voice}]}
+
+      assert Config.validate(voice: "rex") == {:error, [{:voice, :unknown_voice}]}
+
+      error =
+        assert_raise ArgumentError, fn ->
+          Config.normalize(engine: "xai_realtime", voice: "cedar")
+        end
+
+      assert error.message =~ "voice must be one of #{Enum.join(grok_voices, ", ")}"
+    end
+
+    # Under an engine the section refuses, the voice cannot be judged against
+    # a catalog: only that engine is the problem.
+    test "an unknown engine is the one problem, whatever voice beside it" do
+      assert Config.validate(engine: "bogus", voice: "eve") ==
+               {:error, [{:engine, :unknown_engine}]}
+
+      assert {:error, problems} = Config.validate(engine: "bogus", voice: 7)
+      assert Enum.sort(problems) == [{:engine, :unknown_engine}, {:voice, :not_a_string}]
+    end
+
     test "raises naming the section, each key and its reason" do
       error =
         assert_raise ArgumentError, fn ->
@@ -175,6 +224,39 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
       default = RealtimeConfig.default_voice(CarrierProfile.default().voice_engine)
       assert Config.to_keyword(struct!(Config.normalize(nil), voice: default)) == []
     end
+
+    # The default engine is not written, so a home that never chose one keeps
+    # calling with GPT-Live after any release changes what it renders.
+    test "writes the engine only when it is not the default, the voice only when not its default" do
+      assert Config.to_keyword(Config.normalize(engine: "openai_live", voice: "marin")) == []
+
+      assert Config.to_keyword(Config.normalize(engine: "xai_realtime")) == [
+               engine: "xai_realtime"
+             ]
+
+      assert Config.to_keyword(Config.normalize(engine: "xai_realtime", voice: "rex")) ==
+               [engine: "xai_realtime", voice: "rex"]
+    end
+
+    # The "Config round-trips" rule, for both engines: the inverse of every
+    # normalized shape normalizes back to it.
+    test "is normalize/1's exact inverse on either engine" do
+      for config <- [
+            %Config{},
+            %Config{enabled: true, voice: "cedar", caller_number: @caller},
+            %Config{engine: "xai_realtime", voice: "eve"},
+            %Config{
+              enabled: true,
+              engine: "xai_realtime",
+              voice: "rex",
+              caller_number: @caller,
+              sip_username: "fermixtrunk01",
+              sip_password: "@keyring"
+            }
+          ] do
+        assert config |> Config.to_keyword() |> Config.normalize() == config, inspect(config)
+      end
+    end
   end
 
   test "the password never appears when a config is inspected" do
@@ -185,6 +267,7 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
   test "config_keys/0 is exactly the section's settable surface" do
     assert Config.config_keys() == [
              :enabled,
+             :engine,
              :voice,
              :caller_number,
              :sip_username,
@@ -254,11 +337,11 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
       assert Config.xai_api_key() == {:ok, "xai-invented"}
     end
 
-    # No Grok profile is certified yet; one built by hand authenticates with
-    # the SpaceXAI key, the trunk's credentials the same.
+    # The Grok profile authenticates with the SpaceXAI key, the trunk's
+    # credentials the same.
     test "credentials/2 for a profile that authenticates with SpaceXAI resolves its key" do
       set = struct!(Config.normalize(nil), sip_username: "fermixtrunk01", sip_password: "pw-1")
-      grok = %{Config.profile(set) | api_key_provider: :xai}
+      grok = Config.profile(%{set | engine: "xai_realtime", voice: "eve"})
 
       Application.put_env(:fermix_core, :providers,
         openai: [api_key: "sk-invented"],
@@ -271,6 +354,8 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
 
       Application.put_env(:fermix_core, :providers, openai: [api_key: "sk-invented"])
       assert Config.credentials(set, grok) == {:error, :xai_api_key_missing}
+      assert Config.api_key(grok) == {:error, :xai_api_key_missing}
+      assert Config.api_key(Config.profile(set)) == {:ok, "sk-invented"}
     end
 
     # One vocabulary for what is missing: a credential read answers in the
@@ -293,23 +378,40 @@ defmodule FermixCore.PhoneCalls.ConfigTest do
       Application.put_env(:fermix_core, :providers, [])
       assert Config.credentials(set, profile) == {:error, :openai_api_key_missing}
 
-      for word <- [:openai_api_key_missing, :sip_username_missing, :sip_password_missing] do
+      for word <- [
+            :openai_api_key_missing,
+            :xai_api_key_missing,
+            :sip_username_missing,
+            :sip_password_missing
+          ] do
         assert word in Readiness.reasons()
       end
     end
   end
 
   describe "profile/1" do
-    test "a section that names no profile runs on the default one, GPT-Live's" do
+    test "a section that names no engine runs on the default profile, GPT-Live's" do
       for config <- [Config.normalize(nil), Config.normalize(enabled: true, voice: "cedar")] do
         assert Config.profile(config) == CarrierProfile.default()
         assert Config.profile(config).id == "telnyx_credential_v1"
       end
     end
 
-    test "the engine, the model and the trunk are no settings of the section" do
-      for key <- [:engine, :model, :carrier_profile, :trunk_address, :provider_url],
+    test "the model, the profile and the trunk are no settings of the section" do
+      for key <- [:model, :carrier_profile, :trunk_address, :provider_url, :transport],
           do: refute(key in Config.config_keys())
+    end
+
+    test "the section's engine chooses the certified profile of that engine" do
+      grok = Config.normalize(engine: "xai_realtime")
+      assert Config.profile(grok) == CarrierProfile.fetch!("telnyx_credential_grok_v1")
+      assert Config.profile(Config.normalize(engine: "openai_live")) == CarrierProfile.default()
+    end
+
+    test "a section built by hand with an engine no profile certifies is a defect, said loudly" do
+      assert_raise ArgumentError, ~r/"openai_realtime"/, fn ->
+        Config.profile(%Config{engine: "openai_realtime"})
+      end
     end
 
     test "the voices and the default voice are the profile's engine's catalog" do

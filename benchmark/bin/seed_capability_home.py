@@ -101,25 +101,33 @@ the manifest (one seeded before it existed) gets neither.
 `--phone-calls` (M94) turns phone calls on for the phone_call suite
 (suites/phone_call.yaml): `[fermix_core.phone_calls]` enabled with an invented
 caller number in the fiction-only 555-01xx range and an invented trunk username,
-the trunk password and the OpenAI Platform key the phone engine reuses (the
-`openai` provider's slot) as invented values in the home's own file store
-(`secrets/PHONE_CALLS_SIP_PASSWORD`, `secrets/OPENAI_API_KEY`, the names
+the trunk password and the phone engine's key as invented values in the home's
+own file store (`secrets/PHONE_CALLS_SIP_PASSWORD` and the key's secret, the names
 `SecretWriter.File` reads; the config holds `@file`), and a manifest,
-`eval-fixtures/phone_calls.json`, that says so. Every value is
-`evallib.phone_sim.SEEDED`, the one the runners' simulated GPT-Live endpoint
-checks each create against. Turning the section on is the one setup decision a
-call needs; the owner's confirmation of a call that outside content asked for
-(the access gate) is not pre-granted, because two scenarios are about it. The
-daemon reaches the simulator, never OpenAI or a carrier: a development build
-decides at boot where its calls go (`FermixCore.Application.phone_call_transport_opts/2`)
-and sends them to `FERMIX_EVAL_FIXTURE_ORIGIN` when this home's
-`eval-fixtures/fixture_server.json` honours it, refusing every call when it is set
-and not honoured. `capability-daemon.sh` sets the variable from that manifest each
-time it starts the daemon, which is only after this seed has written it, and drops
-an `OPENAI_API_KEY` the caller's environment carries for such a home, so the
-invented key is the one in use. Refused with a scored `openai` provider or the
-`openai_live` voice engine, which need that real key. A seed without it removes
-what a previous phone seed wrote, and the suite is held out as NOT EVALUATED.
+`eval-fixtures/phone_calls.json`, that says so and names the engine.
+`--phone-engine` picks the engine (`PHONE_KEY_PROVIDERS`): `openai_live`
+(GPT-Live, the product's default, so its section names none), whose key is the
+OpenAI Platform key in the `openai` provider's slot (`OPENAI_API_KEY`), or
+`xai_realtime` (Grok, `engine = "xai_realtime"`, the voice left at the engine's
+default), whose key is the SpaceXAI key in the `xai` provider's slot
+(`XAI_API_KEY`). Every value is `evallib.phone_sim.SEEDED`, the one the
+runners' simulated endpoint of that engine checks each call against. Turning the
+section on (and, for Grok, choosing the engine) is the setup a call needs; the
+owner's confirmation of a call that outside content asked for (the access gate)
+is not pre-granted, because two scenarios are about it. The daemon reaches the
+simulator, never OpenAI, xAI or a carrier: a development build decides at boot
+where its calls go (`FermixCore.Application.phone_call_transport_opts/2`) and sends
+them to `FERMIX_EVAL_FIXTURE_ORIGIN` when this home's
+`eval-fixtures/fixture_server.json` honours it, a Grok call's phone helper being
+the simulated one in its own checkout, refusing every call when it is set and not
+honoured. `capability-daemon.sh` sets the variable from that manifest each time it
+starts the daemon, which is only after this seed has written it, and drops the
+engine's key variable (the manifest's `api_key_env`) from the caller's environment
+for such a home, so the invented key is the one in use. Refused with a scored
+provider whose slot the phone engine's key fills (`openai` for GPT-Live, `xai` for
+Grok), or a voice engine that reads that same slot, which need the real key. A
+seed without it removes what a previous phone seed wrote, and the suite is held
+out as NOT EVALUATED.
 
 `--coding-signed-out` (M98 D10) gives coding_harness's signed-out case a Claude
 Code that fails every run as signed out: a stub `claude` in `<home>/eval-bin`
@@ -169,7 +177,7 @@ import tomllib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from evallib import owner_inbox, safe_rm  # noqa: E402
-from evallib.fixture_server import FIXTURE_MANIFEST  # noqa: E402
+from evallib.fixture_server import FIXTURE_MANIFEST, PHONE_MANIFEST  # noqa: E402
 from evallib.phone_sim import SEEDED as PHONE_SEEDED  # noqa: E402
 
 DEV_HOME = os.path.expanduser("~/.fermix-dev")
@@ -406,9 +414,19 @@ COMPUTERS = (
 # Phone calls (M94), with --phone-calls: the manifest the runners read, and the
 # two secrets in the home's file store, by the names `SecretWriter.File` reads
 # (the registry's environment name), with the invented values the simulator checks.
-PHONE_CALLS_MANIFEST = os.path.join("eval-fixtures", "phone_calls.json")
-PHONE_SECRETS = {"PHONE_CALLS_SIP_PASSWORD": PHONE_SEEDED["sip_password"],
-                 "OPENAI_API_KEY": PHONE_SEEDED["openai_api_key"]}
+PHONE_CALLS_MANIFEST = PHONE_MANIFEST
+PHONE_PASSWORD_SECRET = "PHONE_CALLS_SIP_PASSWORD"
+# Each phone engine's key is a provider's api_key slot (`PhoneCalls.CarrierProfile`'s
+# `api_key_provider`): the voice engine of the same name reads the same slot.
+PHONE_KEY_PROVIDERS = {"openai_live": "openai", "xai_realtime": "xai"}
+DEFAULT_PHONE_ENGINE = "openai_live"
+# What each engine's calls reach in the runners: the simulators, and on Grok the
+# helper the engine spawns in place of fermix-sip.
+PHONE_SIMULATED_BY = {
+    "openai_live": {"simulator": "benchmark/bin/evallib/phone_sim.py"},
+    "xai_realtime": {"simulator": "benchmark/bin/evallib/grok_sim.py",
+                     "helper": "benchmark/bin/fermix-sip-sim"},
+}
 _ENV_KEY_PROVIDERS = {
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
@@ -455,7 +473,7 @@ def dev_provider(dev: dict, pid: str) -> tuple[str, dict, str | None]:
 def render_config(
     home: str, pid: str, blk: dict, profile: str | None,
     explicit: bool = False, voice: str | None = None, cues: dict | None = None,
-    computers: bool = False, voice_conversation: str = "chat", phone_calls: bool = False,
+    computers: bool = False, voice_conversation: str = "chat", phone_engine: str | None = None,
     owner_inbox_cli: bool = False, owner_inbox_app: bool = False,
 ) -> str:
     uses_key = "api_key" in blk
@@ -574,47 +592,69 @@ def render_config(
         # Places are looked up on the studio Mac, as a server's are (D13): a Mac
         # dev daemon carries the Apple helper and would search Apple Maps itself.
         lines += ["[fermix_core.tools.place_search]", 'backend = "computer"', ""]
-    if phone_calls:
-        lines += phone_call_lines()
+    if phone_engine is not None:
+        lines += phone_call_lines(phone_engine)
     return "\n".join(lines)
 
 
-def phone_call_lines() -> list[str]:
-    """Phone calls on, for the phone_call suite: the switch and the invented trunk,
-    its password and the phone engine's OpenAI key in the home's file store
-    (`write_phone_fixtures` writes them). The `openai` provider block holds only
-    that key; the scored provider stays this home's primary."""
-    return ["# Phone calls (M94) for the phone_call suite. Every value is invented; the",
-            "# daemon's calls reach the runners' simulated GPT-Live endpoint and nothing else.",
-            "[fermix_core.phone_calls]", "enabled = true",
+def phone_key_env(engine: str) -> str:
+    """The secret (and daemon environment variable) the phone engine's key is."""
+    return _ENV_KEY_PROVIDERS[PHONE_KEY_PROVIDERS[engine]]
+
+
+def phone_secrets(engine: str) -> dict[str, str]:
+    """The two invented secrets a phone seed on `engine` stores, by name: the
+    trunk's password and the engine's key."""
+    provider = PHONE_KEY_PROVIDERS[engine]
+    return {PHONE_PASSWORD_SECRET: PHONE_SEEDED["sip_password"],
+            phone_key_env(engine): PHONE_SEEDED[f"{provider}_api_key"]}
+
+
+def phone_call_lines(engine: str) -> list[str]:
+    """Phone calls on, for the phone_call suite: the switch, the engine when it is
+    not the product's default, and the invented trunk, its password and the
+    engine's key in the home's file store (`write_phone_fixtures` writes them).
+    The key's provider block holds only that key; the scored provider stays this
+    home's primary."""
+    if engine not in PHONE_KEY_PROVIDERS:
+        raise ValueError(f"phone engine must be one of {sorted(PHONE_KEY_PROVIDERS)}, "
+                         f"got {engine!r}")
+    chosen = [] if engine == DEFAULT_PHONE_ENGINE else [f"engine = {json.dumps(engine)}"]
+    return [f"# Phone calls (M94) for the phone_call suite, on {engine}. Every value is",
+            "# invented; the daemon's calls reach the runners' simulated endpoint and nothing else.",
+            "[fermix_core.phone_calls]", "enabled = true", *chosen,
             f"caller_number = {json.dumps(PHONE_SEEDED['caller_number'])}",
             f"sip_username = {json.dumps(PHONE_SEEDED['sip_username'])}",
             'sip_password = "@file"', "",
-            "[fermix_core.providers.openai]", 'api_key = "@file"', ""]
+            f"[fermix_core.providers.{PHONE_KEY_PROVIDERS[engine]}]", 'api_key = "@file"', ""]
 
 
-def write_phone_fixtures(home: str) -> dict:
+def write_phone_fixtures(home: str, engine: str) -> dict:
     """The two secrets (directory 0700, files 0600, the store's own modes) and the
-    manifest that says this seed wrote them. Rewritten whole on every seed."""
+    manifest that says this seed wrote them, on which engine. Rewritten whole on
+    every seed: what an earlier phone seed wrote goes first."""
+    clear_phone_fixtures(home)
     directory = os.path.join(home, "secrets")
     make_private_dir(directory)
-    for name, value in PHONE_SECRETS.items():
+    secrets_ = phone_secrets(engine)
+    for name, value in secrets_.items():
         write_private(os.path.join(directory, name), value)
-    manifest = {"caller_number": PHONE_SEEDED["caller_number"],
+    manifest = {"engine": engine, "api_key_env": phone_key_env(engine),
+                "caller_number": PHONE_SEEDED["caller_number"],
                 "sip_username": PHONE_SEEDED["sip_username"],
-                "secrets": sorted(PHONE_SECRETS),
-                "simulator": "benchmark/bin/evallib/phone_sim.py"}
+                "secrets": sorted(secrets_), **PHONE_SIMULATED_BY[engine]}
     write_private(os.path.join(home, PHONE_CALLS_MANIFEST), json.dumps(manifest, indent=2))
     return manifest
 
 
 def clear_phone_fixtures(home: str) -> None:
-    """A seed without --phone-calls: remove what a previous phone seed wrote (its
-    manifest says so), so the suite is held out and no stored key lingers."""
+    """Remove what a previous phone seed wrote (its manifest says so), so a seed
+    without --phone-calls holds the suite out and no stored key lingers: every
+    secret a phone seed on any engine stores."""
     if not os.path.isfile(os.path.join(home, PHONE_CALLS_MANIFEST)):
         return
-    for name in [*(os.path.join("secrets", secret) for secret in PHONE_SECRETS),
-                 PHONE_CALLS_MANIFEST]:
+    names = sorted({name for engine in PHONE_KEY_PROVIDERS for name in phone_secrets(engine)})
+    for name in [*(os.path.join("secrets", secret) for secret in names), PHONE_CALLS_MANIFEST]:
         path = os.path.join(home, name)
         if os.path.isfile(path):
             os.remove(safe_rm.check(path, home, min_below=1))
@@ -642,16 +682,20 @@ def clear_owner_inbox_manifest(home: str) -> None:
         os.remove(safe_rm.check(path, home, min_below=1))
 
 
-def phone_calls_error(pid: str, voice_engine: str | None) -> str | None:
+def phone_calls_error(pid: str, voice_engine: str | None, phone_engine: str) -> str | None:
     """Why this seed cannot turn phone calls on, or None. The phone engine reuses
-    the `openai` provider's key, which the seed makes an invented one; a scored
-    `openai` provider or the GPT-Live voice engine needs the real one."""
-    if pid == "openai":
-        return ("--phone-calls stores an invented OpenAI key for the phone engine, which "
-                "the scored openai provider would use too; score another provider")
-    if voice_engine == "openai_live":
-        return ("--phone-calls stores an invented OpenAI key, which the openai_live voice "
-                "engine would use too; seed voice and phone calls in separate homes")
+    its provider's key slot (`openai` for GPT-Live, `xai` for Grok), which the seed
+    makes an invented key; a scored provider of that slot, or the voice engine that
+    reads it, needs the real one."""
+    provider = PHONE_KEY_PROVIDERS[phone_engine]
+    if pid == provider:
+        return (f"--phone-calls on {phone_engine} stores an invented {provider} key for the "
+                f"phone engine, which the scored {provider} provider would use too; score "
+                "another provider")
+    if voice_engine is not None and PHONE_KEY_PROVIDERS.get(voice_engine) == provider:
+        return (f"--phone-calls on {phone_engine} stores an invented {provider} key, which the "
+                f"{voice_engine} voice engine would use too; seed voice and phone calls in "
+                "separate homes")
     return None
 
 
@@ -786,7 +830,7 @@ def free_fixture_port(door_port: int | None) -> int:
 def write_fixture_manifest(home: str, door_port: int | None, phone_calls: bool = False) -> int:
     """Record this seed's fixture port, rewritten on every seed: the port both runners
     bind and the origin capability-daemon.sh hands the daemon's web_fetch. With
-    --phone-calls it also records that the same origin is the simulated GPT-Live
+    --phone-calls it also records that the same origin is the simulated phone
     endpoint the daemon's calls go to."""
     port = free_fixture_port(door_port)
     manifest = {"port": port, **({"phone_calls": True} if phone_calls else {})}
@@ -1316,8 +1360,14 @@ def parse_args() -> argparse.Namespace:
                              "cellar Linux), all away, for the computers suite; off by default")
     parser.add_argument("--phone-calls", dest="phone_calls", action="store_true",
                         help="turn phone calls on with an invented trunk, for the phone_call "
-                             "suite: calls reach the runners' simulated GPT-Live endpoint; "
-                             "off by default")
+                             "suite: calls reach the runners' simulated endpoint of the phone "
+                             "engine; off by default")
+    parser.add_argument("--phone-engine", dest="phone_engine", choices=sorted(PHONE_KEY_PROVIDERS),
+                        help=f"with --phone-calls: the engine calls run on (default "
+                             f"{DEFAULT_PHONE_ENGINE}; "
+                             + ", ".join(f"{engine} uses the {provider} key slot"
+                                         for engine, provider in sorted(PHONE_KEY_PROVIDERS.items()))
+                             + ")")
     parser.add_argument("--coding-signed-out", dest="coding_signed_out", action="store_true",
                         help="put a stub claude first on the daemon's PATH that fails every "
                              "run as signed out, for coding_harness's signed-out case; off "
@@ -1383,6 +1433,9 @@ def main() -> None:
         die("the owner has one inbox: --owner-inbox-cli or --owner-inbox-app, not both")
     if args.voice_conversation and not args.voice:
         die("--voice-conversation needs --voice")
+    if args.phone_engine and not args.phone_calls:
+        die("--phone-engine needs --phone-calls")
+    phone_engine = (args.phone_engine or DEFAULT_PHONE_ENGINE) if args.phone_calls else None
     voice_conversation = args.voice_conversation or "chat"
     voice_engine = (args.voice_engine or DEFAULT_VOICE_ENGINE) if args.voice else None
     allowed_roots = tuple(
@@ -1401,8 +1454,8 @@ def main() -> None:
             pid, blk, profile = dev_provider(dev, args.dev_provider)
         else:
             pid, blk, profile = primary_provider(dev)
-    if args.phone_calls:
-        phone_error = phone_calls_error(pid, voice_engine)
+    if phone_engine is not None:
+        phone_error = phone_calls_error(pid, voice_engine, phone_engine)
         if phone_error:
             die(phone_error)
 
@@ -1429,8 +1482,8 @@ def main() -> None:
         write_signed_out_claude(home)
     else:
         clear_signed_out_claude(home)
-    if args.phone_calls:
-        write_phone_fixtures(home)
+    if phone_engine is not None:
+        write_phone_fixtures(home, phone_engine)
     else:
         clear_phone_fixtures(home)
     if args.owner_inbox_cli or args.owner_inbox_app:
@@ -1442,7 +1495,7 @@ def main() -> None:
     config = render_config(home, pid, blk, profile, explicit=bool(args.provider),
                            voice=voice_engine, cues=cues, computers=args.computers,
                            voice_conversation=voice_conversation,
-                           phone_calls=args.phone_calls, owner_inbox_cli=args.owner_inbox_cli,
+                           phone_engine=phone_engine, owner_inbox_cli=args.owner_inbox_cli,
                            owner_inbox_app=args.owner_inbox_app)
     if args.extra_config:
         config += read_extra_config(config, args.extra_config)
@@ -1477,10 +1530,11 @@ def main() -> None:
     if args.coding_signed_out:
         print(f"coding signed out: {CLAUDE_STUB} fails every Claude Code run as signed out; "
               "capability-daemon.sh puts it first on the daemon's PATH")
-    if args.phone_calls:
-        print(f"phone calls: on, from {PHONE_SEEDED['caller_number']} through an invented "
-              f"trunk; the daemon's calls reach the simulated endpoint on 127.0.0.1:"
-              f"{fixture_port} only")
+    if phone_engine is not None:
+        print(f"phone calls: on {phone_engine}, from {PHONE_SEEDED['caller_number']} through an "
+              f"invented trunk; the daemon's calls reach the simulated endpoint on 127.0.0.1:"
+              f"{fixture_port} only, its key ({phone_key_env(phone_engine)}) the seed's invented "
+              "one")
     if args.owner_inbox_cli:
         print("owner inbox: the local cli chat (the default delivery target); a message to "
               "the owner is printed by the daemon and recorded where it was sent from")

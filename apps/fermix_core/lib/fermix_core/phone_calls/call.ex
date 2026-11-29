@@ -32,8 +32,9 @@ defmodule FermixCore.PhoneCalls.Call do
 
     * `dispatching` (its `handle_continue`): readiness is asked again
       (`PhoneCalls.Readiness`, the one decision admission and the settings
-      status use), over the section read once for the dispatch and the
-      backend this worker was handed; then the credentials are resolved, the
+      status use), on the row's profile, over the section read once for the
+      dispatch and the backend this worker was handed; then the credentials
+      are resolved, the
       prompt rendered, and `Ledger.claim_dispatch/4` written. Any refusal
       ends here as `failed` with nothing dialed, what is missing in
       Readiness's own words. On the claim, exactly ONE create request starts,
@@ -50,13 +51,15 @@ defmodule FermixCore.PhoneCalls.Call do
       transport's attach deadline. The row's persisted ringing and call
       deadlines are armed. A late or failed attach ends the call.
     * `live`: events are reduced forward only. Ringing is optional;
-      `answered`, or the recipient's first words when `answered` was missed,
-      make the call active (which never means a person answered), stop the
-      ringing timer and start the recipient-silence timer. The opening line
-      waits `Limits.opening_wait_ms/0` for the recipient to speak first: any
-      recipient words before it (or a call made active by them) mean it is
-      never sent, the voice answering them from its instructions; with none,
-      it is sent once. Transcript fragments are kept in arrival order, in bounded
+      `answered`, or the recipient heard when `answered` was missed, make
+      the call active (which never means a person answered), stop the
+      ringing timer and start the recipient-silence timer. The recipient is
+      heard by their first words, or by their speech starting on a transport
+      that reports it (`remote_speech_started`, which carries no words), one
+      rule for both (`heard/2`). The opening line waits
+      `Limits.opening_wait_ms/0` for the recipient to speak first: heard
+      before it (or a call made active by them), it is never sent, the voice
+      answering them from its instructions; unheard, it is sent once. Transcript fragments are kept in arrival order, in bounded
       memory (`Limits.max_transcript_bytes/0`), never logged. Delegations run
       one scoped backend turn each through the `PhoneCalls.Delegate` the
       start args name; the keypad and the finish request come from that turn.
@@ -123,8 +126,9 @@ defmodule FermixCore.PhoneCalls.Call do
   refuses, so such a call dials nothing). The rest are production values
   unless a test names its own: `:transport` (the transport the row's profile
   names, `CarrierProfile.fetch!/1` of its `carrier_profile`),
-  `:readiness` (`&Readiness.current/1`, handed `:config` and
-  `:call_backend?`), `:outcome` (`PhoneCalls.Outcome`),
+  `:readiness` (`&Readiness.current/1`, handed `:config`, the row's
+  `:profile`, `:call_backend?` and this worker's own `:transport_opts`, the
+  world the call runs in), `:outcome` (`PhoneCalls.Outcome`),
   `:prompt` (`PhoneCalls.Prompt`), `:config` (`&PhoneCalls.Config.get/0`),
   `:credentials` (`PhoneCalls.Config.credentials/2`, handed the section and
   the row's profile), `:ledger` (`PhoneCalls.Ledger`),
@@ -353,7 +357,15 @@ defmodule FermixCore.PhoneCalls.Call do
     config = state.config.()
     backend? = match?({:ok, _module}, Delegate.checked(state.delegate))
 
-    with :ok <- ready(state.readiness.(config: config, call_backend?: backend?)),
+    readiness =
+      state.readiness.(
+        config: config,
+        profile: state.profile,
+        call_backend?: backend?,
+        transport_opts: state.transport_opts
+      )
+
+    with :ok <- ready(readiness),
          {:ok, creds} <- state.credentials.(config, state.profile),
          {:ok, rendered} <- state.prompt.render(state.brief, state.profile, now: now(state)),
          {:ok, row} <- claim_dispatch(state) do
@@ -366,8 +378,9 @@ defmodule FermixCore.PhoneCalls.Call do
     end
   end
 
-  # The decision admission made, made again before anything is sent: a
-  # setting changed since is caught here, in Readiness's own words.
+  # The decision admission made, made again before anything is sent, on the
+  # row's own profile: a setting changed since is caught here, in Readiness's
+  # own words, and a change of engine never moves this call to another.
   defp ready(:ready), do: :ok
   defp ready(:disabled), do: {:error, :phone_calls_disabled}
   defp ready({:needs_setup, [_ | _] = reasons}), do: {:error, {:needs_setup, reasons}}
@@ -514,8 +527,9 @@ defmodule FermixCore.PhoneCalls.Call do
   defp event({:answered, _progress}, state), do: answered(state)
 
   defp event({:call_failed, failure}, state),
-    do: begin_end(%{state | call_failed: failure}, :call_failed)
+    do: begin_end(%{state | call_failed: failure}, Ending.failed_cause(failure))
 
+  defp event({:remote_speech_started, _started}, state), do: heard(state, :remote)
   defp event({:transcript, fragment}, state), do: fragment(state, fragment)
   defp event({:delegation, delegation}, state), do: delegation(state, delegation)
 
@@ -531,8 +545,12 @@ defmodule FermixCore.PhoneCalls.Call do
   defp event({:session_closed, closed}, state), do: session_closed(state, closed)
   defp event({:dtmf_sent, _ack} = event, state), do: keypad_event(state, event)
 
+  # An error with no words of its own (a refused key's, on a transport that
+  # carries the keypad itself) leaves the words kept before it.
   defp event({:vendor_error, error} = event, state),
-    do: %{state | vendor_error: error.message || error.code} |> keypad_event(event)
+    do:
+      %{state | vendor_error: error.message || error.code || state.vendor_error}
+      |> keypad_event(event)
 
   defp event(other, state) do
     Logger.debug("phone call #{state.call_id} event not acted on: #{event_kind(other)}")
@@ -607,8 +625,9 @@ defmodule FermixCore.PhoneCalls.Call do
     end
   end
 
-  # The recipient's words are evidence the leg is up even when `answered`
-  # was missed before the attach.
+  # The recipient is heard: by their first words, or, on a transport that
+  # knows it before any words come, by their speech starting. Either is
+  # evidence the leg is up even when `answered` was missed before the attach.
   defp heard(state, :remote) do
     %{disarm(state, :opening) | recipient_spoke?: true}
     |> answered()

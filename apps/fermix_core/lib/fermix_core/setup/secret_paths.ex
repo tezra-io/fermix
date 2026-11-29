@@ -161,10 +161,11 @@ defmodule FermixCore.Setup.SecretPaths do
       # [sandbox.env] — the meetbot sidecar never sees the Zoom credentials.
       sandbox_env: false
     },
-    # The password of the owner's Telnyx trunk connection (M94 §12), which the
-    # phone engine hands OpenAI at the call's I/O boundary so it can dial out
-    # through that one connection. BEAM-internal HTTP (no subprocess), so not in
-    # [sandbox.env].
+    # The password of the owner's Telnyx trunk connection (M94 §12), which a
+    # call hands, at its I/O boundary, to whatever dials through that one
+    # connection: OpenAI on a GPT-Live call, the phone helper's dial line on its
+    # stdin on a Grok call (the helper runs with an empty environment). Never a
+    # command's environment, so not in [sandbox.env].
     %{
       key: :phone_calls_sip_password,
       env: "PHONE_CALLS_SIP_PASSWORD",

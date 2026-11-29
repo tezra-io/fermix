@@ -149,6 +149,21 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
     end
   end
 
+  @doc """
+  Whether a call placed now could be controlled: its sideband, a WebSocket,
+  dialed directly (`OpenAILive.control_route/1`, the check the create makes
+  before it sends), over `opts`' `:ws_base_url` and `:egress`.
+  """
+  @impl CallTransport
+  @spec route(keyword()) :: :ok | {:error, {:not_sent, :proxy_unsupported_transport}}
+  def route(opts) when is_list(opts),
+    do: opts |> Keyword.take([:ws_base_url, :egress]) |> OpenAILive.control_route()
+
+  @doc "OpenAI places and carries a GPT-Live call: it runs on no phone helper of Fermix's."
+  @impl CallTransport
+  @spec phone_helper?(keyword()) :: true
+  def phone_helper?(opts) when is_list(opts), do: true
+
   defp send_hangup(session_id, api_key, opts) do
     with :ok <- CallTransport.wired(opts) do
       opts

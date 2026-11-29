@@ -32,6 +32,53 @@ defmodule FermixCore.PhoneCalls.Grok.ConversationTest do
 
   defp sends(effects, type), do: for({:send, %{type: ^type} = event} <- effects, do: event)
 
+  # The called party's speech begins: the seam's `remote_speech_started`,
+  # which carries no words, so the worker knows they spoke before xAI has
+  # transcribed a word of it (M108: the transcription comes when they stop).
+  describe "the called party starting to speak" do
+    @started {:remote_speech_started, %{event_id: nil}}
+
+    defp started(effects), do: for({:report, {:remote_speech_started, _}} = e <- effects, do: e)
+
+    test "is reported once per utterance, once the call is answered" do
+      answered = Conversation.call_answered(Conversation.new())
+
+      {effects, conversation} =
+        run(answered, [{:speech_started, "item_u1"}, {:speech_started, "item_u1"}])
+
+      assert started(effects) == [{:report, @started}]
+
+      {effects, _conversation} =
+        run(conversation, [
+          {:speech_stopped, "item_u1"},
+          {:speech_started, "item_u1"},
+          {:speech_started, "item_u2"}
+        ])
+
+      assert started(effects) == [{:report, @started}]
+    end
+
+    test "never before the call is answered" do
+      {effects, _conversation} = run(Conversation.new(), [{:speech_started, "item_u1"}])
+      assert started(effects) == []
+    end
+
+    test "never for the voice's own audio" do
+      answered = Conversation.call_answered(Conversation.new())
+
+      {effects, _conversation} =
+        run(answered, [
+          {:response_created, "resp_1", nil},
+          {:audio_delta, "resp_1", "item_a", 0, Base.encode64(:binary.copy(<<0x11>>, 160))},
+          {:assistant_transcript_delta, "resp_1", "item_a", "Hello."},
+          {:response_done, "resp_1", "completed", nil}
+        ])
+
+      {ticked, _conversation} = ticks(answered, 3)
+      assert started(effects ++ ticked) == []
+    end
+  end
+
   test "a call that can remember no more function call ids ends as voice_overrun" do
     # Eight calls a response, the most `GrokTurn` takes, until it remembers no more.
     events =

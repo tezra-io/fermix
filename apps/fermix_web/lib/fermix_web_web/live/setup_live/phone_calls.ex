@@ -3,8 +3,9 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
   The browser setup's Phone calls tab (M94 §12), the step after Voice and
   independent of Talk to Fermix: the switch beside where phone calls stand,
   the call in progress with its Stop, the recovery view of an unresolved call
-  with the owner's confirmation that it ended, then the settings and the
-  OpenAI key the phone engine shares with the OpenAI provider. It lists no
+  with the owner's confirmation that it ended, then the settings: the engine
+  that calls, its voices, the caller number, the connection's credential and
+  the key the chosen engine calls with, its provider's own. It lists no
   finished calls: each call's end is a line in the daemon log, and its report
   is in the chat that asked for it. The page's Restart asks `restart_hold/0`
   first, so it refuses while a call is in progress.
@@ -23,6 +24,17 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
   below the page submits it (`form_id/0`). A blank secret field keeps the
   stored value.
 
+  The form follows its engine choice before it is saved, as the Voice tab's
+  follows its model (M108 §09): a change of the form keeps what was typed as
+  typed (`draft`), and draws the rows the chosen engine would publish, its
+  voices and its key, from the daemon (`Settings.PhoneCalls.preview/3`), a
+  voice that engine also has kept and one it lacks shown as its default.
+  Nothing is written until the form is saved. A save that changes the
+  engine writes it first, on its own, as an app chooses an engine and reads
+  the section again, so the voice and the key are written against the
+  chosen engine's rows; the secrets the form shows are written by their
+  rows' own ids.
+
   While a call is in progress the section reads its state again on a timer
   (`handle_info/2`), the Phone card's way, and stops once no call is.
 
@@ -39,22 +51,27 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
   alias FermixCore.Management.Protocol
   alias FermixCore.Management.Secrets, as: ManagementSecrets
   alias FermixCore.Management.Settings, as: ManagementSettings
+  alias FermixCore.Management.Settings.PhoneCalls, as: PhoneCallsSection
+  alias FermixCore.Setup.ConfigStore
 
   @section "phone_calls"
   @switch "phone_calls_enabled"
+  @engine "phone_calls_engine"
+  @voice "phone_calls_voice"
   @form_id "phone-calls-form"
   # While a call holds the slot the section reads its state again this often,
   # as the Phone card reads a pairing (`SetupLive.Phone`); otherwise it waits.
   @poll_ms 2_000
   @live_states ~w(calling stopping)
-  @fields ~w(voice caller_number sip_username)
-  @secrets [{"sip_password", "phone_calls_sip_password"}, {"openai_api_key", "openai_api_key"}]
+  @fields ~w(engine voice caller_number sip_username)
 
   @doc "The section's state before anything is read."
   @spec initial() :: map()
   def initial,
     do: %{
       rows: [],
+      form: [],
+      draft: %{},
       status: nil,
       recovery: [],
       unreadable: nil,
@@ -63,7 +80,10 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
       poll: nil
     }
 
-  @doc "Reads the section's rows, the status and the recovery view."
+  @doc """
+  Reads the section's rows, the status and the recovery view, and draws the
+  form from them, over what the form holds unsaved.
+  """
   @spec load(Phoenix.LiveView.Socket.t()) :: Phoenix.LiveView.Socket.t()
   def load(socket) do
     opts = management_opts()
@@ -71,7 +91,7 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
 
     socket
     |> update(fn state ->
-      %{state | rows: rows, unreadable: nil}
+      %{state | rows: rows, form: form_rows(rows, state.form, state.draft), unreadable: nil}
       |> read(:status, ManagementPhoneCalls.status(opts), & &1)
       |> read(:recovery, ManagementPhoneCalls.recovery(opts), & &1["calls"])
     end)
@@ -131,8 +151,12 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
       when value in ["true", "false"],
       do: write(socket, %{@switch => value == "true"}, [])
 
+  def handle_event("phone_calls_change", %{"phone_calls" => params}, socket)
+      when is_map(params),
+      do: {update(socket, &drafted(&1, params)), nil}
+
   def handle_event("phone_calls_save", %{"phone_calls" => params}, socket) when is_map(params),
-    do: write(socket, values(params), secrets(params))
+    do: write(socket, values(params), secrets(params, socket.assigns.phone_calls.form))
 
   def handle_event("phone_calls_stop", %{"call_id" => call_id}, socket) when is_binary(call_id) do
     params = %{"call_id" => call_id}
@@ -167,6 +191,33 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
     end
   end
 
+  # What the form holds unsaved, as typed, and the rows it is drawn from.
+  defp drafted(state, params) do
+    draft = Map.take(params, @fields)
+    %{state | draft: draft, form: form_rows(state.rows, state.form, draft)}
+  end
+
+  # The saved rows until the form holds a change; then the rows the daemon
+  # would publish for the form's engine and voice, each taken only as one of
+  # the options the form drew, so a hand-made post draws what was drawn.
+  defp form_rows(rows, _form, draft) when draft == %{}, do: rows
+
+  defp form_rows(rows, form, draft) do
+    form = if form == [], do: rows, else: form
+    engine = offered(draft["engine"], row(form, @engine))
+    voice = offered(draft["voice"], row(form, @voice))
+    snapshot = PhoneCallsSection.preview(ConfigStore.current_snapshot(), engine, voice)
+
+    {:ok, %{"rows" => drawn}} =
+      ManagementSettings.get(@section, snapshot: snapshot, phone_calls: management_opts())
+
+    drawn
+  end
+
+  defp offered(value, row) do
+    if Enum.any?(row["options"], &(&1["value"] == value)), do: value, else: row["value"]
+  end
+
   defp values(params) do
     for field <- @fields,
         is_binary(params[field]),
@@ -174,25 +225,48 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
         do: {"phone_calls_" <> field, params[field]}
   end
 
-  # Only a field the owner typed into: a blank one keeps the stored value.
-  defp secrets(params) do
-    for {field, id} <- @secrets, String.trim(params[field] || "") != "", do: {id, params[field]}
+  # Each secret row the form drew, by its own id, and only one the owner
+  # typed into: a blank one keeps the stored value.
+  defp secrets(params, form) do
+    typed = Map.get(params, "secrets", %{})
+
+    for %{"kind" => "secret", "key" => id} <- form,
+        value = typed[id],
+        is_binary(value) and String.trim(value) != "",
+        do: {id, value}
   end
 
   # The settings first, then each secret, so a refused secret leaves the
-  # settings saved and says which value was not stored.
+  # settings saved and says which value was not stored. A save keeps nothing
+  # unsaved; a refused one keeps what the owner typed.
   defp write(socket, values, secrets) do
-    with {:ok, result} <- apply_values(values),
+    with {:ok, result} <- apply_values(values, socket.assigns.phone_calls.rows),
          :ok <- store_secrets(secrets) do
-      {socket |> said(:notice, first_side_effect(result)) |> load(), result}
+      {socket
+       |> said(:notice, first_side_effect(result))
+       |> update(&%{&1 | draft: %{}})
+       |> load(), result}
     else
       {:error, sentence} -> {socket |> said(:refusal, sentence) |> load(), nil}
     end
   end
 
-  defp apply_values(values) when map_size(values) == 0, do: {:ok, %{"side_effects" => []}}
+  # A change of engine is written on its own first, so every other value is
+  # checked against the rows of the engine it was chosen under.
+  defp apply_values(values, rows) do
+    {engine, rest} = Map.split(values, [@engine])
 
-  defp apply_values(values) do
+    with {:ok, _engine} <- apply_engine(engine, row(rows, @engine)["value"]),
+         do: apply_rest(rest)
+  end
+
+  defp apply_engine(%{@engine => saved}, saved), do: {:ok, nil}
+  defp apply_engine(engine, _saved) when map_size(engine) == 0, do: {:ok, nil}
+  defp apply_engine(engine, _saved), do: apply_rest(engine)
+
+  defp apply_rest(values) when map_size(values) == 0, do: {:ok, %{"side_effects" => []}}
+
+  defp apply_rest(values) do
     opts = Keyword.put(settings_opts(), :phone_calls, management_opts())
 
     case ManagementSettings.apply(@section, values, opts) do
@@ -306,54 +380,73 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
       </p>
       <.current_call :if={@status && @status["call"]} call={@status["call"]} />
       <.recovery :for={call <- @phone_calls.recovery} call={call} />
-      <.settings_form rows={@phone_calls.rows} />
+      <.settings_form rows={@phone_calls.form} draft={@phone_calls.draft} />
     </div>
     """
   end
 
   attr :rows, :list, required: true
+  attr :draft, :map, required: true
 
+  # The rows in the daemon's order: the engine, its voices, the number and
+  # the username as typed, then every secret row the engine publishes.
   defp settings_form(assigns) do
     assigns =
       assign(assigns,
-        voice: row(assigns.rows, "phone_calls_voice"),
+        engine: row(assigns.rows, @engine),
+        voice: row(assigns.rows, @voice),
         number: row(assigns.rows, "phone_calls_caller_number"),
         username: row(assigns.rows, "phone_calls_sip_username"),
-        password: row(assigns.rows, "phone_calls_sip_password"),
-        key: row(assigns.rows, "openai_api_key")
+        secrets: Enum.filter(assigns.rows, &(&1["kind"] == "secret"))
       )
 
     ~H"""
     <form
       id={form_id()}
+      phx-change="phone_calls_change"
       phx-submit="phone_calls_save"
       class="grid items-start gap-4 @xl:grid-cols-2"
     >
-      <label class="form-control w-full">
-        <span class="label pb-1 text-sm font-medium">{@voice["label"]}</span>
-        <select name="phone_calls[voice]" class="select select-bordered w-full bg-base-100">
-          <option
-            :for={option <- @voice["options"]}
-            value={option["value"]}
-            selected={option["value"] == @voice["value"]}
-          >
-            {option["label"]}
-          </option>
-        </select>
-        <span :if={@voice["footer"]} class="label pt-1 text-xs text-base-content/60">
-          {@voice["footer"]}
-        </span>
-      </label>
-      <.text_field row={@number} name="phone_calls[caller_number]" />
-      <.text_field row={@username} name="phone_calls[sip_username]" />
-      <.secret_field row={@password} name="phone_calls[sip_password]" />
-      <.secret_field row={@key} name="phone_calls[openai_api_key]" />
+      <.choice_field id="phone-calls-engine" row={@engine} name="phone_calls[engine]" />
+      <.choice_field id="phone-calls-voice" row={@voice} name="phone_calls[voice]" />
+      <.text_field row={@number} name="phone_calls[caller_number]" typed={@draft["caller_number"]} />
+      <.text_field row={@username} name="phone_calls[sip_username]" typed={@draft["sip_username"]} />
+      <.secret_field
+        :for={row <- @secrets}
+        row={row}
+        name={"phone_calls[secrets][#{row["key"]}]"}
+      />
     </form>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :row, :map, required: true
+  attr :name, :string, required: true
+
+  defp choice_field(assigns) do
+    ~H"""
+    <label class="form-control w-full">
+      <span class="label pb-1 text-sm font-medium">{@row["label"]}</span>
+      <select id={@id} name={@name} class="select select-bordered w-full bg-base-100">
+        <option
+          :for={option <- @row["options"]}
+          value={option["value"]}
+          selected={option["value"] == @row["value"]}
+        >
+          {option["label"]}
+        </option>
+      </select>
+      <span :if={@row["footer"]} class="label pt-1 text-xs text-base-content/60">
+        {@row["footer"]}
+      </span>
+    </label>
     """
   end
 
   attr :row, :map, required: true
   attr :name, :string, required: true
+  attr :typed, :string, default: nil
 
   defp text_field(assigns) do
     ~H"""
@@ -362,7 +455,7 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
       <input
         type="text"
         name={@name}
-        value={@row["value"]}
+        value={@typed || @row["value"]}
         placeholder={@row["example"]}
         class="input input-bordered w-full bg-base-100"
       />

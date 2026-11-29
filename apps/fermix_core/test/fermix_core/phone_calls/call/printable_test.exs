@@ -99,6 +99,15 @@ defmodule FermixCore.PhoneCalls.Call.PrintableTest do
       refute_words(printed)
     end
 
+    # The called party's speech start carries no words, so it prints as it is.
+    test "a speech start prints as it is: it carries nothing of the call" do
+      message =
+        {:phone_call_transport, self(), {:event, {:remote_speech_started, %{event_id: nil}}}}
+
+      assert Printable.message(message) == message
+      refute_words(message)
+    end
+
     test "a process's exit or a task's end the worker handles prints its reason by its codes" do
       reason = {:function_clause, [@frame]}
       ref = make_ref()

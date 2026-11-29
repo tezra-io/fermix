@@ -6,6 +6,40 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Phone calls can use Grok.** **Calls with** under Phone calls is now a
+  choice: GPT-Live, as before, or Grok, SpaceXAI's voice
+  (`engine = "xai_realtime"` in `[fermix_core.phone_calls]`). A home that
+  never chooses stays on GPT-Live, whose calls are unchanged. xAI cannot dial,
+  so on Grok Fermix itself is the telephone: a phone helper, `fermix-sip`,
+  places the call over your same Telnyx connection and carries its audio, and
+  Fermix passes that audio to and from Grok. A Grok call needs your SpaceXAI
+  API key (the SpaceXAI provider's own; an OpenAI key or a SpaceXAI sign-in
+  does not place one), the phone helper, and, on a network that goes through a
+  proxy, SpaceXAI and Telnyx listed in `proxy_bypass`; your caller number and
+  the connection's username and password are the ones you already set. No
+  release carries the phone helper yet, so until one does, choosing Grok makes
+  the Phone calls status read Needs setup, naming the helper. On a Grok call
+  Fermix hears Telnyx itself, so a busy line or a declined call is said as
+  such and ends as one nobody answered does, and a call Telnyx refuses is
+  reported in Telnyx's own words; the voice starts before anything is dialed,
+  so a refused SpaceXAI key dials nothing; and the voice hangs up by itself
+  once the conversation is over, while Fermix still presses the keys, looks
+  things up and reads the outcome. The call's audio passes through your
+  computer and its network, so their quality is the call's: a Mac is kept
+  awake for the call, and an answered call with no sound coming through is
+  hung up, its report saying your network may not carry call audio. Voice time
+  is Fermix's own timing. A Grok call whose end was never confirmed holds the
+  one call slot for 15 minutes from the dial, not GPT-Live's two hours, since
+  Telnyx ends a call that carries no audio; that bound is a placeholder until
+  a real call measures it. Each call keeps the engine it was placed with, and
+  Fermix never moves a call to the other engine. Everything else is as on
+  GPT-Live: who can be called, the brief, the confirmation in your chat, one
+  call at a time and twenty attempts in any 24 hours, the limits on a call,
+  that it says it is an AI, no incoming calls, nothing recorded, and a report
+  that only reports. No real call has been placed on Grok yet.
+
 ### Changed
 
 - **Auto Heal never offers a job more than 30 minutes a run.** A job that

@@ -31,7 +31,8 @@ _TOP_KEYS = {
 # and seed_cues.exs; `computers`: with --computers; `coding_signed_out`: with
 # --coding-signed-out (a stub `claude` that fails every run as signed out);
 # `phone_calls`: with --phone-calls (phone calls on, reaching the runners'
-# simulated GPT-Live endpoint; evallib/phone_sim.py); `owner_inbox_cli`: with
+# simulated endpoint of the home's phone engine, evallib/phone_sim.py for GPT-Live
+# and evallib/grok_sim.py for Grok); `owner_inbox_cli`: with
 # --owner-inbox-cli (the owner's inbox is the local cli chat, which a message to
 # the owner reaches; evallib/owner_inbox.py); `owner_inbox_app`: with
 # --owner-inbox-app (the owner's inbox is the Fermix app's chat on the companion
