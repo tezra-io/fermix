@@ -48,20 +48,16 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.ProtocolTest do
                  ~s(CERTIFICATE-----\\ninvented\\n-----END CERTIFICATE-----\\n"},)
     end
 
-    test "a host is a name or an IP address" do
-      for host <- [
-            "sip.example.net",
-            "localhost",
-            "a-b.example",
-            "127.0.0.1",
-            "::1",
-            "2001:db8::5"
-          ] do
+    test "a host is a DNS name or an IPv4 address, never IPv6" do
+      for host <- ["sip.example.net", "localhost", "a-b.example", "127.0.0.1", "203.0.113.7"] do
         assert {:ok, _line} = Protocol.dial(dial(server: %{host: host, port: 5061})), host
         assert {:ok, _line} = Protocol.dial(dial(stun: %{host: host, port: 3478})), host
       end
 
       for host <- [
+            "::1",
+            "2001:db8::5",
+            "::ffff:127.0.0.1",
             "",
             "-sip.example.net",
             "sip-.example.net",
@@ -135,6 +131,18 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.ProtocolTest do
       end
 
       assert {:ok, _line} = Protocol.dial(dial(password: "in\tvented \"quoted\" pässword"))
+    end
+
+    # The connection's one credential rule (`CarrierProfile.check_credential/2`).
+    test "a username is 1 to 256 bytes and a password 1 to 4,096" do
+      assert {:ok, _line} = Protocol.dial(dial(username: String.duplicate("u", 256)))
+      assert {:ok, _line} = Protocol.dial(dial(password: String.duplicate("p", 4_096)))
+
+      assert Protocol.dial(dial(username: String.duplicate("u", 257))) ==
+               {:error, {:invalid, :username}}
+
+      assert Protocol.dial(dial(password: String.duplicate("p", 4_097))) ==
+               {:error, {:invalid, :password}}
     end
 
     test "max_call_ms is 1 to 7,200,000" do
@@ -212,7 +220,7 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.ProtocolTest do
 
   describe "decode_event/1" do
     test "reads every event" do
-      call_id = String.duplicate("c", 255)
+      call_id = "a1~!@#$%^&*()_+-=[]{}|;:,.<>?/" <> String.duplicate("c", 225)
       id = String.duplicate("k", 64)
       detail = String.duplicate("d", 512)
 
@@ -233,8 +241,10 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.ProtocolTest do
              {:failed, %{sent: true, status: 401, reason: :unauthorized, detail: detail}}},
             {~s({"event":"failed","sent":true,"status":699,"reason":"rejected","detail":"x"}),
              {:failed, %{sent: true, status: 699, reason: :rejected, detail: "x"}}},
-            {~s({"event":"failed","sent":true,"status":300,"reason":"srtp_not_agreed","detail":"x"}),
-             {:failed, %{sent: true, status: 300, reason: :srtp_not_agreed, detail: "x"}}},
+            {~s({"event":"failed","sent":true,"status":null,"reason":"srtp_not_agreed","detail":"x"}),
+             {:failed, %{sent: true, status: nil, reason: :srtp_not_agreed, detail: "x"}}},
+            {~s({"event":"failed","sent":true,"status":null,"reason":"media_not_agreed","detail":""}),
+             {:failed, %{sent: true, status: nil, reason: :media_not_agreed, detail: ""}}},
             {~s({"event":"failed","sent":true,"status":null,"reason":"no_answer_from_carrier","detail":"x"}),
              {:failed, %{sent: true, status: nil, reason: :no_answer_from_carrier, detail: "x"}}},
             {~s({"event":"ended","by":"limit","acknowledged":false,"duration_ms":7200000}),
@@ -293,6 +303,16 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.ProtocolTest do
                {:error, {:unknown_field, :trying}}
     end
 
+    # JSON lets a key repeat, and a decoder keeps one of the values; the
+    # protocol refuses the line instead of guessing which.
+    test "a repeated field is refused, naming the event" do
+      assert Protocol.decode_event(~s({"event":"trying","call_id":"c1","call_id":"c2"})) ==
+               {:error, {:repeated_field, :trying}}
+
+      assert Protocol.decode_event(~s({"event":"ringing","event":"ringing"})) ==
+               {:error, {:repeated_field, :ringing}}
+    end
+
     test "a value of the wrong type or out of range is refused, naming the field" do
       for {line, event, field} <- [
             {~s({"event":"hello","protocol_version":0,"helper_version":"0.1.0"}), :hello,
@@ -308,6 +328,11 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.ProtocolTest do
             {~s({"event":"trying","call_id":""}), :trying, :call_id},
             {~s({"event":"trying","call_id":"#{String.duplicate("c", 256)}"}), :trying, :call_id},
             {~s({"event":"trying","call_id":7}), :trying, :call_id},
+            # A SIP Call-ID: printable ASCII with no space.
+            {~s({"event":"trying","call_id":"call id"}), :trying, :call_id},
+            {~s({"event":"trying","call_id":"call\\tid"}), :trying, :call_id},
+            {~s({"event":"trying","call_id":"caf\u00e9-1"}), :trying, :call_id},
+            {~s({"event":"trying","call_id":"call\u007fid"}), :trying, :call_id},
             {~s({"event":"audio","pcmu":"#{Base.encode64(:binary.copy(<<0>>, 159))}"}), :audio,
              :pcmu},
             {~s({"event":"audio","pcmu":null}), :audio, :pcmu},
@@ -344,6 +369,12 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.ProtocolTest do
             # It has no carrier status; a rejection always has one.
             {failed(sent: "false", status: "403", reason: ~s("unreachable")), :failed, :status},
             {failed(status: "null", reason: ~s("rejected")), :failed, :status},
+            # The carrier answered and the helper could not carry its audio, or
+            # no final answer came: no carrier status either way.
+            {failed(status: "488", reason: ~s("srtp_not_agreed")), :failed, :status},
+            {failed(status: "415", reason: ~s("media_not_agreed")), :failed, :status},
+            {failed(status: "408", reason: ~s("no_answer_from_carrier")), :failed, :status},
+            {failed(status: "503", reason: ~s("connection_lost")), :failed, :status},
             # The carrier confirms a remote hang-up by sending it; a lost
             # connection confirms nothing.
             {ended(by: ~s("remote"), acknowledged: "false"), :ended, :acknowledged},

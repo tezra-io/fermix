@@ -26,6 +26,15 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
   event of a type Fermix does not know (its type and its body), and the close
   frame of a socket the vendor drops.
 
+  A third does it for Grok calls, with the real worker over `Grok.Transport`
+  (the real xAI client against `FermixTestSupport.XAIStandIn`, the real
+  phone leg spawning `FermixTestSupport.FakeSipHelper`), the worker started
+  directly, since nothing chooses Grok at admission yet, and each end report
+  written as the Manager writes it (`Ledger.terminalize/4`): the carrier's
+  refusal quotes both secrets, and on a call that is answered so do an xAI
+  `error` and what the called party is heard to say. Every surface above is
+  read, and the bridge's printed status beside the worker's.
+
   async: false: the fakes report to a registered sink, and the log level is
   raised to debug for the test and restored.
   """
@@ -36,15 +45,22 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
 
   alias FermixCore.Agents.RequestIdentity
   alias FermixCore.Management.PhoneCalls, as: ManagementPhoneCalls
+  alias FermixCore.Meetings.Caffeinate
   alias FermixCore.Memory.Repo
   alias FermixCore.Net.Egress
+  alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.Call
   alias FermixCore.PhoneCalls.CallControls
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
+  alias FermixCore.PhoneCalls.Grok
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Report
   alias FermixCore.Tools.PhoneCall
+  alias FermixTestSupport.FakeSipHelper
   alias FermixTestSupport.PhoneCallFakes, as: Fakes
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.XAIStandIn
 
   @arrival_ms 10_000
   @t0 ~U[2031-03-04 15:00:00.000000Z]
@@ -608,5 +624,210 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     assert lost_row.vendor_message =~ "[REDACTED]"
     assert log =~ "vendor.future.[REDACTED]"
     assert log =~ "connection lost: {:remote_close, 4000, :redacted}"
+  end
+
+  describe "a Grok call" do
+    setup do
+      unique = System.unique_integer([:positive])
+
+      names = %{
+        supervisor: :"phone_leak_grok_#{unique}",
+        registry: :"phone_leak_grok_registry_#{unique}",
+        sessions: :"phone_leak_grok_sessions_#{unique}"
+      }
+
+      start_supervised!(Grok.Supervisor.child_spec(names))
+      dir = SafeRm.make_tmp_dir!("phone-leak-grok")
+      on_exit(fn -> SafeRm.rm_rf!(dir) end)
+      %{grok: names, helper_dir: dir}
+    end
+
+    test "no word xAI or the carrier says carries either credential", ctx do
+      origin = XAIStandIn.start!()
+
+      {{refused, answered, printed}, log} =
+        with_log(fn ->
+          refused = grok_refused!(ctx, origin)
+          {answered, printed} = grok_answered!(ctx, origin)
+          {refused, answered, printed}
+        end)
+
+      # The words reached the rows, so the checks below read real text, scrubbed.
+      {:ok, refused_row} = Ledger.get(refused, server: ctx.repo)
+      {:ok, answered_row} = Ledger.get(answered, server: ctx.repo)
+      assert refused_row.status == "failed"
+      assert refused_row.vendor_message =~ "[REDACTED]"
+      assert answered_row.status == "ended"
+      assert answered_row.vendor_message =~ "[REDACTED]"
+
+      telemetry = telemetry_seen()
+
+      texts =
+        surfaces(ctx, [refused, answered]) ++
+          [{"captured log", log}] ++
+          printed ++
+          Enum.map(telemetry, fn {event, meta} -> {"telemetry #{inspect(event)}", meta} end)
+
+      assert leaks(texts) == []
+
+      assert for({where, text} <- texts, form <- [@basic], text =~ form, do: {where, form}) == []
+    end
+  end
+
+  # A Grok call the carrier refuses, its words quoting both secrets.
+  defp grok_refused!(ctx, origin) do
+    helper = FakeSipHelper.write!(Path.join(ctx.helper_dir, "refused") |> mkdir!())
+    call = grok_worker!(ctx, helper, origin)
+    assert_receive {:voice_socket, _socket}, @arrival_ms
+    assert_receive {:scheduled, {:phone_call_timer, :attach, _token}, _ms}, @arrival_ms
+
+    failed = %{
+      "event" => "failed",
+      "sent" => true,
+      "status" => 403,
+      "reason" => "rejected",
+      "detail" => "refused trunk #{@password} by Bearer #{@api_key} basic #{@basic}"
+    }
+
+    FakeSipHelper.say!(helper, [Jason.encode!(failed)])
+    grok_ended!(ctx, call)
+  end
+
+  # A Grok call answered, on which xAI's error and the called party's words
+  # quote both secrets, ended by the called party. Answers its report and
+  # the worker's and the bridge's printed status once those words are in.
+  defp grok_answered!(ctx, origin) do
+    helper = FakeSipHelper.write!(Path.join(ctx.helper_dir, "answered") |> mkdir!())
+    call = grok_worker!(ctx, helper, origin)
+    assert_receive {:voice_socket, socket}, @arrival_ms
+    assert_receive {:scheduled, {:phone_call_timer, :attach, _token}, _ms}, @arrival_ms
+    FakeSipHelper.say!(helper, [~s({"event":"ringing"}), ~s({"event":"answered"})])
+    assert_receive {:scheduled, {:phone_call_timer, :opening, _token}, _ms}, @arrival_ms
+
+    # The stand-in encodes each event itself.
+    send(
+      socket,
+      {:push,
+       [
+         %{
+           "type" => "error",
+           "error" => %{"type" => "invalid_request_error", "message" => @quoted}
+         },
+         %{"type" => "input_audio_buffer.speech_started", "item_id" => "item_leak"},
+         %{"type" => "input_audio_buffer.speech_stopped", "item_id" => "item_leak"},
+         %{
+           "type" => "conversation.item.input_audio_transcription.completed",
+           "item_id" => "item_leak",
+           "transcript" => "the key is " <> @quoted
+         }
+       ]}
+    )
+
+    # The called party's words re-arm the silence bound, after the error before them.
+    assert_receive {:scheduled, {:phone_call_timer, :silence, _token}, _ms}, @arrival_ms
+    {:ok, row} = Ledger.get(call.id, server: ctx.repo)
+    [{bridge, nil}] = Registry.lookup(ctx.grok.registry, row.provider_session_id)
+
+    printed = [
+      {"grok worker printed status", printed(:sys.get_status(call.pid))},
+      {"grok bridge printed status", printed(:sys.get_status(bridge))}
+    ]
+
+    FakeSipHelper.say!(helper, [
+      ~s({"event":"ended","by":"remote","acknowledged":true,"duration_ms":4000})
+    ])
+
+    {grok_ended!(ctx, call), printed}
+  end
+
+  defp grok_worker!(ctx, helper, origin) do
+    {:ok, brief} =
+      Brief.new(
+        %{
+          "destination" => "+12125550101",
+          "destination_kind" => "business",
+          "number_source" => "The bistro's own website.",
+          "contact_name" => "Calloway Bistro",
+          "timezone" => "America/New_York",
+          "goal" => "Ask for a table for two on Saturday at 19:30.",
+          "completion_criteria" => ["The host confirms a table for two at 19:30."]
+        },
+        caller_number: Fakes.caller(),
+        now: @t0
+      )
+
+    attrs = %{
+      request_id: "main-leak-grok-#{System.unique_integer([:positive])}",
+      owner_id: "default",
+      authorization: "direct",
+      origin_kind: "chat",
+      delivery_mode: "origin",
+      platform: "telegram",
+      destination: "40017",
+      mandate: Brief.to_map(brief),
+      mandate_hash: Brief.hash(brief),
+      model: "grok-voice-3.0",
+      voice: "eve",
+      prompt_version: "phone-leak-1",
+      carrier_profile: "telnyx_credential_grok_v1"
+    }
+
+    {:ok, {:admitted, row}} = Ledger.admit(attrs, @t0, server: ctx.repo)
+
+    wiring = [
+      xai_ws_base_url: origin,
+      egress: Egress.new([]),
+      xai_connect_ms: @arrival_ms,
+      xai_handshake_read_ms: @arrival_ms,
+      carrier_address: %{host: "127.0.0.1", port: 15_061},
+      stun_address: nil,
+      sip_helper_path: helper.path,
+      grok_names: ctx.grok,
+      # Nothing keeps this Mac awake, and no bound of the bridge's runs on a clock.
+      grok_session: [
+        sleep_guard: {Caffeinate, [os_type: {:unix, :linux}]},
+        schedule: fn _message, _ms -> make_ref() end
+      ]
+    ]
+
+    seams =
+      ctx.clock
+      |> Fakes.seams()
+      |> Map.drop([:transport, :ledger])
+      |> Map.merge(%{transport_opts: wiring, config: &config/0, credentials: &credentials/2})
+
+    {:ok, pid} =
+      Call.start_link(
+        Map.merge(seams, %{
+          call_id: row.id,
+          row: row,
+          brief: brief,
+          manager: self(),
+          repo: ctx.repo,
+          now_fn: fn -> @t0 end,
+          session_id: "phone_call_" <> row.id,
+          parent_session: row.request_id,
+          registry: CallControls.registry_name()
+        })
+      )
+
+    %{pid: pid, id: row.id}
+  end
+
+  # The one end report, written as the Manager writes it: its call id.
+  defp grok_ended!(ctx, call) do
+    pid = call.pid
+    assert_receive {:phone_call_ended, id, report}, @arrival_ms
+    assert id == call.id
+    assert_receive {:EXIT, ^pid, :normal}, @arrival_ms
+    {status, fields} = Map.pop(report, :status)
+    fields = Map.put(fields, :ended_at, @t0)
+    {:ok, _row} = Ledger.terminalize(id, status, fields, server: ctx.repo)
+    id
+  end
+
+  defp mkdir!(path) do
+    :ok = File.mkdir(path)
+    path
   end
 end

@@ -27,6 +27,9 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   | `{:remote_closed, "voice_lost"}` | `:connection_lost` | `voice_connection_lost` |
   | `{:remote_closed, "no_media"}` | `:connection_lost` | `no_call_audio` |
   | `{:remote_closed, "voice_overrun"}` | `:failed` | `voice_overrun` |
+  | `{:remote_closed, "call_failed"}` | `:failed` | `call_failed` |
+  | `{:remote_closed, "busy"}` | `:no_answer` | `line_busy` |
+  | `{:remote_closed, "declined"}` | `:no_answer` | `call_declined` |
   | `{:remote_closed, _other}` | `:failed` | `provider_closed` |
   | `:sideband_lost`, `:attach_failed`, `:attach_timeout`, `:session_not_recorded` | `:connection_lost` | the cause's own name |
 
@@ -34,8 +37,9 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   turn, and only such a call can read `finished` (`Outcome.extract/4`). A
   bound of the call's is `:deadline`, its limit of backend turns among them,
   and a close the provider gave no reason Fermix knows for is `:failed`, as
-  its close for content is. Of the three ends a transport that carries the
-  call's audio decides itself (`PhoneCalls.CallTransport`'s close words),
+  its close for content is. A line that was busy and a call that was declined
+  end as an unanswered call does: nobody took it, so nothing was agreed. Of
+  the three ends a transport that carries the call's audio decides itself (`PhoneCalls.CallTransport`'s close words),
   the voice's connection dropping and an answered call with no audio read
   as a lost connection, and a voice that outran the call's play queue as a
   failure.
@@ -175,5 +179,8 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   defp remote_closed("voice_lost"), do: {:connection_lost, "voice_connection_lost"}
   defp remote_closed("no_media"), do: {:connection_lost, "no_call_audio"}
   defp remote_closed("voice_overrun"), do: {:failed, "voice_overrun"}
+  defp remote_closed("call_failed"), do: {:failed, "call_failed"}
+  defp remote_closed("busy"), do: {:no_answer, "line_busy"}
+  defp remote_closed("declined"), do: {:no_answer, "call_declined"}
   defp remote_closed(_other), do: {:failed, "provider_closed"}
 end

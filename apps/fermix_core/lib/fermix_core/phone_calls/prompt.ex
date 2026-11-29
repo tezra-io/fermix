@@ -21,7 +21,10 @@ defmodule FermixCore.PhoneCalls.Prompt do
       (`PhoneCalls.Grok.Voice`): `ask_fermix` in the cases GPT-Live's marker
       hands work to Fermix, and `end_call`, with which the voice ends the
       call itself, so the end of the call is never work for Fermix there.
-      It carries no model control token. The only per-call part is the
+      Their descriptions, which the voice reads beside the instructions,
+      and every output the voice is answered with when one of them does not
+      run (`function_outputs/1`) are the policy's words too. It carries no
+      model control token. The only per-call part is the
       literal capability list, built from `capabilities/1`, so it can never
       name more than the call's backend may do. A grant is a validated tool
       name, so brief text never reaches the instructions at all.
@@ -51,13 +54,14 @@ defmodule FermixCore.PhoneCalls.Prompt do
 
   `version/1` names the template, the brief schema and the call's prompt
   policy together, with a digest of what a fixed reference brief renders to,
-  to a business and to the owner's own phone, and of the outcome extraction's
-  prompt, so any change to these words gives a new version. A call's row
-  stores it.
+  to a business and to the owner's own phone, of the outcome extraction's
+  prompt and of the policy's function descriptions and outputs, so any change
+  to these words gives a new version. A call's row stores it.
   """
 
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.BriefText
+  alias FermixCore.PhoneCalls.CallControls
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.Outcome.Extraction
@@ -179,6 +183,46 @@ defmodule FermixCore.PhoneCalls.Prompt do
   voicemail. Say nothing after you call end_call.
   """
 
+  # What the voice reads of each of `grok.1`'s functions, beside the
+  # instructions: words it runs on, so they are this policy's.
+  @grok_function_words %{
+    ask_fermix:
+      "Hand work to Fermix, the system behind this call: a key press an automated menu " <>
+        "asks for, whether an offer fits the brief, a lookup with the owner's tools, or a " <>
+        "correction to work already asked for. Fermix reads the conversation itself, so " <>
+        "this takes no arguments; its answer comes back as this function's result.",
+    end_call:
+      "End this phone call once the conversation is over and you have said goodbye, or at " <>
+        "once when voicemail or an answering machine answers. Say nothing after it.",
+    end_call_reason:
+      "Why the call ends: done (the task is finished, whatever its outcome), " <>
+        "needs_owner (the owner must follow up on something the brief does not " <>
+        "settle), cannot_proceed (the person declined, or the task cannot go on) or " <>
+        "voicemail."
+  }
+
+  # What the voice is answered with when one of `grok.1`'s functions does
+  # not run: a call it can recover from, said back in the function's output.
+  @grok_function_outputs %{
+    unknown_function:
+      "There is no such function on this call: use ask_fermix to hand work to Fermix, or " <>
+        "end_call to end the call.",
+    ask_fermix_arguments: "ask_fermix takes no arguments: call it again with none.",
+    end_call_reason:
+      "end_call takes one reason: " <>
+        Enum.map_join(CallControls.finish_reasons(), ", ", &Atom.to_string/1) <>
+        ". Call it again with one of them.",
+    call_goes_on:
+      "The person spoke over your goodbye, so the call goes on: listen to them, and call " <>
+        "end_call again only once the conversation is over.",
+    interrupted:
+      "The person spoke before this could run, so it did not: listen to them, and call it " <>
+        "again if it is still needed.",
+    too_many_calls:
+      "Too many functions were called at once, so this one did not run: call it again on " <>
+        "its own if it is still needed."
+  }
+
   @backend_role """
   You are the backend of a phone call that Fermix is making for the owner. A voice model is \
   talking with the person called; it hands a request to you when it needs a tool, a call \
@@ -242,6 +286,19 @@ defmodule FermixCore.PhoneCalls.Prompt do
   }
 
   @type capability :: :keypad | :end_call | {:tool, String.t()}
+  @type function_words :: %{
+          ask_fermix: String.t(),
+          end_call: String.t(),
+          end_call_reason: String.t()
+        }
+  @type function_outputs :: %{
+          unknown_function: String.t(),
+          ask_fermix_arguments: String.t(),
+          end_call_reason: String.t(),
+          call_goes_on: String.t(),
+          interrupted: String.t(),
+          too_many_calls: String.t()
+        }
   @type part :: :instructions | :input
   @type rendered :: %{
           instructions: String.t(),
@@ -302,10 +359,34 @@ defmodule FermixCore.PhoneCalls.Prompt do
           how_it_opens(reference) <> opening(reference)
       end)
 
-    words = voice <> backend_context(brief, now: @reference_now) <> Extraction.prompt()
+    words =
+      voice <>
+        backend_context(brief, now: @reference_now) <>
+        Extraction.prompt() <>
+        policy_function_words(policy)
+
     digest = :sha256 |> :crypto.hash(words) |> Base.encode16(case: :lower) |> binary_part(0, 12)
     "#{@template}+brief.#{Brief.schema()}+#{policy}+#{digest}"
   end
+
+  @doc """
+  The descriptions of the functions the `grok.1` policy registers with the
+  voice (`PhoneCalls.Grok.Voice`): `ask_fermix`'s, `end_call`'s and that of
+  its one parameter, `reason`. GPT-Live's policy registers no function.
+  """
+  @spec functions(String.t()) :: function_words()
+  def functions("grok.1"), do: @grok_function_words
+
+  @doc """
+  What the `grok.1` policy answers a function call with when it does not run
+  (`PhoneCalls.Grok.Voice`, `Grok.Conversation`): a function the call has
+  not (`unknown_function`), `ask_fermix` with arguments, `end_call` with no
+  reason of the call's, an `end_call` the called party spoke over
+  (`call_goes_on`), a call of a reply they interrupted (`interrupted`) and
+  one past a reply's bound on calls (`too_many_calls`).
+  """
+  @spec function_outputs(String.t()) :: function_outputs()
+  def function_outputs("grok.1"), do: @grok_function_outputs
 
   @doc """
   What this call's backend may do: the call controls, then each tool the
@@ -397,6 +478,20 @@ defmodule FermixCore.PhoneCalls.Prompt do
         String.trim(@grok_end)
       ],
       "\n\n"
+    )
+  end
+
+  # The function words `version/1` digests, in a fixed order: none for a
+  # policy that registers none, so GPT-Live's version reads as it always has.
+  defp policy_function_words("gpt-live.1"), do: ""
+
+  defp policy_function_words("grok.1" = policy) do
+    words = functions(policy)
+    outputs = function_outputs(policy)
+
+    Enum.join(
+      [words.ask_fermix, words.end_call, words.end_call_reason] ++
+        Enum.map(Enum.sort(Map.keys(outputs)), &Map.fetch!(outputs, &1))
     )
   end
 

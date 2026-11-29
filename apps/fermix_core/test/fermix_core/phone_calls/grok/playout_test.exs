@@ -3,8 +3,8 @@ defmodule FermixCore.PhoneCalls.Grok.PlayoutTest do
   A Grok call's play queue (`PhoneCalls.Grok.Playout`): what the voice said
   comes out in 20 ms frames, in order, every byte of it; a marker is
   reported only once what came before it has been played; a barge-in says
-  where the listener stopped hearing each reply cut short; and the queue is
-  bounded. Pure; every id is invented.
+  where the listener stopped hearing each reply cut short, and which markers
+  it dropped; and the queue is bounded. Pure; every id is invented.
   """
 
   use ExUnit.Case, async: true
@@ -206,11 +206,34 @@ defmodule FermixCore.PhoneCalls.Grok.PlayoutTest do
       {_markers, _frame, playout} = Playout.tick(playout)
       {_markers, _frame, playout} = Playout.tick(playout)
 
-      assert {[%{item_id: "item_1", content_index: 0, audio_end_ms: 40}], cleared} =
+      assert {[%{item_id: "item_1", content_index: 0, audio_end_ms: 40}], dropped, cleared} =
                Playout.clear(playout)
 
+      # What was dropped, in order: the finish among it, so the caller knows
+      # the called party spoke over the goodbye.
+      assert dropped == [{:transcript, "words not yet heard"}, {:finish, :done}]
       assert Playout.drained?(cleared)
       assert {[], nil, _cleared} = Playout.tick(cleared)
+    end
+
+    test "markers waiting behind a remainder are dropped too, after the queued ones" do
+      playout =
+        Playout.new()
+        |> mark!(:queued)
+        |> push!(part("item_1"), :binary.copy(<<1>>, 50))
+        |> mark!(:held_1)
+        |> mark!(:held_2)
+
+      assert {[%{item_id: "item_1", audio_end_ms: 0}], [:queued, :held_1, :held_2], cleared} =
+               Playout.clear(playout)
+
+      assert cleared == Playout.new()
+    end
+
+    test "a marker already reported is never among the dropped" do
+      playout = Playout.new() |> mark!(:heard) |> push!(part("item_1"), :binary.copy(<<1>>, 320))
+      assert {[:heard], _frame, playout} = Playout.tick(playout)
+      assert {[_target], [], _cleared} = Playout.clear(playout)
     end
 
     test "a reply played to its end is no target; the part still receiving audio is one" do
@@ -220,21 +243,21 @@ defmodule FermixCore.PhoneCalls.Grok.PlayoutTest do
         |> Playout.response_done("resp_1")
 
       {_markers, _frame, played} = Playout.tick(playout)
-      assert Playout.clear(played) == {[], Playout.new()}
+      assert Playout.clear(played) == {[], [], Playout.new()}
 
       # Every frame received was played, and more of it may still come.
       open = push!(Playout.new(), part("item_2", "resp_2"), :binary.copy(<<1>>, 320))
       {_m, _f, open} = Playout.tick(open)
       {_m, _f, open} = Playout.tick(open)
 
-      assert {[%{item_id: "item_2", content_index: 0, audio_end_ms: 40}], _cleared} =
+      assert {[%{item_id: "item_2", content_index: 0, audio_end_ms: 40}], [], _cleared} =
                Playout.clear(open)
     end
 
     test "a reply cut before any of it played is a target at 0 ms" do
       playout = push!(Playout.new(), part("item_3", "resp_3", 1), :binary.copy(<<1>>, 50))
 
-      assert {[%{item_id: "item_3", content_index: 1, audio_end_ms: 0}], _cleared} =
+      assert {[%{item_id: "item_3", content_index: 1, audio_end_ms: 0}], [], _cleared} =
                Playout.clear(playout)
     end
 
@@ -253,7 +276,7 @@ defmodule FermixCore.PhoneCalls.Grok.PlayoutTest do
           end)
 
         # The part never closed, so it is a target however much of it played.
-        assert {[%{audio_end_ms: ms}], _cleared} = Playout.clear(playout)
+        assert {[%{audio_end_ms: ms}], [], _cleared} = Playout.clear(playout)
         assert ms == min(played, frames) * Playout.frame_ms()
       end
     end
@@ -297,7 +320,7 @@ defmodule FermixCore.PhoneCalls.Grok.PlayoutTest do
 
       {_ticks, played} = play_out(playout)
       assert played.items == %{}
-      assert Playout.clear(played) == {[], Playout.new()}
+      assert Playout.clear(played) == {[], [], Playout.new()}
     end
   end
 end

@@ -27,13 +27,15 @@ defmodule FermixCore.PhoneCalls.Grok.Playout do
   frame to play. A marker after a frame is reached at the tick after that
   frame was released, once it has been played.
 
-  `clear/1` is a barge-in: every frame and marker not yet played is dropped
-  (a finish too: the called party spoke over the goodbye, so the
-  conversation is not over), and for each item cut short it answers how much
-  of it was released (20 ms a frame), where the listener stopped hearing
-  it. An item is cut short while some of it is still to play, or while it
-  is the part still receiving audio; one played to its end is forgotten and
-  is no target.
+  `clear/1` is a barge-in: every frame and marker not yet played is dropped,
+  and it answers, for each item cut short, how much of it was released (20
+  ms a frame), where the listener stopped hearing it, and every marker it
+  dropped, in the order they were queued: what was dropped is this module's
+  to say, so a finish among them (the called party spoke over the goodbye,
+  and the conversation is not over) is known without a second account of
+  the queue. An item is cut short while some of it is still to play, or
+  while it is the part still receiving audio; one played to its end is
+  forgotten and is no target.
 
   The queue holds at most `Limits.max_play_queue_frames/0` frames, a waiting
   remainder counted as one, and as many markers; anything that would pass
@@ -143,16 +145,19 @@ defmodule FermixCore.PhoneCalls.Grok.Playout do
   end
 
   @doc """
-  A barge-in: every frame and marker not yet played is dropped, and each
-  item cut short is a target, with the milliseconds of it released.
+  A barge-in: every frame and marker not yet played is dropped. Answers each
+  item cut short as a target, with the milliseconds of it released, and the
+  markers dropped, in the order they were queued (those waiting behind a
+  remainder last).
   """
-  @spec clear(t()) :: {[target()], t()}
-  def clear(%__MODULE__{items: items}) do
+  @spec clear(t()) :: {[target()], [marker()], t()}
+  def clear(%__MODULE__{items: items} = playout) do
     targets =
       for {{item_id, index}, %{released: released}} <- items,
           do: %{item_id: item_id, content_index: index, audio_end_ms: released * @frame_ms}
 
-    {targets, new()}
+    queued = for {:marker, marker} <- :queue.to_list(playout.queue), do: marker
+    {targets, queued ++ Enum.reverse(playout.held), new()}
   end
 
   @doc "Whether nothing is left to play or to report."

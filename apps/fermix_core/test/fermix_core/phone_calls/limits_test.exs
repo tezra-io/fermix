@@ -107,19 +107,46 @@ defmodule FermixCore.PhoneCalls.LimitsTest do
   end
 
   # A call whose engine Fermix carries the audio for (M108 §07): the play
-  # queue's bound in 20 ms frames, and the two waits the bridge counts in the
-  # phone helper's 20 ms ticks.
+  # queue's bound in 20 ms frames, and the three waits the bridge counts in
+  # the phone helper's 20 ms ticks.
   test "the voice bridge" do
     assert Limits.voice_session_open_ms() == 15 * 1000
     assert Limits.dial_report_wait_ms() == 15 * 1000
     assert Limits.unattached_bridge_ms() == 10 * 1000
+    assert Limits.max_unattached_messages() == 1_024
     assert Limits.bridge_attach_ms() == 5 * 1000
     assert Limits.max_play_queue_frames() * 20 == 120 * 1000
     assert Limits.speech_end_grace_ms() == 1_500
+    assert Limits.transcript_order_wait_ms() == 1_500
     assert Limits.continuation_wait_ms() == 5 * 1000
 
-    for ms <- [Limits.speech_end_grace_ms(), Limits.continuation_wait_ms()],
+    for ms <- [
+          Limits.speech_end_grace_ms(),
+          Limits.transcript_order_wait_ms(),
+          Limits.continuation_wait_ms()
+        ],
         do: assert(rem(ms, 20) == 0)
+  end
+
+  # The create waits on the bridge's two bounds and no longer; the worker's
+  # own create watchdog is longer still, so the create always answers first.
+  test "the bridge's create answers within its own bounds" do
+    assert Limits.max_place_wait_ms() ==
+             Limits.voice_session_open_ms() + Limits.dial_report_wait_ms() + 5_000
+
+    assert Limits.max_place_wait_ms() < Limits.max_create_wait_ms()
+  end
+
+  # The helper's bound on a call is the backstop: the worker's deadline, its
+  # wait for the voice's speech and its hangup's own wait all fit before it.
+  test "the helper's own call limit comes after everything the worker does at the deadline" do
+    worker_end =
+      Limits.call_deadline_ms() + Limits.max_speech_checks() * Limits.speech_quiet_ms() +
+        Limits.hangup_wait_ms()
+
+    assert Limits.helper_call_limit_ms() == Limits.call_deadline_ms() + 60_000
+    assert Limits.helper_call_limit_ms() > worker_end
+    assert Limits.helper_call_limit_ms() <= 7_200_000
   end
 
   test "a carrier's call id is kept whole, within its bound" do

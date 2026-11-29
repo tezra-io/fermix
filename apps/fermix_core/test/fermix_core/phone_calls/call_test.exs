@@ -304,6 +304,22 @@ defmodule FermixCore.PhoneCalls.CallTest do
       refute_received {:attach, _sideband, _session, _key}
     end
 
+    # A voice vendor's refusal on a socket (Grok's) comes with no HTTP status:
+    # the failure word names none, and the vendor's words stay its own.
+    test "a refusal that came with no HTTP status: failed, the word naming no status", ctx do
+      call = start!(ctx)
+      {task, _request} = create!()
+
+      vendor = %{message: "Invalid API key", code: "invalid_api_key", type: nil}
+      Fakes.answer(task, {:error, {:rejected, nil, vendor}})
+
+      report = ended!(call)
+      assert report.status == "failed"
+      assert report.failure_reason == "create_rejected"
+      assert report.vendor_message == "Invalid API key"
+      assert report.voice_seconds == 0
+    end
+
     test "phone calls turned off before the claim: failed, nothing claimed or dialed", ctx do
       call = start!(ctx, %{config: fn -> %{Fakes.config() | enabled: false} end})
 

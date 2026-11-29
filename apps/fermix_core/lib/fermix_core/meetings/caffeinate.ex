@@ -19,6 +19,13 @@ defmodule FermixCore.Meetings.Caffeinate do
   the meeting proceeds. That is a visible degradation of a comfort feature, not a
   fallback path: nothing else is attempted, and the macOS-without-the-binary case
   logs once so a missing system tool is not silent.
+
+  A guard whose own process is gone by the time it is read (`guard/2`) holds
+  nothing either, so it is `:inactive` too. In watch-pid mode that is the
+  guard's ordinary end come early: `caffeinate -w` exits at once when the
+  watched process has already ended (a phone helper whose call was refused
+  at once), and nothing is said. In bounded mode nothing explains it, so it
+  logs, as a missing binary does.
   """
 
   alias FermixCore.ProcessGroup
@@ -90,8 +97,28 @@ defmodule FermixCore.Meetings.Caffeinate do
         {:args, caffeinate_args(mode)}
       ])
 
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
-    {:ok, %{port: port, os_pid: os_pid}}
+    guard(port, mode)
+  end
+
+  @doc """
+  The guard `port`, just opened for `mode`, is: `{:ok, guard}` while its
+  process runs, `:inactive` when it was already gone and its pid could no
+  longer be read (the module doc). `start/2` is its one caller; it is public
+  so a test can hand it a port whose process has ended.
+  """
+  @spec guard(port(), mode()) :: {:ok, t()} | :inactive
+  def guard(port, mode) when is_port(port) and is_tuple(mode) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, os_pid} -> {:ok, %{port: port, os_pid: os_pid}}
+      nil -> ended_at_start(mode)
+    end
+  end
+
+  defp ended_at_start({:watch_pid, _os_pid}), do: :inactive
+
+  defp ended_at_start({:bounded, _seconds}) do
+    Logger.warning("meetings: caffeinate ended as it started — the display may sleep")
+    :inactive
   end
 
   defp close_port(port) do

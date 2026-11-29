@@ -75,6 +75,7 @@ defmodule FermixCore.Application do
   alias FermixCore.Prompt.TemplateReconciler
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Realtime.Supervisor, as: RealtimeSupervisor
+  alias FermixCore.Realtime.XAIRealtimeClient
   alias FermixCore.Sandbox.CommandCapabilities
   alias FermixCore.Sandbox.DecisionTelemetry
   alias FermixCore.Setup.BootReport
@@ -993,13 +994,14 @@ defmodule FermixCore.Application do
   end
 
   # Where a build's phone calls go, decided here and nowhere else: the
-  # vendor's origins in a release; in a development build, the eval runners'
-  # simulated endpoint when `FERMIX_EVAL_FIXTURE_ORIGIN` is set and honoured
-  # (`Tools.WebFetch.EvalFixture.origin/1`, `opts[:home]` the home whose
-  # manifest is read), a refusal of every call when it is set and not
-  # honoured (never the vendor), the vendor's when it is unset; and in a test
+  # vendors' origins in a release; in a development build, the eval runners'
+  # simulated GPT-Live endpoint when `FERMIX_EVAL_FIXTURE_ORIGIN` is set and
+  # honoured (`Tools.WebFetch.EvalFixture.origin/1`, `opts[:home]` the home
+  # whose manifest is read), with every Grok call refused, since the fixture
+  # simulates no Grok; a refusal of every call when it is set and not
+  # honoured (never the vendor), the vendors' when it is unset; and in a test
   # build a refusal of every call, so a test that misses a seam cannot reach
-  # the vendor through the tree's transport.
+  # a vendor through the tree's transport.
   @doc false
   @spec phone_call_transport_opts(atom(), keyword()) :: keyword()
   def phone_call_transport_opts(build, opts \\ [])
@@ -1012,7 +1014,11 @@ defmodule FermixCore.Application do
         vendor_phone_origins()
 
       {:ok, "http://" <> authority = origin} ->
-        [base_url: origin, ws_base_url: "ws://" <> authority]
+        [
+          base_url: origin,
+          ws_base_url: "ws://" <> authority,
+          grok_refused: {:eval_fixture_origin, :no_grok_simulator}
+        ]
 
       {:error, refusal} ->
         [refused: {:eval_fixture_origin, refusal}]
@@ -1024,7 +1030,8 @@ defmodule FermixCore.Application do
   defp vendor_phone_origins,
     do: [
       base_url: PhoneCallOpenAILive.api_base_url(),
-      ws_base_url: PhoneCallSideband.ws_base_url()
+      ws_base_url: PhoneCallSideband.ws_base_url(),
+      xai_ws_base_url: XAIRealtimeClient.ws_base_url()
     ]
 
   # The temporal scheduler has no operator TOML surface: reminder timing is

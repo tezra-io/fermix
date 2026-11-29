@@ -418,10 +418,30 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec dial_report_wait_ms() :: pos_integer()
   def dial_report_wait_ms, do: 15 * 1000
 
+  # The create's own wait for the bridge's answer: the voice session's open
+  # and the dial's report, each bounded by the bridge, and 5 s for a bridge
+  # that stops answering. Reached: whether the call was placed is unknown,
+  # and it is never dialed again.
+  @spec max_place_wait_ms() :: pos_integer()
+  def max_place_wait_ms, do: voice_session_open_ms() + dial_report_wait_ms() + 5 * 1000
+
+  # The phone helper's own bound on a call from its request (its dial's
+  # `max_call_ms`): a minute past the call's deadline, so the worker's
+  # deadline, its wait for speech and its hangup always come first and the
+  # helper's is only the backstop. Reached: the helper hangs up by itself.
+  @spec helper_call_limit_ms() :: pos_integer()
+  def helper_call_limit_ms, do: call_deadline_ms() + @minute
+
   # How long a bridge whose create has answered lives with nothing attached
   # to it. Reached: the bridge hangs up the call and ends.
   @spec unattached_bridge_ms() :: pos_integer()
   def unattached_bridge_ms, do: 10 * 1000
+
+  # What a bridge with nothing attached yet holds for the worker, in
+  # messages, in order. Reached: the bridge hangs up the call and ends, as
+  # it does when nobody attaches in time.
+  @spec max_unattached_messages() :: pos_integer()
+  def max_unattached_messages, do: 1_024
 
   # The bound on attaching to a bridge, which the call's worker times.
   # Reached: the attach failed.
@@ -440,6 +460,15 @@ defmodule FermixCore.PhoneCalls.Limits do
   # continuation is asked for.
   @spec speech_end_grace_ms() :: pos_integer()
   def speech_end_grace_ms, do: 1_500
+
+  # How long the voice's words, heard by the called party, wait for the
+  # transcription of what the called party said just before them, so the
+  # worker's transcript keeps the conversation's order: xAI may finish
+  # transcribing an utterance after the reply to it has begun. Counted in
+  # the helper's 20 ms audio ticks, never on a timer. Reached: the voice's
+  # words go on, and a transcription that comes later follows them.
+  @spec transcript_order_wait_ms() :: pos_integer()
+  def transcript_order_wait_ms, do: 1_500
 
   # How long a continuation Fermix asked for may go unanswered before it is
   # asked again, at most twice (`Realtime.GrokTurn`'s own bound on attempts).

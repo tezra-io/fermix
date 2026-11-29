@@ -44,8 +44,8 @@ defmodule FermixCore.PhoneCalls.PhoneLegTest do
   end
 
   # The fake: writes the names of its environment and its argument count to
-  # `seen`, waits for `go` if asked, says `hello` and `after_hello`, then logs
-  # each op it reads. A dial gets `on_dial`, then `after_dial`: `:read` on,
+  # `seen`, waits for `go` if asked, says `hello` and `after_hello`, then exits
+  # 0 at once on `exit_after_hello`, else logs each op it reads. A dial gets `on_dial`, then `after_dial`: `:read` on,
   # `{:exit, code}`, `:close_stdin` (closed before `on_dial` is said, so the
   # daemon's next write meets a closed pipe) or `:stop_reading`. An audio op is
   # echoed as an audio event, a key op answered `key_sent`, and a hang-up gets
@@ -69,6 +69,7 @@ defmodule FermixCore.PhoneCalls.PhoneLegTest do
     close($seen);
     #{if Keyword.get(opts, :wait_for_go, false), do: wait_for(ctx.go), else: ""}
     #{say(List.wrap(Keyword.get(opts, :hello, @hello)) ++ Keyword.get(opts, :after_hello, []))}
+    #{after_hello(opts)}
     while (my $line = <STDIN>) {
       print $log $line;
       if ($line =~ /^\\{"op":"dial"/) {
@@ -106,6 +107,9 @@ defmodule FermixCore.PhoneCalls.PhoneLegTest do
   defp wait_for(go) do
     ~s|my $tries = 0; until (-e q{#{go}} or $tries++ > 1000) { select(undef, undef, undef, 0.01); }|
   end
+
+  defp after_hello(opts),
+    do: if(Keyword.get(opts, :exit_after_hello, false), do: "exit 0;", else: "")
 
   defp after_dial(:read), do: ""
   defp after_dial({:exit, code}), do: "exit #{code};"
@@ -217,8 +221,11 @@ defmodule FermixCore.PhoneCalls.PhoneLegTest do
       heard = ~s({"event":"audio","pcmu":"#{@heard}"})
       leg = start_leg(ctx, on_dial: [@trying, @ringing, @answered, heard])
       ref = Process.monitor(leg)
+      os_pid = os_pid(leg)
 
       assert :ok = PhoneLeg.dial(leg, dial())
+      assert_receive {:phone_leg, ^leg, {:dialed, ^os_pid}}, @helper_ms
+      assert is_integer(os_pid)
       assert_receive {:phone_leg, ^leg, {:trying, "invented-call-id-1"}}, @helper_ms
       assert_receive {:phone_leg, ^leg, :ringing}, @helper_ms
       assert_receive {:phone_leg, ^leg, :answered}, @helper_ms
@@ -272,8 +279,11 @@ defmodule FermixCore.PhoneCalls.PhoneLegTest do
       assert :ok = PhoneLeg.hangup(leg)
       assert %{phase: :starting, dial: %Dial{}, hangup_held?: true} = :sys.get_state(leg)
       assert ops(ctx) == []
+      # Held, the dial is not written: the leg says so only once it is.
+      refute_received {:phone_leg, ^leg, {:dialed, _os_pid}}
 
       File.write!(ctx.go, "")
+      assert_receive {:phone_leg, ^leg, {:dialed, _os_pid}}, @helper_ms
       assert_receive {:phone_leg, ^leg, {:trying, _call_id}}, @helper_ms
       assert_receive {:phone_leg, ^leg, {:ended, %{by: :local}}}, @helper_ms
       assert_receive {:phone_leg, ^leg, {:down, :finished}}, @helper_ms
@@ -356,6 +366,47 @@ defmodule FermixCore.PhoneCalls.PhoneLegTest do
       assert_receive {:phone_leg, ^leg,
                       {:down, {:helper_error, :internal, "the media socket  could not be bound"}}},
                      @helper_ms
+    end
+
+    # The protocol's last event: the helper says it, ends its call and exits 1,
+    # so the leg takes nothing after it.
+    test "anything after an error breaks the protocol", ctx do
+      error = ~s({"event":"error","code":"internal","message":"the media socket failed"})
+      leg = start_leg(ctx, on_dial: [@trying, error, @ended_local], after_dial: {:exit, 1})
+
+      assert :ok = PhoneLeg.dial(leg, dial())
+      assert_receive {:phone_leg, ^leg, {:trying, _call_id}}, @helper_ms
+
+      assert_receive {:phone_leg, ^leg,
+                      {:down, {:crashed, {:protocol_error, {:unexpected, :ended, :trying}}}}},
+                     @helper_ms
+
+      refute_received {:phone_leg, ^leg, {:ended, _fields}}
+    end
+
+    # End of stdin before a dial makes a helper exit 0 with no event; one that
+    # does so on its own has still been asked for nothing.
+    test "an exit 0 before any dial was written placed no call, and is no crash", ctx do
+      leg = start_leg(ctx, exit_after_hello: true)
+
+      assert_receive {:phone_leg, ^leg, {:down, :not_dialed}}, @helper_ms
+      refute_received {:phone_leg, ^leg, {:dialed, _os_pid}}
+    end
+
+    test "an ended before answered that lasted breaks the protocol", ctx do
+      leg = start_leg(ctx, on_dial: [@trying, @ringing, @ended_local])
+      os_pid = os_pid(leg)
+
+      assert :ok = PhoneLeg.dial(leg, dial())
+      assert_receive {:phone_leg, ^leg, :ringing}, @helper_ms
+
+      assert_receive {:phone_leg, ^leg,
+                      {:down,
+                       {:crashed, {:protocol_error, {:invalid_field, :ended, :duration_ms}}}}},
+                     @helper_ms
+
+      refute_received {:phone_leg, ^leg, {:ended, _fields}}
+      await_dead(os_pid)
     end
 
     test "any other exit status is a crash", ctx do

@@ -9,6 +9,7 @@ defmodule FermixCore.PhoneCalls.PromptTest do
   alias FermixCore.PhoneCalls.CallControls
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Grants
+  alias FermixCore.PhoneCalls.Grok.Voice
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.Outcome.Extraction
   alias FermixCore.PhoneCalls.Prompt
@@ -245,6 +246,50 @@ defmodule FermixCore.PhoneCalls.PromptTest do
       assert rendered(business_params(), grok_profile()).version == Prompt.version(grok_profile())
     end
 
+    # The descriptions are the policy's words, read by the voice beside the
+    # instructions: one copy, the one the voice is configured with.
+    test "the two functions' descriptions are the policy's, and the voice reads them" do
+      words = Prompt.functions("grok.1")
+      %{session: %{tools: [ask_fermix, end_call]}} = Voice.session_update("x", "eve")
+
+      assert ask_fermix.description == words.ask_fermix
+      assert end_call.description == words.end_call
+      assert end_call.parameters.properties.reason.description == words.end_call_reason
+      assert_raise FunctionClauseError, fn -> Prompt.functions("gpt-live.1") end
+    end
+
+    # The grok.1 versions before its function descriptions, then its function
+    # outputs, were digested; the instructions, the brief and the
+    # extraction's prompt are unchanged since.
+    test "the version digests the function descriptions and outputs" do
+      for before <- ["phone.1+brief.1+grok.1+edcb4fd26e19", "phone.1+brief.1+grok.1+a0530c8fbfc3"],
+          do: refute(Prompt.version(grok_profile()) == before)
+    end
+
+    # What the voice is answered with when a function does not run are words
+    # it runs on too: the policy's, and the ones the voice is answered with.
+    test "every output the voice is answered with is the policy's" do
+      outputs = Prompt.function_outputs("grok.1")
+
+      assert outputs.call_goes_on == Voice.call_goes_on()
+      assert outputs.interrupted == Voice.interrupted()
+      assert outputs.too_many_calls == Voice.too_many_calls()
+
+      call = &%{response_id: "r1", item_id: "i1", call_id: "c1", name: &1, arguments: &2}
+      assert Voice.function_call(call.("transfer", "{}")) == {:refused, outputs.unknown_function}
+
+      assert Voice.function_call(call.("ask_fermix", ~s({"x":1}))) ==
+               {:refused, outputs.ask_fermix_arguments}
+
+      assert Voice.function_call(call.("end_call", ~s({"reason":"later"}))) ==
+               {:refused, outputs.end_call_reason}
+
+      for reason <- CallControls.finish_reasons(),
+          do: assert(outputs.end_call_reason =~ Atom.to_string(reason))
+
+      assert_raise FunctionClauseError, fn -> Prompt.function_outputs("gpt-live.1") end
+    end
+
     test "its bounds are Fermix's own, the same two numbers, and a maximal brief fits them" do
       assert Prompt.bounds(grok_profile()) == %{instructions: 32_768, input: 24_576}
       assert {:ok, rendered} = Prompt.render(maximal_brief("x"), grok_profile(), now: @now)
@@ -413,6 +458,12 @@ defmodule FermixCore.PhoneCalls.PromptTest do
     test "the version names the template, the brief's schema and the policy" do
       assert Prompt.version(profile()) =~
                ~r/\Aphone\.1\+brief\.#{Brief.schema()}\+gpt-live\.1\+[0-9a-f]{12}\z/
+    end
+
+    # Pinned: GPT-Live's words did not move when Grok's function descriptions
+    # joined the digest of Grok's policy.
+    test "GPT-Live's version is the one its calls have run on" do
+      assert Prompt.version(profile()) == "phone.1+brief.1+gpt-live.1+13c3252b7ac3"
     end
 
     test "the name the call is for, when the brief gives one, and a line saying when it does not" do

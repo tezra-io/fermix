@@ -26,6 +26,55 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.ProtocolContractTest do
     assert Protocol.max_line_bytes() == 64 * 1024
   end
 
+  # The bounds the document states for the dial's credentials are the
+  # connection's one rule (`CarrierProfile.check_credential/2`), which the
+  # codec holds the dial to.
+  test "PROTOCOL.md states the credential bounds the codec holds", %{doc: doc} do
+    assert doc =~ "`username` (1 to 256 bytes)"
+    assert doc =~ "`password` (1 to 4,096 bytes)"
+    assert doc =~ "`host` a DNS name or an IPv4 address"
+
+    base = %Dial{
+      server: %{host: "sip.telnyx.com", port: 5061},
+      destination: "+12125550100",
+      caller_number: "+14155550100",
+      username: "owner-connection",
+      password: "invented-connection-password",
+      max_call_ms: 660_000
+    }
+
+    assert {:ok, _line} = Protocol.dial(%{base | username: String.duplicate("u", 256)})
+
+    assert {:error, {:invalid, :username}} =
+             Protocol.dial(%{base | username: String.duplicate("u", 257)})
+
+    assert {:ok, _line} = Protocol.dial(%{base | password: String.duplicate("p", 4_096)})
+
+    assert {:error, {:invalid, :password}} =
+             Protocol.dial(%{base | password: String.duplicate("p", 4_097)})
+  end
+
+  # `trying`'s call id is what the worker records as the row's carrier call
+  # id: the codec takes exactly what the ledger's rule takes, within the
+  # protocol's own bound.
+  test "PROTOCOL.md states the call id's shape, the one the ledger keeps", %{doc: doc} do
+    assert doc =~
+             "`call_id` is the request's SIP `Call-ID`, 1 to 255 bytes of printable ASCII " <>
+               "with no space"
+
+    for {call_id, ok?} <- [
+          {"3c1f0a4e@sip.example.net", true},
+          {String.duplicate("c", 255), true},
+          {"with space", false},
+          {"tab\tid", false},
+          {"café", false},
+          {"", false}
+        ] do
+      line = Jason.encode!(%{"event" => "trying", "call_id" => call_id})
+      assert match?({:ok, {:trying, ^call_id}}, Protocol.decode_event(line)) == ok?, call_id
+    end
+  end
+
   test "every fixture is one newline-terminated line holding an event or an op", ctx do
     for {name, contents} <- ctx.fixtures do
       line = String.trim_trailing(contents, "\n")
@@ -52,6 +101,14 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.ProtocolContractTest do
            status: 403,
            reason: :rejected,
            detail: "Caller Origination Number is Invalid D35"
+         }},
+      "failed_media_not_agreed.json" =>
+        {:failed,
+         %{
+           sent: true,
+           status: nil,
+           reason: :media_not_agreed,
+           detail: "the carrier's answer offers no PCMU audio"
          }},
       "failed_unreachable.json" =>
         {:failed,

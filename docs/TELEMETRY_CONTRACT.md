@@ -1134,7 +1134,13 @@ a turn emits no `[:fermix, :agent, :message]`, which would close the trace as
 a turn's end. The outcome extraction's provider call, and its one retry
 after a transient provider failure, each
 (`Providers.Telemetry.emit_call/3`, through the adapter) carry the same
-session with `agent: "phone_call_outcome"`. The feature's three tools,
+session with `agent: "phone_call_outcome"`. On a Grok call, each response
+the voice finishes is one provider call of its own (`Grok.Session`,
+`XAIRealtimeClient.provider_call/4` through `Providers.Telemetry.emit_call/3`),
+`provider: :xai`, `agent: "phone_call_voice"`, on the call's `session_id`
+with the requesting turn's `parent_session` as correlation: the call's
+root is open from `run_start`, so the span nests under it, and it carries
+the vendor's own token counts and no content. The feature's three tools,
 `phone_call`, `phone_call_press_keys` and `phone_call_end`, each emit exactly
 one `[:fermix, :tool, :exec]` per model call under the tool's own name, held
 and refused calls included (`Tools.Telemetry.exec/5`): `phone_call` on the

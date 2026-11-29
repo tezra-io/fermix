@@ -2,13 +2,17 @@ defmodule FermixCore.PhoneCalls.CarrierProfileTest do
   # Pure: the certified profiles are constants of the engine.
   use ExUnit.Case, async: true
 
+  alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.CarrierProfile
+  alias FermixCore.PhoneCalls.Config
+  alias FermixCore.PhoneCalls.Grok
   alias FermixCore.PhoneCalls.OpenAILive
+  alias FermixCore.PhoneCalls.Prompt
   alias FermixCore.Realtime.Config, as: RealtimeConfig
 
   describe "the registry" do
-    test "one profile is certified: GPT-Live through the owner's Telnyx credential connection" do
-      assert [%CarrierProfile{} = profile] = CarrierProfile.all()
+    test "two profiles are certified, GPT-Live's first: the owner's Telnyx connection, each engine" do
+      assert [%CarrierProfile{} = profile, %CarrierProfile{} = grok] = CarrierProfile.all()
 
       assert profile == %CarrierProfile{
                id: "telnyx_credential_v1",
@@ -22,6 +26,35 @@ defmodule FermixCore.PhoneCalls.CarrierProfileTest do
                provider_ringing_limit_ms: 3 * 60 * 1000,
                provider_connected_limit_ms: 2 * 60 * 60 * 1000
              }
+
+      # The carrier's own limits, both placeholders until a real call measures them.
+      assert grok == %CarrierProfile{
+               id: "telnyx_credential_grok_v1",
+               voice_engine: "xai_realtime",
+               model: "grok-voice-3.0",
+               transport: Grok.Transport,
+               engine_name: "Grok",
+               vendor_name: "SpaceXAI",
+               api_key_provider: :xai,
+               prompt_policy: "grok.1",
+               provider_ringing_limit_ms: 3 * 60 * 1000,
+               provider_connected_limit_ms: 10 * 60 * 1000
+             }
+    end
+
+    # Nothing selects Grok yet: a later stage adds the setting.
+    test "the settings choose GPT-Live, whatever the section holds" do
+      assert Config.profile(%Config{}).id == "telnyx_credential_v1"
+      assert Config.profile(%Config{enabled: true}) == CarrierProfile.default()
+    end
+
+    test "the ids are unique, and each prompt policy renders" do
+      ids = Enum.map(CarrierProfile.all(), & &1.id)
+      assert ids == Enum.uniq(ids)
+
+      for profile <- CarrierProfile.all() do
+        assert Prompt.version(profile) =~ profile.prompt_policy
+      end
     end
 
     test "the default is the one a section that names none runs on" do
@@ -46,10 +79,16 @@ defmodule FermixCore.PhoneCalls.CarrierProfileTest do
     end
 
     test "every profile names a model its engine ships and a transport of the seam" do
+      callbacks =
+        CallTransport.behaviour_info(:callbacks) --
+          CallTransport.behaviour_info(:optional_callbacks)
+
       for profile <- CarrierProfile.all() do
         assert profile.model in RealtimeConfig.valid_models(profile.voice_engine)
         assert Code.ensure_loaded?(profile.transport)
-        assert function_exported?(profile.transport, :cleanup_hangup, 2)
+
+        for {name, arity} <- callbacks,
+            do: assert(function_exported?(profile.transport, name, arity), "#{name}/#{arity}")
       end
     end
   end

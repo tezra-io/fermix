@@ -1594,7 +1594,9 @@ Outbound phone calls (M94) are the coding run's shape with a different worker.
 `PhoneCalls.Supervisor` is always started, a `:rest_for_one` subtree that is
 one of `Home.Role`'s primary-only children and independent of
 `Realtime.Supervisor`: `CallRegistry`, `HandoffSupervisor`, `Manager`,
-`CallSupervisor`, `DeliveryWorker`. `Manager` is the one owner of admission,
+`CallSupervisor`, the processes each certified profile's transport runs its
+calls in (`CallTransport.children/1`: `Grok.Supervisor`), `DeliveryWorker`.
+`Manager` is the one owner of admission,
 terminal writes and reconciliation, and publishes whether a call holds the
 one-call slot for a turn to read without asking it (`slot_held?/2`), always the
 ledger's own answer, never a row in hand.
@@ -1613,8 +1615,9 @@ day's attempts, which count only calls that may have dialed, in one
 transaction) before it starts a `:temporary` `PhoneCalls.Call`. The row
 records the certified profile the call runs on, the one the settings choose
 (`Config.profile/1`, a `CarrierProfile`: the voice engine, its model, its
-transport and its prompt policy; one today, GPT-Live through the owner's
-Telnyx connection).
+transport and its prompt policy; two are certified, GPT-Live through the
+owner's Telnyx connection, the default and the only one the settings choose
+today, and Grok through the same connection).
 
 The worker is that one process over parts of its own (`Call.Delegations`,
 `Call.Keypad`, `Call.Ending`, `Call.Timers`, `Call.Tasks`, `Call.EndReport`,
@@ -1622,7 +1625,7 @@ The worker is that one process over parts of its own (`Call.Delegations`,
 `PhoneCalls.CallControls`. It reaches its engine only through the
 `CallTransport` seam, by the transport its row's profile names
 (`OpenAILive.Transport` over `OpenAILive` and `OpenAILive.Sideband` for
-GPT-Live), and names no engine of its own. It claims the dispatch, sends the one
+GPT-Live, `Grok.Transport` for Grok), and names no engine of its own. It claims the dispatch, sends the one
 create, records the session id before anything else, attaches the call's
 connection, and once the call is answered
 waits `Limits.opening_wait_ms/0` for the recipient to speak first: their words
@@ -1683,11 +1686,33 @@ does not ask yet).
 `phone_call` (start, status, cancel) is the owner's tool and
 `Management.PhoneCalls` the apps'.
 
+On a Grok call Fermix is the telephone, since xAI cannot dial (M108). Each
+call has a bridge, `Grok.Session`, a `:temporary` process under
+`Grok.Supervisor` (a session `Registry`, then a `DynamicSupervisor`, so a
+registry crash takes the bridges with it), which the worker attaches to by
+its session id. It opens the voice's socket first (`XAIRealtimeClient`, with
+the call's instructions, context and two functions, `Grok.Voice`), and only
+then has the phone leg dial once: `PhoneLeg`, the GenServer that owns the
+`fermix-sip` helper for the call, spawned through the `disclaim` shim and held
+to the helper protocol (`PhoneLeg.Protocol`, exported as
+`priv/sip_helper/PROTOCOL.md`), places the call over the owner's connection,
+and its port closing is the call's hang-up, so a call outlives the process
+carrying its audio by no more than the carrier's own no-audio timeout. The
+helper is the call's clock: every wait of the live call is counted in its
+20 ms audio ticks. The bridge turns both sides into the seam's events
+(`Grok.Carrier`, `Grok.Conversation` over `Grok.Playout`, `Realtime.GrokTurn`
+and `Grok.Utterances`, which keeps what the called party said ahead of the
+voice's reply to it), reports what the voice said only once the called
+party heard it, hangs up itself for a lost voice, a call with no audio or a
+voice that outran it, and keeps the Mac awake while the helper runs
+(`Meetings.Caffeinate`).
+
 Where a build's calls go is decided once, at the composition root
 (`FermixCore.Application.phone_call_transport_opts/2`, one keyword handed to
 every worker and to the Manager's cleanup, each transport taking its own keys
-from it): the vendor in a release, a development build's eval fixture origin
-when it is set and honoured, and a refusal of every call in a test build. The
+from it): the vendors in a release, a development build's eval fixture origin
+when it is set and honoured (with every Grok call refused, the fixture
+having no Grok), and a refusal of every call in a test build. The
 transport reads no environment. The Manager's cleanup of a row no worker owns
 (`CallTransport.cleanup_hangup/2`) goes through the transport the row's own
 profile names, and refuses a row whose profile this engine does not know.

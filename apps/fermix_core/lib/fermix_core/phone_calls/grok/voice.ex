@@ -13,7 +13,10 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
   Telephone audio both ways (`audio/pcmu`, G.711 mu-law at 8 kHz, as the
   phone helper carries it), server VAD with no idle nudge, the voice the
   call's row was admitted with, the rendered telephone instructions, and
-  exactly two functions, never a hosted xAI tool:
+  exactly two functions, never a hosted xAI tool, each described in the
+  `grok.1` prompt policy's words (`PhoneCalls.Prompt.functions/1`), whose
+  outputs for a call that does not run are the policy's too
+  (`PhoneCalls.Prompt.function_outputs/1`):
 
     * `ask_fermix`, with no parameters: the voice hands work to Fermix. Its
       backend turn reads the conversation itself, so the voice's wording of
@@ -36,19 +39,25 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
   A function call becomes the seam's delegation or finish, or a refusal the
   voice can recover from (`function_call/1`); a transcript and a vendor
   error become the seam's events (`event/2`); a socket that never opened
-  becomes the create's refusal or `not_sent` (`connect_failure/1`). Nothing
-  here scrubs: the transport passes everything it hands on through the
-  call's scrub (`PhoneCalls.SecretScrub`).
+  becomes the create's refusal or `not_sent` (`connect_failure/1`). Three
+  more outputs answer a call the bridge does not run: an `end_call` the
+  called party spoke over (`call_goes_on/0`), a call of a response they
+  interrupted (`interrupted/0`) and one past a response's bound on calls
+  (`too_many_calls/0`). Nothing here scrubs: the transport passes everything
+  it hands on through the call's scrub (`PhoneCalls.SecretScrub`).
 
   The shapes are held to `test/fixtures/phone_calls/grok_voice_wire.json`.
   """
 
   alias FermixCore.PhoneCalls.CallControls
   alias FermixCore.PhoneCalls.CallTransport
+  alias FermixCore.PhoneCalls.Prompt
   alias FermixCore.Realtime.XAIRealtimeClient
 
   @ask_fermix "ask_fermix"
   @end_call "end_call"
+  # The prompt policy whose words describe the two functions and answer them.
+  @policy "grok.1"
   # A call to either function is a few bytes; a longer one is no call to
   # them and is refused unread.
   @max_arguments_bytes 1_024
@@ -56,12 +65,6 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
   # The reasons as the voice names them, in `CallControls`' order.
   @reason_words Enum.map(CallControls.finish_reasons(), &Atom.to_string/1)
   @reasons Map.new(CallControls.finish_reasons(), &{Atom.to_string(&1), &1})
-
-  @refused_unknown "There is no such function on this call: use ask_fermix to hand work " <>
-                     "to Fermix, or end_call to end the call."
-  @refused_arguments "ask_fermix takes no arguments: call it again with none."
-  @refused_reason "end_call takes one reason: " <>
-                    Enum.join(@reason_words, ", ") <> ". Call it again with one of them."
 
   @typedoc "The bridge's own offsets for a transcript fragment, each `nil` when unknown."
   @type offsets :: %{start_ms: non_neg_integer() | nil, end_ms: non_neg_integer() | nil}
@@ -74,6 +77,18 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
   @spec end_call() :: String.t()
   def end_call, do: @end_call
 
+  @doc "The output answering an `end_call` the called party spoke over: the call goes on."
+  @spec call_goes_on() :: String.t()
+  def call_goes_on, do: outputs().call_goes_on
+
+  @doc "The output answering a call of a response the called party interrupted: it did not run."
+  @spec interrupted() :: String.t()
+  def interrupted, do: outputs().interrupted
+
+  @doc "The output answering a call past its response's bound on calls: it did not run."
+  @spec too_many_calls() :: String.t()
+  def too_many_calls, do: outputs().too_many_calls
+
   @doc """
   The `session.update` a call's voice is configured with: `instructions`
   (`PhoneCalls.Prompt`'s, rendered for the call) and `voice` (the row's).
@@ -81,10 +96,12 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
   @spec session_update(String.t(), String.t()) :: map()
   def session_update(instructions, voice)
       when is_binary(instructions) and instructions != "" and is_binary(voice) and voice != "" do
+    words = Prompt.functions(@policy)
+
     XAIRealtimeClient.session_update_event(%{
       instructions: instructions,
       voice: voice,
-      tools: [ask_fermix_tool(), end_call_tool()],
+      tools: [ask_fermix_tool(words), end_call_tool(words)],
       audio: %{input: XAIRealtimeClient.pcmu_format(), output: XAIRealtimeClient.pcmu_format()}
     })
   end
@@ -122,7 +139,7 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
   end
 
   defp arguments(name, _arguments) when name not in [@ask_fermix, @end_call],
-    do: {:refused, @refused_unknown}
+    do: {:refused, outputs().unknown_function}
 
   defp arguments(name, arguments) when byte_size(arguments) > @max_arguments_bytes,
     do: {:refused, refused_arguments(name)}
@@ -143,8 +160,10 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
 
   defp called(name, _fields, _call_id), do: {:refused, refused_arguments(name)}
 
-  defp refused_arguments(@ask_fermix), do: @refused_arguments
-  defp refused_arguments(@end_call), do: @refused_reason
+  defp refused_arguments(@ask_fermix), do: outputs().ask_fermix_arguments
+  defp refused_arguments(@end_call), do: outputs().end_call_reason
+
+  defp outputs, do: Prompt.function_outputs(@policy)
 
   @doc """
   The seam's event for one of the voice's other decoded events
@@ -211,38 +230,24 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
   defp phrase(phrase) when is_binary(phrase) and phrase != "", do: phrase
   defp phrase(_none), do: nil
 
-  defp ask_fermix_tool do
+  defp ask_fermix_tool(words) do
     %{
       type: "function",
       name: @ask_fermix,
-      description:
-        "Hand work to Fermix, the system behind this call: a key press an automated menu " <>
-          "asks for, whether an offer fits the brief, a lookup with the owner's tools, or a " <>
-          "correction to work already asked for. Fermix reads the conversation itself, so " <>
-          "this takes no arguments; its answer comes back as this function's result.",
+      description: words.ask_fermix,
       parameters: %{type: "object", properties: %{}, additionalProperties: false}
     }
   end
 
-  defp end_call_tool do
+  defp end_call_tool(words) do
     %{
       type: "function",
       name: @end_call,
-      description:
-        "End this phone call once the conversation is over and you have said goodbye, or at " <>
-          "once when voicemail or an answering machine answers. Say nothing after it.",
+      description: words.end_call,
       parameters: %{
         type: "object",
         properties: %{
-          reason: %{
-            type: "string",
-            enum: @reason_words,
-            description:
-              "Why the call ends: done (the task is finished, whatever its outcome), " <>
-                "needs_owner (the owner must follow up on something the brief does not " <>
-                "settle), cannot_proceed (the person declined, or the task cannot go on) or " <>
-                "voicemail."
-          }
+          reason: %{type: "string", enum: @reason_words, description: words.end_call_reason}
         },
         required: ["reason"],
         additionalProperties: false

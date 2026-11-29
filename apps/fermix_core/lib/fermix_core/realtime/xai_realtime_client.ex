@@ -44,7 +44,8 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
   alias FermixCore.Net.Tls
   alias FermixCore.Text
 
-  @base_url "wss://api.x.ai/v1/realtime"
+  @ws_base_url "wss://api.x.ai"
+  @realtime_path "/v1/realtime"
   @handshake_timeout_ms 5_000
 
   # The PCM rates the vendor's `session.update` takes.
@@ -222,10 +223,23 @@ defmodule FermixCore.Realtime.XAIRealtimeClient do
   @spec close(pid()) :: :ok
   def close(pid) when is_pid(pid), do: WebSockex.cast(pid, :close)
 
+  @doc "The vendor's WebSocket origin, the one `url/1` names."
+  @spec ws_base_url() :: String.t()
+  def ws_base_url, do: @ws_base_url
+
   @doc "The voice agent endpoint for `model`, which rides the query string."
   @spec url(String.t()) :: String.t()
-  def url(model) when is_binary(model) and model != "" do
-    @base_url <> "?model=" <> URI.encode_www_form(model)
+  def url(model), do: url(@ws_base_url, model)
+
+  @doc """
+  The voice agent endpoint for `model` under the origin `ws_base_url`: the
+  vendor's (`ws_base_url/0`), or a local stand-in's in a test.
+  """
+  @spec url(String.t(), String.t()) :: String.t()
+  def url(ws_base_url, model)
+      when is_binary(ws_base_url) and ws_base_url != "" and is_binary(model) and model != "" do
+    String.trim_trailing(ws_base_url, "/") <>
+      @realtime_path <> "?model=" <> URI.encode_www_form(model)
   end
 
   @spec headers(String.t()) :: [{String.t(), String.t()}]

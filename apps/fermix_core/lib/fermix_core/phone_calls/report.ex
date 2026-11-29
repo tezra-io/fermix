@@ -255,6 +255,8 @@ defmodule FermixCore.PhoneCalls.Report do
     "dispatch_claim_failed" =>
       "Fermix could not record the call before dialing it, so nothing was dialed.",
     "no_answer" => "Nobody answered.",
+    "line_busy" => "The line was busy.",
+    "call_declined" => "The call was declined.",
     "call_deadline_reached" => "The call reached Fermix's limit on a call, so Fermix ended it.",
     "recipient_silence_timeout" =>
       "The recipient said nothing for too long, so Fermix ended " <>

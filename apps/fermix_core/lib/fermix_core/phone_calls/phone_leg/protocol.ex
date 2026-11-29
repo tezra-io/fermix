@@ -12,20 +12,23 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
 
   Every op is checked before it is written, because a value the helper would
   refuse ends the call with `bad_request`: the numbers are E.164
-  (`UsNumbers.e164?/1`), the hosts are names or IP addresses, the keypad key is
-  one the telephone has (`Call.Keypad.dtmf_key?/1`, the engine's one definition
-  of a key), an audio frame is the base64 of exactly 160 bytes. A refusal names
-  the field and never its value, so a password reaches no error.
+  (`UsNumbers.e164?/1`), the hosts are DNS names or IPv4 addresses, the
+  username and password follow the connection's one credential rule
+  (`CarrierProfile.check_credential/2`), the keypad key is one the telephone
+  has (`Call.Keypad.dtmf_key?/1`, the engine's one definition of a key), an
+  audio frame is the base64 of exactly 160 bytes. A refusal names the field
+  and never its value, so a password reaches no error.
 
   Every event is read as strictly as the protocol states it: an unknown event,
-  an unknown or missing field, a value of the wrong type, out of its range or
-  at odds with another field of the same event is an error that names the
-  event and the field, and never carries the value. Audio stays base64 from
-  end to end: a frame is checked by its shape and passed on as the string the
-  helper wrote.
+  an unknown, missing or repeated field, a value of the wrong type, out of its
+  range or at odds with another field of the same event is an error that names
+  the event and the field, and never carries the value. Audio stays base64
+  from end to end: a frame is checked by its shape and passed on as the string
+  the helper wrote.
   """
 
   alias FermixCore.PhoneCalls.Call.Keypad
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.PhoneLeg.Dial
   alias FermixCore.PhoneCalls.UsNumbers
 
@@ -33,6 +36,9 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
   @max_line_bytes 65_536
   @max_text_bytes 512
   @max_call_id_bytes 255
+  # A SIP Call-ID as the carrier's records show it: printable ASCII with no
+  # space, the shape the ledger keeps a carrier's call id in.
+  @call_id ~r/\A[\x21-\x7E]+\z/
   @max_key_id_bytes 64
   @max_call_ms 7_200_000
 
@@ -40,7 +46,8 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
   # whose second character carries two bits and four zero bits.
   @frame ~r/\A[A-Za-z0-9+\/]{213}[AQgw]==\z/
   # A host name: dot-separated labels of letters, digits and inner hyphens, at
-  # most 63 bytes each and 253 in all. An IP address is the other host.
+  # most 63 bytes each and 253 in all. An IPv4 address is the other host: the
+  # helper's call travels over IPv4 only.
   @hostname ~r/
     \A(?=.{1,253}\z)
     [A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?
@@ -75,8 +82,19 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
     "unauthorized" => :unauthorized,
     "no_answer_from_carrier" => :no_answer_from_carrier,
     "srtp_not_agreed" => :srtp_not_agreed,
+    "media_not_agreed" => :media_not_agreed,
     "connection_lost" => :connection_lost
   }
+  # The reasons a carrier gave no final status for: the request never left,
+  # no final answer came, or the carrier answered and the helper could not
+  # carry the call's audio.
+  @statusless [
+    :unreachable,
+    :no_answer_from_carrier,
+    :srtp_not_agreed,
+    :media_not_agreed,
+    :connection_lost
+  ]
   @ended_by %{
     "remote" => :remote,
     "local" => :local,
@@ -124,6 +142,7 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
           | :not_an_event
           | :unknown_event
           | {:unknown_field, event_name()}
+          | {:repeated_field, event_name()}
           | {:missing_field, event_name(), atom()}
           | {:invalid_field, event_name(), atom()}
 
@@ -134,6 +153,7 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
           | :unauthorized
           | :no_answer_from_carrier
           | :srtp_not_agreed
+          | :media_not_agreed
           | :connection_lost
   @type error_code :: :bad_request | :internal
 
@@ -197,8 +217,8 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
          :ok <- check(:stun, stun?(dial.stun)),
          :ok <- check(:destination, UsNumbers.e164?(dial.destination)),
          :ok <- check(:caller_number, UsNumbers.e164?(dial.caller_number)),
-         :ok <- check(:username, credential?(dial.username)),
-         :ok <- check(:password, credential?(dial.password)),
+         :ok <- check(:username, credential?(:username, dial.username)),
+         :ok <- check(:password, credential?(:password, dial.password)),
          :ok <- check(:max_call_ms, max_call_ms?(dial.max_call_ms)) do
       dial |> dial_object() |> line()
     end
@@ -254,15 +274,15 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
 
   defp ip_address?(host) do
     String.valid?(host) and
-      match?({:ok, _ip}, :inet.parse_strict_address(String.to_charlist(host)))
+      match?({:ok, _ip}, :inet.parse_ipv4strict_address(String.to_charlist(host)))
   end
 
   defp port?(port), do: is_integer(port) and port in 1..65_535
 
-  # What a carrier connection's username or password may hold, as the settings
-  # hold them (`PhoneCalls.Config`): text with no CR, LF or NUL.
-  defp credential?(value),
-    do: text?(value, 1, @max_line_bytes) and not String.contains?(value, ["\r", "\n", <<0>>])
+  # The connection's one credential rule, which the settings save under, and
+  # text a JSON line can carry.
+  defp credential?(kind, value),
+    do: CarrierProfile.check_credential(kind, value) == :ok and String.valid?(value)
 
   defp max_call_ms?(ms), do: is_integer(ms) and ms in 1..@max_call_ms
 
@@ -306,16 +326,19 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
     do: {:error, :line_too_long}
 
   def decode_event(line) when is_binary(line) do
-    with {:ok, frame} <- json_object(line),
+    with {:ok, frame, written} <- json_object(line),
          {:ok, name, fields} <- known_event(frame),
+         :ok <- once_each(name, frame, written),
          :ok <- exact_fields(name, frame, fields) do
       event(name, frame)
     end
   end
 
+  # Decoded with its keys in order, so a key written twice is seen before a
+  # map would keep one of its values (`exact_fields/3`).
   defp json_object(line) do
-    case Jason.decode(line) do
-      {:ok, %{} = frame} -> {:ok, frame}
+    case Jason.decode(line, objects: :ordered_objects) do
+      {:ok, %Jason.OrderedObject{values: pairs}} -> {:ok, Map.new(pairs), length(pairs)}
       {:ok, _not_an_object} -> {:error, :not_an_event}
       {:error, %Jason.DecodeError{}} -> {:error, :not_json}
     end
@@ -326,6 +349,9 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
 
   defp known_event(%{"event" => name}) when is_binary(name), do: {:error, :unknown_event}
   defp known_event(_frame), do: {:error, :not_an_event}
+
+  defp once_each(_name, frame, written) when map_size(frame) == written, do: :ok
+  defp once_each(name, _frame, _written), do: {:error, {:repeated_field, name}}
 
   defp exact_fields(name, frame, fields) do
     keys = frame |> Map.delete("event") |> Map.keys()
@@ -350,7 +376,7 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
   end
 
   defp event(:trying, %{"call_id" => call_id}) do
-    with :ok <- field(:trying, :call_id, text?(call_id, 1, @max_call_id_bytes)),
+    with :ok <- field(:trying, :call_id, call_id?(call_id)),
          do: {:ok, {:trying, call_id}}
   end
 
@@ -385,8 +411,9 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
 
   defp event(bare, _frame) when bare in [:ringing, :answered, :no_media], do: {:ok, bare}
 
-  # `sent` is false exactly when the reason is `unreachable`; a request that
-  # never left has no carrier status, and a rejection always has one.
+  # `sent` is false exactly when the reason is `unreachable`; a rejection
+  # always has a carrier status, and a reason the carrier gave no final status
+  # for never has one.
   defp failed(%{"sent" => sent, "status" => status, "reason" => reason, "detail" => detail}) do
     with :ok <- field(:failed, :sent, is_boolean(sent)),
          :ok <- field(:failed, :status, is_nil(status) or sip_final?(status)),
@@ -400,9 +427,9 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
 
   defp sip_final?(status), do: is_integer(status) and status in 300..699
 
-  defp status_fits?(false, _reason, status), do: is_nil(status)
-  defp status_fits?(true, :rejected, status), do: is_integer(status)
-  defp status_fits?(true, _reason, _status), do: true
+  defp status_fits?(_sent, :rejected, status), do: is_integer(status)
+  defp status_fits?(_sent, reason, status) when reason in @statusless, do: is_nil(status)
+  defp status_fits?(_sent, :unauthorized, _status), do: true
 
   # The carrier confirms a remote hang-up by sending it, and a lost connection
   # confirms nothing.
@@ -433,6 +460,9 @@ defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
   defp frame?(pcmu), do: is_binary(pcmu) and Regex.match?(@frame, pcmu)
 
   defp key_id?(id), do: text?(id, 1, @max_key_id_bytes)
+
+  defp call_id?(id),
+    do: text?(id, 1, @max_call_id_bytes) and Regex.match?(@call_id, id)
 
   defp text?(text, min, max),
     do: is_binary(text) and byte_size(text) in min..max and String.valid?(text)

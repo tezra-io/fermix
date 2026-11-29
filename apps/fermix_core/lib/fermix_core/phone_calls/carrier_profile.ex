@@ -22,7 +22,19 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
 
   `telnyx_credential_v1` is GPT-Live dialing out through the connection:
   OpenAI rings it out and stops a call still ringing at 3 minutes, and a
-  connected call at 2 hours, whether or not Fermix runs.
+  connected call at 2 hours, whether or not Fermix runs. It is the default.
+
+  `telnyx_credential_grok_v1` is Grok (SpaceXAI's voice, `grok-voice-3.0`),
+  with Fermix itself the telephone: the phone helper places the call over
+  the connection and carries its audio (`Grok.Transport`). xAI never holds
+  the call, so how long one can outlive Fermix is the carrier's alone: a
+  request still unanswered that the carrier gives up on, and a connected
+  call it ends once no audio arrives. Telnyx publishes neither number. The 3
+  minutes for one still ringing are the SIP standard's bound on a proxy's
+  unanswered request, and the 10 minutes for a connected call a guess: both
+  are unmeasured placeholders, to be set from a real call's measurements.
+  Nothing selects this profile yet (`PhoneCalls.Config.profile/1` answers
+  the default).
 
   The connection's credential is the owner's, typed once and shared by every
   profile, so its rule (`check_credential/2`) lives here: what the settings
@@ -80,6 +92,19 @@ defmodule FermixCore.PhoneCalls.CarrierProfile do
       prompt_policy: "gpt-live.1",
       provider_ringing_limit_ms: 3 * @minute,
       provider_connected_limit_ms: 2 * @hour
+    },
+    %{
+      id: "telnyx_credential_grok_v1",
+      voice_engine: "xai_realtime",
+      model: "grok-voice-3.0",
+      transport: FermixCore.PhoneCalls.Grok.Transport,
+      engine_name: "Grok",
+      vendor_name: "SpaceXAI",
+      api_key_provider: :xai,
+      prompt_policy: "grok.1",
+      # Unmeasured placeholders (the module doc): set them from a real call.
+      provider_ringing_limit_ms: 3 * @minute,
+      provider_connected_limit_ms: 10 * @minute
     }
   ]
 

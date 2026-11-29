@@ -3,14 +3,15 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
   Where a build's phone calls go, decided once at the composition root
   (`FermixCore.Application.phone_call_transport_opts/2`) and handed to every
   call's worker and to the Manager's cleanup, through the transport a call's
-  profile names (`PhoneCalls.CallTransport`; GPT-Live's `OpenAILive.Transport`):
-  only a development build reads `FERMIX_EVAL_FIXTURE_ORIGIN`, and there every
-  create, hangup and attach goes to that loopback origin, the eval runners'
-  simulated GPT-Live endpoint, or is refused; a release always gets the
-  vendor's origins; a test build is handed a transport that refuses every
-  call. No build sends a phone call's request to the vendor while the
-  variable is set, and the GPT-Live adapter itself reads nothing from the
-  environment.
+  profile names (`PhoneCalls.CallTransport`; GPT-Live's `OpenAILive.Transport`,
+  Grok's `Grok.Transport`): only a development build reads
+  `FERMIX_EVAL_FIXTURE_ORIGIN`, and there every GPT-Live create, hangup and
+  attach goes to that loopback origin, the eval runners' simulated GPT-Live
+  endpoint, or is refused, and every Grok call is refused, the fixture having
+  no Grok of its own; a release always gets the vendors' origins; a test
+  build is handed a wiring that refuses every call on either engine. No build
+  sends a phone call's request to a vendor while the variable is set, and
+  neither adapter reads anything from the environment.
 
   The build is the decision's own argument, so each build's answer is proved
   in this one. The development build's reading is the real one
@@ -27,6 +28,7 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
   alias FermixCore.Application, as: CoreApplication
   alias FermixCore.Net.Egress
   alias FermixCore.PhoneCalls.CallTransport
+  alias FermixCore.PhoneCalls.Grok
   alias FermixCore.PhoneCalls.OpenAILive.Transport
   alias FermixTestSupport.SafeRm
 
@@ -37,10 +39,18 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
   @session "live_u0_eval94"
   @credentials %{api_key: @api_key, sip_password: "pw-Invented-0094"}
   @direct Egress.new([])
-  @vendor [base_url: "https://api.openai.com", ws_base_url: "wss://api.openai.com"]
+  @vendor [
+    base_url: "https://api.openai.com",
+    ws_base_url: "wss://api.openai.com",
+    xai_ws_base_url: "wss://api.x.ai"
+  ]
+  @no_grok {:eval_fixture_origin, :no_grok_simulator}
+  @grok_session "grok_invented0094"
   @adapter_sources [
     Path.expand("../../../lib/fermix_core/phone_calls/openai_live.ex", __DIR__),
-    Path.expand("../../../lib/fermix_core/phone_calls/openai_live/sideband.ex", __DIR__)
+    Path.expand("../../../lib/fermix_core/phone_calls/openai_live/sideband.ex", __DIR__),
+    Path.expand("../../../lib/fermix_core/phone_calls/grok/transport.ex", __DIR__),
+    Path.expand("../../../lib/fermix_core/phone_calls/grok/session.ex", __DIR__)
   ]
 
   # Answers as the vendor documents and tells the test where each request
@@ -99,8 +109,8 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
     %{home: home}
   end
 
-  describe "the GPT-Live adapter" do
-    test "reads nothing from the environment: its origins are its caller's or the vendor's" do
+  describe "the adapters" do
+    test "read nothing from the environment: their origins are their caller's or the vendor's" do
       for path <- @adapter_sources, read <- environment_reads() do
         refute File.read!(path) =~ read, "#{Path.basename(path)} reads #{inspect(read)}"
       end
@@ -130,6 +140,7 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
         opts = CoreApplication.phone_call_transport_opts(:test, home: home)
         assert opts == [refused: :test_build]
         refused_everywhere!(opts, :test_build)
+        grok_refused_everywhere!(opts, :test_build)
       end
 
       # The app tree's own wiring is that one.
@@ -153,11 +164,28 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
       System.put_env(@flag, "http://127.0.0.1:4194")
 
       opts = CoreApplication.phone_call_transport_opts(:dev, home: home)
-      assert opts == [base_url: "http://127.0.0.1:4194", ws_base_url: "ws://127.0.0.1:4194"]
 
-      for url <- Keyword.values(opts) do
+      assert opts == [
+               base_url: "http://127.0.0.1:4194",
+               ws_base_url: "ws://127.0.0.1:4194",
+               grok_refused: @no_grok
+             ]
+
+      for url <- [opts[:base_url], opts[:ws_base_url]] do
         assert %URI{host: "127.0.0.1", port: 4194} = URI.parse(url)
       end
+    end
+
+    # The fixture simulates GPT-Live alone: a Grok call there is refused before
+    # anything starts, and never reaches xAI's own origin.
+    test "refuses every Grok call over the fixture's wiring, never sending one to the vendor",
+         %{home: home} do
+      record_port!(home, 4194)
+      System.put_env(@flag, "http://127.0.0.1:4194")
+      opts = CoreApplication.phone_call_transport_opts(:dev, home: home) ++ [egress: @direct]
+
+      refute Keyword.has_key?(opts, :xai_ws_base_url)
+      grok_refused_everywhere!(opts, @no_grok)
     end
 
     test "refuses a variable it does not honour, never naming the vendor", %{home: home} do
@@ -268,6 +296,19 @@ defmodule FermixCore.PhoneCalls.TransportOriginsTest do
 
       refute_received {:stand_saw, _method, _host, _port, _path}
     end
+  end
+
+  # Every Grok create, hangup, attach and cleanup over `opts` is refused for
+  # `reason`, before any bridge starts: no Grok subtree runs here at all.
+  defp grok_refused_everywhere!(opts, reason) do
+    request = %{request() | model: "grok-voice-3.0", voice: "eve"}
+    assert {:error, {:not_sent, ^reason}} = Grok.Transport.create_session(request, opts)
+
+    assert {:error, {:not_sent, ^reason}} =
+             Grok.Transport.hangup(@grok_session, @credentials, opts)
+
+    assert {:error, ^reason} = Grok.Transport.attach(@grok_session, @credentials, opts)
+    assert {:error, {:not_sent, ^reason}} = Grok.Transport.cleanup_hangup(@grok_session, opts)
   end
 
   # Every create, hangup and attach over `opts` is refused for `reason`.

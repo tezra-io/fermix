@@ -5,9 +5,9 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   call's connection reports, and the one dispatch the Manager's cleanup
   needs. Each certified profile names its transport (`CarrierProfile`'s
   `transport`), and a worker reaches its engine only through the transport
-  its row's profile names; `OpenAILive.Transport` is GPT-Live's. A test hands
-  the worker a fake that implements the same callbacks and can reach no
-  network.
+  its row's profile names; `OpenAILive.Transport` is GPT-Live's and
+  `Grok.Transport` Grok's. A test hands the worker a fake that implements the
+  same callbacks and can reach no network.
 
   Every call through a transport is one attempt: `create_session/2` places
   at most one call and is never repeated, `hangup/3` is sent once, and a
@@ -36,12 +36,15 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   answer proves it did not act, `{:not_sent, reason}` when the request
   provably never left (and may be sent again), `{:unknown, reason}` for
   anything else, which may have reached the provider. `vendor` is the
-  provider's own words (`t:vendor/0`). A created session is known by its
-  `session_id` alone, kept exactly as the provider gave it; a transport that
-  knows the carrier's own id for the call adds it as `carrier_call_id`, kept
-  as the carrier gave it and never derived from the session id. A hangup the
-  provider says had nothing to end is `{:ok, {:already_ended, status,
-  vendor}}`, which is not proof that the call ended.
+  provider's own words (`t:vendor/0`), and `status` the HTTP status they came
+  with, `nil` when they came with none (a voice vendor's error event on a
+  socket, where a create answers from a process of Fermix's own). A created
+  session is known by its `session_id` alone, kept exactly as the provider
+  gave it; a transport that knows the carrier's own id for the call adds it
+  as `carrier_call_id`, kept as the carrier gave it and never derived from
+  the session id. A hangup that had nothing to end is `{:ok, {:already_ended,
+  status, vendor}}` (`status` `nil` too when no provider answered it), which
+  is not proof that the call ended.
 
   ## The call's connection
 
@@ -116,7 +119,11 @@ defmodule FermixCore.PhoneCalls.CallTransport do
       each with its own word: `voice_lost` (the voice's own connection
       dropped mid-call), `no_media` (the call was answered and no audio
       arrived from the carrier) and `voice_overrun` (the voice produced more
-      speech than the call's play queue may hold).
+      speech than the call's play queue may hold); and it closes a call the
+      carrier refused as `call_failed`, after the `call_failed` event that
+      says why, and one whose called party's line was `busy`, or who
+      `declined` it, under those words alone: the call ended unanswered, as
+      it does when nobody picks up.
     * `{:vendor_error, %{type, code, message, param, client_event_id, event_id}}`
       — an error in the provider's words. `client_event_id` names what it
       refuses (a keypad press, something sent to the voice).
@@ -132,6 +139,14 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   that transport's `c:cleanup_hangup/2` sends one hangup of the known
   session, its credentials resolved when it runs. A row whose profile this
   engine does not know is refused, never sent through another transport.
+
+  ## A transport's own processes
+
+  A transport whose calls run in processes of its own (Grok's, which carries
+  each call's audio) names them in the optional `c:children/1`, and
+  `children/1` here is every certified profile's, which
+  `PhoneCalls.Supervisor` starts with the phone-call subtree, over the same
+  wiring `opts`.
   """
 
   alias FermixCore.PhoneCalls.CallControls
@@ -185,15 +200,18 @@ defmodule FermixCore.PhoneCalls.CallTransport do
           optional(atom()) => term()
         }
 
+  @typedoc "The HTTP status a provider's words came with, `nil` when they came with none."
+  @type status :: pos_integer() | nil
+
   @type create_result ::
           {:ok, created()}
-          | {:error, {:rejected, pos_integer(), vendor()}}
+          | {:error, {:rejected, status(), vendor()}}
           | {:error, {:not_sent, term()}}
           | {:error, {:unknown, term()}}
 
   @type hangup_result ::
           {:ok, :accepted}
-          | {:ok, {:already_ended, pos_integer(), vendor()}}
+          | {:ok, {:already_ended, status(), vendor()}}
           | {:error, {:rejected, pos_integer(), vendor()}}
           | {:error, {:not_sent, term()}}
           | {:error, {:unknown, term()}}
@@ -298,6 +316,14 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   @callback cleanup_hangup(session_id :: String.t(), opts :: keyword()) :: cleanup_result()
 
   @doc """
+  The processes this transport's calls run in, as child specs the phone-call
+  subtree starts over the wiring `opts` (the module doc's last section).
+  """
+  @callback children(opts :: keyword()) :: [Supervisor.child_spec()]
+
+  @optional_callbacks children: 1
+
+  @doc """
   Whether the composition root wired this transport to send at all: `:ok`,
   or `{:error, {:not_sent, reason}}` when `opts` carry `refused: reason` (see
   the module doc). Every transport asks it before any I/O, so a refused
@@ -321,6 +347,20 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   """
   @spec sendable_api_key?(term()) :: boolean()
   def sendable_api_key?(key), do: is_binary(key) and Regex.match?(@api_key_shape, key)
+
+  @doc """
+  The child specs of every certified profile's transport that names
+  processes of its own (`c:children/1`), each transport once, over the
+  wiring `opts`.
+  """
+  @spec children(keyword()) :: [Supervisor.child_spec()]
+  def children(opts) when is_list(opts) do
+    CarrierProfile.all()
+    |> Enum.map(& &1.transport)
+    |> Enum.uniq()
+    |> Enum.filter(&(Code.ensure_loaded?(&1) and function_exported?(&1, :children, 1)))
+    |> Enum.flat_map(& &1.children(opts))
+  end
 
   @doc """
   The Manager's cleanup for `row`, a known session no worker owns: one

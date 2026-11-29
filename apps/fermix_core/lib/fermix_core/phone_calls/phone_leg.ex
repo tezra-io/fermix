@@ -33,6 +33,11 @@ defmodule FermixCore.PhoneCalls.PhoneLeg do
   Each is `{:phone_leg, leg, event}`, `leg` this process's pid, so a message
   from a leg the owner has let go is told apart:
 
+    * `{:dialed, os_pid}`: the dial is written to the helper, whose OS process
+      is `os_pid` (`nil` when it was gone before its pid was read): from here
+      the helper holds the request, so a leg that goes down before `trying`
+      may have placed the call, and one that goes down before `dialed` has
+      not.
     * `{:trying, call_id}`: the call request left; from here the call may exist.
     * `:ringing`, `:answered`, `:no_media`.
     * `{:audio, pcmu}`: one 20 ms frame of what the called party's side sent,
@@ -42,13 +47,18 @@ defmodule FermixCore.PhoneCalls.PhoneLeg do
     * `{:ended, %{by:, acknowledged:, duration_ms:}}`: the call is over.
     * `{:down, reason}`: exactly once, last, when the helper is gone; the leg
       then stops normally. `reason` is `:finished` (the helper exited 0 after
-      `failed` or `ended`), `{:helper_error, code, message}` (it reported an
-      `error` and exited 1) or `{:crashed, detail}`, any other end, after which
-      the helper has not confirmed how the call ended (`t:crash/0`).
+      `failed` or `ended`), `:not_dialed` (it exited 0 before any dial was
+      written to it, as the protocol has it when its stdin ends first: no call
+      was asked for), `{:helper_error, code, message}` (it reported an `error`,
+      its last event, and exited 1) or `{:crashed, detail}`, any other end,
+      after which the helper has not confirmed how the call ended
+      (`t:crash/0`).
 
   The helper's `hello` and `log` are the leg's own. A `log` goes to Logger at
   its level, prefixed `fermix-sip:`, its control characters stripped, as they
-  are from the helper's words in `failed` and `error`.
+  are from the helper's words in `failed` and `error`. Nothing may follow an
+  `error`, and a call never answered lasted no time (an `ended` before
+  `answered` has a `duration_ms` of 0): either broken is a protocol error.
 
   ## Ops
 
@@ -123,29 +133,37 @@ defmodule FermixCore.PhoneCalls.PhoneLeg do
   @typedoc """
   How a helper ended off the protocol's terms: an exit status the protocol
   does not allow there, its port closing with no exit status, no `hello` in
-  time, another `protocol_version`, a line that breaks the protocol (or an
-  event out of order), a helper that stopped reading, no exit after its last
-  event, a helper that ignored `stop/1`'s hang-up past the grace and was
-  killed, or the leg ending a helper that had placed no call (`stop/1`), or
-  ending itself (its starter or owner gone, or a shutdown).
+  time, another `protocol_version`, a line that breaks the protocol (an event
+  out of order, or an `ended` before `answered` that lasted), a helper that
+  stopped reading, no exit after its last event, a helper that ignored
+  `stop/1`'s hang-up past the grace and was killed, or the leg ending a helper
+  that had placed no call (`stop/1`), or ending itself (its starter or owner
+  gone, or a shutdown).
   """
   @type crash ::
           {:exited, non_neg_integer()}
           | {:port_closed, term()}
           | :no_hello
           | {:protocol_version, pos_integer()}
-          | {:protocol_error, Protocol.decode_error() | {:unexpected, atom(), phase()}}
+          | {:protocol_error,
+             Protocol.decode_error()
+             | {:unexpected, atom(), phase()}
+             | {:invalid_field, :ended, :duration_ms}}
           | :not_reading
           | :no_exit
           | :killed
           | :stopped
 
   @type down_reason ::
-          :finished | {:helper_error, Protocol.error_code(), String.t()} | {:crashed, crash()}
+          :finished
+          | :not_dialed
+          | {:helper_error, Protocol.error_code(), String.t()}
+          | {:crashed, crash()}
 
   @typedoc "What the leg tells its owner, in `{:phone_leg, leg, event}`."
   @type event ::
-          {:trying, String.t()}
+          {:dialed, pos_integer() | nil}
+          | {:trying, String.t()}
           | :ringing
           | :answered
           | {:audio, String.t()}
@@ -377,7 +395,7 @@ defmodule FermixCore.PhoneCalls.PhoneLeg do
     {:ok, line} = Protocol.dial(dial)
 
     case write_answer(%{state | dial: :done}, line) do
-      {:ok, state} -> {:ok, %{state | phase: :dialed}}
+      {:ok, state} -> {:ok, tell(%{state | phase: :dialed}, {:dialed, state.os_pid})}
       refused -> refused
     end
   end
@@ -478,9 +496,16 @@ defmodule FermixCore.PhoneCalls.PhoneLeg do
   end
 
   defp event(state, event) do
-    if allowed?(state, event),
-      do: apply_event(state, event),
-      else: crash(state, {:protocol_error, {:unexpected, name(event), state.phase}})
+    cond do
+      not allowed?(state, event) ->
+        crash(state, {:protocol_error, {:unexpected, name(event), state.phase}})
+
+      lasted_unanswered?(state, event) ->
+        crash(state, {:protocol_error, {:invalid_field, :ended, :duration_ms}})
+
+      true ->
+        apply_event(state, event)
+    end
   end
 
   defp name(event) when is_atom(event), do: event
@@ -488,7 +513,8 @@ defmodule FermixCore.PhoneCalls.PhoneLeg do
 
   # The protocol's order: `hello` first, the call's events in their sequence,
   # each that is sent once only once, `log` and `error` any time between
-  # `hello` and the last event, and nothing after `failed` or `ended`.
+  # `hello` and the last event, and nothing after `failed`, `ended` or `error`.
+  defp allowed?(%{error: {_code, _message}}, _event), do: false
   defp allowed?(state, {:hello, _version, _helper}), do: state.phase == :starting
   defp allowed?(%{phase: phase}, _event) when phase in [:starting, :over], do: false
   defp allowed?(state, {:error, _code, _message}), do: is_nil(state.error)
@@ -503,6 +529,13 @@ defmodule FermixCore.PhoneCalls.PhoneLeg do
 
   defp allowed?(state, :no_media), do: state.phase == :answered and not state.no_media?
   defp allowed?(state, _during_the_call), do: state.phase == :answered
+
+  # An answer that crossed the hang-up ends a call never answered, with a
+  # `duration_ms` of 0: one that lasted is at odds with the leg's own order.
+  defp lasted_unanswered?(%{phase: phase}, {:ended, %{duration_ms: duration}}),
+    do: phase != :answered and duration > 0
+
+  defp lasted_unanswered?(_state, _event), do: false
 
   defp apply_event(state, {:hello, version, _helper}) do
     state = cancel(state, :hello)
@@ -593,6 +626,11 @@ defmodule FermixCore.PhoneCalls.PhoneLeg do
 
   defp exit_reason(%{error: {code, message}}, 1), do: {:helper_error, code, message}
   defp exit_reason(%{error: nil, phase: :over}, 0), do: :finished
+  # No dial was written (one is written only from `ready`): the helper's stdin
+  # ended first, and it asked the carrier for nothing.
+  defp exit_reason(%{error: nil, phase: phase}, 0) when phase in [:starting, :ready],
+    do: :not_dialed
+
   defp exit_reason(_state, status), do: {:crashed, {:exited, status}}
 
   defp timer(state, kind, ref) do

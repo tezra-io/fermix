@@ -1031,6 +1031,12 @@ defmodule FermixCore.PhoneCalls.ReportTest do
           do: refute(Report.reason_sentence(word) == "The call stopped before it finished.", word)
     end
 
+    test "a busy line and a declined call each say so, as plainly as nobody answering" do
+      assert Report.reason_sentence("line_busy") == "The line was busy."
+      assert Report.reason_sentence("call_declined") == "The call was declined."
+      assert Report.reason_sentence("no_answer") == "Nobody answered."
+    end
+
     test "a word with no sentence of its own is said without a claim about it" do
       assert Report.reason_sentence("flux_capacitor: overheated") ==
                "The call stopped before it finished."

@@ -415,7 +415,7 @@ defmodule FermixCore.PhoneCalls.Call do
     do: session_created(state, session_id, Map.get(created, :carrier_call_id))
 
   defp created(state, {:error, {:rejected, status, vendor}}),
-    do: report(state, :rejected, "create_rejected: HTTP #{status}", vendor_words(vendor))
+    do: report(state, :rejected, "create_rejected" <> http_status(status), vendor_words(vendor))
 
   defp created(state, {:error, {:not_sent, reason}}),
     do: report(state, :not_sent, "create_not_sent: " <> describe(reason))
@@ -1108,6 +1108,11 @@ defmodule FermixCore.PhoneCalls.Call do
 
   defp hangup_noted(state, {:ok, :accepted}), do: state
 
+  defp hangup_noted(state, {:ok, {:already_ended, nil, _vendor}}) do
+    Logger.info("phone call #{state.call_id} hangup: the call had nothing left to end")
+    state
+  end
+
   defp hangup_noted(state, {:ok, {:already_ended, status, _vendor}}) do
     Logger.info("phone call #{state.call_id} hangup: the provider had nothing to end (#{status})")
     state
@@ -1420,6 +1425,11 @@ defmodule FermixCore.PhoneCalls.Call do
 
   defp new_handle,
     do: @handle_bytes |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+
+  # The HTTP status a provider's words came with, as the failure word writes
+  # it; words that came with none name none.
+  defp http_status(nil), do: ""
+  defp http_status(status) when is_integer(status), do: ": HTTP #{status}"
 
   defp vendor_words(%{} = vendor), do: vendor[:message] || vendor[:code] || vendor[:type]
   defp vendor_words(_vendor), do: nil

@@ -54,11 +54,18 @@ defmodule FermixCore.PhoneCalls.SupervisorTest do
       delivery_worker: :"phone_sup_delivery_#{unique}"
     }
 
+    grok_names = %{
+      supervisor: :"phone_sup_grok_#{unique}",
+      registry: :"phone_sup_grok_registry_#{unique}",
+      sessions: :"phone_sup_grok_sessions_#{unique}"
+    }
+
     test = self()
 
     start_supervised!(
       {FermixCore.PhoneCalls.Supervisor,
        call_module: FakeCall,
+       call_args: %{transport_opts: [refused: :test_build, grok_names: grok_names]},
        hangup: fn %{provider_session_id: session_id} ->
          send(test, {:hangup, session_id})
          :ok
@@ -71,7 +78,7 @@ defmodule FermixCore.PhoneCalls.SupervisorTest do
        timer_enabled: false}
     )
 
-    %{repo: repo, names: names}
+    %{repo: repo, names: names, grok_names: grok_names}
   end
 
   defp request do
@@ -151,5 +158,67 @@ defmodule FermixCore.PhoneCalls.SupervisorTest do
     assert row.failure_reason == "engine_restarted"
     refute_received {:started, _id, _pid}
     assert DynamicSupervisor.which_children(ctx.names.call_supervisor) == []
+  end
+
+  # The transports' own processes (Grok's bridges) come after the workers and
+  # before the delivery worker, under the names the transports' wiring gives.
+  test "the transports' processes run after the workers, before the delivery worker", ctx do
+    ids =
+      ctx.names.supervisor
+      |> Supervisor.which_children()
+      |> Enum.map(fn {id, _pid, _type, _modules} -> id end)
+      |> Enum.reverse()
+
+    position = &Enum.find_index(ids, fn id -> id == &1 end)
+
+    assert position.(ctx.grok_names.supervisor) ==
+             position.(FermixCore.PhoneCalls.CallSupervisor) + 1
+
+    assert position.(FermixCore.PhoneCalls.DeliveryWorker) ==
+             position.(ctx.grok_names.supervisor) + 1
+
+    assert is_pid(Process.whereis(ctx.grok_names.registry))
+    assert is_pid(Process.whereis(ctx.grok_names.sessions))
+  end
+
+  test "a Manager crash restarts the bridges with the workers; a bridges' crash spares the Manager",
+       ctx do
+    grok = Process.whereis(ctx.grok_names.supervisor)
+    grok_ref = Process.monitor(grok)
+    manager = GenServer.whereis(ctx.names.manager)
+    Process.exit(manager, :kill)
+    assert_receive {:DOWN, ^grok_ref, :process, ^grok, _reason}
+    restarted = await_restart!(ctx, ctx.grok_names.supervisor, grok)
+
+    # The bridges' subtree crashing restarts what follows it, never the
+    # Manager before it. The delivery worker after it is ended while the
+    # subtree takes the crash, so its DOWN orders the question after that.
+    manager = GenServer.whereis(ctx.names.manager)
+    manager_ref = Process.monitor(manager)
+    delivery = GenServer.whereis(ctx.names.delivery_worker)
+    delivery_ref = Process.monitor(delivery)
+    :ok = Supervisor.stop(restarted, :invented_crash)
+    assert_receive {:DOWN, ^delivery_ref, :process, ^delivery, _reason}
+
+    _again = await_restart!(ctx, ctx.grok_names.supervisor, restarted)
+    refute_received {:DOWN, ^manager_ref, :process, _manager, _reason}
+    assert GenServer.whereis(ctx.names.manager) == manager
+  end
+
+  test "a registry crash ends every bridge with it", ctx do
+    sessions = Process.whereis(ctx.grok_names.sessions)
+    sessions_ref = Process.monitor(sessions)
+    Process.exit(Process.whereis(ctx.grok_names.registry), :kill)
+    assert_receive {:DOWN, ^sessions_ref, :process, ^sessions, _reason}
+  end
+
+  # A child restarted under its name: the subtree restarts it in the one
+  # callback that takes the crash, so a question to the subtree asked after
+  # the crash is answered after the restart.
+  defp await_restart!(ctx, name, old) do
+    _children = Supervisor.which_children(ctx.names.supervisor)
+    pid = Process.whereis(name)
+    assert is_pid(pid) and pid != old
+    pid
   end
 end
