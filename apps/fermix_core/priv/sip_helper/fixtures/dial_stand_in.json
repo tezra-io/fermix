@@ -1,0 +1,1 @@
+{"op":"dial","server":{"host":"127.0.0.1","port":15061,"roots_pem":"-----BEGIN CERTIFICATE-----\nMIIBinventedstandinroot\n-----END CERTIFICATE-----\n"},"destination":"+12125550100","caller_number":"+14155550100","username":"stand-in","password":"invented-stand-in-password","max_call_ms":60000}

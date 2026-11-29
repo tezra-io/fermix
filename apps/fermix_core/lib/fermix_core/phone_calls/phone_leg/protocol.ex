@@ -1,0 +1,439 @@
+defmodule FermixCore.PhoneCalls.PhoneLeg.Protocol do
+  @moduledoc """
+  The codec of the `fermix-sip` helper protocol: the ops the daemon writes to
+  the helper's stdin and the events the helper writes to its stdout, one
+  compact JSON object per line.
+
+  This module is the protocol's source of truth;
+  `fermix_core/priv/sip_helper/PROTOCOL.md` and its fixtures are its export,
+  and the contract test holds them together. The `tezra-io/fermix-sip`
+  repository vendors that export. Pure: `PhoneCalls.PhoneLeg` owns the helper
+  process.
+
+  Every op is checked before it is written, because a value the helper would
+  refuse ends the call with `bad_request`: the numbers are E.164
+  (`UsNumbers.e164?/1`), the hosts are names or IP addresses, the keypad key is
+  one the telephone has (`Call.Keypad.dtmf_key?/1`, the engine's one definition
+  of a key), an audio frame is the base64 of exactly 160 bytes. A refusal names
+  the field and never its value, so a password reaches no error.
+
+  Every event is read as strictly as the protocol states it: an unknown event,
+  an unknown or missing field, a value of the wrong type, out of its range or
+  at odds with another field of the same event is an error that names the
+  event and the field, and never carries the value. Audio stays base64 from
+  end to end: a frame is checked by its shape and passed on as the string the
+  helper wrote.
+  """
+
+  alias FermixCore.PhoneCalls.Call.Keypad
+  alias FermixCore.PhoneCalls.PhoneLeg.Dial
+  alias FermixCore.PhoneCalls.UsNumbers
+
+  @protocol_version 1
+  @max_line_bytes 65_536
+  @max_text_bytes 512
+  @max_call_id_bytes 255
+  @max_key_id_bytes 64
+  @max_call_ms 7_200_000
+
+  # The base64 of exactly 160 bytes: 53 whole groups and one byte left over,
+  # whose second character carries two bits and four zero bits.
+  @frame ~r/\A[A-Za-z0-9+\/]{213}[AQgw]==\z/
+  # A host name: dot-separated labels of letters, digits and inner hyphens, at
+  # most 63 bytes each and 253 in all. An IP address is the other host.
+  @hostname ~r/
+    \A(?=.{1,253}\z)
+    [A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?
+    (?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*
+    \z/x
+
+  @ops ~w(dial audio clear key hangup)
+  @event_fields %{
+    "hello" => ~w(protocol_version helper_version),
+    "trying" => ~w(call_id),
+    "ringing" => [],
+    "answered" => [],
+    "audio" => ~w(pcmu),
+    "key_sent" => ~w(id),
+    "key_failed" => ~w(id reason),
+    "no_media" => [],
+    "failed" => ~w(sent status reason detail),
+    "ended" => ~w(by acknowledged duration_ms),
+    "log" => ~w(level message),
+    "error" => ~w(code message)
+  }
+  @event_atoms Map.new(@event_fields, fn {name, _fields} -> {name, String.to_atom(name)} end)
+  @field_atoms @event_fields
+               |> Map.values()
+               |> List.flatten()
+               |> Map.new(&{&1, String.to_atom(&1)})
+
+  @key_failures %{"not_negotiated" => :not_negotiated, "call_ended" => :call_ended}
+  @failures %{
+    "unreachable" => :unreachable,
+    "rejected" => :rejected,
+    "unauthorized" => :unauthorized,
+    "no_answer_from_carrier" => :no_answer_from_carrier,
+    "srtp_not_agreed" => :srtp_not_agreed,
+    "connection_lost" => :connection_lost
+  }
+  @ended_by %{
+    "remote" => :remote,
+    "local" => :local,
+    "limit" => :limit,
+    "connection_lost" => :connection_lost
+  }
+  @log_levels %{"info" => :info, "warn" => :warn}
+  @error_codes %{"bad_request" => :bad_request, "internal" => :internal}
+
+  @typedoc "A value of an op the codec refused to write, by the op's field."
+  @type field ::
+          :server
+          | :roots_pem
+          | :stun
+          | :destination
+          | :caller_number
+          | :username
+          | :password
+          | :max_call_ms
+          | :pcmu
+          | :id
+          | :key
+
+  @typedoc "Why an op was not written: the field it refused, or a line past the protocol's bound."
+  @type refusal :: {:invalid, field()} | :line_too_long
+
+  @type event_name ::
+          :hello
+          | :trying
+          | :ringing
+          | :answered
+          | :audio
+          | :key_sent
+          | :key_failed
+          | :no_media
+          | :failed
+          | :ended
+          | :log
+          | :error
+
+  @typedoc "Why a line the helper wrote is not an event: never the line or a value in it."
+  @type decode_error ::
+          :line_too_long
+          | :not_json
+          | :not_an_event
+          | :unknown_event
+          | {:unknown_field, event_name()}
+          | {:missing_field, event_name(), atom()}
+          | {:invalid_field, event_name(), atom()}
+
+  @type key_failure :: :not_negotiated | :call_ended
+  @type failure ::
+          :unreachable
+          | :rejected
+          | :unauthorized
+          | :no_answer_from_carrier
+          | :srtp_not_agreed
+          | :connection_lost
+  @type error_code :: :bad_request | :internal
+
+  @typedoc "A `failed` event's fields."
+  @type failed :: %{
+          sent: boolean(),
+          status: 300..699 | nil,
+          reason: failure(),
+          detail: String.t()
+        }
+
+  @typedoc "An `ended` event's fields."
+  @type ended :: %{
+          by: :remote | :local | :limit | :connection_lost,
+          acknowledged: boolean(),
+          duration_ms: non_neg_integer()
+        }
+
+  @typedoc "One event the helper wrote, decoded and checked."
+  @type event ::
+          {:hello, pos_integer(), String.t()}
+          | {:trying, String.t()}
+          | :ringing
+          | :answered
+          | {:audio, String.t()}
+          | {:key_sent, String.t()}
+          | {:key_failed, String.t(), key_failure()}
+          | :no_media
+          | {:failed, failed()}
+          | {:ended, ended()}
+          | {:log, :info | :warn, String.t()}
+          | {:error, error_code(), String.t()}
+
+  @doc "The protocol's `protocol_version`, the one `hello` must declare."
+  @spec protocol_version() :: pos_integer()
+  def protocol_version, do: @protocol_version
+
+  @doc "The longest line in either direction, its newline not counted."
+  @spec max_line_bytes() :: pos_integer()
+  def max_line_bytes, do: @max_line_bytes
+
+  @doc "The ops the codec writes, by their wire names."
+  @spec ops() :: [String.t(), ...]
+  def ops, do: @ops
+
+  @doc "The events the codec reads, by their wire names."
+  @spec events() :: [String.t(), ...]
+  def events, do: Map.keys(@event_fields)
+
+  # -- ops ---------------------------------------------------------------------
+
+  @doc """
+  The `dial` op, as the one line the helper reads, or the first field it
+  refuses. The line holds the password, so it goes from here to the helper's
+  stdin and nowhere else.
+  """
+  @spec dial(Dial.t()) :: {:ok, iodata()} | {:error, refusal()}
+  def dial(%Dial{} = dial) do
+    with :ok <- check(:server, server?(dial.server)),
+         :ok <- check(:roots_pem, roots_pem?(dial.server)),
+         :ok <- check(:stun, stun?(dial.stun)),
+         :ok <- check(:destination, UsNumbers.e164?(dial.destination)),
+         :ok <- check(:caller_number, UsNumbers.e164?(dial.caller_number)),
+         :ok <- check(:username, credential?(dial.username)),
+         :ok <- check(:password, credential?(dial.password)),
+         :ok <- check(:max_call_ms, max_call_ms?(dial.max_call_ms)) do
+      dial |> dial_object() |> line()
+    end
+  end
+
+  @doc "The `audio` op: one frame to play, the base64 of exactly 160 bytes."
+  @spec audio(term()) :: {:ok, iodata()} | {:error, {:invalid, :pcmu}}
+  def audio(pcmu) do
+    with :ok <- check(:pcmu, frame?(pcmu)) do
+      line(Jason.OrderedObject.new([{"op", "audio"}, {"pcmu", pcmu}]))
+    end
+  end
+
+  @doc "The `clear` op."
+  @spec clear() :: iodata()
+  def clear, do: ~s({"op":"clear"}\n)
+
+  @doc "The `key` op: one keypad key, named by `id` (1 to 64 bytes) in the answer."
+  @spec key(term(), term()) :: {:ok, iodata()} | {:error, {:invalid, :id | :key}}
+  def key(id, key) do
+    with :ok <- check(:id, key_id?(id)),
+         :ok <- check(:key, Keypad.dtmf_key?(key)) do
+      line(Jason.OrderedObject.new([{"op", "key"}, {"id", id}, {"key", key}]))
+    end
+  end
+
+  @doc "The `hangup` op."
+  @spec hangup() :: iodata()
+  def hangup, do: ~s({"op":"hangup"}\n)
+
+  defp check(_field, true), do: :ok
+  defp check(field, false), do: {:error, {:invalid, field}}
+
+  defp server?(%{host: host, port: port} = server),
+    do: Map.keys(server) -- [:host, :port, :roots_pem] == [] and host?(host) and port?(port)
+
+  defp server?(_server), do: false
+
+  defp roots_pem?(%{roots_pem: pem}), do: text?(pem, 1, @max_line_bytes)
+  defp roots_pem?(_server), do: true
+
+  defp stun?(nil), do: true
+
+  defp stun?(%{host: host, port: port} = stun),
+    do: map_size(stun) == 2 and host?(host) and port?(port)
+
+  defp stun?(_stun), do: false
+
+  defp host?(host) when is_binary(host),
+    do: Regex.match?(@hostname, host) or ip_address?(host)
+
+  defp host?(_host), do: false
+
+  defp ip_address?(host) do
+    String.valid?(host) and
+      match?({:ok, _ip}, :inet.parse_strict_address(String.to_charlist(host)))
+  end
+
+  defp port?(port), do: is_integer(port) and port in 1..65_535
+
+  # What a carrier connection's username or password may hold, as the settings
+  # hold them (`PhoneCalls.Config`): text with no CR, LF or NUL.
+  defp credential?(value),
+    do: text?(value, 1, @max_line_bytes) and not String.contains?(value, ["\r", "\n", <<0>>])
+
+  defp max_call_ms?(ms), do: is_integer(ms) and ms in 1..@max_call_ms
+
+  defp dial_object(dial) do
+    Jason.OrderedObject.new(
+      [{"op", "dial"}, {"server", address(dial.server)}] ++
+        stun_field(dial.stun) ++
+        [
+          {"destination", dial.destination},
+          {"caller_number", dial.caller_number},
+          {"username", dial.username},
+          {"password", dial.password},
+          {"max_call_ms", dial.max_call_ms}
+        ]
+    )
+  end
+
+  defp address(%{host: host, port: port} = address),
+    do: Jason.OrderedObject.new([{"host", host}, {"port", port}] ++ roots_field(address))
+
+  defp roots_field(%{roots_pem: pem}), do: [{"roots_pem", pem}]
+  defp roots_field(_address), do: []
+
+  defp stun_field(nil), do: []
+  defp stun_field(stun), do: [{"stun", address(stun)}]
+
+  # Every string in an op was checked as valid UTF-8, so the encoding cannot fail.
+  defp line(object) do
+    json = Jason.encode_to_iodata!(object)
+
+    if IO.iodata_length(json) <= @max_line_bytes,
+      do: {:ok, [json, ?\n]},
+      else: {:error, :line_too_long}
+  end
+
+  # -- events ------------------------------------------------------------------
+
+  @doc "Decodes and checks one line the helper wrote, its newline not included."
+  @spec decode_event(binary()) :: {:ok, event()} | {:error, decode_error()}
+  def decode_event(line) when is_binary(line) and byte_size(line) > @max_line_bytes,
+    do: {:error, :line_too_long}
+
+  def decode_event(line) when is_binary(line) do
+    with {:ok, frame} <- json_object(line),
+         {:ok, name, fields} <- known_event(frame),
+         :ok <- exact_fields(name, frame, fields) do
+      event(name, frame)
+    end
+  end
+
+  defp json_object(line) do
+    case Jason.decode(line) do
+      {:ok, %{} = frame} -> {:ok, frame}
+      {:ok, _not_an_object} -> {:error, :not_an_event}
+      {:error, %Jason.DecodeError{}} -> {:error, :not_json}
+    end
+  end
+
+  defp known_event(%{"event" => name}) when is_map_key(@event_fields, name),
+    do: {:ok, Map.fetch!(@event_atoms, name), Map.fetch!(@event_fields, name)}
+
+  defp known_event(%{"event" => name}) when is_binary(name), do: {:error, :unknown_event}
+  defp known_event(_frame), do: {:error, :not_an_event}
+
+  defp exact_fields(name, frame, fields) do
+    keys = frame |> Map.delete("event") |> Map.keys()
+
+    case {fields -- keys, keys -- fields} do
+      {[], []} ->
+        :ok
+
+      {[missing | _], _unknown} ->
+        {:error, {:missing_field, name, Map.fetch!(@field_atoms, missing)}}
+
+      {[], _unknown} ->
+        {:error, {:unknown_field, name}}
+    end
+  end
+
+  defp event(:hello, %{"protocol_version" => version, "helper_version" => helper}) do
+    with :ok <- field(:hello, :protocol_version, is_integer(version) and version > 0),
+         :ok <- field(:hello, :helper_version, text?(helper, 1, @max_line_bytes)) do
+      {:ok, {:hello, version, helper}}
+    end
+  end
+
+  defp event(:trying, %{"call_id" => call_id}) do
+    with :ok <- field(:trying, :call_id, text?(call_id, 1, @max_call_id_bytes)),
+         do: {:ok, {:trying, call_id}}
+  end
+
+  defp event(:audio, %{"pcmu" => pcmu}) do
+    with :ok <- field(:audio, :pcmu, frame?(pcmu)), do: {:ok, {:audio, pcmu}}
+  end
+
+  defp event(:key_sent, %{"id" => id}) do
+    with :ok <- field(:key_sent, :id, key_id?(id)), do: {:ok, {:key_sent, id}}
+  end
+
+  defp event(:key_failed, %{"id" => id, "reason" => reason}) do
+    with :ok <- field(:key_failed, :id, key_id?(id)),
+         {:ok, reason} <- one_of(:key_failed, :reason, @key_failures, reason),
+         do: {:ok, {:key_failed, id, reason}}
+  end
+
+  defp event(:failed, frame), do: failed(frame)
+  defp event(:ended, frame), do: ended(frame)
+
+  defp event(:log, %{"level" => level, "message" => message}) do
+    with {:ok, level} <- one_of(:log, :level, @log_levels, level),
+         :ok <- field(:log, :message, text?(message, 0, @max_text_bytes)),
+         do: {:ok, {:log, level, message}}
+  end
+
+  defp event(:error, %{"code" => code, "message" => message}) do
+    with {:ok, code} <- one_of(:error, :code, @error_codes, code),
+         :ok <- field(:error, :message, text?(message, 0, @max_text_bytes)),
+         do: {:ok, {:error, code, message}}
+  end
+
+  defp event(bare, _frame) when bare in [:ringing, :answered, :no_media], do: {:ok, bare}
+
+  # `sent` is false exactly when the reason is `unreachable`; a request that
+  # never left has no carrier status, and a rejection always has one.
+  defp failed(%{"sent" => sent, "status" => status, "reason" => reason, "detail" => detail}) do
+    with :ok <- field(:failed, :sent, is_boolean(sent)),
+         :ok <- field(:failed, :status, is_nil(status) or sip_final?(status)),
+         {:ok, reason} <- one_of(:failed, :reason, @failures, reason),
+         :ok <- field(:failed, :detail, text?(detail, 0, @max_text_bytes)),
+         :ok <- field(:failed, :sent, sent == (reason != :unreachable)),
+         :ok <- field(:failed, :status, status_fits?(sent, reason, status)) do
+      {:ok, {:failed, %{sent: sent, status: status, reason: reason, detail: detail}}}
+    end
+  end
+
+  defp sip_final?(status), do: is_integer(status) and status in 300..699
+
+  defp status_fits?(false, _reason, status), do: is_nil(status)
+  defp status_fits?(true, :rejected, status), do: is_integer(status)
+  defp status_fits?(true, _reason, _status), do: true
+
+  # The carrier confirms a remote hang-up by sending it, and a lost connection
+  # confirms nothing.
+  defp ended(%{"by" => by, "acknowledged" => acknowledged, "duration_ms" => duration}) do
+    with {:ok, by} <- one_of(:ended, :by, @ended_by, by),
+         :ok <- field(:ended, :acknowledged, acknowledged_fits?(by, acknowledged)),
+         :ok <- field(:ended, :duration_ms, is_integer(duration) and duration >= 0) do
+      {:ok, {:ended, %{by: by, acknowledged: acknowledged, duration_ms: duration}}}
+    end
+  end
+
+  defp acknowledged_fits?(:remote, acknowledged), do: acknowledged == true
+  defp acknowledged_fits?(:connection_lost, acknowledged), do: acknowledged == false
+  defp acknowledged_fits?(_by, acknowledged), do: is_boolean(acknowledged)
+
+  defp field(_event, _field, true), do: :ok
+  defp field(event, field, false), do: {:error, {:invalid_field, event, field}}
+
+  defp one_of(event, field, values, value) do
+    case values do
+      %{^value => atom} -> {:ok, atom}
+      _other -> {:error, {:invalid_field, event, field}}
+    end
+  end
+
+  # -- shared ------------------------------------------------------------------
+
+  defp frame?(pcmu), do: is_binary(pcmu) and Regex.match?(@frame, pcmu)
+
+  defp key_id?(id), do: text?(id, 1, @max_key_id_bytes)
+
+  defp text?(text, min, max),
+    do: is_binary(text) and byte_size(text) in min..max and String.valid?(text)
+end
