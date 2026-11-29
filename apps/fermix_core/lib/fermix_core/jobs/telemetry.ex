@@ -378,7 +378,7 @@ defmodule FermixCore.Jobs.Telemetry do
   was not its last, a heal closed `still_failing`), `info` for the rest.
 
   Nil for a step its caller already logs with more said, so no step is two
-  lines: a refused decision (`Jobs.HealRun` warns what was
+  lines: a refused or redirected decision (`Jobs.HealRun` warns what was
   asked and what Fermix carries out), a rerun that started no run of its own
   (`Jobs.HealRun` logs `running`, `refused` and `unanswered` where it asks),
   a dead letter, and a message that never reached a send (no attempt

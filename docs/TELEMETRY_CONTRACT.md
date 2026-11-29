@@ -1006,7 +1006,7 @@ warnings), and a `delivery_failed` that is a dead letter or counted no
 attempt (a warning each in `Jobs.HealRun`). A failure has two lines in one
 case only, which say different things: quiet retries used up, the run's line,
 then the heal's `opened`, `joined` or `verdict`. The lines the callers keep
-are theirs, not these: a refused decision's carries its
+are theirs, not these: a refused or redirected decision's carries its
 `refusal_detail`, and a dead letter's, a message never sent's and a rerun
 refused or unanswered's quote the error, each of which can hold a provider's
 or a chat app's words; only the lines `Jobs.Telemetry` writes hold ids and

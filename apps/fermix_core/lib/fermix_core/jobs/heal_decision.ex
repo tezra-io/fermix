@@ -10,11 +10,8 @@ defmodule FermixCore.Jobs.HealDecision do
     * `raise_limit`: only upward, only for a job whose limit is below the
       engine's default run limit (`Jobs.Runner.default_timeout_ms/0`; a job
       with no limit of its own runs at it), and at most to it. A job at or
-      above it, or an ask past it, is refused (`past_ceiling`, with the limit
-      asked), as a limit not above the job's own is (`not_upward`). A heal never offers more time
-      than the engine gives any run, alone or on a card (the owner's decision
-      of 2026-11-29): a job that needs more does too much in one run, which
-      is the look's to say.
+      above it, or an ask past it, gets a proposal of the same limit instead;
+      a limit not above the job's own is refused.
     * `pause`: only for a job that is not paused already.
     * A raised limit, a pause and a proposal each carry the version of the job
       they were resolved against (`job_version/1`). A move is written only
@@ -24,9 +21,7 @@ defmodule FermixCore.Jobs.HealDecision do
     * `propose`: checked as an owner's edit is (`Tools.UpdateJob.change_attrs/2`,
       `Jobs.Registry.check_update/3` and the skill's tool check), then stored
       as the exact change (each field with its `from` and `to`) and the job's
-      version it was drawn for (`job_version/1`). One naming a time limit
-      above the engine's default run limit is refused whole (`past_ceiling`).
-      Applied only by the owner's
+      version it was drawn for (`job_version/1`). Applied only by the owner's
       answer on the proposal's card (`Jobs.HealAnswer`), never here. A
       proposal is offered only on a card the owner can answer and read
       whole (`fit_card/3`, stage S4b): one whose inbox can hold no card's
@@ -245,14 +240,14 @@ defmodule FermixCore.Jobs.HealDecision do
 
   defp decide(:raise_limit, %{timeout_seconds: asked}, job, checks, plan) do
     case consent_free(job, checks) do
-      :ok -> raise_limit(asked, job, plan)
+      :ok -> raise_limit(asked, job, checks, plan)
       {:error, reason} -> refuse(plan, reason)
     end
   end
 
   defp decide(:propose, %{change: change}, job, checks, plan) do
     case consent_free(job, checks) do
-      :ok -> propose_within_ceiling(change, job, checks, plan)
+      :ok -> propose(change, job, checks, plan)
       {:error, reason} -> refuse(plan, reason)
     end
   end
@@ -269,8 +264,8 @@ defmodule FermixCore.Jobs.HealDecision do
 
   defp expired?(_job, _now), do: false
 
-  defp raise_limit(asked, job, plan) do
-    ceiling = limit_ceiling()
+  defp raise_limit(asked, job, checks, plan) do
+    ceiling = default_limit()
     current = job.timeout_seconds || ceiling
 
     cond do
@@ -278,7 +273,7 @@ defmodule FermixCore.Jobs.HealDecision do
         refuse(plan, :not_upward)
 
       current >= ceiling or asked > ceiling ->
-        refuse(plan, past_ceiling(asked, ceiling))
+        %{"timeout_seconds" => asked} |> propose(job, checks, plan) |> past_ceiling()
 
       true ->
         change = %{"timeout_seconds" => %{"from" => job.timeout_seconds, "to" => asked}}
@@ -292,22 +287,13 @@ defmodule FermixCore.Jobs.HealDecision do
     end
   end
 
-  # The most time a heal offers a run, alone or on a card: what the engine
-  # gives a job with no limit of its own.
-  defp limit_ceiling, do: div(Runner.default_timeout_ms(), 1_000)
+  # The engine's default run limit in seconds: what a job with no limit of its
+  # own runs at, and the most a heal raises a limit to alone.
+  defp default_limit, do: div(Runner.default_timeout_ms(), 1_000)
 
-  defp propose_within_ceiling(change, job, checks, plan) do
-    limit = Map.get(change, "timeout_seconds")
-    ceiling = limit_ceiling()
-
-    if is_integer(limit) and limit > ceiling,
-      do: refuse(plan, past_ceiling(limit, ceiling)),
-      else: propose(change, job, checks, plan)
-  end
-
-  # The refusal keeps the limit that was asked, which nothing else records.
-  defp past_ceiling(asked, ceiling),
-    do: {:past_ceiling, "asked for #{asked} s; a heal offers at most #{ceiling} s"}
+  # A raise Fermix may not make alone becomes a proposal, said so in the trace.
+  defp past_ceiling(%{decision: "propose"} = plan), do: %{plan | refusal: "past_ceiling"}
+  defp past_ceiling(refused), do: refused
 
   @doc """
   `change` (`update_job`'s arguments) checked as an owner's edit of `job` is
@@ -393,7 +379,7 @@ defmodule FermixCore.Jobs.HealDecision do
 
   # A job with no limit of its own runs at the engine's, so naming that limit
   # gives it no more time: no change, as `raise_limit` reads it (`not_upward`).
-  defp unchanged?({"timeout_seconds", %{"from" => nil, "to" => to}}), do: to == limit_ceiling()
+  defp unchanged?({"timeout_seconds", %{"from" => nil, "to" => to}}), do: to == default_limit()
   defp unchanged?({_field, %{"from" => from, "to" => to}}), do: from == to
 
   # A job a watcher wakes or a mandate names changes only on the owner's

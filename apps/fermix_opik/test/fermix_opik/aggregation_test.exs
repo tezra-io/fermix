@@ -1216,7 +1216,7 @@ defmodule FermixOpik.AggregationTest do
            phase: "decided",
            heal_id: "jhl_0a1b",
            job_id: "job-9",
-           decision: "tell",
+           decision: "propose",
            requested: "raise_limit",
            refusal: "past_ceiling",
            read_outside: true
@@ -1226,7 +1226,7 @@ defmodule FermixOpik.AggregationTest do
     assert [%{trace: trace}] = closed
     assert trace.name == "job_heal:decided"
 
-    assert %{decision: "tell", requested: "raise_limit", refusal: "past_ceiling"} =
+    assert %{decision: "propose", requested: "raise_limit", refusal: "past_ceiling"} =
              trace.metadata
 
     assert trace.metadata.read_outside == true

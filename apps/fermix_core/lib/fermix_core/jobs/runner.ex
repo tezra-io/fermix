@@ -2316,8 +2316,8 @@ defmodule FermixCore.Jobs.Runner do
 
   @doc """
   The engine's default run limit: where a run of a job with no time limit of
-  its own stops, and the most time a heal offers a job, alone or by a
-  proposal (M106 §5.6).
+  its own stops, and the most a heal may raise a job's limit to alone (M106
+  §5.6).
   """
   @spec default_timeout_ms() :: pos_integer()
   def default_timeout_ms do

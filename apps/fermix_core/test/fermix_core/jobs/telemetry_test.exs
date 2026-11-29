@@ -392,11 +392,11 @@ defmodule FermixCore.Jobs.TelemetryTest do
       refute JobTelemetry.heal_line("delivery_failed", dead)
       refute JobTelemetry.heal_line("delivery_failed", Map.put(facts, :dead_letter, false))
 
-      # A refused decision: `HealRun`'s warning says what was asked and what
-      # Fermix carries out instead.
+      # A refused or redirected decision: `HealRun`'s warning says what was
+      # asked and what Fermix carries out instead.
       for {asked, carried, refusal} <- [
             {"raise_limit", "tell", "not_upward"},
-            {"raise_limit", "tell", "past_ceiling"}
+            {"raise_limit", "propose", "past_ceiling"}
           ] do
         refused = Map.merge(facts, %{decision: carried, requested: asked, refusal: refusal})
         refute JobTelemetry.heal_line("decided", refused), refusal

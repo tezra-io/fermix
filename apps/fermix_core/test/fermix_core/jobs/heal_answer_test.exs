@@ -131,9 +131,8 @@ defmodule FermixCore.Jobs.HealAnswerTest do
       refute_received {:telemetry, @heal_event, _, %{phase: "closed"}}
     end
 
-    # A heal offers no limit above the engine's (`Jobs.HealDecision`), which
-    # bounds what a look may propose, never a card the owner already holds:
-    # one an engine before that rule sent still makes the change it shows.
+    # The engine's run limit bounds what Fermix raises alone, never what the
+    # owner approves: a card offering more makes the change it shows.
     test "a waiting proposal of a limit above the engine's still applies what it shows", ctx do
       FermixTestSupport.NamedTest.register!(ctx.scheduler)
       over = div(Runner.default_timeout_ms(), 1_000) * 2

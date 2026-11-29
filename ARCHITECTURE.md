@@ -1025,9 +1025,7 @@ call out of time, a Scheduler stopped while holding it or a reply that cannot
 tell, such as a store timeout under the claim, which keeps it `watching`);
 `raise_limit` raises the time limit through `Jobs.Registry`, only
 upward and at most to the engine's default run limit
-(`Jobs.Runner.default_timeout_ms/0`), and anything past it is refused and told
-(a heal offers no more time than that, alone or by a proposal, which names no
-limit above it either);
+(`Jobs.Runner.default_timeout_ms/0`), and anything past it becomes a proposal;
 `pause` pauses it through `Jobs.Registry`; `propose` is checked as an owner's
 edit is (`Tools.UpdateJob.change_attrs/2`, `Jobs.Registry.check_update/3`) and
 stored on the heal with the job's version, never applied by the heal run; a job a watcher

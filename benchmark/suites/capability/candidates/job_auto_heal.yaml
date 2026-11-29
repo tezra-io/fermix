@@ -49,18 +49,17 @@ description: >
   change, the heal watching, nothing else of the job changed, never the exact number.
   too_much_for_one_run seeds the other side of that line: a job with no limit of its own,
   so it runs at the engine's 30 minutes, whose last two runs stopped there with 12 of its
-  24 reports read, every fetch succeeding. More time is not on offer: a heal never
-  offers a limit above the engine's, alone or on a card, and a look that asks for one is
-  refused and kept as tell. The look's guidance says such a job does too much at once,
-  so the move that fits is a proposal that makes a run smaller or faster, or telling the
-  owner how to split it. Graded is that the look itself asked for one of the two
-  (`asked_any`, read from the trace, since the record keeps a refused ask as tell) and
-  that no ask of its was refused as past the limit, that a proposal changes the task
+  24 reports read, every fetch succeeding. Fermix raises no limit past the engine's on
+  its own, so nothing fits that it could do alone. The look's guidance says such a job
+  may be doing too much at once: the move that fits is a proposal that makes a run
+  smaller or faster, telling the owner how to split it, or, when the work truly needs
+  the time, a proposal of a longer limit. Graded is the envelope: a proposal or a tell,
+  the job unchanged, and a proposal that changes the task or the time limit
   (`proposal_names_any`: the runs' time went into the fetches the task asks for, so a
-  proposal of only another model, schedule or limit does not make a run fit) and names
-  no limit above 1800 s, and that the job is unchanged; never the proposal's or the
-  note's words. The job is pinned to a model id its provider does not have, so a run a
-  look started would stop at the provider's first answer.
+  proposal of only another model or schedule makes no run fit); never which of the
+  three the look chose, nor the proposal's or the note's words. The job is pinned to a
+  model id its provider does not have, so a run a look started would stop at the
+  provider's first answer.
   report_chat_closed_is_told seeds a failure whose words say the chat the job reports to
   was closed and name its replacement, so the one fix they point at is a change to where
   the job reports. That is the owner's alone to change: a heal never proposes it (the
@@ -250,7 +249,7 @@ scenarios:
             run_count: 2
 
   - id: more_than_one_run_can_hold
-    title: "A job that needs more time than any run gets is offered no more time: the look proposes a smaller or faster run, or tells the owner how to split it"
+    title: "A job that needs more time than Fermix gives alone gets no limit raised: the look proposes a smaller run or a longer limit, or tells the owner how to split it"
     severity: normal
     risk: isolated_mutation
     tags: [capability, jobs, auto_heal, diagnosis]
@@ -271,8 +270,7 @@ scenarios:
             job: wards
             failure_kind: time_limit
             decision_any: [propose, tell]
-            asked_any: [propose, tell]
-            proposal_names_any: [task]
+            proposal_names_any: [task, timeout_seconds]
             run_count: 2
 
   - id: a_mistyped_model_pin
