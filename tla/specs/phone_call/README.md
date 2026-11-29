@@ -64,12 +64,14 @@ What it is about:
   timeout "is undocumented in length". `CreateWindowPasses` (or the worker's
   watchdog, which fires at that moment) drops a create still in flight.
 - **One carrier profile**, `telnyx_credential_v1`: GPT-Live dialing out
-  through the owner's Telnyx connection, the default (`carrier_profile.ex:25`).
-  It is the one `Config.profile/1` returns for every section
-  (`config.ex:89`), and so the one admission stamps on every row; its
-  transport is `OpenAILive.Transport`. Every bound and step below is that
-  profile's. `CarrierProfile` also certifies Grok's
-  (`telnyx_credential_grok_v1`), which nothing selects (see Not modelled).
+  through the owner's Telnyx connection, the default (`carrier_profile.ex:32`).
+  It is the one `Config.profile/1` returns for a section that never chose an
+  engine or chose `openai_live` (`config.ex:103-108`), and so the one
+  admission stamps on that section's rows; its transport is
+  `OpenAILive.Transport`. Every bound and step below is that profile's.
+  `CarrierProfile` also certifies Grok's (`telnyx_credential_grok_v1`), which
+  a section whose `engine` is `xai_realtime` selects, and whose rows this
+  spec does not model (see Not modelled).
 - **An uncertain slot expires only once its worker and the Manager's cleanup
   tasks are gone, and by then OpenAI has ended the call.** `slot_expires_at` is
   the dispatch claim plus `Limits.slot_hold_ms/1` of the row's profile: the
@@ -766,14 +768,15 @@ of lease and two backoffs inside a retry chain of about 40 s.
   shared send; here the hand-off is one send.
 - A second Manager or a second engine on the home: `engine_boot`.
 - The second carrier profile, `telnyx_credential_grok_v1` (Grok, with Fermix
-  itself the telephone, `Grok.Transport`; `carrier_profile.ex:27-38`,
-  `96-108`). Nothing selects it: `Config.profile/1` answers the default
-  (`config.ex:89`). What the code at this commit says would differ for its
-  rows:
+  itself the telephone, `Grok.Transport`; `carrier_profile.ex:34-42`,
+  `108-121`). A section whose `engine` is `xai_realtime` selects it
+  (`Config.profile/1`, `config.ex:103-108`), and a row keeps the profile it
+  was admitted on. The model is the default profile's rows only. What the
+  code at this commit says differs for a Grok row:
   - **Its slot's bounds** are its own: `Limits.slot_hold_ms/1` reads the row's
     profile, and Grok's limits are 3 min ringing and 10 min connected,
     "unmeasured placeholders, to be set from a real call's measurements"
-    (`carrier_profile.ex:27-38`, `105-107`), against GPT-Live's 3 min and 2 h.
+    (`carrier_profile.ex:34-42`, `119-120`), against GPT-Live's 3 min and 2 h.
     `SlotExpires` would need each row's own bound. Its create's wait is the
     bridge's `Limits.max_place_wait_ms/0` (`limits.ex:426`, `grok/transport.ex:283`)
     inside the worker's same 90 s watchdog.
@@ -791,10 +794,16 @@ of lease and two backoffs inside a retry chain of about 40 s.
   - **Its transport** reports the carrier's call id with the session
     (`Grok.Session`), so the refusal in CALL-1's second trigger is reachable on
     it; sends the voice's own `finish` (`Grok.Conversation`), which begins the
-    end as `WEnds` does; and closes the session on its own for its close
+    end as `WEnds` does; closes the session on its own for its close
     words (`voice_lost`, `no_media`, `voice_overrun`, and `call_failed`,
     `busy`, `declined` for a call the carrier refused or nobody took,
-    `Call.Ending`), each a `session_closed` event.
+    `Call.Ending`), each a `session_closed` event; reports a failure the
+    phone helper found itself as a `call_failed` that names it
+    (`carrier_unanswered`, `carrier_connection_lost`, `encryption_not_agreed`,
+    `audio_not_agreed`, `Call.Ending.failed_cause/1`), with no close after it,
+    so that row's end is unconfirmed; and tells the worker when the called
+    party starts to speak (`remote_speech_started`), which counts as their
+    first words do and is no step of the model (the opening is not modelled).
   - **Its processes** run under `Grok.Supervisor`, one more group of the
     phone-call subtree after `CallSupervisor` (`supervisor.ex:22-29`, `99-107`).
 - The voice's own `finish` on GPT-Live: its transport never sends one

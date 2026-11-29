@@ -57,8 +57,9 @@
 (*    hours for GPT-Live's);                                               *)
 (*  - one carrier profile, telnyx_credential_v1 (GPT-Live dialing out      *)
 (*    through the owner's Telnyx connection), the one Config.profile/1     *)
-(*    returns and so the one admission stamps; the second certified        *)
-(*    profile (Grok) is selected by nothing and is not modelled;           *)
+(*    returns for a section that chose no other engine; the second         *)
+(*    certified profile (Grok), which a section's engine setting can       *)
+(*    select, is not modelled (the README says what differs on its rows);  *)
 (*  - the owner confirms an end only when the Telnyx portal shows no call  *)
 (*    in progress for it;                                                  *)
 (*  - the report's hand-off ends inside its lease                          *)
@@ -76,12 +77,12 @@
 (* or a tick of the clock.                                                 *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call.ex#init,handle_continue,handle_cast,handle_info,noreply,dispatch,undispatched,claim_dispatch,start_create,created,session_created,carrier_call,after_session,session_not_recorded,attach,connection,connection_closed,lost_connection,event,session_closed,finish_ready,voice_finished,cancel_call,begin_end,stop_attaching,await_speech,close_call,request_hangup,start_hangup,hangup_once,hangup_answered,resend_in_window?,after_hangup,drain_or_finalize,finalize,close_connection,extract,report_reading,report_outcome,report,timer,fired,task_message,task_expired,task_done,task_result,advance,consume,record_closure,build_state,finish_request,finish_taken @ 761f3242b7c1
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call/end_report.ex @ 4ac513de06ee
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call.ex#init,handle_continue,handle_cast,handle_info,noreply,dispatch,undispatched,claim_dispatch,start_create,created,session_created,carrier_call,after_session,session_not_recorded,attach,connection,connection_closed,lost_connection,event,session_closed,finish_ready,voice_finished,cancel_call,begin_end,stop_attaching,await_speech,close_call,request_hangup,start_hangup,hangup_once,hangup_answered,resend_in_window?,after_hangup,drain_or_finalize,finalize,close_connection,extract,report_reading,report_outcome,report,timer,fired,task_message,task_expired,task_done,task_result,advance,consume,record_closure,build_state,finish_request,finish_taken @ 16bb1cba5f0f
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call/end_report.ex @ 962b15109705
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call/tasks.ex @ bc1a9fc36bc6
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call/ending.ex#new,waits_for_speech? @ a9795457849b
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_controls.ex#finish_reasons,@finish_reasons @ 5e88be6884d2
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/manager.ex#init,handle_continue,handle_call,handle_info,report_end,admit,admit_row,start_admitted,child_spec,track,ended,write_end_report,end_report_fields,settle_id,fail_undispatched,write_terminal,run_terminal,terminal_answer,leased,after_terminal,already_terminal,landed_late,write_failed,note_failure,failure_kind,kept_kind,schedule_write,write_landed,clear_failure,refused_end_report,post_terminal,down,worker_gone,lost_worker,settle_row,settle,closed_end,unknown_end,unconfirmed_end,request_cleanup,record_cleanup,resend_cleanup,retry_cleanup,cancel_call,cancel_row,stop_tracked,stop_unanswered,stop_untracked,notify_worker,reconcile,boot,release_on_owners_word,confirmable,untrack,untracked,lease_end @ 4f48ddc793c8
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/manager.ex#init,handle_continue,handle_call,handle_info,report_end,admit,admit_row,start_admitted,child_spec,track,ended,write_end_report,end_report_fields,settle_id,fail_undispatched,write_terminal,run_terminal,terminal_answer,leased,after_terminal,already_terminal,landed_late,write_failed,note_failure,failure_kind,kept_kind,schedule_write,write_landed,clear_failure,refused_end_report,post_terminal,down,worker_gone,lost_worker,settle_row,settle,closed_end,unknown_end,unconfirmed_end,request_cleanup,record_cleanup,resend_cleanup,retry_cleanup,cancel_call,cancel_row,stop_tracked,stop_unanswered,stop_untracked,notify_worker,reconcile,boot,release_on_owners_word,confirmable,untrack,untracked,lease_end @ f5548769d8eb
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/supervisor.ex @ c927757b18b2
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_supervisor.ex @ 95bce9b3f7df
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/ledger.ex#admit,claim_dispatch,record_session,carrier_call_id,consume,record_closure,fail_undispatched,terminalize,terminal_fields,check_outcome,release_slot,mark_report,get,get_for_owner,unsettled,pending_reports,holds_slot?,terminal?,unexpired?,cap,call @ 543571cefcf7
@@ -90,8 +91,8 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_transport.ex#cleanup_hangup,wired @ 001f8fb1121a
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live.ex#create_session,hangup @ a7635e7a2cdf
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live/transport.ex#create_session,hangup,cleanup_hangup,send_hangup,cleanup_key @ e422116cdeb8
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/carrier_profile.ex#@profiles,fetch,fetch!,default @ fe7a19b78f7b
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/config.ex#profile,credentials @ 50b3ec116dd5
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/carrier_profile.ex#@profiles,fetch,fetch!,default @ 825200103947
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/config.ex#profile,credentials @ 6717b9bf19b6
 \* SOURCE: apps/fermix_core/lib/fermix_core/net/http_client.ex#request_once,classify_once,@pool_checkout_timeout_ms @ 75afb67a7b91
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/delivery.ex#hand_off,continue_or_send,send_inline,first_failure,mark,text @ b378b56e80a3
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/delivery_worker.ex#handle_info,run_tick,attempt,failed,write,rearm @ ac2f6d7c7559
