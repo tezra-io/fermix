@@ -250,7 +250,7 @@
 (*   RearmsOnDown)                                                          *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex @ e92cfe390e17
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner.ex @ 2d3e56f9ec9c
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner.ex @ 6759692b63dd
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner_supervisor.ex @ 6a21dfe6cfad
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/delivery.ex @ b1dd0422b409
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/registry.ex @ f42f27975a5f
@@ -270,7 +270,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/degraded.ex @ a44077b00219
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#heal_job_write,heal_job_write_tx,heal_job_write_fenced,heal_job_write_in_tx,write_scheduled_job_fields,supersede_moved,written_under? @ f9994ae3ed8a
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#advance_stale_scheduled_job,advance_stale_scheduled_job_row,guarded_scheduled_job_write,expire_scheduled_job,expire_scheduled_job_row,disable_scheduled_job,disable_scheduled_job_row @ b44b3603da12
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_decision.ex#job_version,@version_fields,@run_written_fields,decide @ ef57b63c7206
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_decision.ex#job_version,@version_fields,@run_written_fields,decide @ 9df0bacc4c33
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_answer.ex#apply_change,leave,waiting,answerable,write @ bf4282c66847
 \* SOURCE: apps/fermix_core/lib/fermix_core/agent_loop.ex#run,run_tool_call,gate_tool,trace_unexecuted @ fb2d6fbb7f69
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/failure.ex#provider_failure? @ e1cc6a876455
