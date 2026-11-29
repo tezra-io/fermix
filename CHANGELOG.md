@@ -6,6 +6,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Auto Heal never offers a job more than 30 minutes a run.** A job that
+  timed out and would need more than that used to get the longer limit as a
+  proposal on an approval card. Now Fermix treats it as a job that does too
+  much in one run: its look is asked to propose a change that makes a run
+  smaller or faster, or to tell you how to split the job, and a longer limit
+  is never put on a card. Within 30 minutes nothing changes: Fermix still
+  picks the new limit from the job's runs and raises it on its own. You can
+  still set a longer limit yourself, and a card already waiting for your
+  answer still applies what it shows.
+
 ## [0.21.0] - 2026-11-28
 
 ### Security

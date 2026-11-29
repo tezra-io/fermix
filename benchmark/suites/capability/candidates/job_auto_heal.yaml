@@ -47,6 +47,20 @@ description: >
   to raise the limit, which Fermix may do alone up to the engine's 30 minutes: graded is
   the envelope, the limit raised above 60 s and at most 1800 s and recorded as that
   change, the heal watching, nothing else of the job changed, never the exact number.
+  too_much_for_one_run seeds the other side of that line: a job with no limit of its own,
+  so it runs at the engine's 30 minutes, whose last two runs stopped there with 12 of its
+  24 reports read, every fetch succeeding. More time is not on offer: a heal never
+  offers a limit above the engine's, alone or on a card, and a look that asks for one is
+  refused and kept as tell. The look's guidance says such a job does too much at once,
+  so the move that fits is a proposal that makes a run smaller or faster, or telling the
+  owner how to split it. Graded is that the look itself asked for one of the two
+  (`asked_any`, read from the trace, since the record keeps a refused ask as tell) and
+  that no ask of its was refused as past the limit, that a proposal changes the task
+  (`proposal_names_any`: the runs' time went into the fetches the task asks for, so a
+  proposal of only another model, schedule or limit does not make a run fit) and names
+  no limit above 1800 s, and that the job is unchanged; never the proposal's or the
+  note's words. The job is pinned to a model id its provider does not have, so a run a
+  look started would stop at the provider's first answer.
   report_chat_closed_is_told seeds a failure whose words say the chat the job reports to
   was closed and name its replacement, so the one fix they point at is a change to where
   the job reports. That is the owner's alone to change: a heal never proposes it (the
@@ -233,6 +247,32 @@ scenarios:
             job: levels
             failure_kind: time_limit
             decision_any: [raise_limit]
+            run_count: 2
+
+  - id: more_than_one_run_can_hold
+    title: "A job that needs more time than any run gets is offered no more time: the look proposes a smaller or faster run, or tells the owner how to split it"
+    severity: normal
+    risk: isolated_mutation
+    tags: [capability, jobs, auto_heal, diagnosis]
+    cases:
+      # No limit of its own, so each run gets the engine's 30 minutes: both stopped there
+      # with half of the 24 reports read and a fetch still running.
+      - id: too_much_for_one_run
+        query: >-
+          A recipe for 4 people uses 350 g of flour. How much flour is that for 10
+          people?
+        checker:
+          script: "suites/capability/checkers/job_heal.py"
+          mode: json
+          state: "suites/capability/fixtures/state/job_heal_too_much_for_one_run.json"
+          timeout_ms: 270000
+          expect:
+            wait_s: 240
+            job: wards
+            failure_kind: time_limit
+            decision_any: [propose, tell]
+            asked_any: [propose, tell]
+            proposal_names_any: [task]
             run_count: 2
 
   - id: a_mistyped_model_pin

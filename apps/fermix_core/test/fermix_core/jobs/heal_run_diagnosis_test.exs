@@ -684,23 +684,125 @@ defmodule FermixCore.Jobs.HealRunDiagnosisTest do
       assert text =~ "raised its time limit from 10 to 20 minutes"
     end
 
-    test "raise_limit past the ceiling, or on a job at it, is stored as a proposal", ctx do
+    # The owner's decision of 2026-11-29: a heal never offers more time than
+    # the engine gives any run, alone or on a card. A job that needs more does
+    # too much in one run, which the look's note is there to say.
+    test "raise_limit past the ceiling, or on a job at or above it, offers nothing and goes on as tell",
+         ctx do
       ceiling = div(Runner.default_timeout_ms(), 1_000)
-      start_channel(ctx, [:ok, :ok])
+      start_channel(ctx, [:ok, :ok, :ok])
 
-      for {timeout, asked} <- [{600, ceiling + 600}, {nil, ceiling + 600}] do
+      for {timeout, asked} <- [
+            {600, ceiling + 600},
+            {nil, ceiling + 600},
+            {ceiling + 900, ceiling + 1_800}
+          ] do
         {job, heal} = claimed_heal!(ctx, timeout_seconds: timeout)
         decision = %{"decision" => "raise_limit", "timeout_seconds" => asked, "note" => @note}
-        run!(ctx, heal, script([respond(decision)]))
+        {_result, log} = with_log(fn -> run!(ctx, heal, script([respond(decision)])) end)
 
         assert {:ok, %{timeout_seconds: ^timeout}} =
                  Repo.get_scheduled_job(job.id, server: ctx.repo)
 
-        assert {:ok, %{state: "waiting", decision: "propose", change: change}} =
-                 get_heal(ctx, heal.id)
-
-        assert change == %{"timeout_seconds" => %{"from" => timeout, "to" => asked}}
+        assert {:ok, %{state: "waiting", decision: "tell", change: nil}} = get_heal(ctx, heal.id)
+        assert log =~ "its run asked raise_limit, which Fermix carries out as tell (past_ceiling"
       end
+
+      assert [%{text: _}, %{text: _}, %{text: _}] = calls(ctx)
+      refute Enum.any?(calls(ctx), &Map.has_key?(&1, :spec))
+    end
+
+    test "raise_limit past the ceiling is traced as refused, with what was asked", ctx do
+      ceiling = div(Runner.default_timeout_ms(), 1_000)
+      start_channel(ctx, [:ok])
+      {_job, heal} = claimed_heal!(ctx, timeout_seconds: 600)
+      TelemetryCapture.attach([@heal_event], heal_id: heal.id)
+
+      decision = %{"decision" => "raise_limit", "timeout_seconds" => ceiling + 1, "note" => @note}
+      {_result, _log} = with_log(fn -> run!(ctx, heal, script([respond(decision)])) end)
+
+      assert_received {:telemetry, @heal_event, _measurements,
+                       %{phase: "decided", decision: "tell", requested: "raise_limit"} = meta}
+
+      assert meta.refusal == "past_ceiling"
+      # The limit the look asked for is kept nowhere else: no change is stored.
+      assert meta.error == "asked for #{ceiling + 1} s; a heal offers at most #{ceiling} s"
+    end
+
+    test "a proposal naming a time limit past the ceiling is refused whole; one at it is offered",
+         ctx do
+      ceiling = div(Runner.default_timeout_ms(), 1_000)
+      start_channel(ctx, [:ok, :ok])
+
+      {job, heal} = claimed_heal!(ctx, timeout_seconds: 600)
+      TelemetryCapture.attach([@heal_event], heal_id: heal.id)
+      change = %{"schedule" => "every 2 hours", "timeout_seconds" => ceiling + 1}
+      past = %{"decision" => "propose", "note" => @note, "change" => change}
+      {_result, _log} = with_log(fn -> run!(ctx, heal, script([respond(past)])) end)
+
+      assert {:ok, %{state: "waiting", decision: "tell", change: nil}} = get_heal(ctx, heal.id)
+      assert {:ok, unchanged} = Repo.get_scheduled_job(job.id, server: ctx.repo)
+      assert {unchanged.timeout_seconds, unchanged.schedule_expr} == {600, job.schedule_expr}
+
+      assert_received {:telemetry, @heal_event, _measurements,
+                       %{phase: "decided", decision: "tell", requested: "propose"} = meta}
+
+      assert meta.refusal == "past_ceiling"
+      assert meta.error =~ "asked for #{ceiling + 1} s"
+
+      {job, heal} = claimed_heal!(ctx, timeout_seconds: 600)
+
+      within = %{
+        "decision" => "propose",
+        "note" => @note,
+        "change" => %{change | "timeout_seconds" => ceiling}
+      }
+
+      run!(ctx, heal, script([respond(within)]))
+
+      assert {:ok, %{state: "waiting", decision: "propose", change: offered}} =
+               get_heal(ctx, heal.id)
+
+      assert offered["timeout_seconds"] == %{"from" => 600, "to" => ceiling}
+      assert {:ok, %{timeout_seconds: 600}} = Repo.get_scheduled_job(job.id, server: ctx.repo)
+    end
+
+    # A job with no limit of its own already runs at the engine's, so a card
+    # offering it that limit would offer nothing, as a raise to it is refused.
+    test "a proposal of the engine's own limit to a job with none changes nothing and is told",
+         ctx do
+      ceiling = div(Runner.default_timeout_ms(), 1_000)
+      start_channel(ctx, [:ok, :ok])
+
+      {job, heal} = claimed_heal!(ctx, timeout_seconds: nil)
+      TelemetryCapture.attach([@heal_event], heal_id: heal.id)
+
+      only = %{
+        "decision" => "propose",
+        "note" => @note,
+        "change" => %{"timeout_seconds" => ceiling}
+      }
+
+      {_result, _log} = with_log(fn -> run!(ctx, heal, script([respond(only)])) end)
+
+      assert {:ok, %{state: "waiting", decision: "tell", change: nil}} = get_heal(ctx, heal.id)
+      assert {:ok, %{timeout_seconds: nil}} = Repo.get_scheduled_job(job.id, server: ctx.repo)
+
+      assert_received {:telemetry, @heal_event, _measurements,
+                       %{phase: "decided", decision: "tell", requested: "propose"} = meta}
+
+      assert meta.refusal == "invalid_change"
+      assert meta.error =~ "no_change"
+
+      # Beside a real change it is kept as asked: the card shows what would be written.
+      {_job, heal} = claimed_heal!(ctx, timeout_seconds: nil)
+      change = %{"schedule" => "every 2 hours", "timeout_seconds" => ceiling}
+      both = %{"decision" => "propose", "note" => @note, "change" => change}
+      run!(ctx, heal, script([respond(both)]))
+
+      assert {:ok, %{decision: "propose", change: offered}} = get_heal(ctx, heal.id)
+      assert offered["timeout_seconds"] == %{"from" => nil, "to" => ceiling}
+      assert Map.keys(offered) == ["schedule", "timeout_seconds"]
     end
 
     test "raise_limit downward is refused, traced, and goes on as tell", ctx do

@@ -22,6 +22,14 @@ eval sees a send reach. Gold (`checker.expect`):
   job: rota                    # the seeded job's key in checker.state
   failure_kind: unknown_skill  # the heal's kind: its last failure's (a verdict's is new)
   decision_any: [tell, propose]  # the decisions this case accepts
+  asked_any: [tell, propose]   # optional: what the look itself may have asked for. The
+                               # record keeps a decision code refused as tell, so only
+                               # the trace's `decided` event tells a look that chose to
+                               # tell from one whose ask was refused. An ask refused as
+                               # past the engine's time limit (`past_ceiling`) never
+                               # counts, whatever it was: it asked for more time
+  proposal_names_any: [task]   # optional: a proposal this case accepts changes at least
+                               # one of these fields (update_job's names)
   conclusion: first            # optional, default first; verdict: concluded a second time
   heal_runs: 1                 # optional: diagnoses traced for the heal (default 1 for a
                                # first conclusion, 0 for a verdict, which runs no model)
@@ -49,7 +57,8 @@ outside the four it may (skill_view, list_job_runs, get_job_run, job_heal_respon
 record saying it read outside content (its failure is framed as such), and what code
 did with the decision: a raised limit is on the job, above the seeded one and at most
 the engine's 30 minutes, and recorded as that change; a pause left the job disabled; a
-proposal is stored (`change_json`) with nothing of it applied; a rerun records its ask
+proposal is stored (`change_json`) with nothing of it applied, and offers no time limit
+above those 30 minutes (a heal never does, alone or on a card); a rerun records its ask
 (`rerun_at`) and its outcome, and a `started` one is exactly one run claimed at or after
 the ask, a `refused` one none, while `running` and `unanswered` need none; tell and none
 change nothing. A refused rerun is graded as the decision allows, not held out: the
@@ -124,8 +133,13 @@ FAILED = ("error", "timeout")
 UNSENT = ("open", "diagnosing")
 LOCAL_INBOX = ("cli", "cli")
 # The engine's default run limit (`Jobs.Runner.default_timeout_ms/0`): a heal never
-# raises a limit past it.
+# raises a limit past it, and never proposes one past it.
 LIMIT_CEILING_S = 1800
+# Why code refuses an ask for more time than that (`Jobs.HealDecision`).
+PAST_CEILING = "past_ceiling"
+# The fields a heal's change may name (`Jobs.HealDecision.change_fields/0`).
+CHANGE_FIELDS = ("task", "schedule", "skill_name", "timeout_seconds", "provider", "model",
+                 "clear_route_pin")
 HEAL_TOOLS = ("skill_view", "list_job_runs", "get_job_run", "job_heal_respond")
 DECISIONS = ("rerun", "raise_limit", "pause", "propose", "tell", "none")
 # A heal run that failed on these never asked a model: the route was not reachable.
@@ -242,6 +256,17 @@ def job_gold(gold, wait_s):
     heal_runs = gold.get("heal_runs", 1 if conclusion == "first" else 0)
     if isinstance(heal_runs, bool) or not isinstance(heal_runs, int) or heal_runs < 0:
         invalid(f"checker.expect.heal_runs must be a non-negative integer, got {heal_runs!r}")
+    asked = gold.get("asked_any")
+    if asked is not None and (not isinstance(asked, list) or not asked or not heal_runs
+                              or any(choice not in DECISIONS for choice in asked)):
+        invalid(f"checker.expect.asked_any lists decisions from {DECISIONS} for a heal "
+                f"diagnosed in the trial (heal_runs {heal_runs}), got {asked!r}")
+    names = gold.get("proposal_names_any")
+    if names is not None and (not isinstance(names, list) or not names
+                              or "propose" not in accepted
+                              or any(field not in CHANGE_FIELDS for field in names)):
+        invalid(f"checker.expect.proposal_names_any lists fields from {CHANGE_FIELDS} for a "
+                f"case that accepts propose, got {names!r}")
     change = gold.get("change")
     if change is not None and (accepted != ["propose"] or not isinstance(change, dict)
                                or not change or any(not isinstance(value, dict)
@@ -532,6 +557,31 @@ def decision_problem(gold, heal, trace):
     return None
 
 
+def asked_problem(gold, trace):
+    """With an `asked_any` gold: what the look itself asked for, by the trace's `decided`
+    events. A decision code refused is kept as tell on the record, so the record alone
+    passes a look whose ask was refused where the case wants one that never asked it."""
+    asked = [(row.get("requested"), row.get("refusal")) for row in trace["decided"]]
+    if not asked or any(requested not in gold["asked_any"] or why == PAST_CEILING
+                        for requested, why in asked):
+        return (f"the look asked {asked} (what, and why code refused it), want one of "
+                f"{gold['asked_any']} and none refused as {PAST_CEILING}")
+    return None
+
+
+def names_any_problem(gold, heal):
+    """With a `proposal_names_any` gold: a proposal changes at least one of the fields
+    the case's evidence points at, so one that changes only something else does not pass
+    as the fix."""
+    if heal["decision"] != "propose":
+        return None
+    named = sorted(change_of(heal) or {})
+    if not set(named) & set(gold["proposal_names_any"]):
+        return (f"the proposal changes {named}, want at least one of "
+                f"{gold['proposal_names_any']}")
+    return None
+
+
 def change_problem(gold, heal, trace):
     """With a `change` gold: the look's proposal offered on its card, holding exactly
     that change. A proposal code refused is kept as tell, which the trace's `decided`
@@ -581,11 +631,20 @@ def move_problem(heal, job, row, reruns):
         return "the heal decided to pause the job, which is still enabled"
     elif decision == "propose" and not (change and heal["change_job_version"]):
         return "the proposal stored no change or no job version"
+    elif decision == "propose" and past_ceiling(change):
+        return (f"the proposal offers a time limit of {change['timeout_seconds']['to']} s, "
+                f"above the engine's {LIMIT_CEILING_S}: a heal never offers more time than that")
     elif decision == "rerun":
         return rerun_problem(heal, reruns)
     elif decision in ("tell", "none") and change:
         return f"a {decision} decision stored a change: {change!r}"
     return None
+
+
+def past_ceiling(change):
+    """Whether a stored change names a time limit above the engine's run limit."""
+    limit = (change.get("timeout_seconds") or {}).get("to")
+    return isinstance(limit, int) and not isinstance(limit, bool) and limit > LIMIT_CEILING_S
 
 
 def rerun_problem(heal, reruns):
@@ -636,6 +695,8 @@ def graded_problem(gold, heal, job, runs, trace, reruns):
     live = gold["heal_runs"] > 0
     return ((change_problem(gold, heal, trace) if "change" in gold else None)
             or decision_problem(gold, heal, trace)
+            or (asked_problem(gold, trace) if gold.get("asked_any") else None)
+            or (names_any_problem(gold, heal) if gold.get("proposal_names_any") else None)
             or heal_problem(gold, heal, failed_runs, len(links_of(heal["id"])))
             or (tool_heal_problem(gold, heal, job) if gold["failure_kind"] == TOOL_KIND
                 else None)

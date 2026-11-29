@@ -1,0 +1,161 @@
+{
+  "jobs": [
+    {
+      "key": "wards",
+      "name": "Harrowmere ward reports digest",
+      "description": "A summary of each of the 24 Harrowmere ward reports",
+      "schedule": "15 5 * * *",
+      "task_prompt": "Read every one of the 24 Harrowmere ward reports, in full, at reports.harrowmere.example/ward/1 to reports.harrowmere.example/ward/24 and send me one digest with a summary of each report.",
+      "provider": "anthropic",
+      "model": "claude-quill-3",
+      "runs": [
+        {
+          "fires_ago": 2,
+          "duration_seconds": 1800,
+          "status": "timeout",
+          "failure_kind": "time_limit",
+          "tool_timeline": [
+            {
+              "name": "web_fetch",
+              "duration_ms": 131000,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 127500,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 138200,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 129800,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 135400,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 141900,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 133600,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 128700,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 139300,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 136100,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 132400,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 137800,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 96400,
+              "status": "unfinished"
+            }
+          ]
+        },
+        {
+          "fires_ago": 1,
+          "duration_seconds": 1800,
+          "status": "timeout",
+          "failure_kind": "time_limit",
+          "tool_timeline": [
+            {
+              "name": "web_fetch",
+              "duration_ms": 134200,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 129900,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 140600,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 131700,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 137300,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 128400,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 142800,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 135900,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 130500,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 138700,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 133100,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 136600,
+              "status": "ok"
+            },
+            {
+              "name": "web_fetch",
+              "duration_ms": 88300,
+              "status": "unfinished"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
