@@ -513,21 +513,40 @@ defmodule FermixCore.SkillCuration do
 
   # The staleness audit (§6.9): deterministic, code-only. Active ledger skills
   # past the age grace period and unused past the threshold become archive
-  # proposals — capped, oldest-unused first, per-skill cool-down respected.
+  # proposals — capped, oldest-unused first, per-skill cool-down respected. A
+  # skill a job is bound to is in use whatever its counters say: the job may run
+  # less often than the threshold, and its next run fails without the skill.
   defp audit_candidates(ledger_active, now, opts) do
     repo = Keyword.get(opts, :repo, Repo)
 
-    candidates =
-      ledger_active
-      |> Enum.map(&audit_entry(&1, now, repo))
-      |> Enum.filter(& &1.eligible?)
-      |> Enum.sort_by(& &1.last_used_sort)
+    with {:ok, bound} <- job_bound_skills(repo) do
+      candidates =
+        ledger_active
+        |> Enum.reject(&MapSet.member?(bound, &1.skill_name))
+        |> Enum.map(&audit_entry(&1, now, repo))
+        |> Enum.filter(& &1.eligible?)
+        |> Enum.sort_by(& &1.last_used_sort)
 
-    {:ok,
-     %{
-       proposals: Enum.take(candidates, @max_archive_proposals),
-       overflow: max(length(candidates) - @max_archive_proposals, 0)
-     }}
+      {:ok,
+       %{
+         proposals: Enum.take(candidates, @max_archive_proposals),
+         overflow: max(length(candidates) - @max_archive_proposals, 0)
+       }}
+    end
+  end
+
+  # The skills of every job that can still run: a paused job may be resumed, and
+  # only a completed one (a one-time job that ran, or an expired job) is over.
+  defp job_bound_skills(repo) do
+    with {:ok, jobs} <- Repo.list_scheduled_jobs(%{}, server: repo) do
+      {:ok,
+       for(
+         %{skill_name: name, state: state} <- jobs,
+         is_binary(name) and name != "" and state != "completed",
+         into: MapSet.new(),
+         do: name
+       )}
+    end
   end
 
   defp audit_entry(row, now, repo) do

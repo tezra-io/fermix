@@ -1103,6 +1103,45 @@ defmodule FermixCore.Jobs.RunnerTest do
     assert_receive {:adapter_chat, _messages, ["skill_read"]}
   end
 
+  # The staleness audit (`SkillCuration`) reads this counter, so a skill only
+  # its job uses must not read as unused.
+  test "a run counts as a run of the skill its job is bound to, once it has the skill", %{
+    repo: repo,
+    capability_registry: capability_registry,
+    output_base_dir: output_base_dir
+  } do
+    {:ok, skills} =
+      SkillRegistryStub.start_link(%{"research" => skill_definition("research", [])})
+
+    run_opts = [
+      repo: repo,
+      capability_registry: capability_registry,
+      skill_registry: skills,
+      output_base_dir: output_base_dir,
+      script: [%{content: "done"}]
+    ]
+
+    assert {:ok, {bound, bound_run}} =
+             create_claimed_job(repo, name: "Bound to a skill", skill_name: "research")
+
+    assert_runner_exits_normally(bound, bound_run, run_opts)
+
+    assert {:ok, %{runs: 1, views: 0, last_used_at: %DateTime{}}} =
+             Repo.get_skill_usage("research", server: repo)
+
+    # A job with no skill, and a run that never got its skill, count nothing.
+    assert {:ok, {plain, plain_run}} = create_claimed_job(repo, name: "No skill")
+    assert_runner_exits_normally(plain, plain_run, run_opts)
+
+    assert {:ok, {gone, gone_run}} =
+             create_claimed_job(repo, name: "Skill gone", skill_name: "harbour_tides")
+
+    assert_runner_exits_normally(gone, gone_run, run_opts)
+
+    assert {:ok, usage} = Repo.list_skill_usage(server: repo)
+    assert Enum.map(usage, &{&1.skill_name, &1.runs}) == [{"research", 1}]
+  end
+
   test "a scheduled job inherits its skill's capability policy", %{
     repo: repo,
     capability_registry: capability_registry,

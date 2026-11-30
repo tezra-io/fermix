@@ -626,6 +626,84 @@ defmodule FermixCore.SkillCurationTest do
       assert archive_rows |> Enum.map(& &1.skill_name) |> Enum.sort() == ["dusty_1", "dusty_2"]
       assert Enum.all?(archive_rows, &(&1.summary =~ "Never used since created"))
     end
+
+    # A job runs its skill without `skill_run`, and may run less often than the
+    # audit's threshold: the binding itself is the use.
+    test "the audit leaves a skill alone while a job that can still run is bound to it", %{
+      repo: repo
+    } do
+      start_supervised!(ChannelStub.recorder_spec())
+
+      for {name, i} <- Enum.with_index(~w(weekly_review parked_review finished_once dusty)) do
+        {:ok, _} =
+          Repo.insert_skill_curation_ledger(
+            %{
+              skill_name: name,
+              task_signature: "#{name} sig",
+              status: "active",
+              created_proposal_id: i + 1,
+              created_at: ~U[2026-06-01 10:00:00Z]
+            },
+            server: repo
+          )
+      end
+
+      bound_job!(repo, "weekly", "weekly_review", %{})
+      bound_job!(repo, "parked", "parked_review", %{enabled?: false, state: "paused"})
+
+      bound_job!(repo, "once", "finished_once", %{
+        enabled?: false,
+        state: "completed",
+        next_run_at: nil
+      })
+
+      assert {:ok, counts} =
+               SkillCuration.run_cycle(
+                 cycle_opts(repo, adapter_opts: [test_pid: self(), reply: miner_reply([])])
+               )
+
+      # Two proposals and no overflow: the bound skills were not candidates at
+      # all, as against two the per-cycle cap cut.
+      assert counts.proposals_archive == 2
+      assert counts.archive_overflow == 0
+
+      assert {:ok, archive_rows} =
+               Repo.list_skill_curation_proposals(%{kind: "archive_skill"}, server: repo)
+
+      assert archive_rows |> Enum.map(& &1.skill_name) |> Enum.sort() ==
+               ["dusty", "finished_once"]
+    end
+
+    defp bound_job!(repo, id, skill_name, overrides) do
+      job =
+        Map.merge(
+          %{
+            id: id,
+            name: "Job #{id}",
+            schedule_kind: "cron",
+            schedule_expr: "0 9 * * 1",
+            timezone: "UTC",
+            next_run_at: ~U[2026-08-03 09:00:00Z],
+            task_prompt: "Run.",
+            skill_name: skill_name,
+            memory_source_id: "job:#{id}",
+            created_by_trust: "operator"
+          },
+          overrides
+        )
+
+      source = %{
+        id: "job:#{id}",
+        source_type: "scheduled_job",
+        name: "Job #{id}",
+        description: "A job bound to #{skill_name}.",
+        memory_scope: "job:#{id}",
+        output_scope: "cron:#{id}",
+        metadata: %{"job_id" => id}
+      }
+
+      {:ok, _job} = Repo.create_job_with_source(job, source, server: repo)
+    end
   end
 
   describe "assemble_history/2 indexing" do

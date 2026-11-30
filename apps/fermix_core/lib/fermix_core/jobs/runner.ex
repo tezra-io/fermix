@@ -45,6 +45,7 @@ defmodule FermixCore.Jobs.Runner do
   alias FermixCore.Providers.Selection
   alias FermixCore.Providers.Transient
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.SkillCuration.Usage
 
   @default_timeout_ms 30 * 60 * 1_000
   @default_delivery_timeout_ms 60_000
@@ -228,6 +229,7 @@ defmodule FermixCore.Jobs.Runner do
 
     case build_loop_input(state) do
       {:ok, loop_input} ->
+        record_skill_run(state)
         run = mark_running(state, loop_input)
         notify(state.notify, {:job_runner, :started, run.id, state.job.id})
 
@@ -890,6 +892,17 @@ defmodule FermixCore.Jobs.Runner do
   defp load_skill(state) do
     SkillRegistry.load(state.skill_registry, state.job.skill_name)
   end
+
+  # A run that got its job's skill is a run of that skill. It never passes
+  # through `skill_run`, which keeps the counter, and the staleness audit
+  # (`SkillCuration`) proposes archiving a skill it reads as unused. Counted
+  # ahead of `mark_running`: a Repo call that gets no answer exits the runner,
+  # and before that write it does so with the run's row as the claim left it.
+  defp record_skill_run(%{job: %{skill_name: name}, repo: repo})
+       when is_binary(name) and name != "",
+       do: Usage.record_run(name, repo: repo)
+
+  defp record_skill_run(_state), do: :ok
 
   # Job runs bypass TurnRunner, so they stamp the current date themselves —
   # scheduled work is exactly where "today" matters most.

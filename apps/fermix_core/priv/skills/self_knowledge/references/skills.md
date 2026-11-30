@@ -11,7 +11,7 @@
 
 - On by default: `[fermix_core.skill_curation] enabled`; Mac Settings > Personality > **Suggest new skills from tasks you repeat** (its footer names where suggestions arrive); a yes/no in browser and terminal setup. Changing it takes a restart.
 - Every 15 days a background pass reads the owner's own messages from the last 30 days for repeated tasks no skill or tool covers, and **proposes**; it never creates anything on its own. Proposals arrive in the owner's private channel with approve/deny buttons, or `/skills approve|deny TOKEN`. Approved, the skill is drafted and written under `~/.fermix/skills/` with no `allowed_tools`, where it loads like any hand-made skill. With no channel owner configured, suggestions wait.
-- The same pass audits only skills curation created: one unused long enough earns a reversible archive proposal (moved to `skills/_archive/`, never deleted). A declined idea is buried; an idea ignored twice stops being suggested.
+- The same pass audits only skills curation created: one unused long enough earns a reversible archive proposal (moved to `skills/_archive/`, never deleted). A skill a scheduled job is bound to is never proposed, whatever its use reads, while that job can still run (a paused job counts; a finished one-time job does not), and each run of such a job counts as a use of its skill. A job whose skill is archived anyway (`/skills archive NAME`) fails to start until `/skills restore NAME`. A declined idea is buried; an idea ignored twice stops being suggested.
 - `/skills` (owner-only, every subcommand):
 
 | Subcommand | Does |
