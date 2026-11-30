@@ -432,6 +432,130 @@ defmodule FermixChannels.Mobile.SessionTest do
     assert %{"t" => "pair_approved", "primary_epoch" => 5} = header(approved)
   end
 
+  # The rail carries the home's computers, which have no other carrier, so it
+  # may run while the phone channel, or its reach from anywhere, is off
+  # (`Mobile.Served`). It then serves a computer and no phone.
+  describe "a rail that serves no phone" do
+    @rail_peer {:iroh, String.duplicate("ab", 32)}
+    @route %{
+      "kind" => "iroh",
+      "node_id" => String.duplicate("cd", 32),
+      "relays" => [%{"url" => "https://us1.relay.fermix.ai/", "quic_port" => 7842}],
+      "relays_rev" => "0123456789abcdef"
+    }
+
+    test "closes a paired phone at its handshake, and a pairing before it reads a window" do
+      {:ok, fresh} =
+        Session.init(
+          rail_stubs(
+            current_pair: fn :pair, _peer -> flunk("no pairing window is read") end,
+            record_pair_failure: fn :pair, _id, _peer -> flunk("no failed pairing is counted") end
+          )
+        )
+
+      assert Session.not_served_close() == {1008, "phones not served"}
+
+      assert {:stop, :phones_not_served, {1008, "phones not served"}, paired} =
+               Session.handle_frame(<<"FXM1", 1, "handshake">>, fresh)
+
+      # Nothing of the phone's was taken up: it is no session of a device.
+      assert paired.authenticated_device == nil
+
+      assert {:stop, :phones_not_served, {1008, "phones not served"}, _pairing} =
+               Session.handle_frame(<<"FXM1", 2, "pairing">>, fresh)
+    end
+
+    test "serves a computer all the same" do
+      {:ok, fresh} =
+        Session.init(
+          rail_stubs(
+            find_device: fn :store, <<7::256>> ->
+              {:ok, %{device_id: "paired-device", kind: :desktop}}
+            end
+          )
+        )
+
+      assert {:push, ["response"], computer} =
+               Session.handle_frame(<<"FXM1", 1, "handshake">>, fresh)
+
+      assert computer.phase == :await_hello
+      assert computer.peer_kind == :desktop
+      refute Session.phone?(computer)
+    end
+
+    test "is the only carrier that asks: the phone's own serves it, and so does a rail that serves phones" do
+      {:ok, own_carrier} = Session.init(%{rail_stubs() | peer: @peer})
+
+      assert {:push, ["response"], %{phase: :await_hello}} =
+               Session.handle_frame(<<"FXM1", 1, "handshake">>, own_carrier)
+
+      {:ok, serving_rail} = Session.init(rail_stubs(rail_serves_phones: fn -> true end))
+
+      assert {:push, ["response"], %{phase: :await_hello} = phone} =
+               Session.handle_frame(<<"FXM1", 1, "handshake">>, serving_rail)
+
+      assert Session.phone?(phone)
+    end
+
+    test "tells a phone of no route on it, and a computer of its one route" do
+      candidates = fn state ->
+        assert {:push, [ack], _ready} = Session.handle_frame(hello_frame(%{}), state)
+        header(ack)["candidates"]
+      end
+
+      route = [primary_epoch: 3, iroh_candidate: fn -> {:ok, @route} end]
+
+      # A phone on its own carrier, while the rail runs for a computer.
+      assert candidates.(hello_state(route ++ [rail_serves_phones: fn -> false end])) == []
+      assert candidates.(hello_state(route ++ [rail_serves_phones: fn -> true end])) == [@route]
+
+      computer =
+        hello_state(
+          route ++
+            [
+              rail_serves_phones: fn -> false end,
+              iroh_hints: fn -> [] end,
+              peer_kind: :desktop,
+              start_desktop_peer: fn _opts -> {:ok, spawn(fn -> :ok end)} end,
+              record_engine_version: fn _id, _version, _at -> :ok end
+            ]
+        )
+
+      assert candidates.(computer) == [@route]
+    end
+
+    test "a session is a phone's once a phone's key or a pairing says so, and never a computer's" do
+      {:ok, fresh} = Session.init(handshake_stubs())
+      refute Session.phone?(fresh)
+
+      assert {:push, ["response"], paired} =
+               Session.handle_frame(<<"FXM1", 1, "handshake">>, fresh)
+
+      assert Session.phone?(paired)
+      assert Session.phone?(%{paired | phase: :ready})
+
+      assert {:push, ["response"], pairing} =
+               Session.handle_frame(<<"FXM1", 2, "pairing">>, fresh)
+
+      assert Session.phone?(pairing)
+      assert Session.phone?(%{pairing | phase: :await_pair_decision})
+
+      refute Session.phone?(%{paired | peer_kind: :desktop})
+      refute Session.phone?(%{fresh | phase: :delegated})
+    end
+  end
+
+  # Both handshakes on the rail, which serves no phone unless a test says so.
+  defp rail_stubs(overrides \\ []) do
+    handshake_stubs()
+    |> Map.merge(%{
+      peer: @rail_peer,
+      rail_serves_phones: fn -> false end,
+      current_pair: fn :pair, @rail_peer -> {:ok, %{session_id: "pair", secret: <<3::256>>}} end
+    })
+    |> Map.merge(Map.new(overrides))
+  end
+
   # A paired phone's session at `hello`, with stubbed crypto that passes
   # plaintext through, and its device-store and registry calls reported.
   defp hello_state(overrides) do

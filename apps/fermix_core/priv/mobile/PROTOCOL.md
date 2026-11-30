@@ -69,6 +69,15 @@ pairing link's `iroh`, `relays` and `relays_rev` (see *Pairing link*) and an
 events*). Neither appears until the daemon's endpoint is ready, so a route a
 phone holds always worked once.
 
+The same endpoint carries the home's computers, which have no other route, so
+it may run while remote reach is off for phones: the phone channel itself off,
+or its `iroh` switch. A phone is then told of no route here, and one that
+dials a route it holds from before is refused once its handshake names it: a
+paired phone's `IK`, and a pairing's first message, are closed `1008`
+(`phones not served`), with nothing sent and no failed pairing counted. A
+phone already connected when the owner turns either switch off is closed the
+same way. A computer's session is served throughout.
+
 The phone dials the route's `node_id` with ALPN `fermix/mobile/1`, through the
 route's relays, and opens one bidirectional stream per session. iroh's TLS 1.3
 handshake proves the daemon holds the key behind `node_id`; the session inside
@@ -2118,7 +2127,7 @@ the device has since replaced.
 | `1000` | a phone's one-hour session lifetime ran out (`Noise session lifetime reached`; a desktop's session has none), the daemon is shutting down, an enrollment was accepted, a computer's join was approved (`joined`), or a phone's session went silent mid-call: no call frame for 1.5 s while the phone holds the call's audio (`call link silent`) | reconnect with a new handshake (a desktop at once, showing no outage, once in a row: then with the backoff); a candidate does not |
 | `1002` | a protocol error (`mobile protocol error`, `invalid mobile prelude`, `unsupported mobile protocol version`, `stale primary`), no inbound frame for 150 s, or a malformed WebSocket frame | reconnect; after `unsupported_protocol_version`, update first; after `stale_primary`, tell the owner and keep the highest epoch it has seen |
 | `1003` | a text message | send binary messages |
-| `1008` | the handshake deadline (`mobile handshake deadline`); on the remote route, also a stream still in its handshake closed to make room for a newer one | reconnect |
+| `1008` | the handshake deadline (`mobile handshake deadline`); on the remote route, also a stream still in its handshake closed to make room for a newer one, and a phone where remote reach is off for phones (`phones not served`, see *Remote reach*) | reconnect |
 | `1009` | a message over 65,535 bytes (`mobile frame too large`) | never send one |
 | `1011` | the daemon's socket failed, or the primary's side of a desktop's session, or of a phone's list channel, failed or did not start (`desktop peer failed`) | reconnect |
 | `4001` | `connection replaced`: a newer connection of the same phone, or a pairing request from the same phone key | do not reconnect this connection; the newer one is live |

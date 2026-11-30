@@ -65,6 +65,16 @@ defmodule FermixChannels.Mobile.Session do
   companion family refuses chat to a computer past the window
   (`settings_only`), which keeps its link for settings alone.
 
+  The two kinds are served on different terms (`Mobile.Served`). A computer
+  is served wherever its session reaches, since the rail is its only carrier.
+  A phone is served by the rail only while `:rail_serves_phones` says so (the
+  phone channel's switch and its reach from anywhere; a session given none
+  always serves one): where it does not, a paired phone's `IK` handshake and
+  a pairing's are closed `1008` (`phones not served`) with nothing sent, no
+  failed pairing counted, and no phone is told of the rail's route
+  (`hello_ack`, `pair_approved`). The rail may be running all the while, for
+  a computer.
+
   ## A phone's call
 
   A phone's call channel (M87; `call_open`, `call_line`, `call_audio`,
@@ -206,6 +216,10 @@ defmodule FermixChannels.Mobile.Session do
   @session_lifetime_ms 3_600_000
   @handshake_deadline_ms 10_000
   @handshake_deadline_close {1008, "mobile handshake deadline"}
+  # What a phone is given where it is not served: on a rail that runs for the
+  # home's computers while the phone channel, or its reach from anywhere, is
+  # off (`Mobile.Served`). A phone reconnects, as after any `1008`.
+  @not_served_close {1008, "phones not served"}
   # The phases a peer passes through before it is a paired device or a phone
   # waiting for the owner; the handshake deadline bounds all of them.
   @deadline_phases [:prelude, :await_hello, :await_pair_request]
@@ -327,6 +341,24 @@ defmodule FermixChannels.Mobile.Session do
   @spec handshake_deadline_close() :: close()
   def handshake_deadline_close, do: @handshake_deadline_close
 
+  @doc """
+  The close of a phone's connection on a rail that does not serve phones: at
+  its handshake, or when the rail stops serving them while it stays up for the
+  home's computers (`Iroh.end_phones/1`).
+  """
+  @spec not_served_close() :: close()
+  def not_served_close, do: @not_served_close
+
+  @doc """
+  Whether the session is a phone's: a pairing, which only a phone makes, or
+  one a paired phone's key authenticated. A session still in its prelude is
+  nobody's yet, and one an enrollment or a move took is a computer's.
+  """
+  @spec phone?(state()) :: boolean()
+  def phone?(%{phase: phase}) when phase in [:prelude, :delegated], do: false
+  def phone?(%{phase: phase}) when phase in [:await_pair_request, :await_pair_decision], do: true
+  def phone?(state), do: session_kind(state) == :phone
+
   @doc "The carrier process's memory bound before the phone has said `hello`."
   @spec unauthenticated_heap_cap() :: map()
   def unauthenticated_heap_cap, do: heap_cap(@unauthenticated_heap_bytes)
@@ -389,6 +421,7 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:device_id, nil)
     |> Map.put_new(:authenticated_device, nil)
     |> Map.put_new(:peer_kind, :phone)
+    |> Map.put_new(:rail_serves_phones, fn -> true end)
     |> Map.put_new(:client_seq, 0)
     |> Map.put_new(:server_seq, 0)
     |> Map.put_new(:negotiated_version, nil)
@@ -762,6 +795,11 @@ defmodule FermixChannels.Mobile.Session do
     end
   end
 
+  # No failed pairing and no unknown device: the phone is served again when
+  # the owner turns its channel, or its reach from anywhere, back on.
+  defp handshake_error(_pattern, :phones_not_served, state),
+    do: {:stop, :phones_not_served, @not_served_close, state}
+
   defp handshake_error(:ikpsk2, reason, state), do: pairing_error(reason, state)
 
   # A key the trust store holds no row for belongs to a device that was revoked
@@ -777,6 +815,15 @@ defmodule FermixChannels.Mobile.Session do
   end
 
   defp handshake_options(:ikpsk2, keypair, state) when not is_nil(keypair) do
+    if serves_phones?(state),
+      do: pairing_options(keypair, state),
+      else: {:error, :phones_not_served, state}
+  end
+
+  defp handshake_options(_pattern, _keypair, state),
+    do: {:error, :gateway_identity_unavailable, state}
+
+  defp pairing_options(keypair, state) do
     case state.current_pair.(state.pair_manager, state.peer) do
       {:ok, %{secret: secret} = window} ->
         bound =
@@ -792,24 +839,10 @@ defmodule FermixChannels.Mobile.Session do
     end
   end
 
-  defp handshake_options(_pattern, _keypair, state),
-    do: {:error, :gateway_identity_unavailable, state}
-
   defp authenticate_handshake(:ik, remote_static, noise, _pairing, state) do
     case state.find_device.(state.device_store, remote_static) do
-      {:ok, device} ->
-        {:ok,
-         Map.merge(state, %{
-           phase: :await_hello,
-           noise: noise,
-           authenticated_device: device,
-           peer_kind: device_kind(device)
-         })
-         |> scrub_identity_source()
-         |> mark_session_start()}
-
-      {:error, reason} ->
-        {:error, {:unpaired_device, reason}}
+      {:ok, device} -> admit(device, device_kind(device), noise, state)
+      {:error, reason} -> {:error, {:unpaired_device, reason}}
     end
   end
 
@@ -829,6 +862,30 @@ defmodule FermixChannels.Mobile.Session do
      |> scrub_identity_source()
      |> mark_session_start()}
   end
+
+  # A paired key says whose session this is, and so whether it is served: a
+  # computer always, a phone wherever phones are (`serves_phones?/1`).
+  defp admit(device, kind, noise, state) do
+    if kind == :desktop or serves_phones?(state) do
+      {:ok,
+       Map.merge(state, %{
+         phase: :await_hello,
+         noise: noise,
+         authenticated_device: device,
+         peer_kind: kind
+       })
+       |> scrub_identity_source()
+       |> mark_session_start()}
+    else
+      {:error, :phones_not_served}
+    end
+  end
+
+  # Every carrier serves the phones its session reaches, bar the rail, which
+  # may run for the home's computers alone: there the phone channel's switch
+  # and its reach from anywhere decide (`Mobile.Served.remote_phones?/1`).
+  defp serves_phones?(%{peer: {:iroh, _endpoint_id}} = state), do: state.rail_serves_phones.()
+  defp serves_phones?(_state), do: true
 
   defp handle_hello(ciphertext, state) do
     with {:ok, event, state} <- decrypt_event(ciphertext, state),
@@ -2615,10 +2672,19 @@ defmodule FermixChannels.Mobile.Session do
   # says so where the operator reads. The rail's candidate, when it is ready,
   # comes last (M62 §2).
   defp current_candidates(state) do
-    case state.iroh_candidate.() do
+    case rail_candidate(state) do
       {:ok, iroh} -> host_candidates(state, @max_host_candidates_with_iroh) ++ [iroh]
       :none -> host_candidates(state, @max_candidates)
     end
+  end
+
+  # A computer always hears the rail's route, its only one. A phone hears it
+  # only while the rail serves phones: one that runs for a computer alone is
+  # no route of a phone's.
+  defp rail_candidate(state) do
+    if session_kind(state) == :desktop or state.rail_serves_phones.(),
+      do: state.iroh_candidate.(),
+      else: :none
   end
 
   # A desktop also hears where it may dial this engine directly (an Always

@@ -2274,6 +2274,19 @@ Current channels:
   (the 2^20-frame rekey still bounds its keys); an `IK` key with no row is
   closed `4003 device unknown` at the handshake. The peer holds at most 32
   open payloads and 64 MiB across them.
+- Whom the device transport serves is `Mobile.Served`'s to say, and nobody
+  else's: phones while `[fermix_channels.mobile] enabled`, phones on the rail
+  while `iroh` too, and the home's computers while it has one to serve (a
+  paired computer, a held candidate, or an enrollment window that can still
+  admit one). `Mobile.Supervisor` runs while anyone is served, the phone's
+  own carriers (`Listener`, `MdnsAdvertiser`) while phones are, and the rail
+  while it serves a phone from anywhere or a computer; every start reads its
+  own answer, and `Served`'s process aligns the running tree to them one
+  change at a time (a settings write, the enrollment window, a removed
+  computer). So the phone channel's two switches are a phone's alone: neither
+  ends a computer's session, and a rail kept up for a computer refuses a
+  phone they keep out (`1008`, `phones not served`). What is for phones asks
+  `Mobile.Supervisor.serving_phones?/1`, never `running?/1`.
 - Remote reach is the iroh rail (M62), `Mobile.Iroh`, the last child of
   `Mobile.Supervisor` (`:rest_for_one`: the bridge's connections, `Iroh.Bridge`
   on `mobile/bridge.sock`, then `Iroh.Helper`). `Iroh.Helper` owns the

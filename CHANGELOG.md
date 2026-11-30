@@ -54,6 +54,23 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Turning off a phone setting no longer disconnects your computers.** The
+  computers linked to a home, and a home that runs on your own server, reach
+  Fermix over the same connection as a phone away from home. Turning off
+  **Reach from anywhere**, or **Phone companion** itself, stopped that
+  connection for all of them at once: the Mac lost its server, the phone list
+  read as unreachable, and no app could turn the switch back on, only a
+  command on the server. Both switches are now a phone's alone. With a
+  computer linked, a server being set up or an enrollment code open, the
+  connection stays up for them whatever either switch says, and serves no
+  phone the switches keep out: a phone is turned away there and tries again
+  once it is back on. With no computer to serve, turning Reach from anywhere
+  off still stops the connection and its contact with Fermix's relays, as
+  before. Always On no longer asks you to turn the phone settings on before
+  it opens a code, so a home with no phone can move to a server and add
+  computers. The switch's explanation says so, and names the network Fermix
+  is on in place of a home network, which a server does not have.
+
 - **Auto Heal no longer offers a job the time limit it already runs at.** A
   job with no time limit of its own runs at the 30-minute default, and a
   proposal of exactly 30 minutes for it reached you as a card that would

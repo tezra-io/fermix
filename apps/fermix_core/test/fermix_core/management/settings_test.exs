@@ -1661,7 +1661,8 @@ defmodule FermixCore.Management.SettingsTest do
           do: assert(String.length(footer) <= 55, "#{key}'s footer wraps: #{footer}")
 
       assert row("channels.mobile", "mobile_iroh")["info"] =~
-               "Off keeps your phone to your home network and Tailscale."
+               "Off keeps your phone to the same network as this Fermix, or Tailscale. " <>
+                 "Computers linked to this Fermix stay connected either way."
 
       # The phone channel runs on Linux too, so none of its rows names the Mac.
       for %{"key" => key} = row <- rows,

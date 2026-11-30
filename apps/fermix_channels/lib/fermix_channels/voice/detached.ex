@@ -163,7 +163,7 @@ defmodule FermixChannels.Voice.Detached do
      %{
        registry: Keyword.get(opts, :registry, Voice.registry()),
        wall_clock_ms: Keyword.get(opts, :wall_clock_ms, @wall_clock_ms),
-       mobile_running?: Keyword.get(opts, :mobile_running?, &MobileSupervisor.running?/0),
+       mobile_running?: Keyword.get(opts, :mobile_running?, &MobileSupervisor.serving_phones?/0),
        tasks: %{},
        sessions: %{}
      }}

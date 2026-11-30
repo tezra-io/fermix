@@ -24,9 +24,12 @@ defmodule FermixChannels.Mobile.Iroh.BridgeConnection do
     tells the bridge, once, and the bridge never closes it to make room; until
     then the bridge may ask for its place, and it closes with the handshake
     deadline's close (`Session.handshake_deadline_close/0`) and `:made_room`;
-  - a shutdown (the rail switched off, the daemon stopping) sends the close
+  - a shutdown (the rail stopping, the daemon stopping) sends the close
     `1000` the protocol names for it, then runs the session's `terminate/2`
-    with the shutdown's reason; the process traps exits for it.
+    with the shutdown's reason; the process traps exits for it;
+  - a rail that stays up for the home's computers while it stops serving
+    phones ends a phone's session here (`end_phone/1`), with the close a phone
+    it does not serve is given; a computer's session stays.
   """
 
   use GenServer, restart: :temporary
@@ -42,6 +45,14 @@ defmodule FermixChannels.Mobile.Iroh.BridgeConnection do
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts), do: GenServer.start_link(__MODULE__, opts)
+
+  @doc """
+  Ends this connection if its session is a phone's (`Mobile.Session.phone?/1`),
+  for a rail that no longer serves phones (`Iroh.end_phones/1`).
+  """
+  @spec end_phone(pid()) :: :ok
+  def end_phone(connection) when is_pid(connection),
+    do: GenServer.cast(connection, :phones_not_served)
 
   @impl true
   def init(opts) do
@@ -129,6 +140,16 @@ defmodule FermixChannels.Mobile.Iroh.BridgeConnection do
   def handle_cast(:make_room, state) do
     close = Session.handshake_deadline_close()
     stop_session(:made_room, close, [], state.session, state)
+  end
+
+  # The rail stopped serving phones. A connection not yet handed its socket
+  # has no session: its handshake refuses a phone when it runs.
+  def handle_cast(:phones_not_served, %{session: nil} = state), do: {:noreply, state}
+
+  def handle_cast(:phones_not_served, %{session: session} = state) do
+    if Session.phone?(session),
+      do: stop_session(:phones_not_served, Session.not_served_close(), [], session, state),
+      else: {:noreply, state}
   end
 
   @impl true

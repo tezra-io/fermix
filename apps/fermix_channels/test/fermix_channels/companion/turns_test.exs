@@ -29,7 +29,7 @@ defmodule FermixChannels.Companion.TurnsTest do
   alias FermixChannels.Mobile.Management
   alias FermixChannels.Mobile.Protocol, as: MobileProtocol
   alias FermixChannels.Mobile.RequestCoordinator
-  alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
+  alias FermixChannels.Test.PhonesServed
   alias FermixCore.Agents.ConversationKey
   alias FermixCore.Agents.TurnRunner
   alias FermixCore.Companion.Protocol, as: CompanionProtocol
@@ -698,11 +698,8 @@ defmodule FermixChannels.Companion.TurnsTest do
   # it, so none is shown a turn: its reply arrives as a row when it completes.
   describe "a report Fermix starts in the chat" do
     test "is shown as no turn, and its reply arrives as a row once it completes", ctx do
-      # The phone tree runs while its supervisor's name is registered.
-      start_supervised!(%{
-        id: :phone_tree,
-        start: {Agent, :start_link, [fn -> :phone_tree end, [name: MobileSupervisor]]}
-      })
+      # Phones are served: their channel is on and the subtree's name is registered.
+      :ok = PhonesServed.start!(:phone_tree)
 
       assert :ok = ContinuationDispatcher.dispatch(report_notice(), agent_server: ctx.queue)
       assert_receive {:enqueued, turn}

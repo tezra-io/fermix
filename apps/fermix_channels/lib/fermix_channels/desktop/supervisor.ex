@@ -10,9 +10,11 @@ defmodule FermixChannels.Desktop.Supervisor do
   registered apart, in the registry `phone_registry/1` names, so a phone is
   never listed as a connected desktop.
 
-  It runs inside the phone channel's subtree (`Mobile.Supervisor`), the
-  carriers' sessions it serves, which only the primary role starts. The two go
-  together: a peer is registered for as long as it runs.
+  It runs inside the device transport's subtree (`Mobile.Supervisor`), the
+  carriers' sessions it serves, which only the primary role starts, and which
+  runs for a computer whatever the phone channel's switches say
+  (`Mobile.Served`). The two go together: a peer is registered for as long as
+  it runs.
   """
 
   use Supervisor

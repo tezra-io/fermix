@@ -14,6 +14,7 @@ defmodule FermixChannels.Channels.MobileTest do
   alias FermixChannels.Mobile.MediaStore
   alias FermixChannels.Mobile.SocketHandler
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
+  alias FermixChannels.Test.PhonesServed
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.ReplyBlocks
 
@@ -182,11 +183,8 @@ defmodule FermixChannels.Channels.MobileTest do
     start_supervised!(Turns)
     start_supervised!({DeviceRegistry, name: DeviceRegistry})
 
-    # The phone subtree runs: its supervisor's name is registered.
-    start_supervised!(%{
-      id: :phone_subtree,
-      start: {Agent, :start_link, [fn -> :phone_subtree end, [name: MobileSupervisor]]}
-    })
+    # Phones are served: their channel is on and the subtree's name is registered.
+    :ok = PhonesServed.start!(:phone_subtree)
 
     Application.put_env(:fermix_channels, :mobile_media_resolver, fn media ->
       {:ok,

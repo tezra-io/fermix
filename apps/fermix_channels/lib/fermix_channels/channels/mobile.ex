@@ -265,14 +265,16 @@ defmodule FermixChannels.Channels.Mobile do
 
   @doc """
   The owner's inbox on this channel (M56 §4.7): the shared chat's profile,
-  only while the phone channel runs. A send here is a row and its push, and
+  only while phones are served (`Mobile.Supervisor.serving_phones?/1`: the
+  subtree may run for the home's computers alone). A send here is a row and
+  its push, and
   with the channel off it would be a row the Mac alone hears, which is the
   companion channel's send, not this one's.
   """
   @impl true
   @spec owner_inbox() :: {:ok, String.t()} | :unavailable
   def owner_inbox do
-    if MobileSupervisor.running?(), do: {:ok, @profile}, else: :unavailable
+    if MobileSupervisor.serving_phones?(), do: {:ok, @profile}, else: :unavailable
   end
 
   @doc """
@@ -548,15 +550,16 @@ defmodule FermixChannels.Channels.Mobile do
     delivered_effects(store, profile, row.server_seq, value(media, :caption) || "", opts)
   end
 
-  # A delivered row's push is for phones, so it is launched only while the
-  # phone subtree runs (`Mobile.Supervisor.running?/1`): a job or reminder
-  # delivered here while it does not is still a row of the shared timeline,
+  # A delivered row's push is for phones, so it is launched only while phones
+  # are served (`Mobile.Supervisor.serving_phones?/1`): a job or reminder
+  # delivered here while they are not is still a row of the shared timeline,
   # which the Mac has heard, and nobody is pushed. Its links are previewed
   # either way, as every row's are, unless the send asked for no previews (a
   # cue run's message, M60 §9.5: nothing it names is fetched).
   defp delivered_effects(store, profile, server_seq, text, opts) do
     _ =
-      if MobileSupervisor.running?(), do: maybe_schedule_proactive_push(profile, server_seq, opts)
+      if MobileSupervisor.serving_phones?(),
+        do: maybe_schedule_proactive_push(profile, server_seq, opts)
 
     schedule_previews(store, profile, server_seq, text, Keyword.get(opts, :link_previews))
   end

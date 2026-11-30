@@ -14,6 +14,7 @@ defmodule FermixChannels.Application do
   alias FermixChannels.Gateway.ChannelRegistry
   alias FermixChannels.LinkPreviews
   alias FermixChannels.Mobile.MediaStore
+  alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixCore.Home.DesktopLink
   alias FermixCore.Home.Role
@@ -248,8 +249,10 @@ defmodule FermixChannels.Application do
         FermixChannels.Channels.IMessage.Bridge,
         # A candidate's enrollment and the move it waits for (M75 §7; only a
         # candidate starts it, and it starts little else), and the primary's
-        # enrollment window (only the primary starts it).
+        # enrollment window (only the primary starts it), after the process
+        # that aligns the device transport to it (`Mobile.Served`).
         FermixChannels.Home.CandidateSupervisor,
+        FermixChannels.Mobile.Served,
         FermixChannels.Home.Enrollment,
         {Companion.Supervisor,
          serve?: daemon_boot?(),
@@ -340,12 +343,13 @@ defmodule FermixChannels.Application do
 
   @doc """
   The transports this boot held that the next boot would start: setup is
-  finished now, each is still set to start, and the phone's switch is on (the
-  phone's subtree is registered on or off, so a held phone that is off would
-  start nothing). Read by core's restart state through
-  `:transport_restart_provider`, so finishing setup asks for the restart that
-  starts them. Readiness is read only when this boot held something.
-  `:held`, `:readiness` and `:phone_switch` replace the three reads in a test.
+  finished now, each is still set to start, and the device transport serves
+  someone (its subtree is registered served or not, so a held one that serves
+  nobody would start nothing; `Mobile.Served.anyone?/2`). Read by core's
+  restart state through `:transport_restart_provider`, so finishing setup
+  asks for the restart that starts them. Readiness is read only when this
+  boot held something. `:held`, `:readiness` and `:anyone_served` replace the
+  three reads in a test.
   """
   @spec waiting_for_restart(keyword()) :: [module()]
   def waiting_for_restart(opts \\ []) when is_list(opts) do
@@ -367,11 +371,11 @@ defmodule FermixChannels.Application do
   end
 
   defp starts_at_next_boot?(MobileSupervisor, next_ids, opts),
-    do:
-      MobileSupervisor in next_ids and
-        Keyword.get(opts, :phone_switch, &MobileSupervisor.switch_on?/0).()
+    do: MobileSupervisor in next_ids and Keyword.get(opts, :anyone_served, &anyone_served?/0).()
 
   defp starts_at_next_boot?(transport, next_ids, _opts), do: transport in next_ids
+
+  defp anyone_served?, do: Served.anyone?(ConfigStore.fermix_home())
 
   defp ids(children), do: Enum.map(children, &Supervisor.child_spec(&1, []).id)
 
@@ -384,10 +388,10 @@ defmodule FermixChannels.Application do
     end)
   end
 
-  # Registered on or off, with the boot's epoch, so its switch is live. A test
-  # tree never registers it, as it never registered it while the switch was
-  # boot-bound and off there: a settings write in a test must not start a phone
-  # listener or record a refusal under the operator's home.
+  # Registered whomever it serves, with the boot's epoch, so its switches are
+  # live. A test tree never registers it, as it never registered it while the
+  # switch was boot-bound and off there: a settings write in a test must not
+  # start a phone listener or record a refusal under the operator's home.
   defp phone_child(request_boot_epoch) do
     if @compiled_env == :test,
       do: [],

@@ -1,6 +1,7 @@
 defmodule FermixChannels.Mobile.Supervisor do
   @moduledoc """
-  Composite lifecycle for the mobile transport.
+  Composite lifecycle for the device transport: the owner's phones and the
+  home's computers (M75 §3).
 
   Durable and presence state starts before pairing and the listener. The
   listener itself may be dormant until the first pairing ceremony creates the
@@ -9,11 +10,18 @@ defmodule FermixChannels.Mobile.Supervisor do
   application runs them whether or not this subtree does; a manifest the store
   cannot read still refuses this subtree, with its own word.
 
-  The phone channel's switch is live (M51 §5.5, owner 2026-10-10). The
-  channels application registers this subtree for the whole boot, on or off,
-  with the boot's request epoch (`boot_child/1`); `start_link/1` reads the
-  switch and starts nothing while it is off, and `switch/2` starts or stops the
-  registered child when the switch changes. Restarting the registered child
+  Whom it serves decides what runs, and `Mobile.Served` is the one place that
+  says whom: the subtree while anyone is served, the phone's own carriers
+  (`Listener`, `MdnsAdvertiser`) while phones are, and the rail (`Iroh`) while
+  it serves a phone from anywhere or a computer. The phone channel's two
+  switches are therefore a phone's alone: neither ends a computer's session.
+
+  All of it is live (M51 §5.5, owner 2026-10-10). The channels application
+  registers this subtree for the whole boot, served or not, with the boot's
+  request epoch and the switches every start reads (`boot_child/1`);
+  `start_link/1` starts nothing while nobody is served, each carrier starts
+  nothing while its own audience is not, and `align/1` brings the registered
+  children to the answers as they change. Restarting the registered child
   keeps the epoch, so a phone request running under this boot is never taken
   for one an earlier boot left behind.
   """
@@ -36,6 +44,7 @@ defmodule FermixChannels.Mobile.Supervisor do
   alias FermixChannels.Mobile.Push.Config, as: PushConfig
   alias FermixChannels.Mobile.Push.PigeonDispatcher
   alias FermixChannels.Mobile.RequestCoordinator
+  alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Session
   alias FermixCore.Home.Candidate
   alias FermixCore.Memory.Config, as: MemoryConfig
@@ -76,7 +85,7 @@ defmodule FermixChannels.Mobile.Supervisor do
   """
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts \\ []) when is_list(opts) do
-    if switched_on?(opts), do: admit(opts), else: :ignore
+    if Served.starts?(switch: switch(opts, :anyone)), do: admit(opts), else: :ignore
   end
 
   defp admit(opts) do
@@ -89,105 +98,125 @@ defmodule FermixChannels.Mobile.Supervisor do
     end
   end
 
-  # `:switch` reads the channel's switch at each start. The channels
-  # application passes the running config's (`boot_child/1`); a subtree started
-  # without one, as a test starts it, always starts.
-  defp switched_on?(opts) do
-    case Keyword.get(opts, :switch) do
-      nil -> true
-      switch when is_function(switch, 0) -> switch.() == true
-      other -> raise ArgumentError, ":switch must be a zero-arity function, got #{inspect(other)}"
-    end
-  end
+  # `:switches` are read at each start (`Served.switches/0`): the subtree's
+  # own (`anyone`), its carriers' (`phones`, `rail`), and the rail's admission
+  # of a phone (`remote_phones`). The channels application passes the running
+  # config's (`boot_child/1`); a subtree started without one of them, as a
+  # test starts it, starts that part always and admits every phone. The rail
+  # alone then still reads the running config (`rail_switch/1`), because it
+  # starts a process of the host's.
+  defp switch(opts, which), do: opts |> Keyword.get(:switches, %{}) |> Map.get(which)
+
+  defp rail_switch(opts), do: switch(opts, :rail) || (&Served.remote_phones?/0)
 
   @doc """
   The child the channels application registers for the whole boot: this
-  subtree with the boot's request epoch, and the running config's switch.
+  subtree with the boot's request epoch, and the switches its starts read
+  (`Served.switches/0`).
   """
   @spec boot_child(String.t()) :: {module(), keyword()}
   def boot_child(boot_epoch) when is_binary(boot_epoch) and boot_epoch != "" do
-    {__MODULE__, boot_epoch: boot_epoch, switch: &switch_on?/0}
+    {__MODULE__, boot_epoch: boot_epoch, switches: Served.switches()}
   end
 
-  @doc "Whether `[fermix_channels.mobile] enabled` is on in the running config."
-  @spec switch_on?() :: boolean()
-  def switch_on? do
-    :fermix_channels |> Application.get_env(:mobile, []) |> Keyword.get(:enabled, false) == true
-  end
+  @typedoc "What an alignment left running."
+  @type alignment :: %{transport: boolean(), rail: boolean()}
 
   @doc """
-  Starts or stops the registered subtree while the daemon runs.
+  Brings the registered subtree to whom the home serves, while the daemon
+  runs. `Mobile.Served`'s process is its one caller, so alignments run one at
+  a time.
 
-  On: the registered child starts again with its boot arguments, so it reads
-  the switch and keeps the boot's epoch. `:not_started` is a start that came
-  back empty: the switch still reads off, or the admission check refused the
-  subtree and recorded why (`refusal/1`). `{:error, :not_ready}` is a boot that
-  registered no subtree, because setup was not ready. Off: the child stops and
-  stays registered, and a refusal recorded for it is forgotten, because a
-  channel turned off has nothing to refuse. `:parent` and `:device_store`
-  replace the channels supervisor and the trust store in a test.
+  Nobody served: the child stops and stays registered, and a refusal recorded
+  for it is forgotten, because a transport that serves nobody has nothing to
+  refuse. Someone served and the child not running: it starts again with its
+  boot arguments, so it keeps the boot's epoch and each carrier reads its own
+  switch; a start that came back empty (the admission check refused the
+  subtree and recorded why, `refusal/1`) leaves nothing running. Someone
+  served and the child running: each carrier is started or stopped to its own
+  answer and nothing else in the subtree is touched, so a computer's session
+  outlives every change of the phone's switches; a rail that stays up for a
+  computer ends the sessions of the phones it no longer serves
+  (`Iroh.end_phones/1`).
+
+  `{:error, :not_ready}` is a boot that registered no subtree, because setup
+  was not ready. `:parent`, `:switches` and `:device_store` replace the
+  channels supervisor, the running config's switches and the trust store in a
+  test.
   """
-  @spec switch(boolean(), keyword()) ::
-          {:ok, :started | :not_started | :stopped} | {:error, :not_ready | term()}
-  def switch(on?, opts \\ [])
+  @spec align(keyword()) :: {:ok, alignment()} | {:error, :not_ready | term()}
+  def align(opts \\ []) when is_list(opts) do
+    parent = Keyword.get(opts, :parent, FermixChannels.Supervisor)
+    switches = Keyword.get_lazy(opts, :switches, &Served.switches/0)
 
-  def switch(true, opts) when is_list(opts) do
-    case Supervisor.restart_child(parent(opts), __MODULE__) do
-      {:ok, pid} when is_pid(pid) -> {:ok, :started}
-      {:ok, :undefined} -> {:ok, :not_started}
-      {:error, :running} -> {:ok, :started}
-      {:error, :not_found} -> {:error, :not_ready}
-      {:error, reason} -> {:error, reason}
-    end
+    if switches.anyone.(),
+      do: serve(parent, switches),
+      else: serve_nobody(parent, Keyword.get(opts, :device_store, DeviceStore))
   end
 
-  def switch(false, opts) when is_list(opts) do
-    case Supervisor.terminate_child(parent(opts), __MODULE__) do
-      :ok -> forget_refusal(Keyword.get(opts, :device_store, DeviceStore))
+  defp serve_nobody(parent, store) do
+    case Supervisor.terminate_child(parent, __MODULE__) do
+      :ok -> forget_refusal(store)
       {:error, :not_found} -> :ok
     end
 
-    {:ok, :stopped}
+    {:ok, %{transport: false, rail: false}}
   end
 
-  defp parent(opts), do: Keyword.get(opts, :parent, FermixChannels.Supervisor)
-
-  @doc """
-  Starts or stops remote reach (`Mobile.Iroh`) while the daemon runs, as
-  `switch/2` does the whole subtree: on, the registered child starts again and
-  reads its switch; off, it stops (helper shut down, every remote stream ended,
-  no relay contact) and stays registered. `:not_started` is a start that came
-  back empty because the switch still reads off; `{:error, :not_ready}` is a
-  phone subtree that is not running, so there is no rail to switch. `:parent`
-  replaces this supervisor in a test.
-  """
-  @spec switch_iroh(boolean(), keyword()) ::
-          {:ok, :started | :not_started | :stopped} | {:error, :not_ready | term()}
-  def switch_iroh(on?, opts \\ [])
-
-  def switch_iroh(true, opts) when is_list(opts) do
-    case safe_child_call(opts, &Supervisor.restart_child(&1, Iroh)) do
-      {:ok, pid} when is_pid(pid) -> {:ok, :started}
-      {:ok, :undefined} -> {:ok, :not_started}
-      {:error, :running} -> {:ok, :started}
+  defp serve(parent, switches) do
+    case Supervisor.restart_child(parent, __MODULE__) do
+      {:ok, subtree} when is_pid(subtree) -> {:ok, running(subtree)}
+      {:ok, :undefined} -> {:ok, %{transport: false, rail: false}}
+      {:error, :running} -> align_carriers(child(parent, __MODULE__), switches)
       {:error, :not_found} -> {:error, :not_ready}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  def switch_iroh(false, opts) when is_list(opts) do
-    case safe_child_call(opts, &Supervisor.terminate_child(&1, Iroh)) do
-      :ok -> {:ok, :stopped}
-      {:error, :not_found} -> {:ok, :stopped}
-      {:error, :not_ready} -> {:ok, :stopped}
-      {:error, reason} -> {:error, reason}
+  # Each carrier to its own answer. A carrier's start reads its switch again,
+  # so one asked to start as its answer turned to no starts nothing.
+  defp align_carriers(subtree, switches) when is_pid(subtree) do
+    phones? = switches.phones.()
+
+    with :ok <- carry(subtree, Listener, phones?),
+         :ok <- carry(subtree, MdnsAdvertiser, phones?),
+         :ok <- carry(subtree, Iroh, switches.rail.()) do
+      alignment = running(subtree)
+      if alignment.rail and not switches.remote_phones.(), do: end_phones(subtree)
+      {:ok, alignment}
     end
   end
 
-  # The phone subtree may be switched off itself, and so absent.
-  defp safe_child_call(opts, call) do
-    supervisor = Keyword.get(opts, :parent, __MODULE__)
-    if GenServer.whereis(supervisor), do: call.(supervisor), else: {:error, :not_ready}
+  # The subtree stopped between the answer that it runs and this look at it;
+  # whatever stopped it aligns again.
+  defp align_carriers(nil, _switches), do: {:error, :restarting}
+
+  defp carry(subtree, carrier, true) do
+    case Supervisor.restart_child(subtree, carrier) do
+      {:ok, _started_or_ignored} -> :ok
+      {:error, :running} -> :ok
+      {:error, reason} -> {:error, {carrier, reason}}
+    end
+  end
+
+  defp carry(subtree, carrier, false) do
+    case Supervisor.terminate_child(subtree, carrier) do
+      :ok -> :ok
+      {:error, :not_found} -> {:error, {carrier, :not_found}}
+    end
+  end
+
+  defp running(subtree), do: %{transport: true, rail: is_pid(child(subtree, Iroh))}
+
+  defp end_phones(subtree), do: subtree |> child(Iroh) |> Iroh.end_phones()
+
+  defp child(supervisor, id) do
+    supervisor
+    |> Supervisor.which_children()
+    |> Enum.find_value(fn
+      {^id, pid, _type, _modules} when is_pid(pid) -> pid
+      _other -> nil
+    end)
   end
 
   defp admission_check(opts, root) do
@@ -223,14 +252,24 @@ defmodule FermixChannels.Mobile.Supervisor do
   def refusal_word(_reason), do: :trust_store
 
   @doc """
-  Whether the phone subtree runs: this supervisor's registered name is alive.
+  Whether the subtree runs: this supervisor's registered name is alive.
   A refused boot starts nothing, and every child runs under this supervisor,
   so no child's name stands in for the subtree. Looking the name up sends no
-  message; `whereis` replaces the lookup in a test.
+  message; `whereis` replaces the lookup in a test. A subtree that runs may
+  serve the home's computers alone: ask `serving_phones?/1` of a phone.
   """
   @spec running?((GenServer.name() -> pid() | nil)) :: boolean()
   def running?(whereis \\ &GenServer.whereis/1) when is_function(whereis, 1),
     do: is_pid(whereis.(__MODULE__))
+
+  @doc """
+  Whether phones are served here: the phone channel is on (`Served.phones?/1`)
+  and the subtree runs. What a phone is sent, pushed or offered asks this,
+  never `running?/1`.
+  """
+  @spec serving_phones?((GenServer.name() -> pid() | nil)) :: boolean()
+  def serving_phones?(whereis \\ &GenServer.whereis/1) when is_function(whereis, 1),
+    do: Served.phones?() and running?(whereis)
 
   @doc "Reason the mobile surface refused to start for a trust store, if it did."
   @spec refusal(atom()) :: {:error, term()} | :none
@@ -347,6 +386,7 @@ defmodule FermixChannels.Mobile.Supervisor do
            registry: names.desktop_peers,
            peer_supervisor: names.desktop_peer_supervisor},
           {Discovery, name: names.discovery, bind: listener_bind(opts)},
+          # The phone's own carriers, started only while phones are served.
           {Listener, listener_opts(opts, root, names)},
           {MdnsAdvertiser, mdns_opts(opts, root, names)},
           # Last, so its restart, and its live switch, touch nothing else.
@@ -479,16 +519,20 @@ defmodule FermixChannels.Mobile.Supervisor do
     [
       root: root,
       name: names.listener,
+      switch: switch(opts, :phones),
       bind: listener_bind(opts),
       port: Keyword.get(explicit, :port, Keyword.get(config, :port, 4_031)),
       start_listener?: Keyword.get(opts, :start_listener?, true),
-      router_opts: session_opts(config, names, Keyword.fetch!(opts, :push_services))
+      router_opts: session_opts(opts, config, names)
     ]
   end
 
   # What every carrier's sessions are started with: the WebSocket's through the
-  # router, the bridge's directly.
-  defp session_opts(config, names, push_services) do
+  # router, the bridge's directly. Each is told whether the rail serves phones
+  # (`Served.remote_phones?/1`), which a session reads when it needs it: a rail
+  # that runs for a computer admits no phone the switches keep out, and no
+  # phone is told of a route it would be refused on.
+  defp session_opts(opts, config, names) do
     [
       device_store: names.device_store,
       device_registry: names.device_registry,
@@ -503,19 +547,26 @@ defmodule FermixChannels.Mobile.Supervisor do
       call_supervisor: names.call_supervisor,
       max_media_bytes: Keyword.get(config, :max_media_bytes, @default_max_media_bytes),
       push_environment: config |> Keyword.get(:push, []) |> Keyword.get(:environment),
-      push_services: push_services
-    ]
+      push_services: Keyword.fetch!(opts, :push_services)
+    ] ++ rail_serves_phones(opts)
+  end
+
+  defp rail_serves_phones(opts) do
+    case switch(opts, :remote_phones) do
+      nil -> []
+      serves when is_function(serves, 0) -> [rail_serves_phones: serves]
+    end
   end
 
   defp iroh_opts(opts, root, names) do
     config = Keyword.get(opts, :config, [])
-    session = session_opts(config, names, Keyword.fetch!(opts, :push_services))
+    session = session_opts(opts, config, names)
     max_media_bytes = Keyword.fetch!(session, :max_media_bytes)
 
     [
       root: root,
       names: names,
-      switch: Keyword.get(opts, :iroh_switch, &Iroh.switch_on?/0),
+      switch: rail_switch(opts),
       helper_opts: Keyword.get(opts, :iroh_helper_opts, []),
       # The listener gives its sessions the identity's home the same way.
       session_opts:
@@ -539,6 +590,7 @@ defmodule FermixChannels.Mobile.Supervisor do
 
     [
       name: names.mdns_advertiser,
+      switch: switch(opts, :phones),
       enabled: announces?(Keyword.get(config, :advertise_mdns, false), root),
       port: Keyword.get(config, :port, 4_031)
     ]

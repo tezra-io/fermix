@@ -19,7 +19,7 @@ defmodule FermixChannels.Companion.AppInboxTest do
   alias FermixChannels.Gateway.Commands.Sandbox.Confirmations
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.OwnerInboxApproval
-  alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
+  alias FermixChannels.Test.PhonesServed
   alias FermixCore.Delivery.OwnerInbox
   alias FermixCore.Jobs.HealCard
   alias FermixCore.Jobs.Registry, as: JobsRegistry
@@ -66,11 +66,8 @@ defmodule FermixChannels.Companion.AppInboxTest do
       :ok
     end)
 
-    # The phones' subtree runs: its supervisor's name is registered.
-    start_supervised!(%{
-      id: :phone_subtree,
-      start: {Agent, :start_link, [fn -> :phone_subtree end, [name: MobileSupervisor]]}
-    })
+    # Phones are served: their channel is on and the subtree's name is registered.
+    :ok = PhonesServed.start!(:phone_subtree)
 
     %{repo: repo, now: now, durable: durable, store: store}
   end

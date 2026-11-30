@@ -12,7 +12,7 @@ defmodule FermixChannels.Channels.SendToChannelTest do
 
   alias FermixChannels.Channels.Companion
   alias FermixChannels.Channels.Mobile
-  alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
+  alias FermixChannels.Test.PhonesServed
   alias FermixCore.Companion.Timeline
   alias FermixCore.Memory.Repo
   alias FermixCore.Tools.SendToChannel
@@ -73,10 +73,7 @@ defmodule FermixChannels.Channels.SendToChannelTest do
   end
 
   test "a send to the phones is that row and its push, once" do
-    start_supervised!(%{
-      id: :phone_subtree,
-      start: {Agent, :start_link, [fn -> :phone_subtree end, [name: MobileSupervisor]]}
-    })
+    :ok = PhonesServed.start!(:phone_subtree)
 
     first = SendToChannel.execute(args("mobile"), context())
     assert SendToChannel.execute(args("mobile"), context()) == first

@@ -331,9 +331,11 @@ defmodule FermixChannels.Channels.Companion do
   end
 
   # A card in the owner's inbox reaches the paired phones that are away while
-  # their channel runs, as a delivered row does (`push_delivered/4`).
+  # phones are served, as a delivered row does (`push_delivered/4`).
   defp push_approval(profile_id, ttl_s) do
-    if MobileSupervisor.running?(), do: Mobile.push_approval(profile_id, ttl_s), else: :ok
+    if MobileSupervisor.serving_phones?(),
+      do: Mobile.push_approval(profile_id, ttl_s),
+      else: :ok
   end
 
   @doc """
@@ -459,13 +461,13 @@ defmodule FermixChannels.Channels.Companion do
 
   # The phone and the Mac draw one timeline (M56 D9), so a delivery written
   # here reaches the phones as one through the phone's own channel does: its
-  # row is pushed while the phone tree runs, and the phone's rule decides from
+  # row is pushed while phones are served, and the phone's rule decides from
   # there (no push to a connected device, nor for a row already read), so an
   # owner watching the Mac is not pinged. A reply to a request (a slash
   # command's answer) is its client's, and a row the store deduplicated was
   # pushed when it was written: neither is pushed.
   defp push_delivered(:created, profile, row, opts) do
-    if is_nil(Keyword.get(opts, :in_reply_to)) and MobileSupervisor.running?(),
+    if is_nil(Keyword.get(opts, :in_reply_to)) and MobileSupervisor.serving_phones?(),
       do: Mobile.schedule_push(profile, row.server_seq),
       else: :ok
   end

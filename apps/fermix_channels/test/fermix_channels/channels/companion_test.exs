@@ -12,6 +12,7 @@ defmodule FermixChannels.Channels.CompanionTest do
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.Source
   alias FermixChannels.Mobile.MediaStore
+  alias FermixChannels.Test.PhonesServed
   alias FermixCore.Delivery.ChannelSend
 
   @config_exs Path.expand("../../../../../config/config.exs", __DIR__)
@@ -943,14 +944,8 @@ defmodule FermixChannels.Channels.CompanionTest do
     })
   end
 
-  # The phone tree runs while its supervisor's name is registered.
-  defp start_phone_tree do
-    start_supervised!(%{
-      id: :phone_tree,
-      start:
-        {Agent, :start_link, [fn -> :phone_tree end, [name: FermixChannels.Mobile.Supervisor]]}
-    })
-  end
+  # Phones are served: their channel is on and the subtree's name is registered.
+  defp start_phone_tree, do: PhonesServed.start!(:phone_tree)
 
   defp attach_message_telemetry do
     handler_id = "companion-message-telemetry-#{System.unique_integer([:positive])}"

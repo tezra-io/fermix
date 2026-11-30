@@ -51,13 +51,16 @@ defmodule FermixCore.Management.Settings.Mobile do
         # What the switch does, not whether it works today: the phone channel's
         # status says that (`remote`). One line, so the Phone sheet fits its
         # window; `info` says what off does, because Listen on and the
-        # announcement do not confine this route.
+        # announcement do not confine this route. Off is a phone's alone: it
+        # names the network this Fermix is on, never a home network, since a
+        # server has none, and says the home's computers keep their link,
+        # which runs on the same rail whatever this switch says.
         footer: "Uses Fermix's relays, which never see your messages.",
         info:
-          "Lets your phone reach this Fermix from any network through Fermix's relays, " <>
-            "besides your home network and Tailscale. The relays pass on encrypted traffic " <>
-            "and never see your messages. Off keeps your phone to your home network and " <>
-            "Tailscale.",
+          "Lets your phone reach this Fermix from any network through Fermix's relays. " <>
+            "The relays pass on encrypted traffic and never see your messages. Off keeps " <>
+            "your phone to the same network as this Fermix, or Tailscale. Computers " <>
+            "linked to this Fermix stay connected either way.",
         value: Source.boolean(block, :iroh, true),
         restart: reach_restart
       ),

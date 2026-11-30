@@ -1386,7 +1386,10 @@ Notes that the shapes alone do not carry:
   `missing` and the rest of the channel runs. A connect is given up after ten
   seconds, and the status answers while one runs.
 - **Remote reach lets a paired phone reach this daemon from any network**,
-  through Fermix's relays (M62). `remote.state` is `off` (its switch is off,
+  through Fermix's relays (M62). `remote` is the phone's reach alone: the
+  home's computers reach the daemon by the same rail whatever the phone
+  channel's switches say, so the rail may be running, for them, while
+  `remote.state` reads `off`. `remote.state` is `off` (its switch is off,
   or the channel is not running), `dormant` (no phone has been paired yet;
   relay contact starts with the first pairing window), `helper_missing` (this
   build carries no `fermix-iroh`; the daemon log names the path),
@@ -1465,10 +1468,16 @@ Notes that the shapes alone do not carry:
   port, the address it listens on and the local-network announcement, which
   are read when the channel starts, are boot-bound and are `advanced`. Neither
   the address nor the announcement reaches remote reach: only its own switch
-  keeps a phone to the home network and Tailscale. Remote reach is
+  keeps a phone to the daemon's own network and Tailscale. Remote reach is
   switched within a running channel: with the channel off it is read when the
   channel starts, and a write says in `side_effects` when the rail did not
-  follow it. It is a section of its own rather than a
+  follow it. **Both switches are a phone's alone.** The home's computers, a
+  server it is moving to and an open enrollment code are served by the same
+  rail, which runs for them whatever either switch says: turning the channel
+  or its reach off ends no computer's session, stops serving phones there (a
+  phone's session on the rail ends), and `home.act` opens a code with both
+  off. With no computer to serve, off stops the rail and its relay contact,
+  as it always did. It is a section of its own rather than a
   channels-inventory entry, because the phone channel has no credential.
   `setup.state.get` carries a `mobile` channel row after the inventory
   channels, always `configured`, with mode `listener` while it is enabled.

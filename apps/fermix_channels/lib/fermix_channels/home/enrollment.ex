@@ -82,6 +82,17 @@ defmodule FermixChannels.Home.Enrollment do
   new session, which it shows; those are the ones the owner types, so an
   approval is always of a session that is up.
 
+  **The window and the device transport.** A computer reaches this primary
+  only through the rail, so a window that can still admit one is among what
+  the transport serves (`FermixChannels.Mobile.Served`), whatever the phone
+  channel's switches say: a home with no phone, or with its phone's reach
+  from anywhere off, opens a code all the same. The window says whether it
+  admits (`admitting?/1`: open, taken by a server that has not finished
+  enrolling, or holding a computer that waits for the owner) wherever it
+  tells the Always On watch of a change, and has the transport aligned to
+  it. Opening a code says so first and waits for that alignment, since the
+  code names the rail's endpoint; every other change does not wait.
+
   A code needs the rail ready: one asleep (no phone paired yet) or starting
   is woken and waited for, up to 10 s (`Iroh.Helper.await_ready/2`), so the
   first code after a start is no refusal; a rail still starting then is
@@ -94,8 +105,10 @@ defmodule FermixChannels.Home.Enrollment do
   stand-in for the expiry),
   `:host_name`, `:identity` (a 1-arity loader answering the gateway's public
   key for a home), `:status_changed` (a 0-arity call in place of telling the
-  Always On watch), `:hints` (0-arity, this endpoint's direct address hints,
-  as `Iroh.Helper.hints/1`).
+  Always On watch), `:serve` and `:served_changed` (0-arity, in place of the
+  transport's alignment that is waited for and the one that is not,
+  `Mobile.Served.align/1` and `changed/1`), `:hints` (0-arity, this
+  endpoint's direct address hints, as `Iroh.Helper.hints/1`).
   """
 
   use GenServer
@@ -106,6 +119,7 @@ defmodule FermixChannels.Home.Enrollment do
   alias FermixChannels.Mobile.Identity
   alias FermixChannels.Mobile.Iroh.Helper
   alias FermixChannels.Mobile.Iroh.Relays
+  alias FermixChannels.Mobile.Served
   alias FermixCore.Home.Candidates
   alias FermixCore.Home.ComputerName
   alias FermixCore.Home.DesktopLink
@@ -281,6 +295,18 @@ defmodule FermixChannels.Home.Enrollment do
   @spec path(Path.t()) :: Path.t()
   def path(home) when is_binary(home), do: Path.join([home, "mobile", @file_name])
 
+  @doc """
+  Whether the window of the home at `home` can still admit a computer, as its
+  process last said; false where none has run. Read by the device transport's
+  starts (`FermixChannels.Mobile.Served.computers?/1`), which must never wait
+  on this process: it may be waiting on them.
+  """
+  @spec admitting?(Path.t()) :: boolean()
+  def admitting?(home) when is_binary(home) and home != "",
+    do: :persistent_term.get(admitting_key(home), false)
+
+  defp admitting_key(home), do: {__MODULE__, :admitting, home}
+
   @impl true
   def init(opts) do
     home = Keyword.get_lazy(opts, :home, &ConfigStore.fermix_home/0)
@@ -296,21 +322,23 @@ defmodule FermixChannels.Home.Enrollment do
       identity: Keyword.get(opts, :identity, &gateway_public_key/1),
       status_changed:
         Keyword.get(opts, :status_changed, fn -> StatusWatch.changed(:enrollment) end),
+      serve: Keyword.get(opts, :serve, &Served.align/0),
+      served_changed: Keyword.get(opts, :served_changed, &Served.changed/0),
       window: load(home)
     }
 
     helper = state.helper
     state = Map.put(state, :hints, Keyword.get(opts, :hints, fn -> Helper.hints(helper) end))
+    state = expire_or_arm(state)
+    :ok = serve_to(state, state.window)
 
-    {:ok, expire_or_arm(state)}
+    {:ok, state}
   end
 
   @impl true
   def handle_call({:open, returning, purpose}, _from, state) do
-    with :ok <- none_other_open(state, purpose),
-         {:ok, facts} <- code_facts(state) do
-      open_window(returning, purpose, facts, cancel_joiner(state))
-    else
+    case none_other_open(state, purpose) do
+      :ok -> open_served(returning, purpose, state)
       {:error, sentence} -> {:reply, {:error, {:unavailable, sentence}}, state}
     end
   end
@@ -333,7 +361,7 @@ defmodule FermixChannels.Home.Enrollment do
     case Candidates.remove(state.home, candidate_id, state.clock.()) do
       :ok ->
         Logger.info("enrollment: candidate #{candidate_id} forgotten")
-        :ok = state.status_changed.()
+        :ok = told(state, state.window)
         {:reply, :ok, state}
 
       {:error, reason} ->
@@ -416,7 +444,7 @@ defmodule FermixChannels.Home.Enrollment do
   def handle_info({:expire, expires_at}, %{window: %{expires_at: expires_at}} = state) do
     {_reply, state} = deny_or_none("timeout", state)
     state = expire_or_arm(state)
-    :ok = state.status_changed.()
+    :ok = told(state, state.window)
     {:noreply, state}
   end
 
@@ -428,8 +456,9 @@ defmodule FermixChannels.Home.Enrollment do
         %{window: %{joiner: %{monitor: ref} = joiner} = window} = state
       ) do
     Logger.info("enrollment: #{joiner.name}'s session ended while it waited; it may dial again")
-    :ok = state.status_changed.()
-    {:noreply, %{state | window: %{window | joiner: nil}}}
+    window = %{window | joiner: nil}
+    :ok = told(state, window)
+    {:noreply, %{state | window: window}}
   end
 
   def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
@@ -457,6 +486,69 @@ defmodule FermixChannels.Home.Enrollment do
   defp redact(status, _key), do: status
 
   # -- opening ----------------------------------------------------------------
+
+  # The transport serves the computer a code is for before the code names
+  # the rail's endpoint, so it is said to admit and aligned first, and waited
+  # for. A code that could not be made leaves the window as it stood, and the
+  # transport is aligned to that.
+  defp open_served(returning, purpose, state) do
+    :ok = serve(state)
+
+    case open_with_facts(returning, purpose, state) do
+      {:reply, {:ok, _code}, _state} = opened ->
+        opened
+
+      {:reply, {:error, _refusal}, state} = refused ->
+        :ok = serve_to(state, state.window)
+        refused
+    end
+  end
+
+  defp open_with_facts(returning, purpose, state) do
+    case code_facts(state) do
+      {:ok, facts} -> open_window(returning, purpose, facts, cancel_joiner(state))
+      {:error, sentence} -> {:reply, {:error, {:unavailable, sentence}}, state}
+    end
+  end
+
+  # What it could not do, `endpoint/2` names in an owner's words: a transport
+  # that is not running leaves the rail off.
+  defp serve(state) do
+    :ok = :persistent_term.put(admitting_key(state.home), true)
+
+    case state.serve.() do
+      {:ok, _alignment} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("enrollment: the device transport was not aligned: #{inspect(reason)}")
+    end
+  end
+
+  # Every change the window keeps is said twice: to the Always On watch, which
+  # draws it, and to the device transport, which serves the computer the
+  # window admits.
+  defp told(state, window) do
+    :ok = serve_to(state, window)
+    :ok = state.status_changed.()
+  end
+
+  # Says whether `window` admits (`admitting?/1`), then has the transport
+  # aligned to it without waiting: the transport may be ending a session that
+  # waits on this process.
+  defp serve_to(state, window) do
+    :ok = :persistent_term.put(admitting_key(state.home), admits?(window, state.clock.()))
+    :ok = state.served_changed.()
+  end
+
+  # Open, taken by a server that has not finished enrolling, or holding a
+  # computer that waits for the owner. A window that recorded its candidate
+  # or its computer admits no other, and those are then the transport's to
+  # serve by their own records (`Mobile.Served.computers?/1`); neither does
+  # one that ended.
+  defp admits?(nil, _now), do: false
+  defp admits?(%{candidate_id: id}, _now) when is_binary(id), do: false
+  defp admits?(window, now), do: window_state(window, now) in [:open, :used, :awaiting_approval]
 
   defp open_window(returning, purpose, facts, state) do
     now = state.clock.()
@@ -567,8 +659,9 @@ defmodule FermixChannels.Home.Enrollment do
     }
 
     Logger.info("enrollment: a computer named #{joiner.name} waits for the owner")
-    :ok = state.status_changed.()
-    {:reply, {:ok, :awaiting_approval}, %{state | window: %{window | joiner: joiner}}}
+    window = %{window | joiner: joiner}
+    :ok = told(state, window)
+    {:reply, {:ok, :awaiting_approval}, %{state | window: window}}
   end
 
   defp approve_joiner(
@@ -744,10 +837,11 @@ defmodule FermixChannels.Home.Enrollment do
 
         {:error, @rail_slow_sentence}
 
+      # The transport was aligned to this code first (`open_served/3`), so a
+      # rail that is still off could not start: setup is not finished, or the
+      # transport refused its own state, which Doctor names.
       %{state: :off} ->
-        {:error,
-         "Remote reach is off. Turn on Fermix for phones and Reach from anywhere, then open " <>
-           "the enrollment code again."}
+        {:error, "Remote reach is not running, so Fermix opened no code; Doctor says why."}
 
       %{state: :helper_missing} ->
         {:error, "This build has no remote-reach helper, so a server cannot enroll with it."}
@@ -850,7 +944,7 @@ defmodule FermixChannels.Home.Enrollment do
         Logger.error("enrollment: the window could not be kept: #{inspect(reason)}")
     end
 
-    :ok = state.status_changed.()
+    :ok = told(state, window)
     %{state | window: window}
   end
 
@@ -860,7 +954,7 @@ defmodule FermixChannels.Home.Enrollment do
   defp keep(state, window, reply) do
     case write(state.home, window, state.clock.()) do
       :ok ->
-        :ok = state.status_changed.()
+        :ok = told(state, window)
         {:reply, reply, %{state | window: window}}
 
       {:error, reason} ->

@@ -5,16 +5,25 @@ defmodule FermixChannels.Mobile.MdnsAdvertiser do
   `mdns_lite` is a `runtime: false` dependency, so a disabled mobile channel
   starts no UDP listener. This process starts it only when advertising is
   enabled and removes its one service when the mobile tree stops.
+
+  A phone's alone, as the listener it announces is: `start_link/1` starts
+  nothing while its `:switch` reads off (`Mobile.Served.starts?/1`).
   """
 
   use GenServer
 
   require Logger
 
+  alias FermixChannels.Mobile.Served
+
   @service_id :fermix_mobile
 
-  @spec start_link(keyword()) :: GenServer.on_start()
+  @spec start_link(keyword()) :: GenServer.on_start() | :ignore
   def start_link(opts \\ []) when is_list(opts) do
+    if Served.starts?(opts), do: start(opts), else: :ignore
+  end
+
+  defp start(opts) do
     case Keyword.get(opts, :name, __MODULE__) do
       nil -> GenServer.start_link(__MODULE__, opts)
       name -> GenServer.start_link(__MODULE__, opts, name: name)
