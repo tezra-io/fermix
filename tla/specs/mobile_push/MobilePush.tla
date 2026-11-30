@@ -64,7 +64,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex @ 13abf27561c3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay_leg.ex#deliver,send_all @ 3d54acd4a290
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send,deliver,classify,classify_answer,settle,next_step,@max_attempts,@budget_ms,@retried_words @ dc7ab6d9d630
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,launch_push,default_push_launcher,notify_timeline_row,push_notify,maybe_schedule_proactive_push,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,schedule_request_push,broadcast,emit,emit_after_commit @ 9ecc1e30c9e2
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,launch_push,default_push_launcher,notify_timeline_row,push_notify,maybe_schedule_proactive_push,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,schedule_request_push,broadcast,emit,emit_after_commit @ ac012ba033cf
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/event_router.ex#after_settle,end_phone_turn,schedule_settled_push @ d42cb71bf67e
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ d5049d7572d2
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/session.ex#dispatch_event,terminate,idle_timeout_ms,@idle_grace_ms @ a405afbe3b6d
@@ -103,7 +103,7 @@ CONSTANTS
     RetriesTransient,     \* D21: a transient dispatcher error is retried.
                           \* FALSE is today's code for an iPhone: one APNs
                           \* attempt, its failure logged (notify_timeline_row,
-                          \* channels/mobile.ex:602-609). A phone sent through
+                          \* channels/mobile.ex:639-646). A phone sent through
                           \* the relay retries inside its one send (AfterFailure)
     AttemptCap,           \* D21: at most three attempts per device
     BootCheck,            \* D21: the boot step that reads push_attempted_seq.
@@ -209,7 +209,7 @@ AckTarget(d) ==
 (* The writer and the push task (Channels.Mobile, Mobile.Push) *)
 
 \* deliver_persisted_text / deliver_persisted_media for a row nobody asked
-\* for (channels/mobile.ex:490-515), and for a request's reply its
+\* for (channels/mobile.ex:526-565), and for a request's reply its
 \* settlement: build_turn_result when it became a turn (:190-196,
 \* :864-874), Mobile.EventRouter.after_settle -> schedule_settled_push when
 \* it did not (event_router.ex:191-217), after the turn_done that ends the
