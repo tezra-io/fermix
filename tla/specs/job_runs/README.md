@@ -62,7 +62,7 @@ what is left out and every step folded into another.
   may still land (see late writes).
 - `SchedulerTimeouts`: how many of the Scheduler's Repo calls may time out.
   Every call its process makes passes `Repo.periodic_opts` (`on_timeout:
-  :error`, `repo.ex:1252-1254`, `scheduler.ex:200-203`), so a call the Repo
+  :error`, `repo.ex:1252-1254`, `scheduler.ex:218-221`), so a call the Repo
   does not answer within 5 s returns `{:error, :repo_timeout}`
   (`repo.ex:4455-4463`). The Scheduler takes that call site's error branch and
   keeps its monitors and timers; it does not restart, so no init
@@ -90,10 +90,10 @@ what is left out and every step folded into another.
   ends in `{:tool_start_unrecorded, _}`, a failure no retry takes. `FALSE`:
   the store always records it. Checks 61, 62, 63 and 72 set it `TRUE`.
 - `DueCanGoStale`: a due scan may find the job's due time older than the
-  freshness window (`stale?`, `scheduler.ex:723-736`: the daemon was down
+  freshness window (`stale?`, `scheduler.ex:742-755`: the daemon was down
   across it). The Scheduler then skips the run: it moves `next_run_at` to
   the next future occurrence and claims nothing that tick (`skip_stale_job`,
-  `:738-750`). The scan's read and the skip's write are two steps (`Scan`,
+  `:766-778`). The scan's read and the skip's write are two steps (`Scan`,
   `StaleSkip`). `FALSE` (checks 01 to 76): every due time is fresh.
 
 **Configuration** (set per check):
@@ -238,31 +238,31 @@ checks listed under it):
   key `job:<run id>` (`runner.ex:1696`). The mobile channel keeps one row per
   key (`mobile_sql.ex:44-46`), so a retry there would not show twice. Check 04.
 - `ReconcilesRuns`: at init and every 60 s the Scheduler reaps unsettled runs
-  with no live runner and adopts live ones (`scheduler.ex:266`, `:302-315`,
-  `:548-626`).
+  with no live runner and adopts live ones (`scheduler.ex:284`, `:320-334`,
+  `:567-645`).
   Checks 07, 28, 33 and 60.
 - `CrashFailsPendingDelivery`: the crash path marks a dead runner's pending
-  delivery failed, whatever the run's status (`scheduler.ex:1135-1137`,
-  `:1171-1184`). Check 09.
+  delivery failed, whatever the run's status (`scheduler.ex:1163-1165`,
+  `:1199-1212`). Check 09.
 - `DeliveryWatchdog`: the runner stops waiting for a send after
   `delivery_timeout_ms` (`channel_send.ex:219-241`). Check 05.
 - `AtomicSettle`: a run's final row and its job's release are one
   transaction, `Repo.settle_job_run` (`repo.ex:2563-2566`, `:7015-7031`, `:7091-7138`), used by
-  the runner (`runner.ex:365`, `:519`) and the reaper (`scheduler.ex:1112-1133`).
+  the runner (`runner.ex:365`, `:519`) and the reaper (`scheduler.ex:1140-1161`).
   The release is a column-targeted `UPDATE` that turns `running` back into
   `scheduled` and keeps any other state. Switched off, the spec runs the code
   before the fix: the run row alone, then a read and a whole-row upsert of the
   job row, in the runner and in the reaper. Checks 12, 22, 23, 24 and 70.
 - `ReconcilesPending`: the reconcile pass reads every unsettled run, the
   queued/running rows and then the rows whose delivery is still pending
-  (`unsettled_job_runs`, `repo.ex:2602-2655`; `scheduler.ex:560`). Switched
+  (`unsettled_job_runs`, `repo.ex:2602-2655`; `scheduler.ex:579`). Switched
   off, it reads queued/running rows only. Checks 14, 15, 35.
 - `RefusalBacksOff`: a due claim refused as `:already_running` returns
   `{:busy, state}`, so the re-arm floors at the 5 s backoff
-  (`scheduler.ex:827-830`, `:1420-1433`). Switched off, the refusal counts as a
+  (`scheduler.ex:855-858`, `:1609-1622`). Switched off, the refusal counts as a
   clean drain and a past-due job re-arms at 0 ms. Check 19.
 - `OwnerWritesColumns`: pause, resume and `update_job` write only the columns
-  they own, in place (`registry.ex:333-376`;
+  they own, in place (`registry.ex:344-387`;
   `Repo.update_scheduled_job_fields`, `repo.ex:2506-2509`, `:7286-7293`, the owner
   field list `:8096-8134`). Switched off, pause and `update_job` upsert the
   whole row they read. Check 27.
@@ -286,7 +286,7 @@ checks listed under it):
   report the user saw on a run row that says nothing was sent. Check 45.
 - `RearmsOnDown`: every runner's DOWN, a normal exit or a crash, re-arms the
   due timer for the earliest wakeup, a retry's included (`handle_info({:DOWN,
-  ...})`, `scheduler.ex:339-367`). Switched off, the code before M106: a
+  ...})`, `scheduler.ex:358-386`). Switched off, the code before M106: a
   normal DOWN only drops the monitor and a crash's callback ends after its
   reap. Check 67.
 - `StampsToolStart`: a run's first tool start is on its row before the tool
@@ -314,7 +314,7 @@ checks listed under it):
   the version compare alone: the first S4 code. Check 76.
 - `StaleSkipGuarded`: the stale skip's write is one guarded `UPDATE` of
   `next_run_at` with no read before it (`advance_stale_job`,
-  `scheduler.ex:760-782`; `Repo.advance_stale_scheduled_job/4`,
+  `scheduler.ex:788-810`; `Repo.advance_stale_scheduled_job/4`,
   `repo.ex:2786-2794`, `:9330-9341`), made only while the job is still
   enabled, `scheduled` and due at the instant the scan read. Switched off,
   the code before JOB-13's fix: `Repo.get_scheduled_job`, then
@@ -2523,6 +2523,64 @@ never parks a call for the owner. No modelled step changed and no
 `registry.ex` citation moved. The access gate's citations above Findings
 moved with the code.
 
+## Re-read for Auto Heal's recovered rerun and counted ends (HEAL-1, HEAL-3, 2026-11-29)
+
+The fixes of `job_heal`'s HEAL-1 and HEAL-3 staled the `scheduler.ex`,
+`heal_run.ex` and `registry.ex` pins, all whole. Each change was read for
+what this spec models:
+- **The Scheduler asks for a concluded rerun nobody recorded (HEAL-1).** On
+  a heal run's DOWN and on every reconcile tick, just after
+  `start_heal_run/2`, which adopts the live heal runs,
+  `recover_rerun_asks/2` reads the heals watching on their first conclusion,
+  decided rerun, stamped and with no outcome (`job_heals` only), leaves
+  alone any a tracked heal run holds, and for each other reads the job's
+  latest run. A run created at or after the stamp is recorded as the
+  rerun's, with no ask. A stamp further back than the run freshness window
+  is recorded unanswered, with no claim (`too_late?/3`, the one test
+  `stale?/3` and `stale_retry?/3` now read too, so the stale skip and the
+  stale retry's drop behave as before). With no free run slot
+  (`at_capacity?/1`), or with a cue check the store could not answer
+  (`Registry.run_now_refused?/1`, a new pure function), the heal is left
+  for the next pass. Otherwise `ask_rerun/3` runs the cue rule
+  (`Registry.check_run_now/2`, a read) and `manual_run/3`, the very claim
+  `ManualRun` models (`claim_job_now`, its race-stop, the retry deleted in
+  its transaction), from inside that callback instead of a `run_now` call
+  of its own. Nothing else of the Scheduler can step between the read and
+  the claim, as inside every callback here, so it is one more run now,
+  which this spec already takes every heal run's ask to be, and each bound
+  only leaves fewer of them. What came of it is written on `job_heals`
+  only. The comments on the heal run's DOWN and on `ManualRun` now say so.
+- **An end before the send counts as an attempt (HEAL-3).** In the heal
+  run, `prepare/1` and `prepare_send/2` take over `handle_continue/2`'s and
+  `deliver/3`'s `with`s, and an end before the send from an error a step
+  returns, other than a lost lease, a concluded card or a removed job, goes
+  through `attempt_failed/3`, a failed send's path: a write on `job_heals`
+  under the lease. A heal run that ends abnormally (a raise, an exit, a
+  kill) is counted by the Scheduler at its DOWN, before its claim and its
+  recovery (`count_heal_run_end/4` -> `HealRun.count_ended_run/3`): the
+  same write, under the lease that run held, which the Scheduler has from
+  its claim or, for a run it adopted, reads from the heal's row
+  (`adopted_heal/2`). `job_heals` only, and no job or run row either way.
+  A heal run's move on the job (`move/4`, `Registry.heal_write/5`,
+  `HealRead` and `HealWrite`) and its rerun's path are unchanged;
+  `settle_rerun/3` only gathers the record, log and trace the heal run
+  already made.
+- **JOB-10 records the same.** A heal run whose call exits `:noproc` still
+  records `refused`, and the heal waits on the owner: that heal has an
+  outcome, so the recovery never reads it. The recovery reads only a heal
+  whose outcome was never written (a heal run that ended between its
+  concluding write and that record, or whose record failed), so JOB-10's
+  fix, its residuals and its tests are as they were, and its write-up needs
+  nothing added.
+
+No step, variable or check changed but those two comments. Citations: the
+spec's `scheduler.ex`, `registry.ex` and `heal_run.ex` ones, the
+`heal_decision.ex` ones in `HealRead`'s comment, and the `scheduler.ex` and
+`registry.ex` ones in this README's top sections and assumptions, were
+moved to where the cited code now is. As the earlier citation notes say,
+the dated re-reads and the findings cite the code as it was then, and were
+left as they were.
+
 ## Assumptions
 
 - Every Repo call completes, or its caller dies, or, for the Scheduler, it
@@ -2575,7 +2633,7 @@ moved with the code.
   children started before the `RunnerSupervisor`, so a crash of either is the
   daemon crash above.
 - The run-row value `unset` stands for the `"none"` the claim writes before a
-  result exists (`scheduler.ex:972`). The final `"none"` of `delivery_mode
+  result exists (`scheduler.ex:1000`). The final `"none"` of `delivery_mode
   "none"` is modelled as `skipped`.
 - The due timer is modelled from the row as it is now. The code arms it at
   the end of a tick, on `:job_changed`, after run now and (since M106) at

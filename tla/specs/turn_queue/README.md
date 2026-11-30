@@ -233,7 +233,7 @@ watch was added to the model).
   so it persists no user message, and `commit/4` writes nothing for it
   (`:199-206`; the owner's commit is `commit_turn/4`). That conversation's
   history stays empty, a stop's or crash's marker finds no user message to
-  close (`conversation_store.ex:176`), and its Queue steps are the ones the
+  close (`conversation_store.ex:293`), and its Queue steps are the ones the
   spec models.
 
 ## Findings
@@ -282,7 +282,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
   - `stop_active_turn` kills the task and writes the stopped marker
     (`queue.ex:1101-1106`, `:1151-1164`).
   - The marker is written because the last stored message is still the
-    user's (`conversation_store.ex:176`).
+    user's (`conversation_store.ex:293`).
 - **Impact:** the user saw a full answer, but history says "stopped before I
   finished it". The next turn's model does not know it already answered.
 - **Why accepted:** a stop wins until the turn claims its outcome. That is
@@ -673,3 +673,33 @@ changed. The line reference into `turn_runner.ex` (`persist_user_message`,
 which had drifted before this change) points at the function again, and
 the one into `conversation_store.ex` (`:176`, `append_stopped_marker`)
 still points at the code.
+
+## Re-read for the conversation store's fixes (STORE-6, STORE-7, STORE-9, 2026-11-29)
+
+The fixes for `conversation_store`'s STORE-6, STORE-7 and STORE-9 staled the
+`conversation_store.ex` pin, pinned whole.
+- A history version names the start of the store that gave it out, so a
+  snapshot from before a restart of the store is refused after it.
+- A replace's durable step carries the compaction's checkpoint, which
+  `Repo.replace_messages/4` writes in the replace's own transaction; the
+  compactor writes nothing. The store keeps the conversation's latest
+  checkpoint beside its history and version, a snapshot hands it to a
+  compaction as its prior, and a cold load reads the stored one for a
+  history that begins with a summary or that the read cut at its bound.
+- A cold load, still of the newest 1,000 chat rows, puts a compaction's
+  summary ahead of the turns, and resolves the Repo once.
+- A replace's thread scope, messages, options and checkpoint are checked in
+  the caller.
+
+None of it touches what this spec models of the store. A turn's messages
+are persisted once, in the same step and order; a conversation is loaded
+before any write to it; its writes land one at a time in call order; and
+`append_stopped_marker`'s guard reads the newest message, which a read of
+the newest rows always holds and a load's reordering never moves (a summary
+goes ahead of the turns, not after them). Compaction, clear, replace and
+versions are still not modelled here. No claim, start, stop, result or
+answer the spec models changed. QUEUE-3's note that a stop aborts the
+post-delivery compaction safely now holds for its checkpoint too: a
+compaction ended before its replace writes nothing. The one line reference
+into `conversation_store.ex` (`append_stopped_marker`) moved with the code,
+to `:293`.

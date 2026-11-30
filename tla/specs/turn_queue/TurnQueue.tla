@@ -61,7 +61,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/acp/session.ex#start_turn,clear_turn,turn_open?,put_queue_ref,queue_ref,queue @ ad21422f117f
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#ingest,do_deliver_to_agent @ a988106fa5ca
 \* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#run,run_message_loop,persist_user_message,commit,commit_turn @ 7b53d5a3feb1
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/conversation_store.ex @ f79d64a2dd23
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/conversation_store.ex @ 2d4162d6aa96
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -183,7 +183,7 @@ InHistory(e) == e \in Range(history)
 LastKind == IF history = <<>> THEN "none" ELSE history[Len(history)][1]
 
 \* ConversationStore handle_call({:append_stopped_marker, ...})
-\* (conversation_store.ex:176): appends only when the last message is the user's.
+\* (conversation_store.ex:293): appends only when the last message is the user's.
 AppendMarker(h) ==
     IF h /= <<>> /\ h[Len(h)][1] = "user"
     THEN Append(h, <<"marker", h[Len(h)][2]>>)
