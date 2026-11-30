@@ -60,6 +60,42 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   have changed nothing. It is now read as no change, and you are told what
   failed instead.
 
+- **A long conversation no longer stops answering after a restart on Claude
+  models.** When Fermix summarizes the older part of a long conversation it
+  could keep a short earlier message while summarizing a longer later one.
+  After a restart that message loaded ahead of the summary, Claude models
+  refused the conversation, and every message failed until `/new`. A summary
+  now covers everything before the messages it keeps, and a conversation
+  already saved this way recovers at the next start.
+
+- **Starting a fresh session while a summary is being made no longer carries
+  the old conversation into the new one.** A summary in progress when you
+  sent `/new` was saved after the conversation was cleared, and the new
+  session's next summary built on it. A summary is now saved only together
+  with the history it belongs to.
+
+- **A summary made across an engine restart no longer erases a message that
+  arrived in the meantime.** A summary that began before the restart could be
+  accepted after it and replace the conversation without what had arrived
+  since. It is now refused, and the next one starts from the conversation as
+  it is.
+
+- **Auto Heal asks for the rerun it told you about.** When Fermix told you it
+  had asked a failed job to run again but stopped before the request went
+  through, the job never ran and nothing more happened until its next
+  scheduled run. Fermix now makes that request once it is running again,
+  unless more than an hour has passed, in which case it leaves the job to
+  its next run.
+
+- **A failed job whose message cannot be sent is no longer retried without
+  end.** When Fermix could not get as far as sending the message about a
+  failed job, it tried again every five minutes for as long as the job kept
+  failing, looked into the failure again each time, and never told you.
+  Those attempts now count toward the same limit as a message that fails to
+  send: after 20 tries or one day the attempt ends, and one already a day
+  old ends at its first such failure. Between tries Fermix waits 30 seconds,
+  then longer each time.
+
 ## [0.21.0] - 2026-11-28
 
 ### Security
