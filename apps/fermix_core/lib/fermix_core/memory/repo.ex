@@ -887,6 +887,13 @@ defmodule FermixCore.Memory.Repo do
           optional(:kind) => String.t()
         }
 
+  # A compaction's checkpoint as data: its `checkpoint_summary` row and the
+  # resource revision `Resource.Registry.revision_attrs/5` made of it.
+  @type message_checkpoint :: %{
+          required(:message) => message_attrs(),
+          required(:revision) => map()
+        }
+
   @type mobile_profile_selector :: %{
           required(:agent_id) => String.t(),
           required(:owner_id) => String.t(),
@@ -1512,15 +1519,23 @@ defmodule FermixCore.Memory.Repo do
 
   @doc """
   Replaces the conversation's rows of the selector's `kind`, which a replace
-  requires, with `rows` in order, in one `BEGIN IMMEDIATE` transaction: any
-  failure rolls it back and leaves the stored rows exactly as they were. Rows
-  of other kinds, such as a compaction's `checkpoint_summary`, are kept.
+  requires, with `rows` in order, and writes the `checkpoint` that commits with
+  them (a compaction's `checkpoint_summary` row and its resource revision, or
+  `nil` for none), in one `BEGIN IMMEDIATE` transaction: any failure rolls it
+  back and leaves the stored rows, and the checkpoint's, exactly as they were.
+  Rows of other kinds, such as an earlier compaction's checkpoint, are kept.
   """
-  @spec replace_messages(message_selector(), [message_attrs()], keyword()) ::
-          :ok | {:error, term()}
-  def replace_messages(%{kind: kind} = selector, rows, opts \\ [])
-      when is_binary(kind) and is_list(rows) do
-    call({:replace_messages, selector, rows}, opts)
+  @spec replace_messages(
+          message_selector(),
+          [message_attrs()],
+          message_checkpoint() | nil,
+          keyword()
+        ) :: :ok | {:error, term()}
+  def replace_messages(%{kind: kind} = selector, rows, checkpoint, opts \\ [])
+      when is_binary(kind) and is_list(rows) and
+             (is_nil(checkpoint) or
+                (is_map_key(checkpoint, :message) and is_map_key(checkpoint, :revision))) do
+    call({:replace_messages, selector, rows, checkpoint}, opts)
   end
 
   # SQLite integers are signed 64-bit, and Exqlite raises on a wider bind
@@ -1530,6 +1545,47 @@ defmodule FermixCore.Memory.Repo do
 
   defguardp is_sqlite_seq(value)
             when is_integer(value) and value >= 0 and value <= @max_sqlite_integer
+
+  @doc """
+  Raises, in the calling process, for a checkpoint `replace_messages/4` could
+  not write: it runs the normalizing the write runs on the row and the
+  revision, encodes what the write encodes (the row's metadata, the
+  revision's provenance), and checks what it binds, so no checkpoint a caller
+  passes raises inside the Repo's process. Stamps, when given, are
+  `DateTime`s: a stamp the write stores as text is read back as one.
+  """
+  @spec check_message_checkpoint!(message_checkpoint()) :: :ok
+  def check_message_checkpoint!(%{message: message, revision: revision} = checkpoint)
+      when is_map(message) and is_map(revision) do
+    Enum.each([message, revision], &check_stamp!/1)
+    %{message: row, revision: commit} = normalize_message_checkpoint(checkpoint)
+    _metadata = encode_metadata(row.metadata)
+    _provenance = encode_metadata(commit.provenance)
+
+    unless is_sqlite_seq(commit.byte_size) do
+      raise ArgumentError, "a checkpoint revision's byte_size is past SQLite's integers"
+    end
+
+    :ok
+  end
+
+  defp check_stamp!(%{created_at: %DateTime{}}), do: :ok
+
+  defp check_stamp!(%{created_at: stamp}),
+    do:
+      raise(ArgumentError, "a checkpoint's created_at must be a DateTime, got: #{inspect(stamp)}")
+
+  defp check_stamp!(_attrs), do: :ok
+
+  @doc """
+  Raises, in the calling process, for a message row's metadata the Repo's
+  write could not store: it encodes it as the write does.
+  """
+  @spec check_message_metadata!(term()) :: :ok
+  def check_message_metadata!(metadata) do
+    _encoded = encode_metadata(metadata)
+    :ok
+  end
 
   @spec append_mobile_timeline(mobile_timeline_attrs(), keyword()) ::
           {:ok, mobile_timeline_row()} | {:error, term()}
@@ -4450,8 +4506,8 @@ defmodule FermixCore.Memory.Repo do
     {:reply, reply, state}
   end
 
-  def handle_call({:replace_messages, selector, rows}, _from, state) do
-    reply = with_connection(state, &replace_message_rows_tx(&1, selector, rows))
+  def handle_call({:replace_messages, selector, rows, checkpoint}, _from, state) do
+    reply = with_connection(state, &replace_message_rows_tx(&1, selector, rows, checkpoint))
     {:reply, reply, state}
   end
 
@@ -7437,29 +7493,51 @@ defmodule FermixCore.Memory.Repo do
   end
 
   # A conversation's rows of one kind rewritten in one BEGIN IMMEDIATE: the
-  # delete and every insert commit together or not at all, so a refused row or
-  # a VM that dies midway leaves the stored rows as they were. The rows are
-  # normalized before the transaction opens. A BEGIN that fails (`:busy`) never
-  # opened the transaction, so it returns as is; every failure inside it rolls
-  # the whole replace back.
-  defp replace_message_rows_tx(conn, selector, rows) do
+  # delete, every insert and the checkpoint commit together or not at all, so a
+  # refused row or a VM that dies midway leaves the stored rows as they were.
+  # The rows are normalized before the transaction opens. A BEGIN that fails
+  # (`:busy`) never opened the transaction, so it returns as is; every failure
+  # inside it rolls the whole replace back.
+  defp replace_message_rows_tx(conn, selector, rows, checkpoint) do
     message_selector =
       selector
       |> normalize_message_selector()
       |> Map.put(:kind, fetch_string!(selector, :kind))
 
     messages = Enum.map(rows, &normalize_message_attrs/1)
+    checkpoint = normalize_message_checkpoint(checkpoint)
 
     with :ok <- execute(conn, "BEGIN IMMEDIATE", []) do
       conn
-      |> replace_message_rows_in_tx(message_selector, messages)
+      |> replace_message_rows_in_tx(message_selector, messages, checkpoint)
       |> finish_message_replace(conn)
     end
   end
 
-  defp replace_message_rows_in_tx(conn, message_selector, messages) do
-    with :ok <- delete_message_rows_of_kind(conn, message_selector) do
-      insert_message_rows(conn, messages)
+  defp replace_message_rows_in_tx(conn, message_selector, messages, checkpoint) do
+    with :ok <- delete_message_rows_of_kind(conn, message_selector),
+         :ok <- insert_message_rows(conn, messages) do
+      insert_message_checkpoint(conn, checkpoint)
+    end
+  end
+
+  defp normalize_message_checkpoint(nil), do: nil
+
+  defp normalize_message_checkpoint(%{message: message, revision: revision}) do
+    %{
+      message: normalize_message_attrs(message),
+      revision: normalize_commit_revision_attrs(revision)
+    }
+  end
+
+  # The checkpoint's row and its revision, inside the replace's transaction. A
+  # revision whose content is already the current one records nothing new.
+  defp insert_message_checkpoint(_conn, nil), do: :ok
+
+  defp insert_message_checkpoint(conn, %{message: message, revision: revision}) do
+    with :ok <- execute_message_insert(conn, message),
+         {:ok, _revision} <- commit_resource_revision_in_tx(conn, revision) do
+      :ok
     end
   end
 

@@ -1897,7 +1897,15 @@ defmodule FermixCore.Agents.TurnRunner do
     # preflight and post-delivery compaction paths funnel through here.
     history = Taint.mask_for_chain(snapshot.messages, routes, history_gate_opts(state))
     before_tokens = Compactor.estimate_tokens(history)
-    attempt = compaction_attempt(history, adapter, config, conversation_key, state)
+
+    attempt =
+      compaction_attempt(
+        %{snapshot | messages: history},
+        adapter,
+        config,
+        conversation_key,
+        state
+      )
 
     {compaction_result, duration_us} =
       Telemetry.timed_us(fn ->
@@ -1907,11 +1915,11 @@ defmodule FermixCore.Agents.TurnRunner do
       end)
 
     case compaction_result do
-      {:ok, {%{messages: compacted, compacted?: true}, route_key}} ->
+      {:ok, {%{messages: compacted, compacted?: true, checkpoint: checkpoint}, route_key}} ->
         commit_compacted_history(
           conversation_key,
           state,
-          %{messages: compacted, version: snapshot.version},
+          %{messages: compacted, version: snapshot.version, checkpoint: checkpoint},
           route_key,
           {before_tokens, duration_us}
         )
@@ -1926,19 +1934,22 @@ defmodule FermixCore.Agents.TurnRunner do
     end
   end
 
-  defp compaction_attempt(history, adapter, config, conversation_key, state) do
+  # The snapshot's history and its latest checkpoint, the prior the summary
+  # is made on: a compaction reads nothing else.
+  defp compaction_attempt(snapshot, adapter, config, conversation_key, state) do
     fn {route_key, adapter_opts} ->
       # Route opts may carry a pre-bound :adapter (the same seam as
       # AgentLoop.bind_route); it is never re-resolved via for_route.
       {route_adapter, adapter_opts} = Keyword.pop(adapter_opts, :adapter)
 
       result =
-        Compactor.compact(history,
+        Compactor.compact(snapshot.messages,
           enabled: true,
           token_budget:
             trunc(0.5 * ModelCatalog.context_budget_for(route_key.provider, route_key.model)),
           route: {route_key, compaction_adapter_opts(adapter_opts, config)},
           adapter: adapter || route_adapter,
+          prior: snapshot.checkpoint,
           context: compaction_context(conversation_key, state)
         )
 
@@ -1966,15 +1977,16 @@ defmodule FermixCore.Agents.TurnRunner do
 
   # A compaction replaces exactly the history it read, as `/compact` does: a
   # message written meanwhile (outside the turn, M106 §5.8) makes its read
-  # stale, and a stale compaction is never committed. It is dropped and said,
-  # with no retry and no failure backoff; the next reply's check reads afresh
-  # and compacts again.
+  # stale, and a stale compaction is never committed, its checkpoint included.
+  # It is dropped and said, with no retry and no failure backoff; the next
+  # reply's check reads afresh and compacts again.
   defp commit_compacted_history(conversation_key, state, compacted, route_key, timing) do
     case ConversationStore.replace_history(conversation_key, compacted.messages,
            server: state.conversation_store,
            agent_id: state.memory_agent_id,
            owner_id: state.memory_owner_id,
-           expected_version: compacted.version
+           expected_version: compacted.version,
+           checkpoint: compacted.checkpoint
          ) do
       :ok ->
         compacted_history_committed(
@@ -2020,7 +2032,6 @@ defmodule FermixCore.Agents.TurnRunner do
   defp compaction_context(conversation_key, state) do
     %{
       conversation_key: conversation_key,
-      memory_repo: state.memory_repo,
       memory_agent_id: state.memory_agent_id,
       memory_owner_id: state.memory_owner_id
     }

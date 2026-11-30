@@ -5,6 +5,9 @@ defmodule FermixCore.Memory.ConversationStoreTest do
 
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
+  alias FermixCore.Memory.Scope
+  alias FermixCore.Resource.Registry
+  alias FermixTestSupport.ConversationDrain
 
   defmodule FlakyRepo do
     use GenServer
@@ -57,7 +60,7 @@ defmodule FermixCore.Memory.ConversationStoreTest do
     @impl true
     def handle_call(:enabled?, _from, state), do: {:reply, true, state}
 
-    def handle_call({:replace_messages, selector, rows}, _from, state) do
+    def handle_call({:replace_messages, selector, rows, _checkpoint}, _from, state) do
       send(state.test_pid, {:replace_started, self(), selector})
 
       receive do
@@ -259,6 +262,28 @@ defmodule FermixCore.Memory.ConversationStoreTest do
              "Conversation checkpoint summary:\nold one/two",
              "latest question"
            ]
+  end
+
+  # The conversation's checkpoint is the one the last accepted replace
+  # carried, none included: the one before it no longer leads the history.
+  test "a replace that carries no checkpoint leaves the conversation none", %{store: store} do
+    summary = %{role: "system", content: "Conversation checkpoint summary:\nThe 07:40 ferry."}
+
+    :ok =
+      ConversationStore.replace_history(@key, [summary],
+        server: store,
+        checkpoint: checkpoint_of(@key)
+      )
+
+    assert %{summary: "The owner takes the 07:40 ferry."} =
+             ConversationStore.get_history_snapshot(@key, server: store).checkpoint
+
+    :ok =
+      ConversationStore.replace_history(@key, [%{role: "user", content: "A new plan."}],
+        server: store
+      )
+
+    assert ConversationStore.get_history_snapshot(@key, server: store).checkpoint == nil
   end
 
   # --- get_history with limit ---
@@ -582,6 +607,101 @@ defmodule FermixCore.Memory.ConversationStoreTest do
       assert Enum.map(rows, & &1.content) == ["Conversation checkpoint summary:\nold", "new"]
     end
 
+    # The checkpoint is written in the Repo's own process, where a value it
+    # cannot write would raise and take the Repo down, and every child after
+    # it. It is checked in the caller's process instead, as the write reads it.
+    test "a checkpoint the Repo could not write raises in the caller, and nothing is taken",
+         %{repo: repo, store: store} do
+      repo_pid = Process.whereis(repo)
+      replacement = [%{role: "user", content: "the 07:40 ferry"}]
+
+      partial = %{
+        message: %{
+          kind: "checkpoint_summary",
+          channel: elem(@key, 0),
+          chat_id: elem(@key, 1),
+          thread_scope: elem(@key, 2)
+        },
+        revision: %{}
+      }
+
+      assert_raise KeyError, fn ->
+        ConversationStore.replace_history(@key, replacement, server: store, checkpoint: partial)
+      end
+
+      unencodable = put_in(checkpoint_of(@key).message.metadata, %{"from" => self()})
+
+      assert_raise Protocol.UndefinedError, fn ->
+        ConversationStore.replace_history(@key, replacement,
+          server: store,
+          checkpoint: unencodable
+        )
+      end
+
+      assert ConversationStore.get_history(@key, server: store) == []
+      assert Process.whereis(repo) == repo_pid
+    end
+
+    # A replace's messages are normalized in the store's process and written
+    # in the Repo's, where a value either could not take would raise and take
+    # that process down. They are checked in the caller's process instead,
+    # beside the checkpoint.
+    test "a message the store could not take raises in the caller, and the store lives",
+         %{store: store} do
+      store_pid = Process.whereis(store)
+
+      assert_raise ArgumentError, fn ->
+        ConversationStore.replace_history(@key, [%{role: "user"}], server: store)
+      end
+
+      assert ConversationStore.get_history(@key, server: store) == []
+      assert Process.whereis(store) == store_pid
+    end
+
+    test "a row the Repo could not write raises in the caller, and the Repo lives",
+         %{repo: repo, store: store} do
+      repo_pid = Process.whereis(repo)
+      replacement = [%{role: "user", content: "the 07:40 ferry"}]
+
+      assert_raise ArgumentError, fn ->
+        ConversationStore.replace_history(@key, replacement, server: store, agent_id: nil)
+      end
+
+      assert_raise Protocol.UndefinedError, fn ->
+        ConversationStore.replace_history(@key, replacement,
+          server: store,
+          metadata: %{"from" => self()}
+        )
+      end
+
+      assert ConversationStore.get_history(@key, server: store) == []
+      assert Process.whereis(repo) == repo_pid
+    end
+
+    # A row's metadata is the markers its message carries, when it carries
+    # any, and its thread scope is the conversation's: the Repo's process
+    # writes both, so both are checked with the rest of the row.
+    test "a marker or a thread scope the Repo could not write raises in the caller, and the Repo lives",
+         %{repo: repo, store: store} do
+      repo_pid = Process.whereis(repo)
+      spoken = %{role: "user", content: "the 07:40 ferry", spoken: true, call_uuid: <<255>>}
+      unscoped = {elem(@key, 0), elem(@key, 1), 1.5}
+
+      assert_raise Jason.EncodeError, fn ->
+        ConversationStore.replace_history(@key, [spoken], server: store)
+      end
+
+      assert_raise FunctionClauseError, fn ->
+        ConversationStore.replace_history(unscoped, [Map.take(spoken, [:role, :content])],
+          server: store
+        )
+      end
+
+      assert ConversationStore.get_history(@key, server: store) == []
+      assert ConversationStore.list_conversations(server: store) == []
+      assert Process.whereis(repo) == repo_pid
+    end
+
     test "replace_history returns after cache update while durable replacement runs async" do
       repo = start_supervised!({BlockingRepo, test_pid: self()})
       store = :"conversation_store_async_replace_#{System.unique_integer([:positive])}"
@@ -784,6 +904,159 @@ defmodule FermixCore.Memory.ConversationStoreTest do
 
       refute_received {:held, _write}
     end
+  end
+
+  # A compaction runs in its caller's process (a turn's task, a command's
+  # process), which outlives a restart of the store. The version its snapshot
+  # carries must be refused by the store that starts next, whatever number it
+  # holds: that store cannot tell what changed since.
+  describe "a snapshot taken before the store restarted" do
+    setup do
+      unique = System.unique_integer([:positive])
+      db_path = Path.join(System.tmp_dir!(), "fermix-conversation-restart-#{unique}.db")
+      repo = :"conversation_restart_repo_#{unique}"
+      tasks = :"conversation_restart_tasks_#{unique}"
+
+      start_supervised!({Repo, name: repo, enabled: true, database_path: db_path}, id: repo)
+      start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
+
+      on_exit(fn ->
+        Enum.each([db_path, "#{db_path}-wal", "#{db_path}-shm"], &FermixTestSupport.SafeRm.rm/1)
+      end)
+
+      %{repo: repo, tasks: tasks}
+    end
+
+    test "is refused after the restart, though the new store reached the same number", ctx do
+      store = start_durable_store(ctx)
+      :ok = ConversationStore.add_message(@key, "user", "Which pier is the 07:40?", server: store)
+      snapshot = ConversationStore.get_history_snapshot(@key, server: store)
+      ConversationDrain.await(store, @key)
+      :ok = stop_store(store)
+
+      restarted = start_durable_store(ctx)
+      :ok = ConversationStore.add_message(@key, "assistant", "Pier two.", server: restarted)
+
+      assert {:error, :stale_history} =
+               ConversationStore.replace_history(@key, compacted(),
+                 server: restarted,
+                 expected_version: snapshot.version
+               )
+
+      ConversationDrain.await(restarted, @key)
+
+      assert contents(ConversationStore.get_history(@key, server: restarted)) ==
+               ["Which pier is the 07:40?", "Pier two."]
+
+      assert contents(stored_chat(ctx.repo)) == ["Which pier is the 07:40?", "Pier two."]
+    end
+
+    test "is refused after the restart when taken of a loaded conversation nothing changed",
+         ctx do
+      seed_chat(ctx.repo, [
+        {"user", "Is the Port Alder pier open in March?", ~U[2026-03-13 18:00:00Z]},
+        {"assistant", "It reopens on 1 March.", ~U[2026-03-13 18:00:04Z]}
+      ])
+
+      store = start_durable_store(ctx)
+      snapshot = ConversationStore.get_history_snapshot(@key, server: store)
+      assert length(snapshot.messages) == 2
+
+      :ok = ConversationStore.add_message(@key, "user", "Book me a seat.", server: store)
+      ConversationDrain.await(store, @key)
+      :ok = stop_store(store)
+
+      restarted = start_durable_store(ctx)
+
+      assert {:error, :stale_history} =
+               ConversationStore.replace_history(@key, compacted(),
+                 server: restarted,
+                 expected_version: snapshot.version
+               )
+
+      ConversationDrain.await(restarted, @key)
+
+      assert contents(stored_chat(ctx.repo)) == [
+               "Is the Port Alder pier open in March?",
+               "It reopens on 1 March.",
+               "Book me a seat."
+             ]
+    end
+  end
+
+  defp start_durable_store(ctx) do
+    name = :"conversation_restart_store_#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      {ConversationStore,
+       name: name,
+       max_messages: :infinity,
+       repo: ctx.repo,
+       durable_task_supervisor: ctx.tasks,
+       agent_id: "main",
+       owner_id: "default"},
+      id: name
+    )
+
+    name
+  end
+
+  # The store goes down and its writers, under the test's task supervisor, run
+  # on, as they do under the application's.
+  defp stop_store(store), do: stop_supervised!(store)
+
+  defp compacted,
+    do: [%{role: "system", content: "Conversation checkpoint summary:\nThe owner asked."}]
+
+  defp seed_chat(repo, rows) do
+    Enum.each(rows, fn {role, content, created_at} ->
+      {:ok, _row} =
+        Repo.insert_message(
+          Map.merge(chat_selector(@key), %{
+            owner_id: "default",
+            sender: role,
+            role: role,
+            content: content,
+            created_at: created_at
+          }),
+          server: repo
+        )
+    end)
+  end
+
+  defp stored_chat(repo) do
+    {:ok, rows} = Repo.get_messages(chat_selector(@key), server: repo, limit: 10)
+    rows
+  end
+
+  defp contents(messages), do: Enum.map(messages, & &1.content)
+
+  # A checkpoint of `key` as a compaction makes it: its row and its revision.
+  defp checkpoint_of({channel, chat_id, thread_scope}) do
+    {:ok, revision} =
+      Registry.revision_attrs(
+        "main",
+        "checkpoint",
+        Scope.conversation_scope_id(channel, chat_id, thread_scope),
+        "The owner takes the 07:40 ferry.",
+        mutation_source: :compaction
+      )
+
+    %{
+      message: %{
+        agent_id: "main",
+        owner_id: "default",
+        channel: channel,
+        chat_id: chat_id,
+        thread_scope: thread_scope,
+        sender: "compactor",
+        role: "system",
+        kind: "checkpoint_summary",
+        content: "The owner takes the 07:40 ferry.",
+        metadata: %{source: "agent_loop_compaction"}
+      },
+      revision: revision
+    }
   end
 
   # Every process the durable steps' supervisor starts reports its

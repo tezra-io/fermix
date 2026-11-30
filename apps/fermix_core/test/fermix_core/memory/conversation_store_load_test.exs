@@ -15,9 +15,12 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
 
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
+  alias FermixCore.Providers.Anthropic.Messages
+  alias FermixTestSupport.ConversationDrain
 
   @key {"telegram", "harbour-chat", :root}
   @check_in "A check-in: did the Port Alder ferry work out on Saturday?"
+  @summary "Conversation checkpoint summary:\nThe owner is taking the 07:40 Saturday ferry."
 
   # Invented, with absolute timestamps so the stored order is fixed.
   @stored [
@@ -27,8 +30,26 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
     {"user", "Remind me the evening before.", ~U[2026-03-14 09:01:00Z]}
   ]
 
+  # The rows a compaction made before the split kept only newer turns could
+  # leave: a turn it kept, stamped before the summary, which took the stamp of
+  # the last turn it summarized.
+  @left_behind [
+    {"user", "Is the Port Alder pier open in March?", ~U[2026-03-13 18:00:00Z]},
+    {"system", @summary, ~U[2026-03-13 18:00:30Z]},
+    {"assistant", "It reopens on 1 March.", ~U[2026-03-13 18:01:00Z]}
+  ]
+
   # SQLite work behind a loaded runner's file-server queue.
   @durable_write_wait_ms 10_000
+
+  # The checkpoint row the compaction that wrote `@summary` wrote beside it.
+  @checkpoint_row %{
+    kind: "checkpoint_summary",
+    role: "system",
+    content: "The owner is taking the 07:40 Saturday ferry.",
+    created_at: ~U[2026-03-14 08:59:00Z],
+    metadata: nil
+  }
 
   # A repo whose durable delete never lands: it answers a read with the rows it
   # was given and refuses every delete, so a test can read and write the store
@@ -58,6 +79,35 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
     def handle_call({:insert_message, attrs}, _from, state) do
       {:reply, {:ok, Map.put(attrs, :id, length(state.rows) + 1)}, state}
     end
+  end
+
+  # A repo that answers a load from the rows it holds, by kind, and keeps every
+  # call it took, in order, for the test to read back.
+  defmodule CountingRepo do
+    use GenServer
+
+    def start_link(opts) do
+      GenServer.start_link(__MODULE__, Keyword.fetch!(opts, :rows),
+        name: Keyword.fetch!(opts, :name)
+      )
+    end
+
+    def calls(repo), do: GenServer.call(repo, :calls)
+
+    @impl true
+    def init(rows), do: {:ok, %{rows: rows, calls: []}}
+
+    @impl true
+    def handle_call(:calls, _from, state), do: {:reply, Enum.reverse(state.calls), state}
+
+    def handle_call(request, _from, state) do
+      {:reply, answer(request, state.rows), %{state | calls: [request | state.calls]}}
+    end
+
+    defp answer(:enabled?, _rows), do: true
+
+    defp answer({:get_messages, %{kind: kind}, limit}, rows),
+      do: {:ok, rows |> Enum.filter(&(&1.kind == kind)) |> Enum.take(-limit)}
   end
 
   describe "a conversation nobody has read since the store started" do
@@ -93,13 +143,13 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
       store = start_store(ctx, max_messages: :infinity)
 
       :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
-      await_durable_writes(ctx.tasks)
+      ConversationDrain.await(store, @key)
 
       # What auto-compaction does: read the history, then replace it with what
       # it made of that read. Written back unchanged, nothing may be lost.
       history = ConversationStore.get_history(@key, server: store)
       :ok = ConversationStore.replace_history(@key, history, server: store)
-      await_durable_writes(ctx.tasks)
+      ConversationDrain.await(store, @key)
 
       assert durable_contents(ctx.repo) == stored_contents(@stored) ++ [@check_in]
     end
@@ -139,6 +189,114 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
 
       assert contents(ConversationStore.get_history(@key, server: store)) ==
                stored_contents(answered)
+    end
+  end
+
+  # A cold load reads the conversation's rows, and its newest checkpoint row
+  # for a history that begins with a summary, the one that row stands for, or
+  # for one the read cut at its bound, whose summary may be among the rows it
+  # left. A history read whole that holds no summary has no checkpoint.
+  describe "what a cold load reads" do
+    setup :start_task_supervisor
+
+    test "a history with no summary: its rows, and no checkpoint row", ctx do
+      repo = start_counting_repo([@checkpoint_row | chat_rows(@stored)])
+      store = start_store(Map.put(ctx, :repo, repo), max_messages: :infinity)
+
+      assert ConversationStore.get_history_snapshot(@key, server: store).checkpoint == nil
+
+      assert [:enabled?, {:get_messages, %{kind: "chat_message"}, _limit}] =
+               CountingRepo.calls(repo)
+    end
+
+    test "a history that begins with a summary: its rows, then its checkpoint row", ctx do
+      summary = {"system", @summary, ~U[2026-03-14 08:59:00Z]}
+      repo = start_counting_repo([@checkpoint_row | chat_rows([summary | @stored])])
+      store = start_store(Map.put(ctx, :repo, repo), max_messages: :infinity)
+
+      assert ConversationStore.get_history_snapshot(@key, server: store).checkpoint ==
+               %{summary: @checkpoint_row.content, tainted?: false}
+
+      assert [
+               :enabled?,
+               {:get_messages, %{kind: "chat_message"}, _limit},
+               {:get_messages, %{kind: "checkpoint_summary"}, 1}
+             ] = CountingRepo.calls(repo)
+    end
+
+    test "a history cut at the read's bound, with no summary: its rows, then the checkpoint row",
+         ctx do
+      bound = length(@stored) - 1
+      repo = start_counting_repo([@checkpoint_row | chat_rows(@stored)])
+      store = start_store(Map.put(ctx, :repo, repo), max_messages: bound)
+
+      snapshot = ConversationStore.get_history_snapshot(@key, server: store)
+
+      assert contents(snapshot.messages) == stored_contents(Enum.take(@stored, -bound))
+      assert snapshot.checkpoint == %{summary: @checkpoint_row.content, tainted?: false}
+
+      assert [
+               :enabled?,
+               {:get_messages, %{kind: "chat_message"}, ^bound},
+               {:get_messages, %{kind: "checkpoint_summary"}, 1}
+             ] = CountingRepo.calls(repo)
+    end
+
+    # The rows are counted as the Repo returned them: a content-less row the
+    # load drops was still one of the rows the read's bound allowed.
+    test "a read is cut at its bound though one of its rows is dropped", ctx do
+      blank = {"assistant", " ", ~U[2026-03-14 09:02:00Z]}
+      bound = length(@stored)
+      repo = start_counting_repo([@checkpoint_row | chat_rows(@stored ++ [blank])])
+      store = start_store(Map.put(ctx, :repo, repo), max_messages: bound)
+
+      snapshot = ConversationStore.get_history_snapshot(@key, server: store)
+
+      assert contents(snapshot.messages) == stored_contents(Enum.take(@stored, -(bound - 1)))
+      assert snapshot.checkpoint == %{summary: @checkpoint_row.content, tainted?: false}
+    end
+  end
+
+  # A compaction made before the split kept only newer turns could keep a
+  # turn stamped before its summary, so the rows reload with the summary
+  # behind it: a system message that does not lead, which the Anthropic
+  # adapter refuses on every turn of the conversation.
+  describe "rows a compaction left with a kept turn older than its summary" do
+    setup :start_durable_repo
+
+    test "load with the summary first and the turns in their order after it", ctx do
+      seed(ctx.repo, @left_behind)
+      store = start_store(ctx, max_messages: :infinity)
+
+      assert contents(ConversationStore.get_history(@key, server: store)) == [
+               @summary,
+               "Is the Port Alder pier open in March?",
+               "It reopens on 1 March."
+             ]
+    end
+
+    test "reload into a transcript the Anthropic adapter takes", ctx do
+      seed(ctx.repo, @left_behind)
+      store = start_store(ctx, max_messages: :infinity)
+      history = ConversationStore.get_history(@key, server: store)
+      test_pid = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:anthropic_request, Jason.decode!(body)})
+        Req.Test.json(conn, anthropic_reply())
+      end)
+
+      messages =
+        [%{role: "system", content: "You are the owner's agent."}] ++
+          Enum.map(history, &Map.take(&1, [:role, :content])) ++
+          [%{role: "user", content: "What time does it leave?"}]
+
+      assert {:ok, _turn} = Messages.chat(messages, [], anthropic_opts())
+      assert_receive {:anthropic_request, request}
+      assert request_system(request) =~ @summary
+
+      assert Enum.map(request["messages"], & &1["role"]) == ["user", "assistant", "user"]
     end
   end
 
@@ -252,15 +410,40 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
     end)
   end
 
-  # Every durable write starts as a child of the test's task supervisor inside
-  # the store's own call, so once that call returns, its write is listed there
-  # or has already finished.
-  defp await_durable_writes(tasks) do
-    Enum.each(Task.Supervisor.children(tasks), fn pid ->
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, @durable_write_wait_ms
+  defp start_counting_repo(rows) do
+    name = :"conversation_load_counting_repo_#{System.unique_integer([:positive])}"
+    start_supervised!({CountingRepo, name: name, rows: rows}, id: name)
+    name
+  end
+
+  # Chat rows as the Repo returns them.
+  defp chat_rows(rows) do
+    Enum.map(rows, fn {role, content, created_at} ->
+      %{kind: "chat_message", role: role, content: content, created_at: created_at, metadata: nil}
     end)
   end
+
+  defp anthropic_opts do
+    [
+      api_key: "sk-ant-test",
+      model: "claude-sonnet-4-6",
+      base_url: "https://api.anthropic.com/v1",
+      req_options: [plug: {Req.Test, __MODULE__}]
+    ]
+  end
+
+  defp anthropic_reply do
+    %{
+      "id" => "msg_01",
+      "model" => "claude-sonnet-4-6",
+      "stop_reason" => "end_turn",
+      "content" => [%{"type" => "text", "text" => "At 07:40."}],
+      "usage" => %{"input_tokens" => 10, "output_tokens" => 5}
+    }
+  end
+
+  defp request_system(%{"system" => system}) when is_binary(system), do: system
+  defp request_system(%{"system" => blocks}), do: Enum.map_join(blocks, "\n", & &1["text"])
 
   defp durable_contents(repo) do
     {:ok, rows} = Repo.get_messages(selector(), limit: 100, server: repo)

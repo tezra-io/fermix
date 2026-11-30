@@ -32,7 +32,7 @@ defmodule FermixChannels.Gateway.Commands.Compact do
     conversation_key = Map.fetch!(context, :conversation_key)
     conversation_store = Map.fetch!(context, :conversation_store)
 
-    %{messages: history, version: history_version} =
+    %{messages: history, version: history_version, checkpoint: prior} =
       ConversationStore.get_history_snapshot(conversation_key, server: conversation_store)
 
     before_tokens = Compactor.estimate_tokens(history)
@@ -47,7 +47,7 @@ defmodule FermixChannels.Gateway.Commands.Compact do
 
         routes
         |> compaction_routes(before_tokens)
-        |> run_compaction(masked_history, context, conversation_key)
+        |> run_compaction(%{messages: masked_history, prior: prior}, context, conversation_key)
         |> handle_result(%{
           reply_fn: reply_fn,
           conversation_key: conversation_key,
@@ -64,8 +64,9 @@ defmodule FermixChannels.Gateway.Commands.Compact do
     end
   end
 
-  # Same primary/fallback chain and shared executor as auto-compaction (§7).
-  defp run_compaction(routes, history, context, conversation_key) do
+  # Same primary/fallback chain and shared executor as auto-compaction (§7),
+  # on the snapshot's history and its latest checkpoint as the prior.
+  defp run_compaction(routes, %{messages: history, prior: prior}, context, conversation_key) do
     attempt = fn {route_key, adapter_opts} ->
       # Route opts may carry a pre-bound :adapter (the AgentLoop.bind_route
       # seam); unwrap Compactor's tag so the shared executor classifies the
@@ -78,6 +79,7 @@ defmodule FermixChannels.Gateway.Commands.Compact do
           token_budget: forced_compact_budget(context, {route_key, adapter_opts}),
           route: {route_key, adapter_opts},
           adapter: route_adapter,
+          prior: prior,
           context: compaction_context(conversation_key, context)
         )
 
@@ -92,14 +94,19 @@ defmodule FermixChannels.Gateway.Commands.Compact do
     end)
   end
 
-  defp handle_result({{:ok, %{messages: compacted, compacted?: true}}, duration_us}, run) do
+  # The checkpoint commits with the replace, so a stale one leaves none.
+  defp handle_result(
+         {{:ok, %{messages: compacted, compacted?: true, checkpoint: checkpoint}}, duration_us},
+         run
+       ) do
     after_tokens = Compactor.estimate_tokens(compacted)
 
     case ConversationStore.replace_history(run.conversation_key, compacted,
            server: run.conversation_store,
            agent_id: Map.get(run.context, :memory_agent_id, "main"),
            owner_id: Map.get(run.context, :memory_owner_id, "default"),
-           expected_version: run.history_version
+           expected_version: run.history_version,
+           checkpoint: checkpoint
          ) do
       :ok ->
         emit_forced_compaction(
@@ -165,7 +172,6 @@ defmodule FermixChannels.Gateway.Commands.Compact do
   defp compaction_context(conversation_key, context) do
     %{
       conversation_key: conversation_key,
-      memory_repo: Map.get(context, :memory_repo),
       memory_agent_id: Map.get(context, :memory_agent_id, "main"),
       memory_owner_id: Map.get(context, :memory_owner_id, "default")
     }

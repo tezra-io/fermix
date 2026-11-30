@@ -20,6 +20,7 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
   alias Exqlite.Sqlite3
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.ConversationDrain
 
   require Logger
 
@@ -94,7 +95,7 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
     defp report({:delete_messages, _selector}, test_pid),
       do: send(test_pid, {:applied, :delete, nil})
 
-    defp report({:replace_messages, _selector, rows}, test_pid),
+    defp report({:replace_messages, _selector, rows, _checkpoint}, test_pid),
       do: Enum.each(rows, &send(test_pid, {:applied, :insert, &1.content}))
 
     defp report(_read, _test_pid), do: :ok
@@ -202,13 +203,13 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
       last = List.last(ConversationStore.get_history(@key, server: store))
       compacted = [%{role: "system", content: @summary, timestamp: last.timestamp}, last]
       :ok = ConversationStore.replace_history(@key, compacted, server: store)
-      await_durable_writes(ctx.tasks)
+      ConversationDrain.await(store, @key)
 
       assert durable_contents(ctx) == [@summary, last.content]
       assert checkpoint_contents(ctx) == [@checkpoint]
 
       :ok = ConversationStore.clear(@key, server: store)
-      await_durable_writes(ctx.tasks)
+      ConversationDrain.await(store, @key)
 
       assert durable_contents(ctx) == []
       assert checkpoint_contents(ctx) == []
@@ -227,7 +228,7 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
       log =
         capture_log(fn ->
           :ok = ConversationStore.replace_history(@key, replacement, server: store)
-          await_durable_writes(ctx.tasks)
+          ConversationDrain.await(store, @key)
           Logger.flush()
         end)
 
@@ -293,16 +294,6 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
   defp restarted_contents(ctx) do
     store = start_store(ctx, ctx.repo)
     contents(ConversationStore.get_history(@key, server: store))
-  end
-
-  # Every durable write starts as a child of the test's task supervisor inside
-  # the store's own call, so once that call returns, its write is listed there
-  # or has already finished.
-  defp await_durable_writes(tasks) do
-    Enum.each(Task.Supervisor.children(tasks), fn pid ->
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, @durable_write_wait_ms
-    end)
   end
 
   defp durable_contents(ctx) do

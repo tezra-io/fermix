@@ -11,8 +11,10 @@ defmodule FermixChannels.Gateway.CommandsTest do
   alias FermixChannels.Gateway.Source
   alias FermixCore.ComputerHistory.Taint, as: HistoryTaint
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Sandbox.PathPolicy
+  alias FermixTestSupport.ConversationDrain
 
   # A slash command never reaches the agent; this records it if one ever does.
   defmodule NoTurnAgent do
@@ -512,7 +514,94 @@ defmodule FermixChannels.Gateway.CommandsTest do
       assert Enum.any?(history, &(&1.content == concurrent_content))
       refute Enum.any?(history, &(&1.content =~ "stale summary"))
     end
+
+    # The store keeps the checkpoint a committed /compact carried, and the
+    # next one's snapshot hands it over: the second summary is asked for on
+    # the first, which the history it summarizes no longer holds.
+    test "a second /compact summarizes on the first one's summary" do
+      Req.Test.set_req_test_to_shared()
+      test_pid = self()
+      summary = "The owner takes the 07:40 ferry from Port Alder."
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:summary_body, body})
+        Req.Test.json(conn, summary_response_body(summary))
+      end)
+
+      key = {"telegram", "chat-1", :root}
+      store = start_durable_store()
+
+      context = %{
+        conversation_key: key,
+        conversation_store: store,
+        route: route(),
+        context_window: 100_000,
+        memory_agent_id: "main",
+        memory_owner_id: "default"
+      }
+
+      older = String.duplicate("older harbour turn ", 25_000)
+      :ok = ConversationStore.add_message(key, "user", older, server: store)
+      :ok = ConversationStore.add_message(key, "assistant", "first answer", server: store)
+      assert :ok = Compact.execute(message("/compact"), reply_fn(test_pid), context)
+      assert_received {:summary_body, first}
+      assert_received {:compact_reply, "Compacted: " <> _first}
+
+      later = String.duplicate("later ferry turn ", 25_000)
+      :ok = ConversationStore.add_message(key, "user", later, server: store)
+      :ok = ConversationStore.add_message(key, "assistant", "second answer", server: store)
+      assert :ok = Compact.execute(message("/compact"), reply_fn(test_pid), context)
+      assert_received {:summary_body, second}
+      assert_received {:compact_reply, "Compacted: " <> _second}
+      ConversationDrain.await(store, key)
+
+      refute Enum.any?(request_texts(first), &String.contains?(&1, "Prior checkpoint summary:"))
+
+      assert Enum.any?(
+               request_texts(second),
+               &String.contains?(&1, "Prior checkpoint summary:\n" <> summary)
+             )
+    end
   end
+
+  # A store over a database of the test's own, its durable writes under a
+  # supervisor the test owns.
+  defp start_durable_store do
+    unique = System.unique_integer([:positive])
+    db_path = Path.join(System.tmp_dir!(), "fermix-compact-command-#{unique}.db")
+    repo = :"compact_command_repo_#{unique}"
+    tasks = :"compact_command_tasks_#{unique}"
+    store = :"compact_command_store_#{unique}"
+
+    start_supervised!({Repo, name: repo, enabled: true, database_path: db_path}, id: repo)
+    start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
+
+    start_supervised!(
+      {ConversationStore,
+       name: store,
+       max_messages: :infinity,
+       repo: repo,
+       durable_task_supervisor: tasks,
+       agent_id: "main",
+       owner_id: "default"},
+      id: store
+    )
+
+    on_exit(fn ->
+      Enum.each([db_path, "#{db_path}-wal", "#{db_path}-shm"], &FermixTestSupport.SafeRm.rm/1)
+    end)
+
+    store
+  end
+
+  # The text of a summary request as the provider got it.
+  defp request_texts(body), do: body |> Jason.decode!() |> texts()
+
+  defp texts(text) when is_binary(text), do: [text]
+  defp texts(list) when is_list(list), do: Enum.flat_map(list, &texts/1)
+  defp texts(map) when is_map(map), do: map |> Map.values() |> Enum.flat_map(&texts/1)
+  defp texts(_other), do: []
 
   defp message(content, opts \\ []) do
     Message.new!(%{
