@@ -91,18 +91,32 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
 
   # The Fermix app's chat, whose inbox read fails: while a phone is paired,
   # every heal run that resolves the owner's inbox ends there, before its
-  # send. One raises; one exits as a call past its bound does; one never
-  # answers, so the test can kill the run that waits on it.
+  # send. One raises and one exits as a call past its bound does, each once
+  # the test tells it to: a run that ended before the Scheduler monitored it
+  # is a DOWN that names no reason, so the test ends a run only after the
+  # tick that started it has returned. One never answers, so the test can
+  # kill the run that waits on it.
   defmodule RaisingAppChannel do
     @moduledoc false
     def send_message(_destination, _text, _opts), do: :ok
-    def owner_inbox, do: raise("the app's inbox could not be read")
+
+    def owner_inbox do
+      receive do
+        :end_before_send -> raise("the app's inbox could not be read")
+      end
+    end
   end
 
   defmodule ExitingAppChannel do
     @moduledoc false
     def send_message(_destination, _text, _opts), do: :ok
-    def owner_inbox, do: exit({:timeout, {GenServer, :call, [:app_inbox, :owner_inbox, 5_000]}})
+
+    def owner_inbox do
+      receive do
+        :end_before_send ->
+          exit({:timeout, {GenServer, :call, [:app_inbox, :owner_inbox, 5_000]}})
+      end
+    end
   end
 
   defmodule HangingAppChannel do
@@ -650,9 +664,11 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
   defp ended_attempt!(ctx, scheduler, heal, at, ending) do
     {counted, _log} =
       with_log(fn ->
+        # The tick claims the heal, starts its run and monitors it before it
+        # answers, so the run is ended under the Scheduler's monitor.
         assert :ok = Scheduler.tick(scheduler, now: at)
         assert_receive {:heal_run, :started, ^heal, pid}
-        if ending == :kill, do: Process.exit(pid, :kill)
+        end_before_send(pid, ending)
 
         assert_receive {:telemetry, _event, _m, %{phase: "delivery_failed"} = counted},
                        10_000
@@ -663,6 +679,11 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
     {:ok, row} = get_heal(ctx, heal)
     {counted, row}
   end
+
+  defp end_before_send(pid, :kill), do: Process.exit(pid, :kill)
+
+  defp end_before_send(pid, ending) when ending in [:raise, :exit],
+    do: send(pid, :end_before_send)
 
   # The Scheduler keeps an abnormal end by its kind, never its words.
   defp counted_as(:raise), do: "{:heal_run_ended, RuntimeError}"
