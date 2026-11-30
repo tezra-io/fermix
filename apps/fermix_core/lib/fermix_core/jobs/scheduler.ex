@@ -22,8 +22,25 @@ defmodule FermixCore.Jobs.Scheduler do
   reconcile tick, and when a run or a heal run ends, it claims the oldest heal
   whose message is due (or whose heal run died and let its lease run out) and
   starts its run, which it monitors and never waits on. A heal run that
-  survived a Scheduler restart is adopted, not doubled. Its reconcile pass
-  closes the heals that have waited seven days on the owner as `expired`.
+  survived a Scheduler restart is adopted, not doubled, with its heal's row
+  read for the lease it holds. A heal run that ends abnormally is counted at
+  its DOWN, before the claim and the recovery that follow it, as the attempt
+  it was making, under that lease (`Jobs.HealRun.count_ended_run/3`). Its
+  reconcile pass closes the heals that have waited seven days on the owner as
+  `expired`.
+
+  A heal run asks for a rerun after its concluding write, so a run that ends
+  between the two, or before what came of its ask is recorded, leaves a heal
+  watching for a rerun with no outcome. On that run's DOWN and on every
+  reconcile pass, after it adopted the live heal runs, the Scheduler finds
+  those heals, leaves alone any a heal run it tracks holds, and for each
+  other reads the job's latest run: one created at or after the heal's
+  `rerun_at` is the run that started, recorded with no ask; otherwise it asks
+  for the rerun as the heal run does (the cue rule, then its own "run now"),
+  unless the stamp is further back than the run freshness window, the bound
+  its due runs and retries have: that one is recorded unanswered, and the heal
+  watches the job's next run. Each is recorded and traced by
+  `Jobs.HealRun.settle_rerun/3`.
   """
 
   use GenServer
@@ -39,6 +56,7 @@ defmodule FermixCore.Jobs.Scheduler do
   alias FermixCore.Jobs.Failure
   alias FermixCore.Jobs.HealCard
   alias FermixCore.Jobs.HealRun
+  alias FermixCore.Jobs.Registry
   alias FermixCore.Jobs.Runner
   alias FermixCore.Jobs.RunnerSupervisor
   alias FermixCore.Jobs.Schedule
@@ -125,7 +143,7 @@ defmodule FermixCore.Jobs.Scheduler do
           reconciliation_timer: reference() | nil,
           run_monitors: map(),
           name: GenServer.name(),
-          heal_runs: %{reference() => String.t()},
+          heal_runs: %{reference() => map()},
           heal_run_module: module(),
           heal_inbox_opts: keyword(),
           conversation_store: GenServer.server(),
@@ -308,6 +326,7 @@ defmodule FermixCore.Jobs.Scheduler do
       |> expire_waiting_heals()
       |> run_due_and_rearm(now)
       |> start_heal_run(now)
+      |> recover_rerun_asks(now)
       |> admit_cue_runs(now)
       |> schedule_reconciliation_timer()
 
@@ -323,17 +342,17 @@ defmodule FermixCore.Jobs.Scheduler do
   end
 
   # A heal run's end frees the one heal slot: the next due heal starts. One
-  # that died leaves its heal's lease to run out.
+  # that ended abnormally is counted first, under the lease it held, so a dead
+  # letter written here is seen by the claim and the recovery after it; one
+  # that ended after its rerun's concluding write with no outcome recorded has
+  # its ask recovered.
   def handle_info({:DOWN, ref, :process, _pid, reason}, state)
       when is_map_key(state.heal_runs, ref) do
-    {heal_id, heal_runs} = Map.pop(state.heal_runs, ref)
-
-    if reason not in [:normal, :shutdown] do
-      Logger.warning("Job heal #{heal_id}: its heal run ended: #{inspect(reason)}")
-    end
-
+    {heal, heal_runs} = Map.pop(state.heal_runs, ref)
     state = %{state | heal_runs: heal_runs}
-    {:noreply, start_heal_run(state, state.clock.())}
+    now = state.clock.()
+    :ok = count_heal_run_end(heal, reason, now, state)
+    {:noreply, state |> start_heal_run(now) |> recover_rerun_asks(now)}
   end
 
   # A run's end can have set its job a retry (M106 §5.3), from its runner's
@@ -687,7 +706,7 @@ defmodule FermixCore.Jobs.Scheduler do
   defp stale_retry?(_job, _now, nil), do: false
 
   defp stale_retry?(%{retry_at: %DateTime{} = retry_at}, now, window) when is_integer(window),
-    do: DateTime.diff(now, retry_at, :second) > window
+    do: too_late?(retry_at, now, window)
 
   defp stale_retry?(_job, _now, _window), do: false
 
@@ -730,10 +749,19 @@ defmodule FermixCore.Jobs.Scheduler do
   defp stale?(%{schedule_kind: "once"}, _now, _window), do: false
 
   defp stale?(%{next_run_at: %DateTime{} = next_run_at}, now, window) when is_integer(window) do
-    DateTime.diff(now, next_run_at, :second) > window
+    too_late?(next_run_at, now, window)
   end
 
   defp stale?(_job, _now, _window), do: false
+
+  # The one rule for a run the Scheduler would start on its own initiative: one
+  # meant for a time further back than the freshness window is too late. A
+  # stale due run, a stale retry and a recovered rerun (`recover_rerun_ask/3`)
+  # all read it; with no window nothing is.
+  defp too_late?(_at, _now, nil), do: false
+
+  defp too_late?(%DateTime{} = at, now, window) when is_integer(window),
+    do: DateTime.diff(now, at, :second) > window
 
   defp skip_stale_job(job, now, state) do
     case advance_schedule(job, now) do
@@ -1244,7 +1272,7 @@ defmodule FermixCore.Jobs.Scheduler do
   end
 
   defp adopt_heal_runs(state) do
-    monitored = Map.values(state.heal_runs)
+    monitored = heal_run_ids(state)
 
     state.runner_supervisor
     |> DynamicSupervisor.which_children()
@@ -1262,7 +1290,41 @@ defmodule FermixCore.Jobs.Scheduler do
       heal_id ->
         if heal_id in monitored,
           do: state,
-          else: put_in(state.heal_runs[Process.monitor(pid)], heal_id)
+          else: put_in(state.heal_runs[Process.monitor(pid)], adopted_heal(heal_id, state))
+    end
+  end
+
+  # A heal run this Scheduler did not start is tracked with its heal's row as
+  # it reads it now, for the lease that run holds, so its abnormal end can be
+  # counted. A read that fails leaves the lease unknown: that end is not
+  # counted, and the lease runs out as it did before.
+  defp adopted_heal(heal_id, state) do
+    case Repo.job_heals_call({:get, heal_id}, state.repo_opts) do
+      {:ok, heal} ->
+        heal
+
+      {:error, reason} ->
+        Logger.warning(
+          "Job heal #{heal_id}: the lease of its adopted heal run could not be read " <>
+            "(#{inspect(reason)}), so an abnormal end of that run will not be counted"
+        )
+
+        %{id: heal_id}
+    end
+  end
+
+  defp heal_run_ids(state), do: state.heal_runs |> Map.values() |> Enum.map(& &1.id)
+
+  # A heal run that ended abnormally (a raise, an exit, a kill) was making an
+  # attempt that did not deliver: it is counted on the heal under the lease
+  # that run held, by the heal run's own count (`HealRun.count_ended_run/3`).
+  # A normal end counted itself, or had nothing to count.
+  defp count_heal_run_end(heal, reason, now, state) do
+    if reason in [:normal, :shutdown] or match?({:shutdown, _}, reason) do
+      :ok
+    else
+      Logger.warning("Job heal #{heal.id}: its heal run ended: #{inspect(reason)}")
+      HealRun.count_ended_run(heal, reason, repo_opts: state.repo_opts, now: now)
     end
   end
 
@@ -1308,10 +1370,10 @@ defmodule FermixCore.Jobs.Scheduler do
 
     case RunnerSupervisor.start_run(state.runner_supervisor, opts) do
       {:ok, pid} when is_pid(pid) ->
-        put_in(state.heal_runs[Process.monitor(pid)], heal.id)
+        put_in(state.heal_runs[Process.monitor(pid)], heal)
 
       {:ok, pid, _info} when is_pid(pid) ->
-        put_in(state.heal_runs[Process.monitor(pid)], heal.id)
+        put_in(state.heal_runs[Process.monitor(pid)], heal)
 
       :ignore ->
         Logger.error("Job heal #{heal.id}: its heal run did not start: ignored")
@@ -1321,6 +1383,133 @@ defmodule FermixCore.Jobs.Scheduler do
         Logger.error("Job heal #{heal.id}: its heal run did not start: #{inspect(reason)}")
         state
     end
+  end
+
+  # A heal watching for a rerun its run concluded and stamped, with no outcome
+  # recorded (the moduledoc). A heal run this Scheduler tracks may still ask
+  # or record, so its heal is left alone; both callers run
+  # `start_heal_run/2` just before, in the same callback, which has adopted
+  # any heal run that outlived a restart, so the tracked runs are all the
+  # live ones. One read of at most 50 heals, then per heal one read of its
+  # job's runs and at most one ask, an ask only while the run ceiling has a
+  # free slot: the heals a pass leaves are the next pass's. The record lands
+  # once only, so a later pass finds nothing to do.
+  defp recover_rerun_asks(%{enabled?: false} = state, _now), do: state
+
+  defp recover_rerun_asks(state, now) do
+    held = heal_run_ids(state)
+
+    case Repo.job_heals_call(:unasked_reruns, state.repo_opts) do
+      {:ok, heals} ->
+        heals
+        |> Enum.reject(&(&1.id in held))
+        |> Enum.reduce(state, &recover_rerun_ask(&1, now, &2))
+
+      {:error, reason} ->
+        Logger.error("Job heal rerun recovery scan failed: #{inspect(reason)}")
+        state
+    end
+  end
+
+  # A run created since the stamp started from the heal run's ask (or on its
+  # own since): asking again would start a second one beside it, or beside
+  # the retry it failed into. So it is recorded as the one started.
+  defp recover_rerun_ask(heal, now, state) do
+    case run_since_stamp(heal, state) do
+      {:ok, nil} ->
+        ask_unless_late(heal, now, state)
+
+      {:ok, run} ->
+        Logger.warning(
+          "Job heal #{heal.id}: what came of its rerun was never recorded, and run #{run.id} " <>
+            "of its job started since, so that run is recorded as its rerun"
+        )
+
+        settle_recovered_rerun(heal, {:ok, run}, now, state)
+
+      {:error, reason} ->
+        Logger.error(
+          "Job heal #{heal.id}: its job's runs could not be read for its rerun: #{inspect(reason)}"
+        )
+
+        state
+    end
+  end
+
+  # A rerun is the Scheduler's to start on its own initiative, so it is held
+  # to what a due run is: within the freshness window from its stamp
+  # (`too_late?/3`), past which it is recorded unanswered and the heal
+  # watches the job's next run; and under the run ceiling (`at_capacity?/1`),
+  # with no free slot left for the next pass. The owner's "run now", and the
+  # heal run's own ask that takes its path, are not held to the ceiling.
+  defp ask_unless_late(heal, now, state) do
+    cond do
+      too_late?(heal.rerun_at, now, state.run_freshness_window_seconds) ->
+        late_s = DateTime.diff(now, heal.rerun_at, :second)
+        settle_recovered_rerun(heal, {:too_late, late_s}, now, state)
+
+      at_capacity?(state) ->
+        leave_rerun(heal, "the run ceiling has no free slot", state)
+
+      true ->
+        ask_rerun(heal, now, state)
+    end
+  end
+
+  # The job's latest run, when it was created at or after the heal's stamp.
+  defp run_since_stamp(heal, state) do
+    case Repo.list_job_runs(%{job_id: heal.job_id}, [limit: 1] ++ state.repo_opts) do
+      {:ok, [run]} ->
+        {:ok, if(DateTime.compare(run.created_at, heal.rerun_at) == :lt, do: nil, else: run)}
+
+      {:ok, []} ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # The path the heal run's ask takes: the cue rule, then "run now", here this
+  # Scheduler's own claim and start. Only a refusal of the check is recorded
+  # (`Registry.run_now_refused?/1`); a check the store could not answer
+  # leaves the heal for the next pass.
+  defp ask_rerun(heal, now, state) do
+    case Registry.check_run_now(heal.job_id, state.repo_opts) do
+      :ok ->
+        Logger.warning(
+          "Job heal #{heal.id}: its rerun was concluded and what came of it was never " <>
+            "recorded, so the Scheduler asks for it"
+        )
+
+        {result, state} = manual_run(heal.job_id, now, state)
+        settle_recovered_rerun(heal, result, now, state)
+
+      {:error, reason} ->
+        if Registry.run_now_refused?(reason),
+          do: settle_recovered_rerun(heal, {:not_asked, reason}, now, state),
+          else: leave_rerun(heal, "its check could not be read: #{inspect(reason)}", state)
+    end
+  end
+
+  defp leave_rerun(heal, why, state) do
+    Logger.warning(
+      "Job heal #{heal.id}: its concluded rerun, never recorded, is left for the next " <>
+        "pass: #{why}"
+    )
+
+    state
+  end
+
+  defp settle_recovered_rerun(heal, result, now, state) do
+    :ok =
+      HealRun.settle_rerun(heal, result,
+        repo_opts: state.repo_opts,
+        now: now,
+        timeout_ms: Keyword.fetch!(state.repo_opts, :timeout)
+      )
+
+    state
   end
 
   # One bounded statement: the heals waiting seven days on the owner close.

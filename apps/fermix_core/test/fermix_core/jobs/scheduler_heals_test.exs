@@ -1,8 +1,9 @@
 defmodule FermixCore.Jobs.SchedulerHealsTest do
   # M106 §5.4: the Scheduler starts the heal runs, one at a time, after its due
-  # scan on every pass and when a run ends; a heal run that died is claimed
-  # again once its lease runs out; and its reconcile pass closes a heal that
-  # has waited seven days. Every time is given to the Scheduler.
+  # scan on every pass and when a run ends; a heal run that ended abnormally
+  # is counted as an attempt at its DOWN, and one no Scheduler saw die is
+  # claimed again once its lease runs out; and its reconcile pass closes a
+  # heal that has waited seven days. Every time is given to the Scheduler.
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog, only: [with_log: 1]
@@ -16,6 +17,7 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.HealCards
+  alias FermixTestSupport.RepoFault
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
 
@@ -23,6 +25,9 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
   @failed_at ~U[2026-11-20 07:10:00.000000Z]
   @now ~U[2026-11-20 07:30:00.000000Z]
   @lease_s 300
+  # A heal's delivery attempts before its message is a dead letter
+  # (`Jobs.HealRun`'s cap).
+  @max_attempts 20
 
   # A heal run that labels itself as the real one does, reports, and waits for
   # the test to end it.
@@ -57,6 +62,59 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
         {:labelled, ^pid} -> {:ok, pid}
       end
     end
+  end
+
+  # The real heal run, which reports its pid once started, so a test can wait
+  # for its end.
+  defmodule ReportingHealRun do
+    @moduledoc false
+
+    def child_spec(opts) do
+      %{
+        id: {__MODULE__, Keyword.fetch!(opts, :heal).id},
+        start: {__MODULE__, :start_link, [opts]},
+        restart: :temporary
+      }
+    end
+
+    def start_link(opts) do
+      with {:ok, pid} <- HealRun.start_link(opts) do
+        send(
+          Keyword.fetch!(opts, :notify),
+          {:heal_run, :started, Keyword.fetch!(opts, :heal).id, pid}
+        )
+
+        {:ok, pid}
+      end
+    end
+  end
+
+  # The Fermix app's chat, whose inbox read fails: while a phone is paired,
+  # every heal run that resolves the owner's inbox ends there, before its
+  # send. One raises; one exits as a call past its bound does; one never
+  # answers, so the test can kill the run that waits on it.
+  defmodule RaisingAppChannel do
+    @moduledoc false
+    def send_message(_destination, _text, _opts), do: :ok
+    def owner_inbox, do: raise("the app's inbox could not be read")
+  end
+
+  defmodule ExitingAppChannel do
+    @moduledoc false
+    def send_message(_destination, _text, _opts), do: :ok
+    def owner_inbox, do: exit({:timeout, {GenServer, :call, [:app_inbox, :owner_inbox, 5_000]}})
+  end
+
+  defmodule HangingAppChannel do
+    @moduledoc false
+    def send_message(_destination, _text, _opts), do: :ok
+    def owner_inbox, do: Process.sleep(:infinity)
+  end
+
+  defmodule PairedPhone do
+    @moduledoc false
+    def send_message(_destination, _text, _opts), do: :ok
+    def phone_paired?, do: true
   end
 
   # A runner that started a tool and died before it settled, so the
@@ -201,22 +259,237 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
     assert_receive {:heal_run, :started, ^second, _second_pid}
   end
 
-  test "a heal run that died is claimed again once its lease runs out", ctx do
+  # A death the Scheduler sees is an attempt it counts, so the heal is open
+  # again on the delivery ladder (30 s after a first attempt).
+  test "a heal run that died is counted and claimed again at its next delivery", ctx do
     heal = open_heal!(ctx, @failed_at)
     scheduler = start_scheduler(ctx, clock: fn -> @now end)
+    TelemetryCapture.attach([[:fermix, :job, :heal]], heal_id: heal)
 
     assert :ok = Scheduler.tick(scheduler, now: @now)
     assert_receive {:heal_run, :started, ^heal, pid}
+
+    {_result, _log} =
+      with_log(fn ->
+        Process.exit(pid, :kill)
+        assert_receive {:telemetry, _event, _m, %{phase: "delivery_failed", attempts: 1}}
+      end)
+
+    assert :ok = Scheduler.tick(scheduler, now: DateTime.add(@now, 29, :second))
+    refute_received {:heal_run, :started, _heal, _pid}
+
+    assert :ok = Scheduler.tick(scheduler, now: DateTime.add(@now, 30, :second))
+    assert_receive {:heal_run, :started, ^heal, _pid}
+  end
+
+  # One no Scheduler saw die leaves its lease to run out, and a later pass
+  # claims the heal again.
+  test "a heal run that died while no Scheduler watched it is claimed again once its lease runs out",
+       ctx do
+    heal = open_heal!(ctx, @failed_at)
+    first = start_scheduler(ctx, clock: fn -> @now end)
+
+    assert :ok = Scheduler.tick(first, now: @now)
+    assert_receive {:heal_run, :started, ^heal, pid}
+    stop_supervised!(first)
     ref = Process.monitor(pid)
     Process.exit(pid, :kill)
     assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+    second = start_scheduler(ctx, clock: fn -> @now end)
 
-    # The pass the death set off found the lease still held.
-    assert :ok = Scheduler.tick(scheduler, now: DateTime.add(@now, @lease_s - 1, :second))
+    assert :ok = Scheduler.tick(second, now: DateTime.add(@now, @lease_s - 1, :second))
+    refute_received {:heal_run, :started, _heal, _pid}
+    assert {:ok, %{state: "diagnosing", delivery_attempts: 0}} = get_heal(ctx, heal)
+
+    assert :ok = Scheduler.tick(second, now: DateTime.add(@now, @lease_s, :second))
+    assert_receive {:heal_run, :started, ^heal, _pid}
+  end
+
+  # HEAL-3: a heal run that ends before its send, however it ends, is an
+  # attempt that did not deliver. One that ends abnormally (a raise, an exit
+  # of a call past its bound, a kill) is counted by the Scheduler at its DOWN,
+  # under the lease that run held, so one that keeps ending so is a dead
+  # letter at the cap instead of being claimed again at every lease for good.
+  for {ending, adapter} <- [
+        raise: RaisingAppChannel,
+        exit: ExitingAppChannel,
+        kill: HangingAppChannel
+      ] do
+    @ending ending
+    @adapter adapter
+
+    test "a heal whose runs keep ending before their send (#{ending}) is a dead letter at the cap",
+         ctx do
+      heal = open_heal!(ctx, @failed_at)
+      scheduler = start_scheduler(ctx, unsent_opts(ctx, fn -> @now end, @adapter))
+      TelemetryCapture.attach([[:fermix, :job, :heal]], heal_id: heal)
+
+      # Each attempt is claimed at the first moment the claim may take it: its
+      # next delivery due.
+      last =
+        Enum.reduce(1..@max_attempts, @now, fn attempt, at ->
+          {counted, row} = ended_attempt!(ctx, scheduler, heal, at, @ending)
+          assert counted.error == counted_as(@ending)
+
+          if attempt < @max_attempts do
+            assert %{attempts: ^attempt, dead_letter: false} = counted
+            assert %{state: "open", delivery_attempts: ^attempt, delivery_status: "pending"} = row
+            row.next_delivery_at
+          else
+            assert %{dead_letter: true} = counted
+
+            assert %{state: "waiting", delivery_status: "dead_letter", delivery_attempts: 20} =
+                     row
+
+            at
+          end
+        end)
+
+      assert :ok = Scheduler.tick(scheduler, now: DateTime.add(last, 2 * @lease_s, :second))
+      refute_received {:heal_run, :started, _heal, _pid}
+    end
+  end
+
+  test "a heal whose run ends before its send a day after it opened is a dead letter", ctx do
+    heal = open_heal!(ctx, @failed_at)
+    day_on = DateTime.add(@failed_at, 86_400, :second)
+    scheduler = start_scheduler(ctx, unsent_opts(ctx, fn -> day_on end, RaisingAppChannel))
+    TelemetryCapture.attach([[:fermix, :job, :heal]], heal_id: heal)
+
+    assert {%{dead_letter: true}, row} = ended_attempt!(ctx, scheduler, heal, day_on, :raise)
+
+    assert %{state: "waiting", delivery_status: "dead_letter", delivery_attempts: 1} = row
+  end
+
+  # A heal run that outlived a Scheduler restart is adopted with its lease,
+  # read from the heal's row, so its abnormal end is counted too.
+  test "an adopted heal run that ends before its send is counted by the Scheduler that adopted it",
+       ctx do
+    heal = open_heal!(ctx, @failed_at)
+    opts = unsent_opts(ctx, fn -> @now end, HangingAppChannel)
+    first = start_scheduler(ctx, opts)
+    TelemetryCapture.attach([[:fermix, :job, :heal]], heal_id: heal)
+
+    assert :ok = Scheduler.tick(first, now: @now)
+    assert_receive {:heal_run, :started, ^heal, pid}
+    stop_supervised!(first)
+
+    second = start_scheduler(ctx, opts)
+    assert :ok = Scheduler.tick(second, now: @now)
     refute_received {:heal_run, :started, _heal, _pid}
 
-    assert :ok = Scheduler.tick(scheduler, now: DateTime.add(@now, @lease_s, :second))
+    {_result, _log} =
+      with_log(fn ->
+        Process.exit(pid, :kill)
+
+        assert_receive {:telemetry, _event, _m,
+                        %{phase: "delivery_failed", attempts: 1, dead_letter: false}},
+                       10_000
+      end)
+
+    assert {:ok, %{state: "open", delivery_attempts: 1}} = get_heal(ctx, heal)
+  end
+
+  # The lease of an adopted heal run is read from its heal's row. When that
+  # read fails the lease is not known, so that run's abnormal end is not
+  # counted: its lease runs out, and a later pass claims the heal again.
+  test "an adopted heal run whose lease could not be read is not counted when it dies", ctx do
+    heal = open_heal!(ctx, @failed_at)
+    first = start_scheduler(ctx, clock: fn -> @now end)
+    TelemetryCapture.attach([[:fermix, :job, :heal]], heal_id: heal)
+
+    assert :ok = Scheduler.tick(first, now: @now)
+    assert_receive {:heal_run, :started, ^heal, pid}
+    stop_supervised!(first)
+
+    {repo, second} = start_watched_scheduler(ctx, clock: fn -> @now end)
+    lease_read? = &match?({:job_heals, {:get, ^heal}}, &1)
+    :ok = RepoFault.arm(repo, lease_read?, {:error, :busy}, self())
+
+    {_result, log} =
+      with_log(fn ->
+        assert :ok = Scheduler.tick(second, now: @now)
+        assert_received {:repo_fault, :used, {:job_heals, {:get, ^heal}}}
+        assert :ok = end_heal_run!(repo, second, pid, :kill, @now)
+      end)
+
+    assert log =~ "Job heal #{heal}: its heal run ended abnormally with its lease unknown"
+    refute_received {:telemetry, _event, _m, %{phase: "delivery_failed"}}
+    assert {:ok, %{state: "diagnosing", delivery_attempts: 0}} = get_heal(ctx, heal)
+
+    assert :ok = Scheduler.tick(second, now: DateTime.add(@now, @lease_s, :second))
     assert_receive {:heal_run, :started, ^heal, _pid}
+  end
+
+  # An orderly stop ends a heal run with `:shutdown`: no attempt of its heal
+  # failed, so none is counted, and its lease is left to run out.
+  for reason <- [:shutdown, {:shutdown, :engine_stopping}] do
+    @reason reason
+
+    test "a heal run stopped with #{inspect(reason)} counts no attempt", ctx do
+      heal = open_heal!(ctx, @failed_at)
+      {repo, scheduler} = start_watched_scheduler(ctx, clock: fn -> @now end)
+      TelemetryCapture.attach([[:fermix, :job, :heal]], heal_id: heal)
+
+      assert :ok = Scheduler.tick(scheduler, now: @now)
+      assert_receive {:heal_run, :started, ^heal, pid}
+
+      assert :ok = end_heal_run!(repo, scheduler, pid, @reason, @now)
+
+      refute_received {:telemetry, _event, _m, %{phase: "delivery_failed"}}
+      assert {:ok, %{state: "diagnosing", delivery_attempts: 0}} = get_heal(ctx, heal)
+    end
+  end
+
+  # The count is written under the lease the run held, so a run that counted
+  # its own attempt (which lets the lease go) and then died is not counted a
+  # second time: the row stays as the run left it, and nothing more is traced.
+  test "a heal run that counted its own attempt and then died is not counted again", ctx do
+    heal = open_heal!(ctx, @failed_at)
+    {repo, scheduler} = start_watched_scheduler(ctx, clock: fn -> @now end)
+    TelemetryCapture.attach([[:fermix, :job, :heal]], heal_id: heal)
+
+    assert :ok = Scheduler.tick(scheduler, now: @now)
+    assert_receive {:heal_run, :started, ^heal, pid}
+    {:ok, %{lease_token: token}} = get_heal(ctx, heal)
+    next = DateTime.add(@now, 30, :second)
+    failure = %{attempts: 1, next_delivery_at: next, error: "{:transport, :timeout}"}
+    :ok = Repo.job_heals_call({:delivery_failed, heal, token, failure, @now}, server: ctx.repo)
+
+    {_result, _log} =
+      with_log(fn -> assert :ok = end_heal_run!(repo, scheduler, pid, :kill, @now) end)
+
+    refute_received {:telemetry, _event, _m, %{phase: "delivery_failed"}}
+
+    assert {:ok,
+            %{
+              state: "open",
+              delivery_attempts: 1,
+              next_delivery_at: ^next,
+              last_delivery_error: "{:transport, :timeout}"
+            }} = get_heal(ctx, heal)
+  end
+
+  # A removed job takes its heal with it: a heal run that ends abnormally
+  # after that has no row to count on, at the cap or a day on included, and
+  # the log says so, with no later claim promised.
+  test "a heal run that ends abnormally after its job was removed counts nothing, and says why",
+       ctx do
+    heal = open_heal!(ctx, @failed_at)
+    {:ok, %{id: ^heal, job_id: job_id, lease_token: token}} = claim(ctx, @now)
+    failure = %{attempts: 19, next_delivery_at: @now, error: "{:transport, :timeout}"}
+    :ok = Repo.job_heals_call({:delivery_failed, heal, token, failure, @now}, server: ctx.repo)
+    {repo, scheduler} = start_watched_scheduler(ctx, clock: fn -> @now end)
+
+    assert :ok = Scheduler.tick(scheduler, now: @now)
+    assert_receive {:heal_run, :started, ^heal, pid}
+    :ok = Repo.delete_scheduled_job_if_idle(job_id, server: ctx.repo)
+
+    {_result, log} = with_log(fn -> end_heal_run!(repo, scheduler, pid, :kill, @now) end)
+
+    assert log =~ "Job heal #{heal}: its job was removed before its heal run ended"
+    refute log =~ "Job heal #{heal}: its heal run's end could not be counted"
+    assert {:error, :not_found} = get_heal(ctx, heal)
   end
 
   test "a run the Scheduler settles after its runner died opens a heal told by its kind", ctx do
@@ -350,6 +623,72 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
     refute_received {:card_ended, _profile, _id, _outcome}
   end
 
+  # A Scheduler whose real heal runs end before their send at the app's inbox
+  # read (`adapter`), each run's clock `clock`, which no pass of its own
+  # claims with: only a tick does.
+  defp unsent_opts(ctx, clock, adapter) do
+    caps = :"scheduler_heals_caps_#{System.unique_integer([:positive])}"
+    start_supervised!({CapabilityRegistry, name: caps})
+
+    [
+      heal_run_module: ReportingHealRun,
+      adapter: NoDecisionModel,
+      capability_registry: caps,
+      conversation_store: start_store!(ctx),
+      clock: clock,
+      heal_inbox_opts: [
+        jobs_config: [delivery_channels: %{"companion" => adapter, "mobile" => PairedPhone}],
+        configured_owners: %{"telegram" => "40017"}
+      ]
+    ]
+  end
+
+  # One attempt: a tick at `at` claims the heal and its run ends (killed here
+  # for `:kill`); then the attempt the Scheduler counted that end as (the
+  # failed delivery's trace, made once its write landed) and the heal as the
+  # count left it.
+  defp ended_attempt!(ctx, scheduler, heal, at, ending) do
+    {counted, _log} =
+      with_log(fn ->
+        assert :ok = Scheduler.tick(scheduler, now: at)
+        assert_receive {:heal_run, :started, ^heal, pid}
+        if ending == :kill, do: Process.exit(pid, :kill)
+
+        assert_receive {:telemetry, _event, _m, %{phase: "delivery_failed"} = counted},
+                       10_000
+
+        counted
+      end)
+
+    {:ok, row} = get_heal(ctx, heal)
+    {counted, row}
+  end
+
+  # The Scheduler keeps an abnormal end by its kind, never its words.
+  defp counted_as(:raise), do: "{:heal_run_ended, RuntimeError}"
+  defp counted_as(:exit), do: "{:heal_run_ended, {:exit, :timeout}}"
+  defp counted_as(:kill), do: "{:heal_run_ended, :killed}"
+
+  # A Scheduler whose store calls pass through a stand-in the test can arm
+  # (`FermixTestSupport.RepoFault`), in front of the test's Repo.
+  defp start_watched_scheduler(ctx, opts) do
+    repo = :"scheduler_heals_watched_repo_#{System.unique_integer([:positive])}"
+    start_supervised!({RepoFault, {repo, ctx.repo}}, id: repo)
+    {repo, start_scheduler(ctx, [repo: repo] ++ opts)}
+  end
+
+  # Ends a heal run the Scheduler monitors and returns once the Scheduler's
+  # pass at its DOWN has run. That pass ends with its read of the heals
+  # awaiting a rerun's ask, answered here as the store would answer it (none
+  # does), and a call made after that read returns once the pass has.
+  defp end_heal_run!(repo, scheduler, pid, reason, now) do
+    awaiting? = &match?({:job_heals, :unasked_reruns}, &1)
+    :ok = RepoFault.arm(repo, awaiting?, {:ok, []}, self())
+    Process.exit(pid, reason)
+    assert_receive {:repo_fault, :used, {:job_heals, :unasked_reruns}}, 10_000
+    Scheduler.tick(scheduler, now: now)
+  end
+
   defp start_scheduler(ctx, opts) do
     name = :"scheduler_heals_#{System.unique_integer([:positive])}"
 
@@ -357,7 +696,7 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
       {Scheduler,
        [
          name: name,
-         repo: ctx.repo,
+         repo: Keyword.get(opts, :repo, ctx.repo),
          runner_supervisor: ctx.runner_supervisor,
          scheduler_enabled: true,
          timer_enabled: false,

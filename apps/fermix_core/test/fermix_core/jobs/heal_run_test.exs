@@ -7,6 +7,7 @@ defmodule FermixCore.Jobs.HealRunTest do
 
   import ExUnit.CaptureLog, only: [with_log: 1]
 
+  alias Exqlite.Sqlite3
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Jobs.HealDecision
   alias FermixCore.Jobs.HealRun
@@ -14,6 +15,8 @@ defmodule FermixCore.Jobs.HealRunTest do
   alias FermixCore.Jobs.Telemetry, as: JobTelemetry
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.HealCards
+  alias FermixTestSupport.RepoFault
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
 
@@ -139,6 +142,7 @@ defmodule FermixCore.Jobs.HealRunTest do
 
     %{
       repo: repo,
+      db_path: db_path,
       store: store,
       tasks: tasks,
       channel: channel,
@@ -307,6 +311,65 @@ defmodule FermixCore.Jobs.HealRunTest do
 
       refute Map.has_key?(unsent, :attempts)
       assert JobTelemetry.heal_line("delivery_failed", unsent) == nil
+    end
+
+    # HEAL-3: an end before the send counts against the heal, except where
+    # another run or a close now holds it.
+    # A removed job takes its heal with it: the run's read of the job finds
+    # none, and there is no row left to count on.
+    test "a run whose job was removed before its send counts nothing, and says why", ctx do
+      start_channel(ctx, [])
+      {job, heal} = claimed_heal!(ctx)
+      destination = Atom.to_string(ctx.channel)
+
+      heal = %{
+        heal
+        | inbox_platform: "telegram",
+          inbox_destination: destination,
+          inbox_thread_scope: "root"
+      }
+
+      :ok = Repo.delete_scheduled_job_if_idle(job.id, server: ctx.repo)
+
+      {_result, log} = with_log(fn -> run!(ctx, heal) end)
+
+      assert log =~
+               "Job heal #{heal.id}: its message was not sent (:not_found); its job was removed"
+
+      refute log =~ "Job heal #{heal.id}: its delivery could not be recorded"
+      assert calls(ctx) == []
+    end
+
+    # The reason a step returned is the engine log's, beside the attempt's own
+    # line: the trace and the row's last error are not where an operator looks.
+    test "an end before the send from an error a step returned is counted and logs that error",
+         ctx do
+      start_channel(ctx, [])
+      {_job, heal} = claimed_heal!(ctx)
+      fault = :"heal_run_repo_fault_#{System.unique_integer([:positive])}"
+      start_supervised!({RepoFault, {fault, ctx.repo}})
+      facts? = &match?({:job_heals, {:message_facts, _id}}, &1)
+      :ok = RepoFault.arm(fault, facts?, {:error, :busy}, self())
+
+      {_result, log} = with_log(fn -> run!(ctx, heal, repo: fault) end)
+
+      assert_received {:repo_fault, :used, _request}
+      assert log =~ "Job heal #{heal.id}: its message was not sent (:busy)"
+      assert {:ok, %{state: "open", delivery_attempts: 1}} = get_heal(ctx, heal.id)
+    end
+
+    test "a run whose card's send was already concluded counts nothing", ctx do
+      start_channel(ctx, [])
+      destination = Atom.to_string(ctx.channel)
+      origin = %{platform: "telegram", chat_id: destination, user_id: destination}
+      %{heal: heal} = HealCards.waiting_card!(ctx.repo, origin, delivered: false)
+      :ok = drop_card_token!(ctx, heal.id)
+
+      {_result, log} = with_log(fn -> run!(ctx, heal) end)
+
+      assert log =~ "Job heal #{heal.id}: its message was not sent (:card_concluded)"
+      assert calls(ctx) == []
+      assert {:ok, %{state: "diagnosing", delivery_attempts: 0}} = get_heal(ctx, heal.id)
     end
 
     # A run that ends between its mark and its history leaves a delivered
@@ -581,6 +644,27 @@ defmodule FermixCore.Jobs.HealRunTest do
       })
 
     Repo.settle_job_run(attrs, {:failed, :other}, server: ctx.repo)
+  end
+
+  # The card's token gone while its digest and the lease stay: the row a
+  # card whose send was concluded leaves. No request of the store's writes
+  # it under a held lease, so it is written beside the Repo, on this test's
+  # own database.
+  defp drop_card_token!(ctx, heal_id) do
+    {:ok, conn} = Sqlite3.open(ctx.db_path)
+
+    try do
+      :ok = Sqlite3.execute(conn, "PRAGMA busy_timeout = 10000")
+
+      {:ok, statement} =
+        Sqlite3.prepare(conn, "UPDATE job_heals SET card_token = NULL WHERE id = ?")
+
+      :ok = Sqlite3.bind(statement, [heal_id])
+      :done = Sqlite3.step(conn, statement)
+      :ok = Sqlite3.release(conn, statement)
+    after
+      :ok = Sqlite3.close(conn)
+    end
   end
 
   defp claim(ctx, now),
