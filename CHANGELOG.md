@@ -51,6 +51,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   job, and to propose a longer limit only when the work needs it. A longer
   limit is still only a proposal you approve, and within 30 minutes Fermix
   still raises the limit on its own.
+- **A locked Mac no longer means Chrome.** What Fermix knows of its own
+  browser said a run on a locked Mac, or one whose display sleeps, is in
+  Chrome, and so cannot use a saved website login. The engine has always
+  followed the Mac app's report, and a Mac app that keeps its pane's pages
+  drawn behind the lock screen stays ready there: such a run is in the pane,
+  with its sign-ins. An older app still reports not ready at every lock, and
+  a run that starts then still goes to Chrome.
 
 ### Fixed
 
