@@ -947,7 +947,8 @@ defmodule FermixCore.Companion.Protocol do
     with :ok <- strings(payload, ~w(approval_id kind text token)),
          :ok <- positive_u64(payload, "ttl_s"),
          :ok <- bounded_nonempty(payload, "approve_command", @max_approval_command_length),
-         :ok <- bounded_nonempty(payload, "deny_command", @max_approval_command_length) do
+         :ok <- bounded_nonempty(payload, "deny_command", @max_approval_command_length),
+         :ok <- optional_always_command(payload) do
       optional_binary(payload, "detail")
     end
   end
@@ -1514,6 +1515,13 @@ defmodule FermixCore.Companion.Protocol do
   defp optional_map(payload, field) do
     if is_map(Map.get(payload, field, %{})), do: :ok, else: {:error, {:invalid_field, field}}
   end
+
+  # A card that offers Always allow names its third route, a route as the
+  # other two are; a card that offers none carries no such field.
+  defp optional_always_command(%{"always_command" => _route} = payload),
+    do: bounded_nonempty(payload, "always_command", @max_approval_command_length)
+
+  defp optional_always_command(_payload), do: :ok
 
   defp optional_binary(payload, field) do
     value = Map.get(payload, field)

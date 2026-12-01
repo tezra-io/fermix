@@ -472,9 +472,12 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       assert result(task) == {:error, :denied}
     end
 
-    # The Mac app's and the phone's card keeps its two answers, and its text
-    # still names `/always`, which the owner can type in the app's chat.
-    test "the app's card keeps Approve and Deny, and its text names /always" do
+    # The Mac app's and the phone's card carries the third answer's route
+    # beside its two, so an app draws all three as buttons, and shows the
+    # question with one sentence on the third answer, never the token. The
+    # sentence still names `/always`, which an app that draws two buttons
+    # takes typed in its chat.
+    test "the app's card carries the third answer's route, and its text names /always" do
       origin =
         Map.put(chat_origin("companion", "main", nil), :ingress_context, %{transport: :companion})
 
@@ -483,8 +486,12 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
       assert card["approve_command"] == "/confirm #{token}"
       assert card["deny_command"] == "/deny #{token}"
-      assert card["text"] =~ "/always #{token}"
-      refute Map.has_key?(card, "always_command")
+      assert card["always_command"] == "/always #{token}"
+
+      assert card["text"] ==
+               @job_prompt <> "\n\nAlways allow, or /always, approves and stops this question."
+
+      refute card["text"] =~ token
 
       assert :ok = dispatch(app_message("companion", "/always #{token}"))
       assert_receive {:command_reply, @always_approved}

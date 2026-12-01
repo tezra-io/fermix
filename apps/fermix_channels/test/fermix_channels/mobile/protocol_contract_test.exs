@@ -92,6 +92,11 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert defs["approval"]["properties"]["approve_command"]["maxLength"] == 1_024
     assert defs["approval"]["properties"]["deny_command"]["minLength"] == 1
     assert defs["approval"]["properties"]["deny_command"]["maxLength"] == 1_024
+    # The third answer's route is a route as the other two are, and optional.
+    assert defs["approval"]["properties"]["always_command"] ==
+             defs["approval"]["properties"]["approve_command"]
+
+    refute "always_command" in defs["approval"]["required"]
 
     for field <- ~w(device_name model app_version) do
       assert defs["pair_request"]["properties"][field]["maxLength"] ==
@@ -1419,7 +1424,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     approvals = String.replace(approvals, ~r/\s+/, " ")
     squashed = String.replace(protocol, ~r/\s+/, " ")
 
-    assert approvals =~ "Its `kind` is `sandbox`, `soul` or `job_change`"
+    assert approvals =~ "Its `kind` is `sandbox`, `soul`, `job_change` or `skill`"
     assert approvals =~ "goes to the phones and the Mac alike, is answered from either"
     assert approvals =~ "is kept in the home's record, not in memory, and lives up to seven days"
     assert approvals =~ "sent again after every `hello_ack` while it waits, after a restart too"
@@ -1430,6 +1435,29 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
                "alert after the approval ended is noise"
 
     refute squashed =~ "300 (five minutes) for an approval"
+  end
+
+  # The third answer and the skill proposal's card: an optional field and a
+  # kind, with no version and no capability, so a phone that reads neither
+  # loses nothing (it shows Approve and Deny, and draws the kind as any card).
+  test "documentation says what always_command and a skill card are", %{protocol: protocol} do
+    [_before, approvals] = String.split(protocol, "## Approvals", parts: 2)
+    [approvals | _rest] = String.split(approvals, "\n## ", parts: 2)
+    approvals = String.replace(approvals, ~r/\s+/, " ")
+
+    assert approvals =~ "carries its route as `always_command`, a route as the other two are"
+    assert approvals =~ "A card without the field offers Approve and Deny alone"
+    assert approvals =~ "The field needs no version and no capability"
+
+    assert approvals =~
+             "a skill proposal (`kind` `skill`, whose `text` is a question that names the skill"
+
+    assert approvals =~ "sent again after every `hello_ack` while the proposal waits"
+    assert approvals =~ "`ttl_s` is no deadline: every offer carries 1,296,000"
+    assert approvals =~ "Its routes are `/skills approve TOKEN` and `/skills deny TOKEN`"
+
+    assert approvals =~
+             "A `skill` card sends none: its row's push is the proposal's one notification"
   end
 
   test "documentation has a table row for every catalog event", %{protocol: protocol} do

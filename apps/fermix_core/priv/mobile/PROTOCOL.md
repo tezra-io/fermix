@@ -664,7 +664,7 @@ A client must not upload chunks after `present`.
 | `turn_error` | `turn_id`, `code`, `message` | terminal turn failure; message ≤512 bytes; `code` `uncertain_after_restart` ends a request the daemon will not run again after a restart (see *Delivery and failure behavior*) |
 | `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `kind?`, `client_msg_id?`, `in_reply_to?`, `metadata?`, `link_previews[]?`, `blocks[]?`, `truncated?` | a timeline row this client did not stream |
 | `reaction` | `in_reply_to`, `emoji` | reacts to a client message id |
-| `approval` | `approval_id`, `kind`, `text`, `token`, `ttl_s`, `approve_command`, `deny_command`; `detail?` | command routes are nonempty and at most 1,024 characters; token is submitted but never rendered |
+| `approval` | `approval_id`, `kind`, `text`, `token`, `ttl_s`, `approve_command`, `deny_command`; `detail?`, `always_command?` | command routes are nonempty and at most 1,024 characters; token is submitted but never rendered; `always_command` is sent only on a card that offers Always allow (see *Approvals*) |
 | `approval_resolved` | `approval_id`, `outcome` | approved, denied, or expired |
 | `link_preview` | `in_reply_to`, `url`, `site`, `title`; `link?`, `description?`, `image_ref?`, `icon_ref?` | host-resolved preview of the row at `in_reply_to` |
 | `read_state` | `profile_id`, `read_up_to_seq` | the frontier, after any client moved it |
@@ -906,14 +906,23 @@ that already ended changes nothing.
 
 When the owner's approval is needed, the daemon sends `approval`: for a tool
 a turn is waiting on, or for something Fermix asks the owner in the app with
-no turn (below). Its `kind` is `sandbox`, `soul` or `job_change`; a client
-draws a kind it does not know as it draws any other card. The client answers
-by sending one of the routes as a `command`: drop the leading `/`, the first
-word is `name` and the rest is `args`. `/confirm TOKEN` is
+no turn (below). Its `kind` is `sandbox`, `soul`, `job_change` or `skill`; a
+client draws a kind it does not know as it draws any other card. The client
+answers by sending one of the routes as a `command`: drop the leading `/`, the
+first word is `name` and the rest is `args`. `/confirm TOKEN` is
 `command{name:"confirm", args:"TOKEN"}`, and `/soul apply TOKEN` is
 `command{name:"soul", args:"apply TOKEN"}`. The token is submitted, never
 rendered.
 
+- A card that offers a third answer, Always allow, carries its route as
+  `always_command`, a route as the other two are: `/always TOKEN` is
+  `command{name:"always", args:"TOKEN"}`. A card without the field offers
+  Approve and Deny alone. Always allow approves the card, which ends as
+  `approved`, and stops Fermix asking that question again. One question
+  offers it: whether a job that signs in to websites may be set up or pointed
+  elsewhere by a turn that read outside content. The field needs no version
+  and no capability: a client that does not read it shows Approve and Deny,
+  and the card's `text` ends by naming `/always`, which the owner can type.
 - A card a turn raised belongs to the transport whose turn raised it, the
   only one its token resolves from: a phone's turn's card goes to phones only,
   and a Mac's to the Mac only. Its re-send, expiry and resolution go to that
@@ -921,17 +930,20 @@ rendered.
 - A card Fermix asks in the app with no turn, while the app is the owner's
   inbox (a paired phone makes it so), goes to the phones and the Mac alike, is
   answered from either, and its re-send and resolution go to both: an access
-  confirmation that had no chat of its own, and a change a heal proposes for
-  a scheduled job (`kind` `job_change`, whose `text` is the job and each
-  changed field, and whose `detail` holds every changed field whole).
+  confirmation that had no chat of its own, a change a heal proposes for a
+  scheduled job (`kind` `job_change`, whose `text` is the job and each
+  changed field, and whose `detail` holds every changed field whole), and a
+  skill proposal (`kind` `skill`, whose `text` is a question that names the
+  skill and whose `detail` holds the proposal).
 - `approval_resolved{approval_id, outcome}` withdraws it: `approved` or
   `denied` when the owner answered, `expired` when its `ttl_s` ran out or it
   can no longer be answered.
 - Right after `hello_ack`, in the same push, the daemon sends again every card
   of the profile still waiting that a phone's turn raised or that was asked in
-  the app, oldest first, a `job_change` card after the rest, each with `ttl_s`
-  set to the seconds it has left, rounded up. A client keys cards by
-  `approval_id`, so a card it already shows is replaced, not doubled.
+  the app, oldest first, the `job_change` cards after the rest and the `skill`
+  cards after those, each with `ttl_s` set to the seconds it has left, rounded
+  up (a `skill` card's is below). A client keys cards by `approval_id`, so a
+  card it already shows is replaced, not doubled.
 - When `hello_ack` arrives, a client drops every card it shows and keeps only
   the ones the daemon sends after it. `approval_resolved` goes only to the
   connections open when a card is answered or expires, so a card that ended
@@ -945,13 +957,27 @@ rendered.
   longer applies, the job ran cleanly, or the job was removed). Its `token`
   and its routes name the proposal, and `/confirm` or `/deny` with it is
   answered from the app and nowhere else.
+- A `skill` card is kept in the home's record too, with its proposal, whose
+  message is a row of the timeline, one line that names the skill. The card
+  is sent again after every `hello_ack` while the proposal waits and is bound
+  to the app, after a restart too. A proposal waits until a later curation
+  cycle supersedes it, a moment its record does not hold, so the card's
+  `ttl_s` is no deadline: every offer carries 1,296,000 (fifteen days, one
+  cycle), and `approval_resolved` ends the card. It ends `approved` or
+  `denied` when the owner answered from the app, `expired` when a cycle
+  expired the proposal, and `expired` too after an answer the daemon did not
+  take (curation switched off, a proposal answered already or moved to
+  another chat), which the daemon's reply explains; such a card comes again
+  with the next `hello_ack` while its proposal still waits there. Its routes
+  are `/skills approve TOKEN` and `/skills deny TOKEN`.
 - Every other card lives in the daemon's memory, as its token does: a restart
   forgets it without resolving it, so a client also drops a card when its own
   `ttl_s` runs out. The daemon keeps at most 64 of these; past that a card
   still goes out live but is not sent again, so a reconnect drops it.
 - A card a phone's turn raises, and one asked in the app, also sends each
   registered phone that is not connected then a push with no content, which
-  lives as long as the card does (see *Push notifications*).
+  lives as long as the card does (see *Push notifications*). A `skill` card
+  sends none: its row's push is the proposal's one notification.
 
 ## Attachments
 

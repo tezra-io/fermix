@@ -14,6 +14,7 @@ defmodule FermixChannels.Gateway.Commands.Skills do
 
   require Logger
 
+  alias FermixChannels.Companion.Approvals
   alias FermixChannels.Gateway.ChannelRegistry
   alias FermixChannels.Gateway.Commands.Authorization
   alias FermixCore.Config, as: CoreConfig
@@ -55,11 +56,17 @@ defmodule FermixChannels.Gateway.Commands.Skills do
         private(message, reply_fn, fn -> run_review(message, reply_fn, context) end)
       end)
 
-  defp dispatch(["approve", token], message, reply_fn, context),
-    do: gated(reply_fn, fn -> approve(token, message, reply_fn, context) end)
+  defp dispatch(["approve", token], message, reply_fn, context) do
+    result = gated(reply_fn, fn -> approve(token, message, reply_fn, context) end)
+    :ok = end_app_card(token, message, context)
+    result
+  end
 
-  defp dispatch(["deny", token], message, reply_fn, context),
-    do: deny(token, message, reply_fn, context)
+  defp dispatch(["deny", token], message, reply_fn, context) do
+    result = deny(token, message, reply_fn, context)
+    :ok = end_app_card(token, message, context)
+    result
+  end
 
   defp dispatch(["proposals"], message, reply_fn, context),
     do: private(message, reply_fn, fn -> list_proposals(message, reply_fn, context) end)
@@ -80,6 +87,45 @@ defmodule FermixChannels.Gateway.Commands.Skills do
     do: restore(skill_name, reply_fn, context)
 
   defp dispatch(_args, _message, reply_fn, _context), do: reply(reply_fn, usage_text())
+
+  # A proposal bound to the Fermix app waits on an approval card there
+  # (`SkillCuration.AppCard`), and an app keeps an answered card waiting until
+  # it is told how it ended. So an answer typed in the app, whatever came of
+  # it, ends that card on the Mac and the phones as what became of the
+  # proposal: approved, denied, or expired for one this answer did not settle
+  # (refused, unknown, no longer waiting), which is offered again after the
+  # next hello while it still waits there. An answer typed anywhere else tells
+  # the app nothing: no card of the app's is answered from there.
+  defp end_app_card(token, message, context) do
+    case OwnerInbox.answered_in_app(message.channel, message.chat_id) do
+      {:ok, app} -> Approvals.skill_card_ended(app.chat_id, token, card_end(token, context))
+      :error -> :ok
+    end
+  end
+
+  defp card_end(token, context) do
+    case SkillCuration.get_proposal(token, core_opts(context)) do
+      {:ok, %{status: "declined"}} ->
+        :denied
+
+      {:ok, %{status: status}} when status in ["pending", "deferred", "expired"] ->
+        :expired
+
+      {:ok, _approved_or_past_it} ->
+        :approved
+
+      {:error, :not_found} ->
+        :expired
+
+      {:error, reason} ->
+        Logger.warning(
+          "skills: proposal #{token} could not be read after its answer, " <>
+            "so its card in the app ends as expired: #{inspect(reason)}"
+        )
+
+        :expired
+    end
+  end
 
   # Disabled semantics (§6.1): with curation off, pending proposals stop being
   # actionable except deny; with memory off nothing works at all.

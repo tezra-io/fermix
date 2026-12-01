@@ -19,7 +19,7 @@ defmodule FermixChannels.Companion.Output do
 
   @sandbox_ttl_s 60
   @soul_ttl_s 300
-  @approval_kinds [:sandbox, :soul, :job_change]
+  @approval_kinds [:sandbox, :soul, :job_change, :skill]
   # A failure reason or a tool's result can be any term, and an event header is
   # capped: its text is cut to these many bytes. Every error message of both
   # wires takes the first bound (`error_message/1`).
@@ -36,7 +36,9 @@ defmodule FermixChannels.Companion.Output do
   `ttl_s` are optional; the kind picks the command routes and the default ttl.
   A heal's proposal for a job (`:job_change`, M106 §8, `Jobs.HealCard`) names
   its own `ttl_s`, what is left of its seven days, and its `lines`, which are
-  its text; its `token` is the heal's id, which routes it.
+  its text; its `token` is the heal's id, which routes it. A skill proposal
+  (`:skill`, `SkillCuration.AppCard`) names its `ttl_s` and its `lines` too;
+  its `token` is the proposal's, which the skills command takes.
   """
   @type approval_spec :: %{
           required(:kind) => approval_kind(),
@@ -50,7 +52,7 @@ defmodule FermixChannels.Companion.Output do
         }
 
   @typedoc "The kinds of approval card the apps are sent."
-  @type approval_kind :: :sandbox | :soul | :job_change
+  @type approval_kind :: :sandbox | :soul | :job_change | :skill
 
   @doc "Stable opaque identifier shared by an approval and its resolution."
   @spec approval_id(approval_kind(), String.t()) :: String.t()
@@ -233,15 +235,23 @@ defmodule FermixChannels.Companion.Output do
 
   @doc """
   An owner-approval card with its exact approve and deny command routes. The
-  routes are scrubbed from the display text, which already names them.
+  routes are scrubbed from the display text, which already names them. A
+  card whose `actions` name Always allow (a question waiting in its call
+  that offers it, `Capabilities.AccessGate.ask_in_call/4`) carries that
+  answer's route too, as `always_command`, so an app draws all three as
+  buttons; any other card carries no such field.
   """
   @spec approval(approval_spec()) :: event()
   def approval(%{kind: kind, text: text, token: token} = spec)
       when kind in @approval_kinds and is_binary(text) and is_binary(token) do
     {approve, deny, ttl} = approval_routes(kind, token)
+    always = always_route(spec)
 
     clean_text =
-      spec |> shown_text() |> scrub_command(approve) |> scrub_command(deny) |> String.trim()
+      [approve, deny, always]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.reduce(shown_text(spec), &scrub_command(&2, &1))
+      |> String.trim()
 
     %{
       "t" => "approval",
@@ -253,6 +263,7 @@ defmodule FermixChannels.Companion.Output do
       "approve_command" => approve,
       "deny_command" => deny
     }
+    |> maybe_put("always_command", always)
     |> maybe_put("detail", Map.get(spec, :detail))
   end
 
@@ -434,18 +445,44 @@ defmodule FermixChannels.Companion.Output do
   # lives as long as its spec says: it has no default.
   defp approval_routes(:job_change, token), do: {"/confirm #{token}", "/deny #{token}", nil}
 
+  # A skill proposal is answered by the commands a chat's buttons synthesize
+  # (`Gateway.Commands.Skills`), and has no default lifetime either.
+  defp approval_routes(:skill, token),
+    do: {"/skills approve #{token}", "/skills deny #{token}", nil}
+
   # A card lives as its spec says, else as its kind does; a heal's proposal
-  # has no default, and one sent without its lifetime fails here.
+  # and a skill proposal have no default, and one sent without its lifetime
+  # fails here.
   defp ttl_s(spec, default) do
     case Map.get(spec, :ttl_s, default) do
       ttl_s when is_integer(ttl_s) and ttl_s > 0 -> ttl_s
     end
   end
 
-  # The card's text: a heal's proposal shows its lines alone, since the app
-  # draws its detail and its buttons apart; every other card its text.
-  defp shown_text(%{kind: :job_change, lines: [_first | _rest] = lines}),
-    do: Enum.join(lines, "\n")
+  # Always allow is `/always` with the card's token, which only a question
+  # waiting in its call takes (`Gateway.Commands.Sandbox`): a sandbox card
+  # whose answers name it.
+  defp always_route(%{kind: :sandbox, token: token, actions: %{always_allow: words}})
+       when is_binary(words),
+       do: "/always #{token}"
+
+  defp always_route(_spec), do: nil
+
+  # The card's text: a heal's proposal and a skill proposal show their lines
+  # alone, since the app draws the detail and the buttons apart; a question
+  # that offers Always allow its lines too, a paragraph each (the question,
+  # then the sentence on the third answer), since its text ends with a chat's
+  # line on how to type an answer; every other card its text.
+  defp shown_text(%{kind: kind, lines: [_first | _rest] = lines})
+       when kind in [:job_change, :skill],
+       do: Enum.join(lines, "\n")
+
+  defp shown_text(%{
+         kind: :sandbox,
+         lines: [_first | _rest] = lines,
+         actions: %{always_allow: _}
+       }),
+       do: Enum.join(lines, "\n\n")
 
   defp shown_text(%{kind: kind, text: text}) when kind in [:sandbox, :soul], do: text
 

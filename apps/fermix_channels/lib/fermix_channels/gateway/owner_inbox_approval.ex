@@ -98,7 +98,8 @@ defmodule FermixChannels.Gateway.OwnerInboxApproval do
        kind: :sandbox,
        text: prompt_text(request, token),
        token: token,
-       actions: AccessGate.always_actions()
+       actions: AccessGate.always_actions(),
+       lines: AccessGate.always_card_lines(request.prompt)
      }}
   end
 

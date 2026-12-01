@@ -39,6 +39,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   call at a time and twenty attempts in any 24 hours, the limits on a call,
   that it says it is an AI, no incoming calls, nothing recorded, and a report
   that only reports. No real call has been placed on Grok yet.
+- **An approval card can carry Always allow.** The question Fermix asks
+  before a turn that read outside content sets up, or points elsewhere, a job
+  that signs in to websites has three answers: Approve, Deny, or Always
+  allow. Telegram drew all three as buttons; the Mac app's and the phone's
+  card had two, and you typed `/always`. The card now carries the third
+  answer too (`always_command` on `approval`, on the phone's wire and the Mac
+  chat's), so an app that reads it draws all three. Nothing else moved: no
+  protocol version, no capability, and the answer is the `/always` command
+  that already existed. An app that does not read the field keeps Approve and
+  Deny, and the card's words still say that `/always` can be typed.
 
 ### Changed
 
@@ -63,6 +73,23 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is wherever you cannot be asked (a voice call, a delegated worker, a
   scheduled run, a shared channel). A job whose tools can start a skill or
   manage other jobs is still refused, now naming those tools.
+- **In the Fermix app a skill proposal is an approval card.** With a phone
+  paired the Fermix app is where Fermix writes to you, and a skill proposal
+  arrived there as a message ending with two commands to type, `/skills
+  approve` and `/skills deny` with a token. It is now one line in the chat
+  that names the skill, which stays as the record of what was proposed, and
+  an approval card that asks by the skill's name and carries the proposal,
+  with **Approve** and **Deny** on the Mac and the phones (kind `skill`). The
+  card comes back after every reconnect and restart while the proposal
+  waits, and it ends on every app when you answer from one, or when a later
+  review expires the proposal. A tap sends the command the buttons on
+  Telegram and Discord send, so the typed commands work as before, and
+  `/skills proposals` still lists what waits. A proposal waits until a later
+  review replaces it, a time Fermix does not know ahead, so the card's
+  countdown is not a deadline: each time it is sent it carries fifteen days.
+  An app released before this draws the card as it draws any other, with the
+  countdown worded for a turn's approval. Telegram, Discord and every other
+  channel are unchanged.
 - **Auto Heal asks whether a job that needs more than 30 minutes should be
   smaller or split before it asks for more time.** A job whose run timed out
   and would need more than the 30-minute default got the longer limit

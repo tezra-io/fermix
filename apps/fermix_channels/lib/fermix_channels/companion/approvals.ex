@@ -13,7 +13,7 @@ defmodule FermixChannels.Companion.Approvals do
   to the owner's inbox there, the Mac chat's conversation the phones share,
   and is answered from either transport (`Delivery.OwnerInbox.app_origin/1`),
   so it belongs to both (`:all`): an access confirmation that had no chat of
-  its own, and a heal's proposal for a job.
+  its own, a heal's proposal for a job, and a skill proposal.
 
   A card kept in memory (a turn's, or an access confirmation) is kept from
   the moment it is announced until it resolves (the owner approved or denied
@@ -33,7 +33,10 @@ defmodule FermixChannels.Companion.Approvals do
   each with what is left of its seven days as its `ttl_s` (the store's
   `:durable` source, which `pending/3` runs in its caller, so this store
   never waits on another), and resolved to both transports when it ends by
-  any road (`heal_card_ended/3`, the listener core is given).
+  any road (`heal_card_ended/3`, the listener core is given). A skill
+  proposal's card takes the same road from its own record
+  (`SkillCuration.AppCard`, `skill_cards/2`, `skill_card_ended/3`), each
+  offer living as long as one curation cycle.
 
   Right after a phone's `hello_ack` and a Mac client's `server_hello`, the
   transport sends its cards again (`pending/3`), each with the time it has
@@ -47,6 +50,7 @@ defmodule FermixChannels.Companion.Approvals do
   alias FermixChannels.Companion.Fanout
   alias FermixChannels.Companion.Output
   alias FermixCore.Jobs.HealCard
+  alias FermixCore.SkillCuration.AppCard
 
   @max_pending 64
 
@@ -68,6 +72,9 @@ defmodule FermixChannels.Companion.Approvals do
   # The transport whose turn raised a card, the only one that can answer it.
   @transports [:companion, :mobile]
   @audiences [:all | @transports]
+  # The kinds whose card is never kept here: its record offers it again.
+  @recorded_kinds ["job_change", "skill"]
+  @ends [:approved, :denied, :expired]
 
   @doc "How many cards are kept at once."
   @spec max_pending() :: pos_integer()
@@ -121,18 +128,18 @@ defmodule FermixChannels.Companion.Approvals do
   end
 
   @doc """
-  Offer a heal's proposal (`kind` `job_change`) to both transports' watchers
-  of the profile, without keeping it: its durable record offers it again
-  after every hello.
+  Offer a heal's proposal (`kind` `job_change`) or a skill proposal (`kind`
+  `skill`) to both transports' watchers of the profile, without keeping it:
+  its durable record offers it again after every hello.
   """
   @spec offer(GenServer.server(), String.t(), card()) :: :ok
   def offer(
         server,
         profile_id,
-        %{"t" => "approval", "kind" => "job_change", "approval_id" => id, "ttl_s" => ttl_s} =
-          card
+        %{"t" => "approval", "kind" => kind, "approval_id" => id, "ttl_s" => ttl_s} = card
       )
-      when is_binary(profile_id) and is_binary(id) and is_integer(ttl_s) and ttl_s > 0 do
+      when kind in @recorded_kinds and is_binary(profile_id) and is_binary(id) and
+             is_integer(ttl_s) and ttl_s > 0 do
     GenServer.call(server, {:offer, profile_id, card})
   end
 
@@ -181,6 +188,34 @@ defmodule FermixChannels.Companion.Approvals do
   end
 
   @doc """
+  The skill proposals waiting in `profile_id`'s app chat, as the approval
+  cards a hello offers again (`SkillCuration.AppCard.waiting/1`, whose `opts`
+  these are), each living one curation cycle from this offer.
+  """
+  @spec skill_cards(String.t(), keyword()) :: {:ok, [card()]} | {:error, term()}
+  def skill_cards(profile_id, opts \\ []) when is_binary(profile_id) and is_list(opts) do
+    with {:ok, waiting} <- AppCard.waiting(Keyword.take(opts, [:repo])) do
+      {:ok,
+       for %{profile: ^profile_id, summary: summary, token: token} <- waiting do
+         summary |> AppCard.spec(token) |> Output.approval()
+       end}
+    end
+  end
+
+  @doc """
+  Every card `profile_id`'s app chat is offered again from a record after a
+  hello: a heal's proposals, then the skill proposals. The source the
+  companion supervisor gives the store. `opts`: `:repo`, `:now`.
+  """
+  @spec waiting_cards(String.t(), keyword()) :: {:ok, [card()]} | {:error, term()}
+  def waiting_cards(profile_id, opts \\ []) when is_binary(profile_id) and is_list(opts) do
+    with {:ok, heals} <- job_change_cards(profile_id, opts),
+         {:ok, skills} <- skill_cards(profile_id, opts) do
+      {:ok, heals ++ skills}
+    end
+  end
+
+  @doc """
   Core's listener for the end of a heal's proposal bound to the app
   (`:app_approval_listener`, `Jobs.HealCard.announce_ended/3`): its card is
   resolved to both transports, `approved`, `denied` or `expired`. With no
@@ -189,14 +224,24 @@ defmodule FermixChannels.Companion.Approvals do
   """
   @spec heal_card_ended(String.t(), String.t(), :approved | :denied | :expired) :: :ok
   def heal_card_ended(profile_id, heal_id, outcome)
-      when is_binary(profile_id) and is_binary(heal_id) and
-             outcome in [:approved, :denied, :expired] do
-    case GenServer.whereis(server()) do
-      nil ->
-        :ok
+      when is_binary(profile_id) and is_binary(heal_id) and outcome in @ends,
+      do: card_ended(profile_id, :job_change, heal_id, outcome)
 
-      store ->
-        resolve(store, profile_id, Output.approval_resolved(:job_change, heal_id, outcome), :all)
+  @doc """
+  The end of a skill proposal's card in the app, resolved to both transports
+  as a heal's is: told by the skills command of an answer typed in the app
+  (`Gateway.Commands.Skills`), and by core, as its listener, of a proposal the
+  cycle's sweep expired (`SkillCuration.AppCard.tell_expired/2`).
+  """
+  @spec skill_card_ended(String.t(), String.t(), :approved | :denied | :expired) :: :ok
+  def skill_card_ended(profile_id, token, outcome)
+      when is_binary(profile_id) and is_binary(token) and token != "" and outcome in @ends,
+      do: card_ended(profile_id, :skill, token, outcome)
+
+  defp card_ended(profile_id, kind, token, outcome) do
+    case GenServer.whereis(server()) do
+      nil -> :ok
+      store -> resolve(store, profile_id, Output.approval_resolved(kind, token, outcome), :all)
     end
   end
 
@@ -296,8 +341,8 @@ defmodule FermixChannels.Companion.Approvals do
     |> Enum.map(&Map.put(&1.card, "ttl_s", div(&1.deadline - now + 999, 1_000)))
   end
 
-  # A heal's proposals, read in the caller: whatever the source answers that
-  # is not a list of approval cards is logged and gives none.
+  # The cards a record offers again, read in the caller: whatever the source
+  # answers that is not a list of approval cards is logged and gives none.
   defp durable_cards(nil, _profile_id), do: []
 
   defp durable_cards(source, profile_id) when is_function(source, 1) do
@@ -312,13 +357,13 @@ defmodule FermixChannels.Companion.Approvals do
        do: true
 
   defp offerable?(card) do
-    Logger.error("a waiting heal card was not offered again, it is no card: #{inspect(card)}")
+    Logger.error("a waiting card was not offered again, it is no card: #{inspect(card)}")
     false
   end
 
   defp log_unread(answer) do
     Logger.error(
-      "the waiting heal cards could not be read, so none is offered again now: " <>
+      "the waiting cards could not be read from their records, so none is offered again now: " <>
         inspect(answer)
     )
 

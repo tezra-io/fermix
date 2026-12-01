@@ -10,6 +10,7 @@ defmodule FermixChannels.Companion.ApprovalsTest do
 
   alias FermixChannels.Companion.Approvals
   alias FermixChannels.Companion.Output
+  alias FermixCore.SkillCuration.AppCard
 
   setup do
     test_pid = self()
@@ -193,6 +194,21 @@ defmodule FermixChannels.Companion.ApprovalsTest do
     assert_received {:announced, "main", ^ended, :all}
   end
 
+  test "a skill proposal's card is offered to both transports and never kept", %{server: server} do
+    card = skill_card("TOK12345")
+
+    assert :ok = Approvals.offer(server, "main", card)
+    assert_received {:announced, "main", ^card, :all}
+    refute_received {:scheduled, _message, _delay_ms}
+    assert Approvals.pending(server, "main", :companion) == []
+  end
+
+  test "a card of a kind its record does not offer again is not offered", %{server: server} do
+    assert_raise FunctionClauseError, fn ->
+      Approvals.offer(server, "main", card("TOKEN"))
+    end
+  end
+
   test "after a hello a heal's cards are read again, after the cards in memory", %{
     clock: clock
   } do
@@ -224,7 +240,7 @@ defmodule FermixChannels.Companion.ApprovalsTest do
                    [Map.put(kept, "ttl_s", 60) | offered]
         end)
 
-      assert log =~ "heal card"
+      assert log =~ "waiting card"
     end
   end
 
@@ -239,6 +255,12 @@ defmodule FermixChannels.Companion.ApprovalsTest do
   end
 
   defp card(token), do: Output.approval(%{kind: :sandbox, text: "Allow?", token: token})
+
+  defp skill_card(token) do
+    "Skill proposal: tide_tables\nWhy: asked often."
+    |> AppCard.spec(token)
+    |> Output.approval()
+  end
 
   defp job_change_card(heal_id) do
     Output.approval(%{

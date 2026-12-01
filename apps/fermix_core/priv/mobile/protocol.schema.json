@@ -509,7 +509,7 @@
     },
     "approval": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "approval_id", "kind", "text", "token", "ttl_s", "approve_command", "deny_command"],
-      "properties": {"t": {"const": "approval"}, "approval_id": {"type": "string", "minLength": 1}, "kind": {"type": "string", "minLength": 1}, "text": {"type": "string", "minLength": 1}, "detail": {"type": "string"}, "token": {"type": "string", "minLength": 1}, "ttl_s": {"type": "integer", "minimum": 1}, "approve_command": {"type": "string", "minLength": 1, "maxLength": 1024}, "deny_command": {"type": "string", "minLength": 1, "maxLength": 1024}}
+      "properties": {"t": {"const": "approval"}, "approval_id": {"type": "string", "minLength": 1}, "kind": {"type": "string", "minLength": 1}, "text": {"type": "string", "minLength": 1}, "detail": {"type": "string"}, "token": {"type": "string", "minLength": 1}, "ttl_s": {"type": "integer", "minimum": 1}, "approve_command": {"type": "string", "minLength": 1, "maxLength": 1024}, "deny_command": {"type": "string", "minLength": 1, "maxLength": 1024}, "always_command": {"type": "string", "minLength": 1, "maxLength": 1024}}
     },
     "approval_resolved": {
       "allOf": [{"$ref": "#/$defs/envelope"}], "required": ["v", "t", "seq", "approval_id", "outcome"],

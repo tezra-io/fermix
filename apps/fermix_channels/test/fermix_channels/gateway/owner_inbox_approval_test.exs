@@ -114,6 +114,21 @@ defmodule FermixChannels.Gateway.OwnerInboxApprovalTest do
     assert expires_at >= before + 300_000
   end
 
+  # A question that offers Always allow, asked in the owner's inbox: its card
+  # names the three answers, and carries the lines an app shows in place of
+  # the text a chat gets.
+  test "a question that offers Always allow goes as a card with its lines" do
+    request = Map.merge(request(), %{in_call: true, always: true})
+
+    assert {:ok, token, :new} =
+             OwnerInboxApproval.request(request, telegram_owner(adapter: CardAdapter))
+
+    assert_received {:card_adapter, _message, %{kind: :sandbox, token: ^token} = spec}
+    assert spec.actions == FermixCore.Capabilities.AccessGate.always_actions()
+    assert spec.lines == FermixCore.Capabilities.AccessGate.always_card_lines(request.prompt)
+    assert spec.text =~ "`/always #{token}` approves and stops this question."
+  end
+
   test "a repeat for a live prompt sends nothing" do
     request = request()
     assert {:ok, token, :new} = OwnerInboxApproval.request(request, telegram_owner())

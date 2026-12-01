@@ -440,10 +440,10 @@ defmodule FermixChannels.Application do
     32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
   end
 
-  # A heal's proposals waiting in the app are offered again after every
-  # hello from their record (M106 §8) on every real boot; a test tree offers
-  # what each test gives its own store.
-  defp approvals_durable(true), do: &Companion.Approvals.job_change_cards/1
+  # A heal's proposals and the skill proposals waiting in the app are offered
+  # again after every hello from their records (M106 §8) on every real boot; a
+  # test tree offers what each test gives its own store.
+  defp approvals_durable(true), do: &Companion.Approvals.waiting_cards/1
   defp approvals_durable(false), do: nil
 
   # Every build but a test's starts the owner of the companion and phone

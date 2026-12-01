@@ -14,6 +14,7 @@ defmodule FermixCore.SkillCuration do
   alias FermixCore.Agents.SkillRegistry
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Memory.Repo
+  alias FermixCore.SkillCuration.AppCard
   alias FermixCore.SkillCuration.Creator
   alias FermixCore.SkillCuration.Delivery
   alias FermixCore.SkillCuration.Miner
@@ -443,7 +444,7 @@ defmodule FermixCore.SkillCuration do
   defp execute_cycle(meta, now, opts) do
     repo = Keyword.get(opts, :repo, Repo)
 
-    with {:ok, sweep_counts} <- Proposals.sweep(now, @cycle_days, repo: repo),
+    with {:ok, sweep_counts} <- sweep_proposals(now, repo, opts),
          {:ok, _stale_creating} <- Creator.sweep_stale_creating(now, opts),
          {:ok, deferred_rows} <- Proposals.deliverable_deferred(repo: repo),
          {:ok, history} <- assemble_history(now, opts),
@@ -463,6 +464,36 @@ defmodule FermixCore.SkillCuration do
 
       {:error, reason} ->
         {:error, {:storage, reason}}
+    end
+  end
+
+  # A proposal the sweep expires may wait on its card in the Fermix app, which
+  # is then told its card ended (`AppCard.tell_expired/2`). What the app shows
+  # never fails a cycle: cards that cannot be read are logged, and an app
+  # offered its cards again after its next hello no longer sees an expired one.
+  defp sweep_proposals(now, repo, opts) do
+    waiting = app_cards_waiting(repo)
+
+    with {:ok, counts} <- Proposals.sweep(now, @cycle_days, repo: repo) do
+      :ok =
+        AppCard.tell_expired(waiting, [repo: repo] ++ Keyword.take(opts, [:app_card_listener]))
+
+      {:ok, counts}
+    end
+  end
+
+  defp app_cards_waiting(repo) do
+    case AppCard.waiting(repo: repo) do
+      {:ok, waiting} ->
+        waiting
+
+      {:error, reason} ->
+        Logger.error(
+          "skill_curation: the proposals waiting on a card in the app could not be read, " <>
+            "so the app is not told of any this sweep expires: #{inspect(reason)}"
+        )
+
+        []
     end
   end
 

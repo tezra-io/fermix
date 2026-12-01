@@ -181,6 +181,9 @@ defmodule FermixCore.Capabilities.AccessGate do
   @scheduled_label "scheduled"
   @after_confirm "Once you confirm, Fermix runs exactly this command."
   @after_confirm_in_call "Fermix goes ahead only once you confirm."
+  # What a card says of its third answer where an app draws it as a button
+  # (`always_card_lines/1`).
+  @always_card_line "Always allow, or /always, approves and stops this question."
   # An effect outside the machine: the owner reads a whole rendering (a phone
   # call's brief) before answering, so its confirmation waits longer than a
   # command's 60 seconds, and is refused rather than cut when it cannot be
@@ -576,6 +579,18 @@ defmodule FermixCore.Capabilities.AccessGate do
   """
   @spec always_actions() :: %{confirm: String.t(), deny: String.t(), always_allow: String.t()}
   def always_actions, do: %{confirm: "Approve", deny: "Deny", always_allow: "Always allow"}
+
+  @doc """
+  The lines a question that offers Always allow shows where an app draws its
+  answers as buttons (`FermixChannels.Companion.Output.approval/1`), in
+  place of the spec's `text`, which ends with a chat's line on how to type
+  an answer: `prompt`, the question, then one sentence on the third answer.
+  The sentence names `/always` too, which an app that draws no third button
+  still takes typed.
+  """
+  @spec always_card_lines(String.t()) :: [String.t()]
+  def always_card_lines(prompt) when is_binary(prompt) and prompt != "",
+    do: [prompt, @always_card_line]
 
   @doc """
   The owner's no, from any deny path, answered with the kind of request it
@@ -1733,7 +1748,7 @@ defmodule FermixCore.Capabilities.AccessGate do
     case context.approval_fn.(%{access_sensitive: id}) do
       {:ok, token, :new} ->
         text = prompt <> "\n\n" <> approval_line(token, context, :in_call, always: always)
-        sent(context.reply_fn.(in_call_prompt(text, token, always)), id, context)
+        sent(context.reply_fn.(in_call_prompt(prompt, text, token, always)), id, context)
 
       {:ok, _token, :existing} ->
         not_delivered(id, context, :existing_token)
@@ -1759,11 +1774,20 @@ defmodule FermixCore.Capabilities.AccessGate do
     do: %{access_sensitive: id, prompt: prompt, in_call: true, always: true}
 
   # A question that offers Always allow goes as a spec whose `actions` a chat
-  # with buttons draws; every other as the two-button prompt.
-  defp in_call_prompt(text, token, false), do: {:approval_prompt, text, token}
+  # with buttons draws, and whose `lines` an app shows beside its own
+  # buttons; every other as the two-button prompt.
+  defp in_call_prompt(_prompt, text, token, false), do: {:approval_prompt, text, token}
 
-  defp in_call_prompt(text, token, true),
-    do: {:approval_prompt, %{kind: :sandbox, text: text, token: token, actions: always_actions()}}
+  defp in_call_prompt(prompt, text, token, true) do
+    {:approval_prompt,
+     %{
+       kind: :sandbox,
+       text: text,
+       token: token,
+       actions: always_actions(),
+       lines: always_card_lines(prompt)
+     }}
+  end
 
   defp not_delivered(id, context, reason) do
     Logger.warning("access_gate: intent #{id} not delivered: #{inspect(reason)}")

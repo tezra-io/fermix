@@ -72,6 +72,7 @@ defmodule FermixChannels.Channels.Companion do
   alias FermixCore.Companion.Timeline
   alias FermixCore.Reply
   alias FermixCore.ReplyBlocks
+  alias FermixCore.SkillCuration.AppCard
   alias FermixCore.Telemetry
   alias FermixCore.Text
 
@@ -328,6 +329,28 @@ defmodule FermixChannels.Channels.Companion do
   def send_approval(%Message{} = message, %{kind: kind, text: text, token: token} = spec)
       when kind in [:sandbox, :soul] and is_binary(text) and is_binary(token) do
     Approvals.announce(Approvals.server(), message.chat_id, Output.approval(spec), :companion)
+  end
+
+  @doc """
+  Deliver a skill proposal to the owner's inbox when that is the Fermix app
+  (M106 §8; MILESTONE_26 §6.6): its message as a row of one line that names
+  the skill (`SkillCuration.AppCard.row_text/1`), written, announced and
+  pushed as any delivery is, then its approval card (kind `skill`), offered to the Mac and
+  the phones and never kept, since the proposal's record offers it again
+  after every hello. A tap sends the route the card names, the typed
+  `/skills approve|deny <token>` path. A row that cannot be written sends no
+  card, and the card is not pushed apart from its row: the row's push is the
+  proposal's one notification.
+  """
+  @impl true
+  @spec send_proposal(map(), String.t(), String.t()) :: :ok | {:error, term()}
+  def send_proposal(%{chat_id: profile_id}, text, token)
+      when is_binary(profile_id) and is_binary(text) and text != "" and is_binary(token) and
+             token != "" do
+    with :ok <- send_message(profile_id, AppCard.row_text(text)) do
+      card = text |> AppCard.spec(token) |> Output.approval()
+      Approvals.offer(Approvals.server(), profile_id, card)
+    end
   end
 
   # A card in the owner's inbox reaches the paired phones that are away while

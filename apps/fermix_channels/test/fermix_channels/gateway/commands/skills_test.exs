@@ -4,11 +4,15 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
 
   @moduletag capture_log: true
 
+  alias FermixChannels.Companion.Approvals
+  alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Authorization
   alias FermixChannels.Gateway.Commands
   alias FermixChannels.Gateway.Message
   alias FermixCore.Memory.Repo
   alias FermixCore.SkillCuration.Proposals
+
+  @stamped ~U[2026-07-01 11:00:00Z]
 
   defmodule MinerStub do
     def chat(_messages, [], _opts) do
@@ -665,5 +669,133 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
     assert :ok = dispatch("/skills review", ctx)
     assert_receive {:skills_reply, reply}
     assert reply =~ "requires memory persistence"
+  end
+
+  # M106 §8: a proposal bound to the Fermix app waits on an approval card
+  # there (`SkillCuration.AppCard`), which a tap answers by these commands. An
+  # app keeps an answered card waiting until it is told how it ended, so every
+  # answer typed in the app ends its card, on the Mac and the phones.
+  describe "a proposal's card in the Fermix app" do
+    setup do
+      test_pid = self()
+      previous = Application.fetch_env(:fermix_channels, :companion_approvals)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:fermix_channels, :companion_approvals, value)
+          :error -> Application.delete_env(:fermix_channels, :companion_approvals)
+        end
+      end)
+
+      store =
+        start_supervised!(
+          {Approvals,
+           name: nil,
+           schedule: fn _message, _delay_ms -> make_ref() end,
+           announce: fn profile, event, audience ->
+             send(test_pid, {:announced, profile, event, audience})
+             :ok
+           end}
+        )
+
+      Application.put_env(:fermix_channels, :companion_approvals, store)
+      :ok
+    end
+
+    test "an answer in the app ends its card on the Mac and the phones", ctx do
+      approved = app_proposal!(ctx, "companion", %{})
+
+      assert :ok =
+               dispatch("/skills approve #{approved.token}", ctx,
+                 channel: "mobile",
+                 chat_id: "main"
+               )
+
+      assert_receive {:skills_reply, ack}
+      assert ack =~ "drafting invoice_chase"
+      assert_card_ended(approved.token, "approved")
+      assert_receive {:skills_reply, _outcome}, 2_000
+
+      denied = app_proposal!(ctx, "mobile", %{skill_name: "tide_tables"})
+
+      assert :ok =
+               dispatch("/skills deny #{denied.token}", ctx,
+                 channel: "companion",
+                 chat_id: "main"
+               )
+
+      assert_receive {:skills_reply, _noted}
+      assert_card_ended(denied.token, "denied")
+    end
+
+    test "an answer the engine refuses ends the card too, as what became of the proposal", ctx do
+      answered = app_proposal!(ctx, "companion", %{})
+      {:ok, _row} = Proposals.decline(answered.token, DateTime.utc_now(), repo: ctx.repo)
+
+      assert :ok =
+               dispatch("/skills approve #{answered.token}", ctx,
+                 channel: "mobile",
+                 chat_id: "main"
+               )
+
+      assert_receive {:skills_reply, refusal}
+      assert refusal =~ "no longer pending"
+      assert_card_ended(answered.token, "denied")
+
+      assert :ok = dispatch("/skills deny NOSUCHTOKEN", ctx, channel: "mobile", chat_id: "main")
+      assert_receive {:skills_reply, "Unknown proposal token."}
+      assert_card_ended("NOSUCHTOKEN", "expired")
+
+      # Not answered at all (curation is off): the card ends, and comes again
+      # after the next hello while its proposal waits.
+      Application.put_env(:fermix_core, :skill_curation, enabled: false)
+      waiting = app_proposal!(ctx, "companion", %{skill_name: "quay_lights"})
+
+      assert :ok =
+               dispatch("/skills approve #{waiting.token}", ctx,
+                 channel: "mobile",
+                 chat_id: "main"
+               )
+
+      assert_receive {:skills_reply, disabled}
+      assert disabled =~ "disabled in config"
+      assert_card_ended(waiting.token, "expired")
+
+      assert {:ok, %{status: "pending"}} =
+               Repo.get_skill_curation_proposal(waiting.token, server: ctx.repo)
+    end
+
+    test "an answer typed in a chat tells the app nothing", ctx do
+      row = insert_proposal!(ctx, %{})
+      {:ok, _} = Proposals.stamp_origin(row.token, "telegram", "chat-1", @stamped, repo: ctx.repo)
+
+      assert :ok = dispatch("/skills deny #{row.token}", ctx)
+      assert_receive {:skills_reply, denied}
+      assert denied =~ "won't suggest that again"
+      refute_received {:announced, _profile, _event, _audience}
+    end
+  end
+
+  defp app_proposal!(ctx, stamped_on, overrides) do
+    row =
+      insert_proposal!(
+        ctx,
+        Map.put_new(overrides, :task_signature, "sig-#{System.unique_integer([:positive])}")
+      )
+
+    {:ok, _} = Proposals.stamp_origin(row.token, stamped_on, "main", @stamped, repo: ctx.repo)
+    row
+  end
+
+  defp assert_card_ended(token, outcome) do
+    approval_id = Output.approval_id(:skill, token)
+
+    assert_receive {:announced, "main",
+                    %{
+                      "t" => "approval_resolved",
+                      "approval_id" => ^approval_id,
+                      "outcome" => ^outcome
+                    }, :all},
+                   2_000
   end
 end

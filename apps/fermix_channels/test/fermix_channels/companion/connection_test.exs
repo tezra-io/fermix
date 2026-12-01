@@ -491,7 +491,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
         assert %{"type" => "approval", "token" => "SOUL-T"} = recv(client)
       end)
 
-    assert log =~ "the waiting heal cards could not be read"
+    assert log =~ "the waiting cards could not be read from their records"
   end
 
   # R1-2: a card raised on the phone resolves only from the phone (M19 §9.5),
