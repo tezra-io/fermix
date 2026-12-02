@@ -156,6 +156,22 @@ defmodule FermixCore.Trips.WaitingTest do
       assert Waiting.cleared(timed, rows, result, []) == []
     end
 
+    # A model's edit the store left (`Trips.Placing.leave_changed/4`): the
+    # stop's place or wait changed since the call read it, and what the other
+    # writer left stands, its wait included.
+    test "an edit the store left ends no wait, whatever else it gives",
+         %{rows: rows, result: result} do
+      call =
+        shaped([
+          %{"op" => "edit", "n" => 2, "text" => "Quay at noon", "place" => "Tasca do Zé"},
+          %{"op" => "edit", "n" => 3, "place" => ""},
+          %{"op" => "edit", "n" => 4, "place" => "Ribeira"}
+        ])
+
+      left = Map.put(result, :places_left, [1, 2])
+      assert Waiting.cleared(call, rows, left, Waiting.given(call)) == ["ti_s4"]
+    end
+
     test "a stop or a day removed, and every wait of a removed trip", %{rows: rows} do
       [d1, s2 | _rest] = rows
       left = %{trip: %{id: "tr_aaaaaaaaaa", removed_at: nil}, rows: [d1, s2]}
@@ -180,6 +196,29 @@ defmodule FermixCore.Trips.WaitingTest do
     assert Waiting.saved(call, live, asked) == [
              %{row_id: "ti_s2", words: "Cais Velho", reason: :computer_away}
            ]
+  end
+
+  test "a stop the store left saves no wait; the call's other stops do" do
+    rows = [day("ti_d1", 1), stop("ti_s2", 2), stop("ti_s3", 3)]
+
+    call =
+      shaped([
+        %{"op" => "edit", "n" => 2, "place" => "Cais Velho"},
+        %{"op" => "edit", "n" => 3, "place" => "Prado"}
+      ])
+
+    result = %{trip: %{id: "tr_aaaaaaaaaa", removed_at: nil}, rows: rows, removed_rows: []}
+
+    asked = [
+      %{ref: 1, words: "Cais Velho", reason: :computer_away},
+      %{ref: 2, words: "Prado", reason: :deadline}
+    ]
+
+    assert Waiting.saved(call, Map.put(result, :places_left, [1]), asked) == [
+             %{row_id: "ti_s3", words: "Prado", reason: :deadline}
+           ]
+
+    assert length(Waiting.saved(call, Map.put(result, :places_left, []), asked)) == 2
   end
 
   describe "where a later lookup searches" do

@@ -578,6 +578,7 @@ defmodule FermixCore.Trips.RegistryTest do
                offered: 0,
                not_found: 0,
                not_looked_up: 0,
+               places_left: 0,
                towns: 0,
                towns_found: 0,
                towns_not_found: 0

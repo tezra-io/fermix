@@ -369,7 +369,8 @@ defmodule FermixOpik.AggregationTest do
              placed: 2,
              offered: 1,
              not_found: 0,
-             not_looked_up: 0
+             not_looked_up: 0,
+             places_left: 1
            },
            %{
              component: "trips",
@@ -410,6 +411,7 @@ defmodule FermixOpik.AggregationTest do
                offered: 1,
                not_found: 0,
                not_looked_up: 0,
+               places_left: 1,
                duration_us: 4_000,
                made_via: "chat",
                outcome: "ok",

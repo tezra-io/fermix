@@ -1752,7 +1752,15 @@ transaction), `trips` (the trips it touched), `ops`, and what the call's place
 lookups did: `lookups` (the lookups that reached the place search, so not one
 the Brave pacer refused or a stopped call left unsent), `placed`, `offered`,
 `not_found`, `not_looked_up` (all 0 for a device's edit, which carries a whole
-place), and what the call's towns did (`Trips.Towns`: the town each near in
+place), `places_left` (the stops whose place the call gave, in any form, that
+its transaction left as they were because the stop's place or the words it
+waits for had changed since the call read the trip: a place the lookups
+placed, words that would have waited for the trip placer, words that placed
+nothing and would have ended the stop's wait, and a place given empty to
+clear it, each counted once; a device, the trip placer or another turn wrote
+in between, and what it wrote stands; `placed` and the other lookup counts
+still count what the lookups came to; 0 for a device's edit and the
+placer's write), and what the call's towns did (`Trips.Towns`: the town each near in
 force names, geocoded after the lookups): `towns` (the geocodes that reached
 the place search), `towns_found` and `towns_not_found` (a near the search
 found no town by). Metadata on both:
