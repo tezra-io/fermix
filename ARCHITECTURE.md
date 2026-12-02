@@ -2157,8 +2157,11 @@ first out within a conversation, keyed by `Gateway.conversation_key/2` (the key
 the queue gives the turn, threads included), up to 8 conversations at once,
 and at most 200 deliveries waiting. Past that a delivery is refused, logged and
 counted (`[:fermix, :dispatcher, :ingress_failed]`, `reason:
-:ingress_lanes_full`), and a webhook's ids are forgotten so the provider's
-retry runs. So one chat's slow attachment holds neither another chat nor the
+:ingress_lanes_full`), and a webhook's ids are forgotten, but its request is
+answered 200 all the same and the provider sends nothing again: from a
+transport's acknowledgement on, a message is delivered at most once
+(`FermixChannels.Gateway`, "Delivery is at most once"). So one chat's slow
+attachment holds neither another chat nor the
 buffer's flush timers, a dispatch that crashes ends only its own task, and a
 dispatch in flight stops with its buffer.
 

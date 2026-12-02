@@ -36,6 +36,9 @@ defmodule FermixChannels.Channels.Signal.Listener do
     {:ok, state}
   end
 
+  # `signal-cli receive` has taken these entries from Signal by the time it
+  # answers and nothing here records them, so each is delivered at most once
+  # (`FermixChannels.Gateway`, "Delivery is at most once").
   @impl true
   def handle_info(:poll, state) do
     case Signal.receive_messages(client: state.client, client_opts: state.client_opts) do
