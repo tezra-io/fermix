@@ -398,6 +398,10 @@ def _iso(seconds_ago):
 
 
 T0, T1, T2 = _iso(30), _iso(20), _iso(10)
+# An instant before T0, taken with it. `_iso` measures from the moment it is
+# called, so one taken inside a test is later by however long the module has
+# been running, and on a busy machine no longer predates T0.
+T_BEFORE = _iso(60)
 
 
 def _span(name, status="ok", inp=None, out=None, start=None, end=None):
@@ -1440,7 +1444,7 @@ def test_cron_job_output_rejects_a_completed_run_of_another_job(tmp_path):
 def test_cron_job_output_rejects_a_run_that_predates_the_scheduling(tmp_path):
     # An earlier run says nothing about the job this trial scheduled.
     scoped = _seed(tmp_path, None)
-    ev = _ev(spans=_cron_spans(run=_job_run(started=_iso(60))))
+    ev = _ev(spans=_cron_spans(run=_job_run(started=T_BEFORE)))
     assert _cron_score(tmp_path, scoped, ev) == 0.0
 
 

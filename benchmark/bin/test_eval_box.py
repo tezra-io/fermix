@@ -721,8 +721,12 @@ def test_the_capability_tier_signs_in_then_puts_a_proven_claude_on_path(run_box,
     version = claude_step["env"]["CLAUDE_CODE_VERSION"]
     install_dir = r.runner_temp / f"claude-code-{version}" / "bin"
     assert r.published == f"{install_dir}\n"
-    assert r.urls[:2] == [OIDC, f"https://downloads.claude.ai/claude-code-releases/"
-                                f"{version}/linux-x64/claude"]
+    # The refresher fetches a token again every 0.2 s behind the step, so its
+    # fetches fall anywhere after the first. The order held is the sign-in
+    # first, then the pinned download ahead of anything else the step fetches.
+    assert r.urls[0] == OIDC
+    assert [url for url in r.urls if url != OIDC][:1] == [
+        f"https://downloads.claude.ai/claude-code-releases/{version}/linux-x64/claude"]
     assert r.uv_calls == []
     settings = json.loads((r.home / ".claude" / "settings.json").read_text())
     assert settings == {"model": "claude-haiku-5-5",
