@@ -74,6 +74,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A trip stop you change is no longer overwritten by a request already in
+  progress.** When you asked Fermix to set or clear a stop's place while that
+  same stop was being changed in the Fermix app, on your phone or by another
+  request, Fermix's change could replace the newer one, at once or later, when
+  a place it had saved to look up was found. The newer change now stays:
+  Fermix applies the rest of what you asked, leaves that stop as it is, and
+  tells you which stops it left.
+
 - **Fermix no longer proposes archiving a skill a scheduled job uses.** A job
   bound to a skill runs it without the step that counts a skill's use, so a
   skill only its job used read as unused: after 30 days Fermix proposed
