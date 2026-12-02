@@ -164,7 +164,7 @@ defmodule FermixCore.Tools.ScheduleJob do
          {:ok, {delivery_mode, delivery_target}} <- DeliveryDefaults.resolve(args, context),
          {:ok, requested_tools} <- caller_scoped_allowed_tools(args, context),
          {:ok, allowed_tools} <- Support.within_run_tools(requested_tools, context),
-         :ok <- AccessGate.check_job_tools(allowed_tools, context),
+         {:ok, question} <- AccessGate.job_tools_verdict(allowed_tools, context),
          :ok <- KeptAccess.check_job_tools(allowed_tools, context),
          {:ok, skill} <- validate_skill_name(args, context),
          {:ok, created_by_trust} <- creator_trust(context),
@@ -201,7 +201,7 @@ defmodule FermixCore.Tools.ScheduleJob do
         created_by_trust: created_by_trust
       }
 
-      create(attrs, requested_tools, skill, context)
+      create(attrs, {requested_tools, question}, skill, context)
     else
       {:error, reason} when is_binary(reason) -> {:ok, Tool.error(reason)}
       {:error, reason} -> Support.error(reason)
@@ -209,12 +209,15 @@ defmodule FermixCore.Tools.ScheduleJob do
   end
 
   # The job's own validity first (its schedule, its dates), so the owner is
-  # asked about a job that signs in (`AccessGate.confirm_sign_in_job/4`) only
-  # when their yes is all that is left before it is created.
-  defp create(attrs, requested_tools, skill, context) do
+  # asked about a job with every tool (`AccessGate.confirm_every_tool_job/4`,
+  # the question the gate found owed) or one that signs in
+  # (`AccessGate.confirm_sign_in_job/4`) only when their yes is all that is
+  # left before it is created.
+  defp create(attrs, {requested_tools, question}, skill, context) do
     repo = Support.repo(context)
 
     with :ok <- Registry.check_create(attrs),
+         :ok <- AccessGate.confirm_every_tool_job(question, shown_job(attrs), context),
          :ok <- AccessGate.confirm_sign_in_job(attrs.name, attrs.allowed_tools, context),
          {:ok, job} <- Registry.create_job(attrs, repo: repo) do
       job
@@ -226,6 +229,15 @@ defmodule FermixCore.Tools.ScheduleJob do
       {:error, reason} -> Support.error(reason)
     end
   end
+
+  # What the owner is shown of a job they are asked about.
+  defp shown_job(attrs),
+    do: %{
+      name: attrs.name,
+      schedule: attrs.schedule,
+      skill_name: attrs.skill_name,
+      task: attrs.task_prompt
+    }
 
   # No list asked for, yet the job stores one: a narrowed run gave it its own
   # tools (`Support.within_run_tools/2`), which the model is told, with any

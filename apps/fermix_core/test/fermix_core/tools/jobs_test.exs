@@ -1967,6 +1967,338 @@ defmodule FermixCore.Tools.JobsTest do
     end
   end
 
+  # A job that names no tools gets every tool. After outside content, where
+  # its runs could reach a command Fermix cannot sandbox (here a Linux host,
+  # where the kernel holds no command), it is the owner's to allow: each job
+  # tool asks them first, in the call, and a turn that is not theirs is refused.
+  describe "a job with every tool, after outside content" do
+    setup %{context: context} do
+      registry = :"job_every_tool_caps_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: registry})
+      register_stand_in(registry, "web_search", :network, {__MODULE__, :report_context, [self()]})
+
+      for tool <- [Shell, ScheduleJob] do
+        :ok = CapabilityRegistry.register(registry, BuiltinCapability.from_tool_module(tool))
+      end
+
+      direct =
+        Map.merge(context, %{
+          capability_registry: registry,
+          computer_use_origin: :interactive,
+          chat_type: "private",
+          os_sandbox: [os: {:unix, :linux}, landlock: {:ok, 4}],
+          jobs_config: []
+        })
+
+      tainted = Map.put(direct, :outside_sources, MapSet.new([{:tool, "web_fetch"}]))
+      job = %{"name" => "Skill use check", "schedule" => "0 3 1 1 *", "task" => "Say the word."}
+
+      %{direct: direct, tainted: tainted, job: job}
+    end
+
+    # This question offers no Always allow, so it goes out as the two-button
+    # prompt.
+    defp every_tool_question do
+      assert_receive {:approval, %{access_sensitive: id}}
+      assert_receive {:reply, {:approval_prompt, text, "TOKEN123"}}
+      {id, text}
+    end
+
+    # The question's own lines, without the approval line under it.
+    defp question_lines(text), do: text |> String.split("\n\n") |> hd() |> String.split("\n")
+
+    defp every_tool_job(direct, job) do
+      assert {:ok, %{success: true} = created} = ScheduleJob.execute(job, direct)
+      Jason.decode!(created.output)["id"]
+    end
+
+    test "schedule_job asks the owner first, and a yes sets it up with every tool", %{
+      tainted: tainted,
+      job: job
+    } do
+      context = asking(tainted)
+
+      task = in_call(fn -> ScheduleJob.execute(job, context) end)
+      {id, text} = every_tool_question()
+
+      assert question_lines(text) == [
+               "Let the new job `Skill use check` use every tool? It names none, and this " <>
+                 "request read web_fetch first.",
+               "Schedule: `0 3 1 1 *`",
+               "Task: `Say the word.`"
+             ]
+
+      assert :ok = AccessGate.confirm_in_call(id, context.access_pending)
+      assert {:ok, %{success: true} = created} = answered(task)
+      assert Jason.decode!(created.output)["allowed_tools"] == []
+      assert {:ok, [_job]} = Repo.list_scheduled_jobs(%{}, server: context.memory_repo)
+    end
+
+    test "a no, or no answer, sets nothing up", %{tainted: tainted, job: job} do
+      context = asking(tainted)
+
+      task = in_call(fn -> ScheduleJob.execute(job, context) end)
+      {id, _text} = every_tool_question()
+      assert {:ok, :in_call} = AccessGate.deny(id, context.access_pending)
+      assert {:ok, %{success: false, error: error}} = answered(task)
+      assert error =~ "The owner said no, so the job was not set up."
+
+      task = in_call(fn -> ScheduleJob.execute(job, context) end)
+      {id, _text} = every_tool_question()
+      send(task.pid, {:access_timeout, id})
+      assert {:ok, %{success: false, error: error}} = answered(task)
+      assert error =~ "The owner did not answer within 60 seconds, so the job was not set up."
+      assert {:ok, []} = Repo.list_scheduled_jobs(%{}, server: context.memory_repo)
+    end
+
+    test "nothing is asked of a request that read nothing, or about a job that names its tools",
+         %{direct: direct, tainted: tainted, job: job} do
+      context = asking(tainted)
+      clean = Map.put(context, :outside_sources, direct.outside_sources)
+      assert {:ok, %{success: true}} = ScheduleJob.execute(job, clean)
+
+      named = Map.merge(job, %{"name" => "Named", "allowed_tools" => ["web_search"]})
+      assert {:ok, %{success: true}} = ScheduleJob.execute(named, context)
+
+      # The job's own validity comes before the owner is asked anything.
+      late = Map.merge(job, %{"name" => "Late", "schedule" => "every blue moon"})
+      assert {:ok, %{success: false}} = ScheduleJob.execute(late, context)
+
+      refute_received {:approval, _request}
+    end
+
+    test "a turn that is not the owner's own is told to name the job's tools", %{
+      tainted: tainted,
+      job: job
+    } do
+      worker = Map.put(asking(tainted), :skill_depth, 1)
+
+      assert {:ok, %{success: false, error: error}} = ScheduleJob.execute(job, worker)
+
+      assert error =~
+               "Call schedule_job again with allowed_tools naming the tools the job's task " <>
+                 "needs; skill_name can stay. If you cannot tell which tools it needs, ask " <>
+                 "the owner."
+
+      refute_received {:approval, _request}
+      assert {:ok, []} = Repo.list_scheduled_jobs(%{}, server: tainted.memory_repo)
+    end
+
+    # For a home where nobody can answer: the call is refused at once, never
+    # let through.
+    test "a home set never to ask refuses the job, and says to name its tools", %{
+      tainted: tainted,
+      job: job
+    } do
+      context = Map.put(asking(tainted), :jobs_config, every_tool_jobs: "refuse")
+
+      assert {:ok, %{success: false, error: error}} = ScheduleJob.execute(job, context)
+      assert error =~ "Call schedule_job again with allowed_tools naming the tools"
+      refute_received {:approval, _request}
+      assert {:ok, []} = Repo.list_scheduled_jobs(%{}, server: tainted.memory_repo)
+
+      named = Map.put(job, "allowed_tools", ["web_search"])
+      assert {:ok, %{success: true}} = ScheduleJob.execute(named, context)
+    end
+
+    # The job's own list is what holds over time, so a job bound to a skill is
+    # asked about like any other, whatever its skill lists today, and shown
+    # the skill its runs follow.
+    test "a job bound to a skill is asked about too, and shown the skill", %{
+      tainted: tainted,
+      job: job
+    } do
+      {:ok, skills} = SkillRegistryStub.start_link([{"searcher", ["web_search"]}, "plain"])
+      context = Map.put(asking(tainted), :skill_registry, skills)
+
+      for skill <- ["searcher", "plain"] do
+        bound = Map.merge(job, %{"name" => "Bound to #{skill}", "skill_name" => skill})
+        task = in_call(fn -> ScheduleJob.execute(bound, context) end)
+        {id, text} = every_tool_question()
+
+        assert tl(question_lines(text)) == [
+                 "Schedule: `0 3 1 1 *`",
+                 "Skill: `#{skill}`",
+                 "Task: `Say the word.`"
+               ]
+
+        assert :ok = AccessGate.confirm_in_call(id, context.access_pending)
+        assert {:ok, %{success: true} = created} = answered(task)
+        assert Jason.decode!(created.output)["allowed_tools"] == []
+      end
+    end
+
+    test "a new task too long for one message is not asked about", %{tainted: tainted, job: job} do
+      long = Map.put(job, "task", String.duplicate("word ", 300))
+
+      assert {:ok, %{success: false, error: error}} = ScheduleJob.execute(long, asking(tainted))
+      assert error =~ "this one is too long to show them whole in one message"
+      assert error =~ "Call schedule_job again with allowed_tools naming the tools"
+      refute_received {:approval, _request}
+      assert {:ok, []} = Repo.list_scheduled_jobs(%{}, server: tainted.memory_repo)
+    end
+
+    test "run_job_now, resume_job and update_job each ask first about such a job", %{
+      direct: direct,
+      tainted: tainted,
+      job: job
+    } do
+      job_id = every_tool_job(direct, job)
+      context = asking(tainted)
+
+      task = in_call(fn -> RunJobNow.execute(%{"job_id" => job_id}, context) end)
+      {id, text} = every_tool_question()
+
+      assert question_lines(text) == [
+               "Run the job `Skill use check` now? It names no tools, so it uses every " <>
+                 "tool, and this request read web_fetch first.",
+               "Schedule: `0 3 1 1 *`",
+               "Task: `Say the word.`"
+             ]
+
+      assert {:ok, :in_call} = AccessGate.deny(id, context.access_pending)
+      assert {:ok, %{success: false, error: error}} = answered(task)
+      assert error =~ "The owner said no, so the job was not run."
+
+      task = in_call(fn -> RunJobNow.execute(%{"job_id" => job_id}, context) end)
+      {id, _text} = every_tool_question()
+      assert :ok = AccessGate.confirm_in_call(id, context.access_pending)
+      assert past_the_gate?(answered(task))
+
+      # Pausing only stops it, and stays open to any turn; resuming re-arms it.
+      assert {:ok, %{success: true}} = PauseJob.execute(%{"job_id" => job_id}, context)
+      task = in_call(fn -> ResumeJob.execute(%{"job_id" => job_id}, context) end)
+      {id, text} = every_tool_question()
+      assert String.starts_with?(text, "Resume the job `Skill use check`? It names no tools")
+      assert :ok = AccessGate.confirm_in_call(id, context.access_pending)
+      assert {:ok, %{success: true}} = answered(task)
+
+      # The owner is shown the job as the edit would leave it.
+      edit = %{"job_id" => job_id, "task" => "Say two words."}
+      task = in_call(fn -> UpdateJob.execute(edit, context) end)
+      {id, text} = every_tool_question()
+
+      assert question_lines(text) == [
+               "Change the job `Skill use check`? It names no tools, so it uses every " <>
+                 "tool, and this request read web_fetch first.",
+               "Schedule: `0 3 1 1 *`",
+               "Task: `Say two words.`"
+             ]
+
+      assert {:ok, :in_call} = AccessGate.deny(id, context.access_pending)
+      assert {:ok, %{success: false, error: error}} = answered(task)
+      assert error =~ "The owner said no, so the job was not changed."
+      assert {:ok, stored} = Repo.get_scheduled_job(job_id, server: direct.memory_repo)
+      assert stored.task_prompt == "Say the word."
+
+      task = in_call(fn -> UpdateJob.execute(edit, context) end)
+      {id, _text} = every_tool_question()
+      assert :ok = AccessGate.confirm_in_call(id, context.access_pending)
+      assert {:ok, %{success: true}} = answered(task)
+      assert {:ok, stored} = Repo.get_scheduled_job(job_id, server: direct.memory_repo)
+      assert stored.task_prompt == "Say two words."
+
+      # An edit refused for another reason asks nothing.
+      assert {:ok, %{success: false}} =
+               UpdateJob.execute(%{"job_id" => job_id, "schedule" => "every blue moon"}, context)
+
+      refute_received {:approval, _request}
+    end
+
+    # The owner's yes covers the whole edit, so what it sets besides the
+    # schedule, skill and task has a line of its own.
+    test "update_job shows everything the edit sets", %{
+      direct: direct,
+      tainted: tainted,
+      job: job
+    } do
+      job_id = every_tool_job(direct, job)
+      context = asking(tainted)
+      edit = %{"job_id" => job_id, "description" => "Yearly check", "timeout_seconds" => 90}
+
+      task = in_call(fn -> UpdateJob.execute(edit, context) end)
+      {id, text} = every_tool_question()
+
+      assert tl(question_lines(text)) == [
+               "Schedule: `0 3 1 1 *`",
+               "Task: `Say the word.`",
+               ~s(Other changes: `description = "Yearly check", timeout_seconds = 90`)
+             ]
+
+      assert {:ok, :in_call} = AccessGate.deny(id, context.access_pending)
+      assert {:ok, %{success: false}} = answered(task)
+    end
+
+    # A task the call leaves as it is, too long for one message, is named as
+    # unchanged; one the call writes is shown whole or the call is refused.
+    test "a long task is named as unchanged by a run now, and never by an edit of it", %{
+      direct: direct,
+      tainted: tainted,
+      job: job
+    } do
+      long = String.duplicate("word ", 300)
+      job_id = every_tool_job(direct, Map.put(job, "task", long))
+      context = asking(tainted)
+
+      task = in_call(fn -> RunJobNow.execute(%{"job_id" => job_id}, context) end)
+      {id, text} = every_tool_question()
+
+      assert List.last(question_lines(text)) ==
+               "Task: unchanged, and too long to show here (1500 characters)"
+
+      assert {:ok, :in_call} = AccessGate.deny(id, context.access_pending)
+      assert {:ok, %{success: false}} = answered(task)
+
+      assert {:ok, %{success: false, error: error}} =
+               UpdateJob.execute(%{"job_id" => job_id, "task" => long <> "more"}, context)
+
+      assert error =~ "Not changed: this request read content from outside"
+      assert error =~ "too long to show them whole in one message"
+      refute_received {:approval, _request}
+    end
+
+    test "a turn that is not the owner's own leaves such a job as it is, and says who can",
+         %{direct: direct, tainted: tainted, job: job} do
+      job_id = every_tool_job(direct, job)
+      worker = Map.put(asking(tainted), :skill_depth, 1)
+
+      for {tool, args, done} <- [
+            {RunJobNow, %{}, "run"},
+            {ResumeJob, %{}, "resumed"},
+            {UpdateJob, %{"task" => "Say two words."}, "changed"}
+          ] do
+        assert {:ok, %{success: false, error: error}} =
+                 tool.execute(Map.put(args, "job_id", job_id), worker)
+
+        assert error =~
+                 "Not #{done}: this request read content from outside, and this job names no tools"
+
+        assert error =~ "Only the owner can allow that, from their own chat or the Fermix app."
+      end
+
+      refute_received {:approval, _request}
+      assert {:ok, stored} = Repo.get_scheduled_job(job_id, server: direct.memory_repo)
+      assert stored.task_prompt == "Say the word."
+    end
+
+    test "a request that read nothing runs, resumes and changes such a job unasked", %{
+      direct: direct,
+      job: job
+    } do
+      job_id = every_tool_job(direct, job)
+      context = asking(direct)
+
+      assert past_the_gate?(RunJobNow.execute(%{"job_id" => job_id}, context))
+      assert {:ok, %{success: true}} = PauseJob.execute(%{"job_id" => job_id}, context)
+      assert {:ok, %{success: true}} = ResumeJob.execute(%{"job_id" => job_id}, context)
+
+      assert {:ok, %{success: true}} =
+               UpdateJob.execute(%{"job_id" => job_id, "task" => "Say two words."}, context)
+
+      refute_received {:approval, _request}
+    end
+  end
+
   # M60 §9.1, §15: a watcher's task is a job that runs on cues. The job tools
   # show it with its label, never run it by hand and never give it a schedule.
   describe "a job that runs on cues" do
@@ -2327,7 +2659,7 @@ defmodule FermixCore.Tools.JobsTest do
 
       assert {:ok, refused} = ScheduleJob.execute(job, held)
       assert refused.success == false
-      assert refused.error =~ "Name the tools the job needs"
+      assert refused.error =~ "schedule_job in allowed_tools lets the job start a skill"
       assert {:ok, []} = Repo.list_scheduled_jobs(%{}, server: open.memory_repo)
 
       searcher =

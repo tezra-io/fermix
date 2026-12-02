@@ -562,8 +562,14 @@ def render_config(
     # outside content is asked before it sets up a job that signs in to websites:
     # nobody answers a question during an eval run, so an unseeded home would
     # refuse the set-up as unanswered and score the job's own work 0.
+    # `every_tool_jobs = "refuse"` answers the other question such a turn is
+    # asked, about a job that names no tools (it runs every tool, a command
+    # Fermix cannot sandbox among them). It is not a pre-grant: no setting lets
+    # that job through. Nobody is asked, and the call is refused at once, a new
+    # job told to name its tools, where an unseeded home would wait out the same
+    # 60 unanswered seconds first.
     lines += ["[fermix_core.jobs]", 'default_delivery_mode = "channel"',
-              "confirm_sign_in_jobs = false", ""]
+              "confirm_sign_in_jobs = false", 'every_tool_jobs = "refuse"', ""]
     # With --owner-inbox-cli the target is the local chat instead: a local channel
     # is the owner's own at rung one, and its adapter sends with no credentials, so
     # a message to the owner's inbox lands (`evallib.owner_inbox`).

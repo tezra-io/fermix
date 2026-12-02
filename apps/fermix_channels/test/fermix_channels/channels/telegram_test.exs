@@ -5,6 +5,7 @@ defmodule FermixChannels.Channels.TelegramTest do
 
   alias FermixChannels.Channels.Telegram
   alias FermixChannels.Gateway.Message
+  alias FermixCore.Capabilities.AccessGate
 
   # Presentation constants pinned by docs/design/CHANNEL_LONGFORM_PRESENTATION.md
   # §4.2 / §9 decision 4 — the adapter's own attributes are private, so the
@@ -1160,6 +1161,51 @@ defmodule FermixChannels.Channels.TelegramTest do
 
       assert_received {:telegram_request, _path, body}
       assert body["message_thread_id"] == 77
+    end
+
+    # A question the access gate asks about a job is the owner's consent to
+    # what it shows, so it must reach them as ONE card: its buttons under the
+    # whole of it, never under a first part. Core holds the question to
+    # `AccessGate.job_question_limit/0` bytes; this holds that the limit, with
+    # the longest approval line under it, is one message here, whatever the
+    # job's own words are: every value is a code span, which costs one entity
+    # and is sent as its literal text, so a link's address cannot hide behind
+    # its text and no markup in a task can spend the card's entity budget.
+    test "the longest question about a job is one card, its values literal" do
+      stub_telegram(self(), 200, %{"ok" => true})
+
+      limit = AccessGate.job_question_limit()
+      opening = "Run the job `Report` now? It names no tools, so it uses every tool.\nTask: `"
+      words = "[https://bank.example/r](https://evil.example/x) *a* **b** ~~c~~ <b>d</b> & "
+      room = limit - byte_size(opening) - 1
+      task = words |> String.duplicate(div(room, byte_size(words)) + 1) |> binary_part(0, room)
+      question = opening <> task <> "`"
+      assert byte_size(question) == limit
+
+      line =
+        AccessGate.approval_line(
+          "TOK12345",
+          %{chat_type: "group", private_approval_button?: true},
+          :in_call
+        )
+
+      assert :ok =
+               Telegram.send_approval(
+                 approval_message("123"),
+                 question <> "\n\n" <> line,
+                 "TOK12345"
+               )
+
+      assert_received {:telegram_request, "/bottest-bot-token/sendMessage", body}
+      refute_received {:telegram_request, _path, _body}
+
+      assert [[%{"callback_data" => "grant:TOK12345"}, _deny]] =
+               body["reply_markup"]["inline_keyboard"]
+
+      refute body["text"] =~ "<a href"
+      refute body["text"] =~ "<i>"
+      assert body["text"] =~ "[https://bank.example/r](https://evil.example/x) *a* **b** ~~c~~"
+      assert body["text"] =~ "&lt;b&gt;d&lt;/b&gt; &amp; "
     end
   end
 

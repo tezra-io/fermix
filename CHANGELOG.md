@@ -42,6 +42,19 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A job with no tools named asks you first, instead of being refused.**
+  A job set up without a tool list runs every tool. When the request had
+  read something from outside (a page, a plugin's reply, the Recent Activity
+  note) and a job like that could reach a command Fermix cannot sandbox,
+  Fermix refused to set it up, change it or run it now, in a sentence that
+  could be read as blaming the skill the job was bound to. On your own chat
+  or app it now asks you: one message shows the job's name, schedule, skill
+  and task as literal text, and Approve lets it go ahead. It asks each time
+  and offers no Always allow. A new task too long for that message is not
+  asked about: the assistant is told to name the tools the task needs, as it
+  is wherever you cannot be asked (a voice call, a delegated worker, a
+  scheduled run, a shared channel). A job whose tools can start a skill or
+  manage other jobs is still refused, now naming those tools.
 - **Auto Heal asks whether a job that needs more than 30 minutes should be
   smaller or split before it asks for more time.** A job whose run timed out
   and would need more than the 30-minute default got the longer limit
