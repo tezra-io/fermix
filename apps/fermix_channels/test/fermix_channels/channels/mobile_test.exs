@@ -17,6 +17,7 @@ defmodule FermixChannels.Channels.MobileTest do
   alias FermixChannels.Test.PhonesServed
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.ReplyBlocks
+  alias FermixCore.Tools.SendAttachment
 
   defmodule StoreStub do
     def append(profile_id, attrs, _opts) do
@@ -760,6 +761,44 @@ defmodule FermixChannels.Channels.MobileTest do
                %{kind: :image, path: "/unused", mime_type: "image/png"},
                proactive_key: "job:run-1"
              )
+  end
+
+  # A file Fermix sends with no type named reaches the phone under the type
+  # its own bytes name, in the row's `media_refs[].mime` and in `media_begin`,
+  # so the app can tell a PDF, Markdown or text from any other file.
+  test "a file sent with no type named reaches the phone under the type its bytes name" do
+    dir = FermixTestSupport.SafeRm.make_tmp_dir!("mobile-sent-type")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)
+    start_supervised!({MediaStore, root: Path.join(dir, "store"), name: MediaStore})
+    # The phone's own media write, not the stand-in the other cases use
+    # (setup restores it).
+    Application.delete_env(:fermix_channels, :mobile_media_resolver)
+
+    context = %{
+      cwd: dir,
+      sandbox_config: %{mode: :strict, workspace_root: dir, allowed_roots: [dir]},
+      reply_fn: fn {:media, part} -> Mobile.send_media("main", part, []) end
+    }
+
+    files = [
+      {"harvest.pdf", "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n", "application/pdf"},
+      {"harvest.md", "# Harvest\n\n- pears — 12 crates\n", "text/markdown"},
+      {"harvest.txt", "pears: 12 crates\n", "text/plain"},
+      {"harvest.bin", <<0, 1, 2, 255, 0x9C, 0>>, "application/octet-stream"}
+    ]
+
+    for {name, bytes, mime} <- files do
+      path = Path.join(dir, name)
+      File.write!(path, bytes)
+
+      assert {:ok, %{success: true}} = SendAttachment.execute(%{"path" => path}, context)
+
+      assert_receive {:timeline_append, "main",
+                      %{kind: "media", media_refs: [%{"filename" => ^name, "mime" => ^mime}]}}
+
+      assert_receive {:mobile_event, "main",
+                      %{"t" => "media_begin", "filename" => ^name, "mime" => ^mime}}
+    end
   end
 
   # STB-11: the preview is the row's own card, stored on the row before the

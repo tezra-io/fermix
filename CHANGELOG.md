@@ -120,6 +120,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A file Fermix sends you now says what kind of file it is.** Unless the
+  model named a file's type itself, the file went out with none: the Fermix
+  app on your phone was told only that it was some file, and could not tell a
+  PDF was a PDF, and Slack, Discord and iMessage were told the same. Fermix
+  now reads the start of the file, as it does for a file you send it, and
+  names it a PDF, a picture, a sound or a video by what it is, or text, which
+  is Markdown when the file's name ends in `.md` or `.markdown`. A file
+  nothing identifies still goes as some file. The same naming now holds for a
+  file you send Fermix: a text file named `.md` or `.markdown` that your chat
+  gave no type is taken as Markdown, and the copy Fermix keeps of it ends in
+  `.md`, no longer `.txt`.
+
 - **A long conversation comes back whole after a restart.** After a restart
   Fermix read only a conversation's newest 1,000 messages, and the next
   compaction deleted the older ones without ever summarizing them. It now
