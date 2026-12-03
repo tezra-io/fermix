@@ -612,7 +612,7 @@
         "blocks": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 4,
+          "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
         }
       }
@@ -662,7 +662,7 @@
         "blocks": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 4,
+          "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
         }
       }
@@ -1032,16 +1032,18 @@
         "blocks": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 4,
+          "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
         }
       }
     },
     "replyBlock": {
       "type": "object",
-      "description": "Records a reply carries beside its text, drawn under it (the companion PROTOCOL.md, Blocks under a reply). type says what the block holds, at most one block of each type, and a client skips a type it does not know; the types are places, checklists, events and trips. A type rides from the protocol version that brought it (events and trips: companion 8, mobile 3), and a session on an older version is sent only the types its version carries.",
+      "description": "Records a reply carries beside its text, drawn under it (the companion PROTOCOL.md, Blocks under a reply). type says what the block holds, at most one block of each type, and a client skips a type it does not know; the types are places, checklists, events, trips, choices and email_drafts. A type rides from the protocol version that brought it (events and trips: companion 8, mobile 3), and a session on an older version is sent only the types its version carries. choices and email_drafts are sent by name instead (x-sent-when-named): only to a phone session whose hello named them, never on the companion socket.",
       "required": ["type"],
-      "properties": { "type": { "enum": ["places", "checklists", "events", "trips"] } },
+      "properties": {
+        "type": { "enum": ["places", "checklists", "events", "trips", "choices", "email_drafts"] }
+      },
       "allOf": [
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "places" } } },
@@ -1058,6 +1060,14 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "trips" } } },
           "then": { "$ref": "#/$defs/tripsBlock" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "choices" } } },
+          "then": { "$ref": "#/$defs/choicesBlock" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "email_drafts" } } },
+          "then": { "$ref": "#/$defs/emailDraftsBlock" }
         }
       ]
     },
@@ -1118,6 +1128,71 @@
           "items": { "$ref": "#/$defs/tripRef" }
         }
       }
+    },
+    "choicesBlock": {
+      "type": "object",
+      "description": "Sent by name: only to a phone session whose hello named choices in caps.phone.draws, never to any other session, the companion socket's included (the mobile PROTOCOL.md, What a phone draws). Two or three short answers the reply's question offers, in the order the reply gives them, which a phone draws as chips and, on a tap, sends exactly as the owner's own msg; a chip carries nothing but its words. Each is 1 to 32 characters and at most 128 bytes, U+0020 its only space and never at either end, with no control, format, line or paragraph separator character, no :// and no www. in any case, none of * _ ` ~ [ ] < > | #, not starting with /, and no two equal ignoring case, which this schema cannot say. The reply's text names the options itself.",
+      "x-sent-when-named": "hello.caps.phone.draws",
+      "required": ["type", "choices"],
+      "properties": {
+        "type": { "const": "choices" },
+        "choices": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "x-max-bytes": 128,
+            "pattern": "^(?!.*://)(?!.*[Ww][Ww][Ww]\\.)[^/\\p{Cc}\\p{Cf}\\p{Z}*_`~\\[\\]<>|#](?:(?:[^\\p{Cc}\\p{Cf}\\p{Z}*_`~\\[\\]<>|#]| )*[^\\p{Cc}\\p{Cf}\\p{Z}*_`~\\[\\]<>|#])?$"
+          }
+        }
+      }
+    },
+    "emailDraftsBlock": {
+      "type": "object",
+      "description": "Sent by name: only to a phone session whose hello named email_drafts in caps.phone.draws, never to any other session, the companion socket's included (the mobile PROTOCOL.md, What a phone draws). The email drafts the reply's turn made, one to three, in the order it made them. A row with this block is stored with the reply's sentence, then each draft's text, joined by a blank line (the drafts' text alone when the sentence is empty). A session sent this block is sent the sentence alone as the row's text (text_done.text, row.text, a history message's content), which may be empty; every other session is sent the whole text and no such block.",
+      "x-sent-when-named": "hello.caps.phone.draws",
+      "required": ["type", "drafts"],
+      "properties": {
+        "type": { "const": "email_drafts" },
+        "drafts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/emailDraft" }
+        }
+      }
+    },
+    "emailDraft": {
+      "type": "object",
+      "description": "One email draft as the engine keeps it. draft_id is the engine's. from is the mailbox the mail would leave from, written by the engine, never the model: plugin the mail plugin's id, an open set (gmail, agentmail, later others), name its display name, and address its address when the engine knows one (Gmail's signed-in address, AgentMail's inbox). to holds 1 to 20 addresses; cc and bcc 1 to 20 each, absent when there are none. subject is one line; body is plain text, line breaks (\\n) and tabs allowed. text is the engine's words for the draft: exactly what a reader that draws no card reads at the end of the row's text, and what Copy on a card copies. Its form is not part of this contract, and a client never parses it.",
+      "required": ["draft_id", "from", "to", "subject", "body", "text"],
+      "properties": {
+        "draft_id": { "type": "string", "pattern": "^dr_[0-9a-z]{10}$" },
+        "from": {
+          "type": "object",
+          "required": ["plugin", "name"],
+          "properties": {
+            "plugin": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+            "name": { "type": "string", "minLength": 1 },
+            "address": { "$ref": "#/$defs/emailAddress" }
+          }
+        },
+        "to": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/emailAddress" } },
+        "cc": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/emailAddress" } },
+        "bcc": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/emailAddress" } },
+        "subject": { "type": "string", "minLength": 1, "x-max-bytes": 250, "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]+$" },
+        "body": { "type": "string", "minLength": 1, "x-max-bytes": 16384, "pattern": "^[^\\x00-\\x08\\x0B-\\x1F\\x7F-\\x9F]+$" },
+        "text": { "type": "string", "minLength": 1 }
+      }
+    },
+    "emailAddress": {
+      "type": "string",
+      "description": "A bare address, local@domain: no space or other separator, no display name, none of < > , ; \" and no control character, at most 254 bytes.",
+      "x-max-bytes": 254,
+      "pattern": "^[^@<>,;\"\\p{Z}\\p{Cc}]+@[^@<>,;\"\\p{Z}\\p{Cc}]+$"
     },
     "tripRef": {
       "type": "object",

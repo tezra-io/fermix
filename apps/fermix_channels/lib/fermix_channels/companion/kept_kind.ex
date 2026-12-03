@@ -47,7 +47,7 @@ defmodule FermixChannels.Companion.KeptKind do
   @doc "The message that ends the connection's window for the kind."
   @callback flush_message() :: atom()
 
-  @doc "The kept kind `FermixCore.ReplyBlocks.drawn_types/3` names once its index is pulled."
+  @doc "The kept kind `FermixCore.ReplyBlocks.drawn_types/4` names once its index is pulled."
   @callback drawn_kind() :: FermixCore.ReplyBlocks.kept_kind()
 
   @doc "The type of the block under a reply that names the kind's things."

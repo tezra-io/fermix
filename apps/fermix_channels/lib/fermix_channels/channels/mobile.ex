@@ -403,11 +403,12 @@ defmodule FermixChannels.Channels.Mobile do
 
   # What the phone draws, read off its session, never the payload, as the
   # Mac's connection marks its turns: its lists and trips once its list
-  # channel pulled each index (M85 E4, M89 §06), its events from mobile 3
-  # (`ReplyBlocks.drawn_types/3`).
+  # channel pulled each index (M85 E4, M89 §06), its events from mobile 3,
+  # and each block type sent by name its hello named
+  # (`ReplyBlocks.drawn_types/4`).
   defp draws(%Message{} = message, event) do
     metadata =
-      [:draws_lists, :draws_trips, :draws_events]
+      [:draws_lists, :draws_trips, :draws_events, :draws_choices, :draws_email_drafts]
       |> Enum.filter(&(Map.get(event, &1) == true))
       |> Enum.reduce(message.metadata, &Map.put(&2, &1, true))
 

@@ -130,14 +130,22 @@ defmodule FermixCore.Companion.Protocol do
   (EVENTS_DRAWN_AS_CARDS §04): every event the turn's event tools returned,
   one to eight, each as its card (`FermixCore.Temporal.Card`). A connection on
   version 7 is sent only `places` and `checklists`, wherever a row leaves for
-  it (`ReplyBlocks.for_session/4`: its `text_done`, its `row`, its history),
+  it (`ReplyBlocks.for_session/5`: its `text_done`, its `row`, its history),
   and a turn it carries is not told its events are drawn; a turn from a
-  version 8 connection is (`ReplyBlocks.drawn_types/3`). No event or field
+  version 8 connection is (`ReplyBlocks.drawn_types/4`). No event or field
   of its own names the version: a block's type does. The window is now
   {7, 8}. Version 8 also carries `trips` (M89 §06), the lists' block for the
   owner's trips: one to four trips the turn's trip tools read or changed,
   each its id, title and the ids of the rows the turn added or changed, sent
   to a version 8 connection and drawn by one that pulled the trips index.
+
+  Two block types are a phone's, sent by name rather than by a version:
+  `choices`, two or three short answers a reply offers, and `email_drafts`,
+  one to three email drafts, each with the engine's words for it. The phone's
+  session sends them only to a phone whose hello named them
+  (`caps.phone.draws`, `priv/mobile/PROTOCOL.md`), and this socket is never
+  sent either (`ReplyBlocks.sent_types/3`). This module checks their shape,
+  since both wires share its one block check.
 
   The window runs both ways (M97 §3.4: the server leads). A client newer
   than the daemon names the oldest version it still speaks
@@ -252,6 +260,26 @@ defmodule FermixCore.Companion.Protocol do
   @event_changes ~w(stored changed cancelled snoozed)
   @event_card_strings ~w(title kind timezone when)
   @event_card_optional ~w(reminds rings)
+  # A reply's chips, sent by name: plain words a tap sends as they are. A
+  # chip is refused for a control, format or separator character (U+0020
+  # aside, never at either end) or a mark Markdown reads, and for a link.
+  @min_choices 2
+  @max_choice_chars 32
+  @max_choice_bytes 128
+  @choice_refused ~r/(?! )[\p{Cc}\p{Cf}\p{Z}*_`~\[\]<>|#]/u
+  @choice_links ["://", "www."]
+  # A reply's email drafts, sent by name: an id as the engine mints it, the
+  # mailbox as the plugin registry names a plugin, bare addresses, a subject
+  # of one line and a body of plain text, each bounded in bytes.
+  @draft_id ~r/\Adr_[0-9a-z]{10}\z/
+  @mail_plugin ~r/\A[a-z][a-z0-9_]{0,63}\z/
+  @email_address ~r/\A[^@<>,;"\p{Z}\p{Cc}]+@[^@<>,;"\p{Z}\p{Cc}]+\z/u
+  @max_address_bytes 254
+  @max_recipients 20
+  @subject_refused ~r/[\p{Cc}\p{Zl}\p{Zp}]/u
+  @max_subject_bytes 250
+  @body_refused ~r/(?![\n\t])\p{Cc}/u
+  @max_body_bytes 16_384
 
   @client_events ~w(
     client_hello msg command cancel history_pull history_search read_state media_fetch
@@ -1590,7 +1618,10 @@ defmodule FermixCore.Companion.Protocol do
   # type: a `places` block holds one to ten places, a `checklists` block one
   # to eight lists, each its id, title and row ids, an `events` block
   # (version 8) one to eight events, each its card, and a `trips` block
-  # (version 8) one to four trips, each its id, title and row ids.
+  # (version 8) one to four trips, each its id, title and row ids. The two
+  # types a phone is sent by name ride this one check too: a `choices`
+  # block holds two or three chips, an `email_drafts` block one to three
+  # drafts.
   defp optional_blocks(%{"blocks" => blocks}) do
     if blocks?(blocks), do: :ok, else: {:error, {:invalid_field, "blocks"}}
   end
@@ -1625,7 +1656,82 @@ defmodule FermixCore.Companion.Protocol do
     trips != [] and length(trips) <= ReplyBlocks.max_trips() and Enum.all?(trips, &trip_ref?/1)
   end
 
+  defp block?(%{"type" => "choices", "choices" => choices}) when is_list(choices) do
+    length(choices) in @min_choices..ReplyBlocks.max_choices() and
+      Enum.all?(choices, &choice?/1) and
+      choices |> Enum.map(&String.downcase/1) |> Enum.uniq() |> length() == length(choices)
+  end
+
+  defp block?(%{"type" => "email_drafts", "drafts" => drafts}) when is_list(drafts) do
+    drafts != [] and length(drafts) <= ReplyBlocks.max_drafts() and
+      Enum.all?(drafts, &email_draft?/1)
+  end
+
   defp block?(_block), do: false
+
+  # One chip: 1 to 32 characters and at most 128 bytes of plain words, no
+  # leading or trailing space, no link in any case, and never a command.
+  defp choice?(choice) when is_binary(choice) do
+    String.valid?(choice) and byte_size(choice) <= @max_choice_bytes and
+      length(String.codepoints(choice)) in 1..@max_choice_chars and
+      not Regex.match?(@choice_refused, choice) and
+      not String.starts_with?(choice, ["/", " "]) and not String.ends_with?(choice, " ") and
+      not String.contains?(String.downcase(choice), @choice_links)
+  end
+
+  defp choice?(_choice), do: false
+
+  # One draft: its id, the mailbox it would leave from, one to twenty bare
+  # addresses in `to` and, each only when there is one, in `cc` and `bcc`,
+  # its words; no null anywhere.
+  defp email_draft?(%{"draft_id" => id, "from" => from, "to" => to} = draft)
+       when is_binary(id) do
+    Regex.match?(@draft_id, id) and mailbox?(from) and addresses?(to) and
+      Enum.all?(~w(cc bcc), &(not Map.has_key?(draft, &1) or addresses?(draft[&1]))) and
+      draft_words?(draft) and not has_null?(draft)
+  end
+
+  defp email_draft?(_draft), do: false
+
+  # A draft's words: its subject on one line, its plain-text body, and the
+  # engine's words for it.
+  defp draft_words?(draft) do
+    text_bytes?(draft["subject"], @max_subject_bytes, @subject_refused) and
+      text_bytes?(draft["body"], @max_body_bytes, @body_refused) and
+      nonempty(draft, "text") == :ok
+  end
+
+  # The mailbox: the mail plugin's id, its name, and its address when known.
+  defp mailbox?(%{"plugin" => plugin, "name" => name} = from)
+       when is_binary(plugin) and is_binary(name) do
+    Regex.match?(@mail_plugin, plugin) and name != "" and
+      (not Map.has_key?(from, "address") or email_address?(from["address"]))
+  end
+
+  defp mailbox?(_from), do: false
+
+  defp addresses?(addresses) when is_list(addresses) do
+    addresses != [] and length(addresses) <= @max_recipients and
+      Enum.all?(addresses, &email_address?/1)
+  end
+
+  defp addresses?(_addresses), do: false
+
+  defp email_address?(address) when is_binary(address) do
+    String.valid?(address) and byte_size(address) <= @max_address_bytes and
+      Regex.match?(@email_address, address)
+  end
+
+  defp email_address?(_address), do: false
+
+  # Nonempty UTF-8 of at most `max_bytes` bytes with no character `refused`
+  # matches.
+  defp text_bytes?(text, max_bytes, refused) when is_binary(text) do
+    text != "" and byte_size(text) <= max_bytes and String.valid?(text) and
+      not Regex.match?(refused, text)
+  end
+
+  defp text_bytes?(_text, _max_bytes, _refused), do: false
 
   # One event as its card: its id, date and zone, status and the engine's
   # sentence always; its time, yearly mark, change and reminder words only

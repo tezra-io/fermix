@@ -134,12 +134,20 @@ defmodule FermixChannels.Mobile.Session do
   ## Blocks under a reply (mobile 3)
 
   Every frame is encoded after the one filter a reply's blocks leave by
-  (`FermixCore.ReplyBlocks.for_session/4`): a `text_done`, a `row` and each
+  (`FermixCore.ReplyBlocks.for_session/5`): a `text_done`, a `row` and each
   message of a `history_page` keep only the block types this session's
   negotiated version carries, so a phone at mobile 2 is sent only `places`
   and `checklists`. Each `msg` and `command` this session queues says what
-  it draws by the same answer (`ReplyBlocks.drawn_types/3`): its lists once
+  it draws by the same answer (`ReplyBlocks.drawn_types/4`): its lists once
   its list channel pulled the index, its events from mobile 3.
+
+  A block type added after mobile 3 is sent by name: a phone's hello names
+  the types it draws (`caps.phone.draws`), and the session keeps the ones
+  this engine sends by name (`ReplyBlocks.named_types/1`, `choices` and
+  `email_drafts`) for the session's life. Only such a phone is sent them,
+  and a row with drafts reaches it with its text cut to the reply's
+  sentence; its turns say they draw them (`draws_choices`,
+  `draws_email_drafts`). A desktop's session reads none of it.
 
   ## Push through the relay (mobile 3)
 
@@ -444,6 +452,7 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:phone_families, %{companion: {DesktopCompanion, [kind: :phone]}})
     |> Map.put_new(:draws_lists?, false)
     |> Map.put_new(:draws_trips?, false)
+    |> Map.put_new(:named_draws, [])
     |> Map.put_new(:calls, FermixChannels.Mobile.Calls)
     |> Map.put_new(:call_supervisor, FermixChannels.Mobile.CallSupervisor)
     |> Map.put_new(:call_options, [])
@@ -1335,7 +1344,7 @@ defmodule FermixChannels.Mobile.Session do
   defp acknowledge_relays(_previous, _current, state), do: state.relay_list_acknowledged.()
 
   defp hello_ack(state, event) do
-    state = put_standing(state, event)
+    state = state |> put_standing(event) |> put_named_draws(event)
 
     with {:ok, payload} <- build_hello_ack(state, ack_window(state, event)),
          {:ok, frames, state} <- encode_event("hello_ack", payload, <<>>, state) do
@@ -1545,6 +1554,20 @@ defmodule FermixChannels.Mobile.Session do
 
   defp server_engine_version(state),
     do: Map.get_lazy(state, :engine_version, &BuildInfo.product_version/0)
+
+  # The block types a phone's hello named that this engine sends by name,
+  # kept for the session (the codec checked the list's form). A desktop's
+  # session reads none of it.
+  defp put_named_draws(state, %{payload: payload}) do
+    case session_kind(state) do
+      :phone ->
+        names = get_in(payload, ["caps", "phone", "draws"]) || []
+        Map.put(state, :named_draws, ReplyBlocks.named_types(names))
+
+      :desktop ->
+        state
+    end
+  end
 
   # M51 D3: the phone's key attestation is verified before the owner hears of
   # the phone. A refusal ends the session: the pairing manager closes the
@@ -1827,14 +1850,20 @@ defmodule FermixChannels.Mobile.Session do
   end
 
   # What this phone draws, by the one answer that also decides which blocks
-  # it is sent (`ReplyBlocks.drawn_types/3`): its lists and its trips once its
+  # it is sent (`ReplyBlocks.drawn_types/4`): its lists and its trips once its
   # list channel pulled each index (trips from mobile 3), its events from
-  # mobile 3.
+  # mobile 3, and each type sent by name its hello named.
   defp with_draws(event, state) do
     pulled = for {kind, true} <- [lists: state.draws_lists?, trips: state.draws_trips?], do: kind
-    drawn = ReplyBlocks.drawn_types(:mobile, state.negotiated_version, pulled)
+    drawn = ReplyBlocks.drawn_types(:mobile, state.negotiated_version, pulled, state.named_draws)
 
-    [draws_lists: "checklists", draws_trips: "trips", draws_events: "events"]
+    [
+      draws_lists: "checklists",
+      draws_trips: "trips",
+      draws_events: "events",
+      draws_choices: "choices",
+      draws_email_drafts: "email_drafts"
+    ]
     |> Enum.filter(fn {_key, type} -> type in drawn end)
     |> Enum.reduce(event, fn {key, _type}, event -> Map.put(event, key, true) end)
   end
@@ -2394,16 +2423,18 @@ defmodule FermixChannels.Mobile.Session do
 
   # Every frame this session writes is encoded here, after the one filter a
   # reply's blocks leave by: a `text_done`, a `row` and a history page's
-  # messages keep only the block types this session's version carries
-  # (`ReplyBlocks.for_session/4`; mobile 2 is sent no `events`).
+  # messages keep only the block types this session's version carries and
+  # its hello named (`ReplyBlocks.for_session/5`; mobile 2 is sent no
+  # `events`, a phone that named no `email_drafts` a row's whole text).
   defp encode_plaintexts(event, state) do
     version = Map.get(state, :negotiated_version)
+    named = Map.get(state, :named_draws, [])
 
     with {:ok, type, payload, bytes} <- normalize_logical_event(event) do
       call_encoder(
         state.encode_server,
         type,
-        ReplyBlocks.for_session(type, payload, :mobile, version),
+        ReplyBlocks.for_session(type, payload, :mobile, version, named),
         state.server_seq + 1,
         bytes,
         version

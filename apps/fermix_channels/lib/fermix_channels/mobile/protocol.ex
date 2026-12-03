@@ -53,6 +53,10 @@ defmodule FermixChannels.Mobile.Protocol do
   @computer_platforms ~w(macos linux)
   # Where a computer stands against its server (M97 §3.4, `Computers.Versions`).
   @computer_standings ~w(current behind ahead settings_only)
+  # The block types a phone names in its hello as the ones it draws
+  # (`caps.phone.draws`): at most this many, each a name as a block's type is.
+  @max_phone_draws 32
+  @phone_draw_name ~r/\A[a-z][a-z0-9_]{0,31}\z/
   # The services a push list may name, each once: `fcm`, Google's through
   # Fermix's relay, from protocol 3 (`@relay_push_version`).
   @push_services ~w(apns fcm)
@@ -754,21 +758,41 @@ defmodule FermixChannels.Mobile.Protocol do
   # that it applies the rule that a management setting's id names its
   # machine. Absent from a phone's hello and from an older desktop's; present,
   # objects down to a boolean flag, so the session reads it with nothing left
-  # to check. A later desktop may name more, which is ignored.
+  # to check. A later desktop may name more, which is ignored. A phone names
+  # the block types it draws that are sent by name (`caps.phone.draws`).
   defp optional_hello_caps(%{"caps" => %{} = caps}) do
-    case Map.get(caps, "computer", %{}) do
-      %{} = computer ->
-        if is_boolean(Map.get(computer, "machine_settings", false)),
-          do: :ok,
-          else: {:error, {:invalid_field, "caps.computer"}}
-
-      _other ->
-        {:error, {:invalid_field, "caps.computer"}}
+    with :ok <- computer_hello_caps(Map.get(caps, "computer", %{})) do
+      phone_hello_caps(Map.get(caps, "phone", %{}))
     end
   end
 
   defp optional_hello_caps(%{"caps" => _other}), do: {:error, {:invalid_field, "caps"}}
   defp optional_hello_caps(_payload), do: :ok
+
+  defp computer_hello_caps(%{} = computer) do
+    if is_boolean(Map.get(computer, "machine_settings", false)),
+      do: :ok,
+      else: {:error, {:invalid_field, "caps.computer"}}
+  end
+
+  defp computer_hello_caps(_computer), do: {:error, {:invalid_field, "caps.computer"}}
+
+  # An object whose `draws`, when present, is at most 32 names, each a block
+  # type's form; which of them the engine reads is `ReplyBlocks.named_types/1`.
+  # Any other key is ignored.
+  defp phone_hello_caps(%{} = phone) do
+    case Map.get(phone, "draws", []) do
+      names when is_list(names) and length(names) <= @max_phone_draws ->
+        if Enum.all?(names, &(is_binary(&1) and Regex.match?(@phone_draw_name, &1))),
+          do: :ok,
+          else: {:error, {:invalid_field, "caps.phone"}}
+
+      _other ->
+        {:error, {:invalid_field, "caps.phone"}}
+    end
+  end
+
+  defp phone_hello_caps(_phone), do: {:error, {:invalid_field, "caps.phone"}}
 
   # The system a computer runs (M97 §3.2), named by a desktop's hello; absent
   # from a phone's and from an engine older than the computer record.

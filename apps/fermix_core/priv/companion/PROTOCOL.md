@@ -797,7 +797,10 @@ same `blocks`, and have the key only when the reply has one. The rules:
   search lose nothing.
 - **A client skips a block `type` it does not know.** The types are
   `places`, `checklists` and (version 8) `events` and `trips`, and `blocks`
-  holds at most one block of each type, in no fixed number.
+  holds at most one block of each type, in no fixed number. Two more types,
+  `choices` and `email_drafts`, are a phone's: sent by name, only to a phone
+  whose hello named them (the mobile protocol's *What a phone draws*), and
+  never on this socket.
 - **Additive within a type, so no version bump.** An older client ignores the
   key (*Absent is absent*, under *Transport*). A new block type is not: it
   comes with the version that brought it, since a client before version 8
@@ -880,7 +883,7 @@ same `blocks`, and have the key only when the reply has one. The rules:
 
 ### Which blocks a client draws
 
-A block is drawn by one of two rules, and the daemon tells the model a block
+A block is drawn by one of three rules, and the daemon tells the model a block
 is drawn only where its rule holds, so it never says a card is drawn that a
 client is not sent:
 
@@ -895,6 +898,10 @@ client is not sent:
   pulls to draw it. A turn is told a kept kind is drawn under the reply only
   when its connection pulled that index; every other turn is told to write
   the list or the trip's days out.
+- **A type sent by name** (`choices`, `email_drafts`) is drawn and sent only
+  where a phone's hello named it (the mobile protocol's *What a phone
+  draws*), and never on this socket: a reply that carries one reaches a
+  connection here without it, with its whole text.
 
 The phones' `row` carries the history message whole, so it carries `blocks`
 too, under the same rules by the phone session's own version (the mobile

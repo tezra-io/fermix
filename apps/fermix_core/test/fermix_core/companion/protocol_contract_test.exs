@@ -21,6 +21,7 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   alias FermixCore.Trips.Ops, as: TripOps
   alias FermixCore.Trips.Place
   alias FermixCore.Trips.Registry, as: TripRegistry
+  alias FermixTestSupport.WireSchema
 
   @priv_dir Application.app_dir(:fermix_core, "priv/companion")
   @schema_path Path.join(@priv_dir, "protocol.schema.json")
@@ -662,7 +663,8 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     for def <-
           ~w(mediaRef linkPreviewCard replyBlock placesBlock place checklistsBlock checklistRef
-             eventsBlock eventCard tripsBlock tripRef commandDescriptor) do
+             eventsBlock eventCard tripsBlock tripRef choicesBlock emailDraftsBlock emailDraft
+             emailAddress commandDescriptor) do
       assert schema["$defs"][def] == mobile["$defs"][def], "#{def} differs between the wires"
     end
 
@@ -938,10 +940,10 @@ defmodule FermixCore.Companion.ProtocolContractTest do
         type in ~w(text_done row history_page),
         payload = Map.delete(frame, "type"),
         golden_event_blocks([frame]) != [] do
-      old = ReplyBlocks.for_session(type, payload, :companion, 7)
+      old = ReplyBlocks.for_session(type, payload, :companion, 7, [])
       assert golden_event_blocks([Map.put(old, "type", type)]) == []
       assert :ok = Protocol.validate_server_payload(type, old)
-      assert ReplyBlocks.for_session(type, payload, :companion, 8) == payload
+      assert ReplyBlocks.for_session(type, payload, :companion, 8, []) == payload
     end
   end
 
@@ -982,10 +984,10 @@ defmodule FermixCore.Companion.ProtocolContractTest do
         type in ~w(text_done row history_page),
         payload = Map.delete(frame, "type"),
         golden_blocks([frame], "trips") != [] do
-      old = ReplyBlocks.for_session(type, payload, :companion, 7)
+      old = ReplyBlocks.for_session(type, payload, :companion, 7, [])
       assert golden_blocks([Map.put(old, "type", type)], "trips") == []
       assert :ok = Protocol.validate_server_payload(type, old)
-      assert ReplyBlocks.for_session(type, payload, :companion, 8) == payload
+      assert ReplyBlocks.for_session(type, payload, :companion, 8, []) == payload
     end
   end
 
@@ -1064,6 +1066,225 @@ defmodule FermixCore.Companion.ProtocolContractTest do
                "#{type} accepted blocks #{inspect(blocks)}"
       end
     end
+  end
+
+  # Two block types are a phone's, sent by name: only to a phone session whose
+  # hello named them (the mobile protocol's `caps.phone.draws`), never on
+  # this socket, so they carry a marker in place of `x-since-versions`.
+  test "choices and email_drafts are a phone's, sent by name and never on this socket", %{
+    schema: schema,
+    protocol: protocol
+  } do
+    defs = schema["$defs"]
+
+    for def <- ~w(choicesBlock emailDraftsBlock) do
+      assert defs[def]["x-sent-when-named"] == "hello.caps.phone.draws"
+      refute Map.has_key?(defs[def], "x-since-versions")
+    end
+
+    assert defs["choicesBlock"]["properties"]["choices"]["minItems"] == 2
+    assert defs["choicesBlock"]["properties"]["choices"]["maxItems"] == ReplyBlocks.max_choices()
+
+    assert defs["emailDraftsBlock"]["properties"]["drafts"]["maxItems"] ==
+             ReplyBlocks.max_drafts()
+
+    for named <- [[], ["choices", "email_drafts"]] do
+      sent = ReplyBlocks.sent_types(:companion, Protocol.protocol_version(), named)
+      assert sent == ~w(places checklists events trips)
+    end
+
+    [_before, section] = String.split(protocol, "## Blocks under a reply", parts: 2)
+    assert section =~ "`choices` and `email_drafts`, are a phone's"
+    assert section =~ "never on this socket"
+  end
+
+  # The codec's block check is the one both wires share: it takes each block
+  # the export describes, and refuses each field outside its bounds, one by
+  # one, as the schema does wherever a schema can say it.
+  test "the codec takes choices and email_drafts, and refuses each field the export rules out",
+       %{schema: schema} do
+    done = %{"turn_id" => "t-1", "server_seq" => 7, "text" => ""}
+    choices = %{"type" => "choices", "choices" => ["Book Thursday", "Friday instead", "Not now"]}
+    drafts = %{"type" => "email_drafts", "drafts" => [golden_draft()]}
+
+    for blocks <- taken_named_blocks(choices, drafts) do
+      assert :ok = Protocol.validate_server_payload("text_done", Map.put(done, "blocks", blocks)),
+             inspect(blocks)
+
+      for block <- blocks, do: assert(block_errors(block, schema) == [], inspect(block))
+    end
+
+    refused =
+      Enum.map(refused_choices(), &{%{choices | "choices" => &1.value}, &1.schema?}) ++
+        Enum.map(refused_drafts(), &{%{drafts | "drafts" => &1.value}, &1.schema?})
+
+    for {block, schema?} <- refused do
+      assert {:error, {:invalid_field, "blocks"}} =
+               Protocol.validate_server_payload("text_done", Map.put(done, "blocks", [block])),
+             "codec took #{inspect(block)}"
+
+      refused_by_schema? = block_errors(block, schema) != []
+      assert refused_by_schema? == schema?, "schema on #{inspect(block)}"
+    end
+
+    assert {:error, {:invalid_field, "blocks"}} =
+             Protocol.validate_server_payload(
+               "text_done",
+               Map.put(done, "blocks", [drafts, drafts])
+             )
+  end
+
+  defp block_errors(block, schema),
+    do: WireSchema.errors(block, WireSchema.ref("replyBlock"), schema)
+
+  defp golden_draft do
+    %{
+      "draft_id" => "dr_0a1b2c3d4e",
+      "from" => %{"plugin" => "gmail", "name" => "Gmail", "address" => "me@example.com"},
+      "to" => ["anna@example.com"],
+      "cc" => ["bob@example.com"],
+      "bcc" => ["carol@example.com"],
+      "subject" => "Lunch on Thursday",
+      "body" => "Hi Anna,\n\tThursday at 12:30?\n\nSam",
+      "text" => "Email from me@example.com to anna@example.com: Lunch on Thursday"
+    }
+  end
+
+  defp taken_named_blocks(choices, drafts) do
+    draft = golden_draft()
+    twenty = for n <- 1..20, do: "guest#{n}@example.com"
+    long_address = String.duplicate("a", 254 - byte_size("@example.com")) <> "@example.com"
+
+    [
+      [choices, drafts],
+      [%{choices | "choices" => ["Yes", "No"]}],
+      [%{choices | "choices" => ["Café à 8 h", "Ça marche", "Pas ce soir"]}],
+      [%{choices | "choices" => [String.duplicate("é", 32), "No"]}],
+      [%{choices | "choices" => [String.duplicate("😀", 32), "No"]}],
+      [%{choices | "choices" => ["Book it: 12:30", "Send it (now)"]}],
+      [
+        %{
+          drafts
+          | "drafts" => [
+              Map.drop(draft, ~w(cc bcc)),
+              put_in(draft, ["from"], %{"plugin" => "agentmail", "name" => "AgentMail"}),
+              %{draft | "to" => twenty, "cc" => twenty, "bcc" => [long_address]}
+            ]
+        }
+      ],
+      [
+        %{
+          drafts
+          | "drafts" => [
+              %{
+                draft
+                | "subject" => String.duplicate("é", 125),
+                  "body" => String.duplicate("a", 16_384)
+              }
+            ]
+        }
+      ]
+    ]
+  end
+
+  # Each chip list the codec refuses; `schema?` is false where a schema
+  # cannot say the rule (no two equal, ignoring case).
+  defp refused_choices do
+    plain = [
+      ["Yes"],
+      ["Yes", "No", "Maybe", "Later"],
+      ["Yes", ""],
+      ["Yes", String.duplicate("a", 33)],
+      ["Yes", " No"],
+      ["Yes", "No "],
+      ["Yes", "No\u00A0thanks"],
+      ["Yes", "No\u3000thanks"],
+      ["Yes", "No\tthanks"],
+      ["Yes", "No\nthanks"],
+      ["Yes", "No\u0085thanks"],
+      ["Yes", "No\u200Bthanks"],
+      ["Yes", "No\u200Dthanks"],
+      ["Yes", "\u202ENo"],
+      ["Yes", "No\u2028thanks"],
+      ["Yes", "No\u2029thanks"],
+      ["Yes", "See http://example.com"],
+      ["Yes", "ftp://x"],
+      ["Yes", "WWW.Example"],
+      ["Yes", "go to www.x"],
+      ["Yes", "/new"],
+      ["Yes", 7],
+      "Yes"
+    ]
+
+    marks = for mark <- ~w(* _ ` ~ [ ] < > | #), do: ["Yes", "No #{mark} thanks"]
+
+    Enum.map(plain ++ marks, &%{value: &1, schema?: true}) ++
+      [%{value: ["Yes", "yes"], schema?: false}, %{value: ["Not now", "NOT NOW"], schema?: false}]
+  end
+
+  defp refused_drafts do
+    draft = golden_draft()
+    twenty_one = for n <- 1..21, do: "guest#{n}@example.com"
+    over = String.duplicate("a", 255 - byte_size("@example.com")) <> "@example.com"
+
+    bad_addresses =
+      [
+        "Anna <anna@example.com>",
+        "anna@example.com ",
+        "anna smith@example.com",
+        "anna@ex,ample.com"
+      ] ++
+        [
+          "anna;b@example.com",
+          "\"anna\"@example.com",
+          "anna@example.com\n",
+          "anna@exam\u00A0ple.com"
+        ] ++
+        ["annaexample.com", "anna@b@example.com", "@example.com", "anna@", over, ""]
+
+    drafts =
+      [[], List.duplicate(draft, 4), [Map.put(draft, "cc", [])], [Map.put(draft, "bcc", [])]] ++
+        Enum.map(~w(draft_id from to subject body text), &[Map.delete(draft, &1)]) ++
+        Enum.map(
+          ["dr_0a1b2c3d4", "DR_0a1b2c3d4e", "dr_0A1B2C3D4E", "dr_0a1b2c3d4e5"],
+          &[%{draft | "draft_id" => &1}]
+        ) ++
+        Enum.map(
+          [
+            "gmail",
+            %{"plugin" => "Gmail", "name" => "Gmail"},
+            %{"plugin" => "gmail", "name" => ""},
+            %{"plugin" => "gmail"},
+            %{"name" => "Gmail"},
+            %{"plugin" => "gmail", "name" => "Gmail", "address" => "me"}
+          ],
+          &[%{draft | "from" => &1}]
+        ) ++
+        Enum.map(bad_addresses, &[%{draft | "to" => [&1]}]) ++
+        [
+          [%{draft | "to" => []}],
+          [%{draft | "to" => twenty_one}],
+          [%{draft | "to" => "anna@example.com"}]
+        ] ++
+        [[%{draft | "cc" => twenty_one}], [%{draft | "bcc" => ["Anna <anna@example.com>"]}]] ++
+        Enum.map(
+          [
+            "",
+            String.duplicate("a", 251),
+            "Lunch\nThursday",
+            "Lunch\tThursday",
+            "Lunch\u2028Thursday",
+            "Lunch\u2029"
+          ],
+          &[%{draft | "subject" => &1}]
+        ) ++
+        Enum.map(
+          ["", String.duplicate("a", 16_385), "Hi\rAnna", "Hi\u0000", "Hi\u0085Anna", "Hi\u007F"],
+          &[%{draft | "body" => &1}]
+        ) ++
+        Enum.map(["", 7], &[%{draft | "text" => &1}])
+
+    Enum.map(drafts, &%{value: &1, schema?: true})
   end
 
   # M56 §4.2: the call's one row when it ends, as the Mac hears it and as a

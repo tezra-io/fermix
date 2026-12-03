@@ -61,18 +61,41 @@ defmodule FermixCore.ReplyBlocks do
   others, and a job's delivery keeps the lists, the events and the trips
   (`delivered/1`).
 
+  Two more types are sent by name (below): `choices`, the two or three short
+  answers a reply's question offers, and `email_drafts`, the email drafts a
+  turn made, each with the engine's words for it. This module decides which
+  sessions are sent them and cuts a row's text for its drafts; `build/2`
+  makes neither.
+
   ## Which blocks a session is sent, and which it draws
 
-  `drawn_types/3` is the one answer to both. A block that is a snapshot of
+  `drawn_types/4` is the one answer to both. A block that is a snapshot of
   tool records (`places`, `events`) is drawn from the protocol version of the
   session's wire that brought it; a kept kind (`checklists`, the owner's
   lists, and `trips`, which came with companion 8 and mobile 3) is drawn by a
-  session that pulled its index. A session is sent the
-  types it would draw with every kept kind pulled (`sent_types/2`), since a
+  session that pulled its index. A type added after mobile 3 (`choices`,
+  `email_drafts`) is sent by name: drawn and sent only to a session whose
+  hello named it (a phone's `caps.phone.draws`, read by `named_types/1`),
+  never on the companion wire. A session is sent the
+  types it would draw with every kept kind pulled (`sent_types/3`), since a
   kept kind's block names ids a client pulls to draw, so a session is never
-  told a type is drawn that it is not sent. `for_session/4` is the filter
+  told a type is drawn that it is not sent. `for_session/5` is the filter
   every row leaves by: a `text_done`, a `row` and each message of a
   `history_page` keep only the blocks their session is sent.
+
+  ## A row's text by reader
+
+  A row with an `email_drafts` block is stored with the reply's sentence,
+  then each draft's `text`, joined by a blank line (the drafts' words alone
+  when the sentence is empty), so every reader that draws no card reads the
+  drafts in words. `for_session/5` sends a session that is sent
+  `email_drafts` the sentence alone (a `text_done`'s and a `row`'s `text`, a
+  history message's `content`), cut by the block's own `text` values. A row
+  whose text does not end with them is one the engine never writes: it is
+  logged as an error and sent as to a session that draws no drafts, whole
+  and without the block, never raised on, since a raise on a session's
+  encode path would end its chat at every pull of that row. `links/2` reads
+  such a row's links from the sentence alone.
 
   ## The place index
 
@@ -89,17 +112,23 @@ defmodule FermixCore.ReplyBlocks do
 
   use GenServer
 
-  @types ["places", "checklists", "events", "trips"]
+  require Logger
+
+  @types ["places", "checklists", "events", "trips", "choices", "email_drafts"]
   # The version of each wire that brought a block type (M72 and M85 rode
   # every version as additive keys; events and trips came with companion 8
   # and mobile 3, the versions in which a row may carry more than two block
-  # types).
+  # types), or `:named` for a type sent by name, only to a session whose
+  # hello named it, and `:never` on a wire whose hello names none.
   @type_versions %{
     "places" => %{companion: 1, mobile: 1},
     "checklists" => %{companion: 1, mobile: 1},
     "events" => %{companion: 8, mobile: 3},
-    "trips" => %{companion: 8, mobile: 3}
+    "trips" => %{companion: 8, mobile: 3},
+    "choices" => %{companion: :never, mobile: :named},
+    "email_drafts" => %{companion: :never, mobile: :named}
   }
+  @named_types Enum.filter(@types, &(@type_versions[&1].mobile == :named))
   # The kept kinds, by the block that names them: drawn once their index is pulled.
   @kept_kinds %{"checklists" => :lists, "trips" => :trips}
   @wires [:companion, :mobile]
@@ -109,6 +138,10 @@ defmodule FermixCore.ReplyBlocks do
   @max_checklists 8
   @max_events 8
   @max_trips 4
+  @max_choices 3
+  @max_drafts 3
+  # A row's sentence and its drafts' words are joined by a blank line.
+  @drafts_separator "\n\n"
   @max_categories 5
   @max_records 50
   @max_touches 100
@@ -190,20 +223,47 @@ defmodule FermixCore.ReplyBlocks do
   @spec max_trips() :: pos_integer()
   def max_trips, do: @max_trips
 
+  @doc "The most answers one `choices` block offers (it offers at least two)."
+  @spec max_choices() :: pos_integer()
+  def max_choices, do: @max_choices
+
+  @doc "The most drafts one `email_drafts` block carries."
+  @spec max_drafts() :: pos_integer()
+  def max_drafts, do: @max_drafts
+
+  @doc """
+  The block types of `names`, the list a session's hello named, that are sent
+  by name, in `types/0` order and once each: any other name, one this engine
+  does not know or a type its version decides, is left out.
+  """
+  @spec named_types([String.t()]) :: [String.t()]
+  def named_types(names) when is_list(names), do: Enum.filter(@named_types, &(&1 in names))
+
   @doc """
   The block types a session on `wire` at protocol `version` draws, in
-  `types/0` order, with `pulled` the kept kinds whose index it pulled: each
-  snapshot type its version carries, and each kept kind it pulled whose type
-  its version carries (moduledoc). The one answer to what the model is told
-  is drawn and, through `sent_types/2`, to what the session is sent.
+  `types/0` order, with `pulled` the kept kinds whose index it pulled and
+  `named` the types sent by name its hello named (`named_types/1`; always
+  `[]` on the companion wire): each snapshot type its version carries, each
+  kept kind it pulled whose type its version carries, and on the phone's
+  wire each type it named (moduledoc). The one answer to what the model is
+  told is drawn and, through `sent_types/3`, to what the session is sent.
+  Raises `ArgumentError` on a name in `named` that is not sent by name.
   """
-  @spec drawn_types(wire(), pos_integer(), [kept_kind()]) :: [String.t()]
-  def drawn_types(wire, version, pulled)
-      when wire in @wires and is_integer(version) and version > 0 and is_list(pulled) do
-    Enum.filter(@types, fn type ->
-      version >= @type_versions[type][wire] and pulled_kind?(type, pulled)
-    end)
+  @spec drawn_types(wire(), pos_integer(), [kept_kind()], [String.t()]) :: [String.t()]
+  def drawn_types(wire, version, pulled, named)
+      when wire in @wires and is_integer(version) and version > 0 and is_list(pulled) and
+             is_list(named) do
+    case Enum.reject(named, &(&1 in @named_types)) do
+      [] -> Enum.filter(@types, &drawn?(@type_versions[&1][wire], &1, version, {pulled, named}))
+      other -> raise ArgumentError, "not a block type sent by name: #{inspect(other)}"
+    end
   end
+
+  defp drawn?(:never, _type, _version, _session), do: false
+  defp drawn?(:named, type, _version, {_pulled, named}), do: type in named
+
+  defp drawn?(since, type, version, {pulled, _named}) when is_integer(since),
+    do: version >= since and pulled_kind?(type, pulled)
 
   defp pulled_kind?(type, pulled) do
     case Map.fetch(@kept_kinds, type) do
@@ -213,34 +273,92 @@ defmodule FermixCore.ReplyBlocks do
   end
 
   @doc """
-  The block types a session on `wire` at protocol `version` is sent: the ones
-  it would draw with every kept kind pulled (`drawn_types/3`), since a kept
-  kind's block names what a client pulls to draw.
+  The block types a session on `wire` at protocol `version`, whose hello
+  named `named`, is sent: the ones it would draw with every kept kind pulled
+  (`drawn_types/4`), since a kept kind's block names what a client pulls to
+  draw.
   """
-  @spec sent_types(wire(), pos_integer()) :: [String.t()]
-  def sent_types(wire, version), do: drawn_types(wire, version, Map.values(@kept_kinds))
+  @spec sent_types(wire(), pos_integer(), [String.t()]) :: [String.t()]
+  def sent_types(wire, version, named),
+    do: drawn_types(wire, version, Map.values(@kept_kinds), named)
 
   @doc """
   Server event `type`'s `payload` as a session on `wire` at protocol
-  `version` is sent it: a `text_done`'s and a `row`'s `blocks`, and each
-  `history_page` message's, keep only the types `sent_types/2` names, and a
-  row left with none has no `blocks` key. Every other event is unchanged.
-  This is the one filter a row leaves by, on both wires.
+  `version`, whose hello named `named`, is sent it: a `text_done`'s and a
+  `row`'s `blocks`, and each `history_page` message's, keep only the types
+  `sent_types/3` names, and a row left with none has no `blocks` key; a row
+  that keeps an `email_drafts` block is sent its sentence alone (moduledoc).
+  Every other event is unchanged. This is the one filter a row leaves by,
+  on both wires.
   """
-  @spec for_session(String.t(), map(), wire(), pos_integer() | nil) :: map()
-  def for_session(type, payload, wire, version)
+  @spec for_session(String.t(), map(), wire(), pos_integer() | nil, [String.t()]) :: map()
+  def for_session(type, payload, wire, version, named)
       when type in ["text_done", "row"] and is_map(payload) and is_integer(version),
-      do: keep_sent(payload, sent_types(wire, version))
+      do: fit_row(payload, "text", sent_types(wire, version, named))
 
-  def for_session("history_page", %{"messages" => messages} = payload, wire, version)
+  def for_session("history_page", %{"messages" => messages} = payload, wire, version, named)
       when is_list(messages) and is_integer(version) do
-    sent = sent_types(wire, version)
-    %{payload | "messages" => Enum.map(messages, &keep_sent(&1, sent))}
+    sent = sent_types(wire, version, named)
+    %{payload | "messages" => Enum.map(messages, &fit_row(&1, "content", sent))}
   end
 
-  def for_session(type, payload, wire, _version)
-      when is_binary(type) and type not in @row_events and is_map(payload) and wire in @wires,
+  def for_session(type, payload, wire, _version, named)
+      when is_binary(type) and type not in @row_events and is_map(payload) and wire in @wires and
+             is_list(named),
       do: payload
+
+  # A row as a session is sent it: the blocks it is sent, and, when one of
+  # them is `email_drafts`, the text at `key` cut to the sentence.
+  defp fit_row(row, key, sent) do
+    row = keep_sent(row, sent)
+
+    case drafts_block(Map.get(row, "blocks", [])) do
+      nil -> row
+      block -> cut_drafts(row, key, block, sent)
+    end
+  end
+
+  defp cut_drafts(row, key, block, sent) do
+    case sentence(Map.get(row, key), block) do
+      {:ok, sentence} ->
+        Map.put(row, key, sentence)
+
+      :mismatch ->
+        Logger.error(
+          "reply_blocks: row #{inspect(Map.get(row, "server_seq"))}'s text does not end " <>
+            "with its email_drafts block's words; it is sent whole, without that block"
+        )
+
+        keep_sent(row, List.delete(sent, "email_drafts"))
+    end
+  end
+
+  # A row's `blocks` the codec refuses are left for the codec to refuse.
+  defp drafts_block(blocks) when is_list(blocks),
+    do: Enum.find(blocks, &match?(%{"type" => "email_drafts"}, &1))
+
+  defp drafts_block(_blocks), do: nil
+
+  # The sentence a row's `text` holds before its drafts' words, or
+  # `:mismatch` when the text does not end with them or the block is not
+  # drafts with words.
+  defp sentence(text, %{"drafts" => [_draft | _more] = drafts}) when is_binary(text) do
+    if Enum.all?(drafts, &match?(%{"text" => words} when is_binary(words), &1)),
+      do: drafts |> Enum.map_join(@drafts_separator, & &1["text"]) |> cut(text),
+      else: :mismatch
+  end
+
+  defp sentence(_text, _block), do: :mismatch
+
+  defp cut(words, words), do: {:ok, ""}
+
+  defp cut(words, text) do
+    ending = @drafts_separator <> words
+
+    if String.ends_with?(text, ending),
+      do: {:ok, binary_part(text, 0, byte_size(text) - byte_size(ending))},
+      else: :mismatch
+  end
 
   defp keep_sent(%{"blocks" => blocks} = row, sent) when is_list(blocks) do
     case Enum.filter(blocks, &(&1["type"] in sent)) do
@@ -530,15 +648,36 @@ defmodule FermixCore.ReplyBlocks do
   `blocks` draw: a place's `canonical_url` or `source_url`, compared as
   `build/2` matches them. A place's card carries what its page would preview,
   and a listing page's picture is the listing's, so those are never fetched.
+  A reply with an `email_drafts` block is read from its sentence alone, its
+  drafts' words left out (moduledoc); one whose text does not end with them
+  is logged as an error and read whole, as every reader is sent it.
   """
   @spec links(String.t(), [block()]) :: [String.t()]
   def links(text, blocks \\ []) when is_binary(text) and is_list(blocks) do
     drawn = blocks |> Enum.flat_map(&drawn_urls/1) |> Enum.flat_map(&url_key/1) |> MapSet.new()
 
     text
+    |> previewed(drafts_block(blocks))
     |> read_links()
     |> Enum.uniq()
     |> Enum.reject(fn link -> link |> url_key() |> Enum.any?(&MapSet.member?(drawn, &1)) end)
+  end
+
+  defp previewed(text, nil), do: text
+
+  defp previewed(text, block) do
+    case sentence(text, block) do
+      {:ok, sentence} ->
+        sentence
+
+      :mismatch ->
+        Logger.error(
+          "reply_blocks: a reply's text does not end with its email_drafts block's words; " <>
+            "its link previews are read from the whole text"
+        )
+
+        text
+    end
   end
 
   # `:clock` answers the time in milliseconds; a test injects its own.

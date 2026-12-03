@@ -524,7 +524,9 @@ oldest is served exactly as before `min_protocol_v` existed.
 **Protocol 3: a row may carry any number of block types.** On protocol 3 a
 `text_done`, a `row` and a history message may carry any number of block
 types under `blocks`, one block of each, and a phone skips a type it does not
-know. Protocol 3 brings two, `events` and `trips` (see *Timeline shapes*). A session at
+know. Protocol 3 brings two, `events` and `trips` (see *Timeline shapes*), so
+a phone that names no type is sent at most four; a type added after protocol
+3 is sent only to a phone that named it (see *What a phone draws*). A session at
 protocol 2 is sent only `places` and `checklists` blocks, wherever a row
 reaches it (its `text_done`, its `row`, a `history_page` message), since a
 protocol 2 phone app refuses a row with more than two blocks; and its turns
@@ -571,6 +573,37 @@ Rollout order is daemon first (add N+1 while retaining N), then app. Rollback is
 the reverse. The app must never ship a required version before a released daemon
 accepts it.
 
+### What a phone draws
+
+Protocol 3 is the phone's wire, and a block type added after it moves no
+version: a phone names the types it draws in its `hello`, as
+`caps.phone.draws`, and such a type is sent only to a session whose hello
+named it. The two such types, `choices` and `email_drafts`, are in
+*Timeline shapes*.
+
+```json
+{"v":3,"t":"hello","seq":1,"device_id":"device-1","app_version":"0.2.0","last_server_seq":0,"protocol_v":3,"caps":{"phone":{"draws":["choices","email_drafts"]}}}
+```
+
+- `caps.phone.draws` holds at most 32 names, each matching
+  `^[a-z][a-z0-9_]{0,31}$`. A `caps.phone` that is not an object, or a
+  `draws` that is not such a list, refuses the hello `invalid_field`
+  (`caps.phone`), as a malformed `caps.computer` does. Any other key of
+  `caps.phone` is ignored.
+- The daemon reads the names it sends by name, `choices` and
+  `email_drafts`, and ignores every other name: one it does not know, and
+  `places`, `checklists`, `events` and `trips`, which keep protocol 3's
+  version rule whatever the list says.
+- What the hello named holds for the session. Only such a session is sent
+  the type, on a `text_done`, a `row` and a `history_page` message alike,
+  and only a turn on it is offered a tool that makes the block. Every other
+  session, a phone's that named none and the Mac's companion socket among
+  them, is sent neither type.
+- Nothing is echoed: `hello_ack` says nothing of it. A daemon older than the
+  list ignores the key, as it ignores any key of `caps` it does not know,
+  and sends neither type, so a phone names its types to any daemon and draws
+  what it is sent. A desktop's session reads none of it.
+
 ### Primary epoch
 
 `hello_ack` and `pair_approved` carry `primary_epoch`, a positive integer: how
@@ -601,7 +634,7 @@ served.
 
 | `t` | Required payload | Rules |
 |---|---|---|
-| `hello` | `device_id`, `app_version`, `last_server_seq`, `protocol_v`; `min_protocol_v?`, `relay_list_rev?`, `primary_epoch?`, `platform?` | first paired-session event; `protocol_v` is the newest version the client speaks and `min_protocol_v` the oldest, at most `protocol_v`, absent when it speaks `protocol_v` alone (see *Envelope, ordering, and version negotiation*); `relay_list_rev` is the revision of the relay list the phone holds (see *Remote reach*), 16 lowercase hex digits; `primary_epoch` is the highest primary epoch the phone has seen, absent when it has seen none (see *Primary epoch*); `platform` is a desktop's alone, the system its computer runs, and a phone never sends it (see *A computer's own record*) |
+| `hello` | `device_id`, `app_version`, `last_server_seq`, `protocol_v`; `min_protocol_v?`, `relay_list_rev?`, `primary_epoch?`, `platform?`, `caps?` | first paired-session event; `protocol_v` is the newest version the client speaks and `min_protocol_v` the oldest, at most `protocol_v`, absent when it speaks `protocol_v` alone (see *Envelope, ordering, and version negotiation*); `relay_list_rev` is the revision of the relay list the phone holds (see *Remote reach*), 16 lowercase hex digits; `primary_epoch` is the highest primary epoch the phone has seen, absent when it has seen none (see *Primary epoch*); `platform` is a desktop's alone, the system its computer runs, and a phone never sends it (see *A computer's own record*); `caps` is what the client says of itself beyond its version: a phone's `caps.phone.draws`, the block types it draws that are sent by name (see *What a phone draws*), a desktop's `caps.computer` (see *A computer's own record*) |
 | `msg` | `client_msg_id`, `profile_id`, `text`, `attach_ids[]` | text or at least one attachment is required |
 | `attach_begin` | `attach_id`, `kind`, `mime`, `size_bytes`, `sha256`; `name?`, `poster_of?` | SHA-256 is announced before transfer so the host can deduplicate. `kind` is one of `image`, `animation`, `video`, `audio`, `voice`, `document`, `file`; the daemon names the kind from the bytes itself and reads `kind` as a hint. `voice` is a recording the owner made in the app: the daemon treats it as the owner's own words, while `audio` (an audio file attached or forwarded) is treated as content someone else could have written. The row's `media_refs` and every media event name a `voice` upload `audio`. A daemon older than `voice` reads it as no hint and handles the recording as an audio file, so a phone sends `voice` without checking the daemon's version. A still sent with `poster_of` set to a video's `attach_id` is that video's poster frame, not an attachment of its own |
 | `attach_chunk` | `attach_id`, `index` + raw bytes | contiguous zero-based indexes; raw bytes ≤60 KiB |
@@ -656,7 +689,7 @@ A client must not upload chunks after `present`.
 | `turn_started` | `profile_id`, `turn_id`, `in_reply_to` | begins streamed draft |
 | `text_delta` | `turn_id`, `text`; `replace?` | streamed delta; `replace: true` makes `text` the whole bubble |
 | `tool_event` | `turn_id`, `tool`, `phase`; `detail?` | phase is `start` or `stop`; detail ≤512 bytes |
-| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, `truncated?` | seals one bubble of a turn: its canonical text at its row, and `ts`, the time that row stores as its `row` and history message carry it (absent from an older daemon) |
+| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, `truncated?` | seals one bubble of a turn: its canonical text at its row (to a phone that draws `email_drafts`, a row with drafts as its sentence alone; see *Timeline shapes*), and `ts`, the time that row stores as its `row` and history message carry it (absent from an older daemon) |
 | `turn_done` | `turn_id` | a completed turn's ending, once, after its last `text_done` |
 | `media_begin` | `ref`, `server_seq`, `kind`, `mime`, `size_bytes`, `sha256`; `filename?`, `caption?` | starts outbound media |
 | `media_chunk` | `ref`, `index` + raw bytes | contiguous zero-based indexes; raw bytes ≤60 KiB |
@@ -749,7 +782,9 @@ does not know. Which types a session is sent is its protocol's: at protocol
 of types, one block of each, `events` and `trips` among them. A snapshot of
 tool records (`places`, `events`) is drawn from the protocol that brought it;
 a kept kind (`checklists`, and from protocol 3 `trips`) by a phone whose list
-channel pulled its index.
+channel pulled its index. A type sent by name (`choices`, `email_drafts`) is
+sent to, and drawn by, a phone whose hello named it, and no other session
+(see *What a phone draws*).
 
 An `events` block is the companion socket's, field for field: every event
 the turn's event tools returned, one to eight, each `{event_id, title, kind,
@@ -763,6 +798,66 @@ trips the turn's trip tools read or changed, one to four, each `{trip_id,
 title, rows[]}`, the ids of the days and stops the turn added or changed,
 none for a trip it only read. Ids and the title, never a stop's words: a
 phone draws a trip as it stands now, once its channel pulled the trips index.
+
+A `choices` block is a phone's alone, sent by name: the two or three short
+answers the reply's question offers, in the order the reply gives them.
+
+```json
+{"type":"choices","choices":["Book Thursday","Friday instead","Not now"]}
+```
+
+A chip is plain words and carries nothing else: a phone draws each as a
+chip, and a tap sends exactly those words as the owner's ordinary `msg`, so a
+tap adds nothing to the wire. The reply's text names the options itself; the
+block only adds. A reply whose text is empty or blank carries no `choices`
+block. Each chip:
+
+- is 1 to 32 characters (code points) and at most 128 bytes;
+- has no leading or trailing space, and U+0020 is the only space it holds;
+- holds no character of category Cc, Cf, Zl or Zp: no control character, no
+  format character (a direction mark or a zero-width joiner among them), no
+  line or paragraph separator;
+- holds no `://` and no `www.`, in any case, and none of
+  `` * _ ` ~ [ ] < > | # ``;
+- does not start with `/`;
+- equals no other chip of its block, ignoring case.
+
+An `email_drafts` block is a phone's alone, sent by name: the email drafts the
+turn made, one to three, in the order it made them,
+`{"type":"email_drafts","drafts":[draft, …]}`. A draft:
+
+```json
+{"draft_id":"dr_0a1b2c3d4e","from":{"plugin":"gmail","name":"Gmail","address":"me@example.com"},"to":["anna@example.com"],"cc":["bob@example.com"],"bcc":["carol@example.com"],"subject":"Lunch on Thursday","body":"Hi Anna,\n…","text":"…"}
+```
+
+| Field | What |
+|---|---|
+| `draft_id` | The engine's id for the draft: `dr_` and 10 of `0-9a-z`. |
+| `from` | The mailbox the mail would leave from, written by the engine, never the model. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line; `address?` the mailbox's address when the engine knows it (Gmail's signed-in address, AgentMail's inbox), absent otherwise. |
+| `to` | 1 to 20 addresses. |
+| `cc?`, `bcc?` | 1 to 20 addresses each; the key is absent when there are none. |
+| `subject` | 1 to 250 bytes on one line: no control character and no line or paragraph separator. |
+| `body` | Plain text, 1 byte to 16 KiB: line breaks (`\n`) and tabs allowed, no other control character. |
+| `text` | The engine's words for the draft: exactly what every reader that does not draw the card reads at the end of the row's text, and what Copy on a card copies. Its form is not part of this contract, and a phone never parses it. |
+
+An address is bare, `local@domain`: one `@`, no space or other separator, no
+display name, none of `< > , ; "`, no control character, at most 254 bytes.
+
+**A row's text differs by reader.** A row with an `email_drafts` block is
+stored with the reply's sentence, then each draft's `text` in block order,
+joined by a blank line (`"\n\n"`); a row whose sentence is empty is stored
+with the drafts' words alone. A session sent `email_drafts` is sent that text
+with the drafts' words cut off its end, the sentence alone, as `text_done`'s
+`text`, `row`'s `text` and a history message's `content`. The sentence may
+be empty, and a phone then draws the card alone. Every other reader, a phone
+that named no `email_drafts` and the Mac among them, is sent the whole text
+and no `email_drafts` block, so it reads the drafts in words. The cut is by
+the block's own `text` values: the text is cut to `""` when it is the drafts'
+words joined, and to the part before `"\n\n"` and those words when it ends
+with them. A row whose text does not end with them is one the daemon never
+writes; were one stored, every session would be sent it whole and without
+its `email_drafts` block. A row's link previews come from its sentence
+alone.
 
 A `row` is the same message with `text` in place of `content`, plus
 `profile_id`. It is the companion socket's `row` event, which on that wire

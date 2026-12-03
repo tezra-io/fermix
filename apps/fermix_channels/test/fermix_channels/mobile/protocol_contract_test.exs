@@ -303,7 +303,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
 
     for {header, _block} <- events do
       payload = Map.drop(header, ~w(v t seq))
-      old = ReplyBlocks.for_session(header["t"], payload, :mobile, 2)
+      old = ReplyBlocks.for_session(header["t"], payload, :mobile, 2, [])
 
       refute old |> Jason.encode!() |> String.contains?(~s("type":"events")),
              inspect(header["t"])
@@ -340,12 +340,136 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     end
 
     for {header, _block} <- trips do
-      old = ReplyBlocks.for_session(header["t"], Map.drop(header, ~w(v t seq)), :mobile, 2)
+      old = ReplyBlocks.for_session(header["t"], Map.drop(header, ~w(v t seq)), :mobile, 2, [])
       refute old |> Jason.encode!() |> String.contains?(~s("type":"trips"))
       assert {:ok, _frame} = Protocol.encode_server_frame(header["t"], old, 1, <<>>, version: 2)
     end
 
     assert protocol =~ "A `trips` block is the companion socket's too"
+  end
+
+  # A block type added after protocol 3 rides no new version: a phone names
+  # the ones it draws in its hello (`caps.phone.draws`). The codec and the
+  # schema take the same lists and refuse the same, the hello `invalid_field`
+  # (`caps.phone`), and the golden hello names both types sent by name.
+  test "a phone's hello names the block types it draws, as the codec and the schema read it",
+       %{schema: schema, protocol: protocol} do
+    [hello] = Enum.filter(client_headers(), &get_in(&1, ["caps", "phone"]))
+    assert hello["caps"] == %{"phone" => %{"draws" => ["choices", "email_drafts"]}}
+    assert hello["v"] == Protocol.protocol_version()
+    refute Map.has_key?(hello, "platform")
+
+    draws = get_in(schema, ~w($defs hello properties caps properties phone properties draws))
+    assert draws["maxItems"] == 32
+    assert draws["items"]["pattern"] == "^[a-z][a-z0-9_]{0,31}$"
+
+    names = for n <- 1..32, do: "type_#{n}"
+    longest = "a" <> String.duplicate("b", 31)
+
+    taken = [
+      %{"phone" => %{"draws" => ["choices", "email_drafts"]}},
+      %{"phone" => %{"draws" => []}},
+      %{"phone" => %{}},
+      %{"phone" => %{"draws" => ["places", "maps", "choices", "choices"], "later" => 1}},
+      %{"phone" => %{"draws" => names}},
+      %{"phone" => %{"draws" => [longest]}},
+      %{"phone" => %{"draws" => ["choices"]}, "computer" => %{"machine_settings" => true}}
+    ]
+
+    refused = [
+      %{"phone" => %{"draws" => ["type_33" | names]}},
+      %{"phone" => %{"draws" => [longest <> "c"]}},
+      %{"phone" => %{"draws" => ["Choices"]}},
+      %{"phone" => %{"draws" => ["_choices"]}},
+      %{"phone" => %{"draws" => ["1st"]}},
+      %{"phone" => %{"draws" => ["email-drafts"]}},
+      %{"phone" => %{"draws" => [""]}},
+      %{"phone" => %{"draws" => [7]}},
+      %{"phone" => %{"draws" => "choices"}},
+      %{"phone" => ["choices"]},
+      %{"phone" => "draws"}
+    ]
+
+    for caps <- taken ++ refused do
+      header = Map.put(hello, "caps", caps)
+      decoded = Protocol.decode_client_frame(frame(header))
+      schema_takes? = client_errors(header, schema) == []
+
+      assert match?({:ok, _event}, decoded) == caps in taken, inspect(caps)
+      assert schema_takes? == caps in taken, inspect(caps)
+
+      if caps in refused,
+        do: assert({:error, {:invalid_field, "caps.phone"}} = decoded, inspect(caps))
+    end
+
+    assert protocol =~ "### What a phone draws"
+    assert protocol =~ "`caps?`"
+  end
+
+  # The goldens are what a phone that named `choices` and `email_drafts` is
+  # sent. The row the engine stores ends with each draft's words, so a phone
+  # that named none, one at protocol 2 and the Mac are sent that whole text
+  # and neither block, and a phone that named both is sent the goldens.
+  test "a phone that named the types sent by name is sent the goldens, every other reader the whole",
+       %{schema: schema, protocol: protocol} do
+    named = ["choices", "email_drafts"]
+    goldens = named_goldens()
+
+    assert Enum.any?(goldens, &match?({%{"t" => "text_done"}, %{"type" => "choices"}}, &1))
+    assert Enum.any?(goldens, &match?({%{"t" => "text_done"}, %{"type" => "email_drafts"}}, &1))
+    assert Enum.any?(goldens, &match?({%{"t" => "row"}, %{"type" => "email_drafts"}}, &1))
+
+    assert Enum.any?(
+             goldens,
+             &match?({%{"t" => "history_page"}, %{"type" => "email_drafts"}}, &1)
+           )
+
+    drafts =
+      for {_header, %{"type" => "email_drafts"} = block} <- goldens,
+          draft <- block["drafts"],
+          do: draft
+
+    assert Enum.any?(drafts, &(not Map.has_key?(&1["from"], "address")))
+    assert Enum.any?(drafts, &Map.has_key?(&1, "cc"))
+    assert Enum.any?(drafts, &Map.has_key?(&1, "bcc"))
+    assert Enum.any?(drafts, &(&1["from"]["plugin"] == "agentmail"))
+    assert Enum.any?(goldens, fn {header, _block} -> "" in row_texts(header) end)
+
+    for header <- goldens |> Enum.map(&elem(&1, 0)) |> Enum.uniq() do
+      type = header["t"]
+      golden = payload(header)
+      stored = stored_rows(golden)
+
+      assert ReplyBlocks.for_session(type, stored, :mobile, 3, named) == golden
+      assert {:ok, _frame} = encode_at(header, type, golden)
+      assert server_errors(header, schema) == [], type
+
+      for {wire, version} <- [mobile: 3, mobile: 2, companion: 8] do
+        sent = ReplyBlocks.for_session(type, stored, wire, version, [])
+        assert sent == without_named(stored), "#{type} to #{wire} #{version}"
+        assert {:ok, _frame} = encode_at(header, type, sent)
+      end
+    end
+
+    assert protocol =~ "**A row's text differs by reader.**"
+  end
+
+  # A reader builds its decoder from the goldens, so they keep the key order
+  # the shapes are documented in.
+  test "the goldens of the types sent by name keep the documented key order" do
+    lines =
+      @server_fixtures
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.filter(&(&1 =~ ~s("type":"email_drafts") or &1 =~ ~s("type":"choices")))
+
+    assert length(lines) == 4
+
+    for line <- lines,
+        object <- ordered_objects(Jason.decode!(line, objects: :ordered_objects)) do
+      keys = Enum.map(object.values, &elem(&1, 0))
+      assert keys == documented_order(keys), inspect(keys)
+    end
   end
 
   test "binary fixture wrappers reconstruct and round-trip exact frames" do
@@ -1789,6 +1913,75 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     |> File.read!()
     |> String.split("\n", trim: true)
     |> Enum.map(&Jason.decode!/1)
+  end
+
+  # Each golden row a block sent by name rides, with that block.
+  defp named_goldens do
+    for header <- jsonl(@server_fixtures),
+        header["t"] in ~w(text_done row history_page),
+        row <- [header | Map.get(header, "messages", [])],
+        %{"type" => type} = block <- Map.get(row, "blocks", []),
+        type in ~w(choices email_drafts),
+        do: {header, block}
+  end
+
+  # A golden payload's rows as the engine stores them: a row with drafts holds
+  # its sentence, then each draft's words, the sentence left out when empty.
+  defp stored_rows(%{"messages" => messages} = page),
+    do: %{page | "messages" => Enum.map(messages, &stored_row(&1, "content"))}
+
+  defp stored_rows(row), do: stored_row(row, "text")
+
+  defp stored_row(row, key) do
+    case Enum.find(Map.get(row, "blocks", []), &(&1["type"] == "email_drafts")) do
+      nil ->
+        row
+
+      %{"drafts" => drafts} ->
+        words = Enum.map_join(drafts, "\n\n", & &1["text"])
+        Map.update!(row, key, &if(&1 == "", do: words, else: &1 <> "\n\n" <> words))
+    end
+  end
+
+  # A stored payload as a reader sent no block by name is sent it.
+  defp without_named(%{"messages" => messages} = page),
+    do: %{page | "messages" => Enum.map(messages, &without_named/1)}
+
+  defp without_named(row) do
+    case Enum.reject(Map.get(row, "blocks", []), &(&1["type"] in ~w(choices email_drafts))) do
+      [] -> Map.delete(row, "blocks")
+      kept -> Map.put(row, "blocks", kept)
+    end
+  end
+
+  defp row_texts(%{"messages" => messages}), do: Enum.map(messages, & &1["content"])
+  defp row_texts(row), do: [row["text"]]
+
+  defp ordered_objects(%Jason.OrderedObject{values: values} = object),
+    do: [object | Enum.flat_map(values, fn {_key, value} -> ordered_objects(value) end)]
+
+  defp ordered_objects(values) when is_list(values), do: Enum.flat_map(values, &ordered_objects/1)
+  defp ordered_objects(_scalar), do: []
+
+  # The documented order of a draft's keys, its mailbox's and its block's;
+  # any other object's keys as they are.
+  defp documented_order(keys) do
+    cond do
+      "draft_id" in keys ->
+        Enum.filter(~w(draft_id from to cc bcc subject body text), &(&1 in keys))
+
+      "plugin" in keys ->
+        Enum.filter(~w(plugin name address), &(&1 in keys))
+
+      "drafts" in keys ->
+        ~w(type drafts)
+
+      "choices" in keys ->
+        ~w(type choices)
+
+      true ->
+        keys
+    end
   end
 
   # A fixture file's companion lines: each channel's frames in file order,

@@ -117,11 +117,12 @@ defmodule FermixChannels.Companion.Connection do
   ## Blocks under a reply (version 8)
 
   Every line is encoded after the one filter a reply's blocks leave by
-  (`FermixCore.ReplyBlocks.for_session/4`): a `text_done`, a `row` and each
+  (`FermixCore.ReplyBlocks.for_session/5`): a `text_done`, a `row` and each
   message of a `history_page` keep only the block types this connection's
-  version carries, so a version 7 client is sent no `events` block. A turn
-  this connection carries says what it draws by the same answer
-  (`ReplyBlocks.drawn_types/3`): lists and trips once it pulled their index,
+  version carries, so a version 7 client is sent no `events` block, and no
+  connection is sent a block type a phone's hello names (it names none). A
+  turn this connection carries says what it draws by the same answer
+  (`ReplyBlocks.drawn_types/4`): lists and trips once it pulled their index,
   events from version 8 (`metadata.draws_events`).
 
   ## A phone's list channel (M85 E4)
@@ -1133,11 +1134,11 @@ defmodule FermixChannels.Companion.Connection do
   # The caller rides with the request, outside the client's payload, for
   # `Channels.Companion` to stamp on the turn (moduledoc), and what this
   # connection draws: the one answer that also decides what it is sent
-  # (`ReplyBlocks.drawn_types/3`): each kept kind once it pulled its index
+  # (`ReplyBlocks.drawn_types/4`): each kept kind once it pulled its index
   # (its lists, `draws_lists`; its trips, `draws_trips`), its events from
   # version 8.
   defp queue_request(event, state) do
-    drawn = ReplyBlocks.drawn_types(:companion, state.version, pulled_kinds(state))
+    drawn = ReplyBlocks.drawn_types(:companion, state.version, pulled_kinds(state), [])
 
     event =
       event
@@ -1212,11 +1213,11 @@ defmodule FermixChannels.Companion.Connection do
   # Every line this connection writes is encoded here, after the one filter a
   # reply's blocks leave by: its `text_done`, its `row` and a history page's
   # messages keep only the block types this connection's version carries
-  # (`ReplyBlocks.for_session/4`; version 7 is sent no `events`).
+  # (`ReplyBlocks.for_session/5`; version 7 is sent no `events`).
   defp encode(type, payload, state) do
     Protocol.encode_server_event(
       type,
-      ReplyBlocks.for_session(type, payload, :companion, state.version)
+      ReplyBlocks.for_session(type, payload, :companion, state.version, [])
     )
   end
 

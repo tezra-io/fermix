@@ -151,7 +151,7 @@ defmodule FermixCore.Prompt.ChannelPresentation do
   carries on the owner's private turns while a trip exists, and the trip
   tools' answers on a turn that was not told it (C8). The drawn line goes to a
   turn on the Mac's chat or a phone whose connection draws trips (`draws?`: it
-  pulled their index, `FermixCore.ReplyBlocks.drawn_types/3`); a call is told
+  pulled their index, `FermixCore.ReplyBlocks.drawn_types/4`); a call is told
   to say what changed and never to read a link; every other turn is told to
   write the days out, each placed stop linked.
   """
@@ -175,7 +175,7 @@ defmodule FermixCore.Prompt.ChannelPresentation do
   @doc """
   The line about the events a reply carries (EVENTS_DRAWN_AS_CARDS §04), for
   a turn on the Mac's chat or a phone whose connection draws them (`draws?`:
-  it negotiated companion 8 or mobile 3, `FermixCore.ReplyBlocks.drawn_types/3`,
+  it negotiated companion 8 or mobile 3, `FermixCore.ReplyBlocks.drawn_types/4`,
   the answer that also decides it is sent the `events` block), or nil:
   everywhere else nothing changes, and the reply states each event as words.
   A block carries at most `FermixCore.ReplyBlocks.max_events/0` events, the

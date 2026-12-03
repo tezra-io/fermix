@@ -262,7 +262,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
   # tool's start with its words (version 6) and a file's answer (version 7).
   # What version 8 brought, a reply's `events` block, never reaches the
   # version 7 client: its `text_done` and its `row` leave without it
-  # (`ReplyBlocks.for_session/4`), and the version 8 client's carry it.
+  # (`ReplyBlocks.for_session/5`), and the version 8 client's carry it.
   test "every event reaches both clients; a reply's events reach the version 8 client only",
        ctx do
     old = hello(ctx.socket_path, 7)

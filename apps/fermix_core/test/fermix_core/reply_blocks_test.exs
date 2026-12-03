@@ -1,6 +1,8 @@
 defmodule FermixCore.ReplyBlocksTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias FermixCore.ReplyBlocks
   alias FermixTestSupport.WireSchema
 
@@ -48,6 +50,30 @@ defmodule FermixCore.ReplyBlocksTest do
 
   defp names([%{"type" => "places", "places" => places}]), do: Enum.map(places, & &1["name"])
   defp names([]), do: []
+
+  # A draft as an `email_drafts` block carries it, `words` the engine's.
+  defp draft(n, words) do
+    %{
+      "draft_id" => "dr_0a1b2c3d4#{n}",
+      "from" => %{"plugin" => "gmail", "name" => "Gmail", "address" => "me@example.com"},
+      "to" => ["anna@example.com"],
+      "subject" => "Lunch #{n}",
+      "body" => "Hi Anna,\nLunch?",
+      "text" => words
+    }
+  end
+
+  defp drafts_block(drafts), do: %{"type" => "email_drafts", "drafts" => drafts}
+
+  # The text a row with drafts is stored with: its sentence, then each
+  # draft's words, the sentence left out when it is empty.
+  defp stored(sentence, drafts) do
+    words = Enum.map_join(drafts, "\n\n", & &1["text"])
+    if sentence == "", do: words, else: sentence <> "\n\n" <> words
+  end
+
+  defp done(text, blocks),
+    do: %{"turn_id" => "t", "server_seq" => 9, "text" => text, "blocks" => blocks}
 
   describe "the holder" do
     test "keeps a conversation's places in order and forgets them once taken" do
@@ -695,20 +721,20 @@ defmodule FermixCore.ReplyBlocksTest do
     end
 
     test "trips are drawn by a session that pulled their index, from companion 8 and mobile 3" do
-      assert ReplyBlocks.drawn_types(:companion, 8, [:lists]) == [
+      assert ReplyBlocks.drawn_types(:companion, 8, [:lists], []) == [
                "places",
                "checklists",
                "events"
              ]
 
-      assert ReplyBlocks.drawn_types(:companion, 8, [:lists, :trips]) ==
+      assert ReplyBlocks.drawn_types(:companion, 8, [:lists, :trips], []) ==
                ["places", "checklists", "events", "trips"]
 
-      assert ReplyBlocks.drawn_types(:companion, 7, [:trips]) == ["places"]
-      assert ReplyBlocks.drawn_types(:mobile, 3, [:trips]) == ["places", "events", "trips"]
-      assert ReplyBlocks.drawn_types(:mobile, 2, [:trips]) == ["places"]
-      assert "trips" in ReplyBlocks.sent_types(:companion, 8)
-      refute "trips" in ReplyBlocks.sent_types(:mobile, 2)
+      assert ReplyBlocks.drawn_types(:companion, 7, [:trips], []) == ["places"]
+      assert ReplyBlocks.drawn_types(:mobile, 3, [:trips], []) == ["places", "events", "trips"]
+      assert ReplyBlocks.drawn_types(:mobile, 2, [:trips], []) == ["places"]
+      assert "trips" in ReplyBlocks.sent_types(:companion, 8, [])
+      refute "trips" in ReplyBlocks.sent_types(:mobile, 2, [])
     end
   end
 
@@ -716,26 +742,32 @@ defmodule FermixCore.ReplyBlocksTest do
   # snapshot type from the version that brought it, a kept kind once pulled.
   describe "which blocks a session draws and is sent" do
     test "events are drawn from companion 8 and mobile 3, lists once their index is pulled" do
-      assert ReplyBlocks.drawn_types(:companion, 7, []) == ["places"]
-      assert ReplyBlocks.drawn_types(:companion, 7, [:lists]) == ["places", "checklists"]
-      assert ReplyBlocks.drawn_types(:companion, 8, []) == ["places", "events"]
+      assert ReplyBlocks.drawn_types(:companion, 7, [], []) == ["places"]
+      assert ReplyBlocks.drawn_types(:companion, 7, [:lists], []) == ["places", "checklists"]
+      assert ReplyBlocks.drawn_types(:companion, 8, [], []) == ["places", "events"]
 
-      assert ReplyBlocks.drawn_types(:companion, 8, [:lists]) ==
+      assert ReplyBlocks.drawn_types(:companion, 8, [:lists], []) ==
                ["places", "checklists", "events"]
 
-      assert ReplyBlocks.drawn_types(:mobile, 2, [:lists]) == ["places", "checklists"]
-      assert ReplyBlocks.drawn_types(:mobile, 3, []) == ["places", "events"]
+      assert ReplyBlocks.drawn_types(:mobile, 2, [:lists], []) == ["places", "checklists"]
+      assert ReplyBlocks.drawn_types(:mobile, 3, [], []) == ["places", "events"]
     end
 
     test "a session is sent every type it would draw with every kept kind pulled" do
-      assert ReplyBlocks.sent_types(:companion, 7) == ["places", "checklists"]
-      assert ReplyBlocks.sent_types(:companion, 8) == ReplyBlocks.types()
-      assert ReplyBlocks.sent_types(:mobile, 2) == ["places", "checklists"]
-      assert ReplyBlocks.sent_types(:mobile, 3) == ReplyBlocks.types()
+      by_version = ["places", "checklists", "events", "trips"]
 
-      for wire <- [:companion, :mobile], version <- 1..9, pulled <- [[], [:lists]] do
-        drawn = ReplyBlocks.drawn_types(wire, version, pulled)
-        assert drawn -- ReplyBlocks.sent_types(wire, version) == [], "#{wire} #{version}"
+      assert ReplyBlocks.sent_types(:companion, 7, []) == ["places", "checklists"]
+      assert ReplyBlocks.sent_types(:companion, 8, []) == by_version
+      assert ReplyBlocks.sent_types(:mobile, 2, []) == ["places", "checklists"]
+      assert ReplyBlocks.sent_types(:mobile, 3, []) == by_version
+
+      for wire <- [:companion, :mobile],
+          version <- 1..9,
+          pulled <- [[], [:lists]],
+          named <- [[], ["choices"], ["choices", "email_drafts"]] do
+        drawn = ReplyBlocks.drawn_types(wire, version, pulled, named)
+        sent = ReplyBlocks.sent_types(wire, version, named)
+        assert drawn -- sent == [], "#{wire} #{version} #{inspect(named)}"
       end
     end
 
@@ -745,11 +777,15 @@ defmodule FermixCore.ReplyBlocksTest do
       events = %{"type" => "events", "events" => [card(1)]}
       done = %{"turn_id" => "t", "server_seq" => 1, "text" => "x", "blocks" => [places, events]}
 
-      assert ReplyBlocks.for_session("text_done", done, :mobile, 2)["blocks"] == [places]
-      assert ReplyBlocks.for_session("text_done", done, :mobile, 3) == done
+      assert ReplyBlocks.for_session("text_done", done, :mobile, 2, [])["blocks"] == [places]
+      assert ReplyBlocks.for_session("text_done", done, :mobile, 3, []) == done
 
       only_events = %{done | "blocks" => [events]}
-      refute Map.has_key?(ReplyBlocks.for_session("row", only_events, :companion, 7), "blocks")
+
+      refute Map.has_key?(
+               ReplyBlocks.for_session("row", only_events, :companion, 7, []),
+               "blocks"
+             )
 
       page = %{
         "profile_id" => "main",
@@ -757,18 +793,171 @@ defmodule FermixCore.ReplyBlocksTest do
       }
 
       assert %{"messages" => [%{"blocks" => [^lists]}, %{"server_seq" => 2}]} =
-               ReplyBlocks.for_session("history_page", page, :companion, 7)
+               ReplyBlocks.for_session("history_page", page, :companion, 7, [])
 
-      assert ReplyBlocks.for_session("accepted", %{"client_msg_id" => "m"}, :mobile, nil) ==
+      assert ReplyBlocks.for_session("accepted", %{"client_msg_id" => "m"}, :mobile, nil, []) ==
                %{"client_msg_id" => "m"}
 
       assert_raise FunctionClauseError, fn ->
-        ReplyBlocks.for_session("text_done", done, :companion, nil)
+        ReplyBlocks.for_session("text_done", done, :companion, nil, [])
+      end
+    end
+  end
+
+  # The block types added after mobile 3 are sent by name: a phone's hello
+  # names the ones it draws (`caps.phone.draws`), only such a phone is sent
+  # them, and the four of today keep their version rule.
+  describe "blocks sent by name" do
+    test "the types are the four of today, then choices and email_drafts" do
+      assert ReplyBlocks.types() == ~w(places checklists events trips choices email_drafts)
+    end
+
+    test "a phone that named a type draws it and is sent it, at either version" do
+      assert ReplyBlocks.drawn_types(:mobile, 3, [], ["choices"]) ==
+               ["places", "events", "choices"]
+
+      assert ReplyBlocks.drawn_types(:mobile, 2, [:lists], ["choices", "email_drafts"]) ==
+               ["places", "checklists", "choices", "email_drafts"]
+
+      assert ReplyBlocks.sent_types(:mobile, 3, ["email_drafts"]) ==
+               ["places", "checklists", "events", "trips", "email_drafts"]
+
+      assert ReplyBlocks.sent_types(:mobile, 3, ["email_drafts", "choices"]) ==
+               ReplyBlocks.types()
+    end
+
+    test "the Mac's wire never carries them, and a type its version rules is never named" do
+      for named <- [[], ["choices", "email_drafts"]] do
+        assert ReplyBlocks.sent_types(:companion, 8, named) == ~w(places checklists events trips)
+      end
+
+      assert_raise ArgumentError, fn -> ReplyBlocks.drawn_types(:mobile, 3, [], ["events"]) end
+      assert_raise ArgumentError, fn -> ReplyBlocks.sent_types(:mobile, 3, ["maps"]) end
+    end
+
+    test "a hello's names are read for the types sent by name alone, in types order, once each" do
+      names = ["email_drafts", "maps", "places", "trips", "choices", "email_drafts"]
+
+      assert ReplyBlocks.named_types(names) == ["choices", "email_drafts"]
+      assert ReplyBlocks.named_types(~w(places checklists events trips)) == []
+      assert ReplyBlocks.named_types([]) == []
+    end
+  end
+
+  # A draft card changes a row's text by reader: the stored text is the
+  # reply's sentence, then each draft's words; a session sent `email_drafts`
+  # is sent the sentence, every other one the whole text and no such block.
+  describe "a row's text by reader" do
+    test "a phone that named email_drafts is sent the sentence, every other reader the whole" do
+      drafts = [draft(1, "Email to anna@example.com\nSubject: Lunch\n\nHi Anna,\nLunch?")]
+      choices = %{"type" => "choices", "choices" => ["Send it", "Not now"]}
+
+      done =
+        done(stored("Drafted. Send it from your Gmail?", drafts), [choices, drafts_block(drafts)])
+
+      assert ReplyBlocks.for_session("text_done", done, :mobile, 3, ["choices", "email_drafts"]) ==
+               %{done | "text" => "Drafted. Send it from your Gmail?"}
+
+      assert ReplyBlocks.for_session("text_done", done, :mobile, 3, ["choices"]) ==
+               %{done | "blocks" => [choices]}
+
+      for {wire, version} <- [mobile: 3, mobile: 2, companion: 8] do
+        assert ReplyBlocks.for_session("text_done", done, wire, version, []) ==
+                 Map.delete(done, "blocks")
+      end
+    end
+
+    test "a row's text and a history message's content are cut the same way" do
+      drafts = [draft(1, "One"), draft(2, "Two")]
+      stored = stored("Two drafts.", drafts)
+      row = Map.put(done(stored, [drafts_block(drafts)]), "role", "assistant")
+
+      assert ReplyBlocks.for_session("row", row, :mobile, 3, ["email_drafts"]) ==
+               %{row | "text" => "Two drafts."}
+
+      message = %{"server_seq" => 9, "content" => stored, "blocks" => [drafts_block(drafts)]}
+      page = %{"profile_id" => "main", "messages" => [message, %{"server_seq" => 10}]}
+
+      assert %{"messages" => [%{"content" => "Two drafts.", "blocks" => [_drafts]}, _thanks]} =
+               ReplyBlocks.for_session("history_page", page, :mobile, 3, ["email_drafts"])
+
+      assert %{"messages" => [whole, _thanks]} =
+               ReplyBlocks.for_session("history_page", page, :mobile, 3, [])
+
+      assert whole == Map.delete(message, "blocks")
+    end
+
+    test "an empty sentence leaves the card alone, and two or three drafts are cut whole" do
+      for count <- 1..3, sentence <- ["", "Here they are.", "Two lines\n\nof it."] do
+        drafts =
+          Enum.map(1..count, &draft(&1, "Draft #{&1}\nTo: anna@example.com\n\nHi Anna,\nLunch?"))
+
+        done = done(stored(sentence, drafts), [drafts_block(drafts)])
+        sent = ReplyBlocks.for_session("text_done", done, :mobile, 3, ["email_drafts"])
+
+        assert sent == %{done | "text" => sentence}, "#{count} #{inspect(sentence)}"
+      end
+    end
+
+    test "a row whose text does not end with its drafts' words is logged and sent whole" do
+      choices = %{"type" => "choices", "choices" => ["Send it", "Not now"]}
+      drafts = [draft(1, "One"), draft(2, "Two")]
+
+      for text <- ["Drafted.\n\nOne", "Drafted.\n\nTwo\n\nOne", "Drafted. One\n\nTwo", ""] do
+        done = done(text, [choices, drafts_block(drafts)])
+
+        log =
+          capture_log(fn ->
+            sent =
+              ReplyBlocks.for_session("text_done", done, :mobile, 3, ["choices", "email_drafts"])
+
+            assert sent == %{done | "blocks" => [choices]}, inspect(text)
+          end)
+
+        # The engine's own words alone, never the reply's.
+        assert log =~
+                 "reply_blocks: row 9's text does not end with its email_drafts block's " <>
+                   "words; it is sent whole, without that block"
+      end
+    end
+
+    test "a malformed drafts block is sent as a mismatch is, never raised on" do
+      for drafts <- [[], [%{"draft_id" => "dr_0a1b2c3d4e"}], [%{"text" => 7}], [["One"]], "One"] do
+        done = done("Drafted.\n\nOne", [%{"type" => "email_drafts", "drafts" => drafts}])
+
+        log =
+          capture_log(fn ->
+            sent = ReplyBlocks.for_session("text_done", done, :mobile, 3, ["email_drafts"])
+            assert sent == Map.delete(done, "blocks"), inspect(drafts)
+          end)
+
+        assert log =~ "email_drafts", inspect(drafts)
       end
     end
   end
 
   describe "the links a reply's previews are made from" do
+    test "a row with drafts previews the links of its sentence alone" do
+      drafts = [draft(1, "Draft to anna@example.com\n\nThe menu: https://menu.example/lune")]
+      text = stored("Booked [Lune](https://lune.example/) for Thursday.", drafts)
+
+      assert ReplyBlocks.links(text, [drafts_block(drafts)]) == ["https://lune.example/"]
+      assert ReplyBlocks.links(text) == ["https://lune.example/", "https://menu.example/lune"]
+    end
+
+    test "a row whose text does not end with its drafts' words previews the whole, logged" do
+      drafts = [draft(1, "The menu: https://menu.example/lune")]
+      text = "Booked https://lune.example/ and https://other.example/"
+
+      log =
+        capture_log(fn ->
+          assert ReplyBlocks.links(text, [drafts_block(drafts)]) ==
+                   ["https://lune.example/", "https://other.example/"]
+        end)
+
+      assert log =~ "does not end with its email_drafts block's words"
+    end
+
     test "every link the text names, in order and once each, bold and bare ones read whole" do
       text =
         "**[Guide](https://guide.example/soho)** and <https://news.example/a>, then " <>

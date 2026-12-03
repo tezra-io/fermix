@@ -310,21 +310,34 @@ defmodule FermixChannels.Channels.MobileTest do
 
     # What the phone draws is read off its session's event, never the payload
     # (M85 E4, M89 §06): its lists and trips once its channel pulled each
-    # index, its events from mobile 3.
+    # index, its events from mobile 3, and the block types its hello named.
     test "a message carries what its phone draws into the turn's metadata" do
       payload = %{
         "client_msg_id" => "client-3",
         "profile_id" => "main",
         "text" => "What is on Saturday?",
         "attach_ids" => [],
-        "draws_lists" => true
+        "draws_lists" => true,
+        "draws_email_drafts" => true
       }
 
-      event = %{type: "msg", payload: payload, draws_trips: true, draws_events: true}
+      event = %{
+        type: "msg",
+        payload: payload,
+        draws_trips: true,
+        draws_events: true,
+        draws_choices: true
+      }
 
       assert {:ok, [%Message{metadata: metadata}]} = Mobile.parse_event(event)
-      assert %{draws_trips: true, draws_events: true} = metadata
+      assert %{draws_trips: true, draws_events: true, draws_choices: true} = metadata
       refute Map.has_key?(metadata, :draws_lists)
+      refute Map.has_key?(metadata, :draws_email_drafts)
+
+      named = %{event | draws_choices: false} |> Map.put(:draws_email_drafts, true)
+      assert {:ok, [%Message{metadata: metadata}]} = Mobile.parse_event(named)
+      assert %{draws_email_drafts: true} = metadata
+      refute Map.has_key?(metadata, :draws_choices)
     end
 
     test "refuses a raw wire envelope: only decoded protocol events parse" do

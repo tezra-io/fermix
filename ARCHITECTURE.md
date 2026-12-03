@@ -1368,14 +1368,18 @@ state, at most eight, for the reply's `events` block, a job's delivery
 included. Nothing new is stored; the card is a receipt.
 
 Architecture Invariant: one function decides which block types a session
-draws and which it is sent (`ReplyBlocks.drawn_types/3`): a snapshot of tool
+draws and which it is sent (`ReplyBlocks.drawn_types/4`): a snapshot of tool
 records (`places`, `events`) from the protocol version that brought it, a
 kept kind (`checklists`, and `trips` from companion 8 and mobile 3) once its
-index is pulled. Every row leaves by one
-filter on it (`ReplyBlocks.for_session/4`), at `Companion.Connection`'s
+index is pulled, and a type added after mobile 3 (`choices`,
+`email_drafts`) by name, only to a phone whose hello named it
+(`caps.phone.draws`). Every row leaves by one
+filter on it (`ReplyBlocks.for_session/5`), at `Companion.Connection`'s
 encoder and `Mobile.Session`'s, so a companion 7 or mobile 2 client, which
 refuses a row with a third block type, is never sent `events`, and a turn is
-never told a card is drawn that its connection is not sent.
+never told a card is drawn that its connection is not sent. The same filter
+sends a phone that draws `email_drafts` a row's sentence alone, cut by the
+drafts' own words, which every other reader is sent the row's text with.
 
 ### `FermixCore.Trips`: the owner's trips
 

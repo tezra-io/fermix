@@ -544,7 +544,7 @@ defmodule FermixChannels.Companion.ConnectionChecklistsTest do
   # --- the card line --------------------------------------------------------------
 
   # One answer decides what a connection draws and what it is sent
-  # (`ReplyBlocks.drawn_types/3`): lists once it pulled their index, on any
+  # (`ReplyBlocks.drawn_types/4`): lists once it pulled their index, on any
   # version; events from version 8, pulled or not.
   test "a turn draws lists only when its connection pulled the index, events from version 8",
        ctx do

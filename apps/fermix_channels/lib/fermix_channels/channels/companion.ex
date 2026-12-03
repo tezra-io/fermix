@@ -590,7 +590,7 @@ defmodule FermixChannels.Channels.Companion do
   defp put_draws_trips(metadata, _event), do: metadata
 
   # Whether it draws the events a reply carries: it negotiated version 8
-  # (`ReplyBlocks.drawn_types/3`), read off the connection, never the payload.
+  # (`ReplyBlocks.drawn_types/4`), read off the connection, never the payload.
   defp put_draws_events(metadata, %{draws_events: true}),
     do: Map.put(metadata, :draws_events, true)
 
