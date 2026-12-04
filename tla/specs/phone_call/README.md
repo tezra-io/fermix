@@ -5,15 +5,18 @@ the moment its ledger row is settled, and the report that tells the owner how
 it went. Four owners each see their own phase of the same call:
 
 - the **ledger row** (`phone_calls`, behind the single `Memory.Repo` writer):
-  its status, whether the provider's session id and its closure are recorded,
-  the hang-ups it counts, whether its slot is released or expired;
+  its status, whether the dispatch claim, the provider's session id and its
+  closure are recorded, the hang-ups it counts, whether its slot is released
+  or expired;
 - the call's **temporary worker** (`PhoneCalls.Call`) and its tasks:
   dispatching, creating, recording the session, live, counting its hang-up,
   hanging up, draining, finalizing;
-- the **Manager** (`PhoneCalls.Manager`): which calls it tracks, its mailbox of
-  end reports and DOWNs, the retry timers of the terminal writes that failed and
-  the failure kind it keeps per call, its cleanup tasks, the closer it runs, and
-  whether it has reconciled since it started;
+- the **Manager** (`PhoneCalls.Manager`): which calls it tracks and which of
+  those it already closed, its mailbox of end reports and DOWNs, the retry
+  timers of the terminal writes that failed and the record it keeps per call
+  of them (the write that may have landed, and whether it wants a cleanup),
+  its cleanup tasks, the closer it runs, and whether it has reconciled since it
+  started;
 - the **far side**: OpenAI's session for the call (none, live, closed), a
   create on its way there, the hang-up requests that reached it and that it has
   not acted on yet, and whether the create window has passed.
@@ -37,11 +40,13 @@ What it is about:
   nothing about the call's progress;
 - that an uncertain end (`dispatch_unknown`, `closure_unconfirmed`) is never
   shown as a confirmed one (`ended`, `failed`), and keeps the slot while OpenAI
-  may still have the call;
+  may still have the call, the owner's release included;
 - the Manager's terminal writes, each failed one retried on its own timer, and
-  what a retry does when another write settled the row meanwhile;
+  how a call is closed once, as the write that settled its row, whichever
+  write's answer shows it;
 - the one hang-up a session gets, and the states in which OpenAI keeps a call
   that nothing will hang up;
+- the day's attempts;
 - the report's send and its mark, and what a mark the store refuses does.
 
 ### What it assumes
@@ -56,22 +61,33 @@ What it is about:
   `Ledger.admit/3`). So a write that timed out is written in the step that timed
   out, the caller hearing an error, and each Repo call is atomic with respect to
   its caller's death: a dead worker's requests all run before the Manager's read
-  of its row.
+  of its row. The Manager's CALL-4 fix rests on the same order: the first of a
+  call's writes to time out, none answered as landed before it, is the one
+  that settled the row if any did. It rests on one thing more, which the
+  model takes as given: a write that timed out against an open row lands when
+  the Repo reaches it. One the store itself then refuses (SQLite's
+  `busy_timeout` is the Repo call's own 5 s, so a write held behind another
+  connection's lock for that long ends both ways at once) did not land, and
+  nothing tells the Manager so (see Not modelled).
 - **No session starts after the create window**, the dispatch claim plus
   `Limits.max_create_wait_ms/0` (90 s), which `Limits` calls "the latest a
   provider session can start after the dispatch claim". This is Fermix's own
   wait: `Limits.create_response_wait_ms/0` says the vendor's own initialization
   timeout "is undocumented in length". `CreateWindowPasses` (or the worker's
-  watchdog, which fires at that moment) drops a create still in flight.
+  watchdog, which fires at that moment) drops a create still in flight, and
+  the owner's release of a call whose placement is unknown waits for it
+  (CALL-3's fix). A call that was placed has no create outstanding, and its
+  release never waits.
 - **One carrier profile**, `telnyx_credential_v1`: GPT-Live dialing out
-  through the owner's Telnyx connection, the default (`carrier_profile.ex:32`).
+  through the owner's Telnyx connection, the default (`carrier_profile.ex:30`).
   It is the one `Config.profile/1` returns for a section that never chose an
-  engine or chose `openai_live` (`config.ex:103-108`), and so the one
+  engine or chose `openai_live` (`config.ex:103-111`), and so the one
   admission stamps on that section's rows; its transport is
   `OpenAILive.Transport`. Every bound and step below is that profile's.
   `CarrierProfile` also certifies Grok's (`telnyx_credential_grok_v1`), which
   a section whose `engine` is `xai_realtime` selects, and whose rows this
-  spec does not model (see Not modelled).
+  spec does not model (see Not modelled). The four fixes are written once,
+  against the seam both engines share, with no branch by engine.
 - **An uncertain slot expires only once its worker and the Manager's cleanup
   tasks are gone, and by then OpenAI has ended the call.** `slot_expires_at` is
   the dispatch claim plus `Limits.slot_hold_ms/1` of the row's profile: the
@@ -84,9 +100,9 @@ What it is about:
   waits at most 15 s for a pooled connection (`{:not_sent, _}`,
   `http_client.ex:86`, `132`), then the request's `receive_timeout`
   (`{:unknown, _}`: 60 s for a create, 15 s for a hang-up, `openai_live.ex:316`,
-  `329`, `limits.ex:376`, `381`). The create watchdog's 90 s is longer than a
+  `329`, `limits.ex:379`, `384`). The create watchdog's 90 s is longer than a
   create's 75 s, so it fires only for a task still running past them; the
-  hang-up watchdog's 30 s (`Limits.hangup_wait_ms/0`, `limits.ex:169-172`)
+  hang-up watchdog's 30 s (`Limits.hangup_wait_ms/0`, `limits.ex:170-175`)
   equals a hang-up's 15 s and 15 s, so it can fire first with nothing hung.
   `TasksHang` lets a task still be running when its watchdog fires, for
   either. With it off, a task's steps are fair and the watchdogs never fire;
@@ -98,22 +114,23 @@ What it is about:
   wrong confirmation, is not modelled.
 - **The report's hand-off ends inside its lease** (`Limits.handoff_lease_ms/0`,
   120 s, against at most 85 s of hand-off). The report checks also assume the
-  terminal write is answered: a retried write runs a second hand-off (CALL-4)
-  inside a retry chain of about 40 s, and the model has no clock that keeps the
-  120 s lease from ending before it (see Bounds). `harness_delivery` models the
-  same lease lapsing.
+  terminal write is answered and the subtree does not restart: a restart ends
+  the delivery worker, and the marks it holds with it (see Bounds).
+  `harness_delivery` models the same lease lapsing.
 
 The modules it describes:
 - `PhoneCalls.Manager`: admission (`admit/2`, `admit_row/2`,
   `start_admitted/3`, a `:temporary` child spec it builds itself), every
-  terminal write (`write_terminal/4`, `run_terminal/3`, `after_terminal/3`,
-  `already_terminal/4`, `landed_late/3`, `write_failed/5`, `note_failure/4`,
-  `schedule_write/5`), the closer and hand-off (`post_terminal/2`), a lost
-  worker settled by what its row proves (`down/3`, `lost_worker/3`, `settle/3`),
-  its cleanup hang-up (`request_cleanup/3`), boot reconciliation
-  (`handle_continue(:reconcile)`, `reconcile/1`), the owner's stop
-  (`cancel_row/3`, `stop_tracked/3`, `stop_untracked/3`) and the owner's release
-  (`release_on_owners_word/4`).
+  terminal write (`write_terminal/4`, `scheduled_write/4`, `run_terminal/3`,
+  `after_terminal/3`, `already_terminal/3`, `landed_late/3`, `write_failed/5`,
+  `note_failure/4`, `maybe_landed/2`, `row_open/2`, `write_spent/2`,
+  `schedule_write/5`), the closer and hand-off, which close the call once
+  (`post_terminal/2`, `closed/2`), a lost worker settled by what its row
+  proves (`down/3`, `lost_worker/3`, `settle/3`), its cleanup hang-up
+  (`request_cleanup/3`), boot reconciliation (`handle_continue(:reconcile)`,
+  `reconcile/1`), the owner's stop (`cancel_row/3`, `stop_tracked/3`,
+  `stop_untracked/3`) and the owner's release (`release_on_owners_word/4`,
+  `confirmable/2`).
 - `PhoneCalls.Call`: `dispatch/1` and the claim, `start_create/2` and the create
   watchdog, `created/2`, `session_created/3` and the session record with the
   carrier's call id, the call's connection, `begin_end/3` from each of its
@@ -123,7 +140,9 @@ The modules it describes:
   `Call.Tasks` the watchdogs' expiry.
 - `PhoneCalls.Ledger` and `Memory.Repo.PhoneCallsSql`: every write of the row
   and its guard, the unique index on the request and its brief, the slot rule
-  (`@holds_slot_sql`) and the day's attempts (`attempts_left/3`).
+  (`@holds_slot_sql`), the day's attempts (`attempts_left/3`), the lease that
+  counts the hand-off's attempt (`put_lease/2`) and when the owner's release is
+  first taken (`release_waits_until/2`).
 - `PhoneCalls.Supervisor` (`:rest_for_one`: CallRegistry, HandoffSupervisor,
   Manager, CallSupervisor, the transports' own processes from
   `CallTransport.children/1`, DeliveryWorker) and `PhoneCalls.CallSupervisor`.
@@ -138,8 +157,10 @@ The modules it describes:
   within its own bounds.
 - `PhoneCalls.CarrierProfile` (the certified profiles and their limits) and
   `PhoneCalls.Config.profile/1`, which picks a row's profile at admission.
-- `PhoneCalls.Delivery` (`hand_off/2`, its one send and its mark) and
-  `PhoneCalls.DeliveryWorker` (the tick, one send per due report and its mark).
+- `PhoneCalls.Delivery` (`hand_off/2`, its one send as the report's first
+  attempt and its mark) and `PhoneCalls.DeliveryWorker` (the tick, one send
+  per due report and its mark, and the marks the store refused, which it
+  holds and writes again).
 - `Management.PhoneCalls.confirm_ended/2`, the owner's release.
 
 ## Pins
@@ -155,15 +176,16 @@ shared:
 - `phone_calls/call_controls.ex`, by function and attribute: `finish_reasons`,
   `@finish_reasons`;
 - `phone_calls/manager.ex`, by function: admission, every terminal write and
-  its retry (`write_terminal` through `clear_failure`, `refused_end_report`),
-  `post_terminal`, settling, the cleanup hang-up, the owner's stop
-  (`stop_unanswered` included) and release, reconciliation, `untrack` and
-  `untracked`;
+  its retry (`write_terminal` through `put_failure`, `scheduled_write`,
+  `retry_taken`, `refused_end_report`), `post_terminal` and `closed`,
+  settling, the cleanup hang-up, the owner's stop (`stop_unanswered`
+  included) and release (`confirmable`, `release_opens`), reconciliation,
+  `untrack` and `untracked`;
 - `phone_calls/supervisor.ex` and `phone_calls/call_supervisor.ex`, whole;
 - `phone_calls/ledger.ex`, by function: the writes the spec models with
-  `terminal_fields` and `check_outcome`, the reads it relies on (`get`,
-  `get_for_owner`, `unsettled`, `pending_reports`), `holds_slot?`, `terminal?`,
-  `unexpired?`, `cap` and `call`;
+  `terminal_fields`, `put_lease` and `check_outcome`, the reads it relies on
+  (`get`, `get_for_owner`, `unsettled`, `pending_reports`), `holds_slot?`,
+  `release_waits_until`, `terminal?`, `unexpired?`, `cap` and `call`;
 - `memory/repo/phone_calls_sql.ex`, by function and attribute: `handle`, every
   modelled write with its guard and refusal, `insert`, `advance`,
   `attempts_left`, `slot_free`, `@holds_slot_sql`, the status lists,
@@ -182,7 +204,8 @@ shared:
 - `net/http_client.ex`, by function and attribute: `request_once`,
   `classify_once`, `@pool_checkout_timeout_ms`;
 - `phone_calls/delivery.ex` and `phone_calls/delivery_worker.ex`, by function:
-  the hand-off, its text, the tick, each send and each mark;
+  the hand-off, its send and its text, the tick, each send, each mark and the
+  marks the worker holds;
 - `management/phone_calls.ex`, by function: `confirm_ended`;
 - `memory/repo.ex`, by function: `call` and the late-request rule beside it.
 
@@ -202,24 +225,28 @@ shared:
 | `OwnerReleases` | environment | the owner confirms an unresolved call ended |
 | `ReportSendsFail` | environment | a report's send fails or is not confirmed |
 | `MarksFail` | environment | the store refuses a report's mark |
-| `OneRowPerRequest` | mechanism | one row per request id and brief: admission's own lookup (`PhoneCallsSql.admit/3`, `phone_calls_sql.ex:434-442`) and the unique index on `(request_id, mandate_hash)` (`@index_sql`, `phone_calls_sql.ex:179-180`); `FALSE` removes both |
-| `ReplayAnswersExisting` | mechanism | the lookup alone answers the same request and brief with the call already made (`phone_calls_sql.ex:437-438`); `FALSE` leaves the slot check or the index to refuse the repeat |
-| `ClaimGuarded` | mechanism | the dispatch claim moves only an `admitted` row (`claim_dispatch/3`, `phone_calls_sql.ex:503`) |
-| `UncertainHoldsSlot` | mechanism | an uncertain row holds the slot until released or expired (`@holds_slot_sql`, `phone_calls_sql.ex:95`) |
+| `OneRowPerRequest` | mechanism | one row per request id and brief: admission's own lookup (`PhoneCallsSql.admit/3`, `phone_calls_sql.ex:436-444`) and the unique index on `(request_id, mandate_hash)` (`@index_sql`, `phone_calls_sql.ex:180-182`); `FALSE` removes both |
+| `ReplayAnswersExisting` | mechanism | the lookup alone answers the same request and brief with the call already made (`phone_calls_sql.ex:437-440`); `FALSE` leaves the slot check or the index to refuse the repeat |
+| `ClaimGuarded` | mechanism | the dispatch claim moves only an `admitted` row (`claim_dispatch/3`, `phone_calls_sql.ex:507`) |
+| `UncertainHoldsSlot` | mechanism | an uncertain row holds the slot until released or expired (`@holds_slot_sql`, `phone_calls_sql.ex:97`) |
 | `UnknownCreateUncertain` | mechanism | a create whose answer was lost is reported `dispatch_unknown` (`EndReport.status/1`, `end_report.ex:67`); `FALSE` reports it `failed` |
 | `ClosureNeedsEvidence` | mechanism | a known session with no `session.closed` is reported `closure_unconfirmed` whatever the hang-up answered (`end_report.ex:68`); `FALSE` reports it `ended` |
-| `SettleNeedsSession` | mechanism | a lost worker's claimed row with no session id is settled `dispatch_unknown` (`Manager.settle/3`, `manager.ex:1006-1007`); `FALSE` settles it `failed` |
+| `SettleNeedsSession` | mechanism | a lost worker's claimed row with no session id is settled `dispatch_unknown` (`Manager.settle/3`, `manager.ex:1132-1133`); `FALSE` settles it `failed` |
 | `RestForOne` | mechanism | a Manager crash ends every worker before its successor reconciles (`PhoneCalls.Supervisor.init/1`, `supervisor.ex:99-107`); `FALSE` leaves the workers running with a dead Manager's pid |
-| `CountsBeforeHangup` | mechanism | the worker counts its hang-up on the row before sending it (`request_hangup/1`, `call.ex:1046`) |
-| `CleanupOnlyIfNoneCounted` | mechanism | the Manager's settle wants a cleanup hang-up only for a row that counts none (`unconfirmed_end/3`, `manager.ex:1036`) |
-| `DropsAlreadyTerminal` | mechanism | a write that finds the row already terminal is dropped, unless a try of the call's writes timed out (`already_terminal/4`, `manager.ex:802`); `FALSE` runs the closer for every such answer |
-| `UnknownCounts` | mechanism | a `dispatch_unknown` row counts toward the day's attempts (`attempts_left/3`, `phone_calls_sql.ex:475`) |
-| `LostWorkerSettled` | mechanism | a worker's DOWN with no end report settles its row (`down/3`, `lost_worker/3`, `manager.ex:945-977`); `FALSE` only drops the monitor |
-| `ReconcilesAtBoot` | mechanism | the restarted Manager settles every non-terminal row (`reconcile/1`, `manager.ex:1311-1316`) |
-| `CreateWatchdog` | mechanism | the worker stops waiting for a create task at `Limits.max_create_wait_ms/0` (`call.ex:411`, `1245`) |
-| `DrainBounded` | mechanism | the worker waits for `session.closed` only `Limits.terminal_drain_ms/0` (`call.ex:1105`, `1259`) |
-| `AttemptsCapped` | mechanism | the delivery worker marks a report `delivery_unconfirmed` at the attempt cap (`DeliveryWorker.failed/4`, `delivery_worker.ex:163`) |
-| `MarksSentReport` | mechanism | a sent report is marked `written` (`delivery.ex:184`, `delivery_worker.ex:154`) |
+| `CountsBeforeHangup` | mechanism | the worker counts its hang-up on the row before sending it (`request_hangup/1`, `call.ex:1065`) |
+| `CleanupOnlyIfNoneCounted` | mechanism | the Manager's settle wants a cleanup hang-up only for a row that counts none (`unconfirmed_end/3`, `manager.ex:1162`) |
+| `DropsAlreadyTerminal` | mechanism | a write that finds the row already terminal, with no write of the call kept as its landing, is dropped (`already_terminal/3`, `manager.ex:886-887`): the settle of a worker lost after the owner's stop closed its call (`down/3`, `lost_worker/3`, which do not read `closed?`) runs nothing; `FALSE` closes the call from the row again |
+| `OwnLandingCloses` | mechanism | CALL-4's fix: a call is closed once, as the write that settled its row. The first of its writes to time out is kept as its landing (`maybe_landed/2`, `manager.ex:930-932`), an already-terminal answer to any write of the call closes it as that write's, its cleanup included (`already_terminal/3`, `manager.ex:881-889`), and once closed its retries are dropped as they fire (`scheduled_write/4`, `manager.ex:810-820`) and a call stopped while tracked writes nothing on its worker's report (`closed/2`, `ended/3`, `manager.ex:1032-1039`, `758-764`); `FALSE` is the code before it: one failure kind per call, any timeout marking it, the asking write closing, and retries that run whatever wrote the row |
+| `UnknownCounts` | mechanism | a `dispatch_unknown` row counts toward the day's attempts (`attempts_left/3`, `phone_calls_sql.ex:479`) |
+| `UnconfirmedCounts` | mechanism | CALL-1's fix: a `closure_unconfirmed` row counts toward the day's attempts, whether or not the store kept its session id (`attempts_left/3`, `phone_calls_sql.ex:479`) |
+| `LostWorkerSettled` | mechanism | a worker's DOWN with no end report settles its row (`down/3`, `lost_worker/3`, `manager.ex:1071-1103`); `FALSE` only drops the monitor |
+| `ReconcilesAtBoot` | mechanism | the restarted Manager settles every non-terminal row (`reconcile/1`, `manager.ex:1440-1445`) |
+| `CreateWatchdog` | mechanism | the worker stops waiting for a create task at `Limits.max_create_wait_ms/0` (`call.ex:424`, `1269`) |
+| `DrainBounded` | mechanism | the worker waits for `session.closed` only `Limits.terminal_drain_ms/0` (`call.ex:1124`, `1283`) |
+| `AttemptsCapped` | mechanism | the delivery worker marks a report `delivery_unconfirmed` at the attempt cap (`DeliveryWorker.failure/5`, `delivery_worker.ex:217-235`) |
+| `MarksSentReport` | mechanism | a sent report is marked `written` (`delivery.ex:186`, `delivery_worker.ex:212`) |
+| `MarkHeld` | mechanism | CALL-2's fix: the terminal write that leases a report counts the hand-off's attempt (`put_lease/2`, `ledger.ex:822-825`), and the delivery worker holds a mark the store refused, reads the row as that mark left it and writes it again each tick (`attempt/3`, `resume/3`, `write/3`, `hold/4`, `delivery_worker.ex:188-203`, `239-266`); `FALSE` is the code before it: no attempt counted with the lease, a refused mark only logged |
+| `ReleaseWaitsCreate` | mechanism | CALL-3's fix: the owner's release of a call whose placement is unknown (`dispatch_unknown`) is refused until its dispatch claim plus `Limits.max_create_wait_ms/0` (`confirmable/2`, `manager.ex:1524-1533`; `Ledger.release_waits_until/2`, `ledger.ex:421-426`, the one rule the guard and the call's words read); a `closure_unconfirmed` call was placed and is released at once |
 
 `Reports` names the calls whose report is modelled. The checks of the call
 itself leave it empty: a report starts at the terminal write and touches
@@ -227,40 +254,57 @@ nothing the call's rules read. The report checks use a scene of one call.
 
 ## What holds
 
-Four scenes:
+Seven scenes:
 - **01** is two requests, one of them sent twice, two call ids: one worker
   death, one Manager crash, one owner's stop, worker writes the store refuses
   or does not answer, lost create answers, refused hang-ups, tasks that hang,
   dropped connections. The Manager's writes are answered here; the owner releases
-  nothing (see CALL-3).
+  nothing.
+- **24** is scene 01's two calls with the owner's release, and what the
+  create window touches: worker deaths, a Manager crash, the owner's stop, lost
+  create answers and tasks that hang. The worker's own refused writes,
+  refused hang-ups and dropped connections, which act on a call once it is
+  dialed or never let it dial, are left out to keep the check under the
+  runner's bound; the whole scene with the release holds too (see Bounds).
 - **25** is one call with every fault the Manager's writes can meet: terminal
   writes, cleanup counts and the boot scan refused or unanswered, each failed
-  write retried on its own timer, three tries. Two rules of scene 01 do not hold
-  here (CALL-4).
+  write retried on its own timer, three tries.
 - **32** is one call while the store answers, with crashes, lost answers,
   refused hang-ups, tasks that hang, dropped connections and the owner's stop: the
   liveness scene.
+- **38** is scene 32 with the worker's writes refused or unanswered.
 - **39** is one call and its report, with failed sends, no restarts and the
   terminal write answered.
+- **45** is scene 39 with the report's marks refused.
 
-Scenes 25, 32 and 39 have one request and one call id, so a second start only
-replays the first and nothing ever reads a released slot: they run with
-`OwnerReleases = FALSE`.
+Scenes 25, 32, 38, 39 and 45 have one request and one call id, so a second
+start only replays the first and nothing ever reads a released slot: they run
+with `OwnerReleases = FALSE`.
 
-| Rule | Claim it checks | Holds in | Needs | Does not hold in |
-|---|---|---|---|---|
-| `OneCreatePerRequest` | "A mandate is dialed at most once" (`Limits`); the same request with the same brief "answers the call it already made, whatever holds the slot" (`PhoneCallsSql.admit/3`) | 01 | `OneRowPerRequest` (02) | |
-| `RepeatAnswered` | "The same request again answers its existing call with `reused: true`" (`Manager.start_call/2`) | 01 | `ReplayAnswersExisting` (03) | |
-| `NoTwoLive` | one call slot, and "the slot never frees while the provider could still hold the call" (`Limits.slot_hold_ms/1`): no two calls live, or able to become live, at OpenAI at once | 01 | `UncertainHoldsSlot` (04) | 01 with the owner's release (CALL-3) |
-| `LiveCallHoldsSlot` | an uncertain call keeps the slot "until the owner's release or the bound": a call OpenAI has, or may still place, holds the slot | 01, 25 | `UncertainHoldsSlot` (05), `ClosureNeedsEvidence` (06, 26) | |
-| `ConfirmedEndIsTrue` | "The status says what is known about the remote call, never more" (`Call.EndReport`): an `ended` or `failed` row is never written for a call OpenAI has or may still place | 01, 25 | `ClaimGuarded` (07), `UnknownCreateUncertain` (08), `SettleNeedsSession` (09, 27) | |
-| `SessionNotOnSettledRow` | proposed rule: a session id is written only onto a row that is not settled | 01, 25 | `RestForOne` (10, 28) | |
-| `OneHangupReachesCarrier` | "One hangup request that may reach the provider, per session ... never repeated, by anyone" (`Limits`) | 01 | `CleanupOnlyIfNoneCounted` (11), `CountsBeforeHangup` (12) | 25 (CALL-4, check 31) |
-| `OneCloser` | the Manager "writes the terminal row once, leasing the report to the hand-off ..., emits the closer, and runs the hand-off" (`PhoneCalls.Manager`) | 01 | `DropsAlreadyTerminal` (13) | 25 (CALL-4, check 30) |
-| `DialedCounts` | "An attempt is a row that may have dialed" (`attempts_left/3`): a call OpenAI placed counts toward the day's attempts | 32 | `UnknownCounts` (33) | 32 with the worker's writes refused (CALL-1) |
-| `EveryCallSettles` | proposed rule: every admitted call's row ends terminal while the store answers (a lost worker and a restart are "settled by what the row proves", `PhoneCalls.Manager`) | 32 | `LostWorkerSettled` (34), `ReconcilesAtBoot` (35), `CreateWatchdog` (36), `DrainBounded` (37) | |
-| `ReportSendsBounded` | "the failure that reaches `Limits.max_report_delivery_attempts/0` ... nothing sends it again" (`DeliveryWorker`), the hand-off's send counting as the first: at most three sends | 39 | `MarksSentReport` (40), `AttemptsCapped` (42) | 39 with marks refused (CALL-2) |
-| `OutboxDrains` | a pending report ends `written` or in "`delivery_unconfirmed`, the row's visible end state" (`DeliveryWorker`) | 39 | `AttemptsCapped` (41), `MarksSentReport` (43) | 39 with marks refused (CALL-2) |
+| Rule | Claim it checks | Holds in | Needs |
+|---|---|---|---|
+| `OneCreatePerRequest` | "A mandate is dialed at most once" (`Limits`); the same request with the same brief "answers the call it already made, whatever holds the slot" (`PhoneCallsSql.admit/3`) | 01 | `OneRowPerRequest` (02) |
+| `RepeatAnswered` | "The same request again answers its existing call with `reused: true`" (`Manager.start_call/2`) | 01 | `ReplayAnswersExisting` (03) |
+| `NoTwoLive` | one call slot, and "the slot never frees while the provider could still hold the call" (`Limits.slot_hold_ms/1`): no two calls live, or able to become live, at OpenAI at once | 01, 24 | `UncertainHoldsSlot` (04), `ReleaseWaitsCreate` (52) |
+| `LiveCallHoldsSlot` | an uncertain call keeps the slot "until the owner's release or the bound": a call OpenAI has, or may still place, holds the slot | 01, 25 | `UncertainHoldsSlot` (05), `ClosureNeedsEvidence` (06, 26) |
+| `ConfirmedEndIsTrue` | "The status says what is known about the remote call, never more" (`Call.EndReport`): an `ended` or `failed` row is never written for a call OpenAI has or may still place | 01, 25 | `ClaimGuarded` (07), `UnknownCreateUncertain` (08), `SettleNeedsSession` (09, 27) |
+| `SessionNotOnSettledRow` | proposed rule: a session id is written only onto a row that is not settled | 01, 25 | `RestForOne` (10, 28) |
+| `OneHangupReachesCarrier` | "One hangup request that may reach the provider, per session ... never repeated, by anyone" (`Limits`) | 01, 25 | `CleanupOnlyIfNoneCounted` (11), `CountsBeforeHangup` (12), `OwnLandingCloses` (31) |
+| `OneCloser` | the Manager "writes the terminal row once, leasing the report to the hand-off ..., emits the closer, and runs the hand-off" (`PhoneCalls.Manager`) | 01, 25 | `DropsAlreadyTerminal` (13), `OwnLandingCloses` (30) |
+| `DialedCounts` | "An attempt is a row that may have dialed" (`attempts_left/3`): a call OpenAI placed counts toward the day's attempts | 32, 38 | `UnknownCounts` (33), `UnconfirmedCounts` (47) |
+| `EveryCallSettles` | proposed rule: every admitted call's row ends terminal while the store answers (a lost worker and a restart are "settled by what the row proves", `PhoneCalls.Manager`) | 32 | `LostWorkerSettled` (34), `ReconcilesAtBoot` (35), `CreateWatchdog` (36), `DrainBounded` (37) |
+| `ReportSendsBounded` | "the failure that reaches `Limits.max_report_delivery_attempts/0` ... nothing sends it again" and "the attempts end at the limit whatever the store answers" (`DeliveryWorker`), the hand-off's send counting as the first: at most three sends | 39, 45 | `MarksSentReport` (40), `AttemptsCapped` (42), `MarkHeld` (48) |
+| `RepeatsSaySo` | "Every attempt after the first says the earlier one may have arrived" (`Delivery`): at most one send of a report says nothing of a repeat | 45 | `MarkHeld` (49) |
+| `OutboxDrains` | a pending report ends `written` or in "`delivery_unconfirmed`, the row's visible end state" (`DeliveryWorker`), on its row or, while the store refuses the mark, in the mark the delivery worker holds for it | 39, 46 | `AttemptsCapped` (41), `MarksSentReport` (43), `MarkHeld` (50) |
+
+Check 46 is check 45's scene for the liveness rule. `OneCloser` holds in
+scene 01, where the Manager's writes are answered, and in scene 25, with
+every fault they can meet. In scene 01 a call the owner's stop closed while
+its worker was tracked meets a second write two ways: its worker's end
+report, which writes nothing (`closed?`, `ended/3`), and, when the worker
+dies instead, the settle of its exit, which reads the row terminal and is
+dropped because nothing of the call is kept as a landing. The second rests on
+`DropsAlreadyTerminal` alone (check 13). Scene 25 needs `OwnLandingCloses`.
 
 How each rule rests on its mechanism, and what would break it if the code were
 different:
@@ -281,7 +325,16 @@ different:
   one start at a time, so the race to break is not two admissions but a call
   that stops holding the slot while OpenAI may still have it. Check 04 frees an
   uncertain row at once: the first call's create is still on its way to OpenAI
-  when the second dials.
+  when the second dials. With the owner's release (scene 24), the release of
+  a call whose placement is unknown is taken only once the create window from
+  its dispatch claim has passed, after which no create can be placed; check
+  52 takes it at once, and the release frees the slot while the first call's
+  create may still be placed (CALL-3). A call whose end is unconfirmed had a
+  session, so its create was answered and its release, taken at once, frees
+  nothing a create could still fill.
+  The window is guarded on the claim, not on whether a create was made, so a
+  claim that landed with no create and was settled at boot still becomes
+  releasable (witness 53).
 - **A live call holds the slot.** Two halves. For a row ended or failed, a call
   OpenAI may have breaks `ConfirmedEndIsTrue` as well, and check 06 is that
   half: a session with no closure reported `ended`. For an uncertain row, the
@@ -302,7 +355,7 @@ different:
   reported `failed` (08), a worker lost mid-create settled `failed` (09).
 - **No session id on a settled row.** The session record's guard
   (`provider_session_id IS NULL AND status != 'admitted'`,
-  `phone_calls_sql.ex:528`) names no terminal status, so the write itself would
+  `phone_calls_sql.ex:532`) names no terminal status, so the write itself would
   land on a settled row and keep its status. It never meets one, because only
   the worker writes the session, the worker writes it while it lives, and
   nothing settles a row whose worker lives: the Manager settles a row on its
@@ -312,18 +365,32 @@ different:
   through a Manager crash: the successor's reconciliation settles the claimed
   row `dispatch_unknown`, and the worker, holding the create's answer, records
   the session onto it.
-- **One hang-up per session, and one closer, while the Manager's writes are
-  answered.** The worker counts before it sends, and the Manager's settle wants a
-  cleanup only for a row that counts none. Checks 11 and 12 each remove one: the
-  worker's hang-up leaves, the worker dies before its answer, and the Manager's
-  cleanup follows it. A write that finds the row already settled is dropped:
-  check 13 runs the closer for it, and the worker's report after the owner's stop
-  runs the closer and the hand-off a second time. With the Manager's writes
-  failing, neither rule holds (CALL-4).
+- **One hang-up per session, and one closer.** The worker counts before it
+  sends, and the Manager's settle wants a cleanup only for a row that counts
+  none. Checks 11 and 12 each remove one: the worker's hang-up leaves, the
+  worker dies before its answer, and the Manager's cleanup follows it. With the
+  Manager's writes failing (scene 25), a call is closed once, as the write that
+  settled its row: the first of its writes to time out is kept as its landing,
+  an answer that finds the row settled closes the call as that write's, with
+  its own cleanup or none, and once closed the call's retries are dropped and
+  the end report of a call stopped while tracked writes nothing. Checks 30 and
+  31 put back the code before it (CALL-4): a retry finds the row another write
+  settled and runs the closer and the hand-off again (30), or a second cleanup
+  hang-up (31). Check 13 runs on a write that finds the row settled with nothing
+  kept: the owner's stop closes an admitted call, its worker dies before its
+  report, and the settle of its exit runs the closer and the hand-off again.
+  Witness 55 is the case the old code got wrong in the other
+  direction: a write's retry finds the row settled by the owner's stop, whose
+  own write timed out, and the call is closed as the stop's settle, with the
+  cleanup it wanted.
 - **The day's attempts.** A dialed call counts while its row is `admitted` or
-  `dispatching`, once it is `dispatch_unknown`, or once it carries a session id.
-  Check 33 stops counting `dispatch_unknown`: a create whose answer was lost and
-  that OpenAI placed counts for nothing.
+  `dispatching`, once it is `dispatch_unknown` or `closure_unconfirmed`, or
+  once it carries a session id. `closure_unconfirmed` is written only for a
+  call that had a session, so it counts whether or not the store kept the
+  session's id. Check 33 stops counting `dispatch_unknown`: a create whose
+  answer was lost and that OpenAI placed counts for nothing. Check 47 stops
+  counting `closure_unconfirmed` with the worker's writes refused: a session
+  whose id the store refused counts for nothing (CALL-1).
 - **Every call settles.** Each wait has its own bound: a task's requests end at
   their own timeouts, the worker's watchdogs end a task that outlives them, the
   drain and the call's own timers end the call, the outcome reading has its
@@ -338,9 +405,19 @@ different:
 - **The report.** The delivery worker's count of attempts and its cap end a
   report whose sends fail (41 for `OutboxDrains`, 42 for the bound on sends), and
   a sent report's `written` mark ends one whose send landed (40, 43: left
-  pending, it is sent again on every tick and never ends). Each tick is its own
-  step (`TickPasses`), so a report sent on every tick is a cycle of steps, not a
-  stutter, and `OutboxDrains` can fail where the code does not drain.
+  pending, it is sent again on every tick and never ends). With the marks
+  refused (scene 45), the hand-off's attempt is counted by the terminal write
+  that leased it, and the delivery worker holds each mark the store refused and
+  reads the row as it left it: a report sent, or out of attempts, is not sent
+  again, and one whose send failed waits out its backoff and is tried up to the
+  cap. Checks 48 to 50 put back the code before it (CALL-2): the refused mark
+  leaves the row pending and uncounted, so it is sent on every tick (48, 50),
+  and the delivery worker's copy reads no attempt on the row and is sent as
+  the first (49). Each tick is its own step (`TickPasses`), so a report sent
+  on every tick is a cycle of steps, not a stutter, and `OutboxDrains` can fail
+  where the code does not drain; the clock passing a lease or a held mark's
+  backoff has fairness of its own, since a held mark in its backoff is written
+  again on every tick.
 
 Witnesses, each defined as "this never happens" and expected `reachable`:
 - 14 `Witness_LateCreate`: OpenAI places a create after its worker stopped
@@ -372,49 +449,70 @@ Witnesses, each defined as "this never happens" and expected `reachable`:
   boot (`write_failed/5`; `Limits.max_terminal_write_attempts/0` is 5, the model
   tries three times);
 - 44 `Witness_ReportResent`: a report sent again after a failed attempt, every
-  mark landing.
+  mark landing;
+- 51 `Witness_HeldMarkLands`: a mark the store refused is held by the
+  delivery worker and lands on a later tick;
+- 53 `Witness_ReleasedWithNoCreate`: a claim that timed out and landed, its
+  create never made, is settled `dispatch_unknown` at boot after a Manager
+  crash, and the owner's release frees its slot once its create window passed;
+- 56 `Witness_PlacedReleasedAtOnce`: a call that was placed, its end
+  unconfirmed, is released on the owner's word before the create window from
+  its claim has passed;
+- 54 `Witness_RetryDropped`: a refused terminal write's retry fires after
+  another write closed the call, and is dropped unrun;
+- 55 `Witness_ClosedAsLanding`: a write's retry finds the row settled by
+  another write that timed out and landed, and the call is closed as that
+  write, with the cleanup hang-up it wanted.
 
 ### The one hang-up
 
 Witnesses 15 to 18 are the states in which OpenAI keeps a call that nothing will
 hang up: the row is uncertain and holds the slot, so `LiveCallHoldsSlot` and
 `ConfirmedEndIsTrue` hold there. The code sends one hang-up request that may
-reach OpenAI per session (`Limits.max_immediate_termination_requests/0`) while
-its writes are answered; a request that provably never left is sent again inside
-the cleanup window, and a count the store refused or did not answer sends
-nothing at all and is not tried again. The call then ends when the other side
-hangs up or when OpenAI's own limit passes, a little over two hours from the
-dial (`CarrierCloses`, `SlotExpires`). The spec models the one request the code
-sends today.
+reach OpenAI per session (`Limits.max_immediate_termination_requests/0`),
+whether or not the Manager's writes are answered; a request that provably
+never left is sent again inside the cleanup window, and a count the store
+refused or did not answer sends nothing at all and is not tried again. The
+call then ends when the other side hangs up or when OpenAI's own limit
+passes, a little over two hours from the dial (`CarrierCloses`,
+`SlotExpires`). The spec models the one request the code sends today.
 
 ## Findings
 
-Every finding below was walked through the code at this commit. None has been
-reproduced on a running daemon. To see a counterexample, run
-`tla/bin/check.py phone_call` and open `tla/out/phone_call/<check>.txt`.
+Every finding below was walked through the code at the export commit, as
+found; each is now fixed, and its walk is kept as the record of what was
+wrong. Line numbers are this copy's, and where the fix replaced the code a
+walk names, the walk says what stands there now. None has been reproduced on
+a running daemon. To see a counterexample, run `tla/bin/check.py phone_call`
+and open `tla/out/phone_call/<check>.txt`.
 
 ### CALL-1: a dialed call whose session id the store refused is not counted toward the day's attempts
 
-- **Check:** 38, `DialedCounts`, ten states, in the liveness scene with the
-  worker's writes refused.
+**Fixed in `715a9809d`**: `attempts_left/3` counts
+`closure_unconfirmed`, the end only a call that had a session can have
+(`phone_calls_sql.ex:479`). Check 38 now holds; check 47 (`UnconfirmedCounts`
+off) reproduces the finding in ten states.
+
+- **Check:** 47, `DialedCounts`, ten states, in the liveness scene with the
+  worker's writes refused (before the fix, check 38).
 - **Path:**
   1. `Submit`: `Manager.admit/2` -> `Ledger.admit/3`: the row is `admitted`
-     (`phone_calls_sql.ex:434-452`) and its worker starts (`start_admitted/3`).
+     (`phone_calls_sql.ex:436-454`) and its worker starts (`start_admitted/3`).
   2. `WDispatch`: `Call.dispatch/1` claims the row (`claim_dispatch/3`,
-     `phone_calls_sql.ex:499-514`): `dispatching`; the one create starts
-     (`start_create/2`, `call.ex:406-412`).
+     `phone_calls_sql.ex:503-518`): `dispatching`; the one create starts
+     (`start_create/2`, `call.ex:419-425`).
   3. `CreateLeaves`, 4. `CarrierTakesCreate`: the create reaches OpenAI, which
      places the call.
   5. `WCreateAnswered`: the task answers `{:ok, %{session_id: _}}` (GPT-Live's
-     create carries no carrier call id); `session_created/3` (`call.ex:429-439`)
+     create carries no carrier call id); `session_created/3` (`call.ex:442-452`)
      calls `Ledger.record_session/4`, which writes the session id and the
      carrier's call id, `nil` here, in one guarded UPDATE
-     (`phone_calls_sql.ex:522-538`).
+     (`phone_calls_sql.ex:526-542`).
   6. `WRecord`: the store refuses it (an error, not a timeout): nothing is
-     written, and `session_not_recorded/2` (`call.ex:452-455`) begins the end.
+     written, and `session_not_recorded/2` (`call.ex:465-468`) begins the end.
      `close_call/1`'s advance to `closing` finds a `dispatching` row and changes
-     nothing (`advance/4`, `phone_calls_sql.ex:552-562`), and `request_hangup/1`
-     counts the hang-up (`call.ex:1045-1054`).
+     nothing (`advance/4`, `phone_calls_sql.ex:556-566`), and `request_hangup/1`
+     counts the hang-up (`call.ex:1064-1073`).
   7. `WCount`: the shortest path has that count refused too, so no hang-up goes
      out and `drain_or_finalize/1` finalizes (never attached). With the count
      landing, the hang-up is sent by the id in hand and the path is longer, to
@@ -422,26 +520,27 @@ reproduced on a running daemon. To see a counterexample, run
   8. `WReport`: `EndReport.build/1`: dispatch `:created`, no `session.closed`
      -> `closure_unconfirmed` (`end_report.ex:68`).
   9. `MReport`: `write_end_report/3` -> `Ledger.terminalize/4`
-     (`phone_calls_sql.ex:352-354`, `613-620`) moves the `dispatching` row to
+     (`phone_calls_sql.ex:354-356`, `617-624`) moves the `dispatching` row to
      `closure_unconfirmed`. A terminal write never sets the session id
-     (`@terminal_columns`, `phone_calls_sql.ex:72-78`).
-- **Why it is not counted:** `attempts_left/3` counts
+     (`@terminal_columns`, `phone_calls_sql.ex:76-80`).
+- **Why it was not counted:** `attempts_left/3` counted
   `status IN ('admitted', 'dispatching', 'dispatch_unknown') OR
-  provider_session_id IS NOT NULL` (`phone_calls_sql.ex:471-484`). The row is
-  `closure_unconfirmed` with no session id, so a call OpenAI placed is not an
-  attempt, and the Manager has no id for a later cleanup.
+  provider_session_id IS NOT NULL` (now `phone_calls_sql.ex:475-488`, with
+  `closure_unconfirmed` in the list). The row is `closure_unconfirmed` with no
+  session id, so a call OpenAI placed was not an attempt, and the Manager has
+  no id for a later cleanup.
 - **What it needs:** a store error on exactly the session record of a create
   that succeeded. A store that only does not answer records the session anyway
   (the Repo runs the timed-out request before the worker's next one): the
   timeout outcome of `WRecord` writes it, and `DialedCounts` holds through it.
   On a transport that reports the carrier's call id, which GPT-Live's does
-  not and Grok's (selected by nothing) does, the ledger also refuses an id it cannot keep, before
-  any Repo call (`Ledger.record_session/4`, `ledger.ex:209-229`:
+  not and Grok's does, the ledger also refuses an id it cannot keep, before
+  any Repo call (`Ledger.record_session/4`, `ledger.ex:212-233`:
   `{:invalid, :carrier_call_id, _}`), and the call takes the same path to the
-  same uncounted row; `Limits.max_carrier_call_id_bytes/0` says so ("the
+  same row; `Limits.max_carrier_call_id_bytes/0` says so ("the
   session is not recorded and the call is hung up"), and `call_test.exs` pins
   that path ("a carrier call id the ledger refuses is hung up by the session,
-  never attached").
+  never attached"). The fix counts that row too.
 - **Likelihood and cost:** low; one uncounted attempt against a cap of twenty a
   day per occurrence.
 - **At the root:** `closure_unconfirmed` is written only for a call that had a
@@ -449,147 +548,195 @@ reproduced on a running daemon. To see a counterexample, run
   with a session id (`unconfirmed_end/3`, past `settle/3`'s session-id test).
   Counting `closure_unconfirmed` in `attempts_left/3` makes the rule hold. A
   plain defect.
-- **Test:** `ledger_test.exs`, describe "the day's attempts": admit up to one
-  below the cap of dialed calls, then `Ledger.admit`, `Ledger.claim_dispatch`
-  (with `CarrierProfile.default()`)
-  and `Ledger.terminalize(id, "closure_unconfirmed", ...)` with no
-  `record_session`. That row holds the slot, and `admit_new/3` checks the slot
-  before the day's attempts, so first free it: `Ledger.release_slot(id,
-  :owner_confirmed, ...)`, or make the last admission at a time past its
-  `slot_expires_at` (the claim plus `Limits.slot_hold_ms/1`, about two hours)
-  and inside the 24 h window. Then `Ledger.admit` must be refused
-  `{:daily_attempts_exhausted, cap}`. Today it is admitted.
+- **Test:** `ledger_test.exs`, describe "the day's attempts", "a dialed call
+  whose session id the store never kept counts": admit up to one below the cap
+  of dialed calls, then `Ledger.admit`, `Ledger.claim_dispatch` and
+  `Ledger.terminalize(id, "closure_unconfirmed", ...)` with no
+  `record_session`, its slot released on the owner's word; `Ledger.admit` is
+  refused `{:daily_attempts_exhausted, cap}`. Before the fix it was admitted.
 
 ### CALL-2: a report whose mark the store refuses goes out again on every tick, uncounted
 
-- **Checks:** 45, `ReportSendsBounded`, ten states; 46, `OutboxDrains`, the
-  report never ends.
+**Fixed in `715a9809d`**: the terminal write that leases a report
+counts the hand-off's attempt with it (`put_lease/2`, `ledger.ex:822-825`), so
+every copy after the hand-off says it is a repeat whatever the store answered
+the hand-off's mark; and the delivery worker holds a mark the store refused,
+reads the row as that mark left it, and writes it again on each tick that
+still reads its row (`delivery_worker.ex:188-266`), so a report is sent at
+most three times while the worker runs. The bound rests on both: the row's
+count, which the terminal write made, and the worker's memory of what the
+store refused since. A worker that starts again holds no mark and counts from
+the row (see Bounds). Checks 45 and 46 now hold; checks 48 to 50 (`MarkHeld`
+off) reproduce the finding.
+
+- **Checks:** 48, `ReportSendsBounded`, ten states; 49, `RepeatsSaySo`; 50,
+  `OutboxDrains`, the report never ends (before the fix, checks 45 and 46).
 - **Path:**
   1. `Submit`, 2. `OwnerCancel`: the owner stops the admitted call;
      `stop_tracked/3` fails it undispatched with the hand-off lease
-     (`manager.ex:1158-1163`) and `post_terminal/2` starts the hand-off
-     (`manager.ex:897-914`). Any terminal row starts the same way.
+     (`manager.ex:1284-1295`) and `post_terminal/2` starts the hand-off
+     (`manager.ex:1008-1026`). Any terminal row starts the same way.
   3. `HandOff`: `Delivery.hand_off/2` -> `send_inline/2` sends the report
-     (`delivery.ex:182-187`), then `mark/3` (`delivery.ex:197-205`) asks for
+     (`delivery.ex:184-189`), then `mark/3` (`delivery.ex:199-207`) asks for
      `written`; the store refuses the UPDATE, and the refusal is only logged
-     (`delivery.ex:203`). The row keeps `report_status = 'pending'`,
-     `delivery_attempts = 0` and the lease as its `next_delivery_at`.
+     (`delivery.ex:205`). Before the fix the row kept `report_status =
+     'pending'`, `delivery_attempts = 0` and the lease as its
+     `next_delivery_at`.
   4. `LeaseEnds`: 120 s pass.
   5. to 9. `DwAttempt` and `TickPasses`: each tick (`run_tick/1`,
-     `delivery_worker.ex:125-136`) selects the row again: pending, terminal and
-     due, with no age limit (`pending_reports`, `phone_calls_sql.ex:409-419`);
-     `attempt/3` sends it and `write/3` asks for `written`, refused and logged
-     (`delivery_worker.ex:180-188`). The fourth send breaks the bound.
-- **Why nothing stops it:** the only count is `delivery_attempts` on the row,
-  written by the same refused UPDATE, and a failed send's count
-  (`failed/4`, `delivery_worker.ex:159-178`) is refused the same way. Nothing in
-  the worker remembers a row between ticks. The resend label
-  (`Delivery.text/1`, `delivery.ex:139-143`) also reads the row's count, so
-  every copy reads as the first.
+     `delivery_worker.ex:153-160`) selects the row again: pending, terminal and
+     due, with no age limit (`pending_reports`, `phone_calls_sql.ex:411-421`);
+     `attempt/3` sent it and `write/3` asked for `written`, refused and only
+     logged (now `send_report/3` and `write/3`, `delivery_worker.ex:208-246`,
+     which hold it). The fourth send broke the bound.
+- **Why nothing stopped it:** the only count was `delivery_attempts` on the
+  row, written by the same refused UPDATE, and a failed send's count (then
+  `failed/4`, now `failure/5`, `delivery_worker.ex:217-235`) was refused the
+  same way. Nothing in the worker remembered a row between ticks. The resend
+  label read the row's count (then `Delivery.text/1`; now `text/2` reads the
+  attempt number, `delivery.ex:144-151`), so every copy read as the first.
 - **What it needs:** a store that refuses writes while it serves reads, as a
-  full disk does. The report then goes out every 30 s (`Limits.delivery_tick_ms/0`)
-  for as long as that lasts.
+  full disk does. The report then went out every 30 s
+  (`Limits.delivery_tick_ms/0`) for as long as that lasted.
 - **At the root:** the bound on attempts cannot live only in the row the store
-  refuses to write. The worker can keep, per row id, the attempts it made in
-  this process and stop at the cap, or back off a row whose mark failed. A plain
-  defect against the code's own bound; the choice between the two is small.
-- **Test:** `delivery_test.exs`, describe "the delivery worker": a due terminal
-  row, a store that answers `pending_reports` and refuses `mark_report`, and the
-  sink adapter; tick four times; assert at most
-  `Limits.max_report_delivery_attempts/0` sends. Today there are four.
+  refuses to write. A plain defect against the code's own bound.
+- **Tests:** `delivery_test.exs`, describe "the delivery worker": "a sent
+  report whose mark the store refuses is not sent again, and is marked once
+  the store takes it" (four ticks, one send; before the fix, four), "failed
+  sends whose marks the store refuses stop at the attempt limit, each a
+  repeat, and end delivery_unconfirmed once the store takes the mark" (before
+  the fix, six sends where two are allowed), "a copy sent after a hand-off
+  whose mark the store refused says it is a repeat", "a row a full tick
+  leaves out keeps its held mark, and is not sent again"; `ledger_test.exs`,
+  "a terminal write that leases the report counts the hand-off's attempt with
+  it".
+
+`harness_delivery` describes the same send and mark for a coding run's
+report, which keeps the defect: its fix is not part of this one.
 
 ### CALL-3: the owner's release can free the slot inside the create window
 
-- **Check:** 24, `NoTwoLive`, nine states, check 01's scene with the owner's
-  release.
+**Fixed in `715a9809d`**: `confirmable/2` refuses the release of a call
+whose placement is unknown (`dispatch_unknown`) before its dispatch claim
+plus `Limits.max_create_wait_ms/0` (`Ledger.release_waits_until/2`,
+`ledger.ex:421-426`; `manager.ex:1524-1533`), as `{:not_yet, at}`, which the
+apps, the settings command and the `phone_call` tool say as "not yet" with
+that time. It is guarded on the claim's time, not on whether a create was
+made. A call that was placed (`closure_unconfirmed`) cannot still be placed:
+it is released at once and nothing says "not yet" of it; the one function
+answers both the guard and the words. Check 24 now holds; check 52
+(`ReleaseWaitsCreate` off) reproduces the finding in nine states, and witness
+53 shows a claim with no create released once its window passed.
+
+- **Check:** 52, `NoTwoLive`, nine states, check 24's scene with the release
+  taken at once (before the fix, check 24).
 - **Path:**
   1. `Submit`, 2. `WDispatch`: the first call is claimed at `t`, so its
      `slot_expires_at` is `t + Limits.slot_hold_ms/1` of its profile
-     (`Ledger.claim_dispatch/4`, `ledger.ex:175-184`), and its create starts.
+     (`Ledger.claim_dispatch/4`, `ledger.ex:178-187`), and its create starts.
   3. `CreateLeaves`: the create leaves.
   4. `WCreateTransportUnknown`: its answer does not come (a closed connection, a
      504, or OpenAI slower than the receive timeout): `created/2` reports
-     `:unknown` (`call.ex:423-424`) and the end report says `dispatch_unknown`
+     `:unknown` (`call.ex:436-440`) and the end report says `dispatch_unknown`
      (`end_report.ex:67`). OpenAI may still place the call: "The call may exist"
      (`OpenAILive`).
   5. `MReport`: the row is `dispatch_unknown`, holding the slot.
   6. `OwnerRelease`: the portal shows no call, and the owner confirms the end.
-     `release_on_owners_word/4` -> `confirmable/2` asks only that the row be
-     terminal and hold the slot (`manager.ex:1392-1398`), and
-     `release_slot/4` frees it (`phone_calls_sql.ex:627-636`).
+     `release_on_owners_word/4` -> `confirmable/2` asked only that the row be
+     terminal and hold the slot (now `manager.ex:1524-1533`, which also waits
+     out the window), and `release_slot/4` frees it
+     (`phone_calls_sql.ex:631-640`).
   7. `Submit`: the second request finds the slot free and is admitted.
   8. `WDispatch`: its create starts while the first one's may still be placed.
   The create window has not passed in this path (`CreateWindowPasses` has not
   run): after it, no create can be placed, and a release then frees nothing that
-  OpenAI may still have. With `confirmable/2` refusing a release before the
-  window ends, check 24 holds (a hand run over 4,166,225 distinct states).
-  `windowOver` exists for that fix variant: nothing else reads it but the
-  window step's own one-shot guard. The step runs only for a create in flight,
-  or in a scene with the owner's release; a call whose worker has left
-  `creating` with no create in flight can never get one again, so elsewhere
-  the flag would only split states. It is a cut of the state space, not a guard
-  of the code: without it scenes 01, 25 and 32 still hold (1,649,739, 56,191 and
-  4,129 distinct states). Whoever builds the fix should guard the step on the
-  claim rather than on `created[c]`: a claim that timed out and landed, then
-  settled `dispatch_unknown` at boot, made no create, would never pass the
-  window, and the owner could then never release its slot.
+  OpenAI may still have. `CreateWindowPasses` is guarded on the claim
+  (`claimed`), not on `created`: a claim that timed out and landed, then
+  settled `dispatch_unknown` at boot, made no create and must still pass the
+  window, or the owner could never release its slot (witness 53). The step
+  runs only for a create in flight, or for a `dispatch_unknown` row in a scene
+  with the owner's release, the one row whose release reads the flag; a call
+  whose worker has left `creating` with no create in flight can never get one
+  again, and no other row's release waits, so elsewhere the flag would only
+  split states. It is a cut of the state space, not a guard of the code.
 - **What it needs:** a create whose answer is lost before OpenAI placed the call,
   the owner's confirmation inside what is left of the window (at most 90 s from
   the claim), and a new request in that window. Low.
-- **Accepted and bounded today:** `Management.PhoneCalls.confirm_ended/2` says
-  "If the owner is wrong, a second call can be placed while the first is still
-  up, and the carrier's one-channel limit bounds it", and the recovery view tells
-  the owner to turn the connection off, which refuses a late call. With the one
-  channel set as the setup asks, the second call here is refused by the carrier
-  rather than placed beside the first; the spec does not model that limit. The
-  difference from that accepted case: here the owner is not wrong. The portal
-  shows no call because none has started, and the slot still frees before the
-  latest moment the first call could start, the moment the slot's own expiry
-  waits out. The bound that limits the harm is an owner's setting at the
-  carrier, which the engine neither enforces nor checks.
-- **At the root:** `confirmable/2` can refuse a release before
+- **Accepted and bounded before the fix:** `Management.PhoneCalls.confirm_ended/2`
+  says "If the owner is wrong, a second call can be placed while the first is
+  still up, and the carrier's one-channel limit bounds it", and the recovery
+  view tells the owner to turn the connection off, which refuses a late call.
+  With the one channel set as the setup asks, the second call here is refused
+  by the carrier rather than placed beside the first; the spec does not model
+  that limit. The difference from that accepted case: here the owner is not
+  wrong. The portal shows no call because none has started, and the slot still
+  freed before the latest moment the first call could start, the moment the
+  slot's own expiry waits out.
+- **At the root:** `confirmable/2` now refuses the release of a
+  `dispatch_unknown` call before
   `dispatch_claimed_at + Limits.max_create_wait_ms/0`. That narrows the window
   rather than closing it: the 90 s is Fermix's wait, and the vendor's own
   initialization timeout is undocumented in length (`Limits`), so the model's
   window, and the fix's check flipping, rest on the same assumption the slot's
-  expiry does. What the recovery view says before then is a product decision.
-- **Test:** `owner_release_test.exs`: `Ledger.admit`, `Ledger.claim_dispatch`
-  (with `CarrierProfile.default()`) at `t0`, `Ledger.terminalize(id, "dispatch_unknown", ...)` at `t0 + 1 s`, then
-  `Manager.confirm_ended` at `t0 + 10 s`: it must be refused. Today it is
-  released.
+  expiry does.
+- **Test:** `owner_release_test.exs`, describe "the owner's release waits out
+  the create": `Ledger.admit`, `Ledger.claim_dispatch` at `t0`,
+  `Ledger.terminalize(id, "dispatch_unknown", ...)` at `t0 + 1 s`, then
+  `Manager.confirm_ended` at `t0 + 10 s` and one millisecond before
+  `t0 + 90 s` is refused `{:not_yet, t0 + 90 s}`, and taken at `t0 + 90 s`;
+  the same for a claim the Manager's boot settled with no create made. Before
+  the fix it was released at `t0 + 10 s`. Describe "the owner's release of a
+  call that was placed": a `closure_unconfirmed` call, its session id
+  recorded or refused by the store, is released at `t0 + 10 s`.
 
 ### CALL-4: a retried terminal write runs the closer, the hand-off and the cleanup hang-up again for a row another write settled
 
+**Fixed in `715a9809d`**: a call is closed once, as the write that
+settled its row. The first of the call's writes to time out, none answered as
+landed before it, is kept as its landing (`maybe_landed/2`,
+`manager.ex:930-932`; `note_failure/4`, `916-926`) until a read finds the row
+open (`row_open/2`, `936-941`); an already-terminal answer to any write of the
+call closes it as that write's, its own cleanup or none (`already_terminal/3`,
+`881-889`); once closed, what is kept of its failed writes goes, so the
+retries still on their timers are dropped unrun as they fire
+(`scheduled_write/4`, `810-820`), and the end report of a call this process
+closed while it tracked it writes nothing (`closed/2`, `ended/3`,
+`1032-1039`, `758-764`). Scene 25 now holds `OneCloser` and
+`OneHangupReachesCarrier`; checks 30 and 31 (`OwnLandingCloses` off)
+reproduce the finding in six and fourteen states.
+
 - **Checks:** 30, `OneCloser`, six states; 31, `OneHangupReachesCarrier`,
   fourteen states; both in scene 25 (the Manager's writes refused or
-  unanswered, three tries).
-- **The code it rests on:**
+  unanswered, three tries) with the code before the fix.
+- **The code it rested on:**
   - `schedule_write/5` arms each failed write's retry with
-    `state.write_schedule` and drops the timer ref (`manager.ex:848-851`):
-    nothing cancels it, so it fires whatever wrote the row since;
-  - `write_failures` holds one kind per call, not per write: `note_failure/4`
-    sets it, `:maybe_landed` for any timeout (`failure_kind/2`,
-    `manager.ex:841-843`), even one that ran against a row already settled,
-    whose guarded UPDATE matched nothing; `clear_failure/2` drops the kind only
-    (`manager.ex:861-862`);
-  - `already_terminal/4` takes `:maybe_landed` as "my write landed late" and
-    runs `landed_late/3` (`manager.ex:799-811`), which runs `after_terminal/3`
-    on the row as it is, whoever settled it;
-  - `post_terminal/2` has no test of whether the closer and the hand-off already
-    ran (`manager.ex:897-914`), and `Delivery.hand_off/2` sends without reading
-    `report_status` (`delivery.ex:150-187`);
+    `state.write_schedule` and drops the timer ref (`manager.ex:958-961`):
+    nothing cancels it, so it fired whatever wrote the row since (now a retry
+    runs only while its call keeps a record, `scheduled_write/4`);
+  - `write_failures` held one kind per call, not per write: `note_failure/4`
+    set it, `:maybe_landed` for any timeout (then `failure_kind/2`, replaced
+    by `maybe_landed/2`), even one that ran against a row already settled,
+    whose guarded UPDATE matched nothing; `clear_failure/2` dropped the kind
+    only (`manager.ex:971-972`);
+  - `already_terminal/4` took `:maybe_landed` as "my write landed late" and ran
+    `landed_late/3` (now `already_terminal/3`, `landed_late/3`,
+    `manager.ex:881-896`), which runs `after_terminal/3` on the row as it is,
+    whoever settled it, with the asking write's op;
+  - `post_terminal/2` had no test of whether the closer and the hand-off
+    already ran (`manager.ex:1008-1026`), and `Delivery.hand_off/2` sends
+    without reading `report_status` (`delivery.ex:153-189`);
   - `request_cleanup/3` counts with `Ledger.consume/3`, which checks only the cap
     of three, and hands the row to the cleanup through its profile's transport
-    (`manager.ex:1044-1052`, `phone_calls_sql.ex:564-567`): the
-    decision that a cleanup is wanted (`cleanup_attempts == 0`) was made from a
-    row read before the other write's cleanup counted.
+    (`manager.ex:1168-1178`, `phone_calls_sql.ex:568-571`): the decision that
+    a cleanup is wanted (`cleanup_attempts == 0`) was made from a row read
+    before the other write's cleanup counted.
 - **Path in check 30 (the closer twice):**
   1. `Submit`: admitted; the worker starts.
   2. `WDispatch`: the store refuses the claim; the worker reports `failed`
-     (`dispatch/1`, `call.ex:365`), its report queued.
+     (`dispatch/1`, `call.ex:377`), its report queued.
   3. `OwnerCancel`: the call is still tracked and `admitted`: `stop_tracked/3`
      fails it undispatched and runs `post_terminal/2`: the closer and the first
-     hand-off (`manager.ex:1158-1163`).
+     hand-off (`manager.ex:1284-1295`).
   4. `MReport`: `ended/3` -> `write_end_report/3` -> `Ledger.terminalize/4` on
      the settled row; the store does not answer in time. `write_failed/5` ->
      `note_failure/4` marks the call `:maybe_landed` and schedules try 2.
@@ -598,7 +745,8 @@ reproduced on a running daemon. To see a counterexample, run
      `post_terminal/2` runs the closer (`Telemetry.run_end/1`, a second
      `run_end`) and a second `Delivery.hand_off/2`, which sends the report again.
   The owner's stop first and the worker's claim then refused by its guard is the
-  same path.
+  same path. With the fix, step 4 writes nothing: the call was closed while
+  tracked.
 - **Path in check 31 (a second hang-up):**
   1. to 6. `Submit`, `WDispatch`, `CreateLeaves`, `CarrierTakesCreate`,
      `WCreateAnswered`, `WRecord`: the call is live with its session recorded
@@ -618,96 +766,96 @@ reproduced on a running daemon. To see a counterexample, run
       `after_terminal/3` with the old op's cleanup wanted: the closer again, and
       `request_cleanup/3`'s count passes (2 of 3).
   13. `MCleanupSends`: a second hang-up leaves.
-- **One finding, two checks:** one root explains both. `landed_late/3` cannot
-  tell "my write landed" from "the row was already settled", because the
-  failure kind it reads is the call's, set by any timed-out try, and the retry
-  that reads it is a timer no other write cancels. The second hang-up needs one
-  thing more, a cleanup count that does not re-check that none was counted;
-  removing the misattribution alone closes both paths.
+  With the fix, step 11 drops the retry unrun: the call was closed at step 9.
+- **One finding, two checks:** one root explains both. `landed_late/3` could
+  not tell "my write landed" from "the row was already settled", because the
+  failure kind it read was the call's, set by any timed-out try, and the retry
+  that read it was a timer no other write cancelled. The same root also lost
+  a cleanup the other way round, which no check of the old spec showed: a
+  write refused, then the owner's stop timing out and landing with a cleanup
+  wanted, and the first write's retry closing the call as itself, with none
+  (witness 55 is that path under the fix, closed as the stop).
 - **What it needs:** a store that refuses or does not answer a terminal write
   during the few seconds of a retry chain (1, 2, 4 and 8 s apart), and a second
   writer of the same row inside it: the owner's stop, or the off switch, which
   stops rows the same way. Low.
 - **Cost:** the owner's report sent twice, the run's `run_end` emitted twice,
   and a second hang-up request to OpenAI, which documents nothing about one. With
-  failed sends, the second hand-off also sends a report the delivery worker had
-  ended `delivery_unconfirmed`, and its failure resets `delivery_attempts` to 1.
-- **At the root:** `landed_late/3` must tell "my write landed" from "the row was
-  already settled": for example, compare the row it reads with the write's own
-  status and `ended_at`, or have the guarded UPDATE record which write settled
-  the row; and `request_cleanup/3` must re-read `cleanup_attempts` (a count
-  guarded on `cleanup_attempts = 0` for the settle's cleanup). A plain defect
-  against the Manager's own claims.
-- **Tests:** `manager_test.exs`, describe "a ledger that does not answer", with
-  the `:write_schedule` seam capturing the retry and the ledger stub answering
-  each write in turn:
-  - the closer: start a call, `Manager.cancel/3` it before its claim (one
-    `run_end`, one hand-off), let the worker report `failed`, answer that
-    report's `terminalize` with `{:error, :timeout}`, then deliver the retry:
-    assert one `run_end` and one hand-off. Today there are two.
-  - the hang-up: a worker lost live with a recorded session and no count; answer
-    the settle's `terminalize` with an error; `Manager.cancel/3` the untracked
-    row (the first cleanup hang-up); deliver the retry with `{:error, :timeout}`,
-    then the next with the row already terminal: assert one hang-up. Today there
-    are two.
+  failed sends, the second hand-off also sent a report the delivery worker had
+  ended `delivery_unconfirmed`, and its failure reset `delivery_attempts` to 1.
+- **At the root:** a retry must run only while its call owes a write, and a
+  write that finds the row settled must close the call only as the write that
+  settled it. The README proposed a re-read of `cleanup_attempts` as well;
+  removing the misattribution alone closes both paths, and the count is left
+  as it was.
+- **Tests:** `manager_test.exs`, describe "a ledger that does not answer":
+  "a call the owner's stop ended is closed once, whatever its worker's report
+  meets" (before the fix, two closers and two sends); "a retry of a write
+  another write settled is dropped, on openai_live" and "on xai_realtime: one
+  closer, one hang-up" (before, two of each); "a write that landed unseen is
+  closed as itself, whichever write's retry finds it" (before, no hang-up);
+  "a stop that did not land is never taken for the write that did", "a write
+  spent at its bound leaves another write's retry of the same call to land"
+  and "a stop that timed out but landed is closed once, by its worker's
+  report".
 
 ## Done
 
 Fermix has nothing left to do: no worker runs, the Manager's mailbox is empty and
-no retry timer is armed, no cleanup task waits to send, and every modelled
-report is `written` or `delivery_unconfirmed`. OpenAI may still hold a call
-nothing can end (witnesses 15 to 18), or a request it has not acted on; that is
-for the properties to judge.
+no retry timer is armed (a retry for a closed call fires and is dropped), no
+cleanup task waits to send, and every modelled report is `written` or
+`delivery_unconfirmed`. OpenAI may still hold a call nothing can end
+(witnesses 15 to 18), or a request it has not acted on; that is for the
+properties to judge. With marks the store keeps refusing, the row stays
+pending and the delivery worker writes its held mark again on every tick, a
+cycle of steps rather than a stop.
 
 Fairness is only on what Fermix drives: each worker's continue, timers and own
 messages; its tasks' and the Manager's cleanup tasks' steps, each request and
 its answer within the request's own bounds (`TaskStep`, unless `TasksHang`);
 the Manager's messages and retry timers; the hand-off, the clock past a lease
-and the delivery ticks. OpenAI, the carrier, the owner and crashes get none. The
-worker's watchdogs are enabled only with `TasksHang`: a create's own bounds
-(75 s) end before its 90 s watchdog, while a hang-up's (30 s) equal its 30 s
-watchdog, so that one can fire first with nothing hung (see What it assumes).
+or a held mark's backoff, and the delivery ticks. OpenAI, the carrier, the
+owner and crashes get none. The worker's watchdogs are enabled only with
+`TasksHang`: a create's own bounds (75 s) end before its 90 s watchdog, while
+a hang-up's (30 s) equal its 30 s watchdog, so that one can fire first with
+nothing hung (see What it assumes).
 
 ## Bounds
 
-Check 01: two requests, three starts, two call ids, one worker death, one Manager
-crash, one owner's stop: 742,987 distinct states. Check 25: one call, two starts,
-three tries of a terminal write: 33,647. Check 32: 2,419. Check 39: 3,157.
+Check 01: two requests, three starts, two call ids, one worker death, one
+Manager crash, one owner's stop: 758,903 distinct states. Check 24: 643,561.
+Check 25: one call, two starts, three tries of a terminal write: 28,331.
+Check 32: 2,419. Check 38: 3,987. Check 39: 3,157. Checks 45 and 46: 8,589.
 
 Each `holds` check was also run by hand with one more of each entity:
 - 01 with two worker deaths, two Manager crashes and two stops holds over
-  3,009,153 distinct states. With three requests, four starts and three call ids
-  it found no violation in 9,185,929 distinct states (depth 24) before it was
-  stopped after 9.5 minutes, its queue still growing.
+  3,052,269 distinct states.
+- 24 with two worker deaths and two stops holds over 1,668,937. The whole of
+  scene 01 with the owner's release (the worker's refused writes, refused
+  hang-ups and dropped connections included) holds over 2,444,075, in a
+  little over a minute and a half on a busy machine, too close to the runner's
+  bound per check to be one.
 - 25 with two worker deaths, two Manager crashes, two stops and four tries of a
-  terminal write holds over 219,667 distinct states. Retries are kept one per
+  terminal write holds over 168,279 distinct states. Retries are kept one per
   call and source (`Srcs`), which is exact while each source writes once per
   call; with two stops, the second stop's failed write overwrites the first
   stop's pending retry, where the code keeps both timers, so this run explores
-  fewer retries than the code makes (the merge CALL-4 came from, within one
-  source). The other two-stop runs have no retries: their Manager's writes are
-  answered. With two requests, three
-  starts and two call ids it found no violation in 4,956,303 distinct states
-  (depth 20) before it was stopped after 9.7 minutes.
+  fewer retries than the code makes.
 - 32 with two requests, three starts and two call ids holds over 250,199
-  distinct states (1 minute 20 seconds); with two worker deaths, two Manager
-  crashes and two stops, over 6,459.
-- 39 with two worker deaths and two stops holds over 5,161 distinct states. With
-  two calls and both reports modelled, `ReportSendsBounded` holds over
-  2,062,837.
+  distinct states.
+- 38 with two requests, three starts and two call ids holds over 758,903.
+- 39 with two worker deaths and two stops holds over 5,161 distinct states.
+- 45 and 46 with two worker deaths and two stops hold over 14,065.
 
 The liveness check 32 also holds with each of the 16 settings of
 `CreateAnswersLost`, `HangupsFail`, `TasksHang` and `SidebandsDrop`.
 
-Scene 01 with the owner's release breaks only `NoTwoLive` (CALL-3); the other
-seven rules hold over 6,167,055 distinct states. Scene 01 with the Manager's
-writes failing reaches CALL-4 (`OneHangupReachesCarrier`, `OneCloser`); the
-other six rules found no violation in 12,447,314 distinct states (depth 24)
-before the run was stopped after 25 minutes. Scene 39 with the
-Manager's writes failing breaks `ReportSendsBounded` by a fourth send from
-CALL-4's second hand-off after the delivery worker's three: the model lets the
-lease end and three ticks pass before the retry, which in the code needs 120 s
-of lease and two backoffs inside a retry chain of about 40 s.
+Scene 45 with one Manager crash breaks `ReportSendsBounded` (4,737 distinct
+states): a restart of the subtree ends the delivery worker, the marks it held
+go with it, and the one that starts again counts from the row, so a report
+whose marks the store keeps refusing can be sent past three, by at most what
+the row has not counted, once per restart. That is the fix's stated limit:
+the bound holds for each run of the delivery worker.
 
 ## Not modelled
 
@@ -743,16 +891,36 @@ of lease and two backoffs inside a retry chain of about 40 s.
   later, or not at all, is `CarrierTakesHangup`. A late acceptance after the
   worker's own answer is the same step.
 - The owner's stop with the store refusing or not answering
-  (`stop_unanswered/2`), a refused owner's release, and failing reads
+  (`stop_unanswered/3`), a refused owner's release, and failing reads
   (`get_for_owner`, the settle's read: retried, it decides the same, since
-  nothing else writes the row of a worker that is gone).
+  nothing else writes the row of a worker that is gone). An unanswered stop is
+  the one write whose timeout may not land (its guard is `admitted`, and the
+  worker's claim can come first): the fix keeps it as the call's landing until
+  a read finds the row open (`row_open/2`), so its worker's report or the
+  settle of its exit closes the call as the stop's, or drops it. Here every
+  timed-out write meets an open row only if it lands, so no read finds a kept
+  landing wrong; ExUnit covers it ("a stop that did not land is never taken
+  for the write that did", "a stop that timed out but landed is closed once,
+  by its worker's report").
 - One row's write failing inside a boot reconciliation that settles others: the
   scan fails, or every row is settled.
 - A Manager death between a terminal write that landed and its cleanup count
   leaves the row terminal with no hang-up, and so does a settle's write that
-  times out on its last try (`write_failed/5` at the bound clears the call's
-  kind, so no later answer runs `landed_late/3`): `closure_unconfirmed` with
-  nothing to end the call, the states of witnesses 15 to 18 by another way.
+  times out on its last try (`write_failed/5` at the bound keeps no landing, so
+  no later answer closes the call): `closure_unconfirmed` with nothing to end
+  the call, the states of witnesses 15 to 18 by another way.
+- A write that timed out and that the store then refused. The Manager keeps
+  it as the call's landing all the same; if a later write of the call then
+  times out and lands (a retry with no read before it), the answer that finds
+  the row settled closes the call as the kept write: once, from the row, but
+  with the kept write's cleanup or none, where the write that landed may
+  have decided otherwise. Never a second closer or hand-off, and at most the
+  one hang-up. It needs two writers of the row inside one retry chain and
+  both faults.
+- The read after a late landing (`landed_late/3`) failing: the record of the
+  call's failed writes is already dropped, so the call is not closed by this
+  Manager: no closer, no cleanup hang-up, and its report goes out from the
+  delivery worker once the lease ends, as a repeat. As before the fixes.
 - The cleanup's recorded error (`record_cleanup_error/3`), retention
   (`prune/4` deletes only terminal rows that no longer hold the slot), and the
   slot fact published for turns (`slot_held?/2`).
@@ -761,8 +929,15 @@ of lease and two backoffs inside a retry chain of about 40 s.
   placed while the first is up would be refused there.
 - A restart between a delivery tick's send and its mark: the DeliveryWorker is
   after the Manager, `CallSupervisor` and the transports' own processes in
-  `:rest_for_one`, so a crash of any of them there sends the report once more,
-  uncounted. The report checks run without restarts.
+  `:rest_for_one`, so a crash of any of them there sends the report once more.
+  The report checks run without restarts; a restart ends the held marks
+  (`MCrash`; see Bounds).
+- The tick's limit of `Limits.max_reports_per_tick/0` rows, oldest first: a
+  held mark is dropped only when a read that came back whole no longer lists
+  its row (`forget_settled/2`), so a row a full read left out keeps its mark.
+  The model has one report, which nothing else writes while a mark is held;
+  ExUnit covers it ("a row a full tick leaves out keeps its held mark, and is
+  not sent again").
 - The hand-off lease lapsing (a sleep, a clock jump) and the continuation's
   dispatch beside the inline send: `harness_delivery` models both for the same
   shared send; here the hand-off is one send.
@@ -770,7 +945,7 @@ of lease and two backoffs inside a retry chain of about 40 s.
 - The second carrier profile, `telnyx_credential_grok_v1` (Grok, with Fermix
   itself the telephone, `Grok.Transport`; `carrier_profile.ex:34-42`,
   `108-121`). A section whose `engine` is `xai_realtime` selects it
-  (`Config.profile/1`, `config.ex:103-108`), and a row keeps the profile it
+  (`Config.profile/1`, `config.ex:103-111`), and a row keeps the profile it
   was admitted on. The model is the default profile's rows only. What the
   code at this commit says differs for a Grok row:
   - **Its slot's bounds** are its own: `Limits.slot_hold_ms/1` reads the row's
@@ -778,19 +953,22 @@ of lease and two backoffs inside a retry chain of about 40 s.
     "unmeasured placeholders, to be set from a real call's measurements"
     (`carrier_profile.ex:34-42`, `119-120`), against GPT-Live's 3 min and 2 h.
     `SlotExpires` would need each row's own bound. Its create's wait is the
-    bridge's `Limits.max_place_wait_ms/0` (`limits.ex:426`, `grok/transport.ex:283`)
-    inside the worker's same 90 s watchdog.
+    bridge's `Limits.max_place_wait_ms/0` (`limits.ex:429`, `grok/transport.ex:298`)
+    inside the worker's same 90 s watchdog, so the owner's release of a call
+    whose placement is unknown waits the same 90 s from the claim on both
+    engines.
   - **Who holds the call:** Fermix, not the vendor. The call's audio runs
     through a bridge of Fermix's own (`Grok.Session`), and "a bridge that is
     gone has ended its call with its own process", so "a call cannot outlive
     the process that carries its audio by more than the carrier's own no-audio
-    timeout" (`grok/transport.ex:23-30`). The far side the spec models,
+    timeout" (`grok/transport.ex:22-30`). The far side the spec models,
     OpenAI holding the session past Fermix, is GPT-Live's alone.
   - **Its cleanup hang-up** finds the bridge by session id and, for one that is
     gone, answers that there was nothing to end with nothing sent:
     `Grok.Transport.cleanup_hangup/2` -> `hang_up/2` -> `{:ok, {:already_ended,
-    nil, _}}`, so `:ok` (`grok/transport.ex:197-202`, `291-301`). The count
-    before it is the same (`request_cleanup/3`).
+    nil, _}}`, so `:ok` (`grok/transport.ex:209-214`, `306-316`). The count
+    before it, and the one cleanup per call the CALL-4 fix keeps, are the same
+    (`request_cleanup/3`).
   - **Its transport** reports the carrier's call id with the session
     (`Grok.Session`), so the refusal in CALL-1's second trigger is reachable on
     it; sends the voice's own `finish` (`Grok.Conversation`), which begins the
