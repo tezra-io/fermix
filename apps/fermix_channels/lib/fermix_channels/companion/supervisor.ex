@@ -12,7 +12,8 @@ defmodule FermixChannels.Companion.Supervisor do
   `Companion.Turns` runs right after the registry: the settlement owner both
   transports hand their turns to, the Mac's socket and the phone's channel
   alike, so it runs whether or not this boot serves `companion.sock` (a
-  `:source` boot with the phone on serves no socket). It starts before
+  boot that is not the daemon's serves no socket and runs no phone channel,
+  so nothing hands its `Turns` a turn). It starts before
   `Approvals` so that nothing of the approvals' own restarts it and loses the
   endings of the turns it holds.
 

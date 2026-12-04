@@ -20,6 +20,18 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   One bad server isolates inside its own subtree. The other servers keep
   running.
 
+  Servers run in the home's one engine. `:serve?` says whether this tree is
+  that engine's (`FermixCore.Application` passes whether the boot is the
+  daemon's; a supervisor started without it does not serve), and the
+  registry the tree starts keeps the answer (`MCP.Registry.serves?/1`),
+  which `reload/2` and `restart_server/4` ask of the tree they are given,
+  never of the registry their options name. A tree that does not serve
+  starts no server: none at its start, none on a `reload/2`, whose desired
+  list is then empty and is never read from the configuration, and none
+  when asked for one (`restart_server/4` answers `{:error, :not_serving}`).
+  Its registry and its remote-call budget are still there, so a lookup, a
+  stop and a tool list are answered as for a server that is not running.
+
   `reload/2` diffs the running per-server children against the current
   desired list (TOML ++ plugin specs): new specs start, removed specs stop
   (disabling an `mcp` plugin stops its child process), and unchanged specs
@@ -79,6 +91,7 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
 
   @type opt ::
           {:name, atom()}
+          | {:serve?, boolean()}
           | {:servers, [map()]}
           | {:capability_registry, GenServer.server()}
           | {:mcp_registry, GenServer.server() | nil}
@@ -103,14 +116,21 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   def init(opts) do
     Naming.init()
     config = collaborators(opts)
-    servers = Keyword.get_lazy(opts, :servers, &default_servers!/0)
+    serve? = Keyword.get(opts, :serve?, false)
 
     children =
-      [{McpRegistry, name: config.mcp_registry}, {Budget, name: config.budget}] ++
-        Enum.map(servers, &child_spec_for(&1, config))
+      [
+        {McpRegistry, name: config.mcp_registry, serve?: serve?},
+        {Budget, name: config.budget}
+      ] ++ Enum.map(boot_servers(serve?, opts), &child_spec_for(&1, config))
 
     Supervisor.init(children, strategy: :one_for_one)
   end
+
+  # The servers a tree starts with: the configured ones where it serves; where
+  # it does not, none, and the configured list is not read (`desired_servers/2`).
+  defp boot_servers(true, opts), do: Keyword.get_lazy(opts, :servers, &default_servers!/0)
+  defp boot_servers(false, _opts), do: []
 
   @doc """
   Re-derive the desired server list and reconcile the running children
@@ -128,7 +148,7 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   @spec reload(Supervisor.supervisor(), keyword()) ::
           {:ok, reload_summary()} | {:error, term()}
   def reload(supervisor, opts) when is_list(opts) do
-    with {:ok, servers} <- desired_servers(opts) do
+    with {:ok, servers} <- desired_servers(opts, serves?(supervisor)) do
       {:ok, apply_server_diff(supervisor, servers, collaborators(opts))}
     end
   end
@@ -160,7 +180,8 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   @doc """
   Stop a source-qualified server, prove it stopped, then start `spec` in its
   place. The old client is never left running: a start failure is reported
-  with the source already stopped.
+  with the source already stopped. A tree that does not serve runs none to
+  stop and starts none: it answers `{:error, :not_serving}`.
   """
   @spec restart_server(source_id(), map()) :: {:ok, pid()} | {:error, term()}
   def restart_server(source_id, spec), do: restart_server(__MODULE__, source_id, spec, [])
@@ -169,9 +190,24 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
           {:ok, pid()} | {:error, term()}
   def restart_server(supervisor, {kind, name} = source_id, spec, opts)
       when is_atom(kind) and is_binary(name) and is_map(spec) and is_list(opts) do
-    with :ok <- stop_server(supervisor, source_id, opts) do
+    with :ok <- serving(supervisor),
+         :ok <- stop_server(supervisor, source_id, opts) do
       Supervisor.start_child(supervisor, child_spec_for(spec, collaborators(opts)))
     end
+  end
+
+  defp serving(supervisor) do
+    if serves?(supervisor), do: :ok, else: {:error, :not_serving}
+  end
+
+  # What this tree's start said of servers, kept by the registry it started
+  # and asked of the tree itself: a caller's options name the registry a
+  # started server publishes in, which another tree may own.
+  defp serves?(supervisor) do
+    {McpRegistry, registry, _type, _modules} =
+      supervisor |> Supervisor.which_children() |> List.keyfind(McpRegistry, 0)
+
+    McpRegistry.serves?(registry)
   end
 
   @doc """
@@ -225,7 +261,13 @@ defmodule FermixCore.Capabilities.MCP.Supervisor do
   # another's ceiling.
   defp budget_name(registry) when is_atom(registry), do: :"#{registry}.Budget"
 
-  defp desired_servers(opts) do
+  # A tree that does not serve desires no server, and the configured list is
+  # not read for it: reading the plugins' specs writes a signed-in plugin's
+  # token file and deletes the others (`McpSource.server_specs/0`), which are
+  # the daemon's to keep.
+  defp desired_servers(_opts, false), do: {:ok, []}
+
+  defp desired_servers(opts, true) do
     case Keyword.fetch(opts, :servers) do
       {:ok, servers} ->
         {:ok, servers}

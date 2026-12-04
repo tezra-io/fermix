@@ -191,9 +191,9 @@ defmodule FermixChannels.Mobile.Served do
       {:ok, _alignment} ->
         :ok
 
-      # No subtree is registered (setup is not finished, or a test tree):
-      # there is nothing to bring anywhere, and its next start reads the
-      # answers itself.
+      # No subtree is registered (setup is not finished, or the boot is not
+      # the daemon's: a source run, a test tree): there is nothing to bring
+      # anywhere, and its next start reads the answers itself.
       {:error, :not_ready} ->
         :ok
 

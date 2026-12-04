@@ -16,6 +16,7 @@ defmodule FermixChannels.Application do
   alias FermixChannels.Mobile.MediaStore
   alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
+  alias FermixCore.Application, as: CoreApplication
   alias FermixCore.Home.DesktopLink
   alias FermixCore.Home.Role
   alias FermixCore.PhoneCalls.Manager, as: PhoneCallsManager
@@ -151,7 +152,7 @@ defmodule FermixChannels.Application do
     # for the same reason, so it is present iff this application runs.
     Application.put_env(:fermix_core, :transport_restart_provider, __MODULE__)
 
-    plan = boot_plan(readiness, request_boot_epoch(), role)
+    plan = boot_plan(readiness, request_boot_epoch(), role, CoreApplication.daemon_boot?())
 
     # What this boot holds is decided here, once, and read from this record
     # rather than from the supervisor, which a read must never wait on.
@@ -204,21 +205,31 @@ defmodule FermixChannels.Application do
   none: no restart would start one. A device whose home holds its desktop
   link (`FermixCore.Home.DesktopLink.linked?/2`) carries its companion socket
   to the primary (M75 §6).
+
+  Only the home's daemon (`daemon?`, `FermixCore.Application.daemon_boot?/0`,
+  the question core's tree asks) serves a socket, starts a transport or a
+  link to another computer, holds the enrollment window and runs a boot
+  sweep. Any other boot (a source run, `mix test`) starts the rest, the same
+  children in the same order, and holds no transport for setup, so it never
+  waits for a restart: none of its restarts would start one.
   """
-  @spec boot_plan(Readiness.report(), String.t(), Role.role()) :: %{
+  @spec boot_plan(Readiness.report(), String.t(), Role.role(), boolean()) :: %{
           held: [module()],
           children: [Role.child()]
         }
-  def boot_plan(readiness, request_boot_epoch, role)
+  def boot_plan(readiness, request_boot_epoch, role, daemon?)
       when is_map(readiness) and is_binary(request_boot_epoch) and
-             role in [:primary, :device, :candidate] do
+             role in [:primary, :device, :candidate] and is_boolean(daemon?) do
     tunnel = tunnel(role, ConfigStore.fermix_home())
 
     %{
-      held: Role.children(held_by(readiness, request_boot_epoch), role),
-      children: Role.children(children(readiness, request_boot_epoch, tunnel), role)
+      held: Role.children(held(daemon?, readiness, request_boot_epoch), role),
+      children: Role.children(children(readiness, request_boot_epoch, tunnel, daemon?), role)
     }
   end
+
+  defp held(true, readiness, request_boot_epoch), do: held_by(readiness, request_boot_epoch)
+  defp held(false, _readiness, _request_boot_epoch), do: []
 
   # Decided once per boot, as the daemon decides its management forwarding.
   defp tunnel(role, home) do
@@ -227,7 +238,7 @@ defmodule FermixChannels.Application do
       else: nil
   end
 
-  defp children(readiness, request_boot_epoch, tunnel) do
+  defp children(readiness, request_boot_epoch, tunnel, daemon?) do
     [
       # The Queue and the Task.Supervisor its turns run under, :one_for_all.
       FermixChannels.Gateway.QueueSupervisor,
@@ -236,52 +247,75 @@ defmodule FermixChannels.Application do
       FermixChannels.Voice.Supervisor
     ] ++
       timeline_media() ++
+      links(daemon?) ++
+      [
+        # Brings the device transport to whom the home serves when asked, and
+        # starts nothing itself: where no transport runs it answers so.
+        FermixChannels.Mobile.Served
+      ] ++
+      enrollment_window(daemon?) ++
       [
         # The companion chat socket, after the queue for the same reason. Its
-        # registry is always present, its turns' settlement runs on every real
-        # boot (the phone's requests settle there too), and the socket runs
-        # whenever the daemon does.
-        # A device's link to its primary (M75 §6; the primary starts none),
-        # before the companion socket that tunnels through it.
-        DeviceSupervisor,
-        # A Mac's Messages, carried for its server (M97 §6.4): device-only,
-        # and it starts only on a linked Mac with the helper installed.
-        FermixChannels.Channels.IMessage.Bridge,
-        # A candidate's enrollment and the move it waits for (M75 §7; only a
-        # candidate starts it, and it starts little else), and the primary's
-        # enrollment window (only the primary starts it), after the process
-        # that aligns the device transport to it (`Mobile.Served`).
-        FermixChannels.Home.CandidateSupervisor,
-        FermixChannels.Mobile.Served,
-        FermixChannels.Home.Enrollment,
+        # registry is always present, the owner of its turns' settlement
+        # starts in every build but a test's (the phone's requests settle
+        # there too), and the socket runs whenever the daemon does.
         {Companion.Supervisor,
-         serve?: daemon_boot?(),
+         serve?: daemon?,
          settle?: settles?(),
          boot_epoch: request_boot_epoch,
          tunnel: tunnel,
          approvals_durable: approvals_durable(settles?())},
         # The Fermix app's browser host socket; it runs whenever the daemon does.
-        {BrowserHost.Supervisor, serve?: daemon_boot?()},
+        {BrowserHost.Supervisor, serve?: daemon?},
         FermixChannels.Gateway.BackgroundSupervisor,
         FermixChannels.Gateway.Commands.Sandbox.Confirmations,
         FermixChannels.Gateway.Commands.Soul.Confirmations,
         FermixChannels.Gateway.Idempotency
       ] ++
       album_buffers() ++
-      accessories() ++
-      transport_children(readiness, request_boot_epoch) ++ call_row_sweep(settles?())
+      accessories(daemon?) ++
+      transports(daemon?, readiness, request_boot_epoch) ++ call_row_sweep(daemon?)
   end
+
+  # What carries the home to and from another computer, before the companion
+  # socket that tunnels through it: a device's link to its primary (M75 §6;
+  # the primary starts none); a Mac's Messages, carried for its server (M97
+  # §6.4: device-only, and it starts only on a linked Mac with the helper
+  # installed); a candidate's enrollment and the move it waits for (M75 §7;
+  # only a candidate starts it, and it starts little else). Each dials,
+  # listens or runs a helper for the home, so only its daemon starts them.
+  defp links(true),
+    do: [
+      DeviceSupervisor,
+      FermixChannels.Channels.IMessage.Bridge,
+      FermixChannels.Home.CandidateSupervisor
+    ]
+
+  defp links(false), do: []
+
+  # The primary's enrollment window (only the primary starts it), after the
+  # process that aligns the device transport to it (`Mobile.Served`). Its
+  # start drops an expired window's secret from the home's file or arms the
+  # window's expiry, and tells the transport, so only the daemon starts it.
+  defp enrollment_window(true), do: [FermixChannels.Home.Enrollment]
+  defp enrollment_window(false), do: []
 
   # The accessories subtree (M91): registered for the whole boot, on or off,
   # so its setting is live, and needing no finished setup, since an attached
   # accessory is told voice is not ready rather than held. A primary's alone
-  # (`Role`), and it starts only on a Mac. A test tree never registers it: a
-  # suite run against a home with accessories on must open no port.
-  defp accessories do
-    if @compiled_env == :test,
-      do: [],
-      else: [FermixChannels.Accessories.Supervisor.boot_child()]
-  end
+  # (`Role`), and it starts only on a Mac. It opens this computer's accessory
+  # ports, so only the home's daemon registers it: a test tree, which is no
+  # daemon's, never does, and a suite run against a home with accessories on
+  # opens no port.
+  defp accessories(true), do: [FermixChannels.Accessories.Supervisor.boot_child()]
+  defp accessories(false), do: []
+
+  # Every transport this readiness starts (a poller, a socket, the phone's
+  # subtree): only the home's daemon runs one.
+  defp transports(true, readiness, request_boot_epoch),
+    do: transport_children(readiness, request_boot_epoch)
+
+  defp transports(false, _readiness, _request_boot_epoch), do: []
 
   # The timeline's media store and the bounded supervisor its rows' link
   # previews resolve under (M72): the phone and the Mac share both, so they run
@@ -296,7 +330,8 @@ defmodule FermixChannels.Application do
 
   # The chat rows Live calls still owe after a restart (M56 §4.2), written
   # last, once the companion channel that writes them and the phones' channel
-  # that hears them are up; a test tree runs the pass each test drives.
+  # that hears them are up. It settles what an ended engine left, so only the
+  # home's daemon runs it; a test tree runs the pass each test drives.
   defp call_row_sweep(true), do: [FermixChannels.Voice.CallRowSweep]
   defp call_row_sweep(false), do: []
 
@@ -405,22 +440,16 @@ defmodule FermixChannels.Application do
     32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
   end
 
-  # A real daemon run (`fermix run`, `mix fermix.dev`, the app engine) turns
-  # the daemon socket on before this application starts; a test tree never
-  # serves a socket under the operator's home.
-  defp daemon_boot? do
-    @compiled_env != :test and Application.get_env(:fermix_core, :daemon_socket_enabled, false)
-  end
-
   # A heal's proposals waiting in the app are offered again after every
   # hello from their record (M106 §8) on every real boot; a test tree offers
   # what each test gives its own store.
   defp approvals_durable(true), do: &Companion.Approvals.job_change_cards/1
   defp approvals_durable(false), do: nil
 
-  # Every real boot settles companion and phone turns, a `:source` boot that
-  # serves no daemon socket included; a test tree starts the settlement each
-  # test drives.
+  # Every build but a test's starts the owner of the companion and phone
+  # turns' settlement, which ends the turns handed to it. A boot that is not
+  # the daemon's runs neither transport, so its owner is handed none; a test
+  # tree starts the settlement each test drives.
   defp settles?, do: @compiled_env != :test
 
   @doc false

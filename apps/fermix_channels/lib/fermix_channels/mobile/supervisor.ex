@@ -140,9 +140,9 @@ defmodule FermixChannels.Mobile.Supervisor do
   (`Iroh.end_phones/1`).
 
   `{:error, :not_ready}` is a boot that registered no subtree, because setup
-  was not ready. `:parent`, `:switches` and `:device_store` replace the
-  channels supervisor, the running config's switches and the trust store in a
-  test.
+  was not ready or the boot is not the daemon's. `:parent`, `:switches` and
+  `:device_store` replace the channels supervisor, the running config's
+  switches and the trust store in a test.
   """
   @spec align(keyword()) :: {:ok, alignment()} | {:error, :not_ready | term()}
   def align(opts \\ []) when is_list(opts) do

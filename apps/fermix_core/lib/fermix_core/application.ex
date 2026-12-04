@@ -432,8 +432,12 @@ defmodule FermixCore.Application do
   # other boot (`fermix memory`, a supervised `fermix setup`, a source run,
   # `mix test`) ends at `MainAgent`, which a memory review tells that the
   # runtime context changed, whether or not a daemon serves the home beside it
-  # (BOOT-1, `tla/specs/engine_boot`). Public (@doc false) so tests read the
-  # real list for a role without booting a second tree.
+  # (BOOT-1, `tla/specs/engine_boot`). The engine's own work before
+  # `MainAgent` is the daemon's alone too: the list hands `daemon?` to each
+  # child that has some (the browser bridge's socket, the plugin store's boot
+  # sweep, the MCP servers) and starts the reinstall of the plugins a move
+  # brought in a daemon boot only (BOOT-2). Public (@doc false) so tests read
+  # the real list for a role without booting a second tree.
   @doc false
   @spec supervision_children(Egress.t(), Role.role(), boolean()) :: [Role.child()]
   def supervision_children(%Egress{} = egress, role, daemon?)
@@ -443,7 +447,9 @@ defmodule FermixCore.Application do
     |> Role.children(role)
   end
 
-  # The children every boot starts, through `MainAgent`.
+  # The children every boot starts, through `MainAgent`. The engine's own work
+  # among them is the daemon's alone, and the list says so to each child that
+  # has some: no child reads what kind of boot this is for itself.
   defp every_boot_children(egress, daemon?) do
     [
       # First child (`:rest_for_one`): every process that can run an external
@@ -471,12 +477,11 @@ defmodule FermixCore.Application do
       CapabilityRegistry,
       BuiltinSeeder,
       {CommandCapabilities, capability_registry: CapabilityRegistry},
-      PluginInstaller,
-      # After a move from another system, installs its plugins again for
-      # this computer once the installer's boot sweep is done; `:temporary`,
-      # so it restarts nothing after it, and it ends at once when nothing
-      # waits.
-      PluginReinstall,
+      # Makes the plugin store's directories in every boot. Its boot sweep
+      # deletes the token files a running daemon's signed-in plugins read, so
+      # it sweeps in a daemon and nowhere else.
+      {PluginInstaller, sweep: daemon?},
+      plugin_reinstall(daemon?),
       {PluginCapabilitySeeder, capability_registry: CapabilityRegistry},
       {SkillRegistry, capability_registry: CapabilityRegistry},
       # Outside the MCP tree on purpose (M27 §7.8): a remote server's subtree
@@ -486,7 +491,10 @@ defmodule FermixCore.Application do
       # The login shell's PATH, read the first time an operator stdio server
       # starts, never at boot: most homes have none.
       McpLoginPath,
-      {McpSupervisor, capability_registry: CapabilityRegistry},
+      # Every configured MCP server runs in the home's one engine, so the
+      # supervisor starts them in a daemon and nowhere else. In any other
+      # boot it is there and answers, and starts none (`:serve?`).
+      {McpSupervisor, capability_registry: CapabilityRegistry, serve?: daemon?},
       Repo,
       # Prompt-template reconciliation (M43 §9.3) runs here and nowhere else:
       # it needs the resource registry, so it cannot join `BootstrapRename` and
@@ -557,6 +565,15 @@ defmodule FermixCore.Application do
       {ConversationStore, repo: nil}
     end
   end
+
+  # After a move from another system, installs its plugins again for this
+  # computer once the installer's boot sweep is done; `:temporary`, so it
+  # restarts nothing after it, and it ends at once when nothing waits. It
+  # takes the move's record, downloads and writes the record back between
+  # tries, which two processes on one home must not do at once: only the
+  # home's daemon starts it.
+  defp plugin_reinstall(true), do: [PluginReinstall]
+  defp plugin_reinstall(false), do: []
 
   # The home's daemon's own children, after `MainAgent`; no other boot starts
   # one of them.
@@ -943,13 +960,21 @@ defmodule FermixCore.Application do
     end
   end
 
-  # A real in-process daemon run (`fermix run` / `mix fermix.dev`) — both enable
-  # the daemon control socket before the tree builds — and never `mix test`,
-  # `fermix setup`, or `fermix memory`. Only this boot takes the home's lock
-  # (`start_holding_home_lock/3`), and only this boot starts the children after
-  # `MainAgent` (`supervision_children/3`).
-  defp daemon_boot? do
-    @compiled_env != :test and
+  @doc """
+  Whether this boot is the home's daemon's: a real in-process daemon run
+  (`fermix run`, the app's engine, `mix fermix.dev`), each of which turns the
+  daemon control socket on before any application starts, and never a test
+  build, `fermix setup`, `fermix memory` or a source run that turns no socket
+  on. Only this boot takes the home's lock (`start_holding_home_lock/3`),
+  starts the children after `MainAgent` and does the work before it that is
+  the engine's own (`supervision_children/3`), and starts the channels
+  application's transports and boot sweeps (`FermixChannels.Application`),
+  which asks this same question. `build` is the build's `Mix.env/0`, this
+  one's unless a test names another.
+  """
+  @spec daemon_boot?(atom()) :: boolean()
+  def daemon_boot?(build \\ @compiled_env) when is_atom(build) do
+    build != :test and
       Application.get_env(:fermix_core, :daemon_socket_enabled, false)
   end
 

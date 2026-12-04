@@ -129,7 +129,18 @@ worker of their VM holds, tick, claim work or serve, which only the home's one
 engine may do. So a boot that is not a daemon's, and holds no lock (`fermix
 memory`, a supervised `fermix setup`, `iex -S mix`, `mix run`, `mix test`),
 stops after `MainAgent` (`FermixCore.Application.supervision_children/3`),
-whether or not a daemon serves the home beside it.
+whether or not a daemon serves the home beside it. The engine's own work
+before `MainAgent` is the daemon's alone too, and the list tells each child
+that has some: in any other boot the browser bridge opens no socket, the
+plugin installer makes the store's directories and runs no boot sweep (which
+deletes the token files a running daemon's signed-in plugins read), the
+plugins a move brought are not installed again, and `MCP.Supervisor` is there
+and starts no server. The channels application asks the same question
+(`FermixCore.Application.daemon_boot?/1`, the one definition): a source run
+that is not the daemon's starts no transport, no link to another computer, no
+enrollment window, no accessories watcher and no boot sweep, serves neither
+socket and holds no transport for setup
+(`FermixChannels.Application.boot_plan/4`).
 
 Architecture Invariant: core is the only place where agent runtime state, memory
 state, prompt composition, capability state, and provider calls meet. Channels
