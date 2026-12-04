@@ -142,12 +142,14 @@ defmodule FermixChannels.Mobile.Session do
   its list channel pulled the index, its events from mobile 3.
 
   A block type added after mobile 3 is sent by name: a phone's hello names
-  the types it draws (`caps.phone.draws`), and the session keeps the ones
-  this engine sends by name (`ReplyBlocks.named_types/1`, `choices` and
-  `email_drafts`) for the session's life. Only such a phone is sent them,
-  and a row with drafts reaches it with its text cut to the reply's
-  sentence; its turns say they draw them (`draws_choices`,
-  `draws_email_drafts`). A desktop's session reads none of it.
+  the types it draws (`caps.phone.draws`, of which the engine reads the
+  first 32 names and skips an entry it cannot read, `Protocol.phone_draws/1`),
+  and the session keeps the ones this engine sends by name
+  (`ReplyBlocks.named_types/1`, `choices` and `email_drafts`) for the
+  session's life. Only such a phone at mobile 3 is sent them, and a row with
+  drafts reaches it with its text cut to the reply's sentence; its turns say
+  they draw them (`draws_choices`, `draws_email_drafts`). A desktop's
+  session reads none of it.
 
   ## Push through the relay (mobile 3)
 
@@ -1555,13 +1557,13 @@ defmodule FermixChannels.Mobile.Session do
   defp server_engine_version(state),
     do: Map.get_lazy(state, :engine_version, &BuildInfo.product_version/0)
 
-  # The block types a phone's hello named that this engine sends by name,
-  # kept for the session (the codec checked the list's form). A desktop's
-  # session reads none of it.
+  # The block types a phone's hello named that this engine sends by name, of
+  # the names it reads there (`Protocol.phone_draws/1`), kept for the
+  # session. A desktop's session reads none of it.
   defp put_named_draws(state, %{payload: payload}) do
     case session_kind(state) do
       :phone ->
-        names = get_in(payload, ["caps", "phone", "draws"]) || []
+        names = Protocol.phone_draws(payload)
         Map.put(state, :named_draws, ReplyBlocks.named_types(names))
 
       :desktop ->

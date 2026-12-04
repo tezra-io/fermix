@@ -14,6 +14,8 @@ defmodule FermixChannels.Companion.SkillCardTest do
 
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias FermixChannels.Channels.Companion
   alias FermixChannels.Companion.Approvals
   alias FermixChannels.Companion.Output
@@ -138,6 +140,25 @@ defmodule FermixChannels.Companion.SkillCardTest do
     # Answered, it is offered to nobody again.
     {:ok, _declined} = Proposals.decline(row.token, @now, repo: @repo)
     assert [] = Approvals.pending(store, "main", :mobile)
+  end
+
+  # The cards are read in the phone session's or the Mac connection's own
+  # process at every hello, so one proposal no card can be made of must cost
+  # only its own card.
+  test "a proposal no card can be made of is left out and logged, and the rest still come" do
+    blank = insert!(%{summary: ""})
+    stamp!(blank, "companion", "main")
+    row = insert!(%{})
+    stamp!(row, "mobile", "main")
+    approval_id = Output.approval_id(:skill, row.token)
+
+    log =
+      capture_log(fn ->
+        assert {:ok, [%{"approval_id" => ^approval_id, "kind" => "skill"}]} =
+                 Approvals.waiting_cards("main", repo: @repo, now: @now)
+      end)
+
+    assert log =~ blank.token
   end
 
   test "a proposal the sweep expires ends its card on the Mac and the phones" do

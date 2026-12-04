@@ -46,10 +46,12 @@ defmodule FermixCore.Tools.OfferReplies do
     "Offer two or three short answers to the question your reply ends with. The owner's " <>
       "phone shows them under the reply, and a tap sends that answer as their message. Use " <>
       "it only when the reply ends by asking the owner to choose among two or three short " <>
-      "answers, never for an open question or one with more answers. Call it before you " <>
-      "write the reply: your reply is your last response, the one with no tool calls, and " <>
-      "text written beside a tool call is replaced. The reply still names every answer in " <>
-      "words; never tell the owner to tap, and never mention buttons or chips."
+      "answers, never for an open question or one with more answers, and never for a " <>
+      "question an approval card asks. Each answer is plain words, with no emoji, symbol " <>
+      "or formatting. Call it before you write the reply: your reply is your last " <>
+      "response, the one with no tool calls, and text written beside a tool call is " <>
+      "replaced. The reply still names every answer in words; never tell the owner to tap, " <>
+      "and never mention buttons or chips."
   end
 
   @impl true
@@ -92,6 +94,7 @@ defmodule FermixCore.Tools.OfferReplies do
       %{tag: "edge_space", description: "an answer starts or ends with a space"},
       %{tag: "command", description: "an answer starts with /"},
       %{tag: "link", description: "an answer holds a link"},
+      %{tag: "card_answer", description: "an answer is an approval card's answer"},
       %{tag: "same", description: "two answers are the same"}
     ]
   end
@@ -186,8 +189,9 @@ defmodule FermixCore.Tools.OfferReplies do
       "#{inspect(chip)} is longer than #{ReplyBlocks.max_choice_chars()} characters: shorten it."
 
   defp refusal({:character, chip}) do
-    "#{inspect(chip)} holds a character an answer cannot: write it as plain words on one " <>
-      "line, with ordinary spaces and none of * _ ` ~ [ ] < > | #."
+    "#{inspect(chip)} holds a character an answer cannot: write it as plain words, so drop " <>
+      "the emoji, symbol or formatting, on one line with ordinary spaces and none of " <>
+      "* _ ` ~ [ ] < > | #."
   end
 
   defp refusal({:edge_space, chip}), do: "#{inspect(chip)} starts or ends with a space."
@@ -197,6 +201,11 @@ defmodule FermixCore.Tools.OfferReplies do
 
   defp refusal({:link, chip}),
     do: "#{inspect(chip)} holds a link: an answer is plain words, never a link."
+
+  defp refusal({:card_answer, chip}) do
+    "#{inspect(chip)} is an answer on an approval card: an offered answer never reads as " <>
+      "one, and a question an approval card asks gets no offered answers."
+  end
 
   defp refusal({:same, chip}),
     do: "#{inspect(chip)} is the same as another answer: make each answer different."

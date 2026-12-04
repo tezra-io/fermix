@@ -1203,8 +1203,11 @@ first word is `name` and the rest is `args`. `/confirm TOKEN` is
   expired the proposal, and `expired` too after an answer the daemon did not
   take (curation switched off, a proposal answered already or moved to
   another chat), which the daemon's reply explains; such a card comes again
-  with the next `server_hello` while its proposal still waits there. Its
-  routes are `/skills approve TOKEN` and `/skills deny TOKEN`.
+  with the next `server_hello` while its proposal still waits there. An
+  approval the daemon took and could not carry out (an archive refused
+  because a job uses the skill, or one that failed) ends `expired` as well,
+  never `approved`, and the reply says why. Its routes are
+  `/skills approve TOKEN` and `/skills deny TOKEN`.
 - Every other card lives in the daemon's memory, as its token does: a restart
   forgets it without resolving it, so a client also drops a card when its own
   `ttl_s` runs out. The daemon keeps at most 64 of these; past that a card

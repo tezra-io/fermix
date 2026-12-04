@@ -162,12 +162,18 @@ defmodule FermixChannels.Mobile.SessionBlocksTest do
       assert [%{"content" => @sentence, "blocks" => [@drafts]}] = page["messages"]
     end
 
-    test "a phone that named neither, or other names alone, is sent the whole text and neither",
+    test "a phone that named neither, other names, or both at protocol 2 is sent the whole text",
          ctx do
-      for caps <- [nil, %{"phone" => %{}}, %{"phone" => %{"draws" => ["places", "maps"]}}] do
-        {driver, client} = ready_phone!(ctx, 3, caps)
+      for {version, caps} <- [
+            {3, nil},
+            {3, %{"phone" => %{}}},
+            {3, %{"phone" => %{"draws" => ["places", "maps"]}}},
+            {2, @draws_both}
+          ] do
+        {driver, client} = ready_phone!(ctx, version, caps)
         [done, row, page] = deliver_named!(driver, client)
 
+        assert done["v"] == version
         assert done["text"] == @stored, inspect(caps)
         refute Map.has_key?(done, "blocks")
         assert row["text"] == @stored
@@ -177,15 +183,25 @@ defmodule FermixChannels.Mobile.SessionBlocksTest do
       end
     end
 
-    test "its turns say they draw each type it named, and a name its version rules is ignored",
+    # A named type is drawn from protocol 3 on; of a `draws` the engine does
+    # not expect, the first 32 entries are read and one that is not a name
+    # skipped, and the phone keeps its chat.
+    test "its turns say they draw each type it named at protocol 3, of the first 32 names it reads",
          ctx do
+      filler = for n <- 1..31, do: "type_#{n}"
+
       for {version, caps, drawn} <- [
             {3, @draws_both, [:draws_events, :draws_choices, :draws_email_drafts]},
-            {2, %{"phone" => %{"draws" => ["events", "trips", "maps", "choices"]}},
-             [:draws_choices]},
+            {2, %{"phone" => %{"draws" => ["events", "trips", "maps", "choices"]}}, []},
             {3, %{"phone" => %{"draws" => ["email_drafts"], "later" => true}},
              [:draws_events, :draws_email_drafts]},
-            {3, nil, [:draws_events]}
+            {3, nil, [:draws_events]},
+            {3, %{"phone" => %{"draws" => filler ++ ["email_drafts", "choices"] ++ filler}},
+             [:draws_events, :draws_email_drafts]},
+            {3, %{"phone" => %{"draws" => ["email-drafts", "choices"]}},
+             [:draws_events, :draws_choices]},
+            {3, %{"phone" => %{"draws" => [7, %{"a" => 1}, "email_drafts"]}},
+             [:draws_events, :draws_email_drafts]}
           ] do
         {driver, client} = ready_phone!(ctx, version, caps)
         id = "named-#{System.unique_integer([:positive])}"
@@ -209,9 +225,9 @@ defmodule FermixChannels.Mobile.SessionBlocksTest do
       end
     end
 
-    test "a caps.phone that is not an object, or draws that is not a list of names, refuses",
+    test "a caps.phone that is not an object, or draws that is not a list, refuses",
          ctx do
-      for phone <- ["draws", ["choices"], %{"draws" => "choices"}, %{"draws" => ["Choices"]}] do
+      for phone <- ["draws", ["choices"], %{"draws" => "choices"}, %{"draws" => %{}}] do
         {driver, client} = start_phone!(ctx)
         _client = say_hello(driver, client, 3, %{"phone" => phone})
 

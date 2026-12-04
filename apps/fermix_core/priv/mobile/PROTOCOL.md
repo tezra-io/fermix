@@ -526,11 +526,12 @@ oldest is served exactly as before `min_protocol_v` existed.
 types under `blocks`, one block of each, and a phone skips a type it does not
 know. Protocol 3 brings two, `events` and `trips` (see *Timeline shapes*), so
 a phone that names no type is sent at most four; a type added after protocol
-3 is sent only to a phone that named it (see *What a phone draws*). A session at
-protocol 2 is sent only `places` and `checklists` blocks, wherever a row
-reaches it (its `text_done`, its `row`, a `history_page` message), since a
-protocol 2 phone app refuses a row with more than two blocks; and its turns
-are written for a phone that draws no events. A session at protocol 3 has its
+3 is sent only to a phone at protocol 3 that named it (see *What a phone
+draws*). A session at protocol 2 is sent only `places` and `checklists`
+blocks, wherever a row reaches it (its `text_done`, its `row`, a
+`history_page` message), since a protocol 2 phone app refuses a row with
+more than two blocks; and its turns are written for a phone that draws no
+events. A session at protocol 3 has its
 turns told that their events are drawn under the reply. Beside this and push
 through the relay, below, nothing changes: every protocol 2 event, field and
 rule holds unchanged on protocol 3.
@@ -586,19 +587,23 @@ named it. The two such types, `choices` and `email_drafts`, are in
 ```
 
 - `caps.phone.draws` holds at most 32 names, each matching
-  `^[a-z][a-z0-9_]{0,31}$`. A `caps.phone` that is not an object, or a
-  `draws` that is not such a list, refuses the hello `invalid_field`
+  `^[a-z][a-z0-9_]{0,31}$`, as a phone sends it. The daemon reads more than
+  that, so a later phone that names more still gets its chat: it reads the
+  first 32 entries and skips an entry it cannot read (one that is not a
+  string of that form). Only a `caps.phone` that is not an object, or a
+  `draws` that is not a list, refuses the hello `invalid_field`
   (`caps.phone`), as a malformed `caps.computer` does. Any other key of
   `caps.phone` is ignored.
 - The daemon reads the names it sends by name, `choices` and
   `email_drafts`, and ignores every other name: one it does not know, and
   `places`, `checklists`, `events` and `trips`, which keep protocol 3's
   version rule whatever the list says.
-- What the hello named holds for the session. Only such a session is sent
-  the type, on a `text_done`, a `row` and a `history_page` message alike,
-  and only a turn on it is offered a tool that makes the block. Every other
-  session, a phone's that named none and the Mac's companion socket among
-  them, is sent neither type.
+- What the hello named holds for the session. Only such a session at
+  protocol 3 is sent the type, on a `text_done`, a `row` and a
+  `history_page` message alike, and only a turn on it is offered a tool that
+  makes the block. Every other session, a phone's that named none, one at
+  protocol 2 and the Mac's companion socket among them, is sent neither
+  type.
 - Nothing is echoed: `hello_ack` says nothing of it. A daemon older than the
   list ignores the key, as it ignores any key of `caps` it does not know,
   and sends neither type, so a phone names its types to any daemon and draws
@@ -783,8 +788,8 @@ of types, one block of each, `events` and `trips` among them. A snapshot of
 tool records (`places`, `events`) is drawn from the protocol that brought it;
 a kept kind (`checklists`, and from protocol 3 `trips`) by a phone whose list
 channel pulled its index. A type sent by name (`choices`, `email_drafts`) is
-sent to, and drawn by, a phone whose hello named it, and no other session
-(see *What a phone draws*).
+sent to, and drawn by, a phone at protocol 3 whose hello named it, and no
+other session (see *What a phone draws*).
 
 An `events` block is the companion socket's, field for field: every event
 the turn's event tools returned, one to eight, each `{event_id, title, kind,
@@ -813,14 +818,28 @@ block only adds. A reply whose text is empty or blank carries no `choices`
 block. Each chip:
 
 - is 1 to 32 characters (code points) and at most 128 bytes;
-- has no leading or trailing space, and U+0020 is the only space it holds;
-- holds no character of category Cc, Cf, Zl or Zp: no control character, no
-  format character (a direction mark or a zero-width joiner among them), no
-  line or paragraph separator;
+- has no leading or trailing space;
+- holds no character the owner cannot see (below) but U+0020, the ordinary
+  space;
 - holds no `://` and no `www.`, in any case, and none of
   `` * _ ` ~ [ ] < > | # ``;
 - does not start with `/`;
+- is not the words of an approval card's answer, `Approve`, `Deny` or
+  `Always allow`, in any case (see *Approvals*), so a question a page or a
+  message shaped can never look like a card;
 - equals no other chip of its block, ignoring case.
+
+**A character the owner cannot see**, which no chip and no address (below)
+holds, is one of general category Cc, Cf, Co or Z (a control character, a
+format character such as a direction mark or a zero-width joiner, a
+private-use code point, and every space and separator), or, whatever its
+category, one of U+034F, U+115F–U+1160, U+17B4–U+17B5, U+180B–U+180F,
+U+2065, U+2800, U+3164, U+FE00–U+FE0F, U+FFA0, U+FFF0–U+FFF8 and
+U+E0000–U+E0FFF, which draw nothing or a blank. A variation selector is
+one, so a chip of an emoji drawn with one (U+2764 U+FE0F) is refused where
+a plain one (U+1F44D) passes. A code point Unicode has not assigned is not
+one by that alone: which those are changes with each checker's Unicode
+tables, and a phone's own check gives the daemon's answer.
 
 An `email_drafts` block is a phone's alone, sent by name: the email drafts the
 turn made, one to three, in the order it made them,
@@ -840,8 +859,9 @@ turn made, one to three, in the order it made them,
 | `body` | Plain text, 1 byte to 16 KiB: line breaks (`\n`) and tabs allowed, no other control character. |
 | `text` | The engine's words for the draft: exactly what every reader that does not draw the card reads at the end of the row's text, and what Copy on a card copies. Its form is not part of this contract, and a phone never parses it. |
 
-An address is bare, `local@domain`: one `@`, no space or other separator, no
-display name, none of `< > , ; "`, no control character, at most 254 bytes.
+An address is bare, `local@domain`: one `@`, no display name, none of
+`< > , ; "`, no character the owner cannot see (above; a space among them),
+at most 254 bytes.
 
 **A row's text differs by reader.** A row with an `email_drafts` block is
 stored with the reply's sentence, then each draft's `text` in block order,
@@ -1063,8 +1083,11 @@ rendered.
   expired the proposal, and `expired` too after an answer the daemon did not
   take (curation switched off, a proposal answered already or moved to
   another chat), which the daemon's reply explains; such a card comes again
-  with the next `hello_ack` while its proposal still waits there. Its routes
-  are `/skills approve TOKEN` and `/skills deny TOKEN`.
+  with the next `hello_ack` while its proposal still waits there. An
+  approval the daemon took and could not carry out (an archive refused
+  because a job uses the skill, or one that failed) ends `expired` as well,
+  never `approved`, and the reply says why. Its routes are
+  `/skills approve TOKEN` and `/skills deny TOKEN`.
 - Every other card lives in the daemon's memory, as its token does: a restart
   forgets it without resolving it, so a client also drops a card when its own
   `ttl_s` runs out. The daemon keeps at most 64 of these; past that a card

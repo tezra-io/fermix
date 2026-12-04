@@ -54,7 +54,8 @@ defmodule FermixChannels.Mobile.Protocol do
   # Where a computer stands against its server (M97 §3.4, `Computers.Versions`).
   @computer_standings ~w(current behind ahead settings_only)
   # The block types a phone names in its hello as the ones it draws
-  # (`caps.phone.draws`): at most this many, each a name as a block's type is.
+  # (`caps.phone.draws`): the engine reads this many entries, each a name as
+  # a block's type is, and skips the rest (`phone_draws/1`).
   @max_phone_draws 32
   @phone_draw_name ~r/\A[a-z][a-z0-9_]{0,31}\z/
   # The services a push list may name, each once: `fcm`, Google's through
@@ -252,6 +253,27 @@ defmodule FermixChannels.Mobile.Protocol do
       {:ok, Map.put(envelope, :bytes, bytes)}
     end
   end
+
+  @doc """
+  The block type names a phone's `hello` payload, decoded by
+  `decode_client_frame/2`, says it draws (`caps.phone.draws`), as the engine
+  reads them: its first #{@max_phone_draws} entries, each skipped that is not
+  a string of a block type's form (`^[a-z][a-z0-9_]{0,31}$`), in order. A
+  hello that names none reads as `[]`. Which of them this engine sends by
+  name is `FermixCore.ReplyBlocks.named_types/1`.
+  """
+  @spec phone_draws(map()) :: [String.t()]
+  def phone_draws(hello) when is_map(hello) do
+    case get_in(hello, ["caps", "phone", "draws"]) do
+      nil ->
+        []
+
+      names when is_list(names) ->
+        names |> Enum.take(@max_phone_draws) |> Enum.filter(&draw_name?/1)
+    end
+  end
+
+  defp draw_name?(name), do: is_binary(name) and Regex.match?(@phone_draw_name, name)
 
   # -- the initiator's side (M75 `Mobile.Rail`): the same rules, from the
   # other end of the wire.
@@ -777,19 +799,13 @@ defmodule FermixChannels.Mobile.Protocol do
 
   defp computer_hello_caps(_computer), do: {:error, {:invalid_field, "caps.computer"}}
 
-  # An object whose `draws`, when present, is at most 32 names, each a block
-  # type's form; which of them the engine reads is `ReplyBlocks.named_types/1`.
-  # Any other key is ignored.
+  # An object whose `draws`, when present, is a list. What the engine reads of
+  # it is `phone_draws/1`, so a later phone that names more, or a name of a
+  # form this engine does not expect, keeps its chat. Any other key is ignored.
   defp phone_hello_caps(%{} = phone) do
-    case Map.get(phone, "draws", []) do
-      names when is_list(names) and length(names) <= @max_phone_draws ->
-        if Enum.all?(names, &(is_binary(&1) and Regex.match?(@phone_draw_name, &1))),
-          do: :ok,
-          else: {:error, {:invalid_field, "caps.phone"}}
-
-      _other ->
-        {:error, {:invalid_field, "caps.phone"}}
-    end
+    if is_list(Map.get(phone, "draws", [])),
+      do: :ok,
+      else: {:error, {:invalid_field, "caps.phone"}}
   end
 
   defp phone_hello_caps(_phone), do: {:error, {:invalid_field, "caps.phone"}}

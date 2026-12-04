@@ -75,6 +75,8 @@ defmodule FermixCore.ReplyBlocks do
   set is held to: the codec checks every `choices` block by it
   (`FermixCore.Companion.Protocol`), the tool refuses a call by it, and the
   holder keeps no set it refuses, so the three can never disagree.
+  `unseen?/1` is the one rule for a character the owner cannot see, which a
+  chip and an email draft's address are held to alike.
 
   ## Which blocks a session is sent, and which it draws
 
@@ -83,9 +85,9 @@ defmodule FermixCore.ReplyBlocks do
   session's wire that brought it; a kept kind (`checklists`, the owner's
   lists, and `trips`, which came with companion 8 and mobile 3) is drawn by a
   session that pulled its index. A type added after mobile 3 (`choices`,
-  `email_drafts`) is sent by name: drawn and sent only to a session whose
-  hello named it (a phone's `caps.phone.draws`, read by `named_types/1`),
-  never on the companion wire. A session is sent the
+  `email_drafts`) is sent by name: drawn and sent only to a session at mobile
+  3 or later whose hello named it (a phone's `caps.phone.draws`, read by
+  `named_types/1`), never on the companion wire. A session is sent the
   types it would draw with every kept kind pulled (`sent_types/3`), since a
   kept kind's block names ids a client pulls to draw, so a session is never
   told a type is drawn that it is not sent. `for_session/5` is the filter
@@ -123,21 +125,24 @@ defmodule FermixCore.ReplyBlocks do
 
   require Logger
 
+  alias FermixCore.Capabilities.AccessGate
+
   @types ["places", "checklists", "events", "trips", "choices", "email_drafts"]
   # The version of each wire that brought a block type (M72 and M85 rode
   # every version as additive keys; events and trips came with companion 8
   # and mobile 3, the versions in which a row may carry more than two block
-  # types), or `:named` for a type sent by name, only to a session whose
-  # hello named it, and `:never` on a wire whose hello names none.
+  # types), or `{:named, since}` for a type sent by name, only to a session
+  # at `since` or later whose hello named it (a mobile 2 app refuses a row
+  # with more than two blocks), and `:never` on a wire whose hello names none.
   @type_versions %{
     "places" => %{companion: 1, mobile: 1},
     "checklists" => %{companion: 1, mobile: 1},
     "events" => %{companion: 8, mobile: 3},
     "trips" => %{companion: 8, mobile: 3},
-    "choices" => %{companion: :never, mobile: :named},
-    "email_drafts" => %{companion: :never, mobile: :named}
+    "choices" => %{companion: :never, mobile: {:named, 3}},
+    "email_drafts" => %{companion: :never, mobile: {:named, 3}}
   }
-  @named_types Enum.filter(@types, &(@type_versions[&1].mobile == :named))
+  @named_types Enum.filter(@types, &match?({:named, _since}, @type_versions[&1].mobile))
   # The kept kinds, by the block that names them: drawn once their index is pulled.
   @kept_kinds %{"checklists" => :lists, "trips" => :trips}
   @wires [:companion, :mobile]
@@ -147,14 +152,26 @@ defmodule FermixCore.ReplyBlocks do
   @max_checklists 8
   @max_events 8
   @max_trips 4
+  # A character the owner cannot see (`unseen?/1`): a control, format,
+  # private-use or separator character, and by name the ones of other
+  # categories that draw nothing or a blank (a combining grapheme joiner,
+  # Hangul fillers, Khmer inherent vowels, Mongolian selectors, the blank
+  # Braille pattern, variation selectors, and the reserved invisible ones).
+  # Never unassigned code points as such: which those are differs between
+  # Unicode tables, and a phone's own check must answer as this one does.
+  # Both wires' schemas name the same class (`choicesBlock`, `emailAddress`).
+  @unseen_named ~S"\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2065}\x{2800}" <>
+                  ~S"\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}"
+  @unseen Regex.compile!(~S"[\p{Cc}\p{Cf}\p{Co}\p{Z}" <> @unseen_named <> "]", "u")
   # A reply's chips: plain words a tap sends as they are. A chip is refused
-  # for a control, format or separator character (U+0020 aside, never at
-  # either end) or a mark Markdown reads, for a link, and as a command.
+  # for a character the owner cannot see (U+0020 aside, never at either end)
+  # or a mark Markdown reads, for a link, as a command, and for the words of
+  # an approval card's answer, so no question can look like a card.
   @min_choices 2
   @max_choices 3
   @max_choice_chars 32
   @max_choice_bytes 128
-  @choice_refused ~r/(?! )[\p{Cc}\p{Cf}\p{Z}*_`~\[\]<>|#]/u
+  @choice_marks ~r/[*_`~\[\]<>|#]/
   @choice_links ["://", "www."]
   @max_drafts 3
   # A row's sentence and its drafts' words are joined by a blank line.
@@ -214,12 +231,20 @@ defmodule FermixCore.ReplyBlocks do
   The rule a chip set breaks (`check_choices/1`): not two or three answers,
   an answer that is not UTF-8 text, an empty one, one past 32 characters or
   128 bytes, one with a character a chip never holds, a space at either end,
-  a command, a link, or one equal to an earlier answer ignoring case.
+  a command, a link, an approval card's answer, or one equal to an earlier
+  answer ignoring case.
   """
   @type choices_refusal ::
           :count
           | :not_text
-          | {:empty | :too_long | :character | :edge_space | :command | :link | :same, String.t()}
+          | {:empty
+             | :too_long
+             | :character
+             | :edge_space
+             | :command
+             | :link
+             | :card_answer
+             | :same, String.t()}
 
   @typedoc "A session's wire: the Mac's companion socket, or a phone's mobile session."
   @type wire :: :companion | :mobile
@@ -267,11 +292,13 @@ defmodule FermixCore.ReplyBlocks do
   Whether `choices` is a `choices` block's chips (`priv/mobile/PROTOCOL.md`):
   `:ok`, or the first rule a chip breaks, in order (`t:choices_refusal/0`).
   Two or three answers, each 1 to #{@max_choice_chars} characters and at most
-  #{@max_choice_bytes} bytes of UTF-8, U+0020 its only space and never at
-  either end, no control, format, line or paragraph separator character and
-  none of the marks Markdown reads, not starting with `/`, no `://` or `www.`
-  in any case, and no two equal ignoring case. The one rule: the codec, the
-  tool and the holder all ask it (moduledoc). Any term is answered.
+  #{@max_choice_bytes} bytes of UTF-8, with no character the owner cannot see
+  (`unseen?/1`) but U+0020, never at either end, none of the marks Markdown
+  reads, not starting with `/`, no `://` or `www.` in any case, never the
+  words of an approval card's answer in any case
+  (`FermixCore.Capabilities.AccessGate.always_actions/0`), and no two equal
+  ignoring case. The one rule: the codec, the tool and the holder all ask it
+  (moduledoc). Any term is answered.
   """
   @spec check_choices(term()) :: :ok | {:error, choices_refusal()}
   def check_choices(choices)
@@ -283,26 +310,65 @@ defmodule FermixCore.ReplyBlocks do
 
   defp first_refused_chip(choices), do: Enum.find_value(choices, :ok, &chip_refusal/1)
 
-  # The first rule one chip breaks, or nil.
+  # The first rule one chip breaks, or nil: its text, then its words.
   defp chip_refusal(chip) when is_binary(chip) do
     cond do
       not String.valid?(chip) -> {:error, :not_text}
       chip == "" -> {:error, {:empty, chip}}
       chip_too_long?(chip) -> {:error, {:too_long, chip}}
-      Regex.match?(@choice_refused, chip) -> {:error, {:character, chip}}
+      refused_character?(chip) -> {:error, {:character, chip}}
       edge_space?(chip) -> {:error, {:edge_space, chip}}
-      String.starts_with?(chip, "/") -> {:error, {:command, chip}}
-      String.contains?(String.downcase(chip), @choice_links) -> {:error, {:link, chip}}
-      true -> nil
+      true -> words_refusal(chip)
     end
   end
 
   defp chip_refusal(_chip), do: {:error, :not_text}
 
+  # A command, a link, or an approval card's answer, or nil.
+  defp words_refusal(chip) do
+    cond do
+      String.starts_with?(chip, "/") -> {:error, {:command, chip}}
+      String.contains?(String.downcase(chip), @choice_links) -> {:error, {:link, chip}}
+      card_answer?(chip) -> {:error, {:card_answer, chip}}
+      true -> nil
+    end
+  end
+
   defp chip_too_long?(chip),
     do: byte_size(chip) > @max_choice_bytes or length(String.codepoints(chip)) > @max_choice_chars
 
+  # One the owner cannot see, the ordinary space inside a chip aside, or a
+  # mark Markdown reads.
+  defp refused_character?(chip),
+    do: unseen?(String.replace(chip, " ", "")) or Regex.match?(@choice_marks, chip)
+
   defp edge_space?(chip), do: String.starts_with?(chip, " ") or String.ends_with?(chip, " ")
+
+  # The words on an approval card's buttons, which a tapped chip, the
+  # owner's own message, must never read as.
+  defp card_answer?(chip) do
+    folded = String.downcase(chip)
+    AccessGate.always_actions() |> Map.values() |> Enum.any?(&(String.downcase(&1) == folded))
+  end
+
+  @doc """
+  Whether `text` holds a character the owner cannot see: one of general
+  category Cc, Cf, Co or Z (control, format, private-use, and every space
+  and separator, U+0020 among them), or, whatever its category, U+034F,
+  U+115F–U+1160, U+17B4–U+17B5, U+180B–U+180F, U+2065, U+2800, U+3164,
+  U+FE00–U+FE0F, U+FFA0, U+FFF0–U+FFF8 or U+E0000–U+E0FFF. A code point
+  Unicode has not assigned is not one by that alone, since which those are
+  changes with each checker's Unicode tables. The one rule a chip
+  (`check_choices/1`, U+0020 inside it aside) and an email draft's address
+  (`FermixCore.Companion.Protocol`) are held to, which both wires' schemas
+  state too. `text` is UTF-8: anything else raises `ArgumentError`.
+  """
+  @spec unseen?(String.t()) :: boolean()
+  def unseen?(text) when is_binary(text) do
+    if String.valid?(text),
+      do: Regex.match?(@unseen, text),
+      else: raise(ArgumentError, "not UTF-8 text: #{inspect(text)}")
+  end
 
   # The first chip equal to an earlier one ignoring case, or `:ok`.
   defp distinct_chips(choices) do
@@ -338,7 +404,7 @@ defmodule FermixCore.ReplyBlocks do
   `named` the types sent by name its hello named (`named_types/1`; always
   `[]` on the companion wire): each snapshot type its version carries, each
   kept kind it pulled whose type its version carries, and on the phone's
-  wire each type it named (moduledoc). The one answer to what the model is
+  wire from mobile 3 each type it named (moduledoc). The one answer to what the model is
   told is drawn and, through `sent_types/3`, to what the session is sent.
   Raises `ArgumentError` on a name in `named` that is not sent by name.
   """
@@ -353,7 +419,9 @@ defmodule FermixCore.ReplyBlocks do
   end
 
   defp drawn?(:never, _type, _version, _session), do: false
-  defp drawn?(:named, type, _version, {_pulled, named}), do: type in named
+
+  defp drawn?({:named, since}, type, version, {_pulled, named}),
+    do: version >= since and type in named
 
   defp drawn?(since, type, version, {pulled, _named}) when is_integer(since),
     do: version >= since and pulled_kind?(type, pulled)

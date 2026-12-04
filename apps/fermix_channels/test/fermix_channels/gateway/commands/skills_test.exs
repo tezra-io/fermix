@@ -765,6 +765,37 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
                Repo.get_skill_curation_proposal(waiting.token, server: ctx.repo)
     end
 
+    # An approval the engine took and then could not carry out leaves the
+    # proposal failed: its card ends as an answer the engine did not take,
+    # which the reply explains, never as approved.
+    test "an approval that fails ends its card as expired, never as approved", ctx do
+      in_use = archive_proposal!(ctx, "weekly_review")
+
+      {:ok, _} =
+        Proposals.stamp_origin(in_use.token, "companion", "main", @stamped, repo: ctx.repo)
+
+      bound_job!(ctx, "weekly", "weekly_review", %{})
+
+      gone = archive_proposal!(ctx, "gone_skill")
+      {:ok, _} = Proposals.stamp_origin(gone.token, "mobile", "main", @stamped, repo: ctx.repo)
+      FermixTestSupport.SafeRm.rm_rf!(Path.join(ctx.skills_root, "gone_skill"))
+
+      for {row, said} <- [
+            {in_use, "Not archived: weekly_review is the skill of the scheduled job"},
+            {gone, "Approve failed: not_found"}
+          ] do
+        assert :ok =
+                 dispatch("/skills approve #{row.token}", ctx, channel: "mobile", chat_id: "main")
+
+        assert_receive {:skills_reply, reply}
+        assert reply =~ said
+        assert_card_ended(row.token, "expired")
+
+        assert {:ok, %{status: "failed"}} =
+                 Repo.get_skill_curation_proposal(row.token, server: ctx.repo)
+      end
+    end
+
     test "an answer typed in a chat tells the app nothing", ctx do
       row = insert_proposal!(ctx, %{})
       {:ok, _} = Proposals.stamp_origin(row.token, "telegram", "chat-1", @stamped, repo: ctx.repo)

@@ -29,6 +29,7 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   @client_fixtures Path.join(@priv_dir, "fixtures/client_events.jsonl")
   @server_fixtures Path.join(@priv_dir, "fixtures/server_events.jsonl")
   @mobile_schema_path Application.app_dir(:fermix_core, "priv/mobile/protocol.schema.json")
+  @mobile_protocol_path Application.app_dir(:fermix_core, "priv/mobile/PROTOCOL.md")
   @inert_keywords ~w($schema $id $defs title description)
   # The fields the phone's wire requires of a shared event beyond this wire's.
   # None since version 3, when this wire's `row` came to require `media_refs`.
@@ -1137,6 +1138,70 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   defp block_errors(block, schema),
     do: WireSchema.errors(block, WireSchema.ref("replyBlock"), schema)
 
+  # One rule for a character the owner cannot see (`ReplyBlocks.unseen?/1`):
+  # each character below, inside a chip and inside an address's local part
+  # and its domain, is refused or taken alike by the codec and by both
+  # wires' schemas, as the rule says of it.
+  test "a character the owner cannot see is one rule in the codec and both schemas", %{
+    schema: schema
+  } do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+
+    for {char, unseen?} <- unseen_table() do
+      assert ReplyBlocks.unseen?(char) == unseen?, inspect(char)
+      chips = %{"type" => "choices", "choices" => ["Not now", "Yes" <> char <> "x"]}
+
+      drafts =
+        for address <- ["an" <> char <> "na@example.com", "anna@exa" <> char <> "mple.com"],
+            do: %{"type" => "email_drafts", "drafts" => [%{golden_draft() | "to" => [address]}]}
+
+      for block <- [chips | drafts] do
+        assert codec_takes?(block) == not unseen?, "codec on #{inspect(block)}"
+
+        for root <- [schema, mobile],
+            do: assert(block_errors(block, root) == [] == not unseen?, inspect(block))
+      end
+    end
+
+    # The phone's PROTOCOL.md states the rule once, for chips and addresses,
+    # and the schemas say what their pattern cannot: a card's answers.
+    phone_protocol = @mobile_protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+    named = "U+3164, U+FE00–U+FE0F, U+FFA0, U+FFF0–U+FFF8 and U+E0000–U+E0FFF"
+    assert length(String.split(phone_protocol, named)) == 2
+
+    for root <- [schema, mobile] do
+      choices = root["$defs"]["choicesBlock"]["description"]
+      assert choices =~ String.replace(named, "\u{2013}", "-")
+      assert choices =~ "Approve, Deny or Always allow"
+
+      assert root["$defs"]["emailAddress"]["description"] =~
+               String.replace(named, "\u{2013}", "-")
+    end
+  end
+
+  defp codec_takes?(block) do
+    done = %{"turn_id" => "t-1", "server_seq" => 7, "text" => "", "blocks" => [block]}
+    Protocol.validate_server_payload("text_done", done) == :ok
+  end
+
+  # Each character and whether the owner cannot see it: every category the
+  # rule names and every named range at both ends, then visible ones beside
+  # them, a joining mark, and code points Unicode has not assigned.
+  defp unseen_table do
+    unseen =
+      ~w(0009 0085 00A0 00AD 034F 115F 1160 17B4 17B5 180B 180E 180F 200B 202E 2028 2065
+         2800 3000 3164 E000 F8FF FE00 FE0F FEFF FFA0 FFF0 FFF8 E0000 E0041 E0080 E0100
+         E01EF E0FFF F0000 10FFFD)
+
+    seen =
+      ~w(00ED 0301 034E 0378 0947 115E 1161 17B3 17B6 180A 2764 2801 306F 3165 FFA1 FFEF
+         E1000 1F44D)
+
+    Enum.map(unseen, &{code_point(&1), true}) ++ Enum.map(seen, &{code_point(&1), false})
+  end
+
+  defp code_point(hex), do: <<String.to_integer(hex, 16)::utf8>>
+
   defp golden_draft do
     %{
       "draft_id" => "dr_0a1b2c3d4e",
@@ -1169,6 +1234,20 @@ defmodule FermixCore.Companion.ProtocolContractTest do
               Map.drop(draft, ~w(cc bcc)),
               put_in(draft, ["from"], %{"plugin" => "agentmail", "name" => "AgentMail"}),
               %{draft | "to" => twenty, "cc" => twenty, "bcc" => [long_address]}
+            ]
+        }
+      ],
+      [
+        %{
+          drafts
+          | "drafts" => [
+              %{
+                draft
+                | "to" => [
+                    "jos\u{00E9}@m\u{00FC}ller.example",
+                    "\u{7528}\u{6237}@\u{4F8B}\u{5B50}.\u{4E2D}\u{56FD}"
+                  ]
+              }
             ]
         }
       ],
@@ -1218,8 +1297,19 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     marks = for mark <- ~w(* _ ` ~ [ ] < > | #), do: ["Yes", "No #{mark} thanks"]
 
-    Enum.map(plain ++ marks, &%{value: &1, schema?: true}) ++
-      [%{value: ["Yes", "yes"], schema?: false}, %{value: ["Not now", "NOT NOW"], schema?: false}]
+    unseen = [
+      ["Book it" <> String.duplicate("\u{E0100}", 25), "Not now"],
+      ["Love it \u{2764}\u{FE0F}", "Not now"]
+    ]
+
+    # An approval card's answer, which the schema's description names.
+    card_answers =
+      for answer <- ["Approve", "deny", "Always Allow"],
+          do: %{value: ["Not now", answer], schema?: false}
+
+    Enum.map(plain ++ marks ++ unseen, &%{value: &1, schema?: true}) ++
+      [%{value: ["Yes", "yes"], schema?: false}, %{value: ["Not now", "NOT NOW"], schema?: false}] ++
+      card_answers
   end
 
   defp refused_drafts do

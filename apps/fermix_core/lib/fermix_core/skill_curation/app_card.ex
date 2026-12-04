@@ -105,8 +105,10 @@ defmodule FermixCore.SkillCuration.AppCard do
 
   @doc """
   Every pending proposal bound to the Fermix app, oldest first, each with the
-  app's chat it waits in (`profile`). Never raises: a store that is not
-  running or does not answer is `{:error, reason}`. `opts`: `:repo`.
+  app's chat it waits in (`profile`). A proposal no card can be made of
+  (`spec/2`: an empty summary or token) is left out and logged by its token,
+  so it costs only its own card. Never raises: a store that is not running
+  or does not answer is `{:error, reason}`. `opts`: `:repo`.
   """
   @spec waiting(keyword()) :: {:ok, [waiting()]} | {:error, term()}
   def waiting(opts \\ []) when is_list(opts) do
@@ -124,12 +126,28 @@ defmodule FermixCore.SkillCuration.AppCard do
   defp in_app(%{origin_channel: channel, origin_chat_id: chat_id} = row)
        when is_binary(channel) and is_binary(chat_id) and chat_id != "" do
     case OwnerInbox.answered_in_app(channel, chat_id) do
-      {:ok, app} -> [%{token: row.token, summary: row.summary, profile: app.chat_id}]
+      {:ok, app} -> carded(row, app.chat_id)
       :error -> []
     end
   end
 
   defp in_app(_unsent), do: []
+
+  # What `spec/2` takes, or nothing: the card is read in a phone session's or
+  # a Mac connection's own process at every hello, so one proposal no card
+  # can be made of is logged and left out rather than raised on.
+  defp carded(%{token: token, summary: summary}, profile)
+       when is_binary(token) and token != "" and is_binary(summary) and summary != "",
+       do: [%{token: token, summary: summary, profile: profile}]
+
+  defp carded(row, _profile) do
+    Logger.error(
+      "Skill proposal #{row.token}: no card can be made of it (its summary or token is " <>
+        "empty), so the app is not offered it"
+    )
+
+    []
+  end
 
   @doc """
   Tells the app of each card in `waiting` (read before a sweep) whose

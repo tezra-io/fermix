@@ -57,9 +57,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   replies offer none, and the reply still names every answer in its words.
   Fermix decides when to offer them (`offer_replies`, offered only on a turn
   from such a phone); each answer is plain words of at most 32 characters,
-  never a link or a command. The Mac app, a phone app that does not draw
-  them, Telegram and every other channel are sent the same words as before,
-  with no answers to tap.
+  never a link, a command or the words of an approval card's answer
+  (Approve, Deny, Always allow), and never holds a character you cannot see,
+  so an emoji drawn with a hidden selector is refused where a plain one
+  passes, and Fermix is asked for plain words. The Mac app, a phone app that
+  does not draw them, Telegram and every other channel are sent the same
+  words as before, with no answers to tap; a phone app that names more than
+  this Fermix reads in its hello, or names one it does not know, keeps its
+  chat.
 
 ### Changed
 
@@ -93,7 +98,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with **Approve** and **Deny** on the Mac and the phones (kind `skill`). The
   card comes back after every reconnect and restart while the proposal
   waits, and it ends on every app when you answer from one, or when a later
-  review expires the proposal. A tap sends the command the buttons on
+  review expires the proposal; an approval that could not be carried out
+  (an archive refused because a job uses the skill, or one that failed)
+  never ends it as approved, and the reply says why. A tap sends the command the buttons on
   Telegram and Discord send, so the typed commands work as before, and
   `/skills proposals` still lists what waits. A proposal waits until a later
   review replaces it, a time Fermix does not know ahead, so the card's

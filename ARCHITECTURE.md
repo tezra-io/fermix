@@ -1374,15 +1374,21 @@ context), hands `ReplyBlocks.put_choices/3` two or three answers, of which a
 conversation keeps the newest set alone, and `build/2` adds the `choices`
 block after every other one, never under a reply with no words and never in
 a job's delivery. `ReplyBlocks.check_choices/1` is the one chip rule: the
-codec's block check, the tool's refusal and the holder all apply it.
+codec's block check, the tool's refusal and the holder all apply it. Within
+it `ReplyBlocks.unseen?/1` is the one rule for a character the owner cannot
+see (by category and by a named list, never by being unassigned), which the
+codec holds an email draft's addresses to as well, and a chip is never the
+words of an approval card's answer (`AccessGate.always_actions/0`).
 
 Architecture Invariant: one function decides which block types a session
 draws and which it is sent (`ReplyBlocks.drawn_types/4`): a snapshot of tool
 records (`places`, `events`) from the protocol version that brought it, a
 kept kind (`checklists`, and `trips` from companion 8 and mobile 3) once its
 index is pulled, and a type added after mobile 3 (`choices`,
-`email_drafts`) by name, only to a phone whose hello named it
-(`caps.phone.draws`). Every row leaves by one
+`email_drafts`) by name, only to a phone at mobile 3 whose hello named it
+(`caps.phone.draws`, of which `Mobile.Protocol.phone_draws/1` reads the
+first 32 names and skips what it cannot read, so the hello never fails on
+it). Every row leaves by one
 filter on it (`ReplyBlocks.for_session/5`), at `Companion.Connection`'s
 encoder and `Mobile.Session`'s, so a companion 7 or mobile 2 client, which
 refuses a row with a third block type, is never sent `events`, and a turn is

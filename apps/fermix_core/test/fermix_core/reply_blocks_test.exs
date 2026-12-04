@@ -819,6 +819,14 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.delivered([{:choices, ["Yes", "No"]}]) == []
     end
 
+    test "a chip whose words are an approval card's answer is refused, in any case" do
+      for answer <- ["Approve", "deny", "ALWAYS ALLOW", "Always Allow"] do
+        assert ReplyBlocks.check_choices(["Sure", answer]) == {:error, {:card_answer, answer}}
+      end
+
+      assert ReplyBlocks.check_choices(["Approve it", "Deny all", "Always"]) == :ok
+    end
+
     test "a built block is what both exported schemas describe, with no null in it" do
       chips = ["Book Thursday", "Friday instead", "Not now"]
       [block] = ReplyBlocks.build("Which one?", [{:choices, chips}])
@@ -829,6 +837,88 @@ defmodule FermixCore.ReplyBlocksTest do
       end
 
       refute Jason.encode!(block) =~ "null"
+    end
+  end
+
+  # The one rule for a character the owner cannot see, which a chip and a
+  # draft's address are held to: by category, and by name whatever the
+  # category, never by being unassigned.
+  describe "a character the owner cannot see" do
+    test "is any control, format, private-use or separator character, U+0020 among them" do
+      for char <- [
+            "\u0000",
+            "\t",
+            "\n",
+            "\u007F",
+            "\u0085",
+            "\u{00AD}",
+            "\u{200B}",
+            "\u{200D}",
+            "\u{202E}",
+            "\u{2064}",
+            "\u{2066}",
+            "\u{FEFF}",
+            "\u{FFF9}",
+            "\u{E0001}",
+            "\u{E0041}",
+            "\u{E000}",
+            "\u{F8FF}",
+            "\u{F0000}",
+            "\u{10FFFD}",
+            " ",
+            "\u{00A0}",
+            "\u{2003}",
+            "\u{3000}",
+            "\u{2028}",
+            "\u{2029}"
+          ] do
+        assert ReplyBlocks.unseen?("Yes" <> char <> "x"), inspect(char)
+        assert ReplyBlocks.unseen?(char), inspect(char)
+      end
+    end
+
+    test "is each code point named, at both ends of every range, whatever its category" do
+      named =
+        ~w(034F 115F 1160 17B4 17B5 180B 180E 180F 2065 2800 3164 FE00 FE0F FFA0 FFF0 FFF8
+           E0000 E0100 E01EF E0FFF)
+
+      for hex <- named do
+        char = <<String.to_integer(hex, 16)::utf8>>
+        assert ReplyBlocks.unseen?("Book it" <> char), hex
+      end
+
+      assert ReplyBlocks.unseen?("Book it" <> String.duplicate("\u{E0100}", 25))
+    end
+
+    test "is no visible character, joining mark or unassigned code point beside the named" do
+      neighbours =
+        ~w(034E 0350 115E 1161 17B3 17B6 180A 1810 2801 3163 3165 FDFF FE10 FF9F FFA1 FFEF
+           E1000)
+
+      for hex <- neighbours do
+        char = <<String.to_integer(hex, 16)::utf8>>
+        refute ReplyBlocks.unseen?("Book" <> char), hex
+      end
+
+      for text <- [
+            "Not now",
+            "Love it \u{2764}",
+            "Sounds good \u{1F44D}",
+            "S\u{00ED}, ma\u{00F1}ana",
+            "Si\u{0301}, man\u{0303}ana",
+            "\u{306F}\u{3044}",
+            "\u{0928}\u{092E}\u{0938}\u{094D}\u{0924}\u{0947}",
+            "\u{0378}",
+            "",
+            "anna@example.com"
+          ] do
+        refute ReplyBlocks.unseen?(String.replace(text, " ", "")), inspect(text)
+      end
+    end
+
+    test "is asked only of UTF-8 text" do
+      assert_raise ArgumentError, fn -> ReplyBlocks.unseen?(<<0xFF, 0xFE>>) end
+      assert_raise FunctionClauseError, fn -> ReplyBlocks.unseen?(nil) end
     end
   end
 
@@ -906,18 +996,25 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.types() == ~w(places checklists events trips choices email_drafts)
     end
 
-    test "a phone that named a type draws it and is sent it, at either version" do
+    test "a phone that named a type draws it and is sent it from protocol 3 on" do
       assert ReplyBlocks.drawn_types(:mobile, 3, [], ["choices"]) ==
                ["places", "events", "choices"]
-
-      assert ReplyBlocks.drawn_types(:mobile, 2, [:lists], ["choices", "email_drafts"]) ==
-               ["places", "checklists", "choices", "email_drafts"]
 
       assert ReplyBlocks.sent_types(:mobile, 3, ["email_drafts"]) ==
                ["places", "checklists", "events", "trips", "email_drafts"]
 
       assert ReplyBlocks.sent_types(:mobile, 3, ["email_drafts", "choices"]) ==
                ReplyBlocks.types()
+    end
+
+    # The mobile PROTOCOL.md: a session at protocol 2 is sent only `places`
+    # and `checklists`, since a protocol 2 app refuses a row with more.
+    test "a phone at protocol 2 is neither sent nor told of a type it named" do
+      named = ["choices", "email_drafts"]
+
+      assert ReplyBlocks.drawn_types(:mobile, 2, [:lists], named) == ["places", "checklists"]
+      assert ReplyBlocks.sent_types(:mobile, 2, named) == ["places", "checklists"]
+      assert ReplyBlocks.drawn_types(:mobile, 1, [:lists], named) == ["places", "checklists"]
     end
 
     test "the Mac's wire never carries them, and a type its version rules is never named" do

@@ -146,7 +146,9 @@ defmodule FermixCore.Companion.Protocol do
   (`caps.phone.draws`, `priv/mobile/PROTOCOL.md`), and this socket is never
   sent either (`ReplyBlocks.sent_types/3`). This module checks their shape,
   since both wires share its one block check, a chip by the one rule
-  `offer_replies` is held to (`ReplyBlocks.check_choices/1`).
+  `offer_replies` is held to (`ReplyBlocks.check_choices/1`), and a draft's
+  address by the one rule for a character the owner cannot see that a chip
+  is held to too (`ReplyBlocks.unseen?/1`).
 
   The window runs both ways (M97 §3.4: the server leads). A client newer
   than the daemon names the oldest version it still speaks
@@ -262,8 +264,9 @@ defmodule FermixCore.Companion.Protocol do
   @event_card_strings ~w(title kind timezone when)
   @event_card_optional ~w(reminds rings)
   # A reply's email drafts, sent by name: an id as the engine mints it, the
-  # mailbox as the plugin registry names a plugin, bare addresses, a subject
-  # of one line and a body of plain text, each bounded in bytes.
+  # mailbox as the plugin registry names a plugin, bare addresses with no
+  # character the owner cannot see (`ReplyBlocks.unseen?/1`), a subject of
+  # one line and a body of plain text, each bounded in bytes.
   @draft_id ~r/\Adr_[0-9a-z]{10}\z/
   @mail_plugin ~r/\A[a-z][a-z0-9_]{0,63}\z/
   @email_address ~r/\A[^@<>,;"\p{Z}\p{Cc}]+@[^@<>,;"\p{Z}\p{Cc}]+\z/u
@@ -1699,7 +1702,7 @@ defmodule FermixCore.Companion.Protocol do
 
   defp email_address?(address) when is_binary(address) do
     String.valid?(address) and byte_size(address) <= @max_address_bytes and
-      Regex.match?(@email_address, address)
+      Regex.match?(@email_address, address) and not ReplyBlocks.unseen?(address)
   end
 
   defp email_address?(_address), do: false

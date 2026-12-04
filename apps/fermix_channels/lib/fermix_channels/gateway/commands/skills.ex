@@ -94,8 +94,10 @@ defmodule FermixChannels.Gateway.Commands.Skills do
   # it, ends that card on the Mac and the phones as what became of the
   # proposal: approved, denied, or expired for one this answer did not settle
   # (refused, unknown, no longer waiting), which is offered again after the
-  # next hello while it still waits there. An answer typed anywhere else tells
-  # the app nothing: no card of the app's is answered from there.
+  # next hello while it still waits there, and for one whose approval failed
+  # (an archive refused or not made, a draft that failed already): the reply
+  # says why, and the card never claims it was done. An answer typed anywhere
+  # else tells the app nothing: no card of the app's is answered from there.
   defp end_app_card(token, message, context) do
     case OwnerInbox.answered_in_app(message.channel, message.chat_id) do
       {:ok, app} -> Approvals.skill_card_ended(app.chat_id, token, card_end(token, context))
@@ -108,7 +110,7 @@ defmodule FermixChannels.Gateway.Commands.Skills do
       {:ok, %{status: "declined"}} ->
         :denied
 
-      {:ok, %{status: status}} when status in ["pending", "deferred", "expired"] ->
+      {:ok, %{status: status}} when status in ["pending", "deferred", "expired", "failed"] ->
         :expired
 
       {:ok, _approved_or_past_it} ->

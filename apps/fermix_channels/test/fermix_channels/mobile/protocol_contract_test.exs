@@ -349,10 +349,14 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   end
 
   # A block type added after protocol 3 rides no new version: a phone names
-  # the ones it draws in its hello (`caps.phone.draws`). The codec and the
-  # schema take the same lists and refuse the same, the hello `invalid_field`
-  # (`caps.phone`), and the golden hello names both types sent by name.
-  test "a phone's hello names the block types it draws, as the codec and the schema read it",
+  # the ones it draws in its hello (`caps.phone.draws`), and the golden hello
+  # names both types sent by name. The schema says what a phone sends; the
+  # codec reads more than it, so a later phone that names more, or a name of
+  # a form this engine does not expect, keeps its chat. It refuses the hello
+  # `invalid_field` (`caps.phone`) only for a `phone` that is not an object or
+  # a `draws` that is not a list, and the engine reads the first 32 entries,
+  # skipping one that is not a name (`Protocol.phone_draws/1`).
+  test "a phone's hello names the block types it draws; the codec refuses only a wrong shape",
        %{schema: schema, protocol: protocol} do
     [hello] = Enum.filter(client_headers(), &get_in(&1, ["caps", "phone"]))
     assert hello["caps"] == %{"phone" => %{"draws" => ["choices", "email_drafts"]}}
@@ -366,44 +370,60 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     names = for n <- 1..32, do: "type_#{n}"
     longest = "a" <> String.duplicate("b", 31)
 
-    taken = [
-      %{"phone" => %{"draws" => ["choices", "email_drafts"]}},
-      %{"phone" => %{"draws" => []}},
-      %{"phone" => %{}},
-      %{"phone" => %{"draws" => ["places", "maps", "choices", "choices"], "later" => 1}},
-      %{"phone" => %{"draws" => names}},
-      %{"phone" => %{"draws" => [longest]}},
-      %{"phone" => %{"draws" => ["choices"]}, "computer" => %{"machine_settings" => true}}
+    # Each `caps`, and the names the engine reads of it.
+    as_sent = [
+      {%{"phone" => %{"draws" => ["choices", "email_drafts"]}}, ["choices", "email_drafts"]},
+      {%{"phone" => %{"draws" => []}}, []},
+      {%{"phone" => %{}}, []},
+      {%{"phone" => %{"draws" => ["places", "maps", "choices", "choices"], "later" => 1}},
+       ["places", "maps", "choices", "choices"]},
+      {%{"phone" => %{"draws" => names}}, names},
+      {%{"phone" => %{"draws" => [longest]}}, [longest]},
+      {%{"phone" => %{"draws" => ["choices"]}, "computer" => %{"machine_settings" => true}},
+       ["choices"]}
     ]
 
+    read_past_the_schema = [
+      {%{"phone" => %{"draws" => names ++ ["choices", "type_34"]}}, names},
+      {%{"phone" => %{"draws" => Enum.map(1..40, &"type_#{&1}")}}, names},
+      {%{"phone" => %{"draws" => [longest <> "c", "choices"]}}, ["choices"]},
+      {%{"phone" => %{"draws" => ["Choices", "_choices", "1st", ""]}}, []},
+      {%{"phone" => %{"draws" => ["email-drafts", "choices"]}}, ["choices"]},
+      {%{"phone" => %{"draws" => [7, nil, %{"a" => 1}, ["choices"], "email_drafts"]}},
+       ["email_drafts"]}
+    ]
+
+    for {caps, read} <- as_sent ++ read_past_the_schema do
+      header = Map.put(hello, "caps", caps)
+
+      assert {:ok, %{payload: payload}} = Protocol.decode_client_frame(frame(header)),
+             inspect(caps)
+
+      assert Protocol.phone_draws(payload) == read, inspect(caps)
+      assert client_errors(header, schema) == [] == {caps, read} in as_sent, inspect(caps)
+    end
+
     refused = [
-      %{"phone" => %{"draws" => ["type_33" | names]}},
-      %{"phone" => %{"draws" => [longest <> "c"]}},
-      %{"phone" => %{"draws" => ["Choices"]}},
-      %{"phone" => %{"draws" => ["_choices"]}},
-      %{"phone" => %{"draws" => ["1st"]}},
-      %{"phone" => %{"draws" => ["email-drafts"]}},
-      %{"phone" => %{"draws" => [""]}},
-      %{"phone" => %{"draws" => [7]}},
       %{"phone" => %{"draws" => "choices"}},
+      %{"phone" => %{"draws" => %{"choices" => true}}},
+      %{"phone" => %{"draws" => 7}},
       %{"phone" => ["choices"]},
       %{"phone" => "draws"}
     ]
 
-    for caps <- taken ++ refused do
+    for caps <- refused do
       header = Map.put(hello, "caps", caps)
-      decoded = Protocol.decode_client_frame(frame(header))
-      schema_takes? = client_errors(header, schema) == []
 
-      assert match?({:ok, _event}, decoded) == caps in taken, inspect(caps)
-      assert schema_takes? == caps in taken, inspect(caps)
+      assert {:error, {:invalid_field, "caps.phone"}} =
+               Protocol.decode_client_frame(frame(header)),
+             inspect(caps)
 
-      if caps in refused,
-        do: assert({:error, {:invalid_field, "caps.phone"}} = decoded, inspect(caps))
+      refute client_errors(header, schema) == [], inspect(caps)
     end
 
     assert protocol =~ "### What a phone draws"
     assert protocol =~ "`caps?`"
+    assert protocol =~ "skips an entry it cannot read"
   end
 
   # The goldens are what a phone that named `choices` and `email_drafts` is

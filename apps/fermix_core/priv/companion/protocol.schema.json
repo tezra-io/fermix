@@ -1131,7 +1131,7 @@
     },
     "choicesBlock": {
       "type": "object",
-      "description": "Sent by name: only to a phone session whose hello named choices in caps.phone.draws, never to any other session, the companion socket's included (the mobile PROTOCOL.md, What a phone draws). Two or three short answers the reply's question offers, in the order the reply gives them, which a phone draws as chips and, on a tap, sends exactly as the owner's own msg; a chip carries nothing but its words. Each is 1 to 32 characters and at most 128 bytes, U+0020 its only space and never at either end, with no control, format, line or paragraph separator character, no :// and no www. in any case, none of * _ ` ~ [ ] < > | #, not starting with /, and no two equal ignoring case, which this schema cannot say. The reply's text names the options itself.",
+      "description": "Sent by name: only to a phone session at protocol 3 whose hello named choices in caps.phone.draws, never to any other session, the companion socket's included (the mobile PROTOCOL.md, What a phone draws). Two or three short answers the reply's question offers, in the order the reply gives them, which a phone draws as chips and, on a tap, sends exactly as the owner's own msg; a chip carries nothing but its words. Each is 1 to 32 characters and at most 128 bytes, with no space at either end and no character the owner cannot see (the mobile PROTOCOL.md, Timeline shapes: one of general category Cc, Cf, Co or Z, U+0020 aside, or by name U+034F, U+115F-U+1160, U+17B4-U+17B5, U+180B-U+180F, U+2065, U+2800, U+3164, U+FE00-U+FE0F, U+FFA0, U+FFF0-U+FFF8 and U+E0000-U+E0FFF), no :// and no www. in any case, none of * _ ` ~ [ ] < > | #, and not starting with /. The engine also refuses two equal ignoring case, and a chip whose words are an approval card's answer, Approve, Deny or Always allow, in any case, which this schema cannot say. The reply's text names the options itself.",
       "x-sent-when-named": "hello.caps.phone.draws",
       "required": ["type", "choices"],
       "properties": {
@@ -1145,7 +1145,7 @@
             "minLength": 1,
             "maxLength": 32,
             "x-max-bytes": 128,
-            "pattern": "^(?!.*://)(?!.*[Ww][Ww][Ww]\\.)[^/\\p{Cc}\\p{Cf}\\p{Z}*_`~\\[\\]<>|#](?:(?:[^\\p{Cc}\\p{Cf}\\p{Z}*_`~\\[\\]<>|#]| )*[^\\p{Cc}\\p{Cf}\\p{Z}*_`~\\[\\]<>|#])?$"
+            "pattern": "^(?!.*://)(?!.*[Ww][Ww][Ww]\\.)[^/\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF*_`~\\[\\]<>|#](?:(?:[^\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF*_`~\\[\\]<>|#]| )*[^\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF*_`~\\[\\]<>|#])?$"
           }
         }
       }
@@ -1190,9 +1190,9 @@
     },
     "emailAddress": {
       "type": "string",
-      "description": "A bare address, local@domain: no space or other separator, no display name, none of < > , ; \" and no control character, at most 254 bytes.",
+      "description": "A bare address, local@domain: no display name, none of < > , ; \" and no character the owner cannot see (the mobile PROTOCOL.md, Timeline shapes: one of general category Cc, Cf, Co or Z, a space among them, or by name U+034F, U+115F-U+1160, U+17B4-U+17B5, U+180B-U+180F, U+2065, U+2800, U+3164, U+FE00-U+FE0F, U+FFA0, U+FFF0-U+FFF8 and U+E0000-U+E0FFF), at most 254 bytes.",
       "x-max-bytes": 254,
-      "pattern": "^[^@<>,;\"\\p{Z}\\p{Cc}]+@[^@<>,;\"\\p{Z}\\p{Cc}]+$"
+      "pattern": "^[^@<>,;\"\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]+@[^@<>,;\"\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]+$"
     },
     "tripRef": {
       "type": "object",

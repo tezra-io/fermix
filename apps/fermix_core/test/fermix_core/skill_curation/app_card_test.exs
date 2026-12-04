@@ -150,6 +150,22 @@ defmodule FermixCore.SkillCuration.AppCardTest do
     test "a store that is not running is an error to say, never an exit" do
       assert {:error, :repo_not_running} = AppCard.waiting(repo: :no_such_skill_repo)
     end
+
+    test "leaves out a proposal no card can be made of, and logs which", ctx do
+      blank = insert!(ctx.repo, %{summary: ""})
+      stamp!(ctx.repo, blank, "companion", "main")
+      kept = insert!(ctx.repo, %{created_at: ~U[2026-07-02 10:00:00Z]})
+      stamp!(ctx.repo, kept, "companion", "main")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, [%{token: token}]} = AppCard.waiting(repo: ctx.repo)
+          assert token == kept.token
+        end)
+
+      assert log =~ "Skill proposal #{blank.token}"
+      assert log =~ "no card"
+    end
   end
 
   describe "tell_expired/2" do

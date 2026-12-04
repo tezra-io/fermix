@@ -63,12 +63,42 @@ defmodule FermixCore.Tools.OfferRepliesTest do
       ["Café à 8 h", "Ça marche", "Pas ce soir"],
       [String.duplicate("é", 32), "No"],
       [String.duplicate("😀", 32), "No"],
-      ["Book it: 12:30", "Send it (now)"]
+      ["Book it: 12:30", "Send it (now)"],
+      ["Not now", "Love it \u{2764}", "Sounds good \u{1F44D}"],
+      ["S\u{00ED}, ma\u{00F1}ana", "Si\u{0301}, man\u{0303}ana"],
+      ["\u{306F}\u{3044}", "\u{0928}\u{092E}\u{0938}\u{094D}\u{0924}\u{0947}", "Yes\u{0378}x"],
+      ["Approve it", "Deny all", "Always"]
     ]
 
     marks = for mark <- ~w(* _ ` ~ [ ] < > | #), do: {["Yes", "No #{mark} thanks"], :character}
 
+    # A character the owner cannot see (`ReplyBlocks.unseen?/1`), U+FE0F of
+    # an emoji among them, so a heart with its selector is refused.
+    unseen =
+      for char <- [
+            "\u{FE0F}",
+            "\u{3164}",
+            "\u{2800}",
+            "\u{E0080}",
+            "\u{F8FF}",
+            "\u{034F}",
+            "\u{180B}",
+            "\u{2065}",
+            "\u{FFF0}"
+          ],
+          do: {["Yes", "Yes#{char}x"], :character}
+
+    card_answers =
+      for answer <- ["Approve", "Deny", "Always allow", "approve", "DENY", "always Allow"],
+          do: {["Not now", answer], :card_answer}
+
     Enum.map(taken, &{&1, :ok}) ++
+      unseen ++
+      card_answers ++
+      [
+        {["Book it" <> String.duplicate("\u{E0100}", 25), "Not now"], :character},
+        {["Love it \u{2764}\u{FE0F}", "Not now"], :character}
+      ] ++
       [
         {["Yes"], :count},
         {["Yes", "No", "Maybe", "Later"], :count},
@@ -118,17 +148,21 @@ defmodule FermixCore.Tools.OfferRepliesTest do
     end
   end
 
+  defp refusal_rule({:error, {rule, _chip}}), do: rule
+  defp refusal_rule({:error, rule}) when is_atom(rule), do: rule
+
   # A word of the sentence the model is told for each rule.
   @rule_words %{
     count: "two or three",
     not_text: "plain words",
     empty: "empty",
     too_long: "32 characters",
-    character: "one line",
+    character: "plain words, so drop the emoji, symbol or formatting",
     edge_space: "space",
     command: "command",
     link: "link",
-    same: "same"
+    same: "same",
+    card_answer: "approval card"
   }
 
   describe "who is offered it" do
@@ -173,8 +207,17 @@ defmodule FermixCore.Tools.OfferRepliesTest do
             assert result.error =~ "Nothing was offered"
             assert kept == [], inspect(choices)
             assert ReplyBlocks.check_choices(choices) |> elem(0) == :error
+            assert refusal_rule(ReplyBlocks.check_choices(choices)) == rule, inspect(choices)
         end
       end
+    end
+
+    test "each rule a refusal names is one of its failure modes" do
+      tags = Enum.map(OfferReplies.failure_modes(), & &1.tag)
+
+      for {_choices, rule} <- cases(),
+          rule != :ok,
+          do: assert(Atom.to_string(rule) in tags, inspect(rule))
     end
 
     test "a call without its answers is refused", ctx do
@@ -244,6 +287,8 @@ defmodule FermixCore.Tools.OfferRepliesTest do
       for words <- [
             "choose among",
             "never for an open question",
+            "never for a question an approval card asks",
+            "plain words",
             "before",
             "no tool calls",
             "every answer",
