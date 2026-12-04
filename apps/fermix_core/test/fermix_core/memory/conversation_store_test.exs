@@ -997,16 +997,35 @@ defmodule FermixCore.Memory.ConversationStoreTest do
                "It reopens on 1 March."
              ]
 
-      assert_receive {:DOWN, ^caller_ref, :process, ^caller,
-                      {:timeout,
-                       {GenServer, :call, [^store, {:add_message, @key, _, _, _}, 5000]}}},
-                     @durable_write_wait_ms
+      # Two bounds of five seconds stand over that request: the caller's own
+      # call to the store, and the load's question to the Repo, whose failure
+      # the store hands to each caller that waits. Whichever passes first ends
+      # the caller, so the test holds that one of them did, not which.
+      assert_receive {:DOWN, ^caller_ref, :process, ^caller, ended}, @durable_write_wait_ms
+      assert ended_on_a_bound?(ended, store, repo), inspect(ended)
 
       ConversationDrain.await(store, @key)
       assert Process.whereis(store) == store_pid
       assert :sys.get_state(store).conversations[@key] == nil
     end
   end
+
+  defp ended_on_a_bound?(
+         {:timeout, {GenServer, :call, [store, {:add_message, @key, _, _, _}, 5000]}},
+         store,
+         _repo
+       ),
+       do: true
+
+  defp ended_on_a_bound?(
+         {:conversation_load_failed,
+          {:exit, {:timeout, {GenServer, :call, [repo, :enabled?, 5000]}}}},
+         _store,
+         repo
+       ),
+       do: true
+
+  defp ended_on_a_bound?(_ended, _store, _repo), do: false
 
   # A compaction runs in its caller's process (a turn's task, a command's
   # process), which outlives a restart of the store. The version its snapshot
@@ -1188,12 +1207,13 @@ defmodule FermixCore.Memory.ConversationStoreTest do
   end
 
   # Every process the durable steps' supervisor starts reports its
-  # `GenServer.call/3`s to the test, through a session only this test uses.
+  # `GenServer.call/3`s and its end to the test, through a session only this
+  # test uses.
   defp trace_repo_calls_from(tasks) do
     session = :trace.session_create(:conversation_store_repo_calls, self(), [])
     on_exit(fn -> :trace.session_destroy(session) end)
     1 = :trace.function(session, {GenServer, :call, 3}, true, [:local])
-    1 = :trace.process(session, Process.whereis(tasks), true, [:call, :set_on_spawn])
+    1 = :trace.process(session, Process.whereis(tasks), true, [:call, :procs, :set_on_spawn])
   end
 
   defp assert_waits_without_deadline(repo, tasks, write) do
@@ -1207,8 +1227,13 @@ defmodule FermixCore.Memory.ConversationStoreTest do
     assert timeout == :infinity
     assert step in Task.Supervisor.children(tasks)
 
-    ref = Process.monitor(step)
+    # The Repo still holds the write, so nothing has answered the step. The
+    # step's end is read from the trace, which reports it with its reason
+    # whenever it comes: a monitor placed here answers `:noproc` for a step
+    # that has already ended, which says neither when nor why.
+    assert {held, _from} = :sys.get_state(repo).held
+    assert elem(held, 0) == write
     send(repo, :release)
-    assert_receive {:DOWN, ^ref, :process, ^step, :normal}, @durable_write_wait_ms
+    assert_receive {:trace, ^step, :exit, :normal}, @durable_write_wait_ms
   end
 end
