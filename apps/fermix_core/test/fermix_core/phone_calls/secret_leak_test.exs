@@ -11,8 +11,8 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
   management views. The API key and the trunk password are invented and
   distinctive, and the vendor quotes them back in its failures: the first
   call's create is refused with an error that names both, and the second
-  call, answered, ends at its deadline with a hang-up answered by a gateway's
-  page that names the key, so its end stays unconfirmed and the call stays in
+  call, answered, ends at its deadline with its hang-ups answered by a
+  gateway's page that names the key, so its end stays unconfirmed and the call stays in
   the recovery view. Then every place a finished call leaves text is read:
   each ledger row whole, both renderings of each report, the tool's status,
   the management status, list and recovery views, the hand-off's notices,
@@ -55,6 +55,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Grok
   alias FermixCore.PhoneCalls.Ledger
+  alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.Report
   alias FermixCore.Tools.PhoneCall
   alias FermixTestSupport.FakeSipHelper
@@ -390,6 +391,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     fire!(worker, :speech)
     assert_receive {:vendor_hangup, hangup_headers}, @arrival_ms
     assert {"authorization", "Bearer " <> @api_key} in hangup_headers
+    :ok = hangups_spent!(worker)
 
     assert_receive {:scheduled, {:phone_call_timer, :drain, _token} = drain, _ms}, @arrival_ms
     printed = printed(:sys.get_status(worker))
@@ -397,6 +399,18 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
 
     assert_receive {:dispatched, %{metadata: %{phone_call_result: ^id}} = notice}, @arrival_ms
     {id, notice, printed}
+  end
+
+  # The gateway's page answers no hang-up, so each is asked again, to the
+  # session's cap, every one answered by the page.
+  defp hangups_spent!(worker) do
+    for _next <- 2..Limits.max_hangup_requests() do
+      fire!(worker, :hangup_resend)
+      assert_receive {:vendor_hangup, _headers}, @arrival_ms
+    end
+
+    fire!(worker, :hangup_resend)
+    :ok
   end
 
   defp await_handoffs(ctx) do
@@ -493,7 +507,8 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     Fakes.advance_clock!(ctx.clock, call.worker, 60_000)
     send(call.worker, speech)
     assert_receive {:vendor_hangup, _headers}, @arrival_ms
-    assert_receive {:scheduled, {:phone_call_timer, :drain, _token}, _ms}, @arrival_ms
+    # The page answers no hang-up: the next waits, and the close ends it.
+    assert_receive {:scheduled, {:phone_call_timer, :hangup_resend, _token}, _ms}, @arrival_ms
 
     push(call.socket, [
       %{
@@ -534,6 +549,7 @@ defmodule FermixCore.PhoneCalls.SecretLeakTest do
     # A close frame's reason is at most 123 bytes.
     send(call.socket, {:close, 4000, "dropped: Bearer #{@api_key} #{@password}"})
     assert_receive {:vendor_hangup, _headers}, @arrival_ms
+    :ok = hangups_spent!(call.worker)
 
     assert_receive {:dispatched, %{metadata: %{phone_call_result: id}} = notice}, @arrival_ms
     assert id == call.id

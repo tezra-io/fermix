@@ -19,6 +19,8 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
 
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias FermixCore.Meetings.Caffeinate
   alias FermixCore.Memory.Repo
   alias FermixCore.Net.Egress
@@ -30,6 +32,7 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
   alias FermixCore.PhoneCalls.Grok
   alias FermixCore.PhoneCalls.Grok.Transport
   alias FermixCore.PhoneCalls.Ledger
+  alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.Report
   alias FermixTestSupport.FakeSipHelper
   alias FermixTestSupport.PhoneCallFakes, as: Fakes
@@ -556,6 +559,48 @@ defmodule FermixCore.PhoneCalls.Grok.TransportTest do
       assert report.status == "closure_unconfirmed"
       assert report.failure_reason == "call_deadline_reached"
       assert row!(ctx, call).carrier_call_id == "invented-call-id-1"
+    end
+
+    # The bridge takes Fermix's hang-up and the carrier never acts on it: the
+    # hang-up is not asked again, and the bridge, its leg with it, ends at
+    # the drain's end.
+    @tag helper: [on_hangup: {:keep_reading, []}]
+    test "a hang-up taken and the call never closing: asked once, the bridge ended at the drain",
+         ctx do
+      call = start!(ctx, voice!())
+      %{session: session} = answered!(ctx, call)
+      ref = Process.monitor(session)
+      fire!(call, :deadline)
+      fire!(call, :drain)
+
+      assert ended!(call).status == "closure_unconfirmed"
+      assert_receive {:DOWN, ^ref, :process, ^session, _reason}, @arrival_ms
+      await_file!(FakeSipHelper.eof_path(ctx.helper))
+      assert Enum.count(FakeSipHelper.ops(ctx.helper), &(&1["op"] == "hangup")) == 1
+      refute_received {:scheduled, {:phone_call_timer, :hangup_resend, _token}, _ms}
+      assert row!(ctx, call).cleanup_attempts == 1
+    end
+
+    # Every hang-up the session may get already counted: the worker sends none,
+    # and the bridge, its leg with it, ends at the drain's end all the same.
+    test "the session's hang-ups spent: none sent, the bridge ended at the drain", ctx do
+      call = start!(ctx, voice!())
+      %{session: session} = answered!(ctx, call)
+
+      for _counted <- 1..Limits.max_hangup_requests(),
+          do: {:ok, _row} = Ledger.consume(call.id, :cleanup_attempts, server: ctx.repo)
+
+      ref = Process.monitor(session)
+
+      capture_log(fn ->
+        fire!(call, :deadline)
+        fire!(call, :drain)
+        assert ended!(call).status == "closure_unconfirmed"
+      end)
+
+      assert_receive {:DOWN, ^ref, :process, ^session, _reason}, @arrival_ms
+      await_file!(FakeSipHelper.eof_path(ctx.helper))
+      refute Enum.any?(FakeSipHelper.ops(ctx.helper), &(&1["op"] == "hangup"))
     end
 
     test "the worker gone: the bridge ends, and the helper hangs up on its stdin's end", ctx do

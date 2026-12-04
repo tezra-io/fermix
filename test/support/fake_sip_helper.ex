@@ -8,8 +8,10 @@ defmodule FermixTestSupport.FakeSipHelper do
   It says `hello`, then logs every op it reads to the test's `ops.log`. A
   `dial` is answered with `on_dial` (default `trying` with `call_id`), a
   `key` with its `key_sent`, and a `hangup` with `on_hangup` (default an
-  `ended` the carrier acknowledged, lasting `duration_ms`) and an exit 0.
-  End of its stdin, the protocol's hang-up, is recorded in `eof` and ends it.
+  `ended` the carrier acknowledged, lasting `duration_ms`) and an exit 0;
+  `on_hangup: {:keep_reading, lines}` says `lines` and goes on reading, a
+  carrier that never acts on the hang-up. End of its stdin, the protocol's
+  hang-up, is recorded in `eof` and ends it.
 
   Everything else it says is the test's: `say!/2` hands it lines (its
   `ringing`, `answered`, the call's `audio` ticks, a `failed`, a
@@ -97,8 +99,7 @@ defmodule FermixTestSupport.FakeSipHelper do
           } elsif ($line =~ /^\\{"op":"key","id":"([^"]*)"/) {
             print '{"event":"key_sent","id":"' . $1 . '"}' . "\\n";
           } elsif ($line =~ /^\\{"op":"hangup"/) {
-            #{say(on_hangup)}
-            exit 0;
+            #{on_hangup(on_hangup)}
           }
         }
       }
@@ -120,6 +121,9 @@ defmodule FermixTestSupport.FakeSipHelper do
     exit 0;
     """
   end
+
+  defp on_hangup({:keep_reading, lines}), do: say(lines)
+  defp on_hangup(lines), do: say(lines) <> "\nexit 0;"
 
   # Each line as hex, so no text needs Perl quoting.
   defp say(lines) do

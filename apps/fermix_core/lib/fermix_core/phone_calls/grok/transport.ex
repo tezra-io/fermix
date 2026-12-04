@@ -189,9 +189,13 @@ defmodule FermixCore.PhoneCalls.Grok.Transport do
   end
 
   @doc """
-  Hangs up the call `session_id` names, once, and answers at once: the
-  carrier's own answer is the call's `session_closed`. A bridge that is gone
-  ended its call (the module doc): nothing to end.
+  Asks the bridge of `session_id` to hang up its call, and answers at once:
+  the carrier's own answer is the call's `session_closed`. The bridge's
+  first hang-up stands, so a repeat asks its leg nothing more and is
+  answered as the first was; what ends a call that never closes is the
+  bridge going
+  (`close/1`, `stop/1`). A bridge that is gone ended its call (the module
+  doc): nothing to end.
   """
   @impl CallTransport
   @spec hangup(String.t(), CallTransport.credentials(), keyword()) ::

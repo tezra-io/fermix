@@ -186,7 +186,10 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
   def commentary(session, delegation_id, text) when is_pid(session) and is_binary(text),
     do: GenServer.call(session, {:commentary, delegation_id, text})
 
-  @doc "Asks the leg to hang up, once; answers at once."
+  @doc """
+  Asks the leg to hang up, and answers at once. The first cause stands, so
+  once the call is hanging up a repeat asks the leg nothing more.
+  """
   @spec hangup(pid()) :: {:ok, :accepted | {:already_ended, nil, map()}}
   def hangup(session) when is_pid(session), do: GenServer.call(session, :hangup)
 

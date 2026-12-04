@@ -40,8 +40,7 @@ defmodule FermixCore.PhoneCalls.LimitsTest do
   end
 
   test "cleanup and report" do
-    assert Limits.max_immediate_termination_requests() == 1
-    assert Limits.max_cleanup_retries() == 2
+    assert Limits.max_hangup_requests() == 3
     assert Limits.cleanup_window_ms() == 30 * 1000
     assert Limits.terminal_drain_ms() == 5 * 1000
     assert Limits.result_extraction_timeout_ms() == 60 * 1000
@@ -69,7 +68,10 @@ defmodule FermixCore.PhoneCalls.LimitsTest do
   # Every tree stops after it, the channels application's own children taking
   # up to 10 s. So the drain, and then the trees, fit the smallest window, and
   # the drain holds the shutdown path's hangup wait, the terminal drain and a
-  # second for the end report.
+  # second for the end report. That wait is every hangup request of a stop
+  # together: a further one is sent only while its spacing and the least a
+  # request is worth sending for still fit inside it, and is waited for only
+  # what is left of it (`call_test.exs`, "the hangups of an engine stop").
   test "the orderly stop's drain fits the smallest stop window the engine runs under" do
     templates =
       File.read!(Path.expand("../../../lib/fermix/cli/service/templates.ex", __DIR__))
@@ -89,6 +91,14 @@ defmodule FermixCore.PhoneCalls.LimitsTest do
              window_ms
 
     assert Limits.shutdown_hangup_wait_ms() == 3 * 1000
+    assert Limits.shutdown_hangup_min_wait_ms() == 500
+
+    # One further request fits the stop's wait after a first that failed at
+    # once, and no third does.
+    assert Limits.hangup_resend_spacing_ms() + Limits.shutdown_hangup_min_wait_ms() <=
+             Limits.shutdown_hangup_wait_ms()
+
+    assert 2 * Limits.hangup_resend_spacing_ms() > Limits.shutdown_hangup_wait_ms()
 
     assert Limits.shutdown_hangup_wait_ms() + Limits.terminal_drain_ms() + 1_000 <=
              Limits.shutdown_drain_ms()

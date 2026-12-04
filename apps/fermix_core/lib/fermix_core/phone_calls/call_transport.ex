@@ -10,8 +10,10 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   same callbacks and can reach no network.
 
   Every call through a transport is one attempt: `create_session/2` places
-  at most one call and is never repeated, `hangup/3` is sent once, and a
-  call's connection never reconnects. Credentials are arguments, resolved by
+  at most one call and is never repeated, `hangup/3` sends one request, and
+  a call's connection never reconnects. Whether another hangup follows one
+  is its senders' one rule (`hangup_again?/1`), never a transport's.
+  Credentials are arguments, resolved by
   the worker at the moment of the I/O; no transport reads or keeps them, and
   no word its engine says reaches the worker holding one.
 
@@ -44,7 +46,11 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   as `carrier_call_id`, kept as the carrier gave it and never derived from
   the session id. A hangup that had nothing to end is `{:ok, {:already_ended,
   status, vendor}}` (`status` `nil` too when no provider answered it), which
-  is not proof that the call ended.
+  is not proof that the call ended. A hangup's two senders, the worker and
+  the Manager's cleanup, take its answer in through `hangup_answer/1` and
+  `cleanup_answer/1`: one outside this vocabulary is a transport's defect,
+  read as `{:unknown, _}` and logged, never a crash of the process that
+  holds the call.
 
   ## The call's connection
 
@@ -179,6 +185,9 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   wiring `opts`.
   """
 
+  require Logger
+
+  alias FermixCore.PhoneCalls.Call.Printable
   alias FermixCore.PhoneCalls.CallControls
   alias FermixCore.PhoneCalls.CarrierProfile
 
@@ -335,7 +344,10 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   @doc "Stops a connection that never attached in time; no exit signal follows."
   @callback stop(connection :: pid()) :: :ok
 
-  @doc "Ends the call `session_id` names, sent once."
+  @doc """
+  Asks to end the call `session_id` names: one request, never retried here.
+  Whether another follows it is `hangup_again?/1`'s, by its answer.
+  """
   @callback hangup(session_id :: String.t(), credentials(), opts :: keyword()) ::
               hangup_result()
 
@@ -394,6 +406,78 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   """
   @spec sendable_api_key?(term()) :: boolean()
   def sendable_api_key?(key), do: is_binary(key) and Regex.match?(@api_key_shape, key)
+
+  @doc """
+  Whether another hangup request may follow `answer`, a worker's hangup's
+  (`t:hangup_result/0`) or the Manager's cleanup's (`t:cleanup_result/0`):
+  the one rule both senders keep, by the answer's kind and never by the
+  engine.
+
+    * Accepted (`{:ok, :accepted}`: OpenAI's 2xx; on Grok a bridge whose
+      call is up, a repeat included) or already over (`{:ok,
+      {:already_ended, _, _}}`: OpenAI's 404, 409 or 410 in its own
+      envelope; on Grok a bridge that is gone). The cleanup's `:ok` is
+      either. No: an accepted request is not repeated, and only the call's
+      `session_closed` proves it ended.
+    * Refused (`{:rejected, _, _}`: OpenAI's other 4xx, or a 5xx but 504 in
+      its envelope; never on Grok), unknown (`{:unknown, _}`: OpenAI's 504, a
+      5xx without its envelope, a lost answer or a timeout; on Grok a bridge
+      that did not answer in time or went down meanwhile) or never left
+      (`{:not_sent, _}`: a wiring that refuses, a key or an argument no
+      request could carry, no connection to send it on, a count the store
+      did not take). Yes.
+
+  How many follow is `Limits.max_hangup_requests/0` in all, each counted on
+  the row first. It takes an answer of the seam and nothing else: a sender
+  reads what a transport answered through `hangup_answer/1` or
+  `cleanup_answer/1` first.
+  """
+  @spec hangup_again?(hangup_result() | cleanup_result()) :: boolean()
+  def hangup_again?(:ok), do: false
+  def hangup_again?({:ok, :accepted}), do: false
+  def hangup_again?({:ok, {:already_ended, _status, _vendor}}), do: false
+  def hangup_again?({:error, {:rejected, _status, _vendor}}), do: true
+  def hangup_again?({:error, {kind, _reason}}) when kind in [:unknown, :not_sent], do: true
+
+  @doc """
+  What a transport answered a worker's `c:hangup/3`, as the worker takes it
+  in: the answer itself when it is one of `t:hangup_result/0`. Anything else
+  is an answer no transport of this seam may give. What became of that
+  request is not known, so it is read as unknown, `{:error, {:unknown,
+  {:unexpected_answer, shape}}}` (`shape` the answer by its codes alone,
+  `Call.Printable.reason/1`), and logged as an error: the worker holds the
+  call, and a transport's defect must not be its crash.
+  """
+  @spec hangup_answer(term()) :: hangup_result()
+  def hangup_answer({:ok, :accepted} = answer), do: answer
+
+  def hangup_answer({:ok, {:already_ended, status, _vendor}} = answer)
+      when is_integer(status) or is_nil(status),
+      do: answer
+
+  def hangup_answer(answer), do: failed_answer(answer)
+
+  @doc """
+  What the Manager's cleanup answered (`c:cleanup_hangup/2`), as the Manager
+  takes it in: one of `t:cleanup_result/0`, or, as `hangup_answer/1` reads
+  a worker's, unknown. The Manager holds every call.
+  """
+  @spec cleanup_answer(term()) :: cleanup_result()
+  def cleanup_answer(:ok), do: :ok
+  def cleanup_answer(answer), do: failed_answer(answer)
+
+  defp failed_answer({:error, {:rejected, status, _vendor}} = answer)
+       when is_integer(status) or is_nil(status),
+       do: answer
+
+  defp failed_answer({:error, {kind, _reason}} = answer) when kind in [:unknown, :not_sent],
+    do: answer
+
+  defp failed_answer(other) do
+    shape = Printable.reason(other)
+    Logger.error("phone call hang-up answered outside the transport seam: #{inspect(shape)}")
+    {:error, {:unknown, {:unexpected_answer, shape}}}
+  end
 
   @doc """
   The child specs of every certified profile's transport that names

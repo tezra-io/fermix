@@ -123,7 +123,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Transport do
   @spec stop(pid()) :: :ok
   def stop(sideband) when is_pid(sideband), do: Sideband.stop(sideband)
 
-  @doc "The documented hangup control for `session_id`, sent once with the call's API key."
+  @doc "The documented hangup control for `session_id`: one request with the call's API key."
   @impl CallTransport
   @spec hangup(String.t(), CallTransport.credentials(), keyword()) ::
           CallTransport.hangup_result()

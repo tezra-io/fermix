@@ -56,9 +56,10 @@ defmodule FermixCore.PhoneCalls.Call.Ending do
   The stages, in order and each skippable: `:speech` (a reply still being
   spoken gets `Limits.max_speech_checks/0` quiet windows, none on voicemail,
   once the engine is stopping, or when the transport said the speech has
-  been played: `new/2`'s `speech_played?`), `:hangup` (one request, sent
-  again only when it provably never left) and `:draining` (`session_closed`
-  awaited).
+  been played: `new/2`'s `speech_played?`), `:hangup` (each request counted
+  first, another after one that did not end the call or prove it over, up
+  to `Limits.max_hangup_requests/0` for the session) and `:draining`
+  (`session_closed` awaited).
   """
 
   alias FermixCore.PhoneCalls.Limits

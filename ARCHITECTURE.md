@@ -1834,9 +1834,12 @@ dial, after its voice has opened). A create whose answer never came or proves
 nothing (on GPT-Live a lost answer, or a 5xx without the vendor's own error
 envelope; on Grok a dial with no report in time that its request left, or a
 helper gone after its dial was written) is `dispatch_unknown`, and a known
-session whose end was not confirmed is `closure_unconfirmed`, whose cleanup
-hang-up the Manager sends again only while it provably never left
-(`Limits.max_cleanup_retries/0`). Either holds the one-call slot until the
+session whose end was not confirmed is `closure_unconfirmed`. A hang-up
+that did not end its call or prove it over is asked again
+(`CallTransport.hangup_again?/1`), by the worker and, for a session no
+worker owns, by the Manager's cleanup: `Limits.max_hangup_requests/0`
+requests a session in all, each counted on the row before it is sent.
+Either uncertain end holds the one-call slot until the
 owner confirms the call ended (`phone_calls.recovery.confirm`) or
 `Limits.slot_hold_ms/1` of the row's profile passes (the latest its session
 could start, then the provider's own bound on a call: OpenAI's limit on

@@ -752,8 +752,7 @@ defmodule FermixCore.PhoneCalls.Ledger do
   defp cap(:core_turns), do: {:ok, Limits.max_core_turns_per_call()}
   defp cap(:dtmf_keys), do: {:ok, Limits.max_dtmf_keys()}
 
-  defp cap(:cleanup_attempts),
-    do: {:ok, Limits.max_immediate_termination_requests() + Limits.max_cleanup_retries()}
+  defp cap(:cleanup_attempts), do: {:ok, Limits.max_hangup_requests()}
 
   defp cap(_counter), do: :error
 

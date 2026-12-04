@@ -67,11 +67,17 @@ defmodule FermixCore.PhoneCalls.Call do
       (`finish` from the transport, on an engine whose voice ends a call).
     * `ending`, from any end (`Call.Ending`'s causes): backend work is
       stopped first; a reply still being spoken gets a bounded wait; the row
-      advances to `closing`; `consume(:cleanup_attempts)`; ONE hangup request
-      (none once the session closed, and sent again only when it provably
-      never left); then the connection is kept for `Limits.terminal_drain_ms/0`
-      to receive the session's close, which is written the moment it arrives
-      (`Ledger.record_closure/3`), so a confirmed end survives the worker.
+      advances to `closing`; then hangup requests, none once the session
+      closed, each counted first (`consume(:cleanup_attempts)`): one that
+      did not end the call or prove it over (`CallTransport.hangup_again?/1`)
+      is followed, once it has answered or its wait ran out, by another,
+      spaced, inside `Limits.cleanup_window_ms/0`, up to the session's
+      `Limits.max_hangup_requests/0`, its Manager's included; an accepted one
+      is not repeated. Then the connection is kept for
+      `Limits.terminal_drain_ms/0` to receive the session's close, which is
+      written the moment it arrives (`Ledger.record_closure/3`), so a
+      confirmed end survives the worker; past it, the connection is closed
+      all the same.
     * `finalizing`: the connection is closed and the one outcome extraction
       runs, bounded by its own timeout and `Limits.result_extraction_grace_ms/0`
       more. Then the one end report goes to the Manager and the worker exits
@@ -150,6 +156,7 @@ defmodule FermixCore.PhoneCalls.Call do
   alias FermixCore.PhoneCalls.Call.Tasks
   alias FermixCore.PhoneCalls.Call.Timers
   alias FermixCore.PhoneCalls.CallControls
+  alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Delegate
@@ -260,8 +267,8 @@ defmodule FermixCore.PhoneCalls.Call do
   dispatch claim nothing is dialed; a create in flight is waited for and its
   session, if any, only closed; a live call stops its backend work and ends.
   The engine's stop hangs up at once, with no wait for a reply still being
-  spoken, waits for its hangup only `Limits.shutdown_hangup_wait_ms/0`, and
-  reads no outcome, all to fit the engine's stop: the call reports that
+  spoken, waits for its hangup requests only `Limits.shutdown_hangup_wait_ms/0`
+  in all, and reads no outcome, all to fit the engine's stop: the call reports that
   Fermix stopped (`engine_stopped`), outcome `unknown`.
   """
   @spec cancel(pid(), :owner | :disabled | :shutdown) :: :ok
@@ -1058,31 +1065,54 @@ defmodule FermixCore.PhoneCalls.Call do
 
   defp close_call(state) do
     state = advance(state, "closing")
-    if state.closed, do: finalize(state), else: request_hangup(state)
+
+    if state.closed,
+      do: finalize(state),
+      else: state |> put_stage(:hangup) |> request_hangup(:first)
   end
 
-  defp request_hangup(state) do
+  # One try: its request counted on the row before it goes out, so the
+  # session's requests stay within `Limits.max_hangup_requests/0` whoever
+  # sends them. A count the store refused or did not answer sends nothing
+  # and is answered as a request that never left; one at the cap ends the
+  # tries.
+  defp request_hangup(state, try) do
+    state = %{state | hangup_started_ms: state.hangup_started_ms || state.monotonic.()}
+
     case consume(state, :cleanup_attempts) do
       :ok ->
-        state |> put_stage(:hangup) |> start_hangup()
+        start_hangup(state, try)
+
+      {:error, {:cap_reached, :cleanup_attempts} = cap} ->
+        hangups_spent(state, cap)
 
       {:error, reason} ->
-        Logger.warning("phone call #{state.call_id} hangup not requested: #{describe(reason)}")
-        after_hangup(state, {:error, {:not_sent, {:cleanup_not_counted, reason}}})
+        Logger.warning("phone call #{state.call_id} hangup not counted: #{describe(reason)}")
+        hangup_answered(state, {:error, {:not_sent, {:cleanup_not_counted, reason}}})
     end
   end
 
-  defp start_hangup(state) do
+  # The words kept are the last try's: a request's failure, or, when this
+  # worker made no try before, why none was made.
+  defp hangups_spent(state, cap) do
+    Logger.warning("phone call #{state.call_id} hangup not requested: #{describe(cap)}")
+
+    if state.hangup_error,
+      do: drain_or_finalize(state),
+      else: after_hangup(state, {:error, {:not_sent, {:cleanup_not_counted, cap}}})
+  end
+
+  defp start_hangup(state, try) do
     %{transport: transport, transport_opts: opts, credentials: credentials, config: config} =
       state
 
     %{provider_session: session_id, profile: profile} = state
 
-    %{state | hangup_started_ms: state.hangup_started_ms || state.monotonic.()}
+    state
     |> start_task(:hangup, fn ->
       hangup_once(transport, opts, credentials.(config.(), profile), session_id)
     end)
-    |> arm(:hangup_watchdog, hangup_wait_ms(state))
+    |> arm(:hangup_watchdog, hangup_wait_ms(state, try))
   end
 
   defp hangup_once(transport, opts, {:ok, credentials}, session_id),
@@ -1092,30 +1122,55 @@ defmodule FermixCore.PhoneCalls.Call do
     do: {:error, {:not_sent, reason}}
 
   # The engine's stop waits less for the hangup, so the call's end fits the
-  # stop's drain (`Limits.shutdown_drain_ms/0`); unanswered, it is left as any
-  # hangup whose watchdog fired.
-  defp hangup_wait_ms(%{engine_stop?: true}), do: Limits.shutdown_hangup_wait_ms()
-  defp hangup_wait_ms(_state), do: Limits.hangup_wait_ms()
+  # stop's drain (`Limits.shutdown_drain_ms/0`): the call's first try has the
+  # stop's whole wait, and a further one only what is left of that wait from
+  # the first, so every request of a stop ends inside it. Unanswered, it is
+  # left as any hangup whose watchdog fired.
+  defp hangup_wait_ms(%{engine_stop?: true} = state, :further),
+    do: max(stop_wait_left(state), 0)
 
-  # The window a hangup that provably never left may be sent again in.
-  defp hangup_window_ms(%{engine_stop?: true}), do: Limits.shutdown_hangup_wait_ms()
-  defp hangup_window_ms(_state), do: Limits.cleanup_window_ms()
+  defp hangup_wait_ms(%{engine_stop?: true}, :first), do: Limits.shutdown_hangup_wait_ms()
+  defp hangup_wait_ms(_state, _try), do: Limits.hangup_wait_ms()
 
-  # A request that provably never left is no repeat: it goes again, spaced,
-  # inside the window, and the cleanup cap is consumed as it goes. An
-  # accepted, refused or unknown one is never sent again.
-  defp hangup_answered(state, {:error, {:not_sent, _reason}} = result) do
-    if resend_in_window?(state),
+  # What is left of the stop's wait for hangups, counted from the call's
+  # first try.
+  defp stop_wait_left(state), do: Limits.shutdown_hangup_wait_ms() - hangup_elapsed(state)
+
+  defp hangup_elapsed(state), do: state.monotonic.() - state.hangup_started_ms
+
+  # The one rule (`CallTransport.hangup_again?/1`): an answer that neither
+  # ended the call nor proved it over (refused, unknown, never left) is
+  # followed by another try, spaced, inside the window, and only once it is
+  # in, so no two are ever in flight. An accepted one is not repeated: the
+  # drain waits for the close it may bring.
+  defp hangup_answered(state, result) do
+    if CallTransport.hangup_again?(result) and resend_in_window?(state),
       do: state |> hangup_noted(result) |> arm(:hangup_resend, Limits.hangup_resend_spacing_ms()),
       else: after_hangup(state, result)
   end
 
-  defp hangup_answered(state, result), do: after_hangup(state, result)
-
-  defp resend_in_window?(state) do
-    elapsed = state.monotonic.() - state.hangup_started_ms
-    elapsed + Limits.hangup_resend_spacing_ms() <= hangup_window_ms(state)
+  # Whether a further try may be armed. Outside a stop: while it would start
+  # inside the window from the first. In the engine's stop: only while, once
+  # the spacing has passed, a request would still have
+  # `Limits.shutdown_hangup_min_wait_ms/0` of the stop's wait left.
+  defp resend_in_window?(%{engine_stop?: true} = state) do
+    stop_wait_left(state) - Limits.hangup_resend_spacing_ms() >=
+      Limits.shutdown_hangup_min_wait_ms()
   end
+
+  defp resend_in_window?(state),
+    do: hangup_elapsed(state) + Limits.hangup_resend_spacing_ms() <= Limits.cleanup_window_ms()
+
+  # A further try, come due. In the engine's stop it is made only while that
+  # much is still left: with less, none is counted or sent, and the call goes
+  # on to its drain as it does when the stop's wait runs out.
+  defp next_hangup(%{engine_stop?: true} = state) do
+    if stop_wait_left(state) >= Limits.shutdown_hangup_min_wait_ms(),
+      do: request_hangup(state, :further),
+      else: drain_or_finalize(state)
+  end
+
+  defp next_hangup(state), do: request_hangup(state, :further)
 
   defp after_hangup(state, result), do: state |> hangup_noted(result) |> drain_or_finalize()
 
@@ -1125,16 +1180,18 @@ defmodule FermixCore.PhoneCalls.Call do
       else: finalize(state)
   end
 
-  defp hangup_noted(state, {:ok, :accepted}), do: state
+  # The words kept are the last answer's: one that took the hangup leaves no
+  # failure of an earlier try behind it.
+  defp hangup_noted(state, {:ok, :accepted}), do: %{state | hangup_error: nil}
 
   defp hangup_noted(state, {:ok, {:already_ended, nil, _vendor}}) do
     Logger.info("phone call #{state.call_id} hangup: the call had nothing left to end")
-    state
+    %{state | hangup_error: nil}
   end
 
   defp hangup_noted(state, {:ok, {:already_ended, status, _vendor}}) do
     Logger.info("phone call #{state.call_id} hangup: the provider had nothing to end (#{status})")
-    state
+    %{state | hangup_error: nil}
   end
 
   defp hangup_noted(state, {:error, {:rejected, status, vendor}}),
@@ -1268,7 +1325,7 @@ defmodule FermixCore.PhoneCalls.Call do
 
   defp fired(state, :create_watchdog), do: task_expired(state, :create)
   defp fired(state, :hangup_watchdog), do: task_expired(state, :hangup)
-  defp fired(state, :hangup_resend), do: request_hangup(state)
+  defp fired(state, :hangup_resend), do: next_hangup(state)
   defp fired(state, :extract_watchdog), do: task_expired(state, :extract)
   defp fired(state, :attach), do: begin_end(state, :attach_timeout)
   defp fired(%{answered?: false} = state, :ringing), do: begin_end(state, :no_answer)
@@ -1326,7 +1383,10 @@ defmodule FermixCore.PhoneCalls.Call do
   defp task_done(state, :extract, message),
     do: state |> disarm(:extract_watchdog) |> report_reading(task_result(:extract, message))
 
-  # A task that crashed, or was stopped at its watchdog, answered nothing.
+  # A hangup's answer is taken in through the seam, so one no transport may
+  # give is an unknown answer here, never this worker's crash. A task that
+  # crashed, or was stopped at its watchdog, answered nothing.
+  defp task_result(:hangup, {:result, result}), do: CallTransport.hangup_answer(result)
   defp task_result(_kind, {:result, result}), do: result
 
   # A crash's reason carries what the task held (the create's request, the

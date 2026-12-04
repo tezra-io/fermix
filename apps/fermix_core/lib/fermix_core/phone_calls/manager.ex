@@ -33,9 +33,11 @@ defmodule FermixCore.PhoneCalls.Manager do
       cleanup request for that session through the injected `:hangup`,
       handed the row so the hang-up goes through the transport its own
       profile names (`CallTransport.cleanup_hangup/2` in production),
-      asynchronously, only when the row counts no hang-up request already,
-      sent again only while it provably never left
-      (`Limits.max_cleanup_retries/0`, each counted on the row first).
+      asynchronously, while the row counts fewer hang-up requests than a
+      session gets (`Limits.max_hangup_requests/0`), its worker's included:
+      each counted on the row first, the next only once the one before
+      answered without ending the call or proving it over
+      (`CallTransport.hangup_again?/1`), so the cap holds whoever sends.
       Nothing is ever redialed, and supervision never restarts a worker.
     * **A ledger that does not answer.** Every `Ledger` call answers
       `{:error, :timeout}` instead of exiting. A terminal write the ledger
@@ -43,13 +45,14 @@ defmodule FermixCore.PhoneCalls.Manager do
       timer, `Limits.max_terminal_write_attempts/0` in all, logged once when
       it starts failing and once when it lands; spent, the row is the next
       boot's. A call is closed once (its closer, its hand-off, its cleanup
-      hang-up), as the write that settled its row, even when the answer that
+      hang-ups), as the write that settled its row, even when the answer that
       shows it is another write's: once it is closed, the retries still on
       their timers are dropped unrun, and the end report of a call this
       process ended itself writes nothing. An admission it does not answer
       is refused as `:timeout`, and a row it committed late after all fails
       with nothing dialed. A count that pays for a side effect (the
-      cleanup's) sends nothing unless written.
+      cleanup's) sends nothing unless written, and is tried again as the
+      request it pays for would be.
     * **Whether a call holds the slot** is published for turns to read
       without a call into this process (`slot_held?/2`): always the ledger's
       own answer, read at boot, at admission, at each terminal write and at
@@ -151,6 +154,7 @@ defmodule FermixCore.PhoneCalls.Manager do
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.Call.Printable
+  alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Delivery
   alias FermixCore.PhoneCalls.Grants
@@ -165,7 +169,7 @@ defmodule FermixCore.PhoneCalls.Manager do
   # What the off switch did: calls it ended with nothing dialed, and calls it
   # asked to stop.
   @no_stops %{cancelled: 0, stopping: 0}
-  @cleanup_resends Limits.max_cleanup_retries()
+  @hangup_requests Limits.max_hangup_requests()
   # The uncertainty note of a call settled by its recorded closure.
   @closed_unread "The call ended, but what was said was never read, so the result is unknown."
   @closed_unstored "The call ended, but its result could not be stored, so it is unknown."
@@ -753,7 +757,9 @@ defmodule FermixCore.PhoneCalls.Manager do
   # they fire (`scheduled_write/4`), and a call this process closed while it
   # still tracked its worker (a stop before its dispatch) is marked, so that
   # worker's end report writes nothing (`ended/3`). The closer, the hand-off
-  # and the cleanup hang-up run once per call whatever is retried.
+  # and the start of the cleanup run once per call whatever write is
+  # retried; the cleanup's own further tries follow its answers
+  # (`cleanup_answered/3`).
 
   defp ended(call_id, report, state) do
     case Map.fetch(state.calls, call_id) do
@@ -1116,8 +1122,8 @@ defmodule FermixCore.PhoneCalls.Manager do
   # unknown, with no hang-up, and its slot free. Claimed with no session id:
   # whether the provider placed it is unknown, and it is never dialed again. A
   # known session: it may still be live, so its end is unconfirmed, and this
-  # process sends its one hang-up only when the row counts none already
-  # (`Limits.max_immediate_termination_requests/0`).
+  # process hangs it up while the row counts fewer requests than a session
+  # gets (`Limits.max_hangup_requests/0`), whoever counted them.
   defp settle(%{status: status} = row, reason, state) do
     cond do
       Ledger.terminal?(status) ->
@@ -1159,22 +1165,33 @@ defmodule FermixCore.PhoneCalls.Manager do
 
   defp unconfirmed_end(row, reason, state) do
     {:settle_as, status, fields, false} = unknown_end("closure_unconfirmed", reason, state)
-    {:settle_as, status, fields, row.cleanup_attempts == 0}
+    {:settle_as, status, fields, row.cleanup_attempts < @hangup_requests}
   end
 
-  # One cleanup request for a known session, consumed on the row before the
-  # request goes out, and run outside this process. A count the ledger refuses
-  # or does not answer (its cap among them) sends nothing.
+  # One cleanup try for a known session: its request counted on the row
+  # before it goes out, then run outside this process. A count at the cap
+  # ends the tries; one the ledger refused or did not answer sends nothing,
+  # and is tried again as a request that never left.
   defp request_cleanup(state, row), do: request_cleanup(state, row, 1)
 
   defp request_cleanup(state, %{id: call_id} = row, attempt) do
-    with {:ok, _row} <- Ledger.consume(call_id, :cleanup_attempts, server: state.repo),
-         %Task{ref: ref} <-
-           Task.Supervisor.async_nolink(state.handoff_supervisor, fn -> state.hangup.(row) end) do
-      %{state | cleanups: Map.put(state.cleanups, ref, {call_id, attempt})}
-    else
-      other -> log_cleanup_unsent(call_id, other, state)
+    case Ledger.consume(call_id, :cleanup_attempts, server: state.repo) do
+      {:ok, _row} ->
+        start_cleanup(state, row, attempt)
+
+      {:error, {:cap_reached, :cleanup_attempts} = cap} ->
+        log_cleanup_unsent(call_id, cap, state)
+
+      {:error, reason} ->
+        call_id |> log_cleanup_unsent(reason, state) |> resend_cleanup(call_id, attempt)
     end
+  end
+
+  defp start_cleanup(state, %{id: call_id} = row, attempt) do
+    %Task{ref: ref} =
+      Task.Supervisor.async_nolink(state.handoff_supervisor, fn -> state.hangup.(row) end)
+
+    %{state | cleanups: Map.put(state.cleanups, ref, {call_id, attempt})}
   end
 
   defp log_cleanup_unsent(call_id, reason, state) do
@@ -1189,38 +1206,51 @@ defmodule FermixCore.PhoneCalls.Manager do
     end
   end
 
-  # A request that provably never left (`{:not_sent, _}`) is sent again, after
-  # `Limits.cleanup_retry_ms/0` doubling, while `Limits.max_cleanup_retries/0`
-  # allows; one the provider accepted, refused or may have seen never is.
-  defp record_cleanup({call_id, attempt}, result, ref, state) do
+  # The answer is taken in through the seam, so one no transport may give is
+  # an unknown answer here, never this process's crash.
+  defp record_cleanup(entry, result, ref, state) do
     Process.demonitor(ref, [:flush])
-
-    case result do
-      :ok ->
-        Logger.info("phone call #{call_id} hang-up requested for its known session")
-        state
-
-      {:error, {:not_sent, _why} = reason} ->
-        call_id |> record_cleanup_error(reason, state) |> resend_cleanup(call_id, attempt)
-
-      {:error, reason} ->
-        record_cleanup_error(call_id, reason, state)
-    end
+    cleanup_answered(state, entry, CallTransport.cleanup_answer(result))
   end
 
-  defp resend_cleanup(state, call_id, attempt) when attempt <= @cleanup_resends do
+  # The one rule (`CallTransport.hangup_again?/1`), for every answer a
+  # cleanup gets, a crash's included: accepted, or nothing to end, ends the
+  # tries; refused, unknown or never left is kept on the row and followed by
+  # the next try.
+  defp cleanup_answered(state, {call_id, attempt}, answer) do
+    state = note_cleanup(state, call_id, answer)
+
+    if CallTransport.hangup_again?(answer),
+      do: resend_cleanup(state, call_id, attempt),
+      else: state
+  end
+
+  defp note_cleanup(state, call_id, :ok) do
+    Logger.info("phone call #{call_id} hang-up requested for its known session")
+    state
+  end
+
+  defp note_cleanup(state, call_id, {:error, reason}),
+    do: record_cleanup_error(call_id, reason, state)
+
+  # The next try, after `Limits.cleanup_retry_ms/0` doubling, while the tries,
+  # `Limits.max_hangup_requests/0` in all, allow; the row's count caps the
+  # requests whoever made them.
+  defp resend_cleanup(state, call_id, attempt) when attempt < @hangup_requests do
     wait = Limits.cleanup_retry_ms() * Bitwise.bsl(1, attempt - 1)
     _timer = state.write_schedule.({:phone_call_retry_cleanup, call_id, attempt + 1}, wait)
     state
   end
 
   defp resend_cleanup(state, call_id, attempt) do
-    Logger.warning("phone call #{call_id} cleanup hang-up not sent after #{attempt} tries")
+    Logger.warning("phone call #{call_id} cleanup hang-up not tried again after #{attempt} tries")
     state
   end
 
-  # The resend reads the row again, so a call that ended meanwhile, or a count
-  # at its cap, sends nothing.
+  # A further try reads the row again, for the session and the profile its
+  # request goes by: a row that is gone sends nothing, and one the store
+  # refused to read or did not answer for is tried again, as a count it did
+  # not take is.
   defp retry_cleanup(call_id, attempt, state) do
     case Ledger.get(call_id, opts(state)) do
       {:ok, %{provider_session_id: session} = row} when is_binary(session) ->
@@ -1229,8 +1259,11 @@ defmodule FermixCore.PhoneCalls.Manager do
       {:ok, _row} ->
         state
 
+      {:error, :not_found} ->
+        log_cleanup_unsent(call_id, :not_found, state)
+
       {:error, reason} ->
-        log_cleanup_unsent(call_id, reason, state)
+        call_id |> log_cleanup_unsent(reason, state) |> resend_cleanup(call_id, attempt)
     end
   end
 
@@ -1239,8 +1272,9 @@ defmodule FermixCore.PhoneCalls.Manager do
       {nil, _cleanups} ->
         state
 
-      {{call_id, _attempt}, cleanups} ->
-        record_cleanup_error(call_id, {:cleanup_crashed, reason}, %{state | cleanups: cleanups})
+      {entry, cleanups} ->
+        state = %{state | cleanups: cleanups}
+        cleanup_answered(state, entry, {:error, {:unknown, {:cleanup_crashed, reason}}})
     end
   end
 

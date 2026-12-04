@@ -338,10 +338,9 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       refute_received {:create, _task, _request}
     end
 
-    test "one hangup for the session across the worker and the Manager", ctx do
+    test "the worker's hang-up and the Manager's after it are counted on one row", ctx do
       repo = repo!(ctx, true)
       names = subtree!(ctx, repo)
-      manager = GenServer.whereis(names.manager)
       call = names |> start_call!() |> live!()
       quiet!(ctx, call)
 
@@ -349,12 +348,13 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       assert_receive {:hangup, _task, @session}
       assert_receive {:scheduled, {:phone_call_timer, :drain, _token}, _ms}
 
-      # The worker hung up, then is lost before it reports.
+      # The worker hung up, then is lost before it reports: nothing proves the
+      # call over, so the Manager hangs up too, counted after the worker's.
       capture_log(fn -> kill!(call, names) end)
 
       assert closer!().status == "closure_unconfirmed"
-      no_cleanup_asked!(manager)
-      assert row!(repo, call.id).cleanup_attempts == 1
+      assert_receive {:manager_hangup, @session}
+      assert row!(repo, call.id).cleanup_attempts == 2
       refute_received {:hangup, _task, _session}
     end
 

@@ -248,6 +248,8 @@ defmodule FermixCore.PhoneCalls.DrainTest do
 
     assert_receive {:scheduled, {:phone_call_timer, :hangup_watchdog, _token} = watchdog, ms}
     assert ms == Limits.shutdown_hangup_wait_ms()
+    # It fires at its own wait, which spends the stop's window.
+    Fakes.advance_clock!(ctx.clock, call.worker, ms)
     send(call.worker, watchdog)
 
     assert_receive {:scheduled, {:phone_call_timer, :drain, _token} = drain, drain_ms}
@@ -259,6 +261,38 @@ defmodule FermixCore.PhoneCalls.DrainTest do
     assert row.status == "closure_unconfirmed"
     assert row.failure_reason =~ "engine_stopped"
     refute_received {:hangup, _task, _again}
+  end
+
+  # A hangup that fails too late in the stop for another to answer is
+  # followed by none: the call goes to its drain and ends inside the stop's
+  # own bound, which the Manager's deadline never has to answer for.
+  test "a hangup refused a second into the stop is followed by none, and the call is drained",
+       ctx do
+    Fakes.script(:hangup, :wait)
+    names = subtree!(ctx)
+    call = names |> start_call!() |> live!()
+
+    drainer = drain_async(names)
+    assert_receive {:hangup, task, @session}
+    Fakes.advance_clock!(ctx.clock, call.worker, 1_000)
+    vendor = %{message: "The service is unavailable.", code: nil, type: nil}
+    Fakes.answer(task, {:error, {:rejected, 503, vendor}})
+
+    assert_receive {:scheduled, {:phone_call_timer, :drain, _token} = drain, drain_ms}
+    assert drain_ms == Limits.terminal_drain_ms()
+    refute_received {:scheduled, {:phone_call_timer, :hangup_resend, _token}, _ms}
+    send(call.worker, drain)
+
+    assert :drained = Task.await(drainer)
+    row = row!(ctx.repo, call.id)
+    assert row.status == "closure_unconfirmed"
+
+    assert row.failure_reason ==
+             "engine_stopped; hangup rejected, HTTP 503: The service is unavailable."
+
+    assert row.cleanup_attempts == 1
+    refute_received {:hangup, _task, _again}
+    refute_received {:manager_hangup, _session}
   end
 
   test "a call still in its create request is left, at the bound, as the proof rules say",

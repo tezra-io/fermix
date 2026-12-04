@@ -170,38 +170,41 @@ defmodule FermixCore.PhoneCalls.Limits do
 
   # GPT-Live's hangup request has its own 15 s receive bound (`OpenAILive`);
   # Grok's answers at once. Reached: the request is stopped and its result
-  # unknown; it is never sent again.
+  # unknown, and the worker sends no other after it: `cleanup_window_ms/0`,
+  # as long and counted from the first request, has passed by then.
   @spec hangup_wait_ms() :: pos_integer()
   def hangup_wait_ms, do: 30 * 1000
 
-  # The wait before a hangup that provably never left is sent again. Reached:
-  # it is sent, while `cleanup_window_ms/0` and the cleanup cap allow.
+  # The worker's wait before its next hangup request, after one that did not
+  # end the call or a count the store did not take. Reached: it is sent,
+  # while `cleanup_window_ms/0` and `max_hangup_requests/0` allow (in the
+  # engine's stop, while `shutdown_hangup_min_wait_ms/0` is still left).
   @spec hangup_resend_spacing_ms() :: pos_integer()
   def hangup_resend_spacing_ms, do: 2_000
 
-  # One hangup request that may reach the provider, per session: the worker's
-  # own, or, only when the row counts none, the Manager's cleanup after the
-  # worker was lost. Reached: no second such request; closure stays
-  # unconfirmed. The vendor documents nothing about repeating a hangup.
-  @spec max_immediate_termination_requests() :: pos_integer()
-  def max_immediate_termination_requests, do: 1
+  # The hangup requests a session gets in all, whoever sends them (its
+  # worker, or the Manager's cleanup for a session no worker owns) and
+  # whatever became of each. Each is counted on the row before it is sent,
+  # so the count holds across a worker's death, a Manager's restart and both
+  # senders. A request follows the one before only once that one answered,
+  # or its own wait ran out, without ending the call or proving it over: it
+  # never left, the provider refused it, or its answer is unknown
+  # (`CallTransport.hangup_again?/1`). An accepted one is not repeated.
+  # Reached: no further request; closure stays unconfirmed until the
+  # provider's own close or its limit on a call. The vendor documents
+  # nothing about repeating a hangup.
+  @spec max_hangup_requests() :: pos_integer()
+  def max_hangup_requests, do: 3
 
-  # Further hangup requests for a session, only when the one before provably
-  # never left (`{:not_sent, _}`): a request that may have reached the
-  # provider is never repeated, by anyone. The worker sends them inside
-  # `cleanup_window_ms/0`; the Manager, for a session no worker owns, after
-  # `cleanup_retry_ms/0` doubling (2 s, then 4 s, inside the same window).
-  # Every one is counted on the row first, capped at one plus this, so neither
-  # can send more. Reached: closure stays unconfirmed.
-  @spec max_cleanup_retries() :: non_neg_integer()
-  def max_cleanup_retries, do: 2
-
-  # The Manager's wait before resending a cleanup hangup that provably never
-  # left, doubling before each one after.
+  # The Manager's wait before its next cleanup try for a session no worker
+  # owns, doubling before each one after (2 s, then 4 s). Its tries are
+  # `max_hangup_requests/0` in all, a count the store did not take and a row
+  # it did not read among them.
   @spec cleanup_retry_ms() :: pos_integer()
   def cleanup_retry_ms, do: 2 * 1000
 
-  # Reached: no further cleanup request for the session; closure stays unconfirmed.
+  # How long after its first try the worker may still start another. Reached:
+  # no further hangup request from the worker; closure stays unconfirmed.
   @spec cleanup_window_ms() :: pos_integer()
   def cleanup_window_ms, do: 30 * 1000
 
@@ -241,18 +244,30 @@ defmodule FermixCore.PhoneCalls.Limits do
   # (`Fermix.CLI.Service.Templates`). Fermix enforces no such window, so it
   # is stated here, and `limits_test.exs` holds the bounds to it.
 
-  # On the engine's orderly stop, how long a call's one hangup request is
-  # waited for (its ordinary wait is the request's own 15 s bound). Reached:
-  # the request is stopped and its result unknown, never sent again; the call
-  # goes on to the terminal drain and reports its closure unconfirmed.
+  # On the engine's orderly stop, how long a call's hangup requests are
+  # waited for in all (their ordinary bounds are `hangup_wait_ms/0` and
+  # `cleanup_window_ms/0`): the call's first, or one outstanding when the
+  # stop comes, has all of it; a further one made in the stop has only what
+  # is left of it from the call's first try. Reached: the request is stopped
+  # and its result unknown, and none follows it; the call goes on to the
+  # terminal drain and reports its closure unconfirmed.
   @spec shutdown_hangup_wait_ms() :: pos_integer()
   def shutdown_hangup_wait_ms, do: 3 * 1000
 
+  # The least that must be left of `shutdown_hangup_wait_ms/0` for a further
+  # hangup request to be made in the engine's stop: with less, a request
+  # would be stopped before its answer could come, and its count spent.
+  # Reached: none is counted or sent; the call goes on to the terminal drain.
+  @spec shutdown_hangup_min_wait_ms() :: pos_integer()
+  def shutdown_hangup_min_wait_ms, do: 500
+
   # An orderly stop of the engine waits this long for the call in progress to
   # end: the hangup wait above, the terminal drain and a second for the end
-  # report. It leaves the rest of the tree 10 s of the smallest stop window
-  # (the 20 s above). Reached: nothing is forced; the stop goes on,
-  # and the call's row is settled by what it proves at the next boot.
+  # report. The sum holds for a call that asks again, since every hangup
+  # request of a stop ends inside that one wait. It leaves the rest of the
+  # tree 10 s of the smallest stop window (the 20 s above). Reached: nothing
+  # is forced; the stop goes on, and the call's row is settled by what it
+  # proves at the next boot.
   @spec shutdown_drain_ms() :: pos_integer()
   def shutdown_drain_ms, do: 10 * 1000
 
@@ -379,7 +394,7 @@ defmodule FermixCore.PhoneCalls.Limits do
   def create_response_wait_ms, do: 60 * 1000
 
   # The hangup request's wait for its response. Reached: whether it ended the
-  # call is unknown, and it is never sent again.
+  # call is unknown, which another request may follow (`max_hangup_requests/0`).
   @spec hangup_response_wait_ms() :: pos_integer()
   def hangup_response_wait_ms, do: 15 * 1000
 

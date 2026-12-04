@@ -30,7 +30,8 @@ defmodule FermixTestSupport.PhoneCallFakes do
       also logged in the order they happened (`recorded/0`).
     * `Ledger` is the real ledger unless a write is scripted
       `{:ledger, name}` (`{:ledger, {:consume, counter}}` for one counter)
-      to `{:result, result}`.
+      to `{:result, result}`, or to `{:sequence, steps}`, one step per
+      write, each `{:result, result}` or `:real`, the last again.
     * `{:extract, entries, facts, opts}` — answered at once with the
       scripted `:extract` outcome (`{:result, %Outcome{}}`, default an
       unknown one) unless scripted `:wait`.
@@ -211,8 +212,9 @@ defmodule FermixTestSupport.PhoneCallFakes do
     end
   end
 
+  @doc false
   # One scripted answer after another, then the last one again.
-  defp next_in_sequence(key) do
+  def next_in_sequence(key) do
     Agent.get_and_update(@script, fn script ->
       case Map.fetch!(script, key) do
         {:sequence, [last]} -> {last, script}
@@ -367,9 +369,16 @@ defmodule FermixTestSupport.PhoneCallFakes do
     def record_closure(id, closure, opts), do: through(:record_closure, [id, closure, opts])
 
     defp through(name, args) do
-      case PhoneCallFakes.scripted({:ledger, name}, :real) do
+      case step({:ledger, name}) do
         :real -> apply(@real, real_name(name), args)
         {:result, result} -> result
+      end
+    end
+
+    defp step(key) do
+      case PhoneCallFakes.scripted(key, :real) do
+        {:sequence, _steps} -> PhoneCallFakes.next_in_sequence(key)
+        step -> step
       end
     end
 
