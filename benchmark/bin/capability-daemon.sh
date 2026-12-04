@@ -63,6 +63,7 @@ READY_TIMEOUT="${READY_TIMEOUT:-90}"
 REFUSED=3
 
 FIXTURE_MANIFEST="$HOME_DIR/eval-fixtures/fixture_server.json"
+PHONE_MANIFEST="$HOME_DIR/eval-fixtures/paired_phone.json"
 
 log() { printf '\033[36m[cap-daemon]\033[0m %s\n' "$*" >&2; }
 
@@ -112,6 +113,35 @@ up() {
   log "snapshotting the seeded state"
   "$BIN_DIR/eval_home_state.py" snapshot "$HOME_DIR"
   start_keeper
+  # With --paired-phone the daemon's phone listener comes up after its control
+  # socket answers; up is done once the seeded phone could connect to it.
+  if [ -f "$PHONE_MANIFEST" ]; then
+    log "waiting for the phone listener (--paired-phone)"
+    if ! phone_listener_ready; then
+      log "the daemon starts its phone listener only once the home's setup is finished: a"
+      log "provider with no credentials (keyless ollama with no base_url among them) holds"
+      log "it; its mobile_status names a hold or a refusal"
+      return 1
+    fi
+  fi
+}
+
+# Whether the phone listener the paired-phone manifest names answers /healthz with
+# the seeded certificate, asked by the drive's own check (evallib.phone_drive).
+phone_listener_ready() {
+  ( cd "$BIN_DIR" && uv run --no-project python -c '
+import sys
+from evallib.phone_drive import PhoneDriveError, await_listener, load_manifest
+try:
+    manifest = load_manifest(sys.argv[1])
+except PhoneDriveError as exc:
+    sys.exit(f"capability-daemon: {exc}")
+problem = await_listener(manifest, float(sys.argv[2]))
+if problem:
+    sys.exit(f"capability-daemon: {problem}")
+host, port = manifest["host"], manifest["port"]
+print(f"phone listener ready on {host}:{port}")
+' "$HOME_DIR" "$READY_TIMEOUT" ) >&2
 }
 
 # The origin the manifest names, read by the runners' own reader of it

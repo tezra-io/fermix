@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pytest>=8"]
+# dependencies = ["pytest>=8", "cryptography>=42"]
 # ///
 """Tests for seed_capability_home's config rendering, the explicit/CI mode
 (provider spec, refusals, allowed_roots), and the skills-dir reset. Hermetic:
@@ -661,6 +661,12 @@ def test_the_fixture_port_is_never_the_doors(monkeypatch):
     assert seed.free_fixture_port(4301) == 4302
 
 
+def test_the_fixture_port_is_never_the_doors_nor_the_phone_listeners(monkeypatch):
+    answers = iter([4301, 4302, 4301, 4303])
+    monkeypatch.setattr(seed, "free_door_port", lambda: next(answers))
+    assert seed.free_fixture_port(4301, 4302) == 4303
+
+
 def test_a_fixture_port_probe_that_only_finds_the_door_is_refused(monkeypatch):
     monkeypatch.setattr(seed, "free_door_port", lambda: 4301)
     with pytest.raises(SystemExit):
@@ -1164,6 +1170,147 @@ def test_every_phone_engine_the_seed_knows_is_one_the_runners_simulate():
     from evallib.fixture_server import PHONE_ENGINES
     assert set(seed.PHONE_KEY_PROVIDERS) == set(PHONE_ENGINES) == set(seed.PHONE_SIMULATED_BY)
     assert seed.DEFAULT_PHONE_ENGINE in PHONE_ENGINES
+
+
+# --- a paired phone (drive: phone) --------------------------------------------------
+
+def _phone_manifest(home):
+    return json.loads((home / seed.PAIRED_PHONE_MANIFEST).read_text())
+
+
+def _devices(home):
+    return tomllib.loads((home / seed.DEVICES_FILE).read_text())["devices"]
+
+
+def _assert_phone_row(row, manifest):
+    # DeviceStore's rules for a phone row (decode_device/1, validate_new/1).
+    from cryptography.hazmat.primitives.asymmetric import x25519
+    assert _ROW_REQUIRED <= set(row) and set(row) <= _ROW_REQUIRED | _ROW_OPTIONAL, row
+    assert set(row) - _ROW_REQUIRED == {"kind", "apns_key_salt"}
+    assert _UUID.match(row["device_id"]) and row["device_id"] == manifest["device_id"]
+    for field in ("name", "model"):
+        assert 1 <= len(row[field].encode()) <= 255
+    _utc(row["created_at"])
+    assert row["kind"] == "phone"
+    assert len(base64.b64decode(row["apns_key_salt"], validate=True)) == 32
+    private = x25519.X25519PrivateKey.from_private_bytes(
+        base64.b64decode(manifest["phone_private_key"], validate=True))
+    assert base64.b64decode(row["noise_pk"], validate=True) == \
+        private.public_key().public_bytes_raw()
+
+
+def _assert_identity(home, manifest):
+    # Mobile.Identity's rules (load_artifacts/1): modes, a 32-byte Noise key, a P-256
+    # key in a SEC1 PEM and the self-signed certificate it signed.
+    import hashlib
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec, x25519
+    mobile = home / "mobile"
+    assert mobile.stat().st_mode & 0o777 == 0o700
+    for rel in seed.IDENTITY_FILES:
+        assert (home / rel).stat().st_mode & 0o777 == 0o600, rel
+    gateway = (mobile / "gateway_key").read_bytes()
+    assert len(gateway) == 32
+    assert base64.b64decode(manifest["gateway_public_key"]) == \
+        x25519.X25519PrivateKey.from_private_bytes(gateway).public_key().public_bytes_raw()
+    key_pem = (mobile / "tls.key").read_bytes()
+    assert key_pem.startswith(b"-----BEGIN EC PRIVATE KEY-----")
+    key = serialization.load_pem_private_key(key_pem, None)
+    assert isinstance(key, ec.EllipticCurvePrivateKey) and key.curve.name == "secp256r1"
+    cert = x509.load_pem_x509_certificate((mobile / "tls.crt").read_bytes())
+    assert cert.issuer == cert.subject and cert.public_key() == key.public_key()
+    cert.verify_directly_issued_by(cert)
+    der = cert.public_bytes(serialization.Encoding.DER)
+    assert manifest["tls_fingerprint"] == hashlib.sha256(der).hexdigest()
+
+
+def test_a_paired_phone_is_seeded_as_the_identity_and_the_store_read_it(tmp_path, monkeypatch):
+    home = tmp_path / "x-eval"
+    cfg = _seed_main(monkeypatch, home, "--paired-phone")
+    manifest = _phone_manifest(home)
+
+    assert cfg["fermix_channels"]["mobile"] == {"enabled": True, "iroh": False,
+                                                "bind": "127.0.0.1", "port": manifest["port"]}
+    assert manifest["host"] == "127.0.0.1"
+    fixture = json.loads((home / seed.FIXTURE_MANIFEST).read_text())
+    assert fixture["port"] != manifest["port"]
+    _assert_identity(home, manifest)
+    [row] = _devices(home)
+    _assert_phone_row(row, manifest)
+    assert (home / seed.DEVICES_FILE).stat().st_mode & 0o777 == 0o600
+    assert (home / seed.PAIRED_PHONE_MANIFEST).stat().st_mode & 0o777 == 0o600
+
+
+def test_every_seed_pairs_with_fresh_keys(tmp_path, monkeypatch):
+    home = tmp_path / "x-eval"
+    _seed_main(monkeypatch, home, "--paired-phone")
+    first = _phone_manifest(home)
+    _seed_main(monkeypatch, home, "--paired-phone")
+    second = _phone_manifest(home)
+    for key in ("tls_fingerprint", "gateway_public_key", "phone_private_key", "apns_key_salt"):
+        assert first[key] != second[key], key
+    _assert_identity(home, second)
+    _assert_phone_row(_devices(home)[0], second)
+
+
+def test_the_paired_phone_shares_the_devices_file_with_the_computers(tmp_path, monkeypatch):
+    home = tmp_path / "x-eval"
+    _seed_main(monkeypatch, home, "--computers", "--paired-phone")
+    rows = _devices(home)
+    assert [r["kind"] for r in rows] == ["desktop"] * len(seed.COMPUTERS) + ["phone"]
+    _assert_phone_row(rows[-1], _phone_manifest(home))
+
+    _seed_main(monkeypatch, home, "--computers")
+    assert [r["kind"] for r in _devices(home)] == ["desktop"] * len(seed.COMPUTERS)
+    assert not (home / seed.PAIRED_PHONE_MANIFEST).exists()
+    assert not any((home / rel).exists() for rel in seed.IDENTITY_FILES)
+
+    _seed_main(monkeypatch, home, "--paired-phone")
+    assert [r["kind"] for r in _devices(home)] == ["phone"]
+    assert not (home / seed.COMPUTERS_MANIFEST).exists()
+
+
+def test_a_seed_without_the_flag_leaves_the_listener_dormant(tmp_path, monkeypatch):
+    home = tmp_path / "x-eval"
+    _seed_main(monkeypatch, home, "--paired-phone")
+    cfg = _seed_main(monkeypatch, home)
+
+    assert "mobile" not in cfg.get("fermix_channels", {})
+    assert not (home / seed.PAIRED_PHONE_MANIFEST).exists()
+    assert not (home / seed.DEVICES_FILE).exists()
+    assert not any((home / rel).exists() for rel in seed.IDENTITY_FILES)
+
+
+@pytest.mark.parametrize("foreign", ["mobile/gateway_key", "mobile/tls.crt",
+                                     "mobile/devices.toml"])
+def test_a_paired_phone_refuses_what_the_seed_did_not_write(tmp_path, monkeypatch, capsys,
+                                                           foreign):
+    # An eval home pairs nothing, so phone material with no manifest is someone
+    # else's: refused, never replaced, and a seed without the flag leaves it.
+    home = tmp_path / "x-eval"
+    (home / "mobile").mkdir(parents=True)
+    (home / foreign).write_bytes(b"theirs")
+    with pytest.raises(SystemExit):
+        _seed_main(monkeypatch, home, "--paired-phone")
+    refusal = capsys.readouterr().err
+    assert "refusing to replace" in refusal and foreign in refusal, refusal
+    assert seed.PAIRED_PHONE_MANIFEST in refusal
+    assert (home / foreign).read_bytes() == b"theirs"
+    assert not (home / seed.PAIRED_PHONE_MANIFEST).exists()
+
+    seed.clear_paired_phone(str(home))
+    assert (home / foreign).read_bytes() == b"theirs"
+
+
+def test_the_paired_phone_manifest_is_the_one_the_drive_reads(tmp_path, monkeypatch):
+    from evallib import phone_drive
+    home = tmp_path / "x-eval"
+    assert "--paired-phone" in phone_drive.home_problem(str(home))
+    _seed_main(monkeypatch, home, "--paired-phone")
+    assert phone_drive.home_problem(str(home)) is None
+    assert phone_drive.load_manifest(str(home)) == _phone_manifest(home)
 
 
 if __name__ == "__main__":

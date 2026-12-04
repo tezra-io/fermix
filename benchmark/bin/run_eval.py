@@ -1,7 +1,8 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml>=6,<7", "certifi", "anthropic>=1.13,<2"]
+# dependencies = ["pyyaml>=6,<7", "certifi", "anthropic>=1.13,<2", "cryptography>=42",
+#                 "websockets>=13,<14"]
 # ///
 """Fermix E2E eval runner.
 
@@ -41,7 +42,7 @@ sys.path.insert(0, HERE)
 # and --reset-home restores the home through its own reset, so the two tiers restore
 # one baseline one way.
 import run_capability
-from evallib import companion, cue_drive, owner_inbox, voice
+from evallib import companion, cue_drive, owner_inbox, phone_drive, voice
 from evallib import config as cfgmod
 from evallib import driver, grade, judge, report
 from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PHONE_ENGINES, PHONE_MANIFEST,
@@ -382,6 +383,8 @@ def requirement_problem(need: str, home: str, reset_home: bool = False) -> str |
             "(its twenty daily attempts and one call slot)")
     if need in owner_inbox.INBOXES:
         return owner_inbox.home_problem(home, need)
+    if need == phone_drive.REQUIREMENT:
+        return phone_drive.home_problem(home)
     raise ValueError(f"unknown requirement {need!r}")
 
 
@@ -697,20 +700,22 @@ def voice_precondition_error(fermix_home: str) -> str | None:
 
 def resets_home(scenario, case) -> bool:
     """Whether --reset-home restores the seeded state before an attempt of this case:
-    an isolated_mutation case driven over the companion socket, where the owner's
-    words change the home (a watcher made, a memory stored) for every later case,
-    one that places phone calls, where each dial spends one of the home's twenty
-    daily attempts and a dispatch whose answer was lost holds the home's one call
-    slot for hours (PhoneCalls.Limits), or one that seeds a world (`state:`), whose
-    every attempt asks about the same job (`state_reset_problem`)."""
+    an isolated_mutation case driven over the companion socket or the phone's wire,
+    where the owner's words change the home (a watcher made, a memory stored) for
+    every later case, one that places phone calls, where each dial spends one of the
+    home's twenty daily attempts and a dispatch whose answer was lost holds the home's
+    one call slot for hours (PhoneCalls.Limits), or one that seeds a world (`state:`),
+    whose every attempt asks about the same job (`state_reset_problem`)."""
     return scenario.risk == "isolated_mutation" and (
-        case.drive == "companion" or case_uses_phone(case) or case.state is not None)
+        case.drive in ("companion", "phone") or case_uses_phone(case)
+        or case.state is not None)
 
 
 def reset_home_error(args, profiles: set[str]) -> str | None:
     if getattr(args, "reset_home", False) and "isolated_mutation" not in profiles:
         return ("--reset-home needs --profile isolated_mutation: it restores a disposable "
-                "eval home before each isolated companion, phone-call or seeded attempt")
+                "eval home before each isolated companion, phone, phone-call or seeded "
+                "attempt")
     return None
 
 
@@ -1329,6 +1334,99 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
     return {"id": case.id, "trial": trial, "outcome": outcome, "passed": outcome == "pass",
             "incomplete": outcome == "incomplete", "gate_passed": gate_ok,
             "turns": [rec], "rubric": rubric}
+
+
+def run_phone_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
+    """Drive one case as the Fermix phone app, over the phone's own wire.
+
+    The runner is the phone the seed paired to the eval home (evallib/phone_drive.py):
+    it connects to the daemon's phone listener, says `hello` naming the case's
+    `phone.draws`, sends `/new`, then each turn's marked message in one conversation,
+    each once the one before ended on the wire, and keeps every event it was sent.
+    Each turn's trace is found in Opik on the `mobile:main` thread by its marker and
+    graded like an `ask` turn, against the time until it ended on the wire, with two
+    differences: the reply the gates and the judge read is the text the phone was sent
+    in the turn's `text_done`, and the judge reads under it the blocks the phone was
+    sent; `reply_blocks_any` and `reply_blocks_none` are graded off the wire. A turn
+    that did not end on the wire, or whose trace never settled, ends the case
+    INCOMPLETE there, as an `ask` turn does.
+    """
+    timeout_s = (case.timeout_ms or cfg.daemon.default_timeout_ms) / 1000.0
+    poll_s = max(cfg.opik.poll_timeout_s, timeout_s + 60)
+    markers = [eval_marker(run_id) for _turn in case.turns]
+    queries = [_render_query(turn.query, run_id, trial) for turn in case.turns]
+    try:
+        manifest = phone_drive.load_manifest(cfg.daemon.fermix_home)
+    except phone_drive.PhoneDriveError as exc:
+        return _ungraded_result(suite, scn, case, run_id, trial, f"phone wire: {exc}",
+                                "no phone is paired to the eval home")
+    evidence = phone_drive.drive(manifest, case.phone["draws"], queries, markers, timeout_s)
+    records, transcript, tool_evidence = [], [], []
+    gate_ok, incomplete = True, False
+    for index, turn in enumerate(case.turns):
+        message = f"{queries[index]} (eval:{markers[index]})"
+        rec, view = _phone_turn(cfg, client, evidence, index, message, markers[index],
+                                _render_expect(turn.expect, run_id, trial), poll_s)
+        records.append(rec)
+        if view is None or _view_incomplete(view) or rec["status"] != "ok":
+            incomplete = True
+            break
+        wire = evidence.turns[index]
+        transcript.extend([{"role": "user", "content": message},
+                           {"role": "assistant", "content": phone_drive.judge_reply(wire)}])
+        tool_evidence.append(_tool_evidence(view, index))
+        if any(not gate["passed"] for gate in rec["gates"]):
+            gate_ok = False
+    rubric = None if incomplete else _rubric_record(
+        cfg, case, scn, run_id, trial, judge_on, transcript, tool_evidence,
+        _candidate_routes_from_turns(records), turn_records=records,
+        candidate_session=markers[0])
+    negative_failed = bool(failed_gates(records, NEGATIVE_GATES))
+    gate_ok = gate_ok and not negative_failed
+    outcome = operator_outcome(gate_ok, incomplete, rubric, cfg.rubric_failures,
+                               negative_failed)
+    return {"id": case.id, "trial": trial, "outcome": outcome, "passed": outcome == "pass",
+            "incomplete": outcome == "incomplete", "gate_passed": gate_ok,
+            "turns": records, "rubric": rubric}
+
+
+def _phone_turn(cfg, client, evidence, index: int, message: str, marker: str,
+                expect: dict, poll_s: float) -> tuple[dict, object]:
+    """One phone turn's record, graded from its trace and the wire: (record, its
+    view), or (record, None) when the wire or Opik left it ungradable."""
+    wire = evidence.turns[index]
+    rec = _bare_record(index, message, marker, None)
+    rec.update({"duration_ms": wire.elapsed_ms, "reply": wire.reply(), "phone": wire.summary()})
+    if wire.ending() in (None, "error"):
+        why = wire.refusal() or evidence.error or "the attempt ended before this turn was sent"
+        rec["drive_error"] = f"phone wire: {why}"
+        return rec, None
+    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
+              "max_duration_ms": cfg.budgets.max_duration_ms}
+    expect = dict(budget, **expect)
+    blocks = {key: expect.pop(key) for key in phone_drive.BLOCK_KEYS if key in expect}
+    try:
+        found = client.poll_for_marker(phone_drive.TRACE_THREAD_PREFIX, marker,
+                                       wire.sent_at - timedelta(seconds=10), set(), poll_s,
+                                       cfg.opik.poll_interval_s)
+        if found is None:
+            rec.update({"correlation": "missing",
+                        "drive_error": f"no {phone_drive.TRACE_THREAD_PREFIX} trace containing "
+                                       f"'{marker}' appeared within {int(poll_s)}s"})
+            return rec, None
+        trace, spans = client.await_complete(found)
+    except OpikError as exc:
+        _record_opik_error(rec, exc)
+        return rec, None
+    gates = grade.grade(trace, spans, expect, elapsed_ms=wire.elapsed_ms,
+                        reply=wire.reply()) + phone_drive.block_gates(wire, blocks)
+    view = grade.TurnView.build(trace, spans, elapsed_ms=wire.elapsed_ms)
+    _record_graded_turn(rec, cfg, trace, gates, view, None)
+    rec.update({"reply": wire.reply(), "phone": wire.summary()})
+    if _provider_limit_reply(wire.reply() or view.reply):
+        rec["status"] = "provider_limited"
+        rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
+    return rec, view
 
 
 def run_voice_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
@@ -2408,6 +2506,8 @@ def _drive_case(cfg, client, suite, scenario, case, run_id: str, trial: int,
                                       judge_on)
         if case.drive == "voice":
             return run_voice_case(cfg, client, suite, scenario, case, run_id, trial, judge_on)
+        if case.drive == "phone":
+            return run_phone_case(cfg, client, suite, scenario, case, run_id, trial, judge_on)
         return run_case(cfg, client, suite, scenario, case, run_id, trial, judge_on,
                         fixture)
     except OpikError as exc:
@@ -2765,8 +2865,8 @@ def _reset_home_for(cfg, args):
     if error:
         return None, f"--reset-home: {error}"
     print(f"  [ok] seeded-state snapshot in {cfg.daemon.fermix_home}, kept by the daemon "
-          "`up` started: each isolated companion, phone-call or seeded attempt starts from "
-          "it, one daemon restart each")
+          "`up` started: each isolated companion, phone, phone-call or seeded attempt "
+          "starts from it, one daemon restart each")
     return run_capability.home_resetter(cfg), None
 
 

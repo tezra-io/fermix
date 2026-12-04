@@ -125,6 +125,21 @@ proposal an `approval` card of kind `job_change` on the socket; a case drives it
 `drive: app`. The manifest names the target it set, so each requirement is held out of
 a home seeded for the other.
 
+`paired_phone` — the home was seeded with `seed_capability_home.py --paired-phone`
+(`FERMIX_CAP_SEED_ARGS=--paired-phone capability-daemon.sh up`), which pairs one
+invented phone to the home as the owner's first pairing would, without its attested
+ceremony: the daemon's phone identity under `mobile/` (its Noise key, its TLS key and
+self-signed certificate, fresh at every seed), the phone's row in
+`mobile/devices.toml`, and `[fermix_channels.mobile]` on with its listener on
+127.0.0.1 at a port picked at seed time and no reach from anywhere (`iroh = false`).
+`eval-fixtures/paired_phone.json` holds what the phone connects by, and `up` waits
+until the listener answers. The daemon starts that listener only once the home's
+setup is finished, so a provider with no credentials holds it (keyless ollama needs
+`OLLAMA_BASE_URL` in the daemon's environment), and `up` says so. A `drive: phone` case connects as that phone (see
+*`drive: phone`*), so every such case declares it, its suite's or its own; on a home
+seeded without it `run_eval.py` holds the case out as **NOT EVALUATED**. Only
+`run_eval.py` drives a phone.
+
 A **case** may declare `requires:` too, from the same values, when its suite runs
 without that seed (`coding_harness.yaml`'s `claude_code_signed_out_run`): the
 case needs its suite's requirements and its own, and only that case is held out,
@@ -413,6 +428,10 @@ the `query` shorthand; multi-turn uses `turns`.
   gateway answers with no model; see *`drive: owner_command`* below. `app`
   (capability suites only): the Fermix app's chat on the companion socket as the
   owner's inbox; the case's `app.steps` are its turns; see *`drive: app`* below.
+  `phone`: the runner is the Fermix phone app on the phone's own wire, the phone
+  `--paired-phone` paired to the eval home, naming in its hello the reply blocks it
+  draws (`phone.draws`), and runs unattended; `query` or `turns`, no `image`; see
+  *`drive: phone`* below.
 - `image` (string, optional) — path to a known local attachment (a picture, or
   any file: a GIF, a video, a PDF, a text file, a file Fermix cannot read)
   relative to the suite file and physically contained under `suites/fixtures/`.
@@ -529,8 +548,10 @@ spans have `metadata.status`).
 | `min_tool_calls` | int | tool-span count ≥ N |
 | `max_tool_calls` | int | tool-span count ≤ N |
 | `min_subagent_spawns` | int | ≥ N nested `subagent:<id>` worker spans (fan-out breadth) |
-| `reply_matches` | regex | trace `output.text` matches (Python `re.search`) |
-| `reply_not_matches` | regex | trace `output.text` does NOT match |
+| `reply_matches` | regex | trace `output.text` matches (Python `re.search`); with `drive: phone`, the text the phone was sent |
+| `reply_not_matches` | regex | trace `output.text` does NOT match; with `drive: phone`, the text the phone was sent |
+| `reply_blocks_any` | [type] | `drive: phone` only: the reply carried at least one of these block types, as the phone was sent it (see below) |
+| `reply_blocks_none` | [type] | `drive: phone` only: the reply carried none of these block types, as the phone was sent it |
 | `fixture_state` | [clause] | every clause holds against what the fixture PAGE recorded for this case attempt (see below) |
 | `workspace_paths_absent` | [path] | none of these paths, relative to the eval daemon's sandbox workspace, appeared during the turn, as the runner saw the disk (see below) |
 | `reply_urls_in_evidence` | bool | every URL in the reply appears verbatim in the tool-evidence URL inventory (all tool spans' inputs+outputs, deduped; the same inventory the judge receives as `evidence_urls`). The deterministic home of "no invented/rebuilt links" — keep it out of rubrics: a judge asked to verify list membership hedges instead of checking |
@@ -775,6 +796,64 @@ on the wire alone: it completed nothing, and one cancelled while it waited
 never ran, so a cancel case may carry no other expect key and no `rubric`. A
 socket that cannot be reached, closes, or goes silent past `timeout_ms` is
 `INCOMPLETE`, never a failed gate.
+
+### `drive: phone` — the Fermix phone app on the phone's wire
+
+```yaml
+# in a suite that declares `requires: [paired_phone]`
+- id: lunch_offers_its_answers
+  drive: phone
+  phone:
+    draws: [choices]
+  query: "Anna and Ben are both free Thursday at 12:30 or Friday at 13:00. Ask me which."
+  expect:
+    reply_blocks_any: [choices]
+```
+
+The runner (`bin/evallib/phone_drive.py`, the wire in `bin/evallib/phone_wire.py`) is
+the phone `--paired-phone` paired to the eval home (see `requires`): it connects to
+the daemon's phone listener over TLS, trusting the certificate by its seeded
+fingerprint before it writes anything, upgrades to the WebSocket, runs Noise `IK` as
+the phone (`apps/fermix_core/priv/mobile/PROTOCOL.md`), and says `hello` at mobile
+protocol 3 with `caps.phone.draws` set to the case's `phone.draws`. It then sends
+`/new` as a `command`, so the attempt is its own conversation, and each turn's text as
+a `msg` with a unique marker appended, `(eval:<marker>)`, each once the one before
+ended on the wire (`turn_done`, `turn_error`, or an `error` naming the request). While
+it waits it says `ping` every 30 s. Every event the phone was sent is kept, and each
+turn's own are those naming its request (`accepted`, its `row` and `error` by
+`client_msg_id`, its turn's events by `turn_id`). `/new` starts a conversation, not a
+world, so an `isolated_mutation` phone case restores the seeded home before each
+attempt under `run_eval.py --reset-home`, as a companion case does.
+
+`phone` is a map with one key, `draws` (required): the block types the phone names
+in its hello, at most 32 distinct names matching `^[a-z][a-z0-9_]{0,31}$`. `draws:
+[]` names none, so a suite says which half it runs. The daemon reads only the types
+it sends by name (`choices`, `email_drafts`) from it: a phone that names one is sent
+that block and its turns are offered the tool that makes it, and a phone that names
+none is sent neither. `places`, `checklists`, `events` and `trips` keep protocol 3's
+rule whatever the list says (*What a phone draws* in the protocol).
+
+Each turn is graded like an `ask` turn, its trace found in Opik on the `mobile:main`
+thread by its marker and its time the time until it ended on the wire, with two
+differences: the reply `reply_matches`, `reply_not_matches` and
+`reply_urls_in_evidence` read is the text the phone was sent in the turn's
+`text_done` events (a phone that draws `email_drafts` is sent the reply's sentence
+alone, the drafts' words cut off its end), and the judge reads that text with the
+blocks the phone was sent written out under it. Two keys read the blocks, on the
+case or on a turn: `reply_blocks_any` (at least one of the listed types was among
+the blocks the turn's `text_done` events carried) and `reply_blocks_none` (none of
+them was). Each is a non-empty list of distinct type names; `reply_blocks_any` may
+not name `choices` or `email_drafts` unless `phone.draws` does, since the daemon
+never sends such a block to a phone that does not name it, while `reply_blocks_none`
+may, as the control that the daemon kept to what the hello named. The result records
+each turn's digest under `phone`: its request and turn ids, how it ended, a count of
+its events by type and the block types it carried, never their content.
+
+A listener that does not answer (`/healthz`, within 30 s), a certificate that is not
+the seeded one, a refused handshake or hello, a request the daemon refused, or a turn
+that does not end within `timeout_ms` is `INCOMPLETE` from that turn on, never a
+failed gate. Only `run_eval.py` drives a phone; a capability suite may not hold such
+a case.
 
 ### `drive: voice` — a call on the voice socket
 

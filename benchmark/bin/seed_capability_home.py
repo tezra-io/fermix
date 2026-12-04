@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
+# dependencies = ["cryptography>=42"]
 # ///
 """Seed a disposable capability-eval FERMIX_HOME so `make capability` can run.
 
@@ -157,6 +158,23 @@ history, and a heal's proposal an `approval` card on the socket, which `drive: a
 reads and answers as the app does. The two flags are exclusive (one inbox); the
 manifest names the target, and a case that `requires: [owner_inbox_app]` is held
 out of a home seeded without it.
+
+`--paired-phone` pairs one phone to the home for the `drive: phone` suites, as the
+owner's first pairing would and without its attested ceremony: the daemon's phone
+identity (`Mobile.Identity`: its Noise key and its P-256 TLS key and self-signed
+certificate under `mobile/`, fresh at every seed), the phone's row in the
+paired-device store (`mobile/devices.toml`, beside the --computers rows when both
+are asked), and `[fermix_channels.mobile]` on with its listener on 127.0.0.1 at a
+port picked at seed time and no reach from anywhere (`iroh = false`). The manifest,
+`eval-fixtures/paired_phone.json`, holds what the phone connects by: the address,
+the certificate's fingerprint, the daemon's Noise public key, and the phone's id and
+private key, all invented (`evallib/phone_drive.py`). `capability-daemon.sh up`
+waits for the listener to answer, which the daemon starts only once the home's setup
+is finished: a provider with no credentials holds it (keyless ollama needs a base
+URL, `OLLAMA_BASE_URL` in the daemon's environment). Off by default; a seed without it removes what a
+previous one wrote, so the listener stays dormant as on a home never paired, and a
+case that `requires: [paired_phone]` is held out. Identity files or a devices file
+no manifest of this seed accounts for are refused, never replaced.
 """
 
 from __future__ import annotations
@@ -176,7 +194,7 @@ import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from evallib import owner_inbox, safe_rm  # noqa: E402
+from evallib import owner_inbox, phone_drive, safe_rm  # noqa: E402
 from evallib.fixture_server import FIXTURE_MANIFEST, PHONE_MANIFEST  # noqa: E402
 from evallib.phone_sim import SEEDED as PHONE_SEEDED  # noqa: E402
 
@@ -411,6 +429,20 @@ COMPUTERS = (
                 {"id": "places", "state": "unavailable",
                  "sentence": "Looking places up in Apple Maps needs the Fermix app on a Mac."}]},
 )
+# A paired phone, with --paired-phone: the daemon's phone identity as its first
+# pairing would make it (`Mobile.Identity`: the Noise key, the TLS key and its
+# certificate, each 0600 in the 0700 `mobile/`), and the phone's row in the
+# paired-device store (`DeviceStore`: a lowercase uuid, name and model 1..255 bytes,
+# its Noise key and push salt 32 bytes each, no platform or attestation fact, which
+# only an attested pairing proves). Invented and fixed, but the keys, which are fresh.
+PAIRED_PHONE_MANIFEST = phone_drive.MANIFEST
+IDENTITY_FILES = tuple(os.path.join("mobile", name)
+                       for name in ("gateway_key", "tls.key", "tls.crt"))
+PAIRED_PHONE = {"device_id": "3c9b7e21-5f4a-4d8e-b6c2-0a1e9d7f4b38", "name": "Eval phone",
+                "model": "Fermix eval phone", "created_at": "2026-12-01T09:00:00Z"}
+PHONE_LISTENER_HOST = "127.0.0.1"
+# The certificate's life, as `Mobile.Identity` makes it.
+TLS_VALIDITY_DAYS = 3_650
 # Phone calls (M94), with --phone-calls: the manifest the runners read, and the
 # two secrets in the home's file store, by the names `SecretWriter.File` reads
 # (the registry's environment name), with the invented values the simulator checks.
@@ -475,6 +507,7 @@ def render_config(
     explicit: bool = False, voice: str | None = None, cues: dict | None = None,
     computers: bool = False, voice_conversation: str = "chat", phone_engine: str | None = None,
     owner_inbox_cli: bool = False, owner_inbox_app: bool = False,
+    paired_phone_port: int | None = None,
 ) -> str:
     uses_key = "api_key" in blk
     if explicit:
@@ -600,6 +633,8 @@ def render_config(
         lines += ["[fermix_core.tools.place_search]", 'backend = "computer"', ""]
     if phone_engine is not None:
         lines += phone_call_lines(phone_engine)
+    if paired_phone_port is not None:
+        lines += paired_phone_lines(paired_phone_port)
     return "\n".join(lines)
 
 
@@ -821,24 +856,26 @@ def free_door_port() -> int:
 FIXTURE_PORT_PROBES = 8
 
 
-def free_fixture_port(door_port: int | None) -> int:
-    """A port nothing listens on now and that is not this home's door, for the
-    runners' fixture server (`FIXTURE_MANIFEST`). Something taking it before a run
+def free_fixture_port(*taken: int | None) -> int:
+    """A port nothing listens on now and that is none of this home's others (its
+    door's, its phone listener's), for the runners' fixture server
+    (`FIXTURE_MANIFEST`) or the phone listener. Something taking it before a run
     starts fails that run's fixture server loudly, naming the port."""
     for _probe in range(FIXTURE_PORT_PROBES):
         port = free_door_port()
-        if port != door_port:
+        if port not in taken:
             return port
-    die(f"no free fixture port other than the door's {door_port} "
+    die(f"no free fixture port other than {[port for port in taken if port]} "
         f"in {FIXTURE_PORT_PROBES} probes")
 
 
-def write_fixture_manifest(home: str, door_port: int | None, phone_calls: bool = False) -> int:
+def write_fixture_manifest(home: str, door_port: int | None, phone_calls: bool = False,
+                           phone_port: int | None = None) -> int:
     """Record this seed's fixture port, rewritten on every seed: the port both runners
     bind and the origin capability-daemon.sh hands the daemon's web_fetch. With
     --phone-calls it also records that the same origin is the simulated phone
     endpoint the daemon's calls go to."""
-    port = free_fixture_port(door_port)
+    port = free_fixture_port(door_port, phone_port)
     manifest = {"port": port, **({"phone_calls": True} if phone_calls else {})}
     write_private(os.path.join(home, FIXTURE_MANIFEST), json.dumps(manifest) + "\n")
     return port
@@ -957,11 +994,14 @@ def computer_noise_pk(device_id: str) -> str:
     return base64.b64encode(digest).decode("ascii")
 
 
-def render_devices() -> str:
-    """`mobile/devices.toml` with one desktop row per computer in `COMPUTERS`."""
-    lines = ["# Managed by benchmark/bin/seed_capability_home.py --computers: the",
-             "# computers linked to this home, all away (no session).", ""]
-    for computer in COMPUTERS:
+def render_devices(computers: bool = True, phone: dict | None = None) -> str:
+    """`mobile/devices.toml` with one desktop row per computer in `COMPUTERS`
+    (--computers), and the paired phone's row (--paired-phone, its manifest)."""
+    lines = []
+    if computers:
+        lines += ["# Managed by benchmark/bin/seed_capability_home.py --computers: the",
+                  "# computers linked to this home, all away (no session).", ""]
+    for computer in COMPUTERS if computers else ():
         lines += ["[[devices]]"]
         lines += [f"{key} = {json.dumps(computer[key])}"
                   for key in ("device_id", "name", "model")]
@@ -971,7 +1011,31 @@ def render_devices() -> str:
                   f"platform = {json.dumps(computer['platform'])}",
                   f"last_seen = {json.dumps(computer['last_seen'])}",
                   f"backups = {json.dumps(computer['backups'])}", ""]
+    if phone is not None:
+        lines += ["# Managed by benchmark/bin/seed_capability_home.py --paired-phone: the",
+                  "# phone `drive: phone` connects as.", "", "[[devices]]"]
+        lines += [f"{key} = {json.dumps(PAIRED_PHONE[key])}"
+                  for key in ("device_id", "name", "model")]
+        lines += [f"noise_pk = {json.dumps(phone['phone_public_key'])}",
+                  f"created_at = {json.dumps(PAIRED_PHONE['created_at'])}",
+                  'kind = "phone"',
+                  f"apns_key_salt = {json.dumps(phone['apns_key_salt'])}", ""]
     return "\n".join(lines)
+
+
+def write_devices(home: str, computers: bool = True, phone: dict | None = None) -> None:
+    """The devices file with the rows this seed links (`render_devices`), directory
+    0700 and file 0600, the modes `DeviceStore` refuses anything but. Rewritten whole
+    on every seed. One no manifest of this seed accounts for is refused, never
+    overwritten: an eval home pairs nothing, so it is someone else's."""
+    devices = os.path.join(home, DEVICES_FILE)
+    accounted = any(os.path.isfile(os.path.join(home, manifest))
+                    for manifest in (COMPUTERS_MANIFEST, PAIRED_PHONE_MANIFEST))
+    if os.path.exists(devices) and not accounted:
+        die(f"refusing to replace {devices}: this seed did not write it (no "
+            f"{COMPUTERS_MANIFEST} or {PAIRED_PHONE_MANIFEST}); remove it or seed a fresh home")
+    make_private_dir(os.path.dirname(devices))
+    write_private(devices, render_devices(computers, phone))
 
 
 def computer_record(computer: dict) -> dict:
@@ -993,19 +1057,12 @@ def make_private_dir(path: str) -> None:
     os.chmod(path, 0o700)
 
 
-def write_computer_fixtures(home: str) -> dict:
-    """The three computers (`COMPUTERS`): the devices file (directory 0700, file
-    0600, the modes `DeviceStore` refuses anything but), one record each under
+def write_computer_fixtures(home: str, phone: dict | None = None) -> dict:
+    """The three computers (`COMPUTERS`): the devices file (`write_devices`, with the
+    paired phone's row too when `phone` is its manifest), one record each under
     `device/computers/` (0700 / 0600), and the manifest that says this seed
-    wrote them. Rewritten whole on every seed. A devices file the manifest does
-    not account for is refused, never overwritten: an eval home pairs nothing,
-    so it is someone else's."""
-    devices = os.path.join(home, DEVICES_FILE)
-    if os.path.exists(devices) and not os.path.isfile(os.path.join(home, COMPUTERS_MANIFEST)):
-        die(f"refusing to replace {devices}: this seed did not write it (no "
-            f"{COMPUTERS_MANIFEST}); remove it or seed a fresh home")
-    make_private_dir(os.path.dirname(devices))
-    write_private(devices, render_devices())
+    wrote them. Rewritten whole on every seed."""
+    write_devices(home, computers=True, phone=phone)
     make_private_dir(os.path.join(home, os.path.dirname(COMPUTER_RECORDS_DIR)))
     make_private_dir(os.path.join(home, COMPUTER_RECORDS_DIR))
     for computer in COMPUTERS:
@@ -1029,6 +1086,104 @@ def clear_computer_fixtures(home: str) -> None:
     for path in [history, *computer_paths(home)]:
         if os.path.isfile(path):
             os.remove(safe_rm.check(path, home, min_below=1))
+
+
+def tls_identity() -> tuple[bytes, bytes, str]:
+    """A fresh P-256 key and its self-signed certificate, PEM each, as
+    `Mobile.Identity` makes them (CN "Fermix Mobile", a server's, ten years), and
+    the certificate's SHA-256 fingerprint, which a phone trusts it by."""
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Fermix Mobile")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=TLS_VALIDITY_DAYS))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+                           critical=False)
+            .sign(key, hashes.SHA256()))
+    key_pem = key.private_bytes(serialization.Encoding.PEM,
+                                serialization.PrivateFormat.TraditionalOpenSSL,
+                                serialization.NoEncryption())
+    der = cert.public_bytes(serialization.Encoding.DER)
+    return key_pem, cert.public_bytes(serialization.Encoding.PEM), hashlib.sha256(der).hexdigest()
+
+
+def x25519_pair() -> tuple[bytes, bytes]:
+    """A fresh X25519 key: (private, public), 32 raw bytes each."""
+    from cryptography.hazmat.primitives.asymmetric import x25519
+
+    key = x25519.X25519PrivateKey.generate()
+    return key.private_bytes_raw(), key.public_key().public_bytes_raw()
+
+
+def write_private_bytes(path: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    os.chmod(path, 0o600)
+
+
+def write_paired_phone(home: str, port: int) -> dict:
+    """The paired phone (`PAIRED_PHONE`): the daemon's phone identity
+    (`IDENTITY_FILES`, fresh keys) and the manifest `drive: phone` connects by,
+    which `write_devices` reads the phone's row from. Rewritten whole on every seed.
+    Identity files, or a devices file, that no manifest of this seed accounts for
+    are refused, never replaced: an eval home pairs nothing, so they are someone
+    else's."""
+    ours = os.path.isfile(os.path.join(home, PAIRED_PHONE_MANIFEST))
+    devices_ours = ours or os.path.isfile(os.path.join(home, COMPUTERS_MANIFEST))
+    foreign = [rel for rel in IDENTITY_FILES if os.path.lexists(os.path.join(home, rel))]
+    if os.path.exists(os.path.join(home, DEVICES_FILE)) and not devices_ours:
+        foreign.append(DEVICES_FILE)
+    if foreign and not ours:
+        die(f"refusing to replace {foreign} in {home}: this seed did not write them (no "
+            f"{PAIRED_PHONE_MANIFEST}); remove them or seed a fresh home")
+    gateway_private, gateway_public = x25519_pair()
+    phone_private, phone_public = x25519_pair()
+    tls_key, tls_cert, fingerprint = tls_identity()
+    make_private_dir(os.path.join(home, "mobile"))
+    for rel, data in zip(IDENTITY_FILES, (gateway_private, tls_key, tls_cert)):
+        write_private_bytes(os.path.join(home, rel), data)
+    encoded = {name: base64.b64encode(raw).decode("ascii") for name, raw in (
+        ("gateway_public_key", gateway_public), ("phone_private_key", phone_private),
+        ("phone_public_key", phone_public), ("apns_key_salt", secrets.token_bytes(32)))}
+    manifest = {"host": PHONE_LISTENER_HOST, "port": port, "tls_fingerprint": fingerprint,
+                "device_id": PAIRED_PHONE["device_id"], **encoded}
+    write_private(os.path.join(home, PAIRED_PHONE_MANIFEST), json.dumps(manifest, indent=2) + "\n")
+    return manifest
+
+
+def clear_paired_phone(home: str) -> None:
+    """A seed without --paired-phone: remove what a previous one wrote (its manifest
+    says so), the identity, so the listener stays dormant as on a home never paired,
+    and the phone's row with the devices file, which a --computers seed rewrites or
+    removes itself when its own manifest is there. A home without the manifest is
+    left as it is."""
+    manifest = os.path.join(home, PAIRED_PHONE_MANIFEST)
+    if not os.path.isfile(manifest):
+        return
+    paths = [os.path.join(home, rel) for rel in IDENTITY_FILES]
+    if not os.path.isfile(os.path.join(home, COMPUTERS_MANIFEST)):
+        paths.append(os.path.join(home, DEVICES_FILE))
+    for path in [*paths, manifest]:
+        if os.path.isfile(path):
+            os.remove(safe_rm.check(path, home, min_below=1))
+
+
+def paired_phone_lines(port: int) -> list[str]:
+    """The phone channel on, its listener on loopback at the seed's port, and no
+    reach from anywhere, so the paired phone reaches it from this computer only."""
+    return ["[fermix_channels.mobile]", "enabled = true", "iroh = false",
+            f'bind = "{PHONE_LISTENER_HOST}"', f"port = {port}", ""]
 
 
 def voice_lines(engine: str, conversation: str = "chat") -> list[str]:
@@ -1394,6 +1549,10 @@ def parse_args() -> argparse.Namespace:
                              "target), so a message to the owner is a row in the app's "
                              "timeline and a heal's proposal an approval card there; off "
                              "by default, and not with --owner-inbox-cli")
+    parser.add_argument("--paired-phone", dest="paired_phone", action="store_true",
+                        help="pair one invented phone to the home and serve its phone "
+                             "listener on loopback, for the drive: phone suites; off by "
+                             "default")
     parser.add_argument("--extra-config", dest="extra_config",
                         help="TOML fragment appended to the rendered config (one "
                              "configuration ARM's difference); refused when it "
@@ -1480,10 +1639,17 @@ def main() -> None:
         write_cue_fixtures(home, cues)
     else:
         clear_cue_fixtures(home)
+    door_port = cues["door_port"] if cues else None
+    phone = (write_paired_phone(home, free_fixture_port(door_port)) if args.paired_phone
+             else None)
+    if phone is None:
+        clear_paired_phone(home)
     if args.computers:
-        write_computer_fixtures(home)
+        write_computer_fixtures(home, phone)
     else:
         clear_computer_fixtures(home)
+    if phone is not None and not args.computers:
+        write_devices(home, computers=False, phone=phone)
     if args.coding_signed_out:
         write_signed_out_claude(home)
     else:
@@ -1496,13 +1662,14 @@ def main() -> None:
         write_owner_inbox_manifest(home, app=args.owner_inbox_app)
     else:
         clear_owner_inbox_manifest(home)
-    fixture_port = write_fixture_manifest(home, cues["door_port"] if cues else None,
-                                          phone_calls=args.phone_calls)
+    fixture_port = write_fixture_manifest(home, door_port, phone_calls=args.phone_calls,
+                                          phone_port=phone["port"] if phone else None)
     config = render_config(home, pid, blk, profile, explicit=bool(args.provider),
                            voice=voice_engine, cues=cues, computers=args.computers,
                            voice_conversation=voice_conversation,
                            phone_engine=phone_engine, owner_inbox_cli=args.owner_inbox_cli,
-                           owner_inbox_app=args.owner_inbox_app)
+                           owner_inbox_app=args.owner_inbox_app,
+                           paired_phone_port=phone["port"] if phone else None)
     if args.extra_config:
         config += read_extra_config(config, args.extra_config)
     with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as fh:
@@ -1548,6 +1715,10 @@ def main() -> None:
         print("owner inbox: the Fermix app's chat (companion, main; the default delivery "
               "target); a message to the owner is a row in its timeline and a heal's "
               "proposal an approval card on the companion socket")
+    if phone is not None:
+        print(f"paired phone: {PAIRED_PHONE['name']} ({PAIRED_PHONE['device_id']}) paired; "
+              f"the phone listener on {PHONE_LISTENER_HOST}:{phone['port']}, which drive: "
+              "phone connects to as that phone")
 
 
 if __name__ == "__main__":

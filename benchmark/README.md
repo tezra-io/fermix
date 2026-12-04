@@ -1045,6 +1045,7 @@ exits 3. What makes each group run:
 | `job_auto_heal`, and the `cap_job_auto_heal` candidate | `--owner-inbox-cli` |
 | `cap_job_heal_app_inbox` candidate | `--owner-inbox-app` |
 | every behavioral case with `state:` (`job_auto_heal`'s) | a home `up` started, and `run_eval.py --reset-home` |
+| every `drive: phone` case (`requires: [paired_phone]`) | `--paired-phone` |
 
 ### Auto Heal (M106)
 
