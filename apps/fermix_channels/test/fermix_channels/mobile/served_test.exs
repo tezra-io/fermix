@@ -2,7 +2,10 @@ defmodule FermixChannels.Mobile.ServedTest do
   # Whom the device transport serves: the three answers, read from a config
   # and a home of the test's own, and the process that aligns one change at a
   # time.
-  use ExUnit.Case, async: true
+  #
+  # async: false — one test asserts a line the log does NOT hold, and an async
+  # module's captured log also holds other modules' lines.
+  use ExUnit.Case, async: false
 
   alias FermixChannels.Home.Enrollment
   alias FermixChannels.Mobile.DeviceStore
@@ -164,18 +167,21 @@ defmodule FermixChannels.Mobile.ServedTest do
 
       answers = start_supervised!({Agent, fn -> {:error, :not_ready} end})
       served = start_supervised!({Served, name: nil, align: fn -> Agent.get(answers, & &1) end})
+      failure = "the device transport could not be aligned"
 
-      assert capture_log(fn ->
+      # Its own line alone is refuted: whatever else the daemon's tree says
+      # meanwhile is no business of this change's.
+      refute capture_log(fn ->
                :ok = Served.changed(served)
                :sys.get_state(served)
-             end) == ""
+             end) =~ failure
 
       Agent.update(answers, fn _ -> {:error, {FermixChannels.Mobile.Iroh, :eaddrinuse}} end)
 
       assert capture_log(fn ->
                :ok = Served.changed(served)
                :sys.get_state(served)
-             end) =~ "the device transport could not be aligned"
+             end) =~ failure
     end
   end
 
