@@ -29,7 +29,7 @@
 (*    control socket and which starts the rails in a daemon's boot alone   *)
 (*    (daemon_children/2: any other boot ends at MainAgent) and hands      *)
 (*    daemon? to the children before MainAgent that have work of the       *)
-(*    engine's own (every_boot_children/2, plugin_reinstall/1); stop/1,    *)
+(*    engine's own (every_boot_children/3, plugin_reinstall/1); stop/1,    *)
 (*    which lets go of the lock.                                           *)
 (*  - FermixCore.Plugins.Dist.Installer: init/1, whose boot sweep          *)
 (*    (boot_sweep/2) deletes the plugin store's token files, a daemon's    *)
@@ -80,7 +80,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 3bb2d337b40d
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 75e0f20b5ffd
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,call_row_sweep @ fb5e9be454fb
 \* SOURCE: apps/fermix_core/lib/fermix/cli/daemon/lock.ex @ c68d18c190c1

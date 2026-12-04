@@ -638,6 +638,15 @@ delivery no turn streamed: its send names no turn, so it reaches the phones
 as the row it is, with its dedupe key and its push, as before. No delivery
 path the spec models changed.
 
+Re-read on 2026-12-04 for the conversation store's one Repo decision, which
+staled the `application.ex` pin: `supervision_children/3` passes the role on
+to `every_boot_children/3`, which builds the store's child for it (no Repo
+where the role's tree starts none). No child is added, dropped or moved,
+`temporal_scheduler_opts/0` is as it was, and the tree is still
+`:rest_for_one`. No modelled step changed. The `application.ex` citations
+above were not moved: they already name an earlier layout of the file
+(`:290` is `remember_launch_cwd()`, before this change and after it).
+
 ## Code and doc drift
 
 - `delivery_worker.ex:160-163` says a claim past the validity boundary "cannot

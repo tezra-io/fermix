@@ -30,7 +30,7 @@ The modules it describes:
   the role, prepares the home (`prepare_home/2`), writes the ownership marker
   (`maybe_daemon_socket/0`, `EngineOwner.record/0`) and starts the children
   (`supervision_children/3`: a daemon boot's every child, any other boot's
-  only those through `MainAgent`, `every_boot_children/2`, and so none of
+  only those through `MainAgent`, `every_boot_children/3`, and so none of
   the rails in `daemon_children/2`; the list hands `daemon?` to the children
   before `MainAgent` that have work of the engine's own and starts the
   reinstall of a move's plugins in a daemon boot only, `plugin_reinstall/1`);
@@ -293,6 +293,13 @@ Every place that does what a step of the model does:
   `boot_sweep/2`), started in every tree and sweeping in a daemon's alone;
   and `Voice.CallRowSweep`, which the channels application's `boot_plan/4`
   starts in a daemon's boot alone.
+
+Re-read when `every_boot_children/2` became `every_boot_children/3`, taking
+the role so that the conversation store child is built for it
+(`conversation_store_child/1`: no Repo where the role's tree starts none),
+and `supervision_children/3` passed the role on: no child is added, dropped
+or moved, and a command's tree still ends at `MainAgent`, so no step this
+spec models changed.
 
 ## Not modelled
 

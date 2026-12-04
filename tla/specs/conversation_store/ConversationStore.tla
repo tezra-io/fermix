@@ -16,7 +16,9 @@
 (* nothing in memory; the writer starts before the Repo and the store and  *)
 (* outlives both, so its queue does too: while the Repo is away, dead and  *)
 (* not yet started again, a step waits for it and spends no attempt; the   *)
-(* writer can die, and its tasks end with it.                              *)
+(* writer can die, and its tasks end with it. After the Repo's death the   *)
+(* store still runs until the tree stops it, and takes what reaches it,    *)
+(* handing each write to the writer, which waits for the Repo.             *)
 (*                                                                         *)
 (* The scene: turns stored before the store starts (0..StoredRows-1), with *)
 (* the checkpoint an earlier compaction stored beside them (and, with      *)
@@ -54,13 +56,14 @@
 (*    for a load's answer (the history installed and the parked requests   *)
 (*    served in the order they came) and for a write that failed for good  *)
 (*    (the conversation forgotten, its version moved on); the cold load    *)
-(*    the writer's task runs (read_stored_history/1: the newest 1,000 chat *)
-(*    rows, the summaries first, and the newest checkpoint row for a       *)
-(*    history that begins with a summary or that the read cut at its      *)
-(*    bound); the version, which names the start of the store that gave it *)
-(*    out; the latest checkpoint the store keeps, set to what an accepted  *)
-(*    replace carries; what a clear and a replace delete                   *)
-(*    (history_selector/4).                                                *)
+(*    the writer's task runs (read_stored_history/1: every chat row of the *)
+(*    conversation, the summaries first, and the newest checkpoint row for *)
+(*    a history that begins with a summary); the version, which names the  *)
+(*    start of the store that gave it out; the latest checkpoint the store *)
+(*    keeps, set to what an accepted replace carries; the hand-off of every *)
+(*    write and load to the writer, whether the Repo runs or not           *)
+(*    (enqueue_durable/3, needs_load?/3); what a clear and a replace       *)
+(*    delete (history_selector/4).                                         *)
 (*  - Memory.HistoryWriter (history_writer.ex): the per-conversation queue *)
 (*    (handle_cast/2 for :enqueue, start_next_step/3), a step's task and   *)
 (*    its answer (handle_info/2), the answers it sends the store           *)
@@ -72,25 +75,31 @@
 (*    (Timeouts.repo_return/0), and the supervisor that ends the writer    *)
 (*    and its task supervisor together (start_link/1).                     *)
 (*  - Memory.Repo (repo.ex): enabled?/1,                                   *)
-(*    insert_message/2, get_messages/2, delete_messages/2 (every row of    *)
-(*    the conversation), replace_messages/4 (one BEGIN IMMEDIATE over the  *)
-(*    chat rows, with the compaction's checkpoint row and revision).       *)
+(*    insert_message/2, get_messages/2 (the newest `limit`, or every row   *)
+(*    with `:infinity`), delete_messages/2 (every row of the               *)
+(*    conversation), replace_messages/4 (one BEGIN IMMEDIATE over the chat *)
+(*    rows, with the compaction's checkpoint row and revision).            *)
 (*  - Memory.Compactor (compactor.ex): split_for_compaction/2 (the newest  *)
-(*    turns that fit are kept, everything older is summarized),            *)
-(*    create_summary/3 on the prior its caller hands it, and               *)
-(*    checkpoint_for/6, which makes the checkpoint as data.                *)
+(*    turns that fit are kept, everything older is to be summarized),      *)
+(*    split_for_summary_call/3 (one summary call takes the oldest of that  *)
+(*    which fits, and the rest is kept, so what a compaction keeps is a    *)
+(*    suffix, and while that is still over its budget its result says more *)
+(*    remains, more?/3), create_summary/3 on the prior its caller hands    *)
+(*    it, and checkpoint_for/6, which makes the checkpoint as data.        *)
 (*  - The callers: TurnRunner (persist_user_message/4, commit/4 and        *)
 (*    commit_turn/4, which the Queue's deliver_response calls after the    *)
 (*    reply is delivered; the auto-compactions and                         *)
 (*    commit_compacted_history/5), the `/compact` and `/new` commands,     *)
 (*    which the gateway dispatches at ingress, beside the conversation's   *)
-(*    running turn.                                                        *)
+(*    running turn. A compaction that says more remains is run again, a   *)
+(*    pass on a new snapshot, up to Compactor.max_passes/0 for one         *)
+(*    request: here each pass is one compaction, one after another.        *)
 (*  - FermixCore.Application: start_tree/0 (`:rest_for_one`) and           *)
-(*    every_boot_children/2, where the writer comes right after            *)
+(*    every_boot_children/3, where the writer comes right after            *)
 (*    FermixCore.TaskSupervisor and before Repo, and Repo before           *)
-(*    ConversationStore, which conversation_store_child/0 starts with the  *)
+(*    ConversationStore, which conversation_store_child/1 starts with the  *)
 (*    time its steps wait for the Repo, or with no Repo when memory is     *)
-(*    turned off.                                                          *)
+(*    turned off or the tree starts none (starts_repo?/1).                 *)
 (*                                                                         *)
 (* Not modelled:                                                           *)
 (*  - other conversations: the store keys the cache, the version, the      *)
@@ -98,19 +107,18 @@
 (*    queues, and a store's or a writer's death drops every                *)
 (*    conversation's alike;                                                *)
 (*  - a store with no Repo (`repo: nil`: Voice.Bridge's private store, and *)
-(*    the application's with memory turned off), or one whose Repo is not  *)
-(*    running when a request reaches it (repo_running?/1,                  *)
-(*    conversation_store.ex:1140-1142: a device engine starts none): it    *)
-(*    hands the writer no step and no load, and the change is in memory    *)
-(*    alone;                                                               *)
-(*  - the store's last moments after its Repo died: `:rest_for_one` stops  *)
-(*    the children after the store before the store, so until then it      *)
-(*    still answers, from memory alone, and what it takes there is lost    *)
-(*    with it (its telemetry says `durable?: false`). In the model the     *)
-(*    store ends with the Repo, in one step;                               *)
+(*    the application's with memory turned off or in a tree that starts no *)
+(*    Repo, a device's, which conversation_store_child/1 decides once): it *)
+(*    hands the writer no step and no load (needs_load?/3,                 *)
+(*    conversation_store.ex:422-425; enqueue_persist_message/6 and its     *)
+(*    twins, :857-896), and the change is in memory alone;                 *)
+(*  - a load the Repo's death ends while its store still runs: its         *)
+(*    requests fail in their callers; here the load stays on its way and   *)
+(*    its requests wait until the tree stops the store, which serves none  *)
+(*    of them either way;                                                  *)
 (*  - a load that waits for the Repo past its bound: it fails like any     *)
-(*    other load, and its store, which ended with the Repo, is not there   *)
-(*    to be told;                                                          *)
+(*    other load, and its store, which the tree stopped meanwhile, is not  *)
+(*    there to be told;                                                    *)
 (*  - a load that fails (the Repo answers an error, or a read exits past   *)
 (*    its 5 s bound): the requests that waited for it fail in their        *)
 (*    callers and the conversation stays not loaded, so nothing changes in *)
@@ -127,8 +135,12 @@
 (*  - a replace that carries no checkpoint (a compaction with checkpoint   *)
 (*    persistence off, or one on a cached summary): every compaction here  *)
 (*    carries its own, so its replace sets the store's checkpoint to it;   *)
-(*  - token sizes: which turns fit is chosen freely, a suffix with         *)
-(*    KeepsSuffix and any set holding the newest turn without it;          *)
+(*  - token sizes: which turns a compaction keeps is chosen freely, a      *)
+(*    suffix with KeepsSuffix and any set holding the newest turn without  *)
+(*    it, so a pass that keeps more than fits, the older turns its one     *)
+(*    summary call could not take, is one of those choices; and the       *)
+(*    caller's loop of passes, which is two compactions one after          *)
+(*    another, each on what the one before committed;                      *)
 (*  - two rows with one created_at: a summary's stamp is that of a turn it *)
 (*    summarized, whose row its replace deletes;                           *)
 (*  - a checkpoint row's own stamp, the time its replace lands: the newest *)
@@ -155,24 +167,25 @@
 (* last attempt (it commits or reads, or fails for good), the              *)
 (* compaction's summary (and, with CheckpointInReplace or                  *)
 (* PriorFromSnapshot off, the compactor's Repo call), a death and the      *)
-(* restarts it brings, or, for the Repo's death, its return as a step of   *)
-(* its own. The store serves its parked requests in one callback, taken    *)
+(* restarts it brings, or, for the Repo's death, the store's stop that     *)
+(* follows it and the Repo's return, steps of their own. The store serves  *)
+(* its parked requests in one callback, taken                              *)
 (* here one request at a time with nothing else of the store's in between  *)
 (* (Serving), while the writer and its tasks go on.                        *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/conversation_store.ex @ 98f3d527d04d
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/conversation_store.ex @ edab344519da
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/history_writer.ex @ 2687df2fcb76
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/compactor.ex @ e800772edd64
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#enabled?,insert_message,get_messages,delete_messages,replace_messages,call,with_connection,insert_message_row,fetch_messages,delete_message_rows,replace_message_rows_tx,execute_message_insert,message_fetch_where_clause,normalize_message_fetch_selector,required_message_selector,optional_message_fetch_filters,replace_message_rows_in_tx,normalize_message_checkpoint,insert_message_checkpoint,insert_message_rows,delete_message_rows_of_kind,finish_message_replace,rollback_message_replace,commit_resource_revision_in_tx,normalize_message_attrs,timestamp_string @ b156c5f9ad84
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/compactor.ex @ 797efd684f3b
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#enabled?,insert_message,get_messages,delete_messages,replace_messages,call,with_connection,insert_message_row,fetch_messages,fetch_limit,delete_message_rows,replace_message_rows_tx,execute_message_insert,message_fetch_where_clause,normalize_message_fetch_selector,required_message_selector,optional_message_fetch_filters,replace_message_rows_in_tx,normalize_message_checkpoint,insert_message_checkpoint,insert_message_rows,delete_message_rows_of_kind,finish_message_replace,rollback_message_replace,commit_resource_revision_in_tx,normalize_message_attrs,timestamp_string @ 31a8dc126494
 \* SOURCE: apps/fermix_core/lib/fermix_core/timeouts.ex#@repo_call_ms,repo_call,@repo_return_ms,repo_return @ 75c498dd54de
 \* SOURCE: apps/fermix_core/lib/fermix_core/providers/failover.ex#run_chain @ affc47d871d6
-\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#commit,commit_turn,run_message_loop,persist_user_message,maybe_preflight_auto_compact,preflight_auto_compact_now,preflight_compact_if_over_threshold,compact_preflight_history,maybe_auto_compact,maybe_auto_compact_now,compact_when_over_threshold,conversation_history,run_auto_compaction,compaction_attempt,compaction_context,commit_compacted_history @ 86683f112fb6
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_tree,every_boot_children @ 16540092be0d
+\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#commit,commit_turn,run_message_loop,persist_user_message,maybe_preflight_auto_compact,preflight_auto_compact_now,preflight_compact_if_over_threshold,compact_preflight_history,maybe_auto_compact,maybe_auto_compact_now,compact_when_over_threshold,conversation_history,run_auto_compaction,compaction_passes,next_compaction_pass,compact_new_snapshot,compaction_pass,compaction_attempt,compaction_context,commit_compacted_history,compacted_history_committed @ 952bd90ca408
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_tree,every_boot_children,conversation_store_child,starts_repo? @ d450d55a6b55
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#run_commands_or_deliver,run_commands @ f1c1639cf348
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands.ex#dispatch,do_dispatch,run_command @ c645009dca95
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex#deliver_response @ cc24f971f854
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/compact.ex#execute,run_compaction,handle_result,compaction_context @ 2d26bccaf9cc
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/compact.ex#execute,snapshot,compaction_passes,next_pass,compaction_pass,run_compaction,handle_result,compaction_context @ 9e61da2d1fe7
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/new.ex @ 5c024380ad69
 
 EXTENDS Naturals, Sequences, FiniteSets
@@ -183,18 +196,17 @@ CONSTANTS
     MaxClears,        \* clears (`/new`) in all (a bound)
     MaxRestarts,      \* store restarts in all, whatever caused them (a bound)
     MaxCompactions,   \* compactions in all, one after another (a bound)
-    LoadLimit,        \* the newest rows a cold load reads, the 1,000 of the
-                      \* code; 0 reads them all
     \* Environment switches: what may happen.
     StoreCanDie,      \* the store dies at any step (a raise in one of its
                       \* callbacks, or the crash of Prompt.TemplateReconciler,
                       \* the one live child between Repo and the store) and
                       \* its supervisor starts a new one
     RepoCanCrash,     \* Repo dies, or a sibling between the writer and it
-                      \* crashes, and `:rest_for_one` stops the store and
-                      \* every later child, and only then starts Repo again,
-                      \* and the store after it: every task's call in the
-                      \* dead Repo exits, and no Repo runs until it is back
+                      \* crashes, and `:rest_for_one` stops every later child,
+                      \* the store last, and only then starts Repo again, and
+                      \* the store after it: every task's call in the dead
+                      \* Repo exits, no Repo runs until it is back, and the
+                      \* store answers until the tree stops it
     WriterCanDie,     \* the writer dies, and `:rest_for_one` restarts it, the
                       \* Repo and the store
     WritesCanRetry,   \* a write's attempt is refused once, and its task sleeps
@@ -225,20 +237,29 @@ CONSTANTS
                       \* start_next_step/3, :192-201); FALSE starts each step
                       \* in a task of its own as it is taken
     LoadFirst,        \* a write to a conversation not in memory has it loaded
-                      \* first (needs_load?/3, conversation_store.ex:420-424,
-                      \* from handle_call/3, :358); FALSE writes to an empty
+                      \* first (needs_load?/3, conversation_store.ex:422-425,
+                      \* from handle_call/3, :360); FALSE writes to an empty
                       \* entry
     QueueInWriter,    \* the queue of steps lives in the writer, which starts
                       \* before the store and outlives it
                       \* (Memory.HistoryWriter; enqueue_durable/3,
-                      \* conversation_store.ex:954-961); FALSE keeps it in the
+                      \* conversation_store.ex:942-945); FALSE keeps it in the
                       \* store, whose death loses it, the code before
                       \* STORE-1's fix
+    HandsEveryWrite,  \* a store with a Repo hands every write, and the load
+                      \* its request needs, to the writer whether the Repo
+                      \* runs at that moment or not (enqueue_durable/3,
+                      \* :942-945; needs_load?/3, :422-425), so what it takes
+                      \* after the Repo's death and before its own stop waits
+                      \* for the Repo with the rest; FALSE hands it nothing
+                      \* while its Repo is not running and serves from memory
+                      \* alone, as the code did while the store asked the
+                      \* process registry for its Repo (repo_running?/1)
     LoadBehindSteps,  \* a cold load is a step in the conversation's queue,
                       \* behind every step queued before it, an earlier
                       \* store's included, and the request that needs it
-                      \* waits for it (request_load/3, :430-442; park/3,
-                      \* :448-449); FALSE loads in the store's own callback,
+                      \* waits for it (request_load/3, :431-442; park/3,
+                      \* :444-445); FALSE loads in the store's own callback,
                       \* the code before STORE-2's fix
     TasksEndWithWriter,
                       \* a step's task runs under the writer's own task
@@ -263,66 +284,64 @@ CONSTANTS
     ForgetsFailed,    \* a write that fails for good drops its conversation
                       \* from the store's memory and moves its version on
                       \* (handle_info/2 for :history_write_failed,
-                      \* conversation_store.ex:390-400; forget/2, :407-414);
+                      \* conversation_store.ex:392-402; forget/2, :409-416);
                       \* FALSE keeps the cache ahead of the rows, the code
                       \* before STORE-3's and STORE-5's fix
     VersionCheck,     \* a replace carrying a version other than the
                       \* conversation's is refused (stale_history?/3,
-                      \* :845-851, at :532); FALSE accepts every replace
+                      \* :831-837, at :528); FALSE accepts every replace
     ReplaceKeepsCheckpoint,
                       \* a replace deletes only the conversation's chat
-                      \* messages (history_selector(:replace, ...), :985-986,
+                      \* messages (history_selector(:replace, ...), :969-970,
                       \* into Repo.replace_messages/4); FALSE deletes every
                       \* row of the conversation, the code before c75ee1097
     VersionNamesStore,
                       \* a version names the start of the store that gave it
-                      \* out (init/1, :295; history_version/2, :854), and the
-                      \* check compares the whole value (:849-851); FALSE
+                      \* out (init/1, :297; history_version/2, :840), and the
+                      \* check compares the whole value (:835-837); FALSE
                       \* compares the count alone, the code before STORE-6's
                       \* fix
     CheckpointInReplace,
                       \* a compaction's checkpoint commits in the replace's
                       \* one transaction (Compactor.checkpoint_for/6 makes it
-                      \* as data; history_operation_context/5, :934-946,
+                      \* as data; history_operation_context/5, :920-932,
                       \* carries it into Repo.replace_messages/4); FALSE has
                       \* the compactor insert it into the Repo before the
                       \* replace, the code before STORE-7's fix
     PriorFromSnapshot,
                       \* a compaction's prior is the latest checkpoint the
-                      \* store keeps (accept_checkpoint/3, :831-834; the cold
-                      \* load's load_checkpoint/3, :795-801), handed over in
-                      \* the snapshot (:560-566); FALSE has the compactor read
+                      \* store keeps (accept_checkpoint/3, :817-820; the cold
+                      \* load's load_checkpoint/3, :784-790), handed over in
+                      \* the snapshot (:556-562); FALSE has the compactor read
                       \* the newest checkpoint row from the Repo itself, as
                       \* the code before STORE-7's fix did
     KeepsSuffix,      \* a compaction keeps the newest turns that fit and
                       \* summarizes the first that does not with everything
-                      \* older (split_for_compaction/2, compactor.ex:230-244);
-                      \* FALSE keeps any older turn that fits after one that
-                      \* did not, the code before STORE-9's fix
+                      \* older (split_for_compaction/2, compactor.ex:316-330),
+                      \* and of those its one summary call takes the oldest
+                      \* (split_for_summary_call/3, :189-208), so what it
+                      \* keeps is a suffix; FALSE keeps any older turn that
+                      \* fits after one that did not, the code before
+                      \* STORE-9's fix
     LoadOrdersSummaries,
                       \* a cold load puts the summaries ahead of the turns,
                       \* everything else in its order (summaries_first/1,
-                      \* conversation_store.ex:1051-1054); FALSE returns the
+                      \* conversation_store.ex:1020-1023); FALSE returns the
                       \* rows in stamp order, the code before STORE-9's fix
     CheckpointNeedsSummary,
-                      \* a cold load that read every row takes the newest
-                      \* checkpoint row as the conversation's only for a
-                      \* history that begins with a summary
-                      \* (stored_checkpoint_is_latest?/1, :803-804, from
-                      \* load_checkpoint/3, :795-801); FALSE takes it
-                      \* whatever the history holds, as the compactor's own
-                      \* read did before STORE-7's fix
-    ShortLoadTakesCheckpoint
-                      \* a cold load cut at its bound (the Repo returned as
-                      \* many rows as the read asked for,
-                      \* load_messages_from_repo/3, :1040) takes the newest
-                      \* checkpoint row though its rows hold no summary,
-                      \* which may be among the older rows it left
-                      \* (:803-804); FALSE takes it only for a history that
-                      \* begins with a summary
+                      \* a cold load takes the newest checkpoint row as the
+                      \* conversation's only for a history that begins with
+                      \* a summary (load_checkpoint/3, :784-790); FALSE takes
+                      \* it whatever the history holds, as the compactor's
+                      \* own read did before STORE-7's fix
+    ReadsWhole        \* a cold load reads every chat row of the conversation
+                      \* (load_messages_from_repo/2, :999-1011, with `limit:
+                      \* :infinity`; Repo fetch_messages/3 and fetch_limit/1);
+                      \* FALSE reads the newest alone, as the read of the
+                      \* newest 1,000 did before STORE-8's fix
 
 ASSUME StoredRows \in Nat \ {0} /\ MaxAppends \in Nat /\ MaxClears \in Nat
-ASSUME MaxRestarts \in Nat /\ MaxCompactions \in Nat /\ LoadLimit \in Nat
+ASSUME MaxRestarts \in Nat /\ MaxCompactions \in Nat
 ASSUME StoredLeftBehind => StoredRows >= 2
 
 Stored == 0..(StoredRows - 1)
@@ -393,10 +412,13 @@ VARIABLES
     \* the steps' tasks
     inflight,         \* the steps whose Repo call has not returned for good
     waiting,          \* the ids of those between attempts
-    \* the Repo
+    \* the Repo, and the tree
     rows,             \* the conversation's chat_message rows
     ckpts,            \* its checkpoint_summary rows, by checkpoint id
     repoUp,           \* the Repo runs; FALSE from its death until it is back
+    storeUp,          \* a store runs: FALSE from the tree's stop of the store
+                      \* after the Repo's death until the Repo is back, which
+                      \* the store follows
     \* the callers
     asked,            \* appends asked for
     appended,         \* turns the store took
@@ -432,7 +454,7 @@ VARIABLES
 store_vars == <<gen, cached, cache, version, storeCkpt, misordered, loading, parked, inbox>>
 writer_vars == <<wgen, running, queue, down>>
 task_vars == <<inflight, waiting>>
-repo_vars == <<rows, ckpts, repoUp>>
+repo_vars == <<rows, ckpts, repoUp, storeUp>>
 caller_vars == <<asked, appended, clears, nextOp>>
 comp_vars == <<cphase, compactions, snap, snapV, snapN, snapGen, snapPrior, compacted,
                sumStamp, covers>>
@@ -459,7 +481,7 @@ TypeOK ==
     /\ queue \in Seq(Ops) /\ Len(queue) <= MaxOps
     /\ down \in BOOLEAN
     /\ inflight \subseteq Ops /\ waiting \subseteq {o.id : o \in inflight}
-    /\ rows \subseteq Tokens /\ ckpts \subseteq CkptIds /\ repoUp \in BOOLEAN
+    /\ rows \subseteq Tokens /\ ckpts \subseteq CkptIds /\ repoUp \in BOOLEAN /\ storeUp \in BOOLEAN
     /\ asked \in 0..MaxAppends /\ appended \in 0..asked /\ clears \in 0..MaxClears
     /\ nextOp \in 1..(MaxOps + 1)
     /\ cphase \in Phases /\ compactions \in 0..MaxCompactions /\ snap \subseteq Tokens
@@ -479,7 +501,7 @@ Init ==
     /\ loading = FALSE /\ parked = <<>> /\ inbox = <<>>
     /\ wgen = 1 /\ running = 0 /\ queue = <<>> /\ down = FALSE
     /\ inflight = {} /\ waiting = {}
-    /\ rows = InitialRows /\ ckpts = {Earlier} /\ repoUp = TRUE
+    /\ rows = InitialRows /\ ckpts = {Earlier} /\ repoUp = TRUE /\ storeUp = TRUE
     /\ asked = 0 /\ appended = 0 /\ clears = 0 /\ nextOp = 1
     /\ cphase = "idle" /\ compactions = 0 /\ snap = {} /\ snapV = 0 /\ snapN = 0
     /\ snapGen = 1 /\ snapPrior = NoCkpt /\ compacted = {}
@@ -505,7 +527,7 @@ CkptCovers(c) ==
 
 \* The newest checkpoint row by created_at (Repo.get_messages/2 with
 \* `limit: 1`; ids grow with the stamp), as a cold load finds it
-\* (read_checkpoint/2, conversation_store.ex:806-812) or, with
+\* (read_checkpoint/2, conversation_store.ex:792-798) or, with
 \* PriorFromSnapshot off, the compactor's own read did.
 LatestCkpt == IF ckpts = {} THEN NoCkpt ELSE Max(ckpts)
 
@@ -518,12 +540,13 @@ LaterThan(n) == {Msg(k) : k \in (n + 1)..appended}
 BeforeOf(n) == 0..(StoredRows + n - 1)
 Later == LaterThan(snapN)
 
-\* What a cold load reads of the rows: the newest LoadLimit by stamp
-\* (fetch_messages/3, ORDER BY created_at DESC, id DESC LIMIT ?), or every
-\* one with LoadLimit 0.
+\* What a cold load reads of the rows: every one (fetch_messages/3 with no
+\* LIMIT, ORDER BY created_at DESC, id DESC). Without ReadsWhole, the
+\* newest alone by stamp: the code's newest 1,000 at this scale, fewer than
+\* a conversation of two rows holds.
 Loaded(r) ==
-    IF LoadLimit = 0 THEN r
-    ELSE {t \in r : Cardinality({u \in r : StampOf(u) > StampOf(t)}) < LoadLimit}
+    IF ReadsWhole THEN r
+    ELSE {t \in r : \A u \in r : StampOf(u) <= StampOf(t)}
 
 \* The history a load gives begins with a summary: whenever it holds one
 \* with LoadOrdersSummaries, and when one is its oldest by stamp without it.
@@ -531,25 +554,14 @@ BeginsWithSummary(h) ==
     \E s \in h \cap Summaries :
         LoadOrdersSummaries \/ \A t \in h \cap Turns : StampOf(s) < StampOf(t)
 
-\* A cold load's read was cut at its bound: the Repo returned as many rows
-\* as the read asked for, so older rows may be stored that it did not read
-\* (load_messages_from_repo/3, conversation_store.ex:1040). A read of every
-\* row (LoadLimit 0) never is.
-CutAtBound == LoadLimit # 0 /\ Cardinality(rows) >= LoadLimit
-
 \* The checkpoint a cold load of the rows hands the store with the history
-\* `h` it loaded (load_checkpoint/3, :795-801, and
-\* stored_checkpoint_is_latest?/1, :803-804): the newest checkpoint row
-\* when `h` begins with a summary; that row too when `h` holds none and
-\* the read was cut at its bound, where the summary may be among the rows
-\* it left (without ShortLoadTakesCheckpoint, none); and none when `h`
-\* holds no summary and is every row stored, whatever checkpoint rows are
-\* (without CheckpointNeedsSummary, the newest).
+\* `h` it loaded (load_checkpoint/3, :784-790): the newest checkpoint row
+\* when `h` begins with a summary, and none when it holds no summary,
+\* whatever checkpoint rows are (without CheckpointNeedsSummary, the
+\* newest).
 LoadedCkpt(h) ==
     IF BeginsWithSummary(h) THEN LatestCkpt
-    ELSE IF CutAtBound
-            THEN (IF ShortLoadTakesCheckpoint THEN LatestCkpt ELSE NoCkpt)
-            ELSE (IF CheckpointNeedsSummary THEN NoCkpt ELSE LatestCkpt)
+    ELSE IF CheckpointNeedsSummary THEN NoCkpt ELSE LatestCkpt
 
 \* A load that leaves a turn ahead of the summary it read.
 Misordered(h) ==
@@ -557,8 +569,8 @@ Misordered(h) ==
     /\ \E s \in h \cap Summaries, t \in h \cap Turns : StampOf(t) < StampOf(s)
 
 \* What a load of the rows as they are now answers: the history it read
-\* (read_stored_history/1, :763-770, and read_stored_history_from/3,
-\* :772-779), which is nothing when no row is stored (:774).
+\* (read_stored_history/1, :758-760, and read_stored_history_from/2,
+\* :762-769), which is nothing when no row is stored (:764).
 LoadedMsg ==
     LET h == Loaded(rows) IN
     [kind |-> "loaded", hist |-> h, ckpt |-> IF h # {} THEN LoadedCkpt(h) ELSE NoCkpt,
@@ -585,7 +597,7 @@ NewOp(kind, toks) ==
      ckpt |-> NoCkpt, read |-> {}, readN |-> 0]
 
 \* A step enters the conversation's order (enqueue_durable/3,
-\* conversation_store.ex:954-961, or request_load/3, :430-442, into the
+\* conversation_store.ex:942-945, or request_load/3, :431-442, into the
 \* writer's handle_cast/2, history_writer.ex:123-132): started now, in a
 \* task of its own (start_next_step/3, :192-201), when no step runs for the
 \* conversation, and queued behind the running one otherwise. Without
@@ -601,14 +613,22 @@ Enqueue(op) ==
                ELSE /\ queue' = Append(queue, op)
                     /\ UNCHANGED <<inflight, running>>
 
+\* The store hands a write to the writer whether its Repo runs or not
+\* (enqueue_durable/3, :942-945): after the Repo's death and before the
+\* tree stops the store, the write waits for the Repo with the rest.
+\* Without HandsEveryWrite it hands nothing while its Repo is not running,
+\* and the write is in memory alone, lost with the store.
+Hand(op) ==
+    IF HandsEveryWrite \/ repoUp THEN Enqueue(op) ELSE UNCHANGED <<inflight, running, queue>>
+
 -----------------------------------------------------------------------------
 (* The store: what serving a request does                                  *)
 
-\* serve/2 for add_message (conversation_store.ex:499-501), and for
-\* append_stopped_marker when it marks (:506-514), on the history `c`:
-\* append_and_persist/5 (:568-582) puts the turn in the cache and hands its
-\* insert to the writer (enqueue_persist_message/6, :874-886), and the
-\* version is bumped (:856-857). The caller has its :ok before the Repo
+\* serve/2 for add_message (conversation_store.ex:495-497), and for
+\* append_stopped_marker when it marks (:502-510), on the history `c`:
+\* append_and_persist/5 (:564-578) puts the turn in the cache and hands its
+\* insert to the writer (enqueue_persist_message/6, :860-872), and the
+\* version is bumped (:842-843). The caller has its :ok before the Repo
 \* sees the row. Callers: TurnRunner's persist_user_message/4
 \* (turn_runner.ex:1554-1569) and commit_turn/4 (:231), an open loop's
 \* check-in, a heal run's notice, the Queue's stopped marker.
@@ -620,17 +640,17 @@ ServeAdd(c, k, mis) ==
     /\ logical' = logical \cup {m}
     /\ appended' = appended + 1
     /\ nextOp' = nextOp + 1
-    /\ Enqueue(NewOp("insert", {m}))
+    /\ Hand(NewOp("insert", {m}))
     /\ UNCHANGED <<cphase, snap, snapV, snapN, snapGen, snapPrior, preClear, erased,
                    acrossAccepted, staleRefused>>
 
-\* serve/2 for clear (conversation_store.ex:516-529), from `/new`
+\* serve/2 for clear (conversation_store.ex:512-525), from `/new`
 \* (Commands.New.execute/3, new.ex:23-30), which the gateway runs at ingress
 \* (Gateway.run_commands/5 -> Commands.dispatch/3), beside the
 \* conversation's running turn: the conversation is loaded and empty, not
-\* absent (:511), the version is bumped, the store's checkpoint is dropped
-\* (:513), and the delete goes to the writer (enqueue_delete_history/2,
-\* :878-880). Everything made so far is now from before the clear.
+\* absent (:518), the version is bumped, the store's checkpoint is dropped
+\* (:520), and the delete goes to the writer (enqueue_delete_history/2,
+\* :876-878). Everything made so far is now from before the clear.
 ServeClear ==
     /\ cached' = TRUE /\ cache' = {}
     /\ version' = version + 1
@@ -638,22 +658,24 @@ ServeClear ==
     /\ logical' = {}
     /\ preClear' = MadeTurns \cup {Ancient}
     /\ nextOp' = nextOp + 1
-    /\ Enqueue(NewOp("delete", {}))
+    /\ Hand(NewOp("delete", {}))
     /\ UNCHANGED <<appended, cphase, snap, snapV, snapN, snapGen, snapPrior, erased,
                    acrossAccepted, staleRefused>>
 
-\* serve/2 for get_history_snapshot (conversation_store.ex:554-558;
-\* snapshot/3, :560-566): the history, its version (history_version/2,
-\* :854) and the latest checkpoint the store keeps, its prior. The readers:
+\* serve/2 for get_history_snapshot (conversation_store.ex:550-554;
+\* snapshot/3, :556-562): the history, its version (history_version/2,
+\* :840) and the latest checkpoint the store keeps, its prior. The readers:
 \* TurnRunner's preflight (run_message_loop, turn_runner.ex:566-571;
 \* maybe_preflight_auto_compact/3) and post-delivery compaction (commit/4
 \* -> commit_turn/4 -> maybe_auto_compact/4 -> compact_when_over_threshold/4
 \* -> conversation_history/2, :1858-1880), which the Queue runs in the
 \* turn's task after delivering the reply (deliver_response/3), and
-\* `/compact` (compact.ex:35-36). The compactor drops a summary from the
-\* history it is given (compact_over_budget/3, compactor.ex:69-93); with
-\* fewer than two turns there is nothing older than the newest to
-\* summarize (:75-76), and the compaction ends.
+\* `/compact` (snapshot/1, compact.ex:59-63); and each pass after a
+\* request's first (TurnRunner compact_new_snapshot/3, :1926-1931;
+\* Commands.Compact next_pass/3, compact.ex:82-86). The compactor drops a
+\* summary from the history it is given (compact_over_budget/3,
+\* compactor.ex:97-127); with fewer than two turns there is nothing older
+\* than the newest to summarize (:103-104), and the compaction ends.
 ServeSnapshot(isC, c, k, mis) ==
     /\ cached' = isC /\ cache' = c /\ storeCkpt' = k /\ misordered' = mis
     /\ snap' = c /\ snapPrior' = k /\ snapV' = version /\ snapN' = appended /\ snapGen' = gen
@@ -661,15 +683,16 @@ ServeSnapshot(isC, c, k, mis) ==
     /\ UNCHANGED <<version, inflight, running, queue, appended, nextOp, logical, preClear,
                    erased, acrossAccepted, staleRefused>>
 
-\* serve/2 for replace_history (conversation_store.ex:531-548), with the
+\* serve/2 for replace_history (conversation_store.ex:527-544), with the
 \* snapshot's version and the compaction's checkpoint
-\* (commit_compacted_history/5, turn_runner.ex:1983-2008;
-\* Commands.Compact.handle_result/2, compact.ex:98-129): refused as stale
-\* when the version differs (stale_history?/3, :834-840), with nothing
-\* written; otherwise the cache becomes the compacted history, the version
-\* is bumped, the store's checkpoint becomes the one the replace carries,
-\* none included (accept_checkpoint/3, :820-823), and the replace goes to
-\* the writer (enqueue_replace_history/4, :884-898). It reads no history.
+\* (commit_compacted_history/5, turn_runner.ex:2032-2051;
+\* Commands.Compact.handle_result/2, compact.ex:139-157): refused as stale
+\* when the version differs (stale_history?/3, :831-837), with nothing
+\* written, which ends a request's passes; otherwise the cache becomes the
+\* compacted history, the version is bumped, the store's checkpoint becomes
+\* the one the replace carries, none included (accept_checkpoint/3,
+\* :817-820), and the replace goes to the writer (enqueue_replace_history/4,
+\* :882-896). It reads no history.
 ServeReplace(isC, c, k, mis) ==
     /\ cphase' = "idle"
     /\ IF VersionCheck /\ (version # snapV \/ (VersionNamesStore /\ gen # snapGen))
@@ -684,13 +707,13 @@ ServeReplace(isC, c, k, mis) ==
                /\ storeCkpt' = IF CheckpointInReplace THEN compactions ELSE NoCkpt
                /\ logical' = compacted
                /\ nextOp' = nextOp + 1
-               /\ Enqueue([NewOp("replace", compacted) EXCEPT
+               /\ Hand([NewOp("replace", compacted) EXCEPT
                              !.ckpt = IF CheckpointInReplace THEN compactions ELSE NoCkpt,
                              !.read = snap, !.readN = snapN])
                /\ UNCHANGED staleRefused
     /\ UNCHANGED <<appended, snap, snapV, snapN, snapGen, snapPrior, preClear>>
 
-\* serve/2 for get_history (conversation_store.ex:550-552): it reads the
+\* serve/2 for get_history (conversation_store.ex:546-548): it reads the
 \* history and changes nothing.
 ServeRead(isC, c, k, mis) ==
     /\ cached' = isC /\ cache' = c /\ storeCkpt' = k /\ misordered' = mis
@@ -709,12 +732,16 @@ ServeAs(kind, isC, c, k, mis) ==
 
 \* A request that reads the history needs the conversation in memory: a
 \* clear empties it and a replace sets it whole (needs_load?/3,
-\* conversation_store.ex:420-424), and without LoadFirst a write takes the
+\* conversation_store.ex:422-425), and without LoadFirst a write takes the
 \* empty entry.
 NeedsLoad(kind) ==
     CASE kind = "add" -> LoadFirst
       [] kind \in {"snapshot", "read"} -> TRUE
       [] OTHER -> FALSE
+
+\* The store asks for that load whether its Repo runs or not; without
+\* HandsEveryWrite, it asks for none while its Repo is not running.
+NeedsLoadNow(kind) == NeedsLoad(kind) /\ (HandsEveryWrite \/ repoUp)
 
 \* A compaction whose snapshot or replace waits for a load.
 WaitingPhase(kind) ==
@@ -726,11 +753,11 @@ WaitingPhase(kind) ==
 \* of its own in between.
 Serving == ~loading /\ parked # <<>>
 
-\* handle_call/3 (conversation_store.ex:353-361) takes the request `kind`:
-\* behind a load on its way it waits (park/3, :448-449, at :357); one that
+\* handle_call/3 (conversation_store.ex:355-363) takes the request `kind`:
+\* behind a load on its way it waits (park/3, :444-445, at :359); one that
 \* needs the history of a conversation not in memory asks the writer for
 \* its load, behind every step queued for the conversation, and waits for
-\* it (request_load/3, :430-442, at :358); any other is served now (:359).
+\* it (request_load/3, :431-442, at :360); any other is served now (:361).
 \* The store never calls the Repo or waits here. Without LoadBehindSteps,
 \* the code before STORE-2's fix: the store reads the rows in its own
 \* callback (ensure_loaded/2 and load_conversation/3 then), after every
@@ -743,7 +770,7 @@ Take(kind) ==
        /\ UNCHANGED <<loading, cached, cache, version, storeCkpt, misordered, inflight, running,
                       queue, appended, nextOp, snap, snapV, snapN, snapGen, snapPrior, logical,
                       preClear, erased, acrossAccepted, staleRefused>>
-    \/ /\ ~loading /\ ~cached /\ NeedsLoad(kind) /\ LoadBehindSteps
+    \/ /\ ~loading /\ ~cached /\ NeedsLoadNow(kind) /\ LoadBehindSteps
        /\ parked' = <<kind>> /\ loading' = TRUE
        /\ cphase' = WaitingPhase(kind)
        /\ nextOp' = nextOp + 1
@@ -751,25 +778,26 @@ Take(kind) ==
        /\ UNCHANGED <<cached, cache, version, storeCkpt, misordered, appended, snap, snapV,
                       snapN, snapGen, snapPrior, logical, preClear, erased, acrossAccepted,
                       staleRefused>>
-    \/ /\ ~loading /\ ~cached /\ NeedsLoad(kind) /\ ~LoadBehindSteps /\ RepoFree
+    \/ /\ ~loading /\ ~cached /\ NeedsLoadNow(kind) /\ ~LoadBehindSteps /\ RepoFree /\ repoUp
        /\ LET h == Loaded(rows)
               stored == rows # {}
           IN ServeAs(kind, stored, IF stored THEN h ELSE cache,
                      IF stored THEN LoadedCkpt(h) ELSE storeCkpt,
                      IF stored THEN Misordered(h) ELSE misordered)
        /\ UNCHANGED <<loading, parked>>
-    \/ /\ ~loading /\ (cached \/ ~NeedsLoad(kind))
+    \/ /\ ~loading /\ (cached \/ ~NeedsLoadNow(kind))
        /\ ServeAs(kind, cached, cache, storeCkpt, misordered)
        /\ UNCHANGED <<loading, parked>>
 
 -----------------------------------------------------------------------------
-(* The callers' requests. None reaches a store while the Repo is away: the *)
-(* store ended with it and the next starts after it (a call exits          *)
-(* `:noproc`).                                                             *)
+(* The callers' requests. They reach the store while it runs, the moments *)
+(* after its Repo died included; none reaches one between the tree's stop *)
+(* of the store and the Repo's return, which the next store follows (a    *)
+(* call exits `:noproc`).                                                  *)
 
 \* add_message/4, or append_stopped_marker/3 when it marks.
 AddMessage ==
-    /\ repoUp /\ asked < MaxAppends /\ ~Serving
+    /\ storeUp /\ asked < MaxAppends /\ ~Serving
     /\ asked' = asked + 1
     /\ coldWrite' = (coldWrite \/ (~cached /\ rows # {}))
     /\ Take("add")
@@ -779,7 +807,7 @@ AddMessage ==
 
 \* clear/2.
 Clear ==
-    /\ repoUp /\ clears < MaxClears /\ ~Serving
+    /\ storeUp /\ clears < MaxClears /\ ~Serving
     /\ clears' = clears + 1
     /\ Take("clear")
     /\ UNCHANGED <<gen, inbox, wgen, down, waiting, repo_vars, asked, compactions, compacted,
@@ -789,7 +817,7 @@ Clear ==
 \* get_history/2 of a conversation not in memory, with rows stored (the
 \* readers that miss: TurnRunner, Delivery.FrozenOrigin, Voice.Bridge).
 Read ==
-    /\ repoUp /\ ~cached /\ ~loading /\ ~Serving /\ rows # {}
+    /\ storeUp /\ ~cached /\ ~loading /\ ~Serving /\ rows # {}
     /\ Take("read")
     /\ UNCHANGED <<gen, inbox, wgen, down, waiting, repo_vars, asked, clears, compactions,
                    compacted, sumStamp, covers, unreadErased, oldReplaceErased, replaceLanded,
@@ -797,20 +825,23 @@ Read ==
 
 \* A compaction reads: get_history_snapshot/2.
 Snapshot ==
-    /\ repoUp /\ CompactorRuns /\ cphase = "idle" /\ compactions < MaxCompactions /\ ~Serving
+    /\ storeUp /\ CompactorRuns /\ cphase = "idle" /\ compactions < MaxCompactions /\ ~Serving
     /\ compactions' = compactions + 1
     /\ Take("snapshot")
     /\ UNCHANGED <<gen, inbox, wgen, down, waiting, repo_vars, asked, clears, compacted,
                    sumStamp, covers, unreadErased, oldReplaceErased, replaceLanded, ckptErased,
                    coldWrite, stallEnded, forgot>>
 
-\* The compaction's summary: compaction_attempt/5 -> Compactor.compact/2 ->
-\* split_for_compaction/2 (compactor.ex:230-244) keeps the newest turns
-\* that fit; create_summary/3 (:121-130) calls the provider on the prior
-\* the snapshot handed over (prior_for_route/2, :313-329), and
-\* checkpoint_for/6 (:343-355) makes the checkpoint as data. The summary
-\* takes the stamp of the last turn it summarizes (put_checkpoint_timestamp/2,
-\* :292-295) and covers what it summarized and what its prior covered.
+\* The compaction's summary, one pass of a request: compaction_attempt/5
+\* -> Compactor.compact/2 -> split_for_compaction/2 (compactor.ex:316-330)
+\* keeps the newest turns that fit; create_summary/3 (:165-183) takes the
+\* oldest of the rest one summary call can take and keeps the others
+\* (split_for_summary_call/3, :189-208), so what it keeps is still a
+\* suffix, calls the provider on the prior the snapshot handed over
+\* (prior_for_route/2, :381-397), and checkpoint_for/6 (:411-423) makes
+\* the checkpoint as data. The summary takes the stamp of the last turn it
+\* summarizes (put_checkpoint_timestamp/2, :360-363) and covers what it
+\* summarized and what its prior covered.
 \* Without PriorFromSnapshot, as before STORE-7's fix, the compactor reads
 \* its prior itself, the newest checkpoint row (latest_checkpoint/1, one
 \* Repo.get_messages/2). Without CheckpointInReplace, as before that fix
@@ -829,14 +860,14 @@ Summarize ==
              /\ covers' = [covers EXCEPT ![Summary(i)] = summarized \cup CkptCovers(prior)]
              /\ ckpts' = IF CheckpointInReplace THEN ckpts ELSE ckpts \cup {i}
     /\ cphase' = "summarized"
-    /\ UNCHANGED <<store_vars, writer_vars, task_vars, rows, repoUp, caller_vars, compactions,
+    /\ UNCHANGED <<store_vars, writer_vars, task_vars, rows, repoUp, storeUp, caller_vars, compactions,
                    snap,
                    snapV, snapN, snapGen, snapPrior, hist_vars>>
 
 \* replace_history/3 with the snapshot's version and the compaction's
 \* checkpoint.
 Replace ==
-    /\ repoUp /\ cphase = "summarized" /\ ~Serving
+    /\ storeUp /\ cphase = "summarized" /\ ~Serving
     /\ Take("replace")
     /\ UNCHANGED <<gen, inbox, wgen, down, waiting, repo_vars, asked, clears, compactions,
                    compacted, sumStamp, covers, unreadErased, oldReplaceErased, replaceLanded,
@@ -845,11 +876,11 @@ Replace ==
 -----------------------------------------------------------------------------
 (* The store's mailbox                                                     *)
 
-\* answer_parked/4 (conversation_store.ex:451-455) serves the requests that
-\* waited for the load, in the order they came (serve_parked/2, :470-474),
+\* answer_parked/4 (conversation_store.ex:447-451) serves the requests that
+\* waited for the load, in the order they came (serve_parked/2, :466-470),
 \* each as one for a conversation in memory, or for one the load found
 \* nothing stored for. The read that asked for the load is answered with
-\* what it read (serve_loaded/3, :489-495), which differs only for a read
+\* what it read (serve_loaded/3, :485-491), which differs only for a read
 \* asking more rows than the store keeps (not modelled).
 ServeParked ==
     /\ Serving
@@ -861,12 +892,12 @@ ServeParked ==
 
 \* The store takes the writer's next answer, once it has served what was
 \* parked. A load's (handle_info/2 for :history_loaded,
-\* conversation_store.ex:369-379): the history it read is put in memory,
-\* with its checkpoint when it has one (install_history/3, :478-483), and
+\* conversation_store.ex:371-381): the history it read is put in memory,
+\* with its checkpoint when it has one (install_history/3, :474-479), and
 \* nothing when it read none; the parked requests are served next. A write
-\* that failed for good (handle_info/2 for :history_write_failed, :390-400):
+\* that failed for good (handle_info/2 for :history_write_failed, :392-402):
 \* the store forgets the conversation, its history and its checkpoint, and
-\* moves its version on (forget/2, :407-414), so its next request loads what
+\* moves its version on (forget/2, :409-416), so its next request loads what
 \* the rows hold and no snapshot from before passes a later version check.
 \* A load already on its way is queued behind the failed step, and its
 \* answer comes after this one, so what it reads is what the failure left.
@@ -994,19 +1025,17 @@ LandWrite(i) ==
        /\ oldReplaceErased' = (oldReplaceErased \/
                                (op.gen # gen /\ gone \cap LaterThan(op.readN) # {}))
        /\ Settle(op)
-    /\ UNCHANGED <<store_vars, wgen, running, queue, repoUp, caller_vars, comp_vars, logical,
-                   preClear, acrossAccepted, coldWrite, staleRefused, stallEnded, forgot>>
+    /\ UNCHANGED <<store_vars, wgen, running, queue, repoUp, storeUp, caller_vars, comp_vars,
+                   logical, preClear, acrossAccepted, coldWrite, staleRefused, stallEnded, forgot>>
 
 \* A load's task reads the rows (run/1 for :load, history_writer.ex:
 \* 221-236, which asks the storage-on question and waits for a Repo that
 \* is not running, as a write does -> ConversationStore
-\* read_stored_history/1, conversation_store.ex:763-779: the newest
-\* 1,000 chat rows by repo_read_limit/2, :1019-1022, through
-\* load_messages_from_repo/3, :1028-1042, the summaries put first,
-\* summaries_first/1, :1051-1054, and for a history that then begins with a
-\* summary or that the read cut at its bound the newest checkpoint row,
-\* load_checkpoint/3, :795-801), and its answer goes to the store that
-\* asked.
+\* read_stored_history/1, conversation_store.ex:758-769: every chat row,
+\* through load_messages_from_repo/2, :999-1011, the summaries put first,
+\* summaries_first/1, :1020-1023, and for a history that then begins with
+\* a summary the newest checkpoint row, load_checkpoint/3, :784-790), and
+\* its answer goes to the store that asked.
 LandLoad(i) ==
     /\ repoUp /\ InFlight(i) /\ Served(i) /\ StepOf(i).kind = "load"
     /\ Report(StepOf(i), LoadedMsg)
@@ -1037,9 +1066,9 @@ Fail(i) ==
 (* Deaths                                                                  *)
 
 \* The store's supervisor starts it again (application.ex start_tree/0,
-\* `:rest_for_one`; every_boot_children/2): init/1
-\* (conversation_store.ex:280-288) starts with no conversation, no version,
-\* no checkpoint, no parked request, and an identity of its own (:295),
+\* `:rest_for_one`; every_boot_children/3): init/1
+\* (conversation_store.ex:282-290) starts with no conversation, no version,
+\* no checkpoint, no parked request, and an identity of its own (:297),
 \* which `gen` stands for. Its mailbox is gone; the callers whose requests
 \* it parked have their calls exit, a compaction's among them, which ends
 \* writing nothing.
@@ -1071,39 +1100,46 @@ StoreDies ==
 
 \* Repo dies (a raise inside it, such as Exqlite's on a bind it refuses), or
 \* a sibling between the writer and it crashes. `:rest_for_one` stops
-\* every child after it, the store among them, and only then starts Repo
-\* again (RepoReturns); the writer, an earlier child, stays. Every task's
-\* call in the dead Repo exits: a write's is caught (safe_insert_message/2
-\* and its twins, history_writer.ex:307-326), which spends that attempt,
-\* and the task sleeps before its retry (:376-418); a load's ends the
-\* load, whose store has died. What the dead Repo had committed stays in
-\* the database. From here no Repo runs: a retry, and a queued step's
-\* first attempt, find none and wait for it (WaitsForRepo). The store ends
-\* here too, in the same step (its last moments are not modelled), and the
-\* next one, which `gen` already names, takes its first call only once
-\* the Repo is back.
+\* every child after it, the store last among them (StoreStops), and only
+\* then starts Repo again (RepoReturns); the writer, an earlier child,
+\* stays. Every task's call in the dead Repo exits: a write's is caught
+\* (safe_insert_message/2 and its twins, history_writer.ex:307-326), which
+\* spends that attempt, and the task sleeps before its retry (:376-418); a
+\* load's ends the load. What the dead Repo had committed stays in the
+\* database. From here no Repo runs: a retry, and a queued step's first
+\* attempt, find none and wait for it (WaitsForRepo). The store still runs
+\* until the tree stops it, and answers what reaches it, handing each
+\* write to the writer (HandsEveryWrite).
 RepoDies ==
     /\ RepoCanCrash /\ repoUp /\ gen <= MaxRestarts
     /\ repoUp' = FALSE
-    /\ Restart
     /\ LET loads == {o \in inflight : o.kind = "load"}
            writes == inflight \ loads
        IN /\ inflight' = writes
           /\ waiting' = {o.id : o \in writes}
-          /\ IF QueueInWriter
-                THEN /\ down' = (down \/ (OneAtATime /\ \E o \in loads : Mine(o)))
-                     /\ UNCHANGED <<running, queue>>
-                ELSE /\ running' = 0 /\ queue' = <<>> /\ down' = FALSE
-    /\ UNCHANGED <<wgen, rows, ckpts, caller_vars, compactions, snap, snapV, snapN, snapGen,
-                   snapPrior, compacted, sumStamp, covers, hist_vars>>
+          /\ down' = (down \/ (OneAtATime /\ \E o \in loads : Mine(o)))
+    /\ UNCHANGED <<store_vars, wgen, running, queue, rows, ckpts, storeUp, caller_vars,
+                   comp_vars, hist_vars>>
+
+\* The tree stops the store, the last child it stops after the Repo's death
+\* before it starts the Repo again (application.ex start_tree/0,
+\* `:rest_for_one`). Its supervisor starts the next store after the Repo,
+\* which `gen` already names, and that store takes its first call once
+\* the Repo is back.
+StoreStops ==
+    /\ ~repoUp /\ storeUp
+    /\ storeUp' = FALSE
+    /\ Restart /\ QueueOnStoreDeath
+    /\ UNCHANGED <<wgen, task_vars, rows, ckpts, repoUp, caller_vars, compactions, snap, snapV,
+                   snapN, snapGen, snapPrior, compacted, sumStamp, covers, hist_vars>>
 
 \* The tree has stopped the children after the Repo and starts it again
 \* (application.ex start_tree/0, `:rest_for_one`), and the store after it.
 \* A step that waited for it finds it at its next look (wait_for_repo/2,
 \* history_writer.ex:247-250) and runs.
 RepoReturns ==
-    /\ ~repoUp
-    /\ repoUp' = TRUE
+    /\ ~repoUp /\ ~storeUp
+    /\ repoUp' = TRUE /\ storeUp' = TRUE
     /\ UNCHANGED <<store_vars, writer_vars, task_vars, rows, ckpts, caller_vars, comp_vars,
                    hist_vars>>
 
@@ -1137,7 +1173,7 @@ StallExit ==
 \* the Repo across it.
 WriterDies ==
     /\ WriterCanDie /\ gen <= MaxRestarts
-    /\ repoUp' = TRUE
+    /\ repoUp' = TRUE /\ storeUp' = TRUE
     /\ Restart
     /\ wgen' = wgen + 1 /\ running' = 0 /\ queue' = <<>> /\ down' = FALSE
     /\ IF TasksEndWithWriter
@@ -1164,7 +1200,7 @@ Next ==
     \/ Snapshot \/ Summarize \/ Replace
     \/ ServeParked \/ HandleInbox \/ HandleDown
     \/ \E i \in 1..MaxOps : Retry(i) \/ LandWrite(i) \/ LandLoad(i) \/ Fail(i)
-    \/ StoreDies \/ RepoDies \/ RepoReturns \/ StallExit \/ WriterDies
+    \/ StoreDies \/ RepoDies \/ StoreStops \/ RepoReturns \/ StallExit \/ WriterDies
     \/ Terminated
 
 Spec == Init /\ [][Next]_vars
@@ -1178,20 +1214,20 @@ Quiet == inflight = {} /\ queue = <<>> /\ inbox = <<>> /\ ~loading /\ parked = <
 
 \* With every write drained, a reload gives what the cache held: the rows a
 \* cold load would read are the store's cache ("its next request loads what the
-\* database holds", the store's forgetting, conversation_store.ex:381-389).
+\* database holds", the store's forgetting, conversation_store.ex:383-391).
 DrainedReloadIsCache == (Quiet /\ cached) => rows = cache
 
 \* "the database ends as the calls describe" (enqueue_durable/3's comment,
-\* conversation_store.ex:948-953): once every write has drained, the rows
+\* conversation_store.ex:934-941): once every write has drained, the rows
 \* are the history the calls the store took describe.
 DatabaseEndsAsCallsDescribe == Quiet => rows = logical
 
 \* A cleared conversation stays cleared, across a restart too: no store
 \* holds, as itself or in a summary, a turn from before the clear (cleared
-\* conversations are "loaded and empty, not absent", :517-519; a
-\* checkpoint row beside a history that "holds no summary and was read
-\* whole" is "no prior", :790-792), and once the writes have drained no row
-\* holds one for a restart's cold read.
+\* conversations are "loaded and empty, not absent", :513-515; a
+\* checkpoint row beside a history that "holds no summary" is "no prior",
+\* :781-783), and once the writes have drained no row holds one for a
+\* restart's cold read.
 ClearedStaysCleared ==
     /\ Content(cache) \cap preClear = {}
     /\ Quiet => Content(rows) \cap preClear = {}
@@ -1199,14 +1235,14 @@ ClearedStaysCleared ==
 \* A clear shows only what landed: once the writes have drained, the store
 \* holds a turn from before the clear exactly where the rows do, so a clear
 \* whose delete failed for good is visibly undone ("memory is ahead of the
-\* database", the forgetting, conversation_store.ex:381-389).
+\* database", the forgetting, conversation_store.ex:383-391).
 ClearShowsWhatLanded ==
     (Quiet /\ cached) => Content(cache) \cap preClear = Content(rows) \cap preClear
 
 \* A replace that carries an old version erases no later append: no
 \* compaction drops, from the cache or from the rows, a turn appended
 \* after it read (commit_compacted_history/5: "a stale compaction is never
-\* committed", turn_runner.ex:1978-1982).
+\* committed", turn_runner.ex:2026-2031).
 ReplaceErasesNoLaterAppend == ~erased
 
 \* A replace an earlier store queued erases no turn a later store took:
@@ -1216,19 +1252,19 @@ ReplaceErasesNoLaterAppend == ~erased
 OldReplaceErasesNoNewAppend == ~oldReplaceErased
 
 \* "A compaction replaces exactly the history it read"
-\* (commit_compacted_history/5's comment, turn_runner.ex:1978): its write
+\* (commit_compacted_history/5's comment, turn_runner.ex:2026): its write
 \* deletes no row older than its snapshot that the snapshot did not hold.
 ReplaceDeletesOnlyWhatItRead == ~unreadErased
 
 \* "so no other start of the store accepts it" (the version's type,
-\* conversation_store.ex:37-40): a replace is accepted only by the store
+\* conversation_store.ex:40-43): a replace is accepted only by the store
 \* whose version it read, since no other store can tell whether the history
 \* changed since.
 ReplaceAcceptedByItsStore == ~acrossAccepted
 
 \* "a replace rewrites only its chat messages, so an earlier compaction's
 \* checkpoint survives it beside the one the replace commits"
-\* (conversation_store.ex:979-982): no replace deletes a checkpoint row.
+\* (conversation_store.ex:963-966): no replace deletes a checkpoint row.
 CheckpointsSurviveReplace == ~ckptErased
 
 \* "A cleared conversation keeps no checkpoint for the next one to inherit"
@@ -1238,31 +1274,31 @@ ClearLeavesNoCheckpoint == Quiet => \A c \in ckpts : CkptCovers(c) \cap preClear
 
 \* "the kept turns are a suffix of the history, each newer than every turn
 \* the summary covers" (split_for_compaction/2's comment, compactor.ex:
-\* 226-229): once the writes have drained, the rows in created_at order
+\* 312-315): once the writes have drained, the rows in created_at order
 \* begin with the summary, so a reload by stamp puts it first.
 SummaryLeadsRows ==
     Quiet => \A s \in rows \cap Summaries, t \in rows \cap Turns : StampOf(s) < StampOf(t)
 
 \* "The load puts them back as the cache had them: the summaries first"
-\* (summaries_first/1's comment, conversation_store.ex:1044-1050): the
+\* (summaries_first/1's comment, conversation_store.ex:1013-1019): the
 \* history a cold load gives the store leads with its summary.
 SummaryLeadsReload == ~misordered
-
-\* "One that holds no summary and was cut at the read's bound may have its
-\* summary among the older rows the read left, so the row is its prior"
-\* (load_checkpoint/3's comment, conversation_store.ex:793-794): what the
-\* conversation's stored checkpoint covers stays within the store's reach,
-\* in its history's summary or in the checkpoint it hands the next
-\* compaction, until a clear. Claimed where the stored checkpoint is the
-\* stored history's own (StoredLeftBehind: its summary row is stored).
-PriorSurvivesLoad ==
-    (cached /\ Ancient \notin preClear) =>
-        Ancient \in Content(cache) \cup CkptCovers(storeCkpt)
 
 \* "Its reads all come from one snapshot" (the compactor's
 \* moduledoc): every turn made since the last clear is in the store's
 \* history, as itself or in its summary; none is dropped from both.
 HistoryCovered == cached => (MadeTurns \ preClear) \subseteq Content(cache)
+
+\* "One that begins with a checkpoint summary is that row's"
+\* (load_checkpoint/3's comment, conversation_store.ex:776-783): across a
+\* load, a restart's included, what the conversation's stored checkpoint
+\* covers stays within the store's reach, in its history's summary or in
+\* the checkpoint it hands the next compaction, until a clear. Claimed
+\* where the stored checkpoint is the stored history's own
+\* (StoredLeftBehind: its summary row is stored).
+PriorSurvivesLoad ==
+    (cached /\ Ancient \notin preClear) =>
+        Ancient \in Content(cache) \cup CkptCovers(storeCkpt)
 
 \* "The store never calls the Repo" (ConversationStore's moduledoc): a Repo
 \* busy past its bound ends the call that waits on it, never the store and
@@ -1283,5 +1319,10 @@ Witness_LoadBehindEarlierStore ==
          queue[j].kind = "load" /\ \E o \in inflight : o.kind # "load" /\ o.gen < queue[j].gen)
 Witness_ForgottenAndLoaded == ~(forgot /\ cached /\ cache # {})
 Witness_StepWaitsForRepo == ~(~repoUp /\ inflight # {} /\ queue # <<>>)
+\* The second pass of a request: a compaction reads the history the one
+\* before it committed, its summary and the turns it kept, with that one's
+\* checkpoint as its prior, and turns of it to summarize.
+Witness_NextPassOnLast ==
+    ~(compactions = 2 /\ cphase = "snapped" /\ snapPrior = 1 /\ Summary(1) \in snap)
 
 =============================================================================

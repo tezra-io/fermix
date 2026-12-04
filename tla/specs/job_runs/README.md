@@ -2651,6 +2651,19 @@ dead letter) are as they were. No step, variable or check changed. The
 spec's two `heal_run.ex` citations were moved to where the cited code now
 is.
 
+## Re-read for the conversation store's one Repo decision (2026-12-04)
+
+The change that has the application decide, as it builds the tree, whether
+the conversation store has a Repo staled the `application.ex` pin:
+`supervision_children/3` passes the role on to `every_boot_children/3`,
+which builds the store's child for it (no Repo where the role's tree starts
+none). No child is added, dropped or moved, `daemon_children/2` and
+`jobs_scheduler_opts/0` are as they were, and the tree is still
+`:rest_for_one`. No step, variable or check changed. The code from the
+store's child on is five lines further down; the spec's `application.ex`
+citations were not moved: they already name an earlier layout of the file
+(`:290` is `remember_launch_cwd()`, before this change and after it).
+
 ## Assumptions
 
 - Every Repo call completes, or its caller dies, or, for the Scheduler, it

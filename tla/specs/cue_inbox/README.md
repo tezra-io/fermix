@@ -854,3 +854,14 @@ Scheduler's heal runs, which `start_claimed_heal/2` (not pinned here) hands
 the seam to. `init/1`'s code is unchanged, as are every other pinned
 function, admission, the cue share, the monitors of cue runs and every
 delivery. No step, variable, check or citation changed.
+
+## Re-read for the conversation store's one Repo decision (2026-12-04)
+
+The change that has the application decide, as it builds the tree, whether
+the conversation store has a Repo staled the `application.ex` pin:
+`supervision_children/3` passes the role on to `every_boot_children/3`,
+which builds the store's child for it (no Repo where the role's tree starts
+none). No child is added, dropped or moved, `daemon_children/2` and
+`maybe_cues_supervisor/1` are as they were, and the tree is still
+`:rest_for_one`. No step, variable or check changed. The spec cites no
+`application.ex` line.
