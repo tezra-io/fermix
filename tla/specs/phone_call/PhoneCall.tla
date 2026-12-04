@@ -19,21 +19,23 @@
 (*    a task bounded by its own request timeouts and by the worker's       *)
 (*    watchdog, recording the session id (with the carrier's call id when  *)
 (*    the transport gives one), the call's connection, the end (by its own *)
-(*    causes or the voice's finish; counting the hang-up, then sending     *)
-(*    it), the drain for session.closed, the closure record, the one end   *)
+(*    causes or the voice's finish; each hang-up counted, then sent, and   *)
+(*    another after one that did not end the call, inside the window),     *)
+(*    the drain for session.closed, the closure record, the one end        *)
 (*    report (Call.EndReport.build/1);                                     *)
 (*  - the Manager: every terminal write and its retries (each failed write *)
 (*    its own timer), a call closed once, as the write that settled its    *)
 (*    row, a lost worker settled by what its row proves (settle/3), its    *)
-(*    cleanup hang-up, boot reconciliation after a restart, the owner's    *)
-(*    stop, the owner's release of an uncertain slot (for a call whose     *)
+(*    cleanup hang-ups and their tries, boot reconciliation after a        *)
+(*    restart, the owner's stop, the owner's release of an uncertain slot  *)
+(*    (for a call whose                                                    *)
 (*    placement is unknown, only once its create window passed), and the   *)
 (*    closer with its hand-off;                                            *)
 (*  - PhoneCalls.Supervisor's :rest_for_one order (a Manager crash ends    *)
 (*    every worker first);                                                 *)
 (*  - every write of the row (PhoneCallsSql): which are guarded on the     *)
 (*    row's state and which are not;                                       *)
-(*  - the far side: a create and a hang-up are each sent once              *)
+(*  - the far side: a create is sent once, and each hang-up request once,  *)
 (*    through the transport the row's profile names (CallTransport,        *)
 (*    OpenAILive.Transport, OpenAILive, Net.HttpClient.request_once/3); a  *)
 (*    create can be placed after its answer was lost, until the create     *)
@@ -71,27 +73,27 @@
 (* Not modelled: see the README. In short: the keypad, backend turns,      *)
 (* usage and progress records, the outcome reading's content, the off     *)
 (* switch and the orderly stop's drain (each per row the owner's stop or a *)
-(* restart here), a hang-up that provably never left and its resends, an   *)
-(* admission the Repo did not answer, retention, the carrier's channel     *)
-(* limit.                                                                  *)
+(* restart here), the worker's window as a span of time (it passes at any  *)
+(* moment of the hang-up stage here), an admission the Repo did not        *)
+(* answer, retention, the carrier's channel limit.                         *)
 (*                                                                         *)
 (* One step = one GenServer callback up to its next Repo call, one Repo    *)
 (* call, one step of a task, one effect at OpenAI, the death of a process, *)
 (* or a tick of the clock.                                                 *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call.ex#init,handle_continue,handle_cast,handle_info,noreply,dispatch,undispatched,claim_dispatch,start_create,created,session_created,carrier_call,after_session,session_not_recorded,attach,connection,connection_closed,lost_connection,event,session_closed,finish_ready,voice_finished,cancel_call,begin_end,stop_attaching,await_speech,close_call,request_hangup,start_hangup,hangup_once,hangup_answered,resend_in_window?,after_hangup,drain_or_finalize,finalize,close_connection,extract,report_reading,report_outcome,report,timer,fired,task_message,task_expired,task_done,task_result,advance,consume,record_closure,build_state,finish_request,finish_taken @ 16bb1cba5f0f
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call.ex#init,handle_continue,handle_cast,handle_info,noreply,dispatch,undispatched,claim_dispatch,start_create,created,session_created,carrier_call,after_session,session_not_recorded,attach,connection,connection_closed,lost_connection,event,session_closed,finish_ready,voice_finished,cancel_call,begin_end,stop_attaching,await_speech,close_call,request_hangup,hangups_spent,start_hangup,hangup_once,hangup_wait_ms,stop_wait_left,hangup_elapsed,hangup_answered,resend_in_window?,next_hangup,after_hangup,drain_or_finalize,finalize,close_connection,extract,report_reading,report_outcome,report,timer,fired,task_message,task_expired,task_done,task_result,advance,consume,record_closure,build_state,finish_request,finish_taken @ f323f0dd97d1
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call/end_report.ex @ 962b15109705
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call/tasks.ex @ bc1a9fc36bc6
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call/ending.ex#new,waits_for_speech? @ a9795457849b
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_controls.ex#finish_reasons,@finish_reasons @ 5e88be6884d2
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/manager.ex#init,handle_continue,handle_call,handle_info,report_end,admit,admit_row,start_admitted,child_spec,track,ended,write_end_report,end_report_fields,settle_id,fail_undispatched,write_terminal,scheduled_write,retry_taken,run_terminal,terminal_answer,leased,after_terminal,already_terminal,landed_late,write_failed,note_failure,maybe_landed,row_open,write_spent,failure,put_failure,schedule_write,write_landed,clear_failure,refused_end_report,post_terminal,closed,down,worker_gone,lost_worker,settle_row,settle,closed_end,unknown_end,unconfirmed_end,request_cleanup,record_cleanup,resend_cleanup,retry_cleanup,cancel_call,cancel_row,stop_tracked,stop_unanswered,stop_untracked,notify_worker,reconcile,boot,release_on_owners_word,confirmable,release_opens,untrack,untracked,lease_end @ 2c799731159a
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/manager.ex#init,handle_continue,handle_call,handle_info,report_end,admit,admit_row,start_admitted,child_spec,track,ended,write_end_report,end_report_fields,settle_id,fail_undispatched,write_terminal,scheduled_write,retry_taken,run_terminal,terminal_answer,leased,after_terminal,already_terminal,landed_late,write_failed,note_failure,maybe_landed,row_open,write_spent,failure,put_failure,schedule_write,write_landed,clear_failure,refused_end_report,post_terminal,closed,down,worker_gone,lost_worker,settle_row,settle,closed_end,unknown_end,unconfirmed_end,request_cleanup,start_cleanup,cleanup_result,record_cleanup,cleanup_answered,note_cleanup,resend_cleanup,retry_cleanup,cleanup_down,cancel_call,cancel_row,stop_tracked,stop_unanswered,stop_untracked,notify_worker,reconcile,boot,release_on_owners_word,confirmable,release_opens,untrack,untracked,lease_end @ 72f9a27b8af2
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/supervisor.ex @ c927757b18b2
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_supervisor.ex @ 95bce9b3f7df
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/ledger.ex#admit,claim_dispatch,record_session,carrier_call_id,consume,record_closure,fail_undispatched,terminalize,terminal_fields,put_lease,check_outcome,release_slot,release_waits_until,mark_report,get,get_for_owner,unsettled,pending_reports,holds_slot?,terminal?,unexpired?,cap,call @ c647e5bac46f
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/ledger.ex#admit,claim_dispatch,record_session,carrier_call_id,consume,record_closure,fail_undispatched,terminalize,terminal_fields,put_lease,check_outcome,release_slot,release_waits_until,mark_report,get,get_for_owner,unsettled,pending_reports,holds_slot?,terminal?,unexpired?,cap,call @ ee147952d80e
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/phone_calls_sql.ex#handle,admit,admit_new,slot_free,attempts_left,insert,claim_dispatch,record_session,session_refusal,advance,consume,record_closure,closure_refusal,guarded_update,terminal_refusal,release_slot,mark_report,changed_or,update_returning,@holds_slot_sql,@non_terminal,@uncertain,@terminal,@table_body,@index_sql,@terminal_columns @ 2997544b4e0a
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/limits.ex#max_outstanding_calls,max_immediate_termination_requests,max_cleanup_retries,max_report_delivery_attempts,max_terminal_write_attempts,terminal_write_retry_ms,handoff_lease_ms,max_carrier_call_id_bytes,max_create_wait_ms,create_response_wait_ms,hangup_response_wait_ms,terminal_drain_ms,delivery_tick_ms,provider_lifetime_bound_ms,slot_hold_ms,hangup_wait_ms @ 072394cce7bd
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_transport.ex#cleanup_hangup,wired @ 001f8fb1121a
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/limits.ex#max_outstanding_calls,max_hangup_requests,hangup_resend_spacing_ms,cleanup_retry_ms,cleanup_window_ms,shutdown_hangup_wait_ms,shutdown_hangup_min_wait_ms,max_report_delivery_attempts,max_terminal_write_attempts,terminal_write_retry_ms,handoff_lease_ms,max_carrier_call_id_bytes,max_create_wait_ms,create_response_wait_ms,hangup_response_wait_ms,terminal_drain_ms,delivery_tick_ms,provider_lifetime_bound_ms,slot_hold_ms,hangup_wait_ms @ d270076cd6cb
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_transport.ex#cleanup_hangup,hangup_again?,hangup_answer,cleanup_answer,failed_answer,wired @ eb829f1466e0
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live.ex#create_session,hangup @ a7635e7a2cdf
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live/transport.ex#create_session,hangup,cleanup_hangup,send_hangup,cleanup_key @ e422116cdeb8
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/carrier_profile.ex#@profiles,fetch,fetch!,default @ 825200103947
@@ -113,6 +115,9 @@ CONSTANTS
     MaxCancels,         \* the owner's stops in one behaviour (a bound)
     MaxWriteAttempts,   \* tries of one terminal write (the code's
                         \* Limits.max_terminal_write_attempts/0 is 5)
+    HangupCap,          \* the hang-up requests a session gets in all, and the
+                        \* Manager's cleanup tries, Ledger.cap(:cleanup_attempts)
+                        \* (the code's Limits.max_hangup_requests/0 is 3)
     Reports,            \* the calls whose report is modelled, a subset of 1..MaxRows
     MaxReportAttempts,  \* Limits.max_report_delivery_attempts/0, 3
     \* Environment switches: what may happen.
@@ -154,16 +159,23 @@ CONSTANTS
     ClosureNeedsEvidence,    \* a known session with no session.closed is reported
                              \* closure_unconfirmed (end_report.ex:68)
     SettleNeedsSession,      \* a lost worker's claimed row with no session id is
-                             \* settled dispatch_unknown (manager.ex:1132-1133)
+                             \* settled dispatch_unknown (manager.ex:1138-1139)
     RestForOne,              \* a Manager crash ends every worker before its
                              \* successor reconciles (supervisor.ex:99-107)
-    CountsBeforeHangup,      \* the worker counts its hang-up on the row before
-                             \* sending it (call.ex:1065)
-    CleanupOnlyIfNoneCounted,\* the Manager's settle wants a cleanup hang-up only
-                             \* for a row that counts none (manager.ex:1162)
+    CountsBeforeHangup,      \* every hang-up request, the worker's and the
+                             \* Manager's, is counted on the row before it is
+                             \* sent (request_hangup/2, call.ex:1079-1093;
+                             \* request_cleanup/3, manager.ex:1177-1188)
+    CountCapped,             \* the count refuses at the cap: `cleanup_attempts <
+                             \* ?` (phone_calls_sql.ex:568-571) with
+                             \* Limits.max_hangup_requests/0 (ledger.ex:755)
+    CleanupWaitsAnswer,      \* the Manager's next cleanup try is armed only once
+                             \* the one before has answered (cleanup_answered/3,
+                             \* manager.ex:1220-1226); FALSE arms it as the
+                             \* request leaves
     DropsAlreadyTerminal,    \* a write that finds the row already terminal, with
                              \* no write of the call kept as its landing, is
-                             \* dropped (already_terminal/3, manager.ex:886-887):
+                             \* dropped (already_terminal/3, manager.ex:892-893):
                              \* the settle of a worker lost after its call was
                              \* closed runs nothing
     OwnLandingCloses,        \* a call is closed once, as the write that settled
@@ -172,20 +184,20 @@ CONSTANTS
                              \* closes the call as that write's, and once closed
                              \* its retries are dropped and a call stopped while
                              \* tracked writes nothing more (CALL-4's fix,
-                             \* manager.ex:810-820, 881-889, 930-932, 1032-1039)
+                             \* manager.ex:816-826, 887-895, 936-938, 1038-1045)
     UnknownCounts,           \* a dispatch_unknown row counts toward the day's
                              \* attempts (phone_calls_sql.ex:479)
     UnconfirmedCounts,       \* a closure_unconfirmed row counts toward the day's
                              \* attempts: only a call that had a session ends so
                              \* (CALL-1's fix, phone_calls_sql.ex:479)
     LostWorkerSettled,       \* a worker's DOWN with no report settles its row
-                             \* (manager.ex:1071-1103)
+                             \* (manager.ex:1077-1109)
     ReconcilesAtBoot,        \* the restarted Manager settles every non-terminal
-                             \* row (manager.ex:432-434, 1440-1445)
+                             \* row (manager.ex:436-438, 1474-1479)
     CreateWatchdog,          \* the worker stops waiting for a create task at
-                             \* Limits.max_create_wait_ms/0 (call.ex:424, 1269)
+                             \* Limits.max_create_wait_ms/0 (call.ex:431, 1326)
     DrainBounded,            \* the worker waits for session.closed only
-                             \* Limits.terminal_drain_ms/0 (call.ex:1124, 1283)
+                             \* Limits.terminal_drain_ms/0 (call.ex:1179, 1340)
     AttemptsCapped,          \* the delivery worker stops at the attempt cap
                              \* (delivery_worker.ex:217-235)
     MarksSentReport,         \* a sent report is marked written
@@ -194,12 +206,12 @@ CONSTANTS
                              \* hand-off's attempt, and the delivery worker holds a
                              \* mark the store refused, writes it again each tick
                              \* and reads the row as it left it (CALL-2's fix,
-                             \* ledger.ex:822-825, delivery_worker.ex:188-203, 239-266)
+                             \* ledger.ex:821-824, delivery_worker.ex:188-203, 239-266)
     ReleaseWaitsCreate       \* the owner's release of a call whose placement is
                              \* unknown (dispatch_unknown) is refused until its
                              \* dispatch claim plus Limits.max_create_wait_ms/0;
                              \* a call that was placed never waits (CALL-3's
-                             \* fix, manager.ex:1524-1533, ledger.ex:421-426)
+                             \* fix, manager.ex:1558-1567, ledger.ex:421-426)
 
 Calls       == 1..MaxRows
 Requests    == 1..NumRequests
@@ -217,9 +229,9 @@ Confirmed   == {"ended", "failed"}
 Terminal    == Confirmed \cup Uncertain
 Statuses    == {"none"} \cup NonTerminal \cup Terminal
 Alive       == {"init", "creating", "recording", "live", "counting", "hanging",
-                "draining", "finalizing"}
+                "resending", "draining", "finalizing"}
 Phases      == Alive \cup {"none", "gone"}
-CleanupCap  == 3   \* Ledger.cap(:cleanup_attempts): 1 + Limits.max_cleanup_retries/0
+Top         == HangupCap + 1   \* where a count or a send saturates once uncapped
 
 \* A store request's answer: written and answered; refused (an error, nothing
 \* written); or not answered in time (a timeout: the Repo still runs it, in
@@ -248,6 +260,7 @@ VARIABLES
     wclosed,      \* it saw session.closed (state.closed)
     wcancel,      \* a stop reached it (state.cancel)
     wstale,       \* its Manager pid is dead: its report goes nowhere
+    wwin,         \* its window for a further hang-up try has passed
     \* the wire and the far side
     cr,           \* the create: "none", "local" (its task runs, the request has
                   \* not left), "transit" (left, not yet placed or refused),
@@ -259,6 +272,8 @@ VARIABLES
     hpend,        \* hang-up requests that reached OpenAI and that it has not
                   \* yet acted on
     mq,           \* the Manager's cleanup tasks whose request has not left
+    ms,           \* the Manager's cleanup tasks whose request left, its answer
+                  \* not yet back
     \* the Manager
     mpc,          \* "idle", or "reconcile" (restarted, handle_continue to run)
     tracked,      \* the calls in its calls map, each monitored
@@ -273,6 +288,10 @@ VARIABLES
                   \* to time out, else any timeout of the call's)
     wh,           \* the write kept as landed wants a cleanup hang-up
     mclosed,      \* the tracked calls this Manager closed (closed?: true)
+    mtry,         \* the try the call's cleanup is on (its `attempt`); HangupCap
+                  \* once no further try can follow (its Manager died); 0 once
+                  \* the cleanup is idle, when it is read no more
+    mretry,       \* the cleanup's next try is armed on its timer
     \* the report (report_status and the delivery columns)
     rep,          \* "none" (no terminal row yet), "pending", "written", "unconfirmed"
     ratt,         \* delivery_attempts
@@ -306,7 +325,11 @@ VARIABLES
     dropped,      \* a retry fired for a call already closed and was dropped unrun
     asLanding,    \* a call was closed as the write kept as its landing, whose
                   \* cleanup the write that found the row settled did not want
-    heldLanded    \* a mark the delivery worker held landed on a later tick
+    heldLanded,   \* a mark the delivery worker held landed on a later tick
+    cleanupAfterLost, \* a Manager cleanup left for OpenAI for a call whose
+                  \* worker died with its counted hang-up not yet sent
+    laterEnds     \* OpenAI ended a live call on a later hang-up, the earlier that
+                  \* reached it taken without effect
 
 rowVars  == <<st, req, sess, closedAt, counted, released, expired, claimed>>
 wkrVars  == <<w, wsb, wevt, wclosed, wcancel, wstale>>
@@ -317,7 +340,9 @@ envVars  == <<starts, wdeaths, mcrashes, cancels>>
 histVars == <<created, placed, late, confirmedEnd, reached, sessOnSettled, replayed,
               repeatRefused, refusedHeld, claimRefused, mgrHung, lostHangup, gaveUp,
               closers, sends, plain, dropped, asLanding, heldLanded>>
-vars == <<rowVars, wkrVars, wireVars, mgrVars, repVars, envVars, histVars>>
+hangVars == <<wwin, ms, mtry, mretry>>
+hangHist == <<cleanupAfterLost, laterEnds>>
+vars == <<rowVars, wkrVars, wireVars, mgrVars, repVars, envVars, histVars, hangVars, hangHist>>
 
 Msgs == [kind : {"report", "down"}, call : Calls, st : Terminal \cup {"none"}]
 Keys == Calls \X Srcs
@@ -325,7 +350,7 @@ Keys == Calls \X Srcs
 TypeOK ==
     /\ st \in [Calls -> Statuses] /\ req \in [Calls -> 0..NumRequests]
     /\ sess \in [Calls -> BOOLEAN] /\ closedAt \in [Calls -> BOOLEAN]
-    /\ counted \in [Calls -> 0..CleanupCap]
+    /\ counted \in [Calls -> 0..Top]
     /\ released \in [Calls -> BOOLEAN] /\ expired \in [Calls -> BOOLEAN]
     /\ claimed \in [Calls -> BOOLEAN]
     /\ w \in [Calls -> Phases] /\ wsb \in [Calls -> BOOLEAN] /\ wevt \in [Calls -> BOOLEAN]
@@ -335,7 +360,7 @@ TypeOK ==
     /\ windowOver \in [Calls -> BOOLEAN]
     /\ car \in [Calls -> {"none", "live", "closed"}]
     /\ hq \in [Calls -> {"none", "local", "sent"}]
-    /\ hpend \in [Calls -> 0..CleanupCap] /\ mq \in [Calls -> 0..CleanupCap]
+    /\ hpend \in [Calls -> 0..Top] /\ mq \in [Calls -> 0..HangupCap]
     /\ mpc \in {"idle", "reconcile"} /\ tracked \subseteq Calls
     /\ mbox \in Seq(Msgs) /\ Len(mbox) <= 2 * MaxRows
     /\ pk \in [Keys -> 0..MaxWriteAttempts] /\ ps \in [Keys -> Terminal \cup {"none"}]
@@ -351,13 +376,16 @@ TypeOK ==
     /\ mcrashes \in 0..MaxManagerCrashes /\ cancels \in 0..MaxCancels
     /\ created \in [Calls -> BOOLEAN] /\ placed \in [Calls -> BOOLEAN]
     /\ late \in BOOLEAN /\ confirmedEnd \in [Calls -> BOOLEAN]
-    /\ reached \in [Calls -> 0..CleanupCap] /\ sessOnSettled \in BOOLEAN
+    /\ reached \in [Calls -> 0..Top] /\ sessOnSettled \in BOOLEAN
     /\ replayed \in BOOLEAN /\ repeatRefused \in BOOLEAN /\ refusedHeld \in BOOLEAN
     /\ claimRefused \in BOOLEAN /\ mgrHung \in BOOLEAN
     /\ lostHangup \in [Calls -> BOOLEAN] /\ gaveUp \in BOOLEAN
     /\ closers \in [Calls -> 0..2] /\ sends \in [Calls -> 0..(MaxReportAttempts + 1)]
     /\ plain \in [Calls -> 0..2] /\ dropped \in BOOLEAN /\ asLanding \in BOOLEAN
     /\ heldLanded \in BOOLEAN
+    /\ wwin \in [Calls -> BOOLEAN] /\ ms \in [Calls -> 0..HangupCap]
+    /\ mtry \in [Calls -> 0..HangupCap] /\ mretry \in [Calls -> BOOLEAN]
+    /\ cleanupAfterLost \in BOOLEAN /\ laterEnds \in BOOLEAN
 
 Init ==
     /\ st = [c \in Calls |-> "none"] /\ req = [c \in Calls |-> 0]
@@ -389,6 +417,9 @@ Init ==
     /\ closers = [c \in Calls |-> 0] /\ sends = [c \in Calls |-> 0]
     /\ plain = [c \in Calls |-> 0] /\ dropped = FALSE /\ asLanding = FALSE
     /\ heldLanded = FALSE
+    /\ wwin = [c \in Calls |-> FALSE] /\ ms = [c \in Calls |-> 0]
+    /\ mtry = [c \in Calls |-> 0] /\ mretry = [c \in Calls |-> FALSE]
+    /\ cleanupAfterLost = FALSE /\ laterEnds = FALSE
 
 -----------------------------------------------------------------------------
 (* What the row says *)
@@ -413,21 +444,38 @@ Counts(c) ==
 \* OpenAI has the call, or a create that left (or may still leave) can place it.
 MayBeLive(c) == car[c] = "live" \/ cr[c] \in {"local", "transit"}
 
-\* settle/3 (manager.ex:1121-1138), for a non-terminal row: never dispatched ->
+\* settle/3 (manager.ex:1127-1144), for a non-terminal row: never dispatched ->
 \* failed with nothing dialed (fail_undispatched, guarded on `admitted`); a
 \* recorded closure -> ended at it, no hang-up (closed_end/2); claimed with no
 \* session id -> dispatch_unknown (unknown_end/3); a known session ->
-\* closure_unconfirmed, and a cleanup hang-up wanted only when the row counts
-\* none (unconfirmed_end/3, manager.ex:1160-1163).
+\* closure_unconfirmed, and a cleanup hang-up wanted while the row counts
+\* fewer than the cap, whoever counted them (unconfirmed_end/3,
+\* manager.ex:1166-1169).
 Decide(c) ==
     IF st[c] = "admitted" THEN [s |-> "failed", hang |-> FALSE]
     ELSE IF closedAt[c] THEN [s |-> "ended", hang |-> FALSE]
     ELSE IF ~sess[c] THEN [s |-> IF SettleNeedsSession THEN "dispatch_unknown" ELSE "failed",
                            hang |-> FALSE]
-    ELSE [s |-> "closure_unconfirmed",
-          hang |-> counted[c] = 0 \/ ~CleanupOnlyIfNoneCounted]
+    ELSE [s |-> "closure_unconfirmed", hang |-> counted[c] < HangupCap]
 
 NoRetry(c) == \A s \in Srcs : pk[<<c, s>>] = 0
+
+\* The count has room under the cap (phone_calls_sql.ex:568-571); uncapped, it
+\* always does.
+Fits(c) == counted[c] < HangupCap \/ ~CountCapped
+Bump(n) == Sat(n + 1, Top)
+
+\* A request that reaches OpenAI waits for it to act, unless the session is
+\* already closed: then it acts on nothing, and is not kept.
+Arrives(c) == IF car[c] = "closed" THEN 0 ELSE Bump(hpend[c])
+
+\* What Fermix awaits for a session: the worker's one hang-up task (Call.Tasks
+\* holds one task per kind, tasks.ex:28-33) and the Manager's cleanup tasks,
+\* before their request left and while their answer is awaited.
+InFlight(c) == (IF hq[c] # "none" THEN 1 ELSE 0) + mq[c] + ms[c]
+
+\* No cleanup of the Manager's is running or armed for the call.
+CleanupIdle(c) == mq[c] = 0 /\ ms[c] = 0 /\ ~mretry[c]
 
 -----------------------------------------------------------------------------
 (* The caller and admission: Manager.handle_call({:start_call, _})          *)
@@ -438,8 +486,8 @@ NoRetry(c) == \A s \in Srcs : pk[<<c, s>>] = 0
 \* (446-454, 490-499), which the unique index on (request_id, mandate_hash)
 \* refuses for a second row of the same request and brief (@index_sql,
 \* phone_calls_sql.ex:180-182), rolling the transaction back. Then
-\* start_admitted/3 (manager.ex:660-669) starts the worker :temporary
-\* (child_spec/3, manager.ex:673-693) and track/3 monitors it (695-704), in the
+\* start_admitted/3 (manager.ex:664-673) starts the worker :temporary
+\* (child_spec/3, manager.ex:677-697) and track/3 monitors it (695-704), in the
 \* same callback. A call is served only between callbacks, and never before
 \* handle_continue(:reconcile) ran. The day's attempts (attempts_left/3) are
 \* not a bound here; Counts says what they count.
@@ -469,12 +517,13 @@ Submit(r) ==
                    wdeaths, mcrashes, cancels, created, placed, late, confirmedEnd, reached,
                    sessOnSettled, claimRefused, mgrHung, lostHangup, gaveUp, closers, sends,
                    plain, dropped, asLanding, heldLanded>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 -----------------------------------------------------------------------------
 (* The worker: PhoneCalls.Call                                              *)
 
-\* report/5 (call.ex:1235-1253): the one end report, sent to the Manager pid
-\* its start args name (Manager.report_end/3, manager.ex:378-382), then the
+\* report/5 (call.ex:1292-1310): the one end report, sent to the Manager pid
+\* its start args name (Manager.report_end/3, manager.ex:382-386), then the
 \* worker stops :normal. A report to a dead Manager's pid reaches no one.
 \* Its DOWN follows the report and is flushed with it (untrack/2,
 \* untracked/3), so only a worker that dies sends a DOWN here.
@@ -483,17 +532,17 @@ GoneReporting(c, s) ==
     /\ mbox' = IF wstale[c] THEN mbox
                ELSE Append(mbox, [kind |-> "report", call |-> c, st |-> s])
 
-\* drain_or_finalize/1 (call.ex:1122-1126): keep the connection for the drain
+\* drain_or_finalize/1 (call.ex:1177-1181): keep the connection for the drain
 \* while it is attached and no session.closed came; else finalize/1.
 AfterHangup(c) == IF wsb[c] /\ ~wclosed[c] THEN "draining" ELSE "finalizing"
 
-\* handle_continue(:dispatch) -> dispatch/1 (call.ex:289, 356-379): readiness,
+\* handle_continue(:dispatch) -> dispatch/1 (call.ex:296, 363-386): readiness,
 \* credentials and the prompt, then Ledger.claim_dispatch/4 with the row's profile, ONE Repo call:
 \* `UPDATE ... SET status = 'dispatching' ... WHERE id = ? AND status =
 \* 'admitted'` (phone_calls_sql.ex:503-518). On {:ok, row}, start_create/2
-\* starts exactly one create in a task and arms its watchdog (call.ex:419-425),
+\* starts exactly one create in a task and arms its watchdog (call.ex:426-432),
 \* in the same callback. Any refusal, a timeout included ("whether it wrote is
-\* unknown, and nothing was sent", call.ex:389-391), reports failed with
+\* unknown, and nothing was sent", call.ex:396-398), reports failed with
 \* dispatch :none (end_report.ex:66). handle_continue runs before any message,
 \* so a stop the Manager cast meanwhile waits behind it.
 WDispatch(c) ==
@@ -518,9 +567,10 @@ WDispatch(c) ==
                    reached, sessOnSettled, replayed, repeatRefused, refusedHeld, mgrHung,
                    lostHangup, gaveUp, closers, sends, plain, dropped, asLanding,
                    heldLanded>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The create task sends its one request through the transport the row's
-\* profile names (build_state/1, call.ex:1398-1427: OpenAILive.Transport for
+\* profile names (build_state/1, call.ex:1458-1487: OpenAILive.Transport for
 \* telnyx_credential_v1) -> OpenAILive.create_session/2 ->
 \* Net.HttpClient.request_once/3 (transport.ex:46-49, openai_live.ex:162-173,
 \* http_client.ex:129-136: retry: false). A task step.
@@ -529,6 +579,7 @@ CreateLeaves(c) ==
     /\ cr' = [cr EXCEPT ![c] = "transit"]
     /\ UNCHANGED <<rowVars, wkrVars, windowOver, car, hq, hpend, mq, mgrVars, repVars,
                    envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* OpenAI places the call, or refuses it. Its answer goes to the create task
 \* if the task still waits (a dead process receives nothing); a create
@@ -545,10 +596,11 @@ CarrierTakesCreate(c, ok) ==
                    created, confirmedEnd, reached, sessOnSettled, replayed, repeatRefused,
                    refusedHeld, claimRefused, mgrHung, lostHangup, gaveUp, closers, sends,
                    plain, dropped, asLanding, heldLanded>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The task answers {:error, {:not_sent, _}}: the request provably never left,
 \* a refused connection or the pool checkout's bound (http_client.ex:86,
-\* 117-120; openai_live.ex:39-44) -> created/2 reports failed (call.ex:433-434).
+\* 117-120; openai_live.ex:39-44) -> created/2 reports failed (call.ex:440-441).
 \* A task step.
 WCreateNotSent(c) ==
     /\ w[c] = "creating" /\ cr[c] = "local"
@@ -556,9 +608,10 @@ WCreateNotSent(c) ==
     /\ GoneReporting(c, "failed")
     /\ UNCHANGED <<rowVars, wsb, wevt, wclosed, wcancel, wstale, windowOver, car, hq, hpend,
                    mq, mpc, tracked, pk, ps, ph, wf, wh, mclosed, repVars, envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The task's true answer arrives: task_done(:create) -> created/2
-\* (call.ex:1320-1321, 427-440). A session id goes on to session_created/3,
+\* (call.ex:1377-1378, 434-447). A session id goes on to session_created/3,
 \* with the carrier's call id when the transport gave one (GPT-Live's create
 \* gives none); a refusal reports failed. A task step.
 WCreateAnswered(c) ==
@@ -570,11 +623,12 @@ WCreateAnswered(c) ==
        ELSE GoneReporting(c, "failed")
     /\ UNCHANGED <<rowVars, wsb, wevt, wclosed, wcancel, wstale, windowOver, car, hq, hpend,
                    mq, mpc, tracked, pk, ps, ph, wf, wh, mclosed, repVars, envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The task answers {:error, {:unknown, _}} at its own bound: OpenAI did not
 \* answer within the request's receive_timeout (Limits.create_response_wait_ms/0,
 \* openai_live.ex:316), or an answer it sent was lost (a closed connection, a
-\* 504). created/2 reports :unknown (call.ex:436-440), dispatch_unknown
+\* 504). created/2 reports :unknown (call.ex:443-447), dispatch_unknown
 \* (end_report.ex:67). A request still in flight may yet be placed. A task
 \* step: it needs no watchdog.
 WCreateTransportUnknown(c) ==
@@ -584,14 +638,15 @@ WCreateTransportUnknown(c) ==
     /\ GoneReporting(c, IF UnknownCreateUncertain THEN "dispatch_unknown" ELSE "failed")
     /\ UNCHANGED <<rowVars, wsb, wevt, wclosed, wcancel, wstale, windowOver, car, hq, hpend,
                    mq, mpc, tracked, pk, ps, ph, wf, wh, mclosed, repVars, envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The worker's create watchdog fires (fired(:create_watchdog) ->
-\* task_expired/2 -> Tasks.expire/2, call.ex:1269, 1312-1318, tasks.ex:75-83):
+\* task_expired/2 -> Tasks.expire/2, call.ex:1326, 1369-1375, tasks.ex:75-83):
 \* a task that outlived its own bounds is killed, the dispatch is unknown
-\* (call.ex:1335-1336), never sent again. It fires at the claim plus
+\* (call.ex:1395-1396), never sent again. It fires at the claim plus
 \* Limits.max_create_wait_ms/0, the end of the create window. The create
 \* request's own bounds, the pool checkout's 15 s (http_client.ex:86, 132)
-\* and the 60 s receive_timeout (openai_live.ex:316, limits.ex:379), end at
+\* and the 60 s receive_timeout (openai_live.ex:316, limits.ex:394), end at
 \* 75 s, before it, so it fires only for a task still running past them.
 WCreateWatchdog(c) ==
     /\ CreateWatchdog /\ TasksHang
@@ -601,8 +656,9 @@ WCreateWatchdog(c) ==
     /\ GoneReporting(c, IF UnknownCreateUncertain THEN "dispatch_unknown" ELSE "failed")
     /\ UNCHANGED <<rowVars, wsb, wevt, wclosed, wcancel, wstale, car, hq, hpend, mq, mpc,
                    tracked, pk, ps, ph, wf, wh, mclosed, repVars, envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
-\* The clock passes the claim plus Limits.max_create_wait_ms/0 (limits.ex:485-490:
+\* The clock passes the claim plus Limits.max_create_wait_ms/0 (limits.ex:500-505:
 \* "the latest a provider session can start after the dispatch claim"): a
 \* create still in flight can no longer be placed. For a worker still creating
 \* this is its watchdog's moment (WCreateWatchdog). The owner's release of a
@@ -624,8 +680,9 @@ CreateWindowPasses(c) ==
     /\ windowOver' = [windowOver EXCEPT ![c] = TRUE]
     /\ cr' = [cr EXCEPT ![c] = IF @ = "transit" THEN "none" ELSE @]
     /\ UNCHANGED <<rowVars, wkrVars, car, hq, hpend, mq, mgrVars, repVars, envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
-\* session_created/3 -> Ledger.record_session/4, ONE Repo call (call.ex:442-457,
+\* session_created/3 -> Ledger.record_session/4, ONE Repo call (call.ex:449-464,
 \* ledger.ex:212-233): `UPDATE ... SET provider_session_id = ?, carrier_call_id
 \* = ?, status = CASE WHEN status =
 \* 'dispatching' THEN 'connecting' ELSE status END ... WHERE id = ? AND
@@ -634,11 +691,11 @@ CreateWindowPasses(c) ==
 \* status: a terminal row with no session id takes the ids and keeps its
 \* status. The ledger refuses a carrier call id it cannot keep before any
 \* Repo call, an error like any other here; GPT-Live gives none. On
-\* {:ok, _}: after_session/1 (call.ex:460-463) closes a session whose create
+\* {:ok, _}: after_session/1 (call.ex:467-470) closes a session whose create
 \* a stop reached (begin_end, never attached), else arm_deadlines/1 and
-\* attach/1 start the call's connection (call.ex:470-489). On any error, a timeout
+\* attach/1 start the call's connection (call.ex:477-496). On any error, a timeout
 \* included, session_not_recorded/2: the session is hung up by the id in hand
-\* and never attached (call.ex:465-468).
+\* and never attached (call.ex:472-475).
 WRecord(c) ==
     LET guard == ~sess[c] /\ st[c] # "admitted"
         newSt == IF guard /\ st[c] = "dispatching" THEN "live" ELSE st[c]
@@ -658,120 +715,179 @@ WRecord(c) ==
                    wireVars, mgrVars, repVars, envVars, created, placed, late, confirmedEnd,
                    reached, replayed, repeatRefused, refusedHeld, claimRefused, mgrHung,
                    lostHangup, gaveUp, closers, sends, plain, dropped, asLanding, heldLanded>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* A live call ends by one of its own causes: the ringing, call or silence
 \* timer, the backend turn's finish, the voice's own finish from the transport
 \* (taken only while live and not ending, finish_ready/1; GPT-Live's transport
 \* sends none), the transcript bound, the owner's stop
-\* (fired/2, call.ex:1274-1277; finish_taken/1, 952; cancel_call/2, 956-974; the voice's finish,
-\* event/2 -> voice_finished/2, 536-542, 936-946) ->
-\* begin_end/3 (996-1006) -> await_speech/1 -> close_call/1 (1059-1062), whose
-\* advance to `closing` is a record, not a guard -> request_hangup/1.
+\* (fired/2, call.ex:1331-1334; finish_taken/1, 959; cancel_call/2, 963-981; the voice's finish,
+\* event/2 -> voice_finished/2, 543-549, 943-953) ->
+\* begin_end/3 (1003-1013) -> await_speech/1 -> close_call/1 (1066-1072), whose
+\* advance to `closing` is a record, not a guard -> request_hangup/2.
 WEnds(c) ==
     /\ w[c] = "live"
     /\ w' = [w EXCEPT ![c] = "counting"]
     /\ UNCHANGED <<rowVars, wsb, wevt, wclosed, wcancel, wstale, wireVars, mgrVars, repVars,
                    envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
-\* request_hangup/1 -> consume(:cleanup_attempts) -> Ledger.consume/3, ONE Repo
-\* call (call.ex:1064-1073, 1362-1367): `UPDATE ... SET cleanup_attempts =
-\* cleanup_attempts + 1 WHERE id = ? AND cleanup_attempts < ?`, no guard on the
-\* status (phone_calls_sql.ex:568-571). On {:ok, _} start_hangup/1 sends the one
-\* hang-up in a task (1075-1086). On any error, a timeout or the cap included,
-\* nothing is sent and the call goes on to drain_or_finalize/1 (1069-1071, 1122-1126).
+\* A hang-up's answer, or the cap, ends the tries: after_hangup/2 or
+\* hangups_spent/2 -> drain_or_finalize/1 (call.ex:1097-1103, 1175-1181).
+Finish(c) ==
+    /\ w' = [w EXCEPT ![c] = AfterHangup(c)]
+    /\ wsb' = [wsb EXCEPT ![c] = IF AfterHangup(c) = "finalizing" THEN FALSE ELSE @]
+    /\ wwin' = [wwin EXCEPT ![c] = FALSE]   \* read no more: kept canonical
+
+\* hangup_answered/2 for an answer that neither ended the call nor proved it
+\* over (CallTransport.hangup_again?/1, call_transport.ex:436-440: refused,
+\* unknown, never left, a count the store did not take): the next try is armed
+\* while the window lasts (resend_in_window?/1, call.ex:1144-1162); past it,
+\* after_hangup/2.
+TryAgain(c) ==
+    IF ~wwin[c]
+    THEN /\ w' = [w EXCEPT ![c] = "resending"]
+         /\ UNCHANGED <<wsb, wwin>>
+    ELSE Finish(c)
+
+\* request_hangup/2 (call.ex:1079-1093): the try's request counted by
+\* consume(:cleanup_attempts) -> Ledger.consume/3, ONE Repo call
+\* (call.ex:1422-1427): `UPDATE ... SET cleanup_attempts = cleanup_attempts + 1
+\* WHERE id = ? AND cleanup_attempts < ?`, no guard on the status
+\* (phone_calls_sql.ex:568-571), the cap Limits.max_hangup_requests/0
+\* (ledger.ex:755). On {:ok, _} start_hangup/2 sends the request in a task
+\* (1105-1116). At the cap, hangups_spent/2 (1097-1103): nothing is sent, and
+\* the call goes on to drain_or_finalize/1. Any other error, a timeout
+\* included, which wrote the count all the same, sends nothing and is answered
+\* as a request that never left: another try, while the window lasts.
 WCount(c) ==
     /\ w[c] = "counting"
     /\ IF CountsBeforeHangup
        THEN \E o \in Outcomes(WorkerWritesFail) :
-               LET fits == counted[c] < CleanupCap IN
-               /\ counted' = [counted EXCEPT ![c] = IF Lands(o) /\ fits THEN @ + 1 ELSE @]
-               /\ IF o = "ok" /\ fits
+               /\ counted' = [counted EXCEPT ![c] = IF Lands(o) /\ Fits(c) THEN Bump(@) ELSE @]
+               /\ IF o = "ok" /\ Fits(c)
                   THEN /\ w' = [w EXCEPT ![c] = "hanging"]
                        /\ hq' = [hq EXCEPT ![c] = "local"]
-                       /\ UNCHANGED wsb
-                  ELSE /\ w' = [w EXCEPT ![c] = AfterHangup(c)]
-                       /\ wsb' = [wsb EXCEPT ![c] = IF AfterHangup(c) = "finalizing"
-                                                    THEN FALSE ELSE @]
+                       /\ UNCHANGED <<wsb, wwin>>
+                  ELSE /\ IF o = "ok" THEN Finish(c) ELSE TryAgain(c)
                        /\ UNCHANGED hq
        ELSE /\ w' = [w EXCEPT ![c] = "hanging"]
             /\ hq' = [hq EXCEPT ![c] = "local"]
-            /\ UNCHANGED <<counted, wsb>>
+            /\ UNCHANGED <<counted, wsb, wwin>>
     /\ UNCHANGED <<st, req, sess, closedAt, released, expired, claimed, wevt, wclosed, wcancel,
                    wstale,
-                   cr, windowOver, car, hpend, mq, mgrVars, repVars, envVars, histVars>>
+                   cr, windowOver, car, hpend, mq, mgrVars, repVars, envVars, histVars,
+                   ms, mtry, mretry, hangHist>>
 
-\* The hang-up task sends its one request (hangup_once/4, call.ex:1088-1092 ->
+\* The hang-up task sends its request (hangup_once/4, call.ex:1118-1122 ->
 \* the transport's hangup/3 with the credentials, transport.ex:130-132 ->
 \* OpenAILive.hangup/2 -> request_once/3, openai_live.ex:262-272): it may now
 \* reach OpenAI. A task step.
 HangupSends(c) ==
     /\ hq[c] = "local"
     /\ hq' = [hq EXCEPT ![c] = "sent"]
-    /\ hpend' = [hpend EXCEPT ![c] = Sat(@ + 1, CleanupCap)]
-    /\ reached' = [reached EXCEPT ![c] = Sat(@ + 1, CleanupCap)]
+    /\ hpend' = [hpend EXCEPT ![c] = Arrives(c)]
+    /\ reached' = [reached EXCEPT ![c] = Bump(@)]
     /\ UNCHANGED <<rowVars, wkrVars, cr, windowOver, car, mq, mgrVars, repVars, envVars,
                    created, placed, late, confirmedEnd, sessOnSettled, replayed,
                    repeatRefused, refusedHeld, claimRefused, mgrHung, lostHangup, gaveUp,
-                   closers, sends, plain, dropped, asLanding, heldLanded>>
+                   closers, sends, plain, dropped, asLanding, heldLanded, hangVars, hangHist>>
 
-\* The hang-up never leaves ({:not_sent, _}, after the resends inside the
-\* cleanup window, call.ex:1107-1118): after_hangup/2. A task step.
+\* The hang-up never leaves ({:not_sent, _}: a refused connection, no pooled
+\* connection, a key or an argument no request could carry): hangup_answered/2
+\* tries again while the window lasts. A task step.
 WHangupUnsent(c) ==
     /\ HangupsFail /\ w[c] = "hanging" /\ hq[c] = "local"
     /\ hq' = [hq EXCEPT ![c] = "none"]
-    /\ w' = [w EXCEPT ![c] = AfterHangup(c)]
-    /\ wsb' = [wsb EXCEPT ![c] = IF AfterHangup(c) = "finalizing" THEN FALSE ELSE @]
+    /\ TryAgain(c)
     /\ UNCHANGED <<rowVars, wevt, wclosed, wcancel, wstale, cr, windowOver, car, hpend, mq,
-                   mgrVars, repVars, envVars, histVars>>
+                   mgrVars, repVars, envVars, histVars, ms, mtry, mretry, hangHist>>
 
 \* The hang-up's answer arrives, OpenAI's own or {:unknown, _} at the
 \* request's receive_timeout (Limits.hangup_response_wait_ms/0): task_done(:hangup)
-\* -> hangup_answered/2 -> after_hangup/2 (call.ex:1323-1324, 1107-1120).
-\* Accepted, refused or unknown, it is never sent again. A task step.
+\* -> hangup_answered/2 (call.ex:1380-1381, 1144-1150), the answer taken in
+\* through the seam (task_result/2, 1361; CallTransport.hangup_answer/1,
+\* call_transport.ex:452-458), so one no transport may give is {:unknown, _}
+\* too, never the worker's crash. Accepted (or nothing
+\* to end): after_hangup/2, never repeated. Refused, or its answer lost: the
+\* next try while the window lasts. The answer is not tied here to what OpenAI
+\* does with the request (CarrierTakesHangup), so every pairing is explored.
+\* A task step.
 WHangupAnswered(c) ==
     /\ w[c] = "hanging" /\ hq[c] = "sent"
     /\ hq' = [hq EXCEPT ![c] = "none"]
-    /\ w' = [w EXCEPT ![c] = AfterHangup(c)]
-    /\ wsb' = [wsb EXCEPT ![c] = IF AfterHangup(c) = "finalizing" THEN FALSE ELSE @]
+    /\ \E taken \in (IF HangupsFail THEN BOOLEAN ELSE {TRUE}) :
+          IF taken THEN Finish(c) ELSE TryAgain(c)
     /\ UNCHANGED <<rowVars, wevt, wclosed, wcancel, wstale, cr, windowOver, car, hpend, mq,
-                   mgrVars, repVars, envVars, histVars>>
+                   mgrVars, repVars, envVars, histVars, ms, mtry, mretry, hangHist>>
 
-\* The hang-up watchdog fires (fired(:hangup_watchdog), call.ex:1270, 1085)
-\* at Limits.hangup_wait_ms/0, 30 s (limits.ex:170-175), which equals the
+\* The hang-up watchdog fires (fired(:hangup_watchdog), call.ex:1327, 1115)
+\* at Limits.hangup_wait_ms/0, 30 s (limits.ex:170-176), which equals the
 \* hang-up request's own bounds, the 15 s pool checkout (http_client.ex:86,
-\* 132) and the 15 s receive_timeout (openai_live.ex:329, limits.ex:384): it
+\* 132) and the 15 s receive_timeout (openai_live.ex:329, limits.ex:399): it
 \* can fire first with nothing hung. The task is stopped, its
-\* result unknown (1338-1339); a request that had not left never leaves.
+\* result unknown (1398-1399); a request that had not left never leaves. Its
+\* wait spends the window, which runs from the first try and is no longer
+\* (Limits.cleanup_window_ms/0, 30 s; resend_in_window?/1, 1156-1162), so no
+\* further try follows it. The engine's stop, where every request of the call
+\* shares one shorter wait (hangup_wait_ms/2, next_hangup/1, 1129-1133,
+\* 1167-1173), is not modelled.
 WHangupWatchdog(c) ==
     /\ TasksHang /\ w[c] = "hanging" /\ hq[c] # "none"
     /\ hq' = [hq EXCEPT ![c] = "none"]
-    /\ w' = [w EXCEPT ![c] = AfterHangup(c)]
-    /\ wsb' = [wsb EXCEPT ![c] = IF AfterHangup(c) = "finalizing" THEN FALSE ELSE @]
+    /\ Finish(c)
     /\ UNCHANGED <<rowVars, wevt, wclosed, wcancel, wstale, cr, windowOver, car, hpend, mq,
-                   mgrVars, repVars, envVars, histVars>>
+                   mgrVars, repVars, envVars, histVars, ms, mtry, mretry, hangHist>>
+
+\* The next try's timer fires (fired(:hangup_resend) -> next_hangup/1 ->
+\* request_hangup/2, call.ex:1328, 1167-1173),
+\* Limits.hangup_resend_spacing_ms/0 after the answer before it.
+\* The window, Limits.cleanup_window_ms/0 from the first try, is read only at
+\* a try's answer (resend_in_window?/1, call.ex:1156-1162); the model lets it
+\* pass here, at the start of a further try (WWindowPasses), and never
+\* before the first answer, which only leaves out tries the code would not
+\* make. A request's own wait running out spends it too (WHangupWatchdog).
+WResend(c) ==
+    /\ w[c] = "resending"
+    /\ w' = [w EXCEPT ![c] = "counting"]
+    /\ UNCHANGED <<rowVars, wsb, wevt, wclosed, wcancel, wstale, wireVars, mgrVars, repVars,
+                   envVars, histVars, hangVars, hangHist>>
+
+\* The same timer, the window having passed meanwhile: this try is the last.
+WWindowPasses(c) ==
+    /\ w[c] = "resending" /\ ~wwin[c]
+    /\ w' = [w EXCEPT ![c] = "counting"]
+    /\ wwin' = [wwin EXCEPT ![c] = TRUE]
+    /\ UNCHANGED <<rowVars, wsb, wevt, wclosed, wcancel, wstale, wireVars, mgrVars, repVars,
+                   envVars, histVars, ms, mtry, mretry, hangHist>>
 
 \* OpenAI acts on a hang-up request that reached it, the worker's or the
-\* Manager's: accepted, it ends the session, and a connection still attached
-\* carries session.closed; refused, nothing changes.
+\* Manager's: accepted, it ends the session, a connection still attached
+\* carries session.closed, and the requests still pending act on nothing;
+\* refused, nothing changes. With one request still
+\* pending of two or more that reached it, the earlier were taken without
+\* ending the call, so this is a later one.
 CarrierTakesHangup(c, ok) ==
     /\ hpend[c] > 0 /\ (ok \/ HangupsFail)
-    /\ hpend' = [hpend EXCEPT ![c] = @ - 1]
+    /\ hpend' = [hpend EXCEPT ![c] = IF ok /\ car[c] = "live" THEN 0 ELSE @ - 1]
     /\ car' = [car EXCEPT ![c] = IF ok /\ @ = "live" THEN "closed" ELSE @]
     /\ wevt' = [wevt EXCEPT ![c] = @ \/ (ok /\ car[c] = "live" /\ wsb[c])]
+    /\ laterEnds' = (laterEnds \/ (ok /\ car[c] = "live" /\ hpend[c] = 1 /\ reached[c] >= 2))
     /\ UNCHANGED <<rowVars, w, wsb, wclosed, wcancel, wstale, cr, windowOver, hq, mq, mgrVars,
-                   repVars, envVars, histVars>>
+                   repVars, envVars, histVars, hangVars, cleanupAfterLost>>
 
 \* session.closed reaches the worker (connection/2 -> event/2 -> session_closed/2,
-\* call.ex:327-329, 545, 599-607): record_closure/1 first, ONE Repo call,
+\* call.ex:334-336, 552, 606-614): record_closure/1 first, ONE Repo call,
 \* `UPDATE ... SET closed_at = ? ... WHERE id = ? AND closed_at IS NULL AND
 \* status IN ('connecting', 'ringing', 'active', 'closing')`
 \* (phone_calls_sql.ex:590-598), a record whose failure is only logged
-\* (call.ex:1378-1385); then a live call ends with no hang-up (close_call/1
-\* finds state.closed) and a call in its hang-up or drain finalizes (finalize/1
-\* shuts the hang-up task down, 1148-1153; a request that left stays left).
+\* (call.ex:1438-1445); then a live call ends with no hang-up (close_call/1
+\* finds state.closed) and a call in its hang-up, between two tries, or in its
+\* drain finalizes (finalize/1 shuts the hang-up task down and disarms the
+\* next try's timer, 1177-1182; a request that left stays left).
 WSeesClosed(c) ==
     LET guard == ~closedAt[c] /\ st[c] = "live" IN
-    /\ wevt[c] /\ w[c] \in {"live", "hanging", "draining"}
+    /\ wevt[c] /\ w[c] \in {"live", "hanging", "resending", "draining"}
     /\ \E o \in Outcomes(WorkerWritesFail) :
           closedAt' = [closedAt EXCEPT ![c] = @ \/ (Lands(o) /\ guard)]
     /\ wevt' = [wevt EXCEPT ![c] = FALSE]
@@ -782,11 +898,13 @@ WSeesClosed(c) ==
     /\ UNCHANGED <<st, req, sess, counted, released, expired, claimed, wcancel, wstale, cr,
                    windowOver,
                    car, hpend, mq, mgrVars, repVars, envVars, histVars>>
+    /\ wwin' = [wwin EXCEPT ![c] = FALSE]   \* read no more: kept canonical
+    /\ UNCHANGED <<ms, mtry, mretry, hangHist>>
 
 \* The connection drops, or never attaches (connection/2 {:attach_failed, _},
-\* {:closed, _}, the :EXIT, fired(:attach); call.ex:345-346, 493-524,
-\* 1273): a live call ends with no connection (lost_connection/2 -> begin_end/2),
-\* a drain finalizes (516), the hang-up stage carries on (517).
+\* {:closed, _}, the :EXIT, fired(:attach); call.ex:352-353, 500-531,
+\* 1330): a live call ends with no connection (lost_connection/2 -> begin_end/2),
+\* a drain finalizes (523), the hang-up stage carries on (524).
 SidebandLost(c) ==
     /\ SidebandsDrop /\ wsb[c] /\ w[c] \in Alive
     /\ wsb' = [wsb EXCEPT ![c] = FALSE]
@@ -795,19 +913,21 @@ SidebandLost(c) ==
                                 [] OTHER -> @]
     /\ UNCHANGED <<rowVars, wevt, wclosed, wcancel, wstale, wireVars, mgrVars, repVars,
                    envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The drain passes with no session.closed (fired(:drain) -> finalize/1,
-\* call.ex:1124, 1283).
+\* call.ex:1179, 1340).
 WDrainEnds(c) ==
     /\ DrainBounded /\ w[c] = "draining"
     /\ w' = [w EXCEPT ![c] = "finalizing"]
     /\ wsb' = [wsb EXCEPT ![c] = FALSE]
     /\ UNCHANGED <<rowVars, wevt, wclosed, wcancel, wstale, wireVars, mgrVars, repVars,
                    envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The outcome reading ends, by its own answer or its watchdog
 \* (task_done(:extract), fired(:extract_watchdog) -> report_reading/2 ->
-\* report_outcome/2 -> report/5, call.ex:1326-1327, 1272, 1192-1253): a session
+\* report_outcome/2 -> report/5, call.ex:1383-1384, 1329, 1249-1310): a session
 \* that closed is ended, one that did not is closure_unconfirmed, whatever the
 \* hang-up answered (end_report.ex:68-70).
 WReport(c) ==
@@ -816,6 +936,7 @@ WReport(c) ==
                         ELSE "closure_unconfirmed")
     /\ UNCHANGED <<rowVars, wsb, wevt, wclosed, wcancel, wstale, wireVars, mpc, tracked, pk,
                    ps, ph, wf, wh, mclosed, repVars, envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The worker raises or is killed. Its linked tasks die with it: a create or
 \* hang-up that had not left never leaves, an answer on its way reaches no
@@ -838,29 +959,35 @@ WDies(c) ==
                    placed, late, confirmedEnd, reached, sessOnSettled, replayed, repeatRefused,
                    refusedHeld, claimRefused, mgrHung, gaveUp, closers, sends, plain, dropped,
                    asLanding, heldLanded>>
+    /\ wwin' = [wwin EXCEPT ![c] = FALSE]   \* read no more: kept canonical
+    /\ UNCHANGED <<ms, mtry, mretry, hangHist>>
 
 -----------------------------------------------------------------------------
 (* The far side on its own *)
 
 \* The other side hangs up, the carrier ends the call, or OpenAI's own limit
-\* ends it; an attached connection carries session.closed.
+\* ends it; an attached connection carries session.closed, and a hang-up
+\* still pending acts on nothing.
 CarrierCloses(c) ==
     /\ car[c] = "live"
     /\ car' = [car EXCEPT ![c] = "closed"]
     /\ wevt' = [wevt EXCEPT ![c] = @ \/ wsb[c]]
-    /\ UNCHANGED <<rowVars, w, wsb, wclosed, wcancel, wstale, cr, windowOver, hq, hpend, mq,
+    /\ hpend' = [hpend EXCEPT ![c] = 0]
+    /\ UNCHANGED <<rowVars, w, wsb, wclosed, wcancel, wstale, cr, windowOver, hq, mq,
                    mgrVars, repVars, envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The clock passes an uncertain row's slot_expires_at (claim_dispatch/4 writes
 \* it: Limits.slot_hold_ms/1 of the row's profile, ledger.ex:178-187,
-\* limits.ex:492-505). The bound is the create window and the profile's own
+\* limits.ex:507-520). The bound is the create window and the profile's own
 \* limits on a session (carrier_profile.ex:105-106: 3 min ringing, 2 h
 \* connected for telnyx_credential_v1), so by then
 \* OpenAI has ended the call and holds no hang-up still to act on. A worker
-\* and a cleanup task end long before (declared bound).
+\* and the Manager's cleanup, its tries included, end long before (declared
+\* bound).
 SlotExpires(c) ==
     /\ st[c] \in Uncertain /\ ~expired[c]
-    /\ w[c] \in {"none", "gone"} /\ mq[c] = 0
+    /\ w[c] \in {"none", "gone"} /\ CleanupIdle(c)
     /\ expired' = [expired EXCEPT ![c] = TRUE]
     /\ car' = [car EXCEPT ![c] = IF @ = "live" THEN "closed" ELSE @]
     /\ cr' = [cr EXCEPT ![c] = IF @ = "transit" THEN "none" ELSE @]
@@ -868,14 +995,15 @@ SlotExpires(c) ==
     /\ hpend' = [hpend EXCEPT ![c] = 0]
     /\ UNCHANGED <<st, req, sess, closedAt, counted, released, claimed, wkrVars, hq, mq, mgrVars,
                    repVars, envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 -----------------------------------------------------------------------------
 (* The Manager's terminal write                                             *)
 
-\* post_terminal/2 (manager.ex:1008-1026) for a report in Reports: the
+\* post_terminal/2 (manager.ex:1014-1032) for a report in Reports: the
 \* terminal write itself leases the report (next_delivery_at, leased/2,
-\* manager.ex:870, 1663-1664) and, under MarkHeld, counts the hand-off's
-\* attempt with it (put_lease/2, ledger.ex:822-825: delivery_attempts = 1);
+\* manager.ex:876, 1697-1698) and, under MarkHeld, counts the hand-off's
+\* attempt with it (put_lease/2, ledger.ex:821-824: delivery_attempts = 1);
 \* each run of post_terminal/2 starts a hand-off task.
 ReportStarts(c, landed, after) ==
     IF c \in Reports
@@ -885,37 +1013,39 @@ ReportStarts(c, landed, after) ==
          /\ handN' = [handN EXCEPT ![c] = IF after THEN Sat(@ + 1, 3) ELSE @]
     ELSE UNCHANGED <<rep, leased, ratt, handN>>
 
-\* write_terminal/4 (manager.ex:793-803), source `src`, try `k`, for a
+\* write_terminal/4 (manager.ex:799-809), source `src`, try `k`, for a
 \* decided status `s`: ONE Repo call, Ledger.terminalize/4 -> `UPDATE ... WHERE
 \* id = ? AND status IN (non-terminal)` (phone_calls_sql.ex:354-356, 617-624), or
 \* fail_undispatched for a never-dispatched row (guarded on `admitted`,
 \* 351-352). `o` is the store's answer, `co` the cleanup count's.
 \*  - {:ok, row}: write_landed/3 drops what is kept of the call's failed writes
-\*    (963-969), and after_terminal/3 (874-877) runs post_terminal/2,
-\*    which closes the call (closed/2, 1032-1039), and, for a settle that wants one,
-\*    request_cleanup/3 (1168-1178): Ledger.consume of cleanup_attempts (`< ?`
-\*    the cap, no other test), then the hang-up in a HandoffSupervisor task; a
-\*    count refused or unanswered sends nothing. Nothing else writes the row of
-\*    a worker that is gone, so it is this step;
-\*  - :already_terminal: already_terminal/3 (881-889) closes the call when a
+\*    (969-975), and after_terminal/3 (880-883) runs post_terminal/2,
+\*    which closes the call (closed/2, 1038-1045), and, for a settle that wants one,
+\*    the cleanup's first try, request_cleanup/3 (1175-1188): Ledger.consume of
+\*    cleanup_attempts (`< ?` the cap, no other test), then the hang-up in a
+\*    HandoffSupervisor task (start_cleanup/3, 1190-1195); at the cap the tries
+\*    end; a count refused or unanswered sends nothing and arms the next try
+\*    (resend_cleanup/3, 1239-1243). Nothing else writes the row of a worker
+\*    that is gone, so it is this step;
+\*  - :already_terminal: already_terminal/3 (887-895) closes the call when a
 \*    write of it may have landed unseen (`wf` "maybe"), from the row as it is
-\*    (landed_late/3, 891-896): under OwnLandingCloses as the write kept as its
+\*    (landed_late/3, 897-902): under OwnLandingCloses as the write kept as its
 \*    landing, with that write's own cleanup or none (`wh`); without it, as the
 \*    write whose try asked. With none kept it drops what is kept of the call
 \*    and runs nothing (DropsAlreadyTerminal; FALSE closes the call from the
 \*    row all the same);
-\*  - an error or a timeout: write_failed/5 (898-910): under the try bound,
-\*    note_failure/4 keeps the call's record (916-926) and schedule_write/5
-\*    (958-961) arms a timer whose ref it drops, so no other write cancels
+\*  - an error or a timeout: write_failed/5 (904-916): under the try bound,
+\*    note_failure/4 keeps the call's record (922-932) and schedule_write/5
+\*    (964-967) arms a timer whose ref it drops, so no other write cancels
 \*    it. Under OwnLandingCloses the first write of the call to time out is kept
-\*    as its landing (maybe_landed/2, 930-932: none answered as landed before
+\*    as its landing (maybe_landed/2, 936-938: none answered as landed before
 \*    it, and the Repo runs the call's writes in order, so it is the one that
 \*    settled the row if any did), and a write spent at the bound keeps the
-\*    record while another write's retry waits (write_spent/2, 945-950); without
+\*    record while another write's retry waits (write_spent/2, 951-956); without
 \*    it any timeout marks the call, and the bound drops the record. A timeout
 \*    is written all the same.
 \* A read that finds the row open drops the write kept as landed (row_open/2,
-\* 936-941): here a write that timed out on an open row always lands, so no read
+\* 942-947): here a write that timed out on an open row always lands, so no read
 \* meets one; only the owner's stop of an admitted row can lose to its
 \* worker's claim, and that stop is answered here (OwnerCancel).
 MgrWrite(c, src, s, hang, k, o, co) ==
@@ -926,15 +1056,19 @@ MgrWrite(c, src, s, hang, k, o, co) ==
         keep    == o # "ok" /\ k < MaxWriteAttempts
         key     == <<c, src>>
         hangs   == IF late2 /\ OwnLandingCloses THEN wh[c] ELSE hang
-        fits    == counted[c] < CleanupCap
-        counts  == after /\ hangs /\ Lands(co) /\ fits
+        start   == after /\ hangs
+        counts  == start /\ CountsBeforeHangup /\ Lands(co) /\ Fits(c)
+        runs    == start /\ (~CountsBeforeHangup \/ (co = "ok" /\ Fits(c)))
+        retries == start /\ CountsBeforeHangup /\ co # "ok" /\ 1 < HangupCap
         waits   == OwnLandingCloses /\ o # "ok" /\ \E t \in Srcs \ {src} : pk[<<c, t>>] > 0
         first   == OwnLandingCloses /\ keep /\ wf[c] # "maybe" /\ o = "timeout"
     IN
     /\ st' = [st EXCEPT ![c] = IF landed THEN s ELSE @]
     /\ confirmedEnd' = [confirmedEnd EXCEPT ![c] = @ \/ (landed /\ s \in Confirmed)]
-    /\ counted' = [counted EXCEPT ![c] = IF counts THEN @ + 1 ELSE @]
-    /\ mq' = [mq EXCEPT ![c] = IF counts /\ co = "ok" THEN Sat(@ + 1, CleanupCap) ELSE @]
+    /\ counted' = [counted EXCEPT ![c] = IF counts THEN Bump(@) ELSE @]
+    /\ mq' = [mq EXCEPT ![c] = IF runs THEN Sat(@ + 1, HangupCap) ELSE @]
+    /\ mtry' = [mtry EXCEPT ![c] = IF runs \/ retries THEN 1 ELSE @]
+    /\ mretry' = [mretry EXCEPT ![c] = @ \/ retries]
     /\ pk' = [pk EXCEPT ![key] = IF keep THEN k ELSE 0]
     /\ ps' = [ps EXCEPT ![key] = IF keep THEN s ELSE "none"]
     /\ ph' = [ph EXCEPT ![key] = keep /\ hang]
@@ -948,21 +1082,21 @@ MgrWrite(c, src, s, hang, k, o, co) ==
     /\ asLanding' = (asLanding \/ (late2 /\ OwnLandingCloses /\ wh[c] # hang))
     /\ ReportStarts(c, landed, after)
 
-MgrWriteKeeps == UNCHANGED <<st, confirmedEnd, counted, mq, pk, ps, ph, wf, wh, gaveUp, closers,
-                             asLanding, rep, leased, ratt, handN>>
+MgrWriteKeeps == UNCHANGED <<st, confirmedEnd, counted, mq, mtry, mretry, pk, ps, ph, wf, wh,
+                             gaveUp, closers, asLanding, rep, leased, ratt, handN>>
 
 \* What a Manager write leaves alone, beside mpc, tracked, mbox, mclosed,
 \* cancels and dropped.
 MgrRest == <<req, sess, closedAt, released, expired, claimed, wkrVars, cr, windowOver, car, hq,
              hpend, tickWait, hrep, hatt, hleased, starts, wdeaths, mcrashes, created, placed,
              late, reached, sessOnSettled, replayed, repeatRefused, refusedHeld, claimRefused,
-             mgrHung, lostHangup, sends, plain, heldLanded>>
+             mgrHung, lostHangup, sends, plain, heldLanded, wwin, ms, hangHist>>
 
 MOutcomes == Outcomes(ManagerWritesFail)
 
-\* handle_info({:phone_call_ended, _, report}) -> ended/3 (manager.ex:461-463,
-\* 758-764): a tracked call is untracked (its DOWN flushed) and its report written
-\* (write_end_report/3, 771-776), unless this process closed it while it
+\* handle_info({:phone_call_ended, _, report}) -> ended/3 (manager.ex:465-467,
+\* 764-770): a tracked call is untracked (its DOWN flushed) and its report written
+\* (write_end_report/3, 777-782), unless this process closed it while it
 \* still tracked it (closed?: true, under OwnLandingCloses: a stop before its
 \* dispatch), when it is only untracked; an untracked call's report is only
 \* logged.
@@ -979,12 +1113,12 @@ MReport ==
     /\ UNCHANGED MgrRest
 
 \* handle_info({:DOWN, ...}) -> down/3 -> lost_worker/3 -> settle_id/3
-\* (manager.ex:465-467, 1071-1103, 785): Ledger.get, then settle/3 and the
+\* (manager.ex:469-471, 1077-1109, 791): Ledger.get, then settle/3 and the
 \* terminal write. The worker is gone and every Repo request it sent ran
 \* before this read, so the read and the write are one step. A row the read
 \* finds terminal (the owner's stop closed the call while its worker was
 \* tracked, and the worker died before its report) answers :already_terminal
-\* (run_terminal/3, settle/3, manager.ex:843-848, 1121-1124), the answer a
+\* (run_terminal/3, settle/3, manager.ex:849-854, 1127-1130), the answer a
 \* write that met it would get: already_terminal/3 drops it, nothing of the
 \* call being kept as a landing. down/3 does not read closed?.
 MDown ==
@@ -1003,9 +1137,9 @@ MDown ==
     /\ UNCHANGED MgrRest
 
 \* handle_info({:phone_call_retry_write, ...}) -> scheduled_write/4
-\* (manager.ex:490-493, 810-820): one kept write's timer fires. Under
+\* (manager.ex:494-497, 816-826): one kept write's timer fires. Under
 \* OwnLandingCloses it runs only while its call keeps a record of failed
-\* writes (retry_taken/3, 822-823), and is dropped unrun once the call was
+\* writes (retry_taken/3, 828-829), and is dropped unrun once the call was
 \* closed or its record dropped; without it, it runs whatever wrote the row
 \* since.
 MRetry(c, src) ==
@@ -1015,38 +1149,98 @@ MRetry(c, src) ==
             /\ ps' = [ps EXCEPT ![<<c, src>>] = "none"]
             /\ ph' = [ph EXCEPT ![<<c, src>>] = FALSE]
             /\ dropped' = TRUE
-            /\ UNCHANGED <<st, confirmedEnd, counted, mq, wf, wh, gaveUp, closers, asLanding,
-                           rep, leased, ratt, handN>>
+            /\ UNCHANGED <<st, confirmedEnd, counted, mq, mtry, mretry, wf, wh, gaveUp, closers,
+                           asLanding, rep, leased, ratt, handN>>
        ELSE /\ \E o, co \in MOutcomes :
                  MgrWrite(c, src, ps[<<c, src>>], ph[<<c, src>>], pk[<<c, src>>] + 1, o, co)
             /\ UNCHANGED dropped
     /\ UNCHANGED <<mpc, tracked, mbox, mclosed, cancels>>
     /\ UNCHANGED MgrRest
 
-\* The Manager's cleanup task sends its one hang-up
-\* (Task.Supervisor.async_nolink under the HandoffSupervisor, handed the row,
-\* manager.ex:1172-1173) through the transport the row's profile names
-\* (CallTransport.cleanup_hangup/2, call_transport.ex:423-429 ->
-\* OpenAILive.Transport.cleanup_hangup/2, transport.ex:141-150). Its answer
-\* is only recorded (record_cleanup/4). A task step.
+\* cleanup_answered/3 (manager.ex:1220-1226) for an answer that did not end the
+\* call (CallTransport.hangup_again?/1: refused, unknown, never left, a crash):
+\* kept on the row (record_cleanup_error/3, not modelled), then the next try
+\* armed while the tries, Limits.max_hangup_requests/0 in all, allow
+\* (resend_cleanup/3, 1239-1243). A Manager that died since hears no answer
+\* (its mtry is at the cap).
+CleanupAgain(c) == mretry' = [mretry EXCEPT ![c] = @ \/ mtry[c] < HangupCap]
+
+\* The try number once a cleanup step is done, `left` of its tasks still
+\* running: kept while a task runs or a try is armed, else 0.
+IdleTry(c, left) == IF left = 0 /\ ~mretry'[c] THEN 0 ELSE mtry[c]
+
+\* The Manager's cleanup task sends its request (Task.Supervisor.async_nolink
+\* under the HandoffSupervisor, handed the row, start_cleanup/3,
+\* manager.ex:1190-1195) through the transport the row's profile names
+\* (CallTransport.cleanup_hangup/2, call_transport.ex:507-513 ->
+\* OpenAILive.Transport.cleanup_hangup/2, transport.ex:141-150). Under
+\* CleanupWaitsAnswer its next try waits for the answer (MCleanupAnswered);
+\* without it, it is armed now. A task step.
 MCleanupSends(c) ==
     /\ mq[c] > 0
     /\ mq' = [mq EXCEPT ![c] = @ - 1]
-    /\ hpend' = [hpend EXCEPT ![c] = Sat(@ + 1, CleanupCap)]
-    /\ reached' = [reached EXCEPT ![c] = Sat(@ + 1, CleanupCap)]
+    /\ ms' = [ms EXCEPT ![c] = Sat(@ + 1, HangupCap)]
+    /\ hpend' = [hpend EXCEPT ![c] = Arrives(c)]
+    /\ reached' = [reached EXCEPT ![c] = Bump(@)]
     /\ mgrHung' = TRUE
+    /\ cleanupAfterLost' = (cleanupAfterLost \/ lostHangup[c])
+    /\ IF CleanupWaitsAnswer THEN UNCHANGED mretry ELSE CleanupAgain(c)
     /\ UNCHANGED <<rowVars, wkrVars, cr, windowOver, car, hq, mgrVars, repVars, envVars,
                    created, placed, late, confirmedEnd, sessOnSettled, replayed,
                    repeatRefused, refusedHeld, claimRefused, lostHangup, gaveUp, closers,
-                   sends, plain, dropped, asLanding, heldLanded>>
+                   sends, plain, dropped, asLanding, heldLanded, wwin, mtry, laterEnds>>
 
-\* The cleanup's request never leaves (no key resolves, a refused connection;
-\* the resends that record_cleanup/4 makes are left out). A task step.
+\* The cleanup's request never leaves ({:not_sent, _}: no key resolves, a
+\* refused connection): its answer, cleanup_answered/3, arms the next try
+\* while the tries allow. A task step.
 MCleanupUnsent(c) ==
     /\ HangupsFail /\ mq[c] > 0
     /\ mq' = [mq EXCEPT ![c] = @ - 1]
+    /\ CleanupAgain(c)
+    /\ mtry' = [mtry EXCEPT ![c] = IdleTry(c, mq'[c] + ms[c])]
     /\ UNCHANGED <<rowVars, wkrVars, cr, windowOver, car, hq, hpend, mgrVars, repVars, envVars,
-                   histVars>>
+                   histVars, wwin, ms, hangHist>>
+
+\* The cleanup's answer reaches the Manager (handle_info({ref, result}) ->
+\* cleanup_result/3 -> record_cleanup/4, manager.ex:482-484, 1202-1214; a crash
+\* of the task is its DOWN, cleanup_down/3, 1270-1279, an answer lost),
+\* taken in through the seam (CallTransport.cleanup_answer/1,
+\* call_transport.ex:466-467: one no transport may give is {:unknown, _}):
+\* `:ok`, accepted or nothing to end, ends the tries; any error arms the next
+\* (CleanupAgain). As for the worker's, the answer is not tied here to what
+\* OpenAI does with the request. A task step.
+MCleanupAnswered(c) ==
+    /\ ms[c] > 0
+    /\ ms' = [ms EXCEPT ![c] = @ - 1]
+    /\ \E taken \in (IF HangupsFail THEN BOOLEAN ELSE {TRUE}) :
+          IF taken \/ ~CleanupWaitsAnswer THEN UNCHANGED mretry ELSE CleanupAgain(c)
+    /\ mtry' = [mtry EXCEPT ![c] = IdleTry(c, mq[c] + ms'[c])]
+    /\ UNCHANGED <<rowVars, wkrVars, cr, windowOver, car, hq, hpend, mq, mgrVars, repVars,
+                   envVars, histVars, wwin, hangHist>>
+
+\* The cleanup's timer fires (handle_info({:phone_call_retry_cleanup, ...}) ->
+\* retry_cleanup/3 -> request_cleanup/3, manager.ex:489-492, 1254-1268,
+\* 1177-1188), Limits.cleanup_retry_ms/0 doubling after the try before: the
+\* row is read again (it still names the session), and the next try counted,
+\* a read and a count that one step holds, since nothing else writes the row
+\* of a worker that is gone. On {:ok, _} its task starts; at the cap the tries
+\* end; any other error arms the next while the tries allow. A read the store
+\* refused or did not answer does the same (retry_cleanup/3): nothing counted
+\* or sent and the next try armed, which is the refused count here.
+MRetryCleanup(c) ==
+    /\ mpc = "idle" /\ mretry[c]
+    /\ \E co \in MOutcomes :
+          LET next == mtry[c] + 1 IN
+          /\ counted' = [counted EXCEPT ![c] =
+                           IF CountsBeforeHangup /\ Lands(co) /\ Fits(c) THEN Bump(@) ELSE @]
+          /\ mq' = [mq EXCEPT ![c] =
+                      IF ~CountsBeforeHangup \/ (co = "ok" /\ Fits(c))
+                      THEN Sat(@ + 1, HangupCap) ELSE @]
+          /\ mretry' = [mretry EXCEPT ![c] =
+                          CountsBeforeHangup /\ co # "ok" /\ next < HangupCap]
+          /\ mtry' = [mtry EXCEPT ![c] = IF mq'[c] + ms[c] = 0 /\ ~mretry'[c] THEN 0 ELSE next]
+    /\ UNCHANGED <<st, req, sess, closedAt, released, expired, claimed, wkrVars, cr, windowOver,
+                   car, hq, hpend, mgrVars, repVars, envVars, histVars, wwin, ms, hangHist>>
 
 \* The Manager dies (a raise, or any restart of the subtree). Its mailbox, its
 \* write_failures, its calls map and its retry timers die with it.
@@ -1054,10 +1248,11 @@ MCleanupUnsent(c) ==
 \* HandoffSupervisor, Manager, CallSupervisor, the transports' own processes
 \* (CallTransport.children/1), DeliveryWorker (supervisor.ex:99-107): the
 \* CallSupervisor after it is terminated first, ending every worker (the
-\* worker traps exits, call.ex:279, and has no terminate/2: it sends nothing
+\* worker traps exits, call.ex:286, and has no terminate/2: it sends nothing
 \* more), the DeliveryWorker restarts holding no mark, and the
-\* HandoffSupervisor before it keeps the hand-offs and cleanup tasks running.
-\* The new Manager's init returns {:continue, :reconcile} (manager.ex:424-426).
+\* HandoffSupervisor before it keeps the hand-offs and cleanup tasks running,
+\* whose answers then reach no one, so no further cleanup try follows them.
+\* The new Manager's init returns {:continue, :reconcile} (manager.ex:428-430).
 \* Without the order the workers and the DeliveryWorker run on with a dead
 \* Manager's pid.
 MCrash ==
@@ -1066,8 +1261,11 @@ MCrash ==
     /\ mpc' = "reconcile" /\ tracked' = {} /\ mbox' = <<>> /\ mclosed' = {}
     /\ pk' = [k \in Keys |-> 0] /\ ps' = [k \in Keys |-> "none"] /\ ph' = [k \in Keys |-> FALSE]
     /\ wf' = [c \in Calls |-> "none"] /\ wh' = [c \in Calls |-> FALSE]
+    /\ mtry' = [c \in Calls |-> IF mq[c] + ms[c] > 0 THEN HangupCap ELSE 0]
+    /\ mretry' = [c \in Calls |-> FALSE]
     /\ IF RestForOne
        THEN /\ w' = [c \in Calls |-> IF w[c] \in Alive THEN "gone" ELSE w[c]]
+            /\ wwin' = [c \in Calls |-> FALSE]
             /\ wsb' = [c \in Calls |-> FALSE] /\ wevt' = [c \in Calls |-> FALSE]
             /\ cr' = [c \in Calls |-> IF cr[c] = "transit" THEN "transit" ELSE "none"]
             /\ hq' = [c \in Calls |-> "none"]
@@ -1077,29 +1275,31 @@ MCrash ==
             /\ hleased' = [c \in Calls |-> FALSE]
             /\ UNCHANGED wstale
        ELSE /\ wstale' = [c \in Calls |-> wstale[c] \/ w[c] \in Alive]
-            /\ UNCHANGED <<w, wsb, wevt, cr, hq, lostHangup, hrep, hatt, hleased>>
+            /\ UNCHANGED <<w, wsb, wevt, cr, hq, lostHangup, hrep, hatt, hleased, wwin>>
     /\ UNCHANGED <<rowVars, wclosed, wcancel, windowOver, car, hpend, mq, rep, ratt, handN,
                    leased, tickWait, starts, wdeaths, cancels, created, placed, late,
                    confirmedEnd, reached, sessOnSettled, replayed, repeatRefused, refusedHeld,
                    claimRefused, mgrHung, gaveUp, closers, sends, plain, dropped, asLanding,
-                   heldLanded>>
+                   heldLanded, ms, hangHist>>
 
-\* handle_continue(:reconcile) -> boot/1 -> reconcile/1 (manager.ex:429-434,
-\* 1464-1478, 1440-1445): Ledger.unsettled, then settle_row/3 for every row (1105-1110)
-\* with the terminal write, the closer and any cleanup count. No worker of
+\* handle_continue(:reconcile) -> boot/1 -> reconcile/1 (manager.ex:433-438,
+\* 1498-1512, 1474-1479): Ledger.unsettled, then settle_row/3 for every row (1111-1116)
+\* with the terminal write, the closer and any cleanup's first try. No worker of
 \* this VM is left, and the dead workers' requests ran before the scan, so it
-\* is one step. A scan that fails is logged and settles nothing (1443, 1447-1450).
+\* is one step. A scan that fails is logged and settles nothing (1477, 1481-1484).
 MReconcile ==
     LET todo == {c \in Calls : ReconcilesAtBoot /\ st[c] \in NonTerminal}
-        hangs(c) == c \in todo /\ Decide(c).hang /\ counted[c] < CleanupCap
+        hangs(c) == c \in todo /\ Decide(c).hang /\ (Fits(c) \/ ~CountsBeforeHangup)
     IN
     /\ mpc = "reconcile"
     /\ mpc' = "idle"
     /\ \/ /\ st' = [c \in Calls |-> IF c \in todo THEN Decide(c).s ELSE st[c]]
           /\ confirmedEnd' = [c \in Calls |->
                                 confirmedEnd[c] \/ (c \in todo /\ Decide(c).s \in Confirmed)]
-          /\ counted' = [c \in Calls |-> IF hangs(c) THEN counted[c] + 1 ELSE counted[c]]
-          /\ mq' = [c \in Calls |-> IF hangs(c) THEN Sat(mq[c] + 1, CleanupCap) ELSE mq[c]]
+          /\ counted' = [c \in Calls |->
+                           IF hangs(c) /\ CountsBeforeHangup THEN Bump(counted[c]) ELSE counted[c]]
+          /\ mq' = [c \in Calls |-> IF hangs(c) THEN Sat(mq[c] + 1, HangupCap) ELSE mq[c]]
+          /\ mtry' = [c \in Calls |-> IF hangs(c) THEN 1 ELSE mtry[c]]
           /\ closers' = [c \in Calls |-> IF c \in todo THEN Sat(closers[c] + 1, 2) ELSE closers[c]]
           /\ rep' = [c \in Calls |-> IF c \in todo /\ c \in Reports THEN "pending" ELSE rep[c]]
           /\ leased' = [c \in Calls |-> IF c \in todo /\ c \in Reports THEN TRUE ELSE leased[c]]
@@ -1108,25 +1308,26 @@ MReconcile ==
           /\ handN' = [c \in Calls |->
                          IF c \in todo /\ c \in Reports THEN Sat(handN[c] + 1, 3) ELSE handN[c]]
        \/ /\ ManagerWritesFail
-          /\ UNCHANGED <<st, confirmedEnd, counted, mq, closers, rep, leased, ratt, handN>>
+          /\ UNCHANGED <<st, confirmedEnd, counted, mq, mtry, closers, rep, leased, ratt, handN>>
     /\ UNCHANGED <<req, sess, closedAt, released, expired, claimed, wkrVars, cr, windowOver, car,
                    hq, hpend, tracked, mbox, pk, ps, ph, wf, wh, mclosed, tickWait, hrep,
                    hatt, hleased, envVars, created, placed, late, reached, sessOnSettled,
                    replayed, repeatRefused, refusedHeld, claimRefused, mgrHung, lostHangup,
-                   gaveUp, sends, plain, dropped, asLanding, heldLanded>>
+                   gaveUp, sends, plain, dropped, asLanding, heldLanded, wwin, ms, mretry,
+                   hangHist>>
 
 -----------------------------------------------------------------------------
 (* The owner                                                                *)
 
 \* handle_call({:cancel, ...}) -> cancel_call/3 -> cancel_row/3
-\* (manager.ex:442-445, 1266-1279): Ledger.get_for_owner, then for a tracked
-\* call notify_worker/3 (a cast, 1327-1334) and, for an admitted row,
+\* (manager.ex:446-449, 1300-1313): Ledger.get_for_owner, then for a tracked
+\* call notify_worker/3 (a cast, 1361-1368) and, for an admitted row,
 \* fail_undispatched guarded on `admitted` and then post_terminal/2, which
 \* closes the call and, under OwnLandingCloses, marks it closed while its
-\* worker is tracked (stop_tracked/3, 1284-1300; closed/2): a worker that claimed
+\* worker is tracked (stop_tracked/3, 1318-1334; closed/2): a worker that claimed
 \* first wins, and the call is asked to stop instead; the store answers here
 \* (stop_unanswered/3 is not modelled). An untracked row has no worker and is
-\* settled by what it proves (stop_untracked/3 -> settle_row/3, 1322-1325), a
+\* settled by what it proves (stop_untracked/3 -> settle_row/3, 1356-1359), a
 \* write like any other.
 OwnerCancel(c) ==
     /\ OwnerCancels /\ cancels < MaxCancels /\ mpc = "idle" /\ st[c] \in NonTerminal
@@ -1146,10 +1347,10 @@ OwnerCancel(c) ==
                    cr, windowOver, car, hq, hpend, tickWait, hrep, hatt, hleased, starts,
                    wdeaths, mcrashes, created, placed, late, reached, sessOnSettled, replayed,
                    repeatRefused, refusedHeld, claimRefused, mgrHung, lostHangup, sends, plain,
-                   heldLanded>>
+                   heldLanded, wwin, ms, hangHist>>
 
 \* handle_call({:confirm_ended, ...}) -> release_on_owners_word/4
-\* (manager.ex:455-458, 1514-1533): an uncertain row that still holds the slot
+\* (manager.ex:459-462, 1548-1567): an uncertain row that still holds the slot
 \* (confirmable/2). Only a call whose placement is unknown can still be placed,
 \* so only a dispatch_unknown row waits, until the create window from its claim
 \* has passed (Ledger.release_waits_until/2, ledger.ex:421-426, the one rule
@@ -1167,6 +1368,7 @@ OwnerRelease(c) ==
     /\ released' = [released EXCEPT ![c] = TRUE]
     /\ UNCHANGED <<st, req, sess, closedAt, counted, expired, claimed, wkrVars, wireVars,
                    mgrVars, repVars, envVars, histVars>>
+    /\ UNCHANGED <<hangVars, hangHist>>
 
 -----------------------------------------------------------------------------
 (* The report: PhoneCalls.Delivery and PhoneCalls.DeliveryWorker            *)
@@ -1176,7 +1378,8 @@ Marked == IF MarksFail THEN {TRUE, FALSE} ELSE {TRUE}
 
 RepRest == <<rowVars, wkrVars, wireVars, mgrVars, envVars, created, placed, late,
              confirmedEnd, reached, sessOnSettled, replayed, repeatRefused, refusedHeld,
-             claimRefused, mgrHung, lostHangup, gaveUp, closers, dropped, asLanding>>
+             claimRefused, mgrHung, lostHangup, gaveUp, closers, dropped, asLanding, hangVars,
+             hangHist>>
 
 \* Delivery.hand_off/2 in its task (delivery.ex:153-189): the continuation or
 \* one inline send, the report's attempt 1, which says nothing of a repeat
@@ -1203,7 +1406,7 @@ HandOff(c) ==
     /\ UNCHANGED RepRest
 
 \* The clock passes next_delivery_at: the lease (which outlasts the hand-off,
-\* Limits.handoff_lease_ms/0, limits.ex:268-275: a declared bound) or a backoff;
+\* Limits.handoff_lease_ms/0, limits.ex:283-290: a declared bound) or a backoff;
 \* or the backoff of a mark the delivery worker holds (due?/2, 205-206).
 LeaseEnds(c) ==
     /\ \/ /\ leased[c] /\ handN[c] = 0
@@ -1278,11 +1481,12 @@ TickPasses(c) ==
 -----------------------------------------------------------------------------
 
 \* Fermix has nothing left to do: no worker runs, the Manager's mailbox is
-\* empty and no retry timer is armed, no cleanup task waits to send, and every
-\* modelled report is settled. OpenAI may still hold a call nothing can end,
-\* or a request it has not acted on: that is for the properties to judge.
+\* empty and no retry timer is armed, no cleanup task runs and no cleanup try
+\* is armed, and every modelled report is settled. OpenAI may still hold a
+\* call nothing can end, or a request it has not acted on: that is for the
+\* properties to judge.
 Done ==
-    /\ \A c \in Calls : w[c] \in {"none", "gone"} /\ mq[c] = 0 /\ NoRetry(c)
+    /\ \A c \in Calls : w[c] \in {"none", "gone"} /\ CleanupIdle(c) /\ NoRetry(c)
     /\ mpc = "idle" /\ mbox = <<>>
     /\ \A c \in Reports : rep[c] # "pending" /\ handN[c] = 0
 
@@ -1292,7 +1496,7 @@ Terminated == Done /\ UNCHANGED vars
 \* messages (a connection's event already in its mailbox).
 WorkerFair(c) ==
     \/ WDispatch(c) \/ WCreateWatchdog(c) \/ WRecord(c) \/ WEnds(c) \/ WCount(c)
-    \/ WHangupWatchdog(c) \/ WSeesClosed(c) \/ WDrainEnds(c) \/ WReport(c)
+    \/ WHangupWatchdog(c) \/ WResend(c) \/ WSeesClosed(c) \/ WDrainEnds(c) \/ WReport(c)
 
 \* A task's steps: each request it makes and its answer come within the
 \* request's own bounds (request_once/3's pool checkout, the receive_timeout),
@@ -1300,9 +1504,11 @@ WorkerFair(c) ==
 TaskStep(c) ==
     \/ CreateLeaves(c) \/ WCreateNotSent(c) \/ WCreateAnswered(c) \/ WCreateTransportUnknown(c)
     \/ HangupSends(c) \/ WHangupUnsent(c) \/ WHangupAnswered(c)
-    \/ MCleanupSends(c) \/ MCleanupUnsent(c)
+    \/ MCleanupSends(c) \/ MCleanupUnsent(c) \/ MCleanupAnswered(c)
 
-MgrFair == MReport \/ MDown \/ MReconcile \/ \E c \in Calls, s \in Srcs : MRetry(c, s)
+MgrFair == \/ MReport \/ MDown \/ MReconcile
+           \/ \E c \in Calls, s \in Srcs : MRetry(c, s)
+           \/ \E c \in Calls : MRetryCleanup(c)
 
 ReportFair(c) == HandOff(c) \/ LeaseEnds(c) \/ DwAttempt(c) \/ TickPasses(c)
 
@@ -1311,6 +1517,7 @@ Next ==
     \/ \E c \in Calls :
           \/ WDispatch(c) \/ WRecord(c) \/ WEnds(c) \/ WCount(c) \/ WSeesClosed(c)
           \/ WDrainEnds(c) \/ WReport(c) \/ WCreateWatchdog(c) \/ WHangupWatchdog(c)
+          \/ WResend(c) \/ WWindowPasses(c) \/ MRetryCleanup(c)
           \/ TaskStep(c) \/ WDies(c) \/ SidebandLost(c) \/ CreateWindowPasses(c)
           \/ \E ok \in BOOLEAN : CarrierTakesCreate(c, ok) \/ CarrierTakesHangup(c, ok)
           \/ CarrierCloses(c) \/ SlotExpires(c)
@@ -1326,9 +1533,13 @@ Next ==
 \* the hand-off, the clock past a lease and the delivery ticks. OpenAI, the
 \* carrier, the network's answers, the owner and crashes get none. The clock
 \* has fairness of its own: a held mark in its backoff is written again on
-\* every tick, so the ticks alone would satisfy the report's.
+\* every tick, so the ticks alone would satisfy the report's; and the
+\* worker's window passes, or a store that refused every count would have it
+\* try for ever. The window passes at a further try's start, enabled once
+\* each time round, so its fairness is strong.
 Fairness ==
     /\ \A c \in Calls : WF_vars(WorkerFair(c)) /\ WF_vars(TaskStep(c) /\ ~TasksHang)
+                        /\ SF_vars(WWindowPasses(c))
     /\ WF_vars(MgrFair)
     /\ \A c \in Reports : WF_vars(ReportFair(c)) /\ WF_vars(LeaseEnds(c))
 
@@ -1344,12 +1555,12 @@ OneCreatePerRequest ==
     \A r \in Requests : Cardinality({c \in Calls : req[c] = r /\ created[c]}) <= 1
 
 \* "The same request again answers its existing call with `reused: true`"
-\* (Manager.start_call/2, manager.ex:214-215): never refused while its call
+\* (Manager.start_call/2, manager.ex:218-219): never refused while its call
 \* exists.
 RepeatAnswered == ~repeatRefused
 
 \* Limits.max_outstanding_calls/0 is 1, and the uncertain hold means "the slot
-\* never frees while the provider could still hold the call" (limits.ex:501-503):
+\* never frees while the provider could still hold the call" (limits.ex:516-518):
 \* no two calls are, or may become, live at OpenAI at once.
 NoTwoLive == Cardinality({c \in Calls : MayBeLive(c)} ) <= 1
 
@@ -1366,9 +1577,15 @@ ConfirmedEndIsTrue == \A c \in Calls : confirmedEnd[c] => ~MayBeLive(c)
 \* Proposed rule: a session id is written only onto a row that is not settled.
 SessionNotOnSettledRow == ~sessOnSettled
 
-\* "One hangup request that may reach the provider, per session"
-\* (limits.ex:182-187): never two, by anyone.
-OneHangupReachesCarrier == \A c \in Calls : reached[c] <= 1
+\* "The hangup requests a session gets in all, whoever sends them ... Each is
+\* counted on the row before it is sent" and "A request follows the one before
+\* only once that one answered, or its own wait ran out" (limits.ex:185-197):
+\* at most the cap's requests reach OpenAI per session, none it never
+\* counted, and Fermix awaits at most one of them at a time.
+HangupsWithinCap ==
+    \A c \in Calls : /\ reached[c] <= HangupCap
+                     /\ reached[c] <= counted[c]
+                     /\ InFlight(c) <= 1
 
 \* "this process writes the terminal row once, leasing the report to the
 \* hand-off ..., emits the closer, and runs the hand-off" (manager.ex:19-23):
@@ -1412,28 +1629,31 @@ OutboxDrains == \A c \in Reports : (rep[c] = "pending") ~> Ended(c)
 Witness_LateCreate == ~late
 
 \* A worker counted its hang-up and died before the request left: the row is
-\* settled closure_unconfirmed while OpenAI still has the call, and nothing is
-\* left that would send one.
+\* settled closure_unconfirmed while OpenAI still has the call, no hang-up
+\* ever reached it, and nothing is left that would send one: the Manager's
+\* own tries, which follow, each never left, up to the cap.
 Witness_CountedNeverSent ==
     ~\E c \in Calls : /\ lostHangup[c] /\ st[c] = "closure_unconfirmed" /\ reached[c] = 0
-                      /\ car[c] = "live" /\ mq[c] = 0 /\ NoRetry(c)
+                      /\ car[c] = "live" /\ CleanupIdle(c) /\ NoRetry(c)
 
 \* The same, for a session whose id the store refused: the row has no session
-\* id, so it is settled dispatch_unknown.
+\* id, so it is settled dispatch_unknown, and there is no id to hang up by.
 Witness_CountedNeverSentUnstored ==
     ~\E c \in Calls : /\ lostHangup[c] /\ st[c] = "dispatch_unknown" /\ reached[c] = 0
-                      /\ car[c] = "live" /\ mq[c] = 0 /\ NoRetry(c)
+                      /\ car[c] = "live" /\ CleanupIdle(c) /\ NoRetry(c)
 
 \* With nothing crashing, the worker reported a session with its id on the
-\* row and no hang-up ever left for OpenAI (its count refused, or its request
-\* never left): the call is up and nothing will send one.
+\* row and no hang-up ever left for OpenAI (every try's count refused, or
+\* every request never left, until the window passed): the call is up and
+\* nothing will send one.
 Witness_NoHangupEverSent ==
     ~\E c \in Calls : /\ wdeaths = 0 /\ mcrashes = 0 /\ st[c] = "closure_unconfirmed" /\ sess[c]
                       /\ reached[c] = 0 /\ car[c] = "live" /\ w[c] = "gone"
 
-\* With nothing crashing, the worker's one hang-up reached OpenAI and the
-\* call stayed up (refused, or not yet acted on), and no session.closed came:
-\* the row is closure_unconfirmed and nothing sends another.
+\* With nothing crashing, one hang-up reached OpenAI and the call stayed up,
+\* and no session.closed came: the row is closure_unconfirmed and nothing
+\* sends another. Its answer said it was taken, so it is not repeated, or it
+\* failed once the window had passed.
 Witness_HangupFailedCallUp ==
     ~\E c \in Calls : /\ wdeaths = 0 /\ mcrashes = 0 /\ st[c] = "closure_unconfirmed"
                       /\ reached[c] = 1 /\ car[c] = "live" /\ w[c] = "gone"
@@ -1454,6 +1674,22 @@ Witness_ClaimAfterCancel == ~claimRefused
 
 \* The Manager's cleanup hang-up for a lost worker leaves for OpenAI.
 Witness_ManagerCleanup == ~mgrHung
+
+\* A call's first hang-up reached OpenAI and did nothing (its answer failed,
+\* and OpenAI took it without effect), a later request followed it, and
+\* OpenAI ended the call on that one.
+Witness_LaterHangupEnds == ~laterEnds
+
+\* The Manager's cleanup hang-up leaves for OpenAI for a call whose worker
+\* counted its own and died before it was sent.
+Witness_CleanupAfterCountedWorker == ~cleanupAfterLost
+
+\* Every request the session gets reached OpenAI and was taken without ending
+\* the call, and nothing sends another: the cap is spent with the call up.
+Witness_CapSpentCallUp ==
+    ~\E c \in Calls : /\ st[c] = "closure_unconfirmed" /\ reached[c] = HangupCap
+                      /\ hpend[c] = 0 /\ car[c] = "live" /\ w[c] = "gone"
+                      /\ CleanupIdle(c) /\ NoRetry(c)
 
 \* A terminal write the store refused at every try leaves the row unsettled
 \* with no worker, holding the slot until the next boot.
