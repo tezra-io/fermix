@@ -44,7 +44,7 @@ the checks that show a property needs it):
   fires `{:failed, _}` (`queue.ex:920-928`).
 - `TurnsShareQueueFate`: turn tasks run under a `Task.Supervisor` that
   `QueueSupervisor` (`:one_for_all`) terminates before it restarts the Queue
-  (`queue_supervisor.ex:46-51`, `application.ex:232`).
+  (`queue_supervisor.ex:46-51`, `application.ex:244`).
 - `CrashClosesUserMessage`: a crashed turn's `:DOWN` writes the stopped marker
   before the next message starts (`queue.ex:879`, `:893-899`).
 - `StopSparesClaimedTurn`: a stop leaves a turn that has claimed its outcome
@@ -261,7 +261,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
     while the new Queue's turn ran, and nobody could stop it.
 - **Fix:** `FermixChannels.Gateway.QueueSupervisor` (`queue_supervisor.ex`)
   runs `{Task.Supervisor, name: FermixChannels.Gateway.TurnTasks}` and the
-  Queue, in that order, `:one_for_all`; `application.ex:223` starts it in the
+  Queue, in that order, `:one_for_all`; `application.ex:244` starts it in the
   Queue's slot. `:task_supervisor` is a required Queue option
   (`queue.ex:199`), so no Queue runs turns under a supervisor that outlives
   it. When the Queue dies, the supervisor terminates the task supervisor, and
@@ -737,3 +737,24 @@ writer, nor a step that waits for a Repo that died to be started again. No claim
 models changed. The line reference into `conversation_store.ex`
 (`append_stopped_marker`'s guard) moved with the code, to `serve/2` at
 `:506`.
+
+## Re-read for a boot that is not the daemon's (BOOT-3, 2026-12-03)
+
+BOOT-3's fix (`engine_boot`) staled the channels `application.ex`, pinned
+whole. `start/2` hands the plan core's answer to whether this boot is the
+daemon's (`FermixCore.Application.daemon_boot?/1`), and `boot_plan/4`
+starts the transports, the links to another computer, the enrollment
+window, the accessories watcher and `Voice.CallRowSweep`, and serves the
+companion and browser-host sockets, in a daemon boot alone; any other
+boot (a source run, `mix test`) starts the rest in the same order and
+holds no transport for setup. The application's private copy of the
+question is gone.
+
+`QueueSupervisor`, its `TurnTasks` and the Queue are still the first child,
+started in every boot under the same strategy, and in a daemon's boot the
+children and their order are as before. A boot that is not the daemon's
+starts no transport and no socket, so the only message that reaches its
+Queue from outside is a webhook's (`/webhook/whatsapp`, `/webhook/slack`),
+where a source run serves the web endpoint (`mix phx.server`), as before the
+fix. No claim, start, stop, result or answer the spec models changed.
+The `application.ex` citation moved with the code (`:244`).

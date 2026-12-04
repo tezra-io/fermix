@@ -168,7 +168,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/timeouts.ex#@repo_call_ms,repo_call,@repo_return_ms,repo_return @ 75c498dd54de
 \* SOURCE: apps/fermix_core/lib/fermix_core/providers/failover.ex#run_chain @ affc47d871d6
 \* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#commit,commit_turn,run_message_loop,persist_user_message,maybe_preflight_auto_compact,preflight_auto_compact_now,preflight_compact_if_over_threshold,compact_preflight_history,maybe_auto_compact,maybe_auto_compact_now,compact_when_over_threshold,conversation_history,run_auto_compaction,compaction_attempt,compaction_context,commit_compacted_history @ 86683f112fb6
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_tree,every_boot_children @ d882838a3845
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_tree,every_boot_children @ 16540092be0d
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#run_commands_or_deliver,run_commands @ f1c1639cf348
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands.ex#dispatch,do_dispatch,run_command @ c645009dca95
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex#deliver_response @ cc24f971f854
