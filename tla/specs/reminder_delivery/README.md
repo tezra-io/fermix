@@ -25,7 +25,7 @@ mechanism check.
 **Environment switches** (set per check):
 - `PlatformDedupes`: the platform drops a second message with the same
   `proactive_key`. Only the companion timeline does, for the mobile and
-  companion channels (`output.ex:279-281` → `mobile_sql.ex:434-444`), and
+  companion channels (`output.ex:290-292` → `mobile_sql.ex:434-444`), and
   neither is a reminder platform (see the plan hypotheses).
 - `PlatformCanBeSlow`: the platform can answer after the watchdog fired, and can
   still show a message Fermix gave up on.
@@ -213,7 +213,7 @@ still holds.
   reminder runs in that configuration. Reminder targets are limited to
   `telegram slack discord signal whatsapp` (`registry.ex:48`, enforced at
   `:1442` and `:1487`). The only adapters that read `proactive_key` are mobile
-  and companion, both through `output.ex:268-270`. The `temporal:<id>` key that
+  and companion, both through `output.ex:279-281`. The `temporal:<id>` key that
   `delivery.ex:53` attaches to every send is ignored by every platform a
   reminder can reach.
 - **Never attempt six, never two workers:** both hold (check 01), each covered
@@ -387,7 +387,7 @@ Re-read on 2026-10-17 after every row's links became previewed (5e9ec545):
 `mobile.ex` moved its preview code to `LinkPreviews` and previews a delivered
 row whether or not the phone subtree runs, `mobile_sql.ex` keeps a preview's
 optional `link`, and `output.ex` carries it. The proactive dedupe the spec
-cites (`output.ex:268-270`, `mobile_sql.ex:377-387`) is unchanged, and no
+cites (`output.ex:279-281`, `mobile_sql.ex:377-387`) is unchanged, and no
 reminder platform is either channel, so nothing the spec models changed.
 
 Re-read on 2026-10-17 against M60 (cues and watchers, not yet committed on
@@ -646,6 +646,20 @@ where the role's tree starts none). No child is added, dropped or moved,
 `:rest_for_one`. No modelled step changed. The `application.ex` citations
 above were not moved: they already name an earlier layout of the file
 (`:290` is `remember_launch_cwd()`, before this change and after it).
+
+Re-read on 2026-12-04 for the blocks a phone names and Always allow on an
+approval card (`d24d003f`, `11302420`), which staled the `mobile.ex` and
+`output.ex` pins, pinned whole.
+- `mobile.ex`: `draws/2` copies two more flags the phone's session holds
+  (`draws_choices`, `draws_email_drafts`) onto the message a phone sends,
+  as it copies the lists', trips' and events'. That is a phone's own turn,
+  not a delivery.
+- `output.ex`: only the approval card changed (a `:sandbox` card's Always
+  allow route, a new `skill` kind, its routes and text). The proactive
+  dedupe the spec cites is as it was and moved down eleven lines.
+
+No delivery path the spec models changed, and the cited `output.ex` lines
+were updated.
 
 ## Code and doc drift
 

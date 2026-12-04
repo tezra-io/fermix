@@ -45,8 +45,8 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/mobile_sql.ex @ 20b02d329b95
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,supervision_children,daemon_children,temporal_scheduler_opts @ 0c8c42f92e17
 \* SOURCE: apps/fermix_core/lib/fermix_core/temporal/registry.ex @ 55032cca8ccb
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex @ bd69b27ae012
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex @ 908764f2eaa0
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex @ 0e302ada378c
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex @ dc55b4f490ec
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -198,7 +198,7 @@ SweptTo ==
     ELSE "pending"
 
 \* The platform puts the reminder in front of the user. The companion timeline
-\* drops a second message with the same key (output.ex:327-329, which the
+\* drops a second message with the same key (output.ex:338-340, which the
 \* mobile and companion adapters write through -> mobile_sql.ex:507-517,
 \* unique index :52-54); no other platform reads the key.
 AlreadyShownUnderKey == PlatformDedupes /\ StableKey /\ seen > 0

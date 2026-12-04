@@ -397,21 +397,21 @@ the checks that show a rule needs it):
   (`request_coordinator.ex:166-173`).
 - `SeqCursor`: the client's cursor rules (`PROTOCOL.md`).
 - `SubscribeBeforePull`: the Connection joins the registry before
-  `server_hello` (`join`, `connection.ex:638-656`).
+  `server_hello` (`join`, `connection.ex:639-657`).
 - `PageWrittenInReadStep`: the Connection writes `history_page` to the socket
-  in the step that read it (`read_opts`, `connection.ex:1390-1394`). `FALSE`
+  in the step that read it (`read_opts`, `connection.ex:1391-1395`). `FALSE`
   sends it through its own mailbox, where a live row sent after the read can
   overtake it.
 - `AnnouncesEveryRow`: every row written outside a turn's completion is
   announced as a `row` as it is written: the user's row (`announce_user_row`,
-  `connection.ex:1378-1379`) and a delivery (`announce_written`,
-  `channels/companion.ex:455-456`), both built by `Companion.Output.row` and
+  `connection.ex:1379-1380`) and a delivery (`announce_written`,
+  `channels/companion.ex:478-479`), both built by `Companion.Output.row` and
   sent through `Companion.Fanout.announce`. `FALSE` announces no user row.
 - `SingleAnswer`: `Confirmations.take` is an `:ets.take`, the sole consumer of
   a token (`confirmations.ex:21-31`).
 - `ResendsPendingApprovals`: the Connection writes every card still waiting
   right after `server_hello`, in the step that joined the registry
-  (`send_pending_approvals`, `connection.ex:718-727`, from
+  (`send_pending_approvals`, `connection.ex:719-728`, from
   `Approvals.pending`). `FALSE`: a card goes out once, live.
 - `DropsCardsAtHello`: when `server_hello` arrives the client drops every card
   it shows and keeps only those sent after it (`PROTOCOL.md` "Approvals").
@@ -443,7 +443,7 @@ the checks that show a rule needs it):
   that sent the request (`settle_inline`, `run_settle`, `turns.ex:426-461`;
   `fail_attempt`, `report_failure`, `requests.ex:383-403`), through the
   transport's `report_failure`, which the connection writes as a failed
-  worker's error (`connection.ex:1366-1373`, `:331-332`). `FALSE` only logs the
+  worker's error (`connection.ex:1367-1374`, `:332-333`). `FALSE` only logs the
   failure: the request stays `running`, and the next boot runs the command
   again.
 - `SeqAssignedOnInsert`: the seq comes from the counter inside the inserting
@@ -691,7 +691,7 @@ of an entity its rules are about. All still hold:
   card's `outside.args` and `outside.reason` are additive and ride every
   version. They are proposal events, left out as above.
 - The peer check at the hand-over (`handle_info(:socket_handover)`,
-  `connection.ex:334-341`). A client the daemon cannot place is sent
+  `connection.ex:335-342`). A client the daemon cannot place is sent
   `error: unidentified_client` and closed before a line is read, which the
   client sees as a drop before `server_hello`. The caller it places rides on
   each turn (`metadata.caller`) and decides only what the turn's tools may do.
@@ -741,7 +741,7 @@ off; open `tla/out/companion_session/<check>.txt` after a run to see the path.
 
 ### COMPANION-2: a connection must join the fan-out before its history is read
 - **Status:** holds in the code (b9248004): `join` registers the Connection
-  before it writes `server_hello` (`connection.ex:638-656`).
+  before it writes `server_hello` (`connection.ex:639-657`).
 - **Checks:** 01 holds; 03 breaks `TimelineConverges` with the join after the
   first page.
 
@@ -1020,3 +1020,48 @@ told of a call as before, a report's row is one more row of the writer the
 job stands for, which writes at any time, and no client rule changed. So
 nothing the spec models changed. The line references into `turns.ex` and
 `channels/companion.ex` moved with the code.
+
+## Re-read for Always allow on a card, a skill proposal's card and the blocks a phone names (2026-12-04)
+
+`11302420` staled `PROTOCOL.md`, `output.ex#approval` and `approvals.ex`
+(whole), and `d24d003f` and `50c4cf04` staled `PROTOCOL.md` again. Function
+by function:
+- **`Output.approval/1`.** A `:sandbox` card whose spec's `actions` name
+  Always allow carries a third route, `always_command` (`/always TOKEN`),
+  scrubbed from its text as the other two are, and its text is its lines.
+  Only an access confirmation waiting in a call offers it
+  (`Capabilities.AccessGate`), asked in the owner's inbox with no turn of
+  this socket; `/always` was already a command of `Gateway.Commands.Sandbox`,
+  which applies it only to such a confirmation and answers any other token
+  with a reply that it takes none. A new kind, `skill`, takes its routes
+  (`/skills approve|deny TOKEN`) and its text from its lines. A turn's
+  `:sandbox` or `:soul` card is built as before, in the step that announces
+  it.
+- **`Companion.Approvals`.**
+  - `offer/3` takes a `skill` card as it takes a `job_change` one: offered
+    to both transports, never kept.
+  - The store's `:durable` source is now `waiting_cards/2`, a heal's
+    proposals then the skill proposals (`skill_cards/2`,
+    `SkillCuration.AppCard`), still read in the caller, the Connection's
+    join, after the cards in memory.
+  - `skill_card_ended/3` resolves a skill proposal's card to both
+    transports, through the same `card_ended/4` that `heal_card_ended/3`
+    now calls. Each is another card id, which the spec's one approval never
+    is.
+  - The modelled card's announce, its kept deadline, its expiry, its resend
+    at hello and its resolution are as they were; two log lines changed
+    their words.
+- **`PROTOCOL.md`** documents `always_command`, the `skill` kind and its
+  place after the `job_change` cards in a resend, that a `skill` card whose
+  approval the daemon took and could not carry out (an archive refused
+  because a job uses the skill, or one that failed) ends `expired`, never
+  `approved`, and two block types (`choices`, `email_drafts`) a phone is
+  sent by name and this socket never is. The wire's events and their order
+  are as they were.
+
+No step, variable or check changed. A skill proposal's card is an approval
+card the spec leaves out, as a heal's is: it is not raised by a turn, and no
+property here is about it. The answer a client can send to the modelled
+card is the same set of commands as before. The `approvals.ex`,
+`connection.ex` and `channels/companion.ex` citations in the spec and above
+Findings moved with the code and were updated.

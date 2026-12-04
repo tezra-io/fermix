@@ -1159,7 +1159,7 @@ was queued is lost with the cache that held it.
 - **Code (before the fix, lines as at 2a8525917):**
   1. The Queue's `deliver_response/3` delivers the reply and calls
      `commit/4` in the turn's task. `commit_turn/4` adds the reply
-     (`turn_runner.ex:231`), then runs `maybe_auto_compact/4` →
+     (`turn_runner.ex:232`), then runs `maybe_auto_compact/4` →
      `compact_when_over_threshold/4` → `conversation_history/2` for the
      snapshot. `run_auto_compaction/5` → `compaction_attempt/5` →
      `Compactor.compact/2` → `create_summary/3` (`compactor.ex:110-119`) then
@@ -1199,7 +1199,7 @@ was queued is lost with the cache that held it.
   its revision with too), and `Compactor.compact/2` returns it as the
   result's `checkpoint`. Both callers hand it to `replace_history/3` with
   the snapshot's version (`commit_compacted_history/5`,
-  `turn_runner.ex:1983-2008`; `Commands.Compact.handle_result/2`,
+  `turn_runner.ex:2002-2027`; `Commands.Compact.handle_result/2`,
   `compact.ex:98-129`). A replace refused as stale writes nothing at all. An
   accepted one queues one durable step that carries it
   (`history_operation_context/6`, `conversation_store.ex:787-797`;

@@ -38,7 +38,7 @@
 (* Only the daemon-to-client side of a socket is a queue: a Connection's   *)
 (* mailbox, then the socket, in order (what it writes outside the step     *)
 (* that produced it reaches it as {:companion_event, _},                   *)
-(* connection.ex:361-362). A client event, the Connection's handling of    *)
+(* connection.ex:362-363). A client event, the Connection's handling of    *)
 (* it, and the request worker, Repo and Queue calls it makes are one step, *)
 (* up to the worker's casts into Turns (the hand-off during ingest, the    *)
 (* settlement once ingest returned). Nothing distinct is lost: a client    *)
@@ -117,7 +117,7 @@
 (* a /skills review or approval) defers its request, which settles when    *)
 (* the command reports;                                                    *)
 (* - the peer check at the hand-over (handle_info(:socket_handover),       *)
-(* connection.ex:334-341): a client the daemon cannot place is sent        *)
+(* connection.ex:335-342): a client the daemon cannot place is sent        *)
 (* error{unidentified_client} and closed before a line is read, which it   *)
 (* sees as a drop before server_hello; the caller it places rides on each  *)
 (* turn (metadata.caller) and decides only what the turn's tools may do;   *)
@@ -207,13 +207,13 @@
 (* One step = one callback of one process, one Memory.Repo call, or one    *)
 (* thing a client or the environment does.                                 *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/priv/companion/PROTOCOL.md @ 9ee9f11a2ee8
+\* SOURCE: apps/fermix_core/priv/companion/PROTOCOL.md @ 3f3f56ffffc9
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/requests.ex#request,cancel,claim_and_run,acquire_and_run,run_started,ingest_span,settle_after_ingest,settle_unless_handed_off,handoff_settlement,fail_attempt,report_failure,settle_failed,append_user,after_user_append,settle_inline,ingest_gateway,approval_resolution_fn,history,fit_page,cut_page,take_within,accepted_event,history_event,emit,best_effort_emit @ 97be58f8e741
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/turns.ex @ f7a1c99c9a00
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex#text_done,turn_error,row,timeline_message,approval,approval_resolved,persist_text,persist_output,complete_request,fail_request @ 694eda049f73
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex#text_done,turn_error,row,timeline_message,approval,approval_resolved,persist_text,persist_output,complete_request,fail_request @ 7242fe279eb8
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/connection.ex#handle_info,dispatch,hello,join,send_pending_approvals,write_pending_approval,write_event,send_event,transport,request_failure_reporter,announce_user_row,request_opts,read_opts,sink @ 1f0a48d2c438
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/fanout.ex @ abddae4baafe
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/approvals.ex @ d8fb3342dced
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/approvals.ex @ a87d50186795
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/endpoint.ex#@max_clients,accept_connection,start_connection,hand_over @ c9885a5286f1
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/companion.ex#broadcast,dispatch,build_text_reply,build_turn_result,send_approval,send_message,write_call_row,announce_written,message,build_raw_stream_callback,every_client_reads? @ 9ab830dacd13
 \* SOURCE: apps/fermix_core/lib/fermix_core/companion/timeline.ex#append_client_message,append_proactive,history_page,claim_client_request,get_client_request,cancel_client_request,start_client_request,append_client_output,complete_client_request,fail_client_request @ bfe43cb17172
@@ -272,22 +272,22 @@ CONSTANTS
                          \* row) and on a gap, and applies a live row only at
                          \* cursor + 1 (PROTOCOL.md "Keeping a client's timeline")
     SubscribeBeforePull, \* the Connection joins the registry before it writes
-                         \* server_hello (join, connection.ex:638-656)
+                         \* server_hello (join, connection.ex:639-657)
     PageWrittenInReadStep, \* the Connection writes history_page to the socket in the step
-                         \* that read it (read_opts, connection.ex:1390-1394); FALSE sends it
+                         \* that read it (read_opts, connection.ex:1391-1395); FALSE sends it
                          \* through its own mailbox, behind live rows sent meanwhile
     AnnouncesEveryRow,   \* every row written outside a turn's completion is announced as
                          \* a row as it is written: the user's (announce_user_row,
-                         \* connection.ex:1378-1379) and a delivery's (announce_written,
-                         \* channels/companion.ex:455-456), both built by Output.row and
+                         \* connection.ex:1379-1380) and a delivery's (announce_written,
+                         \* channels/companion.ex:478-479), both built by Output.row and
                          \* sent through Fanout.announce; FALSE announces no user row
     SingleAnswer,        \* an approval token is consumed once: Confirmations.take is
                          \* an :ets.take (confirmations.ex:21-26, take_pending
                          \* sandbox.ex:762-771)
     ResendsPendingApprovals, \* the Connection writes every card still waiting right
                          \* after server_hello, in the step that joined the registry
-                         \* (join, send_pending_approvals, connection.ex:638-727, from
-                         \* Approvals.pending, approvals.ex:166-170); FALSE: a card goes
+                         \* (join, send_pending_approvals, connection.ex:639-728, from
+                         \* Approvals.pending, approvals.ex:173-177); FALSE: a card goes
                          \* out once, live
     DropsCardsAtHello,   \* when server_hello arrives the client drops every approval card
                          \* it shows and keeps only those sent after it (PROTOCOL.md
@@ -322,8 +322,8 @@ CONSTANTS
                          \* (settle_inline, run_settle, turns.ex:426-461; fail_attempt,
                          \* report_failure, requests.ex:383-403, through the
                          \* transport's report_failure, which the Connection writes as
-                         \* a failed worker's error, connection.ex:1366-1373,
-                         \* :331-332); FALSE only logs
+                         \* a failed worker's error, connection.ex:1367-1374,
+                         \* :332-333); FALSE only logs
                          \* the failure: the request stays running, and the next boot
                          \* runs the command again
     SeqAssignedOnInsert, \* server_seq comes from the per-profile counter inside the one
@@ -479,7 +479,7 @@ NextStarts(pg, cur) ==
 NextSeq == MaxOf(Range(tl)) + 1
 
 \* Companion.Fanout.announce (fanout.ex:47-67) -> Channels.Companion.broadcast
-\* (channels/companion.ex:181-184, dispatch :510-514): one send to every
+\* (channels/companion.ex:182-185, dispatch :533-537): one send to every
 \* Connection registered under the profile, each event the companion wire
 \* carries, a row (built once, by Output.row) projected to the fields this
 \* wire's row has (its kind and metadata among them, which no rule reads). A row and a text_done are both a live row here.
@@ -498,11 +498,11 @@ PagesAfter(a) ==
         least == IF PagesCanBeCut /\ most > 1 THEN 1 ELSE most
     IN {[rows |-> SubSeq(later, 1, k), more |-> Len(later) > k] : k \in least..most}
 
-\* history_pull on connection c (dispatch, connection.ex:555-556 ->
+\* history_pull on connection c (dispatch, connection.ex:556-557 ->
 \* Requests.history): the Repo read, in the step the client sends the pull;
 \* `w` is c's mailbox and socket as that step left them. With
 \* PageWrittenInReadStep the page is written to the socket in this step
-\* (read_opts -> send_event, connection.ex:1390-1394, :1153-1157), ahead of any
+\* (read_opts -> send_event, connection.ex:1391-1395, :1154-1158), ahead of any
 \* live row sent after the read; without it, it goes through the mailbox in a
 \* later step (SendPage). Without SubscribeBeforePull the Connection joins the
 \* registry after its first page (Join).
@@ -566,7 +566,7 @@ StopTurn(m, box) ==
 
 -----------------------------------------------------------------------------
 (* The request path: a Connection's request worker (request_job,           *)
-(* connection.ex:1177-1189) runs Companion.Requests.request                 *)
+(* connection.ex:1178-1190) runs Companion.Requests.request                 *)
 
 \* The worker's casts into Turns' mailbox, in the order it sends them: the
 \* hand-off during ingest, unless the gateway answered inline, then the
@@ -590,7 +590,7 @@ Casts(m) ==
 \*  - an attempt appends the user's row (append_client_message, keyed by
 \*    client_msg_id: an existing row is returned, not written again), and a
 \*    row it created is announced to every connection (after_user_append ->
-\*    announce_user_row, requests.ex:518-522, connection.ex:1378-1379);
+\*    announce_user_row, requests.ex:518-522, connection.ex:1379-1380);
 \*  - Gateway.ingest calls Companion.Turns.handle_message, which casts the
 \*    hand-off into Turns' mailbox and returns (turns.ex:167-172). A slash
 \*    command the gateway answers inline hands nothing off;
@@ -615,7 +615,7 @@ OnMsg(c, m) ==
     /\ UNCHANGED <<sub, reading, settled, known, queue, job, jobSeq, dseq, answeredBy,
                    cancelEarly, refused, told>>
 
-\* cancel{client_msg_id} (dispatch, connection.ex:552-553 -> Requests.cancel,
+\* cancel{client_msg_id} (dispatch, connection.ex:553-554 -> Requests.cancel,
 \* requests.ex:192-208), in the Connection's own step.
 \*  - CancelMarksRequest: the mark is recorded on a request that has not
 \*    settled, in one Repo call (cancel_request, mobile_sql.ex:821-840;
@@ -649,7 +649,7 @@ OnCancel(m) ==
 \* take that finds the token applies the answer and announces
 \* approval_resolved (notify_approval, sandbox.ex:401-409 ->
 \* approval_resolution_fn, requests.ex:619-624 -> Approvals.resolve,
-\* approvals.ex:147-155, :226-234, which forgets the card first). Without
+\* approvals.ex:154-162, :271-279, which forgets the card first). Without
 \* SingleAnswer the token survives its first answer.
 OnAnswer(c) ==
     /\ answeredBy' = answeredBy \cup {c}
@@ -708,8 +708,8 @@ Resend(m) ==
 \* silence decision reads (SubscribeBeforePull), then writes server_hello straight
 \* to the socket, and right behind it every card still waiting
 \* (ResendsPendingApprovals; hello, join, send_pending_approvals,
-\* connection.ex:598-727). The store keeps a card before it announces it, in
-\* one step (Approvals.announce, approvals.ex:112-121, :217-221), and the
+\* connection.ex:599-728). The store keeps a card before it announces it, in
+\* one step (Approvals.announce, approvals.ex:119-128, :262-266), and the
 \* Connection joins before it reads the kept cards, so however the two
 \* interleave, a connection gets the
 \* card from the one, the other, or both (a client deduplicates by
@@ -727,7 +727,7 @@ Connect(c) ==
     /\ UNCHANGED <<composed, outbox, sentOn, view, pulling, prompt, resent, reading, turns,
                    reqs, queue, store, env, obs>>
 
-\* The connection drops. The Connection exits (connection.ex:354) with its
+\* The connection drops. The Connection exits (connection.ex:355) with its
 \* mailbox; its registry entry goes with it. A request worker it started runs
 \* on, since it is not linked, so a claimed request still settles. The client
 \* keeps its outbox, its view, and any approval card it shows until its next
@@ -858,8 +858,8 @@ Join(c) ==
 \*    by error{request_failed, client_msg_id} to the Connection that ran the
 \*    request (Requests.fail_attempt, report_failure, requests.ex:383-403,
 \*    through the transport's report_failure, request_failure_reporter,
-\*    connection.ex:1366-1373, which the Connection writes as a failed
-\*    worker's error, :331-332). That report is best effort
+\*    connection.ex:1367-1374, which the Connection writes as a failed
+\*    worker's error, :332-333). That report is best effort
 \*    and no client rule reads it, so it is only observed here (told).
 \*    Without FailsUnsettled the failure is only logged and the request
 \*    stays running;
@@ -947,8 +947,8 @@ TurnsNext ==
 \* gateway stores a pending token (store_pending_grant, sandbox.ex:247-260)
 \* and the channel's approval store keeps the card, then announces it to this
 \* transport's connections alone, through the announce it announces the
-\* card's end with (send_approval, channels/companion.ex:328-331 ->
-\* Approvals.announce, approvals.ex:112-121, :217-221). The turn does not wait
+\* card's end with (send_approval, channels/companion.ex:329-332 ->
+\* Approvals.announce, approvals.ex:119-128, :262-266). The turn does not wait
 \* for it.
 Ask(m) ==
     /\ turn[m] = "running" /\ appr = "none" /\ Approvals > 0
@@ -960,7 +960,7 @@ Ask(m) ==
 \* The card's ttl_s runs out: the token is refused from then on
 \* (validate_pending, sandbox.ex:773-779), and Approvals drops the card and
 \* announces approval_resolved{expired} to its transport (handle_info
-\* {:approval_expired, ...}, expire, approvals.ex:241-246, :328-337). The two
+\* {:approval_expired, ...}, expire, approvals.ex:286-291, :373-382). The two
 \* clocks run the same window, 60 s or the one an access-sensitive request
 \* names (a phone call's 5 minutes, grant_ttl_ms, sandbox.ex:262-269, which
 \* its card carries as ttl_s), and start a moment apart; either order leaves
@@ -982,7 +982,7 @@ Claim(m) ==
                    obs>>
 
 \* The turn invokes {:completed} (Turns.outcome, a call into Turns' mailbox,
-\* turns.ex:281-283, through build_turn_result, channels/companion.ex:282-286)
+\* turns.ex:281-283, through build_turn_result, channels/companion.ex:283-287)
 \* and exits; the Queue's :DOWN frees the slot and starts the next waiting
 \* turn (folded in: nothing else can act on the dead turn in between). A turn
 \* its snapshot let end with no reply may have answered exactly [SILENT]: its
@@ -999,8 +999,8 @@ Finish(m) ==
 
 -----------------------------------------------------------------------------
 (* A scheduled job reporting back: Channels.Companion.send_message in the   *)
-(* job's own process (channels/companion.ex:354-369). A GPT-Live call's    *)
-(* rows (write_call_row, :374-393, M56 sections 4.2 and 4.5) are written   *)
+(* job's own process (channels/companion.ex:377-392). A GPT-Live call's    *)
+(* rows (write_call_row, :397-416, M56 sections 4.2 and 4.5) are written   *)
 (* and announced the same way: a result shown, from the call's session,    *)
 (* and the call's one row when it ends, from the task that made its gist   *)
 (* or from the boot pass after a restart. So the job stands for them too.  *)
@@ -1023,7 +1023,7 @@ JobWrite ==
     /\ UNCHANGED <<client, conn, turns, reqs, queue, env, obs>>
 
 \* announce_written -> Fanout.announce: the job announces its row
-\* (channels/companion.ex:455-456).
+\* (channels/companion.ex:478-479).
 JobAnnounce ==
     /\ job = "written"
     /\ job' = "done"
