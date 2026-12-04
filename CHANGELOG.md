@@ -93,6 +93,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Running a Fermix command beside the running engine no longer disturbs
+  it.** `fermix memory`, or `fermix setup` in the terminal, run while Fermix
+  was running deleted the sign-in files connected plugins rely on and started
+  a second copy of each MCP server. Neither happens now.
+
+- **Running Fermix from source beside the running engine starts none of its
+  work.** A source run on a home whose engine was running started a second
+  copy of every channel, of the links between your computers and of the pass
+  that settles finished calls. It now starts none of them.
+
 - **Auto Heal no longer tells you about a failure that is already over.**
   Fermix used to send a scheduled job's failure message even when the job
   had recovered just before the message went out. It now checks first and
