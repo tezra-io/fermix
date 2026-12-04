@@ -42,6 +42,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A message that cannot be saved is dropped at once, not at the next
+  restart.** When the memory database refuses a message after its retries,
+  or is still not back a minute after a crash, Fermix now forgets that
+  message right away, so what it remembers always matches what is saved.
+  Before, it kept the message until the next restart and lost it then. A
+  `/new` that could not be saved shows the earlier conversation again right
+  away.
+
 - **A job with no tools named asks you first, instead of being refused.**
   A job set up without a tool list runs every tool. When the request had
   read something from outside (a page, a plugin's reply, the Recent Activity
@@ -84,6 +92,24 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   compacts at the threshold.
 
 ### Fixed
+
+- **Messages waiting to be saved survive a crash inside Fermix.** A crash of
+  the part that holds conversations in memory could lose a conversation's
+  last messages that were still waiting to be saved, although they had been
+  accepted. They are now kept through such a crash, and through a restart of
+  the memory database, which they wait for (up to a minute) and are then
+  saved. A reply that finishes during the moments the database is restarting
+  can still be lost, and so can anything still waiting when Fermix itself
+  stops.
+
+- **A conversation is read only after everything waiting to be saved for it
+  is saved.** After such a crash, a conversation could come back missing a
+  message saved a moment later, or with a cleared conversation's old messages
+  back.
+
+- **A slow memory database no longer restarts most of Fermix.** A database
+  that took more than five seconds to answer made Fermix restart most of
+  itself. Now only the request that was waiting gives up.
 
 - **A call's report is no longer sent over and over when its delivery cannot
   be recorded.** When Fermix could not record that a call's report was
