@@ -93,6 +93,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Fermix asks again when a request to end a phone call does not end it.**
+  When Fermix asked to end a call and the request was refused, went
+  unanswered or never went out, the call stayed connected until the other
+  side hung up or the provider's own limit ended it. Fermix now asks again,
+  up to three requests per call in all. A request it could not record, or
+  whose call it could not read, is retried instead of dropped, and when
+  Fermix loses hold of a call after starting to hang up, its recovery asks to
+  end the call too. A request the provider accepted is not repeated by the
+  one that sent it. While Fermix itself is stopping, it asks again only when
+  the first request failed within half a second, so a call never holds up the
+  stop.
+
 - **Running a Fermix command beside the running engine no longer disturbs
   it.** `fermix memory`, or `fermix setup` in the terminal, run while Fermix
   was running deleted the sign-in files connected plugins rely on and started
