@@ -140,11 +140,16 @@ defmodule FermixCore.SkillCuration do
   skill creation/update runs as a crash-guarded Task — the caller gets
   `{:ok, :drafting}` immediately and `notify.({:ok, outcome} | {:error,
   reason})` later, so the approving chat can ack "drafting" and then receive
-  the outcome.
+  the outcome. An archive of a skill a job that can still run is bound to is
+  refused as `{:skill_in_use, job_names}`, its approval spent.
   """
   @spec approve_proposal(String.t(), keyword()) ::
           {:ok, :drafting | {:archived, String.t()}}
-          | {:error, :not_found | {:invalid_status, String.t()} | term()}
+          | {:error,
+             :not_found
+             | {:invalid_status, String.t()}
+             | {:skill_in_use, [String.t(), ...]}
+             | term()}
   def approve_proposal(token, opts \\ []) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
@@ -322,10 +327,10 @@ defmodule FermixCore.SkillCuration do
   def restore(skill_name, opts) when is_binary(skill_name), do: Creator.restore(skill_name, opts)
 
   defp execute_approved(%{kind: "archive_skill"} = row, now, opts) do
-    case Creator.archive(row.skill_name, opts) do
-      {:ok, path} ->
-        {:ok, {:archived, path}}
-
+    with :ok <- unbound(row.skill_name, opts),
+         {:ok, path} <- Creator.archive(row.skill_name, opts) do
+      {:ok, {:archived, path}}
+    else
       {:error, reason} ->
         mark_failed(row.token, now, opts)
         {:error, reason}
@@ -343,6 +348,19 @@ defmodule FermixCore.SkillCuration do
       end)
 
     {:ok, :drafting}
+  end
+
+  # The owner's yes answers "this skill is unused", which the proposal said. A
+  # job bound to the skill since, or a proposal made before bindings were read,
+  # makes that false, so nothing is archived and the jobs are named.
+  # `archive_skill/2` is the owner's own instruction and asks nothing.
+  defp unbound(skill_name, opts) do
+    with {:ok, bound} <- job_bound_skills(Keyword.get(opts, :repo, Repo)) do
+      case Map.get(bound, skill_name, []) do
+        [] -> :ok
+        jobs -> {:error, {:skill_in_use, jobs}}
+      end
+    end
   end
 
   # The drafting Task is crash-guarded (spawn_monitor, bounded): an abnormal
@@ -431,11 +449,12 @@ defmodule FermixCore.SkillCuration do
          {:ok, history} <- assemble_history(now, opts),
          {:ok, dispositions} <- Proposals.dispositions(repo: repo),
          {:ok, ledger_all} <- Repo.list_skill_curation_ledger(%{}, server: repo),
+         {:ok, bound} <- job_bound_skills(repo),
          ledger_active = Enum.filter(ledger_all, &(&1.status == "active")),
          inventory = assemble_inventory(opts),
          {:ok, mined} <-
            run_miner(meta, deferred_rows, history, dispositions, inventory, ledger_all, opts),
-         {:ok, audit} <- audit_candidates(ledger_active, now, opts),
+         audit = audit_candidates(ledger_active, bound, now, opts),
          {:ok, outcome} <- persist_and_deliver(deferred_rows, mined, audit, meta, now, opts) do
       {:ok, build_counts(sweep_counts, history, mined, audit, outcome)}
     else
@@ -514,40 +533,42 @@ defmodule FermixCore.SkillCuration do
   # The staleness audit (§6.9): deterministic, code-only. Active ledger skills
   # past the age grace period and unused past the threshold become archive
   # proposals — capped, oldest-unused first, per-skill cool-down respected. A
-  # skill a job is bound to is in use whatever its counters say: the job may run
-  # less often than the threshold, and its next run fails without the skill.
-  defp audit_candidates(ledger_active, now, opts) do
+  # skill a job is bound to (`bound`, read before the miner is paid for) is in
+  # use whatever its counters say: the job may run less often than the
+  # threshold, and its next run fails without the skill.
+  defp audit_candidates(ledger_active, bound, now, opts) do
     repo = Keyword.get(opts, :repo, Repo)
 
-    with {:ok, bound} <- job_bound_skills(repo) do
-      candidates =
-        ledger_active
-        |> Enum.reject(&MapSet.member?(bound, &1.skill_name))
-        |> Enum.map(&audit_entry(&1, now, repo))
-        |> Enum.filter(& &1.eligible?)
-        |> Enum.sort_by(& &1.last_used_sort)
+    candidates =
+      ledger_active
+      |> Enum.reject(&Map.has_key?(bound, &1.skill_name))
+      |> Enum.map(&audit_entry(&1, now, repo))
+      |> Enum.filter(& &1.eligible?)
+      |> Enum.sort_by(& &1.last_used_sort)
 
-      {:ok,
-       %{
-         proposals: Enum.take(candidates, @max_archive_proposals),
-         overflow: max(length(candidates) - @max_archive_proposals, 0)
-       }}
-    end
+    %{
+      proposals: Enum.take(candidates, @max_archive_proposals),
+      overflow: max(length(candidates) - @max_archive_proposals, 0)
+    }
   end
 
-  # The skills of every job that can still run: a paused job may be resumed, and
-  # only a completed one (a one-time job that ran, or an expired job) is over.
+  # Each skill a job holds, with those jobs' names in order. A job holds its
+  # skill while it has a next run or may be given one by a resume: a paused or
+  # disabled job does. A completed one (a one-time job that ran, or an expired
+  # job) has none, so it holds nothing; one the owner schedules again after its
+  # skill was archived fails at its start, naming the skill.
   defp job_bound_skills(repo) do
     with {:ok, jobs} <- Repo.list_scheduled_jobs(%{}, server: repo) do
       {:ok,
-       for(
-         %{skill_name: name, state: state} <- jobs,
-         is_binary(name) and name != "" and state != "completed",
-         into: MapSet.new(),
-         do: name
-       )}
+       jobs
+       |> Enum.filter(&holds_skill?/1)
+       |> Enum.sort_by(& &1.name)
+       |> Enum.group_by(& &1.skill_name, & &1.name)}
     end
   end
+
+  defp holds_skill?(%{skill_name: name, state: state}),
+    do: is_binary(name) and name != "" and state != "completed"
 
   defp audit_entry(row, now, repo) do
     last_used =

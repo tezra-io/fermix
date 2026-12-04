@@ -86,10 +86,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bound to a skill runs it without the step that counts a skill's use, so a
   skill only its job used read as unused: after 30 days Fermix proposed
   archiving it with a stale "last used" date, and once you approved, the
-  job's next run could not start. A skill is now left alone while any job
+  job's next run could not start. A skill is no longer proposed while any job
   that can still run is bound to it, a paused job included, and each run of
-  such a job counts as a use of its skill. A skill already archived this way
-  comes back with `/skills restore NAME`.
+  such a job that starts counts as a use of its skill. Approving a proposal
+  made earlier for such a skill archives nothing and names the job. A skill
+  already archived this way comes back with `/skills restore NAME`.
 
 - **Turning off a phone setting no longer disconnects your computers.** The
   computers linked to a home, and a home that runs on your own server, reach

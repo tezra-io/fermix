@@ -24,6 +24,7 @@ defmodule FermixChannels.Gateway.Commands.Skills do
   alias FermixCore.SkillCuration.Proposals
 
   @ack_gate_timeout_ms 5_000
+  @in_use_jobs_shown 3
 
   @impl true
   def name, do: "skills"
@@ -206,6 +207,10 @@ defmodule FermixChannels.Gateway.Commands.Skills do
         reply(reply_fn, "This proposal is no longer pending (status: #{status}).")
         settle_completed(finish_command)
 
+      {:error, {:skill_in_use, jobs}} ->
+        reply(reply_fn, in_use_text(row.skill_name, jobs))
+        settle_completed(finish_command)
+
       {:error, reason} ->
         reply(reply_fn, "Approve failed: #{format_reason(reason)}")
         settle_completed(finish_command)
@@ -213,6 +218,29 @@ defmodule FermixChannels.Gateway.Commands.Skills do
 
     :ok
   end
+
+  # The jobs by name, three at most and the rest counted, and the command
+  # that archives the skill whatever is bound to it.
+  defp in_use_text(skill_name, jobs) do
+    "Not archived: #{skill_name} is the skill of the scheduled #{job_names(jobs)}. " <>
+      "`/skills archive #{skill_name}` archives it anyway."
+  end
+
+  defp job_names([job]), do: "job #{quoted(job)}"
+
+  defp job_names(jobs) do
+    {shown, rest} = Enum.split(jobs, @in_use_jobs_shown)
+    "jobs " <> listed(Enum.map(shown, &quoted/1), length(rest))
+  end
+
+  defp listed(names, 0) do
+    {head, [last]} = Enum.split(names, -1)
+    Enum.join(head, ", ") <> " and " <> last
+  end
+
+  defp listed(names, more), do: Enum.join(names, ", ") <> " and #{more} more"
+
+  defp quoted(name), do: ~s("#{name}")
 
   # One cell the command and the drafting task race to set: whichever sets it
   # first is ahead of the other, so the outcome is delivered after the ack.

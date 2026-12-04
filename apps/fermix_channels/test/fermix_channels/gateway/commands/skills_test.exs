@@ -330,6 +330,123 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
     refute File.exists?(Path.join(ctx.skills_root, "dusty"))
   end
 
+  # A proposal says the skill is unused. One made before a job was bound to
+  # the skill, or before bindings were read at all, is no longer true.
+  test "approving an archive proposal for a skill a job still uses is refused, naming the job",
+       ctx do
+    row = archive_proposal!(ctx, "weekly_review")
+    bound_job!(ctx, "weekly", "weekly_review", %{})
+    bound_job!(ctx, "parked", "weekly_review", %{enabled?: false, state: "paused"})
+
+    assert :ok = dispatch("/skills approve #{row.token}", ctx)
+    assert_receive {:skills_reply, reply}
+
+    assert reply ==
+             ~s(Not archived: weekly_review is the skill of the scheduled jobs "Job parked" ) <>
+               ~s(and "Job weekly". `/skills archive weekly_review` archives it anyway.)
+
+    assert File.dir?(Path.join(ctx.skills_root, "weekly_review"))
+
+    assert {:ok, %{status: "active"}} =
+             Repo.get_skill_curation_ledger("weekly_review", server: ctx.repo)
+
+    # The approval is spent: the proposal does not stay open to be tapped again.
+    assert {:ok, %{status: "failed"}} =
+             Repo.get_skill_curation_proposal(row.token, server: ctx.repo)
+  end
+
+  test "the refusal names one job alone, and three of many with the rest counted", ctx do
+    one = archive_proposal!(ctx, "one_job")
+    bound_job!(ctx, "solo", "one_job", %{})
+
+    many = archive_proposal!(ctx, "many_jobs")
+    for id <- ~w(a b c d e), do: bound_job!(ctx, id, "many_jobs", %{})
+
+    assert :ok = dispatch("/skills approve #{one.token}", ctx)
+    assert_receive {:skills_reply, reply}
+    assert reply =~ ~s(one_job is the skill of the scheduled job "Job solo". )
+
+    assert :ok = dispatch("/skills approve #{many.token}", ctx)
+    assert_receive {:skills_reply, reply}
+
+    assert reply =~
+             ~s(many_jobs is the skill of the scheduled jobs "Job a", "Job b", "Job c" and 2 more. )
+  end
+
+  test "a job that is over does not hold its skill: the archive proposal is approved", ctx do
+    row = archive_proposal!(ctx, "finished_once")
+
+    bound_job!(ctx, "once", "finished_once", %{
+      enabled?: false,
+      state: "completed",
+      next_run_at: nil
+    })
+
+    assert :ok = dispatch("/skills approve #{row.token}", ctx)
+    assert_receive {:skills_reply, reply}
+    assert reply =~ "Archived finished_once"
+    refute File.exists?(Path.join(ctx.skills_root, "finished_once"))
+  end
+
+  # A curation-made skill on disk and in the ledger, with its archive proposal.
+  defp archive_proposal!(ctx, skill_name) do
+    File.mkdir_p!(Path.join(ctx.skills_root, skill_name))
+
+    File.write!(
+      Path.join([ctx.skills_root, skill_name, "SKILL.md"]),
+      "---\nname: #{skill_name}\ndescription: d\n---\n\nbody\n"
+    )
+
+    {:ok, _} =
+      Repo.insert_skill_curation_ledger(
+        %{
+          skill_name: skill_name,
+          task_signature: "#{skill_name} sig",
+          status: "active",
+          created_proposal_id: System.unique_integer([:positive]),
+          created_at: ~U[2026-06-01 10:00:00Z]
+        },
+        server: ctx.repo
+      )
+
+    insert_proposal!(ctx, %{
+      kind: "archive_skill",
+      skill_name: skill_name,
+      task_signature: "archive:#{skill_name}"
+    })
+  end
+
+  defp bound_job!(ctx, id, skill_name, overrides) do
+    job =
+      Map.merge(
+        %{
+          id: id,
+          name: "Job #{id}",
+          schedule_kind: "cron",
+          schedule_expr: "0 9 * * 1",
+          timezone: "UTC",
+          next_run_at: ~U[2026-08-03 09:00:00Z],
+          task_prompt: "Run.",
+          skill_name: skill_name,
+          memory_source_id: "job:#{id}",
+          created_by_trust: "operator"
+        },
+        overrides
+      )
+
+    source = %{
+      id: "job:#{id}",
+      source_type: "scheduled_job",
+      name: "Job #{id}",
+      description: "A job bound to #{skill_name}.",
+      memory_scope: "job:#{id}",
+      output_scope: "cron:#{id}",
+      metadata: %{"job_id" => id}
+    }
+
+    {:ok, _job} = Repo.create_job_with_source(job, source, server: ctx.repo)
+  end
+
   test "proposals lists actionable, declined, and parked entries", ctx do
     insert_proposal!(ctx, %{})
     declined = insert_proposal!(ctx, %{task_signature: "declined sig", skill_name: "declined_x"})

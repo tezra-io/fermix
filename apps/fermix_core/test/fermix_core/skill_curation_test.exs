@@ -634,7 +634,10 @@ defmodule FermixCore.SkillCurationTest do
     } do
       start_supervised!(ChannelStub.recorder_spec())
 
-      for {name, i} <- Enum.with_index(~w(weekly_review parked_review finished_once dusty)) do
+      skills =
+        ~w(weekly_review parked_review mid_run_review switched_off_review finished_once dusty)
+
+      for {name, i} <- Enum.with_index(skills) do
         {:ok, _} =
           Repo.insert_skill_curation_ledger(
             %{
@@ -650,6 +653,12 @@ defmodule FermixCore.SkillCurationTest do
 
       bound_job!(repo, "weekly", "weekly_review", %{})
       bound_job!(repo, "parked", "parked_review", %{enabled?: false, state: "paused"})
+      bound_job!(repo, "mid_run", "mid_run_review", %{state: "running"})
+
+      bound_job!(repo, "switched_off", "switched_off_review", %{
+        enabled?: false,
+        state: "disabled"
+      })
 
       bound_job!(repo, "once", "finished_once", %{
         enabled?: false,

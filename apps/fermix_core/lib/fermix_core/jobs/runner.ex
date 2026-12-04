@@ -893,7 +893,7 @@ defmodule FermixCore.Jobs.Runner do
     SkillRegistry.load(state.skill_registry, state.job.skill_name)
   end
 
-  # A run that got its job's skill is a run of that skill. It never passes
+  # A run about to start is a run of its job's skill. It never passes
   # through `skill_run`, which keeps the counter, and the staleness audit
   # (`SkillCuration`) proposes archiving a skill it reads as unused. Counted
   # ahead of `mark_running`: a Repo call that gets no answer exits the runner,
