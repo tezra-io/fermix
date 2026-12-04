@@ -93,6 +93,26 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A long conversation comes back whole after a restart.** After a restart
+  Fermix read only a conversation's newest 1,000 messages, and the next
+  compaction deleted the older ones without ever summarizing them. It now
+  brings the whole conversation back, so the next compaction summarizes all
+  of it.
+
+- **A conversation too large to summarize at once is compacted in passes.**
+  A conversation larger than one summary call can take, such as a long one
+  after a restart or one moved to a model with a smaller context window,
+  failed to compact and left every message refused until `/new`. Fermix now
+  summarizes it in several passes, each building on the last, up to four at
+  a time, and carries on at the next message. `/compact` says how many passes
+  it ran and whether more remains.
+
+- **A summary that comes back long no longer costs recent messages.** When a
+  summary came back longer than expected, Fermix dropped the oldest of the
+  recent messages it was keeping, which no summary covered. It now keeps
+  them, and a conversation still over its limit is compacted further at the
+  next message.
+
 - **Fermix asks again when a request to end a phone call does not end it.**
   When Fermix asked to end a call and the request was refused, went
   unanswered or never went out, the call stayed connected until the other
@@ -139,9 +159,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   last messages that were still waiting to be saved, although they had been
   accepted. They are now kept through such a crash, and through a restart of
   the memory database, which they wait for (up to a minute) and are then
-  saved. A reply that finishes during the moments the database is restarting
-  can still be lost, and so can anything still waiting when Fermix itself
-  stops.
+  saved, as is a reply that finishes while the database is restarting.
+  Anything still waiting when Fermix itself stops can still be lost.
 
 - **A conversation is read only after everything waiting to be saved for it
   is saved.** After such a crash, a conversation could come back missing a
