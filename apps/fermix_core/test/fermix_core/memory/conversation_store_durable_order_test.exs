@@ -377,34 +377,34 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
       trace_step_calls(tasks)
       repo = ctx.repo
 
-      log =
-        capture_log(fn ->
-          # The Repo is busy: the clear and the message are taken, and their
-          # writes wait on it. Then it dies, and stays away for as long as
-          # the child after the store takes to stop.
-          :ok = :sys.suspend(repo)
-          :ok = ConversationStore.clear(@key, server: store)
-          :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
-          send(after_the_store, :hold_stop)
-          Process.exit(Process.whereis(repo), :kill)
-          assert_receive {:after_the_store, :stopping, ^after_the_store}, @durable_write_wait_ms
+      capture_log(fn ->
+        # The Repo is busy: the clear and the message are taken, and their
+        # writes wait on it. Then it dies, and stays away for as long as
+        # the child after the store takes to stop.
+        :ok = :sys.suspend(repo)
+        :ok = ConversationStore.clear(@key, server: store)
+        :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
+        send(after_the_store, :hold_stop)
+        Process.exit(Process.whereis(repo), :kill)
+        assert_receive {:after_the_store, :stopping, ^after_the_store}, @durable_write_wait_ms
 
-          # A step asks for its Repo while it is away, and goes on waiting.
-          flush_step_calls()
+        # A step asks for its Repo while it is away, and goes on waiting.
+        flush_step_calls()
 
-          assert_receive {:trace, _step, :call, {GenServer, :call, [^repo, :enabled?, _bound]}},
-                         @durable_write_wait_ms
+        assert_receive {:trace, _step, :call, {GenServer, :call, [^repo, :enabled?, _bound]}},
+                       @durable_write_wait_ms
 
-          send(after_the_store, :stop_now)
-          assert_receive {:after_the_store, :started, _restarted}, @durable_write_wait_ms
-          ConversationDrain.await(store, @key)
-          Logger.flush()
-        end)
+        send(after_the_store, :stop_now)
+        assert_receive {:after_the_store, :started, _restarted}, @durable_write_wait_ms
+        ConversationDrain.await(store, @key)
+      end)
 
+      # Both landed: the rows are the clear and the message after it. A write
+      # that had failed, or run out its wait, would have left the earlier rows
+      # or dropped the message, so the rows say it and no log line is read:
+      # this module runs beside others, whose lines a capture also holds.
       assert contents(ConversationStore.get_history(@key, server: store)) == [@check_in]
       assert durable_contents(ctx) == [@check_in]
-      refute log =~ "failed after"
-      refute log =~ "its Repo was not running"
     end
 
     # The wait has a bound, the time a store is told its tree may take, which
