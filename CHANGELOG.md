@@ -74,6 +74,27 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A call's report is no longer sent over and over when its delivery cannot
+  be recorded.** When Fermix could not record that a call's report was
+  delivered, it sent the report again every 30 seconds. While Fermix keeps
+  running, a report now goes out at most three times, and every copy after the
+  first says it was sent again.
+
+- **A phone call is closed once.** When Fermix's call records answered slowly
+  while a call was being stopped, its report could be sent twice and the call
+  hung up twice. A call now gets one report and at most one hang-up.
+
+- **Confirming that an unresolved call ended waits until the call can no
+  longer be placed.** When Fermix does not know whether a call was placed,
+  confirming that it ended is refused for the first 90 seconds after the dial,
+  while the call could still be placed; the recovery view, the setup page and
+  the call's status say from what time it can be confirmed. A call that was
+  placed can be confirmed ended at once, as before.
+
+- **A placed phone call always counts toward the day's limit.** A call that
+  was placed but whose connection Fermix could not record was left out of the
+  day's twenty call attempts. It now counts.
+
 - **A trip stop you change is no longer overwritten by a request already in
   progress.** When you asked Fermix to set or clear a stop's place while that
   same stop was being changed in the Fermix app, on your phone or by another
