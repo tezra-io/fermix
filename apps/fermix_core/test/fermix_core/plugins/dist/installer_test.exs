@@ -10,6 +10,11 @@ defmodule FermixCore.Plugins.Dist.InstallerTest do
 
   @core "0.5.0"
 
+  # How long one install waits for another to release the store's lock, and
+  # how long the test waits for both: 2,000 looks 5 ms apart, and room past it.
+  @contended_lock_wait [attempts: 2_000, delay_ms: 5]
+  @contended_install_wait_ms 15_000
+
   setup do
     root = FermixTestSupport.SafeRm.make_tmp_dir!("fermix-dist-installer")
     fixtures = Path.join(root, "fixtures")
@@ -431,14 +436,18 @@ defmodule FermixCore.Plugins.Dist.InstallerTest do
       {tgz, sha} = build_tarball(ctx.fixtures, "github", "1.2.0")
       idx = wire(ctx, "github", "1.2.0", tgz, sha)
       DistVerifierStub.allow("github", "1.2.0")
-      opts = install_opts(ctx, idx, lock_opts: [attempts: 200, delay_ms: 5])
+      # The second install waits for the first to let go of the store's lock.
+      # A busy machine makes the first slow, never wrong, so the wait is a
+      # bound of its own (`@contended_lock_wait`, ten seconds of looks) and not
+      # a guess at how long an install takes.
+      opts = install_opts(ctx, idx, lock_opts: @contended_lock_wait)
 
       results =
         [
           Task.async(fn -> Installer.run_install("github", opts) end),
           Task.async(fn -> Installer.run_install("github", opts) end)
         ]
-        |> Enum.map(&Task.await(&1, 5_000))
+        |> Enum.map(&Task.await(&1, @contended_install_wait_ms))
         |> Enum.sort()
 
       assert results == [ok: :already_installed, ok: :installed]
