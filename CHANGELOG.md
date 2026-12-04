@@ -93,6 +93,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Auto Heal no longer tells you about a failure that is already over.**
+  Fermix used to send a scheduled job's failure message even when the job
+  had recovered just before the message went out. It now checks first and
+  sends nothing. If a clean run lands while the message is on its way, one
+  short message follows, tried once, saying what that run showed and when:
+  that the job has since run without an error, or with its tool working
+  again; that the provider has since answered; or that the plugin has since
+  worked. For a job it adds when the job runs next or that it is paused, and
+  after a proposed change that the proposal is closed; in the Fermix app that
+  proposal's card is also taken away. So one failure can bring up to three
+  messages: the first, one saying the job is still failing after what Fermix
+  did, and this one. A failure message sent this way is now kept in the
+  conversation's history too, so the assistant knows what you were sent.
+
 - **Messages waiting to be saved survive a crash inside Fermix.** A crash of
   the part that holds conversations in memory could lose a conversation's
   last messages that were still waiting to be saved, although they had been
