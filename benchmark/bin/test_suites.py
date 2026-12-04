@@ -194,6 +194,34 @@ def test_every_requirement_the_loader_accepts_is_one_the_runner_checks(tmp_path)
         assert isinstance(why, str) and why, need
 
 
+def test_a_case_that_needs_a_ready_gmail_is_held_out_unless_the_daemon_registers_one(
+        tmp_path, monkeypatch):
+    cases = [dict(BASE_CASE, requires=["gmail_ready"]), dict(FILLER_CASE)]
+    (tmp_path / "suite").mkdir()
+    loaded = suites.load_all(_write_suite(tmp_path / "suite", cases=cases))
+    chosen = [(suite, suite.scenarios) for suite in loaded]
+    cfg = _home_cfg(str(tmp_path / "x-eval"))
+    answers = {
+        "none": lambda cfg: {"web_fetch", "email_draft"},
+        "down": lambda cfg: (_ for _ in ()).throw(
+            run_eval.driver.AdvertisedToolsUnavailable("daemon not running")),
+        "ready": lambda cfg: {"gmail_search_messages", "email_draft"},
+    }
+    held = {}
+    for name, answer in answers.items():
+        monkeypatch.setattr(run_eval.driver, "advertised_tools", answer)
+        kept, held[name] = run_eval.hold_out_unseeded(cfg, chosen)
+        if name != "ready":
+            assert [c.id for _s, scns in kept for scn in scns for c in scn.cases] == ["case_b"]
+
+    [(_suite, case_id, why)] = held["none"]
+    assert case_id == "case_a" and "registers no Gmail tool" in why
+    assert "seed" in why and "fermix plugins auth gmail" in why
+    assert "could not be read" in held["down"][0][2] and "daemon not running" in held["down"][0][2]
+    assert held["ready"] == []
+    assert "registered tools" in run_eval.requirement_problem("gmail_ready", cfg.daemon.fermix_home)
+
+
 def test_a_home_without_the_signed_out_claude_holds_out_only_the_case_that_needs_it(
         tmp_path, monkeypatch):
     cases = [dict(BASE_CASE, requires=["coding_signed_out"]), dict(FILLER_CASE)]

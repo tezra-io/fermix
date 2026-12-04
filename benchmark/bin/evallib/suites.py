@@ -38,9 +38,14 @@ _TOP_KEYS = {
 # --owner-inbox-app (the owner's inbox is the Fermix app's chat on the companion
 # socket; evallib/owner_inbox.py, evallib/app_drive.py); `paired_phone`: with
 # --paired-phone (a phone paired to the home and its phone listener on loopback,
-# which a `drive: phone` case connects to as that phone; evallib/phone_drive.py).
+# which a `drive: phone` case connects to as that phone; evallib/phone_drive.py);
+# `gmail_ready`: no seed makes it, since a grant the seed invented would send a token
+# that is no one's to Google: Gmail connected on the eval home by its owner, read from
+# the running daemon, which registers Gmail's tools only while Gmail is ready
+# (run_eval.py, `gmail_ready_problem`).
+GMAIL_READY = "gmail_ready"
 REQUIREMENTS = ("cues", "computers", "coding_signed_out", "phone_calls", "owner_inbox_cli",
-                "owner_inbox_app", phone_drive.REQUIREMENT)
+                "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY)
 # A phone case's turn may instead be the call's own report (`await: call_report`:
 # no query, the out-of-turn turn Fermix starts when the call ends), or wait for
 # every call of the attempt to end before its query (`after: call_end`).
@@ -132,6 +137,11 @@ EXPECT_SPEC: dict[str, tuple] = {
     # them. `drive: phone` only, on the case or a turn.
     "reply_blocks_any": (list,),
     "reply_blocks_none": (list,),
+    # The chips the reply's `choices` block carried, off the same wire: that they
+    # are the answers the turn's last kept `offer_replies` call took (`true`), and
+    # that none matches a pattern. `drive: phone` only, with `choices` drawn.
+    "reply_choices_offered": (bool,),
+    "reply_choices_none_match": (str,),
 }
 
 # `ask` and `companion` run unattended; `telegram_operator` needs a human to
@@ -888,14 +898,18 @@ def _phone_spec(cs: dict, drive: str, turns: list, where: dict,
     and its own; a phone case runs only on a home seeded with the paired phone it
     connects as."""
     cloc = where["cloc"]
-    blocked = any(key in expect for expect in [where["expect"], *(t.expect for t in turns)]
-                  for key in phone_drive.BLOCK_KEYS)
+    expects = [where["expect"], *(t.expect for t in turns)]
+    blocked = any(key in expect for expect in expects for key in phone_drive.BLOCK_KEYS)
+    chipped = any(key in expect for expect in expects for key in phone_drive.CHOICES_KEYS)
     if drive != "phone":
         if "phone" in cs:
             problems.append(f"{cloc}: `phone` needs `drive: phone`")
         if blocked:
             problems.append(f"{cloc}: expect `reply_blocks_any` and `reply_blocks_none` need "
                             "`drive: phone`")
+        if chipped:
+            problems.append(f"{cloc}: expect `reply_choices_offered` and "
+                            "`reply_choices_none_match` need `drive: phone`")
         return {}
     spec = cs.get("phone")
     found = (phone_drive.spec_problems(spec, cloc) if spec is not None

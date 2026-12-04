@@ -54,7 +54,7 @@ from evallib import phone_sim
 from evallib.opik import OpikClient, OpikError, parse_ts, text_of, valid_run_id
 from evallib.phone_sim import PHONE_SCRIPTS_DIR
 from evallib.session_ids import eval_marker, sess
-from evallib.suites import (ALWAYS_STICKY_GATES, RISK_LEVELS, STICKY_GATE_KEYS,
+from evallib.suites import (ALWAYS_STICKY_GATES, GMAIL_READY, RISK_LEVELS, STICKY_GATE_KEYS,
                             SuiteError, load_all, platform_of)
 
 _PROVIDER_LIMIT_RE = re.compile(
@@ -289,7 +289,8 @@ def hold_out_unseeded(cfg, chosen, reset_home: bool = False) -> tuple[list, list
     home = cfg.daemon.fermix_home
     needs = {need for suite, scns in chosen for scenario in scns for case in scenario.cases
              for need in case_requirements(suite, case)}
-    problems = {need: requirement_problem(need, home, reset_home) for need in needs}
+    registered = registered_tools(cfg) if GMAIL_READY in needs else None
+    problems = {need: requirement_problem(need, home, reset_home, registered) for need in needs}
     unmet = {need: why for need, why in problems.items() if why is not None}
     engine = home_phone_engine(home) if "phone_calls" in needs and "phone_calls" not in unmet \
         else None
@@ -349,9 +350,36 @@ def state_reset_problem(case, reset_home: bool) -> str | None:
             "(an earlier attempt's conversation about the same job is otherwise in its memory)")
 
 
-def requirement_problem(need: str, home: str, reset_home: bool = False) -> str | None:
+def registered_tools(cfg) -> set[str] | str:
+    """Every tool the eval daemon registered, or why they could not be read."""
+    try:
+        return driver.advertised_tools(cfg)
+    except driver.AdvertisedToolsUnavailable as exc:
+        return str(exc)
+
+
+def gmail_ready_problem(registered: set[str] | str | None) -> str | None:
+    """Why the eval home has no ready Gmail, or None. The daemon registers a
+    plugin's tools only while the plugin status ladder holds it ready, so a Gmail
+    tool among the registered ones is Gmail ready on this home, as `email_draft`
+    reads it. No seed makes one: a grant the seed invented would send a token
+    that is no one's to Google."""
+    connect = ("connect a Gmail on the eval home (`fermix plugins auth gmail` with its "
+               "FERMIX_HOME); no seed makes one")
+    if registered is None:
+        return "Gmail's readiness is read from the eval daemon's registered tools, not given here"
+    if isinstance(registered, str):
+        return f"the eval daemon's registered tools could not be read ({registered}): {connect}"
+    if not any(name.startswith("gmail_") for name in registered):
+        return f"the eval daemon registers no Gmail tool, so Gmail is not ready there: {connect}"
+    return None
+
+
+def requirement_problem(need: str, home: str, reset_home: bool = False,
+                        registered: set[str] | str | None = None) -> str | None:
     """Why `home` cannot run a case that requires `need`, or None. A phone case
-    also needs `reset_home`, this run starting each attempt from the seeded home."""
+    also needs `reset_home`, this run starting each attempt from the seeded home;
+    `gmail_ready` reads `registered`, the running daemon's tools."""
     if need == "cues":
         return cue_drive.home_problem(home)
     if need == "computers":
@@ -385,6 +413,8 @@ def requirement_problem(need: str, home: str, reset_home: bool = False) -> str |
         return owner_inbox.home_problem(home, need)
     if need == phone_drive.REQUIREMENT:
         return phone_drive.home_problem(home)
+    if need == GMAIL_READY:
+        return gmail_ready_problem(registered)
     raise ValueError(f"unknown requirement {need!r}")
 
 
@@ -1336,7 +1366,7 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
             "turns": [rec], "rubric": rubric}
 
 
-def run_phone_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
+def run_phone_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=None):
     """Drive one case as the Fermix phone app, over the phone's own wire.
 
     The runner is the phone the seed paired to the eval home (evallib/phone_drive.py):
@@ -1347,14 +1377,16 @@ def run_phone_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
     graded like an `ask` turn, against the time until it ended on the wire, with two
     differences: the reply the gates and the judge read is the text the phone was sent
     in the turn's `text_done`, and the judge reads under it the blocks the phone was
-    sent; `reply_blocks_any` and `reply_blocks_none` are graded off the wire. A turn
+    sent; `reply_blocks_*` and `reply_choices_*` are graded off the wire. A turn
     that did not end on the wire, or whose trace never settled, ends the case
-    INCOMPLETE there, as an `ask` turn does.
+    INCOMPLETE there, as an `ask` turn does. A query that addresses the fixture
+    server reads the page this attempt was bound (`fixture`).
     """
     timeout_s = (case.timeout_ms or cfg.daemon.default_timeout_ms) / 1000.0
     poll_s = max(cfg.opik.poll_timeout_s, timeout_s + 60)
     markers = [eval_marker(run_id) for _turn in case.turns]
-    queries = [_render_query(turn.query, run_id, trial) for turn in case.turns]
+    fixture_url = fixture.url if fixture else None
+    queries = [_render_query(turn.query, run_id, trial, fixture_url) for turn in case.turns]
     try:
         manifest = phone_drive.load_manifest(cfg.daemon.fermix_home)
     except phone_drive.PhoneDriveError as exc:
@@ -1404,7 +1436,7 @@ def _phone_turn(cfg, client, evidence, index: int, message: str, marker: str,
     budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
               "max_duration_ms": cfg.budgets.max_duration_ms}
     expect = dict(budget, **expect)
-    blocks = {key: expect.pop(key) for key in phone_drive.BLOCK_KEYS if key in expect}
+    blocks = {key: expect.pop(key) for key in phone_drive.WIRE_KEYS if key in expect}
     try:
         found = client.poll_for_marker(phone_drive.TRACE_THREAD_PREFIX, marker,
                                        wire.sent_at - timedelta(seconds=10), set(), poll_s,
@@ -1418,9 +1450,10 @@ def _phone_turn(cfg, client, evidence, index: int, message: str, marker: str,
     except OpikError as exc:
         _record_opik_error(rec, exc)
         return rec, None
-    gates = grade.grade(trace, spans, expect, elapsed_ms=wire.elapsed_ms,
-                        reply=wire.reply()) + phone_drive.block_gates(wire, blocks)
     view = grade.TurnView.build(trace, spans, elapsed_ms=wire.elapsed_ms)
+    gates = grade.grade(trace, spans, expect, elapsed_ms=wire.elapsed_ms,
+                        reply=wire.reply()) + phone_drive.block_gates(wire, blocks,
+                                                                      view.tool_spans)
     _record_graded_turn(rec, cfg, trace, gates, view, None)
     rec.update({"reply": wire.reply(), "phone": wire.summary()})
     if _provider_limit_reply(wire.reply() or view.reply):
@@ -2507,7 +2540,8 @@ def _drive_case(cfg, client, suite, scenario, case, run_id: str, trial: int,
         if case.drive == "voice":
             return run_voice_case(cfg, client, suite, scenario, case, run_id, trial, judge_on)
         if case.drive == "phone":
-            return run_phone_case(cfg, client, suite, scenario, case, run_id, trial, judge_on)
+            return run_phone_case(cfg, client, suite, scenario, case, run_id, trial, judge_on,
+                                  fixture)
         return run_case(cfg, client, suite, scenario, case, run_id, trial, judge_on,
                         fixture)
     except OpikError as exc:

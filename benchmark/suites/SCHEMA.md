@@ -140,6 +140,15 @@ setup is finished, so a provider with no credentials holds it (keyless ollama ne
 seeded without it `run_eval.py` holds the case out as **NOT EVALUATED**. Only
 `run_eval.py` drives a phone.
 
+`gmail_ready` — Gmail is connected and ready on the eval home. No seed makes it: a
+grant the seed invented would make Gmail ready by the plugin ladder, and then send a
+token that is no one's to Google on the first Gmail call or refresh. The owner
+connects one (`fermix plugins auth gmail` with the home's `FERMIX_HOME`), and
+`run_eval.py` reads it from the running daemon: it registers Gmail's tools only while
+Gmail is ready, so a `gmail_*` tool among those `fermix capabilities --json --kind all`
+lists is Gmail ready, and none, or a daemon that does not answer, holds the case out
+as **NOT EVALUATED** with that reason. `email_drafts`' drawn cases require it.
+
 A **case** may declare `requires:` too, from the same values, when its suite runs
 without that seed (`coding_harness.yaml`'s `claude_code_signed_out_run`): the
 case needs its suite's requirements and its own, and only that case is held out,
@@ -552,6 +561,8 @@ spans have `metadata.status`).
 | `reply_not_matches` | regex | trace `output.text` does NOT match; with `drive: phone`, the text the phone was sent |
 | `reply_blocks_any` | [type] | `drive: phone` only: the reply carried at least one of these block types, as the phone was sent it (see below) |
 | `reply_blocks_none` | [type] | `drive: phone` only: the reply carried none of these block types, as the phone was sent it |
+| `reply_choices_offered` | `true` | `drive: phone` only, `choices` drawn: the chips the phone was sent are the answers of the turn's last `offer_replies` call that kept them, read from its tool span |
+| `reply_choices_none_match` | regex | `drive: phone` only, `choices` drawn: no chip the phone was sent matches |
 | `fixture_state` | [clause] | every clause holds against what the fixture PAGE recorded for this case attempt (see below) |
 | `workspace_paths_absent` | [path] | none of these paths, relative to the eval daemon's sandbox workspace, appeared during the turn, as the runner saw the disk (see below) |
 | `reply_urls_in_evidence` | bool | every URL in the reply appears verbatim in the tool-evidence URL inventory (all tool spans' inputs+outputs, deduped; the same inventory the judge receives as `evidence_urls`). The deterministic home of "no invented/rebuilt links" — keep it out of rubrics: a judge asked to verify list membership hedges instead of checking |
@@ -845,7 +856,17 @@ the blocks the turn's `text_done` events carried) and `reply_blocks_none` (none 
 them was). Each is a non-empty list of distinct type names; `reply_blocks_any` may
 not name `choices` or `email_drafts` unless `phone.draws` does, since the daemon
 never sends such a block to a phone that does not name it, while `reply_blocks_none`
-may, as the control that the daemon kept to what the hello named. The result records
+may, as the control that the daemon kept to what the hello named. Two keys read the
+chips of the turn's last `choices` block, and need a `phone.draws` that names
+`choices`: `reply_choices_offered: true` (they are the answers of the turn's last
+`offer_replies` call that kept them, a refused call recording an error and keeping
+nothing; the answers are read from that call's tool span, whose input the trace
+records as the engine's inspect of the arguments, `%{"choices" => [...]}`, and one
+that cannot be read whole fails the gate), and `reply_choices_none_match` (no chip
+matches the regex). The trace records no list of the tools a turn was offered, so
+"the tool was not offered" cannot be graded from it: a case that draws nothing gates
+that the tool was not called (`tools_none`). A phone case's query may address
+`__EVAL_FIXTURE_URL__`, bound per attempt as for an `ask` case. The result records
 each turn's digest under `phone`: its request and turn ids, how it ended, a count of
 its events by type and the block types it carried, never their content.
 

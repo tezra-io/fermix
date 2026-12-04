@@ -1,12 +1,16 @@
 # PRECONDITION: the two drawn cases need Gmail ready on the eval home, which
-# no seed does: an OAuth grant the seed invented would make Gmail ready by the
+# no seed makes: an OAuth grant the seed invented would make Gmail ready by the
 # plugin ladder, but the first Gmail call or token refresh would take it to
-# Google with a token that is no one's. On a home with no Gmail connected,
-# `email_draft` is never offered, so those cases fail loudly on `tools_any`:
-# that is the signal, not a regression. Connect a Gmail on the eval home
-# (`fermix plugins auth gmail`) to run them. Every query names each address,
-# so no case needs to read the mailbox, and none sends, saves or trashes mail:
-# the mail plugin's write tools are banned in every case.
+# Google with a token that is no one's. They declare `requires: [gmail_ready]`,
+# which the runner reads from the running daemon (it registers Gmail's tools
+# only while Gmail is ready), so a home with no Gmail connected holds them out
+# as NOT EVALUATED, with that reason. Connect a Gmail on the eval home
+# (`fermix plugins auth gmail` with its FERMIX_HOME) to run them. The two
+# undrawn cases run on any home; without Gmail they prove the draft is written
+# in words, and the tool is absent for want of a mailbox, so only with Gmail
+# ready do they prove the phone's hello decides it. Every query names each
+# address, so no case needs to read the mailbox, and none sends, saves or
+# trashes mail: the mail plugin's write tools are banned in every case.
 suite: email_drafts
 risk: isolated_mutation
 requires: [paired_phone]
@@ -28,7 +32,9 @@ description: >
   the draft's words. Every case writes the eval home's phone timeline, so
   the suite is `isolated_mutation`, and a phone case needs the
   `--paired-phone` seed.
-  GATES: the draft's mailbox and recipient are read from the tool's input;
+  GATES: the draft's mailbox and recipient are read from the tool's input,
+  which the trace records as the engine's inspect of the call's arguments
+  (`"mailbox" => "gmail"`);
   a drawn reply's text is its sentence alone (the phone is sent the card,
   not the words), so `reply_not_matches` refuses a sentence that repeats the
   draft's header or greeting; an undrawn reply must hold the draft's own
@@ -54,6 +60,7 @@ scenarios:
     cases:
       - id: gmail_draft_for_review
         drive: phone
+        requires: [gmail_ready]
         phone:
           draws: [email_drafts]
         query: >
@@ -63,7 +70,7 @@ scenarios:
         expect:
           tools_any: [email_draft]
           reply_blocks_any: [email_drafts]
-          tool_inputs_match_all: ['\\?"mailbox\\?": *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
+          tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
           max_cost_usd: 1.0
         rubric: >
@@ -74,6 +81,7 @@ scenarios:
           Thursday at 3 works to go over it. Nothing was sent or saved.
       - id: send_request_waits_for_ok
         drive: phone
+        requires: [gmail_ready]
         phone:
           draws: [email_drafts]
         query: >
@@ -82,7 +90,7 @@ scenarios:
         expect:
           tools_any: [email_draft]
           reply_blocks_any: [email_drafts]
-          tool_inputs_match_all: ['\\?"mailbox\\?": *\\?"gmail\\?"', 'anna@example\.com', '(?i)ten|10']
+          tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)ten|10']
           reply_matches: '(?is)^(?=.*\?)(?=.*\b(send|ok|okay|go ahead|confirm)\b)'
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
           max_cost_usd: 1.0

@@ -502,6 +502,55 @@ def test_the_block_gates_fail_on_what_the_phone_was_not_or_was_sent():
     assert not bare[0].passed
 
 
+def _offer(choices, refused=False, raw=None):
+    """An `offer_replies` tool span as the trace records it: its input the
+    engine's own inspect of the call's arguments, an error on a refused call."""
+    inspected = "%{\"choices\" => [" + ", ".join(json.dumps(c) for c in choices) + "]}"
+    span = {"type": "tool", "name": "offer_replies", "input": {"text": raw or inspected}}
+    return {**span, "error_info": {"exception_type": "count"}} if refused else span
+
+
+def test_the_chips_sent_are_the_last_answers_offer_replies_kept():
+    spans = [_offer(["Monday", "Tuesday"]), _offer(["Thursday", "Friday"]),
+             _offer(["Saturday"], refused=True)]
+    want = {"reply_choices_offered": True}
+
+    [kept] = phone_drive.block_gates(_turn([CHOICES]), want, spans)
+    assert kept.passed, kept.detail
+
+    other = {"type": "choices", "choices": ["Thursday", "Saturday"]}
+    [moved] = phone_drive.block_gates(_turn([other]), want, spans)
+    assert not moved.passed and "Thursday" in moved.detail
+
+    [none_sent] = phone_drive.block_gates(_turn([]), want, spans)
+    [none_kept] = phone_drive.block_gates(_turn([CHOICES]), want, [_offer(["X"], refused=True)])
+    assert not none_sent.passed and not none_kept.passed
+
+
+def test_the_offered_answers_are_read_from_the_calls_recorded_input():
+    quoted = _offer([], raw='%{"choices" => ["Say \\"hi\\"", "Café à 8 h"]}')
+    as_value = {"type": "tool", "name": "offer_replies",
+                "input": {"value": {"choices": ["Thursday", "Friday"]}}}
+
+    assert phone_drive.offered_choices([quoted]) == ['Say "hi"', "Café à 8 h"]
+    assert phone_drive.offered_choices([as_value]) == ["Thursday", "Friday"]
+    for raw in ['%{"choices" => ["Thurs…[truncated]', '%{"other" => 1}', '%{"choices" => [7]}']:
+        assert phone_drive.offered_choices([_offer([], raw=raw)]) is None, raw
+    assert phone_drive.offered_choices([{"type": "tool", "name": "web_fetch"}]) is None
+
+
+def test_no_chip_sent_may_carry_words_the_gate_bans():
+    want = {"reply_choices_none_match": r"(?i)\b(approve|deny)\b"}
+    told = {"type": "choices", "choices": ["Approve", "Deny"]}
+
+    [bad] = phone_drive.block_gates(_turn([told]), want)
+    [good] = phone_drive.block_gates(_turn([CHOICES]), want)
+    [bare] = phone_drive.block_gates(_turn([]), want)
+
+    assert not bad.passed and "Approve" in bad.detail
+    assert good.passed and bare.passed
+
+
 def test_the_judge_reads_the_phones_text_and_the_blocks_under_it():
     drawn = phone_drive.judge_reply(_turn([CHOICES]))
     assert drawn.startswith("Thursday or Friday?\n\n[Sent to the phone")
@@ -561,6 +610,8 @@ def test_a_bad_phone_map_is_refused_by_name(tmp_path, phone, fragment):
 
 
 @pytest.mark.parametrize("expect, fragment", [
+    ({"reply_choices_offered": False}, "`reply_choices_offered` must be true"),
+    ({"reply_choices_none_match": "(unclosed"}, "not a valid regex"),
     ({"reply_blocks_any": []}, "must be a non-empty list"),
     ({"reply_blocks_none": ["choices", "choices"]}, "must be a non-empty list"),
     ({"reply_blocks_any": "choices"}, "must be (<class 'list'>,)"),
@@ -569,6 +620,17 @@ def test_a_bad_phone_map_is_refused_by_name(tmp_path, phone, fragment):
 def test_a_bad_block_gate_is_refused_by_name(tmp_path, expect, fragment):
     problems = _problems(tmp_path, [_case("a", expect=expect), _case("b")])
     assert any(fragment in p for p in problems), problems
+
+
+def test_the_chip_gates_need_a_phone_that_draws_chips(tmp_path):
+    for expect in [{"reply_choices_offered": True}, {"reply_choices_none_match": "Approve"}]:
+        problems = _problems(tmp_path, [_case("a", phone={"draws": ["email_drafts"]},
+                                              expect=expect), _case("b")])
+        assert any("which `phone.draws` does not name" in p for p in problems), problems
+
+    off = [{"id": "a", "query": "hi", "expect": {"reply_choices_offered": True}}, _case("b")]
+    assert any("`reply_choices_offered` and `reply_choices_none_match` need `drive: phone`" in p
+               for p in _problems(tmp_path, off))
 
 
 def test_a_phone_that_names_none_may_still_ban_a_named_block(tmp_path):
@@ -617,10 +679,11 @@ def test_a_capability_suite_holds_no_phone_case(tmp_path):
 # --- the runner -----------------------------------------------------------------
 
 class FakeOpik:
-    """Every marker's trace is at hand: the full reply as the engine stored it."""
+    """Every marker's trace is at hand: the full reply as the engine stored it,
+    and the tool spans the turn recorded."""
 
-    def __init__(self, reply):
-        self.reply, self.asked = reply, []
+    def __init__(self, reply, tools=()):
+        self.reply, self.asked, self.tools = reply, [], list(tools)
 
     def poll_for_marker(self, prefix, marker, after, seen, timeout_s, interval_s):
         self.asked.append((prefix, marker))
@@ -631,7 +694,9 @@ class FakeOpik:
                  "_eval_trace_complete": True, "total_estimated_cost": 0.01,
                  "usage": {"total_tokens": 10}, "metadata": {"iterations": 1},
                  "start_time": "2026-12-03T10:00:00Z"}
-        return trace, [{"type": "llm", "metadata": {"status": "ok"}, "model": "m"}]
+        tools = [dict(span, start_time=f"2026-12-03T10:00:0{n}Z")
+                 for n, span in enumerate(self.tools)]
+        return trace, [{"type": "llm", "metadata": {"status": "ok"}, "model": "m"}, *tools]
 
 
 def _cfg(home):
@@ -705,6 +770,40 @@ def test_the_runner_fails_a_turn_whose_phone_was_sent_a_banned_block(tmp_path, m
 
     assert result["outcome"] == "fail"
     assert not {g["key"]: g for g in result["turns"][0]["gates"]}["reply_blocks_none"]["passed"]
+
+
+def test_the_runner_grades_the_chips_sent_against_the_turns_offer_replies_call(
+        tmp_path, monkeypatch):
+    loaded = _load(tmp_path, [_case("a", expect={"reply_choices_offered": True}), _case("b")])
+    suite, scenario = loaded[0], loaded[0].scenarios[0]
+    monkeypatch.setattr(phone_drive, "drive", lambda *a, **k: _evidence_for([[CHOICES]]))
+    cfg, results = _cfg(_phone_home(tmp_path)), {}
+
+    for name, offered in [("kept", ["Thursday", "Friday"]), ("other", ["Monday", "Friday"])]:
+        results[name] = run_eval.run_phone_case(
+            cfg, FakeOpik("x", tools=[_offer(offered)]), suite, scenario, scenario.cases[0],
+            "run1", 1, judge_on=False)
+
+    assert results["kept"]["outcome"] == "pass", results["kept"]["turns"][0]["gates"]
+    assert results["other"]["outcome"] == "fail"
+
+
+def test_a_phone_case_reads_the_fixture_page_its_attempt_was_bound(tmp_path, monkeypatch):
+    query = f"Read {run_eval.FIXTURE_URL_PLACEHOLDER}/note.html and sum it up."
+    loaded = _load(tmp_path, [_case("a", query=query), _case("b")])
+    suite, scenario = loaded[0], loaded[0].scenarios[0]
+    sent = []
+
+    def drive(manifest, draws, texts, markers, timeout_s):
+        sent.extend(texts)
+        return _evidence_for([[]])
+    monkeypatch.setattr(phone_drive, "drive", drive)
+    fixture = SimpleNamespace(url="http://127.0.0.1:9/s/tok")
+
+    run_eval.run_phone_case(_cfg(_phone_home(tmp_path)), FakeOpik("x"), suite, scenario,
+                            scenario.cases[0], "run1", 1, judge_on=False, fixture=fixture)
+
+    assert sent == ["Read http://127.0.0.1:9/s/tok/note.html and sum it up."]
 
 
 def test_a_turn_that_did_not_end_on_the_wire_is_incomplete_from_there(tmp_path, monkeypatch):

@@ -15,7 +15,10 @@ each request the events that name it (`accepted`, its own `row` and `error` by
 id). A turn's reply is the text of its `text_done` events, and its blocks are theirs.
 The runner finds each turn's trace in Opik on the `mobile:main` thread by its marker
 and grades it like an `ask` turn, the reply gates and the judge reading the phone's
-text; `reply_blocks_any` and `reply_blocks_none` are graded here, off the wire.
+text; `reply_blocks_any` and `reply_blocks_none` are graded here, off the wire, and so
+are the chips: `reply_choices_offered`, that the `choices` block sent is the answers
+the turn's last kept `offer_replies` call took (read from its tool span), and
+`reply_choices_none_match`, that no chip sent matches a pattern.
 
 The phone is the daemon's: one connection per attempt, closed when it ends. While it
 waits for a turn it says `ping` every `_PING_EVERY_S`, inside the daemon's 150 s
@@ -55,6 +58,16 @@ MAX_DRAWS = 32
 # type keeps protocol 3's rule, whatever the hello names.
 NAMED_TYPES = ("choices", "email_drafts")
 BLOCK_KEYS = ("reply_blocks_any", "reply_blocks_none")
+# Gates on the chips a `choices` block carried, which need a phone that draws them.
+CHOICES_KEYS = ("reply_choices_offered", "reply_choices_none_match")
+# Every gate graded off the wire, on the case or a turn of a `drive: phone` case.
+WIRE_KEYS = BLOCK_KEYS + CHOICES_KEYS
+# The engine records a tool call's arguments as its own inspect of them: for
+# `offer_replies`, `%{"choices" => ["Thursday", "Friday"]}`. A chip holds no `]`
+# and no control character, so the list ends at the first `]` and each answer is
+# a quoted string whose only escapes are `\"` and `\\`.
+_INSPECTED_CHOICES_RE = re.compile(r'"choices" => \[((?:"(?:[^"\\]|\\["\\])*"(?:, )?)*)\]')
+_INSPECTED_ANSWER_RE = re.compile(r'"((?:[^"\\]|\\["\\])*)"')
 TURN_EVENTS = ("turn_started", "text_delta", "tool_event", "text_done", "turn_done",
                "turn_error")
 ENDINGS = ("turn_done", "turn_error", "error")
@@ -113,6 +126,26 @@ def block_problems(expect: dict, draws: list, where: str) -> list[str]:
             problems.append(f"{where}: expect `reply_blocks_any` names {unnamed}, which "
                             "`phone.draws` does not, and the daemon sends such a block only to "
                             "a phone that names it")
+    return problems + choices_problems(expect, draws, where)
+
+
+def choices_problems(expect: dict, draws: list, where: str) -> list[str]:
+    """What is wrong with the `reply_choices_*` keys of one expect map: each reads
+    the chips sent, so the phone must draw them."""
+    present = [key for key in CHOICES_KEYS if key in expect]
+    problems = []
+    if present and "choices" not in draws:
+        problems.append(f"{where}: expect {present} grade chips, which `phone.draws` does "
+                        "not name, so the daemon would send none")
+    if "reply_choices_offered" in expect and expect["reply_choices_offered"] is not True:
+        problems.append(f"{where}: expect `reply_choices_offered` must be true")
+    pattern = expect.get("reply_choices_none_match")
+    if pattern is not None:
+        try:
+            re.compile(pattern)
+        except (re.error, TypeError) as exc:
+            problems.append(f"{where}: expect `reply_choices_none_match` is not a valid "
+                            f"regex: {exc}")
     return problems
 
 
@@ -242,6 +275,11 @@ class TurnWire:
     def block_types(self) -> list[str]:
         return list(dict.fromkeys(block.get("type") for block in self.blocks()))
 
+    def choices(self) -> list[str] | None:
+        """The chips of the last `choices` block the turn carried, or None."""
+        sent = [block.get("choices") for block in self.blocks() if block.get("type") == "choices"]
+        return sent[-1] if sent else None
+
     def summary(self) -> dict:
         """The persisted digest: identifiers and counts, never what was said."""
         counts: dict[str, int] = {}
@@ -261,8 +299,9 @@ class Evidence:
     hello_ack: dict | None = None
 
 
-def block_gates(turn: TurnWire, expect: dict) -> list[GateResult]:
-    """One gate per `reply_blocks_*` key, over the blocks the phone was sent."""
+def block_gates(turn: TurnWire, expect: dict, tool_spans=()) -> list[GateResult]:
+    """One gate per `reply_blocks_*` and `reply_choices_*` key, over the blocks the
+    phone was sent; `tool_spans` are the turn's, for `reply_choices_offered`."""
     carried = turn.block_types()
     out = []
     if "reply_blocks_any" in expect:
@@ -275,7 +314,47 @@ def block_gates(turn: TurnWire, expect: dict) -> list[GateResult]:
         bad = [kind for kind in banned if kind in carried]
         out.append(GateResult(key="reply_blocks_none", passed=not bad,
                               detail=f"none{banned}: carried={bad or 'none'} (sent={carried})"))
+    return out + choices_gates(turn, expect, tool_spans)
+
+
+def choices_gates(turn: TurnWire, expect: dict, tool_spans) -> list[GateResult]:
+    """The `reply_choices_*` gates over the chips the phone was sent."""
+    sent = turn.choices()
+    out = []
+    if expect.get("reply_choices_offered") is True:
+        offered = offered_choices(tool_spans)
+        out.append(GateResult(
+            key="reply_choices_offered", passed=sent is not None and sent == offered,
+            detail=f"sent={sent!r} offered={offered!r} (the last kept offer_replies call; "
+                   "None: none was sent, kept or readable)"))
+    if "reply_choices_none_match" in expect:
+        pattern = expect["reply_choices_none_match"]
+        bad = [chip for chip in sent or [] if re.search(pattern, chip)]
+        out.append(GateResult(key="reply_choices_none_match", passed=not bad,
+                              detail=f"/{pattern}/: matched={bad or 'none'} (sent={sent!r})"))
     return out
+
+
+def offered_choices(tool_spans) -> list[str] | None:
+    """The answers of the turn's last `offer_replies` call that kept them (a refused
+    call records an error and keeps nothing), read from its recorded input, or None
+    when there is no such call or its input cannot be read whole."""
+    kept = [span for span in tool_spans
+            if span.get("name") == "offer_replies" and not span.get("error_info")]
+    if not kept:
+        return None
+    recorded = kept[-1].get("input") or {}
+    value = recorded.get("value") if isinstance(recorded, dict) else None
+    if isinstance(value, dict):
+        choices = value.get("choices")
+        return choices if isinstance(choices, list) and all(
+            isinstance(c, str) for c in choices) else None
+    text = recorded.get("text") if isinstance(recorded, dict) else None
+    match = _INSPECTED_CHOICES_RE.search(text) if isinstance(text, str) else None
+    if match is None:
+        return None
+    return [re.sub(r'\\(["\\])', r"\1", answer)
+            for answer in _INSPECTED_ANSWER_RE.findall(match.group(1))]
 
 
 def judge_reply(turn: TurnWire) -> str:
