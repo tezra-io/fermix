@@ -147,7 +147,8 @@ connects one (`fermix plugins auth gmail` with the home's `FERMIX_HOME`), and
 `run_eval.py` reads it from the running daemon: it registers Gmail's tools only while
 Gmail is ready, so a `gmail_*` tool among those `fermix capabilities --json --kind all`
 lists is Gmail ready, and none, or a daemon that does not answer, holds the case out
-as **NOT EVALUATED** with that reason. `email_drafts`' drawn cases require it.
+as **NOT EVALUATED** with that reason. Every `email_drafts` case requires it, the
+undrawn ones too, since with no mailbox ready the tool is absent for want of one.
 
 A **case** may declare `requires:` too, from the same values, when its suite runs
 without that seed (`coding_harness.yaml`'s `claude_code_signed_out_run`): the
