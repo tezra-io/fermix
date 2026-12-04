@@ -860,7 +860,9 @@ defmodule FermixCore.ReplyBlocks do
   Seal the drafts the conversation's turn made: take its drafts no turn
   sealed, in the order they were put, and keep them as one sealed set, the
   one its reply's `email_drafts` block is built from (`build/2`), in place of
-  any set sealed before. Returns that list, `[]` when there is none, for the
+  any set sealed before; a turn that made none drops that earlier set, which
+  a reply whose delivery failed left, so it never outlives the next turn.
+  Returns that list, `[]` when there is none, for the
   turn to write their words from (`stored_text/2`): one call, so a draft put
   after it joins neither the words nor the block (moduledoc).
   """
@@ -1219,8 +1221,13 @@ defmodule FermixCore.ReplyBlocks do
     {loose, others} =
       conversations |> Map.get(key, []) |> Enum.split_with(&record_of?(&1, :email_draft))
 
+    # A set sealed before is an earlier turn's, which its reply never took:
+    # replaced, by this turn's drafts or by none.
+    unsealed = Enum.reject(others, &record_of?(&1, :email_drafts))
     drafts = Enum.map(loose, fn {_put_at, {:email_draft, draft}} -> draft end)
-    kept = if drafts == [], do: others, else: bounded(others ++ [{now, {:email_drafts, drafts}}])
+
+    kept =
+      if drafts == [], do: unsealed, else: bounded(unsealed ++ [{now, {:email_drafts, drafts}}])
 
     {:reply, drafts, %{state | conversations: Map.put(conversations, key, kept)}}
   end

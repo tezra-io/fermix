@@ -1087,6 +1087,34 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.take(server, @chat) == [record(1)]
     end
 
+    # A sealed set the reply never took (its delivery failed) is the earlier
+    # turn's: the next stamped turn's seal replaces it, with its own drafts or
+    # with none, so it never rides a later reply or makes its build mismatch.
+    test "a seal replaces the set an earlier turn sealed, with drafts or with none" do
+      {server, _clock} = holder()
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      [stale] = ReplyBlocks.seal_drafts(server, @chat)
+      :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
+
+      assert ReplyBlocks.seal_drafts(server, @chat) == []
+      assert ReplyBlocks.take(server, @chat) == [record(1)]
+
+      :ok = ReplyBlocks.put_draft(server, @chat, stale)
+      [^stale] = ReplyBlocks.seal_drafts(server, @chat)
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+      assert ReplyBlocks.seal_drafts(server, @chat) == [bare_draft(2)]
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          records = ReplyBlocks.take(server, @chat)
+          assert records == [{:email_drafts, [bare_draft(2)]}]
+          text = ReplyBlocks.stored_text("Send it?", [bare_draft(2)])
+          assert [%{"type" => "email_drafts"}] = ReplyBlocks.build(text, records)
+        end)
+
+      assert log == ""
+    end
+
     test "the stored text is the sentence, then each draft's words, or the words alone" do
       drafts = [bare_draft(1), bare_draft(2)]
       words = bare_draft(1)["text"] <> "\n\n" <> bare_draft(2)["text"]
