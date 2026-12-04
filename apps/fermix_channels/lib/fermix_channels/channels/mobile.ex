@@ -482,7 +482,9 @@ defmodule FermixChannels.Channels.Mobile do
   # A reply of a turn takes the records its tools put for the shared
   # conversation, once, and is written with the blocks its text makes of them
   # (M85 E4), as a Mac turn's reply is (`Companion.Turns`); a delivery no turn
-  # streamed brings its own `:blocks`, if any.
+  # streamed brings its own `:blocks`, if any. A take leaves the drafts no
+  # turn sealed yet, so a command answered while a turn runs never takes the
+  # turn's (`ReplyBlocks.take/2`).
   defp with_turn_blocks(profile_id, text, opts) do
     if Keyword.has_key?(opts, :turn_id) and not Keyword.has_key?(opts, :blocks),
       do: Keyword.put(opts, :blocks, turn_blocks(profile_id, text)),

@@ -1020,14 +1020,37 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.put_draft(server, @chat, bare_draft(4)) == {:error, :full}
       :ok = ReplyBlocks.put_draft(server, @other, bare_draft(5))
 
-      assert ReplyBlocks.take(server, @chat) == [
-               {:email_draft, bare_draft(1)},
-               record(1),
-               {:email_draft, bare_draft(2)},
-               {:email_draft, bare_draft(3)}
-             ]
+      drafts = Enum.map(1..3, &bare_draft/1)
+      assert ReplyBlocks.seal_drafts(server, @chat) == drafts
+      assert ReplyBlocks.take(server, @chat) == [record(1), {:email_drafts, drafts}]
+      assert ReplyBlocks.seal_drafts(server, @other) == [bare_draft(5)]
+    end
 
-      assert ReplyBlocks.take(server, @other) == [{:email_draft, bare_draft(5)}]
+    # A reply written while the turn runs, a command's answer, takes what it
+    # takes, never the turn's loose drafts: they are its seal's alone. What a
+    # turn left unsealed (it failed, or was stopped) the next turn's start
+    # drops with the rest, so no later seal shows it.
+    test "a take leaves the loose drafts to the seal, and a drop forgets them with the rest" do
+      {server, _clock} = holder()
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
+
+      assert ReplyBlocks.take(server, @chat) == [record(1)]
+      assert ReplyBlocks.take(server, @chat) == []
+      assert ReplyBlocks.seal_drafts(server, @chat) == [bare_draft(1)]
+
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+      :ok = ReplyBlocks.put_places(server, @chat, [record(2)])
+      :ok = ReplyBlocks.put_draft(server, @other, bare_draft(3))
+
+      assert ReplyBlocks.drop(server, @chat) == :ok
+      assert ReplyBlocks.seal_drafts(server, @chat) == []
+      assert ReplyBlocks.take(server, @chat) == []
+
+      assert {:ok, %{name: "Cafe 2"}} =
+               ReplyBlocks.place_by_url(server, @chat, "https://cafe2.example/")
+
+      assert ReplyBlocks.seal_drafts(server, @other) == [bare_draft(3)]
     end
 
     test "the holder refuses a draft the block's rule refuses, and keeps nothing" do

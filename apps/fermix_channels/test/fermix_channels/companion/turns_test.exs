@@ -537,6 +537,31 @@ defmodule FermixChannels.Companion.TurnsTest do
       assert_receive {:mobile_event, "main", %{"t" => "row", "server_seq" => ^seq}}
     end
 
+    # A command's answer is written while a phone turn of the shared chat may
+    # still run: whatever it takes, that turn's loose drafts stay for its seal.
+    test "a slash command answered on the Mac leaves a running turn's drafts to its seal", ctx do
+      chat = Companion.chat_conversation_key()
+
+      draft = %{
+        "draft_id" => "dr_0a1b2c3d4e",
+        "from" => %{"plugin" => "gmail", "name" => "Gmail"},
+        "to" => ["anna@example.com"],
+        "subject" => "Lunch",
+        "body" => "Hi,\nLunch?",
+        "text" => "Email draft from Gmail, not sent\n\n- To: anna@example.com\n- Subject: Lunch"
+      }
+
+      :ok = ReplyBlocks.put_draft(ctx.reply_blocks, chat, draft)
+      id = unique()
+      msg = %{type: "msg", payload: msg_payload(id, "/help")}
+
+      assert :ok = Requests.request(msg, companion_transport(), request_opts(ctx))
+      drain(ctx)
+      assert {:ok, %{status: "completed", result_server_seq: seq}} = request(id)
+      assert_receive {:companion_event, %{"t" => "row", "server_seq" => ^seq}}
+      assert ReplyBlocks.seal_drafts(ctx.reply_blocks, chat) == [draft]
+    end
+
     test "a slash command typed as text and an empty message are completed on the phone", ctx do
       for {id, text} <- [{unique(), "/help"}, {unique(), ""}] do
         assert :ok =

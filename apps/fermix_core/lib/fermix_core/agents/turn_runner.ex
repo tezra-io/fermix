@@ -1006,15 +1006,15 @@ defmodule FermixCore.Agents.TurnRunner do
   # A reply draws only what its own turn's tools put (`FermixCore.ReplyBlocks`):
   # what an earlier turn in the conversation put and no reply took (a Live
   # call's hand-off in the chat, a turn that ended with no reply, failed or was
-  # stopped) is dropped as this turn begins, before any tool of it runs. The
+  # stopped) is dropped as this turn begins, before any tool of it runs, the
+  # drafts such a turn never sealed with it, which no reply takes. The
   # conversation's turns run one at a time, and a reply takes its turn's
   # records before that turn ends, so none a reply is owed is here. The place
   # index stays (`ReplyBlocks.place_by_url/3`). A holder that cannot answer is
   # the operator's to read: the turn runs, and a reply stands as its text.
   # `:reply_blocks` is a test's own holder.
   defp drop_earlier_records(state, conversation_key) do
-    _left = state |> Map.get(:reply_blocks, ReplyBlocks) |> ReplyBlocks.take(conversation_key)
-    :ok
+    state |> Map.get(:reply_blocks, ReplyBlocks) |> ReplyBlocks.drop(conversation_key)
   catch
     :exit, reason ->
       Logger.error(

@@ -83,9 +83,9 @@ defmodule FermixCore.Tools.EmailDraftTest do
     )
   end
 
-  defp kept_drafts(ctx) do
-    for {:email_draft, draft} <- ReplyBlocks.take(ctx.holder, @key), do: draft
-  end
+  # The drafts the holder keeps for the turn, as the turn's seal takes them:
+  # a reply's take leaves them.
+  defp kept_drafts(ctx), do: ReplyBlocks.seal_drafts(ctx.holder, @key)
 
   # What a phone's `text_done` carrying this draft is to the codec.
   defp codec(draft) do
@@ -173,7 +173,7 @@ defmodule FermixCore.Tools.EmailDraftTest do
         assert {:ok, %{success: false, error: error}} = EmailDraft.execute(args(), context)
         assert error =~ "only on a turn from a phone", label
         assert error =~ "Write the draft out in your reply", label
-        assert ReplyBlocks.take(ctx.holder, @key) == [], label
+        assert kept_drafts(ctx) == [], label
       end
     end
 
@@ -188,7 +188,7 @@ defmodule FermixCore.Tools.EmailDraftTest do
         assert error =~ "Nothing was kept."
       end
 
-      assert ReplyBlocks.take(ctx.holder, @key) == []
+      assert kept_drafts(ctx) == []
     end
   end
 
@@ -237,7 +237,7 @@ defmodule FermixCore.Tools.EmailDraftTest do
             refute result.error =~ "Lunch"
         end
 
-        ReplyBlocks.take(ctx.holder, @key)
+        kept_drafts(ctx)
       end
     end
 
@@ -314,7 +314,7 @@ defmodule FermixCore.Tools.EmailDraftTest do
         assert error =~ "inbox_id", inspect(inbox_id)
       end
 
-      assert ReplyBlocks.take(ctx.holder, @key) == []
+      assert kept_drafts(ctx) == []
     end
 
     test "each draft gets its own id, kept in call order, at most three a turn", ctx do

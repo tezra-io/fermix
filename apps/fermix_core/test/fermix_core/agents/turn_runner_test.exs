@@ -4968,6 +4968,33 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         assert msg |> ConversationKey.from() |> ReplyBlocks.take() == []
       end
     end
+
+    # A reply's take leaves a turn's loose drafts to its seal, so what a
+    # failed or stopped turn drafted and never sealed is still held when the
+    # next turn begins: that turn's start drops it, and its seal shows only
+    # its own.
+    test "a draft an earlier turn never sealed is dropped as the next turn begins" do
+      msg = drafts_msg(%{draws_email_drafts: true})
+      key = ConversationKey.from(msg)
+
+      stale = %{
+        "draft_id" => "dr_0a1b2c3d4e",
+        "from" => %{"plugin" => "gmail", "name" => "Gmail"},
+        "to" => ["anna@example.com"],
+        "subject" => "Lunch",
+        "body" => "Hi,\nLunch?",
+        "text" => "Email draft from Gmail, not sent\n\n- To: anna@example.com\n- Subject: Lunch"
+      }
+
+      :ok = ReplyBlocks.put_draft(key, stale)
+
+      assert {:ok, stored, _tokens} =
+               drafts_turn(msg, [mail("Dinner", "bob@example.com")], "Send it?")
+
+      assert [{:email_drafts, [dinner]}] = ReplyBlocks.take(key)
+      assert dinner["subject"] == "Dinner"
+      assert stored == "Send it?\n\n" <> dinner["text"]
+    end
   end
 
   # Each turn is the owner request its tools act for: every tool call in it

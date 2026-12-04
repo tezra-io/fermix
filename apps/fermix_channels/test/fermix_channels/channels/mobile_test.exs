@@ -634,6 +634,35 @@ defmodule FermixChannels.Channels.MobileTest do
       assert_received {:timeline_append, "main", %{content: "Sent."} = second}
       refute Map.has_key?(second, :blocks)
     end
+
+    # A command answered while the turn runs (an approval's "Approved.", a
+    # /status) is a reply under a turn id of its own: whatever it takes, it
+    # never takes the running turn's loose drafts, which are the turn's seal's
+    # alone.
+    test "a command answered while the turn runs leaves its drafts to the turn's seal", ctx do
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Lunch"), ctx.turn)
+
+      command = %{
+        mobile_message()
+        | id: "client-cmd",
+          content: "/confirm TOKEN",
+          metadata: %{
+            client_msg_id: "client-cmd",
+            turn_id: "turn-client-cmd",
+            mobile_request_type: "command"
+          }
+      }
+
+      assert :ok = Mobile.build_text_reply(command).("Approved.")
+      assert_received {:timeline_append, "main", %{content: "Approved."} = approved}
+      refute Map.has_key?(approved, :blocks)
+
+      {[draft], text} = turn_end(ctx, "Shall I send it?")
+      seal(text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [block]}}
+      assert block == %{"type" => "email_drafts", "drafts" => [draft]}
+    end
   end
 
   test "the phone paces its drafts for a socket, not a chat platform" do

@@ -12,8 +12,8 @@ defmodule FermixCore.ReplyBlocks do
   them for the reply it writes (`take/2`). A turn starts with none of them:
   what an earlier turn put and no reply took (a Live call's hand-off in the
   chat, a turn that ended with no reply, failed or was stopped) is dropped as
-  the next turn in the conversation begins (`FermixCore.Agents.TurnRunner`), so a
-  reply draws only its own turn's records.
+  the next turn in the conversation begins (`drop/2`, from
+  `FermixCore.Agents.TurnRunner`), so a reply draws only its own turn's records.
 
   It is bounded whichever channel ran the search, each kind on its own so
   that no kind evicts another: a record expires 30 minutes after it was put,
@@ -84,11 +84,15 @@ defmodule FermixCore.ReplyBlocks do
   for an address: the codec checks every `email_drafts` block by it, the tool
   refuses a call by it, and the holder keeps no draft it refuses. When a turn
   whose phone draws drafts ends, `seal_drafts/2` takes the drafts it made, in
-  one call, and keeps them as the one sealed set its reply is drawn with; the
-  turn runner writes their words after the reply's sentence from that same
-  list (`stored_text/2`), so the words a row is stored with and the block it
-  is sealed with come from one source, and a draft put after the seal joins
-  neither. `build/2` adds the `email_drafts` block from the newest sealed
+  one call, and keeps them as the one sealed set its reply is drawn with. Only
+  the seal takes a draft no turn sealed: a reply's take leaves it, so a reply
+  written while the turn runs (a command's answer, under a turn id of its own)
+  never takes the turn's drafts, and what a failed or stopped turn left
+  unsealed is dropped as the next turn begins (`drop/2`). The turn runner
+  writes the drafts' words after the reply's sentence from the list the seal
+  returns (`stored_text/2`), so the words a row is stored with and the block
+  it is sealed with come from one source, and a draft put after the seal
+  joins neither. `build/2` adds the `email_drafts` block from the newest sealed
   set, before the chips, and only under a text that ends with its words; it
   reads the links and judges the chips' blank rule by the reply's sentence,
   the text less those words. A job's delivery never carries drafts.
@@ -888,13 +892,26 @@ defmodule FermixCore.ReplyBlocks do
 
   @doc """
   The conversation's live records, oldest first and its events once each after
-  the rest, which the holder then forgets. A turn begins by taking what an
-  earlier turn left (moduledoc).
+  the rest, which the holder then forgets: every record but a draft no turn
+  sealed yet, which is the turn's seal's alone (`seal_drafts/2`), so a reply
+  written while the turn runs, a command's answer, never takes it from the
+  turn (moduledoc).
   """
   @spec take(GenServer.server(), conversation_key()) :: [record()]
   def take(server \\ __MODULE__, conversation_key)
       when is_tuple(conversation_key) and tuple_size(conversation_key) == 3 do
     GenServer.call(server, {:take, conversation_key})
+  end
+
+  @doc """
+  Forget every record of the conversation, its unsealed drafts too: what a
+  turn begins by dropping of the earlier turns' (moduledoc). The place index
+  stays, as a take leaves it.
+  """
+  @spec drop(GenServer.server(), conversation_key()) :: :ok
+  def drop(server \\ __MODULE__, conversation_key)
+      when is_tuple(conversation_key) and tuple_size(conversation_key) == 3 do
+    GenServer.call(server, {:drop, conversation_key})
   end
 
   @doc """
@@ -1234,10 +1251,19 @@ defmodule FermixCore.ReplyBlocks do
 
   def handle_call({:take, key}, _from, state) do
     now = state.clock.()
-    {records, conversations} = Map.pop(sweep(state.conversations, now), key, [])
+    conversations = sweep(state.conversations, now)
 
-    {:reply, Enum.map(records, &elem(&1, 1)),
-     %{state | conversations: conversations, places: sweep(state.places, now)}}
+    {loose, taken} =
+      conversations |> Map.get(key, []) |> Enum.split_with(&record_of?(&1, :email_draft))
+
+    state = %{state | conversations: Map.put(conversations, key, loose)}
+    {:reply, Enum.map(taken, &elem(&1, 1)), %{state | places: sweep(state.places, now)}}
+  end
+
+  def handle_call({:drop, key}, _from, state) do
+    now = state.clock.()
+    conversations = Map.delete(sweep(state.conversations, now), key)
+    {:reply, :ok, %{state | conversations: conversations, places: sweep(state.places, now)}}
   end
 
   def handle_call({:place_by_url, key, url}, _from, state) do
