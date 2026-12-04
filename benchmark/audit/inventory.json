@@ -161,6 +161,10 @@
       "name": "react",
       "family": "F19"
     },
+    "OfferReplies": {
+      "name": "offer_replies",
+      "family": "F19"
+    },
     "SendToChannel": {
       "name": "send_to_channel",
       "family": "F19"

@@ -65,6 +65,7 @@ defmodule FermixCore.Agents.TurnRunner do
   alias FermixCore.Telemetry
   alias FermixCore.Temporal.Access, as: TemporalAccess
   alias FermixCore.Tools.HarnessSupport
+  alias FermixCore.Tools.OfferReplies
   alias FermixCore.Trips.Note, as: TripNote
 
   @auto_compaction_failure_backoff_ms 60_000
@@ -710,6 +711,10 @@ defmodule FermixCore.Agents.TurnRunner do
       # Plain data, never the channel module — the `react` tool reads it to gate
       # its own advertisement and build the emoji enum (EMOJI_REACTION_ACKS §5.4).
       reaction_spec: Map.get(msg, :reaction_spec),
+      # The phone that carried the turn draws chips (`draws_choices`, stamped
+      # by the mobile channel from its hello, never read from a payload):
+      # `offer_replies` reads it to gate its own advertisement.
+      draws_choices: draws_choices?(msg),
       # This-turn inbound channel pictures (M14), so `generate_image` edit can
       # reference `inbound:last`. Transient like `:parts`, never persisted.
       inbound_images: Enum.filter(parts, &match?(%{type: :image}, &1)),
@@ -755,6 +760,7 @@ defmodule FermixCore.Agents.TurnRunner do
 
     messages = append_system_note(messages, trips.rules)
     messages = append_system_note(messages, events_note(context, msg))
+    messages = append_system_note(messages, choices_note(context))
     messages = inject_current_date(messages)
     messages = append_system_note(messages, ChecklistNote.index(context))
     messages = append_system_note(messages, trips.index)
@@ -1036,6 +1042,19 @@ defmodule FermixCore.Agents.TurnRunner do
   end
 
   defp events_note(_context, _msg), do: nil
+
+  # The phone that carried the turn draws chips (`draws_choices`, stamped by
+  # the mobile channel under an atom key, never read from a payload).
+  defp draws_choices?(%{metadata: %{draws_choices: true}}), do: true
+  defp draws_choices?(_msg), do: false
+
+  # A turn offered `offer_replies` is told its phone draws the answers it
+  # offers: one predicate, the tool's own, so the line rides exactly the
+  # turns the tool does. Byte-stable for the phone's session, so it sits
+  # before the date as the events line does.
+  defp choices_note(context) do
+    if OfferReplies.advertise?(context), do: ChannelPresentation.choices_line()
+  end
 
   # Kept in the leading system run (the Anthropic adapter requires system
   # messages to lead) so the date sits with the rest of the system prompt.

@@ -196,6 +196,19 @@ defmodule FermixCore.Prompt.ChannelPresentation do
       when (is_binary(channel) or is_nil(channel)) and is_boolean(draws?),
       do: nil
 
+  @doc """
+  The line about the answers a reply offers, for a turn that is offered
+  `offer_replies` (`FermixCore.Tools.OfferReplies.advertise?/1`, which the
+  turn runner asks: a phone whose hello named `choices`). The tool's own
+  description says when to offer them and how to write the reply; this line
+  says only that this phone draws them, and that most replies offer none.
+  """
+  @spec choices_line() :: String.t()
+  def choices_line do
+    "On this phone, answers you offer with `offer_replies` are drawn under your reply for " <>
+      "the owner to tap; most replies offer none."
+  end
+
   defp group_line(chat_type) when chat_type in @group_chat_types do
     "- This is a shared chat: answer the person who asked, briefly addressing them, without lecturing the room."
   end

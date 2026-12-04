@@ -738,6 +738,100 @@ defmodule FermixCore.ReplyBlocksTest do
     end
   end
 
+  # The answers `offer_replies` offered, the turn's newest set, drawn as a
+  # phone's chips under a reply that has words.
+  describe "the choices block" do
+    @mobile_schema_path Application.app_dir(:fermix_core, "priv/mobile/protocol.schema.json")
+
+    test "the holder keeps only the newest set, apart from every other kind" do
+      {server, _clock} = holder()
+
+      :ok = ReplyBlocks.put_choices(server, @chat, ["Yes", "No"])
+      :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
+      :ok = ReplyBlocks.put_choices(server, @chat, ["Thursday", "Friday", "Not now"])
+      :ok = ReplyBlocks.put_choices(server, @other, ["Tea", "Coffee"])
+
+      assert ReplyBlocks.take(server, @chat) == [
+               record(1),
+               {:choices, ["Thursday", "Friday", "Not now"]}
+             ]
+
+      assert ReplyBlocks.take(server, @other) == [{:choices, ["Tea", "Coffee"]}]
+    end
+
+    test "a set expires with the window like every record" do
+      {server, clock} = holder()
+      :ok = ReplyBlocks.put_choices(server, @chat, ["Yes", "No"])
+      advance_to(clock, ReplyBlocks.ttl_ms())
+
+      assert ReplyBlocks.take(server, @chat) == []
+    end
+
+    test "the holder refuses a set the block's rules refuse, and keeps nothing" do
+      {server, _clock} = holder()
+
+      for choices <- [["Yes"], ["Yes", "/new"], ["Yes", "YES"], ["Yes", 7]] do
+        assert_raise ArgumentError, fn -> ReplyBlocks.put_choices(server, @chat, choices) end
+      end
+
+      assert ReplyBlocks.take(server, @chat) == []
+    end
+
+    test "build adds it last, from the newest set, after every other block" do
+      list = {:checklist, %{list_id: "ck_3m9q2x7d1a", title: "Fermix", rows: []}}
+      trip = {:trip, %{trip_id: "tr_1q8m2x7v1d", title: "Trip 1", rows: []}}
+
+      records = [
+        {:choices, ["Yes", "No"]},
+        trip,
+        list,
+        record(1),
+        {:choices, ["Thursday", "Friday"]}
+      ]
+
+      assert [
+               %{"type" => "places"},
+               %{"type" => "checklists"},
+               %{"type" => "trips"},
+               %{"type" => "choices", "choices" => ["Thursday", "Friday"]} = block
+             ] = ReplyBlocks.build("https://cafe1.example/ Thursday or Friday?", records)
+
+      assert block |> Map.keys() |> Enum.sort() == ["choices", "type"]
+
+      assert ReplyBlocks.build("Thursday or Friday?", [{:choices, ["Thursday", "Friday"]}]) ==
+               [block]
+    end
+
+    test "a reply with no words carries no chips" do
+      records = [{:choices, ["Yes", "No"]}]
+
+      for text <- ["", " ", "\n\n", "\t \u00A0\u2003"] do
+        assert ReplyBlocks.build(text, records) == [], inspect(text)
+      end
+    end
+
+    test "a job's delivery never carries them" do
+      list = {:checklist, %{list_id: "ck_3m9q2x7d1a", title: "Fermix", rows: []}}
+
+      assert [%{"type" => "checklists"}] =
+               ReplyBlocks.delivered([{:choices, ["Yes", "No"]}, list])
+
+      assert ReplyBlocks.delivered([{:choices, ["Yes", "No"]}]) == []
+    end
+
+    test "a built block is what both exported schemas describe, with no null in it" do
+      chips = ["Book Thursday", "Friday instead", "Not now"]
+      [block] = ReplyBlocks.build("Which one?", [{:choices, chips}])
+
+      for path <- [@schema_path, @mobile_schema_path] do
+        schema = path |> File.read!() |> Jason.decode!()
+        assert WireSchema.errors(block, WireSchema.ref("replyBlock"), schema) == [], path
+      end
+
+      refute Jason.encode!(block) =~ "null"
+    end
+  end
+
   # One answer to which block types a session draws and which it is sent: a
   # snapshot type from the version that brought it, a kept kind once pulled.
   describe "which blocks a session draws and is sent" do

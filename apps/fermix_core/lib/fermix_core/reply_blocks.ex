@@ -65,7 +65,16 @@ defmodule FermixCore.ReplyBlocks do
   answers a reply's question offers, and `email_drafts`, the email drafts a
   turn made, each with the engine's words for it. This module decides which
   sessions are sent them and cuts a row's text for its drafts; `build/2`
-  makes neither.
+  makes no drafts.
+
+  The chips are the answers `offer_replies` offered (`put_choices/3`), kept
+  only as the newest set a conversation put, since a later call in the turn
+  replaces the earlier one. `build/2` adds the `choices` block from them after
+  every other block, and never under a reply whose text is empty or blank; a
+  job's delivery never carries it. `check_choices/1` is the one rule a chip
+  set is held to: the codec checks every `choices` block by it
+  (`FermixCore.Companion.Protocol`), the tool refuses a call by it, and the
+  holder keeps no set it refuses, so the three can never disagree.
 
   ## Which blocks a session is sent, and which it draws
 
@@ -138,7 +147,15 @@ defmodule FermixCore.ReplyBlocks do
   @max_checklists 8
   @max_events 8
   @max_trips 4
+  # A reply's chips: plain words a tap sends as they are. A chip is refused
+  # for a control, format or separator character (U+0020 aside, never at
+  # either end) or a mark Markdown reads, for a link, and as a command.
+  @min_choices 2
   @max_choices 3
+  @max_choice_chars 32
+  @max_choice_bytes 128
+  @choice_refused ~r/(?! )[\p{Cc}\p{Cf}\p{Z}*_`~\[\]<>|#]/u
+  @choice_links ["://", "www."]
   @max_drafts 3
   # A row's sentence and its drafts' words are joined by a blank line.
   @drafts_separator "\n\n"
@@ -184,10 +201,25 @@ defmodule FermixCore.ReplyBlocks do
 
   @typedoc """
   What the holder keeps: a place a search returned, a list or a trip a tool
-  touched, an event.
+  touched, an event, the answers `offer_replies` offered.
   """
   @type record ::
-          map() | {:checklist, checklist_touch()} | {:trip, trip_touch()} | {:event, event_card()}
+          map()
+          | {:checklist, checklist_touch()}
+          | {:trip, trip_touch()}
+          | {:event, event_card()}
+          | {:choices, [String.t()]}
+
+  @typedoc """
+  The rule a chip set breaks (`check_choices/1`): not two or three answers,
+  an answer that is not UTF-8 text, an empty one, one past 32 characters or
+  128 bytes, one with a character a chip never holds, a space at either end,
+  a command, a link, or one equal to an earlier answer ignoring case.
+  """
+  @type choices_refusal ::
+          :count
+          | :not_text
+          | {:empty | :too_long | :character | :edge_space | :command | :link | :same, String.t()}
 
   @typedoc "A session's wire: the Mac's companion socket, or a phone's mobile session."
   @type wire :: :companion | :mobile
@@ -226,6 +258,67 @@ defmodule FermixCore.ReplyBlocks do
   @doc "The most answers one `choices` block offers (it offers at least two)."
   @spec max_choices() :: pos_integer()
   def max_choices, do: @max_choices
+
+  @doc "The most characters (code points) one chip of a `choices` block holds."
+  @spec max_choice_chars() :: pos_integer()
+  def max_choice_chars, do: @max_choice_chars
+
+  @doc """
+  Whether `choices` is a `choices` block's chips (`priv/mobile/PROTOCOL.md`):
+  `:ok`, or the first rule a chip breaks, in order (`t:choices_refusal/0`).
+  Two or three answers, each 1 to #{@max_choice_chars} characters and at most
+  #{@max_choice_bytes} bytes of UTF-8, U+0020 its only space and never at
+  either end, no control, format, line or paragraph separator character and
+  none of the marks Markdown reads, not starting with `/`, no `://` or `www.`
+  in any case, and no two equal ignoring case. The one rule: the codec, the
+  tool and the holder all ask it (moduledoc). Any term is answered.
+  """
+  @spec check_choices(term()) :: :ok | {:error, choices_refusal()}
+  def check_choices(choices)
+      when is_list(choices) and length(choices) in @min_choices..@max_choices do
+    with :ok <- first_refused_chip(choices), do: distinct_chips(choices)
+  end
+
+  def check_choices(_choices), do: {:error, :count}
+
+  defp first_refused_chip(choices), do: Enum.find_value(choices, :ok, &chip_refusal/1)
+
+  # The first rule one chip breaks, or nil.
+  defp chip_refusal(chip) when is_binary(chip) do
+    cond do
+      not String.valid?(chip) -> {:error, :not_text}
+      chip == "" -> {:error, {:empty, chip}}
+      chip_too_long?(chip) -> {:error, {:too_long, chip}}
+      Regex.match?(@choice_refused, chip) -> {:error, {:character, chip}}
+      edge_space?(chip) -> {:error, {:edge_space, chip}}
+      String.starts_with?(chip, "/") -> {:error, {:command, chip}}
+      String.contains?(String.downcase(chip), @choice_links) -> {:error, {:link, chip}}
+      true -> nil
+    end
+  end
+
+  defp chip_refusal(_chip), do: {:error, :not_text}
+
+  defp chip_too_long?(chip),
+    do: byte_size(chip) > @max_choice_bytes or length(String.codepoints(chip)) > @max_choice_chars
+
+  defp edge_space?(chip), do: String.starts_with?(chip, " ") or String.ends_with?(chip, " ")
+
+  # The first chip equal to an earlier one ignoring case, or `:ok`.
+  defp distinct_chips(choices) do
+    choices
+    |> Enum.reduce_while(MapSet.new(), fn chip, seen ->
+      folded = String.downcase(chip)
+
+      if MapSet.member?(seen, folded),
+        do: {:halt, {:error, {:same, chip}}},
+        else: {:cont, MapSet.put(seen, folded)}
+    end)
+    |> case do
+      {:error, _same} = refused -> refused
+      %MapSet{} -> :ok
+    end
+  end
 
   @doc "The most drafts one `email_drafts` block carries."
   @spec max_drafts() :: pos_integer()
@@ -428,6 +521,21 @@ defmodule FermixCore.ReplyBlocks do
        do: {:trip, %{trip_id: id, title: title, rows: rows}}
 
   @doc """
+  Keep `choices`, the answers `offer_replies` offered, under the conversation
+  it ran in, in place of any set kept before: a conversation keeps its newest
+  set alone. Raises `ArgumentError` on a set `check_choices/1` refuses, which
+  the tool refuses first, so it is never kept.
+  """
+  @spec put_choices(GenServer.server(), conversation_key(), [String.t()]) :: :ok
+  def put_choices(server \\ __MODULE__, conversation_key, choices)
+      when is_tuple(conversation_key) and tuple_size(conversation_key) == 3 and is_list(choices) do
+    case check_choices(choices) do
+      :ok -> GenServer.call(server, {:put, conversation_key, [{:choices, choices}]})
+      {:error, refusal} -> raise ArgumentError, "not a choices block's chips: #{inspect(refusal)}"
+    end
+  end
+
+  @doc """
   Keep `cards`, the events an event tool returned (`FermixCore.Temporal.Card`),
   under the conversation it ran in, after the records already kept.
   """
@@ -468,8 +576,10 @@ defmodule FermixCore.ReplyBlocks do
   places the text links, when it links any, then a `checklists` block with the
   lists the turn touched, when it touched any, then an `events` block with the
   events its event tools returned, when they returned any, then a `trips`
-  block with the trips the turn touched, when it touched any. When two records
-  name the same link, the later one (the newer search) is the one drawn.
+  block with the trips the turn touched, when it touched any, then a `choices`
+  block with the newest answers `offer_replies` offered, when it offered any
+  and the text is not empty or blank. When two records name the same link,
+  the later one (the newer search) is the one drawn.
   """
   @spec build(String.t(), [record()]) :: [block()]
   def build(text, records) when is_binary(text) and is_list(records) do
@@ -485,13 +595,30 @@ defmodule FermixCore.ReplyBlocks do
     |> Kernel.++(checklists(records))
     |> Kernel.++(events(records))
     |> Kernel.++(trips(records))
+    |> Kernel.++(choices(text, records))
+  end
+
+  # The newest set offered, under a reply with words: a reply that reads as
+  # nothing offers nothing to answer.
+  defp choices(text, records) do
+    newest =
+      records
+      |> Enum.filter(&match?({:choices, _chips}, &1))
+      |> List.last()
+
+    case {String.trim(text), newest} do
+      {"", _newest} -> []
+      {_words, nil} -> []
+      {_words, {:choices, chips}} -> [%{"type" => "choices", "choices" => chips}]
+    end
   end
 
   @doc """
   The blocks a job's delivery keeps of its run's `records`: the lists, the
   events and the trips, which need no link in the text, so a morning brief
   that read `event_list` draws its agenda. Places stay out: a delivery is not
-  a reply whose links name them.
+  a reply whose links name them. Chips stay out too: a job's run has no phone
+  of its own and is never offered `offer_replies`.
   """
   @spec delivered([record()]) :: [block()]
   def delivered(records) when is_list(records),
@@ -725,8 +852,9 @@ defmodule FermixCore.ReplyBlocks do
   end
 
   # Each kind is bounded on its own: the places, the lists' touches and the
-  # trips', each newest kept and where it was put among the rest, then the
-  # events, once each and only as far as a block can draw them.
+  # trips', each newest kept and where it was put among the rest, the newest
+  # set of chips alone, then the events, once each and only as far as a block
+  # can draw them.
   defp bounded(records) do
     {events, others} = Enum.split_with(records, &event_record?/1)
 
@@ -734,6 +862,7 @@ defmodule FermixCore.ReplyBlocks do
     |> keep_newest(&place_record?/1, @max_records)
     |> keep_newest(&record_of?(&1, :checklist), @max_touches)
     |> keep_newest(&record_of?(&1, :trip), @max_touches)
+    |> keep_newest(&record_of?(&1, :choices), 1)
     |> Kernel.++(kept_events(events))
   end
 

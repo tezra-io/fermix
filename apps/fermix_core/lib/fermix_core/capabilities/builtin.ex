@@ -135,6 +135,10 @@ defmodule FermixCore.Capabilities.Builtin do
       owner_only?: true
     },
     "react" => %{policy_class: :read_only, hidden_from_agent?: false, owner_only?: false},
+    # Keeps the answers a reply offers for its own blocks, as `react` shapes
+    # how a reply is shown: nothing is read, written to disk or sent when it
+    # runs, and it returns no owner data.
+    "offer_replies" => %{policy_class: :read_only, hidden_from_agent?: false, owner_only?: false},
     # Writes to the owner's own inbox on another channel (M56 §4.7): a write, so
     # neither a guest nor a delegated worker gets it, and the owner's alone.
     "send_to_channel" => %{

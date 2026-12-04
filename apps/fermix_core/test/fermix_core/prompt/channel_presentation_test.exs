@@ -144,6 +144,21 @@ defmodule FermixCore.Prompt.ChannelPresentationTest do
     end
   end
 
+  # One line for a turn offered `offer_replies` (the turn runner asks the
+  # tool's own gate): its phone draws the answers the tool offers, and most
+  # replies offer none. No sample answer or reply.
+  describe "choices_line/0" do
+    test "says the phone draws the answers offer_replies offers, and that most offer none" do
+      line = ChannelPresentation.choices_line()
+
+      assert line =~ "`offer_replies`"
+      assert line =~ "under your reply"
+      assert line =~ "most replies offer none"
+      refute line =~ ~r/"[^"]+"/
+      refute line =~ "\n"
+    end
+  end
+
   # A call that is only said hears what changed in a list or a trip: the
   # OpenAI Realtime call, whose tool context names no channel and is known by
   # the voice-call fact, and a Live or Grok call's hand-off in a private call.

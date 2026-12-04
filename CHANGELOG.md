@@ -49,6 +49,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   protocol version, no capability, and the answer is the `/always` command
   that already existed. An app that does not read the field keeps Approve and
   Deny, and the card's words still say that `/always` can be typed.
+- **Quick answers under a question, on a phone app that draws them.** When
+  Fermix's reply ends by asking you to choose among two or three short
+  answers, a Fermix phone app that says it draws them shows those answers
+  under the reply, and a tap sends that answer as your own message, as if you
+  had typed it; anything that needs your yes still asks on its card. Most
+  replies offer none, and the reply still names every answer in its words.
+  Fermix decides when to offer them (`offer_replies`, offered only on a turn
+  from such a phone); each answer is plain words of at most 32 characters,
+  never a link or a command. The Mac app, a phone app that does not draw
+  them, Telegram and every other channel are sent the same words as before,
+  with no answers to tap.
 
 ### Changed
 

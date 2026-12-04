@@ -15,8 +15,10 @@ defmodule FermixChannels.Channels.MobileTest do
   alias FermixChannels.Mobile.SocketHandler
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixChannels.Test.PhonesServed
+  alias FermixCore.Companion.Protocol, as: ChatProtocol
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.ReplyBlocks
+  alias FermixCore.Tools.OfferReplies
   alias FermixCore.Tools.SendAttachment
 
   defmodule StoreStub do
@@ -431,6 +433,76 @@ defmodule FermixChannels.Channels.MobileTest do
 
       assert_receive {:mobile_event, "main", %{"t" => "text_done", "blocks" => [^block]}}
       assert ReplyBlocks.take(ctx.holder, ctx.key) == []
+    end
+  end
+
+  # A turn from a phone that draws chips: the answers `offer_replies` kept
+  # ride its reply's row and text_done as the `choices` block, once, and leave
+  # by the one filter every row leaves by: a phone that named `choices` is
+  # sent them, the Mac and a phone that named none the row without them.
+  describe "a phone turn's chips" do
+    setup do
+      previous = Application.fetch_env(:fermix_channels, :mobile_reply_blocks)
+      on_exit(fn -> restore_env(:mobile_reply_blocks, previous) end)
+      holder = start_supervised!({ReplyBlocks, name: nil}, id: :phone_turn_chips)
+      Application.put_env(:fermix_channels, :mobile_reply_blocks, holder)
+      key = Companion.conversation_key("main")
+
+      turn = %{
+        agent_name: "main",
+        conversation_key: key,
+        reply_blocks: holder,
+        channel: "mobile",
+        draws_choices: true,
+        source_trust: :operator,
+        computer_use_origin: :interactive
+      }
+
+      %{holder: holder, key: key, turn: turn}
+    end
+
+    test "the reply carries them on its row and text_done, sent only where drawn", ctx do
+      chips = ["Book Thursday", "Friday instead", "Not now"]
+      block = %{"type" => "choices", "choices" => chips}
+      assert {:ok, %{success: true}} = OfferReplies.execute(%{"choices" => chips}, ctx.turn)
+
+      text = "Shall I book Thursday, move it to Friday instead, or leave it for now?"
+      message = mobile_message()
+      {:ok, handle} = Mobile.open_draft(message, "Shall")
+      assert {:ok, nil} = Mobile.seal_draft(message, handle, text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [^block]}}
+      assert_receive {:mobile_event, "main", %{"t" => "text_done", "blocks" => [^block]} = done}
+      assert ReplyBlocks.take(ctx.holder, ctx.key) == []
+
+      assert :ok = ChatProtocol.validate_server_payload("text_done", Map.delete(done, "t"))
+      row = Output.row("main", Process.get({StoreStub, :last_row}))
+      assert row["blocks"] == [block]
+
+      for {type, payload} <- [{"text_done", done}, {"row", row}] do
+        drawn = ReplyBlocks.for_session(type, payload, :mobile, 3, ["choices"])
+        assert drawn["blocks"] == [block]
+        assert drawn["text"] == text
+
+        for {wire, version} <- [{:companion, 8}, {:mobile, 3}] do
+          sent = ReplyBlocks.for_session(type, payload, wire, version, [])
+          assert sent == Map.delete(payload, "blocks"), "#{type} on #{wire}"
+        end
+      end
+    end
+
+    test "the next reply in the conversation carries none", ctx do
+      {:ok, %{success: true}} = OfferReplies.execute(%{"choices" => ["Yes", "No"]}, ctx.turn)
+      message = mobile_message()
+
+      {:ok, handle} = Mobile.open_draft(message, "Send")
+      assert {:ok, nil} = Mobile.seal_draft(message, handle, "Send it now?")
+      assert_received {:timeline_append, "main", %{blocks: [%{"type" => "choices"}]}}
+
+      {:ok, handle} = Mobile.open_draft(message, "Sent")
+      assert {:ok, nil} = Mobile.seal_draft(message, handle, "Sent.")
+      assert_received {:timeline_append, "main", %{content: "Sent."} = second}
+      refute Map.has_key?(second, :blocks)
     end
   end
 

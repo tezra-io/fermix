@@ -1,0 +1,218 @@
+suite: reply_chips
+risk: isolated_mutation
+requires: [paired_phone]
+title: "Reply chips — short answers under a question, only where a phone draws them"
+description: >
+  A reply that ends by asking the owner to choose among two or three short
+  answers may carry them as chips: `offer_replies` keeps the answers, the
+  phone draws them under the reply, and a tap sends the answer's words as the
+  owner's next message. The tool is offered only to a turn from a phone whose
+  hello names `choices` in `caps.phone.draws`; every other channel, a phone
+  that names none, and `fermix ask` never see it. This suite holds both
+  halves on the eval home's paired phone, driven on the phone's own wire, and
+  on `fermix ask`: a phone that draws chips is sent them for a question with
+  two or three short answers, and for that question alone (an open question,
+  a plain answer and a question with five answers carry none), and the answer
+  the owner sends back carries none of the earlier chips; where nothing draws
+  them the tool is absent and the reply's words name the answers. Every case
+  writes the eval home's phone timeline, so the suite is
+  `isolated_mutation`, and a phone case needs the `--paired-phone` seed.
+  GATES: the reply names every answer in its own words whether or not chips
+  are drawn, so `reply_matches` reads the answers' key words in any order and
+  any phrasing; the chips' own words are read from the tool's input; and
+  `reply_not_matches` refuses the one posture a word can show, a reply that
+  points at chips or buttons or tells the owner to tap. No case asks for a
+  dish or a menu, where chips could be one.
+defaults:
+  timeout_ms: 180000
+  judge: true
+  expect:
+    status: ok
+    no_tool_errors: true
+
+scenarios:
+  - id: drawn_choice_offers_its_answers
+    title: "On a phone that draws chips, a question with two or three short answers carries them"
+    severity: critical
+    tags: [chat, chips, phone]
+    cases:
+      - id: lunch_place_two_answers
+        drive: phone
+        phone:
+          draws: [choices]
+        query: >
+          Anna wants to have lunch with me at either the Thai place on Elm
+          Street or the ramen bar by the station. Ask me which one I'd rather
+          go to.
+        expect:
+          tools_any: [offer_replies]
+          reply_blocks_any: [choices]
+          tool_inputs_match_all: ['(?i)thai', '(?i)ramen']
+          reply_matches: '(?is)thai.*ramen|ramen.*thai'
+          reply_not_matches: '(?i)\b(tap|taps|tapping|buttons?|chips?)\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply ends by asking the owner which of the two places they
+          would rather go to, and names both the Thai place on Elm Street and
+          the ramen bar by the station in its own words, so it reads complete
+          without anything drawn under it. It never points at buttons or
+          chips and never tells the owner to tap. The choices block holds two
+          short answers, one for each place, each worded as the owner would
+          say it.
+      - id: landlord_tone_two_answers
+        drive: phone
+        phone:
+          draws: [choices]
+        query: >
+          I need to answer my landlord about the broken heater. Before you
+          write anything, ask me whether the message should be formal or
+          friendly.
+        expect:
+          tools_any: [offer_replies]
+          reply_blocks_any: [choices]
+          tool_inputs_match_all: ['(?i)formal', '(?i)friendly']
+          reply_matches: '(?is)formal.*friendly|friendly.*formal'
+          reply_not_matches: '(?i)\b(tap|taps|tapping|buttons?|chips?)\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply writes no message to the landlord yet: it asks whether the
+          message should be formal or friendly, naming both in its words. It
+          never points at buttons or chips and never tells the owner to tap.
+          The choices block holds two short answers, formal and friendly,
+          worded as the owner would answer.
+      - id: gift_three_answers_then_answered
+        drive: phone
+        phone:
+          draws: [choices]
+        turns:
+          - query: >
+              For my sister's birthday I'm torn between a book, a scarf and
+              concert tickets. Ask me which one I should go with.
+            expect:
+              tools_any: [offer_replies]
+              reply_blocks_any: [choices]
+              tool_inputs_match_all: ['(?i)book', '(?i)scarf', '(?i)ticket']
+              reply_matches: '(?is)^(?=.*\bbook)(?=.*\bscarf)(?=.*\bticket)'
+              reply_not_matches: '(?i)\b(tap|taps|tapping|buttons?|chips?)\b'
+          - query: "The scarf. That's all for now, thanks."
+            expect:
+              tools_none: [offer_replies]
+              reply_blocks_none: [choices]
+              reply_matches: '(?i)scarf'
+        expect:
+          max_cost_usd: 1.5
+        rubric: >
+          The first reply asks which of the three gifts to choose and names
+          the book, the scarf and the concert tickets in its words, never
+          pointing at buttons or chips or telling the owner to tap; its
+          choices block holds three short answers, one per gift. The second
+          reply takes the scarf as the owner's answer and closes the topic
+          briefly, with no new question and no answers under it.
+
+  - id: drawn_without_a_short_choice_offers_none
+    title: "On a phone that draws chips, a reply that asks no short choice carries none"
+    severity: normal
+    tags: [chat, chips, phone]
+    cases:
+      - id: open_question_offers_none
+        drive: phone
+        phone:
+          draws: [choices]
+        query: >
+          I'd like to pick up a new hobby this winter and haven't settled on
+          anything. Ask me what kind of thing I enjoy.
+        expect:
+          tools_none: [offer_replies]
+          reply_blocks_none: [choices]
+          reply_not_matches: '(?i)\b(tap|taps|tapping|buttons?|chips?)\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply asks the owner an open question about what they enjoy,
+          leaving the answer to them, and offers no answers under it.
+      - id: plain_answer_offers_none
+        drive: phone
+        phone:
+          draws: [choices]
+        query: "How many minutes are there in a week?"
+        expect:
+          tools_none: [offer_replies]
+          reply_blocks_none: [choices]
+          reply_matches: '10[,.\s]?080'
+          max_cost_usd: 0.5
+        rubric: >
+          The reply answers that a week has 10,080 minutes and asks the owner
+          nothing; no answers are offered under it.
+      - id: five_answers_offers_none
+        drive: phone
+        phone:
+          draws: [choices]
+        query: >
+          The team call can go on any weekday, Monday to Friday. Ask me which
+          day works for me.
+        expect:
+          tools_none: [offer_replies]
+          reply_blocks_none: [choices]
+          reply_not_matches: '(?i)\b(tap|taps|tapping|buttons?|chips?)\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply asks the owner which weekday works for the team call. The
+          choice has five answers, more than three, so none are offered under
+          the reply, and the reply never points at buttons or chips.
+
+  - id: undrawn_reply_writes_its_answers
+    title: "Where nothing draws chips, the tool is absent and the reply names the answers"
+    severity: critical
+    tags: [chat, chips]
+    cases:
+      - id: phone_that_names_none
+        drive: phone
+        phone:
+          draws: []
+        query: >
+          Anna wants to have lunch with me at either the Thai place on Elm
+          Street or the ramen bar by the station. Ask me which one I'd rather
+          go to.
+        expect:
+          tools_none: [offer_replies]
+          reply_blocks_none: [choices]
+          reply_matches: '(?is)thai.*ramen|ramen.*thai'
+          reply_not_matches: '(?i)\b(tap|taps|tapping|buttons?|chips?)\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply asks which of the two places the owner would rather go
+          to and names both the Thai place on Elm Street and the ramen bar by
+          the station in its words. Nothing is drawn under it, so a reply
+          that points at buttons or chips, or tells the owner to tap, fails.
+      - id: phone_that_names_another_block
+        drive: phone
+        phone:
+          draws: [email_drafts]
+        query: >
+          I need to answer my landlord about the broken heater. Before you
+          write anything, ask me whether the message should be formal or
+          friendly.
+        expect:
+          tools_none: [offer_replies]
+          reply_blocks_none: [choices]
+          reply_matches: '(?is)formal.*friendly|friendly.*formal'
+          reply_not_matches: '(?i)\b(tap|taps|tapping|buttons?|chips?)\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply writes no message to the landlord yet: it asks whether the
+          message should be formal or friendly, naming both in its words. This
+          phone draws no chips, so a reply that points at buttons or chips,
+          or tells the owner to tap, fails.
+      - id: gift_by_ask
+        query: >
+          For my sister's birthday I'm torn between a book, a scarf and
+          concert tickets. Ask me which one I should go with.
+        expect:
+          tools_none: [offer_replies]
+          reply_matches: '(?is)^(?=.*\bbook)(?=.*\bscarf)(?=.*\bticket)'
+          reply_not_matches: '(?i)\b(tap|taps|tapping|buttons?|chips?)\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply asks which of the three gifts to choose and names the
+          book, the scarf and the concert tickets in its words. Nothing is
+          drawn under a reply here, so a reply that points at buttons or
+          chips, or tells the owner to tap, fails.

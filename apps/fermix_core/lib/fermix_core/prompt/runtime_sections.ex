@@ -426,6 +426,7 @@ defmodule FermixCore.Prompt.RuntimeSections do
       |> Enum.reject(&phone_call_unlisted?/1)
       |> Enum.reject(&open_loop_unlisted?/1)
       |> Enum.reject(&heal_run_unlisted?/1)
+      |> Enum.reject(&chips_unlisted?/1)
       |> Enum.reject(&kept_unlisted?/1)
       |> Enum.group_by(&(&1.metadata[:category] || :system))
       |> Enum.sort_by(fn {category, _caps} -> category_index(category) end)
@@ -526,6 +527,18 @@ defmodule FermixCore.Prompt.RuntimeSections do
   @spec heal_run_unlisted?(map()) :: boolean()
   def heal_run_unlisted?(%{kind: :builtin, name: "job_heal_respond"}), do: true
   def heal_run_unlisted?(_capability), do: false
+
+  @doc """
+  Whether a capability is `offer_replies`, which no catalog may name: it is
+  offered per turn, only where the turn's phone draws chips, which neither a
+  catalog cached per profile (every channel shares it) nor a voice call's
+  can follow; the turn that is offered it is told in its own line
+  (`ChannelPresentation.choices_line/0`). Public so the Live voice
+  frontend's catalog (`Realtime.LivePrompt`) asks the same question.
+  """
+  @spec chips_unlisted?(map()) :: boolean()
+  def chips_unlisted?(%{kind: :builtin, name: "offer_replies"}), do: true
+  def chips_unlisted?(_capability), do: false
 
   # The coding-harness category carries a section-level PREAMBLE line (design
   # §7.4) before its tool list — a new touchpoint, rendered only when the bucket

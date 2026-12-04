@@ -20,6 +20,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
   alias FermixCore.Memory.Repo
   alias FermixCore.OpenLoops.Reactions
   alias FermixCore.OpenLoops.Registry, as: OpenLoopsRegistry
+  alias FermixCore.Prompt.ChannelPresentation
   alias FermixCore.Providers.Error, as: ProviderError
   alias FermixCore.Realtime.CallRecord
   alias FermixCore.Realtime.LivePrompt
@@ -27,6 +28,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Temporal.Access
   alias FermixCore.Tools.HarnessSupport
+  alias FermixCore.Tools.OfferReplies
   alias FermixCore.Tools.SendAttachment
   alias FermixCore.Tools.ViewImage
   alias FermixCore.Trips.Registry, as: TripRegistry
@@ -4678,6 +4680,72 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     assert {:error, "adapter failed"} = TurnRunner.run(msg, turn_state, fn _part -> :ok end)
     assert_receive {:message_error, metadata}, 5_000
     metadata
+  end
+
+  # A phone that draws chips stamps `draws_choices` on its turn's message
+  # (`Channels.Mobile`): that turn is offered `offer_replies` and told, in one
+  # line before the date, that its phone draws the answers it offers. No
+  # other turn is offered the tool or told the line: a phone that named no
+  # `choices`, the Mac, another channel, a call's hand-off.
+  describe "reply chips" do
+    defp chips_turn(msg) do
+      registry = :"tr_chips_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: registry}, id: registry)
+      :ok = CapabilityRegistry.register(registry, Builtin.from_tool_module(OfferReplies))
+
+      turn_state =
+        turn_state(
+          adapter: CaptureTurnAdapter,
+          adapter_opts: [model: "mock-model", test_pid: self()],
+          capability_registry: registry,
+          conversation_store: start_voice_store(),
+          runtime_context: boundary_runtime_context(registry)
+        )
+
+      assert {:ok, "captured", _tokens} = TurnRunner.run(msg, turn_state, fn _part -> :ok end)
+      assert_receive {:captured_turn, messages, capabilities, _opts}, 5_000
+      {Enum.take_while(messages, &(&1.role == "system")), Enum.map(capabilities, & &1.name)}
+    end
+
+    defp chips_msg(metadata) do
+      %{
+        channel: "mobile",
+        chat_id: "main",
+        sender: "user",
+        content: "which day works?",
+        source_trust: :operator,
+        metadata: metadata
+      }
+    end
+
+    test "a phone turn that draws chips is offered the tool and told so before the date" do
+      {system_run, tools} = chips_turn(chips_msg(%{draws_choices: true}))
+
+      assert "offer_replies" in tools
+      chips = Enum.find_index(system_run, &(&1.content == ChannelPresentation.choices_line()))
+      date = Enum.find_index(system_run, &(&1.content =~ "Current date:"))
+      assert is_integer(chips) and chips < date
+    end
+
+    test "no other turn is offered the tool or told the line" do
+      hand_off =
+        "which day works?"
+        |> voice_msg()
+        |> put_in([:metadata, :draws_choices], true)
+
+      for msg <- [
+            chips_msg(%{}),
+            chips_msg(%{draws_choices: false}),
+            %{chips_msg(%{draws_choices: true}) | channel: "companion"},
+            %{chips_msg(%{draws_choices: true, chat_type: "private"}) | channel: "telegram"},
+            hand_off
+          ] do
+        {system_run, tools} = chips_turn(msg)
+
+        refute "offer_replies" in tools, inspect(msg)
+        refute Enum.any?(system_run, &(&1.content =~ "offer_replies")), inspect(msg)
+      end
+    end
   end
 
   # Each turn is the owner request its tools act for: every tool call in it

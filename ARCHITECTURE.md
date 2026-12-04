@@ -1367,6 +1367,15 @@ it reminds), and `ReplyBlocks.events/1` keeps each event once, in its last
 state, at most eight, for the reply's `events` block, a job's delivery
 included. Nothing new is stored; the card is a receipt.
 
+A reply's chips ride it too: `offer_replies`, offered only to a top-level
+turn whose phone named `choices` (`draws_choices`, which the mobile channel
+stamps on the turn's message and `TurnRunner` carries into the loop
+context), hands `ReplyBlocks.put_choices/3` two or three answers, of which a
+conversation keeps the newest set alone, and `build/2` adds the `choices`
+block after every other one, never under a reply with no words and never in
+a job's delivery. `ReplyBlocks.check_choices/1` is the one chip rule: the
+codec's block check, the tool's refusal and the holder all apply it.
+
 Architecture Invariant: one function decides which block types a session
 draws and which it is sent (`ReplyBlocks.drawn_types/4`): a snapshot of tool
 records (`places`, `events`) from the protocol version that brought it, a

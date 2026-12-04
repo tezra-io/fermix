@@ -145,7 +145,8 @@ defmodule FermixCore.Companion.Protocol do
   session sends them only to a phone whose hello named them
   (`caps.phone.draws`, `priv/mobile/PROTOCOL.md`), and this socket is never
   sent either (`ReplyBlocks.sent_types/3`). This module checks their shape,
-  since both wires share its one block check.
+  since both wires share its one block check, a chip by the one rule
+  `offer_replies` is held to (`ReplyBlocks.check_choices/1`).
 
   The window runs both ways (M97 §3.4: the server leads). A client newer
   than the daemon names the oldest version it still speaks
@@ -260,14 +261,6 @@ defmodule FermixCore.Companion.Protocol do
   @event_changes ~w(stored changed cancelled snoozed)
   @event_card_strings ~w(title kind timezone when)
   @event_card_optional ~w(reminds rings)
-  # A reply's chips, sent by name: plain words a tap sends as they are. A
-  # chip is refused for a control, format or separator character (U+0020
-  # aside, never at either end) or a mark Markdown reads, and for a link.
-  @min_choices 2
-  @max_choice_chars 32
-  @max_choice_bytes 128
-  @choice_refused ~r/(?! )[\p{Cc}\p{Cf}\p{Z}*_`~\[\]<>|#]/u
-  @choice_links ["://", "www."]
   # A reply's email drafts, sent by name: an id as the engine mints it, the
   # mailbox as the plugin registry names a plugin, bare addresses, a subject
   # of one line and a body of plain text, each bounded in bytes.
@@ -1656,11 +1649,10 @@ defmodule FermixCore.Companion.Protocol do
     trips != [] and length(trips) <= ReplyBlocks.max_trips() and Enum.all?(trips, &trip_ref?/1)
   end
 
-  defp block?(%{"type" => "choices", "choices" => choices}) when is_list(choices) do
-    length(choices) in @min_choices..ReplyBlocks.max_choices() and
-      Enum.all?(choices, &choice?/1) and
-      choices |> Enum.map(&String.downcase/1) |> Enum.uniq() |> length() == length(choices)
-  end
+  # A reply's chips are held to the one rule `offer_replies` and the holder
+  # keep them by (`ReplyBlocks.check_choices/1`).
+  defp block?(%{"type" => "choices", "choices" => choices}) when is_list(choices),
+    do: ReplyBlocks.check_choices(choices) == :ok
 
   defp block?(%{"type" => "email_drafts", "drafts" => drafts}) when is_list(drafts) do
     drafts != [] and length(drafts) <= ReplyBlocks.max_drafts() and
@@ -1668,18 +1660,6 @@ defmodule FermixCore.Companion.Protocol do
   end
 
   defp block?(_block), do: false
-
-  # One chip: 1 to 32 characters and at most 128 bytes of plain words, no
-  # leading or trailing space, no link in any case, and never a command.
-  defp choice?(choice) when is_binary(choice) do
-    String.valid?(choice) and byte_size(choice) <= @max_choice_bytes and
-      length(String.codepoints(choice)) in 1..@max_choice_chars and
-      not Regex.match?(@choice_refused, choice) and
-      not String.starts_with?(choice, ["/", " "]) and not String.ends_with?(choice, " ") and
-      not String.contains?(String.downcase(choice), @choice_links)
-  end
-
-  defp choice?(_choice), do: false
 
   # One draft: its id, the mailbox it would leave from, one to twenty bare
   # addresses in `to` and, each only when there is one, in `cc` and `bcc`,

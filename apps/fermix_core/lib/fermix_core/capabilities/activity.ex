@@ -72,6 +72,7 @@ defmodule FermixCore.Capabilities.Activity do
     "browser" => "Working on a website",
     "send_attachment" => "Attaching a file",
     "react" => "Adding a reaction",
+    "offer_replies" => "Suggesting quick answers",
     "send_to_channel" => "Sending you a message in another app",
     "generate_image" => "Making an image",
     "computer_use" => "Using the computer",

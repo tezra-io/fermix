@@ -451,6 +451,17 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     refute body =~ "rests on a search waits"
   end
 
+  # Reply chips: the body names the tool among the channel tools, and the
+  # phone's reference says where it is offered and what the owner sees.
+  test "documents reply chips and the one place they are offered" do
+    body = File.read!(self_knowledge_path())
+    reference = "mobile" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
+
+    assert body =~ "`offer_replies`"
+    assert reference =~ "`offer_replies`"
+    assert reference =~ "names `choices` in its hello"
+  end
+
   # M94: the phone-call reference's bounds and grants are read from the code,
   # so a changed limit or a newly grantable tool fails here until it follows.
   test "documents phone calls: who can be called, the bounds, the grants and the outcomes" do
