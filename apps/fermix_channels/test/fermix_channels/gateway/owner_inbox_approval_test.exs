@@ -12,6 +12,7 @@ defmodule FermixChannels.Gateway.OwnerInboxApprovalTest do
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.OwnerInboxApproval
   alias FermixChannels.Gateway.Source
+  alias FermixCore.Capabilities.AccessGate
   alias FermixCore.Cues.Proposals, as: CueProposals
 
   # A Telegram-shaped adapter that reports every send to the test.
@@ -124,8 +125,8 @@ defmodule FermixChannels.Gateway.OwnerInboxApprovalTest do
              OwnerInboxApproval.request(request, telegram_owner(adapter: CardAdapter))
 
     assert_received {:card_adapter, _message, %{kind: :sandbox, token: ^token} = spec}
-    assert spec.actions == FermixCore.Capabilities.AccessGate.always_actions()
-    assert spec.lines == FermixCore.Capabilities.AccessGate.always_card_lines(request.prompt)
+    assert spec.actions == AccessGate.always_actions()
+    assert spec.lines == AccessGate.always_card_lines(request.prompt)
     assert spec.text =~ "`/always #{token}` approves and stops this question."
   end
 
