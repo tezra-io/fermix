@@ -381,8 +381,9 @@ defmodule FermixCore.Jobs.Telemetry do
   lines: a refused or redirected decision (`Jobs.HealRun` warns what was
   asked and what Fermix carries out), a rerun that started no run of its own
   (`Jobs.HealRun` logs `running`, `refused` and `unanswered` where it asks),
-  a dead letter, and a message that never reached a send (no attempt
-  counted), each a warning in `Jobs.HealRun`. A failed run whose quiet
+  a dead letter, a message that never reached a send (no attempt counted),
+  and the line after a clean run (`outcome` `healed`) that could not be
+  sent, each a warning in `Jobs.HealRun`. A failed run whose quiet
   retries are used up has its own line before its heal's (`run_line/3`):
   the two say different things.
 
@@ -481,6 +482,9 @@ defmodule FermixCore.Jobs.Telemetry do
     end
   end
 
+  # The line that follows a message a clean run overtook carries the heal's
+  # outcome, `healed`, and the conclusion of the message it follows.
+  defp message_said(%{outcome: "healed"}), do: "line after a clean run"
   defp message_said(%{conclusion: "verdict"}), do: "verdict"
   defp message_said(_first_or_none), do: "message"
 

@@ -65,6 +65,21 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
     end
   end
 
+  # The held heal run, which first reports the card listener seam it was
+  # started with.
+  defmodule SeamHealRun do
+    @moduledoc false
+
+    def child_spec(opts),
+      do: %{HeldHealRun.child_spec(opts) | start: {__MODULE__, :start_link, [opts]}}
+
+    def start_link(opts) do
+      seam = Keyword.get(opts, :heal_card_opts)
+      send(Keyword.fetch!(opts, :notify), {:heal_run, :heal_card_opts, seam})
+      HeldHealRun.start_link(opts)
+    end
+  end
+
   # The real heal run, which reports its pid once started, so a test can wait
   # for its end.
   defmodule ReportingHealRun do
@@ -636,6 +651,24 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
     assert_receive {:card_ended, "main", id, :expired}
     assert id == in_app.id
     refute_received {:card_ended, _profile, _id, _outcome}
+  end
+
+  # A heal run tells the app that a card ended when its heal healed after
+  # the card went out (HEAL-2), through the seam its Scheduler was given, as
+  # the Scheduler's job runs do.
+  test "a heal run is started with the card listener seam the Scheduler was given", ctx do
+    _heal = open_heal!(ctx, @failed_at)
+    listener = fn _profile, _id, _outcome -> :ok end
+
+    scheduler =
+      start_scheduler(ctx,
+        clock: fn -> @now end,
+        heal_run_module: SeamHealRun,
+        heal_card_opts: [app_card_listener: listener]
+      )
+
+    assert :ok = Scheduler.tick(scheduler, now: @now)
+    assert_receive {:heal_run, :heal_card_opts, [app_card_listener: ^listener]}
   end
 
   # A Scheduler whose real heal runs end before their send at the app's inbox

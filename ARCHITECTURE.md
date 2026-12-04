@@ -937,7 +937,16 @@ and their retries, `job_heal:<id>:verdict` for the verdict and its retries, so
 a channel that answers a repeated key as already sent, the app timeline or
 iMessage's ledger, never takes the verdict for the first), and on a failed
 send backs off by the harness ladder, a dead
-letter after 20 attempts, a day, or an error no wait clears. The reconcile pass
+letter after 20 attempts, a day, or an error no wait clears. Each send, the
+app's row and its card each, follows a read of the heal: one a clean run
+closed since, or a later claim holds, gets no send, no mark, no history row
+and no counted attempt. A send that went out and that the run then cannot
+conclude (its mark refused, for a lost lease or by the store, or in the app
+its card stopped after its row) has the heal read once more: one found closed
+keeps what went out in the conversation's history, and one a clean run closed
+`healed` then gets one line saying what that run proved
+(`HealMessage.recovered/4`), tried once, under `job_heal:<id>:recovered`. The
+reconcile pass
 closes a heal waiting 7 days as `expired`, and removing a job takes its heal.
 A failure's sentence is Fermix's own, one per kind on `Jobs.Failure`'s closed
 list (`Jobs.Failure.sentence/2`, built from the tagged reason: a limit in
@@ -981,7 +990,7 @@ its provider's heal and never its job's. A heal of this kind is about one
 tool, so only that tool succeeding in an ok run, of any operator's or guest's
 job and tripping or not, closes it; a run that does not call it proves
 nothing, and the heal ends by the seven-day expiry. A plugin's heal runs no
-model and sends one message naming the plugin, the tool and its jobs; a job's
+model and its message names the plugin, the tool and its jobs; a job's
 is diagnosed with the tool's name and failed calls per run among Fermix's
 facts and its last error inside the frame.
 

@@ -134,4 +134,160 @@ defmodule FermixCore.Jobs.HealMessageTest do
       HealMessage.build(%{@job_facts | subject_kind: "channel"}, [])
     end
   end
+
+  # HEAL-2: a clean run of the job can close its heal while the heal's message
+  # is on its way, so the owner is told of a failure that is over. One line
+  # follows, saying what holds now.
+  # HEAL-2: what a clean run's close proved, said after a message it overtook,
+  # for each kind of heal a close can heal (`JobHealsSql`'s `proves?/2`).
+  describe "recovered/4, the line after a message a clean run overtook" do
+    @healed_at ~U[2026-11-20 07:31:00Z]
+    @healed_when "Friday, November 20, 2026 at 7:31 AM WET"
+    @since ~s(Job "Harbour tide table" has since run without an error, on #{@healed_when}.)
+    @runs_next "It runs next on Saturday, November 21, 2026 at 7:00 AM WET."
+    @closed "The change Fermix proposed is closed."
+
+    @tool_facts Map.merge(@job_facts, %{
+                  failure_kind: "tool_never_succeeded",
+                  failure_text: "Its tool never worked in its last 3 runs.",
+                  failure_words: "needs reconnection",
+                  tool: %{"name" => "web_fetch", "failed_calls" => [2, 3, 1]}
+                })
+
+    @plugin_facts Map.merge(@provider_facts, %{
+                    subject_kind: "plugin",
+                    subject_id: "fernpost",
+                    failure_kind: "tool_never_succeeded",
+                    failure_words: "needs reconnection",
+                    tool: %{
+                      "name" => "fernpost_account",
+                      "plugin" => "fernpost",
+                      "failed_calls" => [1]
+                    }
+                  })
+
+    test "a job's: the job has since run without an error, when, and when it runs next" do
+      assert HealMessage.recovered(@job_facts, @healed_at, false, @lisbon) ==
+               @since <> "\n" <> @runs_next
+    end
+
+    # The heal run's own pause can land before the send, and the clean run
+    # that then closes the heal leaves the job paused.
+    test "a job left paused says so, never that nothing needs doing" do
+      paused = %{@job_facts | job: %{@job_facts.job | enabled?: false, state: "paused"}}
+
+      assert HealMessage.recovered(paused, @healed_at, false, @lisbon) ==
+               @since <> "\nIt is paused."
+    end
+
+    test "after a proposal's card it says the proposed change is closed" do
+      assert HealMessage.recovered(@job_facts, @healed_at, true, @lisbon) ==
+               @since <> "\n" <> @runs_next <> "\n" <> @closed
+    end
+
+    test "the job's name is quoted and bounded as in every message" do
+      name = ~s(Tides "north" ) <> String.duplicate("x", 200)
+      named = %{@job_facts | job: %{@job_facts.job | name: name}}
+
+      text = HealMessage.recovered(named, @healed_at, false, @lisbon)
+      shown = HealMessage.shown_name(name)
+      assert String.starts_with?(text, ~s(Job "#{shown}" has since run without an error, on ))
+      assert String.starts_with?(shown, "Tides 'north' x")
+      assert String.ends_with?(shown, "…")
+      assert String.length(shown) == 80
+    end
+
+    # Closed by any ok run on that provider: no one job, so no next run.
+    test "a provider's: it has since answered, a job ran on it without an error, when" do
+      assert HealMessage.recovered(@provider_facts, @healed_at, false, @lisbon) ==
+               "OpenAI has since answered: a job ran on it without an error, on #{@healed_when}."
+    end
+
+    test "a provider the engine does not know is named as it is stored, as every message does" do
+      unknown = %{@provider_facts | subject_id: "lumen_llm"}
+
+      assert HealMessage.recovered(unknown, @healed_at, false, @lisbon) ==
+               "lumen llm has since answered: a job ran on it without an error, on #{@healed_when}."
+    end
+
+    # Closed only by an ok run of the job in which its tool worked.
+    test "a job's about a tool that never worked: the job has since run with it working" do
+      line =
+        ~s(Job "Harbour tide table" has since run with its tool "web_fetch" working, ) <>
+          "on #{@healed_when}."
+
+      assert HealMessage.recovered(@tool_facts, @healed_at, false, @lisbon) ==
+               line <> "\n" <> @runs_next
+
+      assert HealMessage.recovered(@tool_facts, @healed_at, true, @lisbon) ==
+               line <> "\n" <> @runs_next <> "\n" <> @closed
+    end
+
+    # Closed only by an ok run of a job in which the plugin's tool worked: no
+    # one job, so no next run, and no card (a plugin's heal runs no look).
+    test "a plugin's: its tool has since worked in a job's run, when" do
+      assert HealMessage.recovered(@plugin_facts, @healed_at, false, @lisbon) ==
+               ~s(The plugin "fernpost" has since worked: its tool "fernpost_account" worked ) <>
+                 "in a job's run, on #{@healed_when}."
+    end
+
+    test "a plugin's and a tool's names are quoted and bounded as in every message" do
+      long = String.duplicate("y", 200)
+      tool = %{"name" => ~s(look "up" ) <> long, "plugin" => "fern"}
+      plugin = %{@plugin_facts | subject_id: ~s(fern"post ) <> long, tool: tool}
+
+      text = HealMessage.recovered(plugin, @healed_at, false, @lisbon)
+      shown_plugin = HealMessage.shown_name(plugin.subject_id)
+      shown_tool = HealMessage.shown_name(tool["name"])
+
+      assert text ==
+               ~s(The plugin "#{shown_plugin}" has since worked: its tool "#{shown_tool}" ) <>
+                 "worked in a job's run, on #{@healed_when}."
+
+      assert String.starts_with?(shown_plugin, "fern'post y")
+      assert String.starts_with?(shown_tool, "look 'up' y")
+      assert String.length(shown_plugin) == 80 and String.length(shown_tool) == 80
+
+      job_tool = %{@tool_facts | tool: tool}
+      text = HealMessage.recovered(job_tool, @healed_at, false, @lisbon)
+
+      assert text =~
+               ~s(has since run with its tool "#{shown_tool}" working, on #{@healed_when}.)
+    end
+
+    test "nothing but the names and the two times reaches the line" do
+      markers = %{note: "note-marker-7Q", failure_words: "words-marker-2P"}
+
+      for facts <- [@job_facts, @provider_facts, @tool_facts, @plugin_facts] do
+        text = HealMessage.recovered(Map.merge(facts, markers), @healed_at, true, @lisbon)
+
+        for marker <- ["note-marker-7Q", "words-marker-2P", "job_tides", "time limit", "credit"] do
+          refute text =~ marker
+        end
+      end
+    end
+  end
+
+  describe "send_key/1" do
+    test "the first message, the verdict and the line after a clean run are keyed apart" do
+      assert HealMessage.send_key(%{id: "jhl_0a1b", conclusion: "first"}) == "job_heal:jhl_0a1b"
+
+      assert HealMessage.send_key(%{id: "jhl_0a1b", conclusion: "verdict"}) ==
+               "job_heal:jhl_0a1b:verdict"
+
+      # The heal as the store holds it once a clean run closed it, whichever
+      # message that run overtook.
+      for conclusion <- ["first", "verdict"] do
+        healed = %{id: "jhl_0a1b", conclusion: conclusion, outcome: "healed"}
+        assert HealMessage.send_key(healed) == "job_heal:jhl_0a1b:recovered"
+      end
+    end
+
+    test "a heal not closed, or closed another way, keeps its message's key" do
+      for outcome <- [nil, "still_failing", "expired"] do
+        heal = %{id: "jhl_0a1b", conclusion: "verdict", outcome: outcome}
+        assert HealMessage.send_key(heal) == "job_heal:jhl_0a1b:verdict"
+      end
+    end
+  end
 end

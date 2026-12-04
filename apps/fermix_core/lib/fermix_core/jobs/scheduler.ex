@@ -259,7 +259,7 @@ defmodule FermixCore.Jobs.Scheduler do
       # `Delivery.OwnerInbox.for_approval/2`'s seams for the heal runs (tests).
       heal_inbox_opts: Keyword.get(opts, :heal_inbox_opts, []),
       # `Jobs.HealCard.announce_ended/3`'s listener seam, for this Scheduler's
-      # expiry and its runners' clean settles (tests).
+      # expiry, its runners' clean settles and its heal runs (tests).
       heal_card_opts: Keyword.get(opts, :heal_card_opts, []),
       conversation_store: Keyword.get(opts, :conversation_store, ConversationStore),
       # Whether the last reconcile scan succeeded, so the monitors hold every
@@ -1359,6 +1359,7 @@ defmodule FermixCore.Jobs.Scheduler do
       conversation_store: state.conversation_store,
       delivery_opts: [adapter: state.delivery_adapter, channels: state.delivery_channels],
       inbox_opts: state.heal_inbox_opts,
+      heal_card_opts: state.heal_card_opts,
       clock: state.clock,
       notify: state.runner_notify,
       capability_registry: state.capability_registry,

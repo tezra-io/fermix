@@ -169,6 +169,30 @@ defmodule FermixChannels.Companion.ApprovalsTest do
     assert Approvals.pending(server, "main", :mobile) == []
   end
 
+  # A clean run can close a heal while its card is on its way to the app:
+  # the end the settle announces then reaches the apps before the card does.
+  # Nothing of a heal's card is kept here, so the late card still goes out,
+  # and nothing takes it back until its end is announced again, which the
+  # heal run does once the card's send has returned (`Jobs.HealRun`).
+  test "a heal's card offered after its end was announced goes out, until it is ended again",
+       %{server: server} do
+    heal_id = "jhl_0a1b2c3d4e5f6a7b"
+    card = job_change_card(heal_id)
+    ended = Output.approval_resolved(:job_change, heal_id, :expired)
+    assert ended["approval_id"] == card["approval_id"]
+
+    assert :ok = Approvals.resolve(server, "main", ended, :all)
+    assert_received {:announced, "main", ^ended, :all}
+
+    assert :ok = Approvals.offer(server, "main", card)
+    assert_received {:announced, "main", ^card, :all}
+    refute_received {:announced, "main", %{"t" => "approval_resolved"}, _audience}
+    refute_received {:scheduled, _message, _delay_ms}
+
+    assert :ok = Approvals.resolve(server, "main", ended, :all)
+    assert_received {:announced, "main", ^ended, :all}
+  end
+
   test "after a hello a heal's cards are read again, after the cards in memory", %{
     clock: clock
   } do
