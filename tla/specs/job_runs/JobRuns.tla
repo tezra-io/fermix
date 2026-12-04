@@ -250,7 +250,7 @@
 (*   RearmsOnDown)                                                          *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex @ 6cc68638d4d6
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner.ex @ c11e15ea577e
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner.ex @ 5c46aad2b594
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner_supervisor.ex @ 6a21dfe6cfad
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/delivery.ex @ b1dd0422b409
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/registry.ex @ 856fceca51e4
