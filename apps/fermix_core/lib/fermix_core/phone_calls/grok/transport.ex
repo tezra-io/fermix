@@ -193,9 +193,8 @@ defmodule FermixCore.PhoneCalls.Grok.Transport do
   the carrier's own answer is the call's `session_closed`. The bridge's
   first hang-up stands, so a repeat asks its leg nothing more and is
   answered as the first was; what ends a call that never closes is the
-  bridge going
-  (`close/1`, `stop/1`). A bridge that is gone ended its call (the module
-  doc): nothing to end.
+  bridge going (`close/1`, `stop/1`). A bridge that is gone ended its call
+  (the module doc): nothing to end.
   """
   @impl CallTransport
   @spec hangup(String.t(), CallTransport.credentials(), keyword()) ::
@@ -321,7 +320,9 @@ defmodule FermixCore.PhoneCalls.Grok.Transport do
 
   defp control(call), do: control(call, &unsent/1)
 
-  # A control a bridge never answered: one already gone took nothing.
+  # A control its bridge did not answer within the bridge's own wait
+  # (`Limits.bridge_control_wait_ms/0`) is unknown; one already gone took
+  # nothing.
   defp control(call, gone) do
     call.()
   catch

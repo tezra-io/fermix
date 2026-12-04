@@ -76,7 +76,8 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
   worker's `send_commentary/3`; `hangup/1` asks the leg to hang up and
   answers at once, never waiting for the carrier; `close/1` and `stop/1`
   end the session without blocking their caller. None calls into the leg's
-  `stop/1`, which waits.
+  `stop/1`, which waits. The three that are answered wait for that answer
+  `Limits.bridge_control_wait_ms/0` at most.
 
   ## Seams and secrets
 
@@ -178,20 +179,26 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
   @doc "Presses one keypad key: `{:ok, id}` once the leg took it."
   @spec press(pid(), String.t()) :: {:ok, String.t()} | {:error, {:not_sent, term()}}
   def press(session, key) when is_pid(session) and is_binary(key),
-    do: GenServer.call(session, {:press, key})
+    do: GenServer.call(session, {:press, key}, Limits.bridge_control_wait_ms())
 
   @doc "Has the voice say `text`: for `nil` to the whole call, else as a delegation's answer."
   @spec commentary(pid(), String.t() | nil, String.t()) ::
           {:ok, String.t()} | {:error, {:not_sent | :unknown, term()}}
-  def commentary(session, delegation_id, text) when is_pid(session) and is_binary(text),
-    do: GenServer.call(session, {:commentary, delegation_id, text})
+  def commentary(session, delegation_id, text) when is_pid(session) and is_binary(text) do
+    GenServer.call(
+      session,
+      {:commentary, delegation_id, text},
+      Limits.bridge_control_wait_ms()
+    )
+  end
 
   @doc """
   Asks the leg to hang up, and answers at once. The first cause stands, so
   once the call is hanging up a repeat asks the leg nothing more.
   """
   @spec hangup(pid()) :: {:ok, :accepted | {:already_ended, nil, map()}}
-  def hangup(session) when is_pid(session), do: GenServer.call(session, :hangup)
+  def hangup(session) when is_pid(session),
+    do: GenServer.call(session, :hangup, Limits.bridge_control_wait_ms())
 
   @doc "Ends the session; the attached worker hears `{:closed, :local_close}` first."
   @spec close(pid()) :: :ok

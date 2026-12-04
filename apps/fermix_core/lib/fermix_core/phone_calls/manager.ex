@@ -1225,8 +1225,12 @@ defmodule FermixCore.PhoneCalls.Manager do
       else: state
   end
 
+  # `:ok` is a hang-up the transport took or a call with nothing left to end
+  # (`c:CallTransport.cleanup_hangup/2`), and which of the two is not known
+  # here: for a call whose bridge of Fermix's own is gone, no request went
+  # anywhere. The line says no more than that.
   defp note_cleanup(state, call_id, :ok) do
-    Logger.info("phone call #{call_id} hang-up requested for its known session")
+    Logger.info("phone call #{call_id} cleanup hang-up taken, or nothing was left to end")
     state
   end
 

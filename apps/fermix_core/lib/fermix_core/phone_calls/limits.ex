@@ -169,7 +169,8 @@ defmodule FermixCore.PhoneCalls.Limits do
   def max_speech_checks, do: 6
 
   # GPT-Live's hangup request has its own 15 s receive bound (`OpenAILive`);
-  # Grok's answers at once. Reached: the request is stopped and its result
+  # Grok's is answered by its bridge at once, or not within
+  # `bridge_control_wait_ms/0`. Reached: the request is stopped and its result
   # unknown, and the worker sends no other after it: `cleanup_window_ms/0`,
   # as long and counted from the first request, has passed by then.
   @spec hangup_wait_ms() :: pos_integer()
@@ -465,6 +466,15 @@ defmodule FermixCore.PhoneCalls.Limits do
   # Reached: the attach failed.
   @spec bridge_attach_ms() :: pos_integer()
   def bridge_attach_ms, do: 5 * 1000
+
+  # How long a control of the call (a key to press, words for the voice, a
+  # hangup) waits for its bridge's answer. A bridge answers each as soon as
+  # it has handed it to the leg or to the voice's socket, never waiting for
+  # what the carrier or the voice makes of it, so this is reached only by a
+  # bridge that has stopped answering. Reached: what became of the control
+  # is unknown (`{:unknown, :bridge_timeout}`).
+  @spec bridge_control_wait_ms() :: pos_integer()
+  def bridge_control_wait_ms, do: 5 * 1000
 
   # The speech the call's play queue may hold, in 20 ms frames: 120 s.
   # Reached: the voice outran the call, and the bridge hangs up rather than

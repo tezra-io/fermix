@@ -147,6 +147,23 @@ defmodule FermixCore.PhoneCalls.LimitsTest do
     assert Limits.max_place_wait_ms() < Limits.max_create_wait_ms()
   end
 
+  # A bridge that has stopped answering costs each hangup request the
+  # bridge's control wait. The worker's own wait for a request is longer, so
+  # such a request is answered as the bridge's silence and never stopped
+  # unanswered; and every request the session may get still starts inside
+  # the worker's window, each once the one before ran out and the spacing
+  # passed.
+  test "a silent bridge's hangup requests all start inside the worker's window" do
+    assert Limits.bridge_control_wait_ms() == 5 * 1000
+    assert Limits.bridge_control_wait_ms() < Limits.hangup_wait_ms()
+
+    last_start =
+      (Limits.max_hangup_requests() - 1) *
+        (Limits.bridge_control_wait_ms() + Limits.hangup_resend_spacing_ms())
+
+    assert last_start <= Limits.cleanup_window_ms()
+  end
+
   # The helper's bound on a call is the backstop: the worker's deadline, its
   # wait for the voice's speech and its hangup's own wait all fit before it.
   test "the helper's own call limit comes after everything the worker does at the deadline" do
