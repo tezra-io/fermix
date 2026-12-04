@@ -663,6 +663,21 @@ defmodule FermixChannels.Channels.MobileTest do
       assert_received {:timeline_append, "main", %{content: ^text, blocks: [block]}}
       assert block == %{"type" => "email_drafts", "drafts" => [draft]}
     end
+
+    # A reply the queue sends whole (no delta reached the phone, a provider
+    # that does not stream, a seal that failed) previews its sentence's links
+    # as a sealed one does: a draft's body is mail, never fetched.
+    test "a reply sent whole previews its sentence's links, never its drafts' bodies'", ctx do
+      body = "Hi Anna,\nThe deck is at https://deck.example.org/q3 if you want it."
+      {:ok, %{success: true}} = EmailDraft.execute(Map.put(mail("Lunch"), "body", body), ctx.turn)
+      {_drafts, text} = turn_end(ctx, "See https://menu.example.org/today first.")
+      assert :ok = Mobile.build_text_reply(mobile_message()).(text)
+
+      assert_receive {:mobile_event, "main",
+                      %{"t" => "text_done", "blocks" => [%{"type" => "email_drafts"}]}}
+
+      assert_receive {:previews_resolve, ["https://menu.example.org/today"]}
+    end
   end
 
   test "the phone paces its drafts for a socket, not a chat platform" do
