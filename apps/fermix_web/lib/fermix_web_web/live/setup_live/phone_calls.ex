@@ -523,6 +523,7 @@ defmodule FermixWebWeb.SetupLive.PhoneCalls do
         <dt :if={@call["slot_release_at"]} class="text-base-content/70">Slot frees by</dt>
         <dd :if={@call["slot_release_at"]}>{at(@call["slot_release_at"])}</dd>
       </dl>
+      <p>{@call["release"]}</p>
       <ul class="list-disc pl-5 space-y-1">
         <li :for={step <- @call["containment"]}>{step}</li>
       </ul>

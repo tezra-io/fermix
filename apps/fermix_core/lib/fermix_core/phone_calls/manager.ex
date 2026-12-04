@@ -42,9 +42,14 @@ defmodule FermixCore.PhoneCalls.Manager do
       refuses or does not answer keeps its report and is tried again on a
       timer, `Limits.max_terminal_write_attempts/0` in all, logged once when
       it starts failing and once when it lands; spent, the row is the next
-      boot's. An admission it does not answer is refused as `:timeout`, and a
-      row it committed late after all fails with nothing dialed. A count that
-      pays for a side effect (the cleanup's) sends nothing unless written.
+      boot's. A call is closed once (its closer, its hand-off, its cleanup
+      hang-up), as the write that settled its row, even when the answer that
+      shows it is another write's: once it is closed, the retries still on
+      their timers are dropped unrun, and the end report of a call this
+      process ended itself writes nothing. An admission it does not answer
+      is refused as `:timeout`, and a row it committed late after all fails
+      with nothing dialed. A count that pays for a side effect (the
+      cleanup's) sends nothing unless written.
     * **Whether a call holds the slot** is published for turns to read
       without a call into this process (`slot_held?/2`): always the ledger's
       own answer, read at boot, at admission, at each terminal write and at
@@ -268,11 +273,17 @@ defmodule FermixCore.PhoneCalls.Manager do
   unconfirmed and that still holds the slot: `:not_found` for another
   owner's, `:in_progress` for one not yet over, `{:not_releasable, status}`
   for one already over, released, or past its own profile's limit on a call
-  (`Limits.slot_hold_ms/1`).
+  (`Limits.slot_hold_ms/1`), and `{:not_yet, opens_at}` for one whose placement
+  is unknown while it could still be placed (`Ledger.release_waits_until/2`).
   """
   @spec confirm_ended(String.t(), String.t(), DateTime.t(), GenServer.server()) ::
           {:ok, map()}
-          | {:error, :not_found | :in_progress | {:not_releasable, String.t()} | term()}
+          | {:error,
+             :not_found
+             | :in_progress
+             | {:not_releasable, String.t()}
+             | {:not_yet, DateTime.t()}
+             | term()}
   def confirm_ended(call_id, owner_id, %DateTime{} = now, server \\ __MODULE__)
       when is_binary(call_id) and is_binary(owner_id) do
     GenServer.call(
@@ -478,7 +489,7 @@ defmodule FermixCore.PhoneCalls.Manager do
 
   def handle_info({:phone_call_retry_write, call_id, op, attempt}, state)
       when is_binary(call_id) and is_integer(attempt) do
-    {:noreply, write_terminal(state, call_id, op, attempt)}
+    {:noreply, scheduled_write(state, call_id, op, attempt)}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
@@ -687,7 +698,7 @@ defmodule FermixCore.PhoneCalls.Manager do
 
     %{
       state
-      | calls: Map.put(state.calls, row.id, %{pid: pid, ref: ref}),
+      | calls: Map.put(state.calls, row.id, %{pid: pid, ref: ref, closed?: false}),
         monitors: Map.put(state.monitors, ref, row.id)
     }
   end
@@ -724,12 +735,29 @@ defmodule FermixCore.PhoneCalls.Manager do
   # process never waits between tries; logged once when it starts failing and
   # once when it lands. Spent, the row is left to the next boot's proof rules.
   # Once only throughout: a row already terminal answers `:already_terminal`.
-  # A write that timed out still runs when the Repo reaches it, so a later
-  # `:already_terminal` for that call is that write landing late: its closer
-  # and hand-off run then, from the row.
+  #
+  # A write that timed out still runs when the Repo reaches it, and the Repo
+  # runs a call's writes in the order this process sends them. So the first
+  # of a call's writes to time out, none answered as landed before it, is
+  # taken for the one that settled the row if any did, and kept as the
+  # call's `landing` until a read finds the row still open, which shows it
+  # did not (the owner's stop of an admitted row can lose to its worker's
+  # claim). One the store refused after its caller gave up is not seen so:
+  # a later write that then lands unseen is closed as the kept one's. A later
+  # `:already_terminal`, to whichever write of the call asked, closes the
+  # call as the kept write's, from the row, its own op deciding the cleanup
+  # hang-up. With none kept, the asking write is dropped.
+  #
+  # A call is closed once (`post_terminal/2`): what is kept of its failed
+  # writes goes, so the retries still on their timers are dropped unrun as
+  # they fire (`scheduled_write/4`), and a call this process closed while it
+  # still tracked its worker (a stop before its dispatch) is marked, so that
+  # worker's end report writes nothing (`ended/3`). The closer, the hand-off
+  # and the cleanup hang-up run once per call whatever is retried.
 
   defp ended(call_id, report, state) do
     case Map.fetch(state.calls, call_id) do
+      {:ok, %{closed?: true}} -> state |> untrack(call_id) |> drained?()
       {:ok, _call} -> state |> untrack(call_id) |> write_end_report(call_id, report) |> drained?()
       :error -> log_untracked_end_report(call_id, state)
     end
@@ -765,13 +793,41 @@ defmodule FermixCore.PhoneCalls.Manager do
   defp write_terminal(state, call_id, op, attempt) do
     case run_terminal(op, call_id, state) do
       {:ok, row} -> state |> write_landed(call_id, attempt) |> after_terminal(row, op)
-      {:settled, next} -> write_terminal(state, call_id, next, attempt)
-      :already_terminal -> already_terminal(state, call_id, op, attempt)
+      {:settled, next} -> state |> row_open(call_id) |> write_terminal(call_id, next, attempt)
+      :already_terminal -> already_terminal(state, call_id, attempt)
       :gone -> state |> clear_failure(call_id) |> log_gone(call_id)
-      {:refused, reason} -> refused_end_report(call_id, reason, clear_failure(state, call_id))
-      {:rejected, reason} -> state |> clear_failure(call_id) |> log_rejected(call_id, reason)
+      {:refused, reason} -> refused_end_report(call_id, reason, write_spent(state, call_id))
+      {:rejected, reason} -> state |> write_spent(call_id) |> log_rejected(call_id, reason)
       {:error, reason} -> write_failed(state, call_id, op, attempt, reason)
     end
+  end
+
+  # A write this process scheduled for itself. An admission's follow-up is a
+  # first try and always runs. A retry runs only while its call still owes a
+  # write: one whose call was closed since (another write landed and its
+  # closer ran), or settled past any retry (no row, a row already terminal
+  # that no try of this process could have written), is dropped unrun.
+  defp scheduled_write(state, call_id, op, 1), do: write_terminal(state, call_id, op, 1)
+
+  defp scheduled_write(state, call_id, op, attempt) do
+    case Map.fetch(state.write_failures, call_id) do
+      {:ok, failure} ->
+        state |> retry_taken(call_id, failure) |> write_terminal(call_id, op, attempt)
+
+      :error ->
+        log_stale_retry(call_id, attempt, state)
+    end
+  end
+
+  defp retry_taken(state, call_id, failure),
+    do: put_failure(state, call_id, %{failure | retries: failure.retries - 1})
+
+  defp log_stale_retry(call_id, attempt, state) do
+    Logger.debug(
+      "phone call #{call_id} terminal write retry #{attempt} dropped: the call owes no write"
+    )
+
+    state
   end
 
   # A report the ledger refuses (`{:invalid, _, _}`) is settled by the row; a
@@ -820,10 +876,15 @@ defmodule FermixCore.PhoneCalls.Manager do
 
   defp after_terminal(state, row, _op), do: post_terminal(row, state)
 
-  defp already_terminal(state, call_id, op, attempt) do
+  # The call is closed as the write kept as its landing, whichever write's try
+  # found the row settled; with none kept, nothing more is owed.
+  defp already_terminal(state, call_id, attempt) do
     case Map.get(state.write_failures, call_id) do
-      :maybe_landed -> state |> write_landed(call_id, attempt) |> landed_late(call_id, op)
-      _none -> clear_failure(state, call_id)
+      %{landing: landed} when is_tuple(landed) ->
+        state |> write_landed(call_id, attempt) |> landed_late(call_id, landed)
+
+      _none ->
+        clear_failure(state, call_id)
     end
   end
 
@@ -841,13 +902,17 @@ defmodule FermixCore.PhoneCalls.Manager do
           "(#{inspect(reason)}); its row is left for the next boot"
       )
 
-      clear_failure(state, call_id)
+      write_spent(state, call_id)
     else
       wait = Limits.terminal_write_retry_ms() * Bitwise.bsl(1, attempt - 1)
       state |> note_failure(call_id, op, reason) |> schedule_write(call_id, op, attempt + 1, wait)
     end
   end
 
+  # One record per call while it owes a write: its `landing` (see above), and
+  # how many retries are on their timers (each failed write retries on its
+  # own). A landing kept is never replaced by a later write's: that one ran
+  # after it.
   defp note_failure(state, call_id, op, reason) do
     unless Map.has_key?(state.write_failures, call_id) do
       Logger.warning(
@@ -855,19 +920,40 @@ defmodule FermixCore.PhoneCalls.Manager do
       )
     end
 
-    kind = failure_kind(op, reason)
-    failures = Map.update(state.write_failures, call_id, kind, &kept_kind(&1, kind))
-    %{state | write_failures: failures}
+    failure = failure(state, call_id)
+    landing = failure.landing || maybe_landed(op, reason)
+    put_failure(state, call_id, %{failure | landing: landing, retries: failure.retries + 1})
   end
 
   # A write that timed out may still land; a read, or a write the store
-  # answered with an error, did not. Once possibly landed, always so.
-  defp failure_kind({:settle, _reason}, _error), do: :not_written
-  defp failure_kind(_write, :timeout), do: :maybe_landed
-  defp failure_kind(_write, _error), do: :not_written
+  # answered with an error, did not.
+  defp maybe_landed({:settle, _reason}, _error), do: nil
+  defp maybe_landed(write, :timeout), do: write
+  defp maybe_landed(_write, _error), do: nil
 
-  defp kept_kind(:maybe_landed, _kind), do: :maybe_landed
-  defp kept_kind(_old, kind), do: kind
+  # A read found the row still open: no write of the call sent before it
+  # landed, so none is kept as its landing.
+  defp row_open(state, call_id) do
+    case Map.fetch(state.write_failures, call_id) do
+      {:ok, failure} -> put_failure(state, call_id, %{failure | landing: nil})
+      :error -> state
+    end
+  end
+
+  # A write that ends unmade forgets its call's failures only when no other
+  # write of the call still has a retry on its timer.
+  defp write_spent(state, call_id) do
+    case Map.get(state.write_failures, call_id) do
+      %{retries: retries} when retries > 0 -> state
+      _last -> clear_failure(state, call_id)
+    end
+  end
+
+  defp failure(state, call_id),
+    do: Map.get(state.write_failures, call_id, %{landing: nil, retries: 0})
+
+  defp put_failure(state, call_id, failure),
+    do: %{state | write_failures: Map.put(state.write_failures, call_id, failure)}
 
   defp schedule_write(state, call_id, op, attempt, wait) do
     _timer = state.write_schedule.({:phone_call_retry_write, call_id, op, attempt}, wait)
@@ -917,10 +1003,12 @@ defmodule FermixCore.PhoneCalls.Manager do
   # The closer, then the hand-off in a task of its own, so this process never
   # waits on a send. A task that cannot start leaves the report pending, and
   # the DeliveryWorker sends it once the lease ends. The call may have freed
-  # the slot.
+  # the slot. It runs once per call: it closes the call (`closed/2`), after
+  # which nothing of the call reaches a terminal write again.
   defp post_terminal(row, state) do
     Telemetry.run_end(row)
     log_call_end(row)
+    state = closed(state, row.id)
 
     opts = [
       repo: state.repo,
@@ -934,6 +1022,19 @@ defmodule FermixCore.PhoneCalls.Manager do
          end) do
       {:ok, _pid} -> refresh_slot_fact(state)
       {:error, reason} -> row |> log_handoff_unstarted(reason, state) |> refresh_slot_fact()
+    end
+  end
+
+  # The call's row is settled and its closer has run. It owes no write: what
+  # is kept of its failed writes goes, so their retries are dropped as they
+  # fire; and while its worker is still tracked (a stop before its dispatch),
+  # the call is marked, so the worker's end report writes nothing.
+  defp closed(state, call_id) do
+    state = clear_failure(state, call_id)
+
+    case Map.fetch(state.calls, call_id) do
+      {:ok, call} -> %{state | calls: Map.put(state.calls, call_id, %{call | closed?: true})}
+      :error -> state
     end
   end
 
@@ -1003,7 +1104,7 @@ defmodule FermixCore.PhoneCalls.Manager do
 
   defp settle_row(row, reason, state) do
     case settle(row, reason, state) do
-      {:settled, op} -> write_terminal(state, row.id, op, 1)
+      {:settled, op} -> state |> row_open(row.id) |> write_terminal(row.id, op, 1)
       :already_terminal -> state
     end
   end
@@ -1188,7 +1289,7 @@ defmodule FermixCore.PhoneCalls.Manager do
       {:ok, failed} -> {{:ok, :cancelled}, post_terminal(failed, state)}
       {:error, {:dispatched, _status}} -> {{:ok, :stopping}, mark_stopping(row.id, state)}
       {:error, :already_terminal} -> {{:error, :already_terminal}, state}
-      {:error, :timeout} -> {{:ok, :stopping}, stop_unanswered(row.id, state)}
+      {:error, :timeout} -> {{:ok, :stopping}, stop_unanswered(row.id, why, state)}
       {:error, reason} -> {{:error, reason}, state}
     end
   end
@@ -1199,11 +1300,14 @@ defmodule FermixCore.PhoneCalls.Manager do
   end
 
   # The worker was told. A fail that timed out still lands when the Repo
-  # reaches it, so the worker's own end report or its exit finds the row
-  # terminal and runs the closer and hand-off from it (`already_terminal/4`).
-  defp stop_unanswered(call_id, state) do
+  # reaches it, unless the worker's claim came first: it is kept as the call's
+  # landing, so the worker's own end report, or the settle of its exit, that
+  # finds the row terminal closes the call as this stop's
+  # (`already_terminal/3`), and a settle that reads the row open drops it.
+  defp stop_unanswered(call_id, why, state) do
     Logger.warning("phone call #{call_id} stop unanswered by the ledger; its worker was told")
-    %{state | write_failures: Map.put(state.write_failures, call_id, :maybe_landed)}
+    failure = failure(state, call_id)
+    put_failure(state, call_id, %{failure | landing: {:undispatched, stop_reason(why)}})
   end
 
   defp mark_stopping(call_id, state) do
@@ -1414,13 +1518,19 @@ defmodule FermixCore.PhoneCalls.Manager do
     end
   end
 
+  # A call whose placement is unknown could still be placed until the create's
+  # wait from its dispatch claim has passed, so the owner's word is not taken
+  # yet (`Ledger.release_waits_until/2`); a call that was placed never waits.
   defp confirmable(row, now) do
     cond do
       not Ledger.terminal?(row.status) -> {:error, :in_progress}
-      Ledger.holds_slot?(row, now) -> :ok
-      true -> {:error, {:not_releasable, row.status}}
+      not Ledger.holds_slot?(row, now) -> {:error, {:not_releasable, row.status}}
+      true -> release_opens(Ledger.release_waits_until(row, now))
     end
   end
+
+  defp release_opens(nil), do: :ok
+  defp release_opens(%DateTime{} = opens_at), do: {:error, {:not_yet, opens_at}}
 
   # --- whether a call holds the slot -------------------------------------------------
 

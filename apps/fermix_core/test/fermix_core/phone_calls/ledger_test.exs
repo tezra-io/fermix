@@ -318,6 +318,39 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
                Ledger.admit(attrs(), DateTime.add(late, 10, :second), ctx.opts)
     end
 
+    test "a dialed call whose session id the store never kept counts", ctx do
+      cap = Limits.max_attempts_per_day()
+      for n <- 1..(cap - 1), do: dialed_and_ended!(ctx, at(n * 60))
+
+      claimed_at = at(cap * 60)
+      row = admit!(ctx, %{}, claimed_at)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), claimed_at, ctx.opts)
+
+      # The provider answered the create with a session, the store refused its
+      # id, and the call ended the only way such a call can.
+      {:ok, unconfirmed} =
+        Ledger.terminalize(
+          row.id,
+          "closure_unconfirmed",
+          %{ended_at: DateTime.add(claimed_at, 1, :second)},
+          ctx.opts
+        )
+
+      assert is_nil(unconfirmed.provider_session_id)
+
+      # Its slot freed on the owner's word, so only the day's count can refuse.
+      {:ok, _row} =
+        Ledger.release_slot(
+          row.id,
+          :owner_confirmed,
+          DateTime.add(claimed_at, 2, :second),
+          ctx.opts
+        )
+
+      assert {:error, {:daily_attempts_exhausted, ^cap}} =
+               Ledger.admit(attrs(), DateTime.add(claimed_at, 10, :second), ctx.opts)
+    end
+
     test "the attempt past the limit in a rolling window is refused and writes nothing", ctx do
       cap = Limits.max_attempts_per_day()
       for n <- 1..cap, do: dialed_and_ended!(ctx, at(n * 60))
@@ -865,6 +898,31 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
 
       assert written.report_status == "written"
       assert {:ok, []} = Ledger.pending_reports(at(200), 10, ctx.opts)
+    end
+
+    test "a terminal write that leases the report counts the hand-off's attempt with it", ctx do
+      leased = dialed!(ctx)
+
+      assert {:ok, %{delivery_attempts: 1}} =
+               Ledger.terminalize(
+                 leased.id,
+                 "ended",
+                 %{ended_at: at(5), next_delivery_at: at(125)},
+                 ctx.opts
+               )
+
+      undialed = admit!(ctx, %{}, at(6))
+
+      assert {:ok, %{delivery_attempts: 1}} =
+               Ledger.fail_undispatched(
+                 undialed.id,
+                 "cancelled_by_owner",
+                 at(7),
+                 ctx.opts ++ [next_delivery_at: at(127)]
+               )
+
+      # No lease, no hand-off: nothing is counted.
+      assert %{delivery_attempts: 0} = dialed_and_ended!(ctx, at(8))
     end
 
     test "a live row has no report to mark", ctx do

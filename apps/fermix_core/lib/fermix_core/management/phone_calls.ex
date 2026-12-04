@@ -41,7 +41,8 @@ defmodule FermixCore.Management.PhoneCalls do
       engine it ran on, when the slot is released, and what the owner can do
       at Telnyx meanwhile;
     * `phone_calls.recovery.confirm`: the owner's word that such a call has
-      ended, which they checked in their Telnyx portal (`confirm_ended/2`).
+      ended, which they checked in their Telnyx portal (`confirm_ended/2`),
+      taken for one whose placement is unknown once it can no longer be placed.
 
   How a call is said is `PhoneCalls.Report`'s: every call view is drawn from
   `PhoneCalls.Report.view/2`, so the apps, the setup page and the settings CLI
@@ -400,9 +401,13 @@ defmodule FermixCore.Management.PhoneCalls do
   reason `owner_confirmed` at `now`, the manager's published slot fact is
   read again, and the outcome already recorded is unchanged. Only a call whose termination
   is unconfirmed and that still holds the slot: never one in progress, never
-  one already over. If the owner is wrong, a second call can be placed while
-  the first is still up, and the carrier's one-channel limit bounds it. An
-  owner's action alone: no tool reaches it.
+  one already over, and never one whose placement is unknown while it could
+  still be placed (its dispatch claim plus
+  `PhoneCalls.Limits.max_create_wait_ms/0`), which is refused as
+  `unavailable` with the sentence saying from when it is taken
+  (`PhoneCalls.Report.release_not_yet/1`). If the owner is wrong, a second
+  call can be placed while the first is still up, and the carrier's
+  one-channel limit bounds it. An owner's action alone: no tool reaches it.
   """
   @spec confirm_ended(String.t(), keyword()) :: {:ok, map()} | {:error, error()}
   def confirm_ended(call_id, opts \\ []) when is_binary(call_id) and is_list(opts) do
@@ -432,6 +437,9 @@ defmodule FermixCore.Management.PhoneCalls do
 
   defp confirm_refused(_call_id, {:not_releasable, _status}),
     do: {:error, {:unavailable, @capability, @nothing_to_confirm_sentence}}
+
+  defp confirm_refused(_call_id, {:not_yet, opens_at}),
+    do: {:error, {:unavailable, @capability, Report.release_not_yet(opens_at)}}
 
   defp confirm_refused(_call_id, :disabled), do: memory_off()
 

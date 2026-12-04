@@ -393,6 +393,51 @@ defmodule FermixWebWeb.SetupLivePhoneCallsTest do
     assert has_element?(view, "#phone-calls-confirm-#{unconfirmed}")
   end
 
+  # The lost dispatch's answer never came. A minute after its claim it could
+  # still be placed for the rest of the create's wait: the card says not yet
+  # and from when, and the owner's word given meanwhile is refused with the
+  # same sentence.
+  test "a call whose placement is unknown, that could still be placed, says not yet and from when",
+       %{conn: conn} do
+    minute_after = DateTime.add(PhoneCallGoldens.now(), -60, :second)
+    opts = Keyword.put(PhoneCallGoldens.world(:lost), :now, minute_after)
+    {:ok, view, _html} = page(conn, opts)
+    lost = PhoneCallGoldens.ids().lost
+
+    not_yet =
+      "Not yet: until 12:00 PM UTC the call could still be placed, so it can be confirmed " <>
+        "ended from then."
+
+    assert {:ok, %{"calls" => [%{"release" => release}]}} = ManagementPhoneCalls.recovery(opts)
+    assert String.ends_with?(release, not_yet)
+    assert view |> element("#phone-calls-recovery-#{lost}") |> render() =~ not_yet
+
+    view |> element("#phone-calls-confirm-#{lost}") |> render_submit()
+    assert view |> element("#phone-calls-refusal") |> render() =~ not_yet
+    assert has_element?(view, "#phone-calls-recovery-#{lost}")
+    assert {:ok, %{slot_released_at: nil}} = Ledger.get(lost, server: opts[:repo])
+  end
+
+  # The unconfirmed call was dialed at the page's now and was placed: nothing
+  # of it can still be placed, so its card says nothing of not yet and the
+  # owner's word is taken at once.
+  test "a placed call whose end is unconfirmed is confirmed ended at once", %{conn: conn} do
+    opts = PhoneCallGoldens.world(:history)
+    {:ok, view, _html} = page(conn, opts)
+    unconfirmed = PhoneCallGoldens.ids().unconfirmed
+
+    card = view |> element("#phone-calls-recovery-#{unconfirmed}") |> render()
+    assert card =~ "confirmed ended from the Telnyx portal"
+    refute card =~ "Not yet"
+
+    view |> element("#phone-calls-confirm-#{unconfirmed}") |> render_submit()
+    refute has_element?(view, "#phone-calls-refusal")
+    refute has_element?(view, "#phone-calls-recovery-#{unconfirmed}")
+
+    assert {:ok, %{slot_release_reason: "owner_confirmed"}} =
+             Ledger.get(unconfirmed, server: opts[:repo])
+  end
+
   # Settings, not a call log: a home with finished calls lists none of them.
   # Each call's end is one line in the daemon log, and its report is in the
   # chat that asked for it.

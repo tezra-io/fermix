@@ -50,8 +50,11 @@ defmodule FermixCore.PhoneCalls.Ledger do
       more than `Limits.max_attempts_per_day/0` attempts in any such window.
       An attempt is a row that may have dialed: one still on its way to a
       dial or in it (`admitted`, `dispatching`), one the provider gave a
-      session, and one whose dispatch answer is unknown. A row that ended with
-      nothing sent or with the provider's refusal does not count.
+      session (its id on the row, or the row `closure_unconfirmed`, which
+      only a call that had a session ends as, so a session whose id the
+      store refused counts too), and one whose dispatch answer is unknown. A
+      row that ended with nothing sent or with the provider's refusal does
+      not count.
 
   ## A store that does not answer
 
@@ -334,8 +337,9 @@ defmodule FermixCore.PhoneCalls.Ledger do
   Ends a row that never dispatched as `failed`, nothing dialed, only while it
   is still `admitted`: a row the worker claimed meanwhile answers
   `{:error, {:dispatched, status}}`, and one already terminal
-  `{:error, :already_terminal}`. `reason` names why; `fields` may carry the
-  hand-off lease (`next_delivery_at`).
+  `{:error, :already_terminal}`. `reason` names why; `opts` may carry the
+  hand-off lease (`next_delivery_at`), which counts the hand-off's attempt
+  as `terminalize/4`'s does.
   """
   @spec fail_undispatched(String.t(), String.t(), DateTime.t(), keyword()) ::
           {:ok, row()} | {:error, :already_terminal | {:dispatched, String.t()} | term()}
@@ -360,7 +364,10 @@ defmodule FermixCore.PhoneCalls.Ledger do
   `voice_seconds`, `usage_state`, `backend_usage`, `failure_reason`,
   `vendor_message`, `uncertainty` (the outcome's own note on what stays
   uncertain, stored bounded as `outcome_uncertainty`) and `next_delivery_at`
-  (the hand-off lease). The provider's session id is never set here: it is
+  (the hand-off lease). A leased report's first attempt is the hand-off's,
+  and it is counted here, in the write that leases it (`delivery_attempts`
+  is 1), so the count stands whatever the store answers the hand-off's own
+  mark. The provider's session id is never set here: it is
   written once, by its own guarded step. `confirmed` needs at least one
   evidence excerpt and an `ended` or `closure_unconfirmed` call; `finished`
   needs an `ended` call, with evidence or none; `dispatch_unknown` is always
@@ -403,6 +410,20 @@ defmodule FermixCore.PhoneCalls.Ledger do
       when is_binary(id) and reason == :owner_confirmed do
     {:release_slot, id, Atom.to_string(reason), stamp(now)} |> call(opts) |> decode_one()
   end
+
+  @doc """
+  When the owner's word may first release `row`'s slot, while that is still
+  after `now`; else `nil`. Only a call whose placement is unknown can still be
+  placed, until its claim plus `Limits.max_create_wait_ms/0`, create or none.
+  The one rule the release's guard and what is said of the call both read.
+  """
+  @spec release_waits_until(row(), DateTime.t()) :: DateTime.t() | nil
+  def release_waits_until(%{status: "dispatch_unknown"} = row, %DateTime{} = now) do
+    opens_at = DateTime.add(row.dispatch_claimed_at, Limits.max_create_wait_ms(), :millisecond)
+    if DateTime.compare(opens_at, now) == :gt, do: opens_at
+  end
+
+  def release_waits_until(%{status: status}, %DateTime{}) when is_binary(status), do: nil
 
   @doc """
   Updates a terminal row's report state: `report_status`, `delivery_attempts`,
@@ -797,7 +818,10 @@ defmodule FermixCore.PhoneCalls.Ledger do
   defp bound(text, max) when is_binary(text), do: Text.truncate_utf8(text, max)
   defp bound(_text, _max), do: ""
 
-  defp put_lease(fields, %DateTime{} = at), do: Map.put(fields, :next_delivery_at, stamp(at))
+  # The lease hands the report's first attempt to the hand-off, and counts it.
+  defp put_lease(fields, %DateTime{} = at),
+    do: Map.merge(fields, %{next_delivery_at: stamp(at), delivery_attempts: 1})
+
   defp put_lease(fields, nil), do: fields
 
   defp unexpired?(%DateTime{} = expires_at, now), do: DateTime.compare(expires_at, now) == :gt

@@ -1088,12 +1088,69 @@ defmodule FermixCore.Management.PhoneCallsTest do
       seed!(ctx, phone_calls: phone(true))
       id = seed_call!(ctx, "main-confirm-2", [:claim, {:end, "dispatch_unknown"}])
       manager = start_manager(ctx)
+      opts = Keyword.put(phone_opts(ctx, manager), :now, create_waited())
 
       assert {:ok, %{"call" => %{"placed" => "unknown", "holds_slot" => false}}} =
-               route(ctx, "phone_calls.recovery.confirm", %{"call_id" => id}, manager)
+               PhoneCalls.route("phone_calls.recovery.confirm", %{"call_id" => id}, opts)
 
       assert row!(ctx, id).slot_release_reason == "owner_confirmed"
-      refute Manager.slot_held?(@t0, manager.name)
+      refute Manager.slot_held?(create_waited(), manager.name)
+    end
+
+    # Until the dispatch claim plus `Limits.max_create_wait_ms/0` the call it
+    # dialed could still be placed: the word is not taken before then, and the
+    # recovery view and the refusal say so, and from when, in the owner's zone.
+    test "is not taken while the call could still be placed, and says from when", ctx do
+      Application.put_env(:fermix_core, :personalization, timezone: "America/New_York")
+      seed!(ctx, phone_calls: phone(true))
+      id = seed_call!(ctx, "main-confirm-early", [:claim, {:end, "dispatch_unknown"}])
+      manager = start_manager(ctx)
+      early = Keyword.put(phone_opts(ctx, manager), :now, DateTime.add(@t0, 10, :second))
+      confirm = &PhoneCalls.route("phone_calls.recovery.confirm", %{"call_id" => id}, &1)
+
+      not_yet =
+        "Not yet: until 10:02 AM EST the call could still be placed, so it can be confirmed " <>
+          "ended from then."
+
+      assert {:ok, %{"calls" => [view]}} = PhoneCalls.recovery(early)
+      assert String.ends_with?(view["release"], " " <> not_yet)
+      assert {:error, :unavailable, %{"sentence" => ^not_yet}} = confirm.(early)
+      assert is_nil(row!(ctx, id).slot_released_at)
+
+      taken = Keyword.put(phone_opts(ctx, manager), :now, create_waited())
+      assert {:ok, %{"calls" => [view]}} = PhoneCalls.recovery(taken)
+      refute view["release"] =~ "Not yet"
+      assert {:ok, %{"call" => %{"holds_slot" => false}}} = confirm.(taken)
+    end
+
+    # A call that was placed cannot still be placed: its end unconfirmed, the
+    # word is taken at once and nothing says not yet, whether or not the
+    # store kept its session's id.
+    for {steps, said} <- [
+          {[:claim, :session, {:end, "closure_unconfirmed"}], "recorded"},
+          {[:claim, {:end, "closure_unconfirmed"}], "refused by the store"}
+        ] do
+      test "is taken at once for a placed call, its session id #{said}, and nothing says not yet",
+           ctx do
+        seed!(ctx, phone_calls: phone(true))
+        id = seed_call!(ctx, "main-confirm-placed", unquote(steps))
+        manager = start_manager(ctx)
+        early = Keyword.put(phone_opts(ctx, manager), :now, DateTime.add(@t0, 10, :second))
+
+        assert {:ok, %{"calls" => [%{"call_id" => ^id, "slot" => slot}]}} = PhoneCalls.list(early)
+        assert {:ok, %{"calls" => [%{"release" => release}]}} = PhoneCalls.recovery(early)
+
+        assert {:error, :unavailable, %{"sentence" => stop}} =
+                 PhoneCalls.route("phone_calls.stop", %{"call_id" => id}, early)
+
+        for said <- [slot, release, stop], do: refute(said =~ "Not yet", said)
+        assert slot == release
+
+        assert {:ok, %{"call" => %{"holds_slot" => false}}} =
+                 PhoneCalls.route("phone_calls.recovery.confirm", %{"call_id" => id}, early)
+
+        assert row!(ctx, id).slot_release_reason == "owner_confirmed"
+      end
     end
 
     test "is refused for a call in progress, one already over, and another owner's", ctx do
@@ -1119,7 +1176,11 @@ defmodule FermixCore.Management.PhoneCallsTest do
       seed!(ctx, phone_calls: phone(true))
       manager = start_manager(ctx)
       id = seed_call!(ctx, "main-confirm-6", [:claim, {:end, "dispatch_unknown"}])
-      confirm = &route(ctx, "phone_calls.recovery.confirm", %{"call_id" => &1}, manager)
+      waited = Keyword.put(phone_opts(ctx, manager), :now, create_waited())
+
+      confirm =
+        &PhoneCalls.route("phone_calls.recovery.confirm", %{"call_id" => &1}, waited)
+
       assert {:ok, _confirmed} = confirm.(id)
 
       assert {:error, :unavailable,
@@ -1559,6 +1620,10 @@ defmodule FermixCore.Management.PhoneCallsTest do
 
   # A case with no call manager of its own names one that never runs, so the
   # application's own is never reached.
+  # The first moment the owner's word is taken for a call claimed at `@t0`:
+  # the create's wait from the claim has passed.
+  defp create_waited, do: DateTime.add(@t0, Limits.max_create_wait_ms(), :millisecond)
+
   defp phone_opts(ctx, manager \\ nil) do
     name = if manager, do: manager.name, else: :"management_phone_no_manager_#{ctx.unique}"
     [repo: ctx.repo, now: @t0, readiness: @host, manager: name]

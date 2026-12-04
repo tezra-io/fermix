@@ -914,6 +914,16 @@ defmodule FermixCore.Management.ProtocolContractTest do
          %{"call_id" => PhoneCallGoldens.ids().in_progress},
          in_progress
        )},
+      # The lost dispatch's answer never came: a minute after its claim it
+      # could still be placed, so the owner's word is not taken yet.
+      {"unavailable_phone_calls_confirm_not_yet",
+       phone_route(
+         "phone_calls.recovery.confirm",
+         %{"call_id" => PhoneCallGoldens.ids().lost},
+         :lost
+         |> PhoneCallGoldens.world()
+         |> Keyword.put(:now, DateTime.add(PhoneCallGoldens.now(), -60, :second))
+       )},
       {"invalid_params_phone_calls_call_id", stop.("pc_9f8e7d6c5b4a", history)},
       {"invalid_params_phone_calls_caller_number",
        Router.route(%{

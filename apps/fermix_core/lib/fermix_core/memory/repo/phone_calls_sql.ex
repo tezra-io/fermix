@@ -70,11 +70,13 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   )a
 
   # What a terminal write may set beside `status`. Never the provider's or the
-  # carrier's id: each is written once, by its own guarded step.
+  # carrier's id: each is written once, by its own guarded step. A write that
+  # leases the report to the hand-off (`next_delivery_at`) counts the
+  # hand-off's attempt with it (`delivery_attempts`).
   @terminal_columns ~w(
     outcome usage_state ended_at
     outcome_facts_json evidence_json usage_json voice_seconds backend_usage_json
-    failure_reason vendor_message next_delivery_at outcome_uncertainty
+    failure_reason vendor_message next_delivery_at delivery_attempts outcome_uncertainty
   )a
 
   # What a report mark may set.
@@ -465,14 +467,16 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
 
   # An attempt is a row that may have dialed: one still on its way to a dial
   # or in it (`admitted`, `dispatching`), one the provider gave a session, and
-  # one whose dispatch answer is unknown. A row that ended with nothing sent
-  # or with the provider's refusal (no session, not unknown) placed nothing
-  # and does not count.
+  # one whose dispatch answer is unknown. A session counts by its id on the
+  # row, or by `closure_unconfirmed`, the end only a call that had a session
+  # can have: the id itself is absent from a row whose session record the
+  # store refused. A row that ended with nothing sent or with the provider's
+  # refusal (`failed`, no session) placed nothing and does not count.
   defp attempts_left(conn, since, max) do
     sql = """
     SELECT COUNT(*) FROM phone_calls
     WHERE created_at >= ?
-      AND (status IN ('admitted', 'dispatching', 'dispatch_unknown')
+      AND (status IN ('admitted', 'dispatching', 'dispatch_unknown', 'closure_unconfirmed')
         OR provider_session_id IS NOT NULL)
     """
 

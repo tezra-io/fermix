@@ -8,6 +8,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
@@ -106,7 +107,8 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
   # script names takes the next step of it, every other request goes through.
   # `:busy` is an error the store gave; `:unrun` is the Repo turning a late
   # request away (`{:error, :repo_timeout}`); `:landed` runs it, then answers
-  # as a caller that gave up on it sees.
+  # as a caller that gave up on it sees; `:pass` lets it through, for a step
+  # between two of the others.
   # A store that never answers: a Repo stalled behind a long write.
   defmodule SilentStore do
     use GenServer
@@ -144,6 +146,7 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
 
     defp run(:busy, _message, _state), do: {:error, :busy}
     defp run(:unrun, _message, _state), do: {:error, :repo_timeout}
+    defp run(:pass, message, state), do: GenServer.call(state.repo, message)
 
     defp run(:landed, message, state) do
       _ran = GenServer.call(state.repo, message)
@@ -158,6 +161,15 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
   defmodule SinkDispatcher do
     def dispatch(notice) do
       send(:phone_manager_test_sink, {:dispatched, notice})
+      :ok
+    end
+  end
+
+  # Where a report that goes as text is sent (an owner's stop continues into
+  # no conversation).
+  defmodule SinkAdapter do
+    def send_message(destination, text, _opts) do
+      send(:phone_manager_test_sink, {:sent, destination, text})
       :ok
     end
   end
@@ -361,6 +373,60 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
       send(test, {:scheduled, message, ms})
       make_ref()
     end
+  end
+
+  # Delivers each retry the Manager schedules until it schedules none, then
+  # waits for every hand-off and hang-up task it started to end.
+  defp run_retries(manager) do
+    for _try <- 1..Limits.max_terminal_write_attempts() do
+      _state = :sys.get_state(manager.pid)
+
+      receive do
+        {:scheduled, {:phone_call_retry_write, _id, _op, _attempt} = retry, _wait} ->
+          send(manager.pid, retry)
+      after
+        0 -> :ok
+      end
+    end
+
+    _state = :sys.get_state(manager.pid)
+
+    for pid <- Task.Supervisor.children(manager.handoff) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
+    end
+
+    _state = :sys.get_state(manager.pid)
+    :ok
+  end
+
+  # What the test has been told so far: the closers, the reports sent as
+  # text, the reports continued into a conversation, and the hang-ups.
+  defp told do
+    receive do
+      {:telemetry, [:fermix, :phone_call, closer], _measurements, _meta}
+      when closer in [:run_complete, :run_error] ->
+        Map.update!(told(), :closers, &(&1 + 1))
+
+      {:sent, _destination, _text} ->
+        Map.update!(told(), :sent, &(&1 + 1))
+
+      {:dispatched, _notice} ->
+        Map.update!(told(), :dispatched, &(&1 + 1))
+
+      {:hangup, _session} ->
+        Map.update!(told(), :hangups, &(&1 + 1))
+    after
+      0 -> %{closers: 0, sent: 0, dispatched: 0, hangups: 0}
+    end
+  end
+
+  # Ends the worker the way a crash would, once the Manager monitors it.
+  defp lose!(call, manager) do
+    assert {:monitored_by, monitors} = Process.info(call.pid, :monitored_by)
+    assert manager.pid in monitors
+    Process.exit(call.pid, :kill)
+    :ok
   end
 
   defp closure!(call, at) do
@@ -727,6 +793,277 @@ defmodule FermixCore.PhoneCalls.ManagerTest do
       _state = :sys.get_state(manager.pid)
       refute_received {:telemetry, [:fermix, :phone_call, :run_complete], _measurements, _meta}
       refute_received {:dispatched, _again}
+    end
+
+    # CALL-4, the closer: the owner's stop settles the call and closes it; the
+    # worker's own report then meets a store that does not answer.
+    test "a call the owner's stop ended is closed once, whatever its worker's report meets",
+         ctx do
+      store = scripted!(ctx, %{terminalize: [:unrun]})
+
+      manager =
+        start_manager(ctx,
+          repo: store,
+          write_schedule: scheduling(self()),
+          delivery_opts: [adapter: SinkAdapter]
+        )
+
+      call = start_call!(manager)
+      assert {:ok, :cancelled} = Manager.cancel(call.id, "default", manager.manager)
+
+      refused = %{status: "failed", failure_reason: "dispatch_claim_refused: failed"}
+      :ok = in_worker(call, &Manager.report_end(&1.manager, &1.call_id, refused))
+      :ok = run_retries(manager)
+
+      assert %{closers: 1, sent: 1, dispatched: 0} = told()
+      assert row!(ctx, call.id).failure_reason == "cancelled_by_owner"
+      assert :sys.get_state(manager.pid).calls == %{}
+    end
+
+    # The same call, its worker lost instead of reporting: the settle of its
+    # exit, tried again after a read the store did not answer, reads the row
+    # the stop ended. Nothing of the call is kept as a landing, so it is
+    # dropped.
+    test "a call the owner's stop ended is closed once when its worker is lost instead", ctx do
+      store = scripted!(ctx, %{get: [:unrun]})
+
+      manager =
+        start_manager(ctx,
+          repo: store,
+          write_schedule: scheduling(self()),
+          delivery_opts: [adapter: SinkAdapter]
+        )
+
+      call = start_call!(manager)
+      assert {:ok, :cancelled} = Manager.cancel(call.id, "default", manager.manager)
+
+      capture_log(fn ->
+        :ok = lose!(call, manager)
+
+        assert_receive {:scheduled,
+                        {:phone_call_retry_write, _id, {:settle, "worker_lost"}, 2} = retry,
+                        _wait}
+
+        send(manager.pid, retry)
+        :ok = run_retries(manager)
+      end)
+
+      assert %{closers: 1, sent: 1, dispatched: 0, hangups: 0} = told()
+      assert row!(ctx, call.id).failure_reason == "cancelled_by_owner"
+      assert :sys.get_state(manager.pid).write_failures == %{}
+      assert :sys.get_state(manager.pid).calls == %{}
+    end
+
+    # CALL-4, the hang-up: a lost worker's settle is refused and waits on its
+    # timer; the owner's stop settles the row, closes it and asks for the one
+    # cleanup hang-up; the settle's retry then fires.
+    for {engine, voice, profile} <- [
+          {"openai_live", "marin", "telnyx_credential_v1"},
+          {"xai_realtime", "eve", "telnyx_credential_grok_v1"}
+        ] do
+      test "a retry of a write another write settled is dropped, on #{engine}: one closer, one " <>
+             "hang-up",
+           ctx do
+        test = self()
+        profile = CarrierProfile.fetch!(unquote(profile))
+        store = scripted!(ctx, %{terminalize: [:busy, :pass, :unrun]})
+
+        # The seam itself over a wiring with no bridge running: a Grok
+        # session whose bridge is gone has nothing to end, and is told so
+        # with nothing sent and no credential read.
+        grok_names = %{registry: :"phone_manager_no_grok_#{ctx.unique}"}
+
+        manager =
+          start_manager(ctx,
+            repo: store,
+            write_schedule: scheduling(test),
+            delivery_opts: [adapter: SinkAdapter],
+            config: fn ->
+              %Config{
+                enabled: true,
+                engine: unquote(engine),
+                voice: unquote(voice),
+                caller_number: @caller
+              }
+            end,
+            hangup: fn row ->
+              send(test, {:hangup, row.provider_session_id})
+
+              if profile.telephone == :fermix,
+                do: CallTransport.cleanup_hangup(row, grok_names: grok_names),
+                else: :ok
+            end
+          )
+
+        call = start_call!(manager)
+        claim = &Ledger.claim_dispatch(&1.call_id, profile, @t0, server: &1.repo)
+        {:ok, _row} = in_worker(call, claim)
+        session = &Ledger.record_session(&1.call_id, "sess_twice_1", @t0, server: &1.repo)
+        {:ok, %{carrier_profile: unquote(profile)}} = in_worker(call, session)
+
+        :ok = lose!(call, manager)
+        assert_receive {:scheduled, {:phone_call_retry_write, _id, _op, 2} = retry, _wait}
+        assert %{closers: 0, hangups: 0} = told()
+
+        assert {:ok, :stopping} = Manager.cancel(call.id, "default", manager.manager)
+        send(manager.pid, retry)
+        :ok = run_retries(manager)
+
+        assert %{closers: 1, sent: 1, hangups: 1} = told()
+        row = row!(ctx, call.id)
+        assert row.cleanup_attempts == 1
+        assert is_nil(row.cleanup_error)
+        assert row.failure_reason == "cancelled_by_owner"
+      end
+    end
+
+    # CALL-4, which write landed: the worker's report is refused and waits on
+    # its timer; the owner's stop of the row no worker owns times out, and its
+    # settle lands all the same; the report's retry is the first to find the
+    # row settled. The call is closed as the stop's settle, with the cleanup
+    # hang-up that settle asked for.
+    test "a write that landed unseen is closed as itself, whichever write's retry finds it",
+         ctx do
+      store = scripted!(ctx, %{terminalize: [:busy, :landed]})
+
+      manager =
+        start_manager(ctx,
+          repo: store,
+          write_schedule: scheduling(self()),
+          delivery_opts: [adapter: SinkAdapter]
+        )
+
+      call = start_call!(manager)
+      {:ok, _row} = session!(call, "sess_landed_unseen_1")
+
+      capture_log(fn ->
+        :ok = in_worker(call, &Manager.report_end(&1.manager, &1.call_id, @confirmed_report))
+
+        assert_receive {:scheduled,
+                        {:phone_call_retry_write, _id, {:end_report, _, _}, 2} = report, _wait}
+
+        assert {:ok, :stopping} = Manager.cancel(call.id, "default", manager.manager)
+
+        assert_receive {:scheduled,
+                        {:phone_call_retry_write, _id, {:settle_as, _, _, true}, 2} = stop, _wait}
+
+        assert row!(ctx, call.id).status == "closure_unconfirmed"
+        send(manager.pid, report)
+        send(manager.pid, stop)
+        :ok = run_retries(manager)
+      end)
+
+      assert %{closers: 1, hangups: 1} = told()
+      row = row!(ctx, call.id)
+      assert row.failure_reason == "cancelled_by_owner"
+      assert row.cleanup_attempts == 1
+      assert :sys.get_state(manager.pid).write_failures == %{}
+    end
+
+    # The owner's stop of an admitted call is not answered, and its fail never
+    # lands: the worker's claim came first. The worker dials and is lost; the
+    # settle of its row reads it open, times out, and lands. The call is closed
+    # as that settle, with its cleanup hang-up, never as the stop.
+    test "a stop that did not land is never taken for the write that did", ctx do
+      store = scripted!(ctx, %{fail_undispatched: [:unrun], terminalize: [:landed]})
+
+      manager =
+        start_manager(ctx,
+          repo: store,
+          write_schedule: scheduling(self()),
+          delivery_opts: [adapter: SinkAdapter]
+        )
+
+      call = start_call!(manager)
+
+      capture_log(fn ->
+        assert {:ok, :stopping} = Manager.cancel(call.id, "default", manager.manager)
+        {:ok, _row} = session!(call, "sess_stop_lost_1")
+        :ok = lose!(call, manager)
+
+        assert_receive {:scheduled,
+                        {:phone_call_retry_write, _id, {:settle_as, _, _, true}, 2} = retry,
+                        _wait}
+
+        send(manager.pid, retry)
+        :ok = run_retries(manager)
+      end)
+
+      assert %{closers: 1, hangups: 1} = told()
+      row = row!(ctx, call.id)
+      assert row.status == "closure_unconfirmed"
+      assert row.failure_reason == "worker_lost"
+      assert :sys.get_state(manager.pid).write_failures == %{}
+    end
+
+    # Each failed write keeps its own retries: one that is spent takes none of
+    # another's away.
+    test "a write spent at its bound leaves another write's retry of the same call to land",
+         ctx do
+      store = scripted!(ctx, %{terminalize: List.duplicate(:busy, 6)})
+
+      manager =
+        start_manager(ctx,
+          repo: store,
+          write_schedule: scheduling(self()),
+          delivery_opts: [adapter: SinkAdapter]
+        )
+
+      call = start_call!(manager)
+      {:ok, _row} = session!(call, "sess_two_writes_1")
+
+      capture_log(fn ->
+        # The worker's report, refused: its retry waits.
+        :ok = in_worker(call, &Manager.report_end(&1.manager, &1.call_id, @confirmed_report))
+        assert_receive {:scheduled, {:phone_call_retry_write, _id, report, 2}, _wait}
+
+        # The owner's stop of the row no worker owns, refused too: its own.
+        assert {:ok, :stopping} = Manager.cancel(call.id, "default", manager.manager)
+        assert_receive {:scheduled, {:phone_call_retry_write, _id, _settle, 2} = stop, _wait}
+
+        # The report's write is tried to its bound, and never lands.
+        send(manager.pid, {:phone_call_retry_write, call.id, report, 2})
+
+        for attempt <- 3..Limits.max_terminal_write_attempts() do
+          assert_receive {:scheduled, {:phone_call_retry_write, _id, _op, ^attempt} = retry,
+                          _wait}
+
+          send(manager.pid, retry)
+        end
+
+        _state = :sys.get_state(manager.pid)
+        refute Ledger.terminal?(row!(ctx, call.id).status)
+
+        # The stop's retry is still its call's, and lands.
+        send(manager.pid, stop)
+        :ok = run_retries(manager)
+      end)
+
+      assert %{closers: 1, hangups: 1} = told()
+      assert row!(ctx, call.id).failure_reason == "cancelled_by_owner"
+      assert :sys.get_state(manager.pid).write_failures == %{}
+    end
+
+    # A stop the store did not answer may still land: the worker's report then
+    # finds the row ended and closes it, once.
+    test "a stop that timed out but landed is closed once, by its worker's report", ctx do
+      store = scripted!(ctx, %{fail_undispatched: [:landed]})
+      manager = start_manager(ctx, repo: store, delivery_opts: [adapter: SinkAdapter])
+      call = start_call!(manager)
+
+      capture_log(fn ->
+        assert {:ok, :stopping} = Manager.cancel(call.id, "default", manager.manager)
+      end)
+
+      assert %{closers: 0} = told()
+      assert row!(ctx, call.id).failure_reason == "cancelled_by_owner"
+
+      refused = %{status: "failed", failure_reason: "dispatch_claim_refused: failed"}
+      :ok = in_worker(call, &Manager.report_end(&1.manager, &1.call_id, refused))
+      :ok = run_retries(manager)
+
+      assert %{closers: 1, sent: 1} = told()
+      assert :sys.get_state(manager.pid).write_failures == %{}
     end
 
     test "an admission it committed late is refused, and the row fails with nothing dialed",

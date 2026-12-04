@@ -1235,7 +1235,7 @@ daemon onto anything else.
 | `phone_calls.list` | none | The owner's recent calls, newest first, at most 20, each a call view: state, outcome, uncertainty, the three costs labelled apart and the engine the call ran on. No destination number. With durable memory off, `unavailable` {`capability`: `phone_calls`, `sentence`}. Placed as `phone_calls.status`. Minimum version `2`. |
 | `phone_calls.stop` | `call_id` | The owner's stop of a call in progress, the path the `phone_call` tool's cancel takes: one not yet dialed ends with nothing dialed (`stop`: `cancelled`), one dialed is asked to end and reads `stopping` until its end is known (`stop`: `stopping`). Answers `{stop, sentence, call}`. Another owner's id, or none the ledger holds, is `invalid_params` on `call_id` with the sentence; a call already over is `unavailable` {`capability`: `phone_calls`, `sentence`}, which for an unresolved call says its end is unresolved, that it holds the call slot and the two ways out. Only the home's daemon runs the call manager: a process where none runs (a source run of the engine serving the setup page) stops nothing and answers `unavailable` with the sentence that phone calls are not running there. An owner decision. Placed as `phone_calls.status`. Minimum version `2`. |
 | `phone_calls.recovery.get` | none | Every unresolved call of the owner's (whether it was placed is unknown, or its end is unconfirmed) that still holds the slot, with what is known of it and the steps at Telnyx meanwhile (see *Phone calls*). Placed as `phone_calls.status`. Minimum version `2`. |
-| `phone_calls.recovery.confirm` | `call_id` | The owner's word that an unresolved call has ended, which they checked in their Telnyx portal: its slot is released, recorded on the call with the reason `owner_confirmed` and the time; the outcome already recorded for the call is unchanged. Answers `{sentence, call}`. If the owner is wrong, a second call can be placed while the first is still up, bounded by the connection's one channel if the owner set it as the setup asks. Only a call whose termination is unconfirmed and that still holds the slot: one in progress, one already over or released, and one past the own limit of the engine it ran on are `unavailable` {`capability`: `phone_calls`, `sentence`}, as is the word given where no call manager runs, which records nothing; another owner's is `invalid_params` on `call_id`. An owner decision, in the apps and `fermix settings phone-calls confirm-ended` alone: no tool reaches it. Placed as `phone_calls.status`. Minimum version `2`. |
+| `phone_calls.recovery.confirm` | `call_id` | The owner's word that an unresolved call has ended, which they checked in their Telnyx portal: its slot is released, recorded on the call with the reason `owner_confirmed` and the time; the outcome already recorded for the call is unchanged. Answers `{sentence, call}`. If the owner is wrong, a second call can be placed while the first is still up, bounded by the connection's one channel if the owner set it as the setup asks. Only a call whose termination is unconfirmed and that still holds the slot, and, for one whose placement is unknown, only once it can no longer be placed (90 seconds after its dispatch claim, the latest a session can start): one in progress, one already over or released, one past the own limit of the engine it ran on, and one whose placement is unknown still inside those 90 seconds, whose sentence says from what time in the owner's zone the word is taken, are `unavailable` {`capability`: `phone_calls`, `sentence`}, as is the word given where no call manager runs, which records nothing; another owner's is `invalid_params` on `call_id`. An owner decision, in the apps and `fermix settings phone-calls confirm-ended` alone: no tool reaches it. Placed as `phone_calls.status`. Minimum version `2`. |
 
 Notes that the shapes alone do not carry:
 
@@ -2782,7 +2782,8 @@ never said), `contact_name`,
 `closure_unconfirmed`), `holds_slot`, the state's `sentence`, `label` (how it
 went in a few words, for a list that draws one line a call; optional), `slot` (for a
 call whose termination is unconfirmed, how it holds the slot and how that
-ends, else null), `usage` (the voice time and how sure it is, the carrier's
+ends, and, for a call whose placement is unknown that could still be placed,
+from what time the owner's word is taken; else null), `usage` (the voice time and how sure it is, the carrier's
 charges, which only Telnyx knows, and the backend turns and the tokens they reported (`backend_tokens`, null
 where none reported any; no turn reports a cost), each with its sentence,
 unknown never zero; a call never placed claims none, so its sentences and
@@ -2810,13 +2811,18 @@ GPT-Live OpenAI's own limit on a call, its ringing limit and its connected
 limit; on Grok Telnyx's own limit on a call with no sound, which Telnyx does
 not publish, so this build holds it at its certified profile's placeholder
 until a real call measures it), the state's `sentence`, the `release`
-sentence, and `containment`: the owner's steps at Telnyx (end the call or
+sentence (the call view's `slot`: for a call whose placement is unknown,
+until 90 seconds after its dispatch claim, it also says not yet, and from
+what time the owner's word is taken), and
+`containment`: the owner's steps at Telnyx (end the call or
 turn the connection off in the Telnyx portal; the connection's daily spend
 limit and its one channel, if the owner set them as the setup asks, bound
 it meanwhile; once the portal shows it ended, the owner confirms it). Two
 things release the slot: the owner's word that the call ended
-(`phone_calls.recovery.confirm`), which leaves the outcome already recorded
-unchanged, and that bound passing. Nothing else on this wire marks a call
+(`phone_calls.recovery.confirm`), taken at once for a call that was placed
+and, for one whose placement is unknown, once it can no longer be placed,
+which leaves the outcome already recorded unchanged, and that bound
+passing. Nothing else on this wire marks a call
 ended.
 
 **Versions.** None of this moved the protocol version or a method's

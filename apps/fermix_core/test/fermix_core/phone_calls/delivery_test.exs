@@ -29,11 +29,41 @@ defmodule FermixCore.PhoneCalls.DeliveryTest do
     def send_message(_destination, _text, _opts), do: {:error, :channel_down}
   end
 
+  # A send that reaches the sink and is then answered as failed.
+  defmodule FailingSinkAdapter do
+    def send_message(destination, text, opts) do
+      send(:phone_delivery_test_sink, {:sent, destination, text, opts})
+      {:error, :channel_down}
+    end
+  end
+
   defmodule SinkDispatcher do
     def dispatch(notice) do
       send(:phone_delivery_test_sink, {:dispatched, notice})
       :ok
     end
+  end
+
+  # The test's own Repo behind a switch: until healed, a report's mark is
+  # answered with an error of the store's and nothing is written; every other
+  # request, and every mark once healed, goes through.
+  defmodule MarkRefusingStore do
+    use GenServer
+
+    def start_link(repo), do: GenServer.start_link(__MODULE__, repo)
+    def heal(pid), do: GenServer.call(pid, :heal)
+
+    @impl true
+    def init(repo), do: {:ok, %{repo: repo, refusing?: true}}
+
+    @impl true
+    def handle_call(:heal, _from, state), do: {:reply, :ok, %{state | refusing?: false}}
+
+    def handle_call({:phone_calls, {:mark_report, _id, _fields}}, _from, %{refusing?: true} = s),
+      do: {:reply, {:error, :disk_full}, s}
+
+    def handle_call(message, _from, state),
+      do: {:reply, GenServer.call(state.repo, message), state}
   end
 
   # A store whose pending-report reads fail with `:busy` until healed, with
@@ -85,7 +115,7 @@ defmodule FermixCore.PhoneCalls.DeliveryTest do
     on_exit(fn -> Logger.configure(level: previous) end)
   end
 
-  defp terminal_row!(ctx, overrides \\ %{}) do
+  defp terminal_row!(ctx, overrides \\ %{}, terminal \\ %{}, admitted_at \\ @t0) do
     attrs =
       Map.merge(
         %{
@@ -107,18 +137,45 @@ defmodule FermixCore.PhoneCalls.DeliveryTest do
         overrides
       )
 
-    {:ok, {:admitted, row}} = Ledger.admit(attrs, @t0, server: ctx.repo)
-    {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, server: ctx.repo)
+    {:ok, {:admitted, row}} = Ledger.admit(attrs, admitted_at, server: ctx.repo)
+
+    {:ok, _row} =
+      Ledger.claim_dispatch(row.id, CarrierProfile.default(), admitted_at, server: ctx.repo)
 
     {:ok, ended} =
       Ledger.terminalize(
         row.id,
         "ended",
-        %{ended_at: DateTime.add(@t0, 90, :second), outcome: "unavailable"},
+        Map.merge(%{ended_at: DateTime.add(@t0, 90, :second), outcome: "unavailable"}, terminal),
         server: ctx.repo
       )
 
     ended
+  end
+
+  # A terminal row as the Manager writes it: its report leased to the hand-off.
+  defp leased_row!(ctx, overrides) do
+    row = terminal_row!(ctx, overrides, %{next_delivery_at: DateTime.add(@t0, 210, :second)})
+    assert row.next_delivery_at == DateTime.add(@t0, 210, :second)
+    row
+  end
+
+  # How many reports the sink has been sent to `destination` so far.
+  defp sends_to(destination) do
+    receive do
+      {:sent, ^destination, _text, _opts} -> 1 + sends_to(destination)
+    after
+      0 -> 0
+    end
+  end
+
+  # Every report the sink has been sent so far, oldest first.
+  defp sent_texts do
+    receive do
+      {:sent, _destination, text, _opts} -> [text | sent_texts()]
+    after
+      0 -> []
+    end
   end
 
   defp hand_off_opts(ctx, extra) do
@@ -437,6 +494,184 @@ defmodule FermixCore.PhoneCalls.DeliveryTest do
 
       assert {:ok, []} =
                Ledger.pending_reports(DateTime.add(late, 86_400, :second), 10, server: ctx.repo)
+    end
+
+    # The report's worker behind a store that refuses every mark until healed.
+    defp start_refused_worker(ctx, adapter, now) do
+      store = start_supervised!({MarkRefusingStore, ctx.repo})
+      {worker, clock} = start_worker(%{repo: store}, adapter, now)
+      %{store: store, worker: worker, clock: clock}
+    end
+
+    defp tick_hourly(%{worker: worker, clock: clock}, ticks) do
+      for _tick <- 1..ticks do
+        tick(worker)
+        advance(clock, 3_600)
+      end
+    end
+
+    test "a sent report whose mark the store refuses is not sent again, and is marked once the " <>
+           "store takes it",
+         ctx do
+      row = terminal_row!(ctx, %{origin_kind: "voice", delivery_mode: "channel"})
+      sent_at = DateTime.add(@t0, 200, :second)
+      refused = start_refused_worker(ctx, SinkAdapter, sent_at)
+
+      tick_hourly(refused, 4)
+
+      assert length(sent_texts()) == 1
+      assert {:ok, %{report_status: "pending"}} = Ledger.get(row.id, server: ctx.repo)
+
+      :ok = MarkRefusingStore.heal(refused.store)
+      tick(refused.worker)
+
+      assert sent_texts() == []
+
+      assert {:ok, %{report_status: "written", delivered_at: ^sent_at}} =
+               Ledger.get(row.id, server: ctx.repo)
+
+      tick(refused.worker)
+      assert sent_texts() == []
+    end
+
+    test "failed sends whose marks the store refuses stop at the attempt limit, each a repeat, " <>
+           "and end delivery_unconfirmed once the store takes the mark",
+         ctx do
+      row = leased_row!(ctx, %{origin_kind: "voice", delivery_mode: "channel"})
+      refused = start_refused_worker(ctx, FailingSinkAdapter, DateTime.add(@t0, 300, :second))
+
+      tick_hourly(refused, 6)
+
+      # The hand-off's attempt is the first, counted with the terminal write.
+      texts = sent_texts()
+      assert length(texts) == Limits.max_report_delivery_attempts() - 1
+      assert Enum.all?(texts, &(&1 =~ "(Sent again: an earlier attempt"))
+
+      :ok = MarkRefusingStore.heal(refused.store)
+      tick(refused.worker)
+
+      assert sent_texts() == []
+      assert {:ok, ended} = Ledger.get(row.id, server: ctx.repo)
+      assert ended.report_status == "delivery_unconfirmed"
+      assert ended.delivery_attempts == Limits.max_report_delivery_attempts()
+      assert ended.last_delivery_error =~ "channel_down"
+    end
+
+    test "a failed send whose mark the store refuses waits out its backoff before the next",
+         ctx do
+      _row = leased_row!(ctx, %{origin_kind: "voice", delivery_mode: "channel"})
+      refused = start_refused_worker(ctx, FailingSinkAdapter, DateTime.add(@t0, 300, :second))
+
+      tick(refused.worker)
+      assert [_second_attempt] = sent_texts()
+
+      # One second short of the second attempt's backoff, then at it.
+      advance(refused.clock, div(DeliveryWorker.backoff_ms(2), 1_000) - 1)
+      tick(refused.worker)
+      assert sent_texts() == []
+
+      advance(refused.clock, 1)
+      tick(refused.worker)
+      assert [_third_attempt] = sent_texts()
+    end
+
+    test "a copy sent after a hand-off whose mark the store refused says it is a repeat", ctx do
+      row = leased_row!(ctx, %{origin_kind: "voice", delivery_mode: "channel"})
+      refused = start_refused_worker(ctx, SinkAdapter, DateTime.add(@t0, 300, :second))
+
+      :ok =
+        Delivery.hand_off(
+          row,
+          hand_off_opts(%{repo: refused.store}, delivery_opts: [adapter: SinkAdapter])
+        )
+
+      assert [first] = sent_texts()
+      refute first =~ "Sent again"
+
+      tick_hourly(refused, 4)
+
+      assert [second] = sent_texts()
+      assert second =~ "(Sent again: an earlier attempt"
+      assert second =~ first
+    end
+
+    test "a mark the store refuses is logged once when it is held and once when it lands", ctx do
+      info_logs!()
+      _row = terminal_row!(ctx, %{origin_kind: "voice", delivery_mode: "channel"})
+      refused = start_refused_worker(ctx, SinkAdapter, DateTime.add(@t0, 200, :second))
+
+      log =
+        capture_log(fn ->
+          tick_hourly(refused, 3)
+          :ok = MarkRefusingStore.heal(refused.store)
+          tick_hourly(refused, 2)
+        end)
+
+      assert log |> String.split("report state not recorded") |> length() == 2
+      assert log |> String.split("report state recorded") |> length() == 2
+    end
+
+    # A tick reads at most `Limits.max_reports_per_tick/0` rows, oldest first,
+    # so a row it leaves out may still be due: a held mark is kept until a read
+    # that came back whole no longer lists its row.
+    test "a row a full tick leaves out keeps its held mark, and is not sent again", ctx do
+      channel = %{origin_kind: "voice", delivery_mode: "channel"}
+      waiting = %{next_delivery_at: DateTime.add(@t0, 3_600, :second)}
+      for _older <- 1..Limits.max_reports_per_tick(), do: terminal_row!(ctx, channel, waiting)
+
+      newest =
+        terminal_row!(
+          ctx,
+          Map.put(channel, :destination, "40099"),
+          %{},
+          DateTime.add(@t0, 60, :second)
+        )
+
+      refused = start_refused_worker(ctx, SinkAdapter, DateTime.add(@t0, 200, :second))
+
+      # Alone due, it is sent and its mark held; then the older rows come due
+      # and fill two ticks, the second once the store takes marks again.
+      tick(refused.worker)
+      advance(refused.clock, 3_600)
+      tick(refused.worker)
+      :ok = MarkRefusingStore.heal(refused.store)
+      tick(refused.worker)
+      tick(refused.worker)
+
+      assert sends_to("40099") == 1
+      assert {:ok, %{report_status: "written"}} = Ledger.get(newest.id, server: ctx.repo)
+    end
+
+    # What it holds is its own: one that starts again reads the row, whose
+    # count the terminal write made, so its copy is still a repeat.
+    test "a worker started again holds no mark, and counts from the row", ctx do
+      _row = leased_row!(ctx, %{origin_kind: "voice", delivery_mode: "channel"})
+      refused = start_refused_worker(ctx, SinkAdapter, DateTime.add(@t0, 300, :second))
+
+      tick_hourly(refused, 2)
+      assert [_copy] = sent_texts()
+
+      :ok = stop_supervised!(DeliveryWorker)
+      :ok = stop_supervised!(:phone_worker_clock)
+
+      {again, _clock} =
+        start_worker(%{repo: refused.store}, SinkAdapter, DateTime.add(@t0, 900, :second))
+
+      tick(again)
+      tick(again)
+
+      assert [copy] = sent_texts()
+      assert copy =~ "(Sent again: an earlier attempt"
+    end
+
+    test "a mark it holds is kept out of its crash report" do
+      held = %{"pc_0a1b2c3d4e5f" => %{last_delivery_error: "refused: Calloway, +12125550101"}}
+      status = DeliveryWorker.format_status(%{state: %{held: held}, message: :tick, reason: :x})
+      bytes = :erlang.term_to_binary(status)
+
+      assert :binary.match(bytes, "5550101") == :nomatch
+      assert :binary.match(bytes, "Calloway") == :nomatch
+      assert status.state.held == ["pc_0a1b2c3d4e5f"]
     end
 
     test "the backoff doubles from 30 s and is capped at 30 min" do

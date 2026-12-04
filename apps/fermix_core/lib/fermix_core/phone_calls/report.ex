@@ -75,6 +75,7 @@ defmodule FermixCore.PhoneCalls.Report do
   """
 
   alias FermixCore.Capabilities.UntrustedContent
+  alias FermixCore.Clock
   alias FermixCore.Memory.Repo.PhoneCallsSql
   alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Ledger
@@ -334,7 +335,8 @@ defmodule FermixCore.PhoneCalls.Report do
 
   @doc """
   The one view of `row`, a ledger row, at `now` (`nil` when the slot is not
-  asked about). Pure.
+  asked about). Pure, apart from the owner's zone a time is said in
+  (`FermixCore.Clock`).
   """
   @spec view(map(), DateTime.t() | nil) :: view()
   def view(%{id: id, status: status} = row, now \\ nil)
@@ -491,6 +493,7 @@ defmodule FermixCore.PhoneCalls.Report do
         @stop_before_dial,
         @stop_told,
         @stop_ended,
+        release_not_yet(~U[2031-05-04 12:01:30Z]),
         @not_checked_other,
         @carrier_placed,
         @carrier_unknown,
@@ -743,19 +746,50 @@ defmodule FermixCore.PhoneCalls.Report do
   end
 
   # Only an uncertain call holds the slot past its end, and how that hold ends
-  # is said, by the row's own bound.
+  # is said, by the row's own bound, and, for a call whose placement is unknown
+  # that could still be placed, from when the owner's word is taken.
   defp slot_sentence(%{status: status} = row, now, words) do
     cond do
       status not in PhoneCallsSql.uncertain_statuses() -> nil
       Map.get(row, :slot_release_reason) == "owner_confirmed" -> @owner_released
       not is_nil(Map.get(row, :slot_released_at)) -> nil
       expired?(row, now) -> expired_sentence(words)
-      true -> slot_held_sentence(words)
+      true -> slot_held_sentence(words) <> not_yet(row, now)
     end
   end
 
   defp expired?(_row, nil), do: false
   defp expired?(row, now), do: not Ledger.holds_slot?(row, now)
+
+  # With no `now`, nothing is said of when the owner's word is taken; nor of a
+  # call that cannot still be placed, whose word is taken at once
+  # (`Ledger.release_waits_until/2`, the rule the release itself reads).
+  defp not_yet(_row, nil), do: ""
+
+  defp not_yet(row, now) do
+    case Ledger.release_waits_until(row, now) do
+      nil -> ""
+      opens_at -> " " <> release_not_yet(opens_at)
+    end
+  end
+
+  @doc """
+  Why the owner's word that a call whose placement is unknown ended is not
+  taken before `opens_at` (`Ledger.release_waits_until/2`): until then the
+  call could still be placed. The time is the owner's (`FermixCore.Clock`),
+  at the first whole minute from `opens_at`, so it never names a moment
+  before the word is taken.
+  """
+  @spec release_not_yet(DateTime.t()) :: String.t()
+  def release_not_yet(%DateTime{} = opens_at) do
+    "Not yet: until #{opens_at |> whole_minute() |> Clock.stated_time()} the call could " <>
+      "still be placed, so it can be confirmed ended from then."
+  end
+
+  defp whole_minute(%DateTime{} = at) do
+    floor = %{at | second: 0, microsecond: {0, 0}}
+    if DateTime.compare(floor, at) == :lt, do: DateTime.add(floor, 60, :second), else: floor
+  end
 
   # The profile's own slot hold (`Limits.slot_hold_ms/1`), in whole minutes
   # rounded up, so the sentence never names a moment before the slot frees.
@@ -1262,7 +1296,8 @@ defmodule FermixCore.PhoneCalls.Report do
   over). A call whose end is unresolved and that still holds the call slot
   says so, and says the two ways out: its end confirmed (the recovery view,
   or the settings command), or its own profile's bound passing
-  (`slot_limit/1`).
+  (`slot_limit/1`); and, for one whose placement is unknown that could still
+  be placed, from when the owner's word is taken (`release_not_yet/1`).
   """
   @spec stop_refusal(map(), DateTime.t()) :: String.t() | nil
   def stop_refusal(%{status: status} = row, %DateTime{} = now) when is_binary(status) do
@@ -1274,7 +1309,7 @@ defmodule FermixCore.PhoneCalls.Report do
         @stop_ended
 
       status == "dispatch_unknown" ->
-        row |> words_of() |> stop_placement_unknown_sentence()
+        stop_placement_unknown_sentence(words_of(row)) <> not_yet(row, now)
 
       status == "closure_unconfirmed" ->
         row |> words_of() |> stop_termination_unconfirmed_sentence()

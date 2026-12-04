@@ -554,6 +554,52 @@ defmodule FermixCore.Tools.PhoneCallTest do
       refute text =~ "already ended"
     end
 
+    # The owner's word that it ended is not taken while the call it dialed
+    # could still be placed: what the tool says of the call says not yet, and
+    # from when, and stops saying it once that has passed.
+    test "an unresolved call that could still be placed says not yet, and from when", ctx do
+      id = seed_unresolved!(ctx)
+      manager = boot_manager!(ctx, "not-yet")
+      opens_at = DateTime.add(@t0, Limits.max_create_wait_ms(), :millisecond)
+      not_yet = " " <> Report.release_not_yet(opens_at)
+      turn = &owner_turn(ctx, %{phone_call_manager: manager, phone_call_now: fn -> &1 end})
+      status = &decoded(PhoneCall.execute(%{"action" => "status", "call_id" => id}, &1))
+      cancel = &refusal(PhoneCall.execute(%{"action" => "cancel", "call_id" => id}, &1))
+
+      early = turn.(DateTime.add(@t0, 10, :second))
+      assert String.ends_with?(status.(early)["uncertainty"], not_yet)
+      assert String.ends_with?(cancel.(early), not_yet)
+
+      later = turn.(opens_at)
+      refute status.(later)["uncertainty"] =~ "Not yet"
+      refute cancel.(later) =~ "Not yet"
+    end
+
+    # A call that was placed cannot still be placed, so nothing the tool says
+    # of it says not yet, whether or not the store kept its session's id.
+    for {kept?, said} <- [{true, "recorded"}, {false, "refused by the store"}] do
+      test "a placed call whose end is unconfirmed, its session id #{said}, never says not yet",
+           ctx do
+        id = seed_call!(ctx, "default")
+        opts = [server: ctx.repo]
+        {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, opts)
+        if unquote(kept?), do: {:ok, _row} = Ledger.record_session(id, "sess_placed_2", @t0, opts)
+        {:ok, _row} = Ledger.terminalize(id, "closure_unconfirmed", %{ended_at: @t0}, opts)
+
+        manager = boot_manager!(ctx, "placed")
+        early = DateTime.add(@t0, 10, :second)
+        turn = owner_turn(ctx, %{phone_call_manager: manager, phone_call_now: fn -> early end})
+        status = decoded(PhoneCall.execute(%{"action" => "status", "call_id" => id}, turn))
+        cancel = refusal(PhoneCall.execute(%{"action" => "cancel", "call_id" => id}, turn))
+
+        assert status["holds_call_slot"]
+        assert status["uncertainty"] =~ "confirmed ended from the Telnyx portal"
+        refute status["uncertainty"] =~ "Not yet"
+        assert cancel =~ "holds the call slot"
+        refute cancel =~ "Not yet"
+      end
+    end
+
     test "status and cancel need a call id and a known action", ctx do
       assert refusal(PhoneCall.execute(%{"action" => "status"}, owner_turn(ctx))) =~ "call_id"
 
