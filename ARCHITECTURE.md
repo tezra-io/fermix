@@ -94,8 +94,10 @@ before it left. Then it checks `auth.json` permissions, installs the
 redacting logger, attaches telemetry, and starts the core tree under
 `:rest_for_one`, in this order:
 
-1. command hosting, `FermixCore.TaskSupervisor`, the `FermixCore.Finch` HTTP
-   pool, and `Trace`
+1. command hosting, `FermixCore.TaskSupervisor`, `Memory.HistoryWriter` (the
+   conversation store's queue of durable writes, ahead of `Memory.Repo` and
+   the store so that it outlives both), the `FermixCore.Finch` HTTP pool, and
+   `Trace`
 2. `Auth.TokenSupervisor`
 3. `Browser.Supervisor`
 4. `Capabilities.Registry` and its seeders (built-ins, sandbox commands, the
@@ -374,7 +376,8 @@ skipped and logged; it never prevents Fermix from booting.
 Memory has two layers:
 
 - hot-path GenServers and ETS: `ConversationStore` for conversation history and
-  `Store` for scoped facts, writing through to the database
+  `Store` for scoped facts, writing through to the database (the conversation
+  store through `Memory.HistoryWriter`, which holds its writes in order)
 - durable SQLite: `Memory.Repo`, an Exqlite GenServer in WAL mode over
   `FERMIX_HOME/memory.db`
 

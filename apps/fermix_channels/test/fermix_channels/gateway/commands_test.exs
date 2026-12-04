@@ -11,6 +11,7 @@ defmodule FermixChannels.Gateway.CommandsTest do
   alias FermixChannels.Gateway.Source
   alias FermixCore.ComputerHistory.Taint, as: HistoryTaint
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Sandbox.PathPolicy
@@ -575,14 +576,15 @@ defmodule FermixChannels.Gateway.CommandsTest do
     store = :"compact_command_store_#{unique}"
 
     start_supervised!({Repo, name: repo, enabled: true, database_path: db_path}, id: repo)
-    start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
+    writer = :"compact_command_writer_#{unique}"
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
 
     start_supervised!(
       {ConversationStore,
        name: store,
        max_messages: :infinity,
        repo: repo,
-       durable_task_supervisor: tasks,
+       writer: writer,
        agent_id: "main",
        owner_id: "default"},
       id: store

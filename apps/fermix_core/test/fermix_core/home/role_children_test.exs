@@ -37,6 +37,7 @@ defmodule FermixCore.Home.RoleChildrenTest do
     FermixCore.Browser.Supervisor,
     FermixCore.Capabilities.Registry,
     FermixCore.Capabilities.MCP.Supervisor,
+    FermixCore.Memory.HistoryWriter,
     FermixCore.Memory.ConversationStore,
     FermixCore.Memory.Store,
     FermixCore.Setup.BootReport,
@@ -137,6 +138,59 @@ defmodule FermixCore.Home.RoleChildrenTest do
     for id <- started do
       refute id in daemon_only, "this suite's tree runs the daemon's #{inspect(id)}"
     end
+  end
+
+  # The conversation store's durable steps outlive the store and the Repo: its
+  # writer starts after the task supervisor and before both, in every boot
+  # and role the store runs in, so `:rest_for_one` restarts neither under it.
+  test "the history writer starts before the Repo and the store, wherever the store runs" do
+    for role <- [:primary, :device], tree <- [full_tree(role), command_tree(role)] do
+      order = ids(tree)
+      writer = Enum.find_index(order, &(&1 == FermixCore.Memory.HistoryWriter))
+
+      assert writer, "a #{role} tree starts the store without its history writer"
+      assert Enum.find_index(order, &(&1 == FermixCore.TaskSupervisor)) < writer
+      assert writer < Enum.find_index(order, &(&1 == FermixCore.Memory.ConversationStore))
+
+      if role == :primary do
+        assert writer < Enum.find_index(order, &(&1 == FermixCore.Memory.Repo))
+      end
+    end
+
+    refute FermixCore.Memory.HistoryWriter in modules(full_tree(:candidate))
+  end
+
+  # The store's durable steps wait for a Repo that is not running as long as
+  # this tree may take to start it again, which the tree tells its store.
+  test "the conversation store is told how long the tree may take to bring the Repo back" do
+    set_memory_enabled(true)
+
+    for role <- [:primary, :device], tree <- [full_tree(role), command_tree(role)] do
+      assert {FermixCore.Memory.ConversationStore, opts} = store_child(tree)
+      assert Keyword.fetch!(opts, :durable_repo_wait_ms) == FermixCore.Timeouts.repo_return()
+      refute Keyword.has_key?(opts, :repo)
+    end
+  end
+
+  # Memory turned off is the engine's setting for its whole life, read where
+  # the tree builds its children: the store then has no Repo, so it keeps
+  # its conversations in memory alone and hands its writer nothing.
+  test "with memory turned off the conversation store is started with no Repo" do
+    set_memory_enabled(false)
+
+    for role <- [:primary, :device], tree <- [full_tree(role), command_tree(role)] do
+      assert store_child(tree) == {FermixCore.Memory.ConversationStore, repo: nil}
+    end
+  end
+
+  defp store_child(tree),
+    do: Enum.find(tree, &(module(&1) == FermixCore.Memory.ConversationStore))
+
+  # This test's own setting, put back when it ends.
+  defp set_memory_enabled(enabled?) do
+    memory = Application.get_env(:fermix_core, :memory, [])
+    on_exit(fn -> Application.put_env(:fermix_core, :memory, memory) end)
+    Application.put_env(:fermix_core, :memory, Keyword.put(memory, :enabled, enabled?))
   end
 
   test "every daemon-only and switched child a device keeps is kept" do

@@ -25,6 +25,7 @@ defmodule FermixCore.Jobs.HealRunDiagnosisTest do
   alias FermixCore.Jobs.Scheduler
   alias FermixCore.Jobs.Telemetry, as: JobTelemetry
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Tools.GetJobRun
   alias FermixCore.Tools.JobHealRespond
@@ -328,11 +329,10 @@ defmodule FermixCore.Jobs.HealRunDiagnosisTest do
     channel = :"heal_diag_channel_#{unique}"
 
     start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
-    start_supervised!({Task.Supervisor, name: tasks})
+    writer = :"heal_diag_writer_#{unique}"
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
 
-    start_supervised!(
-      {ConversationStore, name: store, repo: repo, durable_task_supervisor: tasks}
-    )
+    start_supervised!({ConversationStore, name: store, repo: repo, writer: writer})
 
     start_supervised!({CapabilityRegistry, name: caps})
     start_supervised!({SkillRegistryStub, {skills, ["tide-reader"]}})

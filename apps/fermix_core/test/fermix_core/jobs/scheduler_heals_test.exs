@@ -15,6 +15,7 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
   alias FermixCore.Jobs.RunnerSupervisor
   alias FermixCore.Jobs.Scheduler
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.HealCards
   alias FermixTestSupport.RepoFault
@@ -743,12 +744,11 @@ defmodule FermixCore.Jobs.SchedulerHealsTest do
 
   defp start_store!(ctx) do
     tasks = :"scheduler_heals_tasks_#{System.unique_integer([:positive])}"
+    writer = :"scheduler_heals_writer_#{System.unique_integer([:positive])}"
     store = :"scheduler_heals_store_#{System.unique_integer([:positive])}"
-    start_supervised!({Task.Supervisor, name: tasks})
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
 
-    start_supervised!(
-      {ConversationStore, name: store, repo: ctx.repo, durable_task_supervisor: tasks}
-    )
+    start_supervised!({ConversationStore, name: store, repo: ctx.repo, writer: writer})
 
     store
   end

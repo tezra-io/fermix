@@ -11,6 +11,7 @@ defmodule FermixChannels.DispatcherTest do
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.OwnerInboxApproval
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Scope
   alias FermixCore.Resource.Registry
@@ -610,13 +611,12 @@ defmodule FermixChannels.DispatcherTest do
     store = :"dispatcher_compact_store_#{unique}"
     tasks = :"dispatcher_compact_tasks_#{unique}"
     start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
-    start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
+    writer = :"dispatcher_compact_writer_#{unique}"
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
 
     # The checkpoint commits with the store's durable replace, so the store
     # writes to the repo the command's memory context names.
-    start_supervised!(
-      {ConversationStore, name: store, repo: repo, durable_task_supervisor: tasks}
-    )
+    start_supervised!({ConversationStore, name: store, repo: repo, writer: writer})
 
     on_exit(fn ->
       Application.put_env(:fermix_channels, :telegram, previous_telegram)

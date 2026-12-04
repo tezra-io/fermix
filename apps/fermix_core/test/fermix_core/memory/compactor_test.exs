@@ -6,6 +6,7 @@ defmodule FermixCore.Memory.CompactorTest do
   alias Exqlite.Sqlite3
   alias FermixCore.Memory.Compactor
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Resource.Registry
   alias FermixTestSupport.ConversationDrain
@@ -403,16 +404,17 @@ defmodule FermixCore.Memory.CompactorTest do
     assert contents(kept) == contents(Enum.take(latch_history(), -2))
   end
 
-  # A replace that fails all its attempts leaves the store's cache compacted
-  # over rows that never changed, so the summary is in no stored row. The
-  # store keeps the checkpoint it accepted, and the next snapshot hands it
-  # over: the next compaction summarizes on it, and what it covered stays
-  # summarized.
-  test "a compaction after a replace that never landed summarizes on the first summary",
+  # A replace that fails all its attempts leaves the rows as they were, so its
+  # summary is in no stored row. The store forgets the conversation and the
+  # checkpoint it accepted, and reloads the turns that summary covered from
+  # the rows: the next compaction reads them again, with no prior, and
+  # nothing the lost summary covered is lost with it.
+  test "a compaction after a replace that never landed summarizes its turns again",
        %{repo: repo, db_path: db_path} do
     store = start_store(repo, max_messages: :infinity, durable_retry_initial_ms: 0)
     add_history(store, @recorded_key)
     ConversationDrain.await(store, @recorded_key)
+    stored = contents(chat_rows(repo, @recorded_key))
     refuse_checkpoints_of(db_path, @recorded_key)
 
     log =
@@ -420,15 +422,22 @@ defmodule FermixCore.Memory.CompactorTest do
         commit_compaction(store, @recorded_key)
         ConversationDrain.await(store, @recorded_key)
         add_history(store, @recorded_key)
-        commit_compaction(store, @recorded_key)
         ConversationDrain.await(store, @recorded_key)
         Logger.flush()
       end)
 
+    snapshot = ConversationStore.get_history_snapshot(@recorded_key, server: store)
+
     assert log =~ "conversation durable replace failed after 3 attempts"
     assert checkpoint_contents(repo, @recorded_key) == []
+    assert contents(snapshot.messages) == stored ++ stored
+    assert snapshot.checkpoint == nil
+
+    assert {:ok, %{compacted?: true}} = compact_snapshot(snapshot, @recorded_key)
     refute recorded_prompt() =~ "Prior checkpoint summary:"
-    assert recorded_prompt() =~ "Prior checkpoint summary:\n#{@recorded_summary}"
+    second = recorded_prompt()
+    refute second =~ "Prior checkpoint summary:"
+    assert length(Regex.scan(~r/ user\] older turn /, second)) == 2
   end
 
   test "a clear between two compactions leaves the second without a prior", %{repo: repo} do
@@ -1020,14 +1029,15 @@ defmodule FermixCore.Memory.CompactorTest do
     unique = System.unique_integer([:positive])
     store = :"compactor_store_#{unique}"
     tasks = :"compactor_tasks_#{unique}"
-    start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
+    writer = :"compactor_writer_#{unique}"
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
 
     start_supervised!(
       {ConversationStore,
        [
          name: store,
          repo: repo,
-         durable_task_supervisor: tasks,
+         writer: writer,
          agent_id: "main",
          owner_id: "default"
        ] ++ opts},

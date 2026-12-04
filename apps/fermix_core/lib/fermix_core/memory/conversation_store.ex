@@ -4,12 +4,24 @@ defmodule FermixCore.Memory.ConversationStore do
 
   Each conversation is keyed by {channel, chat_id, thread_scope}.
   Maintains a rolling window of messages with automatic compaction.
+
+  Every caller is answered from memory, and every change is written behind
+  it by the store's history writer (`Memory.HistoryWriter`), one durable step
+  at a time per conversation. The store never calls the Repo and never waits
+  on the writer: a request for a conversation that is not in memory waits,
+  without holding the store, for its load, which the writer runs behind the
+  conversation's earlier steps. A durable step that fails for good drops
+  its conversation from memory, so the next read is what the database holds.
+  A store with no Repo (memory turned off, which the application decides as
+  it starts the store; a private voice call), or one whose Repo is not
+  running, keeps its conversations in memory alone.
   """
 
   use GenServer
 
   alias FermixCore.Memory.Compactor
   alias FermixCore.Memory.Config
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Scope
 
@@ -85,7 +97,7 @@ defmodule FermixCore.Memory.ConversationStore do
       :ok
     else
       server = Keyword.get(opts, :server, __MODULE__)
-      GenServer.call(server, {:add_message, key, role, content, opts})
+      call(server, {:add_message, key, role, content, opts})
     end
   end
 
@@ -104,7 +116,7 @@ defmodule FermixCore.Memory.ConversationStore do
   def append_stopped_marker({channel, chat_id, _thread_scope} = key, content, opts \\ [])
       when is_binary(channel) and is_binary(chat_id) and is_binary(content) do
     server = Keyword.get(opts, :server, __MODULE__)
-    GenServer.call(server, {:append_stopped_marker, key, content, opts})
+    call(server, {:append_stopped_marker, key, content, opts})
   end
 
   @spec get_history(conversation_key(), non_neg_integer() | keyword()) :: [message()]
@@ -113,7 +125,7 @@ defmodule FermixCore.Memory.ConversationStore do
   def get_history(key, opts) when is_list(opts) do
     server = Keyword.get(opts, :server, __MODULE__)
     limit = Keyword.get(opts, :limit)
-    GenServer.call(server, {:get_history, key, limit})
+    call(server, {:get_history, key, limit})
   end
 
   def get_history(key, limit) when is_integer(limit) and limit > 0 do
@@ -123,7 +135,7 @@ defmodule FermixCore.Memory.ConversationStore do
   @spec get_history(conversation_key(), pos_integer(), keyword()) :: [message()]
   def get_history(key, limit, opts) when is_integer(limit) and limit > 0 do
     server = Keyword.get(opts, :server, __MODULE__)
-    GenServer.call(server, {:get_history, key, limit})
+    call(server, {:get_history, key, limit})
   end
 
   @doc """
@@ -136,14 +148,14 @@ defmodule FermixCore.Memory.ConversationStore do
       when is_binary(channel) and is_binary(chat_id) do
     server = Keyword.get(opts, :server, __MODULE__)
     limit = Keyword.get(opts, :limit)
-    GenServer.call(server, {:get_history_snapshot, key, limit})
+    call(server, {:get_history_snapshot, key, limit})
   end
 
   @spec clear(conversation_key(), keyword()) :: :ok
   def clear({channel, chat_id, _thread_scope} = key, opts \\ [])
       when is_binary(channel) and is_binary(chat_id) do
     server = Keyword.get(opts, :server, __MODULE__)
-    GenServer.call(server, {:clear, key})
+    call(server, {:clear, key})
   end
 
   @doc """
@@ -165,7 +177,19 @@ defmodule FermixCore.Memory.ConversationStore do
     check_checkpoint!(key, Keyword.get(opts, :checkpoint))
     check_rows!(key, messages, opts)
     server = Keyword.get(opts, :server, __MODULE__)
-    GenServer.call(server, {:replace_history, key, messages, opts})
+    call(server, {:replace_history, key, messages, opts})
+  end
+
+  # A request whose conversation could not be loaded is answered with the
+  # load's failure, and its caller exits here, in its own process, with a
+  # reason that names the load: a turn that cannot read its history fails
+  # as loudly as a store that raised on the load once made it, and the store
+  # and every child after it stay up.
+  defp call(server, request) do
+    case GenServer.call(server, request) do
+      {:conversation_load_failed, reason} -> exit({:conversation_load_failed, reason})
+      reply -> reply
+    end
   end
 
   # The options a replace's rows read beside each message (`message_attrs/6`),
@@ -255,57 +279,244 @@ defmodule FermixCore.Memory.ConversationStore do
   @impl true
   def init({max_messages, opts})
       when max_messages == :infinity or (is_integer(max_messages) and max_messages > 0) do
-    {:ok,
-     %{
-       conversations: %{},
-       # This start's identity, which no earlier start in this VM had: every
-       # version it gives out carries it.
-       store_id: make_ref(),
-       history_versions: %{},
-       # Per conversation, its latest checkpoint (`checkpoint()`), beside its
-       # history and version: what a snapshot hands its compaction as the
-       # prior.
-       checkpoints: %{},
-       # Per conversation with a durable step running: that step's monitor and
-       # the steps queued behind it, in call order (`enqueue_durable/3`).
-       durable: %{},
-       max_messages: max_messages,
-       repo: Keyword.get(opts, :repo, Repo),
-       agent_id: Config.agent_id(opts),
-       owner_id: Config.owner_id(opts),
-       durable_max_attempts: Keyword.get(opts, :durable_max_attempts, @durable_max_attempts),
-       durable_retry_initial_ms:
-         Keyword.get(opts, :durable_retry_initial_ms, @durable_retry_initial_ms),
-       durable_task_supervisor:
-         Keyword.get(opts, :durable_task_supervisor, FermixCore.TaskSupervisor)
-     }}
+    repo = Keyword.get(opts, :repo, Repo)
+
+    case history_writer(repo, Keyword.get(opts, :writer, HistoryWriter)) do
+      {:ok, writer} -> {:ok, initial_state(max_messages, repo, writer, opts)}
+      {:error, reason} -> {:stop, reason}
+    end
+  end
+
+  defp initial_state(max_messages, repo, writer, opts) do
+    %{
+      conversations: %{},
+      # This start's identity, which no earlier start in this VM had: every
+      # version it gives out carries it.
+      store_id: make_ref(),
+      history_versions: %{},
+      # Per conversation, its latest checkpoint (`checkpoint()`), beside its
+      # history and version: what a snapshot hands its compaction as the
+      # prior.
+      checkpoints: %{},
+      # Per conversation whose load is on its way: the requests waiting for
+      # it, `{from, request}`, in the order they came (`park/3`).
+      loading: %{},
+      max_messages: max_messages,
+      repo: repo,
+      # The process that holds this store's durable steps
+      # (`Memory.HistoryWriter`), `nil` for a store with no Repo.
+      writer: writer,
+      agent_id: Config.agent_id(opts),
+      owner_id: Config.owner_id(opts),
+      durable_max_attempts: Keyword.get(opts, :durable_max_attempts, @durable_max_attempts),
+      durable_retry_initial_ms:
+        Keyword.get(opts, :durable_retry_initial_ms, @durable_retry_initial_ms),
+      # How long a step waits for a Repo that is not running to be back
+      # (`Memory.HistoryWriter`). The application gives its store the time its
+      # tree may take to start the Repo again (`Timeouts.repo_return/0`); a
+      # store started anywhere else has no tree that brings its Repo back,
+      # and waits for none.
+      durable_repo_wait_ms: Keyword.get(opts, :durable_repo_wait_ms, 0)
+    }
+  end
+
+  # A store with no Repo writes nothing durable and needs no writer. One with
+  # a Repo needs its writer running when it starts: it starts after it.
+  defp history_writer(nil, _writer), do: {:ok, nil}
+
+  defp history_writer(_repo, writer) do
+    case GenServer.whereis(writer) do
+      pid when is_pid(pid) -> {:ok, pid}
+      nil -> {:error, {:no_history_writer, writer}}
+    end
   end
 
   @impl true
-  def handle_call({:add_message, key, role, content, opts}, _from, state) do
-    state = ensure_loaded(state, key)
-    bump_history_version({:reply, :ok, append_and_persist(state, key, role, content, opts)}, key)
+  def handle_call({:get_history, key, nil}, from, state) do
+    handle_call({:get_history, key, state.max_messages}, from, state)
+  end
+
+  def handle_call({:get_history_snapshot, key, nil}, from, state) do
+    handle_call({:get_history_snapshot, key, state.max_messages}, from, state)
+  end
+
+  # A cleared conversation stays in memory as an empty history; it has no
+  # messages, so it is not listed.
+  def handle_call(:list_conversations, _from, state) do
+    {:reply, for({key, [_ | _]} <- state.conversations, do: key), state}
+  end
+
+  # A request for a conversation whose load is on its way waits behind it, in
+  # the order it came. One that needs the history of a conversation that is
+  # not in memory asks the writer for its load, once, and waits for it. Any
+  # other is served now. The store never waits here.
+  def handle_call(request, from, state) do
+    key = elem(request, 1)
+
+    cond do
+      Map.has_key?(state.loading, key) -> {:noreply, park(state, key, {from, request})}
+      needs_load?(state, key, request) -> {:noreply, request_load(state, key, {from, request})}
+      true -> reply_now(serve(state, request))
+    end
+  end
+
+  # The writer's answer to a conversation's load. The history it read is put
+  # in memory and the requests that waited for it are served in the order
+  # they came. A load that failed fails each of them, in its caller's process
+  # (`call/2`), and leaves the conversation not loaded, so the next request
+  # asks again.
+  @impl true
+  def handle_info({:history_loaded, key, result}, state) do
+    case Map.pop(state.loading, key) do
+      {nil, _loading} ->
+        Logger.error("conversation store got a load it did not ask for: #{inspect(key)}")
+        {:noreply, state}
+
+      {parked, loading} ->
+        parked = :queue.to_list(parked)
+        {:noreply, answer_parked(%{state | loading: loading}, key, result, parked)}
+    end
+  end
+
+  # A durable step of the conversation failed for good, and the writer has
+  # logged it: memory is ahead of the database. The store forgets the
+  # conversation, so its next request loads what the database holds, behind
+  # whatever is still queued for it. Its version moves on instead of starting
+  # over, so no snapshot taken before the forgetting passes a later version
+  # check. A load of it already asked for is queued behind the failed step,
+  # and the writer reports the failure before it answers that load (one
+  # process sends both, in order), so the load reads what the failure left
+  # and the requests waiting for it stay where they are.
+  def handle_info(
+        {:history_write_failed, {channel, chat_id, _thread_scope} = key, operation},
+        state
+      ) do
+    Logger.warning(
+      "conversation #{channel}/#{chat_id} dropped from memory after its durable #{operation} " <>
+        "failed; its next read loads what the database holds"
+    )
+
+    {:noreply, forget(state, key)}
+  end
+
+  def handle_info(message, state) do
+    Logger.error("conversation store received an unexpected message: #{inspect(message)}")
+    {:noreply, state}
+  end
+
+  defp forget(state, key) do
+    %{
+      state
+      | conversations: Map.delete(state.conversations, key),
+        checkpoints: Map.delete(state.checkpoints, key),
+        history_versions: bump_history_versions(state.history_versions, key)
+    }
+  end
+
+  defp reply_now({reply, state}), do: {:reply, reply, state}
+
+  # A clear empties the history and a replace sets it whole, so neither reads
+  # it, and a store whose Repo is not running has none to load.
+  defp needs_load?(_state, _key, {:clear, _cleared}), do: false
+  defp needs_load?(_state, _key, {:replace_history, _replaced, _messages, _opts}), do: false
+
+  defp needs_load?(state, key, _request),
+    do: not Map.has_key?(state.conversations, key) and repo_running?(state.repo)
+
+  # The load runs behind every durable step already queued for the
+  # conversation, an earlier store's included, so what it reads is what they
+  # left. It reads at least the store's own bound whatever the request asked
+  # for (`repo_read_limit/2`).
+  defp request_load(state, key, {_from, request} = parked) do
+    step = %{
+      operation: :load,
+      store: self(),
+      repo: state.repo,
+      selector: stored_selector(state, key, "chat_message"),
+      limit: repo_read_limit(read_limit(request, state.max_messages), state.max_messages),
+      repo_wait_ms: state.durable_repo_wait_ms
+    }
+
+    :ok = HistoryWriter.enqueue(state.writer, key, step)
+    %{state | loading: Map.put(state.loading, key, :queue.from_list([parked]))}
+  end
+
+  defp read_limit({:get_history, _key, limit}, _max_messages), do: limit
+  defp read_limit({:get_history_snapshot, _key, limit}, _max_messages), do: limit
+  defp read_limit(_request, max_messages), do: max_messages
+
+  defp park(state, key, parked),
+    do: %{state | loading: Map.update!(state.loading, key, &:queue.in(parked, &1))}
+
+  defp answer_parked(state, key, {:ok, read}, [{from, first} | rest]) do
+    {reply, state} = serve_loaded(install_history(state, key, read), first, read.messages)
+    GenServer.reply(from, reply)
+    Enum.reduce(rest, state, &serve_parked/2)
+  end
+
+  defp answer_parked(state, {channel, chat_id, _thread_scope}, {:error, reason}, parked) do
+    Logger.error(
+      "conversation load failed for #{channel}/#{chat_id}; failing the #{length(parked)} " <>
+        "request(s) that waited for it: #{inspect(reason)}"
+    )
+
+    Enum.each(parked, fn {from, _request} ->
+      GenServer.reply(from, {:conversation_load_failed, reason})
+    end)
+
+    state
+  end
+
+  defp serve_parked({from, request}, state) do
+    {reply, state} = serve(state, request)
+    GenServer.reply(from, reply)
+    state
+  end
+
+  # Nothing is put in memory when nothing is stored: the conversation stays
+  # absent, as it was.
+  defp install_history(state, _key, %{messages: []}), do: state
+
+  defp install_history(state, key, %{messages: messages, checkpoint: checkpoint}) do
+    state = put_in(state, [:conversations, key], cache_window(messages, state.max_messages))
+    if checkpoint, do: put_in(state, [:checkpoints, key], checkpoint), else: state
+  end
+
+  # The read that asked for the load answers with what the load read, as a
+  # read that missed always did: it holds more than the store keeps when it
+  # asked for more (`repo_read_limit/2`). Any other request is served as one
+  # for a conversation in memory.
+  defp serve_loaded(state, {:get_history, _key, limit}, messages),
+    do: {take_recent_chronological(messages, limit), state}
+
+  defp serve_loaded(state, {:get_history_snapshot, key, limit}, messages),
+    do: {snapshot(state, key, take_recent_chronological(messages, limit)), state}
+
+  defp serve_loaded(state, request, _messages), do: serve(state, request)
+
+  # What each request does to a conversation in memory, or to one its load
+  # found nothing stored for. Returns the reply and the next state.
+  defp serve(state, {:add_message, key, role, content, opts}) do
+    {:ok, bump_history_version(append_and_persist(state, key, role, content, opts), key)}
   end
 
   # Guarded close for a stopped turn: append the assistant marker only when the
   # last stored message is the orphaned user turn, so we never break role
   # alternation or mark a turn that already has a reply.
-  def handle_call({:append_stopped_marker, key, content, opts}, _from, state) do
-    state = ensure_loaded(state, key)
-
+  defp serve(state, {:append_stopped_marker, key, content, opts}) do
     if last_message_user?(state, key) do
       marker_opts = Keyword.put_new(opts, :sender, "main")
       next_state = append_and_persist(state, key, "assistant", content, marker_opts)
-      bump_history_version({:reply, :marked, next_state}, key)
+      {:marked, bump_history_version(next_state, key)}
     else
-      {:reply, :skipped, state}
+      {:skipped, state}
     end
   end
 
-  def handle_call({:clear, key}, _from, state) do
+  defp serve(state, {:clear, key}) do
     # A cleared conversation is loaded and empty, not absent: its stored rows
     # are deleted asynchronously, so they must never be read back in
-    # (`ensure_loaded/2`) by a read or write that comes before the delete lands.
+    # (`needs_load?/3`) by a read or write that comes before the delete lands.
     next_state = %{
       state
       | conversations: Map.put(state.conversations, key, []),
@@ -313,13 +524,13 @@ defmodule FermixCore.Memory.ConversationStore do
         checkpoints: Map.delete(state.checkpoints, key)
     }
 
-    {_durable?, next_state} = enqueue_delete_history(next_state, key)
-    {:reply, :ok, next_state}
+    _durable? = enqueue_delete_history(next_state, key)
+    {:ok, next_state}
   end
 
-  def handle_call({:replace_history, key, messages, opts}, _from, state) do
+  defp serve(state, {:replace_history, key, messages, opts}) do
     if stale_history?(state, key, Keyword.get(opts, :expected_version)) do
-      {:reply, {:error, :stale_history}, state}
+      {{:error, :stale_history}, state}
     else
       normalized = Enum.map(messages, &normalize_history_message/1)
       cached = cache_window(normalized, state.max_messages)
@@ -331,61 +542,27 @@ defmodule FermixCore.Memory.ConversationStore do
           checkpoints: accept_checkpoint(state.checkpoints, key, Keyword.get(opts, :checkpoint))
       }
 
-      {_durable?, next_state} = enqueue_replace_history(next_state, key, normalized, opts)
-      {:reply, :ok, next_state}
+      _durable? = enqueue_replace_history(next_state, key, normalized, opts)
+      {:ok, next_state}
     end
   end
 
-  def handle_call({:get_history, key, nil}, from, state) do
-    handle_call({:get_history, key, state.max_messages}, from, state)
+  defp serve(state, {:get_history, key, limit}) when is_integer(limit) or limit == :infinity do
+    {history_slice(Map.get(state.conversations, key, []), limit), state}
   end
 
-  def handle_call({:get_history, key, limit}, _from, state)
-      when is_integer(limit) or limit == :infinity do
-    {messages, next_state} = history_from_state(state, key, limit)
-    {:reply, messages, next_state}
+  defp serve(state, {:get_history_snapshot, key, limit})
+       when is_integer(limit) or limit == :infinity do
+    {messages, state} = serve(state, {:get_history, key, limit})
+    {snapshot(state, key, messages), state}
   end
 
-  def handle_call({:get_history_snapshot, key, nil}, from, state) do
-    handle_call({:get_history_snapshot, key, state.max_messages}, from, state)
-  end
-
-  def handle_call({:get_history_snapshot, key, limit}, _from, state)
-      when is_integer(limit) or limit == :infinity do
-    {messages, next_state} = history_from_state(state, key, limit)
-
-    snapshot = %{
+  defp snapshot(state, key, messages) do
+    %{
       messages: messages,
-      version: history_version(next_state, key),
-      checkpoint: Map.get(next_state.checkpoints, key)
+      version: history_version(state, key),
+      checkpoint: Map.get(state.checkpoints, key)
     }
-
-    {:reply, snapshot, next_state}
-  end
-
-  # A cleared conversation stays in memory as an empty history; it has no
-  # messages, so it is not listed.
-  def handle_call(:list_conversations, _from, state) do
-    {:reply, for({key, [_ | _]} <- state.conversations, do: key), state}
-  end
-
-  # A conversation's durable step exited: start the next one, in call order.
-  @impl true
-  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
-    case Enum.find(state.durable, fn {_key, running} -> running.ref == ref end) do
-      {key, running} ->
-        log_step_exit(key, reason)
-        {:noreply, start_next_step(state, key, running.pending)}
-
-      nil ->
-        Logger.error("conversation store got a DOWN for no durable step: #{inspect(reason)}")
-        {:noreply, state}
-    end
-  end
-
-  def handle_info(message, state) do
-    Logger.error("conversation store received an unexpected message: #{inspect(message)}")
-    {:noreply, state}
   end
 
   defp append_and_persist(state, {channel, chat_id, _thread_scope} = key, role, content, opts) do
@@ -393,8 +570,7 @@ defmodule FermixCore.Memory.ConversationStore do
     message = new_message(role, content, opts)
     updated = append_message(state, key, message)
 
-    {durable?, state} =
-      enqueue_persist_message(state, key, role, content, opts, message.timestamp)
+    durable? = enqueue_persist_message(state, key, role, content, opts, message.timestamp)
 
     :telemetry.execute(
       [:fermix, :memory, :message],
@@ -565,63 +741,47 @@ defmodule FermixCore.Memory.ConversationStore do
     |> take_limit(state.max_messages)
   end
 
-  defp history_from_state(state, key, limit) do
-    case Map.fetch(state.conversations, key) do
-      {:ok, messages} ->
-        {history_slice(messages, limit), state}
+  @nothing_stored %{messages: [], checkpoint: nil}
 
-      :error ->
-        history_from_repo(state, key, limit)
+  @doc false
+  # What a cold load reads, run in the history writer's task for the store's
+  # `:load` step (`request_load/3`): the store itself never calls the Repo.
+  # `repo` is the Repo that task found to keep a store, or `nil` for one that
+  # keeps none (memory turned off): the task asks, and waits for a Repo that
+  # is not running (`Memory.HistoryWriter`). The conversation's newest `limit`
+  # chat rows, and its newest checkpoint row when `load_checkpoint/3` takes
+  # it; nothing when storage is off or nothing usable is stored. What it
+  # returns is cached as the conversation's whole history up to the store's
+  # bound, never a fragment.
+  @spec read_stored_history(%{
+          required(:repo) => GenServer.server() | nil,
+          required(:selector) => map(),
+          required(:limit) => pos_integer(),
+          optional(atom()) => term()
+        }) ::
+          {:ok, %{messages: [message()], checkpoint: checkpoint() | nil}} | {:error, term()}
+  def read_stored_history(%{
+        repo: repo,
+        selector: %{kind: "chat_message"} = selector,
+        limit: limit
+      })
+      when is_integer(limit) and limit > 0 do
+    if repo, do: read_stored_history_from(repo, selector, limit), else: {:ok, @nothing_stored}
+  end
+
+  defp read_stored_history_from(repo, selector, limit) do
+    case load_messages_from_repo(repo, selector, limit) do
+      {:ok, %{messages: []}} -> {:ok, @nothing_stored}
+      {:ok, read} -> with_checkpoint(read, load_checkpoint(repo, selector, read))
+      {:error, :disabled} -> {:ok, @nothing_stored}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  defp history_from_repo(state, key, limit) do
-    {messages, next_state} = load_conversation(state, key, limit)
-    {take_recent_chronological(messages, limit), next_state}
-  end
+  defp with_checkpoint(read, {:ok, checkpoint}),
+    do: {:ok, %{messages: read.messages, checkpoint: checkpoint}}
 
-  # Every write takes this step before it touches a conversation, as every read
-  # does on a miss: a conversation absent from memory is loaded first, so a
-  # message added outside any turn lands after the stored history instead of
-  # standing in for it (M106 §5.8).
-  defp ensure_loaded(state, key) do
-    if Map.has_key?(state.conversations, key) do
-      state
-    else
-      {_messages, next_state} = load_conversation(state, key, state.max_messages)
-      next_state
-    end
-  end
-
-  # The one place a conversation's entry is filled from the repo. The entry is
-  # either absent or the conversation's whole history up to the store's bound,
-  # never a fragment: the read takes at least that bound whatever the caller
-  # asked for (`repo_read_limit/2`), and nothing is cached when there is
-  # nothing stored or no repo.
-  defp load_conversation(state, key, limit) do
-    case repo_server(state.repo) do
-      nil -> {[], state}
-      repo -> load_conversation_from(repo, state, key, repo_read_limit(limit, state.max_messages))
-    end
-  end
-
-  defp load_conversation_from(repo, state, key, limit) do
-    case load_messages_from_repo(repo, state, key, limit) do
-      {:ok, %{messages: []}} ->
-        {[], state}
-
-      {:ok, %{messages: messages} = read} ->
-        cached = cache_window(messages, state.max_messages)
-        state = put_in(state, [:conversations, key], cached)
-        {messages, load_checkpoint(state, repo, key, read)}
-
-      {:error, :disabled} ->
-        {[], state}
-
-      {:error, reason} ->
-        raise "conversation repo load failed: #{inspect(reason)}"
-    end
-  end
+  defp with_checkpoint(_read, {:error, reason}), do: {:error, reason}
 
   # Whether the conversation's newest stored checkpoint row is its latest,
   # the prior its next compaction summarizes on, is told by the history the
@@ -632,25 +792,22 @@ defmodule FermixCore.Memory.ConversationStore do
   # whose compaction never committed its replace: no prior, and no row is
   # read. One that holds no summary and was cut at the read's bound may have
   # its summary among the older rows the read left, so the row is its prior.
-  defp load_checkpoint(state, repo, key, read) do
+  defp load_checkpoint(repo, selector, read) do
     if stored_checkpoint_is_latest?(read) do
-      read_checkpoint(state, repo, key)
+      read_checkpoint(repo, selector)
     else
-      state
+      {:ok, nil}
     end
   end
 
   defp stored_checkpoint_is_latest?(%{messages: [oldest | _newer], cut_at_bound?: cut_at_bound?}),
     do: cut_at_bound? or Compactor.checkpoint_summary_message?(oldest)
 
-  defp read_checkpoint(state, repo, key) do
-    case Repo.get_messages(stored_selector(state, key, "checkpoint_summary"),
-           limit: 1,
-           server: repo
-         ) do
-      {:ok, [row]} -> put_in(state, [:checkpoints, key], checkpoint(row.content, row.metadata))
-      {:ok, []} -> state
-      {:error, reason} -> raise "conversation repo load failed: #{inspect(reason)}"
+  defp read_checkpoint(repo, selector) do
+    case Repo.get_messages(%{selector | kind: "checkpoint_summary"}, limit: 1, server: repo) do
+      {:ok, [row]} -> {:ok, checkpoint(row.content, row.metadata)}
+      {:ok, []} -> {:ok, nil}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -667,9 +824,10 @@ defmodule FermixCore.Memory.ConversationStore do
 
   # The latest checkpoint is the one the last accepted replace carried, which
   # its durable replace writes, none included: a replace that carries none
-  # leaves the conversation none, whatever it held before. A replace whose
-  # write then fails keeps what it carried here, where the next compaction
-  # reads it.
+  # leaves the conversation none, whatever it held before. It is kept here
+  # while the write is on its way, where the next compaction reads it; a
+  # write that fails for good takes it with the conversation (`forget/2`),
+  # and the next load reads the rows the replace left as they were.
   defp accept_checkpoint(checkpoints, key, nil), do: Map.delete(checkpoints, key)
 
   defp accept_checkpoint(checkpoints, key, %{message: message}),
@@ -695,10 +853,8 @@ defmodule FermixCore.Memory.ConversationStore do
   # A conversation this start has not changed reads as its own zero.
   defp history_version(state, key), do: {state.store_id, Map.get(state.history_versions, key, 0)}
 
-  defp bump_history_version({:reply, reply, state}, key) do
-    {:reply, reply,
-     %{state | history_versions: bump_history_versions(state.history_versions, key)}}
-  end
+  defp bump_history_version(state, key),
+    do: %{state | history_versions: bump_history_versions(state.history_versions, key)}
 
   defp bump_history_versions(history_versions, key) do
     Map.update(history_versions, key, 1, &(&1 + 1))
@@ -710,56 +866,47 @@ defmodule FermixCore.Memory.ConversationStore do
     |> Enum.reverse()
   end
 
+  # Whether the Repo keeps a store is the step's to ask, in its task: a store
+  # hands every write to its writer while its Repo runs (`enqueue_durable/3`).
+  defp enqueue_persist_message(%{repo: nil}, _key, _role, _content, _opts, _timestamp),
+    do: false
+
   defp enqueue_persist_message(state, key, role, content, opts, timestamp) do
-    case configured_repo(state.repo) do
-      nil ->
-        {false, state}
+    ctx = %{
+      operation: :insert,
+      store: self(),
+      repo: state.repo,
+      attrs: message_attrs(state, key, role, content, opts, timestamp),
+      max_attempts: state.durable_max_attempts,
+      retry_initial_ms: state.durable_retry_initial_ms,
+      repo_wait_ms: state.durable_repo_wait_ms
+    }
 
-      repo ->
-        ctx = %{
-          operation: :insert,
-          repo: repo,
-          attrs: message_attrs(state, key, role, content, opts, timestamp),
-          max_attempts: state.durable_max_attempts,
-          retry_initial_ms: state.durable_retry_initial_ms
-        }
-
-        enqueue_durable(state, key, ctx)
-    end
+    enqueue_durable(state, key, ctx)
   end
+
+  defp enqueue_delete_history(%{repo: nil}, _key), do: false
 
   defp enqueue_delete_history(state, key) do
-    case configured_repo(state.repo) do
-      nil ->
-        {false, state}
-
-      repo ->
-        ctx = history_operation_context(state, key, repo, :delete, [], [])
-        enqueue_durable(state, key, ctx)
-    end
+    enqueue_durable(state, key, history_operation_context(state, key, :delete, [], []))
   end
 
+  defp enqueue_replace_history(%{repo: nil}, _key, _messages, _opts), do: false
+
   defp enqueue_replace_history(state, key, messages, opts) do
-    case configured_repo(state.repo) do
-      nil ->
-        {false, state}
+    attrs =
+      Enum.map(messages, fn message ->
+        message_attrs(
+          state,
+          key,
+          message.role,
+          message.content,
+          replace_message_opts(opts, message),
+          message.timestamp
+        )
+      end)
 
-      repo ->
-        attrs =
-          Enum.map(messages, fn message ->
-            message_attrs(
-              state,
-              key,
-              message.role,
-              message.content,
-              replace_message_opts(opts, message),
-              message.timestamp
-            )
-          end)
-
-        ctx = history_operation_context(state, key, repo, :replace, opts, attrs)
-        enqueue_durable(state, key, ctx)
-    end
+    enqueue_durable(state, key, history_operation_context(state, key, :replace, opts, attrs))
   end
 
   # Per-message metadata on the durable replace: a retained message persists
@@ -784,235 +931,33 @@ defmodule FermixCore.Memory.ConversationStore do
     end
   end
 
-  defp history_operation_context(state, key, repo, operation, opts, attrs) do
+  defp history_operation_context(state, key, operation, opts, attrs) do
     %{
       operation: operation,
-      repo: repo,
+      store: self(),
+      repo: state.repo,
       selector: history_selector(operation, state, key, opts),
       attrs: attrs,
       checkpoint: Keyword.get(opts, :checkpoint),
       max_attempts: state.durable_max_attempts,
-      retry_initial_ms: state.durable_retry_initial_ms
+      retry_initial_ms: state.durable_retry_initial_ms,
+      repo_wait_ms: state.durable_repo_wait_ms
     }
-  end
-
-  defp configured_repo(nil), do: nil
-
-  defp configured_repo(repo) when is_pid(repo) do
-    if Process.alive?(repo), do: Repo.enabled_server(repo)
-  end
-
-  defp configured_repo(repo) when is_atom(repo) do
-    Repo.enabled_server(repo)
   end
 
   # A conversation's durable steps run one at a time, in the order the store's
-  # calls made them: a step starts only once the step before it has exited, so
-  # a later write can neither cancel an earlier replace or clear nor land
-  # before it, and the database ends as the calls describe (M106 §5.8). The
-  # store never waits on the database for this: a step that has to wait is
-  # queued, and `handle_info/2` starts it when the step before it exits.
-  # Returns whether the step was taken: started now, or queued behind one.
+  # calls made them, so a later write can neither cancel an earlier replace or
+  # clear nor land before it, and the database ends as the calls describe
+  # (M106 §5.8). The writer holds them (`Memory.HistoryWriter`), so they
+  # outlive the store; the store never waits on it or on the database.
+  # Returns whether the step was taken: none is while its Repo is not running.
   defp enqueue_durable(state, key, ctx) do
-    case Map.fetch(state.durable, key) do
-      {:ok, running} ->
-        queued = %{running | pending: :queue.in(ctx, running.pending)}
-        {true, put_in(state, [:durable, key], queued)}
-
-      :error ->
-        next_state = start_next_step(state, key, :queue.from_list([ctx]))
-        {Map.has_key?(next_state.durable, key), next_state}
-    end
-  end
-
-  # Starts the first of `pending` that will start. One that cannot is logged
-  # and dropped, so the walk is bounded by the queue.
-  defp start_next_step(state, key, pending) do
-    case :queue.out(pending) do
-      {:empty, _pending} ->
-        %{state | durable: Map.delete(state.durable, key)}
-
-      {{:value, ctx}, rest} ->
-        case start_step(state.durable_task_supervisor, ctx) do
-          {:ok, ref} -> put_in(state, [:durable, key], %{ref: ref, pending: rest})
-          :error -> start_next_step(state, key, rest)
-        end
-    end
-  end
-
-  defp start_step(supervisor, ctx) do
-    case start_child(supervisor, fn -> run_step(ctx) end) do
-      {:ok, pid} ->
-        {:ok, Process.monitor(pid)}
-
-      {:error, reason} ->
-        log_start_failure(ctx, reason)
-        :error
-    end
-  end
-
-  defp run_step(%{operation: :insert} = ctx), do: do_persist_message(ctx, 1)
-  defp run_step(ctx), do: do_persist_history_operation(ctx, 1)
-
-  defp log_start_failure(%{operation: :insert} = ctx, reason) do
-    Logger.error(
-      "failed to start conversation durable write task for #{ctx.attrs.channel}/#{ctx.attrs.chat_id}: #{inspect(reason)}"
-    )
-  end
-
-  defp log_start_failure(ctx, reason) do
-    Logger.error(
-      "failed to start conversation durable #{ctx.operation} task for #{ctx.selector.channel}/#{ctx.selector.chat_id}: #{inspect(reason)}"
-    )
-  end
-
-  # A step ends `:normal`, or `:noproc` when it had already ended before the
-  # store monitored it. Anything else is a crash, said here before the next
-  # step starts.
-  defp log_step_exit(_key, reason) when reason in [:normal, :noproc], do: :ok
-
-  defp log_step_exit({channel, chat_id, _thread_scope}, reason) do
-    Logger.error(
-      "conversation durable write step for #{channel}/#{chat_id} exited: #{inspect(reason)}"
-    )
-  end
-
-  # `nil` means the caller explicitly opted out of supervision (test wiring,
-  # mostly). Anything else is a real supervisor and a missing/dead supervisor
-  # should surface as an error — we don't silently degrade to an unsupervised
-  # task because that hides the supervision-tree problem and lies in the
-  # `durable?` telemetry flag.
-  defp start_child(nil, task), do: Task.start(task)
-
-  defp start_child(supervisor, task) do
-    Task.Supervisor.start_child(supervisor, task)
-  catch
-    :exit, reason -> {:error, {:task_supervisor_exit, reason}}
-  end
-
-  defp do_persist_message(ctx, attempt) do
-    start = System.monotonic_time()
-
-    case safe_insert_message(ctx.repo, ctx.attrs) do
-      {:ok, _message} ->
-        emit_persist_telemetry(ctx.attrs, attempt, elapsed_us(start), :ok, nil)
-
-      {:error, :disabled} ->
-        emit_persist_telemetry(ctx.attrs, attempt, elapsed_us(start), :disabled, :disabled)
-
-      {:error, reason} ->
-        duration_us = elapsed_us(start)
-        emit_persist_telemetry(ctx.attrs, attempt, duration_us, :error, reason)
-        retry_or_log_persist_failure(ctx, attempt, reason)
-    end
-  end
-
-  # A durable step is a background task nobody waits on, so its Repo call
-  # waits its turn in the Repo's queue with no deadline: a call that timed out
-  # would still run when the Repo reached it (`Repo.periodic_opts/2`), and the
-  # retry would write it a second time. A Repo that is down or dies mid-call
-  # still exits the call, and the bounded retry covers it.
-  defp safe_insert_message(repo, attrs) do
-    Repo.insert_message(attrs, server: repo, timeout: :infinity)
-  catch
-    :exit, reason -> {:error, {:exit, reason}}
-  end
-
-  defp safe_delete_messages(repo, selector) do
-    Repo.delete_messages(selector, server: repo, timeout: :infinity)
-  catch
-    :exit, reason -> {:error, {:exit, reason}}
-  end
-
-  defp safe_replace_messages(repo, selector, rows, checkpoint) do
-    Repo.replace_messages(selector, rows, checkpoint, server: repo, timeout: :infinity)
-  catch
-    :exit, reason -> {:error, {:exit, reason}}
-  end
-
-  defp do_persist_history_operation(ctx, attempt) do
-    case safe_history_operation(ctx) do
-      :ok ->
-        :ok
-
-      {:error, :disabled} ->
-        Logger.debug(
-          "conversation durable #{ctx.operation} skipped because repo is disabled for #{ctx.selector.channel}/#{ctx.selector.chat_id}"
-        )
-
-      {:error, reason} ->
-        retry_or_log_history_failure(ctx, attempt, reason)
-    end
-  end
-
-  defp safe_history_operation(%{operation: :delete} = ctx) do
-    safe_delete_messages(ctx.repo, ctx.selector)
-  end
-
-  defp safe_history_operation(%{operation: :replace} = ctx) do
-    safe_replace_messages(ctx.repo, ctx.selector, ctx.attrs, ctx.checkpoint)
-  end
-
-  defp retry_or_log_persist_failure(ctx, attempt, reason) do
-    if attempt < ctx.max_attempts do
-      delay_ms = retry_delay_ms(ctx.retry_initial_ms, attempt)
-
-      Logger.warning(
-        "conversation durable write failed; retrying attempt #{attempt + 1}/#{ctx.max_attempts} for #{ctx.attrs.channel}/#{ctx.attrs.chat_id}: #{inspect(reason)}"
-      )
-
-      if delay_ms > 0 do
-        Process.sleep(delay_ms)
-      end
-
-      do_persist_message(ctx, attempt + 1)
+    if repo_running?(state.repo) do
+      :ok = HistoryWriter.enqueue(state.writer, key, ctx)
+      true
     else
-      Logger.error(
-        "conversation durable write failed after #{attempt} attempts for #{ctx.attrs.channel}/#{ctx.attrs.chat_id}: #{inspect(reason)}"
-      )
+      false
     end
-  end
-
-  defp retry_or_log_history_failure(ctx, attempt, reason) do
-    if attempt < ctx.max_attempts do
-      delay_ms = retry_delay_ms(ctx.retry_initial_ms, attempt)
-
-      Logger.warning(
-        "conversation durable #{ctx.operation} failed; retrying attempt #{attempt + 1}/#{ctx.max_attempts} for #{ctx.selector.channel}/#{ctx.selector.chat_id}: #{inspect(reason)}"
-      )
-
-      if delay_ms > 0 do
-        Process.sleep(delay_ms)
-      end
-
-      do_persist_history_operation(ctx, attempt + 1)
-    else
-      Logger.error(
-        "conversation durable #{ctx.operation} failed after #{attempt} attempts for #{ctx.selector.channel}/#{ctx.selector.chat_id}: #{inspect(reason)}"
-      )
-    end
-  end
-
-  defp retry_delay_ms(initial_ms, attempt) do
-    initial_ms * Integer.pow(2, max(attempt - 1, 0))
-  end
-
-  defp emit_persist_telemetry(attrs, attempt, duration_us, status, reason) do
-    metadata = %{
-      channel: attrs.channel,
-      chat_id: attrs.chat_id,
-      role: attrs.role,
-      kind: attrs.kind,
-      attempt: attempt,
-      status: status,
-      reason: reason
-    }
-
-    :telemetry.execute(
-      [:fermix, :memory, :message_persist],
-      %{count: 1, duration_us: duration_us},
-      metadata
-    )
   end
 
   defp message_attrs(state, key, role, content, opts, timestamp) do
@@ -1080,12 +1025,8 @@ defmodule FermixCore.Memory.ConversationStore do
   # read was cut at that bound: the Repo returned as many rows as it was asked
   # for, so older rows may be stored that it did not read. Counted as the Repo
   # returned them, before any is dropped.
-  defp load_messages_from_repo(repo, state, key, limit) do
-    with {:ok, rows} <-
-           Repo.get_messages(stored_selector(state, key, "chat_message"),
-             limit: limit,
-             server: repo
-           ) do
+  defp load_messages_from_repo(repo, selector, limit) do
+    with {:ok, rows} <- Repo.get_messages(selector, limit: limit, server: repo) do
       # Drop any content-less rows persisted before the write guard landed,
       # so an already-poisoned history un-wedges on the next backfill instead
       # of failing every request (see `add_message/4`); and put a summary
@@ -1188,6 +1129,15 @@ defmodule FermixCore.Memory.ConversationStore do
     |> System.convert_time_unit(:native, :microsecond)
   end
 
-  defp repo_server(nil), do: nil
-  defp repo_server(repo), do: Repo.enabled_server(repo)
+  # Whether the store's Repo is there at all, read from the process registry
+  # and never asked of the Repo. The store starts after its Repo and ends with
+  # it, so one that is not running is one this engine does not have (a device
+  # starts none) or one that has just died, and the store is about to follow:
+  # either way the store answers from memory alone, hands its writer nothing
+  # and says so (`durable?`). Whether a Repo that runs keeps a store is asked
+  # in the step's task (`Memory.HistoryWriter`), where a Repo that has gone
+  # since is the step's failure.
+  defp repo_running?(nil), do: false
+  defp repo_running?(repo) when is_pid(repo), do: Process.alive?(repo)
+  defp repo_running?(repo) when is_atom(repo), do: Process.whereis(repo) != nil
 end

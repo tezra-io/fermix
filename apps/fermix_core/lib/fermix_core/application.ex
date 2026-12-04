@@ -52,6 +52,7 @@ defmodule FermixCore.Application do
   alias FermixCore.Management.Plugins.Discovery, as: ManagementPluginDiscovery
   alias FermixCore.Meetings.Supervisor, as: MeetingsSupervisor
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Store
   alias FermixCore.Native.Provider, as: NativeProvider
@@ -89,6 +90,7 @@ defmodule FermixCore.Application do
   alias FermixCore.SkillCuration.Scheduler, as: SkillCurationScheduler
   alias FermixCore.Temporal.DeliverySupervisor, as: TemporalDeliverySupervisor
   alias FermixCore.Temporal.Scheduler, as: TemporalScheduler
+  alias FermixCore.Timeouts
   alias FermixCore.Tools.WebFetch.EvalFixture
   alias FermixCore.Trace
 
@@ -449,6 +451,10 @@ defmodule FermixCore.Application do
       # add no restart intensity to the tree.
       CommandHostSupervisor,
       {Task.Supervisor, name: FermixCore.TaskSupervisor},
+      # The conversation store's durable steps, before `Repo` and the store
+      # (`Memory.HistoryWriter`): they outlive a crash of either, and of any
+      # sibling between them, wait for the Repo to be back, and land.
+      HistoryWriter,
       # Which files `home.status` reads cannot be read now, so each is
       # logged once a stretch however often the apps poll; in every role,
       # before anything that answers `home.status`.
@@ -493,7 +499,7 @@ defmodule FermixCore.Application do
       # restart state and the boot report so both read the seeded file as
       # the baseline rather than as a change made behind their backs.
       HomeSeeder,
-      ConversationStore,
+      conversation_store_child(),
       Store,
       # Before the boot report and the restart state, because both of those
       # start by reading state a secret write can change, and a write that
@@ -532,6 +538,24 @@ defmodule FermixCore.Application do
       AgentSupervisor,
       MainAgent
     ]
+  end
+
+  # The conversation store, as this boot runs it. With memory on it writes
+  # behind its `Repo`, and is told how long its durable steps wait for one
+  # that is not running: this tree stops every child after the Repo before
+  # it starts it again, and the limit is how long that may take
+  # (`Timeouts.repo_return/0`). With memory turned off it has no Repo: the
+  # Repo keeps no store then, so the store keeps its conversations in memory
+  # alone, hands its writer nothing and says so. Decided here, once: the
+  # setting is the engine's for its whole life (`config/runtime.exs` reads it
+  # as the VM starts, and nothing writes it afterwards), so the store never
+  # asks.
+  defp conversation_store_child do
+    if FermixCore.Memory.Config.enabled?() do
+      {ConversationStore, durable_repo_wait_ms: Timeouts.repo_return()}
+    else
+      {ConversationStore, repo: nil}
+    end
   end
 
   # The home's daemon's own children, after `MainAgent`; no other boot starts

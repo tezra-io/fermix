@@ -1,17 +1,19 @@
 defmodule FermixTestSupport.ConversationDrain do
   @moduledoc """
-  Waits until a `ConversationStore` has no durable step running or queued for
-  one conversation: every write the store has taken for it has finished.
+  Waits until a `ConversationStore`'s history writer has no durable step
+  running or queued for one conversation: every write the store has taken for
+  it has finished.
 
-  A step queued behind another starts in the store's `handle_info/2` for the
-  running one's `:DOWN`, not inside the call that took it, so a list of the
-  writers' supervisor's children taken once can miss it. This waits on the
-  store instead. It reads the conversation's running step from the store's
-  state, and waits for the store to receive that step's `:DOWN`, which a trace
-  session of the caller's own reports (`:receive` on the store, no VM-wide
-  trace state). The store handles that `:DOWN` before the next read of its
-  state, which the next round makes, and starts the next step there. It
-  waits for an event, never for time: each `:DOWN` within a bound of 10 s.
+  The writer (`Memory.HistoryWriter`) starts a conversation's next step when
+  the running one's task answers or ends, inside its own `handle_info/2`, so a
+  list of its task supervisor's children taken once can miss one. This waits
+  on the writer instead. It reads the conversation's running step from the
+  writer's state, and waits for the writer to receive that step's answer or
+  `:DOWN`, which a trace session of the caller's own reports (`:receive` on
+  the writer, no VM-wide trace state). The writer handles that message before
+  the next read of its state, which the next round makes, and starts the next
+  step there. It waits for an event, never for time: each step within a bound
+  of 10 s. A store with no Repo has no writer and nothing to wait for.
   """
 
   import ExUnit.Assertions, only: [flunk: 1]
@@ -20,48 +22,57 @@ defmodule FermixTestSupport.ConversationDrain do
   # More steps than any test queues for one conversation.
   @max_steps 1_000
 
-  @doc "Returns once `store` has no durable step running or queued for `key`."
+  @doc "Returns once `store`'s writer has no durable step running or queued for `key`."
   @spec await(GenServer.server(), tuple()) :: :ok
   def await(store, key) when is_tuple(key) do
     pid = GenServer.whereis(store) || flunk("no conversation store #{inspect(store)} runs")
+
+    case :sys.get_state(pid).writer do
+      nil -> :ok
+      writer -> await_writer(writer, key)
+    end
+  end
+
+  defp await_writer(writer, key) do
     session = :trace.session_create(__MODULE__, self(), [])
 
     try do
-      1 = :trace.process(session, pid, true, [:receive])
-      await_steps(pid, key, @max_steps)
+      1 = :trace.process(session, writer, true, [:receive])
+      await_steps(writer, key, @max_steps)
     after
       :trace.session_destroy(session)
-      flush_trace(pid)
+      flush_trace(writer)
     end
   end
 
-  defp await_steps(_pid, key, 0),
+  defp await_steps(_writer, key, 0),
     do: flunk("#{inspect(key)} still had a durable step after #{@max_steps} of them")
 
-  defp await_steps(pid, key, steps) do
-    case Map.fetch(:sys.get_state(pid).durable, key) do
+  defp await_steps(writer, key, steps) do
+    case Map.fetch(:sys.get_state(writer).queues, key) do
       :error ->
         :ok
 
-      {:ok, %{ref: ref}} ->
-        await_down(pid, ref)
-        await_steps(pid, key, steps - 1)
+      {:ok, %{task: %Task{ref: ref}}} ->
+        await_end(writer, ref)
+        await_steps(writer, key, steps - 1)
     end
   end
 
-  defp await_down(pid, ref) do
+  defp await_end(writer, ref) do
     receive do
-      {:trace, ^pid, :receive, {:DOWN, ^ref, :process, _step, _reason}} -> :ok
+      {:trace, ^writer, :receive, {^ref, _result}} -> :ok
+      {:trace, ^writer, :receive, {:DOWN, ^ref, :process, _task, _reason}} -> :ok
     after
       @step_wait_ms -> flunk("the conversation's durable step did not end in #{@step_wait_ms} ms")
     end
   end
 
-  # The trace reports every message the store received while it ran; none of
-  # them is the caller's to read.
-  defp flush_trace(pid) do
+  # The trace reports every message the writer received while it ran; none
+  # of them is the caller's to read.
+  defp flush_trace(writer) do
     receive do
-      {:trace, ^pid, :receive, _message} -> flush_trace(pid)
+      {:trace, ^writer, :receive, _message} -> flush_trace(writer)
     after
       0 -> :ok
     end

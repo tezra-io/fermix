@@ -14,7 +14,9 @@ defmodule FermixCore.Jobs.HealRunTest do
   alias FermixCore.Jobs.Registry
   alias FermixCore.Jobs.Telemetry, as: JobTelemetry
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.ConversationDrain
   alias FermixTestSupport.HealCards
   alias FermixTestSupport.RepoFault
   alias FermixTestSupport.SafeRm
@@ -131,12 +133,11 @@ defmodule FermixCore.Jobs.HealRunTest do
     caps = :"job_heal_run_caps_#{unique}"
 
     start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
-    start_supervised!({Task.Supervisor, name: tasks})
+    writer = :"job_heal_run_writer_#{unique}"
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
     start_supervised!({CapabilityRegistry, name: caps})
 
-    start_supervised!(
-      {ConversationStore, name: store, repo: repo, durable_task_supervisor: tasks}
-    )
+    start_supervised!({ConversationStore, name: store, repo: repo, writer: writer})
 
     on_exit(fn -> SafeRm.rm_rf!(dir) end)
 
@@ -186,7 +187,7 @@ defmodule FermixCore.Jobs.HealRunTest do
       assert [%{role: "assistant", content: ^text}] =
                ConversationStore.get_history(key, server: ctx.store)
 
-      :ok = await_durable_writes(ctx)
+      :ok = await_durable_writes(ctx, key)
 
       {:ok, [row]} =
         Repo.get_messages(
@@ -672,12 +673,5 @@ defmodule FermixCore.Jobs.HealRunTest do
 
   defp get_heal(ctx, id), do: Repo.job_heals_call({:get, id}, server: ctx.repo)
 
-  defp await_durable_writes(ctx) do
-    for pid <- Task.Supervisor.children(ctx.tasks) do
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 10_000
-    end
-
-    :ok
-  end
+  defp await_durable_writes(ctx, key), do: ConversationDrain.await(ctx.store, key)
 end

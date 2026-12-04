@@ -228,6 +228,28 @@ defmodule FermixCore.Timeouts do
   @spec repo_call() :: pos_integer()
   def repo_call, do: @repo_call_ms
 
+  # How long a step of the conversation history (`Memory.HistoryWriter`: a
+  # write the store took, or a load) waits for a `Memory.Repo` that is not
+  # running to be back, before it has failed for good. The Repo is away
+  # after it died, or a child before it did: `:rest_for_one` first stops
+  # every child after it, newest first and one at a time, each given its own
+  # shutdown before it is killed, and only then starts the Repo again. Almost
+  # all of them end at once. The longest any of them is given is an agent's
+  # 30 s (`Agents.AgentServer`), and the agents stop together, so twice that
+  # covers a restart in which an agent uses all of its time and leaves as
+  # much again for the others and for the children before the Repo to start.
+  # A Repo that cannot start at all ends the engine well inside it (the root
+  # supervisor allows three restarts in five seconds), so a longer wait
+  # would be for a Repo that is not coming back.
+  #
+  # INVARIANT: repo_return() >= 2 * the longest shutdown a child after the
+  # Repo is given. Locked by a test in timeouts_test.exs.
+  @repo_return_ms 60_000
+
+  @doc "How long a history step waits for a `Memory.Repo` that is not running to return."
+  @spec repo_return() :: pos_integer()
+  def repo_return, do: @repo_return_ms
+
   # --- Website sign-in (M84) ------------------------------------------------
   # How long a sign-in waits inside its own call for the owner's answer
   # (`Capabilities.AccessGate.ask_in_call/3`, which routes the firing through

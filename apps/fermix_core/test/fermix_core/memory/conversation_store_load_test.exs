@@ -14,12 +14,15 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Providers.Anthropic.Messages
   alias FermixTestSupport.ConversationDrain
 
   @key {"telegram", "harbour-chat", :root}
+  @other_key {"telegram", "pier-office", :root}
   @check_in "A check-in: did the Port Alder ferry work out on Saturday?"
+  @follow_up "And the return ferry on Sunday evening?"
   @summary "Conversation checkpoint summary:\nThe owner is taking the 07:40 Saturday ferry."
 
   # Invented, with absolute timestamps so the stored order is fixed.
@@ -52,8 +55,8 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
   }
 
   # A repo whose durable delete never lands: it answers a read with the rows it
-  # was given and refuses every delete, so a test can read and write the store
-  # while a clear's delete has not reached the database.
+  # was given and holds every delete unanswered, so a test can read and write
+  # the store while a clear's delete has not reached the database.
   defmodule UndeletedRepo do
     use GenServer
 
@@ -72,8 +75,8 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
     end
 
     def handle_call({:delete_messages, _selector}, _from, state) do
-      send(state.test_pid, :delete_refused)
-      {:reply, {:error, :disk_busy}, state}
+      send(state.test_pid, :delete_held)
+      {:noreply, state}
     end
 
     def handle_call({:insert_message, attrs}, _from, state) do
@@ -108,6 +111,60 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
 
     defp answer({:get_messages, %{kind: kind}, limit}, rows),
       do: {:ok, rows |> Enum.filter(&(&1.kind == kind)) |> Enum.take(-limit)}
+  end
+
+  # Answers a load from the rows it holds, as `CountingRepo` does, but holds
+  # the first read of chat rows until the test sends `:release`, telling the
+  # test it holds it. With `fail:`, it answers that read, and every chat read
+  # after it, with that error. It takes every write.
+  defmodule HeldLoadRepo do
+    use GenServer
+
+    def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
+
+    @impl true
+    def init(opts) do
+      {:ok,
+       %{
+         test_pid: Keyword.fetch!(opts, :test_pid),
+         rows: Keyword.fetch!(opts, :rows),
+         fail: Keyword.get(opts, :fail),
+         held: :not_yet
+       }}
+    end
+
+    @impl true
+    def handle_call(:enabled?, _from, state), do: {:reply, true, state}
+
+    def handle_call({:get_messages, %{kind: "chat_message"}, _limit} = read, from, state)
+        when state.held == :not_yet do
+      send(state.test_pid, :load_held)
+      {:noreply, %{state | held: {read, from}}}
+    end
+
+    def handle_call({:get_messages, _selector, _limit} = read, _from, state),
+      do: {:reply, answer(read, state), state}
+
+    def handle_call({:insert_message, attrs}, _from, state),
+      do: {:reply, {:ok, Map.put(attrs, :id, 1)}, state}
+
+    def handle_call({:delete_messages, _selector}, _from, state), do: {:reply, :ok, state}
+
+    def handle_call({:replace_messages, _selector, _rows, _checkpoint}, _from, state),
+      do: {:reply, :ok, state}
+
+    @impl true
+    def handle_info(:release, %{held: {read, from}} = state) do
+      GenServer.reply(from, answer(read, state))
+      {:noreply, %{state | held: :released}}
+    end
+
+    defp answer({:get_messages, %{kind: "chat_message"}, _limit}, %{fail: reason})
+         when not is_nil(reason),
+         do: {:error, reason}
+
+    defp answer({:get_messages, %{kind: kind}, limit}, state),
+      do: {:ok, state.rows |> Enum.filter(&(&1.kind == kind)) |> Enum.take(-limit)}
   end
 
   describe "a conversation nobody has read since the store started" do
@@ -197,7 +254,7 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
   # for one the read cut at its bound, whose summary may be among the rows it
   # left. A history read whole that holds no summary has no checkpoint.
   describe "what a cold load reads" do
-    setup :start_task_supervisor
+    setup :start_writer
 
     test "a history with no summary: its rows, and no checkpoint row", ctx do
       repo = start_counting_repo([@checkpoint_row | chat_rows(@stored)])
@@ -300,8 +357,85 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
     end
   end
 
+  # A request for a conversation that is not in memory waits for its load,
+  # which the store asks its writer for once; the store answers everything
+  # else meanwhile.
+  describe "requests that arrive while a conversation loads" do
+    setup :start_writer
+
+    test "are served once it has loaded, in the order they came", ctx do
+      repo = start_supervised!({HeldLoadRepo, test_pid: self(), rows: chat_rows(@stored)})
+      store = start_store(Map.put(ctx, :repo, repo), max_messages: :infinity)
+      in_memory = [%{role: "user", content: "Which pier does the 07:40 leave from?"}]
+      :ok = ConversationStore.replace_history(@other_key, in_memory, server: store)
+
+      requests =
+        Enum.map(
+          [
+            {:add_message, @key, "assistant", @check_in, []},
+            {:get_history, @key, nil},
+            {:clear, @key},
+            {:add_message, @key, "user", @follow_up, []},
+            {:get_history, @key, nil}
+          ],
+          &:gen_server.send_request(store, &1)
+        )
+
+      assert_receive :load_held, @durable_write_wait_ms
+
+      assert contents(ConversationStore.get_history(@other_key, server: store)) ==
+               ["Which pier does the 07:40 leave from?"]
+
+      assert Enum.all?(requests, &(:gen_server.wait_response(&1, 0) == :timeout))
+
+      send(repo, :release)
+
+      assert Enum.map(requests, &reply!/1) == [
+               :ok,
+               stored_contents(@stored) ++ [@check_in],
+               :ok,
+               :ok,
+               [@follow_up]
+             ]
+    end
+
+    test "fail each caller when the load fails, and the store stays up", ctx do
+      repo =
+        start_supervised!(
+          {HeldLoadRepo, test_pid: self(), rows: chat_rows(@stored), fail: :disk_busy}
+        )
+
+      store = start_store(Map.put(ctx, :repo, repo), max_messages: :infinity)
+      store_pid = Process.whereis(store)
+
+      callers =
+        await_taken(store, fn ->
+          [
+            Task.async(fn -> catch_exit(ConversationStore.get_history(@key, server: store)) end),
+            Task.async(fn ->
+              catch_exit(ConversationStore.add_message(@key, "user", @check_in, server: store))
+            end)
+          ]
+        end)
+
+      assert_receive :load_held, @durable_write_wait_ms
+      send(repo, :release)
+
+      assert Enum.map(callers, &Task.await(&1, @durable_write_wait_ms)) == [
+               {:conversation_load_failed, :disk_busy},
+               {:conversation_load_failed, :disk_busy}
+             ]
+
+      assert Process.whereis(store) == store_pid
+      assert :sys.get_state(store).conversations == %{}
+
+      assert catch_exit(ConversationStore.get_history(@key, server: store)) ==
+               {:conversation_load_failed, :disk_busy}
+    end
+  end
+
   describe "durable memory off" do
-    setup :start_task_supervisor
+    setup :start_writer
 
     test "with no repo there is nothing to load", ctx do
       store = start_store(Map.put(ctx, :repo, nil), max_messages: :infinity)
@@ -324,7 +458,7 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
   end
 
   describe "a cleared conversation" do
-    setup :start_task_supervisor
+    setup :start_writer
 
     test "stays cleared while its durable delete has not landed", ctx do
       rows =
@@ -334,18 +468,13 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
 
       repo = start_supervised!({UndeletedRepo, test_pid: self(), rows: rows})
 
-      store =
-        start_store(Map.put(ctx, :repo, repo),
-          max_messages: :infinity,
-          durable_max_attempts: 1,
-          durable_retry_initial_ms: 0
-        )
+      store = start_store(Map.put(ctx, :repo, repo), max_messages: :infinity)
 
       assert contents(ConversationStore.get_history(@key, server: store)) ==
                stored_contents(@stored)
 
       :ok = ConversationStore.clear(@key, server: store)
-      assert_receive :delete_refused, @durable_write_wait_ms
+      assert_receive :delete_held, @durable_write_wait_ms
 
       assert ConversationStore.get_history(@key, server: store) == []
 
@@ -366,15 +495,18 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
       Enum.each([db_path, "#{db_path}-wal", "#{db_path}-shm"], &FermixTestSupport.SafeRm.rm/1)
     end)
 
-    {:ok, supervisor} = start_task_supervisor(ctx)
-    {:ok, [repo: repo] ++ supervisor}
+    {:ok, writer} = start_writer(ctx)
+    {:ok, [repo: repo] ++ writer}
   end
 
-  # The store's durable writes run under a supervisor the test owns, so a test
-  # can wait for them to finish instead of sleeping.
-  defp start_task_supervisor(_ctx) do
-    name = :"conversation_load_tasks_#{System.unique_integer([:positive])}"
-    {:ok, tasks: start_supervised!({Task.Supervisor, name: name}, id: name)}
+  # The store's durable steps run in a writer the test owns, so a test can
+  # wait for them to finish instead of sleeping.
+  defp start_writer(_ctx) do
+    unique = System.unique_integer([:positive])
+    name = :"conversation_load_writer_#{unique}"
+    tasks = :"conversation_load_tasks_#{unique}"
+    start_supervised!({HistoryWriter, name: name, task_supervisor: tasks})
+    {:ok, writer: name}
   end
 
   defp start_store(ctx, opts) do
@@ -384,7 +516,7 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
     base = [
       name: name,
       repo: ctx.repo,
-      durable_task_supervisor: ctx.tasks,
+      writer: ctx.writer,
       agent_id: "main",
       owner_id: "default"
     ]
@@ -408,6 +540,34 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
           server: repo
         )
     end)
+  end
+
+  # Starts the callers `start` returns and waits until the store has taken
+  # each one's call, which a trace session of the test's own reports
+  # (`:receive` on the store), and handled it.
+  defp await_taken(store, start) do
+    pid = Process.whereis(store)
+    session = :trace.session_create(:conversation_load_taken, self(), [])
+
+    try do
+      1 = :trace.process(session, pid, true, [:receive])
+      callers = start.()
+
+      for %Task{pid: caller} <- callers do
+        assert_receive {:trace, ^pid, :receive, {:"$gen_call", {^caller, _tag}, _request}},
+                       @durable_write_wait_ms
+      end
+
+      _state = :sys.get_state(pid)
+      callers
+    after
+      :trace.session_destroy(session)
+    end
+  end
+
+  defp reply!(request) do
+    assert {:reply, reply} = :gen_server.receive_response(request, @durable_write_wait_ms)
+    if is_list(reply), do: contents(reply), else: reply
   end
 
   defp start_counting_repo(rows) do
