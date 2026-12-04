@@ -233,7 +233,7 @@ watch was added to the model).
   so it persists no user message, and `commit/4` writes nothing for it
   (`:199-206`; the owner's commit is `commit_turn/4`). That conversation's
   history stays empty, a stop's or crash's marker finds no user message to
-  close (`conversation_store.ex:293`), and its Queue steps are the ones the
+  close (`conversation_store.ex:506`), and its Queue steps are the ones the
   spec models.
 
 ## Findings
@@ -282,7 +282,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
   - `stop_active_turn` kills the task and writes the stopped marker
     (`queue.ex:1101-1106`, `:1151-1164`).
   - The marker is written because the last stored message is still the
-    user's (`conversation_store.ex:293`).
+    user's (`conversation_store.ex:506`).
 - **Impact:** the user saw a full answer, but history says "stopped before I
   finished it". The next turn's model does not know it already answered.
 - **Why accepted:** a stop wins until the turn claims its outcome. That is
@@ -637,7 +637,7 @@ before: a conversation is loaded before any write to it, and its writes land
 one at a time in call order, which is what `history` rests on. Compaction,
 clear and replace are still not modelled here. No claim, start, stop, result
 or answer the spec models changed, and the one line reference into
-`conversation_store.ex` (`:176`, `append_stopped_marker`) still points at
+`conversation_store.ex` (`:179`, `append_stopped_marker`) still points at
 the code. QUEUE-3's note on the compaction a stop aborts now says what is
 true of the database as well as of the cache.
 
@@ -671,7 +671,7 @@ order, and that turn is claimed, started, stopped, committed and answered
 as any other. No claim, start, stop, result or answer the spec models
 changed. The line reference into `turn_runner.ex` (`persist_user_message`,
 which had drifted before this change) points at the function again, and
-the one into `conversation_store.ex` (`:176`, `append_stopped_marker`)
+the one into `conversation_store.ex` (`:179`, `append_stopped_marker`)
 still points at the code.
 
 ## Re-read for the conversation store's fixes (STORE-6, STORE-7, STORE-9, 2026-11-29)
@@ -702,4 +702,38 @@ answer the spec models changed. QUEUE-3's note that a stop aborts the
 post-delivery compaction safely now holds for its checkpoint too: a
 compaction ended before its replace writes nothing. The one line reference
 into `conversation_store.ex` (`append_stopped_marker`) moved with the code,
-to `:293`.
+to `:296`.
+
+## Re-read for the conversation store's durable half (STORE-1 to STORE-5)
+
+The fixes for `conversation_store`'s STORE-1 to STORE-5 staled the
+`conversation_store.ex` pin, pinned whole.
+- The queue of a conversation's durable steps moved out of the store into
+  `Memory.HistoryWriter`, which starts before the Repo and the store and
+  outlives both; the store hands it each write.
+- A cold load is a step in that queue, behind every write queued before it,
+  and the store makes no Repo call: a request for a conversation not in
+  memory waits, without holding the store, for its load, and every request
+  that comes for it meanwhile waits behind it in the order it came. A load
+  that fails fails each waiting caller, which exits with
+  `{:conversation_load_failed, reason}`, and the store stays up.
+- A write that fails for good drops its conversation from the store's
+  memory, so the next read loads what the rows hold.
+
+None of it touches what this spec models of the store. A turn's messages
+are persisted once, in the same step and order; a conversation is loaded
+before any write to it, and before any read of it, now as a step behind its
+earlier writes; its writes land one at a time in call order, from the
+writer instead of the store; and `append_stopped_marker`'s guard reads the
+newest message of the loaded history. The Queue's synchronous store calls
+(the stopped marker in its `:DOWN` handler and on its stop path) wait at
+most the store's 5 s call bound, as before: a marker for a conversation not
+in memory now waits for its load inside that bound, where the store's own
+load did before, and a call past it exits as before, which
+`mark_stopped_turn` logs. A failed write, a failed load and the forgetting
+are not modelled here, nor a store whose Repo is not running, which loads
+nothing and keeps its conversations in memory alone, as it did before the
+writer, nor a step that waits for a Repo that died to be started again. No claim, start, stop, result or answer the spec
+models changed. The line reference into `conversation_store.ex`
+(`append_stopped_marker`'s guard) moved with the code, to `serve/2` at
+`:506`.

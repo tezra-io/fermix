@@ -1,88 +1,123 @@
 # conversation_store: history behind the store's cache
 
 Models one conversation's history as `FermixCore.Memory.ConversationStore`
-keeps it: the cache the turns read, the version a compaction's replace must
-carry, the latest checkpoint the store hands a compaction as its prior, and
-the queue of durable writes that follow every change, one writer task at a
-time, into the rows `Memory.Repo` commits. Beside them it models compactions,
-one after another, each reading a snapshot (the history, its version and the
-prior), keeping the newest turns, summarizing the rest and replacing the
-history with the version it read, the checkpoint committing in the replace's
-own transaction; and two ways the store dies: on its own, or with the Repo,
-which `:rest_for_one` takes it down with. Either way its supervisor starts a
-new store with nothing in memory, while a writer the dead store started runs
-on.
+keeps it, and its durable half, `FermixCore.Memory.HistoryWriter`: the cache
+the turns read, the version a compaction's replace must carry, the latest
+checkpoint the store hands a compaction as its prior, the requests the store
+parks behind a load on its way, and the writer's queue of durable steps (an
+insert, a clear's delete, a replace with its checkpoint, or a cold load),
+run one at a time, each in a task, against the rows `Memory.Repo` commits.
+Beside them it models compactions, one after another, each reading a
+snapshot (the history, its version and the prior), keeping the newest turns,
+summarizing the rest and replacing the history with the version it read, the
+checkpoint committing in the replace's own transaction; three deaths: the
+store's on its own, the Repo's, which `:rest_for_one` takes the store down
+with, and the writer's, which takes the Repo and the store with it; and a
+write that fails for good, which makes the store forget the conversation.
+After the store's death or the Repo's, the writer and its queue stay and the
+new store starts with nothing in memory. The Repo's death and its return are
+two steps: `:rest_for_one` stops every child after the Repo before it starts
+it again, and meanwhile a step waits for it, in its place in the queue,
+having spent no attempt. After the writer's death its tasks end with it and
+the store starts empty again.
 
-What it is about: the store answers every caller from memory and writes
-behind it. The cache is ahead of the database by design while a write is on
-its way. The spec checks when the two agree again, what a restart's cold
-read then finds, what a compaction keeps and summarizes, and which of the
-store's mechanisms each rule rests on: the load before the first write, the
-per-conversation order of durable steps, the clear that leaves the
-conversation loaded and empty, the version check and the version that names
-its store, the checkpoint that commits in its replace, the prior that comes
-with the snapshot, the stored checkpoint a load takes for a history its
-summary leads or one the read cut at its bound and for no other, the
-replace that deletes only chat messages, the compaction that keeps the
-newest turns, and the load that puts the summary first.
+What it is about: the store answers every caller from memory and the writer
+writes behind it. The cache is ahead of the database by design while a write
+is on its way. The spec checks when the two agree again, what a cold load
+then finds, what a compaction keeps and summarizes, and which mechanism each
+rule rests on: the load before the first write and its place in the
+conversation's queue, the per-conversation order of durable steps and the
+writer that holds it past the store's death, the step that waits for a Repo
+that is not running, the tasks that end with the writer, the store that asks
+the Repo nothing, the forgetting after a write
+that fails for good, the version check and the version that names its store,
+the checkpoint that commits in its replace, the prior that comes with the
+snapshot, the stored checkpoint a load takes for a history its summary leads
+or one the read cut at its bound and for no other, the replace that deletes
+only chat messages, the compaction that keeps the newest turns, and the load
+that puts the summary first.
 
 The scene: turns stored before the store starts (`0..StoredRows-1`), with
 the checkpoint an earlier compaction stored beside them, turns the callers
 append, a clear, and up to `MaxCompactions` compactions, the i-th writing the
-summary `Summary(i)`. A turn's stamp (`created_at`) follows its id; a
-summary takes the stamp of the last turn it summarizes; a cold read orders
-rows by stamp. What a summary covers is what it summarized and what its
-prior covered, so a turn that left the history is in a summary or lost.
-With `StoredLeftBehind`, the stored rows are what a compaction made before
-STORE-9's fix left: a turn it kept, then its summary, stamped after it.
-Without it the stored turns hold no summary, so a load that reads them all
-hands the store no prior, whatever checkpoint rows are stored
-(`load_checkpoint/4`).
-With `StoredCkptOrphaned`, the stored checkpoint is one a compaction before
-STORE-7's fix wrote after a clear: what it covers was cleared, and no
-stored row is its summary.
+summary `Summary(i)`. A turn's stamp (`created_at`) follows its id, given
+when the store takes the turn; a summary takes the stamp of the last turn it
+summarizes; a cold read orders rows by stamp. What a summary covers is what
+it summarized and what its prior covered, so a turn that left the history is
+in a summary or lost. With `StoredLeftBehind`, the stored rows are what a
+compaction made before STORE-9's fix left: a turn it kept, then its summary,
+stamped after it, then the turns after. Without it the stored turns hold no
+summary, so a load that reads them all hands the store no prior, whatever
+checkpoint rows are stored (`load_checkpoint/3`). With `StoredCkptOrphaned`,
+the stored checkpoint is one a compaction before STORE-7's fix wrote after a
+clear: what it covers was cleared, and no stored row is its summary.
 
 The Repo's order: the Repo is one process serving requests in the order they
-reach it. A writer sends its request as its task starts, and every store
-callback that writes, and every cold load, makes a Repo call of its own
-(`configured_repo/1`, or the load). So such a step (and, with
-`CheckpointInReplace` or `PriorFromSnapshot` off, the compactor's own Repo
-call) comes after every writer request sent before it (`RepoFree`). The one
-way round that order is a writer between attempts: its call was refused or
-exited, and it sleeps (100 ms, then 200 ms) before its retry while later
-requests go ahead of it (`waiting`). A refused attempt (`WritesCanRetry`)
-and a Repo that dies under its callers (`RepoCanCrash`) open that window.
-One consequence holds throughout: a step waits in the store's queue only
-behind a step whose `:DOWN` the store has not yet handled, or behind one
-between attempts. The model leaves out the instant between a writer task's
-start and its first request, so in the model nothing but a retry can put two
-tasks' requests out of order (see "What holds").
+reach it. A step's task sends its request as it starts, so a step, a write or
+a load, comes after every request sent before it (`Served`). The one way
+round that order is a task between attempts: its call was refused, its
+storage-on question exited past its bound, or the Repo died under it, and it
+sleeps (100 ms, then 200 ms) before its retry while later requests go ahead
+of it (`waiting`). A step that finds no Repo running is not between
+attempts: it waits where it is and runs when the Repo is back
+(`WaitsForRepo`). A refused attempt (`WritesCanRetry`, `WritesCanFail`), a
+Repo past its bound (`RepoCanStall`) and a Repo that dies under its callers
+(`RepoCanCrash`) open that window. The store makes no Repo call; a Repo call
+made outside the steps waits for every request sent before it except one
+between attempts (`RepoFree`): only the store's own cold load with
+`LoadBehindSteps` off, and the compactor's with `CheckpointInReplace` or
+`PriorFromSnapshot` off, make one. The model leaves out the instant between a
+task's start and its first request, so in the model nothing but a retry can
+put two tasks' requests out of order (see "What holds").
 
 The modules it describes:
-- `Memory.ConversationStore`: `handle_call` for `add_message`,
-  `append_stopped_marker`, `clear`, `replace_history`, `get_history` and
-  `get_history_snapshot`; `ensure_loaded/2` and `load_conversation/3`, the
-  cold load, which reads the newest 1,000 chat rows (`repo_read_limit/2`),
-  puts the summaries first (`summaries_first/1`) and, for a history that
-  then begins with a summary or that the read cut at its bound, reads the
-  newest checkpoint row (`load_checkpoint/4`,
-  `stored_checkpoint_is_latest?/1`, `read_checkpoint/3`); the version,
-  which names the start of the store that gave it out (`init/1`'s identity,
-  `history_version/2`, `stale_history?/3`, `bump_history_versions/2`); the
-  latest checkpoint the store keeps, set to what an accepted replace
-  carries, none included
-  (`accept_checkpoint/3`); the order of
-  durable steps (`enqueue_durable/3`, `start_next_step/3`, `handle_info` for
-  the step's `:DOWN`); a step's Repo call and its bounded retry
-  (`do_persist_message/2`, `do_persist_history_operation/2`); what a clear
-  and a replace delete (`history_selector/4`); and `configured_repo/1`,
-  which asks the Repo whether storage is on inside the store's own callback.
-- `Memory.Repo`: `enabled?/1` and `enabled_server/1` (a call with the 5 s
-  bound that exits its caller), `insert_message/2`, `get_messages/2` (the
-  newest `limit` of the selector's kind), `delete_messages/2`
-  (every row of the conversation, whatever its kind) and
-  `replace_messages/4` (one `BEGIN IMMEDIATE` over the conversation's chat
-  rows, with the compaction's checkpoint row and its resource revision).
+- `Memory.ConversationStore`: `handle_call/3` (`conversation_store.ex:353-361`),
+  which parks a request behind a load on its way (`park/3`, `:448-449`),
+  asks the writer for the load of a conversation not in memory for a request
+  that needs its history (`needs_load?/3`, `:420-424`; `request_load/3`,
+  `:430-442`), and serves any other at once; `serve/2` for each request
+  (`:499-558`); `handle_info/2` for a load's answer (`:369-379`), which puts
+  the history in memory (`install_history/3`, `:478-483`) and serves the
+  parked requests in the order they came (`answer_parked/4`, `:451-468`;
+  `serve_parked/2`, `:470-474`), and for a write that failed for good
+  (`:390-400`), which forgets the conversation (`forget/2`, `:407-414`); the
+  cold load the writer's task runs (`read_stored_history/1`, `:763-779`),
+  which reads the newest 1,000 chat rows (`repo_read_limit/2`, `:1019-1022`;
+  `load_messages_from_repo/3`, `:1028-1042`), puts the summaries first
+  (`summaries_first/1`, `:1051-1054`) and, for a history that then begins
+  with a summary or that the read cut at its bound, reads the newest
+  checkpoint row (`load_checkpoint/3`, `stored_checkpoint_is_latest?/1`,
+  `read_checkpoint/2`, `:795-812`); the version, which names the start of the
+  store that gave it out (`init/1`'s identity, `:295`; `history_version/2`,
+  `:854`; `stale_history?/3`, `:845-851`; `bump_history_versions/2`); the
+  latest checkpoint the store keeps, set to what an accepted replace carries,
+  none included (`accept_checkpoint/3`, `:831-834`); the hand-off of each
+  write to the writer (`enqueue_persist_message/6`, `enqueue_delete_history/2`,
+  `enqueue_replace_history/4`, `enqueue_durable/3`, `:874-961`), which it
+  makes, like the request for a load, only while its Repo runs
+  (`repo_running?/1`, `:1140-1142`, read from the process registry and never
+  asked of the Repo); and what a clear and a replace delete
+  (`history_selector/4`, `:983-986`).
+- `Memory.HistoryWriter`: the per-conversation queue (`handle_cast/2`,
+  `history_writer.ex:123-132`; `start_next_step/3`, `:192-201`), a step's
+  answer and the next step (`handle_info/2`, `:141-166`), what it sends the
+  store that queued a step (`answer/3`, `:179-185`), a step's Repo call with
+  the storage-on question asked in it and its bounded retry
+  (`do_persist_message/2`, `do_persist_history_operation/2` and their retry
+  helpers; `with_configured_repo/2` and `configured_repo/1`, `:277-418`), a
+  load's run (`run/1`, `safe_load/1`, `:221-236`), the wait for a Repo that
+  is not running, one rule for a write and a load (`wait_for_repo/2`,
+  `:247-263`, a look every 25 ms for as long as the step's store gave it),
+  the answer to a call it does not take (`handle_call/3`, `:117-120`), and
+  the supervisor that ends the writer and its task supervisor together and
+  passes that up (`start_link/1`, `:84-94`).
+- `Memory.Repo`: `enabled?/1`, which each attempt of a step asks (a call
+  with the 5 s bound that exits its caller, as does one to a Repo that is
+  not running, which the step takes for the Repo away), `insert_message/2`, `get_messages/2` (the
+  newest `limit` of the selector's kind), `delete_messages/2` (every row of
+  the conversation, whatever its kind) and `replace_messages/4` (one `BEGIN
+  IMMEDIATE` over the conversation's chat rows, with the compaction's
+  checkpoint row and its resource revision).
 - `Memory.Compactor`: `split_for_compaction/2`, which keeps the newest turns
   that fit and summarizes everything older; `create_summary/3`, on the prior
   its caller hands it; and `checkpoint_for/6`, which makes the checkpoint as
@@ -95,9 +130,13 @@ The modules it describes:
   `Commands.New`, which `Gateway.run_commands/5` dispatches at ingress
   (`Commands.dispatch/3`), beside the conversation's running turn.
 - `FermixCore.Application`: `start_tree/0` (`:rest_for_one`) and
-  `every_boot_children/2`, where `FermixCore.TaskSupervisor`, under which
-  every writer task runs, is the second child, `Repo` comes later, and
-  `ConversationStore` after it.
+  `every_boot_children/2`, where the writer comes right after
+  `FermixCore.TaskSupervisor`, `Repo` later, and `ConversationStore` after
+  it, started by `conversation_store_child/0` with the time its steps wait
+  for a Repo that is not running, or with no Repo when memory is turned
+  off.
+- `FermixCore.Timeouts`: `repo_return/0`, that time: 60 s, twice the
+  longest shutdown a child after the Repo is given.
 
 ## Pins
 
@@ -106,9 +145,10 @@ the spec STALE when one of them changes. Comments in the spec cite
 `path:line` in the files pinned whole and the function in the others:
 
 - `apps/fermix_core/lib/fermix_core/memory/conversation_store.ex`, whole;
+- `apps/fermix_core/lib/fermix_core/memory/history_writer.ex`, whole;
 - `apps/fermix_core/lib/fermix_core/memory/compactor.ex`, whole;
 - `apps/fermix_core/lib/fermix_core/memory/repo.ex`, by function:
-  `enabled?`, `enabled_server`, `safely_enabled?`, `insert_message`,
+  `enabled?`, `insert_message`,
   `get_messages`, `delete_messages`, `replace_messages`, `call`,
   `with_connection`, `insert_message_row`, `fetch_messages`,
   `delete_message_rows`, `replace_message_rows_tx`,
@@ -121,7 +161,7 @@ the spec STALE when one of them changes. Comments in the spec cite
   `commit_resource_revision_in_tx`, `normalize_message_attrs`,
   `timestamp_string`;
 - `apps/fermix_core/lib/fermix_core/timeouts.ex`, by name: `@repo_call_ms`,
-  `repo_call`;
+  `repo_call`, `@repo_return_ms`, `repo_return`;
 - `apps/fermix_core/lib/fermix_core/providers/failover.ex`, by function:
   `run_chain`;
 - `apps/fermix_core/lib/fermix_core/agents/turn_runner.ex`, by function:
@@ -154,76 +194,126 @@ queues `/new` behind the turn marks this spec STALE.
 
 | Switch | Kind | `TRUE` means |
 |---|---|---|
-| `StoreCanDie` | environment | the store dies at any step (a raise in one of its callbacks, a cold load the Repo answers with an error among them; an exit from a Repo call inside one, STORE-4's; or the crash of `Prompt.TemplateReconciler`, the one live child between `Repo` and the store, since `HomeSeeder` answers `:ignore`) and its supervisor starts a new one with no conversation, no version, no checkpoint and no queue; the writers' requests stay in the Repo's queue |
-| `RepoCanCrash` | environment | `Repo` dies, or a sibling before it crashes and `:rest_for_one` restarts `Repo` too: the store goes down with it, and every writer's call in the dead Repo exits and is retried after the writer's sleep |
-| `WritesCanRetry` | environment | a durable step's Repo call is refused once, and the writer sleeps before its next attempt (with the registered Repo, an exit means the Repo died, which is `RepoCanCrash`) |
-| `WritesCanFail` | environment | a durable step's Repo call is refused, or exits, on every one of its attempts |
-| `RepoCanStall` | environment | the Repo is busy past the 5 s bound while a caller's `add_message` is in the store's callback |
+| `StoreCanDie` | environment | the store dies at any step (a raise in one of its callbacks, or the crash of `Prompt.TemplateReconciler`, the one live child between `Repo` and the store, since `HomeSeeder` answers `:ignore`) and its supervisor starts a new one with no conversation, no version, no checkpoint and no parked request; the writer and its tasks run on |
+| `RepoCanCrash` | environment | `Repo` dies, or a sibling between the writer and it crashes and `:rest_for_one` restarts `Repo` too: the store goes down with it, every write's call in the dead Repo exits, which spends that attempt, and a load's ends. No Repo runs from then until `:rest_for_one` has stopped every child after it and starts it again, a step of its own (`RepoReturns`): a step waits for it |
+| `WriterCanDie` | environment | the writer dies, and `:rest_for_one` restarts it, the Repo and the store: its queue is lost, and what it described with the store's cache |
+| `WritesCanRetry` | environment | a write's attempt is refused once, and its task sleeps before the next (with the registered Repo, an exit means the Repo died, which is `RepoCanCrash`) |
+| `WritesCanFail` | environment | a write's attempt is refused, or exits, on every one of its attempts |
+| `RepoCanStall` | environment | the Repo is busy past the 5 s bound: a write's storage-on question, asked in its task, exits, and the write is retried or fails for good; with `NoRepoCallInStore` off, the store's own question exits the store |
+| `RepoStaysAway` | environment | a Repo that died may still be away when the wait a step is given for it is spent (`Timeouts.repo_return/0`, 60 s, which the application gives its store): the step then fails for good, as any failed write does |
 | `CompactorRuns` | environment | compactions run beside the appends and the clear, up to `MaxCompactions`, one after another |
 | `StoredLeftBehind` | environment | the stored rows are what a compaction made before ae40ad04e left: a turn it kept, then its summary, stamped after it, then the turns after |
 | `StoredCkptOrphaned` | environment | the stored checkpoint is one a compaction before ae40ad04e wrote after a clear (STORE-7's trace): what it covers was cleared, and no stored row is its summary |
-| `OneAtATime` | mechanism | a conversation's durable steps run one at a time, in call order: `enqueue_durable/3` (`conversation_store.ex:816-826`) starts a step only when none is running for the conversation, and `handle_info` for its `:DOWN` (`:374-379`) starts the next; `FALSE` starts each step in a task of its own as the call is taken |
-| `LoadFirst` | mechanism | a write to a conversation the store has not loaded loads it first: `ensure_loaded/2` (`:587-594`), called at `:286` and `:294`; `FALSE` writes to an empty entry |
-| `ClearLeavesEmpty` | mechanism | a clear leaves the conversation loaded and empty, not absent (`:306-314`); `FALSE` drops the entry, so the next read or write loads the rows |
-| `VersionCheck` | mechanism | a replace that carries a version other than the conversation's is refused: `stale_history?/3` (`:687-693`), at `:321`; `FALSE` accepts every replace |
-| `ReplaceKeepsCheckpoint` | mechanism | a replace deletes the conversation's chat messages only: `history_selector(:replace, ...)` (`:1040-1041`) puts `kind: "chat_message"` in the selector `Repo.replace_messages/4` deletes by; `FALSE` deletes every row of the conversation, as the replace did before c75ee1097 |
-| `VersionNamesStore` | mechanism | a version names the start of the store that gave it out: `init/1` draws an identity no earlier start had (`:263`), a version is that identity with the conversation's count and an absent entry reads as this start's zero (`history_version/2`, `:696`), and `stale_history?/3` compares the whole value (`:691-693`); `FALSE` compares the count alone, the code before ae40ad04e |
-| `CheckpointInReplace` | mechanism | a compaction's checkpoint commits in the replace's one transaction: `Compactor.checkpoint_for/6` (`compactor.ex:343-355`) makes it as data, the replace carries it (`history_operation_context/6`, `conversation_store.ex:787-797`), and `Repo.replace_messages/4` writes it after the rows (`insert_message_checkpoint/2`); `FALSE` has the compactor insert it into the Repo before the replace, the code before ae40ad04e |
-| `PriorFromSnapshot` | mechanism | a compaction's prior is the latest checkpoint the store keeps: set to what an accepted replace carries, none included (`accept_checkpoint/3`, `:673-676`), dropped by a clear (`:313`), read by the cold load for a history that begins with a summary or that the read cut at its bound (`load_checkpoint/4`, `:635-655`), and handed out in the snapshot (`:353-364`); the compactor takes it as `prior:` (`prior_for_route/2`, `compactor.ex:307-336`); `FALSE` has the compactor read the newest checkpoint row from the Repo itself, as the code before ae40ad04e did |
+| `OneAtATime` | mechanism | a conversation's steps run one at a time, in the order they came: the writer starts a step only when none runs for the conversation (`handle_cast/2`, `history_writer.ex:123-132`), and the next when the running one answers (`handle_info/2`, `:141-166`, through `start_next_step/3`, `:192-201`); `FALSE` starts each step in a task of its own as it is taken |
+| `LoadFirst` | mechanism | a write to a conversation not in memory has it loaded first: `needs_load?/3` (`conversation_store.ex:420-424`), from `handle_call/3` (`:358`); `FALSE` writes to an empty entry |
+| `QueueInWriter` | mechanism | the queue of steps lives in the writer, which starts before the store and outlives it (`enqueue_durable/3`, `:954-961`; `Memory.HistoryWriter`; its place in `every_boot_children/2`); `FALSE` keeps it in the store's state, whose death loses it, the code before STORE-1's fix |
+| `LoadBehindSteps` | mechanism | a cold load is a step in the conversation's queue, behind every step queued before it, an earlier store's included, and the request that needs it waits for it (`request_load/3`, `:430-442`; `park/3`, `:448-449`); `FALSE` loads in the store's own callback, the code before STORE-2's fix |
+| `TasksEndWithWriter` | mechanism | a step's task runs under the writer's own task supervisor, which ends with the writer (`start_link/1`, `history_writer.ex:84-94`: `:one_for_all`, no restarts); `FALSE` runs it under `FermixCore.TaskSupervisor`, which outlives the writer, as before STORE-2's fix |
+| `NoRepoCallInStore` | mechanism | the store makes no Repo call in its callbacks: the storage-on question is the step's, asked in its task on each attempt (`with_configured_repo/2`, `configured_repo/1`, `history_writer.ex:332-345`), and the cold load runs in the writer's task (`read_stored_history/1`, `conversation_store.ex:763-779`); `FALSE` asks it in the store's callback, with the 5 s bound that exits the store, the code before STORE-4's fix |
+| `WaitsForRepo` | mechanism | a step that finds no Repo running waits for it and runs once it is back, having spent no attempt (`with_configured_repo/2`, `history_writer.ex:332-339`; `wait_for_repo/2`, `:247-263`); `FALSE` takes it for a failed attempt, so a write the store took fails for good about 0.3 s after the Repo died, while the tree is still stopping the children after it |
+| `ForgetsFailed` | mechanism | a write that fails for good is reported to the store that queued it (`answer/3`, `history_writer.ex:182-183`), which drops the conversation, its history and its checkpoint, from memory and moves its version on (`handle_info/2`, `conversation_store.ex:390-400`; `forget/2`, `:407-414`); `FALSE` reports it to the log alone, the code before STORE-3's and STORE-5's fix |
+| `VersionCheck` | mechanism | a replace that carries a version other than the conversation's is refused: `stale_history?/3` (`:845-851`), at `:532`; `FALSE` accepts every replace |
+| `ReplaceKeepsCheckpoint` | mechanism | a replace deletes the conversation's chat messages only: `history_selector(:replace, ...)` (`:985-986`) puts `kind: "chat_message"` in the selector `Repo.replace_messages/4` deletes by; `FALSE` deletes every row of the conversation, as the replace did before c75ee1097 |
+| `VersionNamesStore` | mechanism | a version names the start of the store that gave it out: `init/1` draws an identity no earlier start had (`:295`), a version is that identity with the conversation's count and an absent entry reads as this start's zero (`history_version/2`, `:854`), and `stale_history?/3` compares the whole value (`:849-851`); `FALSE` compares the count alone, the code before ae40ad04e |
+| `CheckpointInReplace` | mechanism | a compaction's checkpoint commits in the replace's one transaction: `Compactor.checkpoint_for/6` (`compactor.ex:343-355`) makes it as data, the replace carries it (`history_operation_context/5`, `conversation_store.ex:934-946`), and `Repo.replace_messages/4` writes it after the rows (`insert_message_checkpoint/2`); `FALSE` has the compactor insert it into the Repo before the replace, the code before ae40ad04e |
+| `PriorFromSnapshot` | mechanism | a compaction's prior is the latest checkpoint the store keeps: set to what an accepted replace carries, none included (`accept_checkpoint/3`, `:831-834`), dropped by a clear (`:524`), read by the cold load for a history that begins with a summary or that the read cut at its bound (`load_checkpoint/3`, `:795-801`), and handed out in the snapshot (`snapshot/3`, `:560-566`); the compactor takes it as `prior:` (`prior_for_route/2`, `compactor.ex:307-336`); `FALSE` has the compactor read the newest checkpoint row from the Repo itself, as the code before ae40ad04e did |
 | `KeepsSuffix` | mechanism | a compaction keeps the newest turns that fit and summarizes the first that does not with everything older (`split_for_compaction/2`, `compactor.ex:226-244`); `FALSE` keeps an older turn that fits after one that did not, the code before ae40ad04e |
-| `LoadOrdersSummaries` | mechanism | a cold load puts the summaries ahead of the turns, everything else in its order (`summaries_first/1`, `conversation_store.ex:1103-1113`); `FALSE` returns the rows in stamp order, the code before ae40ad04e |
-| `CheckpointNeedsSummary` | mechanism | a cold load that read every row takes the newest checkpoint row as the conversation's only for a history that begins with a summary (`stored_checkpoint_is_latest?/1`, `:643-644`, from `load_checkpoint/4`, `:635-641`): one that holds none is not a compacted history, and no row is read for it; `FALSE` takes the newest row whatever the history holds, as the compactor's own read did before ae40ad04e |
-| `ShortLoadTakesCheckpoint` | mechanism | a cold load cut at its bound, the Repo having returned as many rows as the read asked for (`load_messages_from_repo/4`, `:1099`, counted before a content-less row is dropped), takes the newest checkpoint row though the rows it read hold no summary, which may be among the older rows it left (`:643-644`); `FALSE` takes it only for a history that begins with a summary |
+| `LoadOrdersSummaries` | mechanism | a cold load puts the summaries ahead of the turns, everything else in its order (`summaries_first/1`, `conversation_store.ex:1051-1054`); `FALSE` returns the rows in stamp order, the code before ae40ad04e |
+| `CheckpointNeedsSummary` | mechanism | a cold load that read every row takes the newest checkpoint row as the conversation's only for a history that begins with a summary (`stored_checkpoint_is_latest?/1`, `:803-804`, from `load_checkpoint/3`, `:795-801`): one that holds none is not a compacted history, and no row is read for it; `FALSE` takes the newest row whatever the history holds, as the compactor's own read did before ae40ad04e |
+| `ShortLoadTakesCheckpoint` | mechanism | a cold load cut at its bound, the Repo having returned as many rows as the read asked for (`load_messages_from_repo/3`, `:1040`, counted before a content-less row is dropped), takes the newest checkpoint row though the rows it read hold no summary, which may be among the older rows it left (`:803-804`); `FALSE` takes it only for a history that begins with a summary |
 
 The constants that shape the scene: `StoredRows`, the turns stored before
-the store starts; `MaxAppends`, `MaxClears`, `MaxRestarts` and
-`MaxCompactions`; and `LoadLimit`, how many of the newest rows a cold load
-reads (`0` reads them all). Every check but STORE-8's three (27, 27b and
-27c) reads them all: the code does wherever a conversation holds no more
-than 1,000 chat rows.
+the store starts; `MaxAppends`, `MaxClears`, `MaxRestarts` (the store's
+restarts, whatever caused them) and `MaxCompactions`; and `LoadLimit`, how
+many of the newest rows a cold load reads (`0` reads them all). Every check
+but STORE-8's three (27, 27b and 27c) reads them all: the code does wherever
+a conversation holds no more than 1,000 chat rows.
 
-A store's death and its restart are one step: between them no caller's call
-reaches a store (it exits `:noproc`), and a writer that lands in that gap
-lands as it would just after the restart, before any call.
+The store's death and the writer's are one step each with the restarts they
+bring: between them no caller's call reaches a store (it exits `:noproc`).
+The Repo's death is two. With it the store ends (`RepoDies`), and no caller
+reaches a store until the Repo is back (`RepoReturns`), which comes only
+once the tree has stopped every child after the Repo. A step that runs in
+between finds no Repo, which is neither storage turned off nor a refused
+write: it waits and runs when the Repo is back (check 21). The wait has a
+bound, and a Repo still away when it is spent fails the step for good
+(`RepoStaysAway`, check 21g).
+
+The switch `ClearLeavesEmpty` (a clear leaves the conversation loaded and
+empty, not absent) is gone. The code still does it (`serve/2` for clear,
+`:522`), and the spec models it, but no rule rests on it any more: its check
+(06b) broke `ClearedStaysCleared` only through a write that loaded the rows
+while the clear's delete waited to retry, and the load now waits behind the
+delete (`LoadBehindSteps`), so with the switch off that check held.
 
 ## What holds
 
-Seven `holds` checks. `01_history_follows_calls` is the conversation with
+Fourteen `holds` checks. `01_history_follows_calls` is the conversation with
 appends, a clear and two compactions in any order, writes retried after a
-refused attempt, nothing failing for good and the store never dying.
-`08_checkpoint_survives_faults` turns every fault on, a load after a replace
-among them, and keeps one rule. `25_version_names_its_store` and
-`25b_version_zero_names_its_store` let the store die beside a compaction,
-with no write ever retried, so every step keeps the Repo's order (one stored
-turn, and two: the version-0 form). `26c_orphaned_checkpoint_stays_out`
-starts from a checkpoint a compaction before STORE-7's fix wrote after a
-clear, with a store that dies and loads again beside two compactions and no
-clear of its own. `27b_prior_survives_short_load` starts from a stored
-history whose summary a load does not reach (it reads the newest two of
-four rows), with a store that dies and loads again beside an append, a
-clear and two compactions. `28b_summary_leads_reload` starts from the rows
-a compaction before STORE-9's fix left.
+refused attempt, nothing failing for good and nothing dying.
+`08_checkpoint_survives_faults` turns every fault on, the writer's death
+among them, and keeps two rules. STORE-1 to STORE-5 each have their own:
+`20_store_death_keeps_queued` lets the store die at any step;
+`21_store_death_reads_behind_writes` lets the Repo die under its writes,
+which wait for it and land once it is back, and `21g_repo_away_past_wait`
+lets it stay away past the wait a write is given, so that the write fails
+for good;
+`21e_writer_death_takes_its_tasks` lets the writer die;
+`22_failed_delete_visibly_undone` and `24_failed_write_reloads` let writes
+fail for good (24 with no clear, so its break is a failed insert); and
+`23_slow_repo_ends_no_store` lets the Repo stall past its bound.
+`25_version_names_its_store` and `25b_version_zero_names_its_store` let the
+store die beside a compaction, with no write ever retried, so every step
+keeps the Repo's order (one stored turn, and two: the version-0 form).
+`26c_orphaned_checkpoint_stays_out` starts from a checkpoint a compaction
+before STORE-7's fix wrote after a clear, with a store that dies and loads
+again beside two compactions and no clear of its own.
+`27b_prior_survives_short_load` starts from a stored history whose summary a
+load does not reach (it reads the newest two of four rows), with a store that
+dies and loads again beside an append, a clear and two compactions.
+`28b_summary_leads_reload` starts from the rows a compaction before STORE-9's
+fix left.
 
 | Rule | Claim it checks | Needs |
 |---|---|---|
-| `DrainedReloadIsCache` | with every write drained, a reload gives what the cache held: the rows a cold read loads are the store's cache | `LoadFirst` (02, 3 states: an append to a conversation nobody read since the store started caches that message alone) |
-| `DatabaseEndsAsCallsDescribe` | "the database ends as the calls describe" (`enqueue_durable/3`'s comment): once every write has drained, the rows are the history the acknowledged calls describe | `OneAtATime` (03, 6 states: a clear's delete lands while the insert of the turn added ahead of it waits to retry, and the insert lands after it) |
-| `ClearedStaysCleared` | a cleared conversation stays cleared, across a restart too: no store holds, as itself or in a summary, a turn from before the clear, and once the writes drain no row holds one. In 01, and in 26c for a clear from before the scene whose checkpoint row an earlier build left | `OneAtATime` (04, the same 6 states), `VersionCheck` (06, 7 states: a compaction that read before the clear writes that history back), `ClearLeavesEmpty` (06b, 4 states: with the entry dropped, the next write loads the rows while the delete waits to retry), `CheckpointNeedsSummary` (26d, 4 states: the first load takes the orphaned row, and the next compaction's summary is made on it) |
-| `ReplaceErasesNoLaterAppend` | a replace that carries an old version erases no later append: no compaction drops, from the cache or the rows, a turn appended after it read. In 01, and in 25b across a restart | `VersionCheck` (05, 7 states), `VersionNamesStore` (25d, 8 states: STORE-6's version-0 form) |
+| `DrainedReloadIsCache` | with every write drained, a reload gives what the cache held: the rows a cold load reads are the store's cache. In 01; in 21 across the Repo's death, in 21g with the Repo away past a write's wait, in 21e across the writer's, and in 24 after a write that failed for good (STORE-2, STORE-5) | `LoadFirst` (02, 3 states: an append to a conversation nobody read since the store started caches that message alone), `LoadBehindSteps` (21b, 6 states: STORE-2's insert; 21h, 6 states, the same where the Repo may stay away), `TasksEndWithWriter` (21f, 8 states: the dead writer's delete lands after the new store's load), `ForgetsFailed` (24b, 8 states: STORE-5's insert) |
+| `DatabaseEndsAsCallsDescribe` | "the database ends as the calls describe" (`enqueue_durable/3`'s comment): once every write has drained, the rows are the history the calls the store took describe. In 01, in 20 across the store's death, and in 21 across the Repo's (STORE-1) | `OneAtATime` (03, 6 states: a clear's delete waits to retry while the insert of the turn taken after it lands, and the retry deletes it), `QueueInWriter` (20b, 5 states: STORE-1's trace), `WaitsForRepo` (21k, 4 states: a clear's delete is running when the Repo dies, and fails for good before the Repo is back) |
+| `ClearedStaysCleared` | a cleared conversation stays cleared, across a restart too: no store holds, as itself or in a summary, a turn from before the clear, and once the writes drain no row holds one. In 01, in 21 across the Repo's death (where the Repo stays away past the delete's wait the delete has failed, and the clear is visibly undone: `ClearShowsWhatLanded` in 21g), and in 26c for a clear from before the scene whose checkpoint row an earlier build left | `OneAtATime` (04, 9 states: the insert of a turn from before the clear waits to retry, and lands after the clear's delete), `VersionCheck` (06, 9 states: a compaction that read before the clear writes that history back), `LoadBehindSteps` (21c, 5 states: STORE-2's delete), `CheckpointNeedsSummary` (26d, 7 states: the first load takes the orphaned row, and the next compaction's summary is made on it) |
+| `ClearShowsWhatLanded` | once the writes have drained, the store holds a turn from before the clear exactly where the rows do: a clear whose delete failed for good is visibly undone. In 22 (STORE-3), and in 21g, where the delete failed with the Repo away past its wait | `ForgetsFailed` (22b, 4 states: STORE-3's trace), `LoadBehindSteps` (21i, 6 states: in 21g the store that queued the delete died with the Repo, so the rule rests on the next store's load waiting behind that delete) |
+| `ReplaceErasesNoLaterAppend` | a replace that carries an old version erases no later append: no compaction drops, from the cache or the rows, a turn appended after it read. In 01, and in 25b across a restart | `VersionCheck` (05, 9 states), `VersionNamesStore` (25d, 13 states: STORE-6's version-0 form) |
+| `OldReplaceErasesNoNewAppend` | a replace an earlier store queued erases no turn a later store took: the later store's first read of the conversation comes after it, and its own steps after that read. In 21 (STORE-2's third form) and in 21g | `QueueInWriter` (21d, 19 states: with the queue in the store, the new store's insert lands while the old replace waits to retry, and the retry deletes it; 21j, 19 states, the same where the Repo may stay away) |
 | `ReplaceDeletesOnlyWhatItRead` | "a compaction replaces exactly the history it read" (`commit_compacted_history/5`'s comment): its write deletes no row older than its snapshot that the snapshot did not hold. In 01, where a cold load reads every row; with a load of the newest rows alone it is STORE-8's (27) | `LoadFirst` (02b, 11 states: the compaction reads the appended turns alone and its replace deletes the stored history) |
-| `ReplaceAcceptedByItsStore` | "no other start of the store accepts it" (the version's type): a replace is accepted only by the store whose version it read. In 25 | `VersionNamesStore` (25c, 9 states: STORE-6's coincidence of numbers) |
-| `CheckpointsSurviveReplace` | "an earlier compaction's checkpoint survives it beside the one the replace commits" (`history_selector/4`'s comment): no replace deletes a checkpoint row. In 01 and, with every fault on, in 08 | `ReplaceKeepsCheckpoint` (07 and 09, 8 states: the replace takes the earlier compaction's checkpoint with the chat rows, the code before c75ee1097) |
-| `ClearLeavesNoCheckpoint` | "a cleared conversation keeps no checkpoint for the next one to inherit" (`Repo.delete_messages/2`'s doc): once the writes have drained, no checkpoint row covers what was made before the clear. In 01 | `CheckpointInReplace` (26, 8 states: STORE-7's trace) |
-| `HistoryCovered` | "Its reads all come from one snapshot" (the compactor's moduledoc): every turn made since the last clear is in the store's history, as itself or in its summary. In 01 | `PriorFromSnapshot` (26b, 10 states: the second compaction reads its prior from the Repo before the first's replace has landed) |
-| `PriorSurvivesLoad` | "One that holds no summary and was cut at the read's bound may have its summary among the older rows the read left, so the row is its prior" (`load_checkpoint/4`'s comment): until a clear, what the conversation's stored checkpoint covers stays in the history's summary or in the checkpoint the store hands the next compaction. In 27b, where the stored checkpoint is the stored history's own | `ShortLoadTakesCheckpoint` (27c, 2 states: the first load reads two turns and no summary, and hands the store no checkpoint) |
-| `SummaryLeadsRows` | "the kept turns are a suffix of the history, each newer than every turn the summary covers" (`split_for_compaction/2`'s comment): once the writes have drained, the rows in `created_at` order begin with the summary. In 01 | `KeepsSuffix` (28, 11 states: STORE-9's trace) |
-| `SummaryLeadsReload` | "the load puts them back as the cache had them: the summaries first" (`summaries_first/1`'s comment): the history a cold load gives the store leads with its summary. In 28b | `LoadOrdersSummaries` (28c, 2 states: the first load of those rows) |
+| `ReplaceAcceptedByItsStore` | "no other start of the store accepts it" (the version's type): a replace is accepted only by the store whose version it read. In 25 | `VersionNamesStore` (25c, 10 states: STORE-6's coincidence of numbers) |
+| `CheckpointsSurviveReplace` | "an earlier compaction's checkpoint survives it beside the one the replace commits" (`history_selector/4`'s comment): no replace deletes a checkpoint row. In 01 and, with every fault on, in 08 | `ReplaceKeepsCheckpoint` (07 and 09, 12 states: the replace takes the earlier compaction's checkpoint with the chat rows, the code before c75ee1097) |
+| `ClearLeavesNoCheckpoint` | "a cleared conversation keeps no checkpoint for the next one to inherit" (`Repo.delete_messages/2`'s doc): once the writes have drained, no checkpoint row covers what was made before the clear. In 01 | `CheckpointInReplace` (26, 12 states: STORE-7's trace) |
+| `HistoryCovered` | "Its reads all come from one snapshot" (the compactor's moduledoc): every turn made since the last clear is in the store's history, as itself or in its summary. In 01 | `PriorFromSnapshot` (26b, 12 states: the second compaction reads its prior from the Repo before the first's replace has landed) |
+| `PriorSurvivesLoad` | "One that holds no summary and was cut at the read's bound may have its summary among the older rows the read left, so the row is its prior" (`load_checkpoint/3`'s comment): until a clear, what the conversation's stored checkpoint covers stays in the history's summary or in the checkpoint the store hands the next compaction. In 27b, where the stored checkpoint is the stored history's own | `ShortLoadTakesCheckpoint` (27c, 4 states: the first load reads two turns and no summary, and hands the store no checkpoint) |
+| `SummaryLeadsRows` | "the kept turns are a suffix of the history, each newer than every turn the summary covers" (`split_for_compaction/2`'s comment): once the writes have drained, the rows in `created_at` order begin with the summary. In 01 and, with every fault on, in 08 | `KeepsSuffix` (28, 15 states: STORE-9's trace; 09b, 15 states, the same in 08's world) |
+| `SummaryLeadsReload` | "the load puts them back as the cache had them: the summaries first" (`summaries_first/1`'s comment): the history a cold load gives the store leads with its summary. In 28b | `LoadOrdersSummaries` (28c, 4 states: the first load of those rows) |
+| `StoreSurvivesSlowRepo` | "The store never calls the Repo" (the store's moduledoc): a Repo busy past its bound ends the call that waits on it, never the store and every child after it. In 23 (STORE-4) | `NoRepoCallInStore` (23b, 2 states: STORE-4's exit) |
+
+"Drained" (`Quiet`) now means more than no step running or queued: nothing
+waits in the store's mailbox and no request waits behind a load. A failure
+the store has not yet heard of is not drained, and the rules that read the
+rows at rest wait for it.
 
 `DrainedReloadIsCache` and `DatabaseEndsAsCallsDescribe` say different
 things. The first is about the cache: it breaks when the cache misses a row
-or holds one the rows lack. The second is about the rows: it breaks when an
-acknowledged write never lands, even where the cache that held it is gone
+or holds one the rows lack. The second is about the rows: it breaks when a
+write the store took never lands, even where the cache that held it is gone
 too.
+
+What no longer holds, by the owner's decision, and is claimed nowhere:
+- With writes that fail for good, `DatabaseEndsAsCallsDescribe`,
+  `ClearedStaysCleared` and `HistoryCovered`: the turn whose insert failed,
+  or the history a failed clear was to delete, is what the rows hold, and the
+  store, forgetting the conversation, reads them back. `DrainedReloadIsCache`
+  and `ClearShowsWhatLanded` are what hold there: memory and the rows agree,
+  and a clear that did not take shows as not taken.
+- With the writer's death, `DatabaseEndsAsCallsDescribe` and
+  `ClearedStaysCleared`: what its queue held is lost, with the store's cache
+  that held it (the writer's moduledoc). `DrainedReloadIsCache` holds there
+  (21e).
 
 Where the fixes left a rule on two mechanisms at once, so no single switch
 breaks it there, the rule is checked where one of them is the only one:
@@ -231,71 +321,103 @@ breaks it there, the rule is checked where one of them is the only one:
 writes load in order) and on `LoadOrdersSummaries` (a load puts the summary
 first) together. It is checked in 28b, on the rows a compaction before the
 latch left, where the load's ordering is the one repair; the latch's own
-rule is `SummaryLeadsRows`, the rows' order.
+rule is `SummaryLeadsRows`, the rows' order. STORE-2's rules rest on the
+load's place in the queue across the store's or the Repo's death (21) and
+on the tasks ending with the writer across the writer's (21e). STORE-1's
+rule rests on the queue in the writer across the store's death (20) and,
+across the Repo's, on the step that waits for it as well (21).
 
 The store's checkpoint follows two rules. The first is the load's
-(`LoadedCkpt`, `load_checkpoint/4`), in three cases. A history that begins
+(`LoadedCkpt`, `load_checkpoint/3`), in three cases. A history that begins
 with a summary takes the newest checkpoint row. A history that holds no
 summary and is every row stored takes none: `ClearedStaysCleared` rests on
 that in 26c, where the stored row is one an earlier build left behind a
 clear. A history that holds no summary and was cut at the read's bound
 takes the row: `PriorSurvivesLoad` rests on that in 27b, where the summary
 is among the rows the load left. Each switch is felt in its own pair alone:
-with either off, each of the other 35 checks gives the verdict it gives
-now, over the same number of states. In those checks the stored row is an
+with either off, each of the other 51 checks gives the verdict it gives now,
+over the same number of states. In those checks the stored row is an
 earlier compaction's, which a load takes where the stored rows hold its
 summary (28b) or the read is cut short (27) and leaves where they do not,
 and no rule there turns on which. The second rule: an accepted replace sets
 the store's checkpoint to the one it carries, none included
-(`accept_checkpoint/3`). The "none" has no check, since every replace here
-carries its compaction's checkpoint (see "Not modelled").
+(`accept_checkpoint/3`); a write that fails for good drops it with the
+conversation (`forget/2`). The "none" has no check, since every replace
+here carries its compaction's checkpoint (see "Not modelled").
 
-`SummaryLeadsRows` is not one of 08's: with the Repo crashing under its
-writers, STORE-2's late insert of a turn from before the restart can land
-after the new store's compaction, a row stamped before its summary (14
-states, at one more of each than 08's bounds). That is STORE-2's, not the
-latch's, and a cold load still puts the summary first.
+`SummaryLeadsRows` is one of 08's since STORE-2's fix. Before it, with the
+Repo crashing under its writers, an insert from before the restart could
+land after the new store's compaction, a row stamped before its summary (14
+states, at one more of each than 08's bounds), so it was left out; the load
+now waits for that insert. A cold load puts the summary first either way.
 
 What each mechanism check needs beyond the switch it turns off:
 - The per-conversation order (03, 04) breaks its rules in the model only
   through a write that waits to retry: with no retries, the Repo's order and
-  a writer that sends as it starts keep them. That is a fact of the model,
-  not of the code. The model leaves out the instant between a task's start
-  and its first request, and in the code nothing orders two tasks' first
-  sends, so the queue also closes that race.
+  a task that sends as it starts keep them. That is a fact of the model, not
+  of the code. The model leaves out the instant between a task's start and
+  its first request, and in the code nothing orders two tasks' first sends,
+  so the queue also closes that race.
 - The version check against a clear (06) needs no retried write: a
   compaction that read before the clear is accepted whatever the Repo's
   order.
-- The clear that leaves the conversation loaded (06b) needs the delete
-  unsent when the next write loads the rows: queued behind a step whose
-  `:DOWN` the store has not handled, or between attempts. The shipped trace
-  takes the second.
+- The queue in the writer (20b) needs a step queued behind a running one
+  when the store dies: behind one whose answer the writer has not taken, in
+  the shipped trace, a clear's delete; behind one between attempts does it
+  too. With the queue in the store, the old replace's retry (21d) needs the
+  new store's insert to start at once, which only a queue the store's death
+  emptied lets it do.
+- The load behind earlier steps (21b, 21c) needs a write the dead store
+  started and the Repo's death left waiting to retry, while the new store
+  reads in its own callback.
+- The tasks ending with the writer (21f) needs a write the dead writer
+  started still between attempts, under a supervisor the writer's death does
+  not end, and a new store's load that runs before its retry.
+- The forgetting (22b, 24b) needs a write that fails on every attempt.
+- The wait for the Repo (21k) needs a write the store took still running or
+  queued when the Repo dies: taken for a failed attempt, the Repo's absence
+  spends its attempts before the tree has started the Repo again.
+- Where the Repo may stay away past a write's wait (21h, 21i, 21j), the
+  load behind earlier steps and the queue in the writer break as they do in
+  21b, 21c and 21d: the store that queued a write that failed there died
+  with the Repo, so the forgetting has nobody to tell and the next store's
+  load, behind that write, is what reads the rows as they ended.
+- The store asking the Repo nothing (23b) needs a Repo past its bound while
+  a caller's write is in the store's callback.
 - The version that names its store (25c, 25d) needs a store that dies
   between the snapshot and the replace, and no retried write.
 - The prior from the snapshot (26b) needs two compactions and the first's
-  replace not yet landed when the second reads: queued behind an insert
-  between attempts in the shipped trace; queued behind a step whose `:DOWN`
-  the store has not handled does it too. A first replace that fails for good
-  is a longer trace of the same rule.
+  replace not yet landed when the second reads: queued behind an insert whose
+  answer the writer has not taken, in the shipped trace; queued behind one
+  between attempts does it too. A first replace that fails for good is
+  forgotten with its checkpoint, and the next compaction reads the turns its
+  summary covered again (STORE-5's fix).
 - The stored checkpoint a whole load takes only with its summary (26d)
   needs the orphaned row in the scene, and 26c has no clear of its own:
-  with a store that dies, a clear whose delete is queued is STORE-1's (5
-  states).
+  with a store that dies, a clear of its own adds nothing the rule turns on.
 - The stored checkpoint a load cut at its bound takes (27c) needs the
   stored summary out of the load's reach: `StoredLeftBehind`'s rows, a
   turn, the summary and two turns after, of which the load reads the
   newest two. A clear ends the claim for what it cleared.
 
-Witnesses, each reachable in 01's world with one compaction:
-`Witness_ColdWrite` (10, an append reaches a conversation the store has not
-loaded while its rows are stored), `Witness_ClearBehindWrite` (11, a clear's
-delete waits behind the insert of a turn from before the clear, which waits
-to retry), `Witness_StaleReplaceRefused` (12, a compaction's replace is
-refused because the conversation changed after its snapshot),
-`Witness_AppendBehindReplace` (13, a turn appended after an accepted
-replace waits behind the replace's write) and
-`Witness_CheckpointBesideReplace` (14, the replace commits with the
-checkpoint its transaction wrote).
+Witnesses: `Witness_ColdWrite` (10, an append reaches a conversation the
+store has not loaded while its rows are stored), `Witness_ClearBehindWrite`
+(11, a clear's delete waits behind the insert of a turn from before the
+clear), `Witness_StaleReplaceRefused` (12, a compaction's replace is refused
+because the conversation changed after its snapshot),
+`Witness_AppendBehindReplace` (13, a turn appended after an accepted replace
+waits behind the replace's write) and `Witness_CheckpointBesideReplace` (14,
+the replace commits with the checkpoint its transaction wrote), each
+reachable in 01's world with one compaction; `Witness_RequestsWaitForLoad`
+(15, two requests wait behind one load: a store's first request for the
+conversation asks for it and the next waits behind the first), in that world
+too; `Witness_LoadBehindEarlierStore` (16, a new store's load waits in the
+writer's queue behind a step the store that died queued), in 20's world;
+and `Witness_ForgottenAndLoaded` (17, a write fails for good, the store
+forgets the conversation it held, and a later request loads it again from
+the rows), in 22's. The old witness `Witness_OldReplaceErasesNewAppend` (an
+earlier store's replace landing after the new store's append) is now the
+rule `OldReplaceErasesNoNewAppend`.
 
 The existing tests that pin these mechanisms:
 - the load before the first write: `conversation_store_load_test.exs`, "a
@@ -306,9 +428,34 @@ The existing tests that pin these mechanisms:
   replace", "an add the store takes before the clear's durable delete starts
   keeps the clear" and "is never written again after a later replace
   rewrote the history";
+- the queue in the writer: `conversation_store_durable_order_test.exs`, "a
+  store that stops with a write queued": "leaves the queued write to land
+  after the running one"; `home/role_children_test.exs`, "the history writer
+  starts before the Repo and the store, wherever the store runs";
+- the load behind earlier steps: `conversation_store_durable_order_test.exs`,
+  "a write the store that stopped had running": "an insert is in the next
+  store's first read of the conversation", "a clear's delete is behind the
+  next store's first write to the conversation" and "a replace is behind the
+  next store's first write to the conversation";
+  `conversation_store_load_test.exs`, "requests that arrive while a
+  conversation loads": "are served once it has loaded, in the order they
+  came" and "fail each caller when the load fails, and the store stays up";
+- the tasks ending with the writer: `history_writer_test.exs`, "a writer
+  that ends takes the tasks it started, and their supervisor, with it";
+- the store asking the Repo nothing: `conversation_store_test.exs`, "a repo
+  that never answers whether storage is on": "ends the caller's own call, and
+  the store answers the rest meanwhile"; `history_writer_test.exs`, "a repo
+  that refuses everything, and whatever else it is sent, restarts nothing";
+- the forgetting: `conversation_store_test.exs`, "a write that fails for good
+  drops its conversation from memory" and "a snapshot taken before a failed
+  write's forgetting is refused as stale after it";
+  `conversation_store_durable_order_test.exs`, "a clear the database refuses
+  for good": "is visibly undone at once, in this store as in the next";
+  `compactor_test.exs`, "a compaction after a replace that never landed
+  summarizes its turns again";
 - the clear that leaves the conversation loaded:
   `conversation_store_load_test.exs`, "stays cleared while its durable delete
-  has not landed";
+  has not landed" (the delete is held, not refused);
 - the version check: `agents/turn_runner_stale_compaction_test.exs`, "a
   message written while the post-delivery compaction runs is still there
   after it" and its preflight twin; `compactor_test.exs`, "a compaction that
@@ -325,11 +472,10 @@ The existing tests that pin these mechanisms:
   post-delivery compaction leaves its checkpoint and its revision";
   `dispatcher_test.exs`, "threads memory context into manual compact
   commands";
-- the prior from the snapshot: `compactor_test.exs`, "a compaction after a
-  replace that never landed summarizes on the first summary", "a clear
-  between two compactions leaves the second without a prior", "after a
-  restart, the next compaction's prior is the stored checkpoint" and "with
-  several checkpoints stored, a snapshot's prior is the newest one";
+- the prior from the snapshot: `compactor_test.exs`, "a clear between two
+  compactions leaves the second without a prior", "after a restart, the next
+  compaction's prior is the stored checkpoint" and "with several checkpoints
+  stored, a snapshot's prior is the newest one";
   `compactor_history_taint_test.exs`, a tainted prior read back from its row;
   `conversation_store_test.exs`, "a replace that carries no checkpoint
   leaves the conversation none"; and through the callers,
@@ -363,30 +509,41 @@ The existing tests that pin these mechanisms:
 
 ## Findings
 
-Every finding below was walked through the code at 2a8525917. STORE-1 to
-STORE-5 and STORE-8 are open, and none of them has been reproduced on a
-running daemon. STORE-6, STORE-7 and STORE-9 are fixed: each was reproduced
-as a failing ExUnit test before its fix, and each one's walk below is the
-record of the code before it, with that commit's line numbers. To see a
+Every finding below was walked through the code at 2a8525917. STORE-8 is
+open, and has not been reproduced on a running daemon. STORE-1 to STORE-7
+and STORE-9 are fixed: each was reproduced as a failing ExUnit test before
+its fix, and each one's walk below is the record of the code before it, with
+that commit's line numbers. To see a
 counterexample, run `make -C tla check SPECS=conversation_store` and open
 `tla/out/conversation_store/<check>.txt`. Every pinned counterexample keeps
 the Repo's order; where it needs a writer between attempts, its walk says
 which failure opened that window.
 
-Five of them touch an open question: what a history write that fails, or
-never runs, should mean. There are three readings. (a) As now: the failure
-is logged and the cache stays ahead of the database. (b) A writer that owns
-the queue and starts before the store, so a store's restart loses nothing
-and a writer's restart reloads the cache. (c) A failed write drops its
-conversation from the cache, so the next read is the database's. Each
-finding says what each reading would change about it. The spec models the
-code, which is (a).
+Five of them touched an open question: what a history write that fails, or
+never runs, should mean. There were three readings. (a) As the code was: the
+failure is logged and the cache stays ahead of the database. (b) A writer
+that owns the queue and starts before the store, so a store's restart loses
+nothing and a writer's restart reloads the cache. (c) A failed write drops
+its conversation from the cache, so the next read is the database's. Each
+finding says what each reading would change about it. The owner took (b)
+and (c) together, as one change to the store's durable half: the history
+writer owns the queue and the store asks it, never the Repo, and a write
+that fails for good drops its conversation from the store's memory. A
+writer's restart restarts the store after it, which then starts empty: what
+was queued is lost with the cache that held it.
 
-### STORE-1: a store that dies with writes queued loses them
+### STORE-1: a store that dies with writes queued loses them (fixed)
 - **Severity:** medium. Rare, silent, and the caller was told `:ok`.
-- **Status:** open; a product decision (reading (b)).
-- **Check:** `20_store_death_loses_queued` (5 states).
-- **Counterexample:** a turn is added and its insert commits; a second
+- **Status:** fixed (e3224e481), reading (b): the queue lives in the
+  history writer.
+- **Checks:** `20_store_death_keeps_queued` holds
+  `DatabaseEndsAsCallsDescribe` with a store that dies at any step. Without
+  `QueueInWriter`, `20b_needs_queue_in_writer` (5 states) is the old trace
+  with a clear in front: a clear's delete starts, a turn is taken behind it
+  (the clear left the conversation in memory, so the turn needs no load) and
+  its insert queues, the delete lands, and the store dies with the insert in
+  its state, never to be written.
+- **Counterexample (before the fix):** a turn is added and its insert commits; a second
   turn is added before the store has handled the first step's `:DOWN`,
   so its insert queues; the store dies. The new store has no queue, and the
   second turn's row is never written.
@@ -424,21 +581,86 @@ code, which is (a).
   failed.
 - **Root change:** the queue of acknowledged writes must outlive the store,
   which is reading (b).
-- **Test:** in `conversation_store_durable_order_test.exs`, with
-  `RecordingRepo` holding the first insert: add the first message (held), add
-  the second, stop the store, start a new store over the same Repo, release
-  the held insert and wait for it, then read the conversation from a third
-  store: the second message is missing although its `add_message` returned
-  `:ok`.
+- **Fix:** the queue of durable steps moved into `Memory.HistoryWriter`, a
+  process of its own placed right after `FermixCore.TaskSupervisor` in
+  `every_boot_children/2`, before `Repo` and the store, so neither the
+  store's death nor the Repo's restarts it, nor that of any sibling between
+  them. After the store's death its steps land. After the Repo's they wait:
+  `:rest_for_one` stops every child after the Repo before it starts it
+  again, and a step that finds no Repo running (the call made to it exits
+  `:noproc`, `with_configured_repo/2`, `history_writer.ex:332-339`) is
+  neither storage turned off nor a failed attempt. It looks again every
+  25 ms and runs once the Repo is back, having spent no attempt
+  (`wait_for_repo/2`, `:247-250`), a load as a write. The wait is bounded by
+  what the step's store gave it: the application gives its store
+  `Timeouts.repo_return/0`, 60 s, twice the longest shutdown a child after
+  the Repo is given (`conversation_store_child/0`), and a store started
+  anywhere else, with no tree to bring its Repo back, gives none. A Repo
+  still away when it is spent fails the step for good (`:252-263`), which
+  is logged and reported like any other failed write. The store hands the
+  writer each step (`enqueue_durable/3`,
+  `conversation_store.ex:954-961`), and the writer runs a conversation's
+  steps one at a time in the order they came (`handle_cast/2`,
+  `history_writer.ex:123-132`; `handle_info/2`, `:141-166`;
+  `start_next_step/3`, `:192-201`). The step functions
+  (`do_persist_message/2`, `do_persist_history_operation/2` and their retry
+  helpers) moved with it.
+- **Tests:** `conversation_store_durable_order_test.exs`, "a store that
+  stops with a write queued": "leaves the queued write to land after the
+  running one". With `RecordingRepo` holding the first insert, the second
+  message is added, the store stopped, a new store started over the same
+  Repo and the insert released. Before the fix the second message's insert
+  was never applied: `assert_receive {:applied, :insert, ^content}`, with
+  `content = "And the return ferry on Sunday evening?"`, found no message in
+  10,000 ms. `home/role_children_test.exs`, "the history writer starts
+  before the Repo and the store, wherever the store runs" (seen failing with
+  the writer moved after the Repo).
+  For the Repo's death: `conversation_store_durable_order_test.exs`, "a Repo
+  that dies with a clear and a message waiting to be written": "is waited
+  for: both land once it is back, as the next store reads", in the
+  application's order under `:rest_for_one` (a writer, the Repo, a store and
+  a child after it that the test holds in its stop, so the Repo stays away
+  until the test lets go). While a step that found no Repo had failed its
+  attempt, the next store read the three turns from before the clear:
+  `assert contents(ConversationStore.get_history(@key, server: store)) ==
+  [@check_in]`. "kept away past the wait its writes are given, fails each
+  of them, and says so" is the bound, with a store that gives its steps no
+  wait. `history_writer_test.exs`, "a write whose Repo is not running waits
+  for it, and lands once it is back" (then: `{:history_write_failed, ...}`
+  where the load's rows belonged) and "a step whose Repo stays away past its
+  wait fails for good and is reported", a load as well as a write.
+  `conversation_store_test.exs`, "falls back to memory when configured repo
+  name is no longer registered": a store whose Repo is not running hands the
+  writer nothing and its telemetry says the message is not durable.
+  `home/role_children_test.exs`, "the conversation store is told how long
+  the tree may take to bring the Repo back" and "with memory turned off the
+  conversation store is started with no Repo".
 
-### STORE-2: a write the dead store had running lands after the new store has read or written
+### STORE-2: a write the dead store had running lands after the new store has read or written (fixed)
 - **Severity:** medium. The new store serves a history the database does not
   hold, and an insert, a delete or a replace from before the restart lands
   over what the new store did.
-- **Status:** open; a product decision (reading (b)).
-- **Checks:** `21_store_death_write_beside_read` (5 states, an insert),
-  `21b_store_death_delete_beside_read` (4 states, a delete), and the witness
-  `21c_witness_old_replace_erases_new_append` (11 states, a replace).
+- **Status:** fixed (e3224e481), reading (b) with the order it named:
+  a cold load is a step in the writer's queue, and the writer's tasks end
+  with it.
+- **Checks:** `21_store_death_reads_behind_writes` holds
+  `DrainedReloadIsCache`, `ClearedStaysCleared` and
+  `OldReplaceErasesNoNewAppend` with a Repo that dies under its writes.
+  Without `LoadBehindSteps`, `21b_needs_load_behind_steps` (5 states) is the
+  insert's old trace and `21c_needs_load_behind_steps_clear` (4 states) the
+  delete's. Without `QueueInWriter`, `21d_needs_queue_in_writer_replace` (18
+  states) is the replace's: the new store, its queue emptied by the death,
+  takes a clear and a turn, whose delete and insert land while the old
+  replace waits to retry, and the retry deletes the turn. With the queue in
+  the writer (STORE-1's fix) the old replace and the new store's insert are
+  in one queue, so the rows end right without the load's order; the new
+  store's cache, loaded past the waiting replace, does not.
+  `21e_writer_death_takes_its_tasks` holds `DrainedReloadIsCache` across the
+  writer's own death; without `TasksEndWithWriter`,
+  `21f_needs_tasks_end_with_writer` (8 states): a clear's delete the dead
+  writer started waits to retry under a supervisor that outlived it, the
+  new store's read loads the rows it was to delete, and the retry lands
+  after.
 - **The window:** each needs the old writer's request to reach the Repo after
   the new store's. The Repo serves in arrival order and a writer sends at
   once, so that happens when the writer is between attempts. `RepoDies`
@@ -484,19 +706,49 @@ code, which is (a).
   that order still races it. (c) no change: no write failed for good.
 - **Root change:** a store's first read or write of a conversation must come
   after every write of an earlier store for it.
-- **Test:** in `conversation_store_durable_order_test.exs`, with
-  `RecordingRepo` holding the insert: add a message (held), stop the store,
-  start a new store over the same Repo and read the conversation (cold load,
-  without the message), release the insert and wait for it; the new store's
-  read still lacks the message while the database has it. The delete's twin
-  holds a `delete_messages` the same way and adds a message on the new store;
-  the replace's holds a `replace_messages`.
+- **Fix:** a cold load is a step in the conversation's queue
+  (`request_load/3`, `conversation_store.ex:430-442`): the writer runs it
+  behind every step queued before it, an earlier store's included, in a task
+  of its own (`run/1`, `history_writer.ex:221-236`, which runs
+  `read_stored_history/1`, `conversation_store.ex:763-779`), and sends its
+  rows to the store that asked (`answer/3`, `history_writer.ex:179-180`). The
+  store parks every request for a conversation whose load is on its way, in
+  the order it came (`handle_call/3`, `conversation_store.ex:353-361`;
+  `park/3`, `:448-449`), puts the rows in memory when they come and serves
+  the parked requests in that order (`handle_info/2`, `:369-379`;
+  `answer_parked/4`, `:451-468`). A request that needs no load (a clear, a
+  replace) still needs none, and waits its turn behind a load already on its
+  way. The writer's tasks run under a task supervisor of its own, beside the
+  writer under one supervisor that ends both and passes it up
+  (`start_link/1`, `history_writer.ex:84-94`), so after the writer's death no
+  request of its tasks can reach the Repo after the new store's load; what
+  it had queued is lost with the store's cache, which `:rest_for_one`
+  restarts with it.
+- **Tests:** in `conversation_store_durable_order_test.exs`, "a write the
+  store that stopped had running", each with `RecordingRepo` holding the
+  write and the next store's request taken while it is held: "an insert is
+  in the next store's first read of the conversation" (before the fix the
+  read answered the three stored turns without the held one), "a clear's
+  delete is behind the next store's first write to the conversation"
+  (before: the three cleared turns and the new one, where the new one alone
+  belonged) and "a replace is behind the next store's first write to the
+  conversation" (before: the three stored turns and the new one, where the
+  summary, the kept turn and the new one belonged). `history_writer_test.exs`,
+  "a writer that ends takes the tasks it started, and their supervisor,
+  with it" (seen failing with the tasks under the application's task
+  supervisor: no `:DOWN` for the task in 10,000 ms).
 
-### STORE-3: a delete that fails is followed by the steps queued behind it, and the cleared conversation comes back
+### STORE-3: a delete that fails is followed by the steps queued behind it, and the cleared conversation comes back (fixed)
 - **Severity:** medium. `/new` is undone at the next restart, silently.
-- **Status:** open; a product decision.
-- **Check:** `22_failed_delete_returns_rows` (3 states).
-- **Counterexample:** the conversation is cleared and its delete fails on
+- **Status:** fixed (e3224e481), reading (c), the owner's decision:
+  the clear visibly does not take, at once.
+- **Checks:** `22_failed_delete_visibly_undone` holds `ClearShowsWhatLanded`
+  with writes that fail on every attempt. Without `ForgetsFailed`,
+  `22b_needs_forgets_failed` (4 states): the clear's delete fails on every
+  attempt, and the store, told nothing, shows the conversation cleared
+  while the rows hold all of it. `ClearedStaysCleared` does not hold where a
+  delete can fail for good, by this decision, and is claimed nowhere there.
+- **Counterexample (before the fix):** the conversation is cleared and its delete fails on
   every attempt. With every write drained, the rows from before the clear
   are still there for the next cold read.
 - **Code:**
@@ -528,22 +780,38 @@ code, which is (a).
   cache and the rows agree on a conversation that is not cleared.
 - **Root change:** a clear's delete that cannot commit must not be followed,
   silently, by writes that assume it did.
-- **Test:** in `conversation_store_durable_order_test.exs`, beside "a clear
-  with nothing after it stays cleared after a restart": a trigger that aborts
-  every `DELETE` on `messages`, as `refuse_inserts_of/2` does for inserts;
-  clear, add a message, wait for the durable writes, then read from a new
-  store: today the stored history comes back with the message after it; the
-  rule wants the message alone. `conversation_store_load_test.exs`, "stays
-  cleared while its durable delete has not landed", pins the cache's side of
-  today's behaviour.
+- **Fix:** the writer reports the delete that failed for good to the store
+  that queued it (`answer/3`, `history_writer.ex:182-183`), and the store
+  forgets the conversation, its history and its checkpoint, and moves its
+  version on (`handle_info/2`, `conversation_store.ex:390-400`; `forget/2`,
+  `:407-414`). The steps queued behind the delete still run, so the next
+  request loads the earlier conversation with the turns taken after the
+  clear: `/new` visibly did not take, at once instead of at the next
+  restart, and memory and the rows agree. The failure's error is logged as
+  before, and one warning beside it for the forgetting.
+- **Tests:** `conversation_store_durable_order_test.exs`, "a clear the
+  database refuses for good": "is visibly undone at once, in this store as
+  in the next", with a trigger that aborts every delete from `messages`:
+  before the fix the same store answered the turn taken after the clear
+  alone (`["A check-in: did the Port Alder ferry work out on Saturday?"]`),
+  where the rows held the three earlier turns and it.
+  `conversation_store_load_test.exs`, "stays cleared while its durable delete
+  has not landed", now holds the delete instead of refusing it: a refused
+  delete is this finding's, and a delete still on its way is what that test
+  pins.
 
-### STORE-4: a Repo busy past 5 s exits the store from inside its own callback
+### STORE-4: a Repo busy past 5 s exits the store from inside its own callback (fixed)
 - **Severity:** medium. A slow Repo becomes a restart of the store and of
   every child after it.
-- **Status:** open; a plain defect.
-- **Check:** `23_slow_repo_exits_store` (5 states), with no crash of the
-  store's own (`StoreCanDie = FALSE`).
-- **Counterexample:** a turn is added and its insert commits; a clear is
+- **Status:** fixed (e3224e481): the store makes no Repo call.
+- **Checks:** `23_slow_repo_ends_no_store` holds `StoreSurvivesSlowRepo`
+  with a Repo past its bound, which the writes' storage-on questions meet in
+  their tasks, retried or failing for good. Without `NoRepoCallInStore`,
+  `23b_needs_no_repo_call_in_store` (2 states): the store's own storage-on
+  question exits it. With the queue in the writer (STORE-1's fix) that exit
+  loses no queued step, so what was left of this finding is the restart
+  itself, of the store and every child after it, which the rule rules out.
+- **Counterexample (before the fix):** a turn is added and its insert commits; a clear is
   taken before the store has handled the insert's `:DOWN`, so its delete
   queues; the next `add_message` finds the Repo busy past its bound and the
   store exits. The queued delete is lost.
@@ -596,18 +864,49 @@ code, which is (a).
   (c) no change.
 - **Root change:** no Repo call with an exit-on-timeout bound inside the
   store's callbacks, for the storage-on question and for the cold load.
-- **Test:** in `conversation_store_test.exs`: a Repo stand-in registered under
-  a name (a pid skips the question, `configured_repo/1`'s pid clause) that
-  never answers `:enabled?`; `add_message` from a caller the test does not
-  link; assert the store's `:DOWN` with a `{:timeout, {GenServer, :call, [_,
-  :enabled?, 5000]}}` reason within a named bound of 10 s.
+- **Fix:** the storage-on question is the step's, asked in its task on each
+  attempt (`with_configured_repo/2`, `configured_repo/1`,
+  `history_writer.ex:332-345`), where an exit is the attempt's and is retried
+  like any other failure; the one exit that is not a failed attempt is that
+  of a call to a Repo that is not running, which the step waits for
+  (STORE-1). Whether there is a Repo at all the store reads from the process
+  registry, with no call (`repo_running?/1`,
+  `conversation_store.ex:1140-1142`): with none running it hands the writer
+  nothing and answers from memory alone, as it did before the writer. With
+  memory turned off the application starts it with no Repo at all
+  (`conversation_store_child/0`). The cold load runs in the writer's task
+  (`read_stored_history/1`, `conversation_store.ex:763-779`) with the bounds
+  it had, and its failure, an error or an exit, is its answer: the store
+  fails each request that waited for it in its caller (`answer_parked/4`,
+  `:457-468`; `call/2`, `:188-193`), whose public function exits there with
+  `{:conversation_load_failed, reason}`, leaves the conversation not loaded,
+  and stays up. A caller whose request waits on a Repo past its bound has
+  its own call end after its 5 s; the store answers every other caller
+  meanwhile.
+- **Tests:** `conversation_store_test.exs`, "a repo that never answers
+  whether storage is on": "ends the caller's own call, and the store
+  answers the rest meanwhile", with a stand-in registered under a name that
+  never answers `:enabled?`: before the fix the next caller's call to the
+  store timed out (`exited in: GenServer.call(..., {:replace_history, ...},
+  5000) ** (EXIT) time out`), the store being in its own call to the Repo.
+  `conversation_store_load_test.exs`, "requests that arrive while a
+  conversation loads": "are served once it has loaded, in the order they
+  came" and "fail each caller when the load fails, and the store stays up"
+  (before the fix each found the store blocked in its own load, and a call
+  to it timed out). `history_writer_test.exs`, "a repo that refuses
+  everything, and whatever else it is sent, restarts nothing" (the writer
+  under a `:rest_for_one` parent with a child after it).
 
-### STORE-5: a write that fails after its retries leaves the cache ahead of the database
+### STORE-5: a write that fails after its retries leaves the cache ahead of the database (fixed)
 - **Severity:** low to medium, depending on the write: a lost insert is a
   turn gone at the next restart.
-- **Status:** open; this is the open question itself.
-- **Check:** `24_failed_write_cache_ahead` (3 states).
-- **Counterexample:** a turn is added and its insert fails on every
+- **Status:** fixed (e3224e481), reading (c), the owner's decision.
+- **Checks:** `24_failed_write_reloads` holds `DrainedReloadIsCache` with
+  writes that fail on every attempt and no clear, so a break is a failed
+  write's own. Without `ForgetsFailed`, `24b_needs_forgets_failed` (8
+  states): a turn's insert fails on every attempt, and the cache keeps the
+  turn the rows lack.
+- **Counterexample (before the fix):** a turn is added and its insert fails on every
   attempt. With every write drained, the cache holds the turn and the rows
   do not.
 - **Code:** `do_persist_message/2` (`:893-908`) gets `{:error, reason}` or
@@ -627,10 +926,27 @@ code, which is (a).
   failure does. (c) the rule holds: the next read is the database's. The
   turn in progress then loses its own message from what the next turn
   replays.
-- **Test:** `conversation_store_test.exs`, "keeps in-memory history and
-  returns when durable write fails", pins today's behaviour; whichever
-  reading is chosen, the same test with a read from a new store afterwards
-  pins it.
+- **Fix:** as STORE-3's: the writer reports the write whose attempts are
+  spent, or whose task ended without answering, to the store that queued it,
+  and the store forgets the conversation (`forget/2`,
+  `conversation_store.ex:407-414`). Its version moves on, so a snapshot taken
+  before the forgetting is refused as stale (STORE-6's rule, within one
+  store). A replace whose write failed is forgotten with the checkpoint it
+  carried, and the next compaction reads again the turns that summary
+  covered. The turn in progress loses its own message from what the next
+  turn replays, as reading (c) said.
+- **Tests:** `conversation_store_test.exs`, "a write that fails for good
+  drops its conversation from memory", which replaces "keeps in-memory
+  history and returns when durable write fails": before the fix the same
+  store still answered the failed turn
+  (`[%{role: "user", content: "do not block reply", ...}]` where `[]`
+  belonged), and a new store reads `[]` either way; "a snapshot taken before
+  a failed write's forgetting is refused as stale after it" (before: the
+  replace answered `:ok`). `compactor_test.exs`, "a compaction after a
+  replace that never landed summarizes its turns again", which replaces "...
+  summarizes on the first summary": that test pinned the store keeping a
+  failed replace's checkpoint as the next prior, which this decision
+  changes.
 
 ### STORE-6: versions restart at 0 with the store, so a compaction from before the restart passes the version check (fixed)
 - **Severity:** medium. An acknowledged message is erased from the cache and
@@ -641,13 +957,14 @@ code, which is (a).
   retry window.
   - `25_version_names_its_store` holds `ReplaceAcceptedByItsStore` with one
     stored turn; without `VersionNamesStore`, `25c_needs_version_names_store`
-    is the coincidence of numbers below, the old check's 9 states, with the
-    summary and the reply's insert landing in the other order (the two steps
-    commute: the summary no longer waits on the Repo).
+    is the coincidence of numbers below, in 10 states: the new store's own
+    change is a clear, which needs no load, where the old check's 9 states
+    had it take a message.
   - `25b_version_zero_names_its_store` holds `ReplaceErasesNoLaterAppend`
     with two stored turns; without `VersionNamesStore`,
-    `25d_needs_version_names_store_at_zero` is the version-0 form below, the
-    old check's 8 states, with the same two steps commuted.
+    `25d_needs_version_names_store_at_zero` is the version-0 form below, in
+    13 states where the old check's were 8: the load now takes steps of its
+    own.
 - **Counterexample (25, before the fix):** a reply is added and its insert
   commits; the compaction reads the history at version 1 and writes its
   checkpoint; the store dies; the new store takes a message (its own version
@@ -733,16 +1050,18 @@ code, which is (a).
 - **Checks:** `01_history_follows_calls` holds `ClearLeavesNoCheckpoint`,
   which the old `26_checkpoint_after_clear` broke in 01's world, and
   `HistoryCovered`. Without `CheckpointInReplace`,
-  `26_needs_checkpoint_in_replace` is the old counterexample, step for step,
-  in the same 8 states. Without `PriorFromSnapshot`,
-  `26b_needs_prior_from_snapshot` (10 states) is the second part's: the
+  `26_needs_checkpoint_in_replace` is the old counterexample in 12 states
+  where it was 8: the load now takes steps of its own. Without `PriorFromSnapshot`,
+  `26b_needs_prior_from_snapshot` (12 states) is the second part's: the
   second compaction reads its prior from the Repo while the first's replace
-  is still queued, behind an insert waiting to retry, so its prior is the
-  earlier checkpoint and its summary drops the turns the first covered. A
-  first replace that fails for good is a longer trace of the same rule.
+  is still queued, behind an insert whose answer the writer has not taken,
+  so its prior is the earlier checkpoint and its summary drops the turns the
+  first covered. A first replace that fails for good is now forgotten with
+  its checkpoint (STORE-5's fix), and the next compaction reads the turns
+  again.
   `26c_orphaned_checkpoint_stays_out` holds `ClearedStaysCleared` for a
   checkpoint row the code before the fix left behind a clear; without
-  `CheckpointNeedsSummary`, `26d_needs_checkpoint_needs_summary` (4 states)
+  `CheckpointNeedsSummary`, `26d_needs_checkpoint_needs_summary` (7 states)
   is the first load taking that row and the next compaction's summary made
   on it. A load cut at its bound still takes the stored row
   (`27b_prior_survives_short_load`, with STORE-8's checks).
@@ -878,37 +1197,44 @@ code, which is (a).
   conversation, was built and withdrawn, because a backlog larger than the
   summarizing model's context window cannot be compacted in one call; the
   fix waits on that decision.
-- **Check:** `27_cold_read_window_erases_rows` (8 states), with two stored
+- **Check:** `27_cold_read_window_erases_rows` (12 states), with two stored
   messages and a cold load that reads the newest one (`StoredRows = 2`,
   `LoadLimit = 1`), and nothing failing. What such a load does keep is the
   conversation's prior: `27b_prior_survives_short_load` holds
   `PriorSurvivesLoad` where the load reads the newest two of four stored
   rows and the summary is not one of them, and without
-  `ShortLoadTakesCheckpoint`, `27c_needs_short_load_takes_checkpoint` (2
+  `ShortLoadTakesCheckpoint`, `27c_needs_short_load_takes_checkpoint` (4
   states) is that load handing the store no checkpoint.
-- **Counterexample:** the first `add_message` after the store starts loads
-  only the newest stored row and appends; a compaction reads the cache and
-  makes its summary; the insert commits; the compaction replaces. The
+- **Counterexample:** the first `add_message` after the store starts finds
+  the conversation not in memory, waits, and asks the writer for its load;
+  the load reads only the newest stored row, and the store puts it in memory
+  and appends the turn; a compaction reads the cache and makes its summary,
+  and its replace is accepted; the insert commits, then the replace. The
   replace's write deletes the older stored row, which the snapshot never
-  held and the summary does not cover.
+  held and the summary does not cover. Since STORE-2's fix the load is four
+  steps where it was part of the first one (the request parked, the load's
+  read, its answer installed, the parked request served), so the trace is 12
+  states where it was 8; the finding is the same.
 - **Code:**
-  1. `ensure_loaded/2` (`:587-594`) → `load_conversation/3` (`:601-624`)
-     with `state.max_messages`, `:infinity` by default
-     (`configured_max_messages/0`). `repo_read_limit/2` (`:1074-1077`) turns
-     that into the backfill bound, 1,000 (`@repo_backfill_limit`), and
-     `Repo.get_messages/2` (`fetch_messages/3`: `ORDER BY created_at DESC,
-     id DESC LIMIT ?`) returns the newest 1,000 chat rows. They are cached as
-     the conversation's whole history (`cache_window/2`). A cold read by
-     `get_history/2` or `get_history_snapshot/2` with no limit takes the
-     same path (`:339-364`).
+  1. `handle_call/3` (`:344-352`) → `request_load/3` (`:420-431`), whose
+     step reads with `repo_read_limit/2` (`:1002-1005`) of
+     `state.max_messages`, `:infinity` by default
+     (`configured_max_messages/0`): the backfill bound, 1,000
+     (`@repo_backfill_limit`). The writer's task runs
+     `read_stored_history/1` (`:749-768`): `Repo.get_messages/2`
+     (`fetch_messages/3`: `ORDER BY created_at DESC, id DESC LIMIT ?`)
+     returns the newest 1,000 chat rows, and the store caches them as the
+     conversation's whole history (`install_history/3`, `:467-472`,
+     `cache_window/2`). A cold read by `get_history/2` or
+     `get_history_snapshot/2` with no limit takes the same path.
   2. The compaction's snapshot is that cache. `Compactor.compact/2`
      summarizes the older part of the snapshot, with the newest prior
      checkpoint as its prior: a load cut at its bound takes the stored row
-     whether or not the rows it read hold its summary (`load_checkpoint/4`,
-     `:635-655`; 27b).
+     whether or not the rows it read hold its summary (`load_checkpoint/3`,
+     `:784-790`; 27b).
   3. `replace_history/3` is accepted, and its write is
      `Repo.replace_messages/4` with `kind: "chat_message"`
-     (`history_selector/4`, `:1040-1041`). `delete_message_rows_of_kind/2`
+     (`history_selector/4`, `:968-969`). `delete_message_rows_of_kind/2`
      deletes every chat row of the conversation, those older than the 1,000
      included, before inserting the compacted history.
 - **Impact:** the rows older than the newest 1,000 that came after the last
@@ -921,7 +1247,7 @@ code, which is (a).
   then a compaction. Compaction triggers on context tokens, so a
   conversation of short messages crosses 1,000 rows first. With
   `max_messages` set to an integer, the cache itself is that window
-  (`append_message/3` trims it, `:561-566`), and every compaction of a
+  (`append_message/3` trims it, `:726-731`), and every compaction of a
   conversation longer than the window does the same, restart or not.
 - **Against the open question:** none of the three readings touches it.
 - **Root change:** a replace deletes only the rows its snapshot read (for
@@ -940,10 +1266,12 @@ code, which is (a).
   on the Anthropic adapter until `/new` or another compaction.
 - **Status:** fixed (ae40ad04e).
 - **Checks:** `01_history_follows_calls` holds `SummaryLeadsRows`; without
-  `KeepsSuffix`, `28_needs_keeps_suffix` (11 states) is the counterexample
-  below. `28b_summary_leads_reload` holds `SummaryLeadsReload` on the rows
-  such a compaction left; without `LoadOrdersSummaries`,
-  `28c_needs_load_orders_summaries` (2 states) is their first load.
+  `KeepsSuffix`, `28_needs_keeps_suffix` (15 states) is the counterexample
+  below, and since STORE-2's fix `08_checkpoint_survives_faults` holds it
+  with every fault on (`09b_needs_keeps_suffix_faults`, 15 states, without
+  `KeepsSuffix`). `28b_summary_leads_reload` holds `SummaryLeadsReload` on
+  the rows such a compaction left; without `LoadOrdersSummaries`,
+  `28c_needs_load_orders_summaries` (4 states) is their first load.
 - **Counterexample (before the fix):** three turns, a short one, a long one
   and a short one; a compaction keeps the newest and the first, since the
   first still fits after the long one did not, and summarizes the long one.
@@ -1004,41 +1332,70 @@ code, which is (a).
 ## Done
 
 Every caller has made its calls (all its appends and clears), every
-compaction has ended, and no durable step is running or queued, with no
-`:DOWN` waiting.
+compaction has ended, no step is running or queued, no answer waits in the
+writer's or the store's mailbox, and no request waits behind a load.
 
 ## Bounds
 
-One stored turn, two appended, one clear, two compactions, one store death,
-and a cold load that reads every row; 08, 25 and the witnesses run one
-compaction, 25b and 27 two stored turns, 26c two stored turns, one append
-and no clear, 27b three stored turns with the summary a compaction before
-STORE-9's fix left among them, one append and a load of the newest two
-rows, 28b two stored turns as that compaction left them and one append.
-`01_history_follows_calls` holds over 2,084 distinct states,
-`08_checkpoint_survives_faults` over 18,370, `25_version_names_its_store`
-over 2,756, `25b_version_zero_names_its_store` over 4,689,
-`26c_orphaned_checkpoint_stays_out` over 646,
-`27b_prior_survives_short_load` over 2,576 and
-`28b_summary_leads_reload` over 921. With one more of each
-(stored turns, appends, clears, store deaths and compactions; 26c still
-with no clear, 27b still loading two rows), 01 holds over 134,322 distinct
-states, 08 over 35,153,432 (seven to eleven minutes on four workers), 25
-over 892,578, 25b over 1,587,839, 26c over 104,490, 27b over 410,719 and 28b
-over 322,926. At that bound 08 is also where `SummaryLeadsRows` first
-breaks, through STORE-2 (see "What holds").
+One stored turn, two appended, one clear, two compactions, one store
+restart, and a cold load that reads every row; 08, 20 to 24, 25 and the
+witnesses run one compaction, 24 no clear, 25b and 27 two stored turns, 26c
+two stored turns, one append and no clear, 27b three stored turns with the
+summary a compaction before STORE-9's fix left among them, one append and a
+load of the newest two rows, 28b two stored turns as that compaction left
+them and one append. `01_history_follows_calls` holds over 4,035 distinct
+states, `08_checkpoint_survives_faults` over 538,803,
+`20_store_death_keeps_queued` over 21,064,
+`21_store_death_reads_behind_writes` over 22,382,
+`21g_repo_away_past_wait` over 40,696,
+`21e_writer_death_takes_its_tasks` over 22,066,
+`22_failed_delete_visibly_undone` and `23_slow_repo_ends_no_store` over
+44,557 each, `24_failed_write_reloads` over 3,582,
+`25_version_names_its_store` over 17,331,
+`25b_version_zero_names_its_store` over 27,783,
+`26c_orphaned_checkpoint_stays_out` over 2,850,
+`27b_prior_survives_short_load` over 15,438 and `28b_summary_leads_reload`
+over 6,676; each check runs in under 20 s on one worker but 08, which
+takes about half a minute.
+
+With one more of each (stored turns, appends, clears, store restarts and
+compactions; 24 and 26c still with no clear, 27b still loading two rows), on
+four workers: 01 holds over 194,212 distinct states, 20 over 9,399,279, 21
+over 10,244,971, 21e over 13,310,640, 24 over 367,680, 25 over 7,329,843, 25b
+over 12,578,103, 26c over 456,894, 27b over 3,755,272 and 28b over
+3,104,004. 22 and 23 do not finish within ten minutes there; with one more
+stored turn, append and clear and their one compaction (they have no
+death, so the restarts do not count), each holds over 2,972,481. 08 at one
+more of everything is out of reach; with one more append and one more
+restart, its two rules hold over 20,034,325 (about seven minutes).
+21g, where a write can fail with the Repo away, does not finish within ten
+minutes at one more of each; with one more stored turn, append, clear and
+restart and its one compaction it holds over 6,800,093 (under three
+minutes).
+26c holds with a clear of its own too (15,674 states): it was kept without
+one because a store that died with the clear's delete queued lost it, which
+was STORE-1's.
 
 ## Entry points
 
 Every writer of the state the spec models, and where it is:
 
-- The store's cache, versions, checkpoint and queue, all in its own
-  process: `handle_call` for `add_message` (`AddMessage`),
-  `append_stopped_marker` when it marks (`AddMessage`), `clear` (`Clear`),
-  `replace_history` (`Replace`), `get_history` and `get_history_snapshot`
-  on a miss (`Read`, `Snapshot`), `handle_info` for a step's `:DOWN`
-  (`HandleDown`), `init/1`, which also draws the store's identity
-  (`StoreDies`, `RepoDies`, `StallExit`).
+- The store's cache, versions, checkpoint and parked requests, all in its
+  own process: `handle_call/3` for every request (`AddMessage` for
+  `add_message` and a marking `append_stopped_marker`, `Clear`, `Read` for
+  `get_history` on a miss, `Snapshot` for `get_history_snapshot`, `Replace`),
+  which parks it, asks for a load or serves it (`serve/2`; `ServeAdd`,
+  `ServeClear`, `ServeRead`, `ServeSnapshot`, `ServeReplace`); `handle_info/2`
+  for a load's answer and for a write that failed for good (`HandleInbox`),
+  and the parked requests served after a load (`ServeParked`); `init/1`,
+  which also draws the store's identity (`StoreDies`, `RepoDies`,
+  `StallExit`, `WriterDies`).
+- The writer's queue, in its own process: `handle_cast/2` for `:enqueue`
+  (inside each step that queues one, `Enqueue`), and `handle_info/2` for a
+  step's answer or `:DOWN` (`HandleDown`); its start (`WriterDies`). A call
+  to it is answered with an error and changes nothing.
+- Whether a Repo runs: `Application`'s tree, which stops the children after
+  a Repo that died and starts it again (`RepoDies`, `RepoReturns`).
 - Their callers: `TurnRunner.persist_user_message/4` and `commit_turn/4`'s
   reply, an open loop's check-in (`OpenLoops.CheckIn`), a heal run's notice
   (`Jobs.HealRun`) and the Queue's stopped marker (`Gateway.Queue`) append;
@@ -1047,50 +1404,76 @@ Every writer of the state the spec models, and where it is:
   checkpoint; every reader that misses loads (`TurnRunner`,
   `Delivery.FrozenOrigin`, `Voice.Bridge`). The benchmark runners
   (`Bench.Runner`, `Memory.ConversationWriteBenchmark`) write to stores of
-  their own; `Voice.Bridge`'s private store has no Repo.
+  their own, the latter with a writer of its own; `Voice.Bridge`'s private
+  store has no Repo.
 - The compactions: `Compactor.compact/2` keeps the newest turns, makes the
   summary and the checkpoint on the snapshot's prior, and writes nothing
   (`Summarize`; with `CheckpointInReplace` or `PriorFromSnapshot` off, the
   compactor's own Repo call).
-- The conversation's rows in `messages`: `Repo.insert_message/2` (a writer
-  task's insert, `Land`), `Repo.delete_messages/2` (a writer task's delete,
-  `Land`), `Repo.replace_messages/4` (a writer task's replace, with the
-  compaction's checkpoint row and revision, `Land`). The one other
-  statement that writes `messages` is a migration that renames a channel at
-  boot, before any store runs.
+- The conversation's rows in `messages`: `Repo.insert_message/2` (a task's
+  insert, `LandWrite`), `Repo.delete_messages/2` (a task's delete,
+  `LandWrite`), `Repo.replace_messages/4` (a task's replace, with the
+  compaction's checkpoint row and revision, `LandWrite`); a load reads them
+  (`LandLoad`). The one other statement that writes `messages` is a
+  migration that renames a channel at boot, before any store runs.
 
 ## Not modelled
 
 - Other conversations: the store keys the cache, the version, the checkpoint
-  and the queue by conversation, and a store's death drops every
-  conversation's alike.
-- How long a writer sleeps between attempts (100 ms, then 200 ms): a waiting
-  writer may wait here across any number of steps, where the code bounds it
-  to about 300 ms. Every pinned counterexample that needs a writer between
-  attempts needs it only across steps that fit that window (a restart and a
-  caller's call); checks 25 to 25d run with none. Also the instant between
-  a writer task's start and its first request, when a later request can
-  still go first: in the code nothing orders two tasks' first sends, a race
-  the per-conversation order also closes; and arrival order across senders,
-  taken to be send order.
-- A durable step whose task cannot be started (`start_step/2` logs it and
-  starts the next): only while `FermixCore.TaskSupervisor` is down, which
-  under `:rest_for_one` takes the store down with it. A writer that
-  supervisor's death kills has, if it made its Repo call, a request the Repo
-  still runs.
-- A store with no Repo (`repo: nil`, `Voice.Bridge`'s private store), or a
-  Repo that is disabled: nothing durable. A write the store takes while the
-  Repo is not registered (after the Repo died and before the supervisor ends
-  the store) is cached and never written, since `configured_repo/1` answers
-  `nil` on `:noproc`; the store is ended right after.
-- An integer `max_messages` window: its cache is the newest `max_messages`
-  messages, and its replace still deletes the rows outside it.
+  and the parked requests by conversation, the writer its queues, and a
+  store's or a writer's death drops every conversation's alike.
+- How long a task sleeps between attempts (100 ms, then 200 ms): a waiting
+  task may wait here across any number of steps, where the code bounds it
+  to about 300 ms. Also the instant between a task's start and its first
+  request, when a later request can still go first: in the code nothing
+  orders two tasks' first sends, a race the per-conversation order also
+  closes; and arrival order across senders, taken to be send order.
+- The hop from a step's task through the writer to the store: the writer
+  sends a step's answer, or its failure, in the callback that starts the
+  conversation's next step, and the spec puts it in the store's mailbox as
+  the task ends, which keeps the order the steps ran in. Likewise the
+  store's cast to the writer is taken as it is sent.
+- A load that fails (the Repo answers an error, or a read exits past its 5 s
+  bound): the requests that waited for it fail in their callers, with
+  `{:conversation_load_failed, reason}`, and the conversation stays not
+  loaded, so nothing changes in memory or the rows; the ExUnit tests carry
+  it. A load that the Repo's death ends is modelled: its store dies with the
+  Repo.
 - A caller's own call into the store: `add_message/4` and its twins call with
-  the 5 s default, so a store that is slow to answer (its callback waiting
-  on the Repo, or a long mailbox) exits the caller, while the store still
-  takes the call when it reaches it. The write is then applied and never
-  acknowledged.
-- A Repo killed between committing a row and answering: the writer's call
+  the 5 s default, so a caller whose request waits behind a slow load exits,
+  while the store still serves the request when the load comes. The write is
+  then applied and never acknowledged; in the model every request the store
+  takes is served or dropped with the store.
+- A read of a conversation with nothing stored: its load finds nothing and
+  changes nothing, so the model takes a read only while rows are stored,
+  which keeps the loads bounded.
+- A store with no Repo (`repo: nil`: `Voice.Bridge`'s private store, and
+  the application's own with memory turned off, which
+  `conversation_store_child/0` decides once as the tree is built), or one
+  whose Repo is not running when a request reaches it (a device engine
+  starts none): it hands the writer no write and no load
+  (`repo_running?/1`) and the change is in memory alone, as its telemetry
+  says (`durable?`). A store with a Repo does not start without its writer
+  running.
+- The store's last moments after its Repo died. `:rest_for_one` stops the
+  children after the store before the store itself, so until then the store
+  still answers: from memory alone, since its Repo is not running, and what
+  it takes there is lost with it, though its caller had `:ok` (its
+  telemetry says `durable?: false`). A turn whose model call ends in that
+  window commits a reply that is never written. In the model the store ends
+  with the Repo, in one step; with that window in it,
+  `DatabaseEndsAsCallsDescribe` would not hold across the Repo's death.
+- A load that waits for the Repo past its bound: it fails like any other
+  load. The store that asked ended with the Repo, so nobody is told.
+- How often a waiting step looks for the Repo (every 25 ms): it runs at its
+  first look after the Repo is back, taken here as when it is back.
+- A writer whose task supervisor cannot start a task: only while that
+  supervisor is down, which ends the writer with it.
+- An integer `max_messages` window: its cache is the newest `max_messages`
+  messages, and its replace still deletes the rows outside it. The read that
+  asked for a load answers with what the load read, which differs from the
+  cache only for a read asking more rows than the store keeps.
+- A Repo killed between committing a row and answering: the task's call
   exits and its retry writes the row a second time. Rows here are a set, so
   a duplicate does not show.
 - The content of a summary and the provider call that makes it; a summary
@@ -1124,16 +1507,13 @@ Every writer of the state the spec models, and where it is:
   summarized, whose row its replace deletes.
 - A checkpoint row's own stamp, the time its replace lands: the newest row
   is taken to be the latest compaction's, which holds while replaces land
-  in the order the store accepted them, as one store's do. An earlier
-  store's replace that lands late (STORE-2) is checked with one compaction.
+  in the order the store accepted them, as one writer's do.
 - The markers a message carries (taint, guest, spoken and the rest): a
   replace and a reload carry them alike, a prior's taint included.
 - Clock steps: `created_at` is taken to grow in the order the store takes
-  its calls.
+  its turns.
 - The root supervisor's restart intensity (three restarts in five seconds by
-  default): a child that dies faster than that ends the core application. A
-  stalling Repo cannot drive the store there, since each exit first waits
-  out its 5 s bound.
+  default): a child that dies faster than that ends the core application.
 - History search, and the checkpoint's resource revision, which commits in
   the replace's transaction (`commit_resource_revision_in_tx/2`): they read
   or record and write no conversation row.
