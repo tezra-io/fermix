@@ -686,6 +686,37 @@ def _await_oidc_fetches(r, n: int, timeout: float = 5.0) -> None:
     raise AssertionError(f"fewer than {n} OIDC fetches within {timeout}s")
 
 
+# How long a test waits for the refresher loop to do what it must. A busy
+# runner makes the loop late, never wrong, so each test waits for what the loop
+# did (a line of its log, a token it wrote, its end) and never for a time.
+REFRESHER_WAIT_SECONDS = 10.0
+
+
+def _await(what: str, done):
+    """Polls `done()` until it answers something true, which it returns, for at
+    most REFRESHER_WAIT_SECONDS."""
+    deadline = time.monotonic() + REFRESHER_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        answer = done()
+        if answer:
+            return answer
+        time.sleep(0.02)
+    raise AssertionError(f"{what}: not within {REFRESHER_WAIT_SECONDS}s")
+
+
+def _refresher_log(r) -> list[str]:
+    log = r.wif_dir / "refresher.log"
+    return log.read_text().splitlines() if log.exists() else []
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
 def test_the_sign_in_writes_the_profile_and_keeps_the_token_fresh(run_box):
     r = run_box()
     assert r.status == 0, r.output
@@ -748,9 +779,9 @@ def test_an_empty_workspace_variable_leaves_workspace_id_out(run_box):
 def test_no_token_reaches_the_log(run_box):
     r = run_box(claude=True, refresh_seconds="0.2")
     assert r.status == 0, r.output
-    time.sleep(1.0)
+    _await("a refresh in the refresher's log",
+           lambda: any(ln.endswith(" refreshed") for ln in _refresher_log(r)))
     log = (r.wif_dir / "refresher.log").read_text()
-    assert "refreshed" in log
     for text in (r.output, log):
         assert JWT_STEM not in text and REQUEST_TOKEN not in text
 
@@ -838,9 +869,13 @@ def test_a_runner_the_pinned_binary_does_not_fit_is_refused(run_box):
 def test_the_refresher_keeps_replacing_the_token(run_box):
     r = run_box(refresh_seconds="0.2")
     assert r.status == 0, r.output
-    time.sleep(1.2)
     jwt = r.wif_dir / "github-oidc.jwt"
-    assert int(JWT_RE.fullmatch(jwt.read_text()).group(1)) > 3
+
+    def replaced_three_times():
+        token = JWT_RE.fullmatch(jwt.read_text())
+        return token is not None and int(token.group(1)) > 3
+
+    _await("the token replaced three times", replaced_three_times)
     assert _mode(jwt) == 0o600
 
 
@@ -871,23 +906,23 @@ def test_the_refresher_never_exposes_a_partial_token(run_box):
     # replaces it must only ever see a whole token, never an empty or cut one.
     r = run_box(refresh_seconds="0.05", oidc_slow="0.15")
     assert r.status == 0, r.output
-    jwt, seen, deadline = r.wif_dir / "github-oidc.jwt", set(), time.monotonic() + 2.0
-    while time.monotonic() < deadline:
+    jwt, seen = r.wif_dir / "github-oidc.jwt", set()
+    deadline = time.monotonic() + REFRESHER_WAIT_SECONDS
+    # Read as fast as before, through five replacements however long they take.
+    while len(seen) < 5 and time.monotonic() < deadline:
         content = jwt.read_text()
         assert JWT_RE.fullmatch(content), repr(content)
         seen.add(content)
         time.sleep(0.005)
-    assert len(seen) >= 3, "the loop never replaced the token while it was polled"
+    assert len(seen) >= 5, "the loop did not replace the token while it was polled"
 
 
 def test_the_refresher_stops_at_its_cap(run_box):
     r = run_box(refresh_seconds="0.1", refresh_max="2")
     assert r.status == 0, r.output
-    time.sleep(1.0)
     pid = int((r.wif_dir / "refresher.pid").read_text())
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
-    lines = (r.wif_dir / "refresher.log").read_text().splitlines()
+    _await("the refresher's end at its cap", lambda: _gone(pid))
+    lines = _refresher_log(r)
     assert sum(ln.endswith(" refreshed") for ln in lines) == 2
     assert lines[-1].endswith("stopped at the cap of 2 refreshes")
 
@@ -896,11 +931,12 @@ def test_a_refresh_failure_is_logged_without_ending_the_loop(run_box):
     r = run_box(refresh_seconds="0.1")
     assert r.status == 0, r.output
     r.oidc_fail.write_text("")
-    time.sleep(0.6)
+    _await("a failed refresh in the refresher's log",
+           lambda: any(ln.endswith(" refresh FAILED") for ln in _refresher_log(r)))
     r.oidc_fail.unlink()
-    time.sleep(0.6)
-    log = (r.wif_dir / "refresher.log").read_text()
-    assert " refresh FAILED" in log and log.rstrip().endswith(" refreshed")
+    # The loop went on: a refresh follows the failure.
+    _await("a refresh after the failed one",
+           lambda: any(ln.endswith(" refreshed") for ln in _refresher_log(r)[-1:]))
 
 
 # --- behaviour: the judge preflight ----------------------------------------------
