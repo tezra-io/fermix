@@ -1296,7 +1296,10 @@ defmodule FermixCore.Memory.CompactorTest do
     end
   end
 
-  # A conversation's chat rows, stored in one transaction.
+  # A conversation's chat rows, stored in one transaction. The write is the
+  # test's own setup, with nothing to race, so it waits its turn with no
+  # deadline: over a thousand rows on a busy runner outlast the Repo's
+  # five-second call bound, and the test's own timeout bounds it.
   defp seed_all(repo, key, messages) do
     rows =
       Enum.map(messages, fn message ->
@@ -1309,7 +1312,7 @@ defmodule FermixCore.Memory.CompactorTest do
         })
       end)
 
-    :ok = Repo.replace_messages(chat_selector(key), rows, nil, server: repo)
+    :ok = Repo.replace_messages(chat_selector(key), rows, nil, server: repo, timeout: :infinity)
   end
 
   defp all_chat_rows(repo, key) do
