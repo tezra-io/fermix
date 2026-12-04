@@ -275,13 +275,13 @@ defmodule FermixCore.Providers.ModelCatalogTest do
                           anthropic/claude-fable-5
                           anthropic/claude-opus-5.5 anthropic/claude-opus-4.8)
 
-    test "a 1M Claude model compacts at 200k whatever the threshold" do
+    test "a 1M Claude model compacts at 400k whatever the threshold" do
       for model <- @claude_1m, threshold <- [0.5, 0.7, 0.85, 0.95, 1.0] do
-        assert ModelCatalog.compact_at_tokens_for(:anthropic, model, threshold) == 200_000
+        assert ModelCatalog.compact_at_tokens_for(:anthropic, model, threshold) == 400_000
       end
 
       for model <- @openrouter_claude do
-        assert ModelCatalog.compact_at_tokens_for(:openrouter, model, 0.85) == 200_000
+        assert ModelCatalog.compact_at_tokens_for(:openrouter, model, 0.85) == 400_000
       end
     end
 
@@ -304,8 +304,8 @@ defmodule FermixCore.Providers.ModelCatalogTest do
 
     test "the context budget is the window, or the ceiling when lower" do
       for model <- @claude_1m do
-        assert ModelCatalog.compaction_ceiling_for(:anthropic, model) == 200_000
-        assert ModelCatalog.context_budget_for(:anthropic, model) == 200_000
+        assert ModelCatalog.compaction_ceiling_for(:anthropic, model) == 400_000
+        assert ModelCatalog.context_budget_for(:anthropic, model) == 400_000
       end
 
       assert ModelCatalog.context_budget_for(:anthropic, "claude-haiku-4-5") == 200_000
@@ -646,7 +646,7 @@ defmodule FermixCore.Providers.ModelCatalogTest do
       by_id = Map.new(ModelCatalog.models_for(:vercel), &{&1.id, &1})
 
       for {id, entry} <- by_id, String.starts_with?(id, "anthropic/") do
-        assert {entry.context_window, entry.compaction_ceiling} == {1_000_000, 200_000}, id
+        assert {entry.context_window, entry.compaction_ceiling} == {1_000_000, 400_000}, id
       end
 
       for {id, entry} <- by_id, String.starts_with?(id, "openai/gpt-6") do

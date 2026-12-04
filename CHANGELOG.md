@@ -71,6 +71,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   drawn behind the lock screen stays ready there: such a run is in the pane,
   with its sign-ins. An older app still reports not ready at every lock, and
   a run that starts then still goes to Chrome.
+- **Claude conversations compact at 400,000 tokens instead of 200,000.**
+  Every Claude model with a million-token window but Haiku 5.5, direct or
+  through OpenRouter or Vercel AI Gateway, now keeps twice as much of a
+  conversation before compacting it, whatever the compaction threshold says
+  (a threshold low enough to come first still does). A long task digests
+  older tool results at the same line, and `/compact` aims at half of it.
+  Each call still costs what it carries, so a long conversation costs more
+  per message before it compacts. Doctor shows the line as "compact at
+  400000 tokens". Haiku 5.5 still compacts at 100,000, above which it bills
+  at five times the price, and Haiku 4.5, whose window is 200,000, still
+  compacts at the threshold.
 
 ### Fixed
 

@@ -3475,13 +3475,13 @@ defmodule FermixCore.AgentLoopTest do
     end
 
     # A 1M Claude window would hold 850,000 tokens at the default threshold;
-    # its 200,000-token compaction ceiling is the line inside a turn too.
+    # its 400,000-token compaction ceiling is the line inside a turn too.
     test "a route with a compaction ceiling digests at the ceiling, not at the threshold",
          %{registry: registry} do
       register_caps(registry, [BigTool, FermixCore.Tools.ToolResultRecall])
 
       set_mock_responses(
-        four_big_steps(total_tokens: 210_000) ++ [turn("DIGEST-1"), turn("done")]
+        four_big_steps(total_tokens: 410_000) ++ [turn("DIGEST-1"), turn("done")]
       )
 
       claude = %{

@@ -1446,7 +1446,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       refute main_text =~ old_content
     end
 
-    # 0.85 of a 1M Claude window is 850,000; the model's 200,000-token
+    # 0.85 of a 1M Claude window is 850,000; the model's 400,000-token
     # compaction ceiling is the line whatever the threshold.
     test "preflight compacts a Claude conversation at its ceiling, under the threshold" do
       Application.put_env(:fermix_core, :compaction,
@@ -1468,7 +1468,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       chat_id = "preflight_ceiling"
       conversation_key = {"telegram", chat_id, :root}
       # Over half the ceiling by estimate, so the compactor has work to do.
-      old_content = String.duplicate("old context ", 40_000)
+      old_content = String.duplicate("old context ", 80_000)
 
       ConversationStore.add_message(conversation_key, "user", old_content, server: store)
       ConversationStore.add_message(conversation_key, "assistant", "old answer", server: store)
@@ -1496,7 +1496,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
           ],
           capability_registry: registry_name,
           conversation_store: store,
-          last_context_tokens: 210_000
+          last_context_tokens: 410_000
         )
 
       deliver = fn {:text, text} -> send(self(), {:reply, text}) end

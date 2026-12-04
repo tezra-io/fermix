@@ -199,7 +199,7 @@ defmodule FermixCore.Providers.ModelCatalog do
   #
   # `compaction_ceiling` is where those 1M models compact, whatever the
   # threshold: `compact_at_tokens/3` takes the lower of threshold * window and
-  # the ceiling. No price cliff sets 200_000 for the 4.6+ generation (1M is
+  # the ceiling. No price cliff sets 400_000 for the 4.6+ generation (1M is
   # standard-priced): a call costs what it carries, and at 0.85 of 1M a
   # conversation carried up to 850k tokens. A chat turn that arrives after the
   # prompt cache expired re-writes all of it at 1.25x input, and every step of a
@@ -235,21 +235,21 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "claude-sonnet-4-6",
       label: "Claude Sonnet 4.6 (recommended)",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 64_000
     },
     %Entry{
       id: "claude-sonnet-5-5",
       label: "Claude Sonnet 5.5",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000
     },
     %Entry{
       id: "claude-fable-5-2",
       label: "Claude Fable 5.2",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000,
       fast?: true
     },
@@ -257,21 +257,21 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "claude-fable-5-1",
       label: "Claude Fable 5.1",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000
     },
     %Entry{
       id: "claude-fable-5",
       label: "Claude Fable 5",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 64_000
     },
     %Entry{
       id: "claude-opus-5-5",
       label: "Claude Opus 5.5 (best quality)",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000,
       fast?: true
     },
@@ -279,14 +279,14 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "claude-opus-5",
       label: "Claude Opus 5",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000
     },
     %Entry{
       id: "claude-opus-4-8",
       label: "Claude Opus 4.8",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000
     },
     %Entry{
@@ -373,7 +373,7 @@ defmodule FermixCore.Providers.ModelCatalog do
   # A vendor line's newer models sit beside its older entries, which stay
   # because a person may have configured them, in the vendor list's own order;
   # the head follows the Anthropic default. The Claude entries take
-  # @anthropic's 200_000 compaction ceiling. The GPT-6 entries take @openai's
+  # @anthropic's 400_000 compaction ceiling. The GPT-6 entries take @openai's
   # 320_000 calibration, not the listed 1,050,000: OpenRouter bills them at the
   # same 2x/1.5x above 272k input tokens (its listing's pricing override, read
   # 2026-10-03).
@@ -382,43 +382,43 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "anthropic/claude-sonnet-4.6",
       label: "Claude Sonnet 4.6 via OpenRouter (default)",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-sonnet-5.5",
       label: "Claude Sonnet 5.5 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5.2",
       label: "Claude Fable 5.2 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5.1",
       label: "Claude Fable 5.1 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5",
       label: "Claude Fable 5 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-opus-5.5",
       label: "Claude Opus 5.5 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-opus-4.8",
       label: "Claude Opus 4.8 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "openai/gpt-6-astra",
@@ -530,7 +530,7 @@ defmodule FermixCore.Providers.ModelCatalog do
   # and in the same order, under Vercel's own ids from its public listing of
   # 2026-11-22. They are `maker/model` like OpenRouter's but not always the same
   # string: Grok is `spacexai/` here and `x-ai/` there. The Claude entries take
-  # @anthropic's 200_000 compaction ceiling and the GPT-6 entries @openai's
+  # @anthropic's 400_000 compaction ceiling and the GPT-6 entries @openai's
   # 320_000 calibration, as on OpenRouter: Vercel lists them at 1,050,000 and
   # reprices the input above 272k tokens. GPT-5.5 and the Groks take the
   # listed window. When a vendor's list moves, this one moves with @openrouter.
@@ -539,43 +539,43 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "anthropic/claude-sonnet-4.6",
       label: "Claude Sonnet 4.6 via Vercel (default)",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-sonnet-5.5",
       label: "Claude Sonnet 5.5 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5.2",
       label: "Claude Fable 5.2 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5.1",
       label: "Claude Fable 5.1 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5",
       label: "Claude Fable 5 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-opus-5.5",
       label: "Claude Opus 5.5 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-opus-4.8",
       label: "Claude Opus 4.8 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{id: "openai/gpt-6-astra", label: "GPT-6 Astra via Vercel", context_window: 320_000},
     %Entry{
