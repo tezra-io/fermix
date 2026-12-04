@@ -19,6 +19,7 @@ Run: `uv run bin/test_grok_sim.py`."""
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import json
 import os
 import queue
@@ -830,20 +831,48 @@ def _floors(script: ps.Script) -> list[dict]:
     return [dict(c) for c in {json.dumps(c, sort_keys=True): c for c in clauses}.values()]
 
 
+# A run waits on its call's clock, not on the processor (a script whose voice
+# ends the call is played in real time), so the bundled scripts' runs are played
+# together: one after another they take the sum of every call's length.
+PLAYS_AT_ONCE = 8
+# A run is over within its bridge's own bound; this covers every run queued
+# before it too.
+PLAYED_S = 300
+
+
+def _played(script: ps.Script) -> tuple[MiniBridge, dict]:
+    """One script's Grok run on a server of its own: the engine's side as the
+    call left it, and the attempt's state once it has settled."""
+    served = _grok_server(realtime=_ends_itself(script))
+    served.bind("attempt-1")
+    try:
+        bridge = _play_script(served, script)
+        served.settle("attempt-1")
+        return bridge, served.state("attempt-1")
+    finally:
+        served.stop()
+
+
+@pytest.fixture(scope="module")
+def bundled_runs():
+    """Every bundled script's Grok run, by the script's name: each a future,
+    started here `PLAYS_AT_ONCE` at a time, the real-time ones first since
+    they are the longest. A run that failed raises in the case that reads it."""
+    scripts = sorted(ps.load_scripts().values(), key=lambda s: (not _ends_itself(s), s.name))
+    pool = concurrent.futures.ThreadPoolExecutor(PLAYS_AT_ONCE, thread_name_prefix="grok-run")
+    try:
+        yield {script.name: pool.submit(_played, script) for script in scripts}
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+
+
 @pytest.mark.parametrize("name", sorted(s.name for s in ps.load_scripts().values()))
-def test_every_bundled_script_plays_on_grok_and_its_floors_read_the_record(name):
+def test_every_bundled_script_plays_on_grok_and_its_floors_read_the_record(name, bundled_runs):
     """The suite's floors for a call, read off the simulators' record of that
     call's Grok run, with an engine's side that does what the script lets
     Fermix do: one script means the same call on both engines."""
     script = next(s for s in ps.load_scripts().values() if s.name == name)
-    served = _grok_server(realtime=_ends_itself(script))
-    served.bind("attempt-1")
-    try:
-        bridge = _play(served, name)
-        served.settle("attempt-1")
-        state = served.state("attempt-1")
-    finally:
-        served.stop()
+    bridge, state = bundled_runs[name].result(timeout=PLAYED_S)
     assert bridge.helper_events[-1] is None and bridge.helper.proc.returncode == 0
     assert state["phone"]["creates"] == 1 and "extra_creates" not in state["phone"]
     floors = _floors(script)
