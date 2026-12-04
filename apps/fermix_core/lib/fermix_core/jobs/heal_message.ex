@@ -152,9 +152,10 @@ defmodule FermixCore.Jobs.HealMessage do
   (`Memory.Repo.JobHealsSql`, `proves?/2`), at `healed_at` (the heal's
   `closed_at`, the clean run's end):
     * a job's heal: the job has since run without an error, then when it
-      runs next or that it is paused, as every message says it (the heal
-      run's own pause or raised limit can have landed before its send, and a
-      clean run that then closed the heal left the job paused);
+      runs next, that it is paused or that it will not run again, as every
+      message says it (the heal run's own pause or raised limit can have
+      landed before its send, and a clean run that then closed the heal left
+      the job paused; a one-off that ran clean is over);
     * a job's heal about a tool that never worked: the job has since run with
       that tool working, then the same next-run line;
     * a provider's heal: the provider has since answered, a job ran on it
@@ -676,9 +677,10 @@ defmodule FermixCore.Jobs.HealMessage do
   defp plural(1, unit), do: "1 #{unit}"
   defp plural(n, unit), do: "#{n} #{unit}s"
 
+  # A job that is over is stored switched off too, so it is matched first.
+  defp next_run(%{state: "completed"}, _opts), do: "It will not run again."
   defp next_run(%{enabled?: false}, _opts), do: "It is paused."
   defp next_run(%{state: "paused"}, _opts), do: "It is paused."
-  defp next_run(%{state: "completed"}, _opts), do: "It will not run again."
 
   defp next_run(%{next_run_at: %DateTime{} = next}, opts),
     do: "It runs next on #{Clock.stated_instant(next, opts)}."

@@ -80,6 +80,17 @@ defmodule FermixCore.Jobs.HealMessageTest do
     refute text =~ "runs next"
   end
 
+  # The store keeps a job that is over as completed and switched off (a one-off
+  # that ran, a job past its end date), so the row a heal reads has both.
+  test "a job that is over says it will not run again, not that it is paused" do
+    over = %{@job_facts.job | enabled?: false, state: "completed", next_run_at: nil}
+    text = HealMessage.build(%{@job_facts | job: over}, @lisbon)
+
+    assert text =~ "It will not run again."
+    refute text =~ "It is paused."
+    refute text =~ "runs next"
+  end
+
   test "a provider's failure: which provider, its own words quoted, and which jobs since when" do
     text = HealMessage.build(@provider_facts, @lisbon)
 
@@ -178,6 +189,15 @@ defmodule FermixCore.Jobs.HealMessageTest do
 
       assert HealMessage.recovered(paused, @healed_at, false, @lisbon) ==
                @since <> "\nIt is paused."
+    end
+
+    # A one-off that failed and then ran clean is over: completed, and
+    # switched off with it.
+    test "a job that is over says it will not run again" do
+      over = %{@job_facts.job | enabled?: false, state: "completed", next_run_at: nil}
+
+      assert HealMessage.recovered(%{@job_facts | job: over}, @healed_at, false, @lisbon) ==
+               @since <> "\nIt will not run again."
     end
 
     test "after a proposal's card it says the proposed change is closed" do

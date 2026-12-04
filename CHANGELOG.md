@@ -107,6 +107,11 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   did, and this one. A failure message sent this way is now kept in the
   conversation's history too, so the assistant knows what you were sent.
 
+- **A job that is over is no longer said to be paused.** Auto Heal's messages
+  end with when the job runs next. For a one-time job that had run, or a job
+  past its end date, that line read "It is paused."; it now reads "It will
+  not run again."
+
 - **Messages waiting to be saved survive a crash inside Fermix.** A crash of
   the part that holds conversations in memory could lose a conversation's
   last messages that were still waiting to be saved, although they had been
