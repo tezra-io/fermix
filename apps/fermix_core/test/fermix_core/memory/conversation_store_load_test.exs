@@ -70,8 +70,8 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
     @impl true
     def handle_call(:enabled?, _from, state), do: {:reply, true, state}
 
-    def handle_call({:get_messages, _selector, limit}, _from, state) do
-      {:reply, {:ok, Enum.take(state.rows, -limit)}, state}
+    def handle_call({:get_messages, _selector, :infinity}, _from, state) do
+      {:reply, {:ok, state.rows}, state}
     end
 
     def handle_call({:delete_messages, _selector}, _from, state) do
@@ -110,7 +110,10 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
     defp answer(:enabled?, _rows), do: true
 
     defp answer({:get_messages, %{kind: kind}, limit}, rows),
-      do: {:ok, rows |> Enum.filter(&(&1.kind == kind)) |> Enum.take(-limit)}
+      do: {:ok, rows |> Enum.filter(&(&1.kind == kind)) |> newest(limit)}
+
+    defp newest(rows, :infinity), do: rows
+    defp newest(rows, limit), do: Enum.take(rows, -limit)
   end
 
   # Answers a load from the rows it holds, as `CountingRepo` does, but holds
@@ -164,7 +167,10 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
          do: {:error, reason}
 
     defp answer({:get_messages, %{kind: kind}, limit}, state),
-      do: {:ok, state.rows |> Enum.filter(&(&1.kind == kind)) |> Enum.take(-limit)}
+      do: {:ok, state.rows |> Enum.filter(&(&1.kind == kind)) |> newest(limit)}
+
+    defp newest(rows, :infinity), do: rows
+    defp newest(rows, limit), do: Enum.take(rows, -limit)
   end
 
   describe "a conversation nobody has read since the store started" do
@@ -249,10 +255,9 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
     end
   end
 
-  # A cold load reads the conversation's rows, and its newest checkpoint row
-  # for a history that begins with a summary, the one that row stands for, or
-  # for one the read cut at its bound, whose summary may be among the rows it
-  # left. A history read whole that holds no summary has no checkpoint.
+  # A cold load reads every chat row of the conversation, and its newest
+  # checkpoint row for a history that begins with a summary, the one that row
+  # stands for. A history that holds no summary has no checkpoint.
   describe "what a cold load reads" do
     setup :start_writer
 
@@ -262,7 +267,7 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
 
       assert ConversationStore.get_history_snapshot(@key, server: store).checkpoint == nil
 
-      assert [:enabled?, {:get_messages, %{kind: "chat_message"}, _limit}] =
+      assert [:enabled?, {:get_messages, %{kind: "chat_message"}, :infinity}] =
                CountingRepo.calls(repo)
     end
 
@@ -276,13 +281,15 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
 
       assert [
                :enabled?,
-               {:get_messages, %{kind: "chat_message"}, _limit},
+               {:get_messages, %{kind: "chat_message"}, :infinity},
                {:get_messages, %{kind: "checkpoint_summary"}, 1}
              ] = CountingRepo.calls(repo)
     end
 
-    test "a history cut at the read's bound, with no summary: its rows, then the checkpoint row",
-         ctx do
+    # The store's message bound is what it keeps in memory, not what a load
+    # reads: the load reads every row, so whether the history holds a summary
+    # is told by all of it.
+    test "a store that keeps fewer messages than are stored reads every row", ctx do
       bound = length(@stored) - 1
       repo = start_counting_repo([@checkpoint_row | chat_rows(@stored)])
       store = start_store(Map.put(ctx, :repo, repo), max_messages: bound)
@@ -290,27 +297,10 @@ defmodule FermixCore.Memory.ConversationStoreLoadTest do
       snapshot = ConversationStore.get_history_snapshot(@key, server: store)
 
       assert contents(snapshot.messages) == stored_contents(Enum.take(@stored, -bound))
-      assert snapshot.checkpoint == %{summary: @checkpoint_row.content, tainted?: false}
+      assert snapshot.checkpoint == nil
 
-      assert [
-               :enabled?,
-               {:get_messages, %{kind: "chat_message"}, ^bound},
-               {:get_messages, %{kind: "checkpoint_summary"}, 1}
-             ] = CountingRepo.calls(repo)
-    end
-
-    # The rows are counted as the Repo returned them: a content-less row the
-    # load drops was still one of the rows the read's bound allowed.
-    test "a read is cut at its bound though one of its rows is dropped", ctx do
-      blank = {"assistant", " ", ~U[2026-03-14 09:02:00Z]}
-      bound = length(@stored)
-      repo = start_counting_repo([@checkpoint_row | chat_rows(@stored ++ [blank])])
-      store = start_store(Map.put(ctx, :repo, repo), max_messages: bound)
-
-      snapshot = ConversationStore.get_history_snapshot(@key, server: store)
-
-      assert contents(snapshot.messages) == stored_contents(Enum.take(@stored, -(bound - 1)))
-      assert snapshot.checkpoint == %{summary: @checkpoint_row.content, tainted?: false}
+      assert [:enabled?, {:get_messages, %{kind: "chat_message"}, :infinity}] =
+               CountingRepo.calls(repo)
     end
   end
 

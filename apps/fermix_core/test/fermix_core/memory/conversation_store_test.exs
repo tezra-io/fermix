@@ -410,36 +410,54 @@ defmodule FermixCore.Memory.ConversationStoreTest do
     assert metadata.durable? == false
   end
 
-  # A store lives beside its Repo. One whose Repo is not running (a device
-  # engine starts none) keeps its conversations in memory alone: it hands its
-  # writer nothing, a load included, and its telemetry says the message is
-  # not durable.
-  test "falls back to memory when configured repo name is no longer registered" do
+  # A store with a Repo hands every durable step to its writer and never asks
+  # whether its Repo runs: whether the engine keeps a database is decided as
+  # the application builds its tree (`repo: nil` where it keeps none). A
+  # store started over a Repo name nothing registers is one whose Repo is
+  # away: its steps wait for it as long as the store was told
+  # (`durable_repo_wait_ms`, nothing here), then fail, loudly, and the store
+  # forgets the conversation, whose next read fails as its load does.
+  test "a store over a Repo that is not running hands it every step, which fails loudly" do
     unique = System.unique_integer([:positive])
     repo_name = :"missing_conversation_repo_#{unique}"
     store = :"conv_store_unregistered_repo_#{unique}"
     key = {"telegram", "chat_unregistered_repo_#{unique}", :root}
-    writer = Process.whereis(start_writer())
 
     start_supervised!(
-      {ConversationStore, name: store, max_messages: 5, repo: repo_name, writer: writer},
+      {ConversationStore, name: store, max_messages: 5, repo: repo_name, writer: start_writer()},
       id: store
     )
 
     TelemetryCapture.attach([[:fermix, :memory, :message]], chat_id: elem(key, 1))
-    session = :trace.session_create(:conversation_store_writer_casts, self(), [])
-    on_exit(fn -> :trace.session_destroy(session) end)
-    1 = :trace.process(session, writer, true, [:receive])
 
-    assert [] = ConversationStore.get_history(key, server: store)
-    ConversationStore.add_message(key, "user", "hello", server: store)
-    assert [%{content: "hello"}] = ConversationStore.get_history(key, server: store)
-    :ok = ConversationStore.clear(key, server: store)
+    log =
+      capture_log(fn ->
+        :ok =
+          ConversationStore.replace_history(key, [%{role: "user", content: "hello"}],
+            server: store
+          )
 
-    assert_received {:telemetry, [:fermix, :memory, :message], _measurements, %{durable?: false}}
+        :ok = ConversationStore.add_message(key, "assistant", "hi", server: store)
+        ConversationDrain.await(store, key)
+        _state = :sys.get_state(store)
+        Logger.flush()
+      end)
 
-    _state = :sys.get_state(writer)
-    refute_received {:trace, ^writer, :receive, {:"$gen_cast", _step}}
+    assert_received {:telemetry, [:fermix, :memory, :message], _measurements, %{durable?: true}}
+
+    assert log =~
+             "conversation durable replace failed for telegram/#{elem(key, 1)}: its Repo was not running"
+
+    assert log =~
+             "conversation durable insert failed for telegram/#{elem(key, 1)}: its Repo was not running"
+
+    assert log =~ "conversation telegram/#{elem(key, 1)} dropped from memory"
+    assert :sys.get_state(store).conversations[key] == nil
+
+    capture_log(fn ->
+      assert {:conversation_load_failed, :repo_not_running} =
+               catch_exit(ConversationStore.get_history(key, server: store))
+    end)
   end
 
   # --- Guards ---

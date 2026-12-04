@@ -1888,10 +1888,52 @@ defmodule FermixCore.Agents.TurnRunner do
     }
   end
 
+  # One compaction request runs passes (`Compactor`): each an ordinary
+  # compaction of a snapshot of its own, made on the checkpoint the pass
+  # before it committed, repeated while a committed pass says more remains,
+  # up to `Compactor.max_passes/0`. A pass refused as stale, or whose summary
+  # fails, ends the request: what the passes before it committed stays, and
+  # the next request continues from there. `:compacted` once a pass
+  # committed, `:ok` when none did.
+  defp run_auto_compaction(conversation_key, snapshot, target, config, state),
+    do: compaction_passes(conversation_key, snapshot, {target, config, state}, 1)
+
+  defp compaction_passes(conversation_key, snapshot, run, pass) do
+    case compaction_pass(conversation_key, snapshot, run, pass) do
+      {:compacted, true} -> next_compaction_pass(conversation_key, run, pass + 1)
+      {:compacted, false} -> :compacted
+      :ok -> :ok
+    end
+  end
+
+  # At the bound the request stops with what its passes committed, as a
+  # compaction that could not make the history fit goes on, and says so.
+  defp next_compaction_pass(conversation_key, run, pass) do
+    if pass > Compactor.max_passes() do
+      Logger.warning(
+        "auto-compaction of #{inspect(conversation_key)} stopped after " <>
+          "#{Compactor.max_passes()} passes with more to compact; the next one continues"
+      )
+    else
+      _next = compact_new_snapshot(conversation_key, run, pass)
+    end
+
+    :compacted
+  end
+
+  # The next pass reads a snapshot of its own, whose prior is the checkpoint
+  # the pass before committed.
+  defp compact_new_snapshot(conversation_key, {_target, _config, state} = run, pass) do
+    case conversation_history(conversation_key, state) do
+      {:ok, snapshot} -> compaction_passes(conversation_key, snapshot, run, pass)
+      {:error, reason} -> emit_auto_compaction_skipped(conversation_key, reason)
+    end
+  end
+
   # Compaction failover runs through the same shared executor as the agent
   # loop's initial chat — no second retry loop. Compactor itself stays
-  # single-route; the chain lives here.
-  defp run_auto_compaction(conversation_key, snapshot, {adapter, routes}, config, state) do
+  # single-route; the chain lives here, and runs for each pass.
+  defp compaction_pass(conversation_key, snapshot, {{adapter, routes}, config, state}, pass) do
     # Strict taint (MILESTONE_32 §13.6): mask any activity-derived assistant turn
     # before it is summarized on an ungranted-remote compaction chain. Both the
     # preflight and post-delivery compaction paths funnel through here.
@@ -1915,11 +1957,17 @@ defmodule FermixCore.Agents.TurnRunner do
       end)
 
     case compaction_result do
-      {:ok, {%{messages: compacted, compacted?: true, checkpoint: checkpoint}, route_key}} ->
+      {:ok, {%{compacted?: true} = compacted, route_key}} ->
         commit_compacted_history(
           conversation_key,
           state,
-          %{messages: compacted, version: snapshot.version, checkpoint: checkpoint},
+          %{
+            messages: compacted.messages,
+            version: snapshot.version,
+            checkpoint: compacted.checkpoint,
+            pass: pass,
+            more?: compacted.more?
+          },
           route_key,
           {before_tokens, duration_us}
         )
@@ -1979,7 +2027,8 @@ defmodule FermixCore.Agents.TurnRunner do
   # message written meanwhile (outside the turn, M106 §5.8) makes its read
   # stale, and a stale compaction is never committed, its checkpoint included.
   # It is dropped and said, with no retry and no failure backoff; the next
-  # reply's check reads afresh and compacts again.
+  # reply's check reads afresh and compacts again. A committed pass answers
+  # whether more remains.
   defp commit_compacted_history(conversation_key, state, compacted, route_key, timing) do
     case ConversationStore.replace_history(conversation_key, compacted.messages,
            server: state.conversation_store,
@@ -1989,13 +2038,7 @@ defmodule FermixCore.Agents.TurnRunner do
            checkpoint: compacted.checkpoint
          ) do
       :ok ->
-        compacted_history_committed(
-          conversation_key,
-          state,
-          compacted.messages,
-          route_key,
-          timing
-        )
+        compacted_history_committed(conversation_key, state, compacted, route_key, timing)
 
       {:error, :stale_history} ->
         Logger.warning(
@@ -2007,9 +2050,11 @@ defmodule FermixCore.Agents.TurnRunner do
     end
   end
 
+  # Each committed pass is said, with which pass of the request it was, the
+  # most one request makes, and whether more remains after it.
   defp compacted_history_committed(conversation_key, state, compacted, route_key, timing) do
     {before_tokens, duration_us} = timing
-    after_tokens = Compactor.estimate_tokens(compacted)
+    after_tokens = Compactor.estimate_tokens(compacted.messages)
 
     :telemetry.execute(
       [:fermix, :compaction, :auto],
@@ -2017,7 +2062,10 @@ defmodule FermixCore.Agents.TurnRunner do
       %{
         conversation_key: conversation_key,
         provider: route_key.provider,
-        model: route_key.model
+        model: route_key.model,
+        pass: compacted.pass,
+        max_passes: Compactor.max_passes(),
+        more?: compacted.more?
       }
     )
 
@@ -2026,7 +2074,7 @@ defmodule FermixCore.Agents.TurnRunner do
     # picking up any memory the reviewer wrote during this conversation.
     invalidate_runtime_context(state)
     clear_auto_compaction_failure(state, conversation_key)
-    :compacted
+    {:compacted, compacted.more?}
   end
 
   defp compaction_context(conversation_key, state) do

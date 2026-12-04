@@ -442,7 +442,7 @@ defmodule FermixCore.Application do
   @spec supervision_children(Egress.t(), Role.role(), boolean()) :: [Role.child()]
   def supervision_children(%Egress{} = egress, role, daemon?)
       when role in [:primary, :device, :candidate] and is_boolean(daemon?) do
-    [every_boot_children(egress, daemon?), daemon_children(role, daemon?)]
+    [every_boot_children(egress, role, daemon?), daemon_children(role, daemon?)]
     |> List.flatten()
     |> Role.children(role)
   end
@@ -450,7 +450,7 @@ defmodule FermixCore.Application do
   # The children every boot starts, through `MainAgent`. The engine's own work
   # among them is the daemon's alone, and the list says so to each child that
   # has some: no child reads what kind of boot this is for itself.
-  defp every_boot_children(egress, daemon?) do
+  defp every_boot_children(egress, role, daemon?) do
     [
       # First child (`:rest_for_one`): every process that can run an external
       # command starts after its owner supervisor exists. `:temporary` hosts
@@ -507,7 +507,7 @@ defmodule FermixCore.Application do
       # restart state and the boot report so both read the seeded file as
       # the baseline rather than as a change made behind their backs.
       HomeSeeder,
-      conversation_store_child(),
+      conversation_store_child(role),
       Store,
       # Before the boot report and the restart state, because both of those
       # start by reading state a secret write can change, and a write that
@@ -548,18 +548,19 @@ defmodule FermixCore.Application do
     ]
   end
 
-  # The conversation store, as this boot runs it. With memory on it writes
-  # behind its `Repo`, and is told how long its durable steps wait for one
-  # that is not running: this tree stops every child after the Repo before
-  # it starts it again, and the limit is how long that may take
-  # (`Timeouts.repo_return/0`). With memory turned off it has no Repo: the
-  # Repo keeps no store then, so the store keeps its conversations in memory
-  # alone, hands its writer nothing and says so. Decided here, once: the
-  # setting is the engine's for its whole life (`config/runtime.exs` reads it
-  # as the VM starts, and nothing writes it afterwards), so the store never
-  # asks.
-  defp conversation_store_child do
-    if FermixCore.Memory.Config.enabled?() do
+  # The conversation store, as this boot runs it, and whether it keeps its
+  # history in a database: decided here, once, for the engine's whole life,
+  # and the store never asks whether its Repo is running. It has one when
+  # memory is on and this role's tree starts the `Repo`: it then hands every
+  # durable step to its writer, and is told how long a step waits for a Repo
+  # that is not running, since this tree stops every child after a Repo that
+  # died before it starts it again (`Timeouts.repo_return/0`). It has none
+  # with memory turned off (`config/runtime.exs` reads the setting as the VM
+  # starts, and nothing writes it afterwards) or in a tree that starts no
+  # Repo (a device's, whose database is its primary's): it then keeps its
+  # conversations in memory alone, starts no durable step and says so.
+  defp conversation_store_child(role) do
+    if FermixCore.Memory.Config.enabled?() and starts_repo?(role) do
       {ConversationStore, durable_repo_wait_ms: Timeouts.repo_return()}
     else
       {ConversationStore, repo: nil}
@@ -574,6 +575,10 @@ defmodule FermixCore.Application do
   # home's daemon starts it.
   defp plugin_reinstall(true), do: [PluginReinstall]
   defp plugin_reinstall(false), do: []
+
+  # Whether this role's tree starts the Repo, by the one rule of what each
+  # role starts (`Role.children/2`).
+  defp starts_repo?(role), do: Role.children([Repo], role) == [Repo]
 
   # The home's daemon's own children, after `MainAgent`; no other boot starts
   # one of them.

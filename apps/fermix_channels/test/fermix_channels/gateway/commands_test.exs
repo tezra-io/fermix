@@ -10,6 +10,7 @@ defmodule FermixChannels.Gateway.CommandsTest do
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.Source
   alias FermixCore.ComputerHistory.Taint, as: HistoryTaint
+  alias FermixCore.Memory.Compactor
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
@@ -549,7 +550,8 @@ defmodule FermixChannels.Gateway.CommandsTest do
       assert_received {:summary_body, first}
       assert_received {:compact_reply, "Compacted: " <> _first}
 
-      later = String.duplicate("later ferry turn ", 25_000)
+      # A turn one summary call takes, with the answer before it.
+      later = String.duplicate("later ferry turn ", 14_000)
       :ok = ConversationStore.add_message(key, "user", later, server: store)
       :ok = ConversationStore.add_message(key, "assistant", "second answer", server: store)
       assert :ok = Compact.execute(message("/compact"), reply_fn(test_pid), context)
@@ -563,6 +565,144 @@ defmodule FermixChannels.Gateway.CommandsTest do
                request_texts(second),
                &String.contains?(&1, "Prior checkpoint summary:\n" <> summary)
              )
+    end
+  end
+
+  # A backlog larger than one summary call takes is compacted in passes, each
+  # on the summary the one before wrote, and the reply says how many. With a
+  # 100,000-token window one call takes nine of the notes below and a
+  # compaction keeps the newest three.
+  describe "a /compact of a backlog larger than one summary call takes" do
+    setup do
+      Req.Test.set_req_test_to_shared()
+      test_pid = self()
+      calls = :counters.new(1, [])
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        :ok = :counters.add(calls, 1, 1)
+        n = :counters.get(calls, 1)
+        send(test_pid, {:summary_body, n, body})
+        Req.Test.json(conn, summary_response_body("Summary #{n}"))
+      end)
+
+      handler_id = "test-forced-compaction-passes-#{System.unique_integer()}"
+
+      :telemetry.attach(
+        handler_id,
+        [:fermix, :compaction, :forced],
+        fn event, _measurements, metadata, _config ->
+          send(test_pid, {:telemetry, event, metadata})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      key = {"telegram", "chat-passes-#{System.unique_integer([:positive])}", :root}
+      store = :"compact_passes_store_#{System.unique_integer([:positive])}"
+      start_supervised!({ConversationStore, name: store, repo: nil})
+
+      context = %{
+        conversation_key: key,
+        conversation_store: store,
+        route: route(),
+        context_window: 100_000
+      }
+
+      %{key: key, store: store, context: context}
+    end
+
+    test "compacts it in passes, each on the one before, and says how many", ctx do
+      add_notes(ctx, 1..39)
+
+      assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
+
+      bodies = for n <- 1..4, do: assert_received({:summary_body, ^n, body}) && body
+      refute_received {:summary_body, 5, _body}
+      assert Enum.map(bodies, &notes_in/1) == [1..9, 10..18, 19..27, 28..36]
+
+      for {body, n} <- Enum.with_index(tl(bodies), 1) do
+        assert Enum.any?(
+                 request_texts(body),
+                 &(&1 =~ "Prior checkpoint summary:\nSummary #{n}\n")
+               )
+      end
+
+      assert_received {:compact_reply, reply}
+      assert reply =~ ~r/\ACompacted in 4 passes: [\d,]+ -> [\d,]+ tokens\.\z/
+
+      assert forced_passes() == [{1, true}, {2, true}, {3, true}, {4, false}]
+    end
+
+    test "stops at its bound, says more remains, and the next /compact continues", ctx do
+      add_notes(ctx, 1..48)
+
+      assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
+
+      assert_received {:compact_reply, first}
+
+      assert first =~
+               ~r/\ACompacted in 4 passes: [\d,]+ -> [\d,]+ tokens\. More remains; run \/compact again\.\z/
+
+      assert forced_passes() == [{1, true}, {2, true}, {3, true}, {4, true}]
+
+      assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
+
+      assert_received {:summary_body, 5, fifth}
+      assert notes_in(fifth) == 37..45
+      assert_received {:compact_reply, second}
+      assert second =~ ~r/\ACompacted: [\d,]+ -> [\d,]+ tokens\.\z/
+      assert forced_passes() == [{1, false}]
+    end
+
+    # The fourth pass leaves one older note with the newest three, which fit
+    # the budget together: nothing is left for another /compact to do, and
+    # the reply does not send the owner back for one.
+    test "at its bound with what is left within the budget, does not say more remains", ctx do
+      add_notes(ctx, 1..40)
+
+      assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
+
+      assert_received {:compact_reply, first}
+      assert first =~ ~r/\ACompacted in 4 passes: [\d,]+ -> [\d,]+ tokens\.\z/
+      assert forced_passes() == [{1, true}, {2, true}, {3, true}, {4, false}]
+
+      assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
+
+      assert_received {:compact_reply, "Nothing to compact (" <> _tokens}
+      refute_received {:summary_body, 5, _body}
+    end
+  end
+
+  defp add_notes(ctx, range) do
+    Enum.each(range, fn n ->
+      role = if rem(n, 2) == 1, do: "user", else: "assistant"
+      note = "Harbour note #{n}: " <> String.duplicate("pier ", 6_000)
+      :ok = ConversationStore.add_message(ctx.key, role, note, server: ctx.store)
+    end)
+  end
+
+  # The notes a summary request holds, as a range of their numbers.
+  defp notes_in(body) do
+    numbers =
+      for text <- request_texts(body),
+          [_all, n] <- Regex.scan(~r/Harbour note (\d+):/, text),
+          do: String.to_integer(n)
+
+    assert numbers == Enum.to_list(hd(numbers)..List.last(numbers))
+    hd(numbers)..List.last(numbers)
+  end
+
+  defp forced_passes, do: receive_forced_passes([])
+
+  defp receive_forced_passes(passes) do
+    receive do
+      {:telemetry, [:fermix, :compaction, :forced], metadata} ->
+        assert metadata.max_passes == Compactor.max_passes()
+        receive_forced_passes([{metadata.pass, metadata.more?} | passes])
+    after
+      0 -> Enum.reverse(passes)
     end
   end
 

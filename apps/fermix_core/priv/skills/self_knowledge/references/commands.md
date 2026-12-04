@@ -14,7 +14,7 @@ Commands are handled before the agent, in the ingress path, so `/stop` never wai
 | Command | What it does | Who |
 |---|---|---|
 | `/help`, `/whoami` | list commands; show your stable channel user id | any allowed sender |
-| `/compact` | compact this conversation now (auto-compaction runs after a reply at the threshold, default 0.85) | operator, or a guest on `command_allowlist` |
+| `/compact` | compact this conversation now (auto-compaction runs after a reply at the threshold, default 0.85); a backlog larger than one summary call takes is compacted in passes, up to four, and the reply says how many ran and whether more remains for another `/compact` | operator, or a guest on `command_allowlist` |
 | `/new` (`/clear`) | start a fresh session in this conversation | operator, or allowlisted guest |
 | `/pause`, `/resume` | hand the cursor and keyboard back from computer use; let it continue | operator, or allowlisted guest |
 | `/tasks` | list running and recent background work | operator, or allowlisted guest |

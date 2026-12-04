@@ -113,7 +113,6 @@ defmodule FermixCore.Memory.HistoryWriterTest do
       store: self(),
       repo: repo,
       selector: selector("chat_message"),
-      limit: 10,
       repo_wait_ms: 0
     }
   end

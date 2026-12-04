@@ -9,7 +9,9 @@ defmodule FermixCore.Home.RoleChildrenTest do
   alias FermixCore.ComputerHistory.Controller, as: ComputerHistoryController
   alias FermixCore.ComputerHistory.Supervisor, as: ComputerHistorySupervisor
   alias FermixCore.Home.Role
+  alias FermixCore.Memory.ConversationStore
   alias FermixCore.Net.Egress
+  alias FermixTestSupport.TelemetryCapture
 
   # Started in every boot, so present in this environment's list too.
   @primary_only_here [
@@ -104,7 +106,11 @@ defmodule FermixCore.Home.RoleChildrenTest do
       assert module in modules(device), "a device tree lost #{inspect(module)}"
     end
 
-    assert device == Enum.reject(primary, &(module(&1) in Role.primary_only()))
+    # The store's own options differ: a device's has no Repo (below).
+    assert Enum.reject(device, &store?/1) ==
+             Enum.reject(primary, &(module(&1) in Role.primary_only() or store?(&1)))
+
+    assert modules(device) == modules(Enum.reject(primary, &(module(&1) in Role.primary_only())))
   end
 
   # BOOT-1 (`tla/specs/engine_boot`): every child after `MainAgent` reconciles
@@ -165,17 +171,26 @@ defmodule FermixCore.Home.RoleChildrenTest do
   test "the conversation store is told how long the tree may take to bring the Repo back" do
     set_memory_enabled(true)
 
-    for role <- [:primary, :device], tree <- [full_tree(role), command_tree(role)] do
+    for tree <- [full_tree(:primary), command_tree(:primary)] do
       assert {FermixCore.Memory.ConversationStore, opts} = store_child(tree)
       assert Keyword.fetch!(opts, :durable_repo_wait_ms) == FermixCore.Timeouts.repo_return()
       refute Keyword.has_key?(opts, :repo)
     end
   end
 
-  # Memory turned off is the engine's setting for its whole life, read where
-  # the tree builds its children: the store then has no Repo, so it keeps
-  # its conversations in memory alone and hands its writer nothing.
-  test "with memory turned off the conversation store is started with no Repo" do
+  # Whether the store keeps its history in a database is decided where the
+  # tree builds its children, once for the engine's life: not with memory
+  # turned off, and not in a tree that starts no Repo (a device's, whose
+  # database is its primary's). The store then has no Repo, so it keeps its
+  # conversations in memory alone and hands its writer nothing.
+  test "with memory turned off, or in a device's tree, the conversation store has no Repo" do
+    set_memory_enabled(true)
+
+    for tree <- [full_tree(:device), command_tree(:device)] do
+      refute FermixCore.Memory.Repo in modules(tree)
+      assert store_child(tree) == {FermixCore.Memory.ConversationStore, repo: nil}
+    end
+
     set_memory_enabled(false)
 
     for role <- [:primary, :device], tree <- [full_tree(role), command_tree(role)] do
@@ -183,8 +198,43 @@ defmodule FermixCore.Home.RoleChildrenTest do
     end
   end
 
-  defp store_child(tree),
-    do: Enum.find(tree, &(module(&1) == FermixCore.Memory.ConversationStore))
+  # What such a store does: every change is in memory alone, its telemetry
+  # says so, and its writer is handed nothing, a load included.
+  test "a store with no Repo hands its writer nothing and says its changes are not durable" do
+    set_memory_enabled(true)
+    {store_module, opts} = store_child(command_tree(:device))
+    unique = System.unique_integer([:positive])
+    store = :"role_children_device_store_#{unique}"
+    key = {"telegram", "role-children-#{unique}", :root}
+    writer = :"role_children_writer_#{unique}"
+
+    start_supervised!(
+      {FermixCore.Memory.HistoryWriter, name: writer, task_supervisor: :"#{writer}_tasks"}
+    )
+
+    start_supervised!({store_module, [name: store, writer: writer] ++ opts}, id: store)
+
+    TelemetryCapture.attach([[:fermix, :memory, :message]], chat_id: elem(key, 1))
+    session = :trace.session_create(:role_children_writer_casts, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    1 = :trace.process(session, Process.whereis(writer), true, [:receive])
+
+    assert [] = ConversationStore.get_history(key, server: store)
+    :ok = ConversationStore.add_message(key, "user", "Which pier for the 07:40?", server: store)
+
+    assert [%{content: "Which pier for the 07:40?"}] =
+             ConversationStore.get_history(key, server: store)
+
+    :ok = ConversationStore.clear(key, server: store)
+
+    assert_received {:telemetry, [:fermix, :memory, :message], _measurements, %{durable?: false}}
+    _state = :sys.get_state(writer)
+    refute_received {:trace, _writer, :receive, {:"$gen_cast", _step}}
+    assert :sys.get_state(store).writer == nil
+  end
+
+  defp store_child(tree), do: Enum.find(tree, &store?/1)
+  defp store?(child), do: module(child) == FermixCore.Memory.ConversationStore
 
   # This test's own setting, put back when it ends.
   defp set_memory_enabled(enabled?) do

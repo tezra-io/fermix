@@ -67,7 +67,7 @@ Off unless `FERMIX_OPIK_ENABLED` (`1`/`true`/`yes`) reaches the daemon; `FERMIX_
 
 | What | After a restart |
 |---|---|
-| Conversation history | kept: each message is written to SQLite right after it is taken, in order. One still waiting to be written survives a crash of the conversation store, and a restart of the database process, which it waits for and is then written (if the database is still away after a minute, it is logged as a failed write); it is lost when the engine stops or the history writer itself crashes. A write that fails for good leaves the conversation at once, which then reads what SQLite holds, so a `/new` that could not be saved is visibly undone |
+| Conversation history | kept, and brought back whole: the first read after a restart loads every message since the conversation's last compaction, with that compaction's summary. Each message is written to SQLite right after it is taken, in order. One still waiting to be written survives a crash of the conversation store, and a restart of the database process, which it waits for and is then written, one taken while that process restarts included (if the database is still away after a minute, it is logged as a failed write); it is lost when the engine stops or the history writer itself crashes. A write that fails for good leaves the conversation at once, which then reads what SQLite holds, so a `/new` that could not be saved is visibly undone |
 | A running turn, `/background` work | ended |
 | A parked access-sensitive command | forgotten; the owner is asked again |
 | A pending `/confirm` token | lost (held in memory); ask again |

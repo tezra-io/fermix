@@ -1496,6 +1496,10 @@ defmodule FermixCore.Memory.Repo do
     call({:insert_message, attrs}, opts)
   end
 
+  @doc """
+  The selector's newest `limit:` rows (50 by default), or every row with
+  `limit: :infinity`, oldest first.
+  """
   @spec get_messages(message_selector(), keyword()) :: {:ok, [message_row()]} | {:error, term()}
   def get_messages(selector, opts \\ []) when is_map(selector) do
     call({:get_messages, selector, Keyword.get(opts, :limit, 50)}, opts)
@@ -7435,6 +7439,8 @@ defmodule FermixCore.Memory.Repo do
   end
 
   defp fetch_messages(conn, selector, limit) do
+    {limit_sql, limit_params} = fetch_limit(limit)
+
     with {:ok, {where_sql, params}} <- message_fetch_where_clause(selector),
          {:ok, rows} <-
            query_all(
@@ -7444,13 +7450,18 @@ defmodule FermixCore.Memory.Repo do
              FROM messages
              WHERE #{where_sql}
              ORDER BY created_at DESC, id DESC
-             LIMIT ?
+             #{limit_sql}
              """,
-             params ++ [limit]
+             params ++ limit_params
            ) do
       {:ok, rows |> Enum.map(&message_row/1) |> Enum.reverse()}
     end
   end
+
+  # Every row for `:infinity`; the newest `limit` for anything else, bound as
+  # it always was.
+  defp fetch_limit(:infinity), do: {"", []}
+  defp fetch_limit(limit), do: {"LIMIT ?", [limit]}
 
   defp count_messages(conn, selector) do
     message_selector = normalize_message_selector(selector)

@@ -12,9 +12,12 @@ defmodule FermixCore.Memory.ConversationStore do
   without holding the store, for its load, which the writer runs behind the
   conversation's earlier steps. A durable step that fails for good drops
   its conversation from memory, so the next read is what the database holds.
-  A store with no Repo (memory turned off, which the application decides as
-  it starts the store; a private voice call), or one whose Repo is not
-  running, keeps its conversations in memory alone.
+  A store with a Repo hands every durable step to its writer, whether the
+  Repo runs at that moment or not: a step waits for a Repo that is away
+  (`Memory.HistoryWriter`). A store with no Repo (memory turned off, or a
+  device, whose database is its primary's, which the application decides as
+  it builds its tree; a private voice call) keeps its conversations in memory
+  alone and starts no durable step.
   """
 
   use GenServer
@@ -49,11 +52,10 @@ defmodule FermixCore.Memory.ConversationStore do
         }
 
   # In-memory history is unbounded by default (`:infinity`); token-based
-  # auto-compaction in `TurnRunner` is the real bound. A DB cache-miss still
-  # reads only the most recent `@repo_backfill_limit` rows so an unbounded
-  # in-memory window never turns into an unbounded SQLite scan.
+  # auto-compaction in `TurnRunner` is the real bound. A conversation's load
+  # reads every chat row it holds, in the writer's task and never in the
+  # store, so the history a compaction replaces is the whole conversation.
   @max_messages_default :infinity
-  @repo_backfill_limit 1_000
   @durable_max_attempts 3
   @durable_retry_initial_ms 100
 
@@ -416,34 +418,28 @@ defmodule FermixCore.Memory.ConversationStore do
   defp reply_now({reply, state}), do: {:reply, reply, state}
 
   # A clear empties the history and a replace sets it whole, so neither reads
-  # it, and a store whose Repo is not running has none to load.
+  # it, and a store with no Repo has none to load.
   defp needs_load?(_state, _key, {:clear, _cleared}), do: false
   defp needs_load?(_state, _key, {:replace_history, _replaced, _messages, _opts}), do: false
-
-  defp needs_load?(state, key, _request),
-    do: not Map.has_key?(state.conversations, key) and repo_running?(state.repo)
+  defp needs_load?(%{repo: nil}, _key, _request), do: false
+  defp needs_load?(state, key, _request), do: not Map.has_key?(state.conversations, key)
 
   # The load runs behind every durable step already queued for the
   # conversation, an earlier store's included, so what it reads is what they
-  # left. It reads at least the store's own bound whatever the request asked
-  # for (`repo_read_limit/2`).
-  defp request_load(state, key, {_from, request} = parked) do
+  # left. It reads every chat row of the conversation, whatever the request
+  # asked for.
+  defp request_load(state, key, parked) do
     step = %{
       operation: :load,
       store: self(),
       repo: state.repo,
       selector: stored_selector(state, key, "chat_message"),
-      limit: repo_read_limit(read_limit(request, state.max_messages), state.max_messages),
       repo_wait_ms: state.durable_repo_wait_ms
     }
 
     :ok = HistoryWriter.enqueue(state.writer, key, step)
     %{state | loading: Map.put(state.loading, key, :queue.from_list([parked]))}
   end
-
-  defp read_limit({:get_history, _key, limit}, _max_messages), do: limit
-  defp read_limit({:get_history_snapshot, _key, limit}, _max_messages), do: limit
-  defp read_limit(_request, max_messages), do: max_messages
 
   defp park(state, key, parked),
     do: %{state | loading: Map.update!(state.loading, key, &:queue.in(parked, &1))}
@@ -482,10 +478,10 @@ defmodule FermixCore.Memory.ConversationStore do
     if checkpoint, do: put_in(state, [:checkpoints, key], checkpoint), else: state
   end
 
-  # The read that asked for the load answers with what the load read, as a
-  # read that missed always did: it holds more than the store keeps when it
-  # asked for more (`repo_read_limit/2`). Any other request is served as one
-  # for a conversation in memory.
+  # The read that asked for the load answers with the newest it asked for of
+  # what the load read, as a read that missed always did: more than the store
+  # keeps when it asked for more. Any other request is served as one for a
+  # conversation in memory.
   defp serve_loaded(state, {:get_history, _key, limit}, messages),
     do: {take_recent_chronological(messages, limit), state}
 
@@ -748,60 +744,50 @@ defmodule FermixCore.Memory.ConversationStore do
   # `:load` step (`request_load/3`): the store itself never calls the Repo.
   # `repo` is the Repo that task found to keep a store, or `nil` for one that
   # keeps none (memory turned off): the task asks, and waits for a Repo that
-  # is not running (`Memory.HistoryWriter`). The conversation's newest `limit`
-  # chat rows, and its newest checkpoint row when `load_checkpoint/3` takes
-  # it; nothing when storage is off or nothing usable is stored. What it
-  # returns is cached as the conversation's whole history up to the store's
-  # bound, never a fragment.
+  # is not running (`Memory.HistoryWriter`). Every chat row of the
+  # conversation, and its newest checkpoint row when `load_checkpoint/3`
+  # takes it; nothing when storage is off or nothing usable is stored. What
+  # it returns is the conversation's whole history, which the store caches
+  # up to its own bound.
   @spec read_stored_history(%{
           required(:repo) => GenServer.server() | nil,
           required(:selector) => map(),
-          required(:limit) => pos_integer(),
           optional(atom()) => term()
         }) ::
           {:ok, %{messages: [message()], checkpoint: checkpoint() | nil}} | {:error, term()}
-  def read_stored_history(%{
-        repo: repo,
-        selector: %{kind: "chat_message"} = selector,
-        limit: limit
-      })
-      when is_integer(limit) and limit > 0 do
-    if repo, do: read_stored_history_from(repo, selector, limit), else: {:ok, @nothing_stored}
+  def read_stored_history(%{repo: repo, selector: %{kind: "chat_message"} = selector}) do
+    if repo, do: read_stored_history_from(repo, selector), else: {:ok, @nothing_stored}
   end
 
-  defp read_stored_history_from(repo, selector, limit) do
-    case load_messages_from_repo(repo, selector, limit) do
-      {:ok, %{messages: []}} -> {:ok, @nothing_stored}
-      {:ok, read} -> with_checkpoint(read, load_checkpoint(repo, selector, read))
+  defp read_stored_history_from(repo, selector) do
+    case load_messages_from_repo(repo, selector) do
+      {:ok, []} -> {:ok, @nothing_stored}
+      {:ok, messages} -> with_checkpoint(messages, load_checkpoint(repo, selector, messages))
       {:error, :disabled} -> {:ok, @nothing_stored}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp with_checkpoint(read, {:ok, checkpoint}),
-    do: {:ok, %{messages: read.messages, checkpoint: checkpoint}}
+  defp with_checkpoint(messages, {:ok, checkpoint}),
+    do: {:ok, %{messages: messages, checkpoint: checkpoint}}
 
-  defp with_checkpoint(_read, {:error, reason}), do: {:error, reason}
+  defp with_checkpoint(_messages, {:error, reason}), do: {:error, reason}
 
   # Whether the conversation's newest stored checkpoint row is its latest,
   # the prior its next compaction summarizes on, is told by the history the
-  # load read. One that begins with a checkpoint summary is that row's: the
-  # compaction that wrote the row put the summary ahead of the turns it kept,
-  # and `summaries_first/1` keeps it there. One that holds no summary and was
-  # read whole is not a compacted history, so a row stored beside it is one
-  # whose compaction never committed its replace: no prior, and no row is
-  # read. One that holds no summary and was cut at the read's bound may have
-  # its summary among the older rows the read left, so the row is its prior.
-  defp load_checkpoint(repo, selector, read) do
-    if stored_checkpoint_is_latest?(read) do
+  # load read, which is the whole conversation. One that begins with a
+  # checkpoint summary is that row's: the compaction that wrote the row put
+  # the summary ahead of the turns it kept, and `summaries_first/1` keeps it
+  # there. One that holds no summary is not a compacted history, so a row
+  # stored beside it is one whose compaction never committed its replace: no
+  # prior, and no row is read.
+  defp load_checkpoint(repo, selector, [oldest | _newer]) do
+    if Compactor.checkpoint_summary_message?(oldest) do
       read_checkpoint(repo, selector)
     else
       {:ok, nil}
     end
   end
-
-  defp stored_checkpoint_is_latest?(%{messages: [oldest | _newer], cut_at_bound?: cut_at_bound?}),
-    do: cut_at_bound? or Compactor.checkpoint_summary_message?(oldest)
 
   defp read_checkpoint(repo, selector) do
     case Repo.get_messages(%{selector | kind: "checkpoint_summary"}, limit: 1, server: repo) do
@@ -867,7 +853,7 @@ defmodule FermixCore.Memory.ConversationStore do
   end
 
   # Whether the Repo keeps a store is the step's to ask, in its task: a store
-  # hands every write to its writer while its Repo runs (`enqueue_durable/3`).
+  # with a Repo hands every write to its writer (`enqueue_durable/3`).
   defp enqueue_persist_message(%{repo: nil}, _key, _role, _content, _opts, _timestamp),
     do: false
 
@@ -949,15 +935,13 @@ defmodule FermixCore.Memory.ConversationStore do
   # calls made them, so a later write can neither cancel an earlier replace or
   # clear nor land before it, and the database ends as the calls describe
   # (M106 §5.8). The writer holds them (`Memory.HistoryWriter`), so they
-  # outlive the store; the store never waits on it or on the database.
-  # Returns whether the step was taken: none is while its Repo is not running.
+  # outlive the store; the store never waits on it or on the database. Every
+  # step is handed over, whether the Repo runs at this moment or not: between
+  # a Repo's death and the store's own stop the store still answers, and what
+  # it takes then waits for the Repo with the rest. Returns that it was taken.
   defp enqueue_durable(state, key, ctx) do
-    if repo_running?(state.repo) do
-      :ok = HistoryWriter.enqueue(state.writer, key, ctx)
-      true
-    else
-      false
-    end
+    :ok = HistoryWriter.enqueue(state.writer, key, ctx)
+    true
   end
 
   defp message_attrs(state, key, role, content, opts, timestamp) do
@@ -1011,33 +995,18 @@ defmodule FermixCore.Memory.ConversationStore do
   defp take_limit(list, :infinity), do: list
   defp take_limit(list, n) when is_integer(n), do: Enum.take(list, n)
 
-  # Bound the DB cache-miss read even when in-memory history is unbounded. The
-  # read never takes less than the store's own bound (the backfill floor when
-  # that is `:infinity`): what it returns is cached as the whole window, so a
-  # small `limit` must not shrink it to the caller's slice. A larger `limit`
-  # still reads that many rows, as `max(limit, max_messages)` always did.
-  defp repo_read_limit(limit, max_messages) do
-    bound = if is_integer(max_messages), do: max_messages, else: @repo_backfill_limit
-    if is_integer(limit), do: max(limit, bound), else: bound
-  end
-
-  # The history a read of the newest `limit` chat rows gives, and whether the
-  # read was cut at that bound: the Repo returned as many rows as it was asked
-  # for, so older rows may be stored that it did not read. Counted as the Repo
-  # returned them, before any is dropped.
-  defp load_messages_from_repo(repo, selector, limit) do
-    with {:ok, rows} <- Repo.get_messages(selector, limit: limit, server: repo) do
+  # The history every chat row of the conversation gives.
+  defp load_messages_from_repo(repo, selector) do
+    with {:ok, rows} <- Repo.get_messages(selector, limit: :infinity, server: repo) do
       # Drop any content-less rows persisted before the write guard landed,
       # so an already-poisoned history un-wedges on the next backfill instead
       # of failing every request (see `add_message/4`); and put a summary
       # back ahead of the turns, for the same reason (`summaries_first/1`).
-      messages =
-        rows
-        |> Enum.map(&to_history_message/1)
-        |> Enum.reject(&blank_chat_turn?(&1.content))
-        |> summaries_first()
-
-      {:ok, %{messages: messages, cut_at_bound?: length(rows) >= limit}}
+      {:ok,
+       rows
+       |> Enum.map(&to_history_message/1)
+       |> Enum.reject(&blank_chat_turn?(&1.content))
+       |> summaries_first()}
     end
   end
 
@@ -1128,16 +1097,4 @@ defmodule FermixCore.Memory.ConversationStore do
     |> Kernel.-(start)
     |> System.convert_time_unit(:native, :microsecond)
   end
-
-  # Whether the store's Repo is there at all, read from the process registry
-  # and never asked of the Repo. The store starts after its Repo and ends with
-  # it, so one that is not running is one this engine does not have (a device
-  # starts none) or one that has just died, and the store is about to follow:
-  # either way the store answers from memory alone, hands its writer nothing
-  # and says so (`durable?`). Whether a Repo that runs keeps a store is asked
-  # in the step's task (`Memory.HistoryWriter`), where a Repo that has gone
-  # since is the step's failure.
-  defp repo_running?(nil), do: false
-  defp repo_running?(repo) when is_pid(repo), do: Process.alive?(repo)
-  defp repo_running?(repo) when is_atom(repo), do: Process.whereis(repo) != nil
 end

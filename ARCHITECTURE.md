@@ -27,8 +27,8 @@ A chat turn:
 3. The queue checks a turn-state snapshot out of `FermixCore.Agents.MainAgent`
    (the cached runtime context: bootstrap prompt, prompt memory, capability
    profiles, provider routes) and runs `FermixCore.Agents.TurnRunner` in a task.
-4. `TurnRunner` loads recent history, compacts it when needed, persists the user
-   message, and calls `FermixCore.AgentLoop`.
+4. `TurnRunner` loads the conversation's history, compacts it when needed,
+   persists the user message, and calls `FermixCore.AgentLoop`.
 5. `AgentLoop` calls the provider route chain, executes tool calls through the
    run's capability snapshot, and loops until a final response or a bounded stop.
 6. The queue delivers the reply through the channel's reply function;
@@ -388,7 +388,9 @@ Memory has two layers:
 
 - hot-path GenServers and ETS: `ConversationStore` for conversation history and
   `Store` for scoped facts, writing through to the database (the conversation
-  store through `Memory.HistoryWriter`, which holds its writes in order)
+  store through `Memory.HistoryWriter`, which holds its writes in order, and
+  reads a conversation it does not hold whole; whether a store has a database
+  at all is decided as the tree is built, none on a device or with memory off)
 - durable SQLite: `Memory.Repo`, an Exqlite GenServer in WAL mode over
   `FERMIX_HOME/memory.db`
 
@@ -411,7 +413,8 @@ messages that applies add, replace, and archive operations through
 `memory_store` and `memory_forget` tools: a save under a category, a correction
 by row id, or a forget, applied at once and reported with what actually
 happened. `Admission` holds the category and scope policy both writers share,
-`Compactor` summarizes long conversations, and `Search` runs FTS5 lookups.
+`Compactor` summarizes long conversations (one summary call a pass, in passes
+when a backlog is more than one call takes), and `Search` runs FTS5 lookups.
 
 Architecture Invariant: SQLite is canonical for durable memory. Prompt memory
 files are derived prompt artifacts, not the source of truth.

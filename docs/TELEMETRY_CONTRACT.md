@@ -352,6 +352,28 @@ and the event's own keys (`level`, `trigger`, `results`, `bytes_before`,
 an ordinary provider call carrying `agent: "tool_result_digest"` and needs nothing
 here.
 
+## Conversation compaction
+
+A turn's compaction of its conversation (before the main call and after the
+reply, `TurnRunner`) and `/compact` (`Commands.Compact`) each run in passes
+(`Memory.Compactor`): one summary call a pass, repeated while a committed pass
+says more remains, up to `Compactor.max_passes/0`. Each committed pass emits
+one point event, `[:fermix, :compaction, :auto]` for a turn's and
+`[:fermix, :compaction, :forced]` for `/compact`'s (measurements
+`%{before_tokens, after_tokens, duration_us}`: that pass's history by the byte
+estimate before and after it, and its summary call's time with retries and
+failover; metadata `conversation_key`, `pass` (1 for a request's first),
+`max_passes`, `more?` (whether it left older turns for a next pass, with
+what it kept still over the budget), and for `:auto`
+the summarizing route's `provider` and `model`). A turn's compaction that
+does not run, or a pass of it that commits nothing, emits
+`[:fermix, :compaction, :auto_skipped]` (measurements `%{count: 1}`; metadata
+`conversation_key` and `reason`: below the threshold, in backoff, no earlier
+measure, nothing to compact, a stale read, a snapshot that could not be read,
+or the summary call's failure), and that ends the request: passes committed
+before it stay. These events carry no `session_id` and reach neither the
+JSONL trace nor `fermix_opik`.
+
 ## Plugin distribution ops
 
 Plugin `install`/`uninstall`/`gc` emit `[:fermix, :plugin, :dist]`

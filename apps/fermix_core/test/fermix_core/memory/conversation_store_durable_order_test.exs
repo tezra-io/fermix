@@ -439,6 +439,39 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
     end
   end
 
+  # `:rest_for_one` stops the children after a Repo that died before it
+  # starts the Repo again, the store last among them, so the store still
+  # answers for a moment with its Repo gone. A store with a Repo hands every
+  # write to its writer, whether the Repo runs at that moment or not: what
+  # it takes then waits for the Repo with the rest, and is saved.
+  describe "a store whose Repo died and which the tree has not stopped yet" do
+    test "takes a message whose write waits for the Repo and lands once it is back", ctx do
+      %{store: store} = start_tree(ctx)
+      assert_receive {:after_the_store, :started, after_the_store}, @durable_write_wait_ms
+      assert length(ConversationStore.get_history(@key, server: store)) == 3
+
+      capture_log(fn ->
+        send(after_the_store, :hold_stop)
+        Process.exit(Process.whereis(ctx.repo), :kill)
+        assert_receive {:after_the_store, :stopping, ^after_the_store}, @durable_write_wait_ms
+
+        # The child after the store is stopping, so the store has not been
+        # stopped yet, and its Repo is not running.
+        assert Process.whereis(ctx.repo) == nil
+        :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
+
+        send(after_the_store, :stop_now)
+        assert_receive {:after_the_store, :started, _restarted}, @durable_write_wait_ms
+        ConversationDrain.await(store, @key)
+      end)
+
+      assert contents(ConversationStore.get_history(@key, server: store)) ==
+               stored_contents(@stored) ++ [@check_in]
+
+      assert durable_contents(ctx) == stored_contents(@stored) ++ [@check_in]
+    end
+  end
+
   describe "what a replace and a clear leave of the stored rows" do
     test "a compaction's checkpoint row outlives the replace, and a clear removes it", ctx do
       store = start_store(ctx, ctx.repo)

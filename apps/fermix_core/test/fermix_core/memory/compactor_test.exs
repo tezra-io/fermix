@@ -22,6 +22,16 @@ defmodule FermixCore.Memory.CompactorTest do
     auth_mode: :api_key,
     base_url: "mock://"
   }
+  # A compaction's budget under the size of `backlog(1_005)`'s turns.
+  @backlog_budget 24_000
+  # A budget at which one summary call takes two of `notes/1`'s turns, each
+  # too large for the half of it a compaction keeps.
+  @pass_budget 2_000
+  # See `latch_history/0`.
+  @latch_budget 1_800
+  # A budget at which one summary call takes both older turns of
+  # `long_turns/0`, the longer of which the compaction cannot keep.
+  @long_turns_budget 4_000
 
   defmodule RecordingAdapter do
     @behaviour FermixCore.Providers.Adapter
@@ -35,7 +45,7 @@ defmodule FermixCore.Memory.CompactorTest do
 
       {:ok,
        %{
-         content: "direct adapter summary",
+         content: Keyword.get(opts, :summary, "direct adapter summary"),
          tool_calls: [],
          provider_state: %{},
          usage: %{prompt_tokens: 1, completion_tokens: 1, total_tokens: 2},
@@ -158,15 +168,15 @@ defmodule FermixCore.Memory.CompactorTest do
 
     messages = [
       %{role: "system", content: "base prompt must stay verbatim"},
-      %{role: "user", content: String.duplicate("old user ", 80)},
-      %{role: "assistant", content: String.duplicate("old assistant ", 80)},
+      %{role: "user", content: long_turn("user")},
+      %{role: "assistant", content: long_turn("assistant")},
       %{role: "user", content: "latest question"}
     ]
 
     assert {:ok, result} =
              Compactor.compact(messages,
                enabled: true,
-               token_budget: 80,
+               token_budget: @long_turns_budget,
                route: route(),
                context: context()
              )
@@ -190,7 +200,7 @@ defmodule FermixCore.Memory.CompactorTest do
     assert revision.provenance == %{
              "trigger" => "compaction",
              "messages_summarized" => 2,
-             "token_budget" => 80,
+             "token_budget" => @long_turns_budget,
              "description" => "Compacted 2 messages into checkpoint summary"
            }
   end
@@ -208,12 +218,12 @@ defmodule FermixCore.Memory.CompactorTest do
     history = [
       %{
         role: "user",
-        content: String.duplicate("old user ", 80),
+        content: long_turn("user"),
         timestamp: ~U[2026-03-02 09:14:05.000000Z]
       },
       %{
         role: "assistant",
-        content: String.duplicate("old assistant ", 80),
+        content: long_turn("assistant"),
         timestamp: ~U[2026-03-02 09:15:41.000000Z]
       },
       %{role: "user", content: "latest question", timestamp: ~U[2026-03-04 18:02:17.000000Z]}
@@ -222,7 +232,7 @@ defmodule FermixCore.Memory.CompactorTest do
     assert {:ok, %{compacted?: true, messages: [checkpoint, latest]}} =
              Compactor.compact(history,
                enabled: true,
-               token_budget: 80,
+               token_budget: @long_turns_budget,
                route: route(),
                context: context(chat_id: "chat-reload")
              )
@@ -357,7 +367,7 @@ defmodule FermixCore.Memory.CompactorTest do
     assert {:ok, %{compacted?: true, messages: [summary | kept]}} =
              Compactor.compact(history,
                enabled: true,
-               token_budget: 400,
+               token_budget: @latch_budget,
                adapter: RecordingAdapter,
                route: {@recorded_route_key, [model: "mock-model", test_pid: self()]},
                persist_checkpoints: false
@@ -365,6 +375,99 @@ defmodule FermixCore.Memory.CompactorTest do
 
     assert kept == Enum.take(history, -2)
     assert summary.timestamp == Enum.at(history, 1).timestamp
+  end
+
+  # One summary call's prompt, its instructions, the prior and the messages
+  # it summarizes, is held to one and a half times the compaction's budget.
+  # A history whose older part fits compacts in that one call, as it always
+  # has: every older turn in the prompt, the newest kept after the summary.
+  test "a history whose older part one summary call can take compacts in that one call" do
+    [first, second, latest] = history = notes(2)
+
+    assert {:ok, result} = compact_notes(history)
+
+    assert_received {:recording_adapter_chat, [system, %{role: "user", content: prompt}], [],
+                     _opts}
+
+    assert system.content =~ "You are a context summarization assistant."
+
+    assert prompt ==
+             "Summary token budget: #{div(@pass_budget, 4)}\n\nOlder messages:\n\n" <>
+               rendered(first) <> "\n\n" <> rendered(second)
+
+    assert [summary, ^latest] = result.messages
+    assert summary.role == "system"
+    assert summary.content =~ ~r/\AConversation checkpoint summary:\n.*\n#{@recorded_summary}\z/s
+    assert summary.timestamp == second.timestamp
+    assert result.compacted?
+    assert result.cache == %{summary: @recorded_summary, tainted?: false}
+    assert result.checkpoint.message.content == @recorded_summary
+    assert result.checkpoint.revision.provenance["messages_summarized"] == 2
+    assert result.more? == false
+  end
+
+  # A backlog one call cannot take: the compaction summarizes the oldest part
+  # that fits and keeps everything newer than it, though what it keeps is
+  # still over its budget, and says that more remains, for a next pass.
+  test "a compaction whose older part one call cannot take summarizes the oldest that fit" do
+    [first, second | newer] = history = notes(5)
+
+    assert {:ok, result} = compact_notes(history)
+
+    prompt = recorded_prompt()
+    assert prompt =~ rendered(first)
+    assert prompt =~ rendered(second)
+    refute Enum.any?(newer, &(prompt =~ &1.content))
+
+    assert [summary | ^newer] = result.messages
+    assert summary.timestamp == second.timestamp
+    assert result.checkpoint.revision.provenance["messages_summarized"] == 2
+    assert result.more? == true
+    assert Compactor.estimate_tokens(result.messages) > @pass_budget
+  end
+
+  # More remains only while a next compaction has something to summarize. One
+  # that leaves an older turn its call could not take, with what it keeps
+  # already within its budget, says no more remains: the next compaction of
+  # that history does nothing, and makes no call.
+  test "a compaction whose remainder is within its budget says no more remains" do
+    [_first, second, third, latest] = history = notes(3)
+
+    assert {:ok, result} = compact_notes(history)
+
+    prompt = recorded_prompt()
+    assert prompt =~ rendered(second)
+    refute prompt =~ third.content
+    assert [_summary, ^third, ^latest] = result.messages
+    assert Compactor.estimate_tokens(result.messages) <= @pass_budget
+    assert result.more? == false
+
+    assert {:ok, %{compacted?: false}} = compact_notes(result.messages)
+    refute_received {:recording_adapter_chat, _messages, _capabilities, _opts}
+  end
+
+  # What a compaction does not summarize it keeps: a summary longer than it
+  # was asked for leaves the history over its budget, and no kept turn is
+  # dropped for it, since no summary covers one.
+  test "a compaction keeps every turn it does not summarize, however long its summary" do
+    older = %{role: "user", content: note_content(1), timestamp: ~U[2026-03-02 09:00:00Z]}
+
+    recent =
+      for n <- 2..4 do
+        %{
+          role: "assistant",
+          content: "Pier note #{n}: " <> String.duplicate("calm. ", 196),
+          timestamp: DateTime.add(~U[2026-03-02 09:00:00Z], n * 60, :second)
+        }
+      end
+
+    long_summary = String.trim(String.duplicate("The owner sails from Port Alder. ", 180))
+
+    assert {:ok, %{messages: [summary | kept], more?: false}} =
+             compact_notes([older | recent], summary: long_summary)
+
+    assert summary.content =~ long_summary
+    assert kept == recent
   end
 
   test "after a compaction and a restart, the summary leads the history the store reloads",
@@ -382,7 +485,7 @@ defmodule FermixCore.Memory.CompactorTest do
     assert {:ok, %{compacted?: true, messages: compacted, checkpoint: checkpoint}} =
              Compactor.compact(snapshot.messages,
                enabled: true,
-               token_budget: 400,
+               token_budget: @latch_budget,
                adapter: RecordingAdapter,
                route: {@recorded_route_key, [model: "mock-model", test_pid: self()]},
                context: context()
@@ -433,7 +536,8 @@ defmodule FermixCore.Memory.CompactorTest do
     assert contents(snapshot.messages) == stored ++ stored
     assert snapshot.checkpoint == nil
 
-    assert {:ok, %{compacted?: true}} = compact_snapshot(snapshot, @recorded_key)
+    # One call takes both rounds' older turns at this budget.
+    assert {:ok, %{compacted?: true}} = compact_snapshot(snapshot, @recorded_key, 900)
     refute recorded_prompt() =~ "Prior checkpoint summary:"
     second = recorded_prompt()
     refute second =~ "Prior checkpoint summary:"
@@ -501,10 +605,10 @@ defmodule FermixCore.Memory.CompactorTest do
 
   # A compaction stamps its summary with the last turn it covered, so the
   # summary is the oldest row of what it kept. Once the conversation has more
-  # chat rows than a load reads (here the store's bound), the load is cut
-  # short of the summary: the checkpoint row is still the conversation's
-  # latest, and the next compaction is made on it.
-  test "a conversation grown past the load's bound since its compaction keeps its prior",
+  # chat rows than the store keeps in memory, the summary is out of what it
+  # keeps; the load still read it, so the checkpoint row is still the
+  # conversation's latest, and the next compaction is made on it.
+  test "a conversation grown past the store's message bound since its compaction keeps its prior",
        %{repo: repo} do
     store = start_store(repo, max_messages: :infinity)
     add_history(store, @recorded_key)
@@ -525,6 +629,47 @@ defmodule FermixCore.Memory.CompactorTest do
     assert snapshot.checkpoint == %{summary: @recorded_summary, tainted?: false}
     assert {:ok, %{compacted?: true}} = compact_snapshot(snapshot, @recorded_key)
     assert recorded_prompt() =~ "Prior checkpoint summary:\n#{@recorded_summary}"
+  end
+
+  # STORE-8: after a restart a conversation's load reads every chat row it
+  # holds. A load that read the newest thousand alone handed a compaction a
+  # history without the rows before them, and the replace that committed the
+  # compaction deleted those rows, which no summary covered.
+  test "after a restart, a compaction of over a thousand turns since the last one loses none",
+       %{repo: repo} do
+    store_checkpoint(repo, "The owner sails on Saturday.", ~U[2026-03-01 08:00:00.000000Z])
+    turns = backlog(1_005)
+    prior = summary_message("The owner sails on Saturday.", ~U[2026-03-01 08:00:00.000000Z])
+    seed_all(repo, @recorded_key, [prior | turns])
+    store = start_store(repo, max_messages: :infinity)
+
+    snapshot = ConversationStore.get_history_snapshot(@recorded_key, server: store)
+
+    assert {:ok, %{compacted?: true, messages: compacted, checkpoint: checkpoint}} =
+             Compactor.compact(snapshot.messages,
+               enabled: true,
+               token_budget: @backlog_budget,
+               adapter: RecordingAdapter,
+               route: {@recorded_route_key, [model: "mock-model", test_pid: self()]},
+               prior: snapshot.checkpoint,
+               context: context()
+             )
+
+    prompt = recorded_prompt()
+
+    assert :ok =
+             ConversationStore.replace_history(@recorded_key, compacted,
+               server: store,
+               expected_version: snapshot.version,
+               checkpoint: checkpoint
+             )
+
+    ConversationDrain.await(store, @recorded_key)
+    stored = contents(all_chat_rows(repo, @recorded_key))
+
+    assert prompt =~ "Prior checkpoint summary:\nThe owner sails on Saturday."
+    assert prompt =~ hd(turns).content
+    assert Enum.reject(turns, &(prompt =~ &1.content or &1.content in stored)) == []
   end
 
   # A history a load read whole, with no summary in it, is not a compacted
@@ -1059,10 +1204,10 @@ defmodule FermixCore.Memory.CompactorTest do
 
   # A compaction of what a snapshot holds, on the prior it hands over: what
   # TurnRunner and `/compact` compact.
-  defp compact_snapshot(snapshot, {_channel, chat_id, _thread_scope}) do
+  defp compact_snapshot(snapshot, {_channel, chat_id, _thread_scope}, budget \\ 60) do
     Compactor.compact(snapshot.messages,
       enabled: true,
-      token_budget: 60,
+      token_budget: budget,
       adapter: RecordingAdapter,
       route: {@recorded_route_key, [model: "mock-model", test_pid: self()]},
       prior: snapshot.checkpoint,
@@ -1076,9 +1221,9 @@ defmodule FermixCore.Memory.CompactorTest do
     prompt
   end
 
-  # A short turn, a long one, then short ones: with a budget of 400 the last
-  # two fit the half the compaction keeps, the long one does not, and the
-  # first short one would fit after it.
+  # A short turn, a long one, then short ones: with `@latch_budget` the last
+  # two fit the half the compaction keeps, the long one does not, the first
+  # short one would fit after it, and one summary call takes both older ones.
   defp latch_history do
     [
       %{
@@ -1088,7 +1233,7 @@ defmodule FermixCore.Memory.CompactorTest do
       },
       %{
         role: "assistant",
-        content: String.duplicate("The pier reopens on the first of March. ", 60),
+        content: String.duplicate("The pier reopens on the first of March. ", 200),
         timestamp: ~U[2026-03-02 09:00:30.000000Z]
       },
       %{role: "user", content: "And the ferry?", timestamp: ~U[2026-03-02 09:01:00.000000Z]},
@@ -1098,6 +1243,78 @@ defmodule FermixCore.Memory.CompactorTest do
         timestamp: ~U[2026-03-02 09:01:20.000000Z]
       }
     ]
+  end
+
+  # An older turn of some thousands of tokens.
+  defp long_turn(role), do: String.duplicate("old #{role} ", 800)
+
+  # `count` older turns of about 1,200 tokens each, a minute apart, then a
+  # short newest one.
+  defp notes(count) do
+    older =
+      for n <- 1..count do
+        %{
+          role: if(rem(n, 2) == 1, do: "user", else: "assistant"),
+          content: note_content(n),
+          timestamp: DateTime.add(~U[2026-03-02 09:00:00Z], n * 60, :second)
+        }
+      end
+
+    older ++ [%{role: "user", content: "And the ferry?", timestamp: ~U[2026-03-02 12:00:00Z]}]
+  end
+
+  defp note_content(n),
+    do: "Harbour note #{n}: " <> String.duplicate("the tide turns at the pier. ", 171)
+
+  defp compact_notes(history, adapter_opts \\ []) do
+    Compactor.compact(history,
+      enabled: true,
+      token_budget: @pass_budget,
+      adapter: RecordingAdapter,
+      route: {@recorded_route_key, [model: "mock-model", test_pid: self()] ++ adapter_opts},
+      context: context()
+    )
+  end
+
+  # A message as a summary prompt shows it.
+  defp rendered(message) do
+    "[#{Calendar.strftime(message.timestamp, "%Y-%m-%d %H:%M")} #{message.role}] " <>
+      message.content
+  end
+
+  # `count` turns, each with a content no other holds, a second apart, after
+  # the summary of the compaction before them.
+  defp backlog(count) do
+    for n <- 1..count do
+      %{
+        role: if(rem(n, 2) == 1, do: "user", else: "assistant"),
+        content:
+          "Ferry log entry #{String.pad_leading(Integer.to_string(n), 4, "0")}: " <>
+            String.duplicate("calm sea, on time. ", 4),
+        timestamp: DateTime.add(~U[2026-03-02 09:00:00.000000Z], n, :second)
+      }
+    end
+  end
+
+  # A conversation's chat rows, stored in one transaction.
+  defp seed_all(repo, key, messages) do
+    rows =
+      Enum.map(messages, fn message ->
+        Map.merge(chat_selector(key), %{
+          owner_id: "default",
+          sender: message.role,
+          role: message.role,
+          content: message.content,
+          created_at: message.timestamp
+        })
+      end)
+
+    :ok = Repo.replace_messages(chat_selector(key), rows, nil, server: repo)
+  end
+
+  defp all_chat_rows(repo, key) do
+    {:ok, rows} = Repo.get_messages(chat_selector(key), server: repo, limit: 5_000)
+    rows
   end
 
   # A conversation over the recorded compaction's budget, added the way turns
