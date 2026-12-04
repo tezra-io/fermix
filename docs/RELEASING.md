@@ -87,6 +87,17 @@ A CLI verb that inspects PATH, the process environment, or the account's files a
 needs a step in `scripts/release/verify_standalone.sh` that runs it from the staged
 artifact, so the packaged world is exercised by the rail and not only by hand.
 
+**Owed with the next release: the refused second engine.** A second `fermix run` on a
+home whose engine is running is refused before it touches the home (the lock is the
+first step of a daemon's boot). Tests and `tla/specs/engine_boot` hold that on source;
+nothing holds it on the packaged binary. The next release adds a stage to
+`scripts/release/verify_standalone.sh`, beside the stand-in lock it already holds for
+`fermix status`: run `fermix run` against that locked home and require a non-zero exit
+with the home left exactly as it was. A new check counts only once it has been seen to
+fail, and this one can fail only on a built binary from before the lock moved, so run
+the stage once against an earlier published binary before relying on it, and remove
+this paragraph in the change that adds it.
+
 ## Linux packages
 
 The same tag that builds the four standalone binaries builds four Linux packages:
