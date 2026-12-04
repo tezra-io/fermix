@@ -845,3 +845,12 @@ of runs are unchanged. No step, variable or check changed; the comment on
 the run's DOWN names the recovered run. The spec's `scheduler.ex` citations
 were not moved: they already name an earlier layout of the file
 (`@max_active_runs` is cited at `:79`; it was at `:91` before this change).
+
+## Re-read for a heal message a clean run overtook (HEAL-2, 2026-12-02)
+
+The fix of `job_heal`'s HEAL-2 staled `init` in the `scheduler.ex` pin: one
+comment inside it, on the `heal_card_opts` test seam, now also names the
+Scheduler's heal runs, which `start_claimed_heal/2` (not pinned here) hands
+the seam to. `init/1`'s code is unchanged, as are every other pinned
+function, admission, the cue share, the monitors of cue runs and every
+delivery. No step, variable, check or citation changed.

@@ -259,7 +259,7 @@ checks listed under it):
   off, it reads queued/running rows only. Checks 14, 15, 35.
 - `RefusalBacksOff`: a due claim refused as `:already_running` returns
   `{:busy, state}`, so the re-arm floors at the 5 s backoff
-  (`scheduler.ex:855-858`, `:1609-1622`). Switched off, the refusal counts as a
+  (`scheduler.ex:855-858`, `:1610-1623`). Switched off, the refusal counts as a
   clean drain and a past-due job re-arms at 0 ms. Check 19.
 - `OwnerWritesColumns`: pause, resume and `update_job` write only the columns
   they own, in place (`registry.ex:344-387`;
@@ -2580,6 +2580,76 @@ spec's `scheduler.ex`, `registry.ex` and `heal_run.ex` ones, the
 moved to where the cited code now is. As the earlier citation notes say,
 the dated re-reads and the findings cite the code as it was then, and were
 left as they were.
+
+## Re-read for a heal message a clean run overtook (HEAL-2, 2026-12-02)
+
+The fix of `job_heal`'s HEAL-2 staled the `scheduler.ex` and `heal_run.ex`
+pins, both whole. Each change was read for what this spec models:
+- **The heal run reads its heal before each send, and sends one line after
+  a message a clean run overtook.** In `heal_run.ex`, `deliver/3` now sends
+  through `send_each/4`, which reads the heal (`held/1`, `{:get, id}` on
+  `job_heals`) before each send and ends the attempt unsent when the heal is
+  no longer the run's; a concluding write that finds the lease lost reads the
+  heal again and, when a clean run closed it healed, sends one line through
+  the same `send_once/3`, tells the app a card that went out ended
+  (`HealCard.announce_ended/3`, a read of `job_heals`), and writes the line
+  to the conversation's history. Every write is on `job_heals` or the
+  conversation store. The line's words also read the job's row and its runs
+  (`{:message_facts, id}`, and the job's name for the send's origin), reads
+  only: no job row and no run row is written, and nothing calls the
+  Scheduler. A heal run's move on the job (`move/4`,
+  `Registry.heal_write/5`, `HealRead` and `HealWrite`) and its rerun's path
+  (`rerun_once/1` to `ask_rerun/1`, after a concluding write that landed)
+  are unchanged.
+- **The Scheduler passes its card listener seam to a heal run.**
+  `start_claimed_heal/2` adds `heal_card_opts` to the heal run's options,
+  and a comment in `init/1` says so: a test seam, as the runner's.
+
+No step, variable or check changed. Citations: the spec's `scheduler.ex`
+ones past `start_claimed_heal/2` and its two `heal_run.ex` ones, and the
+`scheduler.ex` one in this README's top sections, were moved to where the
+cited code now is. The dated re-reads and the findings cite the code as it
+was then, and were left as they were.
+
+## Re-read for a heal's history row and its line for every kind (HEAL-2, 2026-12-03)
+
+Two more changes to the HEAL-2 fix staled the `heal_run.ex` pin, whole. A
+heal run whose concluding write finds the lease lost, and whose read of the
+heal then finds it closed, whatever its outcome, now writes the message's
+row to the conversation's history before anything else (`record_history/3`,
+the conversation store only), and the line that follows a heal a clean run
+closed healed now has words for a provider's, a plugin's and a job's heal
+about a tool that never worked (`HealMessage.recovered/4`). No job row, no
+run row and no Scheduler call changes; the heal run's move on the job and
+its rerun's path are as they were. No step, variable or check changed. The
+spec's two `heal_run.ex` citations were moved to where the cited code now
+is.
+
+## Re-read for a send a heal run could not conclude (HEAL-2, 2026-12-04)
+
+Three more changes to the HEAL-2 fix staled the `heal_run.ex` pin, whole,
+and each was read for what this spec models:
+- **In the app, a row whose card was stopped.** Once the row went out,
+  whatever stops the card goes through `card_stopped/4`: the read before the
+  card finding the lease lost, as before; or the attempt counted through the
+  same `attempt/3` a failed send takes, and a count that finds the lease
+  lost then taking the path a refused mark takes (`overtaken/4`).
+- **A mark the store refused.** After any refused mark but a removed job's,
+  the heal is read (`overtaken/4`, `{:get, id}` on `job_heals`), where before
+  only a lost lease led to that read; one found closed keeps its message in
+  the conversation's history and, closed healed, is followed by its line.
+- **Words.** The line names a plugin and a tool as the failure messages do
+  (`HealMessage.recovered/4`), and the log lines after a mark that did not
+  land say what the read found.
+
+Every write is on `job_heals` or the conversation store, and the reads are
+of `job_heals` and, for the line's words, the job's row and its runs: no job
+row and no run row is written, and nothing calls the Scheduler. A heal run's
+move on the job (`move/4`, `Registry.heal_write/5`) and its rerun's path
+(`rerun_once/1` to `ask_rerun/1`, after a concluding write that landed or a
+dead letter) are as they were. No step, variable or check changed. The
+spec's two `heal_run.ex` citations were moved to where the cited code now
+is.
 
 ## Assumptions
 

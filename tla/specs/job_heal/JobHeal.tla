@@ -3,7 +3,9 @@
 (* One scheduled job's heal (M106 Auto Heal), from the failed run that     *)
 (* opens it to its close: the Scheduler's one heal slot and its claim      *)
 (* under a lease, the heal run that records the decision and the message, *)
-(* the send, the mark of delivery that concludes the heal, an attempt that *)
+(* the read of the heal before the send, the send, the mark of delivery    *)
+(* that concludes the heal, the one line that follows a message a clean    *)
+(* run of the job overtook, an attempt that                                *)
 (* did not deliver (a failed send, or an end before it) counted to the cap *)
 (* that dead-letters it, a rerun asked for through "run now" and what came *)
 (* of it, the Scheduler's recovery of a concluded rerun whose outcome was  *)
@@ -57,8 +59,25 @@
 (*    the code, never fewer;                                               *)
 (*  - the delivery backoff (next_delivery_at): a released heal may be      *)
 (*    claimed at any later step, as time may pass at any rate;             *)
-(*  - the history row (record_history/3, after the delivered mark, its     *)
-(*    exit caught), traces, the app's card announcements: no heal write;   *)
+(*  - the history rows (record_history/3 after the delivered mark, or      *)
+(*    after a confirmed send the run could not conclude on a heal found    *)
+(*    closed, whatever its outcome; keep_history/3 for the line after its  *)
+(*    confirmed send; each exit caught), traces, the app's card            *)
+(*    announcements (card_ended/3 beside the line included): no heal       *)
+(*    write;                                                               *)
+(*  - the app's row and card as two sends, each after its own read: one    *)
+(*    read and one send here. Once the row went out, whatever stops the    *)
+(*    card takes the run where a concluding write that finds the lease     *)
+(*    lost does (overtaken/4, from card_stopped/4): the read before the    *)
+(*    card finding it lost, which the fold keeps, or the count of an       *)
+(*    attempt finding it lost after that read could not be answered or     *)
+(*    the card's send failed, which the fold cannot show and tests hold;   *)
+(*  - a mark the store itself refused, the lease not lost: the run reads   *)
+(*    the heal as after a lost lease (overtaken/4), keeps the row and      *)
+(*    sends the line for one found closed, and leaves one still open to    *)
+(*    its lease running out and a later claim; held by tests;              *)
+(*  - a store error on the reads after a send the run could not conclude   *)
+(*    (overtaken/4, recovered_line/3): logged, and no line follows;        *)
 (*  - the quiet days and a second heal: a failure after this heal closed   *)
 (*    opens another heal or is quiet, outside the scene;                   *)
 (*  - removal of the job (ON DELETE CASCADE takes the heal row), and the   *)
@@ -84,6 +103,9 @@
 (* One step = one Repo call (a statement or a BEGIN IMMEDIATE), one send   *)
 (* at the channel, one Scheduler callback's work on its own state, the     *)
 (* start of a heal run, a death, or the clock passing a deadline. Folded:  *)
+(* the heal run's two reads after a lost lease ({:get, id} and the         *)
+(* message's facts, overtaken/4 and recovered_line/3) are one step         *)
+(* (ReadAfterLost), since a closed heal's row never changes again;         *)
 (* a heal run's guarded writes before its send are one step (Prepare),     *)
 (* since a refused one ends the run wherever it falls; the answer's reads  *)
 (* before its write are one step, since the write checks again; a heal    *)
@@ -96,9 +118,9 @@
 (* run: every claim is the Scheduler's, busy in this callback.            *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_run.ex @ 6885fc92a6bd
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_run.ex @ 4c22f570b686
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/job_heals_sql.ex#@answerable,@schema_sql,settle,settle_ok,close_proven,close_ids,close_rows,take_failure,not_closed,verdict,join,open_or_quiet,open,subject,open_for,query_open_for,proves?,handle,claim,take_lease,bind_card,write_card,held_write,held_release,conclude,next,rerun_outcome,decided_assignments,card_message,write_if_held,expire_waiting,expire_rows,claimant,claim_written,moved_on,answer_applied,answer_superseded,answered,supersede_proposals,close_superseded,unasked_reruns,@unasked_limit,get @ 9f41261fa90b
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex#@max_heal_runs,@heal_lease_s,start_link,run_now,init,handle_call,handle_info,start_heal_run,adopt_heal_runs,adopt_heal_run,claim_heal_run,start_claimed_heal,expire_waiting_heals,claim_opts,expire_job,disable_job,recover_rerun_asks,recover_rerun_ask,run_since_stamp,ask_rerun,settle_recovered_rerun,manual_run,manual_run_job,claim_manual_run,adopted_heal,heal_run_ids,count_heal_run_end,ask_unless_late,leave_rerun,too_late?,at_capacity?,active_run_count @ f4a2956718f4
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex#@max_heal_runs,@heal_lease_s,start_link,run_now,init,handle_call,handle_info,start_heal_run,adopt_heal_runs,adopt_heal_run,claim_heal_run,start_claimed_heal,expire_waiting_heals,claim_opts,expire_job,disable_job,recover_rerun_asks,recover_rerun_ask,run_since_stamp,ask_rerun,settle_recovered_rerun,manual_run,manual_run_job,claim_manual_run,adopted_heal,heal_run_ids,count_heal_run_end,ask_unless_late,leave_rerun,too_late?,at_capacity?,active_run_count @ e8da562b38ee
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_answer.ex#apply_change,leave,waiting,answerable,write @ bf4282c66847
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_card.ex#answer_card,answer @ 605da680b958
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/registry.ex#heal_write,check_run_now,run_now_refused? @ d1f2706df3c8
@@ -148,7 +170,7 @@ CONSTANTS
                       \* by id alone. Both conjuncts at once: see the README
     StopsOnLostLease, \* a write refused :lease_lost ends the run before its
                       \* send (prepare/1's and prepare_send/2's `with`);
-                      \* FALSE: the run goes on to send
+                      \* FALSE: the run goes on, to its read before the send
     Adopts,           \* start_heal_run/2 adopts the live heal runs under the
                       \* RunnerSupervisor before it looks at its slot
                       \* (adopt_heal_runs/1)
@@ -192,9 +214,18 @@ CONSTANTS
                       \* its DOWN as the attempt it was making, under the
                       \* lease it held (count_heal_run_end/4 ->
                       \* HealRun.count_ended_run/3); FALSE: nothing does
-    BoundsRecoveredAsk \* the recovery asks only within the run freshness
+    BoundsRecoveredAsk,\* the recovery asks only within the run freshness
                       \* window from the stamp, and past it records
                       \* unanswered (too_late?/3); FALSE: it asks whenever
+    ReadsBeforeSend,  \* the heal run reads its heal just before each send
+                      \* and sends nothing when the heal is not its own
+                      \* (held/1 in send_each/4); FALSE: the send follows
+                      \* whatever the read found, as before HEAL-2's fix
+    FollowsUp         \* a concluding write that finds the lease lost after
+                      \* a confirmed send reads the heal, and one a clean
+                      \* run closed healed gets one line (overtaken/4,
+                      \* follow_up/4); FALSE: the run ends there, as before
+                      \* HEAL-2's fix
 
 ASSUME Decisions \subseteq {"rerun", "propose"} /\ Decisions # {}
 ASSUME MaxAttempts >= 1 /\ Crashes >= 1
@@ -207,11 +238,14 @@ RerunAnswers == {"started", "running", "refused", "unanswered"}
 DecisionValues == {"undecided", "rerun", "propose"}
 \* A heal run's place. "claimed": the Scheduler holds the claim's reply and
 \* has not started the process; "ended": the process is gone and its DOWN
-\* waits in the Scheduler's mailbox; "none": no process, no DOWN.
-Pcs == {"none", "claimed", "prep", "bind", "send", "concl", "failed_retry",
-        "failed_final", "ask", "record", "ended"}
-Alive == {"prep", "bind", "send", "concl", "failed_retry", "failed_final",
-          "ask", "record"}
+\* waits in the Scheduler's mailbox; "none": no process, no DOWN. "read":
+\* its read of the heal before the send; "lost": its concluding write found
+\* the lease lost, and it reads the heal; "follow": the line that follows a
+\* message a clean run overtook is its next send.
+Pcs == {"none", "claimed", "prep", "bind", "read", "send", "concl", "lost", "follow",
+        "failed_retry", "failed_final", "ask", "record", "ended"}
+Alive == {"prep", "bind", "read", "send", "concl", "lost", "follow", "failed_retry",
+          "failed_final", "ask", "record"}
 SendOutcomes == IF SendsCanFail THEN {"ok", "refused", "lost", "final"} ELSE {"ok"}
 
 VARIABLES
@@ -239,8 +273,8 @@ VARIABLES
     failedRuns, okRuns, edits, deaths, crashes, timeouts, jobMoves,
     \* history, for the rules and the witnesses
     sentClosed,           \* a message landed while its heal was closed
-    staleSent,            \* a heal run sent after one of its writes found
-                          \* its lease lost
+    staleSent,            \* a heal run sent after one of its writes, or its
+                          \* read before the send, found its lease lost
     uncheckedSentClosed,  \* ... closed, by a run that made no guarded step
                           \* after its claim (a retried text)
     appliedOffVersion,    \* an apply wrote its change onto a job whose
@@ -248,15 +282,23 @@ VARIABLES
     adopted,              \* a pass adopted a heal run it had not started
     reclaimed,            \* a claim took a diagnosing heal (its lease out)
     recovered,            \* the Scheduler's recovery asked for a rerun
-    lateRun               \* a recovered ask past the window started a run
+    lateRun,              \* a recovered ask past the window started a run
+    overtaken,            \* a confirmed send landed while a clean run had
+                          \* closed its heal healed
+    corrections,          \* the lines that follow an overtaken message,
+                          \* sent or tried (saturating at 2)
+    corrected,            \* such a line landed
+    uncorrected           \* such a line's one send failed, or the run that
+                          \* would send it died first
 
 rowVars == <<heal, jobDef, runSince>>
 schedVars == <<sSlot, rec, recAnswer, recLate>>
 ansVars == <<aPc, aKind, aDef>>
 seenVars == <<got, asks, rerunRuns, answers>>
 budgetVars == <<failedRuns, okRuns, edits, deaths, crashes, timeouts, jobMoves>>
+lineVars == <<overtaken, corrections, corrected, uncorrected>>
 histVars == <<sentClosed, staleSent, uncheckedSentClosed, appliedOffVersion, adopted, reclaimed,
-              recovered, lateRun>>
+              recovered, lateRun, lineVars>>
 vars == <<rowVars, run, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
 HealRec == [state : States, concl : {"first", "verdict"}, decision : DecisionValues,
@@ -286,6 +328,8 @@ TypeOK ==
     /\ uncheckedSentClosed \in BOOLEAN /\ appliedOffVersion \in BOOLEAN
     /\ adopted \in BOOLEAN /\ reclaimed \in BOOLEAN /\ recovered \in BOOLEAN
     /\ lateRun \in BOOLEAN
+    /\ overtaken \in BOOLEAN /\ corrections \in 0..2 /\ corrected \in BOOLEAN
+    /\ uncorrected \in BOOLEAN
 
 Min2(n) == IF n > 2 THEN 2 ELSE n
 
@@ -314,6 +358,7 @@ Init ==
     /\ sentClosed = FALSE /\ staleSent = FALSE /\ uncheckedSentClosed = FALSE
     /\ appliedOffVersion = FALSE /\ adopted = FALSE /\ reclaimed = FALSE
     /\ recovered = FALSE /\ lateRun = FALSE
+    /\ overtaken = FALSE /\ corrections = 0 /\ corrected = FALSE /\ uncorrected = FALSE
 
 -----------------------------------------------------------------------------
 (* Shared definitions                                                      *)
@@ -348,13 +393,14 @@ Pending == \E t \in Tokens : run[t].pc = "claimed"
 SchedIdle == ~Pending /\ rec = "idle"
 \* take_lease/4 (job_heals_sql.ex:1131-1145) writes a fresh random token.
 Fresh == CHOOSE t \in Tokens : run[t].pc = "none" /\ t # heal.token
-\* outgoing/3 (heal_run.ex:475-487): a proposal on its first conclusion goes
+\* outgoing/3 (heal_run.ex:592-604): a proposal on its first conclusion goes
 \* as its card; everything else as text.
 Card(r) == r.concl = "first" /\ r.decision = "propose"
-\* prepare/1 and prepare_send/2 (heal_run.ex:221-237), from
-\* handle_continue/2 (:207-214): a heal whose message is stored (a retry)
-\* settles nothing and goes to its send.
-FirstPc(r) == IF ~r.msg THEN "prep" ELSE IF Card(r) THEN "bind" ELSE "send"
+\* prepare/1 and prepare_send/2 (heal_run.ex:252-268), from
+\* handle_continue/2 (:238-245): a heal whose message is stored (a retry)
+\* settles nothing and goes to its card's bind, or to the read before its
+\* send.
+FirstPc(r) == IF ~r.msg THEN "prep" ELSE IF Card(r) THEN "bind" ELSE "read"
 \* The run's process ends, normally or (`abnormal`) by a raise, an exit or a
 \* kill: the Scheduler that monitors it gets its DOWN; one no Scheduler
 \* monitors (a restart dropped the monitor and no pass adopted it yet) is
@@ -378,7 +424,7 @@ Concluded(kind) ==
                  !.rerunAt = @ \/ (StampWithWatching /\ heal.concl = "first"
                                    /\ heal.decision = "rerun")]
 Closed(h, o) == [h EXCEPT !.state = "closed", !.outcome = o, !.token = 0, !.leaseOut = FALSE]
-\* rerun_once/1's head (heal_run.ex:659), on the run's own copy of the row:
+\* rerun_once/1's head (heal_run.ex:926), on the run's own copy of the row:
 \* its first conclusion, a rerun decided, and no stamp when it was claimed.
 RerunOnce(r) ==
     IF RerunOnceHead
@@ -404,12 +450,12 @@ DeadLetterLands(t, final) ==
     /\ final \/ run[t].attempts + 1 >= MaxAttempts
     /\ Held(t) /\ ~RefusedByCheck(NextState)
 
-\* An attempt that did not deliver (attempt_failed/3, heal_run.ex:906-917,
-\* -> attempt/3 and retry_later/4, :997-1016): counted from the row the
-\* claim read; dead?/4 with terminal?/1 (:1021-1028) at the cap, at a day
+\* An attempt that did not deliver (attempt_failed/3, heal_run.ex:1173-1184,
+\* -> attempt/3 and retry_later/4, :1264-1283): counted from the row the
+\* claim read; dead?/4 with terminal?/1 (:1288-1295) at the cap, at a day
 \* old, or for a send's error no wait clears (`final`; an end before the
 \* send is never terminal), and then a dead letter (dead_letter/4,
-\* :1048-1066: {:dead_letter, ...}, conclude/5 as a delivered send, then
+\* :1315-1333: {:dead_letter, ...}, conclude/5 as a delivered send, then
 \* rerun_once/1); otherwise {:delivery_failed, ...} (held_release/5,
 \* job_heals_sql.ex:521-532): the heal open again, its lease let go.
 AttemptFailed(t, final) ==
@@ -533,11 +579,11 @@ SchedClaim ==
                 ELSE UNCHANGED <<heal, run, reclaimed, timeouts>>
     /\ UNCHANGED <<jobDef, runSince, rec, recAnswer, recLate, ansVars, seenVars, failedRuns,
                    okRuns, edits, deaths, crashes, jobMoves, sentClosed, staleSent,
-                   uncheckedSentClosed, appliedOffVersion, recovered, lateRun>>
+                   uncheckedSentClosed, appliedOffVersion, recovered, lateRun, lineVars>>
 
-\* start_claimed_heal/2 (scheduler.ex:1354-1386), in the callback that
+\* start_claimed_heal/2 (scheduler.ex:1354-1387), in the callback that
 \* claimed: RunnerSupervisor.start_run/2, whose child's init/1
-\* (heal_run.ex:180-204) publishes its heal id and does no work, then
+\* (heal_run.ex:210-235) publishes its heal id and does no work, then
 \* Process.monitor/1. A start that fails leaves the heal claimed, as a run
 \* that dies at once does (HealRunDies).
 StartRun(t) ==
@@ -550,7 +596,7 @@ StartRun(t) ==
 \* heal_runs, scheduler.ex:349-356): the slot is freed, and first, for an
 \* abnormal end, the attempt that run was making is counted
 \* (count_heal_run_end/4, :1322-1329, -> HealRun.count_ended_run/3,
-\* heal_run.ex:934-951): attempt/3's one write, under the lease that run
+\* heal_run.ex:1201-1218): attempt/3's one write, under the lease that run
 \* held, from the heal as the Scheduler tracked it (the claimed row, or for
 \* an adopted run the row read at adoption, adopted_heal/2, scheduler.ex:
 \* 1301-1314), so refused when the run had let go of its lease; a dead letter
@@ -590,7 +636,7 @@ LeaseRunsOut ==
     /\ heal' = [heal EXCEPT !.leaseOut = TRUE]
     /\ UNCHANGED <<jobDef, runSince, run, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
-\* expire_waiting_heals/1 (scheduler.ex:1516-1529) in init/1 and every
+\* expire_waiting_heals/1 (scheduler.ex:1517-1530) in init/1 and every
 \* reconcile tick: {:expire_waiting, now}, one BEGIN IMMEDIATE
 \* (expire_waiting/2, job_heals_sql.ex:1286-1301, expire_rows/3, :1315-1321,
 \* close_rows/6): a heal waiting or watching seven days closes expired.
@@ -599,18 +645,18 @@ Expire ==
     /\ heal' = Closed(heal, "expired")
     /\ UNCHANGED <<jobDef, runSince, run, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
-\* recover_rerun_asks/2 (scheduler.ex:1397-1412), from a heal run's DOWN
+\* recover_rerun_asks/2 (scheduler.ex:1398-1413), from a heal run's DOWN
 \* (:349-356) and every reconcile tick (:320-334), each time just after
 \* start_heal_run/2, which has adopted the live heal runs (the adoption
 \* here); then {:unasked_reruns} (unasked_reruns/1, job_heals_sql.ex:
 \* 1303-1313), and a heal a heal run it tracks holds is left alone (the
-\* reject, scheduler.ex:1405). For the heal it acts on, run_since_stamp/2
-\* (:1460-1471) reads the job's latest run (Repo.list_job_runs/2,
+\* reject, scheduler.ex:1406). For the heal it acts on, run_since_stamp/2
+\* (:1461-1472) reads the job's latest run (Repo.list_job_runs/2,
 \* repo.ex:2879-2881, fetch_job_runs/3, :9549-9565): one created at or
 \* after rerun_at is recorded as the run that started, with no ask
-\* (recover_rerun_ask/3, scheduler.ex:1417-1437); one past the run
+\* (recover_rerun_ask/3, scheduler.ex:1418-1438); one past the run
 \* freshness window from its stamp is recorded unanswered
-\* (ask_unless_late/3, :1445-1457, too_late?/3, :761-764: `late`, a pass
+\* (ask_unless_late/3, :1446-1458, too_late?/3, :761-764: `late`, a pass
 \* after the engine was away); otherwise the ask follows. Folded: the two
 \* reads, between which nothing can create a run.
 RecoverRead ==
@@ -625,15 +671,16 @@ RecoverRead ==
               [] BoundsRecoveredAsk /\ late -> rec' = "record" /\ recAnswer' = "unanswered"
               [] OTHER -> rec' = "ask" /\ UNCHANGED recAnswer
     /\ UNCHANGED <<rowVars, run, ansVars, seenVars, budgetVars, sentClosed, staleSent,
-                   uncheckedSentClosed, appliedOffVersion, reclaimed, recovered, lateRun>>
+                   uncheckedSentClosed, appliedOffVersion, reclaimed, recovered, lateRun,
+                   lineVars>>
 
-\* ask_rerun/3 (scheduler.ex:1477-1493): the cue rule
+\* ask_rerun/3 (scheduler.ex:1478-1494): the cue rule
 \* (Registry.check_run_now/2), then the Scheduler's own manual_run/3, in the
 \* same callback. A check that refuses (Registry.run_now_refused?/1,
 \* registry.ex:124-126) is folded into the answer "refused", as for the heal
 \* run's ask; a check the store could not answer, and a pass with no free
-\* run slot (at_capacity?/1, scheduler.ex:1451), leave the heal for the
-\* next pass (leave_rerun/3, :1495-1502), as a stutter here.
+\* run slot (at_capacity?/1, scheduler.ex:1452), leave the heal for the
+\* next pass (leave_rerun/3, :1496-1503), as a stutter here.
 RecoverAsk ==
     /\ rec = "ask"
     /\ \E o \in RerunAnswers, started \in BOOLEAN :
@@ -643,10 +690,10 @@ RecoverAsk ==
     /\ recovered' = TRUE
     /\ UNCHANGED <<heal, jobDef, run, sSlot, recLate, ansVars, got, answers, budgetVars,
                    sentClosed, staleSent, uncheckedSentClosed, appliedOffVersion, adopted,
-                   reclaimed>>
+                   reclaimed, lineVars>>
 
-\* settle_recovered_rerun/4 (scheduler.ex:1504-1513) ->
-\* HealRun.settle_rerun/3 (heal_run.ex:688-693): the heal run's own record
+\* settle_recovered_rerun/4 (scheduler.ex:1505-1514) ->
+\* HealRun.settle_rerun/3 (heal_run.ex:955-960): the heal run's own record
 \* of what came of a rerun (RecordOutcome), with its trace and log.
 RecoverRecord ==
     /\ rec = "record"
@@ -660,13 +707,13 @@ RecoverRecord ==
 \* For a heal whose message is not stored (a first attempt, or a verdict):
 \* the guarded writes before the send, each one Repo call (held_write/5 ->
 \* write_if_held/4, job_heals_sql.ex:1180-1181, :1271-1282): the inbox
-\* ({:put_inbox, ...}, inbox/1, heal_run.ex:250-263), the diagnosis's record
+\* ({:put_inbox, ...}, inbox/1, heal_run.ex:281-294), the diagnosis's record
 \* for a heal diagnosable?/1 (its first conclusion, no decision yet,
-\* :286-289; {:decided, ...} after HealDiagnosis.run/1, diagnose/2 and
-\* record/3, :291-300, :421-426), and the message ({:put_message, ...},
-\* message/1, :267-274), in prepare/1's `with` (:221-228). Folded into one
+\* :317-320; {:decided, ...} after HealDiagnosis.run/1, diagnose/2 and
+\* record/3, :322-331, :453-458), and the message ({:put_message, ...},
+\* message/1, :298-305), in prepare/1's `with` (:252-259). Folded into one
 \* step: a write refused :lease_lost ends the run with nothing sent and
-\* nothing counted wherever it falls among them (unsent/2, :889-901), and a
+\* nothing counted wherever it falls among them (unsent/2, :1156-1168), and a
 \* run that dies or ends unsent between two leaves what the next claim's
 \* run redoes from the row. The decision is drawn from the job read before the diagnosis
 \* (diagnose/2, Repo.get_scheduled_job/2), whose digest a proposal keeps
@@ -689,7 +736,7 @@ Prepare(t) ==
                                           ![t].stale = @ \/ ~LeaseHeld(t),
                                           ![t].checked = TRUE,
                                           ![t].pc = IF Card([r EXCEPT !.decision = d])
-                                                       THEN "bind" ELSE "send"]
+                                                       THEN "bind" ELSE "read"]
              ELSE /\ run' = [run EXCEPT ![t] = EndRun(t)]
                   /\ UNCHANGED rowVars
     /\ UNCHANGED <<schedVars, ansVars, seenVars, budgetVars, histVars>>
@@ -698,22 +745,46 @@ Prepare(t) ==
 \* write_card/2 -> {:bind_card, ...}, one BEGIN IMMEDIATE under the lease
 \* (bind_card/5, job_heals_sql.ex:1150-1164): the token a retry carries, or a
 \* new one bound the first time; :lease_lost otherwise, which ends the run
-\* (prepare_send/2's `with`, heal_run.ex:230-237) with nothing counted.
+\* (prepare_send/2's `with`, heal_run.ex:261-268) with nothing counted.
 Bind(t) ==
     /\ run[t].pc = "bind"
     /\ IF Held(t) \/ ~StopsOnLostLease
-          THEN run' = [run EXCEPT ![t].pc = "send", ![t].stale = @ \/ ~LeaseHeld(t),
+          THEN run' = [run EXCEPT ![t].pc = "read", ![t].stale = @ \/ ~LeaseHeld(t),
                                   ![t].checked = TRUE]
           ELSE run' = [run EXCEPT ![t] = EndRun(t)]
     /\ UNCHANGED <<rowVars, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
-\* send_once/3 (heal_run.ex:531-560), from deliver/3 (:464-469): the
+\* deliver/3 (heal_run.ex:501-508) -> send_each/4 (:561-571): before each
+\* send, held/1 (:580-586) reads the heal ({:get, id}, one Repo call) and
+\* compares its lease token and state, as write_if_held/4's WHERE does. A
+\* heal not this run's (closed by a clean run, or held by a later claim)
+\* ends the attempt unsent, with nothing sent, marked, kept or asked for,
+\* and nothing counted (unsent/2, :1156-1168, as for a write refused
+\* :lease_lost). A retried text makes no write after its claim, so this
+\* read is the one guarded step between its claim and its send; it is not
+\* a write, so `checked` stays as the run's writes left it. Without
+\* ReadsBeforeSend the send follows whatever the read found, as before
+\* HEAL-2's fix (`stale` then records what it found). A read the store
+\* could not answer is an end before the send (EndsUnsent).
+ReadHeal(t) ==
+    /\ run[t].pc = "read"
+    /\ IF LeaseHeld(t) \/ ~ReadsBeforeSend
+          THEN run' = [run EXCEPT ![t].pc = "send", ![t].stale = @ \/ ~LeaseHeld(t)]
+          ELSE run' = [run EXCEPT ![t] = EndRun(t)]
+    /\ UNCHANGED <<rowVars, schedVars, ansVars, seenVars, budgetVars, histVars>>
+
+\* send_once/3 (heal_run.ex:647-663), from send_each/4 (:561-571): the
 \* message at the channel, through ChannelSend.send/5 (text) or
 \* Cues.Proposals.send_card/3 (the card), each bounded at 60 s
-\* (ChannelSend.with_timeout/2), with its send key and no write before it.
-\* It lands, is refused retryably, is refused for good, or lands with its
-\* answer lost (the bound ran out after the channel took it). In the app
-\* the row and then the card are two sends, folded here.
+\* (ChannelSend.with_timeout/2), with its send key and its read just before
+\* it. It lands, is refused retryably, is refused for good, or lands with
+\* its answer lost (the bound ran out after the channel took it). In the
+\* app the row and then the card are two sends, each after its own read,
+\* folded here. A send the channel confirmed onto a heal a clean run had
+\* closed healed (a close between the read and the channel taking the
+\* message, the window the read cannot close) is `overtaken`; one whose
+\* answer was lost the run takes for a failed send (SendFailed), and no
+\* line can follow it.
 Send(t) ==
     /\ run[t].pc = "send"
     /\ \E o \in SendOutcomes :
@@ -723,40 +794,88 @@ Send(t) ==
          /\ staleSent' = (staleSent \/ (landed /\ run[t].stale))
          /\ uncheckedSentClosed' =
               (uncheckedSentClosed \/ (landed /\ heal.state = "closed" /\ ~run[t].checked))
+         /\ overtaken' = (overtaken \/ (o = "ok" /\ heal.outcome = "healed"))
          /\ run' = [run EXCEPT ![t].pc = CASE o = "ok" -> "concl"
                                            [] o = "final" -> "failed_final"
                                            [] OTHER -> "failed_retry"]
     /\ UNCHANGED <<rowVars, schedVars, ansVars, asks, rerunRuns, answers, budgetVars,
-                   appliedOffVersion, adopted, reclaimed, recovered, lateRun>>
+                   appliedOffVersion, adopted, reclaimed, recovered, lateRun, corrections,
+                   corrected, uncorrected>>
 
-\* delivered/3 (heal_run.ex:581-592): {:delivered, ...}, conclude/5
+\* delivered/3 (heal_run.ex:695-709): {:delivered, ...}, conclude/5
 \* (job_heals_sql.ex:1191-1200), one BEGIN IMMEDIATE that reads the heal and
 \* writes next/2's move with the lease let go (held_release/5 ->
 \* write_if_held/4). Landed: the history row (its exit caught), then
-\* rerun_once/1. Refused (:lease_lost, or the CHECK): logged
-\* (log_unmarked/2, heal_run.ex:598-618), and the run ends.
+\* rerun_once/1. Refused :lease_lost: with FollowsUp, the heal is read once
+\* more (overtaken/4, heal_run.ex:737-750, ReadAfterLost) and what the read
+\* found is logged (log_unmarked/3, :758-789); without it the run ends
+\* there, as before HEAL-2's fix. Refused by the CHECK (only with TokenGuard
+\* off, by id alone): the run ends here. In the code a mark refused any
+\* other way than a lost lease is followed by the same read, which is not
+\* modelled (the header); with the guard on no step reaches that refusal.
 Conclude(t) ==
     /\ run[t].pc = "concl"
-    /\ IF Held(t) /\ ~RefusedByCheck(NextState)
-          THEN /\ heal' = Concluded("delivered")
-               /\ run' = [run EXCEPT ![t] = AfterConclusion(t)]
-          ELSE /\ run' = [run EXCEPT ![t] = EndRun(t)]
-               /\ UNCHANGED heal
+    /\ CASE Held(t) /\ ~RefusedByCheck(NextState) ->
+              /\ heal' = Concluded("delivered")
+              /\ run' = [run EXCEPT ![t] = AfterConclusion(t)]
+         [] ~Held(t) /\ FollowsUp ->
+              /\ run' = [run EXCEPT ![t].pc = "lost"]
+              /\ UNCHANGED heal
+         [] OTHER ->
+              /\ run' = [run EXCEPT ![t] = EndRun(t)]
+              /\ UNCHANGED heal
     /\ UNCHANGED <<jobDef, runSince, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
-\* A failed send (deliver/3, heal_run.ex:464-469 -> attempt_failed/3): an
+\* overtaken/4 (heal_run.ex:737-750), the one place that decides what
+\* follows a confirmed send the run could not conclude: here the concluding
+\* write found the lease lost (in the app also card_stopped/4, :518-529,
+\* once the row went out, folded), so the heal is read ({:get, id}). One
+\* found closed, whatever its outcome, keeps the message's history row
+\* first (sent_text/2, record_history/3: no heal write, not modelled); one
+\* a clean run closed healed then goes on to its line; one a later claim
+\* holds gets nothing from this run, whose own mark writes the row. With it,
+\* recovered_line/3 (:847-852) reads the message's facts ({:message_facts,
+\* id}): folded, since the closed row never changes again
+\* (ClosedRowStays). A closed heal is never claimed again (claim/3), so no
+\* later run follows this one for it.
+ReadAfterLost(t) ==
+    /\ run[t].pc = "lost"
+    /\ run' = [run EXCEPT ![t] = IF heal.state = "closed" /\ heal.outcome = "healed"
+                                    THEN [run[t] EXCEPT !.pc = "follow"]
+                                    ELSE EndRun(t)]
+    /\ UNCHANGED <<rowVars, schedVars, ansVars, seenVars, budgetVars, histVars>>
+
+\* follow_up/4 -> send_follow_up/4 (heal_run.ex:834-845, :861-877): the
+\* line (HealMessage.recovered/4) through the same send_once/3, to the
+\* inbox the heal holds, under its own key (job_heal:<id>:recovered), one
+\* attempt and no ladder: the ladder's counters are the closed heal's, so
+\* nothing is written to the heal, and a line that could not be sent is
+\* logged and traced, nothing more. In the app a card that went out is
+\* told it ended first (card_ended/3, :819-827): no heal write.
+FollowUp(t) ==
+    /\ run[t].pc = "follow"
+    /\ \E landed \in (IF SendsCanFail THEN BOOLEAN ELSE {TRUE}) :
+         /\ corrections' = Min2(corrections + 1)
+         /\ corrected' = (corrected \/ landed)
+         /\ uncorrected' = (uncorrected \/ ~landed)
+    /\ run' = [run EXCEPT ![t] = EndRun(t)]
+    /\ UNCHANGED <<rowVars, schedVars, ansVars, seenVars, budgetVars, sentClosed, staleSent,
+                   uncheckedSentClosed, appliedOffVersion, adopted, reclaimed, recovered,
+                   lateRun, overtaken>>
+
+\* A failed send (deliver/3, heal_run.ex:501-508 -> attempt_failed/3): an
 \* error no wait clears and a day-old message are folded into "final".
 SendFailed(t) ==
     /\ run[t].pc \in {"failed_retry", "failed_final"}
     /\ AttemptFailed(t, run[t].pc = "failed_final")
     /\ UNCHANGED <<jobDef, runSince, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
-\* rerun_once/1 -> start_rerun/1 (heal_run.ex:659-667, :701-706):
+\* rerun_once/1 -> start_rerun/1 (heal_run.ex:926-934, :968-973):
 \* Registry.check_run_now/2 (a read), then Scheduler.run_now/3 to the
 \* Scheduler registered under its name now, waited 5 s (ask_rerun/1,
-\* :714-718), and the Scheduler serving it (manual_run/3, scheduler.ex:
+\* :981-985), and the Scheduler serving it (manual_run/3, scheduler.ex:
 \* 870-906) in a callback of its own. What came back is read by
-\* rerun_outcome/2 (heal_run.ex:750-808); which one is job_runs'. A check
+\* rerun_outcome/2 (heal_run.ex:1017-1075); which one is job_runs'. A check
 \* that stops the ask is folded into the answer "refused".
 AskRerun(t) ==
     /\ run[t].pc = "ask" /\ SchedIdle
@@ -765,7 +884,7 @@ AskRerun(t) ==
          /\ run' = [run EXCEPT ![t].pc = "record", ![t].answer = o]
     /\ UNCHANGED <<heal, jobDef, schedVars, ansVars, got, answers, budgetVars, histVars>>
 
-\* settle_rerun/3 (heal_run.ex:688-693) -> record_rerun/4 (:829-840): the
+\* settle_rerun/3 (heal_run.ex:955-960) -> record_rerun/4 (:1096-1107): the
 \* one write of the outcome (RecordOutcome). The run then ends.
 RecordRerun(t) ==
     /\ run[t].pc = "record"
@@ -774,9 +893,10 @@ RecordRerun(t) ==
     /\ UNCHANGED <<jobDef, runSince, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
 \* The heal run ends before its send on an error a step returns (a store
-\* read in message_facts, the job, its runs, the card's bind), which
-\* prepare/1 or prepare_send/2 (heal_run.ex:221-237) hands to unsent/2
-\* (:889-901). With CountsUnsentEnds it is an attempt that did not deliver
+\* read in message_facts, the job, its runs, the card's bind, the read of
+\* the heal before the send), which prepare/1 or prepare_send/2
+\* (heal_run.ex:252-268), or deliver/3 (:501-508), hands to unsent/2
+\* (:1156-1168). With CountsUnsentEnds it is an attempt that did not deliver
 \* (attempt_failed/3, AttemptFailed), under the lease, its day's bound
 \* either way; the lost lease, the concluded card and the removed job,
 \* which count nothing, are refusals Prepare and Bind already end on (a
@@ -784,7 +904,7 @@ RecordRerun(t) ==
 \* HEAL-3's fix. With UnsentEndsRecur this happens any number of times, as
 \* a failure that recurs does.
 EndsUnsent(t) ==
-    /\ UnsentEndsRecur /\ run[t].pc \in {"prep", "bind"}
+    /\ UnsentEndsRecur /\ run[t].pc \in {"prep", "bind", "read"}
     /\ IF CountsUnsentEnds
           THEN \E dayOld \in BOOLEAN : AttemptFailed(t, dayOld)
           ELSE /\ run' = [run EXCEPT ![t] = EndRun(t)]
@@ -796,7 +916,7 @@ EndsUnsent(t) ==
 \* that is gone). The Scheduler that monitors it counts that end at its DOWN
 \* (SchedDown, with CountsAbnormalEnds). Unbounded, as a cause that recurs.
 DiesUnsent(t) ==
-    /\ UnsentEndsRecur /\ run[t].pc \in {"prep", "bind"}
+    /\ UnsentEndsRecur /\ run[t].pc \in {"prep", "bind", "read"}
     /\ run' = [run EXCEPT ![t] = EndRunAs(t, TRUE)]
     /\ UNCHANGED <<rowVars, schedVars, ansVars, seenVars, budgetVars, histVars>>
 
@@ -810,13 +930,18 @@ DiesUnsent(t) ==
 \* end stops the Scheduler too, before its heal runs, so no Scheduler counts
 \* those: that is this step with SchedulerCrash, which drops the DOWN. The
 \* :shutdown such a stop ends a heal run with would count nothing either
-\* (count_heal_run_end/4, scheduler.ex:1322-1329).
+\* (count_heal_run_end/4, scheduler.ex:1322-1329). A run that dies after
+\* its message was overtaken and before its line leaves that message
+\* uncorrected: nothing sends the line for it.
 HealRunDies(t) ==
     /\ HealRunsCanDie /\ deaths < Crashes /\ run[t].pc \in Alive
     /\ deaths' = deaths + 1
     /\ run' = [run EXCEPT ![t] = EndRunAs(t, TRUE)]
+    /\ uncorrected' = (uncorrected \/ (overtaken /\ run[t].pc \in {"concl", "lost", "follow"}))
     /\ UNCHANGED <<rowVars, schedVars, ansVars, seenVars, failedRuns, okRuns,
-                   edits, crashes, timeouts, jobMoves, histVars>>
+                   edits, crashes, timeouts, jobMoves, sentClosed, staleSent,
+                   uncheckedSentClosed, appliedOffVersion, adopted, reclaimed, recovered,
+                   lateRun, overtaken, corrections, corrected>>
 
 \* A write of the job outside the owner's path that clears `enabled`, a
 \* field of the digest (HealDecision.job_version/1): the Scheduler's own
@@ -890,7 +1015,7 @@ AnswerWrite(i) ==
              ELSE UNCHANGED <<heal, answers, appliedOffVersion, jobDef>>
     /\ UNCHANGED <<runSince, run, schedVars, aKind, aDef, got, asks, rerunRuns, budgetVars,
                    sentClosed, staleSent, uncheckedSentClosed, adopted, reclaimed, recovered,
-                   lateRun>>
+                   lateRun, lineVars>>
 
 -----------------------------------------------------------------------------
 
@@ -907,8 +1032,8 @@ Done ==
 Terminated == Done /\ UNCHANGED vars
 
 RunStep(t) ==
-    \/ Prepare(t) \/ Bind(t) \/ Send(t) \/ Conclude(t) \/ SendFailed(t)
-    \/ AskRerun(t) \/ RecordRerun(t)
+    \/ Prepare(t) \/ Bind(t) \/ ReadHeal(t) \/ Send(t) \/ Conclude(t) \/ SendFailed(t)
+    \/ ReadAfterLost(t) \/ FollowUp(t) \/ AskRerun(t) \/ RecordRerun(t)
 
 SchedStep == SchedClaim \/ \E t \in Tokens : StartRun(t) \/ SchedDown(t)
 
@@ -927,7 +1052,7 @@ Next ==
 \* Scheduler's callbacks and its own timers (the reconcile tick that claims,
 \* recovers and expires), and the clock reaching a deadline it set. A run's steps
 \* end within their own bounds: the diagnosis within its 120 s watchdog
-\* (HealDiagnosis), a send returning within its 60 s
+\* (HealDiagnosis), a send, the line's included, returning within its 60 s
 \* (ChannelSend.with_timeout/2, whatever it did at the channel), "run now"
 \* within its 5 s, each Repo call within its 5 s or with the run's exit.
 \* None on the job's runs, the owner, a send's landing, or a crash.
@@ -956,8 +1081,11 @@ ClosedRowStays ==
 \* of the heal are alive at once.
 OneLiveHealRun == Cardinality(Live) <= 1
 
-\* The same claim's other half: the run whose write was refused for a lost
-\* lease stops, and sends nothing after it.
+\* The same claim's other half, and HEAL-2's first: the run that found its
+\* lease lost, by a write refused or by its read of the heal before a send
+\* ("Each send ... follows a read of the heal: ... a heal found closed, or
+\* held by a later claim, gets no send", HealRun), stops, and sends nothing
+\* after it. No send follows a read that found the heal closed.
 LostLeaseSendsNothing == ~staleSent
 
 \* "a rerun's one run ... once per heal" (HealRun): the rerun requests of a
@@ -987,8 +1115,20 @@ ApplyOnProposalVersion == ~appliedOffVersion
 \* (Scheduler): no rerun the recovery asks for past that window starts a run.
 RecoveredRerunInWindow == ~lateRun
 
-\* Proposed rule: a closed heal sends no message.
-ClosedHealSendsNothing == ~sentClosed
+\* HEAL-2's second rule: "A send that went out and that the run then cannot
+\* conclude ... The heal is read once more ... and one a clean run closed
+\* healed then gets one line after it" (HealRun). A failure message
+\* the run saw go out (its send confirmed) after a clean run closed its heal
+\* is followed by the correction, unless that line's one send fails or the
+\* run dies before it, after which nothing sends it. The scene has a job's
+\* heal only; the rule is the same for a provider's, a plugin's and a job's
+\* about a tool that never worked, whose lines differ only in their words
+\* (HealMessage.recovered/4; README).
+OvertakenIsCorrected == overtaken ~> (corrected \/ uncorrected)
+
+\* "exactly one follow-up per heal": one line per heal, however its runs
+\* end and are claimed again.
+CorrectedOnce == corrections <= 1
 
 \* "A heal run that dies leaves its lease to run out, and a later pass
 \* claims the heal again" (HealRun): a heal left diagnosing under a token no
@@ -1041,6 +1181,11 @@ Witness_AnswerMeetsMovedHeal == ~(\E i \in Answers : aPc[i] = "write" /\ ~Answer
 Witness_StrandedReclaimed == ~reclaimed
 Witness_SentTwice == got < 2
 Witness_RetrySendsClosed == ~uncheckedSentClosed
+\* The window no read can close (HEAL-2): a clean run closes the heal after
+\* the run's read found it its own, and the message lands on the closed heal.
+Witness_SendLandsOnClosedHeal == ~sentClosed
+\* The line that follows an overtaken message lands.
+Witness_Corrected == ~corrected
 \* The Scheduler's recovery asked for a rerun no heal run asked for.
 Witness_RecoveredAsk == ~recovered
 \* A heal's rerun was asked for twice: the second ask after one that

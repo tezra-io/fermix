@@ -2,8 +2,10 @@
 
 Models one scheduled job's heal (M106 Auto Heal) after the failed run that
 opens it: the Scheduler's one heal slot and its claim of the heal under a
-lease, the heal run that records the decision and the message, the send, the
-mark of delivery that concludes the heal, an attempt that did not deliver (a
+lease, the heal run that records the decision and the message, its read of
+the heal before each send, the send, the mark of delivery that concludes the
+heal, the one line that follows a message a clean run of the job overtook,
+an attempt that did not deliver (a
 failed send, or an end before it) counted to the cap that dead-letters it, a
 rerun asked for through "run now" and what came of it, the Scheduler's
 recovery of a concluded rerun whose outcome was never recorded, waiting and
@@ -51,9 +53,16 @@ each takes the other's guarantee as given.
 The modules it describes:
 - `Jobs.HealRun`, whole: the steps before the send (`prepare/1`,
   `prepare_send/2`) with the run's guarded writes (`inbox/1`, the
-  diagnosis's record, `message/1`) and the card's bind, the send
-  (`deliver/3`, `send_once/3`), the concluding write (`delivered/3`,
-  `log_unmarked/2`, `dead_letter/4`), the one count of an attempt that did
+  diagnosis's record, `message/1`) and the card's bind, the read of the
+  heal before each send and the send (`deliver/3`, `sends/2`,
+  `send_each/4`, `held/1`, `send_once/3`), the concluding write
+  (`delivered/3`, `dead_letter/4`), a send the run could not conclude and
+  the line after a message a clean run overtook (`card_stopped/4`,
+  `overtaken/4`, `log_unmarked/3`, `card_ended/3`,
+  `sent_text/2`, `after_close/4`, `follow_up/4`, `recovered_line/3`,
+  `send_follow_up/4`, its words
+  `Jobs.HealMessage.recovered/4` and its key `HealMessage.send_key/1`), the
+  one count of an attempt that did
   not deliver (`attempt/3`, `retry_later/4`, `dead?/4`) with its three
   callers (a failed send and an end before the send that a step returned,
   through `attempt_failed/3` and `unsent/2`; a heal run's abnormal end,
@@ -171,22 +180,24 @@ commit.
 | `RecoveryCanBeLate` | environment | a recovery pass comes more than the run freshness window (`run_freshness_window_seconds`, an hour) after the heal's `rerun_at`: the engine was down, or the pass that would ask came that much later. A choice at each `RecoverRead`. With no clock in the model it is a flag of the pass, not a time |
 | `SchedulerMovesJob` | environment | once, a write of the job outside the owner's path clears `enabled`, a field of the digest (`@version_fields`, `heal_decision.ex:54-67`), with no supersede and no mark: the Scheduler's own expiry or disable (`expire_job/3`, `disable_job/4`, `scheduler.ex:918-950`; `expire_scheduled_job_row/3`, `disable_scheduled_job_row/4` in `repo.ex`), or the settle of a one-off with no next run (`release_settled_job/2`, `repo.ex:9088-9113`, the `enabled` assignment at `:9098`), in every settle's transaction |
 | `TokenGuard` | mechanism | every write a heal run makes under its lease is `WHERE id = ? AND lease_token = ? AND state = 'diagnosing'` (`write_if_held/4`, `job_heals_sql.ex:1271-1282`; the same in `bind_card/5`, `:1154-1155`, and `claimant/4`, `:683`); `FALSE`: by id alone. One switch for both conjuncts. In the engine the lease is lost to a close, which sets the state closed and clears the token (`close_rows/6`, `:1100-1109`), so either conjunct alone refuses that run: the state-only and the token-only guard each hold check 01. The token is the second line behind the slot and the adoption: it alone fences a run whose lease another claim took while it lived. Before HEAL-1's fix, with `Adopts` off, a state-only guard broke one ask per heal (19 states, two live runs both concluding) and the real guard held it; with the recovery, `Adopts` off breaks `RerunStartedAtMostOnce` whatever the guard, through the recovery (check 39). See Bounds |
-| `StopsOnLostLease` | mechanism | a write refused `:lease_lost` ends the run before its send (`prepare/1`'s and `prepare_send/2`'s `with`, `heal_run.ex:221-237`, which hand the refusal to `unsent/2`, `:889-901`, which counts nothing); `FALSE`: the run goes on to send |
+| `StopsOnLostLease` | mechanism | a write refused `:lease_lost` ends the run before its send (`prepare/1`'s and `prepare_send/2`'s `with`, `heal_run.ex:252-268`, which hand the refusal to `unsent/2`, `:1156-1168`, which counts nothing); `FALSE`: the run goes on, to its read before the send. Since HEAL-2's fix that read stops such a run too, so no rule rests on this stop alone and it has no check of its own: with it off, check 01's rules all hold (95,048 states; its check 05 was removed with the fix) |
 | `Adopts` | mechanism | `start_heal_run/2` adopts every live heal run under the `RunnerSupervisor` before it looks at its slot (`adopt_heal_runs/1`, `scheduler.ex:1267`, `:1274-1295`), reading each one's heal for the lease it holds (`adopted_heal/2`, `:1301-1314`); the recovery runs only just after a `start_heal_run/2` (`:329`, `:355`), so it looks at the heal runs that call adopted (the spec's `RecoverRead` adopts as part of its step) |
 | `OneSlot` | mechanism | the claim is made only while the slot holds no heal run (`map_size(state.heal_runs) < @max_heal_runs`, `scheduler.ex:1269`, `@max_heal_runs 1` at `:114`); `FALSE`: whatever the slot holds |
 | `ReclaimsExpiredLease` | mechanism | the claim takes a diagnosing heal whose lease ran out (`OR (state = 'diagnosing' AND lease_until <= ?)`, `job_heals_sql.ex:1119`) |
-| `RerunOnceHead` | mechanism | `rerun_once/1` asks only for a heal on its first conclusion, decided rerun, whose `rerun_at` the claimed row had unset (`heal_run.ex:659`); `FALSE`: for any heal that decided a rerun. It removes both of the head's tests at once, the first conclusion's and the stamp's, each enough alone for the verdict's run (see What holds), so check 06 cannot say which of them is needed, and neither is singly |
+| `RerunOnceHead` | mechanism | `rerun_once/1` asks only for a heal on its first conclusion, decided rerun, whose `rerun_at` the claimed row had unset (`heal_run.ex:926`); `FALSE`: for any heal that decided a rerun. It removes both of the head's tests at once, the first conclusion's and the stamp's, each enough alone for the verdict's run (see What holds), so check 06 cannot say which of them is needed, and neither is singly |
 | `StampWithWatching` | mechanism | the concluding write stamps `rerun_at` in the `UPDATE` that moves the heal to watching (`next/2`, `job_heals_sql.ex:1210-1216`). Since HEAL-1's fix the recovery finds a concluded rerun by its stamp (`rerun_at IS NOT NULL`, `unasked_reruns/1`, `:1303-1313`), so `ConcludedRerunIsAsked` rests on it (check 34). Every other rule holds without it, since the head's test of the first conclusion is enough (see Bounds) |
 | `RefusalOnlyFromWatching` | mechanism | a refused rerun moves the heal to waiting only while it is watching on its first conclusion (the `CASE` in `rerun_outcome/4`, `job_heals_sql.ex:1230-1233`); `FALSE`: whatever its state |
 | `AnswerGuarded` | mechanism | the answer's write needs the heal still `@answerable` (`claimant/4`, `job_heals_sql.ex:692-701`; `answered/5`, `:797`); `FALSE`: written whatever the heal now is |
 | `ApplyFencedOnDigest` | mechanism | an apply writes the job only while the job's digest equals the proposal's, compared by value (`HealDecision.job_version(job) != version` in `heal_job_write_fenced/5`, `repo.ex:9332-9336`) |
 | `ExpiresWaiting` | mechanism | a heal waiting or watching seven days closes expired (`expire_waiting/2`, `job_heals_sql.ex:1286-1301`, from `init/1` and every reconcile tick) |
-| `CountsUnsentEnds` | mechanism | a run whose step returns an error before its send, but for a lost lease, a card whose send was concluded or a removed job, is an attempt that did not deliver: `unsent/2` (`heal_run.ex:889-901`) logs the error and hands it to `attempt_failed/3` (`:906-910`) and `attempt/3` (`:997-1016`), a failed send's one path, which counts it under the lease and makes it a dead letter at the 20th attempt or a day after the heal was due (`dead?/4`, `:1021-1028`; the channel's "no wait clears this" test is a send's own error's only); `FALSE`: nothing is written, as before HEAL-3's fix |
-| `CountsAbnormalEnds` | mechanism | at a heal run's abnormal DOWN, before its claim and its recovery, the Scheduler counts the attempt that run was making, through the same `attempt/3` (`count_heal_run_end/4`, `scheduler.ex:1322-1329`, -> `HealRun.count_ended_run/3`, `heal_run.ex:934-951`), under the lease that run held: the claimed row's token, or for an adopted run the one read at adoption (`adopted_heal/2`, `scheduler.ex:1301-1314`); refused `:lease_lost` once the run had let go of it, as after its concluding write or its own count. A normal end, and a supervisor's `:shutdown`, count nothing. `FALSE`: a raise, an exit or a kill writes nothing and its lease runs out, as before HEAL-3's fix (and as a death no Scheduler saw still does) |
-| `RecoversRerunAsk` | mechanism | on a heal run's DOWN and every reconcile tick (`scheduler.ex:349-356`, `:320-334`) the Scheduler reads the heals watching on their first conclusion, decided rerun, stamped and with no outcome (`recover_rerun_asks/2`, `:1397-1412`) and, for each it does not leave alone, records the run since the stamp or asks for the rerun (`recover_rerun_ask/3`, `:1417-1437`), through the heal run's own record (`HealRun.settle_rerun/3`); `FALSE`: nothing does, as before HEAL-1's fix |
-| `LeavesLiveHealAlone` | mechanism | the recovery leaves alone the heal of any heal run it tracks, the live ones adopted just before (`Enum.reject(&(&1.id in held))`, `scheduler.ex:1405`); `FALSE`: it acts whatever its slot holds |
-| `ReadsRunSinceStamp` | mechanism | before it asks, the recovery reads the job's latest run and records one created at or after `rerun_at` as started, with no ask (`run_since_stamp/2`, `scheduler.ex:1460-1471`); `FALSE`: it asks regardless |
-| `BoundsRecoveredAsk` | mechanism | a recovered rerun whose `rerun_at` is past the run freshness window is recorded `unanswered`, with no ask, and the heal keeps watching (`ask_unless_late/3`, `scheduler.ex:1445-1457`, through `too_late?/3`, `:761-764`, the test the due scan's `stale?/3` and the retry's `stale_retry?/3` read too); `FALSE`: the recovery asks however late it comes |
+| `CountsUnsentEnds` | mechanism | a run whose step returns an error before its send (the read of the heal before a send included), but for a lost lease, a card whose send was concluded or a removed job, is an attempt that did not deliver: `unsent/2` (`heal_run.ex:1156-1168`) logs the error and hands it to `attempt_failed/3` (`:1173-1177`) and `attempt/3` (`:1264-1283`), a failed send's one path, which counts it under the lease and makes it a dead letter at the 20th attempt or a day after the heal was due (`dead?/4`, `:1288-1295`; the channel's "no wait clears this" test is a send's own error's only); `FALSE`: nothing is written, as before HEAL-3's fix |
+| `CountsAbnormalEnds` | mechanism | at a heal run's abnormal DOWN, before its claim and its recovery, the Scheduler counts the attempt that run was making, through the same `attempt/3` (`count_heal_run_end/4`, `scheduler.ex:1322-1329`, -> `HealRun.count_ended_run/3`, `heal_run.ex:1201-1218`), under the lease that run held: the claimed row's token, or for an adopted run the one read at adoption (`adopted_heal/2`, `scheduler.ex:1301-1314`); refused `:lease_lost` once the run had let go of it, as after its concluding write or its own count. A normal end, and a supervisor's `:shutdown`, count nothing. `FALSE`: a raise, an exit or a kill writes nothing and its lease runs out, as before HEAL-3's fix (and as a death no Scheduler saw still does) |
+| `RecoversRerunAsk` | mechanism | on a heal run's DOWN and every reconcile tick (`scheduler.ex:349-356`, `:320-334`) the Scheduler reads the heals watching on their first conclusion, decided rerun, stamped and with no outcome (`recover_rerun_asks/2`, `:1398-1413`) and, for each it does not leave alone, records the run since the stamp or asks for the rerun (`recover_rerun_ask/3`, `:1418-1438`), through the heal run's own record (`HealRun.settle_rerun/3`); `FALSE`: nothing does, as before HEAL-1's fix |
+| `LeavesLiveHealAlone` | mechanism | the recovery leaves alone the heal of any heal run it tracks, the live ones adopted just before (`Enum.reject(&(&1.id in held))`, `scheduler.ex:1406`); `FALSE`: it acts whatever its slot holds |
+| `ReadsRunSinceStamp` | mechanism | before it asks, the recovery reads the job's latest run and records one created at or after `rerun_at` as started, with no ask (`run_since_stamp/2`, `scheduler.ex:1461-1472`); `FALSE`: it asks regardless |
+| `BoundsRecoveredAsk` | mechanism | a recovered rerun whose `rerun_at` is past the run freshness window is recorded `unanswered`, with no ask, and the heal keeps watching (`ask_unless_late/3`, `scheduler.ex:1446-1458`, through `too_late?/3`, `:761-764`, the test the due scan's `stale?/3` and the retry's `stale_retry?/3` read too); `FALSE`: the recovery asks however late it comes |
+| `ReadsBeforeSend` | mechanism | before each send, the app's row and its card each, the heal run reads its heal (`held/1`, `heal_run.ex:580-586`, from `send_each/4`, `:561-571`: `{:get, id}`, the lease token and the state compared as `write_if_held/4`'s `WHERE` does), and one that is no longer its own (closed by a clean run, or held by a later claim) ends the attempt unsent: no send, no delivered mark, no history row, no rerun, and no attempt counted (`unsent/2`, as a write refused `:lease_lost`); `FALSE`: the send follows whatever the read found, HEAL-2 as it was (check 43) |
+| `FollowsUp` | mechanism | a concluding write that finds the lease lost after a confirmed send (in the app, also the read before the card, or the count of an attempt whose card was not sent, finding it lost after the row went out, `card_stopped/4`, `heal_run.ex:518-529`; a mark the store itself refused takes the same path, not modelled) reads the heal (`overtaken/4`, `:737-750`, the one place that decides what follows): one found closed, whatever its outcome, keeps the message's history row (`sent_text/2`, `record_history/3`), and one a clean run closed healed then gets one line, once, saying what that close proved, to the inbox the heal holds, under `job_heal:<id>:recovered`, one attempt and no ladder (`after_close/4`, `follow_up/4`, `send_follow_up/4`, `:807-812`, `:834-845`, `:861-877`); `FALSE`: the run ends at the lost lease, HEAL-2 as it was (check 44) |
 
 The constants `MaxTokens`, `MaxAnswers`, `MaxFailedRuns`, `MaxOkRuns`,
 `OwnerEdits`, `MaxAttempts` and `Crashes` bound the scene; `Decisions` is
@@ -206,35 +217,38 @@ scene: a diagnosis that reruns or proposes, a heal run that can die, a
 Scheduler that can restart alone, a claim that can land after the Scheduler
 stopped waiting, sends that fail or lose their answer, a verdict and a good
 run, and a recovery pass that can come past the run freshness window
-(75,793 states). `08_owner_answers` adds two answers on the card, an owner
-edit and a write of the job outside the owner's path to a proposal (669,538
-states). `27_owner_answers_no_edit` is 08 without the owner edit (219,534
+(94,121 states). `08_owner_answers` adds two answers on the card, an owner
+edit and a write of the job outside the owner's path to a proposal (834,482
+states). `27_owner_answers_no_edit` is 08 without the owner edit (276,501
 states), so its fence check prints the other path. Neither 08 nor 27
 decides a rerun or has a heal run end unsent, but their heal runs can die,
 and since HEAL-3's fix the Scheduler counts that death as an attempt: the
 heal goes back on the ladder, or is a dead letter, where before the fix it
 stayed diagnosing until its lease ran out.
 `15_concluded_rerun_is_asked` is HEAL-1's scene: a rerun, a heal run that
-can die anywhere, and the expiry off (165 states; see the rule's row).
+can die anywhere, and the expiry off (173 states; see the rule's row).
 `25_unsent_heal_is_told` and `30_unsent_heal_closes` are HEAL-3's: a heal
 run that keeps ending before its send, by an error a step returns or by a
-raise or an exit (96 states).
+raise or an exit (280 states). HEAL-2's two rules are in 01 and 11's scene,
+where a good run can close the heal at any step of its heal run.
 
 | Rule | Claim it checks | Needs |
 |---|---|---|
 | `OneLiveHealRun` (01) | "one at a time in the engine" (`HealRun`); "A heal run that survived a Scheduler restart is adopted, not doubled" (`Scheduler`): no two heal runs of the heal live at once | `Adopts` (02: a Scheduler restart, the lease runs out under the run that lives on, and the new Scheduler claims again, 8 states); `OneSlot` (03: the lease runs out under a live run and a pass claims beside it, 7 states) |
-| `ClosedRowStays` (01, 08, an action rule) | "every write the heal run makes after it holds that lease (`{:error, :lease_lost}` otherwise)" (`JobHealsSql`): a write under a lost lease changes nothing. In the engine the lease is lost to a close, so: a closed heal's row never changes again, but for its rerun outcome, which is written after the lease is let go, by design. Under the owner's answers the same row rule asks that no answer writes a closed heal | `TokenGuard` (04, on 01: a good run closes the heal between the claim and the run's first write; by id alone the run writes its decision and its message onto the closed row, 6 states); `AnswerGuarded` (29, on 08: an answer reads the proposal waiting, an owner edit supersedes it, and the answer is written onto the closed heal, 11 states) |
-| `LostLeaseSendsNothing` (01) | the same claim's other half: the run whose write was refused for a lost lease stops, and sends nothing after it | `StopsOnLostLease` (05: the write refused, the run going on, and the message of the closed heal sent, 7 states) |
+| `ClosedRowStays` (01, 08, an action rule) | "every write the heal run makes after it holds that lease (`{:error, :lease_lost}` otherwise)" (`JobHealsSql`): a write under a lost lease changes nothing. In the engine the lease is lost to a close, so: a closed heal's row never changes again, but for its rerun outcome, which is written after the lease is let go, by design. Under the owner's answers the same row rule asks that no answer writes a closed heal | `TokenGuard` (04, on 01: a good run closes the heal between the claim and the run's first write; by id alone the run writes its decision and its message onto the closed row, 6 states); `AnswerGuarded` (29, on 08: an answer reads the proposal waiting, an owner edit supersedes it, and the answer is written onto the closed heal, 12 states) |
+| `LostLeaseSendsNothing` (01) | the same claim's other half, and HEAL-2's first rule: "Each send ... follows a read of the heal: ... a heal found closed, or held by a later claim, gets no send" (`HealRun`). The run that found its lease lost, by a write refused or by its read before a send, stops, and sends nothing after it: no send follows a read that found the heal closed | `ReadsBeforeSend` (43: the run's last guarded write lands, a good run closes the heal, the read finds it closed and the run goes on, and the failure message is sent, HEAL-2 as it was, 8 states). The stop on a refused write (`StopsOnLostLease`) is no longer needed alone: the read before the send stops such a run as well |
+| `CorrectedOnce` (01) | "exactly one follow-up per heal" (HEAL-2's fix): one line per heal, however its runs end and are claimed again | `Adopts` (45: a Scheduler restart leaves a heal run unmonitored, its lease runs out and the new Scheduler claims again; both runs send the message, a good run closes the heal, both concluding writes find the lease lost, and both send the line, 20 states) |
 | `RecoveredRerunInWindow` (01) | "unless the stamp is further back than the run freshness window, the bound its due runs and retries have: that one is recorded unanswered" (`Scheduler`): no run the recovery asks for starts on a pass that came past the window | `BoundsRecoveredAsk` (42: a heal run decides a rerun and dies before its send, the Scheduler's count of that end, a day on, makes the message a dead letter, which concludes the heal and asks nothing, and a late pass asks and starts the run, 9 states) |
-| `RerunStartedAtMostOnce` (01) | "a rerun's one run ... once per heal" (`HealRun`): the rerun requests of a heal, its heal run's and the Scheduler's recovery's, start at most one run | `RerunOnceHead` (06: a failure reopens the watching heal, and the run that tells the verdict asks again and starts a second run, 17 states); `LeavesLiveHealAlone` (31: a heal run dead-letters a rerun's message and is about to ask, the recovery asks beside it, and both asks start a run, 11 states); `ReadsRunSinceStamp` (32: a heal run's ask starts a run and the run dies before recording it, and the recovery asks again and starts a second, 12 states); `Adopts` (39: a Scheduler restart leaves a heal run unmonitored, it dead-letters a rerun's message, and the recovery, adopting nothing, asks beside it, 12 states) |
-| `VerdictNeverWaits` (01) | "A heal the job's own run moved meanwhile stays where it is" (`JobHealsSql`, on the rerun's outcome): a heal on its verdict never waits on the owner, so its verdict is told | `RefusalOnlyFromWatching` (07: the rerun's refusal is recorded after a failure reopened the heal, and parks it waiting, 10 states) |
-| `AnsweredOnce` (08) | "A waiting proposal on its first conclusion is answered once" (`JobHealsSql`) | `AnswerGuarded` (09: two answers both read the proposal waiting, and both land, 12 states) |
-| `ApplyOnProposalVersion` (08, 27) | an apply "writes the job ... while the job is still that version, and otherwise closes it `superseded` and writes nothing to the job" (`JobHealsSql`): an apply never lands onto a version other than the proposal's, by the digest's value | `ApplyFencedOnDigest`, twice. 10, on 08, prints the owner's edit: the owner edits the job while the heal still diagnoses, which supersedes no proposal yet, and the apply writes the change onto the edited job (11 states). 28, on 27 (no owner edit), prints the other path: a write outside the owner's path clears `enabled` while the heal diagnoses, and the apply writes onto the moved job (11 states) |
+| `RerunStartedAtMostOnce` (01) | "a rerun's one run ... once per heal" (`HealRun`): the rerun requests of a heal, its heal run's and the Scheduler's recovery's, start at most one run | `RerunOnceHead` (06: a failure reopens the watching heal, and the run that tells the verdict asks again and starts a second run, 18 states); `LeavesLiveHealAlone` (31: a heal run dead-letters a rerun's message and is about to ask, the recovery asks beside it, and both asks start a run, 12 states); `ReadsRunSinceStamp` (32: a heal run's ask starts a run and the run dies before recording it, and the recovery asks again and starts a second, 12 states); `Adopts` (39: a Scheduler restart leaves a heal run unmonitored, it dead-letters a rerun's message, and the recovery, adopting nothing, asks beside it, 13 states) |
+| `VerdictNeverWaits` (01) | "A heal the job's own run moved meanwhile stays where it is" (`JobHealsSql`, on the rerun's outcome): a heal on its verdict never waits on the owner, so its verdict is told | `RefusalOnlyFromWatching` (07: the rerun's refusal is recorded after a failure reopened the heal, and parks it waiting, 11 states) |
+| `AnsweredOnce` (08) | "A waiting proposal on its first conclusion is answered once" (`JobHealsSql`) | `AnswerGuarded` (09: two answers both read the proposal waiting, and both land, 13 states) |
+| `ApplyOnProposalVersion` (08, 27) | an apply "writes the job ... while the job is still that version, and otherwise closes it `superseded` and writes nothing to the job" (`JobHealsSql`): an apply never lands onto a version other than the proposal's, by the digest's value | `ApplyFencedOnDigest`, twice. 10, on 08, prints the owner's edit: the owner edits the job while the heal still diagnoses, which supersedes no proposal yet, and the apply writes the change onto the edited job (12 states). 28, on 27 (no owner edit), prints the other path: a write outside the owner's path clears `enabled` while the heal diagnoses, and the apply writes onto the moved job (12 states) |
 | `StrandedIsClaimedAgain` (11, liveness) | "one that dies with no Scheduler to see it leaves its lease to run out, and a later pass claims the heal again" (`HealRun`): a heal left diagnosing under a token no live run holds (a dead run whose end nothing counted, a claim whose run never started, a claim that landed after the Scheduler gave up) is claimed again or closed | `ReclaimsExpiredLease` (12) |
-| `HealEventuallyCloses` (11, 30, liveness) | "A heal waiting on the owner, or watching a job that never runs again ..., closes after the same seven days" (`JobHealsSql`): every heal that opens closes | `ExpiresWaiting` (13, on 11); `CountsUnsentEnds` (36, on 30: a heal whose runs keep returning an error before their send is claimed again every lease, without end, HEAL-3 as it was, 21 states); `CountsAbnormalEnds` (41, on 30: the same with runs that keep raising or exiting, which only the Scheduler can count, 21 states) |
+| `HealEventuallyCloses` (11, 30, liveness) | "A heal waiting on the owner, or watching a job that never runs again ..., closes after the same seven days" (`JobHealsSql`): every heal that opens closes | `ExpiresWaiting` (13, on 11); `CountsUnsentEnds` (36, on 30: a heal whose runs keep returning an error before their send is claimed again every lease, without end, HEAL-3 as it was, 22 states); `CountsAbnormalEnds` (41, on 30: the same with runs that keep raising or exiting, which only the Scheduler can count, 22 states) |
 | `EventuallyDone` (11, liveness) | the engine ends: every heal run gone and told to the Scheduler, no recovery mid-callback, no answer mid-write, the heal closed or never opened, for good | `ExpiresWaiting` (24) |
-| `ConcludedRerunIsAsked` (15, liveness) | "The Scheduler finds those heals ... otherwise it asks for the rerun as the heal run does" (`Scheduler`): a rerun whose concluding write landed is asked for, or what came of it is recorded, unless the job's own run settled the heal first: closed it healed, or concluded it a second time. Checked with the expiry off: with no clock in the model the seven days can close the heal between the concluding write and the ask, which the engine's clock never allows, and with the expiry on the rule breaks so (11 states, check 15's scene). An expired close is no longer accepted as settled, so the rule cannot pass on it | `RecoversRerunAsk` (33: the heal run dies after its concluding write and before its ask, and nothing asks, HEAL-1 as it was, 10 states); `StampWithWatching` (34: the same death, and a heal the recovery never reads, since nothing stamped it, 9 states) |
-| `HealIsTold` (25, liveness) | "A run that ends before its send ... is an attempt that did not deliver, counted and decided the same way, so one that recurs ends at the 20th attempt or a day on as a dead letter" and "A heal run that ends abnormally ... is counted by the Scheduler at its DOWN, under the lease it held, through the same count" (`HealRun`): every heal is told, each of its messages delivered or dead-lettered, unless a clean run healed it first | `CountsUnsentEnds` (35: runs that keep returning an error before their send, the heal claimed again every lease, without end, and never told, HEAL-3 as it was, 21 states); `CountsAbnormalEnds` (40: the same with runs that keep raising or exiting before their send, 21 states) |
+| `ConcludedRerunIsAsked` (15, liveness) | "The Scheduler finds those heals ... otherwise it asks for the rerun as the heal run does" (`Scheduler`): a rerun whose concluding write landed is asked for, or what came of it is recorded, unless the job's own run settled the heal first: closed it healed, or concluded it a second time. Checked with the expiry off: with no clock in the model the seven days can close the heal between the concluding write and the ask, which the engine's clock never allows, and with the expiry on the rule breaks so (9 states, check 15's scene). An expired close is no longer accepted as settled, so the rule cannot pass on it | `RecoversRerunAsk` (33: the heal run dies after its concluding write and before its ask, and nothing asks, HEAL-1 as it was, 8 states); `StampWithWatching` (34: the same death, and a heal the recovery never reads, since nothing stamped it, 8 states) |
+| `HealIsTold` (25, liveness) | "A run that ends before its send ... is an attempt that did not deliver, counted and decided the same way, so one that recurs ends at the 20th attempt or a day on as a dead letter" and "A heal run that ends abnormally ... is counted by the Scheduler at its DOWN, under the lease it held, through the same count" (`HealRun`): every heal is told, each of its messages delivered or dead-lettered, unless a clean run healed it first | `CountsUnsentEnds` (35: runs that keep returning an error before their send, the heal claimed again every lease, without end, and never told, HEAL-3 as it was, 22 states); `CountsAbnormalEnds` (40: the same with runs that keep raising or exiting before their send, 22 states) |
+| `OvertakenIsCorrected` (11, liveness) | "A send that went out and that the run then cannot conclude ... The heal is read once more ... and one a clean run closed healed then gets one line after it" (`HealRun`), HEAL-2's second rule: a failure message the run saw go out (its send confirmed) after a good run closed its heal is followed by the line that the job has since run without an error, unless that line's one send fails or the run dies before it. The scene has a job's heal only; the rule is the same for every kind a clean run can close, since the line differs only in its words (see the rule's paragraph) | `FollowsUp` (44: the message lands on the closed heal, its concluding write finds the lease lost, the run ends, and nothing follows, HEAL-2 as it was, 18 states) |
 
 What each rule rests on, read against the code:
 
@@ -248,11 +262,58 @@ What each rule rests on, read against the code:
   heal under its run (`close_proven/4` closes a diagnosing heal and clears its
   token). `ClosedRowStays` and `LostLeaseSendsNothing` are one chain: the
   guard refuses the run's next write, so the closed row keeps what it had
-  (04), and the refusal ends the run, so nothing is sent (05). With the stop
-  off and the guard on, the row still stays (80,399 states); the send does
-  not. A second claim under a live run does not happen while the slot and
-  the adoption hold; behind them, the token comparison fences the old run's
-  writes (see `TokenGuard`).
+  (04), and the refusal ends the run, so nothing is sent. Since HEAL-2's
+  fix the read before each send ends it too: the read compares what the
+  write's guard compares, and a lost lease never comes back, so a run whose
+  write was refused finds the heal lost at its read as well. With the stop
+  on a refused write off, check 01's rules all hold (95,048 states), which
+  is why that stop has no check of its own any more. A second claim under a
+  live run does not happen while the slot and the adoption hold; behind
+  them, the token comparison fences the old run's writes (see
+  `TokenGuard`).
+- **No send after a read that found the heal closed** (HEAL-2's first rule)
+  rests on the read alone (43): a good run's settle closes the heal
+  whatever its heal run is doing, and the run's last guarded write (the
+  message's, or the card's bind; a retried text makes none after its
+  claim) says nothing of the moment the send starts. The read narrows the
+  window to the read itself and the send's latency, bounded at 60 s; it
+  cannot close it, since the send is an effect at the channel outside any
+  transaction: witness 14 reaches a good run closing the heal just after
+  the run's read found it its own, and the message landing on the closed
+  heal, with sends that never fail and runs that never die as well (8
+  states). With no good run (`MaxOkRuns = 0`) no send lands on a closed heal
+  at all (48,664 states).
+- **The line that follows an overtaken message** (HEAL-2's second rule)
+  rests on the run reading the heal when its concluding write finds the
+  lease lost (44). Its exceptions are the ones the code accepts: the line
+  is one attempt with no ladder, so a send of it that fails is logged and
+  traced and nothing sends it again, and a run that dies between its
+  confirmed send and its line leaves nothing to send it, since the heal is
+  closed and no claim takes a closed heal. Over check 11's scene with no
+  heal run deaths the rule holds (22,471 states) and still breaks without
+  the line (19,601 states, a 20-state lasso), so the line, not the death
+  clause, is what holds it; with no deaths and sends that never fail every
+  overtaken message is followed by a line that lands (3,967 states). The
+  rule covers a send the run saw confirmed. One that landed with its answer
+  lost the run takes for a failed send: it is counted, its write finds the
+  lease lost, and no line follows; the code has no way to know that
+  message went out. The scene has a job's heal of a kind a model can help
+  with; for the other kinds a clean run can close healed (a provider's, a
+  job's about a tool that never worked, a plugin's) the code path is the
+  same and only `HealMessage.recovered/4`'s words differ, so the rule holds
+  for them as written. The tests that hold it there: `heal_run_test.exs`, a
+  heal of each of those kinds whose message a clean run overtook is
+  followed by its own line, and one closed otherwise gets none;
+  `heal_message_test.exs`, each kind's line.
+- **One line per heal** (45) rests on one live heal run: the line is sent
+  only by the run that could not conclude its own confirmed send (its mark
+  refused, or in the app its card stopped after its row) and then read the
+  heal closed healed, on the one path that decides it, a closed heal is never
+  claimed again (`claim/3` takes an open heal or a diagnosing one whose
+  lease ran out), and that run sends it at most once, on one path with no
+  retry. Without the adoption, two live runs can each send the message and
+  each the line. The line's own key, `job_heal:<id>:recovered`, is the
+  last guard at a channel that keys sends.
 - **One run per heal's rerun.** Two can ask: the heal run, after its
   concluding write, and since HEAL-1's fix the Scheduler's recovery, for a
   heal whose outcome nobody recorded. The requests are not one: a heal run's
@@ -288,8 +349,8 @@ What each rule rests on, read against the code:
 - **A concluded rerun is asked for** (15) because the recovery runs on the
   heal run's DOWN and on every reconcile tick, reads the record by its stamp
   (34), and acts on any heal no tracked heal run holds. Over check 01's scene
-  with the expiry off the rule holds too (65,741 states), and breaks there
-  without the recovery or without the stamp (10 states each).
+  with the expiry off the rule holds too (84,069 states), and breaks there
+  without the recovery or without the stamp (14 states each).
 - **Every heal is told, and closes, with runs that keep ending unsent** (25,
   30) because each such end is counted against the cap by the one path a
   failed send takes, by the run itself when a step returns an error and by
@@ -300,10 +361,10 @@ What each rule rests on, read against the code:
   each come between that death and the count, and the count's write is
   refused once the lease is gone. Over check 11's scene with
   `UnsentEndsRecur` on, `HealIsTold`, `HealEventuallyCloses`,
-  `StrandedIsClaimedAgain` and `EventuallyDone` all hold (93,932 states), and
-  `HealIsTold` breaks there without the run's own count (20 states) or
+  `StrandedIsClaimedAgain` and `EventuallyDone` all hold (151,271 states),
+  and `HealIsTold` breaks there without the run's own count (25 states) or
   without the Scheduler's (21); check 01's invariants hold with it on
-  (93,932). Ends that count nothing, a lost lease and a concluded card, end
+  (151,271). Ends that count nothing, a lost lease and a concluded card, end
   a run whose heal another run or a close holds, so they cannot repeat for
   one heal. A death no Scheduler saw counts nothing either, and is bounded
   here as a crash is: it is no cause that recurs with the heal.
@@ -334,30 +395,37 @@ Witnesses: `16_witness_adopted_survivor` (a heal run outlives a Scheduler
 restart and the new Scheduler adopts it, 6 states),
 `17_witness_lease_out_under_live_run` (5), `18_witness_close_under_live_run`
 (a good run closes the heal under its live run, 5),
-`19_witness_retry_sends_closed` (a retried text send, which makes no guarded
-step after its claim, lands for a heal a good run closed, 11),
+`19_witness_retry_sends_closed` (a retried text send, whose one guarded
+step after its claim is its read before the send, lands for a heal a good
+run closed after that read, 12), `14_witness_close_after_read` (the window
+no read can close: a good run closes the heal after the run's read found it
+its own, and the message lands on the closed heal, 8),
 `20_witness_stranded_reclaimed` (a claim that landed after the Scheduler gave
 up is claimed again once its lease runs out, 5), `21_witness_verdict_concluded`
 (a failure reopens the watching heal, and its run closes it still failing,
-13), `22_witness_sent_twice` (the owner gets the same message twice, 11),
+14), `22_witness_sent_twice` (the owner gets the same message twice, 13),
 `23_witness_answer_meets_moved_heal` (an answer read the proposal waiting and
-the heal moved before its write, 10),
+the heal moved before its write, 11),
 `26_witness_version_moves_under_answer` (an answer read the proposal on its
 own version, then a write outside the owner's path cleared `enabled` while
 the proposal still waits, so the claimant passes and only the digest can
-refuse, 10), `37_witness_recovered_ask` (a heal run that decided a rerun
+refuse, 11), `37_witness_recovered_ask` (a heal run that decided a rerun
 dies before its send, the Scheduler's count of that end, a day on, makes
 the message a dead letter, which concludes the heal, and the recovery asks
 for the rerun from the record, 9), and `38_witness_asked_twice` (a heal run's ask that
 started no run, its run dead before recording it, is made again by the
-recovery, 12).
+recovery, 12), and `46_witness_corrected` (a good run closes the heal while
+its message is on its way, and the line that the job has since run without
+an error follows it, 11).
 
 A message sent twice is accepted by the code, and no check forbids it. A send
 that lands and whose run dies before the mark, or whose answer is lost, is
 sent again by the next claim's run (`HealRun`'s moduledoc), under the same
 send key, `job_heal:<id>` for the first message and `job_heal:<id>:verdict`
 for the verdict (`HealMessage.send_key/1`), which a channel that keys sends
-answers as already sent.
+answers as already sent. The line that follows a message a good run
+overtook carries its own, `job_heal:<id>:recovered`, so no such channel
+takes it for the message it follows.
 
 ## Findings
 
@@ -486,8 +554,21 @@ answers as already sent.
 
 ### HEAL-2: a heal a good run closes after its run's last guarded write still sends its failure message
 
-- **Check:** `14_closed_heal_sends`, `ClosedHealSendsNothing` (a proposed
-  rule: a closed heal sends no message).
+- **Status:** fixed (2dd488dc4), as far as a fix can go: the rule as
+  first proposed cannot hold (see "Why no fix closes it"), so it became two
+  rules that do. No send follows a read that found the heal closed
+  (`LostLeaseSendsNothing`, check 01, the read's own check
+  `43_needs_reads_before_send`), and a failure message the run saw go out
+  after a good run closed its heal is followed by the correction
+  (`OvertakenIsCorrected`, check 11, `44_needs_follows_up`), once
+  (`CorrectedOnce`, check 01, `45_needs_adopts_one_correction`). The window
+  that remains is witness `14_witness_close_after_read`, formerly this
+  finding's check `14_closed_heal_sends`. What follows to "Why no fix
+  closes it" is the record of the finding: its citations are the lines of
+  6173d4692, before the fix.
+- **Check (before the fix):** `14_closed_heal_sends`,
+  `ClosedHealSendsNothing` (then a proposed rule: a closed heal sends no
+  message), violated in 7 states.
 - **Counterexample (7 states):**
   1. No heal.
   2. `FailedRunSettles`: a failed run opens the heal (as HEAL-1's step 2).
@@ -523,8 +604,9 @@ answers as already sent.
   (`bind_card/5`), just before its send. In the app the row and then the card
   are two sends, with the window between them too.
 - **What closes it in the engine:** only an ok run's settle, of the closers
-  that can meet a send. With no ok run (`MaxOkRuns = 0`) the rule holds over
-  the same scene (45,680 states): the expiry and the owner's answers close
+  that can meet a send. With no ok run (`MaxOkRuns = 0`) the rule held over
+  the same scene (45,680 states before the fix; 48,664 for the witness
+  now): the expiry and the owner's answers close
   only a heal that waits or watches, which its run has already concluded.
 - **How likely:** low. An ok run of the same job has to settle between the
   run's last guarded step and the channel's acceptance, a window of a Repo
@@ -534,6 +616,124 @@ answers as already sent.
   transaction of the Repo. A guarded step just before each send, a retry's
   included, narrows the window to that step and the send's latency, but a
   close can still land between them.
+- **Fix:** both halves the owner decided.
+  - **The read before each send.** `deliver/3` (`heal_run.ex:501-508`)
+    sends through `send_each/4` (`:561-571`), which reads the heal just
+    before each send (`held/1`, `:580-586`: `{:get, id}`, its lease token
+    and state compared as `write_if_held/4`'s `WHERE` compares them), the
+    app's row and its card each, a retry's text included. A heal no longer
+    the run's (closed by a good run, or held by a later claim) ends the
+    attempt with no send, no delivered mark, no history row and no rerun
+    ask, and counts no attempt (`unsent/2`, as a write refused
+    `:lease_lost`, HEAL-3's rule); a read the store could not answer is an
+    end before the send, counted. What a text's send carries (its key, its
+    origin) is read before the read (`sends/2`, `text_opts/2`), so nothing
+    but the read stands before the send. In the spec: `ReadHeal`, with
+    `ReadsBeforeSend`.
+  - **The message's history row, and the line after it.** One rule, in one
+    place, `overtaken/4` (`:737-750`): when a send of the heal's message
+    was confirmed and the run then cannot conclude it, whichever step
+    finds that, the heal is read once more. The steps that reach it: a
+    mark that is refused (`delivered/3`, `:695-709`), for a lost lease or by
+    the store itself (a job removed is told apart: its heal went with it,
+    `log_job_removed/1`); and in the app, once the row went out
+    (`card_stopped/4`, `:518-529`), the read before the card finding the
+    lease lost, or the count of the attempt finding it lost after that read
+    could not be answered or the card's send failed. One found
+    closed, whatever its outcome, at once keeps what went out in the
+    conversation's history, as a delivered message is kept: the mark was
+    refused because the heal's row can take no mark, not because the
+    message did not land, so history holds what the owner holds
+    (`sent_text/2`, `:803-804`: the message, a card's lines and detail, or
+    in the app the row alone when the card never went; `record_history/3`,
+    the run's note left out). One not closed gets no row from this run: the
+    run that holds it, or the pass that claims it once its lease runs out,
+    sends and marks, and that mark writes it. What the log says follows
+    what the read found (`log_unmarked/3`, `:758-789`), so it holds either
+    way: after a mark the store refused, that a later pass may send the
+    message again only for a heal found open. Then, only for a close as
+    `healed`
+    (`after_close/4`, `:807-812`), one line, built by
+    `Jobs.HealMessage.recovered/4` from the message's facts
+    (`recovered_line/3`, `:847-852`), stating only what that close proved
+    (`JobHealsSql.proves?/2`), at the heal's `closed_at`:
+    - a job's heal: `Job "<name>" has since run without an error, on
+      <instant>.`, then the message's own next-run line (`It runs next on
+      ...` or `It is paused.`);
+    - a job's heal about a tool that never worked: `Job "<name>" has since
+      run with its tool "<tool>" working, on <instant>.`, then the same
+      next-run line;
+    - a provider's heal: `<Provider> has since answered: a job ran on it
+      without an error, on <instant>.`, with no next-run line;
+    - a plugin's heal: `The plugin "<plugin>" has since worked: its tool
+      "<tool>" worked in a job's run, on <instant>.`, with no next-run line;
+    - then, after a proposal's card (which only a job's heal can have:
+      providers' and plugins' are never looked at), `The change Fermix
+      proposed is closed.`
+    It goes to the inbox the heal holds, never resolved again, through the
+    same `send_once/3`, one attempt and no ladder, under
+    `job_heal:<id>:recovered` (`HealMessage.send_key/1` of the heal as
+    closed), traced as `delivered` or `delivery_failed` with `outcome`
+    `healed`, and kept in the conversation's history after a confirmed send
+    (`follow_up/4`, `send_follow_up/4`, `:834-845`, `:861-877`). In the app a
+    card that went out is told it ended first (`card_ended/3`, `:819-827`,
+    `HealCard.announce_ended/3`): the good run's settle told the app when it
+    closed the heal, which can be before the card arrived, and the app's
+    store keeps nothing of a heal's card, so a card offered after that end
+    shows until it is ended again. The Scheduler hands a heal run its card
+    listener seam as it does a runner (`start_claimed_heal/2`). In the spec:
+    `Conclude`'s lost lease, `ReadAfterLost` and `FollowUp`, with
+    `FollowsUp`; history rows, the app's card stopped after its row and a
+    mark the store refused are not modelled (see "Not modelled").
+  - **What is left.** The window between the read and the channel taking
+    the message (witness 14). A message whose answer was lost after it
+    landed gets no line and no history row: the run takes it for a failed
+    send. A line whose one send fails, or whose run dies before it, is not
+    sent again; the message's row stays, which is what the owner holds. A
+    store error on the heal's read after a send the run could not conclude
+    leaves the message with no history row and no line, and one on the
+    message facts' read with its row and no line. In the app, a row whose
+    card's send failed on a heal still open is counted as an attempt, and
+    if a good run then closes the heal before the next attempt nothing
+    follows: no run holds the heal when it closes, and a retry claimed
+    just before the close reads the heal closed having sent nothing
+    itself, with nothing on the heal's record to say an earlier attempt's
+    row went out. The row stays with no card, no history row and no line.
+- **Tests:** `heal_run_test.exs`, "a heal read before each send": closed
+  after the run's last write under its lease (the held `put_message`
+  reply), nothing sent, marked, kept or asked for; a retry whose heal closed
+  after its claim sends nothing more and counts nothing; a retry whose lease
+  a later claim took sends nothing; in the app a heal closed between its
+  row and its card sends no card, the row is kept in history, and the line
+  follows it; a read the store could not answer is counted. "a message a
+  clean run overtook": in the app, a row whose card's send failed, and one
+  whose card's read the store could not answer, each on a heal a good run
+  closed, kept in history without the note and followed by the line, with
+  no end announced for a card that never went, and a log that says neither
+  that the message was not sent nor that an attempt was counted; the same
+  two on a heal still open, counted, the log saying the row went out; a
+  mark the store refused on a heal a good run closed (the row, then the
+  line), on one closed another way (the row, no line), on one still open
+  (nothing kept, and a later pass sends it again), and followed by a read
+  the store could not answer (nothing kept, the log holding either way);
+  one line under its own key, the message and then the
+  line kept in history, and traced; one line and one row each per heal,
+  however the run is started again or a claim comes; no row and no line for
+  a message whose lease a later claim took; the message's row and no line
+  for a heal closed `still_failing`, `skipped`, `expired` or `superseded`
+  while its message was on its way; no row and no line when the read after
+  the refused mark fails (logged); the line to the inbox the heal holds; the
+  paused job; a proposal's card in a chat, its row without the note; the
+  app's card told it ended before the line, its row as a delivered card's; a
+  verdict overtaken; a line that could not be sent, the message's row alone;
+  a provider's heal, a job's about a tool that never worked and a plugin's,
+  each followed by its own line verbatim, and each closed `expired` instead
+  given its row and no line. `heal_message_test.exs` (`recovered/4` for
+  every kind, with and without a card, names quoted and cut, and
+  `send_key/1`), `telemetry_test.exs` (the line's log line),
+  `scheduler_heals_test.exs` (the seam handed to a heal run), and the
+  channels' `approvals_test.exs` (a heal's card offered after its end was
+  announced goes out, until it is ended again).
 
 ### HEAL-3: a heal whose runs keep ending before their send is claimed again every lease, without end
 
@@ -680,7 +880,8 @@ The Scheduler's reconcile tick is always armed, so its pass (`SchedClaim`)
 is a next step in every state and deadlock checking finds nothing: a wedge
 shows as a broken liveness rule (`StrandedIsClaimedAgain`,
 `HealEventuallyCloses`, `EventuallyDone`, `ConcludedRerunIsAsked`,
-`HealIsTold`), as checks 12, 13, 24, 33 to 36, 40 and 41 show.
+`HealIsTold`, `OvertakenIsCorrected`), as checks 12, 13, 24, 33 to 36, 40, 41 and
+44 show.
 
 Fairness is on the heal run's own steps, the Scheduler's callbacks, its
 timers (the reconcile tick that claims, recovers and expires) and the clock reaching a
@@ -702,57 +903,68 @@ edit. `15_concluded_rerun_is_asked`, `25_unsent_heal_is_told` and
 `30_unsent_heal_closes` have three tokens, one failed run and no ok run.
 
 Each `holds` check was run by hand with one more of each entity, one at a
-time, and held each time (distinct states; the machine was shared with
-another build at the time, so run times are left out):
+time, and held each time (distinct states, after HEAL-2's fix; the machine
+was shared with other builds at the time, so run times are left out):
 
 | Check | +1 failed run | +1 attempt | +1 crash of each kind | other |
 |---|---|---|---|---|
-| 01 | 131,821 | 124,796 | 470,878 | |
-| 08 | 1,085,373 | 1,175,814 | 2,280,282 | +1 answer: 5,382,442; +1 edit: 1,224,598 |
-| 27 | 358,042 | 385,838 | 755,880 | +1 answer: 1,648,422 |
-| 11 | 131,821 | 124,796 | 470,878 | |
-| 15 | 833 | 165 | 302 | +1 ok run: 337 |
-| 25 | 368 | 144 | 96 | +1 ok run: 157 |
-| 30 | 368 | 144 | 96 | +1 ok run: 157 |
+| 01 | 166,429 | 156,036 | 594,176 | |
+| 08 | 1,365,734 | 1,465,342 | 2,867,828 | +1 answer: 6,520,544; +1 edit: 1,521,284 |
+| 27 | 455,173 | 485,675 | 959,380 | +1 answer: 2,015,511 |
+| 11 | 166,429 | 156,036 | 594,176 | |
+| 15 | 927 | 173 | 310 | +1 ok run: 371 |
+| 25 | 1,283 | 449 | 280 | +1 ok run: 454 |
+| 30 | 1,283 | 449 | 280 | +1 ok run: 454 |
 
 A second crash of each kind changes nothing in 25 and 30, whose scene has
 no death that happens once and no Scheduler restart. A second ok run and a
-fifth token change nothing in 01 and 08 (75,793 and 669,538 states, as
+fifth token change nothing in 01 and 08 (94,121 and 834,482 states, as
 without them): the first ok run closes the heal, and a claim never needs
 more than the tokens live runs hold.
 
-Other hand runs, over check 01's scene unless named:
-- `StampWithWatching` `FALSE`: all of check 01's rules hold (51,452 states),
-  check 11's three hold (51,452), and check 08's two hold with both
-  decisions (2,895,465). Only `ConcludedRerunIsAsked` needs the stamp
+Other hand runs, over check 01's scene unless named, after HEAL-2's fix
+unless said otherwise:
+- `StampWithWatching` `FALSE`: all of check 01's rules hold (63,678 states),
+  check 11's three hold (63,678), and check 08's two hold with both
+  decisions (3,645,024). Only `ConcludedRerunIsAsked` needs the stamp
   (check 34).
-- The head of `rerun_once/1` with one test: the stamp's alone holds check 01
-  with the stamp written (75,793) and breaks `RerunStartedAtMostOnce`
-  without it (17 states); the first conclusion's alone holds without the
-  stamp (51,452).
-- `TokenGuard`: the state conjunct alone and the token conjunct alone each
-  hold check 01 (75,793), and the whole guard off alone holds
-  `RerunStartedAtMostOnce` (91,140). With `Adopts` `FALSE` that rule breaks
-  whatever the guard, in 12 states, through the recovery (check 39), and
-  `LostLeaseSendsNothing` still holds (568,517). With the recovery off as
-  well, the code before HEAL-1's fix, the guard's own part shows as it did:
-  with `Adopts` `FALSE` a state-only guard breaks the rule (19 states, two
-  live runs both concluding) and the token-only guard holds it (306,398);
-  `Adopts` off alone holds it and `LostLeaseSendsNothing` (306,398); and
-  the whole guard off with it breaks it in 15 states.
-- `StopsOnLostLease` `FALSE`: `ClosedRowStays` holds (80,399).
-- `ConcludedRerunIsAsked` with the expiry off: holds (65,741), and breaks
-  without the recovery or without the stamp (10 states each). Over check
-  15's own scene with the expiry on it breaks in 11 states: the seven days
+- The head of `rerun_once/1` with one test (measured before HEAL-2's fix,
+  with a spec edited for the run; the fix touches neither test nor the
+  stamp): the stamp's alone held check 01 with the stamp written (75,793)
+  and broke `RerunStartedAtMostOnce` without it (17 states); the first
+  conclusion's alone held without the stamp (51,452).
+- `TokenGuard`: the whole guard off alone holds `RerunStartedAtMostOnce`
+  (93,533). With `Adopts` `FALSE` that rule breaks whatever the guard, in 13
+  states, through the recovery (check 39), and `LostLeaseSendsNothing` still
+  holds (1,056,493). With the recovery off as well, the code before HEAL-1's
+  fix, `Adopts` off alone holds it and `LostLeaseSendsNothing` (602,125), and
+  the whole guard off with it breaks it in 17 states. Measured before
+  HEAL-2's fix, with a spec edited for each conjunct: the state conjunct
+  alone and the token conjunct alone each held check 01 (75,793), and with
+  the recovery and `Adopts` off a state-only guard broke the rule (19
+  states, two live runs both concluding) while the token-only guard held it
+  (306,398). The read before the send compares both, as the guard does.
+- `StopsOnLostLease` `FALSE`: all of check 01's rules hold (95,048): the
+  read before the send stops the run the refused write would have.
+- `ConcludedRerunIsAsked` with the expiry off: holds (84,069), and breaks
+  without the recovery or without the stamp (14 states each). Over check
+  15's own scene with the expiry on it breaks in 9 states: the seven days
   close the heal with nothing asked.
-- `UnsentEndsRecur` `TRUE`: check 01's rules hold (93,932); over check 11's
+- `UnsentEndsRecur` `TRUE`: check 01's rules hold (151,271); over check 11's
   scene `HealIsTold`, `HealEventuallyCloses`, `StrandedIsClaimedAgain` and
-  `EventuallyDone` hold (93,932), and `HealIsTold` breaks there without the
-  heal run's own count (20 states) or without the Scheduler's count of an
+  `EventuallyDone` hold (151,271), and `HealIsTold` breaks there without the
+  heal run's own count (25 states) or without the Scheduler's count of an
   abnormal end (21). `HealIsTold` holds over check 11's own scene too
-  (75,793).
-- HEAL-2's check with no ok run (`MaxOkRuns = 0`): `ClosedHealSendsNothing`
-  holds (45,680).
+  (94,121).
+- HEAL-2: with no ok run (`MaxOkRuns = 0`) no send lands on a closed heal
+  (witness 14 unreachable, 48,664), as `ClosedHealSendsNothing` held before
+  the fix (45,680); with sends that never fail and runs that never die the
+  window is still reached (witness 14, 8 states). Over check 11's scene
+  with no heal run deaths `OvertakenIsCorrected` holds (22,471) and breaks
+  without `FollowsUp` (a 20-state lasso, 19,601 states); with no deaths and
+  sends that never fail every overtaken message is followed by a line that
+  lands (3,967). With `ReadsBeforeSend` `FALSE`, `CorrectedOnce` still holds
+  (112,444): the read keeps sends from a closed heal, not lines.
 - With the slot off and a lease that keeps running out, claims are unbounded
   and the token bound is reached; check 03 breaks its rule first.
 
@@ -772,8 +984,41 @@ Other hand runs, over check 01's scene unless named:
   inbox with no chat a card's answer can come from (a proposal sent as text).
 - The delivery backoff (`next_delivery_at`): a released heal may be claimed
   at any later step, as any amount of time may pass.
-- The history row, traces and the app's card announcements: none writes the
-  heal.
+- The history rows, traces, the app's card announcements (the settle's, the
+  expiry's, the answer's, and the heal run's beside its line) and the line's
+  words (`HealMessage.recovered/4`): none writes the heal. The message's
+  row is written after its delivered mark, or after a confirmed send whose
+  mark found the heal closed, whatever closed it, and never for a send a
+  later claim's run may make again; the line's after its confirmed send. So
+  a history row for a heal's message exists only if its send was confirmed.
+  The spec has no history, so this is held by tests, not checks:
+  `heal_run_test.exs`, "a message a clean run overtook" (the message's row
+  then the line's, in that order; the row for every outcome of a close; no
+  row for a later claim's lease or a failed read; one row per heal; the row
+  alone when the line fails; no note in it), and the marked path's tests in
+  "the one send".
+- The app's row and card as two sends, each after its own read: one read and
+  one send here. Once the row went out, whatever stops the card takes the
+  run where a concluding write that finds the lease lost does
+  (`card_stopped/4` to `overtaken/4`): the read before the card finding the
+  lease lost, which the fold keeps; or the count of the attempt finding it
+  lost after that read could not be answered or the card's send failed,
+  which the fold cannot show. Those two are held by tests, not checks:
+  `heal_run_test.exs`, "a message a clean run overtook", the app's row
+  whose card's send failed and the one whose card's read the store could
+  not answer, each on a heal a good run closed, and the same two on a heal
+  still open.
+- A mark the store itself refused, the lease not lost: the run reads the
+  heal as after a lost lease (`overtaken/4`), keeps the row and sends the
+  line for one found closed, and leaves one still open to its lease
+  running out and a later claim, which sends the message again (the model
+  reaches that second send by a run that dies before its mark, witness
+  22). Held by tests: `heal_run_test.exs`, the four "a mark the store
+  could not take" tests.
+- A store error on the reads after a send the run could not conclude
+  (`overtaken/4`'s `{:get, id}`, `recovered_line/3`'s message facts):
+  logged, and no line follows. They are one step (`ReadAfterLost`): a
+  closed heal's row never changes again.
 - The quiet days and a second heal: a failure after this heal closed opens
   another heal or is quiet.
 - Removal of the job (`ON DELETE CASCADE` takes the heal row; a heal run's

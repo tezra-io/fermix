@@ -249,7 +249,7 @@
 (*   idle -HandleExit-> arm (a runner's normal exit; "idle" without        *)
 (*   RearmsOnDown)                                                          *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex @ 6cc68638d4d6
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex @ 7be4fdb063c3
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner.ex @ 5c46aad2b594
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner_supervisor.ex @ 6a21dfe6cfad
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/delivery.ex @ b1dd0422b409
@@ -274,7 +274,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_answer.ex#apply_change,leave,waiting,answerable,write @ bf4282c66847
 \* SOURCE: apps/fermix_core/lib/fermix_core/agent_loop.ex#run,run_tool_call,gate_tool,trace_unexecuted @ fb2d6fbb7f69
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/failure.ex#provider_failure? @ e1cc6a876455
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_run.ex @ 6885fc92a6bd
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_run.ex @ 4c22f570b686
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_diagnosis.ex#@allowed_tools,supervise_loop,await_loop,report_loop,release_loop,kill_loop @ 4c906da777a9
 EXTENDS Naturals, FiniteSets
 
@@ -330,7 +330,7 @@ CONSTANTS
     ReconcilesPending,        \* the reconcile pass also reads runs whose delivery is still pending
                               \* (unsettled_job_runs, repo.ex:2602-2655, scheduler.ex:579)
     RefusalBacksOff,          \* a due claim refused as :already_running is backpressure: the re-arm
-                              \* floors at the 5 s backoff (scheduler.ex:855-858, :1609-1622)
+                              \* floors at the 5 s backoff (scheduler.ex:855-858, :1610-1623)
     OwnerWritesColumns,       \* pause, resume and update_job write only the columns they own
                               \* (registry.ex:344-387; repo.ex:2506-2509, :7286-7293, :8260-8298)
     LoopDiesWithRunner,       \* a runner's AgentLoop is linked to it, so a restart that kills
@@ -862,7 +862,7 @@ UpdateWrite ==
     /\ UNCHANGED <<OwnerQuiet, intent, movesLeft, editsLeft, manualLeft, HealQuiet>>
 
 \* A heal run's move (M106 5.6, with HealMoves > 0). Jobs.HealRun reads the
-\* job once, before its diagnosis (diagnose, heal_run.ex:291-300), and code
+\* job once, before its diagnosis (diagnose, heal_run.ex:322-331), and code
 \* resolves the decision against that read (HealDecision.resolve): a pause
 \* only for a job enabled and scheduled or running (decide(:pause),
 \* heal_decision.ex:235-239), a raised limit any time (:241-246). The plan
@@ -1031,13 +1031,13 @@ HandleExit(r) ==
 \* run_job_now.ex:71, registry.ex:110-114), and a job's kind never changes.
 \* A follow-up does: check_run_now refuses only the cue kind, since a run of
 \* a follow-up is not the run of one item (registry.ex:104-115).
-\* A heal run's rerun (M106 5.5, heal_run.ex:653-718) takes the same path,
+\* A heal run's rerun (M106 5.5, heal_run.ex:920-985) takes the same path,
 \* check_run_now then Scheduler.run_now, once its message is out. Its call
 \* waits behind whatever callback runs and is served here: the Scheduler
 \* never waits on a heal run (its init/1 does no work, and its heal id is
 \* read from its process dictionary), so the call cannot deadlock, and one
 \* that times out (5 s, as the owner's) is still served later. It names the
-\* Scheduler by its registered name (state.name, scheduler.ex:214, :1366;
+\* Scheduler by its registered name (state.name, scheduler.ex:214, :1367;
 \* JOB-10's fix), so a heal run that outlived a Scheduler-only restart
 \* reaches the Scheduler running then; only while that name is unregistered
 \* does the call exit :noproc and start nothing, a request never made. What
@@ -1356,8 +1356,8 @@ StaleWrite ==
 AdmitFrom == IF FollowUp THEN "f_scan" ELSE "c_scan"
 
 \* schedule_due_timer -> next_due_timer: Repo.next_scheduled_job (scheduler.ex
-\* :1549-1577, repo.ex:6843-6870). A tick whose claim was refused re-arms no
-\* sooner than the 5 s backoff (outcome :busy, due_delay_ms, scheduler.ex:1609-1622) with
+\* :1550-1578, repo.ex:6843-6870). A tick whose claim was refused re-arms no
+\* sooner than the 5 s backoff (outcome :busy, due_delay_ms, scheduler.ex:1610-1623) with
 \* RefusalBacksOff; without it the refusal counted as a clean drain. After a
 \* clean tick an enabled "scheduled" job is armed at its next_run_at, which is
 \* 0 ms when it is already due; no such job arms nothing. A lookup that times
@@ -1366,7 +1366,7 @@ AdmitFrom == IF FollowUp THEN "f_scan" ELSE "c_scan"
 \* after run_due_and_rearm, scheduler.ex:294-342, :401-410): AdmitFrom. The
 \* lookup also returns a job with a pending retry, armed for the earliest of
 \* its next run, expiry and retry (fetch_next_scheduled_job, repo.ex
-\* :8264-8285; next_wakeup_at, scheduler.ex:1590-1596): a retry is due at
+\* :8264-8285; next_wakeup_at, scheduler.ex:1591-1597): a retry is due at
 \* once here, so 0 ms.
 Arm ==
     /\ sPc = "arm"
@@ -1575,8 +1575,8 @@ ReapLookupTimeout ==
 
 \* run_due_jobs: Repo.due_scheduled_jobs times out (scheduler.ex:664-666).
 \* The tick's outcome is :error, so the re-arm floors at the 5 s backoff
-\* (:1549-1586, :1609-1622). That re-arm is folded in: whatever its own lookup
-\* returns, or if it times out too (:1571-1575), the model arms "backoff",
+\* (:1550-1587, :1610-1623). That re-arm is folded in: whatever its own lookup
+\* returns, or if it times out too (:1572-1576), the model arms "backoff",
 \* which fires whether or not the job is due. Nothing is written. A callback
 \* that admits still goes on to admission after any of the three timeouts.
 ScanTimeout ==
@@ -1617,7 +1617,7 @@ ClaimTimeout ==
                    monitors, downs, changed, refused, sRun, activeSnap, reapQ, sSnap,
                    waiting, starting, cueSupply, cuePending, admit, runsKnown, fQ, fClaimed, exits>>
 
-\* next_due_timer: Repo.next_scheduled_job times out (scheduler.ex:1571-1575):
+\* next_due_timer: Repo.next_scheduled_job times out (scheduler.ex:1572-1576):
 \* the timer is armed at the backoff whatever the row says.
 ArmTimeout ==
     /\ sPc = "arm"
@@ -2391,7 +2391,7 @@ EditNeverOverwritten == [][defVer' >= defVer]_vars
 \* scheduler.ex:78-82: a due tick that cannot drain its work, including "a
 \* due job whose previous run is still active", re-arms no sooner than the
 \* backoff, "so a persistently past-due-but-unclaimable job can never spin
-\* the scheduler at 0ms"; :1609-1612 says it again. Read as an action rule: the
+\* the scheduler at 0ms"; :1610-1613 says it again. Read as an action rule: the
 \* Arm step that ends a callback whose claim was refused as :already_running
 \* never arms the 0 ms timer. (Arm and ArmTimeout, which arms the backoff,
 \* are the only steps from "arm" to "idle", or to the candidate scan in a
