@@ -1010,20 +1010,23 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.address?("anna@example.com")
     end
 
+    # Each put answers how many drafts the turn now holds, this one among them,
+    # so the tool can tell its second draft from its first; a seal ends the count.
     test "the holder keeps a turn's drafts in order, at most three, apart from every other kind" do
       {server, _clock} = holder()
 
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      assert ReplyBlocks.put_draft(server, @chat, bare_draft(1)) == {:ok, 1}
       :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(3))
+      assert ReplyBlocks.put_draft(server, @chat, bare_draft(2)) == {:ok, 2}
+      assert ReplyBlocks.put_draft(server, @chat, bare_draft(3)) == {:ok, 3}
       assert ReplyBlocks.put_draft(server, @chat, bare_draft(4)) == {:error, :full}
-      :ok = ReplyBlocks.put_draft(server, @other, bare_draft(5))
+      assert ReplyBlocks.put_draft(server, @other, bare_draft(5)) == {:ok, 1}
 
       drafts = Enum.map(1..3, &bare_draft/1)
       assert ReplyBlocks.seal_drafts(server, @chat) == drafts
       assert ReplyBlocks.take(server, @chat) == [record(1), {:email_drafts, drafts}]
       assert ReplyBlocks.seal_drafts(server, @other) == [bare_draft(5)]
+      assert ReplyBlocks.put_draft(server, @other, bare_draft(6)) == {:ok, 1}
     end
 
     # A reply written while the turn runs, a command's answer, takes what it
@@ -1032,16 +1035,16 @@ defmodule FermixCore.ReplyBlocksTest do
     # drops with the rest, so no later seal shows it.
     test "a take leaves the loose drafts to the seal, and a drop forgets them with the rest" do
       {server, _clock} = holder()
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
       :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
 
       assert ReplyBlocks.take(server, @chat) == [record(1)]
       assert ReplyBlocks.take(server, @chat) == []
       assert ReplyBlocks.seal_drafts(server, @chat) == [bare_draft(1)]
 
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
       :ok = ReplyBlocks.put_places(server, @chat, [record(2)])
-      :ok = ReplyBlocks.put_draft(server, @other, bare_draft(3))
+      {:ok, 1} = ReplyBlocks.put_draft(server, @other, bare_draft(3))
 
       assert ReplyBlocks.drop(server, @chat) == :ok
       assert ReplyBlocks.seal_drafts(server, @chat) == []
@@ -1068,7 +1071,7 @@ defmodule FermixCore.ReplyBlocksTest do
 
     test "a draft expires with the window like every record" do
       {server, clock} = holder()
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
       advance_to(clock, ReplyBlocks.ttl_ms())
 
       assert ReplyBlocks.seal_drafts(server, @chat) == []
@@ -1079,14 +1082,14 @@ defmodule FermixCore.ReplyBlocksTest do
     # hands back, so a draft put after it joins neither.
     test "a seal takes the turn's drafts once: the words and the block are the same drafts" do
       {server, _clock} = holder()
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      {:ok, 2} = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
 
       sealed = ReplyBlocks.seal_drafts(server, @chat)
       assert sealed == [bare_draft(1), bare_draft(2)]
       text = ReplyBlocks.stored_text("Shall I send them?", sealed)
 
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(3))
+      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(3))
       records = ReplyBlocks.take(server, @chat)
 
       assert [%{"type" => "email_drafts", "drafts" => drafts}] = ReplyBlocks.build(text, records)
@@ -1115,16 +1118,16 @@ defmodule FermixCore.ReplyBlocksTest do
     # with none, so it never rides a later reply or makes its build mismatch.
     test "a seal replaces the set an earlier turn sealed, with drafts or with none" do
       {server, _clock} = holder()
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
       [stale] = ReplyBlocks.seal_drafts(server, @chat)
       :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
 
       assert ReplyBlocks.seal_drafts(server, @chat) == []
       assert ReplyBlocks.take(server, @chat) == [record(1)]
 
-      :ok = ReplyBlocks.put_draft(server, @chat, stale)
+      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, stale)
       [^stale] = ReplyBlocks.seal_drafts(server, @chat)
-      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
       assert ReplyBlocks.seal_drafts(server, @chat) == [bare_draft(2)]
 
       log =

@@ -463,6 +463,76 @@ defmodule FermixCore.Tools.EmailDraftTest do
       assert output =~ "the owner's OK"
     end
 
+    # Whether the owner wants to send is the model's call, so the engine never
+    # offers the answers itself: the result tells the model to, on a turn
+    # offered `offer_replies` alone, with the rule's exceptions on every turn.
+    test "on a turn offered answers, it asks whether to send and to offer Send it, Not now",
+         ctx do
+      turn = Map.put(phone_turn(ctx), :draws_choices, true)
+      assert {:ok, %{success: true, output: output}} = EmailDraft.execute(args(), turn)
+
+      assert output =~
+               "one short sentence that asks whether to send it, unless the owner " <>
+                 "said not to send or asked only to see, check or rephrase it."
+
+      assert output =~
+               ~s(first call offer_replies with two answers in the owner's words, ) <>
+                 ~s(such as "Send it" and "Not now".)
+
+      assert output =~ "Do not repeat the draft in your reply"
+      assert output =~ "the owner's OK, then the mail plugin's own send tool"
+      assert ReplyBlocks.take(ctx.holder, @key) == []
+    end
+
+    test "on a turn offered no answers, it asks in words and never names offer_replies", ctx do
+      phone = phone_turn(ctx)
+
+      for {label, turn} <- [
+            {"a phone that draws only drafts", phone},
+            {"a chips stamp that is not true", Map.put(phone, :draws_choices, "true")}
+          ] do
+        :ok = ReplyBlocks.drop(ctx.holder, @key)
+        assert {:ok, %{success: true, output: output}} = EmailDraft.execute(args(), turn)
+
+        assert output =~
+                 "one short sentence that asks whether to send it, unless the owner said not " <>
+                   "to send or asked only to see, check or rephrase it.",
+               label
+
+        refute output =~ "offer_replies", label
+        refute output =~ "Send it", label
+      end
+    end
+
+    # A later draft's result overrides the first's: two or three drafts ask
+    # which one, never "Send it", in words or, where offered, as answers.
+    test "a turn's second and third draft ask which one to send, not whether", ctx do
+      chips = Map.put(phone_turn(ctx), :draws_choices, true)
+
+      for {turn, offers?} <- [{chips, true}, {phone_turn(ctx), false}] do
+        :ok = ReplyBlocks.drop(ctx.holder, @key)
+        {:ok, %{success: true}} = EmailDraft.execute(args(%{"subject" => "Draft 1"}), turn)
+
+        for n <- 2..3 do
+          assert {:ok, %{success: true, output: output}} =
+                   EmailDraft.execute(args(%{"subject" => "Draft #{n}"}), turn)
+
+          assert output =~
+                   "one short sentence that asks which of this turn's #{n} drafts to send, " <>
+                     "not whether to send it, unless the owner said not to send or asked only " <>
+                     "to see, check or rephrase them."
+
+          per_draft =
+            ~s(first call offer_replies with one answer per draft that names it in a ) <>
+              ~s(few words, never "Send it".)
+
+          refute output =~ ~s("Not now")
+          assert output =~ "offer_replies" == offers?
+          assert output =~ per_draft == offers?
+        end
+      end
+    end
+
     test "one call is one tool event under its own name, a refusal with its rule", ctx do
       TelemetryCapture.attach([[:fermix, :tool, :exec]], session_id: ctx.session)
 
@@ -507,7 +577,9 @@ defmodule FermixCore.Tools.EmailDraftTest do
             "owner's ok",
             "before you write your reply",
             "must not repeat the draft",
-            "one short sentence"
+            "one short sentence",
+            "usually asking whether to send it",
+            "with offer_replies where it is offered"
           ] do
         assert String.downcase(text) =~ words, words
       end

@@ -555,7 +555,7 @@ defmodule FermixChannels.Companion.TurnsTest do
         "text" => "Email draft from Gmail, not sent\n\n- To: anna@example.com\n- Subject: Lunch"
       }
 
-      :ok = ReplyBlocks.put_draft(ctx.reply_blocks, chat, draft)
+      {:ok, 1} = ReplyBlocks.put_draft(ctx.reply_blocks, chat, draft)
       id = unique()
       msg = %{type: "msg", payload: msg_payload(id, "/help")}
 

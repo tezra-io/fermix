@@ -4929,6 +4929,28 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       refute "email_draft" in offered_tools(drafts_msg(%{draws_email_drafts: true}))
     end
 
+    # The tool reads the turn's own chips stamp and the holder's count, so a
+    # phone that draws chips is told to offer them, and a later draft of the
+    # step overrides the first's question; the engine itself offers none.
+    test "a draft's result offers send answers only on a phone that draws chips" do
+      for {metadata, offers?} <- [
+            {%{draws_email_drafts: true, draws_choices: true}, true},
+            {%{draws_email_drafts: true}, false}
+          ] do
+        msg = drafts_msg(metadata)
+        calls = [mail("Lunch", "anna@example.com"), mail("Dinner", "bob@example.com")]
+
+        assert {:ok, _stored, _tokens} = drafts_turn(msg, calls, "Which one?")
+        assert_receive {:tool_results, [%{output: first}, %{output: second}]}
+
+        assert first =~ "asks whether to send it"
+        assert second =~ "asks which of this turn's 2 drafts to send"
+        assert first =~ ~s(such as "Send it" and "Not now") == offers?
+        assert second =~ "first call offer_replies with one answer per draft" == offers?
+        assert [{:email_drafts, [_lunch, _dinner]}] = ReplyBlocks.take(ConversationKey.from(msg))
+      end
+    end
+
     test "the reply is its sentence, then each draft's words, from the drafts it sealed" do
       msg = drafts_msg(%{draws_email_drafts: true})
       key = ConversationKey.from(msg)
@@ -5013,7 +5035,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         "text" => "Email draft from Gmail, not sent\n\n- To: anna@example.com\n- Subject: Lunch"
       }
 
-      :ok = ReplyBlocks.put_draft(key, stale)
+      {:ok, 1} = ReplyBlocks.put_draft(key, stale)
 
       assert {:ok, stored, _tokens} =
                drafts_turn(msg, [mail("Dinner", "bob@example.com")], "Send it?")

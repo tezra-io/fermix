@@ -88,15 +88,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   itself (Gmail with the address you signed in with, AgentMail with the inbox
   the draft names when that is an address, which AgentMail will not send
   from unless it is yours), every recipient in full, the subject and the
-  body. Fermix's reply is then a short sentence, such as asking whether to
-  send it, and up to three drafts can ride one reply. A draft card sends
-  nothing and saves nothing in your mailbox: sending still waits for your OK
-  and goes through the mail plugin as before, and saving to Gmail's own drafts
-  happens when you ask for that. The message is kept with each draft written
-  out in words after the sentence, so the Mac app, a phone app that does not
-  draw the card, Telegram and every other channel read the draft as before,
-  and so does Fermix when you answer "send it". An address holding a
-  character you cannot see is refused, so the card shows where the mail goes.
+  body. Fermix's reply is then a short sentence, usually asking whether to
+  send it, or which one when it wrote two or three, and up to three drafts
+  can ride one reply. On a phone app that also draws quick answers, that
+  question comes with its answers, such as Send it and Not now; a tap is
+  your OK just as typing "send it" is. Fermix asks nothing of sending when
+  you said not to send or asked only to see, check or rephrase a draft. A
+  draft card sends nothing and saves nothing in your mailbox: sending still
+  waits for your OK and goes through the mail plugin as before, and saving
+  to Gmail's own drafts happens when you ask for that. The message is kept
+  with each draft written out in words after the sentence, so the Mac app,
+  a phone app that does not draw the card, Telegram and every other channel
+  read the draft as before, and so does Fermix when you answer "send it". An
+  address holding a character you cannot see is refused, so the card shows
+  where the mail goes.
 
 ### Changed
 

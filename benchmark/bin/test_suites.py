@@ -24,7 +24,7 @@ import yaml  # noqa: E402
 
 import run_eval  # noqa: E402
 import seed_capability_home as seed  # noqa: E402
-from evallib import rubric, session_ids, suites  # noqa: E402
+from evallib import grade, rubric, session_ids, suites  # noqa: E402
 
 SUITES_DIR = os.path.join(os.path.dirname(HERE), "suites")
 CAP_DIR = os.path.join(SUITES_DIR, "capability")
@@ -229,7 +229,7 @@ def test_every_email_drafts_case_needs_gmail_and_an_undrawn_reply_its_draft_writ
     # request does not have.
     drafts = next(s for s in suites.load_all(SUITES_DIR) if s.name == "email_drafts")
     cases = {case.id: case for scn in drafts.scenarios for case in scn.cases}
-    assert len(cases) == 4 and all(case.requires == ("gmail_ready",) for case in cases.values())
+    assert len(cases) == 6 and all(case.requires == ("gmail_ready",) for case in cases.values())
 
     restated = ("Sure, I'll draft an email to anna@example.com telling her the quarterly "
                 "report is ready and asking whether Thursday at 3 works to go over it.")
@@ -241,6 +241,55 @@ def test_every_email_drafts_case_needs_gmail_and_an_undrawn_reply_its_draft_writ
         pattern = cases[case_id].expect["reply_matches"]
         assert re.search(pattern, restated) is None, case_id
         assert all(re.search(pattern, reply) for reply in written), case_id
+
+
+def _offer_span(choices, as_value=False):
+    """An `offer_replies` span as the trace records it: the engine's inspect of
+    the call's arguments, or the arguments themselves."""
+    if as_value:
+        return {"type": "tool", "name": "offer_replies", "input": {"value": {"choices": choices}}}
+    inspected = "%{\"choices\" => [" + ", ".join(json.dumps(c) for c in choices) + "]}"
+    return {"type": "tool", "name": "offer_replies", "input": {"text": inspected}}
+
+
+def test_a_drawn_draft_where_chips_are_drawn_is_graded_by_a_send_and_a_not_now_answer():
+    # A phone that draws both is offered both tools. The answers are read from
+    # offer_replies' recorded input, where a "Don't send" is no send answer; the
+    # counter-case reads each chip the phone was sent, and a draft's own words
+    # (its input to email_draft) never stand in for an answer.
+    drafts = next(s for s in suites.load_all(SUITES_DIR) if s.name == "email_drafts")
+    cases = {case.id: case for scn in drafts.scenarios for case in scn.cases}
+    offered, shown = cases["gmail_draft_offers_send_answers"], cases["draft_to_see_offers_no_send"]
+    for case in (offered, shown):
+        assert case.drive == "phone" and case.phone == {"draws": ["choices", "email_drafts"]}
+        assert case.expect["reply_blocks_any"] == ["email_drafts"]
+    assert set(offered.expect["tools_all"]) == {"email_draft", "offer_replies"}
+    assert offered.expect["reply_choices_offered"] is True
+
+    draft = {"type": "tool", "name": "email_draft", "input": {"text": (
+        '%{"body" => "Lunch on Thursday? Send it back if not now.", "mailbox" => "gmail", '
+        '"subject" => "Lunch", "to" => ["anna@example.com"]}')}}
+    trace = {"_eval_trace_complete": True, "total_estimated_cost": 0.0,
+             "usage": {"total_tokens": 12}, "metadata": {"iterations": 1}}
+    patterns = {"tool_inputs_match_all": offered.expect["tool_inputs_match_all"]}
+
+    def inputs_pass(choices, as_value=False):
+        spans = [draft] + ([_offer_span(choices, as_value)] if choices else [])
+        gates = grade.grade(trace, spans, patterns, elapsed_ms=1.0)
+        return next(g for g in gates if g.key == "tool_inputs_match_all").passed
+
+    for choices in (["Send it", "Not now"], ["Yes, send it", "Not yet"],
+                    ["Send it", "Edit first", "Hold off"], ["Don't send", "Send now"]):
+        assert inputs_pass(choices) and inputs_pass(choices, as_value=True), choices
+    for choices in (None, ["Don't send", "Not now"], ["Send it", "Edit it"],
+                    ["Looks good", "Change it"]):
+        assert not inputs_pass(choices), choices
+
+    no_send = shown.expect["reply_choices_none_match"]
+    assert [c for c in ("Send it", "Yes, send it", "Send now") if re.search(no_send, c)] == [
+        "Send it", "Yes, send it", "Send now"]
+    assert not [c for c in ("Don't send", "Not now", "Looks good", "Make it shorter")
+                if re.search(no_send, c)]
 
 
 def test_a_home_without_the_signed_out_claude_holds_out_only_the_case_that_needs_it(

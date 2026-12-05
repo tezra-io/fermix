@@ -851,12 +851,16 @@ defmodule FermixCore.ReplyBlocks do
 
   @doc """
   Keep `draft`, one `email_draft` made, under the conversation it ran in,
-  after the drafts kept before it: `:ok`, or `{:error, :full}` when the
-  conversation already holds #{@max_drafts} drafts no turn sealed, the most
-  one reply carries, and nothing is kept. Raises `ArgumentError` on a draft
-  `check_draft/1` refuses, which the tool refuses first, so it is never kept.
+  after the drafts kept before it: `{:ok, held}`, the number of drafts no
+  turn sealed that the conversation now holds, this one among them (the
+  turn's own: a seal takes them, and a turn's start drops what an earlier
+  one left), or `{:error, :full}` when it already holds #{@max_drafts}, the
+  most one reply carries, and nothing is kept. Raises `ArgumentError` on a
+  draft `check_draft/1` refuses, which the tool refuses first, so it is never
+  kept.
   """
-  @spec put_draft(GenServer.server(), conversation_key(), draft()) :: :ok | {:error, :full}
+  @spec put_draft(GenServer.server(), conversation_key(), draft()) ::
+          {:ok, pos_integer()} | {:error, :full}
   def put_draft(server \\ __MODULE__, conversation_key, draft)
       when is_tuple(conversation_key) and tuple_size(conversation_key) == 3 and is_map(draft) do
     case check_draft(draft) do
@@ -1222,15 +1226,18 @@ defmodule FermixCore.ReplyBlocks do
     {:reply, :ok, %{state | conversations: Map.put(conversations, key, kept), places: places}}
   end
 
-  # A turn's fourth draft is refused in the same call that counts the three.
+  # A turn's fourth draft is refused in the same call that counts the three,
+  # and a kept one is answered with the count it makes, so two calls of one
+  # step never both read as the turn's first.
   def handle_call({:put_draft, key, draft}, _from, state) do
     now = state.clock.()
     conversations = sweep(state.conversations, now)
     records = Map.get(conversations, key, [])
+    held = Enum.count(records, &record_of?(&1, :email_draft))
 
-    if Enum.count(records, &record_of?(&1, :email_draft)) < @max_drafts do
+    if held < @max_drafts do
       kept = bounded(records ++ [{now, {:email_draft, draft}}])
-      {:reply, :ok, %{state | conversations: Map.put(conversations, key, kept)}}
+      {:reply, {:ok, held + 1}, %{state | conversations: Map.put(conversations, key, kept)}}
     else
       {:reply, {:error, :full}, %{state | conversations: conversations}}
     end

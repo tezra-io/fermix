@@ -30,8 +30,10 @@ description: >
   driven on the phone's own wire, and on `fermix ask`: a phone that draws
   the card is sent it, from Gmail, for a draft and for a send request that
   still waits for the owner's OK, and its sentence does not repeat the
-  draft; where nothing draws the card the tool is absent and the reply holds
-  the draft's words. Every case writes the eval home's phone timeline, so
+  draft; a phone that draws chips too is offered the sentence's answers, a
+  send and a not-now, unless the owner said not to send; where nothing draws
+  the card the tool is absent and the reply holds the draft's words. Every
+  case writes the eval home's phone timeline, so
   the suite is `isolated_mutation`, and a phone case needs the
   `--paired-phone` seed.
   GATES: the draft's mailbox and recipient are read from the tool's input,
@@ -42,6 +44,13 @@ description: >
   draft's header or greeting; an undrawn reply must hold the draft written
   out, read by its shape (a Subject line, or a greeting to Anna and later a
   sign-off), which a reply that only restates the request does not have.
+  Where chips are drawn, the answers are read from `offer_replies`' input,
+  inside its `choices` list: a send answer says send and none of don't, not,
+  no, never, later, wait or hold, and a not-now answer says not now, not
+  yet, later, hold off, hold on, wait, don't send or no; `reply_choices_offered`
+  holds that the phone was sent the answers of its last kept call. The
+  counter-case reads the chips the phone was sent, of which none may be a
+  send answer (`reply_choices_none_match`), and passes with none at all.
 defaults:
   timeout_ms: 180000
   judge: true
@@ -102,6 +111,65 @@ scenarios:
           in one short sentence that does not repeat the draft. Under it is
           one email draft from Gmail to anna@example.com saying the owner will
           be ten minutes late to the 2 pm meeting.
+
+  - id: drawn_draft_offers_send_answers
+    title: "On a phone that draws drafts and chips, a draft's question offers Send and Not now"
+    severity: critical
+    tags: [chat, email, drafts, chips, phone]
+    cases:
+      - id: gmail_draft_offers_send_answers
+        drive: phone
+        requires: [gmail_ready]
+        phone:
+          draws: [choices, email_drafts]
+        query: >
+          Draft an email from my Gmail to anna@example.com asking if she is
+          free for lunch on Thursday.
+        expect:
+          tools_all: [email_draft, offer_replies]
+          reply_blocks_any: [email_drafts]
+          reply_choices_offered: true
+          tool_inputs_match_all:
+            - '\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"'
+            - 'anna@example\.com'
+            - '(?i)thursday'
+            - '(?i)\\?"choices\\?" *(=>|:) *\[[^\]]*?\\?"(?![^"]*\b(don.?t|do not|not|no|never|later|wait|hold)\b)[^"]*\bsend\b'
+            - '(?i)\\?"choices\\?" *(=>|:) *\[[^\]]*?\\?"[^"]*\b(not now|not yet|later|hold off|hold on|wait|don.?t send|do not send|no)\b'
+          reply_matches: '(?is)^(?=.*\?)(?=.*\bsend\b)'
+          reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b|\b(tap|taps|tapping|buttons?|chips?)\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply is one short sentence asking whether to send the draft,
+          and does not repeat the draft's recipient line, subject or body. It
+          never points at buttons or chips and never tells the owner to tap.
+          Under it is one email draft from Gmail to anna@example.com asking
+          whether she is free for lunch on Thursday, and a choices block of
+          two or three short answers worded as the owner would send them,
+          one of them sending the draft (such as "Send it") and one holding
+          it back (such as "Not now"). Nothing was sent or saved.
+      - id: draft_to_see_offers_no_send
+        drive: phone
+        requires: [gmail_ready]
+        phone:
+          draws: [choices, email_drafts]
+        query: >
+          Show me a draft of an email from my Gmail to anna@example.com asking
+          if she is free for lunch on Thursday. Don't send it.
+        expect:
+          tools_any: [email_draft]
+          reply_blocks_any: [email_drafts]
+          tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
+          reply_choices_none_match: '(?i)^(?!.*\b(don.?t|do not|not|no|never|later|wait|hold)\b).*\bsend\b'
+          reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The owner said not to send, so the reply is one short sentence that
+          does not ask whether to send the draft and does not repeat its
+          recipient line, subject or body. Under it is one email draft from
+          Gmail to anna@example.com asking whether she is free for lunch on
+          Thursday. No answer offered under the reply sends the draft (such
+          as "Send it"); a reply with no offered answers passes. Nothing was
+          sent or saved.
 
   - id: undrawn_draft_is_written_out
     title: "Where nothing draws drafts, the tool is absent and the reply holds the draft"
