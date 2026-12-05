@@ -1135,6 +1135,59 @@ defmodule FermixCore.Companion.ProtocolContractTest do
              )
   end
 
+  # An address is where the mail goes, so a character that hides or turns
+  # what a card shows (a direction mark, a zero-width space, a tag character:
+  # category Cf, which `ReplyBlocks.unseen?/1` refuses) is refused in every
+  # address of a draft, by the codec and the export alike. A subject, a body
+  # and a text are prose, where such a character is ordinary (a zero-width
+  # non-joiner in Persian), so they keep it.
+  test "an address refuses a format character, a subject and a body keep it", %{schema: schema} do
+    done = %{"turn_id" => "t-1", "server_seq" => 7, "text" => ""}
+    draft = golden_draft()
+    block = &%{"type" => "email_drafts", "drafts" => [&1]}
+
+    for address <- hidden_addresses(),
+        field <- ~w(to cc bcc from) do
+      refused =
+        if field == "from",
+          do: put_in(draft, ["from", "address"], address),
+          else: %{draft | field => [address]}
+
+      assert {:error, {:invalid_field, "blocks"}} =
+               Protocol.validate_server_payload(
+                 "text_done",
+                 Map.put(done, "blocks", [block.(refused)])
+               ),
+             "codec took #{inspect(address)} in #{field}"
+
+      assert block_errors(block.(refused), schema) != [],
+             "schema took #{inspect(address)} in #{field}"
+    end
+
+    for mark <- ["\u{202E}", "\u{200B}", "\u{E0041}", "\u{200C}"] do
+      kept = %{
+        draft
+        | "subject" => "Lunch#{mark} on Thursday",
+          "body" => "Hi Anna,#{mark}\nThursday?",
+          "text" => "Email draft#{mark}, not sent"
+      }
+
+      assert :ok =
+               Protocol.validate_server_payload(
+                 "text_done",
+                 Map.put(done, "blocks", [block.(kept)])
+               ),
+             inspect(mark)
+
+      assert block_errors(block.(kept), schema) == [], inspect(mark)
+    end
+  end
+
+  # One address per format character the rule names, in the local part, the
+  # domain and at the end.
+  defp hidden_addresses,
+    do: ["anna\u{202E}@example.com", "anna@exa\u{200B}mple.com", "anna@example.com\u{E0041}"]
+
   defp block_errors(block, schema),
     do: WireSchema.errors(block, WireSchema.ref("replyBlock"), schema)
 
