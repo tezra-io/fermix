@@ -1136,3 +1136,40 @@ the order of that step: the resolution's announcement, then the reply,
 which the spec does not model. A row left out of a client's derived views
 is still a row at its `server_seq`, so no cursor rule moves. The
 `sandbox.ex` citations in the spec moved with the code.
+
+## Re-read for Always allow taking its token first, and an echo a client hides (2026-12-05)
+
+`b341e1be` and `1e2d9471` staled `PROTOCOL.md`; the pinned `sandbox.ex`
+functions are as they were. Function by function:
+- **`always`** (not pinned) now takes the token before it answers the call.
+  It checks the token as `take_pending` does (expiry and origin) and asks the
+  gate whether the call offers Always allow, then `Confirmations.take`s the
+  token, and only the answer that took it answers the call and announces
+  `approval_resolved`; one that finds the token taken announces nothing and
+  replies, unmarked, that the request expired or was already handled. It
+  answered the call first and took the token after, so a `/deny` that took
+  the token in between announced `denied` and `/always` then announced
+  `approved` as well. The sentence above that the first answer that `take`s
+  the token applies it, and the answer step's comment that only a take that
+  finds the token applies the answer and announces `approval_resolved`, now
+  hold for `/always` too. The modelled card is a grant or a vendor-config
+  change, which `/always` never takes, as before.
+- **`PROTOCOL.md`**'s Approvals section says what the end-before-echo order
+  rests on: one node, `Approvals.resolve` is a call that returns only after
+  it sent the end to each Mac connection and cast it to `DeviceRegistry`,
+  and the reply is sent or cast after the call returns, from another
+  process. A client may hide an echo row only when the end its card shows
+  says what the row says (Always allow's "Approved. Fermix will not ask
+  this again." under a card that shows only that it was approved is drawn),
+  and one that hides it does so whenever that becomes true, so a row it
+  holds before the end shows only until the end arrives. A `search_results`
+  hit carries no `echoes_approval`, and a client hides a hit only through
+  the row it holds.
+
+No step, variable or check changed. The answer step's take, resolution and
+count of applied answers are as before, and the order basis the section
+states is the order of that step and the reply, which the spec does not
+model. A hidden row is still a row at its `server_seq`, so no cursor rule
+moves, and a search hit moves no cursor. The `sandbox.ex` citations in the
+spec moved with the code, by one line before `always` and by sixteen past
+it.

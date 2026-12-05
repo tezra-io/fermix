@@ -690,6 +690,14 @@ cites moved down fourteen lines and its citations point at the committed
 code, the two in the environment switches and the findings among them,
 which had named earlier layouts (`:290-292`, `:279-281`).
 
+Re-read on 2026-12-05 for no push for a reply that only echoes a card's
+end (`1e2d9471`), which staled the `mobile.ex` pin, pinned whole.
+`notify_timeline_row`, the push task every pushed row starts, reads the
+row and now ends there, pushing nothing, when its metadata carries
+`echoes_approval`. A reminder's send names no card, no reminder platform is
+either channel, and the spec models no push. No delivery path the spec
+models changed, and it cites no `mobile.ex` line that moved.
+
 ## Code and doc drift
 
 - `delivery_worker.ex:160-163` says a claim past the validity boundary "cannot

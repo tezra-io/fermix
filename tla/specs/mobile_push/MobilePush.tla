@@ -53,7 +53,9 @@
 (*  - the plaintext, its padding and the encryption (single-call rules,    *)
 (*    pinned by push_vectors.json);                                        *)
 (*  - rows that are not pushable (the owner's own messages, the sealed     *)
-(*    bubbles before the last one);                                        *)
+(*    bubbles before the last one, and a reply that only repeats how an    *)
+(*    approval card ended, echoes_approval, the owner's own answer, whose  *)
+(*    task reads the row and ends);                                        *)
 (*  - history paging: a connecting phone receives every row at once;       *)
 (*  - what a turn is, and the Queue (turn_queue, companion_session).       *)
 (*                                                                         *)
@@ -64,7 +66,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex @ 13abf27561c3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay_leg.ex#deliver,send_all @ 3d54acd4a290
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send,deliver,classify,classify_answer,settle,next_step,@max_attempts,@budget_ms,@retried_words @ dc7ab6d9d630
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,launch_push,default_push_launcher,notify_timeline_row,push_notify,maybe_schedule_proactive_push,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,schedule_request_push,broadcast,emit,emit_after_commit @ b06b8c8d7194
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,launch_push,default_push_launcher,notify_timeline_row,push_notify,maybe_schedule_proactive_push,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,schedule_request_push,broadcast,emit,emit_after_commit @ ffc68d25a429
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/event_router.ex#after_settle,end_phone_turn,schedule_settled_push @ d42cb71bf67e
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ d5049d7572d2
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/session.ex#dispatch_event,terminate,idle_timeout_ms,@idle_grace_ms @ a405afbe3b6d
@@ -103,7 +105,7 @@ CONSTANTS
     RetriesTransient,     \* D21: a transient dispatcher error is retried.
                           \* FALSE is today's code for an iPhone: one APNs
                           \* attempt, its failure logged (notify_timeline_row,
-                          \* channels/mobile.ex:645-652). A phone sent through
+                          \* channels/mobile.ex:662-671). A phone sent through
                           \* the relay retries inside its one send (AfterFailure)
     AttemptCap,           \* D21: at most three attempts per device
     BootCheck,            \* D21: the boot step that reads push_attempted_seq.
@@ -209,15 +211,15 @@ AckTarget(d) ==
 (* The writer and the push task (Channels.Mobile, Mobile.Push) *)
 
 \* deliver_persisted_text / deliver_persisted_media for a row nobody asked
-\* for (channels/mobile.ex:529-571), and for a request's reply its
+\* for (channels/mobile.ex:542-584), and for a request's reply its
 \* settlement: build_turn_result when it became a turn (:190-196,
-\* :907-917), Mobile.EventRouter.after_settle -> schedule_settled_push when
+\* :933-943), Mobile.EventRouter.after_settle -> schedule_settled_push when
 \* it did not (event_router.ex:191-217), after the turn_done that ends the
 \* request's turn on the phones (end_phone_turn, :197-202; not a row). The
 \* row's Repo write, then emit_after_commit -> DeviceRegistry.broadcast
-\* (:608-613, :791-806), then schedule_push -> Task.Supervisor.start_child
-\* (:380-385, :628-643). A row nobody asked for reaches the sockets as a
-\* `row`, a reply as its turn's `text_done` (delivered_text, :541-546): either
+\* (:621-626, :817-832), then schedule_push -> Task.Supervisor.start_child
+\* (:393-398, :641-656). A row nobody asked for reaches the sockets as a
+\* `row`, a reply as its turn's `text_done` (delivered_text, :554-559): either
 \* way the phone takes the row.
 \* Three calls folded into one step: a crash between them leaves what a crash
 \* right after them leaves, a durable row with no task, because the registry

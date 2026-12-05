@@ -63,7 +63,7 @@ one check):
 | `AcksAfterAnnounce` | The app acks a row once it has announced it: shown it on screen, or posted its notification. | The design's first draft: the app acks as soon as the row is persisted (PUSH-2). |
 | `LocalNotify` | The app posts the notification itself for a row that arrives while its chat is off screen. | The row is only listed. |
 | `NotifiedSet` | D22: the app announces an id once, whichever path brought it. | Every arrival alerts. |
-| `RetriesTransient` | D21: a transient dispatcher error is retried. | **Today's code for an iPhone:** one APNs attempt, its failure logged (`notify_timeline_row`, `channels/mobile.ex:645-652`). A phone's send through the relay retries; see "What today's code does". |
+| `RetriesTransient` | D21: a transient dispatcher error is retried. | **Today's code for an iPhone:** one APNs attempt, its failure logged (`notify_timeline_row`, `channels/mobile.ex:662-671`). A phone's send through the relay retries; see "What today's code does". |
 | `AttemptCap` | D21: at most three attempts per device. | The retry has no bound. |
 | `BootCheck` | D21: a boot step reads `push_attempted_seq` and decides once for the newest unread row above it. | **Today's code:** nothing runs at boot. |
 
@@ -409,8 +409,10 @@ connects. The paths below are the short ones.
 - **The push TTL (24 h)** and the boot check's "younger than the TTL".
 - **The plaintext, its padding and the encryption.** These are single-call
   rules, pinned by `push_vectors.json`.
-- **Rows that are not pushable:** the owner's own messages, and the sealed
-  bubbles before the last one.
+- **Rows that are not pushable:** the owner's own messages, the sealed
+  bubbles before the last one, and a reply that only repeats how an approval
+  card ended (`echoes_approval`), the owner's own answer: its push task reads
+  the row and ends there, deciding nothing.
 - **History paging.** A connecting phone receives every row at once.
 - **What a turn is, and the Queue** (`turn_queue`, `companion_session`).
 - **More than one profile.** The cursor, the read frontier and the decision
@@ -460,3 +462,25 @@ no modelled step changed. The cited `channels/mobile.ex` and `session.ex`
 lines had drifted before this change (`session.ex:301` was a type, not
 `idle_timeout_ms`, and `:864-874` a media send, not
 `schedule_request_push`); they now point at the committed code.
+
+## Re-read for a reply that only echoes a card's end (2026-12-05)
+
+`1e2d9471` staled the `channels/mobile.ex` pin, in `notify_timeline_row`.
+Every push of a row starts there, whichever path scheduled it (a settled
+request's reply, a turn's, a delivery, a voice call's): the task reads the
+row for its preview, and now ends at that read, pushing nothing, when the
+row's metadata carries `echoes_approval`, a reply that only repeats how an
+approval card ended. Every other row goes on to `Push.notify` as before.
+
+Whether a row is pushable is not modelled: the spec's rows are the pushable
+ones, written by `WriteRow`, and the rows that are not (the owner's own
+messages, the sealed bubbles before the last one) are left out. A row that
+echoes a card's end joins them, as the owner's own answer repeated: its task
+never reaches `Decide`, it writes nothing a modelled step reads, and the
+phone takes the row off its socket when it next connects, as any row. So no
+modelled step changed, and `ChatAccounted` and the per-reply properties are
+about the same rows as before. The cited `channels/mobile.ex` lines point
+at the committed code: they had drifted by thirteen to twenty-six lines with
+the commits before this one, and `notify_timeline_row`'s by four more with
+its new comment. The header and "Not modelled" name the new row among those
+left out.
