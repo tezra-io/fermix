@@ -405,7 +405,7 @@ the checks that show a rule needs it):
 - `AnnouncesEveryRow`: every row written outside a turn's completion is
   announced as a `row` as it is written: the user's row (`announce_user_row`,
   `connection.ex:1379-1380`) and a delivery (`announce_written`,
-  `channels/companion.ex:478-479`), both built by `Companion.Output.row` and
+  `channels/companion.ex:492-495`), both built by `Companion.Output.row` and
   sent through `Companion.Fanout.announce`. `FALSE` announces no user row.
 - `SingleAnswer`: `Confirmations.take` is an `:ets.take`, the sole consumer of
   a token (`confirmations.ex:21-31`).
@@ -423,9 +423,9 @@ the checks that show a rule needs it):
 - `CancelMarksRequest`: a cancel is recorded on its request first
   (`Requests.cancel`, `requests.ex:192-208`; `cancel_request`,
   `mobile_sql.ex:821-840`). `Turns` reads the mark and enqueues in one step
-  (`hand_off`, `turns.ex:385-399`), and sends every stop of a turn it handed
-  off itself, after the enqueue (`turns.ex:300-303`, `stop_in_queue`,
-  `:449-460`). `FALSE` is the code before 431d5663: the Connection called
+  (`hand_off`, `turns.ex:391-405`), and sends every stop of a turn it handed
+  off itself, after the enqueue (`turns.ex:306-309`, `stop_in_queue`,
+  `:523-534`). `FALSE` is the code before 431d5663: the Connection called
   `Queue.stop_turn` directly.
 - `OutcomeEndsTurn`: a turn ends on the wire only from the Queue's outcome, in
   `Turns`; the cancel writes nothing.
@@ -435,12 +435,12 @@ the checks that show a rule needs it):
   answered without a turn stayed `running`, and the next boot ran it again.
 - `SettleUnlessHandedOff`: `Turns` settles that request only if no turn was
   handed off for it (`handle_cast({:settle_unless_handed_off, ...})`,
-  `turns.ex:345-351`). `FALSE` completes it regardless, as the code before did
+  `turns.ex:351-357`). `FALSE` completes it regardless, as the code before did
   for every `command`, so a command that became a turn (`/ultra`) had its reply
   refused.
 - `FailsUnsettled`: a settlement that fails is followed by one failure write
   for the attempt and by `error{request_failed, client_msg_id}` to the client
-  that sent the request (`settle_inline`, `run_settle`, `turns.ex:426-461`;
+  that sent the request (`settle_inline`, `run_settle`, `turns.ex:432-467`;
   `fail_attempt`, `report_failure`, `requests.ex:383-403`), through the
   transport's `report_failure`, which the connection writes as a failed
   worker's error (`connection.ex:1367-1374`, `:332-333`). `FALSE` only logs the
@@ -627,7 +627,7 @@ of an entity its rules are about. All still hold:
 - A phone's revocation. `Turns` runs it in its own mailbox as a cancel of
   every unsettled request the device claimed: one step marks them all and
   stops each turn it handed off (`handle_cast({:revoke_device, ...})`,
-  `turns.ex:353-365`), so the device registry that forgot the phone never
+  `turns.ex:359-371`), so the device registry that forgot the phone never
   waits on the store.
 - A cancel that arrives before its request is claimed. There is no request to
   mark, so `cancel_request` answers `not_found`. `PROTOCOL.md` scopes the
@@ -638,16 +638,16 @@ of an entity its rules are about. All still hold:
 - A daemon restart and boot recovery. Recovery hands a request off through the
   same `Turns` step, so it reads the mark (431d5663); the model has no boot
   step to check that.
-- A Queue crash (`Turns` ends its turns as `interrupted`, `turns.ex:368-374`),
+- A Queue crash (`Turns` ends its turns as `interrupted`, `turns.ex:374-380`),
   and a hand-off `Turns` cannot complete (a mark it cannot read, a Queue
   already gone), which ends like a marked one. A cancel whose stop finds its
-  Queue gone is left to that `:DOWN`: `stop_in_queue` (`turns.ex:525-536`)
+  Queue gone is left to that `:DOWN`: `stop_in_queue` (`turns.ex:523-534`)
   waits with no timeout, so its call exits only when the Queue was already dead
   (`:noproc`) or dies during the stop (its exit reason), and it catches only
   that exit of its own call; until the review's third round (its R3-2) a Queue
   that died during the stop crashed `Turns`. A store call that exits inside
   `Turns` is logged as that request's error and the turn still ends once
-  (`guarded/3`, `turns.ex:714-724`). A raise in `Turns`' own code or store
+  (`guarded/3`, `turns.ex:712-722`). A raise in `Turns`' own code or store
   calls is a defect: it crashes `Turns` to `Companion.Supervisor`
   (`rest_for_one`), which releases the requests it fenced. A request worker's
   crash.
@@ -1065,3 +1065,48 @@ property here is about it. The answer a client can send to the modelled
 card is the same set of commands as before. The `approvals.ex`,
 `connection.ex` and `channels/companion.ex` citations in the spec and above
 Findings moved with the code and were updated.
+
+## Re-read for a reply that only echoes a card's end (2026-12-05)
+
+`4ae7614c` staled `PROTOCOL.md`, `turns.ex` (whole), `output.ex`'s pinned
+functions, `fanout.ex` (whole) and `sandbox.ex#…,deny,…`. Function by
+function:
+- **`Gateway.Commands.Sandbox`.** `deny` takes the token and resolves the
+  card as before (`take_pending`, then `notify_approval`); only its reply's
+  part changed. A reply that only repeats the card's end ("Denied.", "Not
+  sent: the command was not approved.", a denied grant's line) goes out as
+  `{:approval_echo, approval_id, text}`, the id `Output.approval_id/2` gives
+  the card's kind and token, the id its `approval_resolved` carries; a reply
+  that says more is text. `confirm` is unchanged; the "Approved." of a
+  question waiting in its call and Always allow's reply (`apply_confirmed`,
+  `always`, neither pinned) name their card the same way.
+- **`Channels.Companion.send_approval_echo/3` and `Turns.reply/3`.** The
+  Mac's reply to a command still reaches `Turns` as one call, now with
+  options. A tracked turn's reply is held as text, as before; an untracked
+  one, the command's answer, is written by `write_untracked` through the same
+  `Channels.Companion.send_message` write, which takes `:echoes_approval`
+  from the options and nothing else. No message, write or announcement is
+  added or moved.
+- **`Output`.** `persist_text` stores the id in the row's metadata, in the
+  write that stores the row; `persist_output` refuses one that is not a
+  non-empty string before it writes anything. `timeline_message`, `row` and
+  `text_done` ship it beside the metadata as `echoes_approval`. The row, its
+  seq and its announcement are as before.
+- **`Fanout`** keeps `echoes_approval` in the Mac's `row`.
+- **`PROTOCOL.md`** gives the field on `row`, `text_done` and a history
+  message, and a client rule: a client that shows the card ended may hide
+  such a row, which is still the row at its `server_seq` and moves the
+  cursor as every row does.
+
+No step, variable or check changed. The answer step models the token's take,
+the card's resolution and how many answers applied, never the answer's own
+row, which is one more row of a command's answer, written and announced at
+once. No client rule the spec models (the seq cursor, the outbox, the cards
+dropped at `server_hello`) reads the field, and a hidden row still moves the
+cursor. The `turns.ex`, `sandbox.ex` and `channels/companion.ex` citations in
+the spec and above Findings now point at the committed code. Several had
+drifted before this change: the `sandbox.ex` ones by four to forty-four lines
+(`take_pending` was cited at `:762-771`), `stop`, `stop_in_queue` and
+`guarded/3` in `turns.ex` by eight and `finish` by fourteen,
+`announce_written` and `dispatch` in `channels/companion.ex` by two, and
+`stop_in_queue` above Findings named an earlier layout (`:449-460`).

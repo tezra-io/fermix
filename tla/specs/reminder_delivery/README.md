@@ -25,7 +25,7 @@ mechanism check.
 **Environment switches** (set per check):
 - `PlatformDedupes`: the platform drops a second message with the same
   `proactive_key`. Only the companion timeline does, for the mobile and
-  companion channels (`output.ex:290-292` → `mobile_sql.ex:434-444`), and
+  companion channels (`output.ex:352-354` → `mobile_sql.ex:434-444`), and
   neither is a reminder platform (see the plan hypotheses).
 - `PlatformCanBeSlow`: the platform can answer after the watchdog fired, and can
   still show a message Fermix gave up on.
@@ -213,7 +213,7 @@ still holds.
   reminder runs in that configuration. Reminder targets are limited to
   `telegram slack discord signal whatsapp` (`registry.ex:48`, enforced at
   `:1442` and `:1487`). The only adapters that read `proactive_key` are mobile
-  and companion, both through `output.ex:279-281`. The `temporal:<id>` key that
+  and companion, both through `output.ex:352-354`. The `temporal:<id>` key that
   `delivery.ex:53` attaches to every send is ignored by every platform a
   reminder can reach.
 - **Never attempt six, never two workers:** both hold (check 01), each covered
@@ -670,6 +670,25 @@ drafts no turn has sealed. A reminder's send carries no blocks, the
 proactive dedupe the spec cites is as it was, and no reminder platform is
 either channel. No delivery path the spec models changed, and the
 `delivered_effects` citation above points at the committed code.
+
+Re-read on 2026-12-05 for a reply that only echoes a card's end
+(`4ae7614c`), which staled the `mobile.ex` and `output.ex` pins, pinned
+whole.
+- `mobile.ex`: a new `send_approval_echo/3` sends a slash command's answer
+  through `send_message`, as `build_text_reply/1`'s reply goes, with one
+  more option, the card's id. That is an answer to the owner's command, not
+  a delivery.
+- `output.ex`: `persist_output/5` refuses an `:echoes_approval` that is not
+  a non-empty string before it routes the write, `text_metadata` stores one
+  in the row's metadata when given, and `timeline_message`, `row` and
+  `text_done` ship it beside the metadata. A reminder's send names no card,
+  so its check passes, its metadata is as before, and its write takes the
+  proactive branch as before.
+
+No delivery path the spec models changed. The proactive dedupe the spec
+cites moved down fourteen lines and its citations point at the committed
+code, the two in the environment switches and the findings among them,
+which had named earlier layouts (`:290-292`, `:279-281`).
 
 ## Code and doc drift
 
