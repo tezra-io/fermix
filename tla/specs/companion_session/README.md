@@ -1173,3 +1173,22 @@ model. A hidden row is still a row at its `server_seq`, so no cursor rule
 moves, and a search hit moves no cursor. The `sandbox.ex` citations in the
 spec moved with the code, by one line before `always` and by sixteen past
 it.
+
+## Re-read for the echo rule a client decides from the wire (2026-12-05)
+
+`cf4b31a7` staled `PROTOCOL.md`; no code changed. The Approvals section's
+client rule no longer asks a client whether the end its card shows says
+what the row says, which no field tells it. A client may hide a row whose
+`echoes_approval` names a card it holds ended, except a card that carried
+`always_command` and ended `approved` through an answer this client did not
+send: that row it draws, since an Always allow and a plain approval end
+such a card alike and only the reply tells them apart. A client that sent
+the answer itself may hide it. The rest of the bullet (hiding whichever of
+the end and the row arrives first, the hidden row's `server_seq`, the views
+derived from rows, the `search_results` hit, no version) is as it was.
+
+No step, variable or check changed. The rule is a client's choice of what
+to draw, which the spec does not model, and a hidden row is still a row at
+its `server_seq`, so no cursor rule moves. The modelled card is a grant or
+a vendor-config change, which carries no `always_command`, so the
+exception never applies to it.
