@@ -165,6 +165,10 @@
       "name": "offer_replies",
       "family": "F19"
     },
+    "EmailDraft": {
+      "name": "email_draft",
+      "family": "F19"
+    },
     "SendToChannel": {
       "name": "send_to_channel",
       "family": "F19"
@@ -341,6 +345,12 @@
     "installed_catalogs": "Plugins, skills and commands depend on installed configuration."
   },
   "schema_enums": {
+    "email_draft": {
+      "/properties/mailbox": [
+        "gmail",
+        "agentmail"
+      ]
+    },
     "open_loop_note": {
       "/properties/matters_by_source": [
         "owner",

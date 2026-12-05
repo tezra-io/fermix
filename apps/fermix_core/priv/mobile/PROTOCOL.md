@@ -814,8 +814,10 @@ answers the reply's question offers, in the order the reply gives them.
 A chip is plain words and carries nothing else: a phone draws each as a
 chip, and a tap sends exactly those words as the owner's ordinary `msg`, so a
 tap adds nothing to the wire. The reply's text names the options itself; the
-block only adds. A reply whose text is empty or blank carries no `choices`
-block. Each chip:
+block only adds. A reply whose sentence is empty or blank carries no
+`choices` block: its text, less any drafts' words (see *A row's text differs
+by reader*), so a reply that is its email drafts alone carries none. Each
+chip:
 
 - is 1 to 32 characters (code points) and at most 128 bytes;
 - has no leading or trailing space;
@@ -852,7 +854,7 @@ turn made, one to three, in the order it made them,
 | Field | What |
 |---|---|
 | `draft_id` | The engine's id for the draft: `dr_` and 10 of `0-9a-z`. |
-| `from` | The mailbox the mail would leave from, written by the engine, never the model. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line; `address?` the mailbox's address when the engine knows it (Gmail's signed-in address, AgentMail's inbox), absent otherwise. |
+| `from` | The mailbox the mail would leave from, written by the engine, never the model. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line; `address?` the mailbox's address when the engine knows it (Gmail's signed-in address, an AgentMail inbox whose id is an address), absent otherwise. |
 | `to` | 1 to 20 addresses. |
 | `cc?`, `bcc?` | 1 to 20 addresses each; the key is absent when there are none. |
 | `subject` | 1 to 250 bytes on one line: no control character and no line or paragraph separator. |

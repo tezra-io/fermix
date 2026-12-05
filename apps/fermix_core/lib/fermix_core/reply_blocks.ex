@@ -64,8 +64,7 @@ defmodule FermixCore.ReplyBlocks do
   Two more types are sent by name (below): `choices`, the two or three short
   answers a reply's question offers, and `email_drafts`, the email drafts a
   turn made, each with the engine's words for it. This module decides which
-  sessions are sent them and cuts a row's text for its drafts; `build/2`
-  makes no drafts.
+  sessions are sent them and cuts a row's text for its drafts.
 
   The chips are the answers `offer_replies` offered (`put_choices/3`), kept
   only as the newest set a conversation put, since a later call in the turn
@@ -77,6 +76,22 @@ defmodule FermixCore.ReplyBlocks do
   holder keeps no set it refuses, so the three can never disagree.
   `unseen?/1` is the one rule for a character the owner cannot see, which a
   chip and an email draft's address are held to alike.
+
+  The drafts are the ones `email_draft` made (`put_draft/3`), in call order,
+  at most three a turn: a fourth is refused. `check_draft/1` is the one rule
+  a draft is held to, `check_message/1` its half for the fields the model
+  gives (the recipients, the subject and the body) and `address?/1` its rule
+  for an address: the codec checks every `email_drafts` block by it, the tool
+  refuses a call by it, and the holder keeps no draft it refuses. When a turn
+  whose phone draws drafts ends, `seal_drafts/2` takes the drafts it made, in
+  one call, and keeps them as the one sealed set its reply is drawn with; the
+  turn runner writes their words after the reply's sentence from that same
+  list (`stored_text/2`), so the words a row is stored with and the block it
+  is sealed with come from one source, and a draft put after the seal joins
+  neither. `build/2` adds the `email_drafts` block from the newest sealed
+  set, before the chips, and only under a text that ends with its words; it
+  reads the links and judges the chips' blank rule by the reply's sentence,
+  the text less those words. A job's delivery never carries drafts.
 
   ## Which blocks a session is sent, and which it draws
 
@@ -173,7 +188,21 @@ defmodule FermixCore.ReplyBlocks do
   @max_choice_bytes 128
   @choice_marks ~r/[*_`~\[\]<>|#]/
   @choice_links ["://", "www."]
+  # A reply's email drafts: an id as the engine mints it, the mailbox as the
+  # plugin registry names a plugin, bare addresses with no character that
+  # hides or turns what a card shows (a format character, a direction mark
+  # among them), a subject of one line and a body of plain text, each bounded
+  # in bytes.
   @max_drafts 3
+  @draft_id ~r/\Adr_[0-9a-z]{10}\z/
+  @mail_plugin ~r/\A[a-z][a-z0-9_]{0,63}\z/
+  @bare_address ~r/\A[^@<>,;"]+@[^@<>,;"]+\z/u
+  @max_address_bytes 254
+  @max_recipients 20
+  @subject_refused ~r/[\p{Cc}\p{Zl}\p{Zp}]/u
+  @max_subject_bytes 250
+  @body_refused ~r/(?![\n\t])\p{Cc}/u
+  @max_body_bytes 16_384
   # A row's sentence and its drafts' words are joined by a blank line.
   @drafts_separator "\n\n"
   @max_categories 5
@@ -216,9 +245,13 @@ defmodule FermixCore.ReplyBlocks do
   """
   @type event_card :: %{required(String.t()) => term()}
 
+  @typedoc "One email draft as an `email_drafts` block carries it, string keyed."
+  @type draft :: %{required(String.t()) => term()}
+
   @typedoc """
   What the holder keeps: a place a search returned, a list or a trip a tool
-  touched, an event, the answers `offer_replies` offered.
+  touched, an event, the answers `offer_replies` offered, a draft
+  `email_draft` made, and the drafts a turn sealed for its reply.
   """
   @type record ::
           map()
@@ -226,6 +259,8 @@ defmodule FermixCore.ReplyBlocks do
           | {:trip, trip_touch()}
           | {:event, event_card()}
           | {:choices, [String.t()]}
+          | {:email_draft, draft()}
+          | {:email_drafts, [draft()]}
 
   @typedoc """
   The rule a chip set breaks (`check_choices/1`): not two or three answers,
@@ -245,6 +280,21 @@ defmodule FermixCore.ReplyBlocks do
              | :link
              | :card_answer
              | :same, String.t()}
+
+  @typedoc """
+  The rule a draft breaks (`check_draft/1`), by its field: an id not as the
+  engine mints it, a mailbox not as the block names one, a recipient list
+  with no address or more than 20, or the position of an address that is not
+  bare, a subject or a body missing, empty, not UTF-8 text, too long or
+  holding a character it never holds, no words of the engine's, a null
+  anywhere, or no draft at all.
+  """
+  @type draft_refusal ::
+          :not_a_draft
+          | :null
+          | {:draft_id | :from | :text, :invalid}
+          | {:to | :cc | :bcc, :count | {:address, pos_integer()}}
+          | {:subject | :body, :missing | :empty | :not_text | :too_long | :character}
 
   @typedoc "A session's wire: the Mac's companion socket, or a phone's mobile session."
   @type wire :: :companion | :mobile
@@ -360,8 +410,8 @@ defmodule FermixCore.ReplyBlocks do
   Unicode has not assigned is not one by that alone, since which those are
   changes with each checker's Unicode tables. The one rule a chip
   (`check_choices/1`, U+0020 inside it aside) and an email draft's address
-  (`FermixCore.Companion.Protocol`) are held to, which both wires' schemas
-  state too. `text` is UTF-8: anything else raises `ArgumentError`.
+  (`address?/1`, which the codec and `email_draft` share) are held to, which
+  both wires' schemas state too. `text` is UTF-8: anything else raises `ArgumentError`.
   """
   @spec unseen?(String.t()) :: boolean()
   def unseen?(text) when is_binary(text) do
@@ -386,9 +436,159 @@ defmodule FermixCore.ReplyBlocks do
     end
   end
 
-  @doc "The most drafts one `email_drafts` block carries."
+  @doc "The most drafts one `email_drafts` block carries, and one turn makes."
   @spec max_drafts() :: pos_integer()
   def max_drafts, do: @max_drafts
+
+  @doc "The most addresses one recipient list of a draft holds."
+  @spec max_recipients() :: pos_integer()
+  def max_recipients, do: @max_recipients
+
+  @doc "The most bytes a draft's subject holds."
+  @spec max_subject_bytes() :: pos_integer()
+  def max_subject_bytes, do: @max_subject_bytes
+
+  @doc "The most bytes a draft's body holds."
+  @spec max_body_bytes() :: pos_integer()
+  def max_body_bytes, do: @max_body_bytes
+
+  @doc """
+  Whether `draft` is one draft of an `email_drafts` block
+  (`priv/mobile/PROTOCOL.md`): `:ok`, or the first rule it breaks, field by
+  field in this order (`t:draft_refusal/0`): `draft_id` (`dr_` and ten of
+  `0-9a-z`), `from` (a plugin id, a display name, and an address only when
+  it is one), the model's fields (`check_message/1`), the engine's words in
+  `text` (nonempty UTF-8), and no null anywhere. The one rule: the codec, the
+  tool and the holder all ask it (moduledoc). Any term is answered.
+  """
+  @spec check_draft(term()) :: :ok | {:error, draft_refusal()}
+  def check_draft(%{} = draft) do
+    with :ok <- check_draft_id(Map.get(draft, "draft_id")),
+         :ok <- check_from(Map.get(draft, "from")),
+         :ok <- check_message(draft),
+         :ok <- check_text(Map.get(draft, "text")) do
+      if has_null?(draft), do: {:error, :null}, else: :ok
+    end
+  end
+
+  def check_draft(_draft), do: {:error, :not_a_draft}
+
+  @doc """
+  The half of `check_draft/1` for the fields a draft's maker gives: `to`, 1
+  to #{@max_recipients} bare addresses (`address?/1`); `cc` and `bcc`, each
+  absent or 1 to #{@max_recipients} of them; `subject`, nonempty UTF-8 of at
+  most #{@max_subject_bytes} bytes on one line, with no control character;
+  `body`, nonempty UTF-8 of at most #{@max_body_bytes} bytes, its only control
+  characters line breaks and tabs. A subject and a body may hold a format
+  character, an address may not. `:ok`, or the first rule broken, in that
+  order; any other key is not read. Any term is answered.
+  """
+  @spec check_message(term()) :: :ok | {:error, draft_refusal()}
+  def check_message(%{} = message) do
+    with :ok <- check_recipients(message, "to", :to),
+         :ok <- check_optional_recipients(message, "cc", :cc),
+         :ok <- check_optional_recipients(message, "bcc", :bcc),
+         :ok <- check_words(Map.get(message, "subject"), :subject, @max_subject_bytes) do
+      check_words(Map.get(message, "body"), :body, @max_body_bytes)
+    end
+  end
+
+  def check_message(_message), do: {:error, :not_a_draft}
+
+  @doc """
+  Whether `address` is a bare address by a draft's rule: `local@domain`, one
+  `@`, none of `< > , ; "`, no character the owner cannot see (`unseen?/1`, a
+  space among them), at most #{@max_address_bytes} bytes of UTF-8. The one
+  address rule: the codec checks a block's addresses by it
+  (`check_draft/1`) and `email_draft` a call's. Any term is answered.
+  """
+  @spec address?(term()) :: boolean()
+  def address?(address) when is_binary(address) do
+    byte_size(address) <= @max_address_bytes and String.valid?(address) and
+      Regex.match?(@bare_address, address) and not unseen?(address)
+  end
+
+  def address?(_address), do: false
+
+  defp check_draft_id(id) do
+    if is_binary(id) and Regex.match?(@draft_id, id),
+      do: :ok,
+      else: {:error, {:draft_id, :invalid}}
+  end
+
+  # The mailbox: the mail plugin's id, its name, and its address when known.
+  defp check_from(%{"plugin" => plugin, "name" => name} = from)
+       when is_binary(plugin) and is_binary(name) and name != "" do
+    if Regex.match?(@mail_plugin, plugin) and
+         (not Map.has_key?(from, "address") or address?(from["address"])),
+       do: :ok,
+       else: {:error, {:from, :invalid}}
+  end
+
+  defp check_from(_from), do: {:error, {:from, :invalid}}
+
+  defp check_optional_recipients(message, key, field) do
+    if Map.has_key?(message, key), do: check_recipients(message, key, field), else: :ok
+  end
+
+  # One to twenty addresses, or the position of the first that is not bare.
+  defp check_recipients(message, key, field) do
+    case Map.get(message, key) do
+      [_first | _more] = addresses when length(addresses) <= @max_recipients ->
+        first_bad_address(addresses, field)
+
+      _not_a_list ->
+        {:error, {field, :count}}
+    end
+  end
+
+  defp first_bad_address(addresses, field) do
+    case Enum.find_index(addresses, &(not address?(&1))) do
+      nil -> :ok
+      index -> {:error, {field, {:address, index + 1}}}
+    end
+  end
+
+  defp check_words(words, field, max_bytes) when is_binary(words) do
+    cond do
+      words == "" -> {:error, {field, :empty}}
+      not String.valid?(words) -> {:error, {field, :not_text}}
+      byte_size(words) > max_bytes -> {:error, {field, :too_long}}
+      Regex.match?(refused_in(field), words) -> {:error, {field, :character}}
+      true -> :ok
+    end
+  end
+
+  defp check_words(_words, field, _max_bytes), do: {:error, {field, :missing}}
+
+  defp refused_in(:subject), do: @subject_refused
+  defp refused_in(:body), do: @body_refused
+
+  defp check_text(text) do
+    if is_binary(text) and text != "" and String.valid?(text),
+      do: :ok,
+      else: {:error, {:text, :invalid}}
+  end
+
+  defp has_null?(%{} = map), do: Enum.any?(map, fn {_key, value} -> has_null?(value) end)
+  defp has_null?(list) when is_list(list), do: Enum.any?(list, &has_null?/1)
+  defp has_null?(value), do: is_nil(value)
+
+  @doc """
+  The text a reply whose turn made `drafts` is stored with: its `sentence`,
+  then each draft's `text`, in order, joined by a blank line, or the drafts'
+  words alone when the sentence is empty or blank; the sentence itself when
+  the turn made none. Every reader that draws no card reads the drafts in
+  these words, the model's next turn among them, and `for_session/5` cuts
+  them off again for a session that draws the card (moduledoc).
+  """
+  @spec stored_text(String.t(), [draft()]) :: String.t()
+  def stored_text(sentence, []) when is_binary(sentence), do: sentence
+
+  def stored_text(sentence, [_first | _more] = drafts) when is_binary(sentence) do
+    words = Enum.map_join(drafts, @drafts_separator, &Map.fetch!(&1, "text"))
+    if String.trim(sentence) == "", do: words, else: sentence <> @drafts_separator <> words
+  end
 
   @doc """
   The block types of `names`, the list a session's hello named, that are sent
@@ -604,6 +804,36 @@ defmodule FermixCore.ReplyBlocks do
   end
 
   @doc """
+  Keep `draft`, one `email_draft` made, under the conversation it ran in,
+  after the drafts kept before it: `:ok`, or `{:error, :full}` when the
+  conversation already holds #{@max_drafts} drafts no turn sealed, the most
+  one reply carries, and nothing is kept. Raises `ArgumentError` on a draft
+  `check_draft/1` refuses, which the tool refuses first, so it is never kept.
+  """
+  @spec put_draft(GenServer.server(), conversation_key(), draft()) :: :ok | {:error, :full}
+  def put_draft(server \\ __MODULE__, conversation_key, draft)
+      when is_tuple(conversation_key) and tuple_size(conversation_key) == 3 and is_map(draft) do
+    case check_draft(draft) do
+      :ok -> GenServer.call(server, {:put_draft, conversation_key, draft})
+      {:error, refusal} -> raise ArgumentError, "not an email draft: #{inspect(refusal)}"
+    end
+  end
+
+  @doc """
+  Seal the drafts the conversation's turn made: take its drafts no turn
+  sealed, in the order they were put, and keep them as one sealed set, the
+  one its reply's `email_drafts` block is built from (`build/2`), in place of
+  any set sealed before. Returns that list, `[]` when there is none, for the
+  turn to write their words from (`stored_text/2`): one call, so a draft put
+  after it joins neither the words nor the block (moduledoc).
+  """
+  @spec seal_drafts(GenServer.server(), conversation_key()) :: [draft()]
+  def seal_drafts(server \\ __MODULE__, conversation_key)
+      when is_tuple(conversation_key) and tuple_size(conversation_key) == 3 do
+    GenServer.call(server, {:seal_drafts, conversation_key})
+  end
+
+  @doc """
   Keep `cards`, the events an event tool returned (`FermixCore.Temporal.Card`),
   under the conversation it ran in, after the records already kept.
   """
@@ -644,16 +874,20 @@ defmodule FermixCore.ReplyBlocks do
   places the text links, when it links any, then a `checklists` block with the
   lists the turn touched, when it touched any, then an `events` block with the
   events its event tools returned, when they returned any, then a `trips`
-  block with the trips the turn touched, when it touched any, then a `choices`
-  block with the newest answers `offer_replies` offered, when it offered any
-  and the text is not empty or blank. When two records name the same link,
-  the later one (the newer search) is the one drawn.
+  block with the trips the turn touched, when it touched any, then an
+  `email_drafts` block with the drafts the turn sealed (`seal_drafts/2`),
+  when the text ends with their words, then a `choices` block with the newest
+  answers `offer_replies` offered, when it offered any and the reply's
+  sentence is not empty or blank. The links and the sentence are read from
+  the text less its drafts' words. When two records name the same link, the
+  later one (the newer search) is the one drawn.
   """
   @spec build(String.t(), [record()]) :: [block()]
   def build(text, records) when is_binary(text) and is_list(records) do
+    {drafts, sentence} = sealed_drafts(text, records)
     index = records |> places() |> url_index()
 
-    text
+    sentence
     |> read_links()
     |> Enum.flat_map(&linked_record(index, &1))
     |> Enum.flat_map(&place/1)
@@ -663,7 +897,38 @@ defmodule FermixCore.ReplyBlocks do
     |> Kernel.++(checklists(records))
     |> Kernel.++(events(records))
     |> Kernel.++(trips(records))
-    |> Kernel.++(choices(text, records))
+    |> Kernel.++(drafts)
+    |> Kernel.++(choices(sentence, records))
+  end
+
+  # The newest set the turn sealed, as its block, and the reply's sentence:
+  # the text less the drafts' words. A text that does not end with them is
+  # one the engine never writes: it is logged and built as its text alone.
+  defp sealed_drafts(text, records) do
+    case Enum.filter(records, &match?({:email_drafts, _drafts}, &1)) do
+      [] -> {[], text}
+      sealed -> drafts_block_of(text, %{"type" => "email_drafts", "drafts" => newest(sealed)})
+    end
+  end
+
+  defp newest(sealed) do
+    {:email_drafts, drafts} = List.last(sealed)
+    drafts
+  end
+
+  defp drafts_block_of(text, block) do
+    case sentence(text, block) do
+      {:ok, sentence} ->
+        {[block], sentence}
+
+      :mismatch ->
+        Logger.error(
+          "reply_blocks: a reply's text does not end with its sealed drafts' words; " <>
+            "it is built without its email_drafts block"
+        )
+
+        {[], text}
+    end
   end
 
   # The newest set offered, under a reply with words: a reply that reads as
@@ -685,8 +950,9 @@ defmodule FermixCore.ReplyBlocks do
   The blocks a job's delivery keeps of its run's `records`: the lists, the
   events and the trips, which need no link in the text, so a morning brief
   that read `event_list` draws its agenda. Places stay out: a delivery is not
-  a reply whose links name them. Chips stay out too: a job's run has no phone
-  of its own and is never offered `offer_replies`.
+  a reply whose links name them. Chips and drafts stay out too: a job's run
+  has no phone of its own and is never offered `offer_replies` or
+  `email_draft`.
   """
   @spec delivered([record()]) :: [block()]
   def delivered(records) when is_list(records),
@@ -895,6 +1161,33 @@ defmodule FermixCore.ReplyBlocks do
     {:reply, :ok, %{state | conversations: Map.put(conversations, key, kept), places: places}}
   end
 
+  # A turn's fourth draft is refused in the same call that counts the three.
+  def handle_call({:put_draft, key, draft}, _from, state) do
+    now = state.clock.()
+    conversations = sweep(state.conversations, now)
+    records = Map.get(conversations, key, [])
+
+    if Enum.count(records, &record_of?(&1, :email_draft)) < @max_drafts do
+      kept = bounded(records ++ [{now, {:email_draft, draft}}])
+      {:reply, :ok, %{state | conversations: Map.put(conversations, key, kept)}}
+    else
+      {:reply, {:error, :full}, %{state | conversations: conversations}}
+    end
+  end
+
+  def handle_call({:seal_drafts, key}, _from, state) do
+    now = state.clock.()
+    conversations = sweep(state.conversations, now)
+
+    {loose, others} =
+      conversations |> Map.get(key, []) |> Enum.split_with(&record_of?(&1, :email_draft))
+
+    drafts = Enum.map(loose, fn {_put_at, {:email_draft, draft}} -> draft end)
+    kept = if drafts == [], do: others, else: bounded(others ++ [{now, {:email_drafts, drafts}}])
+
+    {:reply, drafts, %{state | conversations: Map.put(conversations, key, kept)}}
+  end
+
   def handle_call({:take, key}, _from, state) do
     now = state.clock.()
     {records, conversations} = Map.pop(sweep(state.conversations, now), key, [])
@@ -921,8 +1214,9 @@ defmodule FermixCore.ReplyBlocks do
 
   # Each kind is bounded on its own: the places, the lists' touches and the
   # trips', each newest kept and where it was put among the rest, the newest
-  # set of chips alone, then the events, once each and only as far as a block
-  # can draw them.
+  # set of chips alone, the drafts no turn sealed as far as a turn makes them
+  # and the newest sealed set alone, then the events, once each and only as
+  # far as a block can draw them.
   defp bounded(records) do
     {events, others} = Enum.split_with(records, &event_record?/1)
 
@@ -931,6 +1225,8 @@ defmodule FermixCore.ReplyBlocks do
     |> keep_newest(&record_of?(&1, :checklist), @max_touches)
     |> keep_newest(&record_of?(&1, :trip), @max_touches)
     |> keep_newest(&record_of?(&1, :choices), 1)
+    |> keep_newest(&record_of?(&1, :email_draft), @max_drafts)
+    |> keep_newest(&record_of?(&1, :email_drafts), 1)
     |> Kernel.++(kept_events(events))
   end
 

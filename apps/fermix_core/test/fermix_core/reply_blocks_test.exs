@@ -922,6 +922,248 @@ defmodule FermixCore.ReplyBlocksTest do
     end
   end
 
+  describe "the email_drafts block" do
+    @mobile_schema_path Application.app_dir(:fermix_core, "priv/mobile/protocol.schema.json")
+
+    # A draft as `email_draft` makes it: no address, no cc and no bcc unless given.
+    defp bare_draft(n) do
+      %{
+        "draft_id" => "dr_0a1b2c3d4#{n}",
+        "from" => %{"plugin" => "gmail", "name" => "Gmail"},
+        "to" => ["anna@example.com"],
+        "subject" => "Lunch #{n}",
+        "body" => "Hi Anna,\nLunch?",
+        "text" => "Email draft from Gmail, not sent\n\n- To: anna@example.com\n\nDraft #{n}"
+      }
+    end
+
+    test "one rule for a draft: each field refused by the rule it breaks, in order" do
+      draft = draft(1, "Email draft from Gmail, not sent")
+
+      hidden = [
+        "anna\u{202E}@example.com",
+        "anna@exa\u{200B}mple.com",
+        "anna@example.com\u{E0041}"
+      ]
+
+      assert ReplyBlocks.check_draft(draft) == :ok
+      assert ReplyBlocks.check_draft(bare_draft(1)) == :ok
+
+      refused =
+        [
+          {"one", :not_a_draft},
+          {%{draft | "draft_id" => "dr_0A1B2C3D4E"}, {:draft_id, :invalid}},
+          {Map.delete(draft, "draft_id"), {:draft_id, :invalid}},
+          {%{draft | "from" => %{"plugin" => "Gmail", "name" => "Gmail"}}, {:from, :invalid}},
+          {%{draft | "from" => %{"plugin" => "gmail", "name" => ""}}, {:from, :invalid}},
+          {%{draft | "to" => []}, {:to, :count}},
+          {Map.put(draft, "cc", []), {:cc, :count}},
+          {Map.put(draft, "bcc", nil), {:bcc, :count}},
+          {%{draft | "to" => ["anna@example.com", "Anna <anna@example.com>"]},
+           {:to, {:address, 2}}},
+          {%{draft | "subject" => ""}, {:subject, :empty}},
+          {%{draft | "subject" => <<0xFF>>}, {:subject, :not_text}},
+          {%{draft | "subject" => "a\nb"}, {:subject, :character}},
+          {Map.delete(draft, "body"), {:body, :missing}},
+          {%{draft | "body" => String.duplicate("a", 16_385)}, {:body, :too_long}},
+          {%{draft | "text" => ""}, {:text, :invalid}},
+          {Map.put(draft, "note", nil), :null}
+        ] ++
+          Enum.flat_map(hidden, fn address ->
+            [
+              {%{draft | "to" => [address]}, {:to, {:address, 1}}},
+              {Map.put(draft, "cc", [address]), {:cc, {:address, 1}}},
+              {Map.put(draft, "bcc", ["bob@example.com", address]), {:bcc, {:address, 2}}},
+              {put_in(draft, ["from", "address"], address), {:from, :invalid}}
+            ]
+          end)
+
+      for {draft, refusal} <- refused do
+        assert ReplyBlocks.check_draft(draft) == {:error, refusal}, inspect(draft)
+      end
+
+      for mark <- ["\u{202E}", "\u{200B}", "\u{E0041}", "\u{200C}"] do
+        prose = %{
+          draft
+          | "subject" => "Lunch#{mark} 1",
+            "body" => "Hi#{mark} Anna",
+            "text" => "Draft#{mark}"
+        }
+
+        assert ReplyBlocks.check_draft(prose) == :ok, inspect(mark)
+      end
+
+      refute Enum.any?(hidden, &ReplyBlocks.address?/1)
+      assert ReplyBlocks.address?("anna@example.com")
+    end
+
+    test "the holder keeps a turn's drafts in order, at most three, apart from every other kind" do
+      {server, _clock} = holder()
+
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(3))
+      assert ReplyBlocks.put_draft(server, @chat, bare_draft(4)) == {:error, :full}
+      :ok = ReplyBlocks.put_draft(server, @other, bare_draft(5))
+
+      assert ReplyBlocks.take(server, @chat) == [
+               {:email_draft, bare_draft(1)},
+               record(1),
+               {:email_draft, bare_draft(2)},
+               {:email_draft, bare_draft(3)}
+             ]
+
+      assert ReplyBlocks.take(server, @other) == [{:email_draft, bare_draft(5)}]
+    end
+
+    test "the holder refuses a draft the block's rule refuses, and keeps nothing" do
+      {server, _clock} = holder()
+
+      for draft <- [
+            %{bare_draft(1) | "to" => ["Anna <anna@example.com>"]},
+            Map.put(bare_draft(1), "cc", nil)
+          ] do
+        assert_raise ArgumentError, fn -> ReplyBlocks.put_draft(server, @chat, draft) end
+      end
+
+      assert ReplyBlocks.take(server, @chat) == []
+    end
+
+    test "a draft expires with the window like every record" do
+      {server, clock} = holder()
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      advance_to(clock, ReplyBlocks.ttl_ms())
+
+      assert ReplyBlocks.seal_drafts(server, @chat) == []
+      assert ReplyBlocks.take(server, @chat) == []
+    end
+
+    # The turn's words and its reply's block come from the one list the seal
+    # hands back, so a draft put after it joins neither.
+    test "a seal takes the turn's drafts once: the words and the block are the same drafts" do
+      {server, _clock} = holder()
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+
+      sealed = ReplyBlocks.seal_drafts(server, @chat)
+      assert sealed == [bare_draft(1), bare_draft(2)]
+      text = ReplyBlocks.stored_text("Shall I send them?", sealed)
+
+      :ok = ReplyBlocks.put_draft(server, @chat, bare_draft(3))
+      records = ReplyBlocks.take(server, @chat)
+
+      assert [%{"type" => "email_drafts", "drafts" => drafts}] = ReplyBlocks.build(text, records)
+      assert drafts == sealed
+
+      assert Enum.map_join(drafts, "\n\n", & &1["text"]) ==
+               String.replace_prefix(text, "Shall I send them?\n\n", "")
+
+      done = done(text, [drafts_block(drafts)])
+
+      assert ReplyBlocks.for_session("text_done", done, :mobile, 3, ["email_drafts"]) ==
+               %{done | "text" => "Shall I send them?"}
+    end
+
+    test "a seal with no drafts keeps nothing, and a turn's sentence is its text" do
+      {server, _clock} = holder()
+      :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
+
+      assert ReplyBlocks.seal_drafts(server, @chat) == []
+      assert ReplyBlocks.stored_text("Here you go.", []) == "Here you go."
+      assert ReplyBlocks.take(server, @chat) == [record(1)]
+    end
+
+    test "the stored text is the sentence, then each draft's words, or the words alone" do
+      drafts = [bare_draft(1), bare_draft(2)]
+      words = bare_draft(1)["text"] <> "\n\n" <> bare_draft(2)["text"]
+
+      assert ReplyBlocks.stored_text("Send them?", drafts) == "Send them?\n\n" <> words
+
+      for blank <- ["", " ", "\n\n", "\t \u{00A0}"] do
+        assert ReplyBlocks.stored_text(blank, drafts) == words, inspect(blank)
+      end
+    end
+
+    test "build adds it before the chips, after every other block: six at most, one of each" do
+      list = {:checklist, %{list_id: "ck_3m9q2x7d1a", title: "Fermix", rows: []}}
+      trip = {:trip, %{trip_id: "tr_1q8m2x7v1d", title: "Trip 1", rows: []}}
+      event = {:event, card(1)}
+      sentence = "https://cafe1.example/ Send it?"
+      text = ReplyBlocks.stored_text(sentence, [bare_draft(1)])
+
+      records = [
+        {:email_drafts, [bare_draft(9)]},
+        {:choices, ["Send it", "Not now"]},
+        trip,
+        list,
+        event,
+        record(1),
+        {:email_drafts, [bare_draft(1)]},
+        {:email_draft, bare_draft(2)}
+      ]
+
+      blocks = ReplyBlocks.build(text, records)
+
+      assert Enum.map(blocks, & &1["type"]) ==
+               ~w(places checklists events trips email_drafts choices)
+
+      assert length(blocks) == length(ReplyBlocks.types())
+      assert Enum.at(blocks, 4) == drafts_block([bare_draft(1)])
+    end
+
+    test "a reply that is its drafts alone carries no chips, and reads its links from the sentence" do
+      drafts = [
+        %{bare_draft(1) | "text" => "Email draft from Gmail, not sent\n\nhttps://cafe1.example/"}
+      ]
+
+      records = [{:choices, ["Send it", "Not now"]}, record(1), {:email_drafts, drafts}]
+
+      for sentence <- ["", " ", "\n"] do
+        text = ReplyBlocks.stored_text(sentence, drafts)
+        assert ReplyBlocks.build(text, records) == [drafts_block(drafts)], inspect(sentence)
+      end
+
+      assert [%{"type" => "email_drafts"}, %{"type" => "choices"}] =
+               ReplyBlocks.build(ReplyBlocks.stored_text("Send it?", drafts), records)
+    end
+
+    test "a text that does not end with the sealed drafts' words is built without them, logged" do
+      records = [{:email_drafts, [bare_draft(1)]}, {:choices, ["Yes", "No"]}]
+
+      log =
+        capture_log(fn ->
+          assert ReplyBlocks.build("Send it?", records) ==
+                   [%{"type" => "choices", "choices" => ["Yes", "No"]}]
+        end)
+
+      assert log =~ "does not end with its sealed drafts' words"
+    end
+
+    test "a job's delivery never carries drafts" do
+      assert ReplyBlocks.delivered([
+               {:email_drafts, [bare_draft(1)]},
+               {:email_draft, bare_draft(2)}
+             ]) == []
+    end
+
+    test "a built block is what both exported schemas describe, with no null in it" do
+      drafts = [bare_draft(1), Map.merge(bare_draft(2), %{"cc" => ["bob@example.com"]})]
+      text = ReplyBlocks.stored_text("Two drafts.", drafts)
+      [block] = ReplyBlocks.build(text, [{:email_drafts, drafts}])
+
+      for path <- [@schema_path, @mobile_schema_path] do
+        schema = path |> File.read!() |> Jason.decode!()
+        assert WireSchema.errors(block, WireSchema.ref("replyBlock"), schema) == [], path
+      end
+
+      json = Jason.encode!(block)
+      refute json =~ "null"
+      refute json =~ ~s("address")
+      refute json =~ ~s("bcc")
+    end
+  end
+
   # One answer to which block types a session draws and which it is sent: a
   # snapshot type from the version that brought it, a kept kind once pulled.
   describe "which blocks a session draws and is sent" do

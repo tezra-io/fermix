@@ -1380,6 +1380,22 @@ see (by category and by a named list, never by being unassigned), which the
 codec holds an email draft's addresses to as well, and a chip is never the
 words of an approval card's answer (`AccessGate.always_actions/0`).
 
+A reply's email drafts ride it the same way, with one rule more: the words.
+`email_draft`, offered only to a top-level turn whose phone named
+`email_drafts` (`draws_email_drafts`, stamped and carried as the chips'
+stamp is) while a mail plugin of the known set (`gmail`, `agentmail`) is
+ready by `Plugins.Status`, hands `ReplyBlocks.put_draft/3` one draft a call,
+its From written by the engine (the plugin's display name and Gmail's
+signed-in address or AgentMail's inbox), at most three a turn.
+`ReplyBlocks.check_draft/1` is the one draft rule, as `check_choices/1` is
+for chips. When such a turn ends, `TurnRunner` seals its drafts
+(`ReplyBlocks.seal_drafts/2`) and writes their words after the reply's
+sentence (`stored_text/2`) before the queue delivers it and `commit/4`
+stores it, since ConversationStore keeps a turn's text alone and the next
+turn knows a draft only from those words; the reply's seal builds the
+`email_drafts` block from that same sealed list, never from a draft put
+later, so a row's words and its block are always the same drafts.
+
 Architecture Invariant: one function decides which block types a session
 draws and which it is sent (`ReplyBlocks.drawn_types/4`): a snapshot of tool
 records (`places`, `events`) from the protocol version that brought it, a

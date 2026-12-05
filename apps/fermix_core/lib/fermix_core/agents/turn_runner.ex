@@ -715,6 +715,11 @@ defmodule FermixCore.Agents.TurnRunner do
       # by the mobile channel from its hello, never read from a payload):
       # `offer_replies` reads it to gate its own advertisement.
       draws_choices: draws_choices?(msg),
+      # The phone that carried the turn draws email drafts
+      # (`draws_email_drafts`, stamped the same way): `email_draft` reads it
+      # to gate its own advertisement, and the turn's end writes the drafts'
+      # words after its sentence (`with_drafts/3`).
+      draws_email_drafts: draws_email_drafts?(msg),
       # This-turn inbound channel pictures (M14), so `generate_image` edit can
       # reference `inbound:last`. Transient like `:parts`, never persisted.
       inbound_images: Enum.filter(parts, &match?(%{type: :image}, &1)),
@@ -797,7 +802,41 @@ defmodule FermixCore.Agents.TurnRunner do
     # The instant the run starts, on the turn's own clock: every rung 1 raise
     # the run records comes at or after it (`record_open_loop_outside_content/3`).
     opened_at = open_loop_now(context)
-    run_normal(loop_opts, context, msg, {start, Map.get(state, :live_call), opened_at})
+
+    loop_opts
+    |> run_normal(context, msg, {start, Map.get(state, :live_call), opened_at})
+    |> with_drafts(state, context)
+  end
+
+  # A turn whose phone draws email drafts ends by sealing the drafts its
+  # `email_draft` calls kept and writing their words after its sentence, the
+  # one text the queue delivers and `commit/4` stores (ConversationStore
+  # keeps role and content alone, so the model's next turn knows a draft only
+  # from these words). One call hands back the list the reply's block is
+  # sealed from (`ReplyBlocks.seal_drafts/2`), so the words and the block
+  # cannot differ. A turn that made none, and every other turn, returns its
+  # reply as the loop gave it. `:reply_blocks` is a test's own holder.
+  defp with_drafts({:ok, sentence, tokens}, state, %{draws_email_drafts: true} = context) do
+    holder = Map.get(state, :reply_blocks, ReplyBlocks)
+    drafts = sealed_drafts(holder, context.conversation_key)
+    {:ok, ReplyBlocks.stored_text(sentence, drafts), tokens}
+  end
+
+  defp with_drafts(outcome, _state, _context), do: outcome
+
+  # A holder that cannot answer is the operator's to read: the reply stands
+  # as its sentence, and the phone's seal, which takes from the same holder,
+  # draws no card either.
+  defp sealed_drafts(holder, conversation_key) do
+    ReplyBlocks.seal_drafts(holder, conversation_key)
+  catch
+    :exit, reason ->
+      Logger.error(
+        "the email drafts of a turn in #{inspect(conversation_key)} were not sealed: " <>
+          inspect(reason)
+      )
+
+      []
   end
 
   # M56 §9: a hand-off's reply reaches its Live session before `commit/4`
@@ -1047,6 +1086,11 @@ defmodule FermixCore.Agents.TurnRunner do
   # the mobile channel under an atom key, never read from a payload).
   defp draws_choices?(%{metadata: %{draws_choices: true}}), do: true
   defp draws_choices?(_msg), do: false
+
+  # The phone that carried the turn draws email drafts (`draws_email_drafts`,
+  # stamped by the mobile channel under an atom key, never read from a payload).
+  defp draws_email_drafts?(%{metadata: %{draws_email_drafts: true}}), do: true
+  defp draws_email_drafts?(_msg), do: false
 
   # A turn offered `offer_replies` is told its phone draws the answers it
   # offers: one predicate, the tool's own, so the line rides exactly the

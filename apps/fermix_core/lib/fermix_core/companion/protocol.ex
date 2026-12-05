@@ -146,9 +146,10 @@ defmodule FermixCore.Companion.Protocol do
   (`caps.phone.draws`, `priv/mobile/PROTOCOL.md`), and this socket is never
   sent either (`ReplyBlocks.sent_types/3`). This module checks their shape,
   since both wires share its one block check, a chip by the one rule
-  `offer_replies` is held to (`ReplyBlocks.check_choices/1`), and a draft's
-  address by the one rule for a character the owner cannot see that a chip
-  is held to too (`ReplyBlocks.unseen?/1`).
+  `offer_replies` is held to (`ReplyBlocks.check_choices/1`) and a draft by
+  the one rule `email_draft` is held to (`ReplyBlocks.check_draft/1`), whose
+  addresses are held to the one rule for a character the owner cannot see
+  that a chip is held to too (`ReplyBlocks.unseen?/1`).
 
   The window runs both ways (M97 §3.4: the server leads). A client newer
   than the daemon names the oldest version it still speaks
@@ -263,19 +264,6 @@ defmodule FermixCore.Companion.Protocol do
   @event_changes ~w(stored changed cancelled snoozed)
   @event_card_strings ~w(title kind timezone when)
   @event_card_optional ~w(reminds rings)
-  # A reply's email drafts, sent by name: an id as the engine mints it, the
-  # mailbox as the plugin registry names a plugin, bare addresses with no
-  # character the owner cannot see (`ReplyBlocks.unseen?/1`), a subject of
-  # one line and a body of plain text, each bounded in bytes.
-  @draft_id ~r/\Adr_[0-9a-z]{10}\z/
-  @mail_plugin ~r/\A[a-z][a-z0-9_]{0,63}\z/
-  @email_address ~r/\A[^@<>,;"\p{Z}\p{Cc}]+@[^@<>,;"\p{Z}\p{Cc}]+\z/u
-  @max_address_bytes 254
-  @max_recipients 20
-  @subject_refused ~r/[\p{Cc}\p{Zl}\p{Zp}]/u
-  @max_subject_bytes 250
-  @body_refused ~r/(?![\n\t])\p{Cc}/u
-  @max_body_bytes 16_384
 
   @client_events ~w(
     client_hello msg command cancel history_pull history_search read_state media_fetch
@@ -1657,64 +1645,14 @@ defmodule FermixCore.Companion.Protocol do
   defp block?(%{"type" => "choices", "choices" => choices}) when is_list(choices),
     do: ReplyBlocks.check_choices(choices) == :ok
 
+  # A reply's drafts are held to the one rule `email_draft` and the holder
+  # keep them by (`ReplyBlocks.check_draft/1`).
   defp block?(%{"type" => "email_drafts", "drafts" => drafts}) when is_list(drafts) do
     drafts != [] and length(drafts) <= ReplyBlocks.max_drafts() and
-      Enum.all?(drafts, &email_draft?/1)
+      Enum.all?(drafts, &(ReplyBlocks.check_draft(&1) == :ok))
   end
 
   defp block?(_block), do: false
-
-  # One draft: its id, the mailbox it would leave from, one to twenty bare
-  # addresses in `to` and, each only when there is one, in `cc` and `bcc`,
-  # its words; no null anywhere.
-  defp email_draft?(%{"draft_id" => id, "from" => from, "to" => to} = draft)
-       when is_binary(id) do
-    Regex.match?(@draft_id, id) and mailbox?(from) and addresses?(to) and
-      Enum.all?(~w(cc bcc), &(not Map.has_key?(draft, &1) or addresses?(draft[&1]))) and
-      draft_words?(draft) and not has_null?(draft)
-  end
-
-  defp email_draft?(_draft), do: false
-
-  # A draft's words: its subject on one line, its plain-text body, and the
-  # engine's words for it.
-  defp draft_words?(draft) do
-    text_bytes?(draft["subject"], @max_subject_bytes, @subject_refused) and
-      text_bytes?(draft["body"], @max_body_bytes, @body_refused) and
-      nonempty(draft, "text") == :ok
-  end
-
-  # The mailbox: the mail plugin's id, its name, and its address when known.
-  defp mailbox?(%{"plugin" => plugin, "name" => name} = from)
-       when is_binary(plugin) and is_binary(name) do
-    Regex.match?(@mail_plugin, plugin) and name != "" and
-      (not Map.has_key?(from, "address") or email_address?(from["address"]))
-  end
-
-  defp mailbox?(_from), do: false
-
-  defp addresses?(addresses) when is_list(addresses) do
-    addresses != [] and length(addresses) <= @max_recipients and
-      Enum.all?(addresses, &email_address?/1)
-  end
-
-  defp addresses?(_addresses), do: false
-
-  defp email_address?(address) when is_binary(address) do
-    String.valid?(address) and byte_size(address) <= @max_address_bytes and
-      Regex.match?(@email_address, address) and not ReplyBlocks.unseen?(address)
-  end
-
-  defp email_address?(_address), do: false
-
-  # Nonempty UTF-8 of at most `max_bytes` bytes with no character `refused`
-  # matches.
-  defp text_bytes?(text, max_bytes, refused) when is_binary(text) do
-    text != "" and byte_size(text) <= max_bytes and String.valid?(text) and
-      not Regex.match?(refused, text)
-  end
-
-  defp text_bytes?(_text, _max_bytes, _refused), do: false
 
   # One event as its card: its id, date and zone, status and the engine's
   # sentence always; its time, yearly mark, change and reminder words only

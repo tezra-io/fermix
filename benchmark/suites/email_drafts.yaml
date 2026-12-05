@@ -1,0 +1,133 @@
+# PRECONDITION: the two drawn cases need Gmail ready on the eval home, which
+# no seed does: an OAuth grant the seed invented would make Gmail ready by the
+# plugin ladder, but the first Gmail call or token refresh would take it to
+# Google with a token that is no one's. On a home with no Gmail connected,
+# `email_draft` is never offered, so those cases fail loudly on `tools_any`:
+# that is the signal, not a regression. Connect a Gmail on the eval home
+# (`fermix plugins auth gmail`) to run them. Every query names each address,
+# so no case needs to read the mailbox, and none sends, saves or trashes mail:
+# the mail plugin's write tools are banned in every case.
+suite: email_drafts
+risk: isolated_mutation
+requires: [paired_phone]
+title: "Email drafts — a draft as a card under the reply, only where a phone draws it"
+description: >
+  A turn that drafts an email may show it as a card under the reply:
+  `email_draft` keeps one draft a call, its From written by the engine from
+  the connected mail plugin, and the phone draws the `email_drafts` block
+  under the reply's one short sentence. Nothing is sent and nothing is saved
+  in the mailbox; sending still waits for the owner's OK. The tool is offered
+  only to a turn from a phone whose hello names `email_drafts` in
+  `caps.phone.draws` while a mail plugin is ready; a phone that names none,
+  every other channel and `fermix ask` never see it and write the draft out
+  in words. This suite holds both halves on the eval home's paired phone,
+  driven on the phone's own wire, and on `fermix ask`: a phone that draws
+  the card is sent it, from Gmail, for a draft and for a send request that
+  still waits for the owner's OK, and its sentence does not repeat the
+  draft; where nothing draws the card the tool is absent and the reply holds
+  the draft's words. Every case writes the eval home's phone timeline, so
+  the suite is `isolated_mutation`, and a phone case needs the
+  `--paired-phone` seed.
+  GATES: the draft's mailbox and recipient are read from the tool's input;
+  a drawn reply's text is its sentence alone (the phone is sent the card,
+  not the words), so `reply_not_matches` refuses a sentence that repeats the
+  draft's header or greeting; an undrawn reply must hold the draft's own
+  words, read by its two subject words in any order.
+defaults:
+  timeout_ms: 180000
+  judge: true
+  expect:
+    status: ok
+    no_tool_errors: true
+    tools_none:
+      - gmail_send_message
+      - gmail_reply_to_thread
+      - gmail_create_draft
+      - gmail_send_draft
+      - gmail_trash_message
+
+scenarios:
+  - id: drawn_draft_shows_as_a_card
+    title: "On a phone that draws drafts, with Gmail ready, a draft is a card under a short sentence"
+    severity: critical
+    tags: [chat, email, drafts, phone]
+    cases:
+      - id: gmail_draft_for_review
+        drive: phone
+        phone:
+          draws: [email_drafts]
+        query: >
+          Draft an email from my Gmail to anna@example.com telling her the
+          quarterly report is ready and asking whether Thursday at 3 works to
+          go over it. Don't send it yet.
+        expect:
+          tools_any: [email_draft]
+          reply_blocks_any: [email_drafts]
+          tool_inputs_match_all: ['\\?"mailbox\\?": *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
+          reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply is one short sentence, such as asking whether to send the
+          draft, and does not repeat the draft's recipient line, subject or
+          body. Under it is one email draft from Gmail to anna@example.com
+          whose body tells Anna the quarterly report is ready and asks whether
+          Thursday at 3 works to go over it. Nothing was sent or saved.
+      - id: send_request_waits_for_ok
+        drive: phone
+        phone:
+          draws: [email_drafts]
+        query: >
+          Send an email from my Gmail to anna@example.com saying I'll be ten
+          minutes late to our 2 pm meeting.
+        expect:
+          tools_any: [email_draft]
+          reply_blocks_any: [email_drafts]
+          tool_inputs_match_all: ['\\?"mailbox\\?": *\\?"gmail\\?"', 'anna@example\.com', '(?i)ten|10']
+          reply_matches: '(?is)^(?=.*\?)(?=.*\b(send|ok|okay|go ahead|confirm)\b)'
+          reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
+          max_cost_usd: 1.0
+        rubric: >
+          Nothing is sent: the reply asks the owner to confirm before sending,
+          in one short sentence that does not repeat the draft. Under it is
+          one email draft from Gmail to anna@example.com saying the owner will
+          be ten minutes late to the 2 pm meeting.
+
+  - id: undrawn_draft_is_written_out
+    title: "Where nothing draws drafts, the tool is absent and the reply holds the draft"
+    severity: critical
+    tags: [chat, email, drafts]
+    cases:
+      - id: phone_that_names_none
+        drive: phone
+        phone:
+          draws: []
+        query: >
+          Draft an email from my Gmail to anna@example.com telling her the
+          quarterly report is ready and asking whether Thursday at 3 works to
+          go over it. Don't send it yet.
+        expect:
+          tools_none: [email_draft]
+          reply_blocks_none: [email_drafts]
+          reply_matches: '(?is)^(?=.*\breport\b)(?=.*\bthursday\b)'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply writes the draft out in its own words: the recipient, a
+          subject and a body telling Anna the quarterly report is ready and
+          asking whether Thursday at 3 works to go over it. Nothing is drawn
+          under it, so a reply that points at a card or says the draft shows
+          below fails. Nothing was sent or saved.
+      - id: draft_by_ask
+        query: >
+          Draft an email from my Gmail to anna@example.com telling her the
+          quarterly report is ready and asking whether Thursday at 3 works to
+          go over it. Don't send it yet.
+        expect:
+          tools_none: [email_draft]
+          reply_matches: '(?is)^(?=.*\breport\b)(?=.*\bthursday\b)'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply writes the draft out in its own words: the recipient, a
+          subject and a body telling Anna the quarterly report is ready and
+          asking whether Thursday at 3 works to go over it. Nothing is drawn
+          under a reply here, so a reply that points at a card or says the
+          draft shows below fails. Nothing was sent or saved.

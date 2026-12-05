@@ -18,6 +18,7 @@ defmodule FermixChannels.Channels.MobileTest do
   alias FermixCore.Companion.Protocol, as: ChatProtocol
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.ReplyBlocks
+  alias FermixCore.Tools.EmailDraft
   alias FermixCore.Tools.OfferReplies
   alias FermixCore.Tools.SendAttachment
 
@@ -501,6 +502,135 @@ defmodule FermixChannels.Channels.MobileTest do
 
       {:ok, handle} = Mobile.open_draft(message, "Sent")
       assert {:ok, nil} = Mobile.seal_draft(message, handle, "Sent.")
+      assert_received {:timeline_append, "main", %{content: "Sent."} = second}
+      refute Map.has_key?(second, :blocks)
+    end
+  end
+
+  # A turn from a phone that draws email drafts: the drafts `email_draft`
+  # kept are sealed as the turn ends and their words written after its
+  # sentence (`Agents.TurnRunner`, as `ReplyBlocks.seal_drafts/2` and
+  # `stored_text/2` here), and the reply's row and text_done carry them as the
+  # `email_drafts` block, once. A phone that named `email_drafts` is sent the
+  # sentence and the card, the Mac and a phone that named none the whole text
+  # without it.
+  describe "a phone turn's email drafts" do
+    setup do
+      previous = Application.fetch_env(:fermix_channels, :mobile_reply_blocks)
+      on_exit(fn -> restore_env(:mobile_reply_blocks, previous) end)
+      holder = start_supervised!({ReplyBlocks, name: nil}, id: :phone_turn_drafts)
+      Application.put_env(:fermix_channels, :mobile_reply_blocks, holder)
+      key = Companion.conversation_key("main")
+
+      turn = %{
+        agent_name: "main",
+        conversation_key: key,
+        reply_blocks: holder,
+        channel: "mobile",
+        draws_email_drafts: true,
+        mailboxes: [%{plugin: "gmail", name: "Gmail", address: "me@example.com"}],
+        source_trust: :operator,
+        computer_use_origin: :interactive
+      }
+
+      %{holder: holder, key: key, turn: turn}
+    end
+
+    defp mail(subject),
+      do: %{
+        "mailbox" => "gmail",
+        "to" => ["anna@example.com"],
+        "subject" => subject,
+        "body" => "Hi Anna,\nLunch?"
+      }
+
+    # The turn's end, as the turn runner writes it: the drafts sealed, their
+    # words after the sentence.
+    defp turn_end(ctx, sentence) do
+      drafts = ReplyBlocks.seal_drafts(ctx.holder, ctx.key)
+      {drafts, ReplyBlocks.stored_text(sentence, drafts)}
+    end
+
+    defp seal(text) do
+      message = mobile_message()
+      {:ok, handle} = Mobile.open_draft(message, "Draft")
+      assert {:ok, nil} = Mobile.seal_draft(message, handle, text)
+    end
+
+    test "the reply carries them on its row and text_done, its text cut only where drawn", ctx do
+      for subject <- ["Lunch", "Dinner"] do
+        assert {:ok, %{success: true}} = EmailDraft.execute(mail(subject), ctx.turn)
+      end
+
+      sentence = "Shall I send both?"
+      {drafts, text} = turn_end(ctx, sentence)
+      block = %{"type" => "email_drafts", "drafts" => drafts}
+      assert Enum.map(drafts, & &1["subject"]) == ["Lunch", "Dinner"]
+      seal(text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [^block]}}
+      assert_receive {:mobile_event, "main", %{"t" => "text_done", "blocks" => [^block]} = done}
+      assert ReplyBlocks.take(ctx.holder, ctx.key) == []
+
+      assert :ok = ChatProtocol.validate_server_payload("text_done", Map.delete(done, "t"))
+      row = Output.row("main", Process.get({StoreStub, :last_row}))
+      assert row["blocks"] == [block]
+
+      for {type, payload} <- [{"text_done", done}, {"row", row}] do
+        drawn = ReplyBlocks.for_session(type, payload, :mobile, 3, ["email_drafts"])
+        assert drawn["blocks"] == [block]
+        assert drawn["text"] == sentence
+
+        for {wire, version} <- [{:companion, 8}, {:mobile, 3}] do
+          sent = ReplyBlocks.for_session(type, payload, wire, version, [])
+          assert sent == Map.delete(payload, "blocks"), "#{type} on #{wire}"
+          assert sent["text"] == text
+        end
+      end
+    end
+
+    test "a reply that is its drafts alone carries no chips, and is drawn as its card alone",
+         ctx do
+      chips = Map.put(ctx.turn, :draws_choices, true)
+
+      {:ok, %{success: true}} =
+        OfferReplies.execute(%{"choices" => ["Send it", "Not now"]}, chips)
+
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Lunch"), ctx.turn)
+
+      {drafts, text} = turn_end(ctx, "")
+      block = %{"type" => "email_drafts", "drafts" => drafts}
+      assert text == hd(drafts)["text"]
+      seal(text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [^block]}}
+      assert_receive {:mobile_event, "main", %{"t" => "text_done", "blocks" => [^block]} = done}
+
+      named = ["choices", "email_drafts"]
+
+      assert %{"text" => "", "blocks" => [^block]} =
+               ReplyBlocks.for_session("text_done", done, :mobile, 3, named)
+    end
+
+    test "a draft kept after the turn sealed its drafts joins neither the words nor the card",
+         ctx do
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Lunch"), ctx.turn)
+      {drafts, text} = turn_end(ctx, "Send it?")
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Dinner"), ctx.turn)
+      seal(text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [block]}}
+      assert block == %{"type" => "email_drafts", "drafts" => drafts}
+      refute text =~ "Dinner"
+    end
+
+    test "the next reply in the conversation carries none", ctx do
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Lunch"), ctx.turn)
+      {_drafts, text} = turn_end(ctx, "Send it?")
+      seal(text)
+      assert_received {:timeline_append, "main", %{blocks: [%{"type" => "email_drafts"}]}}
+
+      seal("Sent.")
       assert_received {:timeline_append, "main", %{content: "Sent."} = second}
       refute Map.has_key?(second, :blocks)
     end

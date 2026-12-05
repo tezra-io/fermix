@@ -462,6 +462,21 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     assert reference =~ "names `choices` in its hello"
   end
 
+  # Email drafts: the body names the tool, apart from the channel tools that
+  # run one a step, and the phone's reference says where it is offered, that
+  # it sends nothing, and what every other reader reads.
+  test "documents email drafts, where they are offered and that they send nothing" do
+    body = File.read!(self_knowledge_path())
+    reference = "mobile" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
+
+    assert body =~ "`email_draft`"
+    refute body =~ ~r/Only ONE channel tool \([^)]*email_draft/
+    assert reference =~ "`email_draft`"
+    assert reference =~ "names `email_drafts` in its hello"
+    assert reference =~ "sends nothing"
+    assert reference =~ "in words"
+  end
+
   # M94: the phone-call reference's bounds and grants are read from the code,
   # so a changed limit or a newly grantable tool fails here until it follows.
   test "documents phone calls: who can be called, the bounds, the grants and the outcomes" do

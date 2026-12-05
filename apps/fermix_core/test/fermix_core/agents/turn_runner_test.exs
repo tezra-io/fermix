@@ -8,6 +8,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
   alias FermixCore.Agents.TurnRunner
   alias FermixCore.Agents.VoiceCall
   alias FermixCore.Attachments
+  alias FermixCore.Auth.Store, as: AuthStore
   alias FermixCore.Capabilities.Builtin
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
@@ -27,6 +28,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
   alias FermixCore.ReplyBlocks
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Temporal.Access
+  alias FermixCore.Tools.EmailDraft
   alias FermixCore.Tools.HarnessSupport
   alias FermixCore.Tools.OfferReplies
   alias FermixCore.Tools.SendAttachment
@@ -449,6 +451,58 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     def continue(_provider_state, tool_results, opts) do
       send(Keyword.fetch!(opts, :test_pid), {:tool_results, tool_results})
       reply("done", [])
+    end
+
+    @impl true
+    def to_provider_tools(capabilities), do: capabilities
+
+    @impl true
+    def parse_tool_calls(_response), do: []
+
+    @impl true
+    def parse_response(response), do: response
+
+    @impl true
+    def supports_streaming?, do: false
+
+    defp reply(content, tool_calls) do
+      {:ok,
+       %{
+         content: content,
+         tool_calls: tool_calls,
+         provider_state: %{},
+         usage: %{prompt_tokens: 1, completion_tokens: 1, total_tokens: 2},
+         model: "mock-model"
+       }}
+    end
+  end
+
+  # Makes the turn's drafts in its first step, every `:drafts` call in that
+  # one step, then replies `:reply` (empty for a reply that is its drafts
+  # alone); with no drafts it replies at once.
+  defmodule DraftsAdapter do
+    @behaviour FermixCore.Providers.Adapter
+
+    @impl true
+    def chat(_messages, _capabilities, opts) do
+      calls =
+        opts
+        |> Keyword.fetch!(:drafts)
+        |> Enum.with_index(1)
+        |> Enum.map(fn {args, n} ->
+          %{id: "d#{n}", call_id: "d#{n}", name: "email_draft", arguments: Jason.encode!(args)}
+        end)
+
+      case calls do
+        [] -> reply(Keyword.fetch!(opts, :reply), [])
+        calls -> reply("", calls)
+      end
+    end
+
+    @impl true
+    def continue(_provider_state, tool_results, opts) do
+      send(Keyword.fetch!(opts, :test_pid), {:tool_results, tool_results})
+      reply(Keyword.fetch!(opts, :reply), [])
     end
 
     @impl true
@@ -4744,6 +4798,174 @@ defmodule FermixCore.Agents.TurnRunnerTest do
 
         refute "offer_replies" in tools, inspect(msg)
         refute Enum.any?(system_run, &(&1.content =~ "offer_replies")), inspect(msg)
+      end
+    end
+  end
+
+  # A phone that draws email drafts stamps `draws_email_drafts` on its
+  # turn's message (`Channels.Mobile`): with a mail plugin ready, that turn is
+  # offered `email_draft`, and its end writes the drafts' words after the
+  # reply's sentence, from the drafts it seals for the reply's block. Gmail is
+  # ready by the plugin ladder itself, in a home of the test's own.
+  describe "email drafts" do
+    setup do
+      home = FermixTestSupport.SafeRm.make_tmp_dir!("tr-drafts-home")
+      old_home = System.get_env("FERMIX_HOME")
+      plugins = Application.get_env(:fermix_core, :plugins, [])
+      oauth = Application.get_env(:fermix_core, :oauth, %{})
+
+      System.put_env("FERMIX_HOME", home)
+      Application.put_env(:fermix_core, :plugins, enabled: ["gmail"])
+
+      Application.put_env(:fermix_core, :oauth, %{
+        "google" => [client_id: "123.apps.googleusercontent.com", client_secret: "secret"]
+      })
+
+      :ok =
+        AuthStore.write("gmail:primary", %{
+          auth_mode: "oauth2",
+          provider: "google",
+          granted_scopes: [],
+          tokens: %{access_token: "AT", refresh_token: "RT"},
+          expires_at: DateTime.add(DateTime.utc_now(), 3600, :second),
+          last_refresh: nil,
+          status: "active",
+          account: %{email: "me@example.com"}
+        })
+
+      on_exit(fn ->
+        if old_home,
+          do: System.put_env("FERMIX_HOME", old_home),
+          else: System.delete_env("FERMIX_HOME")
+
+        Application.put_env(:fermix_core, :plugins, plugins)
+        Application.put_env(:fermix_core, :oauth, oauth)
+        FermixTestSupport.SafeRm.rm_rf!(home)
+      end)
+
+      :ok
+    end
+
+    defp drafts_msg(metadata) do
+      %{
+        channel: "mobile",
+        chat_id: "drafts-#{System.unique_integer([:positive])}",
+        sender: "user",
+        content: "draft a mail to Anna about lunch",
+        source_trust: :operator,
+        metadata: metadata
+      }
+    end
+
+    defp drafts_registry do
+      registry = :"tr_drafts_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: registry}, id: registry)
+      :ok = CapabilityRegistry.register(registry, Builtin.from_tool_module(EmailDraft))
+      registry
+    end
+
+    defp offered_tools(msg) do
+      registry = drafts_registry()
+
+      turn_state =
+        turn_state(
+          adapter: CaptureTurnAdapter,
+          adapter_opts: [model: "mock-model", test_pid: self()],
+          capability_registry: registry,
+          conversation_store: start_voice_store(),
+          runtime_context: boundary_runtime_context(registry)
+        )
+
+      assert {:ok, "captured", _tokens} = TurnRunner.run(msg, turn_state, fn _part -> :ok end)
+      assert_receive {:captured_turn, _messages, capabilities, _opts}, 5_000
+      Enum.map(capabilities, & &1.name)
+    end
+
+    defp drafts_turn(msg, drafts, reply) do
+      registry = drafts_registry()
+
+      turn_state =
+        turn_state(
+          adapter: DraftsAdapter,
+          adapter_opts: [model: "mock-model", test_pid: self(), drafts: drafts, reply: reply],
+          capability_registry: registry,
+          conversation_store: start_voice_store(),
+          runtime_context: boundary_runtime_context(registry)
+        )
+
+      TurnRunner.run(msg, turn_state, fn _part -> :ok end)
+    end
+
+    defp mail(subject, to),
+      do: %{"mailbox" => "gmail", "to" => [to], "subject" => subject, "body" => "Hi,\nLunch?"}
+
+    test "a phone turn that draws drafts is offered the tool; no other turn is" do
+      assert "email_draft" in offered_tools(drafts_msg(%{draws_email_drafts: true}))
+
+      hand_off =
+        "draft a mail to Anna"
+        |> voice_msg()
+        |> put_in([:metadata, :draws_email_drafts], true)
+
+      for msg <- [
+            drafts_msg(%{}),
+            drafts_msg(%{draws_email_drafts: false}),
+            drafts_msg(%{draws_choices: true}),
+            %{drafts_msg(%{draws_email_drafts: true}) | channel: "companion"},
+            %{
+              drafts_msg(%{draws_email_drafts: true, chat_type: "private"})
+              | channel: "telegram"
+            },
+            hand_off
+          ] do
+        refute "email_draft" in offered_tools(msg), inspect(msg)
+      end
+
+      Application.put_env(:fermix_core, :plugins, enabled: [])
+      refute "email_draft" in offered_tools(drafts_msg(%{draws_email_drafts: true}))
+    end
+
+    test "the reply is its sentence, then each draft's words, from the drafts it sealed" do
+      msg = drafts_msg(%{draws_email_drafts: true})
+      key = ConversationKey.from(msg)
+      calls = [mail("Lunch", "anna@example.com"), mail("Dinner", "bob@example.com")]
+
+      assert {:ok, stored, _tokens} = drafts_turn(msg, calls, "Shall I send both?")
+
+      # Both calls ran in the one step: a draft is no channel call.
+      assert_receive {:tool_results, [%{output: first}, %{output: second}]}
+      assert first =~ "Drafted the mail" and second =~ "Drafted the mail"
+
+      assert [{:email_drafts, [lunch, dinner] = drafts}] = ReplyBlocks.take(key)
+      assert {lunch["subject"], dinner["subject"]} == {"Lunch", "Dinner"}
+
+      assert lunch["from"] == %{
+               "plugin" => "gmail",
+               "name" => "Gmail",
+               "address" => "me@example.com"
+             }
+
+      assert stored == "Shall I send both?\n\n" <> lunch["text"] <> "\n\n" <> dinner["text"]
+
+      block = %{"type" => "email_drafts", "drafts" => drafts}
+      assert ReplyBlocks.build(stored, [{:email_drafts, drafts}]) == [block]
+    end
+
+    test "a reply that is its drafts alone is the drafts' words" do
+      msg = drafts_msg(%{draws_email_drafts: true})
+
+      assert {:ok, stored, _tokens} = drafts_turn(msg, [mail("Lunch", "anna@example.com")], "")
+      assert [{:email_drafts, [draft]}] = msg |> ConversationKey.from() |> ReplyBlocks.take()
+      assert stored == draft["text"]
+      assert stored =~ ~r/\AEmail draft from Gmail \(me@example.com\), not sent\n/
+    end
+
+    test "a turn that drafts nothing is its reply, byte for byte" do
+      for metadata <- [%{draws_email_drafts: true}, %{}] do
+        msg = drafts_msg(metadata)
+
+        assert {:ok, "Nothing to draft.\n", _tokens} = drafts_turn(msg, [], "Nothing to draft.\n")
+        assert msg |> ConversationKey.from() |> ReplyBlocks.take() == []
       end
     end
   end

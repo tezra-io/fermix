@@ -65,6 +65,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   words as before, with no answers to tap; a phone app that names more than
   this Fermix reads in its hello, or names one it does not know, keeps its
   chat.
+- **An email Fermix drafts shows as a card, on a phone app that draws it.**
+  When you have Fermix write an email and Gmail or AgentMail is connected, a
+  Fermix phone app that says it draws email drafts shows each draft as a card
+  under the reply: the mailbox it would leave from, which Fermix fills in
+  itself (Gmail with the address you signed in with, AgentMail with its inbox
+  when that is an address), every recipient in full, the subject and the
+  body. Fermix's reply is then a short sentence, such as asking whether to
+  send it, and up to three drafts can ride one reply. A draft card sends
+  nothing and saves nothing in your mailbox: sending still waits for your OK
+  and goes through the mail plugin as before, and saving to Gmail's own drafts
+  happens when you ask for that. The message is kept with each draft written
+  out in words after the sentence, so the Mac app, a phone app that does not
+  draw the card, Telegram and every other channel read the draft as before,
+  and so does Fermix when you answer "send it". An address holding a
+  character you cannot see is refused, so the card shows where the mail goes.
 
 ### Changed
 
