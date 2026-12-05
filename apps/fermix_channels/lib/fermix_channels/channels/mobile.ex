@@ -230,6 +230,19 @@ defmodule FermixChannels.Channels.Mobile do
   end
 
   @doc """
+  Reply with `text`, an answer that only repeats how the card `approval_id`
+  ended, as any reply is sent, with the card named on its row, its
+  `text_done` and its history message (`echoes_approval`), so a phone that
+  shows the card ended may hide the row.
+  """
+  @impl true
+  @spec send_approval_echo(Message.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def send_approval_echo(%Message{reply_target: profile_id} = message, approval_id, text)
+      when is_binary(approval_id) and approval_id != "" and is_binary(text) do
+    send_message(profile_id, text, [echoes_approval: approval_id] ++ reply_opts(message))
+  end
+
+  @doc """
   Tell each paired phone that is away, with no content, that an approval
   waits for the owner in `profile_id`'s chat: a push that lives `ttl_s`
   seconds, the card's own lifetime (at most a day, `Mobile.Push`), since an

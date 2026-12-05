@@ -338,6 +338,67 @@ defmodule FermixChannels.Companion.OutputTest do
     refute_received {:append, "main", _attrs}
   end
 
+  # An answer that only repeats how an approval card ended names that card:
+  # the row stores its `approval_id` with its metadata, and its history
+  # message, its `row` and its `text_done` carry it as `echoes_approval`,
+  # beside the metadata, never inside it.
+  test "a reply that only echoes a card's end names the card on its row, history and text_done" do
+    approval_id = Output.approval_id(:sandbox, "TOK12345")
+    attrs = %{turn_id: "turn-phone-1", echoes_approval: approval_id}
+
+    assert {:ok, {:created, stored}} = Output.persist_text(AppendStore, "main", "Denied.", attrs)
+
+    assert_received {:append, "main",
+                     %{
+                       metadata: %{"turn_id" => "turn-phone-1", "echoes_approval" => ^approval_id}
+                     }}
+
+    row = row_at(stored)
+    assert {:ok, message} = Output.timeline_message(row)
+    assert message["echoes_approval"] == approval_id
+    assert message["metadata"] == %{"turn_id" => "turn-phone-1"}
+
+    event = Output.row("main", row)
+    assert %{"echoes_approval" => ^approval_id, "metadata" => %{"turn_id" => _turn}} = event
+    refute Map.has_key?(event["metadata"], "echoes_approval")
+    assert :ok = Protocol.validate_server_payload("row", Map.delete(event, "t"))
+
+    done = Output.text_done("turn-phone-1", row, "Denied.")
+    assert done["echoes_approval"] == approval_id
+    assert :ok = Protocol.validate_server_payload("text_done", Map.delete(done, "t"))
+
+    # Metadata that held only the echo is no metadata.
+    {:ok, {:created, bare}} =
+      Output.persist_text(AppendStore, "main", "Denied.", %{echoes_approval: approval_id})
+
+    assert {:ok, %{"echoes_approval" => ^approval_id} = bare_message} =
+             Output.timeline_message(row_at(bare))
+
+    refute Map.has_key?(bare_message, "metadata")
+  end
+
+  # FEAT-4 again: a row that echoes no card has no such key, never a null.
+  test "a reply that echoes no card carries no echoes_approval key" do
+    {:ok, {:created, stored}} =
+      Output.persist_text(AppendStore, "main", "Sandbox updated.", %{turn_id: "turn-phone-1"})
+
+    row = row_at(stored)
+    {:ok, message} = Output.timeline_message(row)
+
+    for event <- [message, Output.row("main", row), Output.text_done("turn-1", row, "Hello")] do
+      refute Map.has_key?(event, "echoes_approval")
+    end
+  end
+
+  test "an echo that names no card writes nothing" do
+    for bad <- ["", :sandbox, 7] do
+      assert {:error, {:invalid_field, "echoes_approval"}} =
+               Output.persist_text(AppendStore, "main", "Denied.", %{echoes_approval: bad})
+    end
+
+    refute_received {:append, "main", _attrs}
+  end
+
   defp row_at(row), do: Map.merge(row, %{role: "assistant", created_at: ~U[2026-11-02 07:00:00Z]})
 
   defp text_done_payload(row),

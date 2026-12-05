@@ -49,6 +49,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   protocol version, no capability, and the answer is the `/always` command
   that already existed. An app that does not read the field keeps Approve and
   Deny, and the card's words still say that `/always` can be typed.
+- **A reply that only repeats how an approval card ended names the card.**
+  Answering a card in the Mac app or on the phone, by a tap or by typing
+  `/deny` or `/confirm`, wrote a reply such as "Denied." or "Approved." under
+  a card that already showed it. That reply is still written and sent, and
+  now names the card it repeats (`echoes_approval` on `row`, `text_done` and
+  a history message, on the phone's wire and the Mac chat's), so an app that
+  shows the card ended may hide it. Only a reply that says nothing more is
+  named: "Denied." and "Approved." for a question waiting in its call, Always
+  allow's "Approved. Fermix will not ask this again.", "Not sent: the command
+  was not approved." for a held command, and the line a denied sandbox or
+  SOUL.md change gets. A reply that says what a change did or why an answer
+  failed is not. No protocol version and no capability: an app that does not
+  read the field draws the reply as before, and every other chat gets the
+  same words as before.
 - **Quick answers under a question, on a phone app that draws them.** When
   Fermix's reply ends by asking you to choose among two or three short
   answers, a Fermix phone app that says it draws them shows those answers

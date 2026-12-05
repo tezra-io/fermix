@@ -13,6 +13,7 @@ defmodule FermixChannels.Gateway.Commands.Soul do
 
   require Logger
 
+  alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Commands.Authorization
   alias FermixChannels.Gateway.Commands.Soul.Confirmations
   alias FermixCore.Agents.MainAgent
@@ -249,9 +250,14 @@ defmodule FermixChannels.Gateway.Commands.Soul do
 
   defp deny_token(token, message, reply_fn, context) do
     case take_pending(token, message) do
+      # The reply only repeats how the card ended, so it names the card, by
+      # the id its card and its `approval_resolved` carry
+      # (`FermixCore.Reply.approval_echo/0`); every other reply says more.
       {:ok, _record} ->
         :ok = notify_approval(context, :soul, token, :denied)
-        reply(reply_fn, "SOUL.md change denied — the pending edit was discarded.")
+        text = "SOUL.md change denied — the pending edit was discarded."
+        reply_fn.({:approval_echo, Output.approval_id(:soul, token), text})
+        :ok
 
       {:error, reason} ->
         reply(reply_fn, "Denial failed: #{format_error(reason)}")

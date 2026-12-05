@@ -11,6 +11,7 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
 
   alias FermixChannels.Channels.Telegram
   alias FermixChannels.CLI
+  alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Authorizer
   alias FermixChannels.Gateway.Commands
   alias FermixChannels.Gateway.Commands.Sandbox, as: SandboxCommand
@@ -440,6 +441,8 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
       assert :ok = dispatch(telegram_message("/deny #{token}", "owner-1"), agent_ctx())
       assert_receive {:sandbox_reply, reply}
       assert reply =~ "Not sent"
+      assert_received {:sandbox_echo, echoed}
+      assert echoed == Output.approval_id(:sandbox, token)
       refute_receive {:unlocked, _}, 200
 
       # The parked call is gone, so asking again prompts the owner afresh.
@@ -878,6 +881,12 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
 
     fn
       {:text, text} ->
+        send(test_pid, {:sandbox_reply, text})
+        :ok
+
+      # An answer that only repeats how its card ended names the card.
+      {:approval_echo, approval_id, text} ->
+        send(test_pid, {:sandbox_echo, approval_id})
         send(test_pid, {:sandbox_reply, text})
         :ok
 

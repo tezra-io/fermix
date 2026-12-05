@@ -19,6 +19,7 @@ defmodule FermixChannels.Companion.TurnsTest do
   alias FermixChannels.Companion.Supervisor, as: CompanionSupervisor
   alias FermixChannels.Companion.Turns
   alias FermixChannels.Gateway
+  alias FermixChannels.Gateway.Commands.Sandbox
   alias FermixChannels.Gateway.DraftStream
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.WorkRegistry
@@ -1335,6 +1336,80 @@ defmodule FermixChannels.Companion.TurnsTest do
     end
   end
 
+  # An answer whose line only repeats how its card ended is written and sent
+  # as every reply is, and names the card (`echoes_approval`, the card's
+  # `approval_id`) on its row: live on both wires, in either's history page,
+  # and on no row after it. A client that shows the card ended may hide it.
+  describe "an answer that only echoes a card's end" do
+    @denied "Sandbox change denied — the pending grant was discarded."
+
+    test "a phone's /deny is a row that names the card, live and in history", ctx do
+      token = pending_grant!("mobile")
+      approval_id = Output.approval_id(:sandbox, token)
+      command = decoded("command", command_payload(unique(), "deny", token))
+
+      assert :ok = EventRouter.route(command, mobile_context(ctx), command_opts(ctx))
+
+      assert_receive {:mobile_event, "main", %{"t" => "text_done", "server_seq" => seq} = done}
+      assert %{"text" => @denied, "echoes_approval" => ^approval_id} = done
+
+      assert {:ok, _frame} =
+               MobileProtocol.encode_server_event("text_done", Map.delete(done, "t"), 1, <<>>, [])
+
+      assert_receive {:companion_event, %{"t" => "row", "server_seq" => ^seq} = row}
+      assert %{"text" => @denied, "echoes_approval" => ^approval_id} = row
+      assert {:ok, _line} = CompanionProtocol.encode_server_event("row", Map.delete(row, "t"))
+
+      for message <- history_messages(ctx, seq) do
+        assert %{"content" => @denied, "echoes_approval" => ^approval_id} = message
+        refute Map.has_key?(message["metadata"] || %{}, "echoes_approval")
+      end
+    end
+
+    test "a Mac's /deny is a row that names the card on both wires", ctx do
+      token = pending_grant!("companion")
+      approval_id = Output.approval_id(:sandbox, token)
+      command = %{type: "command", payload: command_payload(unique(), "deny", token)}
+
+      assert :ok = Requests.request(command, companion_transport(), command_opts(ctx))
+
+      assert_receive {:companion_event,
+                      %{"t" => "row", "role" => "assistant", "server_seq" => seq} = row}
+
+      assert %{"text" => @denied, "echoes_approval" => ^approval_id} = row
+      assert {:ok, _line} = CompanionProtocol.encode_server_event("row", Map.delete(row, "t"))
+
+      assert_receive {:mobile_event, "main", %{"t" => "row", "server_seq" => ^seq} = phone_row}
+      assert phone_row["echoes_approval"] == approval_id
+
+      for message <- history_messages(ctx, seq),
+          do: assert(message["echoes_approval"] == approval_id)
+    end
+
+    test "the reply of a turn that follows names no card", ctx do
+      token = pending_grant!("mobile")
+      command = decoded("command", command_payload(unique(), "deny", token))
+      assert :ok = EventRouter.route(command, mobile_context(ctx), command_opts(ctx))
+      assert_receive {:mobile_event, "main", %{"t" => "text_done", "echoes_approval" => _id}}
+
+      msg = decoded("msg", msg_payload(unique(), "then do it another way"))
+      assert :ok = EventRouter.route(msg, mobile_context(ctx), request_opts(ctx))
+      assert_receive {:enqueued, turn}
+      assert :ok = turn.reply_fn.({:text, "Done another way."})
+
+      assert_receive {:mobile_event, "main",
+                      %{"t" => "text_done", "text" => "Done another way.", "server_seq" => seq} =
+                        done}
+
+      refute Map.has_key?(done, "echoes_approval")
+      assert_receive {:companion_event, %{"t" => "row", "server_seq" => ^seq} = row}
+      refute Map.has_key?(row, "echoes_approval")
+
+      for message <- history_messages(ctx, seq),
+          do: refute(Map.has_key?(message, "echoes_approval"))
+    end
+  end
+
   # M56 §4.3: during a Live call in the chat, a message typed in the chat and
   # the chat's answer to it are told to the call, which this test process
   # stands in for: it holds the claim in Core's call registry, so the casts a
@@ -1894,6 +1969,33 @@ defmodule FermixChannels.Companion.TurnsTest do
 
   defp command_payload(id, name, args),
     do: %{"client_msg_id" => id, "profile_id" => "main", "name" => name, "args" => args}
+
+  # A sandbox grant a turn on `channel` asked for, waiting there for the
+  # owner: its token, which only a /deny or /confirm from that transport takes.
+  defp pending_grant!(channel) do
+    request = %{path: "/tmp/echo-#{unique()}", reason: "a test", diff: "", provenance: %{}}
+    origin = %{channel: channel, chat_id: "main", thread_ts: nil, user_id: nil, resume: nil}
+    {:ok, token, :new} = Sandbox.store_pending_grant(request, origin)
+    token
+  end
+
+  # Row `seq` as each transport's history page gives it: the phone's, then
+  # the Mac's.
+  defp history_messages(ctx, seq) do
+    pull = %{"profile_id" => "main", "after_seq" => seq - 1, "limit" => 1}
+
+    assert :ok =
+             EventRouter.route(
+               decoded("history_pull", pull),
+               mobile_context(ctx),
+               request_opts(ctx)
+             )
+
+    assert_receive {:reply, {:device, _id}, %{"t" => "history_page", "messages" => [phone]}}
+    assert :ok = Requests.history(pull, companion_transport(), request_opts(ctx))
+    assert_receive {:reply, _mac, %{"t" => "history_page", "messages" => [mac]}}
+    [phone, mac]
+  end
 
   defp decoded(type, payload),
     do: %{type: type, payload: payload, seq: 1, version: 1, bytes: <<>>}

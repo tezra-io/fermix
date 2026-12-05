@@ -17,7 +17,8 @@ the ones it shares (`msg`, `command`, `cancel`, `read_state`, `accepted`,
 `history_search`, `search_results`, and a backward cursor on `history_pull`
 and `history_page`. The phone's `row` carries more than this wire's: the whole
 history message. This wire's `row` carries the message's `kind`, `metadata`,
-`media_refs`, `link_previews` and `blocks` beside its own fields. This wire's
+`media_refs`, `link_previews`, `blocks` and `echoes_approval` beside its own
+fields. This wire's
 `media_fetch` (version 3) is not the phone's: the phone's streams the bytes in
 chunks inside its envelope, and this one grants a managed file on the same
 machine, so neither it nor its answers are shared. The proposal events
@@ -482,10 +483,10 @@ in a fixed order:
 | `text_delta` | `turn_id`, `text` | Text to append to the turn's draft, exactly as sent. |
 | `tool_event` | `turn_id`, `tool`, `phase`; `detail?`, `activity?` | `phase` is `start` or `stop`. `detail` is at most 512 bytes. `activity`, on a start, is the engine's sentence for the step, at most 120 bytes; see *Version 6*. |
 | `reasoning` | `turn_id`, `text` | Version 6. The model's summary of one step of its reasoning, at most 4,096 bytes. Live-only, no seq; see *Version 6*. Sent only to a connection on version 6 or later. |
-| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?` | A reply's canonical text at its timeline row, sent once the turn has completed; replaces the draft. A turn may send more than one, each at its own row. `ts` is the time that row stores, exactly as its `row` and its `history_page` message carry it, so a client shows when the reply was written without reading history; this daemon always sends it and an older daemon leaves it out. `blocks` are the row's, present only when it has one; see *Blocks under a reply*. |
+| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, `echoes_approval?` | A reply's canonical text at its timeline row, sent once the turn has completed; replaces the draft. A turn may send more than one, each at its own row. `ts` is the time that row stores, exactly as its `row` and its `history_page` message carry it, so a client shows when the reply was written without reading history; this daemon always sends it and an older daemon leaves it out. `blocks` are the row's, present only when it has one; see *Blocks under a reply*. `echoes_approval` is the row's too, present only on an answer that only repeats how an approval card ended; see *Approvals*. |
 | `turn_error` | `turn_id`, `code`, `message` | The turn's terminal failure: `code` is `cancelled` after a `cancel`, `interrupted` when the daemon lost the turn, `uncertain_after_restart` when the request may have run before the daemon restarted (see *Delivery and the outbox*). `message` is at most 512 bytes. |
 | `turn_done` | `turn_id` | Version 2. The turn completed and wrote no reply: it ends the turn, and nothing of its draft is kept. Sent only to a connection on version 2 or later; see *Version 2*. |
-| `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `client_msg_id?`, `kind?`, `metadata?`, `link_previews[]?`, `blocks[]?` | A timeline row this socket did not stream, announced to every connection as it is written: the sender's own message (with its `client_msg_id`, to match the outbox), a slash command's answer, a scheduled delivery, a message from a phone, the reply to a phone's turn, and a Live call's row. `kind`, `metadata`, `media_refs`, `link_previews` and `blocks` are the history message's, as a `history_page` carries them (see *Timeline shapes*); a Live call's row carries `metadata.call` (see *A Live call's rows*), and a message a scheduled job's or a cue's run sent carries `metadata.origin` (see *Where a message came from*). |
+| `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `client_msg_id?`, `kind?`, `metadata?`, `link_previews[]?`, `blocks[]?`, `echoes_approval?` | A timeline row this socket did not stream, announced to every connection as it is written: the sender's own message (with its `client_msg_id`, to match the outbox), a slash command's answer, a scheduled delivery, a message from a phone, the reply to a phone's turn, and a Live call's row. `kind`, `metadata`, `media_refs`, `link_previews`, `blocks` and `echoes_approval` are the history message's, as a `history_page` carries them (see *Timeline shapes*); a Live call's row carries `metadata.call` (see *A Live call's rows*), a message a scheduled job's or a cue's run sent carries `metadata.origin` (see *Where a message came from*), and an answer that only repeats how an approval card ended carries `echoes_approval` (see *Approvals*). |
 | `row_updated` | `profile_id`, `server_seq` | Version 3. A row already written changed: its text, its media refs or its link previews. Carries no content; see *When a row changes*. Sent only to a connection on version 3 or later. |
 | `approval` | `approval_id`, `kind`, `text`, `token`, `ttl_s`, `approve_command`, `deny_command`; `detail?`, `always_command?` | An owner-approval card raised by a turn on this socket, or asked in the Fermix app with no turn. The token is submitted, never rendered. Routes are nonempty and at most 1,024 characters; `always_command` is sent only on a card that offers Always allow. Sent again after `server_hello` while it waits; see *Approvals*. |
 | `approval_resolved` | `approval_id`, `outcome` | `approved` or `denied` when the owner answered, `expired` when its `ttl_s` ran out. |
@@ -510,7 +511,9 @@ in a fixed order:
 A `history_page` message is the exported timeline row and nothing else:
 `server_seq`, `role`, `content`, `ts` (RFC 3339, UTC), `media_refs[]`, plus
 optional `kind`, `client_msg_id`, `in_reply_to`, `metadata`,
-`link_previews[]` and `blocks[]` (see *Blocks under a reply*). A
+`link_previews[]`, `blocks[]` (see *Blocks under a reply*) and
+`echoes_approval`, the `approval_id` of the card an answer only repeats the
+end of (see *Approvals*), which never sits inside `metadata`. A
 `media_refs[]` entry carries `ref`, `kind`, `mime`, and
 `size_bytes`, plus optional `sha256`, `filename`, and `caption`. A
 `link_previews[]` entry is a link preview stored on the row once it was
@@ -1212,6 +1215,21 @@ first word is `name` and the rest is `args`. `/confirm TOKEN` is
   forgets it without resolving it, so a client also drops a card when its own
   `ttl_s` runs out. The daemon keeps at most 64 of these; past that a card
   still goes out live but is not sent again, so a reconnect drops it.
+- An answer, typed or tapped, whose reply only repeats how its card ended is
+  written and sent as every reply is, and names the card: its `row`, its
+  `text_done` and its `history_page` message carry `echoes_approval`, that
+  card's `approval_id`. These replies say nothing beyond the card's end:
+  `Denied.` and `Approved.` for a question waiting in its call, `Approved.
+  Fermix will not ask this again.` for Always allow, `Not sent: the command
+  was not approved.` for a command held for the owner, and the line a denied
+  sandbox or SOUL.md change gets. A reply that says more than the card's end
+  (what a confirmed command did, what a change made, why an answer failed or
+  found nothing waiting) carries none, and no other row does. A client that
+  shows that card ended may hide the row, which is still the row at its
+  `server_seq` and moves the client's cursor as every row does. A client
+  that does not (it dropped the card at `server_hello`, or never had it)
+  draws the row, and no client refuses one. `echoes_approval` needs no
+  version: a client that does not read it draws the row, as before.
 
 ## Proposals
 

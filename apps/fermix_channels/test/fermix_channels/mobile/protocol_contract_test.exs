@@ -1604,6 +1604,39 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
              "A `skill` card sends none: its row's push is the proposal's one notification"
   end
 
+  # An answer that only repeats how a card ended names the card on its row:
+  # an optional field with no version and no capability, so a phone that does
+  # not read it draws the row as before. Goldens carry it on a live row, a
+  # text_done and a history message, each naming a golden card.
+  test "documentation and goldens say what a reply that echoes a card's end is", %{
+    protocol: protocol
+  } do
+    [_before, approvals] = String.split(protocol, "## Approvals", parts: 2)
+    [approvals | _rest] = String.split(approvals, "\n## ", parts: 2)
+    approvals = String.replace(approvals, ~r/\s+/, " ")
+
+    assert approvals =~ "carry `echoes_approval`, that card's `approval_id`"
+    assert approvals =~ "A client that shows that card ended may hide the row"
+    assert approvals =~ "no client refuses one"
+    assert approvals =~ "says more than the card's end"
+    assert approvals =~ "`echoes_approval` needs no version and no capability"
+
+    headers = server_headers()
+    cards = for %{"t" => "approval", "approval_id" => id} <- headers, do: id
+    live = for %{"t" => t, "echoes_approval" => id} <- headers, do: {t, id}
+
+    paged =
+      for %{"t" => "history_page", "messages" => messages} <- headers,
+          %{"echoes_approval" => id} <- messages,
+          do: id
+
+    assert Enum.sort(Enum.uniq(Enum.map(live, &elem(&1, 0)))) == ["row", "text_done"]
+    assert paged != [], "no golden history message echoes a card"
+
+    for id <- Enum.map(live, &elem(&1, 1)) ++ paged,
+        do: assert(id in cards, "#{id} echoes no golden card")
+  end
+
   test "documentation has a table row for every catalog event", %{protocol: protocol} do
     for type <- Protocol.client_events() ++ Protocol.server_events() do
       assert protocol =~ "| `#{type}` |", "PROTOCOL.md has no table row for #{type}"

@@ -694,13 +694,13 @@ A client must not upload chunks after `present`.
 | `turn_started` | `profile_id`, `turn_id`, `in_reply_to` | begins streamed draft |
 | `text_delta` | `turn_id`, `text`; `replace?` | streamed delta; `replace: true` makes `text` the whole bubble |
 | `tool_event` | `turn_id`, `tool`, `phase`; `detail?` | phase is `start` or `stop`; detail ≤512 bytes |
-| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, `truncated?` | seals one bubble of a turn: its canonical text at its row (to a phone that draws `email_drafts`, a row with drafts as its sentence alone; see *Timeline shapes*), and `ts`, the time that row stores as its `row` and history message carry it (absent from an older daemon) |
+| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, `echoes_approval?`, `truncated?` | seals one bubble of a turn: its canonical text at its row (to a phone that draws `email_drafts`, a row with drafts as its sentence alone; see *Timeline shapes*), and `ts`, the time that row stores as its `row` and history message carry it (absent from an older daemon); `echoes_approval` is the row's, on an answer that only repeats how an approval card ended (see *Approvals*) |
 | `turn_done` | `turn_id` | a completed turn's ending, once, after its last `text_done` |
 | `media_begin` | `ref`, `server_seq`, `kind`, `mime`, `size_bytes`, `sha256`; `filename?`, `caption?` | starts outbound media |
 | `media_chunk` | `ref`, `index` + raw bytes | contiguous zero-based indexes; raw bytes ≤60 KiB |
 | `media_end` | `ref`, `sha256` | completes outbound media |
 | `turn_error` | `turn_id`, `code`, `message` | terminal turn failure; message ≤512 bytes; `code` `uncertain_after_restart` ends a request the daemon will not run again after a restart (see *Delivery and failure behavior*) |
-| `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `kind?`, `client_msg_id?`, `in_reply_to?`, `metadata?`, `link_previews[]?`, `blocks[]?`, `truncated?` | a timeline row this client did not stream |
+| `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `kind?`, `client_msg_id?`, `in_reply_to?`, `metadata?`, `link_previews[]?`, `blocks[]?`, `echoes_approval?`, `truncated?` | a timeline row this client did not stream |
 | `reaction` | `in_reply_to`, `emoji` | reacts to a client message id |
 | `approval` | `approval_id`, `kind`, `text`, `token`, `ttl_s`, `approve_command`, `deny_command`; `detail?`, `always_command?` | command routes are nonempty and at most 1,024 characters; token is submitted but never rendered; `always_command` is sent only on a card that offers Always allow (see *Approvals*) |
 | `approval_resolved` | `approval_id`, `outcome` | approved, denied, or expired |
@@ -763,8 +763,10 @@ it.
 A `history_page` message is the exported timeline shape and nothing else:
 `server_seq`, `role`, `content`, `ts` (RFC 3339, UTC), `media_refs[]`, plus
 optional `kind` (`text` or `media`), `client_msg_id`, `in_reply_to`,
-`metadata`, `link_previews[]`, `blocks[]` and `truncated`. Internal storage
-columns are never shipped, and `metadata` never holds a null.
+`metadata`, `link_previews[]`, `blocks[]`, `echoes_approval` (the
+`approval_id` of the card an answer only repeats the end of, never inside
+`metadata`; see *Approvals*) and `truncated`. Internal storage columns are
+never shipped, and `metadata` never holds a null.
 
 A `media_refs[]` entry carries `ref`, `kind`, `mime`, and `size_bytes`, plus
 optional `sha256`, `filename`, and `caption`.
@@ -1098,6 +1100,21 @@ rendered.
   registered phone that is not connected then a push with no content, which
   lives as long as the card does (see *Push notifications*). A `skill` card
   sends none: its row's push is the proposal's one notification.
+- An answer, typed or tapped, whose reply only repeats how its card ended is
+  written and sent as every reply is, and names the card: its `text_done`,
+  its `row` and its `history_page` message carry `echoes_approval`, that
+  card's `approval_id`. These replies say nothing beyond the card's end:
+  `Denied.` and `Approved.` for a question waiting in its call, `Approved.
+  Fermix will not ask this again.` for Always allow, `Not sent: the command
+  was not approved.` for a command held for the owner, and the line a denied
+  sandbox or SOUL.md change gets. A reply that says more than the card's end
+  (what a confirmed command did, what a change made, why an answer failed or
+  found nothing waiting) carries none, and no other row does. A client that
+  shows that card ended may hide the row, which is still the row at its
+  `server_seq` and moves the client's cursor as every row does. A client
+  that does not (it dropped the card at `hello_ack`, or never had it) draws
+  the row, and no client refuses one. `echoes_approval` needs no version and
+  no capability: a phone that does not read it draws the row, as before.
 
 ## Attachments
 

@@ -676,6 +676,46 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert schema["$defs"]["historyMessage"] == phone_message
   end
 
+  # An answer that only repeats how an approval card ended names the card by
+  # its `approval_id`, additive and optional on every version and on both
+  # wires alike: on its row, its text_done and its history message, with a
+  # golden row and a golden history message that echo a golden card.
+  test "a reply that only echoes a card's end names the card, with goldens", %{
+    schema: schema,
+    protocol: protocol
+  } do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+    approval_id = schema["$defs"]["approval"]["properties"]["approval_id"]
+
+    for wire <- [schema, mobile], def <- ~w(row text_done historyMessage) do
+      assert wire["$defs"][def]["properties"]["echoes_approval"] == approval_id,
+             "#{def} publishes echoes_approval unlike a card's approval_id"
+
+      refute "echoes_approval" in wire["$defs"][def]["required"]
+    end
+
+    goldens = jsonl(@server_fixtures)
+    cards = for %{"type" => "approval", "approval_id" => id} <- goldens, do: id
+    rows = for %{"type" => "row", "echoes_approval" => id} <- goldens, do: id
+
+    paged =
+      for %{"type" => "history_page", "messages" => messages} <- goldens,
+          %{"echoes_approval" => id} <- messages,
+          do: id
+
+    assert rows != [], "no golden row echoes a card"
+    assert paged != [], "no golden history message echoes a card"
+    for id <- rows ++ paged, do: assert(id in cards, "#{id} echoes no golden card")
+
+    approvals = section(protocol, "## Approvals")
+    assert approvals =~ "carry `echoes_approval`, that card's `approval_id`"
+    assert approvals =~ "A client that shows that card ended may hide the row"
+    assert approvals =~ "no client refuses one"
+    assert approvals =~ "says more than the card's end"
+    assert approvals =~ "`echoes_approval` needs no version"
+    assert section(protocol, "### Timeline shapes") =~ "`echoes_approval`"
+  end
+
   # M56 §6: additive and optional on version 1, as a history message carries
   # them; a Live call's row is drawn from them.
   test "the Mac's row publishes kind and metadata, and a golden row carries a call", %{
@@ -811,7 +851,9 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert Enum.any?(dones, &Map.has_key?(stored, &1["server_seq"])),
            "no golden text_done shares its seq with a golden row or history message"
 
-    assert protocol =~ "| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?` |"
+    assert protocol =~
+             "| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, " <>
+               "`echoes_approval?` |"
   end
 
   # M72 §8.3: a reply's blocks have one shape wherever the reply is carried, the
@@ -1969,6 +2011,13 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   defp fixture_lines(path), do: path |> File.read!() |> String.split("\n", trim: true)
 
   defp jsonl(path), do: path |> fixture_lines() |> Enum.map(&Jason.decode!/1)
+
+  # A PROTOCOL.md section up to the next heading, its whitespace squashed.
+  defp section(protocol, heading) do
+    [_before, rest] = String.split(protocol, heading <> "\n", parts: 2)
+    [section | _rest] = String.split(rest, "\n#", parts: 2)
+    String.replace(section, ~r/\s+/, " ")
+  end
 
   # The time each golden row and history message gives its seq.
   defp stored_times(server) do

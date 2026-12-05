@@ -202,9 +202,18 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
     })
   end
 
+  # An answer that only repeats how its card ended names the card first.
   defp dispatch(message, context \\ %{}, ingress_context \\ nil) do
     test_pid = self()
-    reply_fn = fn {:text, text} -> send(test_pid, {:command_reply, text}) end
+
+    reply_fn = fn
+      {:text, text} ->
+        send(test_pid, {:command_reply, text})
+
+      {:approval_echo, approval_id, text} ->
+        send(test_pid, {:command_echo, approval_id})
+        send(test_pid, {:command_reply, text})
+    end
 
     Commands.dispatch(
       Commands.parse(message),
@@ -233,6 +242,8 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
       assert :ok = dispatch(telegram("/confirm #{token}"), %{defer_command_fn: defer})
       assert_receive {:command_reply, "Approved."}
+      assert_received {:command_echo, echoed}
+      assert echoed == Output.approval_id(:sandbox, token)
       assert result(task) == {:ok, :confirmed}
       refute_received :command_deferred
       refute_received {:command_reply, _}
@@ -255,6 +266,7 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       assert :ok = dispatch(telegram("/confirm #{token}"))
       assert_receive {:command_reply, reply}
       assert reply =~ @confirm_expired
+      refute_received {:command_echo, _approval_id}
     end
   end
 
@@ -264,6 +276,8 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
       assert :ok = dispatch(telegram("/deny #{token}"))
       assert_receive {:command_reply, @denied}
+      assert_received {:command_echo, echoed}
+      assert echoed == Output.approval_id(:sandbox, token)
       assert result(task) == {:error, :denied}
     end
 
@@ -354,6 +368,22 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
       assert :ok = dispatch(telegram("/deny #{token}"))
       assert_receive {:command_reply, @deny_expired}
+      refute_received {:command_echo, _approval_id}
+    end
+
+    # A bare /deny answers the one thing waiting in the chat, so its answer
+    # names the card that ended as a typed token's does. The chat is the
+    # test's own: the store of held records is the application's, and another
+    # module's records in a shared chat would make the deny ask which one.
+    test "a bare /deny answers the one call waiting, and names its card" do
+      chat_id = "bare-deny-#{System.unique_integer([:positive])}"
+      {task, token, _id, _text} = wait_in_call(turn_context(chat_origin("telegram", chat_id)))
+
+      assert :ok = dispatch(telegram("/deny", chat_id), bare_context())
+      assert_receive {:command_reply, @denied}
+      assert_received {:command_echo, echoed}
+      assert echoed == Output.approval_id(:sandbox, token)
+      assert result(task) == {:error, :denied}
     end
 
     # D3 for a parked call: the deny now drops its gate record too, so nothing
@@ -379,6 +409,8 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
       assert :ok = dispatch(telegram("/deny #{token}"))
       assert_receive {:command_reply, @parked_denied}
+      assert_received {:command_echo, echoed}
+      assert echoed == Output.approval_id(:sandbox, token)
       assert {:error, "that request expired or was already handled"} = AccessGate.confirm(id)
       refute_received {:unlocked, _args}
     end
@@ -422,6 +454,8 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
       assert :ok = dispatch(telegram("/always #{token}"))
       assert_receive {:command_reply, @always_approved}
+      assert_received {:command_echo, echoed}
+      assert echoed == Output.approval_id(:sandbox, token)
       assert result(task) == {:ok, :always}
       assert :error = Confirmations.peek(token)
       assert {:error, :not_in_call} = AccessGate.always_in_call(id)
@@ -450,6 +484,7 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
       assert :ok = dispatch(telegram("/always #{token}"))
       assert_receive {:command_reply, @always_cards_only}
+      refute_received {:command_echo, _approval_id}
       assert {:ok, %{mutation: {:access_sensitive, ^id}}} = Confirmations.peek(token)
 
       assert :ok = dispatch(telegram("/always"), bare_context())

@@ -4,6 +4,7 @@ defmodule FermixChannels.Gateway.Commands.SoulTest do
   # SoulCuration audit-logs draft/apply/revert/reset outcomes; keep the suite quiet.
   @moduletag capture_log: true
 
+  alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Authorization
   alias FermixChannels.Gateway.Commands
   alias FermixChannels.Gateway.Commands.Soul.Confirmations
@@ -166,6 +167,22 @@ defmodule FermixChannels.Gateway.Commands.SoulTest do
 
     assert :ok = dispatch("/soul apply #{token}", ctx)
     assert_receive {:soul_reply, "Confirmation failed: :unknown_token"}
+  end
+
+  # A deny's line only repeats how the card ended, so it names the card; an
+  # apply's names the revision it made, more than the card shows, so it names
+  # none.
+  test "a deny names the card it only echoes; an apply names none", ctx do
+    denied = propose("/soul revert 1", ctx, ~r/reverting SOUL.md/)
+    assert :ok = dispatch("/soul deny #{denied}", ctx)
+    echoed = Output.approval_id(:soul, denied)
+    assert_receive {:soul_echo, ^echoed}
+    assert_receive {:soul_reply, "SOUL.md change denied — the pending edit was discarded."}
+
+    applied = propose("/soul revert 1", ctx, ~r/reverting SOUL.md/)
+    assert :ok = dispatch("/soul apply #{applied}", ctx)
+    assert_receive {:soul_reply, "Reverted SOUL.md to revision 1 (new revision " <> _rest}
+    refute_received {:soul_echo, _approval_id}
   end
 
   test "successful apply and deny report their exact approval resolution", ctx do
@@ -494,6 +511,12 @@ defmodule FermixChannels.Gateway.Commands.SoulTest do
         :ok
 
       {:text, text} ->
+        send(test_pid, {:soul_reply, text})
+        :ok
+
+      # The card it echoes first, then its line, as every other reply's.
+      {:approval_echo, approval_id, text} ->
+        send(test_pid, {:soul_echo, approval_id})
         send(test_pid, {:soul_reply, text})
         :ok
 

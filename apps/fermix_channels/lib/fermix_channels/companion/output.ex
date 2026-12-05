@@ -80,7 +80,8 @@ defmodule FermixChannels.Companion.Output do
   @doc """
   A reply's canonical text, at the timeline row `row` that stores it: the
   row's `server_seq`, its time as `ts` (`row_ts/1`, what its history message
-  carries), and the row's `blocks` (M72) when it has any.
+  carries), the row's `blocks` (M72) when it has any, and the card it only
+  echoes (`echoes_approval`) when it names one.
   """
   @spec text_done(String.t(), map(), String.t(), [map()]) :: event()
   def text_done(turn_id, %{server_seq: seq, created_at: %DateTime{}} = row, text, blocks \\ [])
@@ -93,6 +94,7 @@ defmodule FermixChannels.Companion.Output do
       "ts" => row_ts(row)
     }
     |> maybe_put("blocks", present_list(blocks))
+    |> maybe_put("echoes_approval", echoed_approval(Map.get(row, :metadata)))
   end
 
   @doc "One tool-lifecycle event of a turn's activity feed."
@@ -201,7 +203,9 @@ defmodule FermixChannels.Companion.Output do
   columns never ship, so a column added later can never leak to a client, and
   `ts` is always there. A row's link previews ship as the cards `link_preview`
   sent, the image and icon as their refs, and its blocks (M72) as they were
-  stored.
+  stored. The card a reply only echoes, which its metadata stores
+  (`persist_text/4`), ships beside the metadata as `echoes_approval`, never
+  inside it.
   Nothing ships as an explicit null.
   """
   @spec timeline_message(map()) :: {:ok, map()} | {:error, term()}
@@ -209,6 +213,8 @@ defmodule FermixChannels.Companion.Output do
         %{server_seq: seq, role: role, content: content, created_at: %DateTime{}} = row
       )
       when is_integer(seq) and seq > 0 and is_binary(role) and is_binary(content) do
+    metadata = Map.get(row, :metadata)
+
     message =
       %{
         "server_seq" => seq,
@@ -220,9 +226,10 @@ defmodule FermixChannels.Companion.Output do
       |> maybe_put("kind", Map.get(row, :kind))
       |> maybe_put("client_msg_id", Map.get(row, :client_msg_id))
       |> maybe_put("in_reply_to", Map.get(row, :in_reply_to))
-      |> maybe_put("metadata", present_metadata(Map.get(row, :metadata)))
+      |> maybe_put("metadata", metadata |> without_echo() |> present_metadata())
       |> maybe_put("link_previews", preview_cards(Map.get(row, :link_previews)))
       |> maybe_put("blocks", present_list(Map.get(row, :blocks)))
+      |> maybe_put("echoes_approval", echoed_approval(metadata))
 
     {:ok, message}
   end
@@ -284,9 +291,11 @@ defmodule FermixChannels.Companion.Output do
   makes it a deduplicated proactive delivery; neither makes it a plain row.
   The row's metadata carries the `:turn_id` that wrote it, a Live call's
   `:call` map (M56 §6), already validated by its writer, and the `:origin` of
-  a scheduled job's or a cue's message (`persist_output/5`), each when given;
-  a non-empty `:blocks` (M72, `FermixCore.ReplyBlocks.build/2`) is stored
-  with the row in the same write.
+  a scheduled job's or a cue's message (`persist_output/5`), each when given,
+  and `:echoes_approval`, the `approval_id` of the card a reply only repeats
+  the end of (`FermixCore.Reply.approval_echo/0`), which `timeline_message/1`
+  ships beside the metadata; a non-empty `:blocks` (M72,
+  `FermixCore.ReplyBlocks.build/2`) is stored with the row in the same write.
   """
   @spec persist_text(store(), String.t(), String.t(), map()) :: persisted()
   def persist_text(store, profile_id, text, attrs) when is_binary(text) and is_map(attrs) do
@@ -299,11 +308,12 @@ defmodule FermixChannels.Companion.Output do
   a scheduled job's or a cue's message came from, its row's
   `metadata.origin`) is checked first against
   `Protocol.validate_origin_metadata/1`: one outside that shape writes
-  nothing.
+  nothing, and so does an `:echoes_approval` that is not a card's id.
   """
   @spec persist_output(store(), String.t(), map(), map(), String.t()) :: persisted()
   def persist_output(store, profile_id, timeline_attrs, attrs, output_key) do
-    with :ok <- validate_origin(value(attrs, :origin)) do
+    with :ok <- validate_origin(value(attrs, :origin)),
+         :ok <- validate_echo(value(attrs, :echoes_approval)) do
       route_output(store, profile_id, timeline_attrs, attrs, output_key)
     end
   end
@@ -322,6 +332,10 @@ defmodule FermixChannels.Companion.Output do
 
   defp validate_origin(nil), do: :ok
   defp validate_origin(origin), do: Protocol.validate_origin_metadata(origin)
+
+  defp validate_echo(nil), do: :ok
+  defp validate_echo(approval_id) when is_binary(approval_id) and approval_id != "", do: :ok
+  defp validate_echo(_approval_id), do: {:error, {:invalid_field, "echoes_approval"}}
 
   defp route_output(store, profile_id, timeline_attrs, attrs, output_key) do
     cond do
@@ -404,10 +418,16 @@ defmodule FermixChannels.Companion.Output do
   end
 
   # A reply outside any turn (a delivery) has no turn to name, only a Live
-  # call's row has a call, and only a scheduled job's or a cue's message has an
-  # origin. A row with none stores no metadata.
+  # call's row has a call, only a scheduled job's or a cue's message has an
+  # origin, and only an answer that repeats how a card ended names the card.
+  # A row with none stores no metadata.
   defp text_metadata(attrs) do
-    [{"turn_id", :turn_id}, {"call", :call}, {"origin", :origin}]
+    [
+      {"turn_id", :turn_id},
+      {"call", :call},
+      {"origin", :origin},
+      {"echoes_approval", :echoes_approval}
+    ]
     |> Enum.map(fn {name, key} -> {name, value(attrs, key)} end)
     |> Enum.reject(&is_nil(elem(&1, 1)))
     |> case do
@@ -500,6 +520,16 @@ defmodule FermixChannels.Companion.Output do
   end
 
   defp present_metadata(metadata), do: metadata
+
+  # The card a reply only echoes is stored in its row's metadata and shipped
+  # beside it, so a client reads it in one place on every event.
+  defp echoed_approval(%{"echoes_approval" => approval_id}) when is_binary(approval_id),
+    do: approval_id
+
+  defp echoed_approval(_metadata), do: nil
+
+  defp without_echo(metadata) when is_map(metadata), do: Map.delete(metadata, "echoes_approval")
+  defp without_echo(metadata), do: metadata
 
   defp preview_cards(previews) when is_list(previews) and previews != [] do
     Enum.map(previews, fn preview ->

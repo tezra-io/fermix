@@ -924,10 +924,13 @@ defmodule FermixCore.Companion.Protocol do
     end
   end
 
+  # A reply that only repeats how an approval card ended names that card
+  # (`echoes_approval`), on its text_done as on its row.
   defp validate_server("text_done", payload) do
     with :ok <- text_event(payload),
          :ok <- positive_u64(payload, "server_seq"),
-         :ok <- optional_nonempty(payload, "ts") do
+         :ok <- optional_nonempty(payload, "ts"),
+         :ok <- optional_nonempty(payload, "echoes_approval") do
       optional_blocks(payload)
     end
   end
@@ -944,7 +947,8 @@ defmodule FermixCore.Companion.Protocol do
          :ok <- optional_link_previews(payload),
          :ok <- optional_blocks(payload),
          :ok <- optional_nonempty(payload, "kind"),
-         :ok <- optional_map(payload, "metadata") do
+         :ok <- optional_map(payload, "metadata"),
+         :ok <- optional_nonempty(payload, "echoes_approval") do
       optional_nonempty(payload, "client_msg_id")
     end
   end

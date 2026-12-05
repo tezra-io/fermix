@@ -4,7 +4,9 @@ defmodule FermixChannels.Channels.TelegramTest do
   import ExUnit.CaptureLog
 
   alias FermixChannels.Channels.Telegram
+  alias FermixChannels.Gateway.Delivery
   alias FermixChannels.Gateway.Message
+  alias FermixChannels.Gateway.ReplyContext
   alias FermixCore.Capabilities.AccessGate
 
   # Presentation constants pinned by docs/design/CHANNEL_LONGFORM_PRESENTATION.md
@@ -1525,6 +1527,36 @@ defmodule FermixChannels.Channels.TelegramTest do
       assert_received {:telegram_request, _path, body}
       assert body["parse_mode"] == "HTML"
       assert body["text"] == "answer with <b>bold</b>"
+    end
+  end
+
+  # Only a Fermix app stores the card an answer echoes with its row; Telegram
+  # sends the line exactly as a text reply sends it.
+  describe "an answer that only repeats an approval card's end" do
+    test "is the very request a text reply makes" do
+      stub_telegram(self(), 200, %{"ok" => true})
+
+      message =
+        Message.new!(%{
+          id: "42",
+          content: "/deny TOK12345",
+          sender: "alice",
+          channel: "telegram",
+          chat_id: "123",
+          reply_target: "123"
+        })
+
+      deliver = Delivery.build_deliver(ReplyContext.new(Telegram, message))
+
+      assert :ok = deliver.({:text, "Denied."})
+      assert_received {:telegram_request, path, text_body}
+
+      assert :ok = deliver.({:approval_echo, "sandbox-abc", "Denied."})
+      assert_received {:telegram_request, ^path, echo_body}
+
+      assert path == "/bottest-bot-token/sendMessage"
+      assert echo_body == text_body
+      refute_received {:telegram_request, _path, _body}
     end
   end
 

@@ -601,7 +601,7 @@
     },
     "text_done": {
       "type": "object",
-      "description": "A reply's canonical text at its timeline row, sent once the turn has completed; it replaces the turn's draft. ts is the time the row stores, RFC 3339 in UTC, exactly as the row's row event and history message carry it; this daemon always sends it and an older daemon leaves it out. blocks, present only when the reply has one, are the row's, as a history page carries them (PROTOCOL.md, Blocks under a reply).",
+      "description": "A reply's canonical text at its timeline row, sent once the turn has completed; it replaces the turn's draft. ts is the time the row stores, RFC 3339 in UTC, exactly as the row's row event and history message carry it; this daemon always sends it and an older daemon leaves it out. blocks, present only when the reply has one, are the row's, as a history page carries them (PROTOCOL.md, Blocks under a reply), and so is echoes_approval, present only on an answer that only repeats how an approval card ended (PROTOCOL.md, Approvals).",
       "required": ["type", "turn_id", "server_seq", "text"],
       "properties": {
         "type": { "const": "text_done" },
@@ -614,7 +614,8 @@
           "minItems": 1,
           "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
-        }
+        },
+        "echoes_approval": { "type": "string", "minLength": 1 }
       }
     },
     "turn_error": {
@@ -640,7 +641,7 @@
     },
     "row": {
       "type": "object",
-      "description": "A timeline row this socket did not stream (the sender's own message, a slash command's answer, a scheduled delivery, a message from a phone, the reply to a phone's turn, a Live call's row), announced to every connection watching the profile as it is written. client_msg_id is on a user's row, for the sender to match its outbox. kind, metadata, media_refs, link_previews and blocks are the history message's, as a history_page carries them; a Live call's row carries metadata.call (PROTOCOL.md, A Live call's rows), and a message a scheduled job's or a cue's run sent carries metadata.origin (PROTOCOL.md, Where a message came from).",
+      "description": "A timeline row this socket did not stream (the sender's own message, a slash command's answer, a scheduled delivery, a message from a phone, the reply to a phone's turn, a Live call's row), announced to every connection watching the profile as it is written. client_msg_id is on a user's row, for the sender to match its outbox. kind, metadata, media_refs, link_previews and blocks are the history message's, as a history_page carries them; a Live call's row carries metadata.call (PROTOCOL.md, A Live call's rows), a message a scheduled job's or a cue's run sent carries metadata.origin (PROTOCOL.md, Where a message came from), and an answer that only repeats how an approval card ended carries echoes_approval, that card's approval_id (PROTOCOL.md, Approvals).",
       "required": ["type", "profile_id", "server_seq", "role", "text", "ts", "media_refs"],
       "properties": {
         "type": { "const": "row" },
@@ -664,7 +665,8 @@
           "minItems": 1,
           "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
-        }
+        },
+        "echoes_approval": { "type": "string", "minLength": 1 }
       }
     },
     "row_updated": {
@@ -1034,7 +1036,8 @@
           "minItems": 1,
           "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
-        }
+        },
+        "echoes_approval": { "type": "string", "minLength": 1 }
       }
     },
     "replyBlock": {

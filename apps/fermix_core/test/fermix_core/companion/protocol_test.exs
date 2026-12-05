@@ -832,6 +832,42 @@ defmodule FermixCore.Companion.ProtocolTest do
              Protocol.encode_server_event("row", %{row | "metadata" => "call"})
   end
 
+  # A reply that only repeats how an approval card ended names that card, on
+  # its row and on its text_done; a client may hide it where it shows the card.
+  test "a row and a text_done may name the approval card they only echo" do
+    row = %{
+      "profile_id" => "main",
+      "server_seq" => 30,
+      "role" => "assistant",
+      "text" => "Denied.",
+      "ts" => "2026-12-05T10:00:00Z",
+      "media_refs" => []
+    }
+
+    done = %{"turn_id" => "turn-phone-9", "server_seq" => 30, "text" => "Denied."}
+    approval_id = "sandbox-xHy6A_WbNEWYP5UKOiIcpqbO_pF53WF6iO29_F_UJAQ"
+
+    for {type, payload} <- [{"row", row}, {"text_done", done}] do
+      assert {:ok, _line} = Protocol.encode_server_event(type, payload)
+
+      assert {:ok, _line} =
+               Protocol.encode_server_event(
+                 type,
+                 Map.put(payload, "echoes_approval", approval_id)
+               )
+
+      for bad <- ["", 7] do
+        assert {:error, {:invalid_field, "echoes_approval"}} =
+                 Protocol.encode_server_event(type, Map.put(payload, "echoes_approval", bad)),
+               "#{type} accepted echoes_approval #{inspect(bad)}"
+      end
+
+      # Absent is absent: the encoder refuses a null before any field's check.
+      assert {:error, {:null_field, "echoes_approval"}} =
+               Protocol.encode_server_event(type, Map.put(payload, "echoes_approval", nil))
+    end
+  end
+
   # M66: a row carries the history message's media refs, always, and its link
   # previews only when it has one, at most four.
   test "a row always carries its media refs, and its link previews only when it has one" do

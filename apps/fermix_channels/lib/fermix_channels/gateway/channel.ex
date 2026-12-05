@@ -38,7 +38,11 @@ defmodule FermixChannels.Gateway.Channel do
           # (`FermixCore.Computers.Origin.facts/1`): iMessage through a Mac
           # hands them on, so that Mac's rules see the turn's own origin;
           # absent is `background`. Every other channel ignores it.
-          turn_origin: map()
+          turn_origin: map(),
+          # The `approval_id` of the card a reply only repeats the end of
+          # (`send_approval_echo/3`): the Mac's and the phone's timeline store
+          # it with the row; no other channel is given it.
+          echoes_approval: String.t()
         ]
 
   @type media_part :: Reply.media_part()
@@ -308,6 +312,16 @@ defmodule FermixChannels.Gateway.Channel do
               :ok | {:error, term()}
 
   @doc """
+  Reply with `text`, an answer that only repeats how an approval card ended,
+  naming that card by `approval_id` (`FermixCore.Reply.approval_echo/0`), so
+  the row stores it and an app that shows the card ended may hide the row.
+  Only the Fermix apps' channels implement it; `Delivery` sends `text` as a
+  reply on every other.
+  """
+  @callback send_approval_echo(message(), approval_id :: String.t(), text :: String.t()) ::
+              :ok | {:error, term()}
+
+  @doc """
   Deliver a skill-curation proposal with two-tap approve/deny affordances
   (MILESTONE_26_SKILL_CURATION §6.6). Target-addressed — proposals are
   proactive, there is no inbound message to reply to — with `target` carrying
@@ -400,6 +414,7 @@ defmodule FermixChannels.Gateway.Channel do
     send_approval: 3,
     send_approval: 2,
     edit_approval: 3,
+    send_approval_echo: 3,
     send_proposal: 3,
     send_ephemeral: 2,
     delete_message: 2

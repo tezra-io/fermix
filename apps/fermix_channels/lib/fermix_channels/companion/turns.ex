@@ -267,10 +267,16 @@ defmodule FermixChannels.Companion.Turns do
   @spec silent(Message.t()) :: :ok
   def silent(%Message{} = message), do: GenServer.cast(__MODULE__, {:silent, message})
 
-  @doc "Hold one reply of a tracked turn, or write it now for anything else."
-  @spec reply(Message.t(), String.t()) :: :ok | {:error, term()}
-  def reply(%Message{} = message, text) when is_binary(text) do
-    GenServer.call(__MODULE__, {:reply, message, text}, :infinity)
+  @doc """
+  Hold one reply of a tracked turn, or write it now for anything else.
+  `opts` take `:echoes_approval`, the card a slash command's answer only
+  repeats the end of, which the row it writes stores
+  (`Channels.Companion.send_approval_echo/3`); a held reply is a turn's own
+  words, which answer no card, and is written as text alone.
+  """
+  @spec reply(Message.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def reply(%Message{} = message, text, opts \\ []) when is_binary(text) and is_list(opts) do
+    GenServer.call(__MODULE__, {:reply, message, text, opts}, :infinity)
   end
 
   @doc """
@@ -303,7 +309,7 @@ defmodule FermixChannels.Companion.Turns do
     {:reply, :ok, state}
   end
 
-  def handle_call({:reply, message, text}, _from, state) do
+  def handle_call({:reply, message, text, opts}, _from, state) do
     key = turn_key(message)
     attempt = message_attempt(message)
 
@@ -311,7 +317,7 @@ defmodule FermixChannels.Companion.Turns do
       silent_ending?(state, key, attempt, text) -> {:reply, :ok, state}
       tracked?(state, key, attempt) -> {:reply, :ok, hold(state, key, text)}
       {key, attempt} in state.ended -> {:reply, :ok, state}
-      true -> {:reply, write_untracked(state, message, text), state}
+      true -> {:reply, write_untracked(state, message, text, opts), state}
     end
   end
 
@@ -729,13 +735,14 @@ defmodule FermixChannels.Companion.Turns do
 
   # Not a queue turn: a slash command's answer or a background run's result,
   # written as the request's output with the blocks its text makes of the
-  # conversation's place records, and announced at once, exactly as a
-  # delivery is.
-  defp write_untracked(state, message, text) do
+  # conversation's place records, and the card it only echoes when it names
+  # one, and announced at once, exactly as a delivery is.
+  defp write_untracked(state, message, text, reply_opts) do
     records = take_records(state, message.id, ConversationKey.from(message))
 
     opts =
       [blocks: ReplyBlocks.build(text, records)] ++
+        Keyword.take(reply_opts, [:echoes_approval]) ++
         Companion.reply_opts(message) ++ Message.reply_preview_opts(message)
 
     write = fn -> Companion.send_message(message.reply_target, text, opts) end

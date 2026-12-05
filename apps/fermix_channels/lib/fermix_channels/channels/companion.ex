@@ -251,6 +251,18 @@ defmodule FermixChannels.Channels.Companion do
     fn media -> send_media(profile_id, media, opts) end
   end
 
+  @doc """
+  Reply with `text`, an answer that only repeats how the card `approval_id`
+  ended, as `build_text_reply/1`'s reply is written, with the card named on
+  its row and its history message (`echoes_approval`), so a client that
+  shows the card ended may hide the row.
+  """
+  @impl true
+  @spec send_approval_echo(Message.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def send_approval_echo(%Message{} = message, approval_id, text)
+      when is_binary(approval_id) and approval_id != "" and is_binary(text),
+      do: Turns.reply(message, text, echoes_approval: approval_id)
+
   # A provider call is not a tool: `tool_event` is a tool's lifecycle, named,
   # never the model call that picks it. The turn's thinking state already
   # reaches the client through `turn_started` and the first `text_delta`. A

@@ -58,12 +58,22 @@ defmodule FermixCore.Reply do
   """
   @type approval_answer :: {:approval_answer, message_id :: String.t(), text :: String.t()}
 
+  @typedoc """
+  An answer whose `text` only repeats how an approval card ended ("Denied.",
+  "Approved."), naming that card by the `approval_id` its `approval` event
+  carried. The Fermix apps store the id with the row, so an app that shows
+  the card ended may hide the row; every other channel delivers `text` as a
+  reply, exactly as `{:text, text}`.
+  """
+  @type approval_echo :: {:approval_echo, approval_id :: String.t(), text :: String.t()}
+
   @type outbound ::
           {:text, String.t()}
           | {:media, media_part()}
           | {:react, String.t()}
           | approval_prompt()
           | approval_answer()
+          | approval_echo()
   @type reply_fn :: (outbound() -> :ok | {:error, term()})
 
   @doc """

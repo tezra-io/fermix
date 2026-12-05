@@ -1,6 +1,7 @@
 defmodule FermixChannels.Gateway.Commands.SandboxTest do
   use ExUnit.Case, async: false
 
+  alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Authorizer
   alias FermixChannels.Gateway.Commands
   alias FermixChannels.Gateway.Commands.Sandbox
@@ -79,6 +80,25 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
 
     assert :ok = dispatch(message("/confirm #{token}", user_id: "owner-1"))
     assert_receive {:sandbox_reply, "Confirmation failed: :unknown_token"}
+  end
+
+  # A deny's line only repeats how the card ended, so it names the card
+  # (`Companion.Output.approval_id/2`, the id its `approval` carried); a
+  # confirm's says what changed, and a failure why, so neither names one.
+  test "a deny names the card it only echoes; a confirm and a failure name none", %{root: root} do
+    denied = propose_grant(root, message("/grant path #{root}", user_id: "owner-1"))
+    assert :ok = dispatch(message("/deny #{denied}", user_id: "owner-1"))
+    echoed = Output.approval_id(:sandbox, denied)
+    assert_receive {:sandbox_echo, ^echoed}
+    assert_receive {:sandbox_reply, "Sandbox change denied — the pending grant was discarded."}
+
+    assert :ok = dispatch(message("/deny #{denied}", user_id: "owner-1"))
+    assert_receive {:sandbox_reply, "Denial failed: :unknown_token"}
+
+    confirmed = propose_grant(root, message("/grant path #{root}", user_id: "owner-1"))
+    assert :ok = dispatch(message("/confirm #{confirmed}", user_id: "owner-1"))
+    assert_receive {:sandbox_reply, "Sandbox updated.\n" <> _diff}
+    refute_received {:sandbox_echo, _approval_id}
   end
 
   test "successful approve and deny report resolution without exposing it on failures", %{
@@ -493,9 +513,12 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
       heal_card_setup(OwnerInbox.app_origin("main"))
     end
 
+    # A heal's answer says what became of the job, more than how its card
+    # ended, so neither names the card (`echoes_approval`).
     test "the Mac chat's Approve makes the recorded change", ctx do
       assert :ok = dispatch_proposal(app_message("companion", "/confirm #{ctx.heal.id}"), ctx)
       assert_receive {:sandbox_reply, "Fermix made the change it proposed to job " <> _rest}
+      refute_received {:sandbox_echo, _approval_id}
       assert {:ok, %{schedule_expr: "every 2 hours"}} = job(ctx)
 
       assert {:ok, %{decided_from: "companion:main:app", state: "watching"}} =
@@ -506,6 +529,7 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
       assert :ok = dispatch_proposal(app_message("mobile", "/deny #{ctx.heal.id}"), ctx)
       assert_receive {:sandbox_reply, "Job " <> rest}
       assert rest =~ "is left as it is"
+      refute_received {:sandbox_echo, _approval_id}
 
       assert {:ok, %{state: "closed", outcome: "skipped"}} =
                Repo.job_heals_call({:get, ctx.heal.id}, server: ctx.repo)
@@ -872,6 +896,12 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
         :ok
 
       {:text, text} ->
+        send(test_pid, {:sandbox_reply, text})
+        :ok
+
+      # The card it echoes first, then its line, as every other reply's.
+      {:approval_echo, approval_id, text} ->
+        send(test_pid, {:sandbox_echo, approval_id})
         send(test_pid, {:sandbox_reply, text})
         :ok
 
