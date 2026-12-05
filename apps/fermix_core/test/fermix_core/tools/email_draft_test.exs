@@ -310,6 +310,54 @@ defmodule FermixCore.Tools.EmailDraftTest do
       end
     end
 
+    # The words are all the next turn knows of a draft, so an inbox the first
+    # line cannot name, being no bare address, is named on a header line of
+    # its own, labelled as the inbox: "send it" then sends from the inbox the
+    # draft was made from.
+    test "the words name an AgentMail inbox that is no address on an Inbox line, and no other",
+         ctx do
+      fields = %{
+        "mailbox" => "agentmail",
+        "inbox_id" => "inbox_8f2c",
+        "cc" => ["bob@example.com"],
+        "bcc" => ["carol@example.com"]
+      }
+
+      assert {:ok, %{success: true}} = EmailDraft.execute(args(fields), phone_turn(ctx))
+
+      assert [draft] = kept_drafts(ctx)
+
+      assert draft["text"] ==
+               "Email draft from AgentMail, not sent\n\n" <>
+                 "- Inbox: inbox_8f2c\n" <>
+                 "- To: anna@example.com\n- Cc: bob@example.com\n- Bcc: carol@example.com\n" <>
+                 "- Subject: Lunch on Thursday\n\nHi Anna,\n\tThursday at 12:30?\n\nSam"
+
+      assert codec(draft) == :ok
+
+      {:ok, %{success: true}} =
+        EmailDraft.execute(
+          args(%{"mailbox" => "agentmail", "inbox_id" => "Gmail, me@example.com"}),
+          phone_turn(ctx)
+        )
+
+      assert [%{"text" => text}] = kept_drafts(ctx)
+
+      assert text =~
+               ~r/\AEmail draft from AgentMail, not sent\n\n- Inbox: Gmail, me@example.com\n- To: /
+
+      for fields <- [
+            %{"mailbox" => "agentmail", "inbox_id" => "sales@agentmail.to"},
+            %{"mailbox" => "agentmail"},
+            %{"mailbox" => "gmail"}
+          ] do
+        {:ok, %{success: true}} = EmailDraft.execute(args(fields), phone_turn(ctx))
+        assert [%{"text" => text}] = kept_drafts(ctx)
+        refute text =~ "Inbox", inspect(fields)
+        assert text =~ ~r/\n\n- To: anna@example.com\n/, inspect(fields)
+      end
+    end
+
     test "an AgentMail inbox that is no line of text is refused", ctx do
       for inbox_id <- ["", "a\nb", "inbox\u{202E}", 7, String.duplicate("a", 255)] do
         fields = %{"mailbox" => "agentmail", "inbox_id" => inbox_id}
@@ -344,11 +392,13 @@ defmodule FermixCore.Tools.EmailDraftTest do
       assert [%{"subject" => "Lunch on Thursday"}] = kept_drafts(ctx)
     end
 
-    # Every field at its maximum: a 64-byte mailbox name, its 254-byte
-    # address in the first line (Gmail's, or the AgentMail inbox the draft
-    # names), sixty 254-byte addresses, a 250-byte subject and a 16 KiB body.
-    # The words come to 32,373 bytes, inside the codec's bound, so the tool
-    # never keeps a draft the wire refuses.
+    # Every field at its maximum: a 64-byte mailbox name, sixty 254-byte
+    # addresses, a 250-byte subject and a 16 KiB body, and the mailbox named
+    # by a 254-byte address in the first line (Gmail's, or the AgentMail inbox
+    # the draft names), 32,373 bytes, or by a 254-byte AgentMail inbox that is
+    # no address on a line of its own, 32,380, the most the tool composes.
+    # Both are inside the codec's bound, so the tool never keeps a draft the
+    # wire refuses.
     test "a draft at every maximum is one the codec and both schemas take", ctx do
       name = String.duplicate("é", 32)
       inbox = long_address(61)
@@ -366,12 +416,16 @@ defmodule FermixCore.Tools.EmailDraftTest do
         "body" => "Hi,\n\t" <> String.duplicate("b", 16_384 - 5)
       }
 
-      for mailbox <- [%{"mailbox" => "gmail"}, %{"mailbox" => "agentmail", "inbox_id" => inbox}] do
+      for {mailbox, bytes} <- [
+            {%{"mailbox" => "gmail"}, 32_373},
+            {%{"mailbox" => "agentmail", "inbox_id" => inbox}, 32_373},
+            {%{"mailbox" => "agentmail", "inbox_id" => String.duplicate("é", 127)}, 32_380}
+          ] do
         turn = phone_turn(ctx, mailboxes)
         {:ok, %{success: true}} = EmailDraft.execute(Map.merge(fields, mailbox), turn)
         [draft] = kept_drafts(ctx)
 
-        assert byte_size(draft["text"]) == 32_373
+        assert byte_size(draft["text"]) == bytes, inspect(mailbox)
         assert byte_size(draft["text"]) <= ReplyBlocks.max_draft_text_bytes()
         assert codec(draft) == :ok, mailbox["mailbox"]
 

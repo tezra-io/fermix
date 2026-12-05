@@ -24,10 +24,14 @@ defmodule FermixCore.Tools.EmailDraft do
   Gmail's signed-in account (`FermixCore.Plugins.Status.account_label/1`)
   or, for AgentMail, the inbox the draft names (`inbox_id`) when that id is
   itself a bare address. The engine does not check that inbox is the
-  owner's when it drafts: AgentMail refuses to send from one that is not, and
-  an id that is no bare address is named neither on the card nor in the
-  draft's words. Every field is held to the one draft rule the codec checks a
-  block by (`FermixCore.ReplyBlocks.check_message/1` for the model's fields,
+  owner's when it drafts: AgentMail refuses to send from one that is not. An
+  id that is no bare address is named neither on the card nor in the words'
+  first line, but on a header line of its own, `- Inbox:`, so the model's
+  next turn, which knows the draft only from its words, can tell which inbox
+  the draft was made from.
+
+  Every field is held to the one draft rule the codec checks a block by
+  (`FermixCore.ReplyBlocks.check_message/1` for the model's fields,
   `check_draft/1` for the whole), so a draft the tool keeps is never one the
   wire refuses; a call that breaks it is refused in one sentence naming the
   field, and nothing is kept. A kept draft gets an id of the engine's and its
@@ -336,7 +340,7 @@ defmodule FermixCore.Tools.EmailDraft do
       |> Map.put("draft_id", draft_id())
       |> Map.put("from", from)
 
-    Map.put(draft, "text", words(draft))
+    Map.put(draft, "text", words(draft, inbox_line(mailbox, inbox_id)))
   end
 
   # The mailbox as the card names it: AgentMail's address is the inbox the
@@ -356,29 +360,35 @@ defmodule FermixCore.Tools.EmailDraft do
   # `dr_` and ten of 0-9a-z: five random bytes as lower-case hex.
   defp draft_id, do: "dr_" <> Base.encode16(:crypto.strong_rand_bytes(5), case: :lower)
 
+  # An AgentMail inbox the first line cannot name, being no bare address, as
+  # a header line labelled as the inbox, never as an address: the model's next
+  # turn knows the draft only from its words, and reads here which inbox to
+  # send from. An inbox that is an address is in the first line; Gmail has
+  # none to name.
+  defp inbox_line(%{plugin: "agentmail"}, inbox_id) when is_binary(inbox_id) do
+    if ReplyBlocks.address?(inbox_id), do: [], else: ["- Inbox: #{inbox_id}"]
+  end
+
+  defp inbox_line(_mailbox, _inbox_id), do: []
+
   # The draft in words, for every reader that draws no card and for the
   # model's next turn, which knows the draft only from them: a first line
   # that reads alone, the header as a list, so a reader that joins plain
   # lines keeps them apart, then the body exactly as it would be sent.
-  defp words(draft) do
-    header =
+  defp words(draft, inbox_line) do
+    recipients =
       [{"To", draft["to"]}, {"Cc", draft["cc"]}, {"Bcc", draft["bcc"]}]
       |> Enum.reject(fn {_label, addresses} -> is_nil(addresses) end)
       |> Enum.map(fn {label, addresses} -> "- #{label}: #{Enum.join(addresses, ", ")}" end)
 
-    Enum.join(
-      [
-        first_line(draft["from"]),
-        Enum.join(header ++ ["- Subject: #{draft["subject"]}"], "\n"),
-        draft["body"]
-      ],
-      "\n\n"
-    )
+    header = inbox_line ++ recipients ++ ["- Subject: #{draft["subject"]}"]
+    Enum.join([first_line(draft["from"]), Enum.join(header, "\n"), draft["body"]], "\n\n")
   end
 
   # The mailbox in brackets when it has an address, and only then: an
   # AgentMail inbox id that is no bare address is the model's words, which
-  # a reader of this line must not take for a mailbox.
+  # a reader of this line must not take for a mailbox (`inbox_line/2` names
+  # it in the header).
   defp first_line(from) do
     case Map.get(from, "address") do
       nil -> "Email draft from #{from["name"]}, not sent"

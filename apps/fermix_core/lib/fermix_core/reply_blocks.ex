@@ -207,8 +207,9 @@ defmodule FermixCore.ReplyBlocks do
   @max_subject_bytes 250
   @plain_text_refused ~r/(?![\n\t])\p{Cc}/u
   @max_body_bytes 16_384
-  # The engine's words for a draft at every field's maximum come to 32,373
-  # bytes (`max_draft_text_bytes/0`); the bound is that rounded up to 32 KiB.
+  # The engine's words for a draft at every field's maximum come to 32,380
+  # bytes at most (`max_draft_text_bytes/0`); the bound is that rounded up to
+  # 32 KiB.
   @max_draft_text_bytes 32_768
   # A row's sentence and its drafts' words are joined by a blank line.
   @drafts_separator "\n\n"
@@ -465,15 +466,18 @@ defmodule FermixCore.ReplyBlocks do
 
   @doc """
   The most bytes a draft's words (`text`) hold: 32 KiB, rounded up from the
-  most `FermixCore.Tools.EmailDraft` composes, 32,373 bytes. That is its
-  first line, `Email draft from ` (17), a #{@max_mailbox_name_bytes}-byte name,
-  ` (` (2), a #{@max_address_bytes}-byte address (Gmail's, or the AgentMail
-  inbox the draft names) and `), not sent` (11), 348 in all; a blank line
-  (2); the header, `- To: `, `- Cc: ` (6 each) and `- Bcc: ` (7) each with
-  #{@max_recipients} addresses of #{@max_address_bytes} bytes joined by `, `
-  (5,118 each), `- Subject: ` (11) and a #{@max_subject_bytes}-byte subject,
-  and three line breaks, 15,637 in all; a blank line (2); and a
-  #{@max_body_bytes}-byte body.
+  most `FermixCore.Tools.EmailDraft` composes, 32,380 bytes, for an AgentMail
+  draft whose inbox is no bare address. That is its first line, `Email draft
+  from ` (17), a #{@max_mailbox_name_bytes}-byte name and `, not sent` (10),
+  91 in all; a blank line (2); the header, `- Inbox: ` (9) and a 254-byte
+  inbox (`email_draft`'s bound), `- To: `, `- Cc: ` (6 each) and `- Bcc: `
+  (7) each with #{@max_recipients} addresses of #{@max_address_bytes} bytes
+  joined by `, ` (5,118 each), `- Subject: ` (11) and a
+  #{@max_subject_bytes}-byte subject, and four line breaks, 15,901 in all; a
+  blank line (2); and a #{@max_body_bytes}-byte body. A draft whose first
+  line names a #{@max_address_bytes}-byte address (Gmail's, or an AgentMail
+  inbox that is one) has no inbox line: ` (`, the address and `)` make its
+  first line 348, its header 15,637, and its words 32,373 bytes.
   """
   @spec max_draft_text_bytes() :: pos_integer()
   def max_draft_text_bytes, do: @max_draft_text_bytes
