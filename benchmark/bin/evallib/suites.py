@@ -138,10 +138,12 @@ EXPECT_SPEC: dict[str, tuple] = {
     "reply_blocks_any": (list,),
     "reply_blocks_none": (list,),
     # The chips the reply's `choices` block carried, off the same wire: that they
-    # are the answers the turn's last kept `offer_replies` call took (`true`), and
-    # that none matches a pattern. `drive: phone` only, with `choices` drawn.
+    # are the answers the turn's last kept `offer_replies` call took (`true`), that
+    # none matches a pattern, and that each of a list of patterns matches one.
+    # `drive: phone` only, with `choices` drawn.
     "reply_choices_offered": (bool,),
     "reply_choices_none_match": (str,),
+    "reply_choices_match_all": (list,),
 }
 
 # `ask` and `companion` run unattended; `telegram_operator` needs a human to
@@ -908,8 +910,7 @@ def _phone_spec(cs: dict, drive: str, turns: list, where: dict,
             problems.append(f"{cloc}: expect `reply_blocks_any` and `reply_blocks_none` need "
                             "`drive: phone`")
         if chipped:
-            problems.append(f"{cloc}: expect `reply_choices_offered` and "
-                            "`reply_choices_none_match` need `drive: phone`")
+            problems.append(f"{cloc}: expect `reply_choices_*` keys need `drive: phone`")
         return {}
     spec = cs.get("phone")
     found = (phone_drive.spec_problems(spec, cloc) if spec is not None

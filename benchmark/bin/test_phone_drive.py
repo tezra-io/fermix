@@ -551,6 +551,24 @@ def test_no_chip_sent_may_carry_words_the_gate_bans():
     assert good.passed and bare.passed
 
 
+def test_every_pattern_must_match_a_chip_the_phone_was_sent():
+    # The chips shown are what is graded, never an earlier offer_replies call a
+    # later one replaced: each pattern needs a chip of the last block sent.
+    want = {"reply_choices_match_all": [r"(?i)^send\b", r"(?i)\bnot now\b"]}
+    both = {"type": "choices", "choices": ["Send it", "Not now"]}
+    replaced = {"type": "choices", "choices": ["Edit it", "Not now"]}
+
+    [good] = phone_drive.block_gates(_turn([both]), want, [_offer(["Send it", "Not now"])])
+    [half] = phone_drive.block_gates(_turn([replaced]), want,
+                                     [_offer(["Send it", "Not now"]), _offer(["Edit it", "Not now"])])
+    [bare] = phone_drive.block_gates(_turn([]), want)
+    [last] = phone_drive.block_gates(_turn([replaced, both]), want)
+
+    assert good.passed and last.passed
+    assert not half.passed and repr(r"(?i)^send\b") in half.detail and "Edit it" in half.detail
+    assert not bare.passed and "sent=None" in bare.detail
+
+
 def test_the_judge_reads_the_phones_text_and_the_blocks_under_it():
     drawn = phone_drive.judge_reply(_turn([CHOICES]))
     assert drawn.startswith("Thursday or Friday?\n\n[Sent to the phone")
@@ -612,6 +630,10 @@ def test_a_bad_phone_map_is_refused_by_name(tmp_path, phone, fragment):
 @pytest.mark.parametrize("expect, fragment", [
     ({"reply_choices_offered": False}, "`reply_choices_offered` must be true"),
     ({"reply_choices_none_match": "(unclosed"}, "not a valid regex"),
+    ({"reply_choices_match_all": ["(unclosed"]}, "not a valid regex"),
+    ({"reply_choices_match_all": []}, "must be a non-empty list of regex strings"),
+    ({"reply_choices_match_all": [7]}, "must be a non-empty list of regex strings"),
+    ({"reply_choices_match_all": "send"}, "must be (<class 'list'>,)"),
     ({"reply_blocks_any": []}, "must be a non-empty list"),
     ({"reply_blocks_none": ["choices", "choices"]}, "must be a non-empty list"),
     ({"reply_blocks_any": "choices"}, "must be (<class 'list'>,)"),
@@ -623,14 +645,16 @@ def test_a_bad_block_gate_is_refused_by_name(tmp_path, expect, fragment):
 
 
 def test_the_chip_gates_need_a_phone_that_draws_chips(tmp_path):
-    for expect in [{"reply_choices_offered": True}, {"reply_choices_none_match": "Approve"}]:
+    for expect in [{"reply_choices_offered": True}, {"reply_choices_none_match": "Approve"},
+                   {"reply_choices_match_all": ["Send"]}]:
         problems = _problems(tmp_path, [_case("a", phone={"draws": ["email_drafts"]},
                                               expect=expect), _case("b")])
         assert any("which `phone.draws` does not name" in p for p in problems), problems
 
-    off = [{"id": "a", "query": "hi", "expect": {"reply_choices_offered": True}}, _case("b")]
-    assert any("`reply_choices_offered` and `reply_choices_none_match` need `drive: phone`" in p
-               for p in _problems(tmp_path, off))
+    for expect in [{"reply_choices_offered": True}, {"reply_choices_match_all": ["Send"]}]:
+        off = [{"id": "a", "query": "hi", "expect": expect}, _case("b")]
+        assert any("`reply_choices_*` keys need `drive: phone`" in p
+                   for p in _problems(tmp_path, off)), expect
 
 
 def test_a_phone_that_names_none_may_still_ban_a_named_block(tmp_path):

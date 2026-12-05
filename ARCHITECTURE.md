@@ -1390,9 +1390,13 @@ signed-in address or the AgentMail inbox the draft names when that is a bare
 address, which AgentMail refuses to send from unless it is the owner's), at
 most three a turn, from the mailboxes the turn read once as it began. The
 holder answers each with the turn's count of drafts, from which the tool's
-result tells the model to ask whether to send the draft or which of them,
-and, on a turn `offer_replies` is offered (`OfferReplies.advertise?/1`), to
-offer that question's answers; the engine never offers them itself.
+result tells the model to ask whether to send the draft, or, for a later
+draft, in place of that, which version or whether to send them all, and,
+on a turn `offer_replies` is offered (`OfferReplies.advertise?/1`), to
+offer that question's answers; the tool's per-turn description
+(`EmailDraft.dynamic_description/1`) names `offer_replies` on that turn
+alone, since a model may offer answers in the draft's own step. The engine
+never offers them itself.
 `ReplyBlocks.check_draft/1` is the one draft rule, as `check_choices/1` is
 for chips. When such a turn ends, `TurnRunner` seals its drafts
 (`ReplyBlocks.seal_drafts/2`) and writes their words after the reply's

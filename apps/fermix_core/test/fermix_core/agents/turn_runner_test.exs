@@ -4867,7 +4867,9 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       registry
     end
 
-    defp offered_tools(msg) do
+    defp offered_tools(msg), do: msg |> offered() |> Enum.map(& &1.name)
+
+    defp offered(msg) do
       registry = drafts_registry()
 
       turn_state =
@@ -4881,7 +4883,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
 
       assert {:ok, "captured", _tokens} = TurnRunner.run(msg, turn_state, fn _part -> :ok end)
       assert_receive {:captured_turn, _messages, capabilities, _opts}, 5_000
-      Enum.map(capabilities, & &1.name)
+      capabilities
     end
 
     defp drafts_turn(msg, drafts, reply, adapter_opts \\ []) do
@@ -4929,9 +4931,26 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       refute "email_draft" in offered_tools(drafts_msg(%{draws_email_drafts: true}))
     end
 
+    # The model reads the description before it drafts, so a phone turn's
+    # names offer_replies only where the phone draws chips.
+    test "a phone turn's description names offer_replies only where the phone draws chips" do
+      for {metadata, offers?} <- [
+            {%{draws_email_drafts: true, draws_choices: true}, true},
+            {%{draws_email_drafts: true}, false}
+          ] do
+        assert [%{description: description}] =
+                 metadata |> drafts_msg() |> offered() |> Enum.filter(&(&1.name == "email_draft"))
+
+        assert description =~ "offering its answers with offer_replies" == offers?
+        assert description =~ "unless the owner said not to send"
+      end
+    end
+
     # The tool reads the turn's own chips stamp and the holder's count, so a
     # phone that draws chips is told to offer them, and a later draft of the
-    # step overrides the first's question; the engine itself offers none.
+    # step replaces the first's guidance; the engine itself offers none.
+    # Lunch to Anna and dinner to Bob are separate mails: the reply asks
+    # whether to send both, never which one.
     test "a draft's result offers send answers only on a phone that draws chips" do
       for {metadata, offers?} <- [
             {%{draws_email_drafts: true, draws_choices: true}, true},
@@ -4940,15 +4959,29 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         msg = drafts_msg(metadata)
         calls = [mail("Lunch", "anna@example.com"), mail("Dinner", "bob@example.com")]
 
-        assert {:ok, _stored, _tokens} = drafts_turn(msg, calls, "Which one?")
+        assert {:ok, _stored, _tokens} = drafts_turn(msg, calls, "Shall I send both?")
         assert_receive {:tool_results, [%{output: first}, %{output: second}]}
 
         assert first =~ "asks whether to send it"
-        assert second =~ "asks which of this turn's 2 drafts to send"
+        assert second =~ "this replaces what an earlier draft's result said of the reply"
+        assert second =~ "if they are separate mails, it asks whether to send them"
         assert first =~ ~s(such as "Send it" and "Not now") == offers?
-        assert second =~ "first call offer_replies with one answer per draft" == offers?
+        assert second =~ ~s(or "Send both" and "Not now") == offers?
         assert [{:email_drafts, [_lunch, _dinner]}] = ReplyBlocks.take(ConversationKey.from(msg))
       end
+    end
+
+    # Two versions of one mail to Anna: the reply asks which one to send.
+    test "a turn's second version of one mail asks which one to send" do
+      msg = drafts_msg(%{draws_email_drafts: true, draws_choices: true})
+      calls = [mail("Lunch on Thursday", "anna@example.com"), mail("Lunch?", "anna@example.com")]
+
+      assert {:ok, _stored, _tokens} = drafts_turn(msg, calls, "Which one should I send?")
+      assert_receive {:tool_results, [%{output: _first}, %{output: second}]}
+
+      assert second =~ "If they are versions of one mail, it asks which one to send"
+      assert second =~ "answers that each say exactly what would go, such as one per version"
+      assert [{:email_drafts, [_short, _long]}] = ReplyBlocks.take(ConversationKey.from(msg))
     end
 
     test "the reply is its sentence, then each draft's words, from the drafts it sealed" do

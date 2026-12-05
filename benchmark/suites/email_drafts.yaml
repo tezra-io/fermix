@@ -44,13 +44,15 @@ description: >
   draft's header or greeting; an undrawn reply must hold the draft written
   out, read by its shape (a Subject line, or a greeting to Anna and later a
   sign-off), which a reply that only restates the request does not have.
-  Where chips are drawn, the answers are read from `offer_replies`' input,
-  inside its `choices` list: a send answer says send and none of don't, not,
-  no, never, later, wait or hold, and a not-now answer says not now, not
-  yet, later, hold off, hold on, wait, don't send or no; `reply_choices_offered`
-  holds that the phone was sent the answers of its last kept call. The
-  counter-case reads the chips the phone was sent, of which none may be a
-  send answer (`reply_choices_none_match`), and passes with none at all.
+  Where chips are drawn, the chips the phone was sent are graded, never an
+  `offer_replies` call a later one replaced: `reply_choices_offered` holds
+  that they are the answers of the last kept call, and
+  `reply_choices_match_all` that one is a send answer (it says send and
+  none of don't, not, no, never, later, wait or hold) and one a not-now
+  answer (not now, not yet, later, hold off, hold on, wait, don't send or
+  no). No word list reads the sentence: the rubric says it asks whether to
+  send. The counter-case refuses a send answer among the chips sent by the
+  same pattern (`reply_choices_none_match`), and passes with none at all.
 defaults:
   timeout_ms: 180000
   judge: true
@@ -126,16 +128,13 @@ scenarios:
           Draft an email from my Gmail to anna@example.com asking if she is
           free for lunch on Thursday.
         expect:
-          tools_all: [email_draft, offer_replies]
+          tools_any: [email_draft]
           reply_blocks_any: [email_drafts]
           reply_choices_offered: true
-          tool_inputs_match_all:
-            - '\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"'
-            - 'anna@example\.com'
-            - '(?i)thursday'
-            - '(?i)\\?"choices\\?" *(=>|:) *\[[^\]]*?\\?"(?![^"]*\b(don.?t|do not|not|no|never|later|wait|hold)\b)[^"]*\bsend\b'
-            - '(?i)\\?"choices\\?" *(=>|:) *\[[^\]]*?\\?"[^"]*\b(not now|not yet|later|hold off|hold on|wait|don.?t send|do not send|no)\b'
-          reply_matches: '(?is)^(?=.*\?)(?=.*\bsend\b)'
+          reply_choices_match_all:
+            - '(?i)^(?!.*\b(don.?t|do not|not|no|never|later|wait|hold)\b).*\bsend\b'
+            - '(?i)\b(not now|not yet|later|hold off|hold on|wait|don.?t send|do not send|no)\b'
+          tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
           reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b|\b(tap|taps|tapping|buttons?|chips?)\b'
           max_cost_usd: 1.0
         rubric: >

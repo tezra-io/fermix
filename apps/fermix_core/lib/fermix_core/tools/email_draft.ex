@@ -44,15 +44,22 @@ defmodule FermixCore.Tools.EmailDraft do
   model's next turn among them, reads each draft in words.
 
   A kept draft's result tells the model how to reply: one short sentence that
-  does not repeat the draft and asks whether to send it, or, once the turn
+  does not repeat the draft and asks whether to send it, unless the owner
+  said not to send or asked only to see, check or rephrase it. Once the turn
   holds two or three drafts (the count `FermixCore.ReplyBlocks.put_draft/3`
-  answers), which one, unless the owner said not to send or asked only to
-  see, check or rephrase it. On a turn offered `offer_replies` (its own
-  `advertise?/1`, the `draws_choices` stamp), it adds that question's
-  answers, offered first: "Send it" and "Not now", or one per draft naming
-  it. The engine never offers them itself, since whether the owner wants to
-  send is the model's judgement; on any other turn the reply asks in words.
-  A tapped answer is the owner's own message, an OK exactly as typed words
+  answers), a later draft's result replaces that guidance: versions of one
+  mail ask which one to send, separate mails whether to send them, which
+  only the model can tell apart. On a turn offered `offer_replies` (its own
+  `advertise?/1`, the `draws_choices` stamp), the result adds that
+  question's answers, offered first: "Send it" and "Not now" for one draft;
+  for more, at most three that each say what would go, such as one per
+  version or "Send both" and "Not now", or none and the question in words
+  where no three cover it. The turn's description (`dynamic_description/1`)
+  names `offer_replies` only on such a turn, under the same exception, since
+  the model may offer answers in the draft's own step, before any result.
+  The engine never offers them itself, since whether the owner wants to send
+  is the model's judgement; on any other turn the reply asks in words. A
+  tapped answer is the owner's own message, an OK exactly as typed words
   are, and sending still goes through the mail plugin's own send tool.
 
   Category `:delivery`, not `:channel`: a call delivers nothing while the turn
@@ -97,17 +104,38 @@ defmodule FermixCore.Tools.EmailDraft do
   @spec name() :: String.t()
   def name, do: "email_draft"
 
+  # The copy registered at boot, which names no `offer_replies`: what a turn
+  # offered no answers reads, and what a reader with no turn (the audit
+  # export) sees. A turn reads `dynamic_description/1`.
   @impl true
   @spec description() :: String.t()
-  def description do
+  def description, do: description_with(false)
+
+  @doc """
+  The description a turn reads (`Capabilities.Advertisement`). The model reads
+  it before it calls anything, and may offer answers in the same step as the
+  draft, before any result: so `offer_replies` is named only on a turn
+  offered it (`OfferReplies.advertise?/1`), under the exception that holds
+  for asking at all. A function of that stamp alone, so it changes only when
+  the phone's hello does and the provider's cached prompt prefix holds.
+  """
+  @spec dynamic_description(map()) :: String.t()
+  def dynamic_description(context) when is_map(context),
+    do: description_with(OfferReplies.advertise?(context))
+
+  defp description_with(offers?) do
     "Show the owner an email you drafted as a card under your reply on their phone: the " <>
       "mailbox it would leave from, the recipients, the subject and the body. One draft per " <>
       "call, at most three in a turn. It sends nothing and saves nothing in the mailbox: " <>
       "sending still needs the owner's OK, then the mail plugin's own send tool. Call it " <>
       "before you write your reply, which is your last response, the one with no tool calls. " <>
       "The reply must not repeat the draft: write one short sentence, usually asking whether " <>
-      "to send it, and offer that question's answers with offer_replies where it is offered."
+      "to send it#{described_answers(offers?)}, unless the owner said not to send, or asked " <>
+      "only to see, check or rephrase."
   end
+
+  defp described_answers(true), do: " and offering its answers with offer_replies"
+  defp described_answers(false), do: ""
 
   @impl true
   @spec parameters() :: map()
@@ -441,38 +469,50 @@ defmodule FermixCore.Tools.EmailDraft do
     do: %{error_code: tag, error_summary: sentence}
 
   # What the reply says of the draft: one short sentence that asks whether
-  # to send it, or with two or three drafts which one, unless the owner said
-  # not to send or asked only to see, check or rephrase it; and, on a turn
-  # offered `offer_replies` (`offers?`), that question's answers offered
-  # first. The model offers them, never the engine: whether to ask is its
-  # judgement.
+  # to send it, unless the owner said not to send or asked only to see, check
+  # or rephrase it, and, on a turn offered `offer_replies` (`offers?`), that
+  # question's answers offered first. The model offers them, never the
+  # engine: whether to ask is its judgement.
   defp drafted(draft, held, offers?) do
     name = draft["from"]["name"]
-    it = if held == 1, do: "it", else: "them"
 
     "Drafted the mail to #{Enum.join(draft["to"], ", ")} from #{name}. It shows as a card " <>
       "under your reply on the owner's phone; nothing was sent, and nothing was saved in " <>
-      "#{name}. Do not repeat the draft in your reply: write one short sentence that " <>
-      "#{question(held)}, unless the owner said not to send or asked only to see, check or " <>
-      "rephrase #{it}.#{answers(held, offers?)} Sending still needs the owner's OK, then the " <>
-      "mail plugin's own send tool."
+      "#{name}. Do not repeat the draft in your reply: write one short sentence " <>
+      asked(held, offers?) <>
+      " Sending still needs the owner's OK, then the mail plugin's own send tool."
   end
 
-  defp question(1), do: "asks whether to send it"
+  defp asked(1, offers?) do
+    "that asks whether to send it, unless the owner said not to send or asked only to see, " <>
+      "check or rephrase it." <> first_answers(offers?)
+  end
 
-  defp question(held),
-    do: "asks which of this turn's #{held} drafts to send, not whether to send it"
+  # A later draft's guidance replaces the earlier result's, which two calls
+  # of one step both read. Versions of one mail and separate mails ask
+  # different questions, which only the model can tell apart.
+  defp asked(held, offers?) do
+    "about this turn's #{held} drafts; this replaces what an earlier draft's result said of " <>
+      "the reply. If they are versions of one mail, it asks which one to send; if they are " <>
+      "separate mails, it asks whether to send them; it asks nothing of sending if the owner " <>
+      "said not to send or asked only to see, check or rephrase them." <> later_answers(offers?)
+  end
 
-  defp answers(_held, false), do: ""
+  defp first_answers(false), do: ""
 
-  defp answers(1, true) do
+  defp first_answers(true) do
     " When you ask, first call offer_replies with two answers in the owner's words, such as " <>
       ~s("Send it" and "Not now".)
   end
 
-  defp answers(_held, true) do
-    " When you ask, first call offer_replies with one answer per draft that names it in a " <>
-      ~s(few words, never "Send it".)
+  # At most three answers, each saying what would go: three versions leave
+  # no room for a fourth, "Not now".
+  defp later_answers(false), do: ""
+
+  defp later_answers(true) do
+    " When you ask, first call offer_replies with two or three answers that each say " <>
+      ~s(exactly what would go, such as one per version, or "Send both" and "Not now"; ) <>
+      "where no three answers cover it, ask in words and offer none."
   end
 
   # The rule a refusal is tagged with, for telemetry.

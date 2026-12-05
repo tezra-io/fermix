@@ -89,11 +89,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the draft names when that is an address, which AgentMail will not send
   from unless it is yours), every recipient in full, the subject and the
   body. Fermix's reply is then a short sentence, usually asking whether to
-  send it, or which one when it wrote two or three, and up to three drafts
-  can ride one reply. On a phone app that also draws quick answers, that
-  question comes with its answers, such as Send it and Not now; a tap is
-  your OK just as typing "send it" is. Fermix asks nothing of sending when
-  you said not to send or asked only to see, check or rephrase a draft. A
+  send it, and up to three drafts can ride one reply: for versions of one
+  mail it asks which one to send, for separate mails whether to send them.
+  On a phone app that also draws quick answers, Fermix is asked to offer
+  that question's answers too, such as Send it and Not now, or Send both,
+  and to ask in words when no three answers cover it; a tap is your OK just
+  as typing "send it" is. Fermix is asked not to bring up sending when you
+  said not to send or asked only to see, check or rephrase a draft. A
   draft card sends nothing and saves nothing in your mailbox: sending still
   waits for your OK and goes through the mail plugin as before, and saving
   to Gmail's own drafts happens when you ask for that. The message is kept

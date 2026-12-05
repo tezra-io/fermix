@@ -17,8 +17,9 @@ The runner finds each turn's trace in Opik on the `mobile:main` thread by its ma
 and grades it like an `ask` turn, the reply gates and the judge reading the phone's
 text; `reply_blocks_any` and `reply_blocks_none` are graded here, off the wire, and so
 are the chips: `reply_choices_offered`, that the `choices` block sent is the answers
-the turn's last kept `offer_replies` call took (read from its tool span), and
-`reply_choices_none_match`, that no chip sent matches a pattern.
+the turn's last kept `offer_replies` call took (read from its tool span),
+`reply_choices_none_match`, that no chip sent matches a pattern, and
+`reply_choices_match_all`, that each pattern matches some chip sent.
 
 The phone is the daemon's: one connection per attempt, closed when it ends. While it
 waits for a turn it says `ping` every `_PING_EVERY_S`, inside the daemon's 150 s
@@ -59,7 +60,7 @@ MAX_DRAWS = 32
 NAMED_TYPES = ("choices", "email_drafts")
 BLOCK_KEYS = ("reply_blocks_any", "reply_blocks_none")
 # Gates on the chips a `choices` block carried, which need a phone that draws them.
-CHOICES_KEYS = ("reply_choices_offered", "reply_choices_none_match")
+CHOICES_KEYS = ("reply_choices_offered", "reply_choices_none_match", "reply_choices_match_all")
 # Every gate graded off the wire, on the case or a turn of a `drive: phone` case.
 WIRE_KEYS = BLOCK_KEYS + CHOICES_KEYS
 # The engine records a tool call's arguments as its own inspect of them: for
@@ -141,11 +142,24 @@ def choices_problems(expect: dict, draws: list, where: str) -> list[str]:
         problems.append(f"{where}: expect `reply_choices_offered` must be true")
     pattern = expect.get("reply_choices_none_match")
     if pattern is not None:
+        problems.extend(_regex_problems("reply_choices_none_match", [pattern], where))
+    patterns = expect.get("reply_choices_match_all")
+    if isinstance(patterns, list):
+        if not patterns or not all(isinstance(p, str) for p in patterns):
+            problems.append(f"{where}: expect `reply_choices_match_all` must be a non-empty "
+                            "list of regex strings")
+        else:
+            problems.extend(_regex_problems("reply_choices_match_all", patterns, where))
+    return problems
+
+
+def _regex_problems(key: str, patterns: list, where: str) -> list[str]:
+    problems = []
+    for pattern in patterns:
         try:
             re.compile(pattern)
         except (re.error, TypeError) as exc:
-            problems.append(f"{where}: expect `reply_choices_none_match` is not a valid "
-                            f"regex: {exc}")
+            problems.append(f"{where}: expect `{key}` is not a valid regex: {exc}")
     return problems
 
 
@@ -332,6 +346,13 @@ def choices_gates(turn: TurnWire, expect: dict, tool_spans) -> list[GateResult]:
         bad = [chip for chip in sent or [] if re.search(pattern, chip)]
         out.append(GateResult(key="reply_choices_none_match", passed=not bad,
                               detail=f"/{pattern}/: matched={bad or 'none'} (sent={sent!r})"))
+    if "reply_choices_match_all" in expect:
+        # The chips shown, never an earlier offer_replies call a later one replaced.
+        patterns = expect["reply_choices_match_all"]
+        missing = [p for p in patterns if not any(re.search(p, chip) for chip in sent or [])]
+        out.append(GateResult(key="reply_choices_match_all", passed=not missing,
+                              detail=f"each pattern matches a chip; missing={missing or 'none'} "
+                                     f"(sent={sent!r})"))
     return out
 
 

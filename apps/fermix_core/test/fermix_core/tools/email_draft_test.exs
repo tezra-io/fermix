@@ -46,6 +46,10 @@ defmodule FermixCore.Tools.EmailDraftTest do
     }
   end
 
+  # The same turn from a phone that draws chips too (`draws_choices`), which
+  # is offered `offer_replies`.
+  defp chips_turn(ctx), do: Map.put(phone_turn(ctx), :draws_choices, true)
+
   # Every turn no card is drawn on: a phone that named no `email_drafts`, the
   # Mac, another channel, a call's hand-off (its reply is said, or shown in
   # the chat as text), a delegated worker, a background run, and a phone that
@@ -468,8 +472,7 @@ defmodule FermixCore.Tools.EmailDraftTest do
     # offered `offer_replies` alone, with the rule's exceptions on every turn.
     test "on a turn offered answers, it asks whether to send and to offer Send it, Not now",
          ctx do
-      turn = Map.put(phone_turn(ctx), :draws_choices, true)
-      assert {:ok, %{success: true, output: output}} = EmailDraft.execute(args(), turn)
+      assert {:ok, %{success: true, output: output}} = EmailDraft.execute(args(), chips_turn(ctx))
 
       assert output =~
                "one short sentence that asks whether to send it, unless the owner " <>
@@ -504,32 +507,54 @@ defmodule FermixCore.Tools.EmailDraftTest do
       end
     end
 
-    # A later draft's result overrides the first's: two or three drafts ask
-    # which one, never "Send it", in words or, where offered, as answers.
-    test "a turn's second and third draft ask which one to send, not whether", ctx do
-      chips = Map.put(phone_turn(ctx), :draws_choices, true)
-
-      for {turn, offers?} <- [{chips, true}, {phone_turn(ctx), false}] do
+    # A later draft's result replaces what the first's said of the reply, in
+    # words or, where offered, as answers. Versions of one mail and separate
+    # mails ask different questions, which only the model can tell apart, so
+    # the result names both; at most three answers say what would go, and a
+    # question no three cover is asked in words.
+    test "a later version of the same mail asks which one to send, in place of the first's",
+         ctx do
+      for {turn, offers?} <- [{chips_turn(ctx), true}, {phone_turn(ctx), false}] do
         :ok = ReplyBlocks.drop(ctx.holder, @key)
-        {:ok, %{success: true}} = EmailDraft.execute(args(%{"subject" => "Draft 1"}), turn)
+        {:ok, %{success: true}} = EmailDraft.execute(args(%{"subject" => "Version 1"}), turn)
 
         for n <- 2..3 do
           assert {:ok, %{success: true, output: output}} =
-                   EmailDraft.execute(args(%{"subject" => "Draft #{n}"}), turn)
+                   EmailDraft.execute(args(%{"subject" => "Version #{n}"}), turn)
 
           assert output =~
-                   "one short sentence that asks which of this turn's #{n} drafts to send, " <>
-                     "not whether to send it, unless the owner said not to send or asked only " <>
-                     "to see, check or rephrase them."
+                   "write one short sentence about this turn's #{n} drafts; this replaces " <>
+                     "what an earlier draft's result said of the reply. If they are versions " <>
+                     "of one mail, it asks which one to send;"
 
-          per_draft =
-            ~s(first call offer_replies with one answer per draft that names it in a ) <>
-              ~s(few words, never "Send it".)
-
-          refute output =~ ~s("Not now")
+          refute output =~ "asks whether to send it,"
+          refute output =~ ~s(such as "Send it")
           assert output =~ "offer_replies" == offers?
-          assert output =~ per_draft == offers?
+
+          assert output =~
+                   "first call offer_replies with two or three answers that each say " <>
+                     "exactly what would go, such as one per version," == offers?
         end
+      end
+    end
+
+    test "a later draft of a separate mail asks whether to send them, saying what would go",
+         ctx do
+      for {turn, offers?} <- [{chips_turn(ctx), true}, {phone_turn(ctx), false}] do
+        :ok = ReplyBlocks.drop(ctx.holder, @key)
+        {:ok, %{success: true}} = EmailDraft.execute(args(), turn)
+        dinner = args(%{"to" => ["bob@example.com"], "subject" => "Dinner on Friday"})
+
+        assert {:ok, %{success: true, output: output}} = EmailDraft.execute(dinner, turn)
+
+        assert output =~
+                 "if they are separate mails, it asks whether to send them; it asks nothing " <>
+                   "of sending if the owner said not to send or asked only to see, check or " <>
+                   "rephrase them."
+
+        assert output =~
+                 ~s(or "Send both" and "Not now"; where no three answers cover it, ask in ) <>
+                   ~s(words and offer none.) == offers?
       end
     end
 
@@ -578,13 +603,41 @@ defmodule FermixCore.Tools.EmailDraftTest do
             "before you write your reply",
             "must not repeat the draft",
             "one short sentence",
-            "usually asking whether to send it",
-            "with offer_replies where it is offered"
+            "usually asking whether to send it"
           ] do
         assert String.downcase(text) =~ words, words
       end
 
       assert EmailDraft.category() == :delivery
+    end
+
+    # The model reads the description before it calls anything, and may offer
+    # answers in the same step as the draft, where no result has spoken yet:
+    # so the turn's own description names offer_replies only where it is
+    # offered, with the exception that holds for asking at all.
+    test "a turn's description names offer_replies only where it is offered, with the exception",
+         ctx do
+      exception = "unless the owner said not to send, or asked only to see, check or rephrase."
+      capability = Builtin.from_tool_module(EmailDraft)
+
+      offered = Advertisement.description(capability, chips_turn(ctx))
+
+      assert offered =~
+               "write one short sentence, usually asking whether to send it and offering its " <>
+                 "answers with offer_replies, " <> exception
+
+      assert [%{description: ^offered}] = Advertisement.prepare([capability], chips_turn(ctx))
+
+      for turn <- [phone_turn(ctx), Map.put(phone_turn(ctx), :draws_choices, "true"), %{}] do
+        plain = Advertisement.description(capability, turn)
+
+        assert plain == EmailDraft.description(), inspect(turn)
+
+        assert plain =~
+                 "write one short sentence, usually asking whether to send it, " <> exception
+
+        refute plain =~ "offer_replies"
+      end
     end
 
     # Offered per turn, only where the phone draws the card and a mail plugin
