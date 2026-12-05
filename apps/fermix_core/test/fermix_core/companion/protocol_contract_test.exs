@@ -59,6 +59,13 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   @minted_trip_id ~r/\At[ri]_[0-9a-hjkmnp-tv-z]{10}\z/
   # The follow-up's fields of a card version 5 brought (M60_WATCHER_CODING_RUNS.md §6.2).
   @follow_up_fields ~w(asks offers_always_allow name instructions tools reports_to)
+  # The echoes the Approvals section quotes, by the end each repeats: a
+  # golden reply that echoes a card agrees with the card's golden end only if
+  # it is one of these for that end. An expired card has no echo.
+  @echoes_by_end %{
+    "approved" => ["Approved.", "Approved. Fermix will not ask this again."],
+    "denied" => ["Denied.", "Not sent: the command was not approved."]
+  }
 
   setup_all do
     %{
@@ -680,7 +687,7 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   # its `approval_id`, additive and optional on every version and on both
   # wires alike: on its row, its text_done and its history message, with a
   # golden row and a golden history message that echo a golden card by the
-  # id a golden `approval_resolved` ends it by.
+  # id a golden `approval_resolved` ends it by, in words that repeat that end.
   test "a reply that only echoes a card's end names the card, with goldens", %{
     schema: schema,
     protocol: protocol
@@ -703,23 +710,27 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     goldens = jsonl(@server_fixtures)
     cards = for %{"type" => "approval", "approval_id" => id} <- goldens, do: id
-    ended = for %{"type" => "approval_resolved", "approval_id" => id} <- goldens, do: id
-    rows = for %{"type" => "row", "echoes_approval" => id} <- goldens, do: id
+
+    ends =
+      for %{"type" => "approval_resolved", "approval_id" => id, "outcome" => outcome} <- goldens,
+          reduce: %{},
+          do: (acc -> Map.update(acc, id, [outcome], &[outcome | &1]))
+
+    rows =
+      for %{"type" => "row", "echoes_approval" => id, "text" => text} <- goldens, do: {id, text}
 
     paged =
       for %{"type" => "history_page", "messages" => messages} <- goldens,
-          %{"echoes_approval" => id} <- messages,
-          do: id
+          %{"echoes_approval" => id, "content" => text} <- messages,
+          do: {id, text}
 
     assert rows != [], "no golden row echoes a card"
     assert paged != [], "no golden history message echoes a card"
-
-    for id <- rows ++ paged do
-      assert id in cards, "#{id} echoes no golden card"
-      assert id in ended, "#{id} echoes a card no golden approval_resolved ends"
-    end
+    echoes = rows ++ paged
+    assert Enum.flat_map(echoes, fn {id, text} -> echo_problems(id, text, cards, ends) end) == []
 
     approvals = section(protocol, "## Approvals")
+    for {_end, echoes} <- @echoes_by_end, echo <- echoes, do: assert(approvals =~ "`#{echo}`")
     assert approvals =~ "carry `echoes_approval`: the card's `approval_id`"
     assert approvals =~ "never its token"
     assert approvals =~ "the `approval_id` its `approval_resolved` carried"
@@ -2060,6 +2071,23 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   defp fixture_lines(path), do: path |> File.read!() |> String.split("\n", trim: true)
 
   defp jsonl(path), do: path |> fixture_lines() |> Enum.map(&Jason.decode!/1)
+
+  # What is wrong with a golden reply that echoes card `id` in `text`: no
+  # golden card, no golden end, or words that do not repeat its end.
+  defp echo_problems(id, text, cards, ends) do
+    outcomes = Map.get(ends, id, [])
+    card = if id in cards, do: [], else: ["#{id} echoes no golden card"]
+
+    ended =
+      if outcomes == [], do: ["#{id} echoes a card no golden approval_resolved ends"], else: []
+
+    words =
+      for outcome <- outcomes,
+          text not in Map.get(@echoes_by_end, outcome, []),
+          do: "#{inspect(text)} does not repeat how #{id} ended, #{outcome}"
+
+    card ++ ended ++ words
+  end
 
   # A PROTOCOL.md section up to the next heading, its whitespace squashed.
   defp section(protocol, heading) do

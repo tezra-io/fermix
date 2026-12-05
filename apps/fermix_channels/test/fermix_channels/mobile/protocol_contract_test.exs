@@ -37,6 +37,15 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   # wire carries any string, and these are the ones documented.
   @call_endings ~w(ended lost link_too_slow revoked unknown_call)
   @call_refusals ~w(voice_off no_key engine_not_for_phones)
+
+  # The echoes the Approvals section quotes, by the end each repeats: a
+  # golden reply that echoes a card agrees with the card's golden end only if
+  # it is one of these for that end. An expired card has no echo.
+  @echoes_by_end %{
+    "approved" => ["Approved.", "Approved. Fermix will not ask this again."],
+    "denied" => ["Denied.", "Not sent: the command was not approved."]
+  }
+
   # M51 §7: the trust inputs a phone's attestation is verified against are
   # exported, and a changed byte in either is a changed contract.
   @attestation_roots_sha256 "1c8f9da8b5a13da216198541d276e424c6a73c72af9fa3433f43e096100ae5ed"
@@ -1607,8 +1616,9 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   # An answer that only repeats how a card ended names the card on its row:
   # an optional field with no version and no capability, so a phone that does
   # not read it draws the row as before. Goldens carry it on a live row, a
-  # text_done and a history message, each naming a golden card. No phone is
-  # pushed for such a row.
+  # text_done and a history message, each naming a golden card that a golden
+  # approval_resolved ends, in words that repeat that end. No phone is pushed
+  # for such a row.
   test "documentation and goldens say what a reply that echoes a card's end is", %{
     protocol: protocol
   } do
@@ -1668,20 +1678,45 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
              "A row that carries `echoes_approval`, a reply that only repeats how an approval " <>
                "card ended (see *Approvals*), pushes nobody either"
 
+    for {_end, echoes} <- @echoes_by_end, echo <- echoes, do: assert(approvals =~ "`#{echo}`")
+
     headers = server_headers()
     cards = for %{"t" => "approval", "approval_id" => id} <- headers, do: id
-    live = for %{"t" => t, "echoes_approval" => id} <- headers, do: {t, id}
+
+    ends =
+      for %{"t" => "approval_resolved", "approval_id" => id, "outcome" => outcome} <- headers,
+          reduce: %{},
+          do: (acc -> Map.update(acc, id, [outcome], &[outcome | &1]))
+
+    live = for %{"t" => t, "echoes_approval" => id, "text" => text} <- headers, do: {t, id, text}
 
     paged =
       for %{"t" => "history_page", "messages" => messages} <- headers,
-          %{"echoes_approval" => id} <- messages,
-          do: id
+          %{"echoes_approval" => id, "content" => text} <- messages,
+          do: {id, text}
 
     assert Enum.sort(Enum.uniq(Enum.map(live, &elem(&1, 0)))) == ["row", "text_done"]
     assert paged != [], "no golden history message echoes a card"
 
-    for id <- Enum.map(live, &elem(&1, 1)) ++ paged,
-        do: assert(id in cards, "#{id} echoes no golden card")
+    echoes = Enum.map(live, fn {_t, id, text} -> {id, text} end) ++ paged
+    assert Enum.flat_map(echoes, fn {id, text} -> echo_problems(id, text, cards, ends) end) == []
+  end
+
+  # What is wrong with a golden reply that echoes card `id` in `text`: no
+  # golden card, no golden end, or words that do not repeat its end.
+  defp echo_problems(id, text, cards, ends) do
+    outcomes = Map.get(ends, id, [])
+    card = if id in cards, do: [], else: ["#{id} echoes no golden card"]
+
+    ended =
+      if outcomes == [], do: ["#{id} echoes a card no golden approval_resolved ends"], else: []
+
+    words =
+      for outcome <- outcomes,
+          text not in Map.get(@echoes_by_end, outcome, []),
+          do: "#{inspect(text)} does not repeat how #{id} ended, #{outcome}"
+
+    card ++ ended ++ words
   end
 
   test "documentation has a table row for every catalog event", %{protocol: protocol} do
