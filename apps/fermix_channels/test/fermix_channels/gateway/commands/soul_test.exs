@@ -223,6 +223,40 @@ defmodule FermixChannels.Gateway.Commands.SoulTest do
     assert log =~ "approval resolution callback failed after denied: {:error, :approvals_down}"
   end
 
+  # A resolution that raises, or whose call to the apps times out, is an end
+  # the apps were not told, as an error is: it is logged, and the deny's line
+  # names no card. The call times out against a stand-in that never answers.
+  test "a deny whose resolution raises or times out names no card", ctx do
+    silent =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    failures = [
+      {fn _resolution -> raise "approvals down" end,
+       ~s(%RuntimeError{message: "approvals down"})},
+      {fn _resolution -> GenServer.call(silent, :resolve, 50) end,
+       "{:exit, {:timeout, {GenServer, :call, ["}
+    ]
+
+    for {resolution, logged} <- failures do
+      untold = propose("/soul reset", ctx, ~r/resetting SOUL.md/)
+
+      log =
+        capture_log(fn ->
+          assert :ok = dispatch("/soul deny #{untold}", ctx, approval_resolution_fn: resolution)
+        end)
+
+      assert_receive {:soul_reply, "SOUL.md change denied — the pending edit was discarded."}
+      refute_received {:soul_echo, _approval_id}
+      assert log =~ "approval resolution callback failed after denied: " <> logged
+    end
+
+    send(silent, :stop)
+  end
+
   test "successful apply and deny report their exact approval resolution", ctx do
     notify = fn resolution ->
       send(self(), {:approval_resolution, resolution})

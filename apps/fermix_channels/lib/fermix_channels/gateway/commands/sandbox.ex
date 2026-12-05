@@ -21,9 +21,10 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
 
   @ttl_ms 60_000
 
-  # What the owner is told when a deny found nothing waiting (it ended, expired,
-  # or is already running); the confirm's twin is core's own sentence.
-  @access_deny_not_found "That request expired or was already handled."
+  # What the owner is told when a deny or an Always allow found nothing waiting
+  # (it ended, expired, is already running, or another answer took its token);
+  # the confirm's twin is core's own sentence.
+  @access_not_found "That request expired or was already handled."
 
   # `/always` answers a waiting follow-up's card, and a question waiting in its
   # call that offers it (`AccessGate.ask_in_call/4`); for anything else, this.
@@ -348,7 +349,7 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
     case AccessGate.deny(intent_id) do
       {:ok, :in_call} -> echo(answered, "Denied.")
       {:ok, :parked} -> echo(answered, "Not sent: the command was not approved.")
-      {:error, :not_found} -> {:text, @access_deny_not_found}
+      {:error, :not_found} -> {:text, @access_not_found}
     end
   end
 
@@ -551,36 +552,51 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   defp access_outcome_text({:error, reason}), do: "Confirmed, but #{reason}"
 
   # Always allow for a call waiting in its own process that offers it (the
-  # question about a job that signs in): the token is checked as a confirm
-  # checks it, and taken only once the gate has answered the call, so a token
-  # whose call offers no Always allow, and that call, are left as they were.
+  # question about a job that signs in). Before anything is taken, the token
+  # is checked as a confirm checks it and the call is asked whether it offers
+  # Always allow, so a token whose call offers none, and that call, are left
+  # for a yes or a no.
   defp always(token, message, reply_fn, context) do
-    with {:ok, %{mutation: {:access_sensitive, intent_id}} = record} <- Confirmations.peek(token),
-         {:ok, ^record} <- validate_pending(record, message),
-         :ok <- AccessGate.always_in_call(intent_id) do
-      :ok = take_answered(token)
-      told = notify_approval(context, :sandbox, token, :approved)
-      reply_part(reply_fn, echo({token, told}, @always_approved))
-    else
-      {:error, reason} ->
-        Logger.info("sandbox: /always answered nothing: #{inspect(reason)}")
-        reply(reply_fn, @always_cards_only)
-
-      _unknown_token_or_other_kind ->
-        reply(reply_fn, @always_cards_only)
+    case offered_always(token, message) do
+      {:ok, intent_id} -> answer_always(token, intent_id, reply_fn, context)
+      :none -> reply(reply_fn, @always_cards_only)
     end
   end
 
-  # The call was answered first; a token a racing answer took meanwhile is
-  # already spent, which is what this wants.
-  defp take_answered(token) do
-    case Confirmations.take(token) do
-      {:ok, _record} ->
-        :ok
+  defp offered_always(token, message) do
+    with {:ok, %{mutation: {:access_sensitive, intent_id}} = record} <- Confirmations.peek(token),
+         {:ok, ^record} <- validate_pending(record, message),
+         true <- AccessGate.offers_always?(intent_id) do
+      {:ok, intent_id}
+    else
+      {:error, reason} ->
+        Logger.info("sandbox: /always answered nothing: #{inspect(reason)}")
+        :none
 
+      _unknown_token_other_kind_or_not_offered ->
+        :none
+    end
+  end
+
+  # As a confirm and a deny do, the answer takes the token before it answers
+  # the call, so of two answers to one card only the one that took it answers
+  # the call and tells the apps the card's end. One that finds the token taken
+  # (a deny or a confirm took it after the check) answers nothing and says so.
+  # A call that stopped waiting after the check ends its card expired, since
+  # its token is spent. A call's Always allow is fixed when it asks, so the
+  # gate cannot answer `:not_offered` here.
+  defp answer_always(token, intent_id, reply_fn, context) do
+    with {:ok, _record} <- Confirmations.take(token),
+         :ok <- AccessGate.always_in_call(intent_id) do
+      told = notify_approval(context, :sandbox, token, :approved)
+      reply_part(reply_fn, echo({token, told}, @always_approved))
+    else
       :error ->
-        Logger.info("sandbox: /always found its token already taken")
-        :ok
+        reply(reply_fn, @access_not_found)
+
+      {:error, :not_in_call} ->
+        _told = notify_approval(context, :sandbox, token, :expired)
+        reply(reply_fn, @access_not_found)
     end
   end
 

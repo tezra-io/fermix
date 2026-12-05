@@ -177,6 +177,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Deny and Always allow sent at once no longer disagree.** When the
+  question about a job that signs in was answered Always allow from one place
+  while Deny from another was taking it, Always allow took effect, yet the
+  card ended as denied, and the Deny was told the request was already
+  handled. Now the answer that takes the question first answers it alone: the
+  other is told that the request expired or was already handled, and ends
+  nothing. An Always allow that arrives just as the question stops waiting
+  ends the card as expired.
 - **A file Fermix sends you now says what kind of file it is.** Unless the
   model named a file's type itself, the file went out with none: the Fermix
   app on your phone was told only that it was some file, and could not tell a

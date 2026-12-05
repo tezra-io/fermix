@@ -1620,8 +1620,24 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert approvals =~ "the `approval_id` its `approval_resolved` carried"
     assert approvals =~ "receives that end before the row or `text_done` that echoes the card"
     assert approvals =~ "never draws the row and then takes it away"
+
+    assert approvals =~
+             "On a phone that order rests on the daemon being one node: the answer's " <>
+               "resolution (`Approvals.resolve`) is a call that returns only after it has " <>
+               "cast the end to the registry that relays events to the phones (`DeviceRegistry`)"
+
+    assert approvals =~
+             "cast to that registry after the call returns, from another process, so the " <>
+               "registry relays the end first, and the phone's session sends the two on one " <>
+               "lane in the order it was handed them"
+
     assert approvals =~ "A reply whose card's end the daemon could not announce names no card"
-    assert approvals =~ "A client that shows that card ended may hide the row"
+
+    assert approvals =~
+             "A client may hide a row whose `echoes_approval` names a card it holds ended, " <>
+               "and one that does hides it whenever that becomes true, whichever of the two " <>
+               "it got first: a row it holds before the card's end shows only until the end " <>
+               "arrives"
 
     assert approvals =~
              "leaves it out of everything it derives from rows: the chat list's last line, " <>

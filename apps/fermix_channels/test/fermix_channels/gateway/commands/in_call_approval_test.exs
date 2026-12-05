@@ -34,7 +34,7 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
   @owner "111"
   @prompt "Sign in to github.com as alice@example.com?"
   @confirm_expired "Confirmed, but that request expired or was already handled"
-  @deny_expired "That request expired or was already handled."
+  @request_gone "That request expired or was already handled."
   # A waiting call's deny says only that; its turn tells the owner the outcome.
   @denied "Denied."
   @parked_denied "Not sent: the command was not approved."
@@ -249,6 +249,40 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
     )
   end
 
+  # An answer dispatched from a process of its own, as two transports' answers
+  # are, told the card's end as `tell/0` tells it; its reply parts come back
+  # tagged with `answer`.
+  defp answer_async(answer, message) do
+    test_pid = self()
+    context = Map.put(tell(), :authorization, authorization(message, nil))
+
+    reply_fn = fn part ->
+      send(test_pid, {:answer, answer, part})
+      :ok
+    end
+
+    Task.async(fn -> Commands.dispatch(Commands.parse(message), reply_fn, context) end)
+  end
+
+  # While the test holds the gate's store, a call to it about `id` waits in its
+  # mailbox: an answer is inside its gate call once its call is there. Polled
+  # every 10 ms, for 2 s at most.
+  defp await_gate_calls(gate, id, count, polls \\ 200)
+
+  defp await_gate_calls(_gate, id, count, 0),
+    do: flunk("the gate never held #{count} calls about #{id}")
+
+  defp await_gate_calls(gate, id, count, polls) do
+    {:messages, messages} = Process.info(gate, :messages)
+
+    if Enum.count(messages, &match?({:"$gen_call", _from, {_request, ^id}}, &1)) >= count do
+      :ok
+    else
+      Process.sleep(10)
+      await_gate_calls(gate, id, count, polls - 1)
+    end
+  end
+
   defp authorization(message, ingress_context) do
     {:ok, authorization} =
       message |> Map.from_struct() |> Source.from_message(ingress_context) |> Authorizer.resolve()
@@ -406,7 +440,7 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       assert result(task) == {:error, :unanswered}
 
       assert :ok = dispatch(telegram("/deny #{token}"))
-      assert_receive {:command_reply, @deny_expired}
+      assert_receive {:command_reply, @request_gone}
       refute_received {:command_echo, _approval_id}
     end
 
@@ -544,6 +578,63 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       assert :ok = dispatch(telegram("/deny #{token}"))
       assert_receive {:command_reply, @denied}
       assert result(task) == {:error, :denied}
+    end
+
+    # Of two answers to one question, the one that takes its token answers
+    # it. The gate is held while /always asks it about the call, so a /deny
+    # takes the token in that window: the deny answers the call and ends the
+    # card, and /always answers nothing, tells no end, names no card and says
+    # the request was already handled.
+    test "a /deny that takes the token while /always checks the call answers it alone" do
+      {task, token, id, _spec} = wait_always(turn_context(chat_origin()))
+      gate = Process.whereis(AccessGate.Pending)
+      :ok = :sys.suspend(gate)
+
+      answers =
+        try do
+          always = answer_async(:always, telegram("/always #{token}"))
+          await_gate_calls(gate, id, 1)
+          deny = answer_async(:deny, telegram("/deny #{token}"))
+          assert_receive {:approval_resolution, %{token: ^token, outcome: :denied}}
+          [always, deny]
+        after
+          :ok = :sys.resume(gate)
+        end
+
+      assert [:ok, :ok] = Enum.map(answers, &Task.await(&1, 10_000))
+      approval_id = Output.approval_id(:sandbox, token)
+      assert_received {:answer, :always, {:text, @request_gone}}
+      assert_received {:answer, :deny, {:approval_echo, ^approval_id, @denied}}
+      refute_received {:approval_resolution, _resolution}
+      assert result(task) == {:error, :denied}
+    end
+
+    # The call can stop waiting after /always checked it (its deadline passes
+    # while the gate is held past the check): the token is spent by then, so
+    # the card ends expired, and the reply says the request is gone and names
+    # no card.
+    test "an /always whose call stops waiting after the check ends its card expired" do
+      {task, token, id, _spec} = wait_always(turn_context(chat_origin()))
+      gate = Process.whereis(AccessGate.Pending)
+      :ok = :sys.suspend(gate)
+
+      always =
+        try do
+          always = answer_async(:always, telegram("/always #{token}"))
+          await_gate_calls(gate, id, 1)
+          send(task.pid, {:access_timeout, id})
+          await_gate_calls(gate, id, 2)
+          always
+        after
+          :ok = :sys.resume(gate)
+        end
+
+      assert :ok = Task.await(always, 10_000)
+      assert_received {:approval_resolution, %{token: ^token, outcome: :expired}}
+      assert_received {:answer, :always, {:text, @request_gone}}
+      refute_received {:approval_resolution, _resolution}
+      assert :error = Confirmations.peek(token)
+      assert result(task) == {:error, :unanswered}
     end
 
     # The Mac app's and the phone's card carries the third answer's route

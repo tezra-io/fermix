@@ -1115,16 +1115,25 @@ rendered.
 - The answer ends the card before it replies. Every connection the daemon
   sends the card's `approval_resolved` to receives that end before the row or
   `text_done` that echoes the card, so a client that is sent the end never
-  draws the row and then takes it away. A reply whose card's end the daemon
-  could not announce names no card.
-- A client that shows that card ended may hide the row, which is still the row
-  at its `server_seq` and moves the client's cursor as every row does. A
-  client that hides it also leaves it out of everything it derives from rows:
-  the chat list's last line, the unread count and a notification's words. A
-  client that does not show the card ended (it dropped the card at
-  `hello_ack`, or never had it) draws the row, and no client refuses one.
-  `echoes_approval` needs no version and no capability: a phone that does not
-  read it draws the row, as before.
+  draws the row and then takes it away. On a phone that order rests on the
+  daemon being one node: the answer's resolution (`Approvals.resolve`) is a
+  call that returns only after it has cast the end to the registry that
+  relays events to the phones (`DeviceRegistry`), and the reply's
+  `text_done` or `row` is cast to that registry after the call returns, from
+  another process, so the registry relays the end first, and the phone's
+  session sends the two on one lane in the order it was handed them. A reply
+  whose card's end the daemon could not announce names no card.
+- A client may hide a row whose `echoes_approval` names a card it holds
+  ended, and one that does hides it whenever that becomes true, whichever of
+  the two it got first: a row it holds before the card's end shows only
+  until the end arrives. The hidden row is still the row at its `server_seq`
+  and moves the client's cursor as every row does. A client that hides it
+  also leaves it out of everything it derives from rows: the chat list's
+  last line, the unread count and a notification's words. A client that does
+  not hold the card ended (it dropped the card at `hello_ack`, or never had
+  it) draws the row, and no client refuses one. `echoes_approval` needs no
+  version and no capability: a phone that does not read it draws the row, as
+  before.
 
 ## Attachments
 

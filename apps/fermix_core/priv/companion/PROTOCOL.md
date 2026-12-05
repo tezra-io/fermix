@@ -1230,16 +1230,25 @@ first word is `name` and the rest is `args`. `/confirm TOKEN` is
 - The answer ends the card before it replies. Every connection the daemon
   sends the card's `approval_resolved` to receives that end before the row or
   `text_done` that echoes the card, so a client that is sent the end never
-  draws the row and then takes it away. A reply whose card's end the daemon
-  could not announce names no card.
-- A client that shows that card ended may hide the row, which is still the row
-  at its `server_seq` and moves the client's cursor as every row does. A
-  client that hides it also leaves it out of everything it derives from rows:
-  the chat list's last line, the unread count and a notification's words. A
-  client that does not show the card ended (it dropped the card at
-  `server_hello`, or never had it) draws the row, and no client refuses one.
-  `echoes_approval` needs no version: a client that does not read it draws the
-  row, as before.
+  draws the row and then takes it away. That order rests on the daemon being
+  one node: the answer's resolution (`Approvals.resolve`) is a call that
+  returns only after it has sent the end to each Mac connection and cast it
+  to the registry that relays events to the phones (`DeviceRegistry`), and
+  the reply's row or `text_done` is sent to the same connections, and cast to
+  the same registry, after the call returns, from another process. A reply
+  whose card's end the daemon could not announce names no card.
+- A client may hide a row whose `echoes_approval` names a card it holds
+  ended, and one that does hides it whenever that becomes true, whichever of
+  the two it got first: a row it holds before the card's end shows only
+  until the end arrives. The hidden row is still the row at its `server_seq`
+  and moves the client's cursor as every row does. A client that hides it
+  also leaves it out of everything it derives from rows: the chat list's
+  last line, the unread count and a notification's words. A client that does
+  not hold the card ended (it dropped the card at `server_hello`, or never
+  had it) draws the row, and no client refuses one. A `search_results` hit
+  carries no `echoes_approval`: a client hides a hit only through the row it
+  holds at the hit's `server_seq`. `echoes_approval` needs no version: a
+  client that does not read it draws the row, as before.
 
 ## Proposals
 

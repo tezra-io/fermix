@@ -679,7 +679,8 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   # An answer that only repeats how an approval card ended names the card by
   # its `approval_id`, additive and optional on every version and on both
   # wires alike: on its row, its text_done and its history message, with a
-  # golden row and a golden history message that echo a golden card.
+  # golden row and a golden history message that echo a golden card by the
+  # id a golden `approval_resolved` ends it by.
   test "a reply that only echoes a card's end names the card, with goldens", %{
     schema: schema,
     protocol: protocol
@@ -702,6 +703,7 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     goldens = jsonl(@server_fixtures)
     cards = for %{"type" => "approval", "approval_id" => id} <- goldens, do: id
+    ended = for %{"type" => "approval_resolved", "approval_id" => id} <- goldens, do: id
     rows = for %{"type" => "row", "echoes_approval" => id} <- goldens, do: id
 
     paged =
@@ -711,7 +713,11 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     assert rows != [], "no golden row echoes a card"
     assert paged != [], "no golden history message echoes a card"
-    for id <- rows ++ paged, do: assert(id in cards, "#{id} echoes no golden card")
+
+    for id <- rows ++ paged do
+      assert id in cards, "#{id} echoes no golden card"
+      assert id in ended, "#{id} echoes a card no golden approval_resolved ends"
+    end
 
     approvals = section(protocol, "## Approvals")
     assert approvals =~ "carry `echoes_approval`: the card's `approval_id`"
@@ -719,14 +725,32 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert approvals =~ "the `approval_id` its `approval_resolved` carried"
     assert approvals =~ "receives that end before the row or `text_done` that echoes the card"
     assert approvals =~ "never draws the row and then takes it away"
+
+    assert approvals =~
+             "That order rests on the daemon being one node: the answer's resolution " <>
+               "(`Approvals.resolve`) is a call that returns only after it has sent the end " <>
+               "to each Mac connection and cast it to the registry that relays events to the " <>
+               "phones (`DeviceRegistry`)"
+
+    assert approvals =~ "after the call returns, from another process"
     assert approvals =~ "A reply whose card's end the daemon could not announce names no card"
-    assert approvals =~ "A client that shows that card ended may hide the row"
+
+    assert approvals =~
+             "A client may hide a row whose `echoes_approval` names a card it holds ended, " <>
+               "and one that does hides it whenever that becomes true, whichever of the two " <>
+               "it got first: a row it holds before the card's end shows only until the end " <>
+               "arrives"
 
     assert approvals =~
              "leaves it out of everything it derives from rows: the chat list's last line, " <>
                "the unread count and a notification's words"
 
     assert approvals =~ "no client refuses one"
+
+    assert approvals =~
+             "A `search_results` hit carries no `echoes_approval`: a client hides a hit only " <>
+               "through the row it holds at the hit's `server_seq`"
+
     assert approvals =~ "says more than the card's end"
     assert approvals =~ "`echoes_approval` needs no version"
     assert section(protocol, "### Timeline shapes") =~ "`echoes_approval`"

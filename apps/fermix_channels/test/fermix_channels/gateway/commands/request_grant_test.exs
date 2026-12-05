@@ -310,6 +310,8 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
       assert resumed.metadata.resumed_from_grant == token
     end
 
+    # The deny's line says more than the card's end (what stays paused, and
+    # how to clear it), so it names no card.
     test "/deny discards the prompt and leaves the change unresolved", %{
       repo: repo,
       run_id: run_id
@@ -322,6 +324,7 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
       assert_receive {:sandbox_reply, reply}
       refute reply =~ "Sandbox"
       assert reply =~ "revert or commit"
+      refute_received {:sandbox_echo, _approval_id}
 
       assert {:ok, [%{id: ^run_id}]} = Ledger.unresolved_vendor_config(server: repo)
       refute_receive {:resumed, _}, 200
@@ -339,6 +342,8 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
       %{registry: registry}
     end
 
+    # The outcome says what the command did, more than the card's end, so it
+    # names no card, as the run that did not happen and the crashed one don't.
     test "/confirm runs the recorded call once and replies once", %{registry: registry} do
       token = park_access_call(registry, chat_origin("owner-1", resume: nil), unique_key())
 
@@ -346,6 +351,7 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
       assert_receive {:sandbox_reply, reply}, 2_000
       assert reply =~ "Confirmed."
       assert reply =~ "tesla_unlock_doors ran"
+      refute_received {:sandbox_echo, _approval_id}
       assert_receive {:unlocked, %{"vin" => "5YJ"}}
       refute_receive {:sandbox_reply, _}, 200
       refute_received {:unlocked, _}
@@ -379,6 +385,7 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
       assert :ok = confirm(token, "owner-1", deferring_ctx())
       assert_receive {:sandbox_reply, reply}, 2_000
       assert reply =~ "Confirmed, but"
+      refute_received {:sandbox_echo, _approval_id}
       assert_receive {:command_terminal, {:failed, _reason}}
       refute_received {:unlocked, _}
     end
@@ -400,6 +407,7 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
       assert :ok = confirm(token, "owner-1", deferring_ctx())
       assert_receive {:sandbox_reply, reply}, 2_000
       assert reply =~ "unknown"
+      refute_received {:sandbox_echo, _approval_id}
       assert_receive {:command_terminal, {:failed, _reason}}
       refute_receive {:sandbox_reply, _}, 200
     end
