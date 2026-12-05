@@ -69,8 +69,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   When you have Fermix write an email and Gmail or AgentMail is connected, a
   Fermix phone app that says it draws email drafts shows each draft as a card
   under the reply: the mailbox it would leave from, which Fermix fills in
-  itself (Gmail with the address you signed in with, AgentMail with its inbox
-  when that is an address), every recipient in full, the subject and the
+  itself (Gmail with the address you signed in with, AgentMail with the inbox
+  the draft names when that is an address, which AgentMail will not send
+  from unless it is yours), every recipient in full, the subject and the
   body. Fermix's reply is then a short sentence, such as asking whether to
   send it, and up to three drafts can ride one reply. A draft card sends
   nothing and saves nothing in your mailbox: sending still waits for your OK

@@ -286,11 +286,14 @@ defmodule FermixCore.Tools.EmailDraftTest do
       refute block_json(draft) =~ "null"
     end
 
+    # The inbox is the model's words: the card and the first line name it only
+    # as a bare address, so no inbox id reads as a mailbox it is not.
     test "AgentMail's address is its inbox only when the inbox is a bare address", ctx do
       for {inbox_id, address, first_line} <- [
             {"sales@agentmail.to", "sales@agentmail.to",
              "Email draft from AgentMail (sales@agentmail.to), not sent"},
-            {"inbox_8f2c", nil, "Email draft from AgentMail (inbox_8f2c), not sent"},
+            {"inbox_8f2c", nil, "Email draft from AgentMail, not sent"},
+            {"Gmail, me@example.com", nil, "Email draft from AgentMail, not sent"},
             {nil, nil, "Email draft from AgentMail, not sent"}
           ] do
         fields = %{"mailbox" => "agentmail", "inbox_id" => inbox_id}
@@ -342,13 +345,13 @@ defmodule FermixCore.Tools.EmailDraftTest do
     end
 
     # Every field at its maximum: a 64-byte mailbox name, its 254-byte
-    # address or AgentMail inbox in the first line, sixty 254-byte addresses,
-    # a 250-byte subject and a 16 KiB body. The words come to 32,373 bytes,
-    # inside the codec's bound, so the tool never keeps a draft the wire
-    # refuses.
+    # address in the first line (Gmail's, or the AgentMail inbox the draft
+    # names), sixty 254-byte addresses, a 250-byte subject and a 16 KiB body.
+    # The words come to 32,373 bytes, inside the codec's bound, so the tool
+    # never keeps a draft the wire refuses.
     test "a draft at every maximum is one the codec and both schemas take", ctx do
       name = String.duplicate("é", 32)
-      inbox = String.duplicate("i", 254)
+      inbox = long_address(61)
 
       mailboxes = [
         %{plugin: "gmail", name: name, address: long_address(0)},

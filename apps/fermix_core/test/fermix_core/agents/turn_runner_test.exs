@@ -479,12 +479,15 @@ defmodule FermixCore.Agents.TurnRunnerTest do
 
   # Makes the turn's drafts in its first step, every `:drafts` call in that
   # one step, then replies `:reply` (empty for a reply that is its drafts
-  # alone); with no drafts it replies at once.
+  # alone); with no drafts it replies at once. `:on_chat` is handed the
+  # step's tools first.
   defmodule DraftsAdapter do
     @behaviour FermixCore.Providers.Adapter
 
     @impl true
-    def chat(_messages, _capabilities, opts) do
+    def chat(_messages, capabilities, opts) do
+      opts |> Keyword.get(:on_chat, fn _capabilities -> :ok end) |> apply([capabilities])
+
       calls =
         opts
         |> Keyword.fetch!(:drafts)
@@ -4881,13 +4884,14 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       Enum.map(capabilities, & &1.name)
     end
 
-    defp drafts_turn(msg, drafts, reply) do
+    defp drafts_turn(msg, drafts, reply, adapter_opts \\ []) do
       registry = drafts_registry()
 
       turn_state =
         turn_state(
           adapter: DraftsAdapter,
-          adapter_opts: [model: "mock-model", test_pid: self(), drafts: drafts, reply: reply],
+          adapter_opts:
+            [model: "mock-model", test_pid: self(), drafts: drafts, reply: reply] ++ adapter_opts,
           capability_registry: registry,
           conversation_store: start_voice_store(),
           runtime_context: boundary_runtime_context(registry)
@@ -4967,6 +4971,29 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         assert {:ok, "Nothing to draft.\n", _tokens} = drafts_turn(msg, [], "Nothing to draft.\n")
         assert msg |> ConversationKey.from() |> ReplyBlocks.take() == []
       end
+    end
+
+    # The ready mailboxes are read once, as the turn begins: the tool's offer,
+    # its schema and its calls read that one list, so a mailbox that goes
+    # unready mid-turn never leaves the schema an empty choice. Here Gmail is
+    # turned off once the step's tools are offered, before its call runs.
+    test "a turn reads its mailboxes once, as it begins: offer, schema and calls agree" do
+      msg = drafts_msg(%{draws_email_drafts: true})
+      test_pid = self()
+
+      gmail_off = fn capabilities ->
+        send(test_pid, {:offered, Enum.find(capabilities, &(&1.name == "email_draft"))})
+        Application.put_env(:fermix_core, :plugins, enabled: [])
+      end
+
+      assert {:ok, stored, _tokens} =
+               drafts_turn(msg, [mail("Lunch", "anna@example.com")], "Send it?",
+                 on_chat: gmail_off
+               )
+
+      assert_received {:offered, %{parameters: %{properties: %{mailbox: %{enum: ["gmail"]}}}}}
+      assert [{:email_drafts, [draft]}] = msg |> ConversationKey.from() |> ReplyBlocks.take()
+      assert stored == "Send it?\n\n" <> draft["text"]
     end
 
     # A reply's take leaves a turn's loose drafts to its seal, so what a

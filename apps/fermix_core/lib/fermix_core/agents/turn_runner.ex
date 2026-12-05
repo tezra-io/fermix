@@ -64,6 +64,7 @@ defmodule FermixCore.Agents.TurnRunner do
   alias FermixCore.Setup.SecretPaths
   alias FermixCore.Telemetry
   alias FermixCore.Temporal.Access, as: TemporalAccess
+  alias FermixCore.Tools.EmailDraft
   alias FermixCore.Tools.HarnessSupport
   alias FermixCore.Tools.OfferReplies
   alias FermixCore.Trips.Note, as: TripNote
@@ -720,6 +721,11 @@ defmodule FermixCore.Agents.TurnRunner do
       # to gate its own advertisement, and the turn's end writes the drafts'
       # words after its sentence (`with_drafts/3`).
       draws_email_drafts: draws_email_drafts?(msg),
+      # The mail plugins ready as such a turn begins, read once
+      # (`EmailDraft.ready_mailboxes/0`): the tool's offer, its schema and its
+      # calls read this one list, so a mailbox going unready mid-turn never
+      # leaves the schema an empty choice. No other turn reads them.
+      mailboxes: drawn_mailboxes(msg),
       # This-turn inbound channel pictures (M14), so `generate_image` edit can
       # reference `inbound:last`. Transient like `:parts`, never persisted.
       inbound_images: Enum.filter(parts, &match?(%{type: :image}, &1)),
@@ -1091,6 +1097,9 @@ defmodule FermixCore.Agents.TurnRunner do
   # stamped by the mobile channel under an atom key, never read from a payload).
   defp draws_email_drafts?(%{metadata: %{draws_email_drafts: true}}), do: true
   defp draws_email_drafts?(_msg), do: false
+
+  defp drawn_mailboxes(msg),
+    do: if(draws_email_drafts?(msg), do: EmailDraft.ready_mailboxes(), else: [])
 
   # A turn offered `offer_replies` is told its phone draws the answers it
   # offers: one predicate, the tool's own, so the line rides exactly the

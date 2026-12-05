@@ -854,7 +854,7 @@ turn made, one to three, in the order it made them,
 | Field | What |
 |---|---|
 | `draft_id` | The engine's id for the draft: `dr_` and 10 of `0-9a-z`. |
-| `from` | The mailbox the mail would leave from, written by the engine, never the model. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line, 1 to 64 bytes on one line: no control character and no line or paragraph separator; `address?` the mailbox's address when the engine knows it (Gmail's signed-in address, an AgentMail inbox whose id is an address), absent otherwise. |
+| `from` | The mailbox the mail would leave from, written by the engine. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line, 1 to 64 bytes on one line: no control character and no line or paragraph separator; both are never the model's. `address?` is the mailbox's address, absent when there is none: Gmail's signed-in address, or for AgentMail the inbox the draft names, when that inbox is a bare address. The engine does not check that an AgentMail inbox is the owner's when it drafts; AgentMail refuses to send from an inbox that is not. |
 | `to` | 1 to 20 addresses. |
 | `cc?`, `bcc?` | 1 to 20 addresses each; the key is absent when there are none. |
 | `subject` | 1 to 250 bytes on one line: no control character and no line or paragraph separator. |

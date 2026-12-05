@@ -467,12 +467,13 @@ defmodule FermixCore.ReplyBlocks do
   The most bytes a draft's words (`text`) hold: 32 KiB, rounded up from the
   most `FermixCore.Tools.EmailDraft` composes, 32,373 bytes. That is its
   first line, `Email draft from ` (17), a #{@max_mailbox_name_bytes}-byte name,
-  ` (` (2), a #{@max_address_bytes}-byte address or AgentMail inbox and
-  `), not sent` (11), 348 in all; a blank line (2); the header, `- To: `,
-  `- Cc: ` (6 each) and `- Bcc: ` (7) each with #{@max_recipients} addresses
-  of #{@max_address_bytes} bytes joined by `, ` (5,118 each), `- Subject: `
-  (11) and a #{@max_subject_bytes}-byte subject, and three line breaks,
-  15,637 in all; a blank line (2); and a #{@max_body_bytes}-byte body.
+  ` (` (2), a #{@max_address_bytes}-byte address (Gmail's, or the AgentMail
+  inbox the draft names) and `), not sent` (11), 348 in all; a blank line
+  (2); the header, `- To: `, `- Cc: ` (6 each) and `- Bcc: ` (7) each with
+  #{@max_recipients} addresses of #{@max_address_bytes} bytes joined by `, `
+  (5,118 each), `- Subject: ` (11) and a #{@max_subject_bytes}-byte subject,
+  and three line breaks, 15,637 in all; a blank line (2); and a
+  #{@max_body_bytes}-byte body.
   """
   @spec max_draft_text_bytes() :: pos_integer()
   def max_draft_text_bytes, do: @max_draft_text_bytes

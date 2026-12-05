@@ -12,18 +12,22 @@ defmodule FermixCore.Tools.EmailDraft do
   session stamps on the turn's message (`draws_email_drafts`) and the turn
   runner carries into the loop context, while at least one mail plugin of the
   known set (`gmail`, `agentmail`) is ready by the plugin status ladder
-  (`ready_mailboxes/0`). So the tool is absent on every other channel, on the
+  (`ready_mailboxes/0`), read once as the turn begins into its context's
+  `:mailboxes`. So the tool is absent on every other channel, on the
   Mac, in a scheduled or background run, in a delegated worker, and on a
   call's hand-off, whose reply is said, or shown in the chat as text
   (`FermixCore.Prompt.ChannelPresentation.channel_of/1`). There the model
   writes the draft out, as it does everywhere.
 
-  From is the engine's, never the model's: the mailbox's plugin id, its
-  manifest's display name, and its address when the engine knows one, Gmail's
-  signed-in account (`FermixCore.Plugins.Status.account_label/1`) or
-  AgentMail's `inbox_id` when that id is itself a bare address. Every field is
-  held to the one draft rule the codec checks a block by
-  (`FermixCore.ReplyBlocks.check_message/1` for the model's fields,
+  From is written by the engine: the mailbox's plugin id and its manifest's
+  display name, never the model's, and its address when there is one,
+  Gmail's signed-in account (`FermixCore.Plugins.Status.account_label/1`)
+  or, for AgentMail, the inbox the draft names (`inbox_id`) when that id is
+  itself a bare address. The engine does not check that inbox is the
+  owner's when it drafts: AgentMail refuses to send from one that is not, and
+  an id that is no bare address is named neither on the card nor in the
+  draft's words. Every field is held to the one draft rule the codec checks a
+  block by (`FermixCore.ReplyBlocks.check_message/1` for the model's fields,
   `check_draft/1` for the whole), so a draft the tool keeps is never one the
   wire refuses; a call that breaks it is refused in one sentence naming the
   field, and nothing is kept. A kept draft gets an id of the engine's and its
@@ -93,8 +97,11 @@ defmodule FermixCore.Tools.EmailDraft do
   def parameters, do: parameters_with(@mail_plugins)
 
   @doc """
-  Per-turn schema: `mailbox` is an enum of exactly the mail plugins ready now
-  (`ready_mailboxes/0`, or the context's `:mailboxes`, a test's own).
+  Per-turn schema: `mailbox` is an enum of exactly the mail plugins ready for
+  the turn: the context's `:mailboxes`, which the turn runner reads once as
+  a turn that draws drafts begins, so `advertise?/1`, this schema and
+  `execute/2` read one list, or `ready_mailboxes/0` where a context carries
+  none.
   """
   @spec dynamic_parameters(map()) :: map()
   def dynamic_parameters(context) when is_map(context),
@@ -243,6 +250,8 @@ defmodule FermixCore.Tools.EmailDraft do
 
   defp account_address(_plugin), do: nil
 
+  # The list the turn runner read once as the turn began, or, for a context
+  # that carries none, the mailboxes ready now.
   defp mailboxes(context), do: Map.get_lazy(context, :mailboxes, &ready_mailboxes/0)
 
   @impl true
@@ -327,11 +336,13 @@ defmodule FermixCore.Tools.EmailDraft do
       |> Map.put("draft_id", draft_id())
       |> Map.put("from", from)
 
-    Map.put(draft, "text", words(draft, inbox_id))
+    Map.put(draft, "text", words(draft))
   end
 
-  # The mailbox as the card names it: AgentMail's address is its inbox's
-  # id when that id is itself a bare address, and no other key is a null.
+  # The mailbox as the card names it: AgentMail's address is the inbox the
+  # draft names when that id is itself a bare address, and no other key is a
+  # null. Whether that inbox is the owner's is not checked here: AgentMail
+  # refuses to send from one that is not.
   defp from(%{plugin: "agentmail"} = mailbox, inbox_id),
     do: from_with(mailbox, if(ReplyBlocks.address?(inbox_id), do: inbox_id))
 
@@ -349,7 +360,7 @@ defmodule FermixCore.Tools.EmailDraft do
   # model's next turn, which knows the draft only from them: a first line
   # that reads alone, the header as a list, so a reader that joins plain
   # lines keeps them apart, then the body exactly as it would be sent.
-  defp words(draft, inbox_id) do
+  defp words(draft) do
     header =
       [{"To", draft["to"]}, {"Cc", draft["cc"]}, {"Bcc", draft["bcc"]}]
       |> Enum.reject(fn {_label, addresses} -> is_nil(addresses) end)
@@ -357,7 +368,7 @@ defmodule FermixCore.Tools.EmailDraft do
 
     Enum.join(
       [
-        first_line(draft["from"], inbox_id),
+        first_line(draft["from"]),
         Enum.join(header ++ ["- Subject: #{draft["subject"]}"], "\n"),
         draft["body"]
       ],
@@ -365,12 +376,13 @@ defmodule FermixCore.Tools.EmailDraft do
     )
   end
 
-  # The mailbox in brackets: its address, or the AgentMail inbox it names
-  # when that id is no address, which the next turn sends from.
-  defp first_line(from, inbox_id) do
-    case Map.get(from, "address") || inbox_id do
+  # The mailbox in brackets when it has an address, and only then: an
+  # AgentMail inbox id that is no bare address is the model's words, which
+  # a reader of this line must not take for a mailbox.
+  defp first_line(from) do
+    case Map.get(from, "address") do
       nil -> "Email draft from #{from["name"]}, not sent"
-      mailbox -> "Email draft from #{from["name"]} (#{mailbox}), not sent"
+      address -> "Email draft from #{from["name"]} (#{address}), not sent"
     end
   end
 
