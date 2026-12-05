@@ -462,6 +462,22 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     assert reference =~ "names `choices` in its hello"
   end
 
+  # An answer whose reply only repeats how its card ended: an app may hide
+  # it once its card shows the end, except Always allow's reply to an answer
+  # sent elsewhere, the one place it may learn the question is switched off;
+  # and no phone is pushed for it.
+  test "documents which answer replies an app may hide, and that none is pushed" do
+    mobile = "mobile" |> reference_path() |> File.read!() |> squash()
+    companion = "companion" |> reference_path() |> File.read!() |> squash()
+
+    for reference <- [mobile, companion] do
+      assert reference =~ "may hide the reply once the card shows it ended"
+      assert reference =~ "ended approved after an answer sent from elsewhere"
+    end
+
+    assert mobile =~ "A reply that only repeats how an approval card ended notifies nobody"
+  end
+
   # Email drafts: the body names the tool, apart from the channel tools that
   # run one a step, and the phone's reference says where it is offered, that
   # it sends nothing, and what every other reader reads.

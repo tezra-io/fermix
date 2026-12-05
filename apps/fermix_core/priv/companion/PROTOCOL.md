@@ -1237,23 +1237,24 @@ first word is `name` and the rest is `args`. `/confirm TOKEN` is
   the reply's row or `text_done` is sent to the same connections, and cast to
   the same registry, after the call returns, from another process. A reply
   whose card's end the daemon could not announce names no card.
-- A client may hide a row whose `echoes_approval` names a card it holds
-  ended, but only when the end it shows on that card says what the row
-  says. A card that offers Always allow and ended `approved`, answered from
-  another app, shows only that it was approved, while its reply, `Approved.
-  Fermix will not ask this again.`, is the one place that client learns the
-  question is switched off, so it draws that row. A client that hides such a
-  row hides it whenever that becomes true, whichever of the two it got
-  first: a row it holds before the card's end shows only until the end
-  arrives. The hidden row is still the row at its `server_seq` and moves the
-  client's cursor as every row does. A client that hides it also leaves it
-  out of everything it derives from rows: the chat list's last line, the
-  unread count and a notification's words. A client that does not hold the
-  card ended (it dropped the card at `server_hello`, or never had it) draws
-  the row, and no client refuses one. A `search_results` hit
-  carries no `echoes_approval`: a client hides a hit only through the row it
-  holds at the hit's `server_seq`. `echoes_approval` needs no version: a
-  client that does not read it draws the row, as before.
+- A client may hide a row whose `echoes_approval` names a card it holds ended,
+  with one exception: a card that carried `always_command` and ended
+  `approved` through an answer this client did not send. That client draws the
+  row, because the reply may be the only place it learns the question is
+  switched off: an Always allow and a plain approval both end such a card
+  `approved`, and only the reply, `Approved. Fermix will not ask this again.`,
+  tells them apart. A client that sent the answer itself knows which one it
+  sent, and may hide the row. A client that hides such a row hides it whenever
+  that becomes true, whichever of the two it got first: a row it holds before
+  the card's end shows only until the end arrives. The hidden row is still the
+  row at its `server_seq` and moves the client's cursor as every row does. A
+  client that hides it also leaves it out of everything it derives from rows:
+  the chat list's last line, the unread count and a notification's words. A
+  client that does not hold the card ended (it dropped the card at
+  `server_hello`, or never had it) draws the row, and no client refuses one. A
+  `search_results` hit carries no `echoes_approval`: a client hides a hit only
+  through the row it holds at the hit's `server_seq`. `echoes_approval` needs
+  no version: a client that does not read it draws the row, as before.
 
 ## Proposals
 

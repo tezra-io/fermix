@@ -51,21 +51,24 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Deny, and the card's words still say that `/always` can be typed.
 - **A reply that only repeats how an approval card ended names the card.**
   Answering a card in the Mac app or on the phone, by a tap or by typing
-  `/deny` or `/confirm`, wrote a reply such as "Denied." or "Approved."
-  under a card that already showed it. That reply is still written and sent,
-  and now names the card it repeats (`echoes_approval` on `row`, `text_done`
-  and a history message, on the phone's wire and the Mac chat's), so an app
-  whose card already says what the reply says may hide it, and leave it out
-  of the chat list's last line, the unread count and a notification. An app
-  told that the card ended is told so before the reply that repeats it, and
-  no phone is pushed for such a reply. Only a reply that says
-  nothing more is named: "Denied." and "Approved." for a question waiting in
-  its call, Always allow's "Approved. Fermix will not ask this again.", "Not
-  sent: the command was not approved." for a held command, and the line a
-  denied sandbox or SOUL.md change gets. A reply that says what a change did
-  or why an answer failed is not. No protocol version and no capability: an
-  app that does not read the field draws the reply as before, and every
-  other chat gets the same words as before.
+  `/deny` or `/confirm`, wrote a reply such as "Denied." or "Approved." under
+  a card that already showed it. That reply is still written and sent, and now
+  names the card it repeats (`echoes_approval` on `row`, `text_done` and a
+  history message, on the phone's wire and the Mac chat's), so an app that
+  shows the card ended may hide it, and leave it out of the chat list's last
+  line, the unread count and a notification. It still draws the reply under a
+  card that offered Always allow and ended approved after an answer sent from
+  elsewhere, since an Always allow and a plain approval end such a card alike
+  and only the reply says which it was. An app told that the card ended is
+  told so before the reply that repeats it, and no phone is pushed for such a
+  reply. Only a reply that says nothing more is named: "Denied." and
+  "Approved." for a question waiting in its call, Always allow's "Approved.
+  Fermix will not ask this again.", "Not sent: the command was not approved."
+  for a held command, and the line a denied sandbox or SOUL.md change gets. A
+  reply that says what a change did or why an answer failed is not. No
+  protocol version and no capability: an app that does not read the field
+  draws the reply as before, and every other chat gets the same words as
+  before.
 - **Quick answers under a question, on a phone app that draws them.** When
   Fermix's reply ends by asking you to choose among two or three short
   answers, a Fermix phone app that says it draws them shows those answers
@@ -182,10 +185,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   question about a job that signs in was answered Always allow from one place
   while Deny from another was taking it, Always allow took effect, yet the
   card ended as denied, and the Deny was told the request was already
-  handled. Now the answer that takes the question first answers it alone: the
-  other is told that the request expired or was already handled, and ends
-  nothing. An Always allow that arrives just as the question stops waiting
-  ends the card as expired.
+  handled. Now the answer that takes the question first answers it alone,
+  and the other ends nothing: an Always allow that comes second is told that
+  the request expired or was already handled, and a Deny or an Approve that
+  comes second is told "Denial failed: :unknown_token" or "Confirmation
+  failed: :unknown_token". An Always allow that arrives just as the question
+  stops waiting ends the card as expired.
 - **A file Fermix sends you now says what kind of file it is.** Unless the
   model named a file's type itself, the file went out with none: the Fermix
   app on your phone was told only that it was some file, and could not tell a
