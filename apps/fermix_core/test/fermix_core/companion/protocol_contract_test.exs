@@ -737,9 +737,18 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     assert approvals =~
              "A client may hide a row whose `echoes_approval` names a card it holds ended, " <>
-               "and one that does hides it whenever that becomes true, whichever of the two " <>
-               "it got first: a row it holds before the card's end shows only until the end " <>
-               "arrives"
+               "but only when the end it shows on that card says what the row says"
+
+    assert approvals =~
+             "A card that offers Always allow and ended `approved`, answered from another " <>
+               "app, shows only that it was approved, while its reply, `Approved. Fermix will " <>
+               "not ask this again.`, is the one place that client learns the question is " <>
+               "switched off, so it draws that row"
+
+    assert approvals =~
+             "A client that hides such a row hides it whenever that becomes true, whichever " <>
+               "of the two it got first: a row it holds before the card's end shows only " <>
+               "until the end arrives"
 
     assert approvals =~
              "leaves it out of everything it derives from rows: the chat list's last line, " <>

@@ -1111,7 +1111,9 @@ rendered.
   the line a denied sandbox or SOUL.md change gets. A reply that says more
   than the card's end (what a confirmed command did, what a change made, why
   an answer failed or found nothing waiting) carries none, and no other row
-  does.
+  does. No phone is pushed for a row that carries it (see *Push
+  notifications*): the owner gave the answer, and a phone gets the row when
+  it next connects.
 - The answer ends the card before it replies. Every connection the daemon
   sends the card's `approval_resolved` to receives that end before the row or
   `text_done` that echoes the card, so a client that is sent the end never
@@ -1124,14 +1126,19 @@ rendered.
   session sends the two on one lane in the order it was handed them. A reply
   whose card's end the daemon could not announce names no card.
 - A client may hide a row whose `echoes_approval` names a card it holds
-  ended, and one that does hides it whenever that becomes true, whichever of
-  the two it got first: a row it holds before the card's end shows only
-  until the end arrives. The hidden row is still the row at its `server_seq`
-  and moves the client's cursor as every row does. A client that hides it
-  also leaves it out of everything it derives from rows: the chat list's
-  last line, the unread count and a notification's words. A client that does
-  not hold the card ended (it dropped the card at `hello_ack`, or never had
-  it) draws the row, and no client refuses one. `echoes_approval` needs no
+  ended, but only when the end it shows on that card says what the row
+  says. A card that offers Always allow and ended `approved`, answered from
+  another app, shows only that it was approved, while its reply, `Approved.
+  Fermix will not ask this again.`, is the one place that client learns the
+  question is switched off, so it draws that row. A client that hides such a
+  row hides it whenever that becomes true, whichever of the two it got
+  first: a row it holds before the card's end shows only until the end
+  arrives. The hidden row is still the row at its `server_seq` and moves the
+  client's cursor as every row does. A client that hides it also leaves it
+  out of everything it derives from rows: the chat list's last line, the
+  unread count and a notification's words. A client that does not hold the
+  card ended (it dropped the card at `hello_ack`, or never had it) draws the
+  row, and no client refuses one. `echoes_approval` needs no
   version and no capability: a phone that does not read it draws the row, as
   before.
 
@@ -1218,7 +1225,10 @@ Push is the one payload that leaves the socket, so it carries its own
 end-to-end encryption. Each phone is decided on its own: a row the daemon
 writes into the chat pushes every phone with a registration that is not
 connected for the profile at that moment, whichever others are, and a row the
-profile has already read pushes nobody. A phone has one registration, the
+profile has already read pushes nobody. A row that carries `echoes_approval`,
+a reply that only repeats how an approval card ended (see *Approvals*),
+pushes nobody either: the owner gave that answer, and a phone gets the row
+when it next connects. A phone has one registration, the
 last of `push_register` and `push_subscribe` it sent, and is pushed by that
 route alone: an iPhone (an `ios` phone, or one paired before pairing recorded
 a platform, which was an iPhone) through APNs with its token, and an Android

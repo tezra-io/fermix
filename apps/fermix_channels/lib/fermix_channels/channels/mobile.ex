@@ -655,23 +655,36 @@ defmodule FermixChannels.Channels.Mobile do
   defp default_push_launcher(task),
     do: Task.Supervisor.start_child(FermixCore.TaskSupervisor, task)
 
+  # Every row's push reads the row it is for, so here, whichever path
+  # scheduled it, a reply that only repeats how an approval card ended
+  # (`echoes_approval` in its metadata) pushes no phone: the owner gave that
+  # answer, and a phone gets the row when it next connects.
   defp notify_timeline_row(profile_id, server_seq, opts) do
-    with {:ok, preview} <- timeline_preview(profile_id, server_seq, opts),
-         {:ok, _status} <- push_notify(profile_id, server_seq, preview, opts) do
+    with {:ok, row} <- timeline_row(profile_id, server_seq, opts),
+         :push <- push_or_echo(row),
+         {:ok, _status} <- push_notify(profile_id, server_seq, row_preview(row), opts) do
       :ok
     else
+      :echo -> :ok
       {:error, reason} -> log_post_commit_error(:push, reason)
     end
   end
 
-  defp timeline_preview(profile_id, server_seq, opts) do
+  defp timeline_row(profile_id, server_seq, opts) do
     history_opts = [after_seq: server_seq - 1, limit: 1] ++ Keyword.get(opts, :store_opts, [])
     store_module = Keyword.get(opts, :store, store())
 
     case store_module.history_page(profile_id, history_opts) do
-      {:ok, %{messages: [%{server_seq: ^server_seq} = row | _rest]}} -> {:ok, row_preview(row)}
+      {:ok, %{messages: [%{server_seq: ^server_seq} = row | _rest]}} -> {:ok, row}
       {:ok, _page} -> {:error, {:timeline_row_not_found, server_seq}}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp push_or_echo(row) do
+    case value(row, :metadata) do
+      %{"echoes_approval" => approval_id} when is_binary(approval_id) -> :echo
+      _other -> :push
     end
   end
 

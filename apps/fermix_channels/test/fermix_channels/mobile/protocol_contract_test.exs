@@ -1607,7 +1607,8 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   # An answer that only repeats how a card ended names the card on its row:
   # an optional field with no version and no capability, so a phone that does
   # not read it draws the row as before. Goldens carry it on a live row, a
-  # text_done and a history message, each naming a golden card.
+  # text_done and a history message, each naming a golden card. No phone is
+  # pushed for such a row.
   test "documentation and goldens say what a reply that echoes a card's end is", %{
     protocol: protocol
   } do
@@ -1635,9 +1636,18 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
 
     assert approvals =~
              "A client may hide a row whose `echoes_approval` names a card it holds ended, " <>
-               "and one that does hides it whenever that becomes true, whichever of the two " <>
-               "it got first: a row it holds before the card's end shows only until the end " <>
-               "arrives"
+               "but only when the end it shows on that card says what the row says"
+
+    assert approvals =~
+             "A card that offers Always allow and ended `approved`, answered from another " <>
+               "app, shows only that it was approved, while its reply, `Approved. Fermix will " <>
+               "not ask this again.`, is the one place that client learns the question is " <>
+               "switched off, so it draws that row"
+
+    assert approvals =~
+             "A client that hides such a row hides it whenever that becomes true, whichever " <>
+               "of the two it got first: a row it holds before the card's end shows only " <>
+               "until the end arrives"
 
     assert approvals =~
              "leaves it out of everything it derives from rows: the chat list's last line, " <>
@@ -1646,6 +1656,17 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert approvals =~ "no client refuses one"
     assert approvals =~ "says more than the card's end"
     assert approvals =~ "`echoes_approval` needs no version and no capability"
+
+    # No phone is pushed for such a row, as the push section says too.
+    assert approvals =~
+             "No phone is pushed for a row that carries it (see *Push notifications*): the " <>
+               "owner gave the answer, and a phone gets the row when it next connects"
+
+    [_before, push] = String.split(protocol, "## Push notifications\n", parts: 2)
+
+    assert String.replace(push, ~r/\s+/, " ") =~
+             "A row that carries `echoes_approval`, a reply that only repeats how an approval " <>
+               "card ended (see *Approvals*), pushes nobody either"
 
     headers = server_headers()
     cards = for %{"t" => "approval", "approval_id" => id} <- headers, do: id

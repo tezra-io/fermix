@@ -55,9 +55,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   under a card that already showed it. That reply is still written and sent,
   and now names the card it repeats (`echoes_approval` on `row`, `text_done`
   and a history message, on the phone's wire and the Mac chat's), so an app
-  that shows the card ended may hide it, and leave it out of the chat list's
-  last line, the unread count and a notification. An app told that the card
-  ended is told so before the reply that repeats it. Only a reply that says
+  whose card already says what the reply says may hide it, and leave it out
+  of the chat list's last line, the unread count and a notification. An app
+  told that the card ended is told so before the reply that repeats it, and
+  no phone is pushed for such a reply. Only a reply that says
   nothing more is named: "Denied." and "Approved." for a question waiting in
   its call, Always allow's "Approved. Fermix will not ask this again.", "Not
   sent: the command was not approved." for a held command, and the line a

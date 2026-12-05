@@ -1342,7 +1342,8 @@ defmodule FermixChannels.Companion.TurnsTest do
   # An answer whose line only repeats how its card ended is written and sent
   # as every reply is, and names the card (`echoes_approval`, the card's
   # `approval_id`) on its row: live on both wires, in either's history page,
-  # and on no row after it. A client that shows the card ended may hide it.
+  # and on no row after it. A client whose card shows an end that says what
+  # the row says may hide it. No phone is pushed for it.
   describe "an answer that only echoes a card's end" do
     @denied "Sandbox change denied — the pending grant was discarded."
 
@@ -1367,6 +1368,39 @@ defmodule FermixChannels.Companion.TurnsTest do
         assert %{"content" => @denied, "echoes_approval" => ^approval_id} = message
         refute Map.has_key?(message["metadata"] || %{}, "echoes_approval")
       end
+    end
+
+    # The answer is no news to the owner who gave it, so no phone is pushed
+    # for its echo; the row is in the timeline when a phone next connects. A
+    # /deny whose reply says more (it found no card) is pushed as before, and
+    # is the control that a settled answer's push is reached at all. Both
+    # settle in Turns, in the order they were handed to it, so once Turns has
+    # run both, each push that was coming has come.
+    test "a phone's /deny pushes no phone for its echo, and an unmarked reply still pushes",
+         ctx do
+      token = pending_grant!("mobile")
+      echoed = unique()
+      command = decoded("command", command_payload(echoed, "deny", token))
+      assert :ok = EventRouter.route(command, mobile_context(ctx), command_opts(ctx))
+
+      assert_receive {:mobile_event, "main",
+                      %{"t" => "text_done", "server_seq" => seq, "echoes_approval" => _id}}
+
+      failed = unique()
+      again = decoded("command", command_payload(failed, "deny", token))
+      assert :ok = EventRouter.route(again, mobile_context(ctx), command_opts(ctx))
+
+      assert_receive {:mobile_event, "main",
+                      %{"t" => "text_done", "server_seq" => failed_seq} = done}
+
+      assert done["text"] == "Denial failed: :unknown_token"
+      refute Map.has_key?(done, "echoes_approval")
+
+      drain(ctx)
+      assert {:ok, %{status: "completed", result_server_seq: ^seq}} = request(echoed)
+      assert {:ok, %{status: "completed", result_server_seq: ^failed_seq}} = request(failed)
+      assert_received {:push, "main", ^failed_seq}
+      refute_received {:push, "main", ^seq}
     end
 
     test "a Mac's /deny is a row that names the card on both wires", ctx do
