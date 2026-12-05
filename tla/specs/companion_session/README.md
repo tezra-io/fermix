@@ -1110,3 +1110,29 @@ drifted before this change: the `sandbox.ex` ones by four to forty-four lines
 `guarded/3` in `turns.ex` by eight and `finish` by fourteen,
 `announce_written` and `dispatch` in `channels/companion.ex` by two, and
 `stop_in_queue` above Findings named an earlier layout (`:449-460`).
+
+## Re-read for the card's end before its echo (2026-12-05)
+
+`8aa672d7` staled `PROTOCOL.md` and `sandbox.ex#…,confirm,deny,notify_approval,…`
+again. Function by function:
+- **`notify_approval`** answers whether the apps were told the card's end:
+  `:ok`, or `:untold` when the resolution failed or timed out, which it logs
+  as before, where it answered `:ok` either way. It still calls the
+  resolution once, in the answer's own step, before any reply.
+- **`confirm` and `deny`** take the token and resolve the card as before,
+  then hand the reply the token and that answer: a reply that would echo the
+  card names it only when the apps were told, and is text otherwise.
+- **`PROTOCOL.md`**'s Approvals section says the echo's id is the card's
+  `approval_id`, never its token, that every connection the card's
+  `approval_resolved` is sent to receives it before the row or `text_done`
+  that echoes the card, that a reply whose end could not be announced names
+  no card, and that a client that hides such a row leaves it out of what it
+  derives from rows (the chat list's last line, the unread count, a
+  notification's words).
+
+No step, variable or check changed. The answer step's take, resolution and
+count of applied answers are as before, and the order the section states is
+the order of that step: the resolution's announcement, then the reply,
+which the spec does not model. A row left out of a client's derived views
+is still a row at its `server_seq`, so no cursor rule moves. The
+`sandbox.ex` citations in the spec moved with the code.
