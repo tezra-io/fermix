@@ -854,12 +854,12 @@ turn made, one to three, in the order it made them,
 | Field | What |
 |---|---|
 | `draft_id` | The engine's id for the draft: `dr_` and 10 of `0-9a-z`. |
-| `from` | The mailbox the mail would leave from, written by the engine, never the model. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line; `address?` the mailbox's address when the engine knows it (Gmail's signed-in address, an AgentMail inbox whose id is an address), absent otherwise. |
+| `from` | The mailbox the mail would leave from, written by the engine, never the model. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line, 1 to 64 bytes on one line: no control character and no line or paragraph separator; `address?` the mailbox's address when the engine knows it (Gmail's signed-in address, an AgentMail inbox whose id is an address), absent otherwise. |
 | `to` | 1 to 20 addresses. |
 | `cc?`, `bcc?` | 1 to 20 addresses each; the key is absent when there are none. |
 | `subject` | 1 to 250 bytes on one line: no control character and no line or paragraph separator. |
 | `body` | Plain text, 1 byte to 16 KiB: line breaks (`\n`) and tabs allowed, no other control character. |
-| `text` | The engine's words for the draft: exactly what every reader that does not draw the card reads at the end of the row's text, and what Copy on a card copies. Its form is not part of this contract, and a phone never parses it. |
+| `text` | The engine's words for the draft: exactly what every reader that does not draw the card reads at the end of the row's text, and what Copy on a card copies. Plain text, 1 byte to 32 KiB (32,768 bytes): line breaks and tabs allowed, no other control character. Its form is not part of this contract, and a phone never parses it. |
 
 An address is bare, `local@domain`: one `@`, no display name, none of
 `< > , ; "`, no character the owner cannot see (above; a space among them),

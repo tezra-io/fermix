@@ -189,20 +189,23 @@ defmodule FermixCore.ReplyBlocks do
   @choice_marks ~r/[*_`~\[\]<>|#]/
   @choice_links ["://", "www."]
   # A reply's email drafts: an id as the engine mints it, the mailbox as the
-  # plugin registry names a plugin, bare addresses with no character that
-  # hides or turns what a card shows (a format character, a direction mark
-  # among them), a subject of one line and a body of plain text, each bounded
-  # in bytes.
+  # plugin registry names a plugin with its name on one line, bare addresses
+  # with no character the owner cannot see (`unseen?/1`), a subject of one
+  # line, a body and the engine's words of plain text, each bounded in bytes.
   @max_drafts 3
   @draft_id ~r/\Adr_[0-9a-z]{10}\z/
   @mail_plugin ~r/\A[a-z][a-z0-9_]{0,63}\z/
+  @max_mailbox_name_bytes 64
   @bare_address ~r/\A[^@<>,;"]+@[^@<>,;"]+\z/u
   @max_address_bytes 254
   @max_recipients 20
-  @subject_refused ~r/[\p{Cc}\p{Zl}\p{Zp}]/u
+  @line_refused ~r/[\p{Cc}\p{Zl}\p{Zp}]/u
   @max_subject_bytes 250
-  @body_refused ~r/(?![\n\t])\p{Cc}/u
+  @plain_text_refused ~r/(?![\n\t])\p{Cc}/u
   @max_body_bytes 16_384
+  # The engine's words for a draft at every field's maximum come to 32,373
+  # bytes (`max_draft_text_bytes/0`); the bound is that rounded up to 32 KiB.
+  @max_draft_text_bytes 32_768
   # A row's sentence and its drafts' words are joined by a blank line.
   @drafts_separator "\n\n"
   @max_categories 5
@@ -452,13 +455,33 @@ defmodule FermixCore.ReplyBlocks do
   @spec max_body_bytes() :: pos_integer()
   def max_body_bytes, do: @max_body_bytes
 
+  @doc "The most bytes a draft's mailbox name (`from.name`) holds."
+  @spec max_mailbox_name_bytes() :: pos_integer()
+  def max_mailbox_name_bytes, do: @max_mailbox_name_bytes
+
+  @doc """
+  The most bytes a draft's words (`text`) hold: 32 KiB, rounded up from the
+  most `FermixCore.Tools.EmailDraft` composes, 32,373 bytes. That is its
+  first line, `Email draft from ` (17), a #{@max_mailbox_name_bytes}-byte name,
+  ` (` (2), a #{@max_address_bytes}-byte address or AgentMail inbox and
+  `), not sent` (11), 348 in all; a blank line (2); the header, `- To: `,
+  `- Cc: ` (6 each) and `- Bcc: ` (7) each with #{@max_recipients} addresses
+  of #{@max_address_bytes} bytes joined by `, ` (5,118 each), `- Subject: `
+  (11) and a #{@max_subject_bytes}-byte subject, and three line breaks,
+  15,637 in all; a blank line (2); and a #{@max_body_bytes}-byte body.
+  """
+  @spec max_draft_text_bytes() :: pos_integer()
+  def max_draft_text_bytes, do: @max_draft_text_bytes
+
   @doc """
   Whether `draft` is one draft of an `email_drafts` block
   (`priv/mobile/PROTOCOL.md`): `:ok`, or the first rule it breaks, field by
   field in this order (`t:draft_refusal/0`): `draft_id` (`dr_` and ten of
-  `0-9a-z`), `from` (a plugin id, a display name, and an address only when
-  it is one), the model's fields (`check_message/1`), the engine's words in
-  `text` (nonempty UTF-8), and no null anywhere. The one rule: the codec, the
+  `0-9a-z`), `from` (a plugin id, a display name by `mailbox_name?/1`, and an
+  address only when it is one), the model's fields (`check_message/1`), the
+  engine's words in `text` (nonempty UTF-8 of at most
+  #{@max_draft_text_bytes} bytes, its only control characters line breaks
+  and tabs, as a body's), and no null anywhere. The one rule: the codec, the
   tool and the holder all ask it (moduledoc). Any term is answered.
   """
   @spec check_draft(term()) :: :ok | {:error, draft_refusal()}
@@ -510,6 +533,20 @@ defmodule FermixCore.ReplyBlocks do
 
   def address?(_address), do: false
 
+  @doc """
+  Whether `name` is a mailbox name a card's head line can show: nonempty
+  UTF-8 of at most #{@max_mailbox_name_bytes} bytes on one line, with no
+  control character and no line or paragraph separator, as a subject. Any
+  term is answered.
+  """
+  @spec mailbox_name?(term()) :: boolean()
+  def mailbox_name?(name) when is_binary(name) do
+    name != "" and byte_size(name) <= @max_mailbox_name_bytes and String.valid?(name) and
+      not Regex.match?(@line_refused, name)
+  end
+
+  def mailbox_name?(_name), do: false
+
   defp check_draft_id(id) do
     if is_binary(id) and Regex.match?(@draft_id, id),
       do: :ok,
@@ -517,9 +554,8 @@ defmodule FermixCore.ReplyBlocks do
   end
 
   # The mailbox: the mail plugin's id, its name, and its address when known.
-  defp check_from(%{"plugin" => plugin, "name" => name} = from)
-       when is_binary(plugin) and is_binary(name) and name != "" do
-    if Regex.match?(@mail_plugin, plugin) and
+  defp check_from(%{"plugin" => plugin, "name" => name} = from) when is_binary(plugin) do
+    if Regex.match?(@mail_plugin, plugin) and mailbox_name?(name) and
          (not Map.has_key?(from, "address") or address?(from["address"])),
        do: :ok,
        else: {:error, {:from, :invalid}}
@@ -561,13 +597,14 @@ defmodule FermixCore.ReplyBlocks do
 
   defp check_words(_words, field, _max_bytes), do: {:error, {field, :missing}}
 
-  defp refused_in(:subject), do: @subject_refused
-  defp refused_in(:body), do: @body_refused
+  defp refused_in(:subject), do: @line_refused
+  defp refused_in(:body), do: @plain_text_refused
 
   defp check_text(text) do
-    if is_binary(text) and text != "" and String.valid?(text),
-      do: :ok,
-      else: {:error, {:text, :invalid}}
+    if is_binary(text) and text != "" and byte_size(text) <= @max_draft_text_bytes and
+         String.valid?(text) and not Regex.match?(@plain_text_refused, text),
+       do: :ok,
+       else: {:error, {:text, :invalid}}
   end
 
   defp has_null?(%{} = map), do: Enum.any?(map, fn {_key, value} -> has_null?(value) end)

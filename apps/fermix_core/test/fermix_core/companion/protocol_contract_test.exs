@@ -1135,6 +1135,20 @@ defmodule FermixCore.Companion.ProtocolContractTest do
              )
   end
 
+  # A draft's mailbox name and its words are bounded in the export as the
+  # codec bounds them: the name one line, as a subject is; the words plain
+  # text, as a body is, at most the bytes the tool's words can reach.
+  test "a draft's mailbox name and words carry the codec's bounds", %{schema: schema} do
+    draft = schema["$defs"]["emailDraft"]["properties"]
+    name = draft["from"]["properties"]["name"]
+
+    assert name["minLength"] == 1
+    assert name["x-max-bytes"] == ReplyBlocks.max_mailbox_name_bytes()
+    assert name["pattern"] == draft["subject"]["pattern"]
+    assert draft["text"]["x-max-bytes"] == ReplyBlocks.max_draft_text_bytes()
+    assert draft["text"]["pattern"] == draft["body"]["pattern"]
+  end
+
   # An address is where the mail goes, so a character that hides or turns
   # what a card shows (a direction mark, a zero-width space, a tag character:
   # category Cf, which `ReplyBlocks.unseen?/1` refuses) is refused in every
@@ -1315,6 +1329,18 @@ defmodule FermixCore.Companion.ProtocolContractTest do
               }
             ]
         }
+      ],
+      [
+        %{
+          drafts
+          | "drafts" => [
+              %{
+                draft
+                | "from" => %{"plugin" => "gmail", "name" => String.duplicate("é", 32)},
+                  "text" => "Email draft\n\t" <> String.duplicate("a", 32_768 - 13)
+              }
+            ]
+        }
       ]
     ]
   end
@@ -1400,7 +1426,7 @@ defmodule FermixCore.Companion.ProtocolContractTest do
             %{"plugin" => "gmail"},
             %{"name" => "Gmail"},
             %{"plugin" => "gmail", "name" => "Gmail", "address" => "me"}
-          ],
+          ] ++ Enum.map(refused_mailbox_names(), &%{"plugin" => "gmail", "name" => &1}),
           &[%{draft | "from" => &1}]
         ) ++
         Enum.map(bad_addresses, &[%{draft | "to" => [&1]}]) ++
@@ -1425,9 +1451,27 @@ defmodule FermixCore.Companion.ProtocolContractTest do
           ["", String.duplicate("a", 16_385), "Hi\rAnna", "Hi\u0000", "Hi\u0085Anna", "Hi\u007F"],
           &[%{draft | "body" => &1}]
         ) ++
-        Enum.map(["", 7], &[%{draft | "text" => &1}])
+        Enum.map(
+          ["", 7, String.duplicate("a", 32_769), "Email\rdraft", "Email\u0000", "Email\u0085"],
+          &[%{draft | "text" => &1}]
+        ) ++
+        [[%{draft | "text" => "Email\u007F"}]]
 
     Enum.map(drafts, &%{value: &1, schema?: true})
+  end
+
+  # A mailbox name is one line of 1 to 64 bytes.
+  defp refused_mailbox_names do
+    [
+      String.duplicate("a", 65),
+      String.duplicate("é", 32) <> "a",
+      "Gm\nail",
+      "Gmail\r",
+      "Gm\u0000ail",
+      "Gm\u0085ail",
+      "Gmail\u2028",
+      "Gm\u2029ail"
+    ]
   end
 
   # M56 §4.2: the call's one row when it ends, as the Mac hears it and as a

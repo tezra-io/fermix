@@ -967,8 +967,14 @@ defmodule FermixCore.ReplyBlocksTest do
           {Map.delete(draft, "body"), {:body, :missing}},
           {%{draft | "body" => String.duplicate("a", 16_385)}, {:body, :too_long}},
           {%{draft | "text" => ""}, {:text, :invalid}},
+          {%{draft | "text" => String.duplicate("a", 32_769)}, {:text, :invalid}},
+          {%{draft | "text" => "Email\rdraft"}, {:text, :invalid}},
           {Map.put(draft, "note", nil), :null}
         ] ++
+          Enum.map(
+            [String.duplicate("a", 65), "Gm\nail", "Gm\u0000ail", "Gmail\u2028", "Gm\u2029ail"],
+            &{put_in(draft, ["from", "name"], &1), {:from, :invalid}}
+          ) ++
           Enum.flat_map(hidden, fn address ->
             [
               {%{draft | "to" => [address]}, {:to, {:address, 1}}},
@@ -992,6 +998,13 @@ defmodule FermixCore.ReplyBlocksTest do
 
         assert ReplyBlocks.check_draft(prose) == :ok, inspect(mark)
       end
+
+      at_bounds =
+        draft
+        |> put_in(["from", "name"], String.duplicate("é", 32))
+        |> Map.put("text", "Draft\n\t" <> String.duplicate("a", 32_768 - 7))
+
+      assert ReplyBlocks.check_draft(at_bounds) == :ok
 
       refute Enum.any?(hidden, &ReplyBlocks.address?/1)
       assert ReplyBlocks.address?("anna@example.com")

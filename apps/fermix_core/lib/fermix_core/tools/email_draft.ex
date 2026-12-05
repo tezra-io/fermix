@@ -194,8 +194,9 @@ defmodule FermixCore.Tools.EmailDraft do
   @doc """
   The mail plugins of the known set (`gmail`, `agentmail`) that are installed
   and ready by the plugin status ladder (`FermixCore.Plugins.Status.status/1`),
-  in that order, each with its manifest's display name and, for Gmail, the
-  address of the account sign-in stored when it is a bare address
+  in that order, each with its manifest's display name (its id, logged, when
+  a card could not show that name) and, for Gmail, the address of the
+  account sign-in stored when it is a bare address
   (`FermixCore.ReplyBlocks.address?/1`). Reads the plugin manifests, the
   config and the auth store; never the network. A registry that cannot be
   read is logged, and no mailbox is ready.
@@ -216,7 +217,23 @@ defmodule FermixCore.Tools.EmailDraft do
   end
 
   defp mailbox(plugin) do
-    %{plugin: plugin.name, name: plugin.display_name, address: account_address(plugin)}
+    %{plugin: plugin.name, name: mailbox_name(plugin), address: account_address(plugin)}
+  end
+
+  # The manifest's display name, or the plugin's id where a card could not
+  # show it (`FermixCore.ReplyBlocks.mailbox_name?/1`), so a draft the tool
+  # keeps never names a mailbox the wire refuses.
+  defp mailbox_name(plugin) do
+    if ReplyBlocks.mailbox_name?(plugin.display_name) do
+      plugin.display_name
+    else
+      Logger.warning(
+        "email_draft: #{plugin.name}'s display name is not one line of 1 to " <>
+          "#{ReplyBlocks.max_mailbox_name_bytes()} bytes; its drafts name it #{plugin.name}"
+      )
+
+      plugin.name
+    end
   end
 
   defp account_address(%{name: "gmail"} = plugin) do

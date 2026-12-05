@@ -1167,7 +1167,7 @@
     },
     "emailDraft": {
       "type": "object",
-      "description": "One email draft as the engine keeps it. draft_id is the engine's. from is the mailbox the mail would leave from, written by the engine, never the model: plugin the mail plugin's id, an open set (gmail, agentmail, later others), name its display name, and address its address when the engine knows one (Gmail's signed-in address, an AgentMail inbox whose id is an address). to holds 1 to 20 addresses; cc and bcc 1 to 20 each, absent when there are none. subject is one line; body is plain text, line breaks (\\n) and tabs allowed. text is the engine's words for the draft: exactly what a reader that draws no card reads at the end of the row's text, and what Copy on a card copies. Its form is not part of this contract, and a client never parses it.",
+      "description": "One email draft as the engine keeps it. draft_id is the engine's. from is the mailbox the mail would leave from, written by the engine, never the model: plugin the mail plugin's id, an open set (gmail, agentmail, later others), name its display name, one line of 1 to 64 bytes, and address its address when the engine knows one (Gmail's signed-in address, an AgentMail inbox whose id is an address). to holds 1 to 20 addresses; cc and bcc 1 to 20 each, absent when there are none. subject is one line; body is plain text, line breaks (\\n) and tabs allowed. text is the engine's words for the draft, plain text of at most 32,768 bytes, line breaks and tabs allowed: exactly what a reader that draws no card reads at the end of the row's text, and what Copy on a card copies. Its form is not part of this contract, and a client never parses it.",
       "required": ["draft_id", "from", "to", "subject", "body", "text"],
       "properties": {
         "draft_id": { "type": "string", "pattern": "^dr_[0-9a-z]{10}$" },
@@ -1176,7 +1176,7 @@
           "required": ["plugin", "name"],
           "properties": {
             "plugin": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
-            "name": { "type": "string", "minLength": 1 },
+            "name": { "type": "string", "minLength": 1, "x-max-bytes": 64, "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]+$" },
             "address": { "$ref": "#/$defs/emailAddress" }
           }
         },
@@ -1185,7 +1185,7 @@
         "bcc": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/emailAddress" } },
         "subject": { "type": "string", "minLength": 1, "x-max-bytes": 250, "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]+$" },
         "body": { "type": "string", "minLength": 1, "x-max-bytes": 16384, "pattern": "^[^\\x00-\\x08\\x0B-\\x1F\\x7F-\\x9F]+$" },
-        "text": { "type": "string", "minLength": 1 }
+        "text": { "type": "string", "minLength": 1, "x-max-bytes": 32768, "pattern": "^[^\\x00-\\x08\\x0B-\\x1F\\x7F-\\x9F]+$" }
       }
     },
     "emailAddress": {

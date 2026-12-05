@@ -341,6 +341,45 @@ defmodule FermixCore.Tools.EmailDraftTest do
       assert [%{"subject" => "Lunch on Thursday"}] = kept_drafts(ctx)
     end
 
+    # Every field at its maximum: a 64-byte mailbox name, its 254-byte
+    # address or AgentMail inbox in the first line, sixty 254-byte addresses,
+    # a 250-byte subject and a 16 KiB body. The words come to 32,373 bytes,
+    # inside the codec's bound, so the tool never keeps a draft the wire
+    # refuses.
+    test "a draft at every maximum is one the codec and both schemas take", ctx do
+      name = String.duplicate("é", 32)
+      inbox = String.duplicate("i", 254)
+
+      mailboxes = [
+        %{plugin: "gmail", name: name, address: long_address(0)},
+        %{plugin: "agentmail", name: name, address: nil}
+      ]
+
+      fields = %{
+        "to" => Enum.map(1..20, &long_address/1),
+        "cc" => Enum.map(21..40, &long_address/1),
+        "bcc" => Enum.map(41..60, &long_address/1),
+        "subject" => String.duplicate("s", 250),
+        "body" => "Hi,\n\t" <> String.duplicate("b", 16_384 - 5)
+      }
+
+      for mailbox <- [%{"mailbox" => "gmail"}, %{"mailbox" => "agentmail", "inbox_id" => inbox}] do
+        turn = phone_turn(ctx, mailboxes)
+        {:ok, %{success: true}} = EmailDraft.execute(Map.merge(fields, mailbox), turn)
+        [draft] = kept_drafts(ctx)
+
+        assert byte_size(draft["text"]) == 32_373
+        assert byte_size(draft["text"]) <= ReplyBlocks.max_draft_text_bytes()
+        assert codec(draft) == :ok, mailbox["mailbox"]
+
+        for path <- @schemas do
+          schema = path |> File.read!() |> Jason.decode!()
+          block = %{"type" => "email_drafts", "drafts" => [draft]}
+          assert WireSchema.errors(block, WireSchema.ref("replyBlock"), schema) == [], path
+        end
+      end
+    end
+
     test "every draft it keeps is what both exported schemas describe", ctx do
       for {args, :ok} <- cases() do
         {:ok, %{success: true}} = EmailDraft.execute(args, phone_turn(ctx))
@@ -500,6 +539,18 @@ defmodule FermixCore.Tools.EmailDraftTest do
       assert EmailDraft.ready_mailboxes() == [@gmail, @agentmail]
     end
 
+    test "a mailbox whose display name a card cannot show is named by its plugin id", ctx do
+      write_agentmail(ctx.dev_local, "AgentMail\nfor teams")
+      enable(ctx, ["agentmail"])
+      Application.put_env(:fermix_core, :plugin_secrets, %{"agentmail" => "am_key"})
+
+      log = ExUnit.CaptureLog.capture_log(fn -> send(self(), EmailDraft.ready_mailboxes()) end)
+
+      assert_received [%{plugin: "agentmail", name: "agentmail", address: nil}]
+      assert log =~ "agentmail"
+      assert log =~ "display name"
+    end
+
     test "a turn reads them when no test stands in for them", ctx do
       enable(ctx, ["gmail"])
       store_gmail_grant("active", %{email: "me@example.com"})
@@ -509,6 +560,14 @@ defmodule FermixCore.Tools.EmailDraftTest do
       {:ok, %{success: true}} = EmailDraft.execute(args(), turn)
       assert [%{"from" => %{"address" => "me@example.com"}}] = kept_drafts(ctx)
     end
+  end
+
+  # A bare address of 254 bytes, the most an address holds, the `n`th of its
+  # kind.
+  defp long_address(n) do
+    domain = "@example.com"
+    local = "g#{n}"
+    local <> String.duplicate("a", 254 - byte_size(local) - byte_size(domain)) <> domain
   end
 
   defp enable(ctx, names) do
@@ -535,14 +594,14 @@ defmodule FermixCore.Tools.EmailDraftTest do
 
   # A stand-in for the AgentMail plugin the plugins repository ships: its
   # name, display name and key-based sign-in are what the ladder reads.
-  defp write_agentmail(dev_local) do
+  defp write_agentmail(dev_local, display_name \\ "AgentMail") do
     dir = Path.join(dev_local, "agentmail")
     File.mkdir_p!(dir)
 
     manifest = %{
       "schema_version" => 2,
       "name" => "agentmail",
-      "display_name" => "AgentMail",
+      "display_name" => display_name,
       "description" => "Create agent-owned email inboxes; send, read, and reply to mail.",
       "category" => "productivity",
       "version" => "1.0.0",
