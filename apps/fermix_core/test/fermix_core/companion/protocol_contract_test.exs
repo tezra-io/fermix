@@ -716,17 +716,20 @@ defmodule FermixCore.Companion.ProtocolContractTest do
           reduce: %{},
           do: (acc -> Map.update(acc, id, [outcome], &[outcome | &1]))
 
-    rows =
-      for %{"type" => "row", "echoes_approval" => id, "text" => text} <- goldens, do: {id, text}
+    # Every live event that names a card, a `row` and a `text_done` alike, and
+    # every paged message.
+    live =
+      for %{"type" => type, "echoes_approval" => id} = event <- goldens,
+          do: {type, id, Map.fetch!(event, "text")}
 
     paged =
       for %{"type" => "history_page", "messages" => messages} <- goldens,
           %{"echoes_approval" => id, "content" => text} <- messages,
           do: {id, text}
 
-    assert rows != [], "no golden row echoes a card"
+    assert "row" in Enum.map(live, &elem(&1, 0)), "no golden row echoes a card"
     assert paged != [], "no golden history message echoes a card"
-    echoes = rows ++ paged
+    echoes = Enum.map(live, fn {_type, id, text} -> {id, text} end) ++ paged
     assert Enum.flat_map(echoes, fn {id, text} -> echo_problems(id, text, cards, ends) end) == []
 
     approvals = section(protocol, "## Approvals")

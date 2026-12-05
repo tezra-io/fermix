@@ -1708,6 +1708,17 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
 
     echoes = Enum.map(live, fn {_t, id, text} -> {id, text} end) ++ paged
     assert Enum.flat_map(echoes, fn {id, text} -> echo_problems(id, text, cards, ends) end) == []
+
+    # The goldens show both kinds of echo: a plain question waiting in its
+    # call, denied, and a question that offers Always allow, answered so.
+    offers =
+      for %{"t" => "approval", "approval_id" => id} = card <- headers,
+          into: %{},
+          do: {id, Map.has_key?(card, "always_command")}
+
+    shown = for {id, text} <- echoes, do: {Map.fetch!(offers, id), text}
+    assert {false, "Denied."} in shown
+    assert {true, "Approved. Fermix will not ask this again."} in shown
   end
 
   # What is wrong with a golden reply that echoes card `id` in `text`: no
