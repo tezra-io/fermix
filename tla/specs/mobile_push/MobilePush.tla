@@ -64,7 +64,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex @ 13abf27561c3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay_leg.ex#deliver,send_all @ 3d54acd4a290
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send,deliver,classify,classify_answer,settle,next_step,@max_attempts,@budget_ms,@retried_words @ dc7ab6d9d630
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,launch_push,default_push_launcher,notify_timeline_row,push_notify,maybe_schedule_proactive_push,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,schedule_request_push,broadcast,emit,emit_after_commit @ ac012ba033cf
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,launch_push,default_push_launcher,notify_timeline_row,push_notify,maybe_schedule_proactive_push,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,schedule_request_push,broadcast,emit,emit_after_commit @ b06b8c8d7194
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/event_router.ex#after_settle,end_phone_turn,schedule_settled_push @ d42cb71bf67e
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ d5049d7572d2
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/session.ex#dispatch_event,terminate,idle_timeout_ms,@idle_grace_ms @ a405afbe3b6d
@@ -103,7 +103,7 @@ CONSTANTS
     RetriesTransient,     \* D21: a transient dispatcher error is retried.
                           \* FALSE is today's code for an iPhone: one APNs
                           \* attempt, its failure logged (notify_timeline_row,
-                          \* channels/mobile.ex:639-646). A phone sent through
+                          \* channels/mobile.ex:645-652). A phone sent through
                           \* the relay retries inside its one send (AfterFailure)
     AttemptCap,           \* D21: at most three attempts per device
     BootCheck,            \* D21: the boot step that reads push_attempted_seq.
@@ -209,15 +209,15 @@ AckTarget(d) ==
 (* The writer and the push task (Channels.Mobile, Mobile.Push) *)
 
 \* deliver_persisted_text / deliver_persisted_media for a row nobody asked
-\* for (channels/mobile.ex:526-565), and for a request's reply its
+\* for (channels/mobile.ex:529-571), and for a request's reply its
 \* settlement: build_turn_result when it became a turn (:190-196,
-\* :864-874), Mobile.EventRouter.after_settle -> schedule_settled_push when
+\* :907-917), Mobile.EventRouter.after_settle -> schedule_settled_push when
 \* it did not (event_router.ex:191-217), after the turn_done that ends the
 \* request's turn on the phones (end_phone_turn, :197-202; not a row). The
 \* row's Repo write, then emit_after_commit -> DeviceRegistry.broadcast
-\* (:565-570, :748-763), then schedule_push -> Task.Supervisor.start_child
-\* (:345-350, :585-600). A row nobody asked for reaches the sockets as a
-\* `row`, a reply as its turn's `text_done` (delivered_text, :502-507): either
+\* (:608-613, :791-806), then schedule_push -> Task.Supervisor.start_child
+\* (:380-385, :628-643). A row nobody asked for reaches the sockets as a
+\* `row`, a reply as its turn's `text_done` (delivered_text, :541-546): either
 \* way the phone takes the row.
 \* Three calls folded into one step: a crash between them leaves what a crash
 \* right after them leaves, a durable row with no task, because the registry
@@ -377,10 +377,10 @@ Boot ==
 (* A socket, seen from the daemon *)
 
 \* Either carrier's idle timeout closes a socket nothing was read from for
-\* 150 s (Session.idle_timeout_ms, session.ex:301): the WebSocket's through
+\* 150 s (Session.idle_timeout_ms, session.ex:325): the WebSocket's through
 \* Bandit's timeout (router.ex:53-60), the iroh bridge connection's through
 \* its own timer (bridge_connection.ex:108, :233-241). Session.terminate
-\* (session.ex:583-593), which both carriers call, and the registry's :DOWN
+\* (session.ex:627-638), which both carriers call, and the registry's :DOWN
 \* (device_registry.ex:289) drop the entry. Only a frozen app leaves its
 \* socket to this timeout.
 IdleTimeout(d) ==
@@ -391,7 +391,7 @@ IdleTimeout(d) ==
     /\ UNCHANGED <<durable, daemon, pushTask, platform, app, have, unannounced,
                    noted, observers, budgets>>
 
-\* dispatch_event "ack" (session.ex:1674-1676) and, in the design, the
+\* dispatch_event "ack" (session.ex:1756-1758) and, in the design, the
 \* registry entry's acked_seq (M51 section 11.4). The app's send and the
 \* daemon's handling are one step: an ack lost on the way is an ack sent
 \* late, and the app may ack at any moment here.

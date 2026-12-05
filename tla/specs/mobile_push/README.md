@@ -48,7 +48,7 @@ shows up as a broken `ChatAccounted` instead.
 
 | Switch | When `TRUE` |
 |---|---|
-| `SocketsCanFreeze` | The OS suspends an app with no clean close. The daemon keeps its socket registered until the 150 s idle timeout (`Session.idle_timeout_ms`, `session.ex:301`), which the WebSocket (`router.ex:53-60`) and the iroh bridge connection (`bridge_connection.ex:233-241`) both apply. |
+| `SocketsCanFreeze` | The OS suspends an app with no clean close. The daemon keeps its socket registered until the 150 s idle timeout (`Session.idle_timeout_ms`, `session.ex:325`), which the WebSocket (`router.ex:53-60`) and the iroh bridge connection (`bridge_connection.ex:233-241`) both apply. |
 | `DispatchCanFail` | A dispatcher call returns a transient error. |
 | `AnswerCanBeLost` | The platform accepted a push and the daemon saw a timeout instead. |
 | `DaemonCanCrash` | The daemon dies with push tasks in flight, and boots again. |
@@ -63,7 +63,7 @@ one check):
 | `AcksAfterAnnounce` | The app acks a row once it has announced it: shown it on screen, or posted its notification. | The design's first draft: the app acks as soon as the row is persisted (PUSH-2). |
 | `LocalNotify` | The app posts the notification itself for a row that arrives while its chat is off screen. | The row is only listed. |
 | `NotifiedSet` | D22: the app announces an id once, whichever path brought it. | Every arrival alerts. |
-| `RetriesTransient` | D21: a transient dispatcher error is retried. | **Today's code for an iPhone:** one APNs attempt, its failure logged (`notify_timeline_row`, `channels/mobile.ex:602-609`). A phone's send through the relay retries; see "What today's code does". |
+| `RetriesTransient` | D21: a transient dispatcher error is retried. | **Today's code for an iPhone:** one APNs attempt, its failure logged (`notify_timeline_row`, `channels/mobile.ex:645-652`). A phone's send through the relay retries; see "What today's code does". |
 | `AttemptCap` | D21: at most three attempts per device. | The retry has no bound. |
 | `BootCheck` | D21: a boot step reads `push_attempted_seq` and decides once for the newest unread row above it. | **Today's code:** nothing runs at boot. |
 
@@ -179,9 +179,9 @@ Today's app-side rules are the iOS app's and are not pinned here.
 
 Re-read on 2026-10-17 against M60 (cues and watchers, not yet committed on
 `release/0.17.0`), which staled the `mobile.ex` pin: `delivered_effects`
-(`channels/mobile.ex:517-522`) skips the link-preview fetch when a send
+(`channels/mobile.ex:564-571`) skips the link-preview fetch when a send
 passes `link_previews: false` (a cue run's message, M60 §9.5,
-`schedule_previews`, `:503-506`). The push launch beside it is unchanged, and
+`schedule_previews`, `:573-576`). The push launch beside it is unchanged, and
 no push rule reads a preview, so nothing the spec models changed. Re-read
 again on 2026-10-23 for the commit of M60 (on dev `b0246d74`): that is the
 only change to the pinned functions, and the comments' `mobile.ex` numbers
@@ -448,3 +448,15 @@ server; a call is no state this spec reads, and the acked cursor, the read
 frontier, the push decision, its retries and the boot step are as before. No
 modelled step changed; the cited `session.ex` lines point at the committed
 code.
+
+## Re-read for an email draft a phone draws as a card (2026-12-04)
+
+`1617cce4` staled the `channels/mobile.ex` pin, in `delivered_effects`: it
+now hands the row's blocks to `schedule_previews`, which previews the links
+`ReplyBlocks.links/2` reads from the row's text and blocks, the links the
+blocks do not draw and, of a reply with email drafts, its sentence's alone.
+The push launch beside it is unchanged, and no push rule reads a preview, so
+no modelled step changed. The cited `channels/mobile.ex` and `session.ex`
+lines had drifted before this change (`session.ex:301` was a type, not
+`idle_timeout_ms`, and `:864-874` a media send, not
+`schedule_request_push`); they now point at the committed code.

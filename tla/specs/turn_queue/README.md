@@ -164,8 +164,8 @@ watch was added to the model).
 
 - The LLM and tools (one "loop" step), streaming drafts, and typing.
 - The access gate's parked confirmation. `run_message_loop` hands AgentLoop
-  the owner-inbox closure and the Live call id (`turn_runner.ex:674`,
-  `:677`). A parked call is a held tool result inside the one loop step, and
+  the owner-inbox closure and the Live call id (`turn_runner.ex:675`,
+  `:678`). A parked call is a held tool result inside the one loop step, and
   the owner's confirm later runs it on a task outside the Queue, not as a
   new turn.
 - The `terminal_error_owner?` branch, which only changes who sends the error
@@ -189,7 +189,7 @@ watch was added to the model).
 - What a turn does with its attachments before its loop (M67).
   `run_message_loop` composes their manifest into the user text that
   `persist_user_message` stores and, on the owner's chat turn, first saves
-  them to the workspace (`with_attachments`, `turn_runner.ex:488`). These are
+  them to the workspace (`with_attachments`, `turn_runner.ex:489`). These are
   file writes inside the turn's own steps, before its user message is
   persisted, and move no Queue state: a stop or crash during them is one at
   the turn's start, with nothing of the turn in history yet.
@@ -229,9 +229,9 @@ watch was added to the model).
 - A phone call's backend turn (M94). It has a conversation, and so a Queue
   lane, of its own (`{"phone_call", call_id, :root}`), which no other message
   keys into, and the Queue runs it as any turn. `run/5` hands it to
-  `PhoneCallTurn.run/2` before `run_message_loop` (`turn_runner.ex:107-119`),
+  `PhoneCallTurn.run/2` before `run_message_loop` (`turn_runner.ex:108-120`),
   so it persists no user message, and `commit/4` writes nothing for it
-  (`:200-207`; the owner's commit is `commit_turn/4`). That conversation's
+  (`:201-208`; the owner's commit is `commit_turn/4`). That conversation's
   history stays empty, a stop's or crash's marker finds no user message to
   close (`conversation_store.ex:502`), and its Queue steps are the ones the
   spec models.
@@ -277,7 +277,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
 - **Check:** 10 (6 states).
 - **Counterexample:** the reply is delivered (`deliver_final`, `queue.ex:547`).
   `/stop` then arrives before `runner.commit` persists it (`:551` →
-  `turn_runner.ex:200`, `commit_turn/4` `:232`).
+  `turn_runner.ex:201`, `commit_turn/4` `:233`).
 - **Code:**
   - `stop_active_turn` kills the task and writes the stopped marker
     (`queue.ex:1101-1106`, `:1151-1164`).
@@ -302,7 +302,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
 - **Counterexample:** the reply is delivered, then `/stop` arrives before the
   task claims its result.
 - **Code:** `commit/4` runs auto-compaction synchronously (`queue.ex:551` →
-  `turn_runner.ex:200`, `commit_turn/4` `:246`). The claim happens only after that returns
+  `turn_runner.ex:201`, `commit_turn/4` `:247`). The claim happens only after that returns
   (`finish_turn`, `queue.ex:519`), so the window also covers post-delivery
   auto-compaction: seconds to tens of seconds when it runs. The kill aborts
   that compaction (safely: `replace_history` is one call into the store, and
@@ -803,6 +803,32 @@ moved with the code, to `serve/2` at `:502`.
   proposals after a heal's, and its comment says so. No child is added,
   dropped or moved, and `QueueSupervisor` is still the first child in every
   boot.
+
+No claim, start, stop, result or answer the spec models changed. The
+`turn_runner.ex` citations moved with the code.
+
+## Re-read for an email draft a phone draws as a card (2026-12-04)
+
+`c74421c2`, `d12e1a83` and `9bf133b4` staled the `turn_runner.ex` pin, in
+`run_message_loop`.
+- `run_message_loop/5` puts two more keys in the turn's context:
+  `draws_email_drafts`, read from the metadata the mobile channel stamped
+  on the message from the phone's hello, and `mailboxes`, the mail plugins
+  ready as such a turn begins (`EmailDraft.ready_mailboxes/0`), read once
+  and on no other turn. Both are read before the loop and write nothing.
+- Its outcome then passes through `with_drafts/3`. On a turn stamped
+  `draws_email_drafts`, one call to the `ReplyBlocks` holder seals the
+  drafts the turn's `email_draft` calls kept (`ReplyBlocks.seal_drafts/2`),
+  and the reply's text becomes its sentence followed by the drafts' words;
+  a holder that cannot answer is logged, and the reply stands as its
+  sentence. The call runs in the turn's task after the loop and before
+  `run/5` returns, inside the one "loop" step: a stop or crash during it is
+  one during the loop, with no outcome returned. The Queue delivers, and
+  `commit/4` stores, the text `run/5` returns, as before.
+- At the turn's start, `drop_earlier_records/2` (not pinned) drops the
+  conversation's reply records with one `ReplyBlocks.drop/2` call where it
+  made one `take/2` call, so drafts an earlier turn never sealed go with
+  them. It is still one caught call before the user message is persisted.
 
 No claim, start, stop, result or answer the spec models changed. The
 `turn_runner.ex` citations moved with the code.

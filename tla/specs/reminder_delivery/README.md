@@ -404,7 +404,7 @@ Re-read on 2026-10-17 against M60 (cues and watchers, not yet committed on
   code, and a crash inside the cue subtree (its own supervisor is
   `one_for_one` over its intake and filtering groups and its sweeper)
   restarts nothing the spec models.
-- `mobile.ex`: `delivered_effects` (`:496-501`) skips the link-preview fetch
+- `mobile.ex`: `delivered_effects` (`:564-571`) skips the link-preview fetch
   when a send passes `link_previews: false` (a cue run's message, M60 §9.5).
   A reminder send passes no such option, the proactive dedupe the spec cites
   is unchanged, and no reminder platform is either channel.
@@ -660,6 +660,16 @@ approval card (`d24d003f`, `11302420`), which staled the `mobile.ex` and
 
 No delivery path the spec models changed, and the cited `output.ex` lines
 were updated.
+
+Re-read on 2026-12-04 for an email draft a phone draws as a card
+(`d12e1a83`, `1617cce4`), which staled the `mobile.ex` pin, pinned whole.
+`delivered_effects` previews the links of a row's text that its blocks do
+not draw, and of a reply with email drafts its sentence's alone
+(`ReplyBlocks.links/2`), and a comment says that a reply's take leaves the
+drafts no turn has sealed. A reminder's send carries no blocks, the
+proactive dedupe the spec cites is as it was, and no reminder platform is
+either channel. No delivery path the spec models changed, and the
+`delivered_effects` citation above points at the committed code.
 
 ## Code and doc drift
 
