@@ -1615,8 +1615,18 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     [approvals | _rest] = String.split(approvals, "\n## ", parts: 2)
     approvals = String.replace(approvals, ~r/\s+/, " ")
 
-    assert approvals =~ "carry `echoes_approval`, that card's `approval_id`"
+    assert approvals =~ "carry `echoes_approval`: the card's `approval_id`"
+    assert approvals =~ "never its token"
+    assert approvals =~ "the `approval_id` its `approval_resolved` carried"
+    assert approvals =~ "receives that end before the row or `text_done` that echoes the card"
+    assert approvals =~ "never draws the row and then takes it away"
+    assert approvals =~ "A reply whose card's end the daemon could not announce names no card"
     assert approvals =~ "A client that shows that card ended may hide the row"
+
+    assert approvals =~
+             "leaves it out of everything it derives from rows: the chat list's last line, " <>
+               "the unread count and a notification's words"
+
     assert approvals =~ "no client refuses one"
     assert approvals =~ "says more than the card's end"
     assert approvals =~ "`echoes_approval` needs no version and no capability"

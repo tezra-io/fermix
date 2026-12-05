@@ -1217,19 +1217,29 @@ first word is `name` and the rest is `args`. `/confirm TOKEN` is
   still goes out live but is not sent again, so a reconnect drops it.
 - An answer, typed or tapped, whose reply only repeats how its card ended is
   written and sent as every reply is, and names the card: its `row`, its
-  `text_done` and its `history_page` message carry `echoes_approval`, that
-  card's `approval_id`. These replies say nothing beyond the card's end:
-  `Denied.` and `Approved.` for a question waiting in its call, `Approved.
-  Fermix will not ask this again.` for Always allow, `Not sent: the command
-  was not approved.` for a command held for the owner, and the line a denied
-  sandbox or SOUL.md change gets. A reply that says more than the card's end
-  (what a confirmed command did, what a change made, why an answer failed or
-  found nothing waiting) carries none, and no other row does. A client that
-  shows that card ended may hide the row, which is still the row at its
-  `server_seq` and moves the client's cursor as every row does. A client
-  that does not (it dropped the card at `server_hello`, or never had it)
-  draws the row, and no client refuses one. `echoes_approval` needs no
-  version: a client that does not read it draws the row, as before.
+  `text_done` and its `history_page` message carry `echoes_approval`: the
+  card's `approval_id`, as its `approval` event carried it, never its token,
+  and the `approval_id` its `approval_resolved` carried. These replies say
+  nothing beyond the card's end: `Denied.` and `Approved.` for a question
+  waiting in its call, `Approved. Fermix will not ask this again.` for Always
+  allow, `Not sent: the command was not approved.` for a command held for the
+  owner, and the line a denied sandbox or SOUL.md change gets. A reply that
+  says more than the card's end (what a confirmed command did, what a change
+  made, why an answer failed or found nothing waiting) carries none, and no
+  other row does.
+- The answer ends the card before it replies. Every connection the daemon
+  sends the card's `approval_resolved` to receives that end before the row or
+  `text_done` that echoes the card, so a client that is sent the end never
+  draws the row and then takes it away. A reply whose card's end the daemon
+  could not announce names no card.
+- A client that shows that card ended may hide the row, which is still the row
+  at its `server_seq` and moves the client's cursor as every row does. A
+  client that hides it also leaves it out of everything it derives from rows:
+  the chat list's last line, the unread count and a notification's words. A
+  client that does not show the card ended (it dropped the card at
+  `server_hello`, or never had it) draws the row, and no client refuses one.
+  `echoes_approval` needs no version: a client that does not read it draws the
+  row, as before.
 
 ## Proposals
 

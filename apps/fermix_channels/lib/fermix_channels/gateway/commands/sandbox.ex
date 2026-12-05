@@ -312,11 +312,13 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
     |> maybe_put(:ingress_context, Map.get(origin, :ingress_context))
   end
 
+  # An answer tells the apps its card's end first, then replies; the reply is
+  # given the token and whether they were told (`echo/2`).
   defp confirm(token, message, reply_fn, context) do
     case take_pending(token, message) do
       {:ok, record} ->
-        :ok = notify_approval(context, :sandbox, token, :approved)
-        apply_confirmed(record, token, reply_fn, context)
+        told = notify_approval(context, :sandbox, token, :approved)
+        apply_confirmed(record, {token, told}, reply_fn, context)
 
       {:error, reason} ->
         reply(reply_fn, "Confirmation failed: #{inspect(reason)}")
@@ -326,8 +328,8 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   defp deny(token, message, reply_fn, context) do
     case take_pending(token, message) do
       {:ok, record} ->
-        :ok = notify_approval(context, :sandbox, token, :denied)
-        reply_part(reply_fn, deny_record(record, token))
+        told = notify_approval(context, :sandbox, token, :denied)
+        reply_part(reply_fn, deny_record(record, {token, told}))
 
       {:error, reason} ->
         reply(reply_fn, "Denial failed: #{inspect(reason)}")
@@ -342,29 +344,29 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   # the Mac app's and the phone's card (`Companion.Output.approval/1`'s
   # `deny_command`) and the owner's own inbox. A reply that only repeats the
   # card's end names the card (`echo/2`); one that says more is text.
-  defp deny_record(%{mutation: {:access_sensitive, intent_id}}, token) do
+  defp deny_record(%{mutation: {:access_sensitive, intent_id}}, answered) do
     case AccessGate.deny(intent_id) do
-      {:ok, :in_call} -> echo(token, "Denied.")
-      {:ok, :parked} -> echo(token, "Not sent: the command was not approved.")
+      {:ok, :in_call} -> echo(answered, "Denied.")
+      {:ok, :parked} -> echo(answered, "Not sent: the command was not approved.")
       {:error, :not_found} -> {:text, @access_deny_not_found}
     end
   end
 
-  defp deny_record(%{mutation: {:acknowledge_vendor_config, _run_id}}, _token) do
+  defp deny_record(%{mutation: {:acknowledge_vendor_config, _run_id}}, _answered) do
     {:text,
      "Not acknowledged — coding runs there stay paused until you confirm the change " <>
        "when the next one asks, or revert or commit it."}
   end
 
-  defp deny_record(_grant, token),
-    do: echo(token, "Sandbox change denied — the pending grant was discarded.")
+  defp deny_record(_grant, answered),
+    do: echo(answered, "Sandbox change denied — the pending grant was discarded.")
 
   # A coding run's vendor-config change, acknowledged by the owner (GAP3-1): the
   # ledger row is marked resolved, so the next harness launch there proceeds, and
   # the request that was waiting on it resumes like an agent-initiated grant.
   defp apply_confirmed(
          %{mutation: {:acknowledge_vendor_config, run_id}} = record,
-         token,
+         {token, _told},
          reply_fn,
          context
        ) do
@@ -381,16 +383,16 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
   # (`AccessGate.confirm/2`) and this chat gets its outcome once; a request that
   # no longer waits is answered there. Nothing is re-ingested: the daemon runs
   # the call, not a new model turn.
-  defp apply_confirmed(%{mutation: {:access_sensitive, intent_id}}, token, reply_fn, context) do
+  defp apply_confirmed(%{mutation: {:access_sensitive, intent_id}}, answered, reply_fn, context) do
     case AccessGate.confirm_in_call(intent_id) do
-      :ok -> reply_part(reply_fn, echo(token, "Approved."))
+      :ok -> reply_part(reply_fn, echo(answered, "Approved."))
       {:error, :not_in_call} -> spawn_access_confirm(intent_id, reply_fn, context)
     end
   end
 
   # A confirmed grant persists exactly like an owner-typed `/confirm`; the only
   # addition is the auto-resume branch for an agent-initiated record.
-  defp apply_confirmed(record, token, reply_fn, context) do
+  defp apply_confirmed(record, {token, _told}, reply_fn, context) do
     current = Config.current()
 
     with {:ok, config} <- ConfigMutation.apply(current, record.mutation, dry_run: true),
@@ -401,6 +403,10 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
     end
   end
 
+  # The apps are told the card's end (`Companion.Requests`' resolution, which
+  # announces `approval_resolved` before it returns): `:ok` once they were, or
+  # when no app is behind this chat; `:untold` when the telling failed, which
+  # is logged, and then no reply names the card (`echo/2`).
   defp notify_approval(context, kind, token, outcome) do
     case Map.get(context, :approval_resolution_fn) do
       nil ->
@@ -429,7 +435,7 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
       "#{kind} approval resolution callback failed after #{outcome}: #{inspect(error)}"
     )
 
-    :ok
+    :untold
   end
 
   # Three shapes: an owner-typed `/grant` record has no `:resume` key (unchanged
@@ -553,8 +559,8 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
          {:ok, ^record} <- validate_pending(record, message),
          :ok <- AccessGate.always_in_call(intent_id) do
       :ok = take_answered(token)
-      :ok = notify_approval(context, :sandbox, token, :approved)
-      reply_part(reply_fn, echo(token, @always_approved))
+      told = notify_approval(context, :sandbox, token, :approved)
+      reply_part(reply_fn, echo({token, told}, @always_approved))
     else
       {:error, reason} ->
         Logger.info("sandbox: /always answered nothing: #{inspect(reason)}")
@@ -880,8 +886,12 @@ defmodule FermixChannels.Gateway.Commands.Sandbox do
 
   # An answer that only repeats how the card of `token` ended, named by the
   # id its card and its `approval_resolved` carry, so an app that shows the
-  # card ended may hide it (`FermixCore.Reply.approval_echo/0`).
-  defp echo(token, text), do: {:approval_echo, Output.approval_id(:sandbox, token), text}
+  # card ended may hide it (`FermixCore.Reply.approval_echo/0`). The apps were
+  # told that end first (`notify_approval/4`); an end they could not be told
+  # (the telling failed or timed out, so the end reaches them late or never)
+  # leaves the line naming no card.
+  defp echo({token, :ok}, text), do: {:approval_echo, Output.approval_id(:sandbox, token), text}
+  defp echo({_token, :untold}, text), do: {:text, text}
 
   defp reply_approval(reply_fn, spec) do
     reply_fn.({:approval_prompt, spec})

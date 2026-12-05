@@ -687,6 +687,12 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
     approval_id = schema["$defs"]["approval"]["properties"]["approval_id"]
 
+    # The id is a card's, bounded as the card and its end bound it, on both
+    # wires alike.
+    for wire <- [schema, mobile], card <- ~w(approval approval_resolved) do
+      assert wire["$defs"][card]["properties"]["approval_id"] == approval_id
+    end
+
     for wire <- [schema, mobile], def <- ~w(row text_done historyMessage) do
       assert wire["$defs"][def]["properties"]["echoes_approval"] == approval_id,
              "#{def} publishes echoes_approval unlike a card's approval_id"
@@ -708,8 +714,18 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     for id <- rows ++ paged, do: assert(id in cards, "#{id} echoes no golden card")
 
     approvals = section(protocol, "## Approvals")
-    assert approvals =~ "carry `echoes_approval`, that card's `approval_id`"
+    assert approvals =~ "carry `echoes_approval`: the card's `approval_id`"
+    assert approvals =~ "never its token"
+    assert approvals =~ "the `approval_id` its `approval_resolved` carried"
+    assert approvals =~ "receives that end before the row or `text_done` that echoes the card"
+    assert approvals =~ "never draws the row and then takes it away"
+    assert approvals =~ "A reply whose card's end the daemon could not announce names no card"
     assert approvals =~ "A client that shows that card ended may hide the row"
+
+    assert approvals =~
+             "leaves it out of everything it derives from rows: the chat list's last line, " <>
+               "the unread count and a notification's words"
+
     assert approvals =~ "no client refuses one"
     assert approvals =~ "says more than the card's end"
     assert approvals =~ "`echoes_approval` needs no version"

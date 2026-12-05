@@ -94,7 +94,14 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
       |> maybe_put_defer(Keyword.get(opts, :defer_command_fn))
 
     message = message(content, opts)
-    reply_fn = fn {:text, text} -> send(test_pid, {:skills_reply, text}) end
+    # A skill proposal's answer says more than its card's end (what is drafted,
+    # how to undo it), so it never names the card; a reply that did is told
+    # apart, for the tests to refuse.
+    reply_fn = fn
+      {:text, text} -> send(test_pid, {:skills_reply, text})
+      {:approval_echo, approval_id, _text} -> send(test_pid, {:skills_echo, approval_id})
+    end
+
     Commands.dispatch(Commands.parse(message), reply_fn, context)
   end
 
@@ -726,6 +733,7 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
 
       assert_receive {:skills_reply, _noted}
       assert_card_ended(denied.token, "denied")
+      refute_received {:skills_echo, _approval_id}
     end
 
     test "an answer the engine refuses ends the card too, as what became of the proposal", ctx do

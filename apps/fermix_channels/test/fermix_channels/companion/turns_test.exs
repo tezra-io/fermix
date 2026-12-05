@@ -129,7 +129,10 @@ defmodule FermixChannels.Companion.TurnsTest do
         conversation_key: {message.channel, message.chat_id, :root},
         work_registry: :companion_turns_test_work,
         background_run: FermixChannels.Companion.TurnsTest.HeldBackgroundRun,
-        defer_command_fn: Keyword.get(opts, :defer_command_fn)
+        defer_command_fn: Keyword.get(opts, :defer_command_fn),
+        # As the gateway's command context carries it: an answer ends its card
+        # on the apps through the request path's approval store.
+        approval_resolution_fn: Keyword.get(opts, :approval_resolution_fn)
       }
 
       Commands.dispatch(Commands.parse(message), reply_fn, context)
@@ -1408,6 +1411,30 @@ defmodule FermixChannels.Companion.TurnsTest do
       for message <- history_messages(ctx, seq),
           do: refute(Map.has_key?(message, "echoes_approval"))
     end
+
+    # The answer ends the card before it writes its reply: every connection the
+    # card's end goes to is sent it before the reply that echoes the card, and
+    # the reply names the card by the `approval_id` its `approval` carried on
+    # the wire, the one its `approval_resolved` carries.
+    test "a phone's tap ends a card both transports show before its echo, on both", ctx do
+      {token, approval_id} = card_on_both!(ctx, "mobile")
+      command = decoded("command", command_payload(unique(), "deny", token))
+
+      assert :ok = EventRouter.route(command, mobile_context(ctx), command_opts(ctx))
+
+      assert %{mac: [:ended, %{"t" => "row"}], phone: [:ended, %{"t" => "text_done"}]} =
+               ended_then_echoed(approval_id)
+    end
+
+    test "a Mac's typed /deny ends a card both transports show before its echo, on both", ctx do
+      {token, approval_id} = card_on_both!(ctx, "companion")
+      typed = %{type: "msg", payload: msg_payload(unique(), "/deny #{token}")}
+
+      assert :ok = Requests.request(typed, companion_transport(), command_opts(ctx))
+
+      assert %{mac: [:ended, %{"t" => "row"}], phone: [:ended, %{"t" => "row"}]} =
+               ended_then_echoed(approval_id)
+    end
   end
 
   # M56 §4.3: during a Live call in the chat, a message typed in the chat and
@@ -1972,6 +1999,56 @@ defmodule FermixChannels.Companion.TurnsTest do
 
   # A sandbox grant a turn on `channel` asked for, waiting there for the
   # owner: its token, which only a /deny or /confirm from that transport takes.
+  # A grant waiting for `channel`'s owner whose card goes to both transports,
+  # as an access confirmation asked in the app does, with the card's id as
+  # both wires carried it.
+  defp card_on_both!(ctx, channel) do
+    token = pending_grant!(channel)
+    card = Output.approval(%{kind: :sandbox, text: "Allow /tmp/echo?", token: token})
+    assert :ok = Approvals.announce(ctx.approvals, "main", card, :all)
+    assert_receive {:companion_event, %{"t" => "approval", "token" => ^token} = shown}
+    approval_id = shown["approval_id"]
+    assert_receive {:mobile_event, "main", %{"t" => "approval", "approval_id" => ^approval_id}}
+    {token, approval_id}
+  end
+
+  # What each transport was sent of the card's end and of the reply that
+  # echoes it, in the order it was sent them, until both were sent the echo:
+  # at most eight such events.
+  defp ended_then_echoed(approval_id),
+    do: ended_then_echoed(approval_id, %{mac: [], phone: []}, 8)
+
+  defp ended_then_echoed(_approval_id, seen, 0),
+    do: flunk("both transports were not sent the echo: #{inspect(seen)}")
+
+  defp ended_then_echoed(approval_id, seen, left) do
+    if Enum.all?(Map.values(seen), fn events -> Enum.any?(events, &is_map/1) end) do
+      seen
+    else
+      {transport, event} = next_end_or_echo(approval_id)
+      ended_then_echoed(approval_id, Map.update!(seen, transport, &(&1 ++ [event])), left - 1)
+    end
+  end
+
+  # The first of the card's end and its echo still waiting, on either wire.
+  defp next_end_or_echo(id) do
+    receive do
+      {:companion_event, %{"t" => "approval_resolved", "approval_id" => ^id}} ->
+        {:mac, :ended}
+
+      {:companion_event, %{"echoes_approval" => ^id} = event} ->
+        {:mac, event}
+
+      {:mobile_event, "main", %{"t" => "approval_resolved", "approval_id" => ^id}} ->
+        {:phone, :ended}
+
+      {:mobile_event, "main", %{"echoes_approval" => ^id} = event} ->
+        {:phone, event}
+    after
+      2_000 -> flunk("neither the end of #{id} nor its echo arrived")
+    end
+  end
+
   defp pending_grant!(channel) do
     request = %{path: "/tmp/echo-#{unique()}", reason: "a test", diff: "", provenance: %{}}
     origin = %{channel: channel, chat_id: "main", thread_ts: nil, user_id: nil, resume: nil}

@@ -1,6 +1,8 @@
 defmodule FermixChannels.Gateway.Commands.SandboxTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Authorizer
   alias FermixChannels.Gateway.Commands
@@ -99,6 +101,46 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
     assert :ok = dispatch(message("/confirm #{confirmed}", user_id: "owner-1"))
     assert_receive {:sandbox_reply, "Sandbox updated.\n" <> _diff}
     refute_received {:sandbox_echo, _approval_id}
+  end
+
+  # The card's end is told to the apps before the line that echoes it, so a
+  # client is sent the end first; an end the apps could not be told (logged)
+  # leaves the line naming no card, since it would come with no end before it.
+  test "a deny tells the card's end before its echo, and names no card when it cannot", %{
+    root: root
+  } do
+    told = propose_grant(root, message("/grant path #{root}", user_id: "owner-1"))
+    flush_replies()
+
+    tell = fn resolution ->
+      send(self(), {:approval_resolution, resolution})
+      :ok
+    end
+
+    assert :ok =
+             dispatch_with_context(message("/deny #{told}", user_id: "owner-1"),
+               approval_resolution_fn: tell
+             )
+
+    assert_ended_before_echo(told, Output.approval_id(:sandbox, told))
+    assert_receive {:sandbox_reply, "Sandbox change denied — the pending grant was discarded."}
+
+    untold_root = root <> "-untold"
+    File.mkdir_p!(untold_root)
+    untold = propose_grant(untold_root, message("/grant path #{untold_root}", user_id: "owner-1"))
+    flush_replies()
+
+    log =
+      capture_log(fn ->
+        assert :ok =
+                 dispatch_with_context(message("/deny #{untold}", user_id: "owner-1"),
+                   approval_resolution_fn: fn _resolution -> {:error, :approvals_down} end
+                 )
+      end)
+
+    assert_receive {:sandbox_reply, "Sandbox change denied — the pending grant was discarded."}
+    refute_received {:sandbox_echo, _approval_id}
+    assert log =~ "approval resolution callback failed after denied: {:error, :approvals_down}"
   end
 
   test "successful approve and deny report resolution without exposing it on failures", %{
@@ -851,6 +893,27 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
         Map.new(extras)
       )
     )
+  end
+
+  # The first of the card's end and its echo this process was sent is the end.
+  defp assert_ended_before_echo(token, approval_id) do
+    receive do
+      {:approval_resolution, %{token: ^token}} -> :ok
+      {:sandbox_echo, _approval_id} -> flunk("the reply named its card before the card ended")
+    after
+      2_000 -> flunk("the card's end was never told")
+    end
+
+    assert_receive {:sandbox_echo, ^approval_id}
+  end
+
+  defp flush_replies do
+    receive do
+      {:sandbox_reply, _text} -> flush_replies()
+      {:sandbox_approval, _spec} -> flush_replies()
+    after
+      0 -> :ok
+    end
   end
 
   defp race_reply do
