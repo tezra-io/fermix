@@ -98,7 +98,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live/transport.ex#create_session,hangup,cleanup_hangup,send_hangup,cleanup_key @ e422116cdeb8
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/carrier_profile.ex#@profiles,fetch,fetch!,default @ 825200103947
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/config.ex#profile,credentials @ 6717b9bf19b6
-\* SOURCE: apps/fermix_core/lib/fermix_core/net/http_client.ex#request_once,classify_once,@pool_checkout_timeout_ms @ 75afb67a7b91
+\* SOURCE: apps/fermix_core/lib/fermix_core/net/http_client.ex#request_once,classify_once @ 75afb67a7b91
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/delivery.ex#hand_off,continue_or_send,send_inline,first_failure,mark,deliver,text @ db1ed5e4da2f
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/delivery_worker.ex#handle_info,run_tick,forget_settled,attempt,resume,due?,send_report,failure,write,recorded,hold,rearm @ d85970011200
 \* SOURCE: apps/fermix_core/lib/fermix_core/management/phone_calls.ex#confirm_ended @ c4d33a0f2781
@@ -131,11 +131,11 @@ CONSTANTS
                         \* boot scan
     CreateAnswersLost,  \* an answer OpenAI sent to a create is lost on the way
     HangupsFail,        \* OpenAI refuses a hang-up, or a hang-up never leaves
-    TasksHang,          \* a task is still running when its watchdog fires: a
-                        \* create past its own bounds (the 15 s pool checkout
-                        \* and the 60 s receive, under the 90 s watchdog), or a
-                        \* hang-up at its 30 s watchdog, which equals its own
-                        \* bounds (15 s and 15 s)
+    TasksHang,          \* a task is still running when its watchdog fires:
+                        \* its pool checkout (5 s) and receive (60 s for a
+                        \* create, 15 s for a hang-up) end inside its watchdog
+                        \* (90 s, 30 s), but the connect between them runs
+                        \* under Mint's own timeout, so either can fire first
     SidebandsDrop,      \* the call's connection (GPT-Live's sideband) drops or
                         \* never attaches
     OwnerCancels,       \* the owner stops a call
@@ -573,7 +573,7 @@ WDispatch(c) ==
 \* profile names (build_state/1, call.ex:1458-1487: OpenAILive.Transport for
 \* telnyx_credential_v1) -> OpenAILive.create_session/2 ->
 \* Net.HttpClient.request_once/3 (transport.ex:46-49, openai_live.ex:162-173,
-\* http_client.ex:129-136: retry: false). A task step.
+\* http_client.ex:111-118: retry: false). A task step.
 CreateLeaves(c) ==
     /\ cr[c] = "local" /\ w[c] = "creating"
     /\ cr' = [cr EXCEPT ![c] = "transit"]
@@ -599,8 +599,8 @@ CarrierTakesCreate(c, ok) ==
     /\ UNCHANGED <<hangVars, hangHist>>
 
 \* The task answers {:error, {:not_sent, _}}: the request provably never left,
-\* a refused connection or the pool checkout's bound (http_client.ex:86,
-\* 117-120; openai_live.ex:39-44) -> created/2 reports failed (call.ex:440-441).
+\* a refused connection or the pool checkout's bound (http_client.ex:99-102;
+\* openai_live.ex:39-44) -> created/2 reports failed (call.ex:440-441).
 \* A task step.
 WCreateNotSent(c) ==
     /\ w[c] = "creating" /\ cr[c] = "local"
@@ -645,9 +645,10 @@ WCreateTransportUnknown(c) ==
 \* a task that outlived its own bounds is killed, the dispatch is unknown
 \* (call.ex:1395-1396), never sent again. It fires at the claim plus
 \* Limits.max_create_wait_ms/0, the end of the create window. The create
-\* request's own bounds, the pool checkout's 15 s (http_client.ex:86, 132)
-\* and the 60 s receive_timeout (openai_live.ex:316, limits.ex:394), end at
-\* 75 s, before it, so it fires only for a task still running past them.
+\* request's checkout and receive bounds, Finch's 5 s pool checkout and the
+\* 60 s receive_timeout (openai_live.ex:316, limits.ex:394), end at 65 s,
+\* before it, but its connect runs under Mint's own timeout, so it can still
+\* fire first with nothing hung.
 WCreateWatchdog(c) ==
     /\ CreateWatchdog /\ TasksHang
     /\ w[c] = "creating"
@@ -822,10 +823,11 @@ WHangupAnswered(c) ==
                    mgrVars, repVars, envVars, histVars, ms, mtry, mretry, hangHist>>
 
 \* The hang-up watchdog fires (fired(:hangup_watchdog), call.ex:1327, 1115)
-\* at Limits.hangup_wait_ms/0, 30 s (limits.ex:170-176), which equals the
-\* hang-up request's own bounds, the 15 s pool checkout (http_client.ex:86,
-\* 132) and the 15 s receive_timeout (openai_live.ex:329, limits.ex:399): it
-\* can fire first with nothing hung. The task is stopped, its
+\* at Limits.hangup_wait_ms/0, 30 s (limits.ex:170-176). The hang-up
+\* request's checkout and receive bounds, Finch's 5 s pool checkout and the
+\* 15 s receive_timeout (openai_live.ex:329, limits.ex:399), end at 20 s,
+\* before it, but its connect runs under Mint's own timeout, so it can still
+\* fire first with nothing hung. The task is stopped, its
 \* result unknown (1398-1399); a request that had not left never leaves. Its
 \* wait spends the window, which runs from the first try and is no longer
 \* (Limits.cleanup_window_ms/0, 30 s; resend_in_window?/1, 1156-1162), so no

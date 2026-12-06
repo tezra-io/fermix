@@ -70,26 +70,11 @@ defmodule FermixCore.Net.HttpClient do
   # to excess queuing for connections").
   @connection_unavailable_marker "unable to provide a connection"
 
-  # Pool-checkout (queue) timeout. Finch's default is 5_000ms. It was widened
-  # when a per-host pool process tore down a stale keep-alive socket itself (a
-  # synchronous `:ssl.close` on a half-open socket, unbounded: the outer
-  # `gen_statem` call runs with an :infinity timeout), starving the very
-  # checkout that triggered it as "excess queuing for connections". Finch 0.24
-  # moved that close into a process of its own, so the wider budget is now
-  # margin for a busy pool; the checkout timeout is the escape hatch, and
-  # callers treat the resulting error as retryable-before-response (nothing was
-  # sent). Paired with a `count > 1` pool plus idle pool reaping (see
-  # `FermixCore.Application.finch_pools/0`). Applied to every shared-pool request.
-  @pool_checkout_timeout_ms 15_000
-
   @spec request(Req.Request.t(), String.t(), Egress.t()) ::
           {:ok, Req.Response.t()} | {:error, Exception.t()}
   def request(%Req.Request{} = req, label, %Egress{} = egress \\ Egress.active())
       when is_binary(label) do
-    req =
-      req
-      |> Req.merge(pool_timeout: @pool_checkout_timeout_ms)
-      |> Egress.attach(:pooled, egress)
+    req = Egress.attach(req, :pooled, egress)
 
     case run(req, label) do
       {:error, %Req.TransportError{reason: reason}} when reason in @retry_reasons ->
@@ -126,7 +111,7 @@ defmodule FermixCore.Net.HttpClient do
   def request_once(%Req.Request{} = req, label, %Egress{} = egress \\ Egress.active())
       when is_binary(label) do
     req
-    |> Req.merge(pool_timeout: @pool_checkout_timeout_ms, retry: false, redirect: false)
+    |> Req.merge(retry: false, redirect: false)
     |> Egress.attach(:pooled, egress)
     |> run(label)
     |> classify_once()
@@ -164,10 +149,9 @@ defmodule FermixCore.Net.HttpClient do
   `request/2` — the daemon could not obtain *any* connection before the
   checkout timed out.
 
-  It fires whenever no pool process can hand over a connection in time:
-  contention after a burst of concurrent requests, a pool process blocked
-  tearing down stale sockets, or the wake-from-sleep case where the network is
-  not ready yet and connects stall. Callers (e.g. the Codex adapter) use it to mint a typed
+  It fires whenever the pool cannot hand over a connection in time:
+  contention after a burst of concurrent requests, or the wake-from-sleep case
+  where the network is not ready yet and connects stall. Callers (e.g. the Codex adapter) use it to mint a typed
   `:connection_unavailable` transport error so transient-infrastructure
   recovery can key on the contract instead of a message string. Every other
   `RuntimeError` is a genuine bug and returns `false`.

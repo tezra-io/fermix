@@ -101,13 +101,14 @@ What it is about:
   minutes at most. `SlotExpires` closes a live session and drops any request
   OpenAI has not acted on, which is the claim `Limits` makes about OpenAI.
 - **A task's requests have their own bounds.** `Net.HttpClient.request_once/3`
-  waits at most 15 s for a pooled connection (`{:not_sent, _}`,
-  `http_client.ex:86`, `132`), then the request's `receive_timeout`
-  (`{:unknown, _}`: 60 s for a create, 15 s for a hang-up, `openai_live.ex:316`,
-  `329`, `limits.ex:394`, `399`). The create watchdog's 90 s is longer than a
-  create's 75 s, so it fires only for a task still running past them; the
-  hang-up watchdog's 30 s (`Limits.hangup_wait_ms/0`, `limits.ex:170-176`)
-  equals a hang-up's 15 s and 15 s, so it can fire first with nothing hung.
+  waits at most Finch's default 5 s for a pooled connection (`{:not_sent, _}`,
+  `http_client.ex:99-102`), connects under Mint's own timeout, then waits the
+  request's `receive_timeout` (`{:unknown, _}`: 60 s for a create, 15 s for a
+  hang-up, `openai_live.ex:316`, `329`, `limits.ex:394`, `399`). The create
+  watchdog's 90 s is longer than a create's 65 s of checkout and receive, and
+  the hang-up watchdog's 30 s (`Limits.hangup_wait_ms/0`, `limits.ex:170-176`)
+  longer than a hang-up's 20 s, but a slow connect can carry either request
+  past its watchdog, so either can fire first with nothing hung.
   `TasksHang` lets a task still be running when its watchdog fires, for
   either. With it off, a task's steps are fair and the watchdogs never fire;
   every check sets it `TRUE`.
@@ -232,8 +233,7 @@ shared:
 - `phone_calls/carrier_profile.ex`, by function and attribute: `@profiles`,
   `fetch`, `fetch!`, `default`;
 - `phone_calls/config.ex`, by function: `profile`, `credentials`;
-- `net/http_client.ex`, by function and attribute: `request_once`,
-  `classify_once`, `@pool_checkout_timeout_ms`;
+- `net/http_client.ex`, by function: `request_once`, `classify_once`;
 - `phone_calls/delivery.ex` and `phone_calls/delivery_worker.ex`, by function:
   the hand-off, its send and its text, the tick, each send, each mark and the
   marks the worker holds;

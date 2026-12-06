@@ -691,16 +691,6 @@ defmodule FermixCore.Application do
   # hundred ms of TLS, noise next to an LLM call).
   @http_conn_max_idle_ms 15_000
 
-  # Finch's default pool count is 1 — a single pool process per host. Before
-  # Finch 0.24 that lone process tore down a stale socket itself after
-  # wake-from-sleep (a synchronous `:ssl.close`, ~5 s), and every checkout
-  # queued behind it timed out as "excess queuing for connections" — which
-  # silently dropped scheduled Telegram deliveries. Finch now closes a
-  # discarded socket in a process of its own; a few pool processes per host
-  # stay as margin, so the wider `pool_timeout` (see
-  # `FermixCore.Net.HttpClient`) is a rarely-needed floor.
-  @http_pool_count 2
-
   # Web-search backend hosts get the same idle-capped pool plus the backends'
   # fail-fast connect budget (they degrade to DuckDuckGo on failure, so a dead
   # provider should fail in seconds, not hang the reply path on a stalled
@@ -722,8 +712,8 @@ defmodule FermixCore.Application do
   ]
 
   # Public (@doc false) because Finch has no API to read pool config back,
-  # so tests pin these literals here — a regression to the :infinity / count:1
-  # defaults would otherwise be invisible to the suite. Every pool dials IPv6
+  # so tests pin these literals here — a regression to the :infinity idle
+  # default would otherwise be invisible to the suite. Every pool dials IPv6
   # first and falls back to IPv4 (`Egress.prefer_ipv6/1`).
   @doc false
   @spec finch_pools() :: %{(atom() | String.t()) => keyword()}
@@ -732,7 +722,6 @@ defmodule FermixCore.Application do
       %{
         :default => [
           conn_max_idle_time: @http_conn_max_idle_ms,
-          count: @http_pool_count,
           conn_opts: Egress.prefer_ipv6([])
         ]
       },
@@ -743,7 +732,6 @@ defmodule FermixCore.Application do
   defp web_search_pool do
     [
       conn_max_idle_time: @http_conn_max_idle_ms,
-      count: @http_pool_count,
       conn_opts: Egress.prefer_ipv6(transport_opts: [timeout: @web_search_connect_timeout_ms])
     ]
   end
@@ -752,7 +740,7 @@ defmodule FermixCore.Application do
   The outbound pools this process runs: the direct one always, and a second one
   for proxied destinations when `[fermix_core.network]` names a proxy. The
   proxied table is the direct table with the proxy added, so both keep the idle
-  caps and pool counts above.
+  caps above.
   """
   @spec finch_instances(Egress.t()) :: [keyword()]
   def finch_instances(%Egress{} = egress) do

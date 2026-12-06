@@ -315,7 +315,7 @@ defmodule FermixCore.Net.Egress do
 
   @doc """
   The pool table for proxied destinations: `pools` with the proxy added to every
-  entry, each entry's idle caps, counts and connect budget kept and its IPv6-first
+  entry, each entry's idle caps and connect budget kept and its IPv6-first
   dial dropped. `nil` when no proxy is configured, so no second pool is started.
   """
   @spec proxied_pools(t(), map()) :: map() | nil

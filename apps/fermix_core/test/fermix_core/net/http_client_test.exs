@@ -165,7 +165,6 @@ defmodule FermixCore.Net.HttpClientTest do
 
     for host <- hosts do
       assert pools[host][:conn_max_idle_time] == 15_000, "#{host} is missing the idle cap"
-      assert pools[host][:count] == 2, "#{host} is missing the multi-process pool"
       assert Keyword.keys(pools[host][:conn_opts]) == [:transport_opts]
       assert Enum.sort(pools[host][:conn_opts][:transport_opts]) == [inet6: true, timeout: 3_000]
     end
@@ -177,17 +176,6 @@ defmodule FermixCore.Net.HttpClientTest do
     for {origin, pool} <- FermixCore.Application.finch_pools() do
       assert pool[:conn_opts][:transport_opts][:inet6] == true, "#{inspect(origin)} is IPv4 only"
     end
-  end
-
-  test "the shared pool runs multiple pool processes so one blocked teardown can't starve checkouts" do
-    # Finch's default pool count is 1: a single per-host pool process. Right
-    # after wake-from-sleep that lone process can block ~5s tearing down a
-    # stale socket, starving the very checkout that triggered it ("excess
-    # queuing for connections"). Several pool processes mean a checkout can be
-    # served while one process is busy.
-    pools = FermixCore.Application.finch_pools()
-
-    assert pools[:default][:count] == 2
   end
 
   describe "the outbound proxy" do
@@ -284,33 +272,10 @@ defmodule FermixCore.Net.HttpClientTest do
                FermixCore.Application.finch_instances(@proxied)
 
       assert {:http, "proxy.test", 3128, _phases} = proxied[:default][:conn_opts][:proxy]
-      # The proxied table is the direct one plus the proxy: the idle cap and the
-      # pool count that fix the stale-socket class hold on both.
+      # The proxied table is the direct one plus the proxy: the idle cap that
+      # fixes the stale-socket class holds on both.
       assert proxied[:default][:conn_max_idle_time] == direct[:default][:conn_max_idle_time]
-      assert proxied[:default][:count] == direct[:default][:count]
     end
-  end
-
-  test "request/2 widens the pool-checkout timeout so a briefly-blocked pool is waited out" do
-    # With the Finch default 5s pool_timeout, a checkout that races a ~5s
-    # post-wake stale-socket teardown has no margin and fails. A wider
-    # checkout budget waits the teardown out instead of dropping the request.
-    parent = self()
-
-    req =
-      Req.new(
-        url: "https://example.test",
-        method: :post,
-        json: %{},
-        retry: false,
-        adapter: fn request ->
-          send(parent, {:pool_timeout, request.options[:pool_timeout]})
-          {request, Req.Response.new(status: 200, body: "ok")}
-        end
-      )
-
-    assert {:ok, %Req.Response{status: 200}} = HttpClient.request(req, "test")
-    assert_received {:pool_timeout, 15_000}
   end
 
   test "a Finch pool-exhaustion raise is returned as {:error, exception}, not propagated" do
