@@ -98,7 +98,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live/transport.ex#create_session,hangup,cleanup_hangup,send_hangup,cleanup_key @ e422116cdeb8
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/carrier_profile.ex#@profiles,fetch,fetch!,default @ 825200103947
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/config.ex#profile,credentials @ 6717b9bf19b6
-\* SOURCE: apps/fermix_core/lib/fermix_core/net/http_client.ex#request_once,classify_once @ 75afb67a7b91
+\* SOURCE: apps/fermix_core/lib/fermix_core/net/http_client.ex#request_once,classify_once @ da61bdfcc8b8
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/delivery.ex#hand_off,continue_or_send,send_inline,first_failure,mark,deliver,text @ db1ed5e4da2f
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/delivery_worker.ex#handle_info,run_tick,forget_settled,attempt,resume,due?,send_report,failure,write,recorded,hold,rearm @ d85970011200
 \* SOURCE: apps/fermix_core/lib/fermix_core/management/phone_calls.ex#confirm_ended @ c4d33a0f2781
