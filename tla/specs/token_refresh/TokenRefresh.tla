@@ -79,8 +79,8 @@
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/token_manager.ex @ f031202edfcd
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/token_supervisor.ex @ c1ed62e990f3
-\* SOURCE: apps/fermix_core/lib/fermix_core/auth/store.ex @ c6617fa0b868
-\* SOURCE: apps/fermix_core/lib/fermix_core/auth/refresh_client.ex @ 5ceb88dad81f
+\* SOURCE: apps/fermix_core/lib/fermix_core/auth/store.ex @ 861264dec5a1
+\* SOURCE: apps/fermix_core/lib/fermix_core/auth/refresh_client.ex @ 5aff07c917af
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/token_expiry.ex @ 8373575105e9
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/xai_login.ex @ 65d372661f4f
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/anthropic_login.ex @ 2f13a06f0e4f
@@ -90,7 +90,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/management/auth.ex @ 25634161ff01
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/chatgpt.ex#logout @ 2f34e631693b
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/chatgpt/login.ex @ 51be489cade5
-\* SOURCE: apps/fermix_core/lib/fermix_core/auth/chatgpt/logout.ex @ 419386679cbd
+\* SOURCE: apps/fermix_core/lib/fermix_core/auth/chatgpt/logout.ex @ bcc3c4aa140f
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/chatgpt/refresh.ex @ 235dc7b35088
 \* SOURCE: apps/fermix_core/lib/fermix_core/auth/chatgpt/registration.ex#read,signed_in?,@profile @ 4283f894c7cf
 \* SOURCE: apps/fermix_core/lib/fermix/cli/plugins_command.ex @ be9afb0398a5
