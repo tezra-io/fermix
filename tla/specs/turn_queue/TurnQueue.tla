@@ -12,7 +12,7 @@
 (*  - the LLM and tools (one "loop" step), streaming drafts, typing;       *)
 (*  - the access gate's parked confirmation: run_message_loop hands        *)
 (*    AgentLoop the owner-inbox closure and the Live call id               *)
-(*    (turn_runner.ex:675, :679); a parked call is a held tool result      *)
+(*    (turn_runner.ex:672, :676); a parked call is a held tool result      *)
 (*    inside the one loop step, and the owner's confirm later runs it on   *)
 (*    a task outside the Queue, not as a new turn;                         *)
 (*  - what a turn tells its channel's stream (a hand-off's word, before   *)
@@ -21,7 +21,7 @@
 (*  - a turn's attachments (M67): run_message_loop composes their          *)
 (*    manifest into the user text persist_user_message stores and, on      *)
 (*    the owner's chat turn, first saves them to the workspace             *)
-(*    (turn_runner.ex:508): file writes while the task is at "start",      *)
+(*    (turn_runner.ex:505): file writes while the task is at "start",      *)
 (*    no Queue state, and nothing in history until PersistUser;            *)
 (*  - the empty-completion path (queue.ex:541-544, :724-733): it delivers *)
 (*    a canned retry and commits nothing, leaving the user message        *)
@@ -60,7 +60,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/acp/peer.ex#@moduledoc,handle_info,start_prompt,hand_off,watch_queue,ingest,handle_ingest,apply_turn_result,cancel_turn,cancel_prompt_request,stop_turn,settle_queue_down,close_turn,demonitor_queue,apply_if_open @ 37fc57942bd1
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/acp/session.ex#start_turn,clear_turn,turn_open?,put_queue_ref,queue_ref,queue @ ad21422f117f
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#ingest,do_deliver_to_agent @ a988106fa5ca
-\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#run,run_message_loop,persist_user_message,commit,commit_turn @ 861246bb3a2e
+\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#run,run_message_loop,persist_user_message,commit,commit_turn @ 7b184474c661
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/conversation_store.ex @ edab344519da
 EXTENDS Naturals, Sequences, FiniteSets
 
@@ -390,7 +390,7 @@ CheckoutFail(m) ==
     /\ Show(m, "error")
     /\ QueueUnchanged /\ UNCHANGED <<holding, outcomes, history>>
 
-\* TurnRunner persist_user_message (turn_runner.ex:1626), before AgentLoop.
+\* TurnRunner persist_user_message (turn_runner.ex:1622), before AgentLoop.
 PersistUser(m) ==
     /\ pc[m] = "start"
     /\ MoveTo(m, "loop")
@@ -421,7 +421,7 @@ MarkDelivered(m) ==
                    outcomes, shown, history>>
 
 \* runner.commit/4 (queue.ex:551 -> turn_runner.ex:201, commit_turn/4
-\* :210-259): persist the reply, then synchronous auto-compaction; the
+\* :210-256): persist the reply, then synchronous auto-compaction; the
 \* claim comes only after it returns.
 \* The compaction replaces only the history it read (a message written
 \* meanwhile drops it; the next reply's check compacts again), which is

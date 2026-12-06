@@ -164,8 +164,8 @@ watch was added to the model).
 
 - The LLM and tools (one "loop" step), streaming drafts, and typing.
 - The access gate's parked confirmation. `run_message_loop` hands AgentLoop
-  the owner-inbox closure and the Live call id (`turn_runner.ex:675`,
-  `:678`). A parked call is a held tool result inside the one loop step, and
+  the owner-inbox closure and the Live call id (`turn_runner.ex:672`,
+  `:675`). A parked call is a held tool result inside the one loop step, and
   the owner's confirm later runs it on a task outside the Queue, not as a
   new turn.
 - The `terminal_error_owner?` branch, which only changes who sends the error
@@ -189,7 +189,7 @@ watch was added to the model).
 - What a turn does with its attachments before its loop (M67).
   `run_message_loop` composes their manifest into the user text that
   `persist_user_message` stores and, on the owner's chat turn, first saves
-  them to the workspace (`with_attachments`, `turn_runner.ex:489`). These are
+  them to the workspace (`with_attachments`, `turn_runner.ex:486`). These are
   file writes inside the turn's own steps, before its user message is
   persisted, and move no Queue state: a stop or crash during them is one at
   the turn's start, with nothing of the turn in history yet.
@@ -307,7 +307,8 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
   auto-compaction: seconds to tens of seconds when it runs. The kill aborts
   that compaction (safely: `replace_history` is one call into the store, and
   its write to the database is one transaction) and skips
-  `record_context_tokens_peak`.
+  `carry_context_tokens/3`, so the next turn's preflight gate reads what
+  an earlier turn left.
 - **Impact:** the channel gets `{:cancelled}` after the full reply. ACP reports
   stop reason `cancelled` for an answered prompt; mobile marks the rendered
   turn failed.
@@ -832,3 +833,26 @@ No claim, start, stop, result or answer the spec models changed. The
 
 No claim, start, stop, result or answer the spec models changed. The
 `turn_runner.ex` citations moved with the code.
+
+## Re-read for the context tokens a turn carries (M111, 2026-12-06)
+
+`23b0fc4f5` staled the `turn_runner.ex` pin, in `commit_turn` and
+`run_message_loop`.
+- `commit_turn/4` ends with `carry_context_tokens/3` where it ended with
+  `record_context_tokens_peak/3`: one cast to `MainAgent`, after the
+  post-delivery compaction returns and before `commit/4` does. What it
+  carries changed: the turn's own measure, or 0 when the provider reported
+  none or the commit compacted, where a measure above 0 was sent and a 0
+  never. `MainAgent` now replaces the value it holds, where it kept the
+  larger. It is still a cast: it waits on nothing, and a `MainAgent` that
+  is gone does not fail the commit.
+- `run_message_loop/5` makes the same cast after the run, between
+  `run_normal` and `with_drafts/3`, when the run was refused for context
+  length, carrying the lead route's context window, and makes none
+  otherwise. It runs in the turn's task inside the one "loop" step: a stop
+  or crash before it leaves the value as it was, with no outcome returned.
+
+No claim, start, stop, result or answer the spec models changed. The value
+decides only whether the next turn's preflight compacts, which this spec
+does not model. The `turn_runner.ex` citations moved with the code, and
+QUEUE-3's code note names the function a kill now skips.

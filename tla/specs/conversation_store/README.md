@@ -1104,10 +1104,11 @@ was queued is lost with the cache that held it.
   replace erases is whatever was added after the snapshot. A turn's own
   compaction does not read 0. The post-delivery snapshot follows the reply's
   append. The preflight one runs only when `MainAgent` holds the
-  conversation's context tokens from an earlier turn (`last_context_tokens`,
-  `main_agent.ex:400`), which it keeps in memory and loses with every
-  restart of the store, a later child. That earlier turn then ran under the
-  same store and changed the conversation.
+  conversation's context tokens from the turn before (`last_context_tokens`,
+  `main_agent.ex:409`), which it keeps in memory and loses with every
+  restart of the store, a later child. That turn, committed or refused for
+  context length, then ran under the same store and changed the
+  conversation: either one stored its user message before its run.
 - **Against the open question:** none of the three readings touches it.
 - **Root change:** a version that cannot repeat across starts of the store,
   so a snapshot taken from an earlier store is always stale; and an absent
