@@ -229,10 +229,8 @@ defmodule FermixCore.Net.HttpClientTest do
     end
 
     test "a refused tunnel is one failed request: the proxy's answer, never retried" do
-      refused = %Mint.HTTPError{
-        module: Mint.TunnelProxy,
-        reason: {:proxy, {:unexpected_status, 407}}
-      }
+      # A refused tunnel as the HTTP stack returns it (EgressTest's real proxy).
+      refused = %Req.HTTPError{protocol: :http1, reason: {:proxy, {:unexpected_status, 407}}}
 
       req =
         Req.new(

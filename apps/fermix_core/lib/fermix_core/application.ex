@@ -691,14 +691,14 @@ defmodule FermixCore.Application do
   # hundred ms of TLS, noise next to an LLM call).
   @http_conn_max_idle_ms 15_000
 
-  # Finch's default pool count is 1 — a single pool process per host. Right
-  # after wake-from-sleep that lone process can block ~5s tearing down a stale
-  # socket (a synchronous `:ssl.close`), and every checkout queued behind it
-  # times out as "excess queuing for connections" — which has silently dropped
-  # scheduled Telegram deliveries. Running a few pool processes per host lets a
-  # checkout be served while one process is mid-teardown, so the wider
-  # `pool_timeout` (see `FermixCore.Net.HttpClient`) is a rarely-needed floor
-  # rather than the common path.
+  # Finch's default pool count is 1 — a single pool process per host. Before
+  # Finch 0.24 that lone process tore down a stale socket itself after
+  # wake-from-sleep (a synchronous `:ssl.close`, ~5 s), and every checkout
+  # queued behind it timed out as "excess queuing for connections" — which
+  # silently dropped scheduled Telegram deliveries. Finch now closes a
+  # discarded socket in a process of its own; a few pool processes per host
+  # stay as margin, so the wider `pool_timeout` (see
+  # `FermixCore.Net.HttpClient`) is a rarely-needed floor.
   @http_pool_count 2
 
   # Web-search backend hosts get the same idle-capped pool plus the backends'

@@ -64,10 +64,9 @@ defmodule FermixChannels.Gateway.MediaDownloadTest do
       assert byte_size(body) == 32
     end
 
-    # Req only advertises `accept-encoding` when `into:` is nil, so an absent
-    # request header is proof the fetch runs through the streaming collector —
-    # and that the decompression amplifier is gone with it.
-    test "streams: never advertises accept-encoding" do
+    # A fetch that never asks for a compressed body leaves nothing to inflate:
+    # no decompression amplifier. (The cap tests above prove it streams.)
+    test "never advertises accept-encoding" do
       Req.Test.stub(:media_download, fn conn ->
         assert Plug.Conn.get_req_header(conn, "accept-encoding") == []
         Plug.Conn.send_resp(conn, 200, "media-bytes")

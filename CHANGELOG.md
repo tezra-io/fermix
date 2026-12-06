@@ -6,6 +6,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Security
+
+- **A file name can no longer add to the upload that carries it, and an
+  answer is unpacked only where Fermix asked for it.** Fermix's HTTP library
+  now escapes a quote or line break in the name of a file Fermix uploads (a
+  Telegram, Discord or WhatsApp attachment, an image edit, a voice note sent
+  for transcription), so such a name can no longer inject a header or a part
+  into the request. It also no longer decompresses an answer, or unpacks one
+  that arrives as an archive, unless Fermix asked for that, so a small hostile
+  reply cannot expand to fill memory.
+
 ### Added
 
 - **Phone calls can use Grok.** **Calls with** under Phone calls is now a
@@ -180,6 +191,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   compacts at the threshold.
 
 ### Fixed
+
+- **A service that answers late no longer crashes Fermix's next request to
+  it.** When a request timed out and the service answered anyway, the late
+  answer could reach the next request on the same connection and crash
+  whatever sent it: the Telegram channel restarted itself this way whenever
+  Telegram's servers were slow. A request that times out now closes its
+  connection.
 
 - **Deny and Always allow sent at once no longer disagree.** When the
   question about a job that signs in was answered Always allow from one place

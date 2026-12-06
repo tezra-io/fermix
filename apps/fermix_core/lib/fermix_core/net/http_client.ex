@@ -70,19 +70,16 @@ defmodule FermixCore.Net.HttpClient do
   # to excess queuing for connections").
   @connection_unavailable_marker "unable to provide a connection"
 
-  # Pool-checkout (queue) timeout. Finch's default is 5_000ms, but a per-host
-  # pool process can block tearing down a stale keep-alive socket (a synchronous
-  # `:ssl.close` on a half-open socket) — starving the very checkout that
-  # triggered the teardown and surfacing as "excess queuing for connections".
-  # There is NO bound on how long that blocks: `:ssl.close/2`'s 5000ms is only
-  # the internal flush budget, while the outer `gen_statem` call runs with an
-  # :infinity timeout, so a wedged socket can hold a pool process far longer
-  # than any checkout budget. The wider budget therefore rides out the common
-  # short teardown, not the pathological one; the checkout timeout is the escape
-  # hatch, and callers treat the resulting error as retryable-before-response
-  # (nothing was sent). Paired with a `count > 1` pool plus idle pool reaping
-  # (see `FermixCore.Application.finch_pools/0`) so a blocked process is rarely
-  # the only one. Applied to every shared-pool request.
+  # Pool-checkout (queue) timeout. Finch's default is 5_000ms. It was widened
+  # when a per-host pool process tore down a stale keep-alive socket itself (a
+  # synchronous `:ssl.close` on a half-open socket, unbounded: the outer
+  # `gen_statem` call runs with an :infinity timeout), starving the very
+  # checkout that triggered it as "excess queuing for connections". Finch 0.24
+  # moved that close into a process of its own, so the wider budget is now
+  # margin for a busy pool; the checkout timeout is the escape hatch, and
+  # callers treat the resulting error as retryable-before-response (nothing was
+  # sent). Paired with a `count > 1` pool plus idle pool reaping (see
+  # `FermixCore.Application.finch_pools/0`). Applied to every shared-pool request.
   @pool_checkout_timeout_ms 15_000
 
   @spec request(Req.Request.t(), String.t(), Egress.t()) ::
