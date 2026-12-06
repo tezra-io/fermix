@@ -192,6 +192,24 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A long conversation is no longer summarized ahead of a reply when it does
+  not need to be.** Once a conversation had grown to the size where Fermix
+  summarizes its older messages, Fermix went on treating it as that large
+  until it restarted. A later reply in that conversation could then wait while
+  the history was summarized first, at about half the size intended, with
+  "Trimmed older conversation history" sent ahead of the answer. Fermix now
+  goes by what the conversation's last reply measured, so the summary runs
+  after a reply, as it was meant to.
+
+- **A conversation that outgrew the model's context window recovers on the
+  next message.** When a message was refused because the conversation had
+  grown larger than the model's context window, later messages could be
+  refused the same way until `/compact` or `/new`. The next message now has
+  the older history summarized first and is then answered. A conversation
+  still larger than the window after four passes is summarized further at
+  the message after. A single message larger than the window still needs
+  `/new`.
+
 - **A service that answers late no longer crashes Fermix's next request to
   it.** When a request timed out and the service answered anyway, the late
   answer could reach the next request on the same connection and crash

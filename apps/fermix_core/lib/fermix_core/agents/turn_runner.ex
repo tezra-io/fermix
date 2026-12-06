@@ -251,10 +251,7 @@ defmodule FermixCore.Agents.TurnRunner do
         context_tokens
       )
 
-    # Carry this turn's real peak so the NEXT turn's preflight gate reads it
-    # (same real measure as this post-delivery gate). Best-effort, off the
-    # reply path — mirrors clear_auto_compaction_failure.
-    record_context_tokens_peak(turn_state, conversation_key, context_tokens)
+    :ok = carry_context_tokens(turn_state, conversation_key, {:committed, result, context_tokens})
     result
   end
 
@@ -808,10 +805,9 @@ defmodule FermixCore.Agents.TurnRunner do
     # The instant the run starts, on the turn's own clock: every rung 1 raise
     # the run records comes at or after it (`record_open_loop_outside_content/3`).
     opened_at = open_loop_now(context)
-
-    loop_opts
-    |> run_normal(context, msg, {start, Map.get(state, :live_call), opened_at})
-    |> with_drafts(state, context)
+    ran = run_normal(loop_opts, context, msg, {start, Map.get(state, :live_call), opened_at})
+    :ok = carry_context_tokens(state, conversation_key, ran)
+    with_drafts(ran, state, context)
   end
 
   # A turn whose phone draws email drafts ends by sealing the drafts its
@@ -1799,10 +1795,14 @@ defmodule FermixCore.Agents.TurnRunner do
 
   # Gate the preflight compaction on the REAL provider-reported context_tokens
   # carried from the prior turn (turn_state.last_context_tokens, set at
-  # checkout), so preflight behaves identically to the post-delivery gate. A 0
-  # means no prior measurement exists (cold/first turn, or first turn after a
-  # daemon restart): skip cleanly — there is NO byte-estimate fallback on the
-  # trigger path. Post-delivery still catches an over-budget turn this turn.
+  # checkout; carry_context_tokens/3 says what each turn leaves), so preflight
+  # behaves identically to the post-delivery gate. A 0 means no prior
+  # measurement exists (cold/first turn, first turn after a daemon restart, or
+  # the prior turn reported no usage or its commit compacted the history):
+  # skip cleanly — there is NO byte-estimate fallback on the trigger path.
+  # Post-delivery catches an over-budget turn that commits; one the provider
+  # refuses for context length commits nothing, but leaves the window, so the
+  # next turn's check here compacts.
   defp preflight_auto_compact_now(
          conversation_key,
          state,
@@ -2191,21 +2191,61 @@ defmodule FermixCore.Agents.TurnRunner do
     :ok
   end
 
-  # Best-effort: a missing/restarting MainAgent must not crash the commit (which
-  # runs after the reply is delivered). A 0 means no provider call this turn —
-  # skip, so a no-op turn never overwrites a real peak.
-  defp record_context_tokens_peak(%{main_agent_server: nil}, _conversation_key, _tokens), do: :ok
+  # The NEXT turn's preflight gate reads what the conversation's most recent
+  # turn measured of its history, which replaces whatever an earlier turn left:
+  #
+  #   * A committed turn leaves its own peak (the same real measure as the
+  #     post-delivery gate), or 0 (no measurement) when the provider reported
+  #     none or its commit compacted the history, which the peak no longer
+  #     describes.
+  #   * A turn the provider refused for context length
+  #     (`refused_for_context_length?/1`) commits nothing, though its user
+  #     message stays in the history. What was refused can be more than the
+  #     history holds (an attachment, this turn's tool output), so the turn
+  #     leaves the window of the route the preflight gate judges by: the next
+  #     turn's gate then checks the history before it replies, and compacts it
+  #     when it is over half the budget by estimate.
+  #   * Any other outcome leaves the value as it was: a run that succeeded is
+  #     carried at its commit, and a failure that is not the history's size
+  #     (`:context_overflow_after_compaction`, `{:context_recovery_failed, _}`,
+  #     any other error) measured nothing compacting the history would change.
+  #
+  # Best-effort, a cast as clear_auto_compaction_failure is: it waits on
+  # nothing, and a missing/restarting MainAgent must not crash the turn.
+  defp carry_context_tokens(%{main_agent_server: nil}, _conversation_key, _outcome), do: :ok
 
-  defp record_context_tokens_peak(state, _conversation_key, _tokens)
+  defp carry_context_tokens(state, _conversation_key, _outcome)
        when not is_map_key(state, :main_agent_server),
        do: :ok
 
-  defp record_context_tokens_peak(_state, _conversation_key, tokens) when tokens <= 0, do: :ok
-
-  defp record_context_tokens_peak(state, conversation_key, tokens) do
+  defp carry_context_tokens(state, conversation_key, {:committed, :ok, tokens}) do
     MainAgent.record_context_tokens(state.main_agent_server, conversation_key, tokens)
-    :ok
   end
+
+  defp carry_context_tokens(state, conversation_key, {:committed, :compacted, _tokens}) do
+    MainAgent.record_context_tokens(state.main_agent_server, conversation_key, 0)
+  end
+
+  defp carry_context_tokens(state, conversation_key, {:error, reason}) do
+    if refused_for_context_length?(reason) do
+      {_adapter, [{lead_key, _lead_opts} | _rest]} = compaction_target(state)
+      window = ModelCatalog.context_window_for(lead_key.provider, lead_key.model)
+      MainAgent.record_context_tokens(state.main_agent_server, conversation_key, window)
+    else
+      :ok
+    end
+  end
+
+  defp carry_context_tokens(_state, _conversation_key, {:ok, _response, _tokens}), do: :ok
+
+  # The refusal the owner is told of (`reply_for/2`): the turn's own reason,
+  # or the last route's when the chain failed over before it was refused.
+  defp refused_for_context_length?({:all_routes_failed, [{_provider, _reason} | _rest] = tried}) do
+    {_last_provider, last_reason} = List.last(tried)
+    context_length_error?(last_reason)
+  end
+
+  defp refused_for_context_length?(reason), do: context_length_error?(reason)
 
   # Best-effort: a missing/restarting MainAgent must not crash the commit (which
   # runs after the reply is already delivered). The next checkout rebuilds the

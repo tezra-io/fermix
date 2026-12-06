@@ -773,13 +773,72 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       assert_receive {:runtime_invalidated, :compaction}, 5_000
       assert_receive {:compaction_failure_cleared, ^conversation_key}, 5_000
 
-      # The real peak is carried to MainAgent for the next turn's preflight gate.
-      assert_receive {:context_tokens_recorded, ^conversation_key, 50_000}, 5_000
+      # The 50,000 measured the history before it was summarized, so the next
+      # turn's preflight gate is left no measurement.
+      assert_receive {:context_tokens_recorded, ^conversation_key, carried}, 5_000
+      assert carried == 0
 
       history = ConversationStore.get_history(conversation_key, server: store)
       assert Enum.any?(history, &String.contains?(&1.content, "summary from commit"))
       assert List.last(history).content == "assistant reply"
       refute Enum.any?(history, &(&1.content == older_content))
+    end
+
+    test "a commit that does not compact carries its own measurement, a 0 included" do
+      Application.put_env(:fermix_core, :compaction,
+        enabled: true,
+        threshold: 0.1,
+        reasoning_effort: :medium
+      )
+
+      store_name = :"turn_runner_carry_store_#{System.unique_integer([:positive])}"
+
+      store =
+        start_supervised!(
+          {ConversationStore, name: store_name, max_messages: :infinity, repo: nil}
+        )
+
+      main_agent = start_supervised!({MainAgentStub, test_pid: self()})
+      chat_id = "commit_carries_#{System.unique_integer([:positive])}"
+      conversation_key = {"telegram", chat_id, :root}
+
+      msg = %{
+        channel: "telegram",
+        chat_id: chat_id,
+        sender: "user",
+        content: "latest question",
+        source_trust: :operator
+      }
+
+      turn_state = %{
+        adapter: SummaryAdapter,
+        adapter_opts: [model: "mock-model", test_pid: self()],
+        provider: nil,
+        adapter_overrides: [],
+        conversation_store: store,
+        memory_agent_id: "main",
+        memory_owner_id: "default",
+        memory_reviewer: NoopReviewer,
+        memory_repo: nil,
+        task_supervisor: self(),
+        main_agent_server: main_agent,
+        review_interval_hours: 24,
+        review_max_messages: 50,
+        review_input_token_budget: 4_000,
+        review_failure_backoff_ms: 60_000,
+        compaction_failures: %{}
+      }
+
+      # Under the 10,000 line (0.1 of mock-model's 100,000 window).
+      assert :ok = TurnRunner.commit(msg, turn_state, "first reply", 5_000)
+      assert_receive {:context_tokens_recorded, ^conversation_key, 5_000}
+
+      # No usage reported: the turn carries no measurement, and the 5,000 it
+      # replaces no longer describes the history this turn left.
+      assert :ok = TurnRunner.commit(msg, turn_state, "second reply", 0)
+      assert_receive {:context_tokens_recorded, ^conversation_key, carried}
+      assert carried == 0
+      refute_received {:summary_chat, _messages, _opts}
     end
   end
 
