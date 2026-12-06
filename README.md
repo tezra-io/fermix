@@ -507,7 +507,7 @@ The Mac app's development loop lives in its own repository (`scripts/dev_e2e.sh 
 
 ### Latency benchmarks
 
-The deterministic benchmark harness uses a mock provider and `Req.Test` channel stubs, so it does not call real LLMs or external channel networks. The default run covers the shared dispatcher → `MainAgent` → `AgentLoop` path; adapter, E2E, idempotency, and soak scenarios are available explicitly by name.
+The deterministic benchmark harness uses a mock provider and `Req.Test` channel stubs, so it does not call real LLMs or external channel networks. The default run covers the shared dispatcher → `MainAgent` → `AgentLoop` path, and two `durable_*` scenarios that run it on the real SQLite store and time each turn from its receipt to its accepted reply, to its committed outcome, and to both of its chat rows being stored; adapter, E2E, idempotency, and soak scenarios are available explicitly by name.
 
 ```bash
 mix fermix.bench --list
@@ -518,7 +518,9 @@ mix fermix.bench.soak --output=bench/soak.json
 mix fermix.bench.diff bench/baseline.json bench/current.json
 ```
 
-Relative benchmark paths are resolved from the umbrella root, so the commands above write to the repo-level `bench/` directory even when invoked from a child directory. Use `--compare=bench/baseline.json` with `mix fermix.bench` when you want the run to print the median (p50) delta table after writing `bench/current.json`, and `--runs N` for a report that is the median of N back-to-back runs. Each run makes a home of its own and removes it when it ends, so `FERMIX_HOME` is never read, and a turn that does not end with its scenario's reply fails the run.
+Relative benchmark paths are resolved from the umbrella root, so the commands above write to the repo-level `bench/` directory even when invoked from a child directory. Use `--compare=bench/baseline.json` with `mix fermix.bench` when you want the run to print the median (p50) delta table after writing `bench/current.json`, and `--runs N` for a report that is the median of N back-to-back runs. Each run makes a home of its own and removes it when it ends, so `FERMIX_HOME` is never read. A turn that does not end as its scenario defines (its reply accepted by the channel, its outcome, its tool calls, its stored rows) fails the run, and so does a report that cannot be written.
+
+The comparison judges the median of each stage a turn records once. A stage too small or too coarsely timed to judge is printed as `unresolved`, never as passing, and the summary line says how many rows were judged, unresolved, informational and new. The contention, throughput and `durable_*` scenarios are informational: their rows are printed and never judged, the durable ones because each chat row is synced to disk and a capture follows the disk (on unchanged code a whole scenario can read two to three times slower). Read the durable clocks across several captures rather than from one. Capture both reports on an otherwise idle machine: with a build running alongside, the medians of unchanged code double and the comparison fails. It exits non-zero on a regression, on a stage or scenario the candidate lost, and when it judged nothing. Reports are version 2 and an earlier report is refused, so a baseline captured before that needs capturing again.
 
 ## Resource history CLI
 

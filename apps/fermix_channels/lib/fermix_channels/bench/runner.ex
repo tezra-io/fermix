@@ -6,14 +6,46 @@ defmodule FermixChannels.Bench.Runner do
   processes it calls by name. The suite's VM booted the engine and has them;
   the Mix tasks get them from `FermixChannels.Bench.Boot`.
 
-  Every turn must end with the reply its scenario defines. A turn that replies
-  with anything else, or sends no reply, fails the run: it is never counted as
-  processed.
+  Every turn runs through the gateway, the queue, `MainAgent` and
+  `TurnRunner`, and must end as its scenario defines (`FermixChannels.Bench.Turn`):
+  its reply accepted by the channel, its terminal outcome reported, its task
+  gone. A durable scenario's turn must also have both chat rows in its
+  database (`FermixChannels.Bench.Durable`). A turn that ends any other way
+  makes the run invalid (`FermixChannels.Bench.InvalidRun`), and so does a
+  scenario whose stages or counts are not the ones its `shape` defines: no
+  number from such a run is reported.
+
+  The measured window is the measured turns and nothing else: the
+  environment's start, its history seeding and its warmup end before it opens,
+  and every measured turn has ended, its commit and for a durable scenario its
+  rows' writes included, before it closes; the harness's own reading back of
+  those rows and the environment's teardown come after. A scenario's
+  `wall_time_us` and throughput are that window. The telemetry recorded is
+  that window's, from the processes this run started
+  (`FermixCore.Bench.Recorder`). Shared and durable scenarios add three clocks
+  of their own, in microseconds from the turn's receipt: `receipt_to_reply`,
+  `receipt_to_outcome` and, for a durable one, `receipt_to_rows`.
+
+  Every stage a turn records more than once is recorded as one stage per
+  operation (`turn_splits/1`): `memory_message.1` is the turn's first row
+  write, its user message, and `memory_message.2` its second, the reply; a
+  tool turn's agent loop records `provider_call.1` and `provider_call.2`, and
+  so on. The max-iteration scenario's hundred loop iterations stay one stage
+  each, which the comparison reports and never judges
+  (`FermixCore.Bench.Reporter`).
+
+  The environment's processes start while the starting process traps exits,
+  so one that fails its start returns rather than exiting the caller through
+  its link, and whatever started before it is stopped before the failure is
+  raised. Its scratch files (a durable scenario's database) go in `tmp_dir:`.
   """
 
   alias FermixChannels.Bench.AdapterRunner
+  alias FermixChannels.Bench.Durable
+  alias FermixChannels.Bench.InvalidRun
   alias FermixChannels.Bench.ReplyChannel
-  alias FermixChannels.Gateway
+  alias FermixChannels.Bench.Teardown
+  alias FermixChannels.Bench.Turn
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.Queue
   alias FermixCore.Agents.IterationLimits
@@ -22,11 +54,11 @@ defmodule FermixChannels.Bench.Runner do
   alias FermixCore.Bench.MockProvider
   alias FermixCore.Bench.Recorder
   alias FermixCore.Bench.Reporter
-  alias FermixCore.Bench.Stats
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
+  alias FermixCore.Memory.Config
   alias FermixCore.Memory.ConversationStore
-  alias FermixCore.Telemetry
+  alias FermixCore.Trace.TelemetryHandler, as: TraceHandler
 
   @default_output "bench/current.json"
   # How long a run waits for a turn's reply, or for a batch of turns to end,
@@ -61,6 +93,19 @@ defmodule FermixChannels.Bench.Runner do
     {[:fermix, :idempotency, :check], "idempotency_check"},
     {[:fermix, :idempotency, :outbound_media_claim], "outbound_media_claim"}
   ]
+  @clock_stages ["receipt_to_reply", "receipt_to_outcome", "receipt_to_rows"]
+  # The metadata a stage's events carry that the report says it observed.
+  @labels %{"provider_call" => :adapter}
+
+  # The stages every shared turn records once, whatever its script.
+  @turn_stages ~w(agent_mailbox capabilities_select channel_reply command_dispatch
+                  dispatcher_agent_delivery dispatcher_normalize history_fetch
+                  ingress_authorize main_agent_overhead prompt_context)
+  # The stages a turn's agent loop records once per iteration, in its task.
+  @loop_stages ~w(agent_iteration provider_call provider_tool_schema)
+  # A turn writes two chat rows, its user message's and then its reply's, and
+  # a chat's turns run one at a time.
+  @memory_split %{"memory_message" => [{:nth, 2, {:by, :chat_id}}]}
 
   @scenario_specs %{
     "shared_text_minimal" => %{script: :text, caps: 5, samples: 1000},
@@ -75,7 +120,9 @@ defmodule FermixChannels.Bench.Runner do
       samples: 500,
       contention?: true
     },
-    "shared_multi_conv_throughput" => %{script: :text, caps: 5, samples: 1000, multi?: true}
+    "shared_multi_conv_throughput" => %{script: :text, caps: 5, samples: 1000, multi?: true},
+    "durable_text_minimal" => %{script: :text, caps: 5, samples: 200, durable?: true},
+    "durable_text_with_tools" => %{script: :tool_once, caps: 30, samples: 200, durable?: true}
   }
 
   @spec list_scenarios() :: [String.t()]
@@ -90,27 +137,88 @@ defmodule FermixChannels.Bench.Runner do
   def reply_timeout_ms, do: @reply_timeout_ms
 
   @spec stage_order() :: [String.t()]
-  def stage_order, do: Enum.map(@events, fn {_event, stage} -> stage end)
+  def stage_order, do: Enum.map(@events, fn {_event, stage} -> stage end) ++ @clock_stages
 
   @doc """
-  Runs the scenarios `opts` names (`scenarios:`, else every shared one) and
-  returns the report, written to `output:` unless that is `nil`. `provider:`
-  is the provider adapter the agent calls, `FermixCore.Bench.MockProvider`
-  unless a test hands in another. Raises when a turn does not end with its
-  scenario's reply.
+  The samples each stage records per turn of a shared turn with `script`,
+  its own clocks aside: the shape a scenario's report is validated against,
+  under the stage names `turn_splits/1` gives.
+  """
+  @spec turn_shape(:text | :tool_once | :repeat_tool) :: %{String.t() => pos_integer()}
+  def turn_shape(script) do
+    {iterations, tool_calls, completed?} = script_steps(script)
+
+    @turn_stages
+    |> Map.new(&{&1, 1})
+    |> Map.merge(%{"memory_message.1" => 1, "memory_message.2" => 1})
+    |> Map.merge(loop_shape(script, iterations))
+    |> put_count("tool_exec", tool_calls)
+    |> put_count("agent_message", if(completed?, do: 1, else: 0))
+  end
+
+  @doc """
+  How a shared turn with `script` splits the stages it records more than once
+  into one stage per operation (`FermixCore.Bench.Recorder.start/1`): its two
+  chat rows by which write of the turn each is, and a tool turn's two loop
+  iterations by which iteration. The max-iteration script's iterations are
+  left one stage each.
+  """
+  @spec turn_splits(:text | :tool_once | :repeat_tool) :: map()
+  def turn_splits(:tool_once),
+    do: Map.merge(@memory_split, Map.new(@loop_stages, &{&1, [{:nth, 2, :process}]}))
+
+  def turn_splits(_script), do: @memory_split
+
+  defp loop_shape(:tool_once, 2),
+    do: Map.new(for(stage <- @loop_stages, n <- [1, 2], do: {"#{stage}.#{n}", 1}))
+
+  defp loop_shape(_script, iterations), do: Map.new(@loop_stages, &{&1, iterations})
+
+  # `{iterations, tool calls, completed?}`: the script that calls its tool on
+  # every step runs into the interactive iteration cap, executing a tool on
+  # every iteration but the last, and its turn fails.
+  defp script_steps(:text), do: {1, 0, true}
+  defp script_steps(:tool_once), do: {2, 1, true}
+
+  defp script_steps(:repeat_tool) do
+    cap = IterationLimits.interactive()
+    {cap, cap - 1, false}
+  end
+
+  defp put_count(shape, _stage, 0), do: shape
+  defp put_count(shape, stage, count), do: Map.put(shape, stage, count)
+
+  @doc """
+  Runs the scenarios `opts` names (`scenarios:`, else every shared and
+  durable one) and returns the report, written to `output:` unless that is
+  `nil`. Raises `FermixChannels.Bench.InvalidRun` when a turn does not end as
+  its scenario defines or a scenario's stages are not its shape.
+
+  `provider:` is the provider adapter the agent calls, `MockProvider` unless a
+  test hands in another; `channel:` the local reply channel
+  (`FermixChannels.Bench.ReplyChannel`); `clock:` the function the measured
+  window is read on, the monotonic clock in microseconds unless a test hands
+  in another; `tmp_dir:` the existing directory the run makes its scratch
+  files in, the system's temporary directory unless a test hands in its own.
   """
   @spec run(keyword()) :: {:ok, map()} | {:error, term()}
   def run(opts) when is_list(opts) do
+    opts =
+      opts
+      |> Keyword.put_new(:clock, fn -> System.monotonic_time(:microsecond) end)
+      |> Keyword.put_new_lazy(:tmp_dir, &System.tmp_dir!/0)
+
+    true = is_function(Keyword.fetch!(opts, :clock), 0) and is_binary(opts[:tmp_dir])
+
     with {:ok, scenario_names} <- scenario_names(opts) do
       run_and_report(scenario_names, opts)
     end
   end
 
   defp run_and_report(scenario_names, opts) do
-    with {:ok, scenario_reports} <- run_scenarios(scenario_names, opts) do
-      report = build_report(scenario_reports, opts)
-      maybe_write_report(report, Keyword.get(opts, :output, @default_output))
-    end
+    scenarios = Map.new(scenario_names, fn name -> {name, run_named_scenario!(name, opts)} end)
+    report = build_report(scenarios, opts)
+    maybe_write_report(report, Keyword.get(opts, :output, @default_output))
   end
 
   defp scenario_names(opts) do
@@ -126,51 +234,63 @@ defmodule FermixChannels.Bench.Runner do
 
   defp default_scenarios, do: Map.keys(@scenario_specs)
 
-  defp run_scenarios(names, opts) do
-    reports =
-      Enum.map(names, fn name ->
-        {name, run_named_scenario!(name, opts)}
-      end)
+  defp run_named_scenario!(name, opts) do
+    scenario =
+      case Map.fetch(@scenario_specs, name) do
+        {:ok, spec} -> run_scenario!(name, spec, opts)
+        :error -> AdapterRunner.run!(name, opts, recorder_opts())
+      end
 
-    {:ok, Map.new(reports)}
+    validate_scenario!(name, scenario)
+    scenario
   end
 
-  defp run_named_scenario!(name, opts) do
-    if Map.has_key?(@scenario_specs, name) do
-      run_scenario!(name, Map.fetch!(@scenario_specs, name), opts)
-    else
-      AdapterRunner.run!(name, opts, @events)
+  defp validate_scenario!(name, scenario) do
+    case Reporter.validate_scenario(name, Reporter.to_document(scenario)) do
+      :ok ->
+        :ok
+
+      {:error, problems} ->
+        raise InvalidRun, scenario: name, reason: :shape, detail: Enum.join(problems, "; ")
     end
   end
 
+  @doc false
+  @spec recorder_opts() :: keyword()
+  def recorder_opts, do: [events: @events, labels: @labels]
+
+  defp recorder_opts(spec), do: Keyword.put(recorder_opts(), :splits, turn_splits(spec.script))
+
   defp run_scenario!(name, spec, opts) do
     samples = sample_count(spec, opts)
-    warmup = Keyword.get(opts, :warmup, 20)
-    provider = Keyword.get(opts, :provider, MockProvider)
     before_snapshot = runtime_snapshot()
 
-    {result, wall_time_us} =
-      Telemetry.timed_us(fn ->
-        if Map.get(spec, :cold?, false) do
-          run_cold_samples(name, spec, provider, samples)
-        else
-          run_warm_scenario(name, spec, provider, warmup, samples)
-        end
-      end)
+    result =
+      if Map.get(spec, :cold?, false),
+        do: run_cold(name, spec, opts, samples),
+        else: run_warm(name, spec, opts, samples)
 
     %{
       messages_dispatched: samples,
       messages_processed: result.processed,
-      wall_time_us: wall_time_us,
-      throughput_messages_per_second: throughput(result.processed, wall_time_us),
+      wall_time_us: result.window_us,
+      throughput_messages_per_second: throughput(result.processed, result.window_us),
       setup: result.setup,
-      stages: summarize_samples(result.raw_samples),
+      shape: Map.merge(turn_shape(spec.script), clock_shape(spec)),
+      stages: result.stages,
+      provider_adapters: result.provider_adapters,
       memory: memory_delta(before_snapshot, runtime_snapshot())
     }
   end
 
-  defp run_warm_scenario(name, spec, provider, warmup, samples) do
-    env = start_env!(name, spec, provider)
+  defp clock_shape(%{durable?: true}),
+    do: %{"receipt_to_reply" => 1, "receipt_to_outcome" => 1, "receipt_to_rows" => 1}
+
+  defp clock_shape(_spec), do: %{"receipt_to_reply" => 1, "receipt_to_outcome" => 1}
+
+  defp run_warm(name, spec, opts, samples) do
+    warmup = Keyword.get(opts, :warmup, 20)
+    env = start_env!(name, spec, opts)
 
     try do
       setup =
@@ -178,127 +298,146 @@ defmodule FermixChannels.Bench.Runner do
         |> preseed_history(spec, warmup, samples)
         |> Map.put(:environments_started, 1)
 
-      Enum.each(1..warmup//1, &run_sample!(env, spec, &1, :warmup))
-      {raw_samples, processed} = collect_recorded_samples(env, spec, warmup + 1, samples)
-      %{raw_samples: raw_samples, processed: processed, setup: setup}
+      for index <- 1..warmup//1 do
+        turn = dispatch_turn!(env, spec, index, :warmup)
+        settle!(env, turn)
+        verify_rows!(env, [turn])
+      end
+
+      measured =
+        measure(spec, fn recorder ->
+          {turns, window_us} =
+            timed(env.clock, fn -> run_measured(env, spec, warmup + 1, samples, recorder) end)
+
+          # Read back after the window closed: the harness's check, not the
+          # engine's work.
+          verify_rows!(env, turns)
+          {length(turns), window_us}
+        end)
+
+      Map.put(measured, :setup, setup)
     after
       stop_env(env)
     end
   end
 
-  defp collect_recorded_samples(env, spec, first_index, samples) do
-    {:ok, recorder} = Recorder.start(events: @events)
+  # One recorder over every measured turn; `fun` returns the turns it
+  # processed and the window they took.
+  defp measure(spec, fun) do
+    {:ok, recorder} = Recorder.start(recorder_opts(spec))
 
     try do
-      processed =
-        cond do
-          Map.get(spec, :contention?, false) ->
-            run_contention_samples!(env, spec, first_index, samples)
+      {processed, window_us} = fun.(recorder)
 
-          Map.get(spec, :multi?, false) ->
-            run_parallel_samples!(env, spec, first_index, samples)
-
-          true ->
-            run_sequential_samples!(env, spec, first_index, samples)
-        end
-
-      {Recorder.samples(recorder), processed}
+      %{
+        processed: processed,
+        window_us: window_us,
+        stages: Recorder.summaries(recorder),
+        provider_adapters: provider_adapters(recorder)
+      }
     after
       Recorder.stop(recorder)
     end
   end
 
-  defp run_sequential_samples!(env, spec, first_index, samples) do
+  defp timed(clock, fun) do
+    started = clock.()
+    result = fun.()
+    {result, clock.() - started}
+  end
+
+  # Turns are dispatched in batches and every turn of a batch has ended before
+  # the next batch goes: one at a time, a hundred conversations at once, or
+  # every turn into one conversation's FIFO. Returns the turns, in order.
+  defp run_measured(env, spec, first_index, samples, recorder) do
     first_index
     |> sample_range(samples)
-    |> Enum.reduce(0, fn index, count ->
-      run_sample!(env, spec, index, :sample)
-      count + 1
+    |> Enum.chunk_every(batch_size(spec, samples))
+    |> Enum.flat_map(fn indexes ->
+      turns = Enum.map(indexes, &dispatch_turn!(env, spec, &1, :sample))
+      settle_all!(env, turns, recorder)
     end)
   end
 
-  defp run_parallel_samples!(env, spec, first_index, samples) do
-    first_index
-    |> sample_range(samples)
-    |> Enum.chunk_every(@multi_conversation_count)
-    |> Enum.reduce(0, fn indexes, count ->
-      refs = Enum.map(indexes, &dispatch_sample!(env, spec, &1, :sample))
-      wait_until_idle_or_deadline(env.queue, @reply_timeout_ms)
-      count + await_replies!(env, refs)
-    end)
+  defp batch_size(%{contention?: true}, samples), do: samples
+  defp batch_size(%{multi?: true}, _samples), do: @multi_conversation_count
+  defp batch_size(_spec, _samples), do: 1
+
+  defp settle_all!(env, turns, recorder) do
+    Enum.each(turns, fn turn -> record_clocks(recorder, settle!(env, turn)) end)
+    turns
   end
 
-  defp run_contention_samples!(env, spec, first_index, samples) do
-    refs =
-      first_index
-      |> sample_range(samples)
-      |> Enum.map(&dispatch_sample!(env, spec, &1, :sample))
+  # A cold sample starts its environment, runs one turn and stops it; the
+  # window is the sum of the turns' own.
+  defp run_cold(name, spec, opts, samples) do
+    measured =
+      measure(spec, fn recorder ->
+        Enum.reduce(1..samples//1, {0, 0}, fn index, {count, window_us} ->
+          {count + 1, window_us + run_cold_sample!(name, spec, opts, index, recorder)}
+        end)
+      end)
 
-    wait_until_idle!(env.queue)
-    await_replies!(env, refs)
+    Map.put(measured, :setup, %{
+      environments_started: samples,
+      history_conversations_seeded: 0,
+      history_messages_seeded: 0
+    })
   end
 
-  defp run_cold_samples(name, spec, provider, samples) do
-    {:ok, recorder} = Recorder.start(events: @events)
+  defp run_cold_sample!(name, spec, opts, index, recorder) do
+    env = start_env!(name, spec, opts)
 
     try do
-      processed =
-        Enum.reduce(1..samples//1, 0, fn index, count ->
-          env = start_env!("#{name}_#{index}", spec, provider)
-
-          try do
-            run_sample!(env, spec, index, :sample)
-            count + 1
-          after
-            stop_env(env)
-          end
+      {turns, window_us} =
+        timed(env.clock, fn ->
+          settle_all!(env, [dispatch_turn!(env, spec, index, :sample)], recorder)
         end)
 
-      setup = %{
-        environments_started: samples,
-        history_conversations_seeded: 0,
-        history_messages_seeded: 0
-      }
-
-      %{raw_samples: Recorder.samples(recorder), processed: processed, setup: setup}
+      verify_rows!(env, turns)
+      window_us
     after
-      Recorder.stop(recorder)
+      stop_env(env)
     end
   end
 
-  defp run_sample!(env, spec, index, label) do
-    ref = dispatch_sample!(env, spec, index, label)
-    await_reply!(env, ref)
+  defp dispatch_turn!(env, spec, index, label),
+    do: Turn.dispatch!(env, bench_message(spec, index, label))
+
+  defp settle!(env, turn) do
+    clocks = Turn.await!(env, turn, env.expect)
+    rows(env, turn, clocks)
   end
 
-  defp dispatch_sample!(env, spec, index, label) do
-    ref = make_ref()
-    parent = self()
+  defp rows(%{durable: nil}, _turn, clocks), do: clocks
+  defp rows(env, turn, clocks), do: Map.put(clocks, :rows_us, Durable.await_rows!(env, turn))
 
-    message = bench_message(spec, index, label)
+  defp verify_rows!(%{durable: nil}, _turns), do: :ok
 
-    reply_fn = fn part ->
-      send(parent, {:bench_reply, ref, part})
-      :ok
+  defp verify_rows!(%{expect: %{reply: {:text, reply_text}}} = env, turns),
+    do: Enum.each(turns, &Durable.verify_rows!(env, &1, reply_text))
+
+  defp record_clocks(recorder, clocks) do
+    :ok = Recorder.record(recorder, "receipt_to_reply", clocks.reply_us)
+    :ok = Recorder.record(recorder, "receipt_to_outcome", clocks.outcome_us)
+
+    case clocks do
+      %{rows_us: rows_us} -> Recorder.record(recorder, "receipt_to_rows", rows_us)
+      _shared -> :ok
     end
-
-    :ok =
-      Gateway.ingest([message],
-        channel: ReplyChannel,
-        agent: Queue,
-        agent_server: env.queue,
-        conversation_store: env.conversation_store,
-        reply_fn: reply_fn
-      )
-
-    ref
   end
 
+  defp provider_adapters(recorder) do
+    recorder |> Recorder.labels() |> Map.get("provider_call", []) |> Enum.map(&to_string/1)
+  end
+
+  # Unique per dispatch: the turn's outcome comes back under this id
+  # (`ReplyChannel.build_turn_result/1`).
   defp bench_message(spec, index, label) do
     chat_id = chat_id(spec, index, label)
 
     %Message{
-      id: "bench-#{label}-#{index}",
+      id: "bench-#{label}-#{index}-#{System.unique_integer([:positive])}",
       content: content_for(spec, index),
       sender: "bench",
       channel: "cli",
@@ -321,126 +460,148 @@ defmodule FermixChannels.Bench.Runner do
 
   defp chat_id(_spec, index, label), do: "#{label}-#{index}"
 
-  defp await_replies!(env, refs) do
-    Enum.each(refs, &await_reply!(env, &1))
-    length(refs)
-  end
-
-  defp await_reply!(%{reply: reply} = env, ref) do
-    receive do
-      {:bench_reply, ^ref, ^reply} ->
-        :ok
-
-      {:bench_reply, ^ref, part} ->
-        raise "#{env.name}: a benchmark turn replied #{inspect(part)}; " <>
-                "its scenario defines #{inspect(reply)}"
-    after
-      @reply_timeout_ms ->
-        raise "#{env.name}: a benchmark turn sent no reply within #{@reply_timeout_ms} ms"
-    end
-  end
-
   # What every turn of a scenario ends with, read off its definition: the text
   # the mock provider's script ends with under the options the agent runs
-  # with. The script that calls its tool on every step never ends with text:
-  # its turn reaches the agent loop's iteration cap (`AgentLoop`'s reason, at
-  # the limit an interactive turn runs under), and ends with the reply a
-  # person is given for that.
-  defp expected_reply(%{script: :repeat_tool}) do
+  # with, and a completed turn. The script that calls its tool on every step
+  # never ends with text: its turn reaches the agent loop's iteration cap
+  # (`AgentLoop`'s reason, at the limit an interactive turn runs under), ends
+  # with the reply a person is given for that, and fails with that reason.
+  defp expectation(%{script: :repeat_tool}) do
     reason = "Maximum iterations (#{IterationLimits.interactive()}) reached"
-    {:text, TurnRunner.error_reply(reason)}
+    %{reply: {:text, TurnRunner.error_reply(reason)}, outcome: {:failed, reason}}
   end
 
-  defp expected_reply(spec), do: {:text, MockProvider.final_text(adapter_opts(spec))}
-
-  defp wait_until_idle_or_deadline(agent, timeout_ms) do
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
-    wait_until_idle_or_deadline_loop(agent, deadline)
-  end
-
-  defp wait_until_idle_or_deadline_loop(agent, deadline) do
-    status = Queue.status(agent)
-
-    cond do
-      status.active_requests == 0 and status.pending_requests == 0 ->
-        :ok
-
-      System.monotonic_time(:millisecond) >= deadline ->
-        :deadline
-
-      true ->
-        Process.sleep(5)
-        wait_until_idle_or_deadline_loop(agent, deadline)
-    end
-  end
-
-  defp wait_until_idle!(agent) do
-    deadline = System.monotonic_time(:millisecond) + @reply_timeout_ms
-    wait_until_idle!(agent, deadline)
-  end
-
-  defp wait_until_idle!(agent, deadline) do
-    status = Queue.status(agent)
-
-    cond do
-      status.active_requests == 0 and status.pending_requests == 0 ->
-        :ok
-
-      System.monotonic_time(:millisecond) >= deadline ->
-        raise "benchmark agent did not become idle"
-
-      true ->
-        Process.sleep(5)
-        wait_until_idle!(agent, deadline)
-    end
-  end
+  defp expectation(spec),
+    do: %{reply: {:text, MockProvider.final_text(adapter_opts(spec))}, outcome: {:completed}}
 
   defp sample_range(_first_index, 0), do: []
   defp sample_range(first_index, samples), do: first_index..(first_index + samples - 1)//1
 
-  defp start_env!(name, spec, provider) do
-    unique = System.unique_integer([:positive])
-    task_supervisor = :"#{name}_task_supervisor_#{unique}"
-    conversation_store = :"#{name}_conversation_store_#{unique}"
-    capability_registry = :"#{name}_capability_registry_#{unique}"
-    agent = :"#{name}_main_agent_#{unique}"
-    queue = :"#{name}_gateway_queue_#{unique}"
+  # Every process the environment starts is linked to the caller, and starts
+  # while the caller traps exits: a process whose start fails then returns its
+  # failure instead of exiting the caller through the link, past any cleanup.
+  # Each step that raises stops every earlier one, then the failure is raised.
+  defp start_env!(name, spec, opts) do
+    channel = Keyword.get(opts, :channel, ReplyChannel)
+    Code.ensure_loaded!(channel)
+    true = function_exported?(channel, :send_part, 1)
 
-    {:ok, task_pid} = Task.Supervisor.start_link(name: task_supervisor)
-    {:ok, store_pid} = ConversationStore.start_link(name: conversation_store, repo: nil)
-    {:ok, registry_pid} = CapabilityRegistry.start_link(name: capability_registry)
-    register_capabilities!(capability_registry, Map.fetch!(spec, :caps))
-
-    {:ok, agent_pid} =
-      MainAgent.start_link(
-        name: agent,
-        provider: provider,
-        capability_registry: capability_registry,
-        conversation_store: conversation_store,
-        task_supervisor: task_supervisor,
-        extraction_enabled: false,
-        memory_repo: nil,
-        adapter_opts: adapter_opts(spec)
-      )
-
-    {:ok, queue_pid} =
-      Queue.start_link(name: queue, main_agent: agent, task_supervisor: task_supervisor)
-
-    %{
+    env = %{
       name: name,
-      reply: expected_reply(spec),
-      task_supervisor: task_supervisor,
-      task_pid: task_pid,
-      conversation_store: conversation_store,
-      store_pid: store_pid,
-      capability_registry: capability_registry,
-      registry_pid: registry_pid,
-      agent: agent,
-      agent_pid: agent_pid,
-      queue: queue,
-      queue_pid: queue_pid
+      unique: System.unique_integer([:positive]),
+      channel: channel,
+      send: fn _message, part -> channel.send_part(part) end,
+      clock: Keyword.fetch!(opts, :clock),
+      expect: expectation(spec),
+      agent_id: Config.agent_id(),
+      durable: nil,
+      pids: []
+    }
+
+    trapping = Process.flag(:trap_exit, true)
+
+    try do
+      env
+      |> Teardown.step!(&start_durable!(&1, spec, opts), &stop_env/1)
+      |> start_processes!(spec, Keyword.get(opts, :provider, MockProvider))
+    after
+      Process.flag(:trap_exit, trapping)
+    end
+  end
+
+  defp start_durable!(env, %{durable?: true}, opts) do
+    durable = Durable.start!(env.name, env.unique, Keyword.fetch!(opts, :tmp_dir))
+    %{env | durable: durable}
+  end
+
+  defp start_durable!(env, _spec, _opts), do: env
+
+  defp start_processes!(env, spec, provider) do
+    names = process_names(env)
+
+    names
+    |> process_starts(env, spec, provider)
+    |> Enum.reduce(env, fn {what, start}, acc ->
+      Teardown.step!(acc, &start_one!(&1, what, start), &stop_env/1)
+    end)
+    |> Map.merge(Map.take(names, [:conversation_store, :queue]))
+  end
+
+  # In start order. The queue closes a failed turn's user message in the store
+  # it is given, so it is given the scenario's own.
+  defp process_starts(names, env, spec, provider) do
+    [
+      {"task supervisor", fn -> Task.Supervisor.start_link(name: names.task_supervisor) end},
+      {"conversation store",
+       fn ->
+         store = [name: names.conversation_store, agent_id: env.agent_id]
+         ConversationStore.start_link(store ++ store_opts(env.durable))
+       end},
+      {"capability registry",
+       fn -> start_registry(names.capability_registry, Map.fetch!(spec, :caps)) end},
+      {"agent",
+       fn ->
+         MainAgent.start_link(
+           name: names.agent,
+           agent_id: env.agent_id,
+           provider: provider,
+           capability_registry: names.capability_registry,
+           conversation_store: names.conversation_store,
+           task_supervisor: names.task_supervisor,
+           extraction_enabled: false,
+           memory_repo: memory_repo(env.durable),
+           adapter_opts: adapter_opts(spec)
+         )
+       end},
+      {"queue",
+       fn ->
+         Queue.start_link(
+           name: names.queue,
+           main_agent: names.agent,
+           conversation_store: names.conversation_store,
+           task_supervisor: names.task_supervisor
+         )
+       end}
+    ]
+  end
+
+  defp process_names(%{name: name, unique: unique}) do
+    %{
+      task_supervisor: :"#{name}_task_supervisor_#{unique}",
+      conversation_store: :"#{name}_conversation_store_#{unique}",
+      capability_registry: :"#{name}_capability_registry_#{unique}",
+      agent: :"#{name}_main_agent_#{unique}",
+      queue: :"#{name}_gateway_queue_#{unique}"
     }
   end
+
+  defp start_one!(env, what, start) do
+    case start.() do
+      {:ok, pid} -> %{env | pids: [pid | env.pids]}
+      other -> raise "the benchmark could not start its #{what}: #{inspect(other)}"
+    end
+  end
+
+  # The registry is stopped here if registering into it fails: it is not yet
+  # among the environment's processes.
+  defp start_registry(name, caps) do
+    with {:ok, pid} <- CapabilityRegistry.start_link(name: name) do
+      try do
+        register_capabilities!(name, caps)
+        {:ok, pid}
+      rescue
+        error ->
+          Teardown.stop_pid(pid)
+          reraise error, __STACKTRACE__
+      end
+    end
+  end
+
+  defp memory_repo(nil), do: nil
+  defp memory_repo(durable), do: durable.repo
+
+  defp store_opts(nil), do: [repo: nil]
+  defp store_opts(durable), do: Durable.store_opts(durable)
 
   defp adapter_opts(spec) do
     [
@@ -517,17 +678,12 @@ defmodule FermixChannels.Bench.Runner do
     end)
   end
 
+  # Stops whatever of the environment started, newest first. Never raises, so
+  # it never replaces the failure that ended a run.
   defp stop_env(env) do
-    Enum.each(
-      [env.queue_pid, env.agent_pid, env.registry_pid, env.store_pid, env.task_pid],
-      &stop_pid/1
-    )
-  end
-
-  defp stop_pid(pid) when is_pid(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  catch
-    :exit, _reason -> :ok
+    Enum.each(env.pids, &Teardown.stop_pid/1)
+    if env.durable, do: Durable.stop(env.durable)
+    :ok
   end
 
   defp sample_count(spec, opts) do
@@ -537,29 +693,58 @@ defmodule FermixChannels.Bench.Runner do
     end
   end
 
-  defp summarize_samples(samples_by_stage) do
-    samples_by_stage
-    |> Enum.map(fn {stage, samples} -> {stage, Stats.summarize(samples)} end)
-    |> Map.new()
-  end
-
   defp build_report(scenarios, opts) do
     %{
-      version: 1,
+      version: Reporter.version(),
       git_sha: git_sha(),
       timestamp: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
       elixir: System.version(),
       otp: System.otp_release(),
-      config: %{
-        samples: Keyword.get(opts, :samples),
-        warmup: Keyword.get(opts, :warmup, 20),
-        provider_mode: "mock",
-        trace_writes_enabled: false,
-        output: Keyword.get(opts, :output, @default_output)
-      },
+      config:
+        Map.merge(
+          %{
+            samples: Keyword.get(opts, :samples),
+            warmup: Keyword.get(opts, :warmup, 20),
+            output: Keyword.get(opts, :output, @default_output)
+          },
+          observed_config(scenarios)
+        ),
       scenarios: scenarios
     }
   end
+
+  # What the run saw rather than what it was told: the provider adapters whose
+  # calls it recorded, and the handlers attached to the events it records, the
+  # engine's trace writer among them when a booted engine attached it.
+  defp observed_config(scenarios) do
+    adapters =
+      scenarios
+      |> Map.values()
+      |> Enum.flat_map(& &1.provider_adapters)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    handlers = Enum.flat_map(@events, fn {event, _stage} -> :telemetry.list_handlers(event) end)
+
+    %{
+      provider_adapters: adapters,
+      provider_mode: provider_mode(adapters),
+      telemetry_handlers: handlers |> Enum.map(&handler_id(&1.id)) |> Enum.uniq() |> Enum.sort(),
+      trace_writes_enabled: Enum.any?(handlers, &trace_writer?/1)
+    }
+  end
+
+  defp handler_id(id) when is_binary(id), do: id
+  defp handler_id(id), do: inspect(id)
+
+  defp provider_mode([]), do: "none"
+  defp provider_mode(["bench_mock"]), do: "mock"
+  defp provider_mode(_adapters), do: "not_mock"
+
+  defp trace_writer?(%{function: function, config: %{trace_server: server}}),
+    do: function == (&TraceHandler.handle_event/4) and is_pid(GenServer.whereis(server))
+
+  defp trace_writer?(_handler), do: false
 
   defp maybe_write_report(report, nil), do: {:ok, report}
 
