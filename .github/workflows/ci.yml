@@ -371,9 +371,12 @@ jobs:
     # Both targets are offline: no secrets, no daemon, no network, no FERMIX_HOME.
     # Deliberately no `paths:` filter — the aggregate gate treats a skipped leg
     # as red, so a filtered-out run would wedge the required check.
+    # The limit leaves room for a slow runner: the job takes 458 to 593 seconds
+    # on most, and a limit of 10 minutes cut it twice in two days (603 and 606
+    # seconds) with no test failing, which failed the aggregate gate.
     name: benchmark harness tests + suite validation
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
