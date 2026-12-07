@@ -19,6 +19,22 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A provider's newest models can be picked without waiting for a Fermix
+  update.** With an API key connected, the OpenAI, Anthropic and SpaceXAI
+  model menus (the Mac and Linux apps, browser setup, a cue's model choices)
+  now show the provider's own current list in place of Fermix's built-in
+  one. Fermix reads each list shortly after it starts and once a day, and
+  keeps the models released in 2026 or later that the provider has not
+  marked for retirement and that are one of Fermix's built-in models or a
+  newer version of one. A newer version runs on the context budget and
+  reasoning-effort ceiling of the nearest built-in version at or below it,
+  never in Fast mode, whether you pick it from the menu or type its id. The
+  built-in list still shows on a subscription sign-in, with no API key,
+  until the first read, and after a first read that fails; a later read
+  that fails keeps the list already read. The apps' Doctor says which list
+  each connected provider shows and why. Mistral keeps its built-in list,
+  and the providers that already listed their own models are unchanged.
+
 - **Phone calls can use Grok.** **Calls with** under Phone calls is now a
   choice: GPT-Live, as before, or Grok, SpaceXAI's voice
   (`engine = "xai_realtime"` in `[fermix_core.phone_calls]`). A home that
