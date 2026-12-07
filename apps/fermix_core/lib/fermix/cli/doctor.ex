@@ -30,8 +30,6 @@ defmodule Fermix.CLI.Doctor do
   alias Fermix.CLI.Doctor.Checks
   alias Fermix.CLI.Doctor.Remote
   alias FermixCore.BuildInfo
-  alias FermixCore.Providers.Descriptor, as: ProviderDescriptor
-  alias FermixCore.Providers.ModelListing
   alias FermixCore.Setup.Doctor, as: ProviderProbe
 
   @spec run([String.t()]) :: non_neg_integer()
@@ -144,8 +142,7 @@ defmodule Fermix.CLI.Doctor do
       Checks.accessories(),
       Checks.harness(),
       Checks.skill_curation(),
-      Checks.plugins(),
-      model_list_rows()
+      Checks.plugins()
     ]
 
     network =
@@ -161,12 +158,6 @@ defmodule Fermix.CLI.Doctor do
         else: []
 
     Enum.reject(List.flatten(base ++ network), &is_nil/1)
-  end
-
-  defp model_list_rows do
-    for provider <- ProviderDescriptor.ids(),
-        ModelListing.vendor_listed?(provider),
-        do: Checks.model_list(provider)
   end
 
   # One probe for every computer-use row, so a run starts the helper once.
