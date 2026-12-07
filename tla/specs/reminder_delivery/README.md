@@ -698,6 +698,16 @@ row and now ends there, pushing nothing, when its metadata carries
 either channel, and the spec models no push. No delivery path the spec
 models changed, and it cites no `mobile.ex` line that moved.
 
+Re-read on 2026-12-06 for the vendors' own model lists (`dbf5bc40d`), which
+staled the `application.ex` pin: `daemon_children/2` gained
+`Providers.ListedModels`, between the snapshot scheduler and the cue tree,
+which keeps the model lists OpenAI, Anthropic and xAI publish in memory. It
+sends no reminder and reads no reminder row; the temporal scheduler still
+starts before its delivery supervisor, both before the new child, and
+`temporal_scheduler_opts/0` is as it was. No delivery path the spec models
+changed. The `application.ex` citations above were not moved: the change is
+below every line they name.
+
 ## Code and doc drift
 
 - `delivery_worker.ex:160-163` says a claim past the validity boundary "cannot

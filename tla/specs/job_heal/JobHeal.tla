@@ -127,7 +127,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#call,job_heals_call,heal_job_write,heal_job_write_tx,heal_job_write_fenced,heal_job_write_in_tx,update_scheduled_job_fields_row,supersede_moved,settle_job_run_in_tx,periodic_opts,expire_scheduled_job_row,disable_scheduled_job_row,release_settled_job,list_job_runs,fetch_job_runs @ 23dab0702caf
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/cues_sql.ex#with_immediate_transaction,run_in_transaction,settle_transaction,rollback @ 00cfe9f0fbf1
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner_supervisor.ex @ 6a21dfe6cfad
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#daemon_children @ 6f9bea89153f
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#daemon_children @ 577667d00a65
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/channel_send.ex#with_timeout,monitored_call @ 9b4373bc42be
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_diagnosis.ex#@watchdog_ms,watchdog_ms,supervise_loop,await_loop,kill_loop @ a8f4e8d57d6e
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_decision.ex#job_version,@version_fields @ 4db0aedf00f0

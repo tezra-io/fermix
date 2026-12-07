@@ -168,6 +168,15 @@ spec STALE when one changes:
 The comments in the spec cite `path:line`; the lines are those of the pinned
 commit.
 
+Re-read on 2026-12-06 for the vendors' own model lists (`dbf5bc40d`), which
+staled the `application.ex` pin: `daemon_children/2` gained
+`Providers.ListedModels`, between the snapshot scheduler and the cue tree.
+The `RunnerSupervisor` still starts before the Scheduler; the new child is
+after both and reads no heal, job or run row, so a crash of it reaches
+neither. No step changed. The `application.ex` lines the spec cites
+(`:539-550`) were not moved: the change is below them, and they already
+name an earlier layout of the file.
+
 ## Switches
 
 | Switch | Kind | `TRUE` means |

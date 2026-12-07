@@ -2664,6 +2664,19 @@ store's child on is five lines further down; the spec's `application.ex`
 citations were not moved: they already name an earlier layout of the file
 (`:290` is `remember_launch_cwd()`, before this change and after it).
 
+## Re-read for the vendors' own model lists (2026-12-06)
+
+The core tree gained `Providers.ListedModels` (`dbf5bc40d`), a process
+between the snapshot scheduler and the cue tree that keeps, in memory, the
+model lists OpenAI, Anthropic and xAI publish, for the pickers. It staled
+the `application.ex` pin. It claims, settles and reads no job, run or
+delivery row. `JobRunnerSupervisor` still starts before `Jobs.Scheduler`,
+`jobs_scheduler_opts/0` is as it was, and the tree is still `:rest_for_one`;
+the new child is after both, so a crash of it reaches neither. No step,
+variable or check changed. The spec's `application.ex` citations were not
+moved: the change is below every line they name, and they already name an
+earlier layout of the file.
+
 ## Assumptions
 
 - Every Repo call completes, or its caller dies, or, for the Scheduler, it

@@ -865,3 +865,16 @@ none). No child is added, dropped or moved, `daemon_children/2` and
 `maybe_cues_supervisor/1` are as they were, and the tree is still
 `:rest_for_one`. No step, variable or check changed. The spec cites no
 `application.ex` line.
+
+## Re-read for the vendors' own model lists (2026-12-06)
+
+The core tree gained `Providers.ListedModels` (`dbf5bc40d`), a process
+between the snapshot scheduler and the cue tree that keeps, in memory, the
+model lists OpenAI, Anthropic and xAI publish, for the pickers. It staled
+the `application.ex` pin. It reads and writes no delivery, watcher, run or
+proposal row, and no row of any other kind. The cue tree is still the
+tree's last child. A crash of the new child restarts the cue tree alone, as
+a crash of the snapshot scheduler already did, which the model takes as
+`FiltersRestart`; `Jobs.Scheduler`, before it, is untouched, and
+`maybe_cues_supervisor` is as it was. Nothing the spec models changed; it
+cites no `application.ex` line.

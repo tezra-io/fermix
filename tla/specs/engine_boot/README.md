@@ -301,6 +301,14 @@ and `supervision_children/3` passed the role on: no child is added, dropped
 or moved, and a command's tree still ends at `MainAgent`, so no step this
 spec models changed.
 
+Re-read on 2026-12-06 for the vendors' own model lists (`dbf5bc40d`), which
+staled the `application.ex` pin: `daemon_children/2` gained
+`Providers.ListedModels`, between the snapshot scheduler and the cue tree.
+It starts in a daemon's boot alone, as every child after `MainAgent` does,
+keeps its lists in memory and writes nothing in the home, so it settles
+nothing an ended engine left and holds no rail's row. A command's tree
+still ends at `MainAgent`, so no step this spec models changed.
+
 ## Not modelled
 
 - What each rail's sweep writes: the rails' own specs.
