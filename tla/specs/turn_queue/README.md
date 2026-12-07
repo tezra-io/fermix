@@ -453,7 +453,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
 - **Fix (ACP):**
   - `hand_off` (`peer.ex:597-605`) resolves the Queue's name to a pid with
     `GenServer.whereis`, as `Companion.Turns` does at its hand-off
-    (`turns.ex:322-327`), gives the prompt to that pid, and monitors it.
+    (`turns.ex:339-344`), gives the prompt to that pid, and monitors it.
     The monitor is on the process that holds the prompt, so it also covers a
     Queue that dies during the hand-off. No Queue registered: the prompt is
     refused at once (`{:queue_unavailable, name}`, the existing "could not be
@@ -856,3 +856,14 @@ No claim, start, stop, result or answer the spec models changed. The value
 decides only whether the next turn's preflight compacts, which this spec
 does not model. The `turn_runner.ex` citations moved with the code, and
 QUEUE-3's code note names the function a kill now skips.
+
+## Re-read for the types an app names in its hello (2026-12-07)
+
+`2ad181c7d` staled the `turn_runner.ex` pin, in comments only: the ones in
+`run_message_loop/5`'s options to the loop, and above `with_drafts/3`,
+`sealed_drafts/2`, `draws_choices?/1`, `draws_email_drafts?/1` and
+`choices_note/1` (not pinned), now say the app session that carried the
+turn where they said the phone. No code changed, so no claim, start, stop,
+result or answer did. The `persist_user_message` citation moved down one
+line with the code, and QUEUE-8's fix note now names `Companion.Turns`' hand-off at the committed
+lines (it named an earlier layout, `turns.ex:322-327`).

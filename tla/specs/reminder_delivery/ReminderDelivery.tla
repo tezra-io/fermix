@@ -45,7 +45,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/mobile_sql.ex @ 20b02d329b95
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,supervision_children,daemon_children,temporal_scheduler_opts @ 73192441872f
 \* SOURCE: apps/fermix_core/lib/fermix_core/temporal/registry.ex @ 55032cca8ccb
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex @ 9632d6da84a6
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex @ 434c60af4134
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex @ 2af8f9ffd369
 EXTENDS Naturals, FiniteSets
 

@@ -1200,7 +1200,7 @@ was queued is lost with the cache that held it.
   its revision with too), and `Compactor.compact/2` returns it as the
   result's `checkpoint`. Both callers hand it to `replace_history/3` with
   the snapshot's version (`commit_compacted_history/5`,
-  `turn_runner.ex:2104-2123`; `Commands.Compact.handle_result/2`,
+  `turn_runner.ex:2105-2124`; `Commands.Compact.handle_result/2`,
   `compact.ex:98-129`). A replace refused as stale writes nothing at all. An
   accepted one queues one durable step that carries it
   (`history_operation_context/6`, `conversation_store.ex:787-797`;
@@ -1640,3 +1640,14 @@ Every writer of the state the spec models, and where it is:
 - History search, and the checkpoint's resource revision, which commits in
   the replace's transaction (`commit_resource_revision_in_tx/2`): they read
   or record and write no conversation row.
+
+## Re-read for the types an app names in its hello (2026-12-07)
+
+`2ad181c7d` staled the `turn_runner.ex` pin, in comments only: the ones in
+`run_message_loop/5`'s options to the loop, and above `with_drafts/3`,
+`sealed_drafts/2`, `draws_choices?/1`, `draws_email_drafts?/1` and
+`choices_note/1` (not pinned), now say the app session that carried the
+turn where they said the phone. No code changed, so no step, variable or
+check did. The
+`turn_runner.ex` citations past `draws_email_drafts?/1`, whose comment grew
+a line, moved down one with the code.

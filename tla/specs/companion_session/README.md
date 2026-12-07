@@ -397,21 +397,21 @@ the checks that show a rule needs it):
   (`request_coordinator.ex:166-173`).
 - `SeqCursor`: the client's cursor rules (`PROTOCOL.md`).
 - `SubscribeBeforePull`: the Connection joins the registry before
-  `server_hello` (`join`, `connection.ex:639-657`).
+  `server_hello` (`join`, `connection.ex:659-677`).
 - `PageWrittenInReadStep`: the Connection writes `history_page` to the socket
-  in the step that read it (`read_opts`, `connection.ex:1391-1395`). `FALSE`
+  in the step that read it (`read_opts`, `connection.ex:1407-1411`). `FALSE`
   sends it through its own mailbox, where a live row sent after the read can
   overtake it.
 - `AnnouncesEveryRow`: every row written outside a turn's completion is
   announced as a `row` as it is written: the user's row (`announce_user_row`,
-  `connection.ex:1379-1380`) and a delivery (`announce_written`,
+  `connection.ex:1395-1396`) and a delivery (`announce_written`,
   `channels/companion.ex:492-495`), both built by `Companion.Output.row` and
   sent through `Companion.Fanout.announce`. `FALSE` announces no user row.
 - `SingleAnswer`: `Confirmations.take` is an `:ets.take`, the sole consumer of
   a token (`confirmations.ex:21-31`).
 - `ResendsPendingApprovals`: the Connection writes every card still waiting
   right after `server_hello`, in the step that joined the registry
-  (`send_pending_approvals`, `connection.ex:719-728`, from
+  (`send_pending_approvals`, `connection.ex:739-748`, from
   `Approvals.pending`). `FALSE`: a card goes out once, live.
 - `DropsCardsAtHello`: when `server_hello` arrives the client drops every card
   it shows and keeps only those sent after it (`PROTOCOL.md` "Approvals").
@@ -423,9 +423,9 @@ the checks that show a rule needs it):
 - `CancelMarksRequest`: a cancel is recorded on its request first
   (`Requests.cancel`, `requests.ex:192-208`; `cancel_request`,
   `mobile_sql.ex:821-840`). `Turns` reads the mark and enqueues in one step
-  (`hand_off`, `turns.ex:391-405`), and sends every stop of a turn it handed
-  off itself, after the enqueue (`turns.ex:306-309`, `stop_in_queue`,
-  `:523-534`). `FALSE` is the code before 431d5663: the Connection called
+  (`hand_off`, `turns.ex:394-408`), and sends every stop of a turn it handed
+  off itself, after the enqueue (`turns.ex:309-312`, `stop_in_queue`,
+  `:525-536`). `FALSE` is the code before 431d5663: the Connection called
   `Queue.stop_turn` directly.
 - `OutcomeEndsTurn`: a turn ends on the wire only from the Queue's outcome, in
   `Turns`; the cancel writes nothing.
@@ -435,15 +435,15 @@ the checks that show a rule needs it):
   answered without a turn stayed `running`, and the next boot ran it again.
 - `SettleUnlessHandedOff`: `Turns` settles that request only if no turn was
   handed off for it (`handle_cast({:settle_unless_handed_off, ...})`,
-  `turns.ex:351-357`). `FALSE` completes it regardless, as the code before did
+  `turns.ex:354-360`). `FALSE` completes it regardless, as the code before did
   for every `command`, so a command that became a turn (`/ultra`) had its reply
   refused.
 - `FailsUnsettled`: a settlement that fails is followed by one failure write
   for the attempt and by `error{request_failed, client_msg_id}` to the client
-  that sent the request (`settle_inline`, `run_settle`, `turns.ex:432-467`;
+  that sent the request (`settle_inline`, `run_settle`, `turns.ex:435-470`;
   `fail_attempt`, `report_failure`, `requests.ex:383-403`), through the
   transport's `report_failure`, which the connection writes as a failed
-  worker's error (`connection.ex:1367-1374`, `:332-333`). `FALSE` only logs the
+  worker's error (`connection.ex:1383-1390`, `:392-393`). `FALSE` only logs the
   failure: the request stays `running`, and the next boot runs the command
   again.
 - `SeqAssignedOnInsert`: the seq comes from the counter inside the inserting
@@ -627,7 +627,7 @@ of an entity its rules are about. All still hold:
 - A phone's revocation. `Turns` runs it in its own mailbox as a cancel of
   every unsettled request the device claimed: one step marks them all and
   stops each turn it handed off (`handle_cast({:revoke_device, ...})`,
-  `turns.ex:359-371`), so the device registry that forgot the phone never
+  `turns.ex:362-374`), so the device registry that forgot the phone never
   waits on the store.
 - A cancel that arrives before its request is claimed. There is no request to
   mark, so `cancel_request` answers `not_found`. `PROTOCOL.md` scopes the
@@ -638,16 +638,16 @@ of an entity its rules are about. All still hold:
 - A daemon restart and boot recovery. Recovery hands a request off through the
   same `Turns` step, so it reads the mark (431d5663); the model has no boot
   step to check that.
-- A Queue crash (`Turns` ends its turns as `interrupted`, `turns.ex:374-380`),
+- A Queue crash (`Turns` ends its turns as `interrupted`, `turns.ex:377-383`),
   and a hand-off `Turns` cannot complete (a mark it cannot read, a Queue
   already gone), which ends like a marked one. A cancel whose stop finds its
-  Queue gone is left to that `:DOWN`: `stop_in_queue` (`turns.ex:523-534`)
+  Queue gone is left to that `:DOWN`: `stop_in_queue` (`turns.ex:525-536`)
   waits with no timeout, so its call exits only when the Queue was already dead
   (`:noproc`) or dies during the stop (its exit reason), and it catches only
   that exit of its own call; until the review's third round (its R3-2) a Queue
   that died during the stop crashed `Turns`. A store call that exits inside
   `Turns` is logged as that request's error and the turn still ends once
-  (`guarded/3`, `turns.ex:712-722`). A raise in `Turns`' own code or store
+  (`guarded/3`, `turns.ex:733-743`). A raise in `Turns`' own code or store
   calls is a defect: it crashes `Turns` to `Companion.Supervisor`
   (`rest_for_one`), which releases the requests it fenced. A request worker's
   crash.
@@ -691,7 +691,7 @@ of an entity its rules are about. All still hold:
   card's `outside.args` and `outside.reason` are additive and ride every
   version. They are proposal events, left out as above.
 - The peer check at the hand-over (`handle_info(:socket_handover)`,
-  `connection.ex:335-342`). A client the daemon cannot place is sent
+  `connection.ex:345-352`). A client the daemon cannot place is sent
   `error: unidentified_client` and closed before a line is read, which the
   client sees as a drop before `server_hello`. The caller it places rides on
   each turn (`metadata.caller`) and decides only what the turn's tools may do.
@@ -741,7 +741,7 @@ off; open `tla/out/companion_session/<check>.txt` after a run to see the path.
 
 ### COMPANION-2: a connection must join the fan-out before its history is read
 - **Status:** holds in the code (b9248004): `join` registers the Connection
-  before it writes `server_hello` (`connection.ex:639-657`).
+  before it writes `server_hello` (`connection.ex:659-677`).
 - **Checks:** 01 holds; 03 breaks `TimelineConverges` with the join after the
   first page.
 
@@ -1192,3 +1192,48 @@ to draw, which the spec does not model, and a hidden row is still a row at
 its `server_seq`, so no cursor rule moves. The modelled card is a grant or
 a vendor-config change, which carries no `always_command`, so the
 exception never applies to it.
+
+## Re-read for the types an app names in its hello (2026-12-07)
+
+`2ad181c7d` staled `PROTOCOL.md`, `turns.ex` (whole), `connection.ex`'s
+pinned functions (in `hello`) and `channels/companion.ex#…,message,…`.
+Function by function:
+- **`Connection.hello`** reads the hello's `draws` into the connection's
+  `named_draws` before it negotiates (`ReplyBlocks.hello_draws/1`,
+  `named_types/1`; none on a phone's list channel). The negotiation, the
+  join, `server_hello` and the cards behind it are as before. `encode`
+  (not pinned) passes `named_draws` to `ReplyBlocks.for_session`, so a
+  version 8 connection that named `choices` or `email_drafts` keeps those
+  blocks on a `text_done`, a `row` and a page's messages, and
+  `queue_request` (not pinned) stamps a request with one
+  `ReplyBlocks.draws_stamps/1` map, now with `draws_choices` and
+  `draws_email_drafts` beside the lists', trips' and events'.
+- **`Channels.Companion.message`** copies those stamps onto the turn's
+  message through `ReplyBlocks.draws_stamps_in/1`, where three helpers
+  copied the lists', trips' and events' one by one.
+- **`Turns.finish`** (both `{:completed}` clauses) pairs each held reply
+  with its records through `held_replies/2`: the last reply with every
+  record, each earlier one with `ReplyBlocks.before_last_reply/1`, which
+  leaves out the chips and the sealed drafts. The records are still taken
+  once, and the replies still written oldest first, one row, one Repo call
+  and one `text_done` each, before `announce_completed`, `mirror_answer` and
+  the settlement, as before.
+- **`PROTOCOL.md`** adds `client_hello.draws` (optional, at most 32 names;
+  one that is not a list refuses the hello with `invalid_field`), says which
+  blocks a client on this socket draws, puts the two types under a turn's
+  last `text_done` alone, and says a phone's list channel is sent nothing
+  for the names it gives.
+
+No step, variable or check changed. The names a hello keeps decide which
+block types a frame carries and which stamps a turn carries, a block's
+contents and a stamp no step here reads, so no seq, cursor, claim, request
+or turn changes. A turn's held replies are the same rows in the same order
+with the same endings; only the earlier ones' blocks lose two types. A hello
+the codec refuses is a malformed one no client here sends. The header's
+list of what the spec leaves out now names the types sent by name. The
+`connection.ex` and `turns.ex` citations in the spec and above Findings now
+point at the committed code. Most had drifted by one line before this
+change (`join` was cited at `:639-657`), the failed worker's error named
+`init`'s end (`:332-333`), `send_event` named `:1154-1158`, and the steps of
+`Turns`' mailbox in the spec named an earlier layout (`hand_off` at
+`:330-345`, `write_reply` at `:507-526`).

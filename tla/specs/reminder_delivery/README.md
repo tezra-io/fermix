@@ -404,7 +404,7 @@ Re-read on 2026-10-17 against M60 (cues and watchers, not yet committed on
   code, and a crash inside the cue subtree (its own supervisor is
   `one_for_one` over its intake and filtering groups and its sweeper)
   restarts nothing the spec models.
-- `mobile.ex`: `delivered_effects` (`:564-571`) skips the link-preview fetch
+- `mobile.ex`: `delivered_effects` (`:572-579`) skips the link-preview fetch
   when a send passes `link_previews: false` (a cue run's message, M60 §9.5).
   A reminder send passes no such option, the proactive dedupe the spec cites
   is unchanged, and no reminder platform is either channel.
@@ -707,6 +707,15 @@ starts before its delivery supervisor, both before the new child, and
 `temporal_scheduler_opts/0` is as it was. No delivery path the spec models
 changed. The `application.ex` citations above were not moved: the change is
 below every line they name.
+
+Re-read on 2026-12-07 for the types an app names in its hello
+(`2ad181c7d`), which staled the `mobile.ex` pin, pinned whole. `draws/2`
+copies the stamps a phone's session put on its request through
+`ReplyBlocks.draws_stamps_in/1`, where it filtered the same five flags
+itself: the same copy, on a phone's own turn, not a delivery. No delivery
+path the spec models changed. The `delivered_effects` citation above moved
+up five lines with the code and now names the function's own lines (it had
+drifted to `:564-571`).
 
 ## Code and doc drift
 
