@@ -1,15 +1,17 @@
 defmodule FermixCore.Tools.OfferReplies do
   @moduledoc """
   Offer the owner two or three short answers to the question a reply ends
-  with, which a Fermix phone app that draws them shows under the reply as
-  chips; a tap sends the chip's words as the owner's own message.
+  with, which a Fermix app that draws them shows under the reply as chips;
+  picking one sends the chip's words as the owner's own message.
 
   Offered only where they are drawn (`advertise?/1`, re-checked in
-  `execute/2`): a top-level turn on the phone's channel whose phone named
-  `choices` in its hello, which the phone's session stamps on the turn's
-  message (`draws_choices`) and the turn runner carries into the loop
-  context. So the tool is absent on every other channel, on the Mac, in a
-  scheduled or background run, in a delegated worker, and on a call's
+  `execute/2`): a top-level turn on one of Fermix's app channels
+  (`FermixCore.Prompt.ChannelPresentation.app_channel?/1`: a phone app's, or
+  a computer app's companion connection) whose session named `choices` in
+  its hello, which the session stamps on the turn's message
+  (`draws_choices`) and the turn runner carries into the loop context. So
+  the tool is absent on every other channel, on an app that named none, in
+  a scheduled or background run, in a delegated worker, and on a call's
   hand-off, whose reply is said, or shown in the chat as text
   (`FermixCore.Prompt.ChannelPresentation.channel_of/1`). There the model
   writes the options in words, as it does everywhere.
@@ -19,7 +21,7 @@ defmodule FermixCore.Tools.OfferReplies do
   which the codec checks the block by too), so a set the tool keeps is never
   one the wire refuses. A kept set goes to the reply's blocks holder under the
   turn's conversation (`FermixCore.ReplyBlocks.put_choices/3`), in place of
-  any set the turn offered before; the phone's reply takes it and draws it
+  any set the turn offered before; the app's reply takes it and draws it
   after every other block, under a reply that has words
   (`FermixCore.ReplyBlocks.build/2`). The text stands alone: the model is told
   to name every answer in the reply and never to point at the chips.
@@ -33,8 +35,8 @@ defmodule FermixCore.Tools.OfferReplies do
   alias FermixCore.Temporal.Access
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
 
-  @not_offered "offer_replies works only on a turn from a phone that shows offered answers. " <>
-                 "Write the options in your reply instead."
+  @not_offered "offer_replies works only on a turn from a Fermix app that shows offered " <>
+                 "answers. Write the options in your reply instead."
 
   @impl true
   @spec name() :: String.t()
@@ -43,15 +45,15 @@ defmodule FermixCore.Tools.OfferReplies do
   @impl true
   @spec description() :: String.t()
   def description do
-    "Offer two or three short answers to the question your reply ends with. The owner's " <>
-      "phone shows them under the reply, and a tap sends that answer as their message. Use " <>
+    "Offer two or three short answers to the question your reply ends with. They are drawn " <>
+      "under the reply, and picking one sends that answer as the owner's message. Use " <>
       "it only when the reply ends by asking the owner to choose among two or three short " <>
       "answers, never for an open question or one with more answers, and never for a " <>
       "question an approval card asks. Each answer is plain words, with no emoji, symbol " <>
       "or formatting. Call it before you write the reply: your reply is your last " <>
       "response, the one with no tool calls, and text written beside a tool call is " <>
-      "replaced. The reply still names every answer in words; never tell the owner to tap, " <>
-      "and never mention buttons or chips."
+      "replaced. The reply still names every answer in words; never tell the owner to tap " <>
+      "or click, and never mention buttons or chips."
   end
 
   @impl true
@@ -85,7 +87,7 @@ defmodule FermixCore.Tools.OfferReplies do
   @impl true
   def failure_modes do
     [
-      %{tag: "not_offered", description: "the turn's phone does not show offered answers"},
+      %{tag: "not_offered", description: "the turn's app does not show offered answers"},
       %{tag: "count", description: "not two or three answers"},
       %{tag: "not_text", description: "an answer is not text"},
       %{tag: "empty", description: "an answer is empty"},
@@ -108,17 +110,17 @@ defmodule FermixCore.Tools.OfferReplies do
   def category, do: :channel
 
   @doc """
-  Offered only to a top-level turn on the phone's channel whose phone draws
+  Offered only to a top-level turn on an app channel whose session draws
   chips (`draws_choices`), the reply of which is written rather than said
   (moduledoc). Discovered via `function_exported?` at
   `Capabilities.Advertisement.prepare/2`; the same check re-runs in
   `execute/2`, and the turn runner asks it before telling the turn that the
-  phone draws chips.
+  app draws chips.
   """
   @spec advertise?(map()) :: boolean()
   def advertise?(context) when is_map(context) do
     Map.get(context, :draws_choices) == true and
-      ChannelPresentation.channel_of(context) == "mobile" and
+      ChannelPresentation.app_channel?(ChannelPresentation.channel_of(context)) and
       not Access.worker?(context)
   end
 
@@ -171,10 +173,11 @@ defmodule FermixCore.Tools.OfferReplies do
     do: %{error_code: tag, error_summary: sentence}
 
   defp offered(choices) do
-    "Offered #{Enum.map_join(choices, ", ", &inspect/1)}. They are shown under your reply on " <>
-      "the owner's phone, and a tap sends one as their message. Now write your reply: end " <>
-      "it with the question and name every answer in words. Never mention buttons or chips, " <>
-      "and never tell the owner to tap. Calling offer_replies again replaces these answers."
+    "Offered #{Enum.map_join(choices, ", ", &inspect/1)}. They are drawn under your reply, " <>
+      "and picking one sends it as the owner's message. Now write your reply: end it with " <>
+      "the question and name every answer in words. Never mention buttons or chips, and " <>
+      "never tell the owner to tap or click. Calling offer_replies again replaces these " <>
+      "answers."
   end
 
   defp tag(refusal) when is_atom(refusal), do: Atom.to_string(refusal)

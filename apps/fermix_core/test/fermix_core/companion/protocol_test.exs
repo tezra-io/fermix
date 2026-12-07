@@ -587,6 +587,24 @@ defmodule FermixCore.Companion.ProtocolTest do
     end
   end
 
+  # A Fermix app names the block types it draws that are sent by name
+  # (`client_hello.draws`), read by the phone's rule: the hello is refused
+  # only for a `draws` that is not a list, and what the engine reads of one is
+  # `ReplyBlocks.hello_draws/1`, so a later app that names more keeps its chat.
+  test "client_hello takes an optional list of the block types it draws" do
+    for draws <- [[], ["choices", "email_drafts"], ["Choices", 7, nil, "maps"]] do
+      assert {:ok, %{payload: %{"draws" => ^draws}}} =
+               decode(%{"type" => "client_hello", "protocol_version" => 8, "draws" => draws}),
+             inspect(draws)
+    end
+
+    for bad <- ["choices", %{"choices" => true}, 7, nil] do
+      assert {:error, {:invalid_field, "draws"}} =
+               decode(%{"type" => "client_hello", "protocol_version" => 8, "draws" => bad}),
+             inspect(bad)
+    end
+  end
+
   # Version 7: a message may name files. The codec decodes it on every
   # version; the connection judges whether this connection may send one.
   test "a message keeps the mobile shape, and one naming files decodes for the connection" do

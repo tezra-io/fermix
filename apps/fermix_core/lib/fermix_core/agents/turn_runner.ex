@@ -709,11 +709,11 @@ defmodule FermixCore.Agents.TurnRunner do
       # Plain data, never the channel module — the `react` tool reads it to gate
       # its own advertisement and build the emoji enum (EMOJI_REACTION_ACKS §5.4).
       reaction_spec: Map.get(msg, :reaction_spec),
-      # The phone that carried the turn draws chips (`draws_choices`, stamped
-      # by the mobile channel from its hello, never read from a payload):
+      # The app session that carried the turn draws chips (`draws_choices`,
+      # stamped by its channel from its hello, never read from a payload):
       # `offer_replies` reads it to gate its own advertisement.
       draws_choices: draws_choices?(msg),
-      # The phone that carried the turn draws email drafts
+      # The app session that carried the turn draws email drafts
       # (`draws_email_drafts`, stamped the same way): `email_draft` reads it
       # to gate its own advertisement, and the turn's end writes the drafts'
       # words after its sentence (`with_drafts/3`).
@@ -810,7 +810,7 @@ defmodule FermixCore.Agents.TurnRunner do
     with_drafts(ran, state, context)
   end
 
-  # A turn whose phone draws email drafts ends by sealing the drafts its
+  # A turn whose session draws email drafts ends by sealing the drafts its
   # `email_draft` calls kept and writing their words after its sentence, the
   # one text the queue delivers and `commit/4` stores (ConversationStore
   # keeps role and content alone, so the model's next turn knows a draft only
@@ -827,7 +827,7 @@ defmodule FermixCore.Agents.TurnRunner do
   defp with_drafts(outcome, _state, _context), do: outcome
 
   # A holder that cannot answer is the operator's to read: the reply stands
-  # as its sentence, and the phone's seal, which takes from the same holder,
+  # as its sentence, and the session's seal, which takes from the same holder,
   # draws no card either.
   defp sealed_drafts(holder, conversation_key) do
     ReplyBlocks.seal_drafts(holder, conversation_key)
@@ -1084,22 +1084,23 @@ defmodule FermixCore.Agents.TurnRunner do
 
   defp events_note(_context, _msg), do: nil
 
-  # The phone that carried the turn draws chips (`draws_choices`, stamped by
-  # the mobile channel under an atom key, never read from a payload).
+  # The app session that carried the turn draws chips (`draws_choices`,
+  # stamped by its channel under an atom key, never read from a payload).
   defp draws_choices?(%{metadata: %{draws_choices: true}}), do: true
   defp draws_choices?(_msg), do: false
 
-  # The phone that carried the turn draws email drafts (`draws_email_drafts`,
-  # stamped by the mobile channel under an atom key, never read from a payload).
+  # The app session that carried the turn draws email drafts
+  # (`draws_email_drafts`, stamped by its channel under an atom key, never
+  # read from a payload).
   defp draws_email_drafts?(%{metadata: %{draws_email_drafts: true}}), do: true
   defp draws_email_drafts?(_msg), do: false
 
   defp drawn_mailboxes(msg),
     do: if(draws_email_drafts?(msg), do: EmailDraft.ready_mailboxes(), else: [])
 
-  # A turn offered `offer_replies` is told its phone draws the answers it
+  # A turn offered `offer_replies` is told its app draws the answers it
   # offers: one predicate, the tool's own, so the line rides exactly the
-  # turns the tool does. Byte-stable for the phone's session, so it sits
+  # turns the tool does. Byte-stable for the app's session, so it sits
   # before the date as the events line does.
   defp choices_note(context) do
     if OfferReplies.advertise?(context), do: ChannelPresentation.choices_line()

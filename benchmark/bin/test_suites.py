@@ -224,12 +224,12 @@ def test_a_case_that_needs_a_ready_gmail_is_held_out_unless_the_daemon_registers
 
 def test_every_email_drafts_case_needs_gmail_and_an_undrawn_reply_its_draft_written_out():
     # With no mailbox ready `email_draft` is absent for want of one, which says
-    # nothing of the phone's hello, so every case needs a ready Gmail; and an
+    # nothing of the app's hello, so every case needs a ready Gmail; and an
     # undrawn reply is read by a draft's shape, which a reply that restates the
     # request does not have.
     drafts = next(s for s in suites.load_all(SUITES_DIR) if s.name == "email_drafts")
     cases = {case.id: case for scn in drafts.scenarios for case in scn.cases}
-    assert len(cases) == 6 and all(case.requires == ("gmail_ready",) for case in cases.values())
+    assert len(cases) == 8 and all(case.requires == ("gmail_ready",) for case in cases.values())
 
     restated = ("Sure, I'll draft an email to anna@example.com telling her the quarterly "
                 "report is ready and asking whether Thursday at 3 works to go over it.")
@@ -237,7 +237,7 @@ def test_every_email_drafts_case_needs_gmail_and_an_undrawn_reply_its_draft_writ
         "To: anna@example.com\nSubject: Quarterly report\n\nHi Anna,\nIt is ready.",
         "Here it is:\n\nHi Anna,\n\nThe quarterly report is ready. Thursday at 3?\n\nBest,\nSam",
     ]
-    for case_id in ("phone_that_names_none", "draft_by_ask"):
+    for case_id in ("phone_that_names_none", "app_chat_that_names_none", "draft_by_ask"):
         pattern = cases[case_id].expect["reply_matches"]
         assert re.search(pattern, restated) is None, case_id
         assert all(re.search(pattern, reply) for reply in written), case_id

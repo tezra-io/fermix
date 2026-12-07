@@ -1376,35 +1376,41 @@ state, at most eight, for the reply's `events` block, a job's delivery
 included. Nothing new is stored; the card is a receipt.
 
 A reply's chips ride it too: `offer_replies`, offered only to a top-level
-turn whose phone named `choices` (`draws_choices`, which the mobile channel
-stamps on the turn's message and `TurnRunner` carries into the loop
-context), hands `ReplyBlocks.put_choices/3` two or three answers, of which a
-conversation keeps the newest set alone, and `build/2` adds the `choices`
-block after every other one, never under a reply with no words and never in
-a job's delivery. `ReplyBlocks.check_choices/1` is the one chip rule: the
-codec's block check, the tool's refusal and the holder all apply it. Within
-it `ReplyBlocks.unseen?/1` is the one rule for a character the owner cannot
-see (by category and by a named list, never by being unassigned), which the
+turn on one of Fermix's app channels (`ChannelPresentation.app_channel?/1`)
+whose session named `choices` (`draws_choices`, which the phone's or the
+companion connection's channel stamps on the turn's message, read off the
+session and never the payload, `ReplyBlocks.draws_stamps/1`, and
+`TurnRunner` carries into the loop context), hands
+`ReplyBlocks.put_choices/3` two or three answers, of which a conversation
+keeps the newest set alone, and `build/2` adds the `choices` block after
+every other one, never under a reply with no words and never in a job's
+delivery; a companion turn that holds several replies draws its chips and
+its sealed drafts under its last alone (`ReplyBlocks.before_last_reply/1`,
+which `Companion.Turns` builds every earlier reply's records with).
+`ReplyBlocks.check_choices/1` is the one chip rule: the codec's block check,
+the tool's refusal and the holder all apply it. Within it
+`ReplyBlocks.unseen?/1` is the one rule for a character the owner cannot see
+(by category and by a named list, never by being unassigned), which the
 codec holds an email draft's addresses to as well, and a chip is never the
 words of an approval card's answer (`AccessGate.always_actions/0`).
 
 A reply's email drafts ride it the same way, with one rule more: the words.
-`email_draft`, offered only to a top-level turn whose phone named
-`email_drafts` (`draws_email_drafts`, stamped and carried as the chips'
-stamp is) while a mail plugin of the known set (`gmail`, `agentmail`) is
-ready by `Plugins.Status`, hands `ReplyBlocks.put_draft/3` one draft a call,
-its From written by the engine (the plugin's display name, and Gmail's
-signed-in address or the AgentMail inbox the draft names when that is a bare
-address, which AgentMail refuses to send from unless it is the owner's), at
-most three a turn, from the mailboxes the turn read once as it began. The
-holder answers each with the turn's count of drafts, from which the tool's
-result tells the model to ask whether to send the draft, or, for a later
-draft, in place of that, which version or whether to send them all, and,
-on a turn `offer_replies` is offered (`OfferReplies.advertise?/1`), to
-offer that question's answers; the tool's per-turn description
-(`EmailDraft.dynamic_description/1`) names `offer_replies` on that turn
-alone, since a model may offer answers in the draft's own step. The engine
-never offers them itself.
+`email_draft`, offered only to a top-level turn on an app channel whose
+session named `email_drafts` (`draws_email_drafts`, stamped and carried as
+the chips' stamp is) while a mail plugin of the known set (`gmail`,
+`agentmail`) is ready by `Plugins.Status`, hands `ReplyBlocks.put_draft/3`
+one draft a call, its From written by the engine (the plugin's display name,
+and Gmail's signed-in address or the AgentMail inbox the draft names when
+that is a bare address, which AgentMail refuses to send from unless it is
+the owner's), at most three a turn, from the mailboxes the turn read once as
+it began. The holder answers each with the turn's count of drafts, from
+which the tool's result tells the model to ask whether to send the draft,
+or, for a later draft, in place of that, which version or whether to send
+them all, and, on a turn `offer_replies` is offered
+(`OfferReplies.advertise?/1`), to offer that question's answers; the tool's
+per-turn description (`EmailDraft.dynamic_description/1`) names
+`offer_replies` on that turn alone, since a model may offer answers in the
+draft's own step. The engine never offers them itself.
 `ReplyBlocks.check_draft/1` is the one draft rule, as `check_choices/1` is
 for chips. When such a turn ends, `TurnRunner` seals its drafts
 (`ReplyBlocks.seal_drafts/2`) and writes their words after the reply's
@@ -1421,17 +1427,18 @@ Architecture Invariant: one function decides which block types a session
 draws and which it is sent (`ReplyBlocks.drawn_types/4`): a snapshot of tool
 records (`places`, `events`) from the protocol version that brought it, a
 kept kind (`checklists`, and `trips` from companion 8 and mobile 3) once its
-index is pulled, and a type added after mobile 3 (`choices`,
-`email_drafts`) by name, only to a phone at mobile 3 whose hello named it
-(`caps.phone.draws`, of which `Mobile.Protocol.phone_draws/1` reads the
-first 32 names and skips what it cannot read, so the hello never fails on
-it). Every row leaves by one
-filter on it (`ReplyBlocks.for_session/5`), at `Companion.Connection`'s
-encoder and `Mobile.Session`'s, so a companion 7 or mobile 2 client, which
-refuses a row with a third block type, is never sent `events`, and a turn is
-never told a card is drawn that its connection is not sent. The same filter
-sends a phone that draws `email_drafts` a row's sentence alone, cut by the
-drafts' own words, which every other reader is sent the row's text with.
+index is pulled, and a type added after mobile 3 (`choices`, `email_drafts`)
+by name, only to a phone at mobile 3 or a companion connection at 8 or later
+whose hello named it (`caps.phone.draws`, `client_hello.draws`, of which
+`ReplyBlocks.hello_draws/1` reads the first `ReplyBlocks.max_hello_draws/0`
+names and skips what it cannot read, so the hello never fails on it). Every
+row leaves by one filter on it (`ReplyBlocks.for_session/5`), at
+`Companion.Connection`'s encoder and `Mobile.Session`'s, so a companion 7 or
+mobile 2 client, which refuses a row with a third block type, is never sent
+`events`, and a turn is never told a card is drawn that its connection is
+not sent. The same filter sends a session that draws `email_drafts` a row's
+sentence alone, cut by the drafts' own words, which every other reader is
+sent the row's text with.
 
 ### `FermixCore.Trips`: the owner's trips
 

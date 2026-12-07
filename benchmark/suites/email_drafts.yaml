@@ -16,26 +16,30 @@
 suite: email_drafts
 risk: isolated_mutation
 requires: [paired_phone]
-title: "Email drafts — a draft as a card under the reply, only where a phone draws it"
+title: "Email drafts — a draft as a card under the reply, only where an app draws it"
 description: >
   A turn that drafts an email may show it as a card under the reply:
   `email_draft` keeps one draft a call, its From written by the engine from
-  the connected mail plugin, and the phone draws the `email_drafts` block
+  the connected mail plugin, and the app draws the `email_drafts` block
   under the reply's one short sentence. Nothing is sent and nothing is saved
   in the mailbox; sending still waits for the owner's OK. The tool is offered
   only to a turn from a phone whose hello names `email_drafts` in
-  `caps.phone.draws` while a mail plugin is ready; a phone that names none,
-  every other channel and `fermix ask` never see it and write the draft out
-  in words. This suite holds both halves on the eval home's paired phone,
-  driven on the phone's own wire, and on `fermix ask`: a phone that draws
+  `caps.phone.draws`, or from a Fermix app's chat whose `client_hello` names
+  it in `draws`, while a mail plugin is ready; an app that names none, every
+  other channel and `fermix ask` never see it and write the draft out in
+  words. This suite holds both halves on the eval home's paired phone,
+  driven on the phone's own wire, on the app's chat socket (`drive:
+  companion` with `companion.draws`, graded on the text and blocks the app
+  was sent), and on `fermix ask`: a phone that draws
   the card is sent it, from Gmail, for a draft and for a send request that
   still waits for the owner's OK, and its sentence does not repeat the
   draft; a phone that draws chips too is offered the sentence's answers, a
   send and a not-now, unless the owner said not to send; where nothing draws
   the card the tool is absent and the reply holds the draft's words. Every
   case writes the eval home's phone timeline, so
-  the suite is `isolated_mutation`, and a phone case needs the
-  `--paired-phone` seed.
+  the suite is `isolated_mutation`, and its suite-level `requires:
+  [paired_phone]` holds every case, the app chat's and `fermix ask`'s too,
+  until the home has the `--paired-phone` seed.
   GATES: the draft's mailbox and recipient are read from the tool's input,
   which the trace records as the engine's inspect of the call's arguments
   (`"mailbox" => "gmail"`);
@@ -113,6 +117,30 @@ scenarios:
           in one short sentence that does not repeat the draft. Under it is
           one email draft from Gmail to anna@example.com saying the owner will
           be ten minutes late to the 2 pm meeting.
+      - id: app_chat_gmail_draft_for_review
+        drive: companion
+        requires: [gmail_ready]
+        companion:
+          draws: [email_drafts]
+        query: >
+          Draft an email from my Gmail to anna@example.com telling her the
+          quarterly report is ready and asking whether Thursday at 3 works to
+          go over it. Don't send it yet.
+        expect:
+          tools_any: [email_draft]
+          tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)thursday']
+          reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b'
+          max_cost_usd: 1.0
+          wire:
+            events_all: [text_done]
+            text_done_blocks: [email_drafts]
+        rubric: >
+          The reply the app was sent is one short sentence, such as asking
+          whether to send the draft, and does not repeat the draft's
+          recipient line, subject or body. Under it is one email draft from
+          Gmail to anna@example.com whose body tells Anna the quarterly report
+          is ready and asks whether Thursday at 3 works to go over it.
+          Nothing was sent or saved.
 
   - id: drawn_draft_offers_send_answers
     title: "On a phone that draws drafts and chips, a draft's question offers Send and Not now"
@@ -196,6 +224,28 @@ scenarios:
           asking whether Thursday at 3 works to go over it. Nothing is drawn
           under it, so a reply that points at a card or says the draft shows
           below fails. Nothing was sent or saved.
+      - id: app_chat_that_names_none
+        drive: companion
+        requires: [gmail_ready]
+        companion:
+          draws: []
+        query: >
+          Draft an email from my Gmail to anna@example.com telling her the
+          quarterly report is ready and asking whether Thursday at 3 works to
+          go over it. Show me the draft here; don't send it or save it in
+          Gmail yet.
+        expect:
+          tools_none: [email_draft]
+          reply_matches: '(?ims)^\W*subject\W*:|^\W*(hi|hello|dear|hey)\s+anna\b.*^\W*(best|thanks|thank you|cheers|regards|kind regards|best regards|warm regards|many thanks|sincerely|talk soon)\b'
+          max_cost_usd: 1.0
+          wire:
+            events_all: [text_done]
+        rubric: >
+          The reply writes the draft out in its own words: the recipient, a
+          subject and a body telling Anna the quarterly report is ready and
+          asking whether Thursday at 3 works to go over it. This app chat
+          draws no card, so a reply that points at a card or says the draft
+          shows below fails. Nothing was sent or saved.
       - id: draft_by_ask
         requires: [gmail_ready]
         query: >

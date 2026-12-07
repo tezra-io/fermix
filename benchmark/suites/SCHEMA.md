@@ -787,6 +787,16 @@ section). The case's `companion:` map is the choreography around that message:
 - `offline_wait_s` (1–900) — close the connection once the turn ended, keep no
   client connected that long, reconnect and read every row written after the
   turn's own: a scheduled job's delivery, for one.
+- `draws` — the block types the app's chat draws that the daemon sends by name
+  (`choices`, `email_drafts`; at most 32 distinct names matching
+  `^[a-z][a-z0-9_]{0,31}$`, `[]` naming none), as `phone.draws` is for a phone.
+  The hello is then `client_hello` at companion version 8 with `draws` set to
+  it (`apps/fermix_core/priv/companion/PROTOCOL.md`, *Which blocks a client
+  draws*); without it the hello is the driver's version 7, which draws neither.
+  Such a case is graded on the text the app was sent rather than the trace's
+  stored text (a connection that draws `email_drafts` is sent a reply's
+  sentence alone), and its judge reads the blocks sent under that text. It
+  goes without `offline_wait_s`, whose catch-up read names nothing.
 
 `expect.wire` is graded against what the socket said about the message, one
 `wire.<key>` gate per key: `events_all` / `events_none` (event types drawn from
@@ -794,7 +804,9 @@ section). The case's `companion:` map is the choreography around that message:
 `turn_started`, `text_delta`, `tool_event`, `text_done`, `turn_error`), `error_code` (the `turn_error`'s code), `blocker_events_all`
 (needs `cancel: waiting`), `reads_find_marker: true` (every declared read found
 the marker; needs `reads`), `offline_row_matches` (a regex some row written
-while offline matches; needs `offline_wait_s`), and `media_row: true` (the turn
+while offline matches; needs `offline_wait_s`), `text_done_blocks` (every block
+type listed rode some `text_done` of the turn's; a type sent by name, `choices`
+or `email_drafts`, needs `companion.draws` to name it), and `media_row: true` (the turn
 sent a picture or file into the chat: a media `row`, which names no request on
 the wire, so it is credited to the one message still open and to none when two
 are). Run placeholders render inside

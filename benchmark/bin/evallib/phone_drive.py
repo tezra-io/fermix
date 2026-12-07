@@ -99,13 +99,19 @@ def spec_problems(spec, where: str) -> list[str]:
         problems.append(f"{where}: `phone.draws` is required: the block types the eval phone "
                         "names in its hello (`[]` names none)")
         return problems
-    draws = spec["draws"]
+    return problems + draws_problems(spec["draws"], "phone.draws", where)
+
+
+def draws_problems(draws, key: str, where: str) -> list[str]:
+    """What is wrong with the block types a case's hello names (`key`, the phone's
+    `phone.draws` or the companion's `companion.draws`): at most `MAX_DRAWS`
+    distinct names of `BLOCK_TYPE_RE`, the hello's own bound on each wire."""
     if (not isinstance(draws, list) or len(draws) > MAX_DRAWS
             or not all(isinstance(name, str) and BLOCK_TYPE_RE.match(name) for name in draws)
             or len(set(draws)) != len(draws)):
-        problems.append(f"{where}: `phone.draws` must be a list of at most {MAX_DRAWS} distinct "
-                        f"block types matching {BLOCK_TYPE_RE.pattern}, got {draws!r}")
-    return problems
+        return [f"{where}: `{key}` must be a list of at most {MAX_DRAWS} distinct block types "
+                f"matching {BLOCK_TYPE_RE.pattern}, got {draws!r}"]
+    return []
 
 
 def block_problems(expect: dict, draws: list, where: str) -> list[str]:
@@ -378,14 +384,15 @@ def offered_choices(tool_spans) -> list[str] | None:
             for answer in _INSPECTED_ANSWER_RE.findall(match.group(1))]
 
 
-def judge_reply(turn: TurnWire) -> str:
-    """The reply as the judge reads it: the phone's text, then the blocks it was
-    sent under it, which it draws as cards."""
+def judge_reply(turn, client: str = "the phone") -> str:
+    """The reply as the judge reads it: the text `client` was sent, then the
+    blocks it was sent under it, which it draws as cards. `turn` is either
+    driver's record of a turn (its `reply()` and `blocks()`)."""
     blocks = turn.blocks()
     if not blocks:
-        return f"{turn.reply()}\n\n[No blocks were sent to the phone with this reply.]"
+        return f"{turn.reply()}\n\n[No blocks were sent to {client} with this reply.]"
     drawn = "\n".join(json.dumps(block, ensure_ascii=False, sort_keys=True) for block in blocks)
-    return (f"{turn.reply()}\n\n[Sent to the phone with this reply, as blocks it draws "
+    return (f"{turn.reply()}\n\n[Sent to {client} with this reply, as blocks it draws "
             f"under the text:]\n{drawn}")
 
 

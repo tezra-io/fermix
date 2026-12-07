@@ -80,6 +80,10 @@ defmodule FermixCore.Prompt.ChannelPresentation do
   # every channel already reports "private"/"im" for a DM.
   @group_chat_types ["group", "supergroup", "channel", "guild", "mpim"]
 
+  # Fermix's own app channels (`app_channel?/1`): a computer's app on the
+  # companion socket and a phone's on the mobile wire.
+  @app_channels ["companion", "mobile"]
+
   @doc """
   The presentation note for `channel`, or `nil` when the surface carries no
   presentation posture (machine and terminal surfaces, unknown channels).
@@ -124,6 +128,17 @@ defmodule FermixCore.Prompt.ChannelPresentation do
   end
 
   @doc """
+  Whether `channel` is one of Fermix's own app channels: `companion`, the
+  chat of a computer's app (the Mac and Linux apps), or `mobile`, a phone
+  app's. They are the only channels whose replies carry blocks a client
+  draws, so the only ones a turn is told a block is drawn on, or offered a
+  tool that makes one; every other channel reads the whole text.
+  """
+  @spec app_channel?(String.t() | nil) :: boolean()
+  def app_channel?(channel) when is_binary(channel) or is_nil(channel),
+    do: channel in @app_channels
+
+  @doc """
   The line about the owner's lists (MILESTONE_85 §05), which
   `Checklists.Note.rules/3` carries on the owner's private turns only. The
   card's line goes to a turn on the Mac's chat whose connection draws lists
@@ -133,7 +148,7 @@ defmodule FermixCore.Prompt.ChannelPresentation do
   told to say what changed; every other turn is told to write the list.
   """
   @spec checklist_line(String.t() | nil, boolean()) :: String.t()
-  def checklist_line(channel, true) when channel in ["companion", "mobile"] do
+  def checklist_line(channel, true) when channel in @app_channels do
     "A list you read or change is drawn under your reply, live: say in a sentence what " <>
       "changed and never repeat its items."
   end
@@ -156,7 +171,7 @@ defmodule FermixCore.Prompt.ChannelPresentation do
   write the days out, each placed stop linked.
   """
   @spec trip_line(String.t() | nil, boolean()) :: String.t()
-  def trip_line(channel, true) when channel in ["companion", "mobile"] do
+  def trip_line(channel, true) when channel in @app_channels do
     "A trip you read or change is drawn under your reply, live: say in a sentence or two " <>
       "what changed and do not write its days out."
   end
@@ -183,7 +198,7 @@ defmodule FermixCore.Prompt.ChannelPresentation do
   more there are: the rest are in neither the card nor the text otherwise.
   """
   @spec events_line(String.t() | nil, boolean()) :: String.t() | nil
-  def events_line(channel, true) when channel in ["companion", "mobile"] do
+  def events_line(channel, true) when channel in @app_channels do
     most = Integer.to_string(FermixCore.ReplyBlocks.max_events())
 
     "Events you store, change or list are drawn under your reply with their dates and " <>
@@ -199,14 +214,15 @@ defmodule FermixCore.Prompt.ChannelPresentation do
   @doc """
   The line about the answers a reply offers, for a turn that is offered
   `offer_replies` (`FermixCore.Tools.OfferReplies.advertise?/1`, which the
-  turn runner asks: a phone whose hello named `choices`). The tool's own
-  description says when to offer them and how to write the reply; this line
-  says only that this phone draws them, and that most replies offer none.
+  turn runner asks: a turn on an app channel whose session's hello named
+  `choices`). The tool's own description says when to offer them and how to
+  write the reply; this line says only that they are drawn, and that most
+  replies offer none, in one set of words for every app.
   """
   @spec choices_line() :: String.t()
   def choices_line do
-    "On this phone, answers you offer with `offer_replies` are drawn under your reply for " <>
-      "the owner to tap; most replies offer none."
+    "Answers you offer with `offer_replies` are drawn under your reply for the owner to " <>
+      "pick; most replies offer none."
   end
 
   defp group_line(chat_type) when chat_type in @group_chat_types do

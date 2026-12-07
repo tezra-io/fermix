@@ -4798,11 +4798,12 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     metadata
   end
 
-  # A phone that draws chips stamps `draws_choices` on its turn's message
-  # (`Channels.Mobile`): that turn is offered `offer_replies` and told, in one
-  # line before the date, that its phone draws the answers it offers. No
-  # other turn is offered the tool or told the line: a phone that named no
-  # `choices`, the Mac, another channel, a call's hand-off.
+  # An app session that draws chips stamps `draws_choices` on its turn's
+  # message (`Channels.Mobile`, `Channels.Companion`): that turn is offered
+  # `offer_replies` and told, in one line before the date, that the answers it
+  # offers are drawn under its reply. No other turn is offered the tool or
+  # told the line: an app that named no `choices`, another channel, a call's
+  # hand-off.
   describe "reply chips" do
     defp chips_turn(msg) do
       registry = :"tr_chips_reg_#{System.unique_integer([:positive])}"
@@ -4834,13 +4835,15 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       }
     end
 
-    test "a phone turn that draws chips is offered the tool and told so before the date" do
-      {system_run, tools} = chips_turn(chips_msg(%{draws_choices: true}))
+    test "an app turn that draws chips is offered the tool and told so before the date" do
+      for channel <- ["mobile", "companion"] do
+        {system_run, tools} = chips_turn(%{chips_msg(%{draws_choices: true}) | channel: channel})
 
-      assert "offer_replies" in tools
-      chips = Enum.find_index(system_run, &(&1.content == ChannelPresentation.choices_line()))
-      date = Enum.find_index(system_run, &(&1.content =~ "Current date:"))
-      assert is_integer(chips) and chips < date
+        assert "offer_replies" in tools, channel
+        chips = Enum.find_index(system_run, &(&1.content == ChannelPresentation.choices_line()))
+        date = Enum.find_index(system_run, &(&1.content =~ "Current date:"))
+        assert is_integer(chips) and chips < date, channel
+      end
     end
 
     test "no other turn is offered the tool or told the line" do
@@ -4852,7 +4855,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       for msg <- [
             chips_msg(%{}),
             chips_msg(%{draws_choices: false}),
-            %{chips_msg(%{draws_choices: true}) | channel: "companion"},
+            %{chips_msg(%{}) | channel: "companion"},
             %{chips_msg(%{draws_choices: true, chat_type: "private"}) | channel: "telegram"},
             hand_off
           ] do
@@ -4864,11 +4867,12 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     end
   end
 
-  # A phone that draws email drafts stamps `draws_email_drafts` on its
-  # turn's message (`Channels.Mobile`): with a mail plugin ready, that turn is
-  # offered `email_draft`, and its end writes the drafts' words after the
-  # reply's sentence, from the drafts it seals for the reply's block. Gmail is
-  # ready by the plugin ladder itself, in a home of the test's own.
+  # An app session that draws email drafts stamps `draws_email_drafts` on its
+  # turn's message (`Channels.Mobile`, `Channels.Companion`): with a mail
+  # plugin ready, that turn is offered `email_draft`, and its end writes the
+  # drafts' words after the reply's sentence, from the drafts it seals for the
+  # reply's block. Gmail is ready by the plugin ladder itself, in a home of the
+  # test's own.
   describe "email drafts" do
     setup do
       home = FermixTestSupport.SafeRm.make_tmp_dir!("tr-drafts-home")
@@ -4964,8 +4968,11 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     defp mail(subject, to),
       do: %{"mailbox" => "gmail", "to" => [to], "subject" => subject, "body" => "Hi,\nLunch?"}
 
-    test "a phone turn that draws drafts is offered the tool; no other turn is" do
-      assert "email_draft" in offered_tools(drafts_msg(%{draws_email_drafts: true}))
+    test "an app turn that draws drafts is offered the tool; no other turn is" do
+      for channel <- ["mobile", "companion"] do
+        msg = %{drafts_msg(%{draws_email_drafts: true}) | channel: channel}
+        assert "email_draft" in offered_tools(msg), channel
+      end
 
       hand_off =
         "draft a mail to Anna"
@@ -4976,7 +4983,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
             drafts_msg(%{}),
             drafts_msg(%{draws_email_drafts: false}),
             drafts_msg(%{draws_choices: true}),
-            %{drafts_msg(%{draws_email_drafts: true}) | channel: "companion"},
+            %{drafts_msg(%{}) | channel: "companion"},
             %{
               drafts_msg(%{draws_email_drafts: true, chat_type: "private"})
               | channel: "telegram"

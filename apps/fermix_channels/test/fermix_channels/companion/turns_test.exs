@@ -404,6 +404,57 @@ defmodule FermixChannels.Companion.TurnsTest do
     end
   end
 
+  # A companion turn takes its records once for every reply it holds (M72
+  # §8.4). The answers it offered and the drafts it sealed are its last
+  # reply's alone, the one that ends with the question and the drafts' words;
+  # an earlier reply keeps the places it links, as before.
+  describe "a turn that holds several replies" do
+    test "a Mac turn's answers and sealed drafts go under its last reply alone", ctx do
+      id = unique()
+      msg = %{type: "msg", payload: msg_payload(id, "draft a mail to Anna, then ask")}
+
+      assert :ok = Requests.request(msg, companion_transport(), request_opts(ctx))
+      assert_receive {:enqueued, turn}
+      last = stage_last_reply_records(ctx, ConversationKey.from(turn))
+
+      log =
+        capture_log(fn ->
+          assert :ok = turn.reply_fn.({:text, interim_reply()})
+          assert :ok = turn.reply_fn.({:text, last})
+          turn.turn_result_fn.({:completed})
+
+          assert_receive {:companion_event,
+                          %{"t" => "text_done", "text" => "Drafting" <> _} = one}
+
+          assert_receive {:companion_event, %{"t" => "text_done", "text" => ^last} = two}
+          send(self(), {:replies, one, two})
+        end)
+
+      assert_received {:replies, interim, final}
+      assert_last_reply_alone(log, interim, final)
+    end
+
+    test "a report's answers and sealed drafts go under its last reply alone", ctx do
+      assert :ok = ContinuationDispatcher.dispatch(report_notice(), agent_server: ctx.queue)
+      assert_receive {:enqueued, turn}
+      last = stage_last_reply_records(ctx, ConversationKey.from(turn))
+
+      log =
+        capture_log(fn ->
+          assert :ok = turn.reply_fn.({:text, interim_reply()})
+          assert :ok = turn.reply_fn.({:text, last})
+          turn.turn_result_fn.({:completed})
+
+          assert_receive {:companion_event, %{"t" => "row", "text" => "Drafting" <> _} = one}
+          assert_receive {:companion_event, %{"t" => "row", "text" => ^last} = two}
+          send(self(), {:replies, one, two})
+        end)
+
+      assert_received {:replies, interim, final}
+      assert_last_reply_alone(log, interim, final)
+    end
+  end
+
   # A reply that finishes while a client watches says when it was written, the
   # time its row stores, as a history page gives it for that seq: the client
   # shows it without reading history again.
@@ -1993,6 +2044,38 @@ defmodule FermixChannels.Companion.TurnsTest do
   end
 
   defp request(id), do: RepoTimeline.get_client_request("main", id, [])
+
+  # A turn's records for two replies: a place the first links, the answers the
+  # turn offered, and the drafts it sealed, whose words end its last reply,
+  # which is returned.
+  defp stage_last_reply_records(ctx, conversation) do
+    :ok = ReplyBlocks.put_places(ctx.reply_blocks, conversation, [place(1)])
+    :ok = ReplyBlocks.put_choices(ctx.reply_blocks, conversation, ["Send it", "Not now"])
+
+    draft = %{
+      "draft_id" => "dr_5e6f7a8b9c",
+      "from" => %{"plugin" => "gmail", "name" => "Gmail"},
+      "to" => ["anna@example.com"],
+      "subject" => "Lunch",
+      "body" => "Hi,\nLunch at Cafe 1?",
+      "text" => "Email draft from Gmail, not sent\n\n- To: anna@example.com\n- Subject: Lunch"
+    }
+
+    {:ok, 1} = ReplyBlocks.put_draft(ctx.reply_blocks, conversation, draft)
+    sealed = ReplyBlocks.seal_drafts(ctx.reply_blocks, conversation)
+    ReplyBlocks.stored_text("Send it from your Gmail?", sealed)
+  end
+
+  defp interim_reply, do: "Drafting it now; we would meet at [Cafe 1](https://cafe1.example/)."
+
+  defp assert_last_reply_alone(log, interim, final) do
+    assert [%{"type" => "places"}] = interim["blocks"]
+
+    assert [%{"type" => "email_drafts"}, %{"type" => "choices"} = chips] = final["blocks"]
+    assert chips["choices"] == ["Send it", "Not now"]
+
+    refute log =~ "a reply's text does not end with its sealed drafts' words"
+  end
 
   # A finished phone call's notice for the Mac chat, as core builds it.
   defp report_notice do

@@ -452,14 +452,21 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   end
 
   # Reply chips: the body names the tool among the channel tools, and the
-  # phone's reference says where it is offered and what the owner sees.
+  # phone's and the computer chat's references say where it is offered and
+  # what the owner sees: an app of either kind that names `choices`.
   test "documents reply chips and the one place they are offered" do
     body = File.read!(self_knowledge_path())
     reference = "mobile" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
+    companion = "companion" |> reference_path() |> File.read!() |> squash()
 
     assert body =~ "`offer_replies`"
-    assert reference =~ "`offer_replies`"
-    assert reference =~ "names `choices` in its hello"
+    refute body =~ "offered only on a turn from a phone app"
+
+    for text <- [reference, companion] do
+      assert text =~ "`offer_replies`"
+      assert text =~ "names `choices` in its hello"
+      refute text =~ "The Mac, a phone app that names none"
+    end
   end
 
   # An answer whose reply only repeats how its card ended: an app may hide
@@ -479,18 +486,25 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   end
 
   # Email drafts: the body names the tool, apart from the channel tools that
-  # run one a step, and the phone's reference says where it is offered, that
-  # it sends nothing, and what every other reader reads.
+  # run one a step, and the phone's and the computer chat's references say
+  # where it is offered, that it sends nothing, and what every other reader
+  # reads.
   test "documents email drafts, where they are offered and that they send nothing" do
     body = File.read!(self_knowledge_path())
     reference = "mobile" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
+    companion = "companion" |> reference_path() |> File.read!() |> squash()
 
     assert body =~ "`email_draft`"
     refute body =~ ~r/Only ONE channel tool \([^)]*email_draft/
-    assert reference =~ "`email_draft`"
-    assert reference =~ "names `email_drafts` in its hello"
-    assert reference =~ "sends nothing"
-    assert reference =~ "in words"
+    refute body =~ "offered only on a turn from a phone app"
+
+    for text <- [reference, companion] do
+      assert text =~ "`email_draft`"
+      assert text =~ "names `email_drafts` in its hello"
+      assert text =~ "sends nothing"
+      assert text =~ "in words"
+      refute text =~ "the Mac, a phone app that names none"
+    end
   end
 
   # M94: the phone-call reference's bounds and grants are read from the code,

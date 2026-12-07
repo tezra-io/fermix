@@ -557,6 +557,11 @@ defmodule FermixChannels.Channels.Companion do
       turn_id: "turn-" <> client_id
     }
 
+    # What the connection that carried the turn draws, read off the
+    # connection, never the payload: each stamp its queued request carries
+    # (`ReplyBlocks.draws_stamps_in/1`), its lists and trips once it pulled
+    # each index (M85 §07, M89 §06), its events from version 8, and each
+    # type sent by name its hello named.
     Message.new!(%{
       id: client_id,
       content: text,
@@ -564,12 +569,7 @@ defmodule FermixChannels.Channels.Companion do
       channel: @channel,
       chat_id: profile,
       reply_target: profile,
-      metadata:
-        metadata
-        |> put_caller(event)
-        |> put_draws_lists(event)
-        |> put_draws_trips(event)
-        |> put_draws_events(event),
+      metadata: metadata |> put_caller(event) |> Map.merge(ReplyBlocks.draws_stamps_in(event)),
       attachments: declared_attachments(event)
     })
   end
@@ -590,23 +590,6 @@ defmodule FermixChannels.Channels.Companion do
     do: raise(ArgumentError, "unknown companion caller #{inspect(other)}")
 
   defp put_caller(metadata, _event), do: metadata
-
-  # Whether the connection that carried the turn draws the owner's lists: it
-  # pulled their index (M85 §07), read off the connection, never the payload.
-  defp put_draws_lists(metadata, %{draws_lists: true}), do: Map.put(metadata, :draws_lists, true)
-  defp put_draws_lists(metadata, _event), do: metadata
-
-  # Whether it draws the owner's trips: it pulled their index (M89 §06), read
-  # off the connection, never the payload.
-  defp put_draws_trips(metadata, %{draws_trips: true}), do: Map.put(metadata, :draws_trips, true)
-  defp put_draws_trips(metadata, _event), do: metadata
-
-  # Whether it draws the events a reply carries: it negotiated version 8
-  # (`ReplyBlocks.drawn_types/4`), read off the connection, never the payload.
-  defp put_draws_events(metadata, %{draws_events: true}),
-    do: Map.put(metadata, :draws_events, true)
-
-  defp put_draws_events(metadata, _event), do: metadata
 
   @doc "The send options a reply to `message` carries: its turn, request and attempt."
   @spec reply_opts(Message.t()) :: keyword()

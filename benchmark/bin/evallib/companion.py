@@ -7,6 +7,13 @@ a `drive: companion` case exercises the real companion path end to end — the
 socket, the durable claim, the queue, the turn's ending on the wire — and not
 `fermix ask`'s CLI channel.
 
+The hello is the driver's own version, 7, unless the case names the block types
+it draws (`companion.draws`, `[]` naming none): then it is version 8, the first
+that sends a type by name (`choices`, `email_drafts`), with `draws` naming them, as
+an app that draws them says. Such a case is graded as the phone's is, on the text
+the app was sent (a connection that draws `email_drafts` is sent a reply's
+sentence alone), and its judge reads the blocks sent under it.
+
 A case is one message, optionally with one of three choreographies around it
 (the `companion:` map of the case):
 
@@ -52,8 +59,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from .grade import GateResult
+from .phone_drive import NAMED_TYPES, draws_problems, judge_reply as _judge_reply
 
 PROTOCOL_VERSION = 7
+# The first version that sends a block type by name to a connection whose hello
+# names it (PROTOCOL.md, *Which blocks a client draws*).
+DRAWS_VERSION = 8
 PROFILE = "main"
 SOCKET_NAME = "companion.sock"
 
@@ -61,7 +72,7 @@ EVENT_TYPES = ("accepted", "row", "turn_started", "text_delta", "tool_event", "t
                "turn_done", "turn_error")
 READS = ("history_after", "history_before", "search")
 CANCEL_MODES = ("running", "waiting")
-SPEC_KEYS = {"cancel", "blocker", "reads", "offline_wait_s"}
+SPEC_KEYS = {"cancel", "blocker", "reads", "offline_wait_s", "draws"}
 WIRE_KEYS = {"events_all", "events_none", "error_code", "blocker_events_all",
              "reads_find_marker", "offline_row_matches", "text_done_blocks", "media_row"}
 MAX_OFFLINE_WAIT_S = 900
@@ -105,6 +116,12 @@ def spec_problems(spec, where: str) -> list[str]:
     if cancel is not None and (reads or wait is not None):
         problems.append(f"{where}: a cancelled message has no turn to read back; "
                         "`reads` and `offline_wait_s` go without `cancel`")
+    if "draws" in spec:
+        problems.extend(draws_problems(spec["draws"], "companion.draws", where))
+        if wait is not None:
+            problems.append(f"{where}: `companion.draws` goes without `offline_wait_s`: the "
+                            "catch-up read reconnects naming nothing, so it reads every row "
+                            "whole")
     return problems
 
 
@@ -127,6 +144,13 @@ def wire_problems(wire, spec: dict, where: str) -> list[str]:
                 or any(not isinstance(kind, str) or not kind for kind in value)):
             problems.append(f"{where}: `wire.text_done_blocks` must be a non-empty list of "
                             "block types")
+        else:
+            draws = spec.get("draws") if isinstance(spec.get("draws"), list) else []
+            unnamed = [kind for kind in value if kind in NAMED_TYPES and kind not in draws]
+            if unnamed:
+                problems.append(f"{where}: `wire.text_done_blocks` names {unnamed}, which "
+                                "`companion.draws` does not name, and the daemon sends such a "
+                                "block only to a connection that names it")
     if "blocker_events_all" in wire and spec.get("cancel") != "waiting":
         problems.append(f"{where}: `wire.blocker_events_all` needs `companion.cancel: waiting`")
     if "media_row" in wire and wire["media_row"] is not True:
@@ -172,10 +196,13 @@ class TurnWire:
         return self.command and any(e["type"] == "row" and e.get("role") == "assistant"
                                     for e in self.events)
 
+    def blocks(self) -> list[dict]:
+        """Every block the turn's replies carried (M72), in order."""
+        return [block for e in self.events if e["type"] == "text_done"
+                for block in e.get("blocks", [])]
+
     def block_types(self) -> set[str]:
-        """The type of every block the turn's replies carried (M72)."""
-        return {block.get("type") for e in self.events if e["type"] == "text_done"
-                for block in e.get("blocks", [])}
+        return {block.get("type") for block in self.blocks()}
 
     def media_rows(self) -> int:
         """The pictures and files the turn sent into the chat, each an assistant's
@@ -254,6 +281,12 @@ def wire_gates(evidence: Evidence, wire: dict) -> list[GateResult]:
     return out
 
 
+def judge_reply(turn: TurnWire) -> str:
+    """The reply as the judge reads it for a case that names what it draws: the
+    text the app was sent, then the blocks sent under it."""
+    return _judge_reply(turn, "the app")
+
+
 # --- the socket ---------------------------------------------------------------
 
 class Connection:
@@ -297,8 +330,13 @@ class Connection:
         except ValueError as exc:
             raise CompanionError(f"the daemon sent a line that is not JSON: {exc}") from exc
 
-    def hello(self, deadline: float) -> dict:
-        self.send({"type": "client_hello", "protocol_version": PROTOCOL_VERSION})
+    def hello(self, deadline: float, draws: list[str] | None = None) -> dict:
+        """`draws`, a case's `companion.draws`, makes it a version 8 hello naming them."""
+        if draws is None:
+            self.send({"type": "client_hello", "protocol_version": PROTOCOL_VERSION})
+        else:
+            self.send({"type": "client_hello", "protocol_version": DRAWS_VERSION,
+                       "draws": list(draws)})
         reply = self.recv(deadline)
         if reply is None or reply.get("type") != "server_hello":
             raise CompanionError(f"handshake refused: {reply!r}")
@@ -493,7 +531,7 @@ def drive(fermix_home: str, spec: dict, text: str, marker: str,
         return Evidence(False, str(exc), sent_at, 0.0, target)
     session = _Session(conn)
     try:
-        hello = conn.hello(deadline)
+        hello = conn.hello(deadline, spec.get("draws"))
         _fresh_conversation(session, marker, deadline)
         head = _head(session, deadline)
         attach_ids = _attach(session, hello, attachments, deadline)

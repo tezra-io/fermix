@@ -32,6 +32,7 @@ defmodule FermixChannels.Mobile.Protocol do
   alias FermixChannels.Mobile.PushRelay
   alias FermixChannels.Mobile.WebPush.Encryption
   alias FermixCore.Companion.Protocol, as: ChatProtocol
+  alias FermixCore.ReplyBlocks
   alias FermixCore.Text
 
   @protocol_version 3
@@ -53,11 +54,6 @@ defmodule FermixChannels.Mobile.Protocol do
   @computer_platforms ~w(macos linux)
   # Where a computer stands against its server (M97 §3.4, `Computers.Versions`).
   @computer_standings ~w(current behind ahead settings_only)
-  # The block types a phone names in its hello as the ones it draws
-  # (`caps.phone.draws`): the engine reads this many entries, each a name as
-  # a block's type is, and skips the rest (`phone_draws/1`).
-  @max_phone_draws 32
-  @phone_draw_name ~r/\A[a-z][a-z0-9_]{0,31}\z/
   # The services a push list may name, each once: `fcm`, Google's through
   # Fermix's relay, from protocol 3 (`@relay_push_version`).
   @push_services ~w(apns fcm)
@@ -256,24 +252,17 @@ defmodule FermixChannels.Mobile.Protocol do
 
   @doc """
   The block type names a phone's `hello` payload, decoded by
-  `decode_client_frame/2`, says it draws (`caps.phone.draws`), as the engine
-  reads them: its first #{@max_phone_draws} entries, each skipped that is not
-  a string of a block type's form (`^[a-z][a-z0-9_]{0,31}$`), in order. A
-  hello that names none reads as `[]`. Which of them this engine sends by
-  name is `FermixCore.ReplyBlocks.named_types/1`.
+  `decode_client_frame/2`, says it draws (`caps.phone.draws`), read by the
+  one rule both wires read such a list by
+  (`FermixCore.ReplyBlocks.hello_draws/1`): its first
+  `FermixCore.ReplyBlocks.max_hello_draws/0` entries, each skipped that is
+  not a string of a block type's form, in order. A hello
+  that names none reads as `[]`. Which of them this engine sends by name is
+  `FermixCore.ReplyBlocks.named_types/1`.
   """
   @spec phone_draws(map()) :: [String.t()]
-  def phone_draws(hello) when is_map(hello) do
-    case get_in(hello, ["caps", "phone", "draws"]) do
-      nil ->
-        []
-
-      names when is_list(names) ->
-        names |> Enum.take(@max_phone_draws) |> Enum.filter(&draw_name?/1)
-    end
-  end
-
-  defp draw_name?(name), do: is_binary(name) and Regex.match?(@phone_draw_name, name)
+  def phone_draws(hello) when is_map(hello),
+    do: ReplyBlocks.hello_draws(get_in(hello, ["caps", "phone", "draws"]))
 
   # -- the initiator's side (M75 `Mobile.Rail`): the same rules, from the
   # other end of the wire.

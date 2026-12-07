@@ -33,25 +33,35 @@ defmodule FermixCore.Tools.OfferRepliesTest do
     }
   end
 
-  # Every turn whose reply no phone draws chips under: a phone that named no
-  # `choices`, the Mac, another channel, a call's hand-off (its reply is said,
-  # or shown in the chat as text), a delegated worker, a background run.
+  # A turn a Fermix app on a computer carried, the Mac's or Linux's: its
+  # connection stamps `draws_choices` when its hello named `choices`.
+  defp app_turn(ctx), do: %{phone_turn(ctx) | channel: "companion"}
+
+  # Every turn whose reply no app draws chips under: a phone or a computer's
+  # app that named no `choices`, every other channel, a call's hand-off (its
+  # reply is said, or shown in the chat as text), a delegated worker, a
+  # background run.
   defp undrawn_turns(ctx) do
     phone = phone_turn(ctx)
 
     [
       {"a phone that named no choices", Map.delete(phone, :draws_choices)},
-      {"a stamp that is not true", %{phone | draws_choices: "true"}},
-      {"the Mac", %{phone | channel: "companion"}},
-      {"Telegram", %{phone | channel: "telegram"}},
-      {"a private call's hand-off",
-       Map.merge(phone, %{computer_use_origin: :voice, voice_conversation: "private"})},
-      {"a chat call's hand-off",
-       Map.merge(phone, %{computer_use_origin: :voice, voice_conversation: "chat"})},
-      {"a skill's worker", Map.put(phone, :skill_depth, 1)},
-      {"a subagent", phone |> Map.delete(:channel) |> Map.put(:subagent_depth, 1)},
-      {"a background run", %{phone | channel: "background", computer_use_origin: :unattended}}
-    ]
+      {"an app that named no choices", Map.delete(app_turn(ctx), :draws_choices)},
+      {"a stamp that is not true", %{phone | draws_choices: "true"}}
+    ] ++
+      for(
+        channel <- ~w(telegram whatsapp signal imessage discord slack voice acp),
+        do: {channel, %{phone | channel: channel}}
+      ) ++
+      [
+        {"a private call's hand-off",
+         Map.merge(phone, %{computer_use_origin: :voice, voice_conversation: "private"})},
+        {"a chat call's hand-off",
+         Map.merge(phone, %{computer_use_origin: :voice, voice_conversation: "chat"})},
+        {"a skill's worker", Map.put(phone, :skill_depth, 1)},
+        {"a subagent", phone |> Map.delete(:channel) |> Map.put(:subagent_depth, 1)},
+        {"a background run", %{phone | channel: "background", computer_use_origin: :unattended}}
+      ]
   end
 
   # One table drives the tool and the codec: each list of answers, and the
@@ -166,11 +176,13 @@ defmodule FermixCore.Tools.OfferRepliesTest do
   }
 
   describe "who is offered it" do
-    test "a turn whose phone draws chips is offered it", ctx do
-      assert OfferReplies.advertise?(phone_turn(ctx))
+    test "a turn whose app draws chips is offered it, a phone's and a computer's alike", ctx do
+      for context <- [phone_turn(ctx), app_turn(ctx)] do
+        assert OfferReplies.advertise?(context), context.channel
 
-      assert [%{name: "offer_replies"}] =
-               Advertisement.prepare([Builtin.from_tool_module(OfferReplies)], phone_turn(ctx))
+        assert [%{name: "offer_replies"}] =
+                 Advertisement.prepare([Builtin.from_tool_module(OfferReplies)], context)
+      end
     end
 
     test "no other turn is offered it, and a call there keeps nothing", ctx do
@@ -181,7 +193,7 @@ defmodule FermixCore.Tools.OfferRepliesTest do
         assert {:ok, %{success: false, error: error}} =
                  OfferReplies.execute(%{"choices" => ["Yes", "No"]}, context)
 
-        assert error =~ "only on a turn from a phone", label
+        assert error =~ "only on a turn from a Fermix app that shows offered answers", label
         assert ReplyBlocks.take(ctx.holder, @key) == [], label
       end
     end
@@ -230,14 +242,18 @@ defmodule FermixCore.Tools.OfferRepliesTest do
     test "keeps them for the reply and tells the model how to write it", ctx do
       choices = ["Book Thursday", "Friday instead", "Not now"]
 
-      assert {:ok, %{success: true, output: output}} =
-               OfferReplies.execute(%{"choices" => choices}, phone_turn(ctx))
+      for context <- [phone_turn(ctx), app_turn(ctx)] do
+        assert {:ok, %{success: true, output: output}} =
+                 OfferReplies.execute(%{"choices" => choices}, context)
 
-      assert output =~ "under your reply on the owner's phone"
-      assert output =~ "end it with the question"
-      assert output =~ "name every answer"
-      assert output =~ "Never mention buttons or chips"
-      assert ReplyBlocks.take(ctx.holder, @key) == [{:choices, choices}]
+        assert output =~ "drawn under your reply"
+        assert output =~ "end it with the question"
+        assert output =~ "name every answer"
+        assert output =~ "Never mention buttons or chips"
+        assert output =~ "never tell the owner to tap or click"
+        refute output =~ ~r/\b(phone|Mac)\b/
+        assert ReplyBlocks.take(ctx.holder, @key) == [{:choices, choices}]
+      end
     end
 
     test "a later call in the turn replaces the earlier set, and a refused one keeps it", ctx do
@@ -292,10 +308,15 @@ defmodule FermixCore.Tools.OfferRepliesTest do
             "before",
             "no tool calls",
             "every answer",
-            "never mention buttons or chips"
+            "never mention buttons or chips",
+            "never tell the owner to tap or click"
           ] do
         assert String.downcase(text) =~ words, words
       end
+
+      # One set of words for every app that draws them: no device named.
+      for words <- [text, OfferReplies.failure_modes() |> Enum.map_join(" ", & &1.description)],
+          do: refute(words =~ ~r/\b(phone|Mac)\b/i)
 
       refute text =~ ~r/"[^"]+"/
       assert OfferReplies.category() == :channel
@@ -303,7 +324,7 @@ defmodule FermixCore.Tools.OfferRepliesTest do
 
     # The catalog is cached per profile, which every channel shares, and a
     # voice call's is built when the call starts: neither can follow the
-    # phone a turn came from, so neither names the tool. The turn that is
+    # app a turn came from, so neither names the tool. The turn that is
     # offered it is told in its own line (`ChannelPresentation.choices_line/0`).
     test "no catalog names it: the runtime one and a voice call's" do
       capabilities = Enum.map(BuiltinSeeder.builtin_tool_modules(), &Builtin.from_tool_module/1)

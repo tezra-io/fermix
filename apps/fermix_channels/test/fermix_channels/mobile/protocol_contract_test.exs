@@ -373,10 +373,10 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     refute Map.has_key?(hello, "platform")
 
     draws = get_in(schema, ~w($defs hello properties caps properties phone properties draws))
-    assert draws["maxItems"] == 32
+    assert draws["maxItems"] == ReplyBlocks.max_hello_draws()
     assert draws["items"]["pattern"] == "^[a-z][a-z0-9_]{0,31}$"
 
-    names = for n <- 1..32, do: "type_#{n}"
+    names = for n <- 1..ReplyBlocks.max_hello_draws(), do: "type_#{n}"
     longest = "a" <> String.duplicate("b", 31)
 
     # Each `caps`, and the names the engine reads of it.
@@ -436,9 +436,10 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   end
 
   # The goldens are what a phone that named `choices` and `email_drafts` is
-  # sent. The row the engine stores ends with each draft's words, so a phone
-  # that named none, one at protocol 2 and the Mac are sent that whole text
-  # and neither block, and a phone that named both is sent the goldens.
+  # sent, and a Fermix app's connection on companion 8 that named them too.
+  # The row the engine stores ends with each draft's words, so a phone that
+  # named none, one at protocol 2, and a connection that named none or is on
+  # companion 7, are sent that whole text and neither block.
   test "a phone that named the types sent by name is sent the goldens, every other reader the whole",
        %{schema: schema, protocol: protocol} do
     named = ["choices", "email_drafts"]
@@ -470,12 +471,18 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
       stored = stored_rows(golden)
 
       assert ReplyBlocks.for_session(type, stored, :mobile, 3, named) == golden
+      assert ReplyBlocks.for_session(type, stored, :companion, 8, named) == golden
       assert {:ok, _frame} = encode_at(header, type, golden)
       assert server_errors(header, schema) == [], type
 
-      for {wire, version} <- [mobile: 3, mobile: 2, companion: 8] do
-        sent = ReplyBlocks.for_session(type, stored, wire, version, [])
-        assert sent == without_named(stored), "#{type} to #{wire} #{version}"
+      for {wire, version, named} <- [
+            {:mobile, 3, []},
+            {:mobile, 2, named},
+            {:companion, 8, []},
+            {:companion, 7, named}
+          ] do
+        sent = ReplyBlocks.for_session(type, stored, wire, version, named)
+        assert sent == without_named(stored), "#{type} to #{wire} #{version} #{inspect(named)}"
         assert {:ok, _frame} = encode_at(header, type, sent)
       end
     end

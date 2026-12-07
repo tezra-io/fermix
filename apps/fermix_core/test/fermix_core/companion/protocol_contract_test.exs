@@ -1182,17 +1182,20 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     end
   end
 
-  # Two block types are a phone's, sent by name: only to a phone session whose
-  # hello named them (the mobile protocol's `caps.phone.draws`), never on
-  # this socket, so they carry a marker in place of `x-since-versions`.
-  test "choices and email_drafts are a phone's, sent by name and never on this socket", %{
-    schema: schema,
-    protocol: protocol
-  } do
+  # Two block types are sent by name: only to a session whose hello named
+  # them, on this socket from version 8 (`client_hello.draws`) and on the
+  # phone's from protocol 3 (`caps.phone.draws`), so they carry a marker
+  # naming each wire's field in place of `x-since-versions`. The hello's
+  # field is additive and optional, as the phone's is, and moves no version.
+  test "choices and email_drafts are sent by name, from version 8, to a hello that named them",
+       %{schema: schema, protocol: protocol} do
     defs = schema["$defs"]
+    named = ["choices", "email_drafts"]
 
     for def <- ~w(choicesBlock emailDraftsBlock) do
-      assert defs[def]["x-sent-when-named"] == "hello.caps.phone.draws"
+      assert defs[def]["x-sent-when-named"] ==
+               %{"companion" => "client_hello.draws", "mobile" => "hello.caps.phone.draws"}
+
       refute Map.has_key?(defs[def], "x-since-versions")
     end
 
@@ -1202,14 +1205,79 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert defs["emailDraftsBlock"]["properties"]["drafts"]["maxItems"] ==
              ReplyBlocks.max_drafts()
 
-    for named <- [[], ["choices", "email_drafts"]] do
-      sent = ReplyBlocks.sent_types(:companion, Protocol.protocol_version(), named)
-      assert sent == ~w(places checklists events trips)
-    end
+    draws = defs["client_hello"]["properties"]["draws"]
+    assert draws["maxItems"] == ReplyBlocks.max_hello_draws()
+    assert draws["items"]["pattern"] == "^[a-z][a-z0-9_]{0,31}$"
+    refute "draws" in defs["client_hello"]["required"]
+
+    assert ReplyBlocks.sent_types(:companion, 8, named) == ReplyBlocks.types()
+    assert ReplyBlocks.sent_types(:companion, 8, []) == ~w(places checklists events trips)
+    assert ReplyBlocks.sent_types(:companion, 7, named) == ~w(places checklists)
+
+    refute protocol =~ "never on this socket"
+
+    assert protocol =~
+             "| `client_hello` | `protocol_version` (int > 0); `primary_epoch?` " <>
+               "(int > 0); `draws?` (block types) |"
 
     [_before, section] = String.split(protocol, "## Blocks under a reply", parts: 2)
-    assert section =~ "`choices` and `email_drafts`, are a phone's"
-    assert section =~ "never on this socket"
+    assert section =~ "sent by name"
+    assert section =~ "`client_hello.draws`"
+    assert section =~ "needs no version"
+  end
+
+  # The golden hello names both types sent by name, and the goldens carry a
+  # reply with each block as a connection whose hello named them is sent it,
+  # each the builder's own: the chips under a question, and a draft under
+  # its sentence alone. The row the engine stores ends with the draft's
+  # words, so a connection that named none, and one on version 7, is sent
+  # that whole text and neither block.
+  test "a connection that named the types sent by name is sent the goldens, every other the whole",
+       %{schema: schema} do
+    [hello] = @client_fixtures |> jsonl() |> Enum.filter(&Map.has_key?(&1, "draws"))
+    assert hello == %{"type" => "client_hello", "protocol_version" => 8, "draws" => named_types()}
+    named = ReplyBlocks.named_types(ReplyBlocks.hello_draws(hello["draws"]))
+    assert named == named_types()
+
+    goldens =
+      for %{"type" => "text_done"} = frame <- jsonl(@server_fixtures),
+          named_blocks(frame) != [],
+          do: Map.delete(frame, "type")
+
+    assert [[%{"type" => "choices"}], [%{"type" => "email_drafts"}]] =
+             Enum.map(goldens, &named_blocks/1)
+
+    for golden <- goldens do
+      stored = stored_reply(golden)
+      assert ReplyBlocks.build(stored["text"], built_from(golden["blocks"])) == golden["blocks"]
+      assert ReplyBlocks.for_session("text_done", stored, :companion, 8, named) == golden
+      assert schema_errors(Map.put(golden, "type", "text_done"), ref("serverEvent"), schema) == []
+
+      for {version, named} <- [{8, []}, {7, named}] do
+        sent = ReplyBlocks.for_session("text_done", stored, :companion, version, named)
+        assert sent == Map.delete(stored, "blocks"), "version #{version} #{inspect(named)}"
+        assert :ok = Protocol.validate_server_payload("text_done", sent)
+      end
+    end
+  end
+
+  defp named_types, do: ["choices", "email_drafts"]
+
+  defp named_blocks(frame),
+    do: Enum.filter(Map.get(frame, "blocks", []), &(&1["type"] in named_types()))
+
+  # The reply as the engine stores it: the sentence, then each draft's words.
+  defp stored_reply(%{"blocks" => [%{"type" => "email_drafts", "drafts" => drafts}]} = golden),
+    do: %{golden | "text" => ReplyBlocks.stored_text(golden["text"], drafts)}
+
+  defp stored_reply(golden), do: golden
+
+  # The holder's records a golden block is built from.
+  defp built_from(blocks) do
+    Enum.map(blocks, fn
+      %{"type" => "choices", "choices" => chips} -> {:choices, chips}
+      %{"type" => "email_drafts", "drafts" => drafts} -> {:email_drafts, drafts}
+    end)
   end
 
   # The codec's block check is the one both wires share: it takes each block

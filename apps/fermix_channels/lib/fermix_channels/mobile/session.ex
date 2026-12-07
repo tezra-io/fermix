@@ -143,13 +143,15 @@ defmodule FermixChannels.Mobile.Session do
 
   A block type added after mobile 3 is sent by name: a phone's hello names
   the types it draws (`caps.phone.draws`, of which the engine reads the
-  first 32 names and skips an entry it cannot read, `Protocol.phone_draws/1`),
+  first `ReplyBlocks.max_hello_draws/0` names and skips an entry it cannot
+  read, `Protocol.phone_draws/1`),
   and the session keeps the ones this engine sends by name
   (`ReplyBlocks.named_types/1`, `choices` and `email_drafts`) for the
   session's life. Only such a phone at mobile 3 is sent them, and a row with
   drafts reaches it with its text cut to the reply's sentence; its turns say
   they draw them (`draws_choices`, `draws_email_drafts`). A desktop's
-  session reads none of it.
+  session reads none of it; a Fermix app's companion connection names its
+  own by the same rule (`Companion.Connection`).
 
   ## Push through the relay (mobile 3)
 
@@ -1854,20 +1856,12 @@ defmodule FermixChannels.Mobile.Session do
   # What this phone draws, by the one answer that also decides which blocks
   # it is sent (`ReplyBlocks.drawn_types/4`): its lists and its trips once its
   # list channel pulled each index (trips from mobile 3), its events from
-  # mobile 3, and each type sent by name its hello named.
+  # mobile 3, and each type sent by name its hello named, each as its stamp
+  # (`ReplyBlocks.draws_stamps/1`).
   defp with_draws(event, state) do
     pulled = for {kind, true} <- [lists: state.draws_lists?, trips: state.draws_trips?], do: kind
     drawn = ReplyBlocks.drawn_types(:mobile, state.negotiated_version, pulled, state.named_draws)
-
-    [
-      draws_lists: "checklists",
-      draws_trips: "trips",
-      draws_events: "events",
-      draws_choices: "choices",
-      draws_email_drafts: "email_drafts"
-    ]
-    |> Enum.filter(fn {_key, type} -> type in drawn end)
-    |> Enum.reduce(event, fn {key, _type}, event -> Map.put(event, key, true) end)
+    Map.merge(event, ReplyBlocks.draws_stamps(drawn))
   end
 
   defp report_request_failure(event, context, opts, reason) do

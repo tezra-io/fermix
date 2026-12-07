@@ -288,6 +288,12 @@
           "minimum": 1,
           "maximum": 18446744073709551615,
           "description": "The highest primary epoch this client has seen (M75); absent when it has seen none. A daemon at a lower epoch refuses the hello with stale_primary."
+        },
+        "draws": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+          "description": "The block types sent by name that this client draws (PROTOCOL.md, Which blocks a client draws): choices and email_drafts. Additive and optional on every version, so it needs no version bump; a connection on version 8 or later is sent each one it names, and no other connection. The daemon reads the first 32 entries and skips an entry that is not a string of this form, so a later client that names more keeps its chat; only a draws that is not a list refuses the hello invalid_field (draws). A daemon older than the field ignores it and sends neither type; a client that names none, or sends no draws, is sent the whole text. Not echoed in server_hello."
         }
       }
     },
@@ -1042,7 +1048,7 @@
     },
     "replyBlock": {
       "type": "object",
-      "description": "Records a reply carries beside its text, drawn under it (the companion PROTOCOL.md, Blocks under a reply). type says what the block holds, at most one block of each type, and a client skips a type it does not know; the types are places, checklists, events, trips, choices and email_drafts. A type rides from the protocol version that brought it (events and trips: companion 8, mobile 3), and a session on an older version is sent only the types its version carries. choices and email_drafts are sent by name instead (x-sent-when-named): only to a phone session whose hello named them, never on the companion socket.",
+      "description": "Records a reply carries beside its text, drawn under it (the companion PROTOCOL.md, Blocks under a reply). type says what the block holds, at most one block of each type, and a client skips a type it does not know; the types are places, checklists, events, trips, choices and email_drafts. A type rides from the protocol version that brought it (events and trips: companion 8, mobile 3), and a session on an older version is sent only the types its version carries. choices and email_drafts are sent by name instead (x-sent-when-named): only to a session whose hello named them, a connection on companion 8 or later by client_hello.draws or a phone session at mobile 3 by caps.phone.draws.",
       "required": ["type"],
       "properties": {
         "type": { "enum": ["places", "checklists", "events", "trips", "choices", "email_drafts"] }
@@ -1134,8 +1140,8 @@
     },
     "choicesBlock": {
       "type": "object",
-      "description": "Sent by name: only to a phone session at protocol 3 whose hello named choices in caps.phone.draws, never to any other session, the companion socket's included (the mobile PROTOCOL.md, What a phone draws). Two or three short answers the reply's question offers, in the order the reply gives them, which a phone draws as chips and, on a tap, sends exactly as the owner's own msg; a chip carries nothing but its words. Each is 1 to 32 characters and at most 128 bytes, with no space at either end and no character the owner cannot see (the mobile PROTOCOL.md, Timeline shapes: one of general category Cc, Cf, Co or Z, U+0020 aside, or by name U+034F, U+115F-U+1160, U+17B4-U+17B5, U+180B-U+180F, U+2065, U+2800, U+3164, U+FE00-U+FE0F, U+FFA0, U+FFF0-U+FFF8 and U+E0000-U+E0FFF), no :// and no www. in any case, none of * _ ` ~ [ ] < > | #, and not starting with /. The engine also refuses two equal ignoring case, and a chip whose words are an approval card's answer, Approve, Deny or Always allow, in any case, which this schema cannot say. The reply's text names the options itself.",
-      "x-sent-when-named": "hello.caps.phone.draws",
+      "description": "Sent by name: only to a session whose hello named choices, a connection on companion 8 or later by client_hello.draws or a phone session at protocol 3 by caps.phone.draws, never to any other session (the companion PROTOCOL.md, Which blocks a client draws; the mobile PROTOCOL.md, What a phone draws). Two or three short answers the reply's question offers, in the order the reply gives them, which an app draws as chips and, when the owner picks one, sends exactly as the owner's own msg; a chip carries nothing but its words. Each is 1 to 32 characters and at most 128 bytes, with no space at either end and no character the owner cannot see (the mobile PROTOCOL.md, Timeline shapes: one of general category Cc, Cf, Co or Z, U+0020 aside, or by name U+034F, U+115F-U+1160, U+17B4-U+17B5, U+180B-U+180F, U+2065, U+2800, U+3164, U+FE00-U+FE0F, U+FFA0, U+FFF0-U+FFF8 and U+E0000-U+E0FFF), no :// and no www. in any case, none of * _ ` ~ [ ] < > | #, and not starting with /. The engine also refuses two equal ignoring case, and a chip whose words are an approval card's answer, Approve, Deny or Always allow, in any case, which this schema cannot say. The reply's text names the options itself.",
+      "x-sent-when-named": {"companion": "client_hello.draws", "mobile": "hello.caps.phone.draws"},
       "required": ["type", "choices"],
       "properties": {
         "type": { "const": "choices" },
@@ -1155,8 +1161,8 @@
     },
     "emailDraftsBlock": {
       "type": "object",
-      "description": "Sent by name: only to a phone session whose hello named email_drafts in caps.phone.draws, never to any other session, the companion socket's included (the mobile PROTOCOL.md, What a phone draws). The email drafts the reply's turn made, one to three, in the order it made them. A row with this block is stored with the reply's sentence, then each draft's text, joined by a blank line (the drafts' text alone when the sentence is empty). A session sent this block is sent the sentence alone as the row's text (text_done.text, row.text, a history message's content), which may be empty; every other session is sent the whole text and no such block.",
-      "x-sent-when-named": "hello.caps.phone.draws",
+      "description": "Sent by name: only to a session whose hello named email_drafts, a connection on companion 8 or later by client_hello.draws or a phone session at protocol 3 by caps.phone.draws, never to any other session (the companion PROTOCOL.md, Which blocks a client draws; the mobile PROTOCOL.md, What a phone draws). The email drafts the reply's turn made, one to three, in the order it made them. A row with this block is stored with the reply's sentence, then each draft's text, joined by a blank line (the drafts' text alone when the sentence is empty). A session sent this block is sent the sentence alone as the row's text (text_done.text, row.text, a history message's content), which may be empty; every other session is sent the whole text and no such block.",
+      "x-sent-when-named": {"companion": "client_hello.draws", "mobile": "hello.caps.phone.draws"},
       "required": ["type", "drafts"],
       "properties": {
         "type": { "const": "email_drafts" },

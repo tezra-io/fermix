@@ -50,29 +50,39 @@ defmodule FermixCore.Tools.EmailDraftTest do
   # is offered `offer_replies`.
   defp chips_turn(ctx), do: Map.put(phone_turn(ctx), :draws_choices, true)
 
-  # Every turn no card is drawn on: a phone that named no `email_drafts`, the
-  # Mac, another channel, a call's hand-off (its reply is said, or shown in
-  # the chat as text), a delegated worker, a background run, and a phone that
-  # draws drafts while no mail plugin is ready.
+  # The same turn from a Fermix app on a computer, the Mac's or Linux's: its
+  # connection stamps `draws_email_drafts` when its hello named the type.
+  defp app_turn(ctx), do: %{phone_turn(ctx) | channel: "companion"}
+
+  # Every turn no card is drawn on: a phone or a computer's app that named no
+  # `email_drafts`, every other channel, a call's hand-off (its reply is
+  # said, or shown in the chat as text), a delegated worker, a background
+  # run, and an app that draws drafts while no mail plugin is ready.
   defp undrawn_turns(ctx) do
     phone = phone_turn(ctx)
 
     [
       {"a phone that named no email_drafts", Map.delete(phone, :draws_email_drafts)},
+      {"an app that named no email_drafts", Map.delete(app_turn(ctx), :draws_email_drafts)},
       {"a stamp that is not true", %{phone | draws_email_drafts: "true"}},
       {"a phone that draws only chips",
-       phone |> Map.delete(:draws_email_drafts) |> Map.put(:draws_choices, true)},
-      {"the Mac", %{phone | channel: "companion"}},
-      {"Telegram", %{phone | channel: "telegram"}},
-      {"a private call's hand-off",
-       Map.merge(phone, %{computer_use_origin: :voice, voice_conversation: "private"})},
-      {"a chat call's hand-off",
-       Map.merge(phone, %{computer_use_origin: :voice, voice_conversation: "chat"})},
-      {"a skill's worker", Map.put(phone, :skill_depth, 1)},
-      {"a subagent", phone |> Map.delete(:channel) |> Map.put(:subagent_depth, 1)},
-      {"a background run", %{phone | channel: "background", computer_use_origin: :unattended}},
-      {"no mail plugin ready", %{phone | mailboxes: []}}
-    ]
+       phone |> Map.delete(:draws_email_drafts) |> Map.put(:draws_choices, true)}
+    ] ++
+      for(
+        channel <- ~w(telegram whatsapp signal imessage discord slack voice acp),
+        do: {channel, %{phone | channel: channel}}
+      ) ++
+      [
+        {"a private call's hand-off",
+         Map.merge(phone, %{computer_use_origin: :voice, voice_conversation: "private"})},
+        {"a chat call's hand-off",
+         Map.merge(phone, %{computer_use_origin: :voice, voice_conversation: "chat"})},
+        {"a skill's worker", Map.put(phone, :skill_depth, 1)},
+        {"a subagent", phone |> Map.delete(:channel) |> Map.put(:subagent_depth, 1)},
+        {"a background run", %{phone | channel: "background", computer_use_origin: :unattended}},
+        {"no mail plugin ready", %{phone | mailboxes: []}},
+        {"an app with no mail plugin ready", %{app_turn(ctx) | mailboxes: []}}
+      ]
   end
 
   defp args(overrides \\ %{}) do
@@ -154,13 +164,15 @@ defmodule FermixCore.Tools.EmailDraftTest do
   end
 
   describe "who is offered it" do
-    test "a turn whose phone draws drafts, with a mail plugin ready, is offered it", ctx do
-      assert EmailDraft.advertise?(phone_turn(ctx))
+    test "a turn whose app draws drafts, with a mail plugin ready, is offered it", ctx do
+      for context <- [phone_turn(ctx), app_turn(ctx)] do
+        assert EmailDraft.advertise?(context), context.channel
 
-      assert [%{name: "email_draft", parameters: parameters}] =
-               Advertisement.prepare([Builtin.from_tool_module(EmailDraft)], phone_turn(ctx))
+        assert [%{name: "email_draft", parameters: parameters}] =
+                 Advertisement.prepare([Builtin.from_tool_module(EmailDraft)], context)
 
-      assert parameters.properties.mailbox.enum == ["gmail", "agentmail"]
+        assert parameters.properties.mailbox.enum == ["gmail", "agentmail"]
+      end
 
       assert [%{parameters: %{properties: %{mailbox: %{enum: ["agentmail"]}}}}] =
                Advertisement.prepare(
@@ -175,7 +187,7 @@ defmodule FermixCore.Tools.EmailDraftTest do
         assert [] = Advertisement.prepare([Builtin.from_tool_module(EmailDraft)], context)
 
         assert {:ok, %{success: false, error: error}} = EmailDraft.execute(args(), context)
-        assert error =~ "only on a turn from a phone", label
+        assert error =~ "only on a turn from a Fermix app that shows email drafts", label
         assert error =~ "Write the draft out in your reply", label
         assert kept_drafts(ctx) == [], label
       end
@@ -457,14 +469,17 @@ defmodule FermixCore.Tools.EmailDraftTest do
 
   describe "a call that drafts" do
     test "tells the model the card shows, that nothing was sent, and to not repeat it", ctx do
-      assert {:ok, %{success: true, output: output}} = EmailDraft.execute(args(), phone_turn(ctx))
+      for context <- [phone_turn(ctx), app_turn(ctx)] do
+        :ok = ReplyBlocks.drop(ctx.holder, @key)
+        assert {:ok, %{success: true, output: output}} = EmailDraft.execute(args(), context)
 
-      assert output =~ "a card under your reply on the owner's phone"
-      assert output =~ "nothing was sent"
-      assert output =~ "nothing was saved in Gmail"
-      assert output =~ "Do not repeat the draft in your reply"
-      assert output =~ "one short sentence"
-      assert output =~ "the owner's OK"
+        assert output =~ "It shows as a card under your reply; nothing was sent"
+        assert output =~ "nothing was saved in Gmail"
+        assert output =~ "Do not repeat the draft in your reply"
+        assert output =~ "one short sentence"
+        assert output =~ "the owner's OK"
+        refute output =~ ~r/\b(phone|Mac)\b/
+      end
     end
 
     # Whether the owner wants to send is the model's call, so the engine never
@@ -592,7 +607,7 @@ defmodule FermixCore.Tools.EmailDraftTest do
       end
     end
 
-    test "the description says what it shows, that it sends nothing, and how to reply" do
+    test "the description says what it shows, that it sends nothing, and how to reply", ctx do
       text = EmailDraft.description() <> " " <> EmailDraft.when_to_use()
 
       for words <- [
@@ -607,6 +622,12 @@ defmodule FermixCore.Tools.EmailDraftTest do
           ] do
         assert String.downcase(text) =~ words, words
       end
+
+      # One set of words for every app that draws the card: no device named.
+      failures = Enum.map_join(EmailDraft.failure_modes(), " ", & &1.description)
+
+      for words <- [text, EmailDraft.dynamic_description(chips_turn(ctx)), failures],
+          do: refute(words =~ ~r/\b(phone|Mac)\b/i)
 
       assert EmailDraft.category() == :delivery
     end

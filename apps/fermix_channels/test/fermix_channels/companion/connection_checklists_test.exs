@@ -665,6 +665,17 @@ defmodule FermixChannels.Companion.ConnectionChecklistsTest do
       assert Enum.any?(rows, &(&1["text"] == "Milk"))
     end
 
+    # It carries no reply and no turn, so it names no block type sent by
+    # name, whatever its hello says (the companion PROTOCOL.md, *Which blocks
+    # a client draws*).
+    test "names no block type sent by name, whatever its hello names", ctx do
+      phone_channel!(ctx)
+      _phone = hello(ctx.socket_path, 8, %{"draws" => ["choices", "email_drafts"]})
+
+      assert [{channel, 8}] = Registry.lookup(ctx.registry, {:lists, "main"})
+      assert %{scope: :lists, named_draws: []} = :sys.get_state(channel)
+    end
+
     test "refuses every event but the lists' as unknown, and closes", ctx do
       phone_channel!(ctx)
 
@@ -739,9 +750,14 @@ defmodule FermixChannels.Companion.ConnectionChecklistsTest do
     forward(test_pid)
   end
 
-  defp hello(path, version) do
+  defp hello(path, version, fields \\ %{}) do
     client = connect(path)
-    send_line(client, %{"type" => "client_hello", "protocol_version" => version})
+
+    send_line(
+      client,
+      Map.merge(%{"type" => "client_hello", "protocol_version" => version}, fields)
+    )
+
     assert %{"type" => "server_hello"} = recv(client)
     client
   end

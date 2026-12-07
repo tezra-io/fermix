@@ -139,12 +139,14 @@ defmodule FermixCore.Companion.Protocol do
   each its id, title and the ids of the rows the turn added or changed, sent
   to a version 8 connection and drawn by one that pulled the trips index.
 
-  Two block types are a phone's, sent by name rather than by a version:
-  `choices`, two or three short answers a reply offers, and `email_drafts`,
-  one to three email drafts, each with the engine's words for it. The phone's
-  session sends them only to a phone whose hello named them
-  (`caps.phone.draws`, `priv/mobile/PROTOCOL.md`), and this socket is never
-  sent either (`ReplyBlocks.sent_types/3`). This module checks their shape,
+  Two block types are sent by name rather than by a version: `choices`, two
+  or three short answers a reply offers, and `email_drafts`, one to three
+  email drafts, each with the engine's words for it. A connection on version
+  8 is sent them only when its hello named them (`client_hello.draws`,
+  additive and optional, read as a phone's `caps.phone.draws` is,
+  `ReplyBlocks.hello_draws/1`), and a phone's session only when the phone's
+  hello did (`priv/mobile/PROTOCOL.md`); every other session is sent neither
+  (`ReplyBlocks.sent_types/3`). This module checks their shape,
   since both wires share its one block check, a chip by the one rule
   `offer_replies` is held to (`ReplyBlocks.check_choices/1`) and a draft by
   the one rule `email_draft` is held to (`ReplyBlocks.check_draft/1`), whose
@@ -705,13 +707,15 @@ defmodule FermixCore.Companion.Protocol do
 
   # `client_hello` is transport, not chat: it has no payload rules beyond the
   # version, whose two errors are the Realtime socket's, verbatim, the oldest
-  # version the client still speaks (at most its own, M97 §3.4) and the
-  # optional highest primary epoch the client has seen (M75 D14).
+  # version the client still speaks (at most its own, M97 §3.4), the
+  # optional highest primary epoch the client has seen (M75 D14) and the
+  # optional block types it draws that are sent by name.
   defp validate_client_event("client_hello", payload) do
     case Map.get(payload, "protocol_version") do
       version when is_integer(version) and version > 0 ->
         with :ok <- optional_min_protocol_version(payload, version),
-             do: optional_positive_u64(payload, "primary_epoch")
+             :ok <- optional_positive_u64(payload, "primary_epoch"),
+             do: optional_draws(payload)
 
       nil ->
         {:error, :missing_protocol_version}
@@ -734,6 +738,15 @@ defmodule FermixCore.Companion.Protocol do
     do: {:error, {:invalid_field, "min_protocol_version"}}
 
   defp optional_min_protocol_version(_payload, _version), do: :ok
+
+  # A list, when present, as a phone's `caps.phone.draws` is. What the engine
+  # reads of it is `ReplyBlocks.hello_draws/1`, so a later app that names
+  # more, or a name of a form this engine does not expect, keeps its chat.
+  defp optional_draws(payload) do
+    if is_list(Map.get(payload, "draws", [])),
+      do: :ok,
+      else: {:error, {:invalid_field, "draws"}}
+  end
 
   defp validate_client("msg", payload) do
     with :ok <- nonempty(payload, "client_msg_id"),

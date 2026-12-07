@@ -99,15 +99,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Quick answers under a question, on a phone app that draws them.** When
   Fermix's reply ends by asking you to choose among two or three short
   answers, a Fermix phone app that says it draws them shows those answers
-  under the reply, and a tap sends that answer as your own message, as if you
-  had typed it; anything that needs your yes still asks on its card. Most
-  replies offer none, and the reply still names every answer in its words.
-  Fermix decides when to offer them (`offer_replies`, offered only on a turn
-  from such a phone); each answer is plain words of at most 32 characters,
-  never a link, a command or the words of an approval card's answer
-  (Approve, Deny, Always allow), and never holds a character you cannot see,
-  so an emoji drawn with a hidden selector is refused where a plain one
-  passes, and Fermix is asked for plain words. The Mac app, a phone app that
+  under the reply, and a tap sends that answer as your own message, as if
+  you had typed it; anything that needs your yes still asks on its card.
+  Most replies offer none, and the reply still names every answer in its
+  words. Fermix decides when to offer them (`offer_replies`, offered only on
+  a turn from a Fermix app that draws them); each answer is plain words of
+  at most 32 characters, never a link, a command or the words of an approval
+  card's answer (Approve, Deny, Always allow), and never holds a character
+  you cannot see, so an emoji drawn with a hidden selector is refused where
+  a plain one passes, and Fermix is asked for plain words. A Fermix app that
   does not draw them, Telegram and every other channel are sent the same
   words as before, with no answers to tap; a phone app that names more than
   this Fermix reads in its hello, or names one it does not know, keeps its
@@ -130,11 +130,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   draft card sends nothing and saves nothing in your mailbox: sending still
   waits for your OK and goes through the mail plugin as before, and saving
   to Gmail's own drafts happens when you ask for that. The message is kept
-  with each draft written out in words after the sentence, so the Mac app,
-  a phone app that does not draw the card, Telegram and every other channel
-  read the draft as before, and so does Fermix when you answer "send it". An
-  address holding a character you cannot see is refused, so the card shows
-  where the mail goes.
+  with each draft written out in words after the sentence, so a Fermix app
+  that does not draw the card, Telegram and every other channel read the
+  draft as before, and so does Fermix when you answer "send it". An address
+  holding a character you cannot see is refused, so the card shows where the
+  mail goes.
+- **Quick answers and email draft cards in the chat of the Mac and Linux
+  apps.** The answers under a question and the draft cards a phone app draws
+  now reach a Fermix app's chat on your computer too, once that app says it
+  draws them, with the same rules for when Fermix offers them; an app that
+  does not say so yet is sent the same words as before.
 
 ### Changed
 

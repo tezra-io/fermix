@@ -1344,16 +1344,25 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
         if not evidence.ok:
             return incomplete(f"companion socket: {evidence.error}")
         wire_gates = companion.wire_gates(evidence, wire)
-    gates = grade.grade(trace, spans, expect, elapsed_ms=evidence.elapsed_ms) + wire_gates
+    # A case that names what it draws reads the text the app was sent, which
+    # differs by reader (a connection that draws `email_drafts` is sent a reply's
+    # sentence alone), and its judge reads the blocks sent under it.
+    drawn = "draws" in case.companion
+    sent = evidence.target.reply() if drawn else None
+    gates = grade.grade(trace, spans, expect, elapsed_ms=evidence.elapsed_ms,
+                        reply=sent) + wire_gates
     view = grade.TurnView.build(trace, spans, elapsed_ms=evidence.elapsed_ms)
     _record_graded_turn(rec, cfg, trace, gates, view, None)
     reply = view.reply or evidence.target.reply()
-    if _provider_limit_reply(reply):
+    if drawn:
+        reply = rec["reply"] = sent
+    if _provider_limit_reply((sent or view.reply) if drawn else reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     evidence_incomplete = _view_incomplete(view)
+    judged = companion.judge_reply(evidence.target) if drawn else reply
     transcript = [{"role": "user", "content": message},
-                  {"role": "assistant", "content": reply}]
+                  {"role": "assistant", "content": judged}]
     rubric = None if evidence_incomplete else _rubric_record(
         cfg, case, scn, run_id, trial, judge_on, transcript, [_tool_evidence(view, 0)],
         _candidate_routes_from_turns([rec]), turn_records=[rec], candidate_session=marker)

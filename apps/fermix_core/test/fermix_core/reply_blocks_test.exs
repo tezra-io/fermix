@@ -1233,6 +1233,26 @@ defmodule FermixCore.ReplyBlocksTest do
 
   # One answer to which block types a session draws and which it is sent: a
   # snapshot type from the version that brought it, a kept kind once pulled.
+  # A turn that holds several replies builds them from one take (M72 §8.4):
+  # its chips and the drafts it sealed are its last reply's alone, and every
+  # other record is each reply's, in order.
+  test "a reply before a turn's last is built from every record but its chips and drafts" do
+    place = %{"name" => "Cafe 1", "canonical_url" => "https://cafe1.example/"}
+    event = {:event, %{"event_id" => "ev_1", "date" => "2026-12-10"}}
+    trip = {:trip, %{"trip_id" => "tr_1"}}
+
+    records = [
+      place,
+      {:choices, ["Send it", "Not now"]},
+      event,
+      {:email_drafts, [%{"draft_id" => "dr_1"}]},
+      trip
+    ]
+
+    assert ReplyBlocks.before_last_reply(records) == [place, event, trip]
+    assert ReplyBlocks.before_last_reply([]) == []
+  end
+
   describe "which blocks a session draws and is sent" do
     test "events are drawn from companion 8 and mobile 3, lists once their index is pulled" do
       assert ReplyBlocks.drawn_types(:companion, 7, [], []) == ["places"]
@@ -1297,9 +1317,10 @@ defmodule FermixCore.ReplyBlocksTest do
     end
   end
 
-  # The block types added after mobile 3 are sent by name: a phone's hello
-  # names the ones it draws (`caps.phone.draws`), only such a phone is sent
-  # them, and the four of today keep their version rule.
+  # The block types added after mobile 3 and companion 8 are sent by name: a
+  # session's hello names the ones it draws (a phone's `caps.phone.draws`, a
+  # Fermix app's `client_hello.draws`), only such a session is sent them, and
+  # the four of today keep their version rule.
   describe "blocks sent by name" do
     test "the types are the four of today, then choices and email_drafts" do
       assert ReplyBlocks.types() == ~w(places checklists events trips choices email_drafts)
@@ -1326,13 +1347,69 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.drawn_types(:mobile, 1, [:lists], named) == ["places", "checklists"]
     end
 
-    test "the Mac's wire never carries them, and a type its version rules is never named" do
-      for named <- [[], ["choices", "email_drafts"]] do
-        assert ReplyBlocks.sent_types(:companion, 8, named) == ~w(places checklists events trips)
-      end
+    # Companion 8 is the version from which a row on the companion wire may
+    # carry more than two blocks, since a companion 7 app refuses one that
+    # does: an app session there whose hello named a type is sent it.
+    test "an app session that named a type draws it and is sent it from companion 8 on" do
+      named = ["choices", "email_drafts"]
 
+      assert ReplyBlocks.drawn_types(:companion, 8, [], ["choices"]) ==
+               ["places", "events", "choices"]
+
+      assert ReplyBlocks.sent_types(:companion, 8, ["email_drafts"]) ==
+               ["places", "checklists", "events", "trips", "email_drafts"]
+
+      assert ReplyBlocks.sent_types(:companion, 8, named) == ReplyBlocks.types()
+      assert ReplyBlocks.sent_types(:companion, 8, []) == ~w(places checklists events trips)
+      assert ReplyBlocks.drawn_types(:companion, 7, [:lists], named) == ["places", "checklists"]
+      assert ReplyBlocks.sent_types(:companion, 7, named) == ["places", "checklists"]
+    end
+
+    test "a type its version rules is never named" do
       assert_raise ArgumentError, fn -> ReplyBlocks.drawn_types(:mobile, 3, [], ["events"]) end
       assert_raise ArgumentError, fn -> ReplyBlocks.sent_types(:mobile, 3, ["maps"]) end
+      assert_raise ArgumentError, fn -> ReplyBlocks.sent_types(:companion, 8, ["trips"]) end
+    end
+
+    # One reading of a hello's list on both wires: a phone's
+    # `caps.phone.draws` and a Fermix app's `client_hello.draws` alike.
+    test "a hello's list is read as the names among its first 32 entries, in order" do
+      assert ReplyBlocks.max_hello_draws() == 32
+      names = for n <- 1..ReplyBlocks.max_hello_draws(), do: "type_#{n}"
+      longest = "a" <> String.duplicate("b", 31)
+
+      assert ReplyBlocks.hello_draws(nil) == []
+      assert ReplyBlocks.hello_draws([]) == []
+      assert ReplyBlocks.hello_draws(["choices", "email_drafts"]) == ["choices", "email_drafts"]
+      assert ReplyBlocks.hello_draws(names ++ ["choices"]) == names
+      assert ReplyBlocks.hello_draws(Enum.map(1..40, &"type_#{&1}")) == names
+      assert ReplyBlocks.hello_draws([longest, longest <> "c"]) == [longest]
+
+      assert ReplyBlocks.hello_draws(["Choices", "_x", "1st", "", "email-drafts", "choices"]) ==
+               ["choices"]
+
+      assert ReplyBlocks.hello_draws([7, nil, %{"a" => 1}, ["choices"], "email_drafts"]) ==
+               ["email_drafts"]
+    end
+
+    # One owner for the stamp a turn's message carries for each type its
+    # session draws, which both wires' channels copy off the session.
+    test "each type drawn is its stamp on the turn's message, and a request keeps only those" do
+      all = %{
+        draws_lists: true,
+        draws_events: true,
+        draws_trips: true,
+        draws_choices: true,
+        draws_email_drafts: true
+      }
+
+      assert ReplyBlocks.draws_stamps(ReplyBlocks.types()) == all
+      assert ReplyBlocks.draws_stamps(["places", "choices"]) == %{draws_choices: true}
+      assert ReplyBlocks.draws_stamps(["places"]) == %{}
+
+      request = %{payload: %{"draws_trips" => true}, draws_lists: false, draws_choices: true}
+      assert ReplyBlocks.draws_stamps_in(request) == %{draws_choices: true}
+      assert ReplyBlocks.draws_stamps_in(Map.merge(request, all)) == all
     end
 
     test "a hello's names are read for the types sent by name alone, in types order, once each" do
@@ -1348,7 +1425,7 @@ defmodule FermixCore.ReplyBlocksTest do
   # reply's sentence, then each draft's words; a session sent `email_drafts`
   # is sent the sentence, every other one the whole text and no such block.
   describe "a row's text by reader" do
-    test "a phone that named email_drafts is sent the sentence, every other reader the whole" do
+    test "a session that named email_drafts is sent the sentence, every other reader the whole" do
       drafts = [draft(1, "Email to anna@example.com\nSubject: Lunch\n\nHi Anna,\nLunch?")]
       choices = %{"type" => "choices", "choices" => ["Send it", "Not now"]}
 
@@ -1361,7 +1438,14 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.for_session("text_done", done, :mobile, 3, ["choices"]) ==
                %{done | "blocks" => [choices]}
 
-      for {wire, version} <- [mobile: 3, mobile: 2, companion: 8] do
+      assert ReplyBlocks.for_session("text_done", done, :companion, 8, ["email_drafts"]) ==
+               %{
+                 done
+                 | "text" => "Drafted. Send it from your Gmail?",
+                   "blocks" => [drafts_block(drafts)]
+               }
+
+      for {wire, version} <- [mobile: 3, mobile: 2, companion: 8, companion: 7] do
         assert ReplyBlocks.for_session("text_done", done, wire, version, []) ==
                  Map.delete(done, "blocks")
       end

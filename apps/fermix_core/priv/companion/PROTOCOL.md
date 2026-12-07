@@ -346,6 +346,11 @@ and is never sent one. A phone carries the trips' events over its list
 channel on the mobile wire, on a channel whose hello says version 8 (see
 *Trips*).
 
+Version 8 is also the version from which a connection is sent the block
+types sent by name, `choices` and `email_drafts`, once its hello named them
+in `client_hello.draws`, a field that moves no version (see *Which blocks a
+client draws*).
+
 Every version 7 event, field and rule holds unchanged on version 8. Since
 version 8 the window is {7, 8}, so a version 6 client is refused with
 `error: unsupported_protocol_version` (`client_too_old`).
@@ -357,7 +362,7 @@ Realtime voice socket's. No other event is serviced until it completes.
 
 ```
 companion: connect socket
-companion -> daemon:  client_hello { protocol_version: P, min_protocol_version?: L, primary_epoch?: E }
+companion -> daemon:  client_hello { protocol_version: P, min_protocol_version?: L, primary_epoch?: E, draws?: [type] }
                       daemon negotiates P against {min, max}:
                         P in [min, max]       -> daemon -> companion: server_hello { min_version, max_version, primary_epoch?, role, commands, attachments? }
                         P < min               -> error(unsupported_protocol_version, client_too_old); close
@@ -381,7 +386,8 @@ Rules the daemon enforces:
 3. A `client_hello` without a positive integer `protocol_version` is rejected
    with `error: missing_protocol_version` or `error: invalid_protocol_version`;
    a `min_protocol_version` that is not a positive integer at most
-   `protocol_version` is rejected with `error: invalid_field`.
+   `protocol_version`, and a `draws` that is not a list, are rejected with
+   `error: invalid_field`.
 
 Rules the companion enforces:
 
@@ -451,7 +457,7 @@ in a fixed order:
 
 | `type` | Fields | Notes |
 |---|---|---|
-| `client_hello` | `protocol_version` (int > 0); `primary_epoch?` (int > 0) | First frame. Opens the handshake. `primary_epoch` is the highest primary epoch the client has seen, absent when it has seen none; see *Primary epoch*. |
+| `client_hello` | `protocol_version` (int > 0); `primary_epoch?` (int > 0); `draws?` (block types) | First frame. Opens the handshake. `primary_epoch` is the highest primary epoch the client has seen, absent when it has seen none; see *Primary epoch*. `draws` names the block types sent by name that the client draws; see *Which blocks a client draws*. |
 | `msg` | `client_msg_id`, `profile_id`, `text`, `attach_ids[]` | A message to the agent. `text` must not be blank unless `attach_ids` names a file. Version 7: `attach_ids` names files whose `attach_file` was answered `present`, from a connection on version 7 or later placed as the owner's only; on version 6, or from any other connection, a non-empty list is refused with `error: attachments_unsupported`. See *Attachments*. |
 | `command` | `client_msg_id`, `profile_id`, `name`; `args?` | A slash command, `/name args`. An approval's routes are sent this way. |
 | `cancel` | `profile_id`, `client_msg_id`; `task_ref?` | Stops the turn of that request, running or waiting, and no other, whichever client sent the request (the Mac or a phone). Never answered itself; see *Streaming a turn*. Version 2: with `task_ref { call_uuid, task_id, revision }` it stops instead the GPT-Live task those ids name, one that outlived its call, and `client_msg_id` names the cancel itself; see *A Live call's rows*. |
@@ -483,7 +489,7 @@ in a fixed order:
 | `text_delta` | `turn_id`, `text` | Text to append to the turn's draft, exactly as sent. |
 | `tool_event` | `turn_id`, `tool`, `phase`; `detail?`, `activity?` | `phase` is `start` or `stop`. `detail` is at most 512 bytes. `activity`, on a start, is the engine's sentence for the step, at most 120 bytes; see *Version 6*. |
 | `reasoning` | `turn_id`, `text` | Version 6. The model's summary of one step of its reasoning, at most 4,096 bytes. Live-only, no seq; see *Version 6*. Sent only to a connection on version 6 or later. |
-| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, `echoes_approval?` | A reply's canonical text at its timeline row, sent once the turn has completed; replaces the draft. A turn may send more than one, each at its own row. `ts` is the time that row stores, exactly as its `row` and its `history_page` message carry it, so a client shows when the reply was written without reading history; this daemon always sends it and an older daemon leaves it out. `blocks` are the row's, present only when it has one; see *Blocks under a reply*. `echoes_approval` is the row's too, present only on an answer that only repeats how an approval card ended; see *Approvals*. |
+| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, `echoes_approval?` | A reply's canonical text at its timeline row, sent once the turn has completed; replaces the draft. A turn may send more than one, each at its own row; a `choices` or `email_drafts` block rides only the turn's last, the reply that ends with its question and its drafts' words, and an earlier one carries the turn's other blocks as its text makes them. `ts` is the time that row stores, exactly as its `row` and its `history_page` message carry it, so a client shows when the reply was written without reading history; this daemon always sends it and an older daemon leaves it out. `blocks` are the row's, present only when it has one; see *Blocks under a reply*. `echoes_approval` is the row's too, present only on an answer that only repeats how an approval card ended; see *Approvals*. |
 | `turn_error` | `turn_id`, `code`, `message` | The turn's terminal failure: `code` is `cancelled` after a `cancel`, `interrupted` when the daemon lost the turn, `uncertain_after_restart` when the request may have run before the daemon restarted (see *Delivery and the outbox*). `message` is at most 512 bytes. |
 | `turn_done` | `turn_id` | Version 2. The turn completed and wrote no reply: it ends the turn, and nothing of its draft is kept. Sent only to a connection on version 2 or later; see *Version 2*. |
 | `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `client_msg_id?`, `kind?`, `metadata?`, `link_previews[]?`, `blocks[]?`, `echoes_approval?` | A timeline row this socket did not stream, announced to every connection as it is written: the sender's own message (with its `client_msg_id`, to match the outbox), a slash command's answer, a scheduled delivery, a message from a phone, the reply to a phone's turn, and a Live call's row. `kind`, `metadata`, `media_refs`, `link_previews`, `blocks` and `echoes_approval` are the history message's, as a `history_page` carries them (see *Timeline shapes*); a Live call's row carries `metadata.call` (see *A Live call's rows*), a message a scheduled job's or a cue's run sent carries `metadata.origin` (see *Where a message came from*), and an answer that only repeats how an approval card ended carries `echoes_approval` (see *Approvals*). |
@@ -801,15 +807,20 @@ same `blocks`, and have the key only when the reply has one. The rules:
 - **A client skips a block `type` it does not know.** The types are
   `places`, `checklists` and (version 8) `events` and `trips`, and `blocks`
   holds at most one block of each type, in no fixed number. Two more types,
-  `choices` and `email_drafts`, are a phone's: sent by name, only to a phone
-  whose hello named them (the mobile protocol's *What a phone draws*), and
-  never on this socket.
+  `choices` and `email_drafts`, are sent by name: from version 8, only to a
+  connection whose `client_hello.draws` named them (see *Which blocks a
+  client draws*). Their shapes are the mobile protocol's (*Timeline
+  shapes*), field for field: the two or three short answers a reply's
+  question offers, which a client draws as chips and sends, when the owner
+  picks one, as the owner's own `msg`; and the one to three email drafts its
+  turn made, under the reply's sentence alone.
 - **Additive within a type, so no version bump.** An older client ignores the
   key (*Absent is absent*, under *Transport*). A new block type is not: it
   comes with the version that brought it, since a client before version 8
   refused a row with more than two blocks, and a connection below that
   version is sent only the types its version carries. `places` and
   `checklists` ride every version; `events` and `trips` came with version 8.
+  A type sent by name comes with the hello's name for it instead.
 - **Places, in first-link order.** A `places` block holds the places a
   `place_search` in the same conversation found in the last 30 minutes that
   the reply's text links, one to ten, in the order the text first links them,
@@ -902,9 +913,43 @@ client is not sent:
   when its connection pulled that index; every other turn is told to write
   the list or the trip's days out.
 - **A type sent by name** (`choices`, `email_drafts`) is drawn and sent only
-  where a phone's hello named it (the mobile protocol's *What a phone
-  draws*), and never on this socket: a reply that carries one reaches a
-  connection here without it, with its whole text.
+  where a hello named it: here, a connection on version 8 or later whose
+  `client_hello.draws` named it; on the phone's wire, a phone whose
+  `caps.phone.draws` did (the mobile protocol's *What a phone draws*). A
+  turn such a connection carries is told the type is drawn under the reply.
+  Every other connection, one that named none and one on version 7, is sent
+  a reply that carries one without it, with its whole text.
+
+`client_hello.draws` is the list of the types sent by name that the client
+draws, read by the phone's rule:
+
+```json
+{"type":"client_hello","protocol_version":8,"draws":["choices","email_drafts"]}
+```
+
+- It holds at most 32 names, each matching `^[a-z][a-z0-9_]{0,31}$`, as a
+  client sends it. The daemon reads the first 32 entries and skips an entry
+  it cannot read (one that is not a string of that form), so a later client
+  that names more keeps its chat; only a `draws` that is not a list refuses
+  the hello with `error: invalid_field`. It reads `choices` and
+  `email_drafts` and ignores every other name, `places`, `checklists`,
+  `events` and `trips` among them, which keep their version rule whatever
+  the list says.
+- What the hello named holds for the connection, and nothing is echoed:
+  `server_hello` says nothing of it. A phone's list channel (see *Lists*)
+  carries no reply, so the names its `draws` holds are sent nothing; a
+  `draws` there that is not a list still refuses its hello, as anywhere.
+- The field is additive and optional, so it needs no version: a daemon older
+  than it ignores the key, as it ignores any key it does not know, and sends
+  neither type, so a client names its types to any daemon and draws what it
+  is sent; an older client names none and is sent every reply whole, as
+  before.
+- A row with an `email_drafts` block is stored with the reply's sentence,
+  then each draft's words, so a connection sent the block is sent the
+  sentence alone as the row's `text` (a `text_done`'s and a `row`'s) and a
+  history message's `content`, which may be empty, and every other
+  connection the whole text (the mobile protocol's *A row's text differs by
+  reader*).
 
 The phones' `row` carries the history message whole, so it carries `blocks`
 too, under the same rules by the phone session's own version (the mobile

@@ -262,6 +262,38 @@ defmodule FermixChannels.Channels.CompanionTest do
     assert message.attachments == []
   end
 
+  # What the connection that carried the turn draws is read off the
+  # connection, which stamps its queued request, never off the client's
+  # payload: each stamp it put as true, the block types sent by name too.
+  test "a message says what its connection draws, from the connection and never the payload" do
+    payload = %{
+      "client_msg_id" => "mac-4",
+      "profile_id" => "main",
+      "text" => "hi",
+      "attach_ids" => [],
+      "draws_trips" => true
+    }
+
+    event = %{
+      type: "msg",
+      payload: payload,
+      draws_lists: false,
+      draws_events: true,
+      draws_choices: true,
+      draws_email_drafts: true
+    }
+
+    assert {:ok, [message]} = Companion.parse_event(event)
+    assert %{draws_events: true, draws_choices: true, draws_email_drafts: true} = message.metadata
+    refute Map.has_key?(message.metadata, :draws_lists)
+    refute Map.has_key?(message.metadata, :draws_trips)
+
+    assert {:ok, [plain]} = Companion.parse_event(%{type: "msg", payload: payload})
+
+    for stamp <- ~w(draws_lists draws_events draws_trips draws_choices draws_email_drafts)a,
+        do: refute(Map.has_key?(plain.metadata, stamp))
+  end
+
   # Companion protocol 7: a file the owner attached is in the phone's media
   # store under its attach id, and the turn's attachment pipeline fetches it
   # through this channel exactly as it fetches a phone's.

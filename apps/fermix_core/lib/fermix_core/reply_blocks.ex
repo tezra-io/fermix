@@ -83,7 +83,7 @@ defmodule FermixCore.ReplyBlocks do
   gives (the recipients, the subject and the body) and `address?/1` its rule
   for an address: the codec checks every `email_drafts` block by it, the tool
   refuses a call by it, and the holder keeps no draft it refuses. When a turn
-  whose phone draws drafts ends, `seal_drafts/2` takes the drafts it made, in
+  whose session draws drafts ends, `seal_drafts/2` takes the drafts it made, in
   one call, and keeps them as the one sealed set its reply is drawn with. Only
   the seal takes a draft no turn sealed: a reply's take leaves it, so a reply
   written while the turn runs (a command's answer, under a turn id of its own)
@@ -103,15 +103,19 @@ defmodule FermixCore.ReplyBlocks do
   tool records (`places`, `events`) is drawn from the protocol version of the
   session's wire that brought it; a kept kind (`checklists`, the owner's
   lists, and `trips`, which came with companion 8 and mobile 3) is drawn by a
-  session that pulled its index. A type added after mobile 3 (`choices`,
-  `email_drafts`) is sent by name: drawn and sent only to a session at mobile
-  3 or later whose hello named it (a phone's `caps.phone.draws`, read by
-  `named_types/1`), never on the companion wire. A session is sent the
-  types it would draw with every kept kind pulled (`sent_types/3`), since a
-  kept kind's block names ids a client pulls to draw, so a session is never
-  told a type is drawn that it is not sent. `for_session/5` is the filter
-  every row leaves by: a `text_done`, a `row` and each message of a
-  `history_page` keep only the blocks their session is sent.
+  session that pulled its index. A type added after companion 8 and mobile 3
+  (`choices`, `email_drafts`) is sent by name: drawn and sent only to a
+  session at companion 8 or mobile 3 or later whose hello named it (a Fermix
+  app's `client_hello.draws`, a phone's `caps.phone.draws`), each list read
+  by the one rule `hello_draws/1` and kept as `named_types/1` gives it. A
+  session is sent the types it would draw with every kept kind pulled
+  (`sent_types/3`), since a kept kind's block names ids a client pulls to
+  draw, so a session is never told a type is drawn that it is not sent.
+  `for_session/5` is the filter every row leaves by: a `text_done`, a `row`
+  and each message of a `history_page` keep only the blocks their session is
+  sent. A turn's message says what its session draws by the same answer, one
+  stamp a type (`draws_stamps/1`, `draws_lists` for `checklists` and so on),
+  which each channel copies off its session (`draws_stamps_in/1`).
 
   ## A row's text by reader
 
@@ -151,17 +155,37 @@ defmodule FermixCore.ReplyBlocks do
   # every version as additive keys; events and trips came with companion 8
   # and mobile 3, the versions in which a row may carry more than two block
   # types), or `{:named, since}` for a type sent by name, only to a session
-  # at `since` or later whose hello named it (a mobile 2 app refuses a row
-  # with more than two blocks), and `:never` on a wire whose hello names none.
+  # at `since` or later whose hello named it (a companion 7 or mobile 2 app
+  # refuses a row with more than two blocks).
   @type_versions %{
     "places" => %{companion: 1, mobile: 1},
     "checklists" => %{companion: 1, mobile: 1},
     "events" => %{companion: 8, mobile: 3},
     "trips" => %{companion: 8, mobile: 3},
-    "choices" => %{companion: :never, mobile: {:named, 3}},
-    "email_drafts" => %{companion: :never, mobile: {:named, 3}}
+    "choices" => %{companion: {:named, 8}, mobile: {:named, 3}},
+    "email_drafts" => %{companion: {:named, 8}, mobile: {:named, 3}}
   }
-  @named_types Enum.filter(@types, &match?({:named, _since}, @type_versions[&1].mobile))
+  @named_types Enum.filter(
+                 @types,
+                 &Enum.any?(Map.values(@type_versions[&1]), fn since ->
+                   match?({:named, _}, since)
+                 end)
+               )
+  # A hello's list of the types its session draws (`hello_draws/1`): the
+  # engine reads this many entries, each a name as a block's type is.
+  @max_hello_draws 32
+  @draw_name ~r/\A[a-z][a-z0-9_]{0,31}\z/
+  # The stamp a turn's message carries for each type its session draws
+  # (`draws_stamps/1`), on both wires.
+  @draws_stamps [
+    draws_lists: "checklists",
+    draws_events: "events",
+    draws_trips: "trips",
+    draws_choices: "choices",
+    draws_email_drafts: "email_drafts"
+  ]
+  # The records a turn's last reply alone is built from (`before_last_reply/1`).
+  @last_reply_records [:choices, :email_drafts]
   # The kept kinds, by the block that names them: drawn once their index is pulled.
   @kept_kinds %{"checklists" => :lists, "trips" => :trips}
   @wires [:companion, :mobile]
@@ -304,7 +328,7 @@ defmodule FermixCore.ReplyBlocks do
           | {:to | :cc | :bcc, :count | {:address, pos_integer()}}
           | {:subject | :body, :missing | :empty | :not_text | :too_long | :character}
 
-  @typedoc "A session's wire: the Mac's companion socket, or a phone's mobile session."
+  @typedoc "A session's wire: a Fermix app's companion socket, or a phone's mobile session."
   @type wire :: :companion | :mobile
 
   @typedoc "A kept kind a session pulls the index of: the owner's lists, or trips."
@@ -645,14 +669,61 @@ defmodule FermixCore.ReplyBlocks do
   def named_types(names) when is_list(names), do: Enum.filter(@named_types, &(&1 in names))
 
   @doc """
+  The names a hello's list of the block types its session draws holds, as
+  the engine reads them on both wires (a phone's `caps.phone.draws`, a
+  Fermix app's `client_hello.draws`): its first `max_hello_draws/0` entries,
+  each skipped that is not a string of a block type's form
+  (`^[a-z][a-z0-9_]{0,31}$`), in order; `nil`, a hello that names none, reads
+  as `[]`. A wire's codec refuses a hello whose list is not a list, so a
+  later client that names more, or a name of a form this engine does not
+  expect, keeps its chat. Which of them this engine sends by name is
+  `named_types/1`.
+  """
+  @spec hello_draws([term()] | nil) :: [String.t()]
+  def hello_draws(nil), do: []
+
+  def hello_draws(names) when is_list(names),
+    do: names |> Enum.take(@max_hello_draws) |> Enum.filter(&draw_name?/1)
+
+  defp draw_name?(name), do: is_binary(name) and Regex.match?(@draw_name, name)
+
+  @doc """
+  How many entries of a hello's list of the block types its session draws
+  the engine reads (`hello_draws/1`): #{@max_hello_draws}, the `maxItems`
+  both wires' schemas give that list.
+  """
+  @spec max_hello_draws() :: pos_integer()
+  def max_hello_draws, do: @max_hello_draws
+
+  @doc """
+  The stamps a turn's message carries for `drawn`, the types its session
+  draws (`drawn_types/4`): `draws_lists` for `checklists`, `draws_events`,
+  `draws_trips`, `draws_choices` and `draws_email_drafts` for the types they
+  name, each `true`, and none for a type not drawn or for `places`, which
+  every session draws. The one map from a type to its stamp, on both wires.
+  """
+  @spec draws_stamps([String.t()]) :: %{optional(atom()) => true}
+  def draws_stamps(drawn) when is_list(drawn),
+    do: for({stamp, type} <- @draws_stamps, type in drawn, into: %{}, do: {stamp, true})
+
+  @doc """
+  The stamps of `draws_stamps/1` that `request` carries as `true`, and no
+  other key: what a channel copies off its session's queued request onto the
+  turn's message, so a client's payload never says what it draws.
+  """
+  @spec draws_stamps_in(map()) :: %{optional(atom()) => true}
+  def draws_stamps_in(request) when is_map(request),
+    do: for({stamp, _type} <- @draws_stamps, request[stamp] == true, into: %{}, do: {stamp, true})
+
+  @doc """
   The block types a session on `wire` at protocol `version` draws, in
   `types/0` order, with `pulled` the kept kinds whose index it pulled and
-  `named` the types sent by name its hello named (`named_types/1`; always
-  `[]` on the companion wire): each snapshot type its version carries, each
-  kept kind it pulled whose type its version carries, and on the phone's
-  wire from mobile 3 each type it named (moduledoc). The one answer to what the model is
-  told is drawn and, through `sent_types/3`, to what the session is sent.
-  Raises `ArgumentError` on a name in `named` that is not sent by name.
+  `named` the types sent by name its hello named (`named_types/1`): each
+  snapshot type its version carries, each kept kind it pulled whose type its
+  version carries, and from companion 8 and mobile 3 each type it named
+  (moduledoc). The one answer to what the model is told is drawn and,
+  through `sent_types/3`, to what the session is sent. Raises
+  `ArgumentError` on a name in `named` that is not sent by name.
   """
   @spec drawn_types(wire(), pos_integer(), [kept_kind()], [String.t()]) :: [String.t()]
   def drawn_types(wire, version, pulled, named)
@@ -663,8 +734,6 @@ defmodule FermixCore.ReplyBlocks do
       other -> raise ArgumentError, "not a block type sent by name: #{inspect(other)}"
     end
   end
-
-  defp drawn?(:never, _type, _version, _session), do: false
 
   defp drawn?({:named, since}, type, version, {_pulled, named}),
     do: version >= since and type in named
@@ -966,6 +1035,22 @@ defmodule FermixCore.ReplyBlocks do
     |> Kernel.++(choices(sentence, records))
   end
 
+  @doc """
+  `records` less those a turn's last reply alone is built from: the answers
+  `offer_replies` offered, which answer the question that reply ends with,
+  and the drafts the turn sealed, whose words the turn writes after that
+  reply's sentence. A turn that holds several replies builds each one before
+  its last from these (`FermixChannels.Companion.Turns`, M72 §8.4), so its
+  chips are drawn once and no earlier reply is read against drafts' words it
+  does not end with; its places, lists, events and trips are every reply's.
+  """
+  @spec before_last_reply([record()]) :: [record()]
+  def before_last_reply(records) when is_list(records),
+    do: Enum.reject(records, &last_reply_record?/1)
+
+  defp last_reply_record?({kind, _value}) when kind in @last_reply_records, do: true
+  defp last_reply_record?(_record), do: false
+
   # The newest set the turn sealed, as its block, and the reply's sentence:
   # the text less the drafts' words. A text that does not end with them is
   # one the engine never writes: it is logged and built as its text alone.
@@ -1016,7 +1101,7 @@ defmodule FermixCore.ReplyBlocks do
   events and the trips, which need no link in the text, so a morning brief
   that read `event_list` draws its agenda. Places stay out: a delivery is not
   a reply whose links name them. Chips and drafts stay out too: a job's run
-  has no phone of its own and is never offered `offer_replies` or
+  has no app session of its own and is never offered `offer_replies` or
   `email_draft`.
   """
   @spec delivered([record()]) :: [block()]

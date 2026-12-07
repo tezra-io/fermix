@@ -1,21 +1,23 @@
 defmodule FermixCore.Tools.EmailDraft do
   @moduledoc """
-  Show the owner an email draft as a card under the reply, on a Fermix phone
-  app that draws email drafts: the mailbox it would leave from, who it would
-  go to, its subject and its body. A draft only shows: the tool sends nothing
+  Show the owner an email draft as a card under the reply, on a Fermix app
+  that draws email drafts: the mailbox it would leave from, who it would go
+  to, its subject and its body. A draft only shows: the tool sends nothing
   and saves nothing in the mailbox, and sending still takes the owner's OK and
   the mail plugin's own send tool, as it does with no card.
 
   Offered only where the card is drawn and a mail could be sent
-  (`advertise?/1`, re-checked in `execute/2`): a top-level turn on the phone's
-  channel whose phone named `email_drafts` in its hello, which the phone's
-  session stamps on the turn's message (`draws_email_drafts`) and the turn
-  runner carries into the loop context, while at least one mail plugin of the
-  known set (`gmail`, `agentmail`) is ready by the plugin status ladder
-  (`ready_mailboxes/0`), read once as the turn begins into its context's
-  `:mailboxes`. So the tool is absent on every other channel, on the
-  Mac, in a scheduled or background run, in a delegated worker, and on a
-  call's hand-off, whose reply is said, or shown in the chat as text
+  (`advertise?/1`, re-checked in `execute/2`): a top-level turn on one of
+  Fermix's app channels (`FermixCore.Prompt.ChannelPresentation.app_channel?/1`:
+  a phone app's, or a computer app's companion connection) whose session
+  named `email_drafts` in its hello, which the session stamps on the turn's
+  message (`draws_email_drafts`) and the turn runner carries into the loop
+  context, while at least one mail plugin of the known set (`gmail`,
+  `agentmail`) is ready by the plugin status ladder (`ready_mailboxes/0`),
+  read once as the turn begins into its context's `:mailboxes`. So the tool
+  is absent on every other channel, on an app that named none, in a
+  scheduled or background run, in a delegated worker, and on a call's
+  hand-off, whose reply is said, or shown in the chat as text
   (`FermixCore.Prompt.ChannelPresentation.channel_of/1`). There the model
   writes the draft out, as it does everywhere.
 
@@ -35,7 +37,7 @@ defmodule FermixCore.Tools.EmailDraft do
   `check_draft/1` for the whole), so a draft the tool keeps is never one the
   wire refuses; a call that breaks it is refused in one sentence naming the
   field, and nothing is kept. A kept draft gets an id of the engine's and its
-  words (`text`), whose first line reads alone, as a phone tells of a reply
+  words (`text`), whose first line reads alone, as an app tells of a reply
   that is its card alone, and goes to the reply's blocks holder under the
   turn's conversation, in call order, at most three a turn
   (`FermixCore.ReplyBlocks.put_draft/3`). When the turn ends, the turn runner
@@ -59,7 +61,7 @@ defmodule FermixCore.Tools.EmailDraft do
   the model may offer answers in the draft's own step, before any result.
   The engine never offers them itself, since whether the owner wants to send
   is the model's judgement; on any other turn the reply asks in words. A
-  tapped answer is the owner's own message, an OK exactly as typed words
+  picked answer is the owner's own message, an OK exactly as typed words
   are, and sending still goes through the mail plugin's own send tool.
 
   Category `:delivery`, not `:channel`: a call delivers nothing while the turn
@@ -91,7 +93,7 @@ defmodule FermixCore.Tools.EmailDraft do
   @max_inbox_id_bytes 254
   @inbox_id_refused ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 
-  @not_offered "email_draft works only on a turn from a phone that shows email drafts, " <>
+  @not_offered "email_draft works only on a turn from a Fermix app that shows email drafts, " <>
                  "with a mail plugin connected. Write the draft out in your reply instead."
 
   @typedoc """
@@ -117,15 +119,15 @@ defmodule FermixCore.Tools.EmailDraft do
   draft, before any result: so `offer_replies` is named only on a turn
   offered it (`OfferReplies.advertise?/1`), under the exception that holds
   for asking at all. A function of that stamp alone, so it changes only when
-  the phone's hello does and the provider's cached prompt prefix holds.
+  the app's hello does and the provider's cached prompt prefix holds.
   """
   @spec dynamic_description(map()) :: String.t()
   def dynamic_description(context) when is_map(context),
     do: description_with(OfferReplies.advertise?(context))
 
   defp description_with(offers?) do
-    "Show the owner an email you drafted as a card under your reply on their phone: the " <>
-      "mailbox it would leave from, the recipients, the subject and the body. One draft per " <>
+    "Show the owner an email you drafted as a card under your reply: the mailbox it " <>
+      "would leave from, the recipients, the subject and the body. One draft per " <>
       "call, at most three in a turn. It sends nothing and saves nothing in the mailbox: " <>
       "sending still needs the owner's OK, then the mail plugin's own send tool. Call it " <>
       "before you write your reply, which is your last response, the one with no tool calls. " <>
@@ -200,7 +202,7 @@ defmodule FermixCore.Tools.EmailDraft do
     [
       %{
         tag: "not_offered",
-        description: "the turn's phone shows no drafts, or no mail plugin is connected"
+        description: "the turn's app shows no drafts, or no mail plugin is connected"
       },
       %{tag: "mailbox", description: "the mailbox is not a connected mail plugin"},
       %{tag: "inbox_id", description: "the inbox_id is not one line of text"},
@@ -226,7 +228,7 @@ defmodule FermixCore.Tools.EmailDraft do
   def category, do: :delivery
 
   @doc """
-  Offered only to a top-level turn on the phone's channel whose phone draws
+  Offered only to a top-level turn on an app channel whose session draws
   email drafts (`draws_email_drafts`), the reply of which is written rather
   than said, while a mail plugin is ready (moduledoc). Discovered via
   `function_exported?` at `Capabilities.Advertisement.prepare/2`; the same
@@ -239,7 +241,7 @@ defmodule FermixCore.Tools.EmailDraft do
 
   defp drawn?(context) do
     Map.get(context, :draws_email_drafts) == true and
-      ChannelPresentation.channel_of(context) == "mobile" and
+      ChannelPresentation.app_channel?(ChannelPresentation.channel_of(context)) and
       not Access.worker?(context)
   end
 
@@ -477,8 +479,8 @@ defmodule FermixCore.Tools.EmailDraft do
     name = draft["from"]["name"]
 
     "Drafted the mail to #{Enum.join(draft["to"], ", ")} from #{name}. It shows as a card " <>
-      "under your reply on the owner's phone; nothing was sent, and nothing was saved in " <>
-      "#{name}. Do not repeat the draft in your reply: write one short sentence " <>
+      "under your reply; nothing was sent, and nothing was saved in #{name}. Do not repeat " <>
+      "the draft in your reply: write one short sentence " <>
       asked(held, offers?) <>
       " Sending still needs the owner's OK, then the mail plugin's own send tool."
   end

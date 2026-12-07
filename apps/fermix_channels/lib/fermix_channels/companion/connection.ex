@@ -119,11 +119,18 @@ defmodule FermixChannels.Companion.Connection do
   Every line is encoded after the one filter a reply's blocks leave by
   (`FermixCore.ReplyBlocks.for_session/5`): a `text_done`, a `row` and each
   message of a `history_page` keep only the block types this connection's
-  version carries, so a version 7 client is sent no `events` block, and no
-  connection is sent a block type a phone's hello names (it names none). A
+  version carries, so a version 7 client is sent no `events` block. The
+  block types sent by name (`choices`, `email_drafts`) are kept from
+  version 8 only for a connection whose hello named them
+  (`client_hello.draws`, read by `ReplyBlocks.hello_draws/1` and kept for
+  the connection's life as `ReplyBlocks.named_types/1` gives them), and a
+  row with drafts reaches it with its text cut to the reply's sentence. A
   turn this connection carries says what it draws by the same answer
-  (`ReplyBlocks.drawn_types/4`): lists and trips once it pulled their index,
-  events from version 8 (`metadata.draws_events`).
+  (`ReplyBlocks.drawn_types/4`), one stamp a type
+  (`ReplyBlocks.draws_stamps/1`): lists and trips once it pulled their
+  index, events from version 8 (`metadata.draws_events`), and each type
+  sent by name it named (`draws_choices`, `draws_email_drafts`). A phone's
+  list channel (below) carries no reply and names none.
 
   ## A phone's list channel (M85 E4)
 
@@ -319,6 +326,8 @@ defmodule FermixChannels.Companion.Connection do
       scope: scope!(Keyword.get(opts, :scope, :all)),
       made_via: made_via!(Keyword.get(opts, :made_via, "mac")),
       draws_to: Keyword.get(opts, :draws_to),
+      # The block types sent by name its hello named (moduledoc).
+      named_draws: [],
       # Placed once at handover, before any line is read (moduledoc); the
       # daemon's process and platform are seams a test stands in for.
       daemon_os_pid: Keyword.get(opts, :daemon_os_pid, String.to_integer(System.pid())),
@@ -598,6 +607,8 @@ defmodule FermixChannels.Companion.Connection do
   # A newer client that still speaks this daemon's newest version is served
   # it, and the hello says so (M97 §3.4: the window runs both ways).
   defp hello(%{"protocol_version" => version} = payload, state) do
+    state = %{state | named_draws: named_draws(payload, state)}
+
     case Protocol.negotiate(version, payload["min_protocol_version"]) do
       {:ok, ^version} ->
         primary_hello(version, payload["primary_epoch"], %{}, state)
@@ -611,6 +622,14 @@ defmodule FermixChannels.Companion.Connection do
   end
 
   defp served_field(served), do: %{"protocol_version" => served}
+
+  # The block types sent by name the hello's `draws` named, read by the one
+  # rule both wires read such a list by; a phone's list channel carries no
+  # reply and names none (moduledoc).
+  defp named_draws(_payload, %{scope: :lists}), do: []
+
+  defp named_draws(payload, %{scope: :all}),
+    do: ReplyBlocks.named_types(ReplyBlocks.hello_draws(payload["draws"]))
 
   # The client's highest-seen epoch against the home's (moduledoc). The hello
   # names the engine's role, so a client compares a primary's epoch only.
@@ -1136,15 +1155,16 @@ defmodule FermixChannels.Companion.Connection do
   # connection draws: the one answer that also decides what it is sent
   # (`ReplyBlocks.drawn_types/4`): each kept kind once it pulled its index
   # (its lists, `draws_lists`; its trips, `draws_trips`), its events from
-  # version 8.
+  # version 8, and from version 8 each type sent by name its hello named
+  # (`draws_choices`, `draws_email_drafts`), each as its stamp.
   defp queue_request(event, state) do
-    drawn = ReplyBlocks.drawn_types(:companion, state.version, pulled_kinds(state), [])
+    drawn =
+      ReplyBlocks.drawn_types(:companion, state.version, pulled_kinds(state), state.named_draws)
 
     event =
       event
       |> Map.put(:caller, state.caller)
-      |> put_draws(drawn, state)
-      |> Map.put(:draws_events, "events" in drawn)
+      |> Map.merge(ReplyBlocks.draws_stamps(drawn))
 
     case start_next_request(%{state | pending: state.pending ++ [event]}) do
       {:noreply, state} -> {:cont, state}
@@ -1154,12 +1174,6 @@ defmodule FermixChannels.Companion.Connection do
 
   defp pulled_kinds(state),
     do: for({kind, kept} <- state.kept, Kept.draws?(kept), do: kind.drawn_kind())
-
-  defp put_draws(event, drawn, state) do
-    Enum.reduce(Map.keys(state.kept), event, fn kind, event ->
-      Map.put(event, kind.draws_key(), kind.block_type() in drawn)
-    end)
-  end
 
   defp start_next_request(%{worker: {_ref, _id}} = state), do: {:noreply, state}
   defp start_next_request(%{pending: []} = state), do: {:noreply, state}
@@ -1212,12 +1226,13 @@ defmodule FermixChannels.Companion.Connection do
 
   # Every line this connection writes is encoded here, after the one filter a
   # reply's blocks leave by: its `text_done`, its `row` and a history page's
-  # messages keep only the block types this connection's version carries
-  # (`ReplyBlocks.for_session/5`; version 7 is sent no `events`).
+  # messages keep only the block types this connection's version carries and
+  # those its hello named (`ReplyBlocks.for_session/5`; version 7 is sent no
+  # `events`, and none that is sent by name).
   defp encode(type, payload, state) do
     Protocol.encode_server_event(
       type,
-      ReplyBlocks.for_session(type, payload, :companion, state.version, [])
+      ReplyBlocks.for_session(type, payload, :companion, state.version, state.named_draws)
     )
   end
 

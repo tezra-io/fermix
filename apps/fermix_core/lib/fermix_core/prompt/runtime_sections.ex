@@ -426,7 +426,7 @@ defmodule FermixCore.Prompt.RuntimeSections do
       |> Enum.reject(&phone_call_unlisted?/1)
       |> Enum.reject(&open_loop_unlisted?/1)
       |> Enum.reject(&heal_run_unlisted?/1)
-      |> Enum.reject(&phone_blocks_unlisted?/1)
+      |> Enum.reject(&named_blocks_unlisted?/1)
       |> Enum.reject(&kept_unlisted?/1)
       |> Enum.group_by(&(&1.metadata[:category] || :system))
       |> Enum.sort_by(fn {category, _caps} -> category_index(category) end)
@@ -529,21 +529,21 @@ defmodule FermixCore.Prompt.RuntimeSections do
   def heal_run_unlisted?(_capability), do: false
 
   @doc """
-  Whether a capability makes a block a phone draws by name, `offer_replies`
+  Whether a capability makes a block an app draws by name, `offer_replies`
   or `email_draft`, which no catalog may name: each is offered per turn,
-  only where the turn's phone draws its block (and, for a draft, a mail
-  plugin is connected), which neither a catalog cached per profile (every
-  channel shares it) nor a voice call's can follow; a turn offered
+  only where the turn's app session draws its block (and, for a draft, a
+  mail plugin is connected), which neither a catalog cached per profile
+  (every channel shares it) nor a voice call's can follow; a turn offered
   `offer_replies` is told in its own line (`ChannelPresentation.choices_line/0`),
   and `email_draft`'s own description says what it does. Public so the Live
   voice frontend's catalog (`Realtime.LivePrompt`) asks the same question.
   """
-  @spec phone_blocks_unlisted?(map()) :: boolean()
-  def phone_blocks_unlisted?(%{kind: :builtin, name: name})
+  @spec named_blocks_unlisted?(map()) :: boolean()
+  def named_blocks_unlisted?(%{kind: :builtin, name: name})
       when name in ["offer_replies", "email_draft"],
       do: true
 
-  def phone_blocks_unlisted?(_capability), do: false
+  def named_blocks_unlisted?(_capability), do: false
 
   # The coding-harness category carries a section-level PREAMBLE line (design
   # §7.4) before its tool list — a new touchpoint, rendered only when the bucket

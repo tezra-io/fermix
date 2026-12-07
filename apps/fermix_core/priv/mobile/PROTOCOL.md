@@ -601,9 +601,10 @@ named it. The two such types, `choices` and `email_drafts`, are in
 - What the hello named holds for the session. Only such a session at
   protocol 3 is sent the type, on a `text_done`, a `row` and a
   `history_page` message alike, and only a turn on it is offered a tool that
-  makes the block. Every other session, a phone's that named none, one at
-  protocol 2 and the Mac's companion socket among them, is sent neither
-  type.
+  makes the block. Every other session, a phone's that named none and one
+  at protocol 2 among them, is sent neither type. A Fermix app's companion
+  connection names its own, by the same rule (`priv/companion/PROTOCOL.md`,
+  *Which blocks a client draws*).
 - Nothing is echoed: `hello_ack` says nothing of it. A daemon older than the
   list ignores the key, as it ignores any key of `caps` it does not know,
   and sends neither type, so a phone names its types to any daemon and draws
@@ -790,7 +791,8 @@ of types, one block of each, `events` and `trips` among them. A snapshot of
 tool records (`places`, `events`) is drawn from the protocol that brought it;
 a kept kind (`checklists`, and from protocol 3 `trips`) by a phone whose list
 channel pulled its index. A type sent by name (`choices`, `email_drafts`) is
-sent to, and drawn by, a phone at protocol 3 whose hello named it, and no
+sent to, and drawn by, a phone at protocol 3 whose hello named it, and a
+companion connection on version 8 or later whose hello named it, and no
 other session (see *What a phone draws*).
 
 An `events` block is the companion socket's, field for field: every event
@@ -806,7 +808,7 @@ title, rows[]}`, the ids of the days and stops the turn added or changed,
 none for a trip it only read. Ids and the title, never a stop's words: a
 phone draws a trip as it stands now, once its channel pulled the trips index.
 
-A `choices` block is a phone's alone, sent by name: the two or three short
+A `choices` block is sent by name: the two or three short
 answers the reply's question offers, in the order the reply gives them.
 
 ```json
@@ -845,7 +847,7 @@ a plain one (U+1F44D) passes. A code point Unicode has not assigned is not
 one by that alone: which those are changes with each checker's Unicode
 tables, and a phone's own check gives the daemon's answer.
 
-An `email_drafts` block is a phone's alone, sent by name: the email drafts the
+An `email_drafts` block is sent by name: the email drafts the
 turn made, one to three, in the order it made them,
 `{"type":"email_drafts","drafts":[draft, …]}`. A draft:
 
@@ -874,8 +876,9 @@ with the drafts' words alone. A session sent `email_drafts` is sent that text
 with the drafts' words cut off its end, the sentence alone, as `text_done`'s
 `text`, `row`'s `text` and a history message's `content`. The sentence may
 be empty, and a phone then draws the card alone. Every other reader, a phone
-that named no `email_drafts` and the Mac among them, is sent the whole text
-and no `email_drafts` block, so it reads the drafts in words. The cut is by
+or a companion connection that named no `email_drafts` among them, is sent
+the whole text and no `email_drafts` block, so it reads the drafts in words.
+The cut is by
 the block's own `text` values: the text is cut to `""` when it is the drafts'
 words joined, and to the part before `"\n\n"` and those words when it ends
 with them. A row whose text does not end with them is one the daemon never

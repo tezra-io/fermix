@@ -26,7 +26,9 @@ defmodule FermixChannels.Companion.Turns do
       `row` to the phones, and completes the request. The place records the
       conversation's searches returned are taken once for the turn, and each
       reply is written with the blocks its text makes of them, in the row's
-      own write (`FermixCore.ReplyBlocks`, M72). A companion turn that
+      own write (`FermixCore.ReplyBlocks`, M72): the answers the turn offered
+      and the drafts it sealed under its last reply alone
+      (`ReplyBlocks.before_last_reply/1`). A companion turn that
       holds no reply ends with `turn_done` instead (companion protocol 2),
       and a phone turn always does, after the rows it wrote (mobile protocol
       2);
@@ -538,13 +540,21 @@ defmodule FermixChannels.Companion.Turns do
 
   defp finish(state, %{own?: true} = turn, {:completed}) do
     records = reply_records(state, turn)
-    turn.replies |> Enum.reverse() |> Enum.each(&deliver_own(turn, &1, records))
+
+    turn
+    |> held_replies(records)
+    |> Enum.each(fn {text, records} -> deliver_own(turn, text, records) end)
+
     {nil, ended(state, turn)}
   end
 
   defp finish(state, turn, {:completed}) do
     records = reply_records(state, turn)
-    turn.replies |> Enum.reverse() |> Enum.each(&write_reply(state, turn, &1, records))
+
+    turn
+    |> held_replies(records)
+    |> Enum.each(fn {text, records} -> write_reply(state, turn, text, records) end)
+
     :ok = announce_completed(turn)
     :ok = mirror_answer(turn)
     {settle_completed(state, turn), ended(state, turn)}
@@ -602,6 +612,17 @@ defmodule FermixChannels.Companion.Turns do
 
   defp reply_records(state, turn),
     do: take_records(state, turn.client_id, turn.conversation)
+
+  # Each held reply, oldest first, with the records it is built from: the
+  # turn's last reply, which ends with its question and its drafts' words,
+  # with every record, and each earlier one without those the last reply's
+  # alone (`ReplyBlocks.before_last_reply/1`).
+  defp held_replies(%{replies: []}, _records), do: []
+
+  defp held_replies(%{replies: [last | earlier]}, records) do
+    before = ReplyBlocks.before_last_reply(records)
+    Enum.reduce(earlier, [{last, records}], &[{&1, before} | &2])
+  end
 
   defp take_records(state, client_id, conversation) do
     take = fn -> ReplyBlocks.take(state.reply_blocks, conversation) end
