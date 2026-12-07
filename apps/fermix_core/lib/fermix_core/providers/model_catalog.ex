@@ -8,11 +8,13 @@ defmodule FermixCore.Providers.ModelCatalog do
   — these capability flags used to live in separate per-slug tables that drift
   silently when a model is added; co-locating them makes that drift impossible.
 
-  The first entry in each list is the wizard default for that provider.
-  Catalog updates ship in code, not config — see
-  `docs/MILESTONE_4_10_CODEX_PARITY.md` §4.7. The wizard offers a
-  free-form `Custom...` escape hatch for models not in the catalog;
-  typos are caught by the doctor probe at boot/wizard finalize.
+  The first entry in each list is the wizard default for that provider. A
+  newer version of a shipped model runs on that model's facts (`entry_for/2`),
+  so a vendor's newer model needs no entry here to run; an older one stays
+  unknown, and the lists themselves stay exactly what ships. Catalog updates
+  ship in code, not config — see `docs/MILESTONE_4_10_CODEX_PARITY.md` §4.7.
+  The wizard offers a free-form `Custom...` escape hatch for models not in the
+  catalog; typos are caught by the doctor probe at boot/wizard finalize.
   """
 
   alias FermixCore.Providers.Descriptor
@@ -44,7 +46,8 @@ defmodule FermixCore.Providers.ModelCatalog do
   # a slug the account may not have, so the provider has none until one is
   # chosen (`Setup.LiveModel.ensure/2` picks the first listed one after a
   # sign-in), and the route refuses until then. A slug it runs with takes the
-  # unknown-model rule (`context_window_for/3`).
+  # `openai` catalog's facts, a sibling's included (`find_entry/2`), or else
+  # the unknown-model rule (`context_window_for/3`).
   @openai_codex []
 
   # The OpenAI API models. `context_window` is the compaction denominator
@@ -690,7 +693,8 @@ defmodule FermixCore.Providers.ModelCatalog do
 
   @doc """
   The model's context window in tokens, or the catalog default for a model
-  it does not know. An unknown model emits `[:fermix, :model_catalog,
+  it does not know (no shipped entry and no sibling, `entry_for/2`). An
+  unknown model emits `[:fermix, :model_catalog,
   :unknown_model]` once per call; a caller that resolves the window on every
   loop run passes `unknown_model_telemetry: false` so a long-lived
   uncatalogued route does not emit on every turn.
@@ -867,16 +871,34 @@ defmodule FermixCore.Providers.ModelCatalog do
   def documents?(:vercel, "spacexai/" <> _model), do: false
   def documents?(provider, model_id) when is_atom(provider) and is_binary(model_id), do: true
 
-  # Quiet lookup — no unknown_model telemetry. Callers that need that signal
-  # use context_window_for/2, which wraps this and emits on a miss. Returns nil
-  # for providers outside the catalog (e.g. direct-adapter `:mock`) so callers
-  # degrade to their default instead of raising on models_for/1.
+  @doc """
+  The facts Fermix runs `model_id` on: its shipped entry, else one derived from
+  its nearest shipped sibling of the same provider, else `nil` (a provider
+  outside the catalog included). Quiet: no unknown-model telemetry, which
+  `context_window_for/3` emits on a `nil`.
+
+  The id splits on `-`. A version token is a number (`5`, `6.2`, `0309`) or
+  `latest`; the family is the other tokens joined (`gpt-6.2-astra` is
+  `gpt-astra` at version `[6, 2]`, `claude-opus-5-5` is `claude-opus` at
+  `[5, 5]`). The sibling is the shipped entry of the same family with the
+  highest version not above the id's: one of the catalog's ids or a newer
+  version of one derives, and an id older than every one of them derives
+  nothing, so it never takes a newer model's facts. The derived entry is that sibling under the id, as its id and label, and
+  never fast. A dated snapshot (`gpt-5.5-2026-04-23`,
+  `claude-haiku-4-5-20251001`) is a pinned build of one model and derives
+  nothing. The model lists, `known_model?/2` and `provider_for_model/1` stay
+  the shipped catalog's.
+  """
+  @spec entry_for(atom(), String.t()) :: entry() | nil
+  def entry_for(provider, model_id) when is_atom(provider) and is_binary(model_id),
+    do: find_entry(provider, model_id)
+
   # OpenAI Codex lists the signed-in account's models live, and its plan route
   # serves the public API's models, so a slug's window and effort ceiling are
-  # the `openai` catalog's. Only per-model facts read through here: the model
-  # list and `known_model?/2` stay the live listing's. A ChatGPT plan has usage
-  # limits rather than the API's 272k repricing, so a GPT-6-or-later slug runs
-  # within its `openai_codex_window` and compacts at
+  # the `openai` catalog's, a sibling's included. Only per-model facts read
+  # through here: the model list and `known_model?/2` stay the live listing's.
+  # A ChatGPT plan has usage limits rather than the API's 272k repricing, so a
+  # GPT-6-or-later slug runs within its `openai_codex_window` and compacts at
   # @openai_codex_compaction_ceiling; an older one keeps the API's facts.
   defp find_entry(:openai_codex, model_id) do
     case find_entry(:openai, model_id) do
@@ -892,13 +914,66 @@ defmodule FermixCore.Providers.ModelCatalog do
     end
   end
 
+  # Returns nil for providers outside the catalog (e.g. direct-adapter `:mock`)
+  # so callers degrade to their default instead of raising on models_for/1.
   defp find_entry(provider, model_id) do
     if provider in Descriptor.ids() do
-      Enum.find(models_for(provider), &(&1.id == model_id))
+      shipped = models_for(provider)
+      Enum.find(shipped, &(&1.id == model_id)) || sibling_entry(shipped, model_id)
     else
       nil
     end
   end
+
+  defp sibling_entry(shipped, model_id) do
+    if dated_snapshot?(model_id) do
+      nil
+    else
+      {family, version} = family_version(model_id)
+
+      shipped
+      |> Enum.filter(&(elem(family_version(&1.id), 0) == family))
+      |> nearest(version)
+      |> derived(model_id)
+    end
+  end
+
+  # The newest sibling not above `version`; none when every one is newer, so
+  # an older id never takes a newer model's facts.
+  defp nearest(siblings, version) do
+    by_version = &elem(family_version(&1.id), 1)
+
+    siblings
+    |> Enum.filter(&(by_version.(&1) <= version))
+    |> Enum.max_by(by_version, fn -> nil end)
+  end
+
+  defp derived(nil, _model_id), do: nil
+
+  defp derived(%Entry{} = sibling, model_id),
+    do: %Entry{sibling | id: model_id, label: model_id, fast?: false}
+
+  defp dated_snapshot?(model_id),
+    do: Regex.match?(~r/-(\d{4}-\d{2}-\d{2}|\d{8})$/, model_id)
+
+  # `{family, version}`: the id's tokens that are not versions, joined by `-`,
+  # and the numbers of the ones that are, in order (`latest` adds none).
+  defp family_version(model_id) do
+    {versions, words} =
+      model_id
+      |> String.split("-")
+      |> Enum.split_with(&version_token?/1)
+
+    numbers =
+      for token <- versions,
+          token != "latest",
+          part <- String.split(token, "."),
+          do: String.to_integer(part)
+
+    {Enum.join(words, "-"), numbers}
+  end
+
+  defp version_token?(token), do: token == "latest" or Regex.match?(~r/^\d+(\.\d+)*$/, token)
 
   defp emit_unknown_model(provider, model_id) do
     :telemetry.execute(

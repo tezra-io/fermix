@@ -15,6 +15,11 @@ defmodule FermixCore.Providers.ModelListing do
   either serves a model list or it doesn't — no host binary sniffing (a
   remote server has no local binary). Setup-time reads with tight
   timeouts — never on the turn path.
+
+  Three more are vendor-listed (`vendor_listed?/1`): OpenAI, Anthropic and
+  SpaceXAI's own lists, read with the person's API key (`vendor_models/2`),
+  replace their shipped lists in the pickers once `ListedModels` has read
+  them in the background; the facts of each model stay the catalog's.
   """
 
   alias FermixCore.Auth.ChatGPT
@@ -25,10 +30,17 @@ defmodule FermixCore.Providers.ModelListing do
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Providers.ModelCatalog
   alias FermixCore.Providers.Telemetry, as: ProviderTelemetry
+  alias FermixCore.Providers.VendorModels
+  alias FermixCore.Setup.SecretWriter
 
   @receive_timeout_ms 2_000
   # The DevKit's bound on a listed model's display name (M57 protocol §5.3).
   @max_display_name_length 200
+  # The providers whose own model list replaces their shipped one in the
+  # pickers (`ListedModels`), read with the person's API key.
+  @vendor_listed [:openai, :anthropic, :xai]
+  # The API version `Anthropic.Messages` sends.
+  @anthropic_version "2023-06-01"
 
   @type live_model :: %{
           id: String.t(),
@@ -131,6 +143,75 @@ defmodule FermixCore.Providers.ModelListing do
     raise ArgumentError,
           "no live model listing for #{inspect(provider)}; check live?/1 before calling"
   end
+
+  @doc """
+  Whether the provider's own current model list, read with the person's API
+  key (`vendor_models/2`), replaces its shipped list in the pickers
+  (`ListedModels`): OpenAI, Anthropic and SpaceXAI. None of them is `live?/1`.
+  """
+  @spec vendor_listed?(atom()) :: boolean()
+  def vendor_listed?(provider) when is_atom(provider), do: provider in @vendor_listed
+
+  @doc """
+  The model ids a vendor-listed provider offers today, newest first: OpenAI's
+  `GET <base>/models`, Anthropic's `GET <base>/models?limit=1000` and xAI's
+  `GET <base>/language-models`, kept by `VendorModels.read/3`. Read with
+  `:api_key`, else the configured one, and only while the provider runs on an
+  API key: a provider on a sign-in, or with no key that loaded, is
+  `{:not_asked, sentence}` with no request, since the stored key must never
+  ride an OAuth route (`RouteResolver`). `{:error, sentence}` is a request that
+  was made and failed. A read is a provider call on that key. `base_url:`,
+  `receive_timeout_ms:` and `req_options:` are injectable.
+  """
+  @spec vendor_models(atom(), keyword()) ::
+          {:ok, [String.t()]} | {:not_asked, String.t()} | {:error, String.t()}
+  def vendor_models(provider, opts) when provider in @vendor_listed and is_list(opts) do
+    with {:ok, key} <- vendor_key(provider, opts) do
+      url = resolved_base_url(provider, opts) <> vendor_path(provider)
+      started = System.monotonic_time(:millisecond)
+
+      result =
+        with {:ok, body} <- get_json(url, [{:headers, vendor_headers(provider, key)} | opts]) do
+          VendorModels.read(provider, body, url)
+        end
+
+      emit_listing_call(provider, result, System.monotonic_time(:millisecond) - started)
+      result
+    end
+  end
+
+  defp vendor_key(provider, opts) do
+    config = provider_config(provider)
+    label = Descriptor.fetch!(provider).label
+
+    case Keyword.get(config, :auth_mode, :api_key) do
+      mode when mode in [:api_key, "api_key"] ->
+        loaded_key(Keyword.get(opts, :api_key) || Keyword.get(config, :api_key), label)
+
+      _sign_in ->
+        {:not_asked,
+         "#{label} runs on a sign-in, not an API key, so its own model list is not read"}
+    end
+  end
+
+  defp loaded_key(key, label) do
+    if is_binary(key) and key != "" and not SecretWriter.sentinel?(key),
+      do: {:ok, key},
+      else: {:not_asked, "#{label} has no API key that loaded, so its own model list is not read"}
+  end
+
+  defp vendor_path(:anthropic), do: "/models?limit=1000"
+  defp vendor_path(:openai), do: "/models"
+  defp vendor_path(:xai), do: "/language-models"
+
+  defp vendor_headers(:anthropic, key),
+    do: [
+      {"x-api-key", key},
+      {"anthropic-version", @anthropic_version},
+      {"accept", "application/json"}
+    ]
+
+  defp vendor_headers(_bearer_provider, key), do: bearer_headers(key)
 
   @doc """
   The family a Venice model's own `name` belongs to: its first run of ASCII
@@ -418,7 +499,7 @@ defmodule FermixCore.Providers.ModelListing do
         url: url,
         method: :get,
         retry: false,
-        headers: bearer_headers(Keyword.get(opts, :bearer)),
+        headers: bearer_headers(Keyword.get(opts, :bearer)) ++ Keyword.get(opts, :headers, []),
         receive_timeout: Keyword.get(opts, :receive_timeout_ms, @receive_timeout_ms)
       )
       |> Req.merge(Keyword.get(opts, :req_options, []))

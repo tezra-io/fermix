@@ -637,7 +637,8 @@ defmodule FermixCore.Application do
       # What the move in hand counted (`Home.MoveProgress`), in memory, for
       # the Always On summary. Late, so a crash restarts only the
       # primary-only children after it, which the device a move runs on
-      # never starts; it raises on nothing its guarded callers hand it. A
+      # never starts, and the model lists, which read nothing there; it
+      # raises on nothing its guarded callers hand it. A
       # candidate's tree leaves it out (`Role.children/2` keeps only
       # `candidate_keeps/0`).
       FermixCore.Home.MoveProgress,
@@ -671,8 +672,17 @@ defmodule FermixCore.Application do
       # engine reads none.
       {FermixCore.Home.ReleaseTable, fetching: always_on_server?()},
       # The primary's snapshots (M75 §8), before the cue tree so a crash of
-      # either restarts nothing but the cue tree.
+      # either restarts nothing but the cue tree (a crash of the snapshots
+      # also restarts the model lists between them).
       SnapshotScheduler,
+      # The vendor-listed providers' own model lists, late and right before
+      # the cue tree: a crash of it restarts only the cue tree, which re-reads
+      # its rows, and it raises on nothing it is handed or read, each failed
+      # read becoming a sentence. After the config it reads its keys from; a
+      # device's or a candidate's reads nothing (`Role.admit/1`), and a
+      # candidate's tree leaves it out (`Role.children/2` keeps only
+      # `candidate_keeps/0`).
+      FermixCore.Providers.ListedModels,
       # Cue tree (M60 §5.3) LAST, and that order is load-bearing, as it is
       # for the temporal rail above: under `:rest_for_one` a crash of
       # `JobScheduler` or anything before it restarts the cue subsystem,
