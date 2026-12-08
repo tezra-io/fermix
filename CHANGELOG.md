@@ -26,9 +26,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   one. Fermix reads each list shortly after it starts and once a day, and
   keeps the models released in 2026 or later that the provider has not
   marked for retirement and that are one of Fermix's built-in models or a
-  newer version of one. A newer version runs on the context budget and
-  reasoning-effort ceiling of the nearest built-in version at or below it,
-  never in Fast mode, whether you pick it from the menu or type its id. The
+  newer version of one. A newer version runs on what Fermix knows of the
+  nearest built-in version at or below it (its context budget, output limit,
+  image input and reasoning-effort ceiling), never in Fast mode, whether you
+  pick it from the menu or type its id. The
   built-in list still shows on a subscription sign-in, with no API key,
   until the first read, and after a first read that fails; a later read
   that fails keeps the list already read. The apps' Doctor says which list
@@ -69,19 +70,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An approval card can carry Always allow.** The question Fermix asks
   before a turn that read outside content sets up, or points elsewhere, a job
   that signs in to websites has three answers: Approve, Deny, or Always
-  allow. Telegram drew all three as buttons; the Mac app's and the phone's
-  card had two, and you typed `/always`. The card now carries the third
-  answer too (`always_command` on `approval`, on the phone's wire and the Mac
-  chat's), so an app that reads it draws all three. Nothing else moved: no
+  allow. Telegram drew all three as buttons; the card in the Mac and Linux
+  apps and on the phone had two, and you typed `/always`. The card now
+  carries the third answer too (`always_command` on `approval`, on the
+  phone's wire and the computer apps' chat), so an app that reads it draws
+  all three. Nothing else moved: no
   protocol version, no capability, and the answer is the `/always` command
   that already existed. An app that does not read the field keeps Approve and
   Deny, and the card's words still say that `/always` can be typed.
 - **A reply that only repeats how an approval card ended names the card.**
-  Answering a card in the Mac app or on the phone, by a tap or by typing
-  `/deny` or `/confirm`, wrote a reply such as "Denied." or "Approved." under
-  a card that already showed it. That reply is still written and sent, and now
-  names the card it repeats (`echoes_approval` on `row`, `text_done` and a
-  history message, on the phone's wire and the Mac chat's), so an app that
+  Answering a card in the Mac or Linux app or on the phone, by a tap or by
+  typing `/deny` or `/confirm`, wrote a reply such as "Denied." or
+  "Approved." under a card that already showed it. That reply is still
+  written and sent, and now names the card it repeats (`echoes_approval` on
+  `row`, `text_done` and a history message, on the phone's wire and the
+  computer apps' chat), so an app that
   shows the card ended may hide it, and leave it out of the chat list's last
   line, the unread count and a notification. It still draws the reply under a
   card that offered Always allow and ended approved after an answer sent from
@@ -96,10 +99,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   protocol version and no capability: an app that does not read the field
   draws the reply as before, and every other chat gets the same words as
   before.
-- **Quick answers under a question, on a phone app that draws them.** When
+- **Quick answers under a question, in a Fermix app that draws them.** When
   Fermix's reply ends by asking you to choose among two or three short
-  answers, a Fermix phone app that says it draws them shows those answers
-  under the reply, and a tap sends that answer as your own message, as if
+  answers, a Fermix app (on a phone, or the Mac or Linux app's chat) that says
+  it draws them shows those answers under the reply, and a tap sends that answer as your own message, as if
   you had typed it; anything that needs your yes still asks on its card.
   Most replies offer none, and the reply still names every answer in its
   words. Fermix decides when to offer them (`offer_replies`, offered only on
@@ -109,12 +112,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   you cannot see, so an emoji drawn with a hidden selector is refused where
   a plain one passes, and Fermix is asked for plain words. A Fermix app that
   does not draw them, Telegram and every other channel are sent the same
-  words as before, with no answers to tap; a phone app that names more than
-  this Fermix reads in its hello, or names one it does not know, keeps its
-  chat.
-- **An email Fermix drafts shows as a card, on a phone app that draws it.**
+  words as before, with no answers to tap; an app that names more than this
+  Fermix reads in its hello, or names one it does not know, keeps its chat.
+- **An email Fermix drafts shows as a card, in a Fermix app that draws it.**
   When you have Fermix write an email and Gmail or AgentMail is connected, a
-  Fermix phone app that says it draws email drafts shows each draft as a card
+  Fermix app (on a phone, or the Mac or Linux app's chat) that says it draws
+  email drafts shows each draft as a card
   under the reply: the mailbox it would leave from, which Fermix fills in
   itself (Gmail with the address you signed in with, AgentMail with the inbox
   the draft names when that is an address, which AgentMail will not send
@@ -122,7 +125,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   body. Fermix's reply is then a short sentence, usually asking whether to
   send it, and up to three drafts can ride one reply: for versions of one
   mail it asks which one to send, for separate mails whether to send them.
-  On a phone app that also draws quick answers, Fermix is asked to offer
+  In an app that also draws quick answers, Fermix is asked to offer
   that question's answers too, such as Send it and Not now, or Send both,
   and to ask in words when no three answers cover it; a tap is your OK just
   as typing "send it" is. Fermix is asked not to bring up sending when you
@@ -135,31 +138,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   draft as before, and so does Fermix when you answer "send it". An address
   holding a character you cannot see is refused, so the card shows where the
   mail goes.
-- **Quick answers and email draft cards in the chat of the Mac and Linux
-  apps.** The answers under a question and the draft cards a phone app draws
-  now reach a Fermix app's chat on your computer too, once that app says it
-  draws them, with the same rules for when Fermix offers them; an app that
-  does not say so yet is sent the same words as before.
 
 ### Changed
-
-- **A message that cannot be saved is dropped at once, not at the next
-  restart.** When the memory database refuses a message after its retries,
-  or is still not back a minute after a crash, Fermix now forgets that
-  message right away, so what it remembers always matches what is saved.
-  Before, it kept the message until the next restart and lost it then. A
-  `/new` that could not be saved shows the earlier conversation again right
-  away.
 
 - **A job with no tools named asks you first, instead of being refused.**
   A job set up without a tool list runs every tool. When the request had
   read something from outside (a page, a plugin's reply, the Recent Activity
   note) and a job like that could reach a command Fermix cannot sandbox,
-  Fermix refused to set it up, change it or run it now, in a sentence that
-  could be read as blaming the skill the job was bound to. On your own chat
-  or app it now asks you: one message shows the job's name, schedule, skill
-  and task as literal text, and Approve lets it go ahead. It asks each time
-  and offers no Always allow. A new task too long for that message is not
+  Fermix refused to set it up, change it, resume it or run it now, in a
+  sentence that could be read as blaming the skill the job was bound to. On
+  your own chat or app it now asks you: one message shows the job's name,
+  schedule, skill and task as literal text, and Approve lets it go ahead. It
+  asks each time and offers no Always allow. A home where nobody can answer
+  can set `every_tool_jobs = "refuse"` in `[fermix_core.jobs]` to refuse such
+  a request at once instead of asking (`"ask"` is the default); no setting
+  lets one through unasked. A new task too long for that message is not
   asked about: the assistant is told to name the tools the task needs, as it
   is wherever you cannot be asked (a voice call, a delegated worker, a
   scheduled run, a shared channel). A job whose tools can start a skill or
@@ -170,21 +163,22 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   approve` and `/skills deny` with a token. It is now one line in the chat
   that names the skill, which stays as the record of what was proposed, and
   an approval card that asks by the skill's name and carries the proposal,
-  with **Approve** and **Deny** on the Mac and the phones (kind `skill`). The
-  card comes back after every reconnect and restart while the proposal
-  waits, and it ends on every app when you answer from one, or when a later
-  review expires the proposal; an approval that could not be carried out
-  (an archive refused because a job uses the skill, or one that failed)
-  never ends it as approved, and the reply says why. A tap sends the command the buttons on
-  Telegram and Discord send, so the typed commands work as before, and
+  with **Approve** and **Deny** in the Mac and Linux apps and on the phones
+  (kind `skill`). The card comes back after every reconnect and restart
+  while the proposal waits, and it ends on every app when you answer from
+  one, or when a later review expires the proposal; an approval that could
+  not be carried out (an archive refused because a job uses the skill, or
+  one that failed) never ends it as approved, and the reply says why. A tap
+  sends the command the buttons on Telegram and Discord send, so the typed
+  commands work as before, and
   `/skills proposals` still lists what waits. A proposal waits until a later
   review replaces it, a time Fermix does not know ahead, so the card's
   countdown is not a deadline: each time it is sent it carries fifteen days.
   An app released before this draws the card as it draws any other, with the
   countdown worded for a turn's approval. Telegram, Discord and every other
   channel are unchanged.
-- **Auto Heal asks whether a job that needs more than 30 minutes should be
-  smaller or split before it asks for more time.** A job whose run timed out
+- **Auto Heal looks for a smaller or split job before it proposes more than
+  30 minutes.** A job whose run timed out
   and would need more than the 30-minute default got the longer limit
   proposed on an approval card straight away. The look is now asked to
   consider first whether the job does too much in one run: to propose a
@@ -192,7 +186,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   job, and to propose a longer limit only when the work needs it. A longer
   limit is still only a proposal you approve, and within 30 minutes Fermix
   still raises the limit on its own.
-- **A locked Mac no longer means Chrome.** What Fermix knows of its own
+- **Fermix no longer tells you that a run on a locked Mac is in Chrome.**
+  What Fermix knows of its own
   browser said a run on a locked Mac, or one whose display sleeps, is in
   Chrome, and so cannot use a saved website login. The engine has always
   followed the Mac app's report, and a Mac app that keeps its pane's pages
@@ -257,8 +252,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   is Markdown when the file's name ends in `.md` or `.markdown`. A file
   nothing identifies still goes as some file. The same naming now holds for a
   file you send Fermix: a text file named `.md` or `.markdown` that your chat
-  gave no type is taken as Markdown, and the copy Fermix keeps of it ends in
-  `.md`, no longer `.txt`.
+  gave no type is taken as Markdown, and the copy Fermix keeps of it keeps
+  its `.md` or `.markdown` ending, no longer `.txt`.
 
 - **A long conversation comes back whole after a restart.** After a restart
   Fermix read only a conversation's newest 1,000 messages, and the next
@@ -309,7 +304,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   short message follows, tried once, saying what that run showed and when:
   that the job has since run without an error, or with its tool working
   again; that the provider has since answered; or that the plugin has since
-  worked. For a job it adds when the job runs next or that it is paused, and
+  worked. For a job it adds when the job runs next, that it is paused, or
+  that it will not run again, and
   after a proposed change that the proposal is closed; in the Fermix app that
   proposal's card is also taken away. So one failure can bring up to three
   messages: the first, one saying the job is still failing after what Fermix
@@ -320,6 +316,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   end with when the job runs next. For a one-time job that had run, or a job
   past its end date, that line read "It is paused."; it now reads "It will
   not run again."
+
+- **A message that cannot be saved is dropped at once, not at the next
+  restart.** When the memory database refuses a message after its retries,
+  or is still not back a minute after a crash, Fermix now forgets that
+  message right away, so what it remembers always matches what is saved.
+  Before, it kept the message until the next restart and lost it then. A
+  `/new` that could not be saved shows the earlier conversation again right
+  away.
 
 - **Messages waiting to be saved survive a crash inside Fermix.** A crash of
   the part that holds conversations in memory could lose a conversation's
@@ -345,8 +349,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   first says it was sent again.
 
 - **A phone call is closed once.** When Fermix's call records answered slowly
-  while a call was being stopped, its report could be sent twice and the call
-  hung up twice. A call now gets one report and at most one hang-up.
+  while a call was being stopped, the call could be closed twice: its report
+  sent twice and its closing hang-up made twice. A call is now closed once,
+  with one report, and its hang-up requests stay within the three every call
+  gets.
 
 - **Confirming that an unresolved call ended waits until the call can no
   longer be placed.** When Fermix does not know whether a call was placed,
@@ -414,11 +420,12 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   session's next summary built on it. A summary is now saved only together
   with the history it belongs to.
 
-- **A summary made across an engine restart no longer erases a message that
-  arrived in the meantime.** A summary that began before the restart could be
-  accepted after it and replace the conversation without what had arrived
-  since. It is now refused, and the next one starts from the conversation as
-  it is.
+- **A summary made while Fermix's conversation memory restarted no longer
+  erases a message that arrived in the meantime.** When the part of Fermix
+  that holds conversations in memory restarted while a summary was being
+  made, the summary could still be accepted and replace the conversation
+  without what had arrived since. It is now refused, and the next one starts
+  from the conversation as it is.
 
 - **Auto Heal asks for the rerun it told you about.** When Fermix told you it
   had asked a failed job to run again but stopped before the request went
@@ -435,6 +442,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   send: after 20 tries or one day the attempt ends, and one already a day
   old ends at its first such failure. Between tries Fermix waits 30 seconds,
   then longer each time.
+
+- **A question your chat could not show is no longer waited on.** When the
+  message carrying a question Fermix asks in the middle of a request
+  (whether to use a saved website login, or whether a job that signs in may
+  go ahead) could not be sent to your chat, Fermix still waited for an answer
+  that could not come, then called it unanswered. It now stops at once and
+  says it could not ask you there.
+
+- **A place shown as a card on your phone no longer gets a link preview as
+  well.** When a reply reached the Fermix phone app whole rather than as it
+  was written (a provider that does not stream, or a reply whose live text
+  could not be finished), Fermix previewed every link in it, so a place
+  already drawn as a card under the reply got a second card, a link preview.
+  It now previews only the links no card shows, as it already did for a
+  reply written live.
 
 ## [0.21.0] - 2026-11-28
 
