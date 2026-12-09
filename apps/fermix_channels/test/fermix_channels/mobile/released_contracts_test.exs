@@ -41,8 +41,9 @@ defmodule FermixChannels.Mobile.ReleasedContractsTest do
     current = server_samples(@priv)
 
     for release <- ReleasedContracts.releases() do
-      breaks =
-        ReleasedContracts.shape_breaks(server_samples(ReleasedContracts.dir(release)), current)
+      root = ReleasedContracts.dir(release)
+      schema = ReleasedContracts.event_schema(root, "mobile", "t")
+      breaks = ReleasedContracts.shape_breaks(server_samples(root), current, schema)
 
       assert breaks == [], "#{release}'s apps can no longer read:\n" <> Enum.join(breaks, "\n")
     end

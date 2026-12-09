@@ -50,7 +50,8 @@ byte as the tag published them under `apps/fermix_core/priv/`), and
 hold the engine to them on every run: a released app's version is inside the
 engine's window, every method it calls is still served at that version, every frame
 it sends still decodes, and every field it reads is still sent, with no type it
-never saw.
+never saw: a null its goldens never showed counts as one unless the release's own
+schema says that field may be null.
 
 - **After the owner tags a release**, snapshot it on `dev` and commit the new
   directory: `uv run scripts/release/snapshot_released_contracts.py --tag vX.Y.Z`.
