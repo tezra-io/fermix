@@ -10,11 +10,12 @@ defmodule FermixCore.Kept.Access do
   use, `OpenLoops.Access.private_owner_turn?/1`), so a guest, a group chat, a
   Slack channel mention, a shared Buzz session, a delegated worker and a
   coding continuation see none of them. The one other caller is a scheduled
-  job whose allowed tools name the tool (`job_run?/2`): its run is at operator
-  trust, and `schedule_job` gives a job a kept kind's tools only from the
-  owner's private turn, and only one that has read nothing from outside
-  (`check_job_tools/2`). A device reads and changes them
-  only over a connection the daemon placed as the owner's (`device_gate/1`).
+  job whose own row names the tool (`job_run?/2`), never one whose bound
+  skill alone lists it: its run is at operator trust, and `schedule_job`
+  gives a job a kept kind's tools only from the owner's private turn, and
+  only one that has read nothing from outside (`check_job_tools/2`). A device
+  reads and changes them only over a connection the daemon placed as the
+  owner's (`device_gate/1`).
 
   What the turn had read is the other fact (`read_outside?/1`, the access
   gate's rule): after outside content each kind runs only the ops it allows
@@ -22,6 +23,8 @@ defmodule FermixCore.Kept.Access do
   (`outside_frame/0`). Which ops a kind allows, and its sentences, are the
   kind's own.
   """
+
+  require Logger
 
   alias FermixCore.Harness.Authorization
   alias FermixCore.Memory.Config, as: MemoryConfig
@@ -48,16 +51,39 @@ defmodule FermixCore.Kept.Access do
     do: OpenLoopsAccess.private_owner_turn?(context)
 
   @doc """
-  Whether `context` is a scheduled job's run at operator trust whose allowed
-  tools name `tool`. A job whose list is empty runs with every tool, but not
-  these: a job reaches a kept thing only by naming the tool.
+  Whether `context` is a scheduled job's run at operator trust whose job's own
+  row names `tool`, and whose surface still holds it. A job whose list is
+  empty runs with every tool, but not these: a job reaches a kept thing only
+  by naming the tool, and a skill it is bound to never names one for it (the
+  run's surface is the row's list met with the skill's, where an empty row
+  narrows nothing). The row is read as `Harness.Authorization` reads it
+  (`authorize_scheduled/2`); one that cannot be read refuses, and is logged.
   """
   @spec job_run?(map(), String.t()) :: boolean()
   def job_run?(context, tool) when is_map(context) and is_binary(tool) do
     Authorization.scheduled?(context) and
       Map.get(context, :source_trust) == :operator and
       Map.get(context, :effective_trust) == :operator and
-      tool in List.wrap(Map.get(context, :effective_allowed_tools))
+      tool in List.wrap(Map.get(context, :effective_allowed_tools)) and
+      job_row_names?(context, tool)
+  end
+
+  defp job_row_names?(context, tool) do
+    case Authorization.authorize_scheduled(tool, context) do
+      :ok ->
+        true
+
+      {:error, :cron_not_allowlisted} ->
+        false
+
+      {:error, reason} ->
+        Logger.warning(
+          "kept access: #{tool} refused to the run of job #{inspect(Map.get(context, :job_id))}: " <>
+            "its row could not be read (#{inspect(reason)})"
+        )
+
+        false
+    end
   end
 
   @doc "Whether `context` may use `tool`: the owner's private turn, or a job that names it."

@@ -16,6 +16,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   into the request. It also no longer decompresses an answer, or unpacks one
   that arrives as an archive, unless Fermix asked for that, so a small hostile
   reply cannot expand to fill memory.
+- **A scheduled job no longer reaches your lists or trips through its
+  skill.** A job is meant to read or change your lists and trips only when it
+  was set up asking for that, which Fermix allows only from your own private
+  chat before the request has read anything from outside. A job set up with no
+  tools of its own but tied to a skill that lists a list or trip tool could
+  read and change them anyway, and such a job could be set up, or tied to
+  that skill later, from any conversation. Such a job now gets neither. If a
+  job of yours should keep working with your lists or trips, set it up again
+  from your own chat, asking for it to use them.
 
 ### Added
 

@@ -12,6 +12,19 @@ defmodule FermixCore.Trips.RegistryTest do
   alias FermixCore.Trips.Wire
   alias FermixTestSupport.TelemetryCapture
 
+  # A scheduled run's job row, read through the context's `:jobs_registry`
+  # (`Harness.Authorization.authorize_scheduled/2`): one naming both trip
+  # tools, and one naming none, as a job with no list bound to a skill.
+  defmodule NamingRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["trip_read", "trip_edit"]}}
+  end
+
+  defmodule ListlessRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: []}}
+  end
+
   # Every title, stop, place and id here is invented.
   @now ~U[2031-06-02 14:00:00Z]
   @owner %{
@@ -508,6 +521,8 @@ defmodule FermixCore.Trips.RegistryTest do
       job = %{
         agent_name: "scheduled:job_1",
         conversation_key: {:scheduled_job, "job_1", "run_1"},
+        job_id: "job_1",
+        jobs_registry: NamingRow,
         source_trust: :operator,
         effective_trust: :operator,
         effective_allowed_tools: ["trip_read"],
@@ -518,6 +533,11 @@ defmodule FermixCore.Trips.RegistryTest do
                edit(repo, "Varonne", [%{"op" => "create"}], job)
 
       named = %{job | effective_allowed_tools: ["trip_edit"]}
+
+      # On the run's surface only through a skill: the row names nothing.
+      assert {:error, {:not_permitted, "trip_edit"}} =
+               edit(repo, "Varonne", [%{"op" => "create"}], %{named | jobs_registry: ListlessRow})
+
       edit!(repo, "Varonne", [%{"op" => "create"}], named)
 
       assert {:ok, %{rows: [%{made_via: "job"}]}} =
