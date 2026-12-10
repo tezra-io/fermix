@@ -1329,7 +1329,9 @@ defmodule FermixCore.ReplyBlocks do
 
     if length(held) < @max_drafts do
       kept = bounded(records ++ [{now, {:email_draft, draft}}])
-      {:reply, {:ok, held ++ [draft]}, %{state | conversations: Map.put(conversations, key, kept)}}
+
+      {:reply, {:ok, held ++ [draft]},
+       %{state | conversations: Map.put(conversations, key, kept)}}
     else
       {:reply, {:error, :full}, %{state | conversations: conversations}}
     end

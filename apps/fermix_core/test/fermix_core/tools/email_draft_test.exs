@@ -427,7 +427,9 @@ defmodule FermixCore.Tools.EmailDraftTest do
 
       assert [draft] = kept_drafts(ctx)
       refute Map.has_key?(draft, "from")
-      assert Map.take(draft, ~w(to cc subject body)) == Map.take(args(fields), ~w(to cc subject body))
+
+      assert Map.take(draft, ~w(to cc subject body)) ==
+               Map.take(args(fields), ~w(to cc subject body))
 
       assert draft["text"] ==
                "Email draft, not sent\n\n" <>
@@ -447,7 +449,12 @@ defmodule FermixCore.Tools.EmailDraftTest do
 
       assert [draft] = kept_drafts(ctx)
       refute Map.has_key?(draft, "to")
-      assert draft["from"] == %{"plugin" => "gmail", "name" => "Gmail", "address" => "me@example.com"}
+
+      assert draft["from"] == %{
+               "plugin" => "gmail",
+               "name" => "Gmail",
+               "address" => "me@example.com"
+             }
 
       assert draft["text"] ==
                "Email draft from Gmail (me@example.com), not sent\n\n" <>
@@ -772,11 +779,13 @@ defmodule FermixCore.Tools.EmailDraftTest do
             " Sending still needs a recipient and the owner's OK, then the mail plugin's own " <>
             "send tool."
 
-        kept = "It shows as a card under your reply; nothing was sent, and nothing was saved " <>
-          "in Gmail. Do not repeat the draft in your reply: write one short sentence "
+        kept =
+          "It shows as a card under your reply; nothing was sent, and nothing was saved " <>
+            "in Gmail. Do not repeat the draft in your reply: write one short sentence "
 
         for {first, second, opening} <- [
-              {addressed, unaddressed, "Drafted the mail from Gmail; it names no recipient yet. "},
+              {addressed, unaddressed,
+               "Drafted the mail from Gmail; it names no recipient yet. "},
               {unaddressed, addressed, "Drafted the mail to anna@example.com from Gmail. "}
             ] do
           :ok = ReplyBlocks.drop(ctx.holder, @key)
@@ -798,9 +807,12 @@ defmodule FermixCore.Tools.EmailDraftTest do
             {3, "None of them names a recipient yet: it asks who those mails go to"}
           ] do
         :ok = ReplyBlocks.drop(ctx.holder, @key)
-        for _earlier <- 2..held, do: {:ok, %{success: true}} = EmailDraft.execute(no_to, phone_turn(ctx))
 
-        assert {:ok, %{success: true, output: output}} = EmailDraft.execute(no_to, phone_turn(ctx))
+        for _earlier <- 2..held,
+            do: {:ok, %{success: true}} = EmailDraft.execute(no_to, phone_turn(ctx))
+
+        assert {:ok, %{success: true, output: output}} =
+                 EmailDraft.execute(no_to, phone_turn(ctx))
 
         assert output =~
                  "write one short sentence about this turn's #{held} drafts; this replaces " <>

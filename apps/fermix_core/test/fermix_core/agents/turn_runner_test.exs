@@ -5049,7 +5049,9 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       Application.put_env(:fermix_core, :plugins, enabled: [])
       unsent = description.(%{draws_email_drafts: true, draws_choices: true})
 
-      assert unsent =~ "no mail plugin is ready to send it: the owner copies the draft from the card"
+      assert unsent =~
+               "no mail plugin is ready to send it: the owner copies the draft from the card"
+
       assert unsent =~ "offer no answer with offer_replies that would send it"
       refute unsent =~ "the mailbox it would leave from"
     end
