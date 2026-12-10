@@ -7,20 +7,18 @@ defmodule FermixTestSupport.SafeRm do
   high-risk locations.
 
   Nearly every test runs them, so they do their file work in the caller's
-  process (`File` with its `[:raw]` option, `:file` with `:raw`, `:prim_file`
-  where neither has a raw form), not in the VM's one file server, which every
-  other test's file calls queue behind (`FermixTestSupport.FileServerCalls`).
-  Only `System.tmp_dir!/0`'s look at the temp folder, and `Path.expand/1`'s at
-  the current folder for a relative path, still ask it. A marker is looked for
-  from the path up, so the nearest one ends the search, and a folder is made
-  from the leaf up, so one call makes it when its parent exists.
+  process (`FermixCore.RawFile`, `File` with its `[:raw]` option), not in the
+  VM's one file server, which every other test's file calls queue behind
+  (`FermixTestSupport.FileServerCalls`). Only `System.tmp_dir!/0`'s look at
+  the temp folder, and `Path.expand/1`'s at the current folder for a relative
+  path, still ask it. A marker is looked for from the path up, so the nearest
+  one ends the search.
   """
+
+  alias FermixCore.RawFile
 
   # The most folders a path walk goes up, as the marker search always has.
   @max_depth 64
-  # Deeper than a full path can reach: PATH_MAX is 4,096 bytes on Linux and
-  # 1,024 on macOS, and each level takes two or more.
-  @max_tree_depth 2_048
 
   @spec make_tmp_dir!(String.t()) :: String.t()
   def make_tmp_dir!(prefix) when is_binary(prefix) and prefix != "" do
@@ -46,7 +44,7 @@ defmodule FermixTestSupport.SafeRm do
   @spec mark!(String.t()) :: :ok
   def mark!(path) when is_binary(path) do
     dir = Path.expand(path)
-    :ok = mkdir_p!(dir, @max_depth)
+    :ok = ok!(RawFile.mkdir_p(dir), "make directory (with -p)", dir)
     marker = Path.join(dir, marker_name())
     ok!(:file.write_file(marker, "", [:raw]), "write to file", marker)
   end
@@ -54,7 +52,7 @@ defmodule FermixTestSupport.SafeRm do
   @spec rm(String.t()) :: :ok | {:error, term()}
   def rm(path) do
     with {:ok, checked} <- checked_path(path),
-         result when result in [:ok, {:error, :enoent}] <- :file.delete(checked, [:raw]) do
+         result when result in [:ok, {:error, :enoent}] <- RawFile.rm(checked) do
       :ok
     else
       {:error, reason} -> {:error, reason}
@@ -72,7 +70,10 @@ defmodule FermixTestSupport.SafeRm do
   @spec rm_rf(String.t()) :: :ok | {:error, term()}
   def rm_rf(path) do
     with {:ok, checked} <- checked_path(path) do
-      remove_tree(checked, @max_tree_depth)
+      case RawFile.rm_rf(checked) do
+        :ok -> :ok
+        {:error, reason, stayed} -> {:error, {reason, stayed}}
+      end
     end
   end
 
@@ -221,79 +222,10 @@ defmodule FermixTestSupport.SafeRm do
 
   defp exists?(path), do: File.exists?(path, [:raw])
 
-  # What File.mkdir_p!/1 leaves, made from the leaf up: File.mkdir_p!/1 makes
-  # and stats every folder from the root down, even where all of them exist.
-  defp mkdir_p!(dir, 0),
-    do: raise(ArgumentError, "more than #{@max_depth} folders to make: #{dir}")
-
-  defp mkdir_p!(dir, remaining) do
-    case :prim_file.make_dir(dir) do
-      :ok ->
-        :ok
-
-      {:error, :eexist} ->
-        if File.dir?(dir, [:raw]),
-          do: :ok,
-          else: ok!({:error, :eexist}, "make directory (with -p)", dir)
-
-      {:error, :enoent} ->
-        :ok = mkdir_p!(Path.dirname(dir), remaining - 1)
-        mkdir_p!(dir, remaining - 1)
-
-      {:error, _reason} = error ->
-        ok!(error, "make directory (with -p)", dir)
-    end
-  end
-
   defp ok!(:ok, _action, _path), do: :ok
 
   defp ok!({:error, reason}, action, path),
     do: raise(File.Error, reason: reason, action: action, path: path)
-
-  # File.rm_rf/1's walk, run here: a symlink is removed and never followed,
-  # every child is tried even after one stays, a folder that cannot be listed
-  # is still removed when empty, and a path already gone is no error. What
-  # stays is the error: the first entry that could not be removed, or a
-  # folder that could not be listed, since either is why the tree stays.
-  defp remove_tree(path, 0), do: {:error, {:too_deep, path}}
-
-  defp remove_tree(path, remaining) do
-    case :file.read_link_info(path, [:raw]) do
-      {:ok, info} -> remove_entry(path, File.Stat.from_record(info).type, remaining)
-      {:error, reason} when reason in [:enoent, :enotdir] -> :ok
-      {:error, reason} -> {:error, {reason, path}}
-    end
-  end
-
-  defp remove_entry(path, :directory, remaining) do
-    children = remove_children(path, remaining)
-
-    case removed(:prim_file.del_dir(path), path) do
-      :ok -> :ok
-      folder_error -> first_error(children, folder_error)
-    end
-  end
-
-  defp remove_entry(path, _type, _remaining), do: removed(:file.delete(path, [:raw]), path)
-
-  defp remove_children(path, remaining) do
-    case :prim_file.list_dir_all(path) do
-      {:ok, names} ->
-        Enum.reduce(names, :ok, fn name, result ->
-          first_error(result, remove_tree(Path.join(path, name), remaining - 1))
-        end)
-
-      {:error, reason} ->
-        {:error, {reason, path}}
-    end
-  end
-
-  defp first_error(:ok, result), do: result
-  defp first_error(error, _result), do: error
-
-  defp removed(:ok, _path), do: :ok
-  defp removed({:error, :enoent}, _path), do: :ok
-  defp removed({:error, reason}, path), do: {:error, {reason, path}}
 
   defp inside_or_equal?(path, root), do: path == root or String.starts_with?(path, root <> "/")
   defp fermix_component?(part), do: String.starts_with?(part, "fermix")

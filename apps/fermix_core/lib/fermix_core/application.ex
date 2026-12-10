@@ -1174,7 +1174,9 @@ defmodule FermixCore.Application do
 
   @doc """
   The directory `FermixCore.Trace` writes its JSONL rows under:
-  `[:fermix_core, :trace] :base_dir`, else the workspace's `traces` directory.
+  `[:fermix_core, :trace] :base_dir`, else the workspace's `traces` directory,
+  as an absolute path (a relative one, or one under `~`, as written in
+  `FERMIX_TRACE_DIR`, is resolved here), which Trace requires.
 
   Public so the Doctor's provider health check
   (`FermixCore.Setup.ProviderHealth`) reads the rows the Trace child writes:
@@ -1185,6 +1187,7 @@ defmodule FermixCore.Application do
     :fermix_core
     |> Application.get_env(:trace, [])
     |> Keyword.get_lazy(:base_dir, &default_trace_dir/0)
+    |> Path.expand()
   end
 
   defp default_trace_dir, do: ConfigStore.workspace_paths().traces

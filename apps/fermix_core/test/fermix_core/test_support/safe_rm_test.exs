@@ -8,7 +8,8 @@ defmodule FermixTestSupport.SafeRmTest do
   test's file calls queue behind.
 
   Each refusal case names a path that does not exist, so a broken guard has
-  nothing real to delete. async: false: the file-server cases watch that
+  nothing real to delete. The removal is `FermixCore.RawFile`'s, held here
+  because every test deletes through this guard. async: false: the file-server cases watch that
   VM-wide server.
   """
   use ExUnit.Case, async: false
@@ -91,6 +92,7 @@ defmodule FermixTestSupport.SafeRmTest do
       on_exit(fn -> File.chmod(locked, 0o700) end)
 
       assert SafeRm.rm_rf(tree) == {:error, {:eacces, kept}}
+      assert_raise ArgumentError, ~r/eacces/, fn -> SafeRm.rm_rf!(tree) end
       assert File.ls!(tree) == ["locked"]
       assert File.read!(kept) == "kept"
     end
