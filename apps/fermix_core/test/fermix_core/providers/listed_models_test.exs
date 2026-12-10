@@ -195,6 +195,7 @@ defmodule FermixCore.Providers.ListedModelsTest do
           end
 
         provider, opts ->
+          send(test, {:answering, provider, self()})
           good.(provider, opts)
       end
 
@@ -207,6 +208,7 @@ defmodule FermixCore.Providers.ListedModelsTest do
         assert_receive {:hanging, reader}
         monitor = Process.monitor(reader)
         await_monitored_by!(reader)
+        await_answered!(server, [:anthropic, :xai])
         refute_received {:armed, {:cycle, _token}, _delay}
 
         send(server, cutoff)
@@ -441,6 +443,20 @@ defmodule FermixCore.Providers.ListedModelsTest do
   defp await_monitored_by!(pid) do
     {:monitored_by, watchers} = Process.info(pid, :monitored_by)
     assert self() in watchers
+  end
+
+  # The cutoff stops every read still out, so it goes only once these have
+  # answered: a read's task sends its answer before it ends, and the call
+  # after its end is served behind that answer.
+  defp await_answered!(server, providers) do
+    for provider <- providers do
+      assert_receive {:answering, ^provider, task}
+      ended = Process.monitor(task)
+      assert_receive {:DOWN, ^ended, :process, ^task, _reason}
+    end
+
+    _state = :sys.get_state(server)
+    :ok
   end
 
   defp count(log, text), do: length(String.split(log, text)) - 1
