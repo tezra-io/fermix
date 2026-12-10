@@ -8,6 +8,7 @@ defmodule FermixCore.Memory.RepoTemplateTest do
   alias Exqlite.Sqlite3
   alias FermixCore.ComputerHistory
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.FileServerCalls
   alias FermixTestSupport.SafeRm
 
   setup do
@@ -58,6 +59,20 @@ defmodule FermixCore.Memory.RepoTemplateTest do
     reopened = open_repo(:kept_again, path)
 
     assert {:ok, ^identity} = ComputerHistory.home_identity(repo: reopened)
+  end
+
+  test "the template is copied in the store's own process, not through the VM's file server",
+       ctx do
+    # A folder not there yet, so the store's one File.mkdir_p shows that its
+    # process's requests are counted.
+    folder = Path.join(ctx.dir, "probed")
+    path = Path.join(folder, "probed.db")
+    {name, requests} = FileServerCalls.requests(fn -> open_repo(:probed, path) end)
+    stop_repo(name)
+
+    assert {:make_dir, folder} in requests
+    assert for({_name, named} <- requests, named in [ctx.template, path], do: named) == []
+    assert schema(path).versions == schema(ctx.template).versions
   end
 
   defp open_repo(name, path) do

@@ -5545,11 +5545,16 @@ defmodule FermixCore.Memory.Repo do
 
   defp copy_template(_template, ":memory:"), do: {:ok, false}
 
+  # In this process, with `:raw`: `File.exists?/1` and `File.cp/2` run in the
+  # VM's one file server, so each store a test opened held every other test's
+  # file calls behind its copy.
   defp copy_template(template, database_path) do
-    if File.exists?(database_path) do
+    if File.exists?(database_path, [:raw]) do
       {:ok, false}
     else
-      with :ok <- File.cp(template, database_path), do: {:ok, true}
+      with {:ok, bytes} <- :file.read_file(template, [:raw]),
+           :ok <- :file.write_file(database_path, bytes, [:raw]),
+           do: {:ok, true}
     end
   end
 
@@ -5563,10 +5568,12 @@ defmodule FermixCore.Memory.Repo do
 
   defp ensure_database_dir(":memory:"), do: :ok
 
+  # `File.mkdir_p/1` asks the VM's one file server twice for every folder
+  # above the database, even when all of them are there, so it runs only for a
+  # folder that is not, as `ComputerHistory.SingletonLock` does.
   defp ensure_database_dir(database_path) do
-    database_path
-    |> Path.dirname()
-    |> File.mkdir_p()
+    dir = Path.dirname(database_path)
+    if File.dir?(dir, [:raw]), do: :ok, else: File.mkdir_p(dir)
   end
 
   defp configure_connection(conn) do
