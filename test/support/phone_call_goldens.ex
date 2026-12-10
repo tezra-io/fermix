@@ -40,7 +40,10 @@ defmodule FermixTestSupport.PhoneCallGoldens do
   @grok_ids %{ended: "pc_4e5f60718293", unconfirmed: "pc_5f6071829304"}
   @grok "telnyx_credential_grok_v1"
   # The ids Grok's bridge mints and Telnyx gives a call, invented.
-  @grok_sessions %{ended: "grok_Q2mX0aLwV3nRk8sT1uYcA", unconfirmed: "grok_bH7pZ4eN9qJ2wC6vL0tRsg"}
+  @grok_sessions %{
+    ended: "grok_Q2mX0aLwV3nRk8sT1uYcA",
+    unconfirmed: "grok_bH7pZ4eN9qJ2wC6vL0tRsg"
+  }
   @grok_carrier_calls %{
     ended: "5d0b8f3e-7a21-4c9e-b6f4-2e8a1c7d9f03",
     unconfirmed: "9c4e2a7b-1f86-4d3a-8e5b-6a0f3c2d1e94"

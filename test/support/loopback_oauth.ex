@@ -98,7 +98,8 @@ defmodule FermixTestSupport.LoopbackOAuth do
 
   @doc "The requests its MCP endpoint was sent, in order."
   @spec mcp_requests(map()) :: [map()]
-  def mcp_requests(%{http: http}), do: Enum.filter(LoopbackHttp.requests(http), &String.starts_with?(&1.path, "/mcp"))
+  def mcp_requests(%{http: http}),
+    do: Enum.filter(LoopbackHttp.requests(http), &String.starts_with?(&1.path, "/mcp"))
 
   @doc """
   The browser: GETs the authorize url and follows its redirect to the
@@ -150,9 +151,11 @@ defmodule FermixTestSupport.LoopbackOAuth do
   defp handle(agent, %{method: "GET", path: "/.well-known/oauth-authorization-server"}),
     do: json(200, metadata(Agent.get(agent, & &1)))
 
-  defp handle(agent, %{method: "POST", path: "/register", body: body}), do: register(agent, JSON.decode!(body))
+  defp handle(agent, %{method: "POST", path: "/register", body: body}),
+    do: register(agent, JSON.decode!(body))
 
-  defp handle(agent, %{method: "GET", path: "/authorize?" <> query}), do: authorize(agent, URI.decode_query(query))
+  defp handle(agent, %{method: "GET", path: "/authorize?" <> query}),
+    do: authorize(agent, URI.decode_query(query))
 
   defp handle(agent, %{method: "POST", path: "/token"} = request), do: token(agent, request)
 
@@ -176,8 +179,15 @@ defmodule FermixTestSupport.LoopbackOAuth do
       "client_id_metadata_document_supported" => s.cimd,
       "authorization_response_iss_parameter_supported" => s.iss_supported
     }
-    |> then(&if(s.registration, do: Map.put(&1, "registration_endpoint", s.base <> "/register"), else: &1))
-    |> then(&if(s.userinfo, do: Map.put(&1, "userinfo_endpoint", s.base <> "/userinfo"), else: &1))
+    |> then(
+      &if(s.registration,
+        do: Map.put(&1, "registration_endpoint", s.base <> "/register"),
+        else: &1
+      )
+    )
+    |> then(
+      &if(s.userinfo, do: Map.put(&1, "userinfo_endpoint", s.base <> "/userinfo"), else: &1)
+    )
   end
 
   # --- the MCP endpoint ---------------------------------------------------------
@@ -210,7 +220,9 @@ defmodule FermixTestSupport.LoopbackOAuth do
     do: result(id, %{"protocolVersion" => "2025-11-25", "capabilities" => %{"tools" => %{}}})
 
   defp rpc(%{"method" => "notifications/initialized"}, _grant, _s), do: {202, [], ""}
-  defp rpc(%{"method" => "tools/list", "id" => id}, _grant, _s), do: result(id, %{"tools" => @tools})
+
+  defp rpc(%{"method" => "tools/list", "id" => id}, _grant, _s),
+    do: result(id, %{"tools" => @tools})
 
   defp rpc(%{"method" => "tools/call", "id" => id}, grant, s) do
     if is_binary(s.required_scope) and not granted?(grant, s.required_scope) do
@@ -231,7 +243,13 @@ defmodule FermixTestSupport.LoopbackOAuth do
   defp register(agent, metadata) do
     Agent.get_and_update(agent, fn s ->
       id = "dcr-client-#{s.registrations + 1}"
-      s = %{s | registered: Map.put(s.registered, id, metadata), registrations: s.registrations + 1}
+
+      s = %{
+        s
+        | registered: Map.put(s.registered, id, metadata),
+          registrations: s.registrations + 1
+      }
+
       {json(201, Map.put(metadata, "client_id", id)), s}
     end)
   end
@@ -261,7 +279,9 @@ defmodule FermixTestSupport.LoopbackOAuth do
   end
 
   defp s256_challenge?(params),
-    do: params["code_challenge_method"] == "S256" and byte_size(params["code_challenge"] || "") == 43
+    do:
+      params["code_challenge_method"] == "S256" and
+        byte_size(params["code_challenge"] || "") == 43
 
   # A registered client's redirect is one it registered, matched exactly, as
   # an authorization server that holds registrations to their redirect URIs
@@ -294,12 +314,19 @@ defmodule FermixTestSupport.LoopbackOAuth do
       scopes: String.split(params["scope"] || "", " ", trim: true)
     }
 
-    location = params["redirect_uri"] <> "?" <> URI.encode_query(callback(s, code, params["state"]))
-    {{302, [{"location", location}], ""}, %{s | codes: Map.put(s.codes, code, grant), next: s.next + 1}}
+    location =
+      params["redirect_uri"] <> "?" <> URI.encode_query(callback(s, code, params["state"]))
+
+    {{302, [{"location", location}], ""},
+     %{s | codes: Map.put(s.codes, code, grant), next: s.next + 1}}
   end
 
-  defp callback(%{iss: :correct, base: base}, code, state), do: %{"code" => code, "state" => state, "iss" => base}
-  defp callback(%{iss: :wrong}, code, state), do: %{"code" => code, "state" => state, "iss" => "https://elsewhere.example"}
+  defp callback(%{iss: :correct, base: base}, code, state),
+    do: %{"code" => code, "state" => state, "iss" => base}
+
+  defp callback(%{iss: :wrong}, code, state),
+    do: %{"code" => code, "state" => state, "iss" => "https://elsewhere.example"}
+
   defp callback(%{iss: :absent}, code, state), do: %{"code" => code, "state" => state}
 
   # --- the token endpoint -------------------------------------------------------
@@ -351,7 +378,8 @@ defmodule FermixTestSupport.LoopbackOAuth do
     end
   end
 
-  defp grant_type(_other, _form, _client, s), do: {json(400, %{"error" => "unsupported_grant_type"}), s}
+  defp grant_type(_other, _form, _client, s),
+    do: {json(400, %{"error" => "unsupported_grant_type"}), s}
 
   defp client_matches?(s, {kind, id, secret}, expected) do
     id == expected and
@@ -394,7 +422,8 @@ defmodule FermixTestSupport.LoopbackOAuth do
 
   # --- plumbing -----------------------------------------------------------------
 
-  defp json(status, body), do: {status, [{"content-type", "application/json"}], JSON.encode!(body)}
+  defp json(status, body),
+    do: {status, [{"content-type", "application/json"}], JSON.encode!(body)}
 
   defp bearer(headers) do
     case header(headers, "authorization") do
@@ -411,9 +440,15 @@ defmodule FermixTestSupport.LoopbackOAuth do
   # server never closes, so the body is read by its length.
   defp get(url) do
     uri = URI.parse(url)
-    {:ok, conn} = :gen_tcp.connect(String.to_charlist(uri.host), uri.port, [:binary, active: false])
+
+    {:ok, conn} =
+      :gen_tcp.connect(String.to_charlist(uri.host), uri.port, [:binary, active: false])
+
     target = uri.path <> if(uri.query, do: "?" <> uri.query, else: "")
-    request = "GET #{target} HTTP/1.1\r\nHost: #{uri.host}:#{uri.port}\r\nConnection: close\r\n\r\n"
+
+    request =
+      "GET #{target} HTTP/1.1\r\nHost: #{uri.host}:#{uri.port}\r\nConnection: close\r\n\r\n"
+
     :ok = :gen_tcp.send(conn, request)
     response = read_response(conn, "")
     :gen_tcp.close(conn)
@@ -454,7 +489,8 @@ defmodule FermixTestSupport.LoopbackOAuth do
     [_version, status | _reason] = String.split(status_line, " ")
 
     headers =
-      for line <- lines, [name, value] <- [String.split(line, ":", parts: 2)],
+      for line <- lines,
+          [name, value] <- [String.split(line, ":", parts: 2)],
           do: {String.downcase(name), String.trim(value)}
 
     {String.to_integer(status), headers}
