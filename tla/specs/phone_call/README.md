@@ -538,7 +538,7 @@ Witnesses, each defined as "this never happens" and expected `reachable`:
 
 ### The hang-ups
 
-**Decision, 3 December 2026: a hang-up that may not have ended the call is
+**Decision, 30 November 2026: a hang-up that may not have ended the call is
 sent again, a fixed few times, each counted first.** Before it, the code sent
 one hang-up request that may reach OpenAI per session
 (`Limits.max_immediate_termination_requests/0`): the worker's own, or the
@@ -832,7 +832,7 @@ retries still on their timers are dropped unrun as they fire
 closed while it tracked it writes nothing (`closed/2`, `ended/3`,
 `1038-1045`, `764-770`). Scene 25 now holds `OneCloser` and the hang-up
 rule (`OneHangupReachesCarrier` then, `HangupsWithinCap` since the decision
-of 3 December 2026, see The hang-ups); checks 30 and 31 (`OwnLandingCloses`
+of 30 November 2026, see The hang-ups); checks 30 and 31 (`OwnLandingCloses`
 off) reproduce the finding. Check 30 still does it in six states. Check 31
 did it as a second cleanup hang-up leaving, in fourteen states; under the
 decision a second cleanup is counted against the same cap, so it now shows
@@ -863,7 +863,7 @@ as two cleanups of the call awaited at once, in twelve.
     of three, and hands the row to the cleanup through its profile's transport
     (`manager.ex:1175-1195`, `phone_calls_sql.ex:568-571`): the decision that
     a cleanup is wanted (`cleanup_attempts == 0`; since the decision of
-    3 December 2026, fewer than `Limits.max_hangup_requests/0`,
+    30 November 2026, fewer than `Limits.max_hangup_requests/0`,
     `unconfirmed_end/3`, `manager.ex:1166-1169`) was made from a row read
     before the other write's cleanup counted.
 - **Path in check 30 (the closer twice):**
@@ -903,7 +903,7 @@ as two cleanups of the call awaited at once, in twelve.
       `request_cleanup/3`'s count passes (2 of 3).
   13. `MCleanupSends`: a second hang-up leaves.
   With the fix, step 11 drops the retry unrun: the call was closed at step 9.
-  Under the decision of 3 December 2026 the check meets the rule one step
+  Under the decision of 30 November 2026 the check meets the rule one step
   sooner: step 12's cleanup starts while step 9's is still awaited.
 - **One finding, two checks:** one root explains both. `landed_late/3` could
   not tell "my write landed" from "the row was already settled", because the
@@ -979,7 +979,7 @@ Manager crash, one owner's stop, one hang-up a session: 742,715 distinct
 states. Check 24: 788,369. Check 25: one call, two starts, three tries of a
 terminal write, three hang-ups a session: 163,539 (69,893 with two). Check 32: 6,891. Check 38:
 11,223. Check 39: 8,498. Checks 45 and 46: 22,918. Before the decision of
-3 December 2026 they were 758,903, 643,561, 28,331, 2,419, 3,987, 3,157 and
+30 November 2026 they were 758,903, 643,561, 28,331, 2,419, 3,987, 3,157 and
 8,589; check 01 with two hang-ups a session, `HangupsFail` off as it is,
 grows to 1,850,779, and on the same busy machine took 92 s where the export's
 took 40 s.
