@@ -1244,8 +1244,13 @@ defmodule FermixCore.Companion.ProtocolContractTest do
           named_blocks(frame) != [],
           do: Map.delete(frame, "type")
 
-    assert [[%{"type" => "choices"}], [%{"type" => "email_drafts"}]] =
+    assert [[%{"type" => "choices"}], [%{"type" => "email_drafts"}], [unsent]] =
              Enum.map(goldens, &named_blocks/1)
+
+    # A draft made with no mail plugin connected and no recipient known yet.
+    assert [%{"draft_id" => _id} = draft] = unsent["drafts"]
+    refute Map.has_key?(draft, "from")
+    refute Map.has_key?(draft, "to")
 
     for golden <- goldens do
       stored = stored_reply(golden)
@@ -1314,6 +1319,56 @@ defmodule FermixCore.Companion.ProtocolContractTest do
                "text_done",
                Map.put(done, "blocks", [drafts, drafts])
              )
+  end
+
+  # A mailbox is needed only to send a mail and a recipient only once it is
+  # known, so a draft's from and to are absent keys, never nulls, on both
+  # wires: each export requires neither, says when each is absent and what a
+  # client that reads a draft's fields whole does, and so do both protocols.
+  test "a draft has its mailbox and its recipients only when it has them", %{schema: schema} do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+    phone_protocol = @mobile_protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+    protocol = @protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+
+    for root <- [schema, mobile] do
+      draft = root["$defs"]["emailDraft"]
+      assert draft["required"] == ~w(draft_id subject body text)
+      assert draft["description"] =~ "from is absent when the draft was made with no mail plugin"
+      assert draft["description"] =~ "to is absent while the draft names no recipient"
+      assert draft["description"] =~ ~s(draws such a draft from its text under the word "Email")
+    end
+
+    assert phone_protocol =~ "`from?`"
+    assert phone_protocol =~ "| `to?` |"
+    assert phone_protocol =~ ~s(from its `text` under the word "Email", and refuses nothing)
+    [_before, section] = String.split(protocol, "## Blocks under a reply", parts: 2)
+    assert section =~ "no `from` when it was made with no mail plugin connected"
+  end
+
+  # A draft's words are what a reader that draws no card reads, and what a
+  # card whose fields a client cannot read is drawn from; Copy on a card
+  # takes the body, or the words where the card is drawn from them. And the
+  # contract says only what the engine knows: a draft with no mailbox is one
+  # the owner copies, never one Fermix cannot send.
+  test "a draft's words are what a card with no fields is drawn from, and Copy takes the body",
+       %{schema: schema} do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+    phone_protocol = @mobile_protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+    protocol = @protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+    copy = "Copy on a card takes the body, or these words where the card is drawn from them"
+
+    for root <- [schema, mobile] do
+      description = root["$defs"]["emailDraft"]["description"]
+      assert description =~ "what a card whose fields a client cannot read is drawn from; " <> copy
+      refute description =~ "what Copy on a card copies"
+      refute description =~ "cannot send"
+    end
+
+    [_before, row] = String.split(phone_protocol, "| `text` | The engine's words", parts: 2)
+    assert row =~ "what a card whose fields a phone cannot read is drawn from; " <> copy
+    refute phone_protocol =~ "what Copy on a card copies"
+
+    for text <- [phone_protocol, protocol], do: refute(text =~ "Fermix cannot send")
   end
 
   # A draft's mailbox name and its words are bounded in the export as the
@@ -1489,6 +1544,16 @@ defmodule FermixCore.Companion.ProtocolContractTest do
         %{
           drafts
           | "drafts" => [
+              Map.delete(draft, "from"),
+              Map.delete(draft, "to"),
+              Map.drop(draft, ~w(from to cc bcc))
+            ]
+        }
+      ],
+      [
+        %{
+          drafts
+          | "drafts" => [
               %{
                 draft
                 | "to" => [
@@ -1594,7 +1659,8 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     drafts =
       [[], List.duplicate(draft, 4), [Map.put(draft, "cc", [])], [Map.put(draft, "bcc", [])]] ++
-        Enum.map(~w(draft_id from to subject body text), &[Map.delete(draft, &1)]) ++
+        Enum.map(~w(draft_id subject body text), &[Map.delete(draft, &1)]) ++
+        [[%{draft | "from" => nil}], [%{draft | "to" => nil}]] ++
         Enum.map(
           ["dr_0a1b2c3d4", "DR_0a1b2c3d4e", "dr_0A1B2C3D4E", "dr_0a1b2c3d4e5"],
           &[%{draft | "draft_id" => &1}]

@@ -126,7 +126,7 @@ defmodule FermixCore.Capabilities.BuiltinSeeder do
     # app session draws chips, and `execute/2` repeats that gate.
     FermixCore.Tools.OfferReplies,
     # Seeded unconditionally; `advertise?/1` offers it only to a turn whose
-    # app session draws email drafts while a mail plugin is ready, and
+    # app session draws email drafts, a mail plugin ready or none, and
     # `execute/2` repeats that gate.
     FermixCore.Tools.EmailDraft,
     # Seeded unconditionally; `advertise?/1` offers it only while a delivery

@@ -949,6 +949,14 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.check_draft(draft) == :ok
       assert ReplyBlocks.check_draft(bare_draft(1)) == :ok
 
+      # A draft made with no mailbox connected has no from, and one whose
+      # recipient is not known yet no to: an absent key, never a null.
+      for absent <- [["from"], ["to"], ["from", "to"]] do
+        assert ReplyBlocks.check_draft(Map.drop(draft, absent)) == :ok, inspect(absent)
+      end
+
+      assert ReplyBlocks.check_message(%{"subject" => "Lunch", "body" => "Hi"}) == :ok
+
       refused =
         [
           {"one", :not_a_draft},
@@ -956,7 +964,9 @@ defmodule FermixCore.ReplyBlocksTest do
           {Map.delete(draft, "draft_id"), {:draft_id, :invalid}},
           {%{draft | "from" => %{"plugin" => "Gmail", "name" => "Gmail"}}, {:from, :invalid}},
           {%{draft | "from" => %{"plugin" => "gmail", "name" => ""}}, {:from, :invalid}},
+          {%{draft | "from" => nil}, {:from, :invalid}},
           {%{draft | "to" => []}, {:to, :count}},
+          {%{draft | "to" => nil}, {:to, :count}},
           {Map.put(draft, "cc", []), {:cc, :count}},
           {Map.put(draft, "bcc", nil), {:bcc, :count}},
           {%{draft | "to" => ["anna@example.com", "Anna <anna@example.com>"]},
@@ -1010,23 +1020,29 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.address?("anna@example.com")
     end
 
-    # Each put answers how many drafts the turn now holds, this one among them,
-    # so the tool can tell its second draft from its first; a seal ends the count.
+    # Each put answers the drafts the turn now holds, in the order put, this
+    # one last, so the tool reads what the turn holds as a whole; a seal ends
+    # the list.
     test "the holder keeps a turn's drafts in order, at most three, apart from every other kind" do
       {server, _clock} = holder()
 
-      assert ReplyBlocks.put_draft(server, @chat, bare_draft(1)) == {:ok, 1}
+      assert ReplyBlocks.put_draft(server, @chat, bare_draft(1)) == {:ok, [bare_draft(1)]}
       :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
-      assert ReplyBlocks.put_draft(server, @chat, bare_draft(2)) == {:ok, 2}
-      assert ReplyBlocks.put_draft(server, @chat, bare_draft(3)) == {:ok, 3}
+
+      assert ReplyBlocks.put_draft(server, @chat, bare_draft(2)) ==
+               {:ok, [bare_draft(1), bare_draft(2)]}
+
+      assert ReplyBlocks.put_draft(server, @chat, bare_draft(3)) ==
+               {:ok, Enum.map(1..3, &bare_draft/1)}
+
       assert ReplyBlocks.put_draft(server, @chat, bare_draft(4)) == {:error, :full}
-      assert ReplyBlocks.put_draft(server, @other, bare_draft(5)) == {:ok, 1}
+      assert ReplyBlocks.put_draft(server, @other, bare_draft(5)) == {:ok, [bare_draft(5)]}
 
       drafts = Enum.map(1..3, &bare_draft/1)
       assert ReplyBlocks.seal_drafts(server, @chat) == drafts
       assert ReplyBlocks.take(server, @chat) == [record(1), {:email_drafts, drafts}]
       assert ReplyBlocks.seal_drafts(server, @other) == [bare_draft(5)]
-      assert ReplyBlocks.put_draft(server, @other, bare_draft(6)) == {:ok, 1}
+      assert ReplyBlocks.put_draft(server, @other, bare_draft(6)) == {:ok, [bare_draft(6)]}
     end
 
     # A reply written while the turn runs, a command's answer, takes what it
@@ -1035,16 +1051,16 @@ defmodule FermixCore.ReplyBlocksTest do
     # drops with the rest, so no later seal shows it.
     test "a take leaves the loose drafts to the seal, and a drop forgets them with the rest" do
       {server, _clock} = holder()
-      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      {:ok, [_]} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
       :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
 
       assert ReplyBlocks.take(server, @chat) == [record(1)]
       assert ReplyBlocks.take(server, @chat) == []
       assert ReplyBlocks.seal_drafts(server, @chat) == [bare_draft(1)]
 
-      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+      {:ok, [_]} = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
       :ok = ReplyBlocks.put_places(server, @chat, [record(2)])
-      {:ok, 1} = ReplyBlocks.put_draft(server, @other, bare_draft(3))
+      {:ok, [_]} = ReplyBlocks.put_draft(server, @other, bare_draft(3))
 
       assert ReplyBlocks.drop(server, @chat) == :ok
       assert ReplyBlocks.seal_drafts(server, @chat) == []
@@ -1069,9 +1085,17 @@ defmodule FermixCore.ReplyBlocksTest do
       assert ReplyBlocks.take(server, @chat) == []
     end
 
+    test "the holder keeps a draft made with no mailbox and no recipient" do
+      {server, _clock} = holder()
+      unsent = Map.drop(bare_draft(1), ["from", "to"])
+
+      assert ReplyBlocks.put_draft(server, @chat, unsent) == {:ok, [unsent]}
+      assert ReplyBlocks.seal_drafts(server, @chat) == [unsent]
+    end
+
     test "a draft expires with the window like every record" do
       {server, clock} = holder()
-      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      {:ok, [_]} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
       advance_to(clock, ReplyBlocks.ttl_ms())
 
       assert ReplyBlocks.seal_drafts(server, @chat) == []
@@ -1082,14 +1106,14 @@ defmodule FermixCore.ReplyBlocksTest do
     # hands back, so a draft put after it joins neither.
     test "a seal takes the turn's drafts once: the words and the block are the same drafts" do
       {server, _clock} = holder()
-      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
-      {:ok, 2} = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+      {:ok, [_]} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      {:ok, [_, _]} = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
 
       sealed = ReplyBlocks.seal_drafts(server, @chat)
       assert sealed == [bare_draft(1), bare_draft(2)]
       text = ReplyBlocks.stored_text("Shall I send them?", sealed)
 
-      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(3))
+      {:ok, [_]} = ReplyBlocks.put_draft(server, @chat, bare_draft(3))
       records = ReplyBlocks.take(server, @chat)
 
       assert [%{"type" => "email_drafts", "drafts" => drafts}] = ReplyBlocks.build(text, records)
@@ -1118,16 +1142,16 @@ defmodule FermixCore.ReplyBlocksTest do
     # with none, so it never rides a later reply or makes its build mismatch.
     test "a seal replaces the set an earlier turn sealed, with drafts or with none" do
       {server, _clock} = holder()
-      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
+      {:ok, [_]} = ReplyBlocks.put_draft(server, @chat, bare_draft(1))
       [stale] = ReplyBlocks.seal_drafts(server, @chat)
       :ok = ReplyBlocks.put_places(server, @chat, [record(1)])
 
       assert ReplyBlocks.seal_drafts(server, @chat) == []
       assert ReplyBlocks.take(server, @chat) == [record(1)]
 
-      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, stale)
+      {:ok, [_]} = ReplyBlocks.put_draft(server, @chat, stale)
       [^stale] = ReplyBlocks.seal_drafts(server, @chat)
-      {:ok, 1} = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
+      {:ok, [_]} = ReplyBlocks.put_draft(server, @chat, bare_draft(2))
       assert ReplyBlocks.seal_drafts(server, @chat) == [bare_draft(2)]
 
       log =
@@ -1215,9 +1239,17 @@ defmodule FermixCore.ReplyBlocksTest do
     end
 
     test "a built block is what both exported schemas describe, with no null in it" do
-      drafts = [bare_draft(1), Map.merge(bare_draft(2), %{"cc" => ["bob@example.com"]})]
-      text = ReplyBlocks.stored_text("Two drafts.", drafts)
+      unsent = %{
+        "draft_id" => "dr_0a1b2c3d43",
+        "subject" => "Broken heater",
+        "body" => "Hello,\nThe heater stopped.",
+        "text" => "Email draft, not sent\n\n- Subject: Broken heater\n\nHello,\nThe heater stopped."
+      }
+
+      drafts = [bare_draft(1), Map.merge(bare_draft(2), %{"cc" => ["bob@example.com"]}), unsent]
+      text = ReplyBlocks.stored_text("Three drafts.", drafts)
       [block] = ReplyBlocks.build(text, [{:email_drafts, drafts}])
+      assert block == drafts_block(drafts)
 
       for path <- [@schema_path, @mobile_schema_path] do
         schema = path |> File.read!() |> Jason.decode!()

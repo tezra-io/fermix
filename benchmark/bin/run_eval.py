@@ -54,8 +54,8 @@ from evallib import phone_sim
 from evallib.opik import OpikClient, OpikError, parse_ts, text_of, valid_run_id
 from evallib.phone_sim import PHONE_SCRIPTS_DIR
 from evallib.session_ids import eval_marker, sess
-from evallib.suites import (ALWAYS_STICKY_GATES, GMAIL_READY, RISK_LEVELS, STICKY_GATE_KEYS,
-                            SuiteError, load_all, platform_of)
+from evallib.suites import (ALWAYS_STICKY_GATES, GMAIL_READY, NO_MAIL_PLUGIN, RISK_LEVELS,
+                            STICKY_GATE_KEYS, SuiteError, load_all, platform_of)
 
 _PROVIDER_LIMIT_RE = re.compile(
     r"usage limit\b.*?\btry again in ~|rate-limited this request|quota or credits are exhausted",
@@ -289,7 +289,7 @@ def hold_out_unseeded(cfg, chosen, reset_home: bool = False) -> tuple[list, list
     home = cfg.daemon.fermix_home
     needs = {need for suite, scns in chosen for scenario in scns for case in scenario.cases
              for need in case_requirements(suite, case)}
-    registered = registered_tools(cfg) if GMAIL_READY in needs else None
+    registered = registered_tools(cfg) if needs & {GMAIL_READY, NO_MAIL_PLUGIN} else None
     problems = {need: requirement_problem(need, home, reset_home, registered) for need in needs}
     unmet = {need: why for need, why in problems.items() if why is not None}
     engine = home_phone_engine(home) if "phone_calls" in needs and "phone_calls" not in unmet \
@@ -375,11 +375,34 @@ def gmail_ready_problem(registered: set[str] | str | None) -> str | None:
     return None
 
 
+# The mail plugins `email_draft` can name a mailbox from (EmailDraft's @mail_plugins).
+MAIL_PLUGINS = ("gmail", "agentmail")
+
+
+def no_mail_plugin_problem(registered: set[str] | str | None) -> str | None:
+    """Why the eval home has a mail plugin ready, or None: read as `gmail_ready_problem`
+    reads Gmail, from the registered tools, so a home where a mail plugin's tools are
+    registered, or whose tools could not be read, is held out."""
+    disconnect = ("use an eval home with no mail plugin connected (a fresh one has none), "
+                  "or disconnect " + " and ".join(MAIL_PLUGINS) + " there")
+    if registered is None:
+        return "whether a mail plugin is ready is read from the eval daemon's registered tools, " \
+               "not given here"
+    if isinstance(registered, str):
+        return f"the eval daemon's registered tools could not be read ({registered}): {disconnect}"
+    ready = sorted({plugin for plugin in MAIL_PLUGINS for name in registered
+                    if name.startswith(plugin + "_")})
+    if ready:
+        return (f"the eval daemon registers {' and '.join(ready)}'s tools, so a mail plugin is "
+                f"ready there: {disconnect}")
+    return None
+
+
 def requirement_problem(need: str, home: str, reset_home: bool = False,
                         registered: set[str] | str | None = None) -> str | None:
     """Why `home` cannot run a case that requires `need`, or None. A phone case
     also needs `reset_home`, this run starting each attempt from the seeded home;
-    `gmail_ready` reads `registered`, the running daemon's tools."""
+    `gmail_ready` and `no_mail_plugin` read `registered`, the running daemon's tools."""
     if need == "cues":
         return cue_drive.home_problem(home)
     if need == "computers":
@@ -415,6 +438,8 @@ def requirement_problem(need: str, home: str, reset_home: bool = False,
         return phone_drive.home_problem(home)
     if need == GMAIL_READY:
         return gmail_ready_problem(registered)
+    if need == NO_MAIL_PLUGIN:
+        return no_mail_plugin_problem(registered)
     raise ValueError(f"unknown requirement {need!r}")
 
 

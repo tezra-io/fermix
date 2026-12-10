@@ -124,16 +124,23 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   words as before, with no answers to tap; an app that names more than this
   Fermix reads in its hello, or names one it does not know, keeps its chat.
 - **An email Fermix drafts shows as a card, in a Fermix app that draws it.**
-  When you have Fermix write an email and Gmail or AgentMail is connected, a
-  Fermix app (on a phone, or the Mac or Linux app's chat) that says it draws
-  email drafts shows each draft as a card
-  under the reply: the mailbox it would leave from, which Fermix fills in
-  itself (Gmail with the address you signed in with, AgentMail with the inbox
-  the draft names when that is an address, which AgentMail will not send
-  from unless it is yours), every recipient in full, the subject and the
-  body. Fermix's reply is then a short sentence, usually asking whether to
-  send it, and up to three drafts can ride one reply: for versions of one
-  mail it asks which one to send, for separate mails whether to send them.
+  When you have Fermix write an email, a Fermix app (on a phone, or the Mac
+  or Linux app's chat) that says it draws email drafts shows each draft as a
+  card under the reply, whether or not a mail plugin is connected: the
+  subject and the body, every recipient in full once Fermix knows who the
+  mail goes to, and, with Gmail or AgentMail connected, the mailbox it would
+  leave from, which Fermix fills in itself (Gmail with the address you
+  signed in with, AgentMail with the inbox the draft names when that is an
+  address, which AgentMail will not send from unless it is yours). A mailbox
+  and a recipient are needed only to send. With no mail plugin connected,
+  Fermix keeps the draft on the card for you to copy and does not bring up
+  sending, whether the draft has a recipient or not, unless something else
+  you added can send mail. With Gmail or AgentMail connected, a draft with
+  no recipient yet gets a short question about who the mail goes to, and
+  otherwise Fermix's reply is a short sentence, usually asking whether to
+  send it. Up to three drafts can ride one reply: for versions of one mail
+  Fermix asks which one to send, for separate mails whether to send them,
+  and if any of them has no recipient yet it asks for that first.
   In an app that also draws quick answers, Fermix is asked to offer
   that question's answers too, such as Send it and Not now, or Send both,
   and to ask in words when no three answers cover it; a tap is your OK just

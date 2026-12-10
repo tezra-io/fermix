@@ -222,14 +222,57 @@ def test_a_case_that_needs_a_ready_gmail_is_held_out_unless_the_daemon_registers
     assert "registered tools" in run_eval.requirement_problem("gmail_ready", cfg.daemon.fermix_home)
 
 
-def test_every_email_drafts_case_needs_gmail_and_an_undrawn_reply_its_draft_written_out():
-    # With no mailbox ready `email_draft` is absent for want of one, which says
-    # nothing of the app's hello, so every case needs a ready Gmail; and an
-    # undrawn reply is read by a draft's shape, which a reply that restates the
-    # request does not have.
+def test_a_case_that_needs_no_mail_plugin_is_held_out_where_the_daemon_registers_one(
+        tmp_path, monkeypatch):
+    cases = [dict(BASE_CASE, requires=["no_mail_plugin"]), dict(FILLER_CASE)]
+    (tmp_path / "suite").mkdir()
+    loaded = suites.load_all(_write_suite(tmp_path / "suite", cases=cases))
+    chosen = [(suite, suite.scenarios) for suite in loaded]
+    cfg = _home_cfg(str(tmp_path / "x-eval"))
+    answers = {
+        "none": lambda cfg: {"web_fetch", "email_draft"},
+        "gmail": lambda cfg: {"gmail_search_messages", "email_draft"},
+        "agentmail": lambda cfg: {"agentmail_list_inboxes", "email_draft"},
+        "down": lambda cfg: (_ for _ in ()).throw(
+            run_eval.driver.AdvertisedToolsUnavailable("daemon not running")),
+    }
+    held = {}
+    for name, answer in answers.items():
+        monkeypatch.setattr(run_eval.driver, "advertised_tools", answer)
+        kept, held[name] = run_eval.hold_out_unseeded(cfg, chosen)
+        if name != "none":
+            assert [c.id for _s, scns in kept for scn in scns for c in scn.cases] == ["case_b"]
+
+    assert held["none"] == []
+    for plugin in ("gmail", "agentmail"):
+        [(_suite, case_id, why)] = held[plugin]
+        assert case_id == "case_a" and f"registers {plugin}'s tools" in why, why
+        assert "no mail plugin connected" in why
+    assert "could not be read" in held["down"][0][2] and "daemon not running" in held["down"][0][2]
+    assert "registered tools" in run_eval.requirement_problem(
+        "no_mail_plugin", cfg.daemon.fermix_home)
+
+
+def test_the_mail_plugins_the_runner_reads_are_the_ones_email_draft_names():
+    # `no_mail_plugin` holds a case out by the tools of the mail plugins
+    # `email_draft` can name a mailbox from; the tool's static schema, in the
+    # committed audit snapshot, names them, so the two lists cannot drift.
+    with open(os.path.join(os.path.dirname(HERE), "audit", "schemas.json"), encoding="utf-8") as f:
+        tool = json.load(f)["tools"]["email_draft"]
+    assert tool["parameters"]["properties"]["mailbox"]["enum"] == list(run_eval.MAIL_PLUGINS)
+
+
+def test_every_email_drafts_case_names_its_mailbox_and_an_undrawn_reply_its_draft_written_out():
+    # Every case needs a ready Gmail but the two that hold a draft made with
+    # no mail plugin, which need none; and an undrawn reply is read by a
+    # draft's shape, which a reply that restates the request does not have.
     drafts = next(s for s in suites.load_all(SUITES_DIR) if s.name == "email_drafts")
     cases = {case.id: case for scn in drafts.scenarios for case in scn.cases}
-    assert len(cases) == 8 and all(case.requires == ("gmail_ready",) for case in cases.values())
+    unsent = {"no_mail_plugin_draft", "app_chat_no_mail_plugin_draft_without_recipient"}
+    assert len(cases) == 11 and set(cases) >= unsent | {"mixed_drafts_ask_for_the_missing_address"}
+    assert all(cases[case_id].requires == ("no_mail_plugin",) for case_id in unsent)
+    assert all(case.requires == ("gmail_ready",)
+               for case_id, case in cases.items() if case_id not in unsent)
 
     restated = ("Sure, I'll draft an email to anna@example.com telling her the quarterly "
                 "report is ready and asking whether Thursday at 3 works to go over it.")

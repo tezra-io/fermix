@@ -459,10 +459,12 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
           draft <- block["drafts"],
           do: draft
 
-    assert Enum.any?(drafts, &(not Map.has_key?(&1["from"], "address")))
+    assert Enum.any?(drafts, &match?(%{"from" => from} when not is_map_key(from, "address"), &1))
     assert Enum.any?(drafts, &Map.has_key?(&1, "cc"))
     assert Enum.any?(drafts, &Map.has_key?(&1, "bcc"))
-    assert Enum.any?(drafts, &(&1["from"]["plugin"] == "agentmail"))
+    assert Enum.any?(drafts, &match?(%{"from" => %{"plugin" => "agentmail"}}, &1))
+    # A draft made with no mail plugin connected, its recipient not known yet.
+    assert Enum.any?(drafts, &(not is_map_key(&1, "from") and not is_map_key(&1, "to")))
     assert Enum.any?(goldens, fn {header, _block} -> "" in row_texts(header) end)
 
     for header <- goldens |> Enum.map(&elem(&1, 0)) |> Enum.uniq() do
@@ -499,7 +501,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
       |> String.split("\n", trim: true)
       |> Enum.filter(&(&1 =~ ~s("type":"email_drafts") or &1 =~ ~s("type":"choices")))
 
-    assert length(lines) == 4
+    assert length(lines) == 5
 
     for line <- lines,
         object <- ordered_objects(Jason.decode!(line, objects: :ordered_objects)) do

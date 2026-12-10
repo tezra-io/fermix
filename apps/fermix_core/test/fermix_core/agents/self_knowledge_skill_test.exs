@@ -487,8 +487,8 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
 
   # Email drafts: the body names the tool, apart from the channel tools that
   # run one a step, and the phone's and the computer chat's references say
-  # where it is offered, that it sends nothing, and what every other reader
-  # reads.
+  # where it is offered, a mail plugin or none, that it sends nothing, and
+  # what every other reader reads.
   test "documents email drafts, where they are offered and that they send nothing" do
     body = File.read!(self_knowledge_path())
     reference = "mobile" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
@@ -497,6 +497,15 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     assert body =~ "`email_draft`"
     refute body =~ ~r/Only ONE channel tool \([^)]*email_draft/
     refute body =~ "offered only on a turn from a phone app"
+
+    # A mailbox is needed only to send: drafting is offered with none, and
+    # the skill says only what the engine knows, that no mail plugin is
+    # ready, never that Fermix cannot send.
+    for text <- [squash(body), reference, companion] do
+      refute text =~ "while Gmail or AgentMail is connected"
+      assert text =~ "with no mail plugin ready"
+      refute text =~ "cannot send"
+    end
 
     for text <- [reference, companion] do
       assert text =~ "`email_draft`"

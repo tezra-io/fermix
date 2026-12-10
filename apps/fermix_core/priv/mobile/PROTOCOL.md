@@ -858,16 +858,31 @@ turn made, one to three, in the order it made them,
 | Field | What |
 |---|---|
 | `draft_id` | The engine's id for the draft: `dr_` and 10 of `0-9a-z`. |
-| `from` | The mailbox the mail would leave from, written by the engine. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line, 1 to 64 bytes on one line: no control character and no line or paragraph separator; both are never the model's. `address?` is the mailbox's address, absent when there is none: Gmail's signed-in address, or for AgentMail the inbox the draft names, when that inbox is a bare address. The engine does not check that an AgentMail inbox is the owner's when it drafts; AgentMail refuses to send from an inbox that is not. |
-| `to` | 1 to 20 addresses. |
+| `from?` | The mailbox the mail would leave from, written by the engine; the key is absent when the draft was made with no mail plugin connected, which names no mailbox to send it from. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line, 1 to 64 bytes on one line: no control character and no line or paragraph separator; both are never the model's. `address?` is the mailbox's address, absent when there is none: Gmail's signed-in address, or for AgentMail the inbox the draft names, when that inbox is a bare address. The engine does not check that an AgentMail inbox is the owner's when it drafts; AgentMail refuses to send from an inbox that is not. |
+| `to?` | 1 to 20 addresses; the key is absent while the draft names no recipient yet. |
 | `cc?`, `bcc?` | 1 to 20 addresses each; the key is absent when there are none. |
 | `subject` | 1 to 250 bytes on one line: no control character and no line or paragraph separator. |
 | `body` | Plain text, 1 byte to 16 KiB: line breaks (`\n`) and tabs allowed, no other control character. |
-| `text` | The engine's words for the draft: exactly what every reader that does not draw the card reads at the end of the row's text, and what Copy on a card copies. Plain text, 1 byte to 32 KiB (32,768 bytes): line breaks and tabs allowed, no other control character. Its form is not part of this contract, and a phone never parses it. |
+| `text` | The engine's words for the draft: exactly what every reader that does not draw the card reads at the end of the row's text, and what a card whose fields a phone cannot read is drawn from; Copy on a card takes the body, or these words where the card is drawn from them. Plain text, 1 byte to 32 KiB (32,768 bytes): line breaks and tabs allowed, no other control character. Its form is not part of this contract, and a phone never parses it. |
 
 An address is bare, `local@domain`: one `@`, no display name, none of
 `< > , ; "`, no character the owner cannot see (above; a space among them),
 at most 254 bytes.
+
+**A draft has what it has.** A mailbox is needed only to send a mail and a
+recipient only once it is known, so a draft made with no mail plugin
+connected has no `from`, and one that names no recipient yet has no `to`;
+each is an absent key, never `null` or an empty list, and a phone draws what
+a draft has. Such a draft rides only the `email_drafts` block, which is sent
+only to a session whose hello named `email_drafts`, so no phone older than
+the block is ever sent one, with or without `from` and `to`. A phone that
+reads a draft's fields whole, as the phone app built before either could be
+absent does, draws such a draft from its `text` under the word "Email", and
+refuses nothing: the row, its sentence and its other blocks stand.
+
+```json
+{"draft_id":"dr_3y4z5a6b7c","subject":"Broken heater","body":"Hello,\n…","text":"Email draft, not sent\n\n- Subject: Broken heater\n\n…"}
+```
 
 **A row's text differs by reader.** A row with an `email_drafts` block is
 stored with the reply's sentence, then each draft's `text` in block order,

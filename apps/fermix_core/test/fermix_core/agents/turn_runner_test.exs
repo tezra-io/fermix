@@ -4868,11 +4868,11 @@ defmodule FermixCore.Agents.TurnRunnerTest do
   end
 
   # An app session that draws email drafts stamps `draws_email_drafts` on its
-  # turn's message (`Channels.Mobile`, `Channels.Companion`): with a mail
-  # plugin ready, that turn is offered `email_draft`, and its end writes the
-  # drafts' words after the reply's sentence, from the drafts it seals for the
-  # reply's block. Gmail is ready by the plugin ladder itself, in a home of the
-  # test's own.
+  # turn's message (`Channels.Mobile`, `Channels.Companion`): that turn is
+  # offered `email_draft`, with a mail plugin ready or none, and its end
+  # writes the drafts' words after the reply's sentence, from the drafts it
+  # seals for the reply's block. Gmail is ready by the plugin ladder itself,
+  # in a home of the test's own.
   describe "email drafts" do
     setup do
       home = FermixTestSupport.SafeRm.make_tmp_dir!("tr-drafts-home")
@@ -4968,7 +4968,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     defp mail(subject, to),
       do: %{"mailbox" => "gmail", "to" => [to], "subject" => subject, "body" => "Hi,\nLunch?"}
 
-    test "an app turn that draws drafts is offered the tool; no other turn is" do
+    test "an app turn that draws drafts is offered the tool, with no mail plugin too; no other is" do
       for channel <- ["mobile", "companion"] do
         msg = %{drafts_msg(%{draws_email_drafts: true}) | channel: channel}
         assert "email_draft" in offered_tools(msg), channel
@@ -4993,23 +4993,65 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         refute "email_draft" in offered_tools(msg), inspect(msg)
       end
 
+      # A mailbox is needed only to send: with none ready the tool is still
+      # offered, its schema naming no mailbox.
       Application.put_env(:fermix_core, :plugins, enabled: [])
-      refute "email_draft" in offered_tools(drafts_msg(%{draws_email_drafts: true}))
+
+      assert [%{parameters: %{properties: properties, required: required}}] =
+               %{draws_email_drafts: true}
+               |> drafts_msg()
+               |> offered()
+               |> Enum.filter(&(&1.name == "email_draft"))
+
+      refute Map.has_key?(properties, :mailbox)
+      assert Enum.sort(required) == ["body", "subject"]
+    end
+
+    # With no mail plugin ready the draft is kept with no mailbox, and the
+    # reply stores it in words that name none, as every other draft's.
+    test "a turn with no mail plugin ready keeps its draft, its words naming no mailbox" do
+      Application.put_env(:fermix_core, :plugins, enabled: [])
+      msg = drafts_msg(%{draws_email_drafts: true})
+      unsent = Map.delete(mail("Lunch", "anna@example.com"), "mailbox")
+
+      assert {:ok, stored, _tokens} = drafts_turn(msg, [unsent], "Here it is.")
+      assert_receive {:tool_results, [%{output: output}]}
+      assert output =~ "No mail plugin is ready to send it, so the owner copies it from the card"
+
+      assert [{:email_drafts, [draft]}] = msg |> ConversationKey.from() |> ReplyBlocks.take()
+      refute Map.has_key?(draft, "from")
+      assert stored == "Here it is.\n\n" <> draft["text"]
+      assert stored =~ ~r/\AHere it is\.\n\nEmail draft, not sent\n\n- To: anna@example.com\n/
     end
 
     # The model reads the description before it drafts, so a phone turn's
-    # names offer_replies only where the phone draws chips.
+    # names offer_replies only where the phone draws chips, and says whether
+    # a mail plugin is ready to send the mail, from the mailboxes the turn
+    # read as it began.
     test "a phone turn's description names offer_replies only where the phone draws chips" do
+      description = fn metadata ->
+        assert [%{description: description}] =
+                 metadata |> drafts_msg() |> offered() |> Enum.filter(&(&1.name == "email_draft"))
+
+        description
+      end
+
       for {metadata, offers?} <- [
             {%{draws_email_drafts: true, draws_choices: true}, true},
             {%{draws_email_drafts: true}, false}
           ] do
-        assert [%{description: description}] =
-                 metadata |> drafts_msg() |> offered() |> Enum.filter(&(&1.name == "email_draft"))
-
-        assert description =~ "offering its answers with offer_replies" == offers?
-        assert description =~ "unless the owner said not to send"
+        ready = description.(metadata)
+        assert ready =~ "offers its answers with offer_replies" == offers?
+        assert ready =~ "unless the owner said not to send"
+        assert ready =~ "the mailbox it would leave from"
       end
+
+      Application.put_env(:fermix_core, :plugins, enabled: [])
+      unsent = description.(%{draws_email_drafts: true, draws_choices: true})
+
+      assert unsent =~ "no mail plugin is ready to send it: the owner copies the draft from the card"
+      assert unsent =~ "offer no answer with offer_replies that would send it"
+      refute unsent =~ "the mailbox it would leave from"
     end
 
     # The tool reads the turn's own chips stamp and the holder's count, so a
@@ -5134,7 +5176,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         "text" => "Email draft from Gmail, not sent\n\n- To: anna@example.com\n- Subject: Lunch"
       }
 
-      {:ok, 1} = ReplyBlocks.put_draft(key, stale)
+      {:ok, [_]} = ReplyBlocks.put_draft(key, stale)
 
       assert {:ok, stored, _tokens} =
                drafts_turn(msg, [mail("Dinner", "bob@example.com")], "Send it?")

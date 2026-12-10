@@ -719,9 +719,9 @@ defmodule FermixCore.Agents.TurnRunner do
       # words after its sentence (`with_drafts/3`).
       draws_email_drafts: draws_email_drafts?(msg),
       # The mail plugins ready as such a turn begins, read once
-      # (`EmailDraft.ready_mailboxes/0`): the tool's offer, its schema and its
-      # calls read this one list, so a mailbox going unready mid-turn never
-      # leaves the schema an empty choice. No other turn reads them.
+      # (`EmailDraft.ready_mailboxes/0`): the tool's schema, its description
+      # and its calls read this one list, so a mailbox going unready mid-turn
+      # never leaves the schema an empty choice. No other turn reads them.
       mailboxes: drawn_mailboxes(msg),
       # This-turn inbound channel pictures (M14), so `generate_image` edit can
       # reference `inbound:last`. Transient like `:parts`, never persisted.

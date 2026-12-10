@@ -1,25 +1,35 @@
 defmodule FermixCore.Tools.EmailDraft do
   @moduledoc """
   Show the owner an email draft as a card under the reply, on a Fermix app
-  that draws email drafts: the mailbox it would leave from, who it would go
-  to, its subject and its body. A draft only shows: the tool sends nothing
-  and saves nothing in the mailbox, and sending still takes the owner's OK and
-  the mail plugin's own send tool, as it does with no card.
+  that draws email drafts: its subject and its body, who it would go to once
+  that is known, and the mailbox it would leave from while a mail plugin is
+  ready. Fermix keeps the draft; a mailbox and a recipient are needed only
+  to send it. A draft only shows: the tool sends nothing and saves nothing
+  in a mailbox, and sending still takes the owner's OK and the mail plugin's
+  own send tool, as it does with no card.
 
-  Offered only where the card is drawn and a mail could be sent
-  (`advertise?/1`, re-checked in `execute/2`): a top-level turn on one of
-  Fermix's app channels (`FermixCore.Prompt.ChannelPresentation.app_channel?/1`:
-  a phone app's, or a computer app's companion connection) whose session
-  named `email_drafts` in its hello, which the session stamps on the turn's
-  message (`draws_email_drafts`) and the turn runner carries into the loop
-  context, while at least one mail plugin of the known set (`gmail`,
-  `agentmail`) is ready by the plugin status ladder (`ready_mailboxes/0`),
-  read once as the turn begins into its context's `:mailboxes`. So the tool
-  is absent on every other channel, on an app that named none, in a
-  scheduled or background run, in a delegated worker, and on a call's
+  Offered wherever the card is drawn (`advertise?/1`, re-checked in
+  `execute/2`): a top-level turn on one of Fermix's app channels
+  (`FermixCore.Prompt.ChannelPresentation.app_channel?/1`: a phone app's, or
+  a computer app's companion connection) whose session named `email_drafts`
+  in its hello, which the session stamps on the turn's message
+  (`draws_email_drafts`) and the turn runner carries into the loop context.
+  So the tool is absent on every other channel, on an app that named none,
+  in a scheduled or background run, in a delegated worker, and on a call's
   hand-off, whose reply is said, or shown in the chat as text
   (`FermixCore.Prompt.ChannelPresentation.channel_of/1`). There the model
   writes the draft out, as it does everywhere.
+
+  A draft names its mailbox whenever one is ready, and only then: the mail
+  plugins of the known set (`gmail`, `agentmail`) ready by the plugin status
+  ladder (`ready_mailboxes/0`), read once as the turn begins into its
+  context's `:mailboxes`. While one is ready the turn's schema
+  (`dynamic_parameters/1`) offers them as `mailbox`, which a call must name;
+  with none it has no `mailbox` and no `inbox_id`, a call that names a
+  mailbox is refused, and the draft has no `from`. A recipient is never
+  needed: a draft whose recipient is not known yet has no `to`. The engine
+  knows only that no mail plugin is ready, never that nothing can send: the
+  owner may have another tool that sends mail.
 
   From is written by the engine: the mailbox's plugin id and its manifest's
   display name, never the model's, and its address when there is one,
@@ -45,24 +55,38 @@ defmodule FermixCore.Tools.EmailDraft do
   (`FermixCore.Agents.TurnRunner`), so every reader that draws no card, the
   model's next turn among them, reads each draft in words.
 
-  A kept draft's result tells the model how to reply: one short sentence that
-  does not repeat the draft and asks whether to send it, unless the owner
-  said not to send or asked only to see, check or rephrase it. Once the turn
-  holds two or three drafts (the count `FermixCore.ReplyBlocks.put_draft/3`
-  answers), a later draft's result replaces that guidance: versions of one
-  mail ask which one to send, separate mails whether to send them, which
-  only the model can tell apart. On a turn offered `offer_replies` (its own
-  `advertise?/1`, the `draws_choices` stamp), the result adds that
-  question's answers, offered first: "Send it" and "Not now" for one draft;
-  for more, at most three that each say what would go, such as one per
-  version or "Send both" and "Not now", or none and the question in words
-  where no three cover it. The turn's description (`dynamic_description/1`)
-  names `offer_replies` only on such a turn, under the same exception, since
-  the model may offer answers in the draft's own step, before any result.
-  The engine never offers them itself, since whether the owner wants to send
-  is the model's judgement; on any other turn the reply asks in words. A
-  picked answer is the owner's own message, an OK exactly as typed words
-  are, and sending still goes through the mail plugin's own send tool.
+  A kept draft's result tells the model how to reply, in one short sentence
+  that does not repeat the draft. It opens with the draft's own facts, then
+  guides the reply by the drafts the turn holds as a whole (the list
+  `FermixCore.ReplyBlocks.put_draft/3` answers, read in the call that keeps
+  the draft), never by the one just kept alone, so the turn's last result
+  holds for every draft before it. With no mailbox (no mail plugin ready, so
+  none of the turn's drafts has one) the sentence offers no sending and no
+  answer sends it, unless another tool the model has can send mail: the
+  owner copies the draft from its card, whether it names a recipient or
+  not. With a mailbox, while every draft names a recipient, the sentence
+  asks whether to send it, unless the owner said not to send or asked only
+  to see, check or rephrase it; once the turn holds two or three, a later
+  draft's result replaces that guidance: versions of one mail ask which one
+  to send, separate mails whether to send them, which only the model can
+  tell apart. On a turn offered `offer_replies` (its own `advertise?/1`, the
+  `draws_choices` stamp), the result adds that question's answers, offered
+  first: "Send it" and "Not now" for one draft; for more, at most three that
+  each say what would go, such as one per version or "Send both" and "Not
+  now", or none and the question in words where no three cover it. While
+  any draft names no recipient, the sentence asks who that mail goes to and
+  nothing of sending, under the same exceptions and one more (the owner
+  said they will add the recipient), and offers no answers: the owner
+  answers with an address. The engine never offers answers itself, since
+  whether the owner wants to send is the model's judgement; on any other
+  turn the reply asks in words. A picked answer is the owner's own message,
+  an OK exactly as typed words are, and sending still goes through the mail
+  plugin's own send tool.
+
+  The turn's description (`dynamic_description/1`), which the model reads
+  before any result and which may lead it to offer answers in the draft's
+  own step, is one of four: whether a mailbox is ready for the turn, and
+  whether it is offered `offer_replies`.
 
   Category `:delivery`, not `:channel`: a call delivers nothing while the turn
   runs, so the rule of one channel call per model step, which orders what a
@@ -89,12 +113,15 @@ defmodule FermixCore.Tools.EmailDraft do
 
   # The mail plugins a draft can name, in the order a schema lists them.
   @mail_plugins ["gmail", "agentmail"]
-  @message_fields ["to", "cc", "bcc", "subject", "body"]
+  @recipient_fields ["to", "cc", "bcc"]
+  @message_fields @recipient_fields ++ ["subject", "body"]
   @max_inbox_id_bytes 254
   @inbox_id_refused ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u
 
-  @not_offered "email_draft works only on a turn from a Fermix app that shows email drafts, " <>
-                 "with a mail plugin connected. Write the draft out in your reply instead."
+  @not_offered "email_draft works only on a turn from a Fermix app that shows email drafts. " <>
+                 "Write the draft out in your reply instead."
+  # The words every draft's result tells the model of its reply.
+  @short_reply "Do not repeat the draft in your reply: write one short sentence "
 
   @typedoc """
   A mailbox a draft can leave from: the mail plugin's id, its display name,
@@ -106,55 +133,81 @@ defmodule FermixCore.Tools.EmailDraft do
   @spec name() :: String.t()
   def name, do: "email_draft"
 
-  # The copy registered at boot, which names no `offer_replies`: what a turn
-  # offered no answers reads, and what a reader with no turn (the audit
-  # export) sees. A turn reads `dynamic_description/1`.
+  # The copy registered at boot: a turn with a mailbox ready and no answers
+  # offered, the pair of the static `parameters/0`, which names every mail
+  # plugin; what a reader with no turn (the audit export) sees. A turn reads
+  # `dynamic_description/1`.
   @impl true
   @spec description() :: String.t()
-  def description, do: description_with(false)
+  def description, do: description_with(true, false)
 
   @doc """
   The description a turn reads (`Capabilities.Advertisement`). The model reads
   it before it calls anything, and may offer answers in the same step as the
-  draft, before any result: so `offer_replies` is named only on a turn
-  offered it (`OfferReplies.advertise?/1`), under the exception that holds
-  for asking at all. A function of that stamp alone, so it changes only when
-  the app's hello does and the provider's cached prompt prefix holds.
+  draft, before any result: so it says whether a mail plugin is ready to send
+  the mail, by the turn's mailboxes (read as `dynamic_parameters/1` reads
+  them), and names `offer_replies` only on a turn offered it
+  (`OfferReplies.advertise?/1`). A function of those two alone: it changes
+  when the app's hello does, or a mailbox becomes ready or stops being, the
+  moments the schema changes the tools block too.
   """
   @spec dynamic_description(map()) :: String.t()
   def dynamic_description(context) when is_map(context),
-    do: description_with(OfferReplies.advertise?(context))
+    do: description_with(mailboxes(context) != [], OfferReplies.advertise?(context))
 
-  defp description_with(offers?) do
-    "Show the owner an email you drafted as a card under your reply: the mailbox it " <>
-      "would leave from, the recipients, the subject and the body. One draft per " <>
-      "call, at most three in a turn. It sends nothing and saves nothing in the mailbox: " <>
-      "sending still needs the owner's OK, then the mail plugin's own send tool. Call it " <>
-      "before you write your reply, which is your last response, the one with no tool calls. " <>
-      "The reply must not repeat the draft: write one short sentence, usually asking whether " <>
-      "to send it#{described_answers(offers?)}, unless the owner said not to send, or asked " <>
-      "only to see, check or rephrase."
+  defp description_with(true, offers?) do
+    "Show the owner an email you drafted as a card under your reply: the mailbox it would " <>
+      "leave from, the recipients once you know them, the subject and the body. " <>
+      one_draft_a_call() <>
+      "It sends nothing and saves nothing in the mailbox: sending still needs a recipient and " <>
+      "the owner's OK, then the mail plugin's own send tool. " <>
+      before_the_reply() <>
+      ". While a draft names no recipient, it asks who the mail goes to. Otherwise it usually " <>
+      "asks whether to send it#{offered_answers(offers?)}, unless the owner said not to send, " <>
+      "or asked only to see, check or rephrase."
   end
 
-  defp described_answers(true), do: " and offering its answers with offer_replies"
-  defp described_answers(false), do: ""
+  defp description_with(false, offers?) do
+    "Show the owner an email you drafted as a card under your reply: the recipients once you " <>
+      "know them, the subject and the body. " <>
+      one_draft_a_call() <>
+      "It sends nothing, and no mail plugin is ready to send it: the owner copies the draft " <>
+      "from the card. " <>
+      before_the_reply() <>
+      " that does not offer to send the mail#{withheld_answers(offers?)}, unless another tool " <>
+      "you have can send mail."
+  end
+
+  defp one_draft_a_call, do: "One draft per call, at most three in a turn. "
+
+  defp before_the_reply do
+    "Call it before you write your reply, which is your last response, the one with no tool " <>
+      "calls. The reply must not repeat the draft: write one short sentence"
+  end
+
+  defp offered_answers(true), do: " and offers its answers with offer_replies"
+  defp offered_answers(false), do: ""
+
+  defp withheld_answers(true), do: ", and offer no answer with offer_replies that would send it"
+  defp withheld_answers(false), do: ""
 
   @impl true
   @spec parameters() :: map()
   def parameters, do: parameters_with(@mail_plugins)
 
   @doc """
-  Per-turn schema: `mailbox` is an enum of exactly the mail plugins ready for
-  the turn: the context's `:mailboxes`, which the turn runner reads once as
-  a turn that draws drafts begins, so `advertise?/1`, this schema and
-  `execute/2` read one list, or `ready_mailboxes/0` where a context carries
-  none.
+  Per-turn schema: while a mail plugin is ready, `mailbox` is an enum of
+  exactly the ones ready for the turn, and a call must name one; with none it
+  has no `mailbox` and no `inbox_id`. Ready is the context's `:mailboxes`,
+  which the turn runner reads once as a turn that draws drafts begins, so
+  this schema and `execute/2` read one list, or `ready_mailboxes/0` where a
+  context carries none.
   """
   @spec dynamic_parameters(map()) :: map()
   def dynamic_parameters(context) when is_map(context),
     do: parameters_with(Enum.map(mailboxes(context), & &1.plugin))
 
-  defp parameters_with(plugins) do
+  defp parameters_with([]) do
     addresses = %{
       type: "array",
       minItems: 1,
@@ -164,19 +217,15 @@ defmodule FermixCore.Tools.EmailDraft do
 
     %{
       type: "object",
-      required: ["mailbox", "to", "subject", "body"],
+      required: ["subject", "body"],
       properties: %{
-        mailbox: %{
-          type: "string",
-          enum: plugins,
-          description: "The mail plugin the mail would be sent with."
-        },
-        inbox_id: %{
-          type: "string",
-          description:
-            "AgentMail only: the inbox the mail would leave from, as AgentMail names it."
-        },
-        to: Map.put(addresses, :description, "Bare addresses, local@domain: no name, no <>."),
+        to:
+          Map.put(
+            addresses,
+            :description,
+            "Bare addresses, local@domain: no name, no <>. Leave it out while you do not " <>
+              "know who the mail goes to."
+          ),
         cc: Map.put(addresses, :description, "Bare addresses; leave it out when there are none."),
         bcc:
           Map.put(addresses, :description, "Bare addresses; leave it out when there are none."),
@@ -190,23 +239,44 @@ defmodule FermixCore.Tools.EmailDraft do
     }
   end
 
+  defp parameters_with(plugins) do
+    mailbox = %{
+      mailbox: %{
+        type: "string",
+        enum: plugins,
+        description: "The mail plugin the mail would be sent with."
+      },
+      inbox_id: %{
+        type: "string",
+        description: "AgentMail only: the inbox the mail would leave from, as AgentMail names it."
+      }
+    }
+
+    []
+    |> parameters_with()
+    |> Map.update!(:required, &["mailbox" | &1])
+    |> Map.update!(:properties, &Map.merge(&1, mailbox))
+  end
+
   @impl true
   def when_to_use do
-    "Whenever you show the owner an email you wrote for them before it is sent: one call per " <>
-      "draft, before the reply, and then a reply of one short sentence that does not repeat " <>
-      "the draft. Never to send a mail, and never to save one in the mailbox's own drafts."
+    "Whenever you show the owner an email you wrote for them, whether or not a mail plugin is " <>
+      "ready: one call per draft, before the reply, and then a reply of one short sentence " <>
+      "that does not repeat the draft. Never to send a mail, and never to save one in the " <>
+      "mailbox's own drafts."
   end
 
   @impl true
   def failure_modes do
     [
+      %{tag: "not_offered", description: "the turn's app shows no drafts"},
       %{
-        tag: "not_offered",
-        description: "the turn's app shows no drafts, or no mail plugin is connected"
+        tag: "mailbox",
+        description:
+          "the mailbox is not a ready mail plugin, or is named while none is ready"
       },
-      %{tag: "mailbox", description: "the mailbox is not a connected mail plugin"},
       %{tag: "inbox_id", description: "the inbox_id is not one line of text"},
-      %{tag: "count", description: "a recipient list holds no address or more than 20"},
+      %{tag: "count", description: "a recipient list is not a list of 1 to 20 addresses"},
       %{tag: "address", description: "a recipient is not a bare address"},
       %{tag: "missing", description: "the subject or the body is missing"},
       %{tag: "empty", description: "the subject or the body is empty"},
@@ -230,14 +300,12 @@ defmodule FermixCore.Tools.EmailDraft do
   @doc """
   Offered only to a top-level turn on an app channel whose session draws
   email drafts (`draws_email_drafts`), the reply of which is written rather
-  than said, while a mail plugin is ready (moduledoc). Discovered via
+  than said, with a mail plugin ready or none (moduledoc). Discovered via
   `function_exported?` at `Capabilities.Advertisement.prepare/2`; the same
-  check re-runs in `execute/2`. The cheap checks come first, so a turn on
-  any other channel reads no plugin.
+  check re-runs in `execute/2`. It reads no plugin.
   """
   @spec advertise?(map()) :: boolean()
-  def advertise?(context) when is_map(context),
-    do: drawn?(context) and mailboxes(context) != []
+  def advertise?(context) when is_map(context), do: drawn?(context)
 
   defp drawn?(context) do
     Map.get(context, :draws_email_drafts) == true and
@@ -309,7 +377,7 @@ defmodule FermixCore.Tools.EmailDraft do
     duration = System.monotonic_time(:millisecond) - start
     result = result(outcome, context)
 
-    ToolTelemetry.exec(name(), context, match?({:ok, _draft, _held}, outcome), duration,
+    ToolTelemetry.exec(name(), context, match?({:ok, _draft, _drafts}, outcome), duration,
       input: args,
       result: {:ok, result},
       metadata: error_metadata(outcome)
@@ -328,12 +396,28 @@ defmodule FermixCore.Tools.EmailDraft do
     end
   end
 
-  # The mailboxes ready for a turn that draws the card, or the refusal that
-  # tells the model to write the draft out: the gate `advertise?/1` asks.
+  # The mailboxes ready for a turn that draws the card, none among them, or
+  # the refusal that tells the model to write the draft out: the gate
+  # `advertise?/1` asks.
   defp offered(context) do
-    case drawn?(context) and mailboxes(context) do
-      [_ready | _more] = ready -> {:ok, ready}
-      _undrawn_or_none -> {:error, "not_offered", @not_offered}
+    if drawn?(context),
+      do: {:ok, mailboxes(context)},
+      else: {:error, "not_offered", @not_offered}
+  end
+
+  # The ready mailbox the call names, or none while none is ready: a draft
+  # names a mailbox exactly when one is ready. A null is no name, as an
+  # absent key is.
+  defp chosen_mailbox(args, []) do
+    case Map.get(args, "mailbox") do
+      nil ->
+        {:ok, nil}
+
+      _named ->
+        refuse(
+          :mailbox,
+          "No mail plugin is ready, so a draft names no mailbox: leave mailbox out."
+        )
     end
   end
 
@@ -347,7 +431,7 @@ defmodule FermixCore.Tools.EmailDraft do
   defp names(ready), do: Enum.map_join(ready, " or ", & &1.plugin)
 
   # The inbox an AgentMail draft names, one line of text, or none; any other
-  # mailbox has no inbox of the model's choosing.
+  # mailbox, and a draft with none, has no inbox of the model's choosing.
   defp inbox_id(%{plugin: "agentmail"}, %{"inbox_id" => id}) when is_binary(id) do
     if id != "" and byte_size(id) <= @max_inbox_id_bytes and String.valid?(id) and
          not Regex.match?(@inbox_id_refused, id),
@@ -360,12 +444,12 @@ defmodule FermixCore.Tools.EmailDraft do
 
   defp inbox_id(_mailbox, _args), do: {:ok, nil}
 
-  # The model's fields of the draft: a `cc` or `bcc` it gave empty, or as
+  # The model's fields of the draft: a recipient list it gave empty, or as
   # null, is no list at all, as the block leaves the key out.
   defp message(args) do
     args
     |> Map.take(@message_fields)
-    |> Map.reject(fn {key, value} -> key in ["cc", "bcc"] and value in [nil, []] end)
+    |> Map.reject(fn {key, value} -> key in @recipient_fields and value in [nil, []] end)
   end
 
   defp check(message) do
@@ -376,15 +460,17 @@ defmodule FermixCore.Tools.EmailDraft do
   end
 
   defp new_draft(mailbox, inbox_id, message) do
-    from = from(mailbox, inbox_id)
-
     draft =
       message
       |> Map.put("draft_id", draft_id())
-      |> Map.put("from", from)
+      |> put_from(mailbox, inbox_id)
 
     Map.put(draft, "text", words(draft, inbox_line(mailbox, inbox_id)))
   end
+
+  # A draft made with no mailbox names none: the key is absent, never a null.
+  defp put_from(draft, nil, _inbox_id), do: draft
+  defp put_from(draft, mailbox, inbox_id), do: Map.put(draft, "from", from(mailbox, inbox_id))
 
   # The mailbox as the card names it: AgentMail's address is the inbox the
   # draft names when that id is itself a bare address, and no other key is a
@@ -417,7 +503,8 @@ defmodule FermixCore.Tools.EmailDraft do
   # The draft in words, for every reader that draws no card and for the
   # model's next turn, which knows the draft only from them: a first line
   # that reads alone, the header as a list, so a reader that joins plain
-  # lines keeps them apart, then the body exactly as it would be sent.
+  # lines keeps them apart, with a line for each recipient list the draft
+  # has, then the body exactly as it would be sent.
   defp words(draft, inbox_line) do
     recipients =
       [{"To", draft["to"]}, {"Cc", draft["cc"]}, {"Bcc", draft["bcc"]}]
@@ -428,10 +515,12 @@ defmodule FermixCore.Tools.EmailDraft do
     Enum.join([first_line(draft["from"]), Enum.join(header, "\n"), draft["body"]], "\n\n")
   end
 
-  # The mailbox in brackets when it has an address, and only then: an
-  # AgentMail inbox id that is no bare address is the model's words, which
-  # a reader of this line must not take for a mailbox (`inbox_line/2` names
-  # it in the header).
+  # The mailbox when the draft has one, in brackets its address when it has
+  # one, and only then: an AgentMail inbox id that is no bare address is the
+  # model's words, which a reader of this line must not take for a mailbox
+  # (`inbox_line/2` names it in the header).
+  defp first_line(nil), do: "Email draft, not sent"
+
   defp first_line(from) do
     case Map.get(from, "address") do
       nil -> "Email draft from #{from["name"]}, not sent"
@@ -439,14 +528,14 @@ defmodule FermixCore.Tools.EmailDraft do
     end
   end
 
-  # A kept draft with the number of drafts its turn now holds, which its
+  # A kept draft with the drafts its turn now holds, itself last, which its
   # result's guidance reads.
   defp keep(draft, context) do
     holder = Map.get(context, :reply_blocks, ReplyBlocks)
 
     case ReplyBlocks.put_draft(holder, Map.fetch!(context, :conversation_key), draft) do
-      {:ok, held} ->
-        {:ok, draft, held}
+      {:ok, drafts} ->
+        {:ok, draft, drafts}
 
       {:error, :full} ->
         refuse(
@@ -460,45 +549,100 @@ defmodule FermixCore.Tools.EmailDraft do
   defp refuse(tag, sentence) when is_atom(tag),
     do: {:error, Atom.to_string(tag), sentence <> " Nothing was kept."}
 
-  defp result({:ok, draft, held}, context),
-    do: Tool.success(drafted(draft, held, OfferReplies.advertise?(context)))
+  defp result({:ok, draft, drafts}, context),
+    do: Tool.success(drafted(draft, drafts, OfferReplies.advertise?(context)))
 
   defp result({:error, _tag, sentence}, _context), do: Tool.error(sentence)
 
-  defp error_metadata({:ok, _draft, _held}), do: %{}
+  defp error_metadata({:ok, _draft, _drafts}), do: %{}
 
   defp error_metadata({:error, tag, sentence}),
     do: %{error_code: tag, error_summary: sentence}
 
-  # What the reply says of the draft: one short sentence that asks whether
-  # to send it, unless the owner said not to send or asked only to see, check
-  # or rephrase it, and, on a turn offered `offer_replies` (`offers?`), that
-  # question's answers offered first. The model offers them, never the
-  # engine: whether to ask is its judgement.
-  defp drafted(draft, held, offers?) do
-    name = draft["from"]["name"]
+  # What the reply says of the draft: the draft's own facts, then the
+  # guidance for the drafts the turn holds as a whole (moduledoc). With a
+  # mailbox, that is by how many it holds and how many of them name no
+  # recipient yet; with none, every draft of the turn has none, and nothing
+  # of sending is offered whatever the count. The model offers answers,
+  # never the engine: whether to ask is its judgement.
+  defp drafted(%{"from" => %{"name" => name}} = draft, drafts, offers?) do
+    unaddressed = Enum.count(drafts, &(not is_map_key(&1, "to")))
 
-    "Drafted the mail to #{Enum.join(draft["to"], ", ")} from #{name}. It shows as a card " <>
-      "under your reply; nothing was sent, and nothing was saved in #{name}. Do not repeat " <>
-      "the draft in your reply: write one short sentence " <>
-      asked(held, offers?) <>
-      " Sending still needs the owner's OK, then the mail plugin's own send tool."
+    opening(draft) <>
+      "It shows as a card under your reply; nothing was sent, and nothing was saved in " <>
+      "#{name}. " <>
+      @short_reply <>
+      asked(length(drafts), unaddressed, offers?) <>
+      " Sending still needs #{still_needed(unaddressed)}the owner's OK, then the mail " <>
+      "plugin's own send tool."
   end
 
-  defp asked(1, offers?) do
+  defp drafted(draft, _drafts, _offers?) do
+    opening(draft) <>
+      "It shows as a card under your reply; nothing was sent. No mail plugin is ready to send " <>
+      "it, so the owner copies it from the card. " <>
+      @short_reply <>
+      "that does not offer to send it, and offer no answer that would send it, unless " <>
+      "another tool you have can send mail."
+  end
+
+  defp opening(%{"to" => to} = draft),
+    do: "Drafted the mail to #{Enum.join(to, ", ")}#{sender(draft)}. "
+
+  defp opening(draft), do: "Drafted the mail#{sender(draft)}; it names no recipient yet. "
+
+  defp sender(%{"from" => %{"name" => name}}), do: " from #{name}"
+  defp sender(_draft), do: ""
+
+  defp still_needed(0), do: ""
+  defp still_needed(_unaddressed), do: "a recipient and "
+
+  # The reply's guidance by the drafts held and how many of them name no
+  # recipient. While every one names a recipient, a first draft asks whether
+  # to send it and a later one replaces that guidance; while any names none,
+  # the reply asks who that mail goes to and nothing of sending.
+  defp asked(1, 0, offers?) do
     "that asks whether to send it, unless the owner said not to send or asked only to see, " <>
       "check or rephrase it." <> first_answers(offers?)
   end
 
-  # A later draft's guidance replaces the earlier result's, which two calls
-  # of one step both read. Versions of one mail and separate mails ask
-  # different questions, which only the model can tell apart.
-  defp asked(held, offers?) do
-    "about this turn's #{held} drafts; this replaces what an earlier draft's result said of " <>
-      "the reply. If they are versions of one mail, it asks which one to send; if they are " <>
-      "separate mails, it asks whether to send them; it asks nothing of sending if the owner " <>
-      "said not to send or asked only to see, check or rephrase them." <> later_answers(offers?)
+  defp asked(held, 0, offers?) do
+    replaces(held) <>
+      "If they are versions of one mail, it asks which one to send; if they are separate " <>
+      "mails, it asks whether to send them; it asks nothing of sending if the owner said not " <>
+      "to send or asked only to see, check or rephrase them." <> later_answers(offers?)
   end
+
+  defp asked(1, _unaddressed, offers?) do
+    "that asks who the mail goes to rather than whether to send it, unless the owner said not " <>
+      "to send, said they will add the recipient, or asked only to see, check or rephrase it." <>
+      no_answers(offers?)
+  end
+
+  defp asked(held, unaddressed, offers?) do
+    replaces(held) <>
+      without_recipient(unaddressed, held) <>
+      " and nothing of sending, unless the owner said not to send, said they will add " <>
+      "#{if unaddressed == 1, do: "the recipient", else: "the recipients"}, or asked only to " <>
+      "see, check or rephrase them." <> no_answers(offers?)
+  end
+
+  # A later draft's guidance replaces the earlier result's, which two calls
+  # of one step both read.
+  defp replaces(held) do
+    "about this turn's #{held} drafts; this replaces what an earlier draft's result said of " <>
+      "the reply. "
+  end
+
+  # Of two or three drafts, at most three: one, all, or two of three.
+  defp without_recipient(1, _held),
+    do: "One of them names no recipient yet: it asks who that mail goes to"
+
+  defp without_recipient(held, held),
+    do: "None of them names a recipient yet: it asks who those mails go to"
+
+  defp without_recipient(2, _held),
+    do: "Two of them name no recipient yet: it asks who those mails go to"
 
   defp first_answers(false), do: ""
 
@@ -507,8 +651,9 @@ defmodule FermixCore.Tools.EmailDraft do
       ~s("Send it" and "Not now".)
   end
 
-  # At most three answers, each saying what would go: three versions leave
-  # no room for a fourth, "Not now".
+  # Versions of one mail and separate mails ask different questions, which
+  # only the model can tell apart. At most three answers, each saying what
+  # would go: three versions leave no room for a fourth, "Not now".
   defp later_answers(false), do: ""
 
   defp later_answers(true) do
@@ -517,12 +662,16 @@ defmodule FermixCore.Tools.EmailDraft do
       "where no three answers cover it, ask in words and offer none."
   end
 
+  # The owner answers who a mail goes to with an address, which no answer
+  # can hold.
+  defp no_answers(false), do: ""
+
+  defp no_answers(true),
+    do: " Offer no answers with offer_replies: the owner answers with an address."
+
   # The rule a refusal is tagged with, for telemetry.
   defp rule({_field, {:address, _position}}), do: :address
   defp rule({_field, rule}) when is_atom(rule), do: rule
-
-  defp refusal({:to, :count}),
-    do: "to takes 1 to #{ReplyBlocks.max_recipients()} addresses."
 
   defp refusal({field, :count}),
     do:

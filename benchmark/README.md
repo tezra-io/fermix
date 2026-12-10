@@ -1046,7 +1046,8 @@ exits 3. What makes each group run:
 | `cap_job_heal_app_inbox` candidate | `--owner-inbox-app` |
 | every behavioral case with `state:` (`job_auto_heal`'s) | a home `up` started, and `run_eval.py --reset-home` |
 | every `drive: phone` case (`requires: [paired_phone]`) | `--paired-phone` |
-| every `email_drafts` case (`requires: [gmail_ready]`) | no seed: a Gmail the owner connected on the eval home, which the running daemon registers Gmail's tools for |
+| every `email_drafts` case that names Gmail (`requires: [gmail_ready]`) | no seed: a Gmail the owner connected on the eval home, which the running daemon registers Gmail's tools for |
+| `email_drafts`'s two cases with no mail plugin (`requires: [no_mail_plugin]`) | no seed: a home with no Gmail or AgentMail connected, as a fresh one is, which the running daemon registers neither's tools for |
 
 ### Auto Heal (M106)
 

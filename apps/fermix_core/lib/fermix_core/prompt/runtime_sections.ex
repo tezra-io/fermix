@@ -531,9 +531,9 @@ defmodule FermixCore.Prompt.RuntimeSections do
   @doc """
   Whether a capability makes a block an app draws by name, `offer_replies`
   or `email_draft`, which no catalog may name: each is offered per turn,
-  only where the turn's app session draws its block (and, for a draft, a
-  mail plugin is connected), which neither a catalog cached per profile
-  (every channel shares it) nor a voice call's can follow; a turn offered
+  only where the turn's app session draws its block, which neither a
+  catalog cached per profile (every channel shares it) nor a voice call's
+  can follow; a turn offered
   `offer_replies` is told in its own line (`ChannelPresentation.choices_line/0`),
   and `email_draft`'s own description says what it does. Public so the Live
   voice frontend's catalog (`Realtime.LivePrompt`) asks the same question.

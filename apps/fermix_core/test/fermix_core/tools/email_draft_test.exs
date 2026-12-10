@@ -56,8 +56,8 @@ defmodule FermixCore.Tools.EmailDraftTest do
 
   # Every turn no card is drawn on: a phone or a computer's app that named no
   # `email_drafts`, every other channel, a call's hand-off (its reply is
-  # said, or shown in the chat as text), a delegated worker, a background
-  # run, and an app that draws drafts while no mail plugin is ready.
+  # said, or shown in the chat as text), a delegated worker and a background
+  # run. A mail plugin is ready on each, so none is refused for want of one.
   defp undrawn_turns(ctx) do
     phone = phone_turn(ctx)
 
@@ -79,11 +79,13 @@ defmodule FermixCore.Tools.EmailDraftTest do
          Map.merge(phone, %{computer_use_origin: :voice, voice_conversation: "chat"})},
         {"a skill's worker", Map.put(phone, :skill_depth, 1)},
         {"a subagent", phone |> Map.delete(:channel) |> Map.put(:subagent_depth, 1)},
-        {"a background run", %{phone | channel: "background", computer_use_origin: :unattended}},
-        {"no mail plugin ready", %{phone | mailboxes: []}},
-        {"an app with no mail plugin ready", %{app_turn(ctx) | mailboxes: []}}
+        {"a background run", %{phone | channel: "background", computer_use_origin: :unattended}}
       ]
   end
+
+  # The model's fields of a draft made with no mailbox: none is ready, so the
+  # turn's schema names none.
+  defp unsent_args(overrides \\ %{}), do: Map.delete(args(overrides), "mailbox")
 
   defp args(overrides \\ %{}) do
     Map.merge(
@@ -126,6 +128,8 @@ defmodule FermixCore.Tools.EmailDraftTest do
 
     taken = [
       %{},
+      %{"to" => :absent},
+      %{"to" => :absent, "cc" => ["bob@example.com"]},
       %{"cc" => ["bob@example.com"], "bcc" => ["carol@example.com"]},
       %{"to" => twenty, "cc" => twenty},
       %{"subject" => String.duplicate("é", 125), "body" => String.duplicate("a", 16_384)},
@@ -135,7 +139,6 @@ defmodule FermixCore.Tools.EmailDraftTest do
 
     refused =
       [
-        {%{"to" => []}, :count},
         {%{"to" => "anna@example.com"}, :count},
         {%{"to" => twenty ++ ["one@example.com"]}, :count},
         {%{"cc" => twenty ++ ["one@example.com"]}, :count},
@@ -159,7 +162,7 @@ defmodule FermixCore.Tools.EmailDraftTest do
       ] ++
         for address <- hidden, field <- ~w(to cc bcc), do: {%{field => [address]}, :address}
 
-    Enum.map(taken, &{args(&1), :ok}) ++
+    Enum.map(taken, &{without_absent(args(&1)), :ok}) ++
       Enum.map(refused, fn {fields, rule} -> {without_absent(args(fields)), rule} end)
   end
 
@@ -179,6 +182,22 @@ defmodule FermixCore.Tools.EmailDraftTest do
                  [Builtin.from_tool_module(EmailDraft)],
                  phone_turn(ctx, [@agentmail])
                )
+    end
+
+    # A mailbox is needed only to send a mail, never to draft one: where the
+    # card is drawn the tool is offered with no mail plugin ready, and its
+    # schema names no mailbox to choose.
+    test "a turn whose app draws drafts is offered it with no mail plugin ready", ctx do
+      for context <- [phone_turn(ctx, []), app_turn(ctx) |> Map.put(:mailboxes, [])] do
+        assert EmailDraft.advertise?(context), context.channel
+
+        assert [%{name: "email_draft", parameters: parameters}] =
+                 Advertisement.prepare([Builtin.from_tool_module(EmailDraft)], context)
+
+        refute Map.has_key?(parameters.properties, :mailbox)
+        refute Map.has_key?(parameters.properties, :inbox_id)
+        assert Enum.sort(parameters.required) == ["body", "subject"]
+      end
     end
 
     test "no other turn is offered it, and a call there keeps nothing", ctx do
@@ -205,6 +224,26 @@ defmodule FermixCore.Tools.EmailDraftTest do
       end
 
       assert kept_drafts(ctx) == []
+    end
+
+    # A draft names a mailbox exactly when one is connected: with none, a
+    # call that names one anyway is refused, and one that names none keeps.
+    test "a mailbox named while none is ready is refused in one sentence", ctx do
+      for mailbox <- ["gmail", "agentmail", "outlook"] do
+        assert {:ok, %{success: false, error: error}} =
+                 EmailDraft.execute(args(%{"mailbox" => mailbox}), phone_turn(ctx, []))
+
+        assert error ==
+                 "No mail plugin is ready, so a draft names no mailbox: leave mailbox out. " <>
+                   "Nothing was kept."
+      end
+
+      assert kept_drafts(ctx) == []
+
+      for named <- [unsent_args(), Map.put(unsent_args(), "mailbox", nil)] do
+        assert {:ok, %{success: true}} = EmailDraft.execute(named, phone_turn(ctx, []))
+        assert [%{"subject" => "Lunch on Thursday"}] = kept_drafts(ctx)
+      end
     end
   end
 
@@ -238,6 +277,8 @@ defmodule FermixCore.Tools.EmailDraftTest do
             {%{"cc" => ["x\u{202E}@example.com"]}, "Address 1 in cc"},
             {%{"bcc" => []}, nil},
             {%{"cc" => List.duplicate("bob@example.com", 21)}, "cc takes 1 to 20"},
+            {%{"to" => "anna@example.com"},
+             "to takes 1 to 20 addresses; leave it out when there are none."},
             {%{"subject" => "Lunch\nThursday"}, "subject must be one line"},
             {%{"body" => String.duplicate("a", 16_385)}, "body is longer than 16 KiB"}
           ] do
@@ -257,13 +298,16 @@ defmodule FermixCore.Tools.EmailDraftTest do
       end
     end
 
-    test "an empty or null cc or bcc is no list, as the block leaves the key out", ctx do
-      {:ok, %{success: true}} =
-        EmailDraft.execute(args(%{"cc" => [], "bcc" => nil}), phone_turn(ctx))
+    test "an empty or null to, cc or bcc is no list, as the block leaves the key out", ctx do
+      for to <- [[], nil] do
+        {:ok, %{success: true}} =
+          EmailDraft.execute(args(%{"to" => to, "cc" => [], "bcc" => nil}), phone_turn(ctx))
 
-      assert [draft] = kept_drafts(ctx)
-      refute Map.has_key?(draft, "cc")
-      refute Map.has_key?(draft, "bcc")
+        assert [draft] = kept_drafts(ctx)
+        refute Map.has_key?(draft, "to")
+        refute Map.has_key?(draft, "cc")
+        refute Map.has_key?(draft, "bcc")
+      end
     end
   end
 
@@ -374,6 +418,65 @@ defmodule FermixCore.Tools.EmailDraftTest do
       end
     end
 
+    # Fermix keeps the draft whether or not it could send it: with no mail
+    # plugin ready the draft has no from, an absent key and never a null, and
+    # its words name no mailbox. An inbox the schema does not offer is not read.
+    test "a draft made with no mailbox names none, in its fields and in its words", ctx do
+      fields = %{"cc" => ["bob@example.com"], "inbox_id" => "inbox_8f2c"}
+      {:ok, %{success: true}} = EmailDraft.execute(unsent_args(fields), phone_turn(ctx, []))
+
+      assert [draft] = kept_drafts(ctx)
+      refute Map.has_key?(draft, "from")
+      assert Map.take(draft, ~w(to cc subject body)) == Map.take(args(fields), ~w(to cc subject body))
+
+      assert draft["text"] ==
+               "Email draft, not sent\n\n" <>
+                 "- To: anna@example.com\n- Cc: bob@example.com\n" <>
+                 "- Subject: Lunch on Thursday\n\nHi Anna,\n\tThursday at 12:30?\n\nSam"
+
+      assert codec(draft) == :ok
+      refute block_json(draft) =~ "null"
+      refute block_json(draft) =~ ~s("from")
+    end
+
+    # A recipient is needed only to send: a draft whose recipient is not
+    # known yet has no to, and its words no To line.
+    test "a draft with no recipient has no to, and its words no To line", ctx do
+      {:ok, %{success: true}} =
+        EmailDraft.execute(Map.delete(args(), "to"), phone_turn(ctx, [@gmail]))
+
+      assert [draft] = kept_drafts(ctx)
+      refute Map.has_key?(draft, "to")
+      assert draft["from"] == %{"plugin" => "gmail", "name" => "Gmail", "address" => "me@example.com"}
+
+      assert draft["text"] ==
+               "Email draft from Gmail (me@example.com), not sent\n\n" <>
+                 "- Subject: Lunch on Thursday\n\nHi Anna,\n\tThursday at 12:30?\n\nSam"
+
+      assert codec(draft) == :ok
+    end
+
+    test "a draft with neither a mailbox nor a recipient is its id, subject, body and words",
+         ctx do
+      {:ok, %{success: true}} =
+        EmailDraft.execute(Map.delete(unsent_args(), "to"), phone_turn(ctx, []))
+
+      assert [draft] = kept_drafts(ctx)
+      assert draft |> Map.keys() |> Enum.sort() == ~w(body draft_id subject text)
+
+      assert draft["text"] ==
+               "Email draft, not sent\n\n" <>
+                 "- Subject: Lunch on Thursday\n\nHi Anna,\n\tThursday at 12:30?\n\nSam"
+
+      assert codec(draft) == :ok
+
+      for path <- @schemas do
+        schema = path |> File.read!() |> Jason.decode!()
+        block = %{"type" => "email_drafts", "drafts" => [draft]}
+        assert WireSchema.errors(block, WireSchema.ref("replyBlock"), schema) == [], path
+      end
+    end
+
     test "an AgentMail inbox that is no line of text is refused", ctx do
       for inbox_id <- ["", "a\nb", "inbox\u{202E}", 7, String.duplicate("a", 255)] do
         fields = %{"mailbox" => "agentmail", "inbox_id" => inbox_id}
@@ -403,7 +506,8 @@ defmodule FermixCore.Tools.EmailDraftTest do
 
     test "a refused call keeps nothing and leaves the drafts before it", ctx do
       {:ok, %{success: true}} = EmailDraft.execute(args(), phone_turn(ctx))
-      {:ok, %{success: false}} = EmailDraft.execute(args(%{"to" => []}), phone_turn(ctx))
+      bad = args(%{"to" => ["Anna <anna@example.com>"]})
+      {:ok, %{success: false}} = EmailDraft.execute(bad, phone_turn(ctx))
 
       assert [%{"subject" => "Lunch on Thursday"}] = kept_drafts(ctx)
     end
@@ -479,6 +583,16 @@ defmodule FermixCore.Tools.EmailDraftTest do
         assert output =~ "one short sentence"
         assert output =~ "the owner's OK"
         refute output =~ ~r/\b(phone|Mac)\b/
+
+        # A mail that could be sent is told what it was told before a draft
+        # could lack a mailbox or a recipient, word for word.
+        assert output ==
+                 "Drafted the mail to anna@example.com from Gmail. It shows as a card under " <>
+                   "your reply; nothing was sent, and nothing was saved in Gmail. Do not repeat " <>
+                   "the draft in your reply: write one short sentence that asks whether to send " <>
+                   "it, unless the owner said not to send or asked only to see, check or " <>
+                   "rephrase it. Sending still needs the owner's OK, then the mail plugin's own " <>
+                   "send tool."
       end
     end
 
@@ -573,6 +687,144 @@ defmodule FermixCore.Tools.EmailDraftTest do
       end
     end
 
+    # With no mail plugin ready the draft names no mailbox, so the reply
+    # offers no sending unless another tool the model has can send mail, on a
+    # turn offered answers or not, for every draft of the turn alike, however
+    # many it holds: the owner copies the draft from its card. The engine says
+    # only what it knows: no mail plugin is ready, never that nothing can send.
+    test "with no mailbox, it says no mail plugin is ready and offers no sending", ctx do
+      unsendable =
+        " It shows as a card under your reply; nothing was sent. No mail plugin is ready to " <>
+          "send it, so the owner copies it from the card. Do not repeat the draft in your " <>
+          "reply: write one short sentence that does not offer to send it, and offer no answer " <>
+          "that would send it, unless another tool you have can send mail."
+
+      chips = Map.put(phone_turn(ctx, []), :draws_choices, true)
+
+      for turn <- [phone_turn(ctx, []), chips] do
+        :ok = ReplyBlocks.drop(ctx.holder, @key)
+
+        assert {:ok, %{success: true, output: first}} = EmailDraft.execute(unsent_args(), turn)
+        assert first == "Drafted the mail to anna@example.com." <> unsendable
+
+        for _held <- 2..3 do
+          assert {:ok, %{success: true, output: later}} =
+                   EmailDraft.execute(Map.delete(unsent_args(), "to"), turn)
+
+          assert later == "Drafted the mail; it names no recipient yet." <> unsendable
+          refute later =~ "offer_replies"
+          refute later =~ "cannot send"
+          refute later =~ ~r/\b(phone|Mac)\b/
+        end
+      end
+    end
+
+    # A mail with no recipient cannot be sent yet, so the reply asks who it
+    # goes to, under the exceptions that hold for asking at all and one more
+    # (the owner will add the recipient), and on a turn offered answers it
+    # offers none: the owner answers with an address.
+    test "with a mailbox and no recipient, it asks who the mail goes to, not whether to send",
+         ctx do
+      for {turn, answers} <- [
+            {phone_turn(ctx), ""},
+            {chips_turn(ctx),
+             " Offer no answers with offer_replies: the owner answers with an address."}
+          ] do
+        :ok = ReplyBlocks.drop(ctx.holder, @key)
+
+        assert {:ok, %{success: true, output: output}} =
+                 EmailDraft.execute(Map.delete(args(), "to"), turn)
+
+        assert output ==
+                 "Drafted the mail from Gmail; it names no recipient yet. It shows as a card " <>
+                   "under your reply; nothing was sent, and nothing was saved in Gmail. Do not " <>
+                   "repeat the draft in your reply: write one short sentence that asks who the " <>
+                   "mail goes to rather than whether to send it, unless the owner said not to " <>
+                   "send, said they will add the recipient, or asked only to see, check or " <>
+                   "rephrase it." <>
+                   answers <>
+                   " Sending still needs a recipient and the owner's OK, then the mail " <>
+                   "plugin's own send tool."
+      end
+    end
+
+    # A turn's guidance is a function of the drafts it holds, never of the one
+    # just kept: a turn holding a draft with a recipient and one without
+    # reads the same guidance on its second result in either order, which
+    # asks for the missing address and nothing of sending.
+    test "a turn holding a draft with a recipient and one without asks for the address, either order",
+         ctx do
+      heater = %{"to" => :absent, "subject" => "Broken heater", "body" => "The heater stopped."}
+      addressed = args()
+      unaddressed = without_absent(args(heater))
+
+      for {turn, answers} <- [
+            {phone_turn(ctx), ""},
+            {chips_turn(ctx),
+             " Offer no answers with offer_replies: the owner answers with an address."}
+          ] do
+        guidance =
+          "about this turn's 2 drafts; this replaces what an earlier draft's result said of " <>
+            "the reply. One of them names no recipient yet: it asks who that mail goes to and " <>
+            "nothing of sending, unless the owner said not to send, said they will add the " <>
+            "recipient, or asked only to see, check or rephrase them." <>
+            answers <>
+            " Sending still needs a recipient and the owner's OK, then the mail plugin's own " <>
+            "send tool."
+
+        kept = "It shows as a card under your reply; nothing was sent, and nothing was saved " <>
+          "in Gmail. Do not repeat the draft in your reply: write one short sentence "
+
+        for {first, second, opening} <- [
+              {addressed, unaddressed, "Drafted the mail from Gmail; it names no recipient yet. "},
+              {unaddressed, addressed, "Drafted the mail to anna@example.com from Gmail. "}
+            ] do
+          :ok = ReplyBlocks.drop(ctx.holder, @key)
+          {:ok, %{success: true}} = EmailDraft.execute(first, turn)
+
+          assert {:ok, %{success: true, output: output}} = EmailDraft.execute(second, turn)
+          assert output == opening <> kept <> guidance
+          refute output =~ "Send both"
+          refute output =~ "whether to send"
+        end
+      end
+    end
+
+    test "a turn whose drafts all name no recipient asks who those mails go to", ctx do
+      no_to = Map.delete(args(), "to")
+
+      for {held, which} <- [
+            {2, "None of them names a recipient yet: it asks who those mails go to"},
+            {3, "None of them names a recipient yet: it asks who those mails go to"}
+          ] do
+        :ok = ReplyBlocks.drop(ctx.holder, @key)
+        for _earlier <- 2..held, do: {:ok, %{success: true}} = EmailDraft.execute(no_to, phone_turn(ctx))
+
+        assert {:ok, %{success: true, output: output}} = EmailDraft.execute(no_to, phone_turn(ctx))
+
+        assert output =~
+                 "write one short sentence about this turn's #{held} drafts; this replaces " <>
+                   "what an earlier draft's result said of the reply. " <>
+                   which <>
+                   " and nothing of sending, unless the owner said not to send, said they will " <>
+                   "add the recipients, or asked only to see, check or rephrase them. Sending " <>
+                   "still needs a recipient and the owner's OK, then the mail plugin's own send " <>
+                   "tool."
+      end
+
+      # Two of three: the two name no recipient, the third does.
+      :ok = ReplyBlocks.drop(ctx.holder, @key)
+      {:ok, %{success: true}} = EmailDraft.execute(no_to, phone_turn(ctx))
+      {:ok, %{success: true}} = EmailDraft.execute(args(), phone_turn(ctx))
+      assert {:ok, %{success: true, output: output}} = EmailDraft.execute(no_to, phone_turn(ctx))
+
+      assert output =~
+               "about this turn's 3 drafts; this replaces what an earlier draft's result said " <>
+                 "of the reply. Two of them name no recipient yet: it asks who those mails go " <>
+                 "to and nothing of sending, unless the owner said not to send, said they will " <>
+                 "add the recipients, or asked only to see, check or rephrase them."
+    end
+
     test "one call is one tool event under its own name, a refusal with its rule", ctx do
       TelemetryCapture.attach([[:fermix, :tool, :exec]], session_id: ctx.session)
 
@@ -595,16 +847,33 @@ defmodule FermixCore.Tools.EmailDraftTest do
   end
 
   describe "what the model reads" do
-    test "the schema bounds the recipients as the block does" do
+    test "the schema bounds the recipients as the block does, and needs none" do
       %{properties: properties, required: required} = EmailDraft.parameters()
 
-      assert Enum.sort(required) == ["body", "mailbox", "subject", "to"]
+      assert Enum.sort(required) == ["body", "mailbox", "subject"]
       assert properties.mailbox.enum == ["gmail", "agentmail"]
 
       for field <- [:to, :cc, :bcc] do
         assert {properties[field].minItems, properties[field].maxItems} ==
                  {1, ReplyBlocks.max_recipients()}
       end
+    end
+
+    # A turn's schema names a mailbox, and needs one, exactly while one is
+    # ready; with none it has no mailbox and no inbox to name. A recipient
+    # is never needed.
+    test "a turn's schema names the ready mailboxes, and none while none is ready", ctx do
+      ready = EmailDraft.dynamic_parameters(phone_turn(ctx, [@agentmail]))
+
+      assert ready.properties.mailbox.enum == ["agentmail"]
+      assert Map.has_key?(ready.properties, :inbox_id)
+      assert Enum.sort(ready.required) == ["body", "mailbox", "subject"]
+
+      none = EmailDraft.dynamic_parameters(phone_turn(ctx, []))
+
+      assert none.properties |> Map.keys() |> Enum.sort() == [:bcc, :body, :cc, :subject, :to]
+      assert Enum.sort(none.required) == ["body", "subject"]
+      assert none.properties.to == ready.properties.to
     end
 
     test "the description says what it shows, that it sends nothing, and how to reply", ctx do
@@ -618,52 +887,81 @@ defmodule FermixCore.Tools.EmailDraftTest do
             "before you write your reply",
             "must not repeat the draft",
             "one short sentence",
-            "usually asking whether to send it"
+            "whether or not a mail plugin is ready"
           ] do
         assert String.downcase(text) =~ words, words
       end
 
-      # One set of words for every app that draws the card: no device named.
+      # One set of words for every app that draws the card: no device named,
+      # and nothing the engine does not know, such as that nothing can send.
       failures = Enum.map_join(EmailDraft.failure_modes(), " ", & &1.description)
+      unsent_chips = Map.put(phone_turn(ctx, []), :draws_choices, true)
 
-      for words <- [text, EmailDraft.dynamic_description(chips_turn(ctx)), failures],
-          do: refute(words =~ ~r/\b(phone|Mac)\b/i)
+      for words <- [
+            text,
+            EmailDraft.dynamic_description(chips_turn(ctx)),
+            EmailDraft.dynamic_description(unsent_chips),
+            failures
+          ] do
+        refute words =~ ~r/\b(phone|Mac)\b/i
+        refute words =~ "cannot send"
+      end
 
       assert EmailDraft.category() == :delivery
     end
 
     # The model reads the description before it calls anything, and may offer
     # answers in the same step as the draft, where no result has spoken yet:
-    # so the turn's own description names offer_replies only where it is
-    # offered, with the exception that holds for asking at all.
-    test "a turn's description names offer_replies only where it is offered, with the exception",
+    # so a turn's own description says whether a mail plugin is ready to send
+    # the mail (the turn's mailboxes, read as its schema reads them) and names
+    # offer_replies only where it is offered. The static copy is the one of a
+    # turn with a mailbox and no answers, the pair of the static schema.
+    test "a turn's description says whether a mailbox is ready, and names offer_replies where offered",
          ctx do
-      exception = "unless the owner said not to send, or asked only to see, check or rephrase."
       capability = Builtin.from_tool_module(EmailDraft)
 
-      offered = Advertisement.description(capability, chips_turn(ctx))
+      head =
+        "Show the owner an email you drafted as a card under your reply: the mailbox it " <>
+          "would leave from, the recipients once you know them, the subject and the body. One " <>
+          "draft per call, at most three in a turn. It sends nothing and saves nothing in the " <>
+          "mailbox: sending still needs a recipient and the owner's OK, then the mail plugin's " <>
+          "own send tool. Call it before you write your reply, which is your last response, " <>
+          "the one with no tool calls. The reply must not repeat the draft: write one short " <>
+          "sentence. While a draft names no recipient, it asks who the mail goes to. Otherwise " <>
+          "it usually asks whether to send it"
 
-      assert offered =~
-               "write one short sentence, usually asking whether to send it and offering its " <>
-                 "answers with offer_replies, " <> exception
+      exception = ", unless the owner said not to send, or asked only to see, check or rephrase."
 
-      assert [%{description: ^offered}] = Advertisement.prepare([capability], chips_turn(ctx))
+      unsent =
+        "Show the owner an email you drafted as a card under your reply: the recipients once " <>
+          "you know them, the subject and the body. One draft per call, at most three in a " <>
+          "turn. It sends nothing, and no mail plugin is ready to send it: the owner copies " <>
+          "the draft from the card. Call it before you write your reply, which is your last " <>
+          "response, the one with no tool calls. The reply must not repeat the draft: write " <>
+          "one short sentence that does not offer to send the mail"
 
-      for turn <- [phone_turn(ctx), Map.put(phone_turn(ctx), :draws_choices, "true"), %{}] do
-        plain = Advertisement.description(capability, turn)
+      unless_other = ", unless another tool you have can send mail."
+      unsent_chips = Map.put(phone_turn(ctx, []), :draws_choices, true)
 
-        assert plain == EmailDraft.description(), inspect(turn)
+      expected = [
+        {phone_turn(ctx), head <> exception},
+        {Map.put(phone_turn(ctx), :draws_choices, "true"), head <> exception},
+        {chips_turn(ctx), head <> " and offers its answers with offer_replies" <> exception},
+        {phone_turn(ctx, []), unsent <> unless_other},
+        {unsent_chips,
+         unsent <> ", and offer no answer with offer_replies that would send it" <> unless_other}
+      ]
 
-        assert plain =~
-                 "write one short sentence, usually asking whether to send it, " <> exception
-
-        refute plain =~ "offer_replies"
+      for {turn, description} <- expected do
+        assert Advertisement.description(capability, turn) == description
+        assert [%{description: ^description}] = Advertisement.prepare([capability], turn)
       end
+
+      assert EmailDraft.description() == head <> exception
     end
 
-    # Offered per turn, only where the phone draws the card and a mail plugin
-    # is connected, which neither a catalog cached per profile nor a voice
-    # call's can follow.
+    # Offered per turn, only where the app draws the card, which neither a
+    # catalog cached per profile nor a voice call's can follow.
     test "no catalog names it: the runtime one and a voice call's" do
       capabilities = Enum.map(BuiltinSeeder.builtin_tool_modules(), &Builtin.from_tool_module/1)
 

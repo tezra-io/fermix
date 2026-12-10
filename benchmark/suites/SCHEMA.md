@@ -147,8 +147,16 @@ connects one (`fermix plugins auth gmail` with the home's `FERMIX_HOME`), and
 `run_eval.py` reads it from the running daemon: it registers Gmail's tools only while
 Gmail is ready, so a `gmail_*` tool among those `fermix capabilities --json --kind all`
 lists is Gmail ready, and none, or a daemon that does not answer, holds the case out
-as **NOT EVALUATED** with that reason. Every `email_drafts` case requires it, the
-undrawn ones too, since with no mailbox ready the tool is absent for want of one.
+as **NOT EVALUATED** with that reason. Every `email_drafts` case that names Gmail
+requires it, the undrawn ones too, since their reply writes out a draft Gmail could
+have kept.
+
+`no_mail_plugin` — its opposite: no mail plugin `email_draft` can name a mailbox
+from (Gmail, AgentMail) is ready on the eval home, which a fresh home meets. Read the
+same way: a `gmail_*` or `agentmail_*` tool among the running daemon's, or a daemon
+that does not answer, holds the case out as **NOT EVALUATED** with that reason. The
+two `email_drafts` cases of a draft made with no mail plugin require it, so one home
+runs either them or the cases that need Gmail.
 
 A **case** may declare `requires:` too, from the same values, when its suite runs
 without that seed (`coding_harness.yaml`'s `claude_code_signed_out_run`): the

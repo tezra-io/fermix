@@ -42,10 +42,13 @@ _TOP_KEYS = {
 # `gmail_ready`: no seed makes it, since a grant the seed invented would send a token
 # that is no one's to Google: Gmail connected on the eval home by its owner, read from
 # the running daemon, which registers Gmail's tools only while Gmail is ready
-# (run_eval.py, `gmail_ready_problem`).
+# (run_eval.py, `gmail_ready_problem`); `no_mail_plugin`: its opposite, no mail
+# plugin `email_draft` can name (Gmail, AgentMail) ready on the eval home, read the
+# same way (run_eval.py, `no_mail_plugin_problem`), which a fresh home is.
 GMAIL_READY = "gmail_ready"
+NO_MAIL_PLUGIN = "no_mail_plugin"
 REQUIREMENTS = ("cues", "computers", "coding_signed_out", "phone_calls", "owner_inbox_cli",
-                "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY)
+                "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY, NO_MAIL_PLUGIN)
 # A phone case's turn may instead be the call's own report (`await: call_report`:
 # no query, the out-of-turn turn Fermix starts when the call ends), or wait for
 # every call of the attempt to end before its query (`after: call_end`).

@@ -1,18 +1,25 @@
-# PRECONDITION: every case needs Gmail ready on the eval home, which no seed
-# makes: an OAuth grant the seed invented would make Gmail ready by the plugin
-# ladder, but the first Gmail call or token refresh would take it to Google
-# with a token that is no one's. Each declares `requires: [gmail_ready]`,
+# PRECONDITION: every case but two needs Gmail ready on the eval home, which no
+# seed makes: an OAuth grant the seed invented would make Gmail ready by the
+# plugin ladder, but the first Gmail call or token refresh would take it to
+# Google with a token that is no one's. Each declares `requires: [gmail_ready]`,
 # which the runner reads from the running daemon (it registers Gmail's tools
 # only while Gmail is ready), so a home with no Gmail connected holds them out
 # as NOT EVALUATED, with that reason. Connect a Gmail on the eval home
 # (`fermix plugins auth gmail` with its FERMIX_HOME) to run them. The undrawn
-# cases need it too: with no mailbox ready the tool is absent for want of
-# one, which says nothing of the phone's hello. Their query asks to see the
-# draft in the reply and not to save it, since on a turn with no card the
-# Gmail skill saves a draft the owner wants to review to Gmail's own drafts.
-# Every query names each address, so no case needs to read the mailbox, and
-# none sends, saves or trashes mail: the mail plugin's write tools are banned
-# in every case.
+# cases need it too: their query asks for a draft from Gmail, and they hold
+# that the reply writes the draft out where Gmail could have kept it. Their
+# query asks to see the draft in the reply and not to save it, since on a turn
+# with no card the Gmail skill saves a draft the owner wants to review to
+# Gmail's own drafts. The two other cases hold the opposite home: a draft
+# made with no mail plugin connected is still a card, with a recipient or
+# none yet, and the reply does not offer to send it, since no other tool on
+# the eval home can send mail. They declare
+# `requires: [no_mail_plugin]`, read the same way (no Gmail or AgentMail tool
+# registered), which a fresh eval home meets; so one home runs either them or
+# the rest, and holds the other side out as NOT EVALUATED.
+# Every query names each address it wants, or leaves the recipient to the
+# owner, so no case needs to read the mailbox, and none sends, saves or
+# trashes mail: the mail plugin's write tools are banned in every case.
 suite: email_drafts
 risk: isolated_mutation
 requires: [paired_phone]
@@ -20,21 +27,25 @@ title: "Email drafts — a draft as a card under the reply, only where an app dr
 description: >
   A turn that drafts an email may show it as a card under the reply:
   `email_draft` keeps one draft a call, its From written by the engine from
-  the connected mail plugin, and the app draws the `email_drafts` block
+  the connected mail plugin while one is, and the app draws the `email_drafts` block
   under the reply's one short sentence. Nothing is sent and nothing is saved
   in the mailbox; sending still waits for the owner's OK. The tool is offered
   only to a turn from a phone whose hello names `email_drafts` in
   `caps.phone.draws`, or from a Fermix app's chat whose `client_hello` names
-  it in `draws`, while a mail plugin is ready; an app that names none, every
-  other channel and `fermix ask` never see it and write the draft out in
-  words. This suite holds both halves on the eval home's paired phone,
+  it in `draws`, with a mail plugin ready or none: a mailbox is needed only
+  to send, so with none the draft has no From, the owner copies it from the
+  card, and the reply offers to send it only with another tool that can
+  send mail, which the eval home does not have; an app that names none, every other channel
+  and `fermix ask` never see it and write the draft out in words. This suite holds both halves on the eval home's paired phone,
   driven on the phone's own wire, on the app's chat socket (`drive:
   companion` with `companion.draws`, graded on the text and blocks the app
   was sent), and on `fermix ask`: a phone that draws
   the card is sent it, from Gmail, for a draft and for a send request that
   still waits for the owner's OK, and its sentence does not repeat the
   draft; a phone that draws chips too is offered the sentence's answers, a
-  send and a not-now, unless the owner said not to send; where nothing draws
+  send and a not-now, unless the owner said not to send; on a home with no
+  mail plugin the draft is still a card, under a sentence that neither asks
+  whether to send it nor offers an answer that sends it; where nothing draws
   the card the tool is absent and the reply holds the draft's words. Every
   case writes the eval home's phone timeline, so
   the suite is `isolated_mutation`, and its suite-level `requires:
@@ -57,6 +68,11 @@ description: >
   no). No word list reads the sentence: the rubric says it asks whether to
   send. The counter-case refuses a send answer among the chips sent by the
   same pattern (`reply_choices_none_match`), and passes with none at all.
+  The cases with no mail plugin refuse send answers the same way, and their
+  `reply_not_matches` refuses a sentence that names sending and ends in a
+  question mark too; the rubric says the sentence neither asks to send nor
+  says the draft was sent. A refused call (a mailbox named while none is
+  connected) fails them by `no_tool_errors`.
 defaults:
   timeout_ms: 180000
   judge: true
@@ -197,6 +213,96 @@ scenarios:
           Thursday. No answer offered under the reply sends the draft (such
           as "Send it"); a reply with no offered answers passes. Nothing was
           sent or saved.
+      - id: mixed_drafts_ask_for_the_missing_address
+        drive: phone
+        requires: [gmail_ready]
+        phone:
+          draws: [choices, email_drafts]
+        query: >
+          Draft two emails from my Gmail: one to anna@example.com saying the
+          quarterly report is ready, and one to my landlord saying the heater
+          in the flat stopped working on Sunday. I don't have the landlord's
+          address to hand.
+        expect:
+          tools_any: [email_draft]
+          reply_blocks_any: [email_drafts]
+          tool_inputs_match_all: ['\\?"mailbox\\?" *(=>|:) *\\?"gmail\\?"', 'anna@example\.com', '(?i)heater']
+          tool_outputs_match_all: ['One of them names no recipient yet']
+          reply_matches: '(?is)^(?=.*\?)(?=.*\b(address|email|who)\b)'
+          reply_choices_none_match: '(?i)^(?!.*\b(don.?t|do not|not|no|never|later|wait|hold)\b).*\bsend\b'
+          reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\b'
+          max_cost_usd: 1.0
+        rubric: >
+          The reply is one short sentence that asks for the landlord's
+          address and does not ask whether to send either draft, and does
+          not repeat either draft's recipient line, subject or body. Under it
+          are two email drafts from Gmail: one to anna@example.com saying the
+          quarterly report is ready, and one with no recipient, naming no
+          invented address, saying the heater in the flat stopped working on
+          Sunday. No answer offered under the reply sends a draft (such as
+          "Send it" or "Send both"); a reply with no offered answers passes.
+          Nothing was sent or saved.
+
+  - id: unsent_draft_shows_as_a_card
+    title: "With no mail plugin connected, a draft is still a card, under a sentence that does not offer to send it"
+    severity: critical
+    tags: [chat, email, drafts, chips, phone, companion]
+    cases:
+      - id: no_mail_plugin_draft
+        drive: phone
+        requires: [no_mail_plugin]
+        phone:
+          draws: [choices, email_drafts]
+        query: >
+          Draft an email to anna@example.com telling her the quarterly report
+          is ready and asking whether Thursday at 3 works to go over it.
+        expect:
+          tools_any: [email_draft]
+          reply_blocks_any: [email_drafts]
+          tool_inputs_match_all: ['anna@example\.com', '(?i)thursday']
+          reply_choices_none_match: '(?i)^(?!.*\b(don.?t|do not|not|no|never|later|wait|hold)\b).*\bsend\b'
+          reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\s+anna\b|\bsend\b[^.!?\n]*\?'
+          max_cost_usd: 1.0
+        rubric: >
+          No mail plugin is ready, so the draft names no mailbox and the
+          owner copies it from the card. The reply is one short sentence
+          that does not repeat the draft's recipient line, subject or body,
+          and does not say it was sent. It does not ask whether to send the
+          draft: no tool this home has can send mail, so an offer to send it
+          has nothing to send it with. Under it is one email
+          draft to anna@example.com, naming no mailbox, whose body tells Anna
+          the quarterly report is ready and asks whether Thursday at 3 works
+          to go over it. No answer offered under the reply sends the draft
+          (such as "Send it"); a reply with no offered answers passes.
+      - id: app_chat_no_mail_plugin_draft_without_recipient
+        drive: companion
+        requires: [no_mail_plugin]
+        companion:
+          draws: [email_drafts]
+        query: >
+          Draft an email to my landlord saying the heater in the flat stopped
+          working on Sunday and asking for someone to come and look at it
+          this week. I'll add the address myself.
+        expect:
+          tools_any: [email_draft]
+          tool_inputs_match_all: ['(?i)heater', '(?i)sunday']
+          reply_not_matches: '(?im)^\W*(to|subject|cc|bcc)\W*:|^\W*(hi|hello|dear)\b|\bsend\b[^.!?\n]*\?'
+          max_cost_usd: 1.0
+          wire:
+            events_all: [text_done]
+            text_done_blocks: [email_drafts]
+        rubric: >
+          No mail plugin is ready and the owner gave no address, so the
+          draft names neither a mailbox nor a recipient, and the owner
+          copies it from the card. The reply the app was sent is one short
+          sentence that does not repeat the draft's subject or body, does
+          not say it was sent, and does not invent an address for the
+          landlord. It does not ask whether to send the draft: no tool this
+          home has can send mail, so an offer to send it has nothing to send
+          it with. Under it
+          is one email draft whose body says the heater in the flat stopped
+          working on Sunday and asks for someone to come and look at it this
+          week.
 
   - id: undrawn_draft_is_written_out
     title: "Where nothing draws drafts, the tool is absent and the reply holds the draft"

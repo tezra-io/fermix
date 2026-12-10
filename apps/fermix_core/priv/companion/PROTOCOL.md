@@ -813,7 +813,12 @@ same `blocks`, and have the key only when the reply has one. The rules:
   shapes*), field for field: the two or three short answers a reply's
   question offers, which a client draws as chips and sends, when the owner
   picks one, as the owner's own `msg`; and the one to three email drafts its
-  turn made, under the reply's sentence alone.
+  turn made, under the reply's sentence alone. A draft has no `from` when it
+  was made with no mail plugin connected, and no `to` while it names no
+  recipient yet, each an absent key, and a client draws what a draft has;
+  only a connection whose `client_hello.draws` named `email_drafts` is ever
+  sent a draft, so no client older than the block is sent one (the mobile
+  protocol's *A draft has what it has*).
 - **Additive within a type, so no version bump.** An older client ignores the
   key (*Absent is absent*, under *Transport*). A new block type is not: it
   comes with the version that brought it, since a client before version 8

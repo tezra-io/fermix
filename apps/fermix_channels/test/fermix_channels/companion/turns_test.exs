@@ -606,7 +606,7 @@ defmodule FermixChannels.Companion.TurnsTest do
         "text" => "Email draft from Gmail, not sent\n\n- To: anna@example.com\n- Subject: Lunch"
       }
 
-      {:ok, 1} = ReplyBlocks.put_draft(ctx.reply_blocks, chat, draft)
+      {:ok, [_]} = ReplyBlocks.put_draft(ctx.reply_blocks, chat, draft)
       id = unique()
       msg = %{type: "msg", payload: msg_payload(id, "/help")}
 
@@ -2061,7 +2061,7 @@ defmodule FermixChannels.Companion.TurnsTest do
       "text" => "Email draft from Gmail, not sent\n\n- To: anna@example.com\n- Subject: Lunch"
     }
 
-    {:ok, 1} = ReplyBlocks.put_draft(ctx.reply_blocks, conversation, draft)
+    {:ok, [_]} = ReplyBlocks.put_draft(ctx.reply_blocks, conversation, draft)
     sealed = ReplyBlocks.seal_drafts(ctx.reply_blocks, conversation)
     ReplyBlocks.stored_text("Send it from your Gmail?", sealed)
   end

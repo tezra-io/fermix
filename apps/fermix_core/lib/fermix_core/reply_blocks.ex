@@ -510,17 +510,18 @@ defmodule FermixCore.ReplyBlocks do
   Whether `draft` is one draft of an `email_drafts` block
   (`priv/mobile/PROTOCOL.md`): `:ok`, or the first rule it breaks, field by
   field in this order (`t:draft_refusal/0`): `draft_id` (`dr_` and ten of
-  `0-9a-z`), `from` (a plugin id, a display name by `mailbox_name?/1`, and an
-  address only when it is one), the model's fields (`check_message/1`), the
-  engine's words in `text` (nonempty UTF-8 of at most
-  #{@max_draft_text_bytes} bytes, its only control characters line breaks
-  and tabs, as a body's), and no null anywhere. The one rule: the codec, the
-  tool and the holder all ask it (moduledoc). Any term is answered.
+  `0-9a-z`), `from` (absent for a draft made with no mail plugin connected,
+  or a plugin id, a display name by `mailbox_name?/1`, and an address only
+  when it is one), the model's fields (`check_message/1`), the engine's
+  words in `text` (nonempty UTF-8 of at most #{@max_draft_text_bytes} bytes,
+  its only control characters line breaks and tabs, as a body's), and no
+  null anywhere. The one rule: the codec, the tool and the holder all ask it
+  (moduledoc). Any term is answered.
   """
   @spec check_draft(term()) :: :ok | {:error, draft_refusal()}
   def check_draft(%{} = draft) do
     with :ok <- check_draft_id(Map.get(draft, "draft_id")),
-         :ok <- check_from(Map.get(draft, "from")),
+         :ok <- check_optional_from(draft),
          :ok <- check_message(draft),
          :ok <- check_text(Map.get(draft, "text")) do
       if has_null?(draft), do: {:error, :null}, else: :ok
@@ -530,18 +531,19 @@ defmodule FermixCore.ReplyBlocks do
   def check_draft(_draft), do: {:error, :not_a_draft}
 
   @doc """
-  The half of `check_draft/1` for the fields a draft's maker gives: `to`, 1
-  to #{@max_recipients} bare addresses (`address?/1`); `cc` and `bcc`, each
-  absent or 1 to #{@max_recipients} of them; `subject`, nonempty UTF-8 of at
-  most #{@max_subject_bytes} bytes on one line, with no control character;
-  `body`, nonempty UTF-8 of at most #{@max_body_bytes} bytes, its only control
-  characters line breaks and tabs. A subject and a body may hold a format
-  character, an address may not. `:ok`, or the first rule broken, in that
-  order; any other key is not read. Any term is answered.
+  The half of `check_draft/1` for the fields a draft's maker gives: `to`,
+  `cc` and `bcc`, each absent or 1 to #{@max_recipients} bare addresses
+  (`address?/1`), `to` absent while the draft names no recipient yet;
+  `subject`, nonempty UTF-8 of at most #{@max_subject_bytes} bytes on one
+  line, with no control character; `body`, nonempty UTF-8 of at most
+  #{@max_body_bytes} bytes, its only control characters line breaks and
+  tabs. A subject and a body may hold a format character, an address may
+  not. `:ok`, or the first rule broken, in that order; any other key is not
+  read. Any term is answered.
   """
   @spec check_message(term()) :: :ok | {:error, draft_refusal()}
   def check_message(%{} = message) do
-    with :ok <- check_recipients(message, "to", :to),
+    with :ok <- check_optional_recipients(message, "to", :to),
          :ok <- check_optional_recipients(message, "cc", :cc),
          :ok <- check_optional_recipients(message, "bcc", :bcc),
          :ok <- check_words(Map.get(message, "subject"), :subject, @max_subject_bytes) do
@@ -585,6 +587,11 @@ defmodule FermixCore.ReplyBlocks do
       do: :ok,
       else: {:error, {:draft_id, :invalid}}
   end
+
+  # A draft made with no mail plugin connected names no mailbox: the key is
+  # absent, and a null in its place is refused as any other mailbox would be.
+  defp check_optional_from(%{"from" => from}), do: check_from(from)
+  defp check_optional_from(_draft), do: :ok
 
   # The mailbox: the mail plugin's id, its name, and its address when known.
   defp check_from(%{"plugin" => plugin, "name" => name} = from) when is_binary(plugin) do
@@ -920,16 +927,16 @@ defmodule FermixCore.ReplyBlocks do
 
   @doc """
   Keep `draft`, one `email_draft` made, under the conversation it ran in,
-  after the drafts kept before it: `{:ok, held}`, the number of drafts no
-  turn sealed that the conversation now holds, this one among them (the
-  turn's own: a seal takes them, and a turn's start drops what an earlier
-  one left), or `{:error, :full}` when it already holds #{@max_drafts}, the
-  most one reply carries, and nothing is kept. Raises `ArgumentError` on a
-  draft `check_draft/1` refuses, which the tool refuses first, so it is never
-  kept.
+  after the drafts kept before it: `{:ok, drafts}`, the drafts no turn
+  sealed that the conversation now holds, in the order put, this one last
+  (the turn's own: a seal takes them, and a turn's start drops what an
+  earlier one left), read in the call that keeps it; or `{:error, :full}`
+  when it already holds #{@max_drafts}, the most one reply carries, and
+  nothing is kept. Raises `ArgumentError` on a draft `check_draft/1` refuses,
+  which the tool refuses first, so it is never kept.
   """
   @spec put_draft(GenServer.server(), conversation_key(), draft()) ::
-          {:ok, pos_integer()} | {:error, :full}
+          {:ok, [draft(), ...]} | {:error, :full}
   def put_draft(server \\ __MODULE__, conversation_key, draft)
       when is_tuple(conversation_key) and tuple_size(conversation_key) == 3 and is_map(draft) do
     case check_draft(draft) do
@@ -1311,18 +1318,18 @@ defmodule FermixCore.ReplyBlocks do
     {:reply, :ok, %{state | conversations: Map.put(conversations, key, kept), places: places}}
   end
 
-  # A turn's fourth draft is refused in the same call that counts the three,
-  # and a kept one is answered with the count it makes, so two calls of one
-  # step never both read as the turn's first.
+  # A turn's fourth draft is refused in the same call that reads the three,
+  # and a kept one is answered with the drafts it joins, itself last, so two
+  # calls of one step never both read as the turn's first.
   def handle_call({:put_draft, key, draft}, _from, state) do
     now = state.clock.()
     conversations = sweep(state.conversations, now)
     records = Map.get(conversations, key, [])
-    held = Enum.count(records, &record_of?(&1, :email_draft))
+    held = for {_put_at, {:email_draft, kept}} <- records, do: kept
 
-    if held < @max_drafts do
+    if length(held) < @max_drafts do
       kept = bounded(records ++ [{now, {:email_draft, draft}}])
-      {:reply, {:ok, held + 1}, %{state | conversations: Map.put(conversations, key, kept)}}
+      {:reply, {:ok, held ++ [draft]}, %{state | conversations: Map.put(conversations, key, kept)}}
     else
       {:reply, {:error, :full}, %{state | conversations: conversations}}
     end

@@ -1395,21 +1395,35 @@ codec holds an email draft's addresses to as well, and a chip is never the
 words of an approval card's answer (`AccessGate.always_actions/0`).
 
 A reply's email drafts ride it the same way, with one rule more: the words.
-`email_draft`, offered only to a top-level turn on an app channel whose
+`email_draft`, offered to every top-level turn on an app channel whose
 session named `email_drafts` (`draws_email_drafts`, stamped and carried as
-the chips' stamp is) while a mail plugin of the known set (`gmail`,
-`agentmail`) is ready by `Plugins.Status`, hands `ReplyBlocks.put_draft/3`
-one draft a call, its From written by the engine (the plugin's display name,
-and Gmail's signed-in address or the AgentMail inbox the draft names when
-that is a bare address, which AgentMail refuses to send from unless it is
-the owner's), at most three a turn, from the mailboxes the turn read once as
-it began. The holder answers each with the turn's count of drafts, from
-which the tool's result tells the model to ask whether to send the draft,
+the chips' stamp is), hands `ReplyBlocks.put_draft/3` one draft a call, at
+most three a turn. A mailbox is needed only to send a mail and a recipient
+only once it is known: while a mail plugin of the known set (`gmail`,
+`agentmail`) is ready by `Plugins.Status`, among the mailboxes the turn read
+once as it began, the call names one and the draft's From is written by the
+engine (the plugin's display name, and Gmail's signed-in address or the
+AgentMail inbox the draft names when that is a bare address, which AgentMail
+refuses to send from unless it is the owner's); with none ready the turn's
+schema names no mailbox and the draft has no From, and a draft whose
+recipient is not known yet has no To. The holder answers each with the
+drafts the turn now holds, read in the call that keeps it, and the result
+guides the reply by those drafts as a whole, never by the one just kept, so
+the turn's last result holds for every draft. The mailbox rule wins: with
+none ready, every draft of the turn has no From, and the result offers no
+sending and no answer that sends it, unless another tool the model has can
+send mail, whether the draft names a recipient or not, since the engine
+knows only that no mail plugin is ready; the owner copies the draft from
+its card. With a mailbox, while any draft of the turn names no recipient,
+the reply asks who that mail goes to and nothing of sending, and offers no
+answers; while every draft names one, it asks whether to send the draft,
 or, for a later draft, in place of that, which version or whether to send
 them all, and, on a turn `offer_replies` is offered
-(`OfferReplies.advertise?/1`), to offer that question's answers; the tool's
-per-turn description (`EmailDraft.dynamic_description/1`) names
-`offer_replies` on that turn alone, since a model may offer answers in the
+(`OfferReplies.advertise?/1`), offers that question's answers. The tool's
+per-turn description (`EmailDraft.dynamic_description/1`), which the model
+reads before any result, is a function of whether a mailbox is ready for
+the turn and whether it is offered `offer_replies`, and names
+`offer_replies` only on such a turn, since a model may offer answers in the
 draft's own step. The engine never offers them itself.
 `ReplyBlocks.check_draft/1` is the one draft rule, as `check_choices/1` is
 for chips. When such a turn ends, `TurnRunner` seals its drafts
