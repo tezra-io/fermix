@@ -1359,7 +1359,10 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     for root <- [schema, mobile] do
       description = root["$defs"]["emailDraft"]["description"]
-      assert description =~ "what a card whose fields a client cannot read is drawn from; " <> copy
+
+      assert description =~
+               "what a card whose fields a client cannot read is drawn from; " <> copy
+
       refute description =~ "what Copy on a card copies"
       refute description =~ "cannot send"
     end

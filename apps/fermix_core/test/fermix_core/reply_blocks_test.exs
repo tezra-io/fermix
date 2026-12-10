@@ -1243,7 +1243,8 @@ defmodule FermixCore.ReplyBlocksTest do
         "draft_id" => "dr_0a1b2c3d43",
         "subject" => "Broken heater",
         "body" => "Hello,\nThe heater stopped.",
-        "text" => "Email draft, not sent\n\n- Subject: Broken heater\n\nHello,\nThe heater stopped."
+        "text" =>
+          "Email draft, not sent\n\n- Subject: Broken heater\n\nHello,\nThe heater stopped."
       }
 
       drafts = [bare_draft(1), Map.merge(bare_draft(2), %{"cc" => ["bob@example.com"]}), unsent]

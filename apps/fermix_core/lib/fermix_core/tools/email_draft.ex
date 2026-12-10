@@ -272,8 +272,7 @@ defmodule FermixCore.Tools.EmailDraft do
       %{tag: "not_offered", description: "the turn's app shows no drafts"},
       %{
         tag: "mailbox",
-        description:
-          "the mailbox is not a ready mail plugin, or is named while none is ready"
+        description: "the mailbox is not a ready mail plugin, or is named while none is ready"
       },
       %{tag: "inbox_id", description: "the inbox_id is not one line of text"},
       %{tag: "count", description: "a recipient list is not a list of 1 to 20 addresses"},
