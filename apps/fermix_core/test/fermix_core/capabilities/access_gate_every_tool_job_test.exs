@@ -16,9 +16,11 @@ defmodule FermixCore.Capabilities.AccessGateEveryToolJobTest do
   alias FermixCore.Capabilities.AccessGate
   alias FermixCore.Capabilities.AccessGate.Pending
   alias FermixCore.Capabilities.Builtin
+  alias FermixCore.Capabilities.BuiltinSeeder
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Timeouts
+  alias FermixCore.Tools.Browser
   alias FermixCore.Tools.Shell
 
   @token "TOKEN123"
@@ -114,6 +116,23 @@ defmodule FermixCore.Capabilities.AccessGateEveryToolJobTest do
     ctx
     |> tainted(@linux, %{computer_use_origin: :voice, voice_call_id: "call-#{ctx.sid}"})
     |> Map.drop([:approval_fn, :reply_fn])
+  end
+
+  # A turn in a shared Buzz channel, whose question would reach the owner's
+  # own inbox.
+  defp shared_buzz(ctx) do
+    test_pid = self()
+
+    ctx
+    |> tainted(@linux, %{
+      conversation_key: {"acp", ctx.sid, :root},
+      session_env: %{"BUZZ_RELAY_URL" => "wss://relay.example.test", "PATH" => "/usr/bin"}
+    })
+    |> Map.drop([:approval_fn, :reply_fn])
+    |> Map.put(:owner_inbox_approval_fn, fn request ->
+      send(test_pid, {:owner_inbox, request})
+      {:ok, @token, :new}
+    end)
   end
 
   defp question(context, job \\ @job, opts \\ []) do
@@ -291,6 +310,138 @@ defmodule FermixCore.Capabilities.AccessGateEveryToolJobTest do
           AccessGate.job_tools_verdict([], tainted(ctx, @linux), opts)
         end
       end
+    end
+  end
+
+  describe "every_tool_job_owners_to_allow?/1" do
+    # The concept `job_tools_verdict/3` asks on, without the home's setting:
+    # a home set never to ask refuses such a job, but it is still the owner's.
+    test "the owner's own turn after outside content, whatever the home's setting", ctx do
+      for os <- [@linux, @darwin], config <- [[], [every_tool_jobs: "refuse"]] do
+        assert AccessGate.every_tool_job_owners_to_allow?(
+                 tainted(ctx, os, %{jobs_config: config})
+               ),
+               inspect({os, config})
+      end
+
+      assert AccessGate.every_tool_job_owners_to_allow?(voice(ctx))
+    end
+
+    test "no other turn, and no turn where no command is held for a job", ctx do
+      shell_only = :"every_tool_owner_shell_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: shell_only}, id: shell_only)
+      :ok = CapabilityRegistry.register(shell_only, Builtin.from_tool_module(Shell))
+
+      for {label, context} <- [
+            worker: tainted(ctx, @linux, %{skill_depth: 1}),
+            sub_agent: tainted(ctx, @linux, %{subagent_depth: 1}),
+            cue: Map.put(scheduled(ctx), :trigger, "cue"),
+            scheduled: scheduled(ctx),
+            unattended: tainted(ctx, @linux, %{computer_use_origin: :unattended}),
+            guest: tainted(ctx, @linux, %{source_trust: :guest}),
+            shared_buzz: shared_buzz(ctx),
+            read_nothing: chat(ctx, @linux),
+            confined_mac: tainted(ctx, @darwin, %{capability_registry: shell_only})
+          ] do
+        refute AccessGate.every_tool_job_owners_to_allow?(context), inspect(label)
+      end
+
+      # The same turn outside a shared channel is the owner's.
+      alone = Map.delete(shared_buzz(ctx), :session_env)
+      assert AccessGate.every_tool_job_owners_to_allow?(alone)
+      refute_received {:owner_inbox, _request}
+    end
+  end
+
+  describe "job_consent_tool?/2" do
+    setup ctx do
+      browser = Builtin.from_tool_module(Browser)
+      :ok = CapabilityRegistry.register(ctx.registry, browser)
+
+      valet =
+        Capability.new(%{
+          name: "tesla_unlock_doors",
+          description: "Unlock the car's doors.",
+          parameters: %{"type" => "object"},
+          kind: :mcp,
+          executor: {__MODULE__, :run, ["tesla_unlock_doors"]},
+          policy_class: :external_api,
+          metadata: %{access_sensitive?: true, plugin_owned?: true, plugin: "tesla"}
+        })
+
+      :ok = CapabilityRegistry.register(ctx.registry, valet)
+      :ok
+    end
+
+    # Naming either on a job is the owner's consent to its unattended use, so
+    # neither what the turn read nor the sign-in question's setting counts.
+    test "the built-in browser and an access-sensitive command, on every turn", ctx do
+      for context <- [
+            chat(ctx, @linux),
+            tainted(ctx, @linux),
+            tainted(ctx, @linux, %{outside_sources: MapSet.new([{:plugin, "tesla"}])}),
+            tainted(ctx, @darwin, %{jobs_config: [confirm_sign_in_jobs: false]}),
+            tainted(ctx, @linux, %{skill_depth: 1})
+          ],
+          name <- ["browser", "tesla_unlock_doors"] do
+        assert AccessGate.job_consent_tool?(name, context), name
+      end
+    end
+
+    # A scheduled run reaches a coding-harness tool only when its job row names
+    # it (`Harness.Authorization`), as it signs in only with `browser` named:
+    # among every built-in, those are exactly the tools whose naming is the
+    # owner's consent.
+    test "among the built-ins, exactly the browser and the coding-harness tools", ctx do
+      every = :"every_tool_builtins_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: every}, id: every)
+      modules = BuiltinSeeder.builtin_tool_modules()
+
+      for module <- modules,
+          do: :ok = CapabilityRegistry.register(every, Builtin.from_tool_module(module))
+
+      context = tainted(ctx, @linux, %{capability_registry: every})
+
+      consent =
+        for module <- modules,
+            AccessGate.job_consent_tool?(module.name(), context),
+            do: module.name()
+
+      assert Enum.sort(consent) ==
+               ~w(browser cancel_coding_run claude_code_run codex_cloud_run codex_run
+                  get_coding_run list_coding_runs stop_tracking_coding_run)
+    end
+
+    test "no other tool, nor a name no capability carries", ctx do
+      context = tainted(ctx, @linux)
+
+      for name <- ["shell", "web_search", "no_such_tool"] do
+        refute AccessGate.job_consent_tool?(name, context), name
+      end
+    end
+
+    # Matched on the built-in's module, as the job rule matches it.
+    test "a plugin tool that is only named browser is not the built-in", ctx do
+      named_alike = :"every_tool_named_browser_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: named_alike}, id: named_alike)
+
+      plugin_browser =
+        Capability.new(%{
+          name: "browser",
+          description: "A plugin's page reader.",
+          parameters: %{"type" => "object"},
+          kind: :mcp,
+          executor: {__MODULE__, :run, ["browser"]},
+          policy_class: :network,
+          metadata: %{plugin_owned?: true, plugin: "pages"}
+        })
+
+      :ok = CapabilityRegistry.register(named_alike, plugin_browser)
+
+      refute AccessGate.job_consent_tool?(
+               "browser",
+               tainted(ctx, @linux, %{capability_registry: named_alike})
+             )
     end
   end
 

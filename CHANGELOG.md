@@ -156,7 +156,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   asked about: the assistant is told to name the tools the task needs, as it
   is wherever you cannot be asked (a voice call, a delegated worker, a
   scheduled run, a shared channel). A job whose tools can start a skill or
-  manage other jobs is still refused, now naming those tools.
+  manage other jobs is still refused, now naming those tools. A new job tied
+  to a skill that lists its own tools usually needs no question: it gets
+  exactly that skill's tools, kept with the job, and the assistant is told
+  so, on a voice call too, and also where such a request would otherwise be
+  turned down at once. That happens only when every one of those tools is
+  one the request could have given the job by name and the skill's runs can
+  use, and none is the browser, a coding agent or a plugin action that needs
+  your approval; otherwise you are asked, or the assistant is told to name
+  the job's tools, as before. A tool added to the skill later does not reach
+  such a job: set the job up again to give it one.
 - **In the Fermix app a skill proposal is an approval card.** With a phone
   paired the Fermix app is where Fermix writes to you, and a skill proposal
   arrived there as a message ending with two commands to type, `/skills

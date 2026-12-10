@@ -600,7 +600,8 @@ def render_config(
     # Fermix cannot sandbox among them). It is not a pre-grant: no setting lets
     # that job through. Nobody is asked, and the call is refused at once, a new
     # job told to name its tools, where an unseeded home would wait out the same
-    # 60 unanswered seconds first.
+    # 60 unanswered seconds first; a new job bound to a skill whose own tool
+    # list passes is not refused, since schedule_job gives it that list instead.
     lines += ["[fermix_core.jobs]", 'default_delivery_mode = "channel"',
               "confirm_sign_in_jobs = false", 'every_tool_jobs = "refuse"', ""]
     # With --owner-inbox-cli the target is the local chat instead: a local channel

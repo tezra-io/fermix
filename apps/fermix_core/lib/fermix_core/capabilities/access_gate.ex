@@ -98,12 +98,23 @@ defmodule FermixCore.Capabilities.AccessGate do
 
   A job that names no tools gets every tool, so where its runs could reach a
   host command this turn could not run itself, it is the owner's to allow
-  (owner decision): on their own turn, setting it up, changing it, resuming it
-  or running it now asks them first, in the call, each time
-  (`job_tools_verdict/3`, then `confirm_every_tool_job/4`). The question shows
-  the job's name, schedule, skill and task, each as literal text, in one chat
-  message, and offers no Always allow. Any other turn is refused, a shared
-  Buzz channel's included, and a new job is told to name its tools.
+  (owner decision, `every_tool_job_owners_to_allow?/1`): on their own turn,
+  setting it up, changing it, resuming it or running it now asks them first,
+  in the call, each time (`job_tools_verdict/3`, then
+  `confirm_every_tool_job/4`). The question shows the job's name, schedule,
+  skill and task, each as literal text, in one chat message, and offers no
+  Always allow. Any other turn is refused, a shared Buzz channel's included,
+  and a new job is told to name its tools. On such a turn of the owner's,
+  whatever the home's `every_tool_jobs` says, `schedule_job` instead gives a
+  new job bound to a skill that lists its own tools exactly that list, asking
+  no one, when the whole list passes every check a list the model named
+  would and names no tool that gives the job's runs on this computer
+  something a job with no list never has (`job_consent_tool?/2`: the
+  browser's sign-in, an access-sensitive command, a coding-harness tool);
+  otherwise the job is asked about or refused as above. A host command is no
+  such tool, which leaves one known limit: a job whose list names a confined
+  command (`shell`, `git_write`) may run it after outside content on a Linux
+  computer of the same home, where a job with no list is refused it.
 
   Two related questions live here too: `owner_consent_turn?/1`, whether a turn
   may change what a watcher reads or what a task may do (with
@@ -771,12 +782,15 @@ defmodule FermixCore.Capabilities.AccessGate do
 
   The one question is `:every_tool`, about a job that names no tools where its
   runs could reach a host command this turn could not run itself. It is owed
-  on the owner's own turn alone: one where each such command would wait for
-  their confirmation (`decide/3` answers `{:confirm, surface}`, or finds no
-  surface to ask on), outside a shared Buzz channel, where other people post.
-  Every other turn is refused in the change's own sentence, which tells a new
-  job to name its tools; so is the owner's turn in a home set never to ask
-  (`Jobs.EveryToolJobs`, for one where nobody can answer).
+  on the owner's own turn alone (`every_tool_job_owners_to_allow?/1`): one
+  where each such command would wait for their confirmation (`decide/3`
+  answers `{:confirm, surface}`, or finds no surface to ask on), outside a
+  shared Buzz channel, where other people post. Every other turn is refused
+  in the change's own sentence, which tells a new job to name its tools; so
+  is the owner's turn in a home set never to ask (`Jobs.EveryToolJobs`, for
+  one where nobody can answer). `schedule_job` asks this of the list it
+  chose: a new job bound to a skill that lists its tools may hold that list
+  instead of none, and is then judged on it, as any named list is.
 
   Where such a command is held, a list that names a tool which widens it
   (`skill_run`, a skill by name, a job tool) is refused on every turn, the
@@ -811,7 +825,7 @@ defmodule FermixCore.Capabilities.AccessGate do
   # or names one that widens it, wherever this turn could not run one of them
   # itself (`held_for_job?/2`).
   defp wider_surface_verdict(registry, names, context, {change, ask}) do
-    held = registry |> host_commands() |> Enum.filter(&held_for_job?(&1, context))
+    held = held_commands(registry, context)
 
     cond do
       held == [] -> {:ok, :none}
@@ -828,9 +842,64 @@ defmodule FermixCore.Capabilities.AccessGate do
   end
 
   defp every_tool_verdict(held, context, {change, ask}) do
-    if ask and owner_turn?(held, context) and EveryToolJobs.mode(context) == :ask,
+    if ask and owners_to_allow?(held, context) and EveryToolJobs.mode(context) == :ask,
       do: {:ok, :every_tool},
       else: {:error, every_tool_refusal(change)}
+  end
+
+  @doc """
+  Whether, on the turn in `context`, a job that names no tools is the owner's
+  to allow: its runs could reach a host command this turn could not run
+  itself (one is held for jobs here), and the turn is the owner's own, where
+  each such command would wait for their confirmation or finds no surface to
+  ask them on, outside a shared Buzz channel. A delegated worker, a cue or
+  scheduled run, an unattended turn and a guest's are refused such a command,
+  so none of them is the owner's; a turn that read nothing, or a Mac where
+  every command is confined, holds none.
+
+  What the home's `every_tool_jobs` says does not count here:
+  `job_tools_verdict/3` asks the owner on such a turn, or refuses where the
+  setting says never to ask, and `schedule_job` may give a job bound to a
+  skill that lists its tools that list instead.
+  """
+  @spec every_tool_job_owners_to_allow?(map()) :: boolean()
+  def every_tool_job_owners_to_allow?(context) when is_map(context),
+    do: owners_to_allow?(held_commands(registry(context), context), context)
+
+  # The one definition, from the commands held for jobs on this turn
+  # (`held_commands/2`), which the verdict computes once and hands in.
+  defp owners_to_allow?([], _context), do: false
+  defp owners_to_allow?(held, context), do: owner_turn?(held, context)
+
+  @doc """
+  Whether naming `name` on a job gives its runs on this computer something a
+  job with no list never has, so only the owner's own words may put it on a
+  job's list: the built-in `browser` (matched on its module, as the job rule
+  matches it), whose runs sign in to websites with the owner's saved logins
+  and ask no one; an access-sensitive command (`gate_kind/2`), which a run of
+  a job naming it runs unasked; and a coding-harness tool (a built-in whose
+  module's `category/0` is `:harness`, carried as `metadata.category`), which
+  `Harness.Authorization` lets a scheduled run call only when its job row
+  names it. Neither what the turn read nor the `confirm_sign_in_jobs` setting
+  counts. A name no capability carries is not one. `schedule_job` never gives
+  a job a skill's list that holds one.
+
+  A host command is not one (owner decision). Where one is held on the turn
+  that sets the job up, `job_tools_verdict/3` keeps a list naming it off; on
+  a Mac, where the kernel holds a confined command, a job with no list runs it
+  too. The known limit: a job whose row names a confined command (`shell`,
+  `git_write`, a confined declared command) may run it after outside content
+  on a Linux computer of the same home, where a job with no list is refused
+  it.
+  """
+  @spec job_consent_tool?(String.t(), map()) :: boolean()
+  def job_consent_tool?(name, context) when is_binary(name) and is_map(context) do
+    case CapabilityRegistry.find(registry(context), name) do
+      {:ok, %Capability{metadata: %{tool_module: Browser}}} -> true
+      {:ok, %Capability{metadata: %{category: :harness}}} -> true
+      {:ok, %Capability{} = capability} -> gate_kind(capability, %{}) == :access_sensitive
+      :error -> false
+    end
   end
 
   # The owner's own turn, read from the commands the job could reach: each
@@ -1007,6 +1076,10 @@ defmodule FermixCore.Capabilities.AccessGate do
     |> CapabilityRegistry.list()
     |> Enum.filter(&(gate_kind(&1, %{}) == :host_command))
   end
+
+  # The host commands this turn could not run itself (`held_for_job?/2`).
+  defp held_commands(registry, context),
+    do: registry |> host_commands() |> Enum.filter(&held_for_job?(&1, context))
 
   @doc """
   For `schedule_job`, and `update_job` when it changes what the job is told to

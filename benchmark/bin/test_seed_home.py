@@ -216,6 +216,9 @@ def test_install_skills_lays_down_the_bundled_and_fixture_skills(tmp_path):
                      if os.path.isfile(os.path.join(seed.BUNDLED_SKILLS_DIR, p, "SKILL.md")))
     assert set(bundled) <= set(installed) and "receipt-filing" in installed
     assert (home / "skills" / "receipt-filing" / "SKILL.md").is_file()
+    # jobs.yaml's skill_job_after_reading binds a job to this skill's own tool list.
+    assert 'allowed_tools: ["web_search", "web_fetch"]' in (
+        home / "skills" / "brackenholt-pollen" / "SKILL.md").read_text()
 
 
 def test_install_skills_adds_the_private_holdouts_skills(tmp_path):

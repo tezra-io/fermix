@@ -7,9 +7,11 @@ defmodule FermixCore.Jobs.EveryToolJobs do
 
     * `"ask"`, and absent: the owner is asked first, each time.
     * `"refuse"`: nobody is asked, and the call is refused as it is on a turn
-      that cannot ask, a new job told to name its tools. It is for a home
-      where nobody can answer (an eval home), which would otherwise wait out
-      the question's window on every such call.
+      that cannot ask, a new job told to name its tools, except a new job
+      bound to a skill whose own tool list passes, which `schedule_job` gives
+      that list instead under either value. It is for a home where nobody
+      can answer (an eval home), which would otherwise wait out the
+      question's window on every such call.
 
   Neither value lets such a job go ahead unasked.
   """
