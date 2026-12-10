@@ -62,13 +62,25 @@ class Step:
 def tree_steps(root: Path, logs: Path) -> tuple[Step, ...]:
     """CI's checks of the tree, cheapest first, so a failure arrives early."""
     return (
-        Step("format", (("mix", "format", "--check-formatted"),), mix=True),
+        Step("format", (format_command(root),), mix=True),
         Step("compile", (("mix", "compile", "--warnings-as-errors"),), mix=True),
         Step("credo", (("mix", "credo", "--strict"),), mix=True),
         Step("scripts", script_test_commands(root)),
         Step("benchmark", (("make", "-C", "benchmark", "tests"), ("make", "-C", "benchmark", "dry"))),
         Step("suite", (suite_command(logs),)),
     )
+
+
+def format_command(root: Path) -> Command:
+    """The tree's own formatter config, named by its absolute path.
+
+    Given its default `.formatter.exs`, mix format reads the subdirectories it
+    formats from a copy it caches under `_build`, which holds absolute paths:
+    in a checkout copied with its `_build`, that copy names the original's apps,
+    so the check reads the original's files and passes whatever this tree holds.
+    Any other name for the config is evaluated afresh.
+    """
+    return ("mix", "format", "--check-formatted", "--dot-formatter", str(root / ".formatter.exs"))
 
 
 def script_test_commands(root: Path) -> tuple[Command, ...]:
