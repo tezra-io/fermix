@@ -16,6 +16,7 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Manager
   alias FermixCore.PhoneCalls.Outcome
+  alias FermixCore.PhoneCalls.PhoneLeg
   alias FermixCore.PhoneCalls.Prompt
   alias FermixCore.PhoneCalls.Readiness
   alias FermixTestSupport.PhoneCallFakes, as: Fakes
@@ -488,13 +489,18 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
     # The first boot of a fresh home ("Gates and the world they inspect"):
     # every reader judges the wiring the composition root handed the subtree,
     # the Manager's admission and the settings status alike, so an install
-    # whose wiring names a helper that is there reads no helper missing,
-    # and the test build's own wiring (the release's default path, which a
-    # test build does not carry) does.
+    # whose wiring names a helper that is there reads no helper missing, and
+    # one whose wiring names a helper that is not there reads it missing. The
+    # test build's own wiring names none, which is the release's default
+    # path: a build carries no helper there until one is installed, as a
+    # checkout that places real calls has, so there the readers are held to
+    # the file.
     @tag :tmp_dir
     test "a fresh home's first boot judges the subtree's own wiring, every reader alike", ctx do
       helper = Path.join(ctx.tmp_dir, "fermix-sip")
       File.write!(helper, "#!/bin/sh\n")
+      absent = Path.join(ctx.tmp_dir, "no-fermix-sip")
+      installed? = File.regular?(PhoneLeg.default_binary_path())
 
       Application.put_env(:fermix_core, :phone_calls,
         enabled: true,
@@ -505,7 +511,8 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
 
       for {wiring, missing?} <- [
             {[sip_helper_path: helper], false},
-            {CoreApplication.phone_calls_opts()[:call_args].transport_opts, true}
+            {[sip_helper_path: absent], true},
+            {CoreApplication.phone_calls_opts()[:call_args].transport_opts, not installed?}
           ] do
         unique = System.unique_integer([:positive])
         boot = %{ctx | unique: unique, db_path: ctx.db_path <> "-#{unique}"}
