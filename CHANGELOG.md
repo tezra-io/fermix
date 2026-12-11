@@ -45,6 +45,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   each connected provider shows and why. Mistral keeps its built-in list,
   and the providers that already listed their own models are unchanged.
 
+- **GPT-6.3 Astra is in the built-in model lists.** OpenAI's GPT-6.3 Astra
+  (`gpt-6.3-astra`) follows GPT-6 Astra in the built-in OpenAI list, and on
+  OpenRouter and Vercel AI Gateway, so it shows even where the provider's own
+  list is not read; no provider's default changes. Fast mode applies to it,
+  and a conversation on it compacts where the rest of the GPT-6 generation
+  does, on an API key and on a ChatGPT sign-in, which offers it whenever the
+  account does.
+
 - **Phone calls can use Grok.** **Calls with** under Phone calls is now a
   choice: GPT-Live, as before, or Grok, SpaceXAI's voice
   (`engine = "xai_realtime"` in `[fermix_core.phone_calls]`). A home that
