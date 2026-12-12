@@ -30,9 +30,19 @@ defmodule FermixChannels.Test.PhonesServed do
 
   @doc "Turns the phone channel's switch on in the running config until the test ends."
   @spec switch_on!() :: :ok
-  def switch_on! do
+  def switch_on!, do: switch!(true)
+
+  @doc """
+  Turns the phone channel's switch off in the running config until the test
+  ends, so a test of what happens while it is off says so rather than leaning
+  on the test config's.
+  """
+  @spec switch_off!() :: :ok
+  def switch_off!, do: switch!(false)
+
+  defp switch!(enabled) do
     before = Application.get_env(:fermix_channels, :mobile, [])
     on_exit(fn -> Application.put_env(:fermix_channels, :mobile, before) end)
-    Application.put_env(:fermix_channels, :mobile, Keyword.put(before, :enabled, true))
+    Application.put_env(:fermix_channels, :mobile, Keyword.put(before, :enabled, enabled))
   end
 end

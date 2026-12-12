@@ -213,7 +213,8 @@ defmodule FermixCore.Companion.Timeline do
 
   @doc """
   Move the profile's push cursor (NOTIFY_ON_ACKNOWLEDGEMENT §3.4: the newest
-  row whose push task finished) to `server_seq`, never back and never past
+  row whose push was decided, its push task finished or the row written with
+  the phone channel switched off) to `server_seq`, never back and never past
   the newest row.
   """
   @spec advance_push_cursor(String.t(), pos_integer(), keyword()) ::

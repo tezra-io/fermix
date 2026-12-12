@@ -204,11 +204,12 @@ defmodule FermixChannels.Mobile.EventRouter do
   defp schedule_settled_push(profile, request, opts) do
     case Map.get(request, :result_server_seq) do
       server_seq when is_integer(server_seq) and server_seq > 0 ->
-        Mobile.schedule_push(profile, server_seq,
+        Mobile.push_row(profile, server_seq,
           store: store(opts),
           store_opts: Keyword.get(opts, :store_opts, []),
           push: Keyword.get(opts, :push),
-          push_launcher: Keyword.get(opts, :push_launcher)
+          push_launcher: Keyword.get(opts, :push_launcher),
+          phones: Keyword.get(opts, :phones)
         )
 
       _none ->

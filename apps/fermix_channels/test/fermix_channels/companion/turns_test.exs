@@ -557,6 +557,9 @@ defmodule FermixChannels.Companion.TurnsTest do
     end
 
     test "on the phone, an unregistered command is answered and settled by its turn", ctx do
+      # A phone's request arrives only while phones are served, and its reply
+      # is pushed by the same decision (`Mobile.push_row/3`).
+      :ok = PhonesServed.start!(:phone_tree)
       id = unique()
       command = decoded("command", command_payload(id, "model", "fast"))
 
@@ -959,6 +962,9 @@ defmodule FermixChannels.Companion.TurnsTest do
     end
 
     test "on the phone, a /bg typed as a message posts its result, and settles only then", ctx do
+      # A phone's request arrives only while phones are served, and its reply
+      # is pushed by the same decision (`Mobile.push_row/3`).
+      :ok = PhonesServed.start!(:phone_tree)
       id = unique()
       msg = decoded("msg", msg_payload(id, "/bg reply with the word pong"))
 
@@ -1432,6 +1438,9 @@ defmodule FermixChannels.Companion.TurnsTest do
     # run both, each push that was coming has come.
     test "a phone's /deny pushes no phone for its echo, and an unmarked reply still pushes",
          ctx do
+      # A phone's request arrives only while phones are served, and its reply
+      # is pushed by the same decision (`Mobile.push_row/3`).
+      :ok = PhonesServed.start!(:phone_tree)
       token = pending_grant!("mobile")
       echoed = unique()
       command = decoded("command", command_payload(echoed, "deny", token))
@@ -1896,6 +1905,9 @@ defmodule FermixChannels.Companion.TurnsTest do
 
   describe "a phone reply streamed in full" do
     test "its seal stores the row and completes the request; the turn then ends once", ctx do
+      # A phone's request arrives only while phones are served, and its reply
+      # is pushed by the same decision (`Mobile.push_row/3`).
+      :ok = PhonesServed.start!(:phone_tree)
       id = unique()
       answer = "The whole answer, streamed."
       turn_id = "turn-" <> id

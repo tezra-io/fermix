@@ -4,18 +4,23 @@ defmodule FermixChannels.Mobile.WebPush.Payload do
 
   Compact JSON with its keys always in this order:
 
-      {"v":1,"kind":"message","profile_id":"main","server_seq":42,"preview_text":"…"}
+      {"v":1,"kind":"message","profile_id":"main","server_seq":42,"approval_id":null,"preview_text":"…"}
 
   `kind` is `message` (a row Fermix wrote into the phone's chat) or `approval`
-  (one is waiting). `server_seq` and `preview_text` are JSON `null` when absent,
-  and an approval carries neither: one that arrives with either is refused, so
-  an approval's text can never reach Google, sealed or not.
+  (one is waiting). `server_seq`, `approval_id` and `preview_text` are JSON
+  `null` when absent. A message names its row and no approval. An approval
+  names itself by its `approval_id`, so a phone that already announced its
+  card shows nothing, and carries no row and no text: one that arrives with
+  either is refused, so an approval's text can never reach Google, sealed or
+  not.
 
   The result always fits one Web Push record: at most 2,047 bytes, one less
   than `Encryption.padded_size/0` for the delimiter. When the JSON would be
   longer, `preview_text` is cut at a grapheme boundary and ends with "…". The
   cut is measured on the JSON as written, escapes included, and walks the text
-  only as far as the room left for it.
+  only as far as the room left for it. JSON with no preview to cut that is
+  still longer (an approval whose profile and id are at their limits and
+  written as escapes) is refused `:too_large`.
   """
 
   alias FermixChannels.Mobile.WebPush.Encryption
@@ -24,34 +29,44 @@ defmodule FermixChannels.Mobile.WebPush.Payload do
   @max_bytes Encryption.padded_size() - 1
   @ellipsis "…"
   @max_profile_id_bytes 128
+  @max_approval_id_bytes 255
   # The phone protocol's row numbers are unsigned 64-bit (priv/mobile/protocol.schema.json).
   @max_server_seq 18_446_744_073_709_551_615
-  @fields [:kind, :profile_id, :server_seq, :preview_text]
+  @fields [:kind, :profile_id, :server_seq, :approval_id, :preview_text]
   @kinds [:message, :approval]
 
   @type fields :: %{
           kind: :message | :approval,
           profile_id: String.t(),
           server_seq: pos_integer() | nil,
+          approval_id: String.t() | nil,
           preview_text: String.t() | nil
         }
 
   @type error ::
-          {:invalid_field, :kind | :profile_id | :server_seq | :preview_text}
+          {:invalid_field, :kind | :profile_id | :server_seq | :approval_id | :preview_text}
           | {:unknown_fields, [term()]}
           | :approval_with_content
+          | :too_large
 
   @doc "The JSON plaintext for `fields`, cut to fit one record."
   @spec encode(fields()) :: {:ok, binary()} | {:error, error()}
   def encode(
-        %{kind: _kind, profile_id: _profile_id, server_seq: _seq, preview_text: _text} = fields
+        %{
+          kind: _kind,
+          profile_id: _profile_id,
+          server_seq: _seq,
+          approval_id: _approval_id,
+          preview_text: _text
+        } = fields
       ) do
     with :ok <- known_fields(fields),
          :ok <- valid_kind(fields.kind),
          :ok <- valid_profile_id(fields.profile_id),
          :ok <- valid_server_seq(fields.server_seq),
+         :ok <- valid_approval_id(fields.approval_id),
          :ok <- valid_preview(fields.preview_text),
-         :ok <- approval_without_content(fields) do
+         :ok <- fields_of_kind(fields) do
       fit(fields)
     end
   end
@@ -80,6 +95,15 @@ defmodule FermixChannels.Mobile.WebPush.Payload do
 
   defp valid_server_seq(_seq), do: {:error, {:invalid_field, :server_seq}}
 
+  defp valid_approval_id(nil), do: :ok
+
+  defp valid_approval_id(id)
+       when is_binary(id) and byte_size(id) in 1..@max_approval_id_bytes do
+    if String.valid?(id), do: :ok, else: {:error, {:invalid_field, :approval_id}}
+  end
+
+  defp valid_approval_id(_id), do: {:error, {:invalid_field, :approval_id}}
+
   defp valid_preview(nil), do: :ok
 
   defp valid_preview(text) when is_binary(text) do
@@ -88,16 +112,24 @@ defmodule FermixChannels.Mobile.WebPush.Payload do
 
   defp valid_preview(_text), do: {:error, {:invalid_field, :preview_text}}
 
-  defp approval_without_content(%{kind: :approval, server_seq: nil, preview_text: nil}), do: :ok
-  defp approval_without_content(%{kind: :approval}), do: {:error, :approval_with_content}
-  defp approval_without_content(%{kind: :message}), do: :ok
+  # A message names no approval; an approval names itself and holds no row or text.
+  defp fields_of_kind(%{kind: :message, approval_id: nil}), do: :ok
+  defp fields_of_kind(%{kind: :message}), do: {:error, {:invalid_field, :approval_id}}
+
+  defp fields_of_kind(%{kind: :approval, approval_id: nil}),
+    do: {:error, {:invalid_field, :approval_id}}
+
+  defp fields_of_kind(%{kind: :approval, server_seq: nil, preview_text: nil}), do: :ok
+  defp fields_of_kind(%{kind: :approval}), do: {:error, :approval_with_content}
 
   defp fit(fields) do
     json = json(fields, fields.preview_text)
 
-    if byte_size(json) <= @max_bytes,
-      do: {:ok, json},
-      else: {:ok, cut(fields)}
+    cond do
+      byte_size(json) <= @max_bytes -> {:ok, json}
+      is_nil(fields.preview_text) -> {:error, :too_large}
+      true -> {:ok, cut(fields)}
+    end
   end
 
   # The room the preview has is what is left once the JSON holds an empty one
@@ -132,6 +164,7 @@ defmodule FermixChannels.Mobile.WebPush.Payload do
         {"kind", Atom.to_string(fields.kind)},
         {"profile_id", fields.profile_id},
         {"server_seq", fields.server_seq},
+        {"approval_id", fields.approval_id},
         {"preview_text", preview_text}
       ])
     )

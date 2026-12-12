@@ -769,9 +769,10 @@ defmodule FermixCore.Memory.Repo.MobileSql do
   end
 
   # NOTIFY_ON_ACKNOWLEDGEMENT §3.4, migration 78: each profile's push cursor,
-  # the newest row whose push task finished, beside its read frontier. At the
-  # migration it starts at the profile's newest row, so nothing written before
-  # the update is decided again.
+  # the newest row whose push was decided (its push task finished, or it was
+  # written with the phone channel switched off), beside its read frontier. At
+  # the migration it starts at the profile's newest row, so nothing written
+  # before the update is decided again.
   @profile_state_columns_77 ~w(agent_id owner_id profile_id next_server_seq read_up_to_seq
                                created_at updated_at)
   @push_cursor_sql """

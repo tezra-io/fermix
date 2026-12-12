@@ -9,7 +9,10 @@ defmodule FermixChannels.Mobile.PushResume do
   starts the usual push task
   (`Channels.Mobile.schedule_push/3`) for the newest row a push could be for,
   when it is above the push cursor and the read frontier and younger than a
-  day (`Timeline.push_resume_row/2`).
+  day (`Timeline.push_resume_row/2`). A row written while the phone channel
+  was switched off is never among them: the cursor passed over it as it was
+  written (`Channels.Mobile.push_row/3`), so switching the channel
+  on pushes nothing for it.
 
   It starts nothing that lives: `start_link/1` runs the check in its caller
   and answers `:ignore`, so under the subtree's `rest_for_one` it runs again

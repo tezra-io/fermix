@@ -39,6 +39,9 @@ defmodule FermixChannels.Companion.SkillCardTest do
     def append(p, a, o), do: Timeline.append(p, a, o ++ @opts)
     def append_proactive(p, key, a, o), do: Timeline.append_proactive(p, key, a, o ++ @opts)
     def history_page(p, o), do: Timeline.history_page(p, o ++ @opts)
+
+    def advance_push_cursor(p, seq, o),
+      do: Timeline.advance_push_cursor(p, seq, o ++ @opts)
   end
 
   @app_env ~w(companion_store companion_approvals mobile_event_sink mobile_push_launcher

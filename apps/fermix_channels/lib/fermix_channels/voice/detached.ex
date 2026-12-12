@@ -34,8 +34,8 @@ defmodule FermixChannels.Voice.Detached do
   **When a task ends** (its reply, its failure, a cancel, `/stop`, or its wall
   clock), its done row is written to the chat through `Voice.Bridge.show/2`
   (`Realtime.CallRow.task_done/4`, keyed by the task revision so a repeat
-  finds it), a phone push is scheduled for it while the phone channel runs
-  (no one is on the call to hear it), the task's terminal state is written to
+  finds it; its writer pushes the phones for it as for a delivered row, since
+  no one is on the call to hear it), the task's terminal state is written to
   the record (`CallRecord.settle_task/6`), and `delegation_stop` is emitted
   with `detached: true`. The record is the session's until it exits, since its
   settle closes the record with the task list it holds: an end that arrives
@@ -64,11 +64,8 @@ defmodule FermixChannels.Voice.Detached do
 
   require Logger
 
-  alias FermixChannels.Channels.Companion
-  alias FermixChannels.Channels.Mobile
   alias FermixChannels.Channels.Voice
   alias FermixChannels.Gateway.Queue
-  alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixChannels.Voice.Bridge
   alias FermixCore.Realtime.CallRecord
   alias FermixCore.Realtime.CallRow
@@ -163,7 +160,6 @@ defmodule FermixChannels.Voice.Detached do
      %{
        registry: Keyword.get(opts, :registry, Voice.registry()),
        wall_clock_ms: Keyword.get(opts, :wall_clock_ms, @wall_clock_ms),
-       mobile_running?: Keyword.get(opts, :mobile_running?, &MobileSupervisor.serving_phones?/0),
        tasks: %{},
        sessions: %{}
      }}
@@ -347,7 +343,7 @@ defmodule FermixChannels.Voice.Detached do
     :ok = Registry.unregister(state.registry, route(task.call_uuid, task.task_id))
 
     {call, text} = CallRow.task_done(task.call_uuid, task.task_id, task.revision, task.outcome)
-    shown = write_row(task, call, text) |> pushed(state)
+    shown = write_row(task, call, text)
     record_end(task, call["state"])
     emit_stop(task, call["state"], shown)
 
@@ -367,17 +363,6 @@ defmodule FermixChannels.Voice.Detached do
 
         nil
     end
-  end
-
-  # No one is on the call to hear it, so the phone is told, while its channel
-  # runs.
-  defp pushed(nil, _state), do: nil
-
-  defp pushed(%{server_seq: server_seq} = shown, state) do
-    if state.mobile_running?.(),
-      do: Mobile.schedule_push(Companion.chat_profile(), server_seq)
-
-    shown
   end
 
   defp record_end(task, task_state) do

@@ -707,7 +707,7 @@ defmodule FermixChannels.Voice.BridgeTest do
       end)
 
       name = :"voice_bridge_detached_#{System.unique_integer([:positive])}"
-      start_supervised!({Detached, name: name, mobile_running?: fn -> false end})
+      start_supervised!({Detached, name: name})
       records = :"voice_bridge_records_#{System.unique_integer([:positive])}"
       start_supervised!({Repo, name: records, enabled: false}, id: records)
       %{detached: name, record_opts: CallRecord.repo_opts(records)}

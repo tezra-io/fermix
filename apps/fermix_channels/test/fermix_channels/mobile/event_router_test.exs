@@ -76,8 +76,12 @@ defmodule FermixChannels.Mobile.EventRouterTest do
       end
     end
 
-    # The push cursor a row's push task moves once it has ended.
-    def advance_push_cursor("main", server_seq, _opts), do: {:ok, server_seq}
+    # The push cursor a row's push task moves once it has ended, or the
+    # settle moves past a row written while the phone channel is switched off.
+    def advance_push_cursor("main", server_seq, _opts) do
+      send(self(), {:push_cursor, "main", server_seq})
+      {:ok, server_seq}
+    end
 
     # A proactive row written before FEAT-4, with the preview STB-11 stores.
     defp previewed_row do
@@ -918,7 +922,8 @@ defmodule FermixChannels.Mobile.EventRouterTest do
         push: fn profile, seq, preview ->
           send(test_pid, {:push, profile, seq, preview})
           {:ok, %{status: :sent, sent: 1}}
-        end
+        end,
+        phones: fn -> :served end
       )
 
     event =
@@ -937,6 +942,30 @@ defmodule FermixChannels.Mobile.EventRouterTest do
     refute_received {:push, _, _, _}
   end
 
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: a reply settled after the phone channel
+  # was switched off (its request was in flight) is pushed to nobody, then or
+  # later: the cursor passes over it.
+  test "a reply settled while the phone channel is switched off is passed over", ctx do
+    opts =
+      Keyword.merge(ctx.opts,
+        push_launcher: fn _task -> flunk("a push task was launched") end,
+        phones: fn -> :off end
+      )
+
+    event =
+      decoded("command", %{
+        "client_msg_id" => "command-output",
+        "profile_id" => "main",
+        "name" => "help"
+      })
+
+    assert :ok = EventRouter.route(event, ctx.context, opts)
+    assert_receive {:settle_inline, "command-output", settle}
+    assert :ok = settle.()
+    assert_received {:completed, "main", "command-output", 3, %{}}
+    assert_received {:push_cursor, "main", 88}
+  end
+
   test "a deferred command remains running until its terminal callback", ctx do
     test_pid = self()
 
@@ -950,7 +979,8 @@ defmodule FermixChannels.Mobile.EventRouterTest do
         push: fn profile, seq, preview ->
           send(test_pid, {:push, profile, seq, preview})
           {:ok, %{status: :sent, sent: 1}}
-        end
+        end,
+        phones: fn -> :served end
       )
 
     event =

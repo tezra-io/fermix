@@ -416,8 +416,10 @@ defmodule FermixChannels.Channels.Companion do
   row when it ends `"voice:<uuid>:ended"`, so a repeated write answers the row
   already written
   and announces nothing; a new row is announced to the Mac and the phones like
-  any other. `text` past 32 KB is cut at the end, on a character, behind
-  `call_row_cut_marker/0`.
+  any other, and a new task's end (`task_done`, a task that outlived its call:
+  nobody is on the call to hear it) is pushed as a delivered row is
+  (`Mobile.push_row/3`). `text` past 32 KB is cut at the end, on a character,
+  behind `call_row_cut_marker/0`.
 
   Answers the row, whose `server_seq` the realtime wire's `task` names.
   """
@@ -433,6 +435,7 @@ defmodule FermixChannels.Channels.Companion do
              {:ok, {status, row}} <-
                Output.persist_text(store(), profile_id, call_row_text(text), attrs) do
           announce_written(status, profile_id, row)
+          :ok = push_task_end(status, profile_id, call, row)
           {:ok, {status, row}}
         end
       end)
@@ -459,6 +462,12 @@ defmodule FermixChannels.Channels.Companion do
   defp call_row_key(%{"event" => "ended"} = call), do: {:ok, "voice:#{call["uuid"]}:ended"}
 
   defp task_row_key(call), do: "voice:#{call["uuid"]}:#{call["task_id"]}:#{call["revision"]}"
+
+  # The one call row a push is for; a repeated write was decided when created.
+  defp push_task_end(:created, profile, %{"event" => "task_done"}, row),
+    do: Mobile.push_row(profile, row.server_seq, store: store())
+
+  defp push_task_end(_status, _profile, _call, _row), do: :ok
 
   defp call_row_text(text) when byte_size(text) <= @call_row_max_bytes, do: text
 
@@ -496,15 +505,16 @@ defmodule FermixChannels.Channels.Companion do
 
   # The phone and the Mac draw one timeline (M56 D9), so a delivery written
   # here reaches the phones as one through the phone's own channel does: its
-  # row is pushed while phones are served, and the phone's rule decides from
-  # there (`Mobile.Push`: nobody for a row already read, and no phone whose
-  # connection acknowledged it), so an owner who reads it on the Mac within
-  # the wait is not pinged. A reply to a request (a slash
+  # row is pushed while phones are served, and never once it was written with
+  # the phone channel switched off (`Mobile.push_row/3`), and the phone's rule
+  # decides from there (`Mobile.Push`: nobody for a row already read, and no
+  # phone whose connection acknowledged it), so an owner who reads it on the
+  # Mac within the wait is not pinged. A reply to a request (a slash
   # command's answer) is its client's, and a row the store deduplicated was
   # pushed when it was written: neither is pushed.
   defp push_delivered(:created, profile, row, opts) do
-    if is_nil(Keyword.get(opts, :in_reply_to)) and MobileSupervisor.serving_phones?(),
-      do: Mobile.schedule_push(profile, row.server_seq),
+    if is_nil(Keyword.get(opts, :in_reply_to)),
+      do: Mobile.push_row(profile, row.server_seq, store: store()),
       else: :ok
   end
 

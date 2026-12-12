@@ -1115,11 +1115,13 @@ rendered.
   `ttl_s` runs out. The daemon keeps at most 64 of these; past that a card
   still goes out live but is not sent again, so a reconnect drops it.
 - A card a phone's turn raises, and one asked in the app, also sends each
-  registered phone a push with no content, in the two steps of a row's push
-  (see *Push notifications*): a phone with no connection at once, and one
-  with a connection 5 s later if the card still waits, since a phone cannot
-  acknowledge a card. The push lives as long as the card does. A `skill` card
-  sends none: its row's push is the proposal's one notification.
+  registered phone a push with no content but the card's `approval_id`, in
+  the two steps of a row's push (see *Push notifications*): a phone with no
+  connection at once, and one with a connection 5 s later if the card still
+  waits, since a phone cannot acknowledge a card; a phone shows nothing for
+  the push of a card it already announced. The push lives as long as the
+  card does. A `skill` card sends none: its row's push is the proposal's one
+  notification.
 - An answer, typed or tapped, whose reply only repeats how its card ended is
   written and sent as every reply is, and names the card: its `text_done`, its
   `row` and its `history_page` message carry `echoes_approval`: the card's
@@ -1260,7 +1262,14 @@ A push the daemon was stopped before making, between the row and its push or
 inside the hold, is made when it starts again, for the profile's newest unread
 row above the last one pushed, while that row is less than a day old; a phone
 pushed before the stop may be pushed that row again, so a phone announces each
-row once. A row that carries `echoes_approval`,
+row once. A row written while the phone channel is switched off is pushed to
+nobody, then or later: switching the channel on again pushes nothing for it,
+and a phone gets the row when it next connects. A waiting approval is pushed
+in the same two steps (see *Approvals*), and since a phone cannot acknowledge
+a card, a connected phone that shows it is pushed it too: an approval push
+names its card by `approval_id`, so the phone can show nothing for a card it
+already announced (an iPhone's extension cannot withdraw the alert; see
+*APNs*). A row that carries `echoes_approval`,
 a reply that only repeats how an approval card ended (see *Approvals*),
 pushes nobody either: the owner gave that answer, and a phone gets the row
 when it next connects. A phone has one registration, the
@@ -1315,9 +1324,12 @@ bytes; when the encrypted preview would exceed that, the daemon sends
 the extension must accept a null preview.
 
 An approval waiting for the owner sends each registered iPhone it pushes (see
-*Approvals*) a notification with no content at all: the alert is
+*Approvals*) a notification with no content: the alert is
 `{"title": "Fermix", "body": "Approval needed"}` and the encrypted object is
-`{"preview_text": null, "profile_id": …}`. With APNs push off, no iPhone is
+`{"approval_id": …, "preview_text": null, "profile_id": …}`, naming the card
+and nothing else. The extension cannot withdraw an alert without Apple's
+notification-filtering entitlement, so an iPhone whose app is not in the
+foreground shows it even for a card the app already announced. With APNs push off, no iPhone is
 pushed.
 
 `push_vectors.json` pins one complete example — both static keypairs, the salt,
@@ -1390,17 +1402,20 @@ nothing. The plaintext, before its padding, is compact JSON with its keys in
 this order:
 
 ```json
-{"v":1,"kind":"message","profile_id":"main","server_seq":42,"preview_text":"…"}
+{"v":1,"kind":"message","profile_id":"main","server_seq":42,"approval_id":null,"preview_text":"…"}
 ```
 
-`kind` is `message`, a row the daemon wrote into the chat, or `approval`, one
-that waits for the owner, whose `server_seq` and `preview_text` are `null`: no
-row number and no text. A preview too long for the record is cut at a
-character and ends with "…". The phone tries the message against the key and
-secret of each Fermix it has notifications on for, shows nothing for a message
-none of them opens or a row it already notified, and otherwise posts the
-notification itself, "New message" when that Fermix's previews are off. It
-opens no connection to Fermix first, and a tap never approves anything.
+`kind` is `message`, a row the daemon wrote into the chat, whose `approval_id`
+is `null`, or `approval`, a card that waits for the owner, named by its
+`approval_id` (the one its `approval` event carries), whose `server_seq` and
+`preview_text` are `null`: no row number and no text. A preview too long for
+the record is cut at a character and ends with "…". The phone tries the
+message against the key and secret of each Fermix it has notifications on
+for, shows nothing for a message none of them opens, a row it already
+notified, or an approval it already announced (drew its card in an open chat,
+or posted its notification), and otherwise posts the notification itself,
+"New message" when that Fermix's previews are off. It opens no connection to
+Fermix first, and a tap never approves anything.
 
 `webpush_vectors.json` pins the standard's own example and one Fermix message
 with the phone's private key, so an app can open it. An app must reproduce it

@@ -28,6 +28,7 @@ defmodule FermixChannels.Mobile.PushRelayTest do
         kind: :message,
         profile_id: "main",
         server_seq: 42,
+        approval_id: nil,
         preview_text: @preview
       })
 

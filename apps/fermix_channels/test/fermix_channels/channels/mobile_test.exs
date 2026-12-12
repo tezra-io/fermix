@@ -103,6 +103,12 @@ defmodule FermixChannels.Channels.MobileTest do
     end
   end
 
+  # A store that cannot answer, a Repo down or late, exits its caller.
+  defmodule ExitingStore do
+    def advance_push_cursor(_profile, _server_seq, _opts),
+      do: exit({:noproc, {GenServer, :call, [FermixCore.Memory.Repo]}})
+  end
+
   # Reports each request settlement to the test by name: the Queue fires a
   # turn's outcome from a process of its own, not from the test process.
   defmodule SettlementStore do
@@ -1197,6 +1203,58 @@ defmodule FermixChannels.Channels.MobileTest do
     end
   end
 
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: a delivered row is pushed while phones
+  # are served. Once the phone channel is switched off nobody is pushed for
+  # it, then or later: the push cursor passes over it, so the start-up check,
+  # which resumes only a push a stop cut, never takes it up. While the channel
+  # is on and its subtree does not run, the row is left to that check.
+  describe "a delivered row's push" do
+    test "is made while phones are served" do
+      assert :ok = Mobile.send_message("main", "your 9am summary", [])
+      assert_received {:push_notify, "main", 73, "your 9am summary"}
+      assert_received {:push_cursor, "main", 73}
+    end
+
+    test "is passed over for good while the phone channel is switched off" do
+      :ok = PhonesServed.switch_off!()
+
+      assert :ok = Mobile.send_message("main", "your 9am summary", [])
+      assert_received {:timeline_append, "main", %{content: "your 9am summary"}}
+      assert_received {:push_cursor, "main", 73}
+      refute_received {:push_notify, _profile, _seq, _preview}
+    end
+
+    # A reply to a phone's request, written after the switch went off (the
+    # turn was in flight), is decided as a delivery is.
+    test "of a phone turn's reply is passed over too once the channel is switched off" do
+      message = mobile_message()
+      opts = [turn_id: "turn-client-1", in_reply_to: "client-1", request_type: "msg", attempt: 2]
+      assert :ok = Mobile.send_message("main", "final", opts)
+      flush_effects()
+      :ok = PhonesServed.switch_off!()
+
+      track(message)
+      assert :ok = Mobile.build_turn_result(message).({:completed})
+      assert_received {:push_cursor, "main", 73}
+      refute_received {:push_notify, _profile, _seq, _preview}
+    end
+
+    test "is left to the start-up check while the channel is on and its subtree does not run" do
+      stop_supervised!(:phone_subtree)
+
+      assert :ok = Mobile.push_row("main", 73)
+      refute_received {:push_cursor, _profile, _seq}
+      refute_received {:push_notify, _profile, _seq, _preview}
+    end
+
+    test "logs a store that cannot move the cursor, and never crashes its caller" do
+      :ok = PhonesServed.switch_off!()
+
+      log = capture_log(fn -> assert :ok = Mobile.push_row("main", 73, store: ExitingStore) end)
+      assert log =~ "mobile post-commit push_cursor failed: {:store_exit, {:noproc"
+    end
+  end
+
   test "delivered rows emit outbound channel telemetry exactly once" do
     handler_id = attach_message_telemetry(self())
     on_exit(fn -> :telemetry.detach(handler_id) end)
@@ -1290,6 +1348,7 @@ defmodule FermixChannels.Channels.MobileTest do
     assert_received {:timeline_append, "main", %{content: "read https://intranet.example/report"}}
     assert_received {:companion_event, %{"t" => "row", "server_seq" => 73}}
     refute_received :push_launched
+    refute_received {:push_cursor, _profile, _seq}
     assert_received :previews_launched
   end
 

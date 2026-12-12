@@ -254,7 +254,7 @@ defmodule FermixChannels.Mobile.PushTest do
 
   # FEAT-2: an approval waits for a phone that is not connected; the push that
   # says so carries no content, the way an oversized preview already does.
-  test "an approval push is content-free, and a connected phone is held for it" do
+  test "an approval push holds its id and no content, and a connected phone is held for it" do
     {_gateway_public, gateway_private} = keypair(30)
     {device_public, device_private} = keypair(31)
     device = device("device-a", device_public, :binary.copy(<<32>>, 32), "token-a")
@@ -281,10 +281,12 @@ defmodule FermixChannels.Mobile.PushTest do
     assert get_in(notification.payload, ["aps", "alert"]) ==
              %{"title" => "Fermix", "body" => "Approval needed"}
 
+    refute inspect(notification.payload["aps"]) =~ "apr-1"
+
     assert {:ok, key} =
              Push.derive_key(device_private, device_public(gateway_private), device.apns_key_salt)
 
-    assert %{"profile_id" => "main", "preview_text" => nil} =
+    assert %{"approval_id" => "apr-1", "profile_id" => "main", "preview_text" => nil} ==
              decrypt_preview(
                key,
                get_in(notification.payload, ["fx", "n"]),
@@ -677,6 +679,7 @@ defmodule FermixChannels.Mobile.PushTest do
                "kind" => "message",
                "profile_id" => "main",
                "server_seq" => 52,
+               "approval_id" => nil,
                "preview_text" => "hi"
              }
 
@@ -967,7 +970,7 @@ defmodule FermixChannels.Mobile.PushTest do
                )
     end
 
-    test "an approval carries no content", ctx do
+    test "an approval carries its id and no content", ctx do
       assert {:ok, %{status: :sent, sent: 1}} =
                Push.notify_approval(
                  "main",
@@ -984,6 +987,7 @@ defmodule FermixChannels.Mobile.PushTest do
                "kind" => "approval",
                "profile_id" => "main",
                "server_seq" => nil,
+               "approval_id" => "apr-1",
                "preview_text" => nil
              }
     end

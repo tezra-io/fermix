@@ -49,10 +49,12 @@ defmodule FermixChannels.Mobile.Push do
   away iPhone with the config's reason, said once in the log, and subscribed
   phones are still sent; with no away iPhone to send, it changes no answer.
 
-  **An approval** is announced with no content: through APNs the encrypted
-  preview is null, as for an oversized one, and the alert a fixed string;
-  through the relay the message names its kind and carries neither a row
-  number nor text.
+  **An approval** is announced with no content but its id: through APNs the
+  encrypted object holds the `approval_id` and a null preview, and the alert
+  is a fixed string; through the relay the message names its kind and the
+  `approval_id`, and carries neither a row number nor text. The id is what
+  lets a phone that already announced the card, a connected one pushed in the
+  second step, show nothing, as it does for a row it already notified.
 
   **What the relay said** of itself in a leg (`Push.RelayLeg`) is told to the
   phone channel's `DeviceRegistry`, which holds whether the relay can be
@@ -136,13 +138,14 @@ defmodule FermixChannels.Mobile.Push do
 
   @doc """
   Build one E2E preview notification for a registered paired device;
-  `:approval` in place of the preview builds the content-free approval one.
+  `{:approval, approval_id}` in place of the preview builds the approval one,
+  which holds the approval's id and no content.
   """
   @spec build_notification(
           Device.t(),
           binary(),
           String.t(),
-          String.t() | :approval,
+          String.t() | {:approval, String.t()},
           String.t(),
           keyword()
         ) ::
@@ -211,18 +214,20 @@ defmodule FermixChannels.Mobile.Push do
         kind: :message,
         profile_id: profile_id,
         server_seq: server_seq,
+        approval_id: nil,
         preview_text: preview_text
       }
 
-      two_steps(%{fields: fields, ttl_s: @row_ttl_s, approval_id: nil}, opts)
+      two_steps(%{fields: fields, ttl_s: @row_ttl_s}, opts)
     end
   end
 
   @doc """
-  Tell the owner's phones, with no content, that the approval `approval_id`
-  waits, in the two steps of the moduledoc. `ttl_s:` is how long the approval
-  waits, and so how long its push through the relay lives: at most a day,
-  300 s when not given; the second step's push lives what is left.
+  Tell the owner's phones, with no content but its id, that the approval
+  `approval_id` waits, in the two steps of the moduledoc. `ttl_s:` is how long
+  the approval waits, and so how long its push through the relay lives: at
+  most a day, 300 s when not given; the second step's push lives what is
+  left.
   """
   @spec notify_approval(String.t(), String.t(), keyword()) ::
           {:ok, delivery_status()} | {:error, term()}
@@ -230,8 +235,15 @@ defmodule FermixChannels.Mobile.Push do
     with :ok <- validate_profile(profile_id),
          :ok <- nonempty_text(:approval_id, approval_id, 255),
          {:ok, ttl_s} <- approval_ttl(opts) do
-      fields = %{kind: :approval, profile_id: profile_id, server_seq: nil, preview_text: nil}
-      two_steps(%{fields: fields, ttl_s: ttl_s, approval_id: approval_id}, opts)
+      fields = %{
+        kind: :approval,
+        profile_id: profile_id,
+        server_seq: nil,
+        approval_id: approval_id,
+        preview_text: nil
+      }
+
+      two_steps(%{fields: fields, ttl_s: ttl_s}, opts)
     end
   end
 
@@ -321,7 +333,7 @@ defmodule FermixChannels.Mobile.Push do
   defp log_level({:error, _reason}), do: :warning
 
   defp push_label(%{fields: %{kind: :message, server_seq: seq}}), do: "row #{seq}"
-  defp push_label(%{approval_id: id}), do: "approval #{id}"
+  defp push_label(%{fields: %{kind: :approval, approval_id: id}}), do: "approval #{id}"
 
   defp step_name(:first), do: "first"
   defp step_name({:second, _held}), do: "second"
@@ -484,7 +496,7 @@ defmodule FermixChannels.Mobile.Push do
     {:error, reason}
   end
 
-  defp apns_preview(%{kind: :approval}), do: :approval
+  defp apns_preview(%{kind: :approval, approval_id: approval_id}), do: {:approval, approval_id}
   defp apns_preview(%{kind: :message, preview_text: preview_text}), do: preview_text
 
   # Both routes ran: every phone that failed is listed, and an APNs failure
@@ -662,8 +674,8 @@ defmodule FermixChannels.Mobile.Push do
     {:error, reason}
   end
 
-  defp choose_payload(profile_id, :approval) do
-    {:ok, %{"profile_id" => profile_id, "preview_text" => nil},
+  defp choose_payload(profile_id, {:approval, approval_id}) do
+    {:ok, %{"approval_id" => approval_id, "profile_id" => profile_id, "preview_text" => nil},
      %{"title" => "Fermix", "body" => "Approval needed"}}
   end
 
@@ -789,7 +801,10 @@ defmodule FermixChannels.Mobile.Push do
   defp approval_waiting(push, opts) do
     callback = Keyword.get(opts, :approval_waiting, &default_approval_waiting/2)
 
-    case call_dependency(:approval_waiting, callback, [push.fields.profile_id, push.approval_id]) do
+    case call_dependency(:approval_waiting, callback, [
+           push.fields.profile_id,
+           push.fields.approval_id
+         ]) do
       {:ok, :ended} -> {:ok, :ended}
       {:ok, {:waiting, ttl_s}} when is_integer(ttl_s) -> waiting_left(ttl_s)
       {:error, reason} -> unknown_wait(push, reason)
@@ -802,7 +817,7 @@ defmodule FermixChannels.Mobile.Push do
 
   defp unknown_wait(push, reason) do
     Logger.error(
-      "mobile push could not tell whether approval #{push.approval_id} still waits " <>
+      "mobile push could not tell whether approval #{push.fields.approval_id} still waits " <>
         "(#{inspect(reason)}); its held phones are pushed"
     )
 
@@ -932,7 +947,8 @@ defmodule FermixChannels.Mobile.Push do
   defp validate_profile(value), do: nonempty_text(:profile_id, value, 255)
   defp validate_topic(value), do: nonempty_text(:topic, value, 255)
 
-  defp validate_preview(:approval), do: :ok
+  defp validate_preview({:approval, approval_id}),
+    do: nonempty_text(:approval_id, approval_id, 255)
 
   defp validate_preview(value) when is_binary(value) and byte_size(value) <= @max_preview_bytes do
     if String.valid?(value), do: :ok, else: {:error, {:invalid_preview_text, :invalid_utf8}}

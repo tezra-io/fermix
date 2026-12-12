@@ -501,7 +501,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   same way, 5 seconds later while it still waits. A notification Fermix was
   stopped before sending, by a restart between a reply and its notification,
   is sent when it starts again, for the newest unread reply less than a day
-  old. No phone app is released yet.
+  old; a reply written while the phone channel was switched off notifies
+  nobody, then or later. No phone app is released yet.
 
 ## [0.21.0] - 2026-11-28
 

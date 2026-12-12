@@ -35,6 +35,7 @@ defmodule FermixChannels.Channels.Mobile do
   alias FermixChannels.Mobile.Management
   alias FermixChannels.Mobile.MediaStore
   alias FermixChannels.Mobile.Push
+  alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixChannels.Telemetry, as: ChannelTelemetry
   alias FermixCore.Companion.Timeline
@@ -190,7 +191,7 @@ defmodule FermixChannels.Channels.Mobile do
   def build_turn_result(%Message{} = message) do
     fn outcome ->
       with {:ok, settled} <- Turns.outcome(message, outcome) do
-        schedule_request_push(message.chat_id, settled)
+        push_request_reply(message.chat_id, settled)
       end
     end
   end
@@ -400,6 +401,54 @@ defmodule FermixChannels.Channels.Mobile do
     launch_push(task, opts)
   end
 
+  @doc """
+  Decide the push of a row a push could be for, just written to the shared
+  timeline: a delivery (a job, a reminder, the Mac's chat), a reply to a
+  phone's request, or the end of a call's task that outlived its call. By
+  whether phones are served (NOTIFY_ON_ACKNOWLEDGEMENT §3.4):
+
+  - served: its push task is queued (`schedule_push/3`);
+  - the phone channel switched off: nobody is pushed, then or later. The
+    profile's push cursor moves past the row, so the start-up check, which
+    resumes only a push a stop cut, never takes it up when the channel is
+    switched on again;
+  - the channel on while its subtree does not run (starting again, or its
+    boot refused): nothing now, and the cursor stays, so the start-up check
+    pushes the row when the subtree starts.
+
+  `opts` are `schedule_push/3`'s, `:store` naming the timeline the row was
+  written to, and `:phones`, a zero-arity function answering `:served`,
+  `:off` or `:down` in place of the channel's own answer (a test's). The
+  cursor is moved in the caller's process: a store that cannot answer is
+  logged, never the caller's crash.
+  """
+  @spec push_row(String.t(), pos_integer(), keyword()) :: :ok
+  def push_row(profile_id, server_seq, opts \\ [])
+      when is_binary(profile_id) and is_integer(server_seq) and server_seq > 0 and
+             is_list(opts) do
+    {phones, opts} = Keyword.pop(opts, :phones)
+
+    case (phones || (&phones_served/0)).() do
+      :served -> schedule_push(profile_id, server_seq, opts)
+      :down -> :ok
+      :off -> pass_over_push(profile_id, server_seq, opts)
+    end
+  end
+
+  defp phones_served do
+    cond do
+      MobileSupervisor.serving_phones?() -> :served
+      Served.phones?() -> :down
+      true -> :off
+    end
+  end
+
+  defp pass_over_push(profile_id, server_seq, opts) do
+    advance_push_cursor(profile_id, server_seq, opts)
+  catch
+    :exit, reason -> log_post_commit_error(:push_cursor, {:store_exit, reason})
+  end
+
   defp message(client_id, profile, text, attachments, request_type) do
     Message.new!(%{
       id: client_id,
@@ -565,18 +614,15 @@ defmodule FermixChannels.Channels.Mobile do
   end
 
   # A delivered row's push is for phones, so it is launched only while phones
-  # are served (`Mobile.Supervisor.serving_phones?/1`): a job or reminder
-  # delivered here while they are not is still a row of the shared timeline,
-  # which the Mac has heard, and nobody is pushed. Its links are previewed
+  # are served (`push_row/3`): a job or reminder delivered here
+  # while they are not is still a row of the shared timeline, which the Mac
+  # has heard, and nobody is pushed. Its links are previewed
   # either way, as every row's are, unless the send asked for no previews (a
   # cue run's message, M60 §9.5: nothing it names is fetched): the links its
   # blocks do not draw, and of a reply with drafts its sentence's alone, as a
   # sealed reply's are (`ReplyBlocks.links/2`), since a draft's body is mail.
   defp delivered_effects(store, profile, server_seq, text, opts) do
-    _ =
-      if MobileSupervisor.serving_phones?(),
-        do: maybe_schedule_proactive_push(profile, server_seq, opts)
-
+    :ok = maybe_push_delivered(store, profile, server_seq, opts)
     blocks = Keyword.get(opts, :blocks, [])
     schedule_previews(store, profile, server_seq, text, blocks, Keyword.get(opts, :link_previews))
   end
@@ -630,10 +676,11 @@ defmodule FermixChannels.Channels.Mobile do
     end
   end
 
-  defp maybe_schedule_proactive_push(profile_id, server_seq, opts) do
-    if Keyword.has_key?(opts, :in_reply_to) and not is_nil(Keyword.get(opts, :in_reply_to)),
-      do: :ok,
-      else: schedule_push(profile_id, server_seq)
+  # A reply to a request is its client's, and pushes by the request's path.
+  defp maybe_push_delivered(store, profile_id, server_seq, opts) do
+    if is_nil(Keyword.get(opts, :in_reply_to)),
+      do: push_row(profile_id, server_seq, store: store),
+      else: :ok
   end
 
   defp launch_push(task, opts) do
@@ -961,12 +1008,12 @@ defmodule FermixChannels.Channels.Mobile do
   defp validate_materialized_path(_path), do: {:error, :attachment_unavailable}
 
   # A turn that did not complete, or had no request behind it, pushes nothing.
-  defp schedule_request_push(_profile_id, nil), do: :ok
+  defp push_request_reply(_profile_id, nil), do: :ok
 
-  defp schedule_request_push(profile_id, request) do
+  defp push_request_reply(profile_id, request) do
     case value(request, :result_server_seq) do
       server_seq when is_integer(server_seq) and server_seq > 0 ->
-        schedule_push(profile_id, server_seq)
+        push_row(profile_id, server_seq)
 
       _none ->
         :ok

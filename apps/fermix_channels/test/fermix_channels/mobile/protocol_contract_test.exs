@@ -1799,9 +1799,12 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
           "A phone pushed in the first step is not decided again",
           "A phone acknowledges a row only once it has announced it",
           "never on receipt alone",
-          "while that row is less than a day old"
+          "while that row is less than a day old",
+          "A row written while the phone channel is switched off is pushed to nobody, then or later",
+          "an approval push names its card by `approval_id`",
+          "or an approval it already announced"
         ] do
-      assert push =~ words
+      assert push =~ words, words
     end
 
     refute push =~ "not connected for the profile at that moment"
@@ -1827,7 +1830,8 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
           "2,150 bytes",
           "2,867 characters",
           "Firebase Installation ID",
-          ~s({"v":1,"kind":"message","profile_id":"main","server_seq":42,"preview_text":"…"}),
+          ~s({"v":1,"kind":"message","profile_id":"main","server_seq":42,"approval_id":null,) <>
+            ~s("preview_text":"…"}),
           "`push_subscribe`",
           ~s({"error":"gone"}),
           "webpush_vectors.json"
