@@ -652,7 +652,7 @@ served.
 | `push_register` | `apns_token`, `environment` | environment is `development` or `production`; it replaces a subscription the phone held (see *Push notifications*) |
 | `push_unregister` | — | clears this phone's token or subscription: its notifications cannot show, so no push may come. A phone sends it only to a daemon whose `caps` carries `push[]`, which came with it: an older daemon answers it `unsupported` and closes, as it does any unknown event |
 | `push_subscribe` | `service`, `address`, `p256dh`, `auth` | protocol 3 only: the phone's subscription through Fermix's push relay, which replaces an APNs token it held (see *Android, through Fermix's push relay*). `service` is `fcm`, the only one; `address` is the phone's address at Google, its Firebase Installation ID, 1 to 256 letters, digits, `_` and `-`; `p256dh` is the phone's P-256 public key, 65 bytes whose first is `0x04` and a point on the curve, and `auth` its 16-byte secret, each in base64url without padding. A field outside its shape is a malformed frame |
-| `ack` | `server_seq` | cumulative socket-delivery cursor |
+| `ack` | `server_seq` | cumulative cursor of the rows this connection has announced (drawn in an open chat, or notified), never only received; a row at or below it pushes this phone nothing (see *Push notifications*) |
 | `read_state` | `profile_id`, `read_up_to_seq` | monotonic read frontier |
 | `request_status` | `client_msg_ids[]` | 1 to 32 ids of requests this phone sent; see *Requests after a reconnect* |
 | `pair_request` | `device_name`, `model`, `app_version`, `platform`, `attestation{kind, cert_lengths[]}` + raw bytes | first event inside an IKpsk2 pairing session; each text field is ≤128 bytes of valid UTF-8 and must contain no C0/C1/DEL control characters; the raw bytes are the attestation chain (see *Attestation*) |
@@ -1115,8 +1115,10 @@ rendered.
   `ttl_s` runs out. The daemon keeps at most 64 of these; past that a card
   still goes out live but is not sent again, so a reconnect drops it.
 - A card a phone's turn raises, and one asked in the app, also sends each
-  registered phone that is not connected then a push with no content, which
-  lives as long as the card does (see *Push notifications*). A `skill` card
+  registered phone a push with no content, in the two steps of a row's push
+  (see *Push notifications*): a phone with no connection at once, and one
+  with a connection 5 s later if the card still waits, since a phone cannot
+  acknowledge a card. The push lives as long as the card does. A `skill` card
   sends none: its row's push is the proposal's one notification.
 - An answer, typed or tapped, whose reply only repeats how its card ended is
   written and sent as every reply is, and names the card: its `text_done`, its
@@ -1241,10 +1243,24 @@ row's history carries it in `link_previews[]`.
 ## Push notifications
 
 Push is the one payload that leaves the socket, so it carries its own
-end-to-end encryption. Each phone is decided on its own: a row the daemon
-writes into the chat pushes every phone with a registration that is not
-connected for the profile at that moment, whichever others are, and a row the
-profile has already read pushes nobody. A row that carries `echoes_approval`,
+end-to-end encryption. Each phone is decided on its own, by what its
+connection acknowledged, in two steps. A row the daemon writes into the chat
+pushes at once every phone with a registration and no connection for the
+profile. A phone whose connection acknowledged the row (`ack`) is not pushed;
+one whose connection has not is held and decided once more 5 s after the
+first decision, and pushed then unless its connection acknowledged the row in
+the meantime, so a phone whose app froze or was killed while its connection
+stayed up is still told. A phone pushed in the first step is not decided
+again, and a connection that ends takes its acknowledgements with it. A row
+the profile has already read pushes nobody, in either step. A phone
+acknowledges a row only once it has announced it (drawn it in an open chat,
+or posted its notification), never on receipt alone: an `ack` sent on receipt
+would silence the push of a row an app frozen in the background never showed.
+A push the daemon was stopped before making, between the row and its push or
+inside the hold, is made when it starts again, for the profile's newest unread
+row above the last one pushed, while that row is less than a day old; a phone
+pushed before the stop may be pushed that row again, so a phone announces each
+row once. A row that carries `echoes_approval`,
 a reply that only repeats how an approval card ended (see *Approvals*),
 pushes nobody either: the owner gave that answer, and a phone gets the row
 when it next connects. A phone has one registration, the
@@ -1298,8 +1314,8 @@ bytes; when the encrypted preview would exceed that, the daemon sends
 `preview_text: null` with a title-only alert rather than truncating content, so
 the extension must accept a null preview.
 
-An approval waiting for the owner sends each registered iPhone that is not
-connected a notification with no content at all: the alert is
+An approval waiting for the owner sends each registered iPhone it pushes (see
+*Approvals*) a notification with no content at all: the alert is
 `{"title": "Fermix", "body": "Approval needed"}` and the encrypted object is
 `{"preview_text": null, "profile_id": …}`. With APNs push off, no iPhone is
 pushed.
@@ -1334,7 +1350,7 @@ next connection. A `push_subscribe` to a session whose `hello_ack` named no
 `fcm` is refused `push_unavailable`, and the session stays open.
 `push_unregister` clears the subscription, as it clears an APNs token.
 
-**The request.** One per phone that is not connected, from the daemon to the
+**The request.** One per phone pushed, from the daemon to the
 relay: `POST https://push.fermix.ai/v1/push` with `Content-Type:
 application/json` and the body
 

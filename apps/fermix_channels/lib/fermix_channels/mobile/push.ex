@@ -9,12 +9,15 @@ defmodule FermixChannels.Mobile.Push do
   read frontier covers the row); a phone whose connection has acknowledged
   the row is skipped; a phone with a connection that has not is held; any
   other phone is pushed at once. When a phone was held, the same call waits
-  once (`@hold_ms` from the first decision, so the first step's sends never
-  lengthen it; injected as `:wait`) and decides the held phones alone
-  again, a connection that still has not acknowledged the row being read as
-  a push: a connection by itself skips nobody, and a connection that ends
-  takes its acknowledgements with it (`DeviceRegistry.acked/2`). A phone
-  pushed in the first step is never pushed in the second.
+  once, until `@hold_ms` after the first decision (`:wait` is handed the
+  milliseconds left, `:now_ms` is the clock): what the first step took is not
+  waited again, and a first step that took longer than the hold, a relay
+  retrying another phone, delays the second until it returns. It then decides
+  the held phones alone again, a connection that still has not acknowledged
+  the row being read as a push: a connection by itself skips nobody, and a
+  connection that ends takes its acknowledgements with it
+  (`DeviceRegistry.acked/2`). A phone pushed in the first step is never
+  pushed in the second.
 
   An approval, which a phone cannot acknowledge, takes the same two steps:
   a phone with no connection is pushed at once, and a held one 5 s later if
@@ -22,9 +25,10 @@ defmodule FermixChannels.Mobile.Push do
   left; a check that fails pushes them and is logged.
 
   Every read is settled before any credential is loaded or any push service
-  reached. Each step that decides says so in one log line: its kind, the
-  row's number, and how many phones were pushed, held, had acknowledged it,
-  or were skipped as read or answered; never a text or an address. A read
+  reached. Each step that decides a phone says so in one log line: its kind,
+  the row's number, and how many phones were pushed, held, had acknowledged
+  it, or were skipped as read or answered; never a text or an address. A
+  step with no registered phone decides nothing and logs nothing. A read
   that fails ends the call with `{:push_undecided, reason}`, so the caller can
   tell a decision that was never made from one whose sends failed.
 
@@ -234,30 +238,33 @@ defmodule FermixChannels.Mobile.Push do
   # The first step at once, and the second after the one wait, only when a
   # phone was held (moduledoc).
   defp two_steps(push, opts) do
-    held_from = System.monotonic_time(:millisecond)
+    held_from = now_ms(opts)
 
     with {:ok, first, held} <- step(:first, push, opts) do
-      opts = Keyword.put_new(opts, :wait, fn -> hold_rest(held_from) end)
-      second_step(first, held, push, opts)
+      second_step(first, held, push, held_from, opts)
     end
   end
 
-  # The hold runs from the first decision, so the first step's sends (a relay
-  # retrying another phone) never lengthen it.
-  defp hold_rest(held_from) do
-    held = System.monotonic_time(:millisecond) - held_from
-    Process.sleep(max(@hold_ms - held, 0))
-  end
+  defp second_step(first, [], _push, _held_from, _opts), do: first
 
-  defp second_step(first, [], _push, _opts), do: first
-
-  defp second_step(first, held, push, opts) do
-    :ok = wait(opts)
+  defp second_step(first, held, push, held_from, opts) do
+    :ok = hold_rest(held_from, opts)
 
     with {:ok, second, _none_held} <- step({:second, held}, push, opts) do
       combine_steps(first, second)
     end
   end
+
+  # The rest of the one hold, counted from the first decision: what the first
+  # step took is not waited again, and a first step that took longer than the
+  # hold (a relay retrying another phone) waits no more.
+  defp hold_rest(held_from, opts) do
+    left = max(@hold_ms - (now_ms(opts) - held_from), 0)
+    :ok = Keyword.get(opts, :wait, &Process.sleep/1).(left)
+  end
+
+  defp now_ms(opts),
+    do: Keyword.get(opts, :now_ms, fn -> System.monotonic_time(:millisecond) end).()
 
   # Both steps' answers: what either sent counts, and what either failed is
   # the answer (each step's own line has already said it).
@@ -296,7 +303,11 @@ defmodule FermixChannels.Mobile.Push do
     end
   end
 
-  # One line for each step that decides (moduledoc).
+  # One line for each step that decides a phone (moduledoc): a step with no
+  # registered phone, every reply of a home that paired none, says nothing.
+  defp log_step(_which, _push, %{push: [], held: [], acked: 0, read: 0, answered: 0}, _result),
+    do: :ok
+
   defp log_step(which, push, group, result) do
     Logger.log(
       log_level(result),
@@ -317,8 +328,6 @@ defmodule FermixChannels.Mobile.Push do
 
   defp result_words({:ok, %{status: status, sent: sent}}), do: "#{status}, sent #{sent}"
   defp result_words({:error, reason}), do: "failed: #{inspect(reason)}"
-
-  defp wait(opts), do: :ok = Keyword.fetch!(opts, :wait).()
 
   defp approval_ttl(opts) do
     case Keyword.get(opts, :ttl_s, @approval_ttl_s) do

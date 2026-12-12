@@ -74,7 +74,7 @@ defmodule FermixChannels.Mobile.PushRestartTest do
       acked_devices: fn "main" -> {:ok, [{"pixel", 0}]} end,
       read_frontier: fn profile -> Timeline.read_frontier(profile, store_opts) end,
       list_devices: fn -> {:ok, [pixel()]} end,
-      wait: fn ->
+      wait: fn _ms ->
         count = Agent.get_and_update(waits, &{&1 + 1, &1 + 1})
         send(test_pid, {:waiting, count})
         if count == 1, do: Process.sleep(:infinity), else: :ok
@@ -88,8 +88,8 @@ defmodule FermixChannels.Mobile.PushRestartTest do
     ]
   end
 
-  # Bounded: 100 looks, 10 ms apart.
-  defp await_cursor(store_opts, seq, tries \\ 100)
+  # Bounded: 200 looks, 10 ms apart, the suite's 2 s arrival bound.
+  defp await_cursor(store_opts, seq, tries \\ 200)
   defp await_cursor(_store_opts, seq, 0), do: flunk("the cursor never reached #{seq}")
 
   defp await_cursor(store_opts, seq, tries) do

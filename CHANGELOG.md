@@ -491,6 +491,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   It now previews only the links no card shows, as it already did for a
   reply written live.
 
+- **A phone whose app froze while connected is now told of a reply.** Fermix
+  notified only the phones that were not connected when a reply was written,
+  so a phone whose app the system froze or closed while its connection was
+  still up got no notification of a reply it never showed. Each phone is now
+  decided by what its app acknowledged: one with no connection is notified at
+  once, and a connected one whose app has not acknowledged the reply 5
+  seconds later. An approval waiting for you reaches a connected phone the
+  same way, 5 seconds later while it still waits. A notification Fermix was
+  stopped before sending, by a restart between a reply and its notification,
+  is sent when it starts again, for the newest unread reply less than a day
+  old. No phone app is released yet.
+
 ## [0.21.0] - 2026-11-28
 
 ### Security

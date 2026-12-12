@@ -408,7 +408,7 @@ defmodule FermixChannels.Mobile.Iroh.EndToEndTest do
       acked_devices: fn profile -> {:ok, DeviceRegistry.acked(registry, profile)} end,
       read_frontier: fn "main" -> {:ok, 0} end,
       list_devices: fn -> {:ok, [phone]} end,
-      wait: fn ->
+      wait: fn _ms ->
         send(test_pid, {:waited, DeviceRegistry.connected(registry, "main")})
         :ok
       end,

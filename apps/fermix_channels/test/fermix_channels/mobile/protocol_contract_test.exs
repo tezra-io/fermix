@@ -1786,6 +1786,30 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert File.exists?(Path.join(@priv_dir, "push_vectors.json"))
   end
 
+  # NOTIFY_ON_ACKNOWLEDGEMENT: who is pushed is decided by what each phone's
+  # connection acknowledged, in two steps, and an app acknowledges a row only
+  # once it announced it, which the vendored words must say.
+  test "documentation records who is pushed: by acknowledgement, in two steps",
+       %{protocol: protocol} do
+    [_before, push] = String.split(protocol, "## Push notifications\n", parts: 2)
+    push = String.replace(push, ~r/\s+/, " ")
+
+    for words <- [
+          "decided once more 5 s after the first decision",
+          "A phone pushed in the first step is not decided again",
+          "A phone acknowledges a row only once it has announced it",
+          "never on receipt alone",
+          "while that row is less than a day old"
+        ] do
+      assert push =~ words
+    end
+
+    refute push =~ "not connected for the profile at that moment"
+
+    assert protocol =~
+             "| `ack` | `server_seq` | cumulative cursor of the rows this connection has announced"
+  end
+
   # M99 §14: what an Android app needs to receive a push through the relay, in
   # the words it vendors, beside the vectors it is held to.
   test "documentation records the push through the relay an Android app has to receive",

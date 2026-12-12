@@ -585,7 +585,8 @@ defmodule FermixChannels.Mobile.DeviceRegistryTest do
     assert_receive {:acked, ^socket}
   end
 
-  defp assert_eventually(fun, attempts \\ 50)
+  # Bounded: 400 looks, 5 ms apart, the suite's 2 s arrival bound.
+  defp assert_eventually(fun, attempts \\ 400)
   defp assert_eventually(_fun, 0), do: flunk("condition did not become true")
 
   defp assert_eventually(fun, attempts) do

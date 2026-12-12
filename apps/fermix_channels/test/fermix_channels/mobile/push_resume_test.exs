@@ -175,8 +175,8 @@ defmodule FermixChannels.Mobile.PushResumeTest do
     ]
   end
 
-  # Bounded: 100 looks, 10 ms apart.
-  defp wait_replaced(name, old, tries \\ 100)
+  # Bounded: 200 looks, 10 ms apart, the suite's 2 s arrival bound.
+  defp wait_replaced(name, old, tries \\ 200)
   defp wait_replaced(name, _old, 0), do: flunk("#{name} was never started again")
 
   defp wait_replaced(name, old, tries) do

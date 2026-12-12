@@ -235,7 +235,7 @@ defmodule FermixChannels.Mobile.PushTest do
                Keyword.merge(common,
                  acked_devices: fn "main" -> {:ok, [{"device-a", 8}]} end,
                  read_frontier: fn "main" -> {:ok, 7} end,
-                 wait: fn -> flunk("a phone that acknowledged the row was held") end
+                 wait: fn _ms -> flunk("a phone that acknowledged the row was held") end
                )
              )
 
@@ -247,7 +247,7 @@ defmodule FermixChannels.Mobile.PushTest do
                Keyword.merge(common,
                  acked_devices: fn "main" -> {:ok, [{"device-a", 0}]} end,
                  read_frontier: fn "main" -> {:ok, 8} end,
-                 wait: fn -> flunk("a row already read held a phone") end
+                 wait: fn _ms -> flunk("a row already read held a phone") end
                )
              )
   end
@@ -296,7 +296,7 @@ defmodule FermixChannels.Mobile.PushTest do
                config: valid_config(),
                acked_devices: fn "main" -> {:ok, [{"device-a", 0}]} end,
                list_devices: fn -> {:ok, [device]} end,
-               wait: fn -> :ok end,
+               wait: fn _ms -> :ok end,
                approval_waiting: fn "main", "apr-1" -> {:ok, :ended} end,
                load_identity: fn -> flunk("an answered approval loaded the identity") end
              )
@@ -687,8 +687,39 @@ defmodule FermixChannels.Mobile.PushTest do
     test "with every phone away nobody is held and the task never waits", ctx do
       assert {:ok, %{status: :sent, sent: 2}} =
                relay_notify(ctx, [ctx.iphone, ctx.pixel],
-                 wait: fn -> flunk("a phone with no connection was held") end
+                 wait: fn _ms -> flunk("a phone with no connection was held") end
                )
+    end
+
+    # The one hold ends 5 s after the first decision: what the first step's
+    # send to the away phone took is not waited again, and a first step
+    # longer than the hold waits no more. The clock moves only in that send.
+    test "a held phone is decided again 5 s after the first decision", ctx do
+      test_pid = self()
+
+      for {send_took, left} <- [{1_250, 3_750}, {7_000, 0}] do
+        {:ok, clock} = Agent.start_link(fn -> 1_000 end)
+
+        assert {:ok, %{status: :sent, sent: 2}} =
+                 relay_notify(ctx, [ctx.pixel, ctx.pixel_2],
+                   acked_devices: fn _ -> {:ok, [{"pixel", 0}]} end,
+                   now_ms: fn -> Agent.get(clock, & &1) end,
+                   relay_send: fn subscription, _plaintext, _ttl_s, _opts ->
+                     Agent.update(clock, &(&1 + send_took))
+                     send(test_pid, {:pushed, subscription.address})
+                     :ok
+                   end,
+                   wait: fn ms ->
+                     send(test_pid, {:waited_ms, ms})
+                     :ok
+                   end
+                 )
+
+        assert_received {:pushed, "fcm-pixel-2"}
+        assert_received {:waited_ms, ^left}
+        assert_received {:pushed, "fcm-pixel"}
+        refute_received {:waited_ms, _ms}
+      end
     end
 
     test "a held phone whose connection acknowledged the row in the wait is skipped", ctx do
@@ -812,6 +843,9 @@ defmodule FermixChannels.Mobile.PushTest do
       for private <- ["a private preview", "fcm-pixel", "apns-iphone"] do
         refute log =~ private
       end
+
+      # A home that paired no phone says nothing of each reply.
+      refute capture_log(fn -> relay_notify(ctx, []) end) =~ "mobile push"
     end
 
     # NOTIFY_ON_ACKNOWLEDGEMENT §3.2 and tests 21 to 23.
@@ -891,7 +925,7 @@ defmodule FermixChannels.Mobile.PushTest do
       silent = [
         config: [enabled: false],
         acked_devices: fn _ -> {:ok, [{"pixel", 52}]} end,
-        wait: fn -> flunk("a phone that acknowledged the row was held") end,
+        wait: fn _ms -> flunk("a phone that acknowledged the row was held") end,
         load_identity: fn -> flunk("an iPhone was sent with APNs off") end,
         relay_send: fn _, _, _, _ -> flunk("a phone that acknowledged the row was pushed") end,
         report_relay: fn _outcome -> flunk("nothing was sent, so nothing was learned") end
@@ -906,7 +940,7 @@ defmodule FermixChannels.Mobile.PushTest do
                  "apr-1",
                  Keyword.merge(silent,
                    list_devices: fn -> {:ok, [ctx.iphone, ctx.pixel]} end,
-                   wait: fn -> :ok end,
+                   wait: fn _ms -> :ok end,
                    approval_waiting: fn "main", "apr-1" -> {:ok, :ended} end
                  )
                )
@@ -1192,7 +1226,7 @@ defmodule FermixChannels.Mobile.PushTest do
       acked_devices: fn _ -> {:ok, []} end,
       read_frontier: fn _ -> {:ok, 51} end,
       list_devices: fn -> {:ok, devices} end,
-      wait: fn ->
+      wait: fn _ms ->
         send(test_pid, :waited)
         :ok
       end,
