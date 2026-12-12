@@ -368,10 +368,13 @@ defmodule FermixCore.Tools.PlaceSearch.AppleMaps do
 
   # The call is over whatever ended it: the port is closed and the helper's
   # process group killed. `:esrch` (already gone) is silent success. A helper
-  # whose pid was never read had already exited, and names no group.
+  # whose pid was never read had already exited, and names no group. A helper
+  # that exits as the call ends (one stopped at the stdout ceiling while it
+  # finishes printing) can close the port between `close/1`'s look and its
+  # close, which leaves the call's own answer standing.
   defp teardown(port, monitor, os_pid) do
     Port.demonitor(monitor, [:flush])
-    if Port.info(port), do: Port.close(port)
+    close(port)
     if os_pid, do: ProcessGroup.signal(os_pid, :sigkill)
     flush(port)
   end
@@ -407,8 +410,8 @@ defmodule FermixCore.Tools.PlaceSearch.AppleMaps do
     close(port)
   end
 
-  # Any process may close a port. One the killed helper's exit closed first is
-  # already what this asks for.
+  # Any process may close a port. One the helper's exit closed first, even
+  # between the look and the close, is already what this asks for.
   defp close(port) do
     if Port.info(port), do: Port.close(port)
     :ok
