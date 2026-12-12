@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-12
+
 ### Security
 
 - **A file name can no longer add to the upload that carries it, and an
