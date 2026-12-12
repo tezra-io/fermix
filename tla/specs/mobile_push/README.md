@@ -6,8 +6,9 @@
 - the writer of a pushable row (the reply that ends a turn, or a proactive
   row), which announces the row to the live sockets and starts the row's push
   task;
-- one push task per row: its one wait, its decision, its attempts at the
-  dispatcher, and the write of the profile's push cursor
+- one push task per row: its decision in two steps (at once for a phone
+  with no socket, 5 s later for a phone held because it had one), its
+  attempts at the dispatcher, and the write of the profile's push cursor
   (`push_attempted_seq`);
 - the `DeviceRegistry` and each device's socket, which carries the phone's
   `ack`;
@@ -20,15 +21,18 @@
 - the faults: an app frozen with its socket open, a dispatcher call that
   fails or whose answer is lost, and a daemon crash.
 
-The SOURCE pins name the code the design replaces: `Mobile.Push`, the push
-scheduling in `Channels.Mobile`, the `DeviceRegistry`, the socket's `ack`
-handler, the transport's idle timeout, and the attempts of a phone's send
-through the push relay (`Push.RelayLeg`, `PushRelay.send/4`). When stage D2
-of M51 lands, those files change, the spec goes STALE, and it is re-read
-against the implementation. The phone app lives in another repository and
-has no pin. Its rules are M51 §7, §8.2, §10 and §12.5.
+The SOURCE pins name the code that implements the design since the two
+steps landed (`118363f07`, see "Re-read against the implementation"):
+`Mobile.Push`, the push scheduling and the cursor's write in
+`Channels.Mobile`, the `DeviceRegistry` and its acked cursor, the socket's
+`ack` handler, the transport's idle timeout, the attempts of a phone's send
+through the push relay (`Push.RelayLeg`, `PushRelay.send/4`), the boot step
+(`Mobile.PushResume`, its place in `Mobile.Supervisor`) and the cursor's SQL.
+The phone app lives in another repository and has no pin. Its rules are M51
+§7, §8.2, §10 and §12.5.
 
-Time is abstract. The task's one wait of 5 s is "the decision has not run
+Time is abstract. The task's start is "the first step has not run yet",
+and its one wait of 5 s for the held phones is "the second step has not run
 yet". The 2 s, 10 s and 30 s between attempts are "the next attempt has not
 run yet".
 
@@ -48,7 +52,7 @@ shows up as a broken `ChatAccounted` instead.
 
 | Switch | When `TRUE` |
 |---|---|
-| `SocketsCanFreeze` | The OS suspends an app with no clean close. The daemon keeps its socket registered until the 150 s idle timeout (`Session.idle_timeout_ms`, `session.ex:325`), which the WebSocket (`router.ex:53-60`) and the iroh bridge connection (`bridge_connection.ex:233-241`) both apply. |
+| `SocketsCanFreeze` | The OS suspends an app with no clean close. The daemon keeps its socket registered until the 150 s idle timeout (`Session.idle_timeout_ms`, `session.ex:327`), which the WebSocket (`router.ex:53-60`) and the iroh bridge connection (`bridge_connection.ex:233-241`) both apply. |
 | `DispatchCanFail` | A dispatcher call returns a transient error. |
 | `AnswerCanBeLost` | The platform accepted a push and the daemon saw a timeout instead. |
 | `DaemonCanCrash` | The daemon dies with push tasks in flight, and boots again. |
@@ -59,13 +63,13 @@ one check):
 
 | Switch | The design | Switched off |
 |---|---|---|
-| `DecidesOnEvidence` | D20: the decision reads the read frontier and each device's acked cursor. | **Today's code:** a phone whose socket is registered is not pushed, and the phones beside it are (`away_decision`, `push.ex:216-233`; `connected_devices`, `:572-584`). |
+| `DecidesOnEvidence` | D20, in two steps (`NOTIFY_ON_ACKNOWLEDGEMENT` draft 2, the owner's decision of 2026-12-10): the decision reads the read frontier and each device's acked cursor. A phone with no socket is pushed at once, and one with a socket is held and decided 5 s later, when a socket that has not acked the row counts as no socket. | **The code before the two steps** (`a451ecb8a`): one decision, and a phone whose socket is registered is not pushed, and the phones beside it are (`away_decision`, `connected_devices`). |
 | `AcksAfterAnnounce` | The app acks a row once it has announced it: shown it on screen, or posted its notification. | The design's first draft: the app acks as soon as the row is persisted (PUSH-2). |
 | `LocalNotify` | The app posts the notification itself for a row that arrives while its chat is off screen. | The row is only listed. |
 | `NotifiedSet` | D22: the app announces an id once, whichever path brought it. | Every arrival alerts. |
-| `RetriesTransient` | D21: a transient dispatcher error is retried. | **Today's code for an iPhone:** one APNs attempt, its failure logged (`notify_timeline_row`, `channels/mobile.ex:662-671`). A phone's send through the relay retries; see "What today's code does". |
+| `RetriesTransient` | D21: a transient dispatcher error is retried. | **Today's code for an iPhone:** one APNs attempt, its failure logged (`after_push`, `channels/mobile.ex:683-692`). A phone's send through the relay retries; see "What the code did before the two steps". |
 | `AttemptCap` | D21: at most three attempts per device. | The retry has no bound. |
-| `BootCheck` | D21: a boot step reads `push_attempted_seq` and decides once for the newest unread row above it. | **Today's code:** nothing runs at boot. |
+| `BootCheck` | D21: a boot step reads `push_attempted_seq` and decides once for the newest unread row above it. | **The code before the two steps:** nothing ran at boot. |
 
 **Design option** (`FALSE` is the design as written):
 
@@ -75,7 +79,7 @@ one check):
 
 ## What holds
 
-- Check 01, with every fault on, 194,363 states:
+- Check 01, with every fault on, 231,852 states:
   - A phone alerts at most once for a reply (M51 §10, Lifecycle on the phone).
     This rests on `NotifiedSet` (check 02): a push whose answer was lost is
     sent again, and both arrive.
@@ -85,7 +89,7 @@ one check):
     rests on `RetriesTransient` (check 04).
   - A device is skipped only on evidence: the owner read the row, or that
     phone holds it (D20). This rests on `DecidesOnEvidence` (check 05).
-- Check 06, with every fault on, 194,363 states: a reply the owner has not
+- Check 06, with every fault on, 231,852 states: a reply the owner has not
   read is in the end announced on every phone, held by the push platform for
   it, or given up with a logged failure (`ChatAccounted`). This rests on:
   - `DecidesOnEvidence` (check 07). With presence, a phone frozen before it
@@ -97,10 +101,10 @@ one check):
     acks the row, so the daemon skips it. Only the app can tell its owner.
   - `BootCheck` (check 10). A crash between the decision and the attempt
     takes the task with it.
-- Check 11, two replies on one phone with every fault on, 164,534 states:
+- Check 11, two replies on one phone with every fault on, 187,315 states:
   `ChatAccounted` still holds for the newest reply, although the cursor can
   pass an older row. This rests on `BootCheck` (check 12).
-- Check 14, **hypothetical**, 160,783 states: with `WatermarkCursor` every
+- Check 14, **hypothetical**, 186,047 states: with `WatermarkCursor` every
   unread reply is accounted for, not only the newest (`EveryRowAccounted`).
   This rests on `WatermarkCursor` (check 15). The design as written breaks the
   same rule in check 13 (PUSH-1).
@@ -120,27 +124,33 @@ service delivers a push it accepted is outside Fermix.
   clearing push of M51 §11.7 is the design's answer.
 - 17: a push is on its way to a phone that has already told its owner of that
   reply. The notified set hides it, but the push is still sent.
-- 18: the decision marks a device for a push while its socket is registered,
-  because the socket's `ack` has not reached the row. This is the case D20
-  exists for.
+- 18: the second step marks a held device for a push while its socket is
+  registered, because the socket's `ack` has not reached the row. This is
+  the case D20 exists for.
+- 19: the second step skips a held device because its socket acked the row
+  in the wait. This is the case the hold exists for: without it every held
+  phone could be pushed and every holds check would still pass.
 
-**One more of each, run by hand** (no time limit, six workers): every holds
-check still holds. Three replies, and a liveness check on three phones, were
-not run.
+**One more of each, run by hand** (no time limit, eight workers, rerun on
+2026-12-10 for the decision in two steps): every holds check still holds.
+Three replies, and a liveness check on three phones, were not run.
 
 | Check | Normal bound | One more | Result |
 |---|---|---|---|
-| 01 | 2 phones, 1 reply, 2 faults, 3 failing calls: 194,363 states | 3 phones, 3 faults, 4 failing calls | holds, 104,294,429 states |
-| 01 | the same | 2 replies on 2 phones | holds, 96,883,165 states |
-| 06 | 2 phones, 1 reply, 2 faults, 3 failing calls: 194,363 states | 3 faults, 4 failing calls | holds, 508,057 states |
-| 11 | 1 phone, 2 replies, 1 fault, 1 failing call: 164,534 states | 2 faults, 2 failing calls | holds, 1,001,085 states |
-| 11 | the same | 2 phones, one of them idle | holds, 2,754,581 states |
-| 14 | 1 phone, 2 replies, 1 fault, 1 failing call: 160,783 states | 2 faults, 2 failing calls | holds, 834,106 states |
+| 01 | 2 phones, 1 reply, 2 faults, 3 failing calls: 231,852 states | 3 phones, one of them idle, 3 faults, 4 failing calls | holds, 153,820,783 states |
+| 01 | the same | 3 phones, two of them idle, 3 faults, 4 failing calls | holds, 7,921,764 states |
+| 01 | the same | 2 replies on 2 phones | holds, 143,188,937 states |
+| 06 | 2 phones, 1 reply, 2 faults, 3 failing calls: 231,852 states | 3 faults, 4 failing calls | holds, 597,825 states |
+| 11 | 1 phone, 2 replies, 1 fault, 1 failing call: 187,315 states | 2 faults, 2 failing calls | holds, 1,111,989 states |
+| 11 | the same | 2 phones, one of them idle | holds, 4,407,752 states |
+| 14 | 1 phone, 2 replies, 1 fault, 1 failing call: 186,047 states | 2 faults, 2 failing calls | holds, 950,817 states |
 
-## What today's code does
+## What the code did before the two steps
 
-Three mechanism switches are today's code when switched off. Their checks are
-therefore also the statement of what today's code gets wrong:
+Until the two steps landed (`118363f07`), three mechanism switches were the
+code when switched off, and their checks the statement of what it got wrong.
+One still is: `RetriesTransient` off, for an iPhone. The re-reads below are
+kept as they were written, and name that code as today's:
 - **Presence** (`DecidesOnEvidence`, checks 05 and 07). A phone whose socket
   is registered when the decision runs is not pushed, though it may not have
   announced the reply: frozen before it did, or gone before it took the row
@@ -272,9 +282,9 @@ does to the model:
   route: the push platform is whichever service the route reaches, and it
   holds what it accepted (`atPlatform`), a row's push for a day (the TTL,
   not modelled). An iPhone still gets one attempt. A relay send retries
-  (What today's code does): `RetriesTransient` and `AttemptCap` for that
-  route, inside one call, lost with the daemon as any task is (`BootCheck`
-  off). Its one-minute bound is a clock the spec does not have. An answer
+  (What the code did before the two steps): `RetriesTransient` and
+  `AttemptCap` for that route, inside one call, lost with the daemon as any
+  task is (`BootCheck` off). Its one-minute bound is a clock the spec does not have. An answer
   whose word names a fault, or a status the relay does not retry, is logged
   and not tried again, terminal as `UNREGISTERED` is, and not modelled.
 - **Registration.** `dispatch_event`'s `push_register` and `push_unregister`
@@ -310,6 +320,9 @@ does to the model:
 Stage D2 is re-read against these, in the daemon:
 - the decision reads the registry entry's acked cursor and the read frontier,
   never `DeviceRegistry.connected` alone;
+- the first step pushes a phone with no socket at once and holds a phone
+  with one; the second step decides the held phones alone, and there a
+  socket that has not acked the row is a push;
 - a socket that goes takes its acked cursor with it;
 - the cursor is written after the attempts of a row conclude, never before;
 - the boot step runs before the channel accepts a turn.
@@ -390,11 +403,13 @@ connects. The paths below are the short ones.
 
 ## Not modelled
 
-- **Approvals and failed turns.** They carry no `server_seq`, go to every
-  registered device at once through the same attempts, and the phone
-  deduplicates them by id in the same notified set. What is theirs alone (no
-  retry past `expires_at`, a late approval shown as expired) is a single-call
-  rule.
+- **Approvals and failed turns.** They carry no `server_seq`, and a phone
+  cannot ack them. An approval takes the same two steps: a phone with no
+  socket is pushed at once, and one with a socket is held and pushed 5 s
+  later if the approval still waits (`Companion.Approvals.pending/3`),
+  whether or not that phone is still connected. The phone deduplicates them
+  by id in the same notified set. What is theirs alone (no retry past
+  `expires_at`, a late approval shown as expired) is a single-call rule.
 - **Registration:** `push_register`, `push_subscribe` and `push_unregister`,
   each a phone's whole registration; `UNREGISTERED` / `NOT_FOUND`, the
   relay's `gone` and its answers that name a fault, terminal before any
@@ -420,15 +435,26 @@ connects. The paths below are the short ones.
 
 ## Assumptions
 
-- **Folded steps.** Three steps fold calls together, and each says why in the
+- **Folded steps.** Four steps fold calls together, and each says why in the
   spec:
   - `WriteRow` is the row's write, its announcement to the sockets and the
     start of its task. A crash between them leaves what a crash right after
     them leaves: a durable row with no task.
-  - `Decide` is the read of the frontier and the read of the registry. Both
-    values only grow while a socket lives, and a read that lands after the
-    decision is witness 16.
-  - `Boot` is two Repo reads and the task starts. Nothing else runs on the
+  - `Decide`, the first step, and `DecideHeld`, the second, are each the
+    read of the frontier and the read of the registry. Both values only grow
+    while a socket lives, and a read that lands after the decision is
+    witness 16.
+  - `Boot` is two Repo reads and the task starts. In the design as it will
+    be built (2026-12-10), the push tasks run under a task supervisor of
+    their own in the phone subtree, right after `DeviceRegistry`, and the
+    boot step is the child right after it. Another app (a job's delivery
+    through the Mac's channel, a call's reply, a settled request) can still
+    write a row and start its task in the moment between those two children
+    starting. Such a row then has two tasks, each with its own cap of three
+    attempts. So in that window one row can see up to six attempts at one
+    phone and two pushes, and the notified set shows it once.
+    `AttemptsBounded` is per row and device, and this bound is outside it.
+    Apart from that window, nothing else runs on the
     channel before it.
 - **An ack lost on the way is an ack sent late.** The app's send and the
   daemon's handling are one step, and the app may ack at any moment.
@@ -484,3 +510,112 @@ at the committed code: they had drifted by thirteen to twenty-six lines with
 the commits before this one, and `notify_timeline_row`'s by four more with
 its new comment. The header and "Not modelled" name the new row among those
 left out.
+
+## The decision in two steps (2026-12-10)
+
+The owner chose the design of `NOTIFY_ON_ACKNOWLEDGEMENT` draft 2
+(`fermix-design-docs/fermix-android/`): the decision of D20, the push cursor
+and the boot step, with the decision made in two steps so that a phone with
+no socket is pushed as soon as today. No code changed and no pin moved: the
+spec is still ahead of the code, and the three switched-off mechanisms are
+still today's code.
+
+What changed in the spec:
+- `Decision` is one phone's answer: `read`, `acked`, `held` (a registered
+  socket that has not acked the row) or `pending`. `Decide` is the first
+  step, at once, which pushes the `pending` phones and holds the others.
+  `DecideHeld` is the second step, after the one wait, for the held phones
+  alone, with `held` read as a push (`SecondDecision`). A phone pushed in the
+  first step is never decided again. A crash drops a held phone with the
+  task, as it drops a pending one.
+- With `DecidesOnEvidence` off the first step is today's whole decision and
+  nobody is held, so checks 05 and 07 describe today's code as before.
+- Witness 18 is now about the second step, the only one that can mark a
+  phone with a socket for a push. Witness 19 is new: the second step skips a
+  held phone on its ack.
+- Approvals, still not modelled, take the same two steps by whether the
+  approval still waits ("Not modelled").
+
+Every check that held still holds with every fault on, every `needs` check
+still breaks its rule, and PUSH-1 is still reached. The state counts moved:
+checks 01 and 06 from 194,363 to 231,852, check 11 from 164,534 to 187,315,
+and check 14 from 160,783 to 186,047.
+
+Three broken second steps were planted in a copy of the spec, each run
+whole:
+- a second step that skips a held phone whose socket is still registered,
+  acked or not: checks 01, 06, 11 and 14 break and witness 18 is
+  unreachable;
+- a second step that pushes every held phone, acked or not: only witness 19
+  is unreachable, which is why it was added;
+- no fairness on the second step: checks 06, 11 and 14 break.
+
+## Re-read against the implementation (2026-12-11)
+
+`118363f07` implements the design of `NOTIFY_ON_ACKNOWLEDGEMENT` draft 2,
+which staled the `push.ex`, `device_registry.ex`, `session.ex` and
+`channels/mobile.ex` pins. Each rule of "What the implementation must keep"
+for the daemon holds in it:
+- **The decision reads evidence.** `decide/3` (`push.ex:910-913`) reads the
+  read frontier, then the acked cursor of the phone's registered connection,
+  which `DeviceRegistry.acked/2` lists for the profile (`acked_devices`,
+  `:753-764`). No push reads `DeviceRegistry.connected`.
+- **Two steps.** `two_steps` (`:236-262`) runs the first step at once: a
+  phone with no connection is pushed, one with a connection that has not
+  acked the row is held. When a phone was held it waits once, 5 s from the
+  first decision (`hold_rest`, `:247-250`), so the first step's sends never
+  lengthen the hold, then decides the held phones alone (`in_step`,
+  `:376-377`), where a connection that has not acked the row counts as none.
+  Each step logs one line of counts.
+- **A connection takes its acked cursor with it.** The cursor is a field of
+  the registry entry. Only the entry's own socket moves it, and only forward;
+  a new or replaced connection starts with none (`put_socket`,
+  `device_registry.ex:404-432`), and the entry goes on its `:DOWN` (`:335`).
+- **The cursor after the attempts.** `after_push`
+  (`channels/mobile.ex:683-701`) writes it once `Push.notify` returns, the
+  relay's attempts inside that call, whether the push sent or failed. A task
+  whose own read failed (`push_undecided`) leaves it, as do a row the task
+  could not read and a row that only echoes a card's end, which no push is
+  for. The SQL keeps it monotonic and at most the newest row
+  (`mobile_sql.ex:811-819`). Migration 78 adds it at each profile's newest
+  row, so a home that upgrades resumes nothing older.
+- **The boot step before a turn.** `Mobile.PushResume` is a child of
+  `Mobile.Supervisor` whose start runs the check and returns `:ignore`. It
+  comes after the push tasks' `Task.Supervisor` and before the
+  `RequestCoordinator` and the carriers (`supervisor.ex:373-379`), so no turn
+  or connection runs before it, and under `rest_for_one` it runs again
+  whenever the push tasks restart. It looks at each profile with a phone
+  timeline (at most 64, a cut logged) and starts the usual push task for the
+  newest row above both cursors, if that row is pushable.
+
+What the code adds that the spec does not model:
+- **Which row is pushable.** The boot step's SQL (`push_resume_row`,
+  `mobile_sql.ex:878-911`) reads it from the row, as the paths that push
+  decide: one Fermix wrote, no echo of a card's end, no row of a call but a
+  detached task's done row, and either answering nobody or the last bubble of
+  a completed phone request. Three rows differ from the live paths: a
+  deferred command's reply when the command then failed (pushed live, not
+  resumed), a turn's reply when the turn outlived its request's day (the
+  same), and the done row the boot writes as `failed` for a detached task
+  the restart cut (never pushed live, resumed once if it is the newest
+  unread row). The spec's rows are the pushable ones, so this stays outside
+  it, as before.
+- **A day.** The boot step resumes only a row younger than a day, as long as
+  its push would live; the spec has no clock. It looks at the newest row
+  alone, as `Relaunched` takes `head`.
+- **Approvals** take the two steps, decided in the second by whether the
+  approval still waits (`Approvals.waiting/3`), and are still not modelled.
+- **A failed read** in either step decides nothing for that step's phones
+  (`push_undecided`): it is logged, the cursor stays, and only the next boot
+  tries again, as for a task a crash cut.
+
+Nothing the spec models changed: `Decision`, `DecideHeld`, `Conclude` and
+`Boot` are the design's branch as the 2026-12-10 section left it, and the
+code is that branch. The pins gain `push_resume.ex`, `supervisor.ex#init` and
+`mobile_sql.ex#advance_push_cursor,push_resume_row`, and the `channels/mobile.ex`
+pin gains `after_push` and `advance_push_cursor`. The comments' line numbers
+name the commit; `session.ex:325`, which had drifted from `idle_timeout_ms`,
+is `:327`. The header and the switch tables name the code before the two
+steps (`a451ecb8a`) where they named today's. With the comments changed,
+all 19 checks ran fresh and keep their verdicts and state counts (01 and 06
+231,852, 11 187,315, 14 186,047).

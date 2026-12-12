@@ -422,7 +422,7 @@ the checks that show a rule needs it):
   is the conversation stop.
 - `CancelMarksRequest`: a cancel is recorded on its request first
   (`Requests.cancel`, `requests.ex:192-208`; `cancel_request`,
-  `mobile_sql.ex:821-840`). `Turns` reads the mark and enqueues in one step
+  `mobile_sql.ex:978-997`). `Turns` reads the mark and enqueues in one step
   (`hand_off`, `turns.ex:394-408`), and sends every stop of a turn it handed
   off itself, after the enqueue (`turns.ex:309-312`, `stop_in_queue`,
   `:525-536`). `FALSE` is the code before 431d5663: the Connection called
@@ -447,7 +447,7 @@ the checks that show a rule needs it):
   failure: the request stays `running`, and the next boot runs the command
   again.
 - `SeqAssignedOnInsert`: the seq comes from the counter inside the inserting
-  transaction (`append_in_tx`, `mobile_sql.ex:1056-1063`). `FALSE`: a writer
+  transaction (`append_in_tx`, `mobile_sql.ex:1213-1220`). `FALSE`: a writer
   reads the counter, then inserts in a second call.
 - `SilenceGate`: a turn may end with no reply only if every client joined
   when it started declared version 2 (`MainAgent.live_call`,
@@ -1237,3 +1237,30 @@ change (`join` was cited at `:639-657`), the failed worker's error named
 `init`'s end (`:332-333`), `send_event` named `:1154-1158`, and the steps of
 `Turns`' mailbox in the spec named an earlier layout (`hand_off` at
 `:330-345`, `write_reply` at `:507-526`).
+
+## Re-read for a phone's push on acknowledgement (2026-12-11)
+
+`118363f07` staled `approvals.ex` (pinned whole) and
+`channels/companion.ex#…,send_approval,…`, and moved the `mobile_sql.ex`
+lines the spec cites. Function by function:
+- **`Approvals.waiting/3`** is new: whether one card still waits for a
+  phone, and its time left, for the second step of the card's push
+  (NOTIFY_ON_ACKNOWLEDGEMENT §3.2). It reads the cards through the same
+  `{:pending, profile, :mobile}` call a phone's hello makes, which changes
+  nothing in the server, and a record source that fails is its answer
+  (`recorded_cards`), never "no card". It writes nothing and sends nothing.
+- **`Channels.Companion.send_approval`** hands the card's `approval_id` to
+  the push (`Mobile.push_approval/4`), which takes the two steps by whether
+  the card still waits. The card, its `offer` or `announce`, and their order
+  are as before.
+
+No step, variable or check changed: no step here reads a push, and the
+cards, their order and their ends are as before. The citations moved with
+the code and name the same lines: `approvals.ex` by the 21 lines of
+`waiting/3` (`:262-266` is `:283-287`, `:271-279` is `:292-300`,
+`:286-291` is `:307-312`) and the 15 of its helpers (`:373-382` is
+`:409-418`), and `mobile_sql.ex` by the 157 lines of the push cursor's SQL
+(`:821-840` is `:978-997`, `:1056-1063` is `:1213-1220`, `:1078` is
+`:1235`, `:1084-1093` is `:1241-1250`, `:1297-1306` is `:1454-1463`,
+`:1578-1588` is `:1735-1745`). With the citations changed, all 36 checks ran
+fresh and keep their verdicts.

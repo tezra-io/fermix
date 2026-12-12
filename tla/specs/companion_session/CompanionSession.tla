@@ -224,9 +224,9 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex#text_done,turn_error,row,timeline_message,approval,approval_resolved,persist_text,persist_output,complete_request,fail_request @ aa75387dbdd3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/connection.ex#handle_info,dispatch,hello,join,send_pending_approvals,write_pending_approval,write_event,send_event,transport,request_failure_reporter,announce_user_row,request_opts,read_opts,sink @ 7fc0801170c2
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/fanout.ex @ ed792729ed3c
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/approvals.ex @ a87d50186795
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/approvals.ex @ 966a4d450761
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/endpoint.ex#@max_clients,accept_connection,start_connection,hand_over @ c9885a5286f1
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/companion.ex#broadcast,dispatch,build_text_reply,build_turn_result,send_approval,send_message,write_call_row,announce_written,message,build_raw_stream_callback,every_client_reads? @ c253c345121b
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/companion.ex#broadcast,dispatch,build_text_reply,build_turn_result,send_approval,send_message,write_call_row,announce_written,message,build_raw_stream_callback,every_client_reads? @ bb9ec05f77cb
 \* SOURCE: apps/fermix_core/lib/fermix_core/companion/timeline.ex#append_client_message,append_proactive,history_page,claim_client_request,get_client_request,cancel_client_request,start_client_request,append_client_output,complete_client_request,fail_client_request @ bfe43cb17172
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/mobile_sql.ex#history,cancel_request,cancelled_request,append_in_tx,next_server_seq,increment_server_seq,claim_request_in_tx,classify_claim,complete_request,settle_request_in_tx,request_transition,append_client_output_in_tx,ensure_running_attempt @ 1ec47b7ff12f
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/request_coordinator.ex#handle_call @ 176aadf6651d
@@ -310,7 +310,7 @@ CONSTANTS
                          \* queue.ex:185, stop_named_in :1048-1085); FALSE is the
                          \* conversation stop (stop_conversation_runtime :1033-1037)
     CancelMarksRequest,  \* a cancel is recorded on its request first (Requests.cancel,
-                         \* requests.ex:192-208; cancel_request, mobile_sql.ex:821-840);
+                         \* requests.ex:192-208; cancel_request, mobile_sql.ex:978-997);
                          \* Turns reads the mark and enqueues in one step (hand_off,
                          \* turns.ex:394-408) and sends every stop itself, after its
                          \* enqueue (turns.ex:309-312, stop_in_queue :525-536). FALSE is
@@ -339,7 +339,7 @@ CONSTANTS
                          \* runs the command again
     SeqAssignedOnInsert, \* server_seq comes from the per-profile counter inside the one
                          \* transactional Repo call that inserts the row (append_in_tx,
-                         \* mobile_sql.ex:1056-1063); FALSE: a writer reads the counter,
+                         \* mobile_sql.ex:1213-1220); FALSE: a writer reads the counter,
                          \* then inserts in a second call
     SilenceGate          \* a turn may end with no reply only if every client joined when
                          \* it started declared version 2 (MainAgent.live_call ->
@@ -486,7 +486,7 @@ NextStarts(pg, cur) ==
     IN (IF last < cur THEN last ELSE cur)..cur
 
 \* The per-profile counter, read and bumped inside the insert's transaction
-\* (next_server_seq, increment_server_seq, mobile_sql.ex:1078, :1084-1093).
+\* (next_server_seq, increment_server_seq, mobile_sql.ex:1235, :1241-1250).
 NextSeq == MaxOf(Range(tl)) + 1
 
 \* Companion.Fanout.announce (fanout.ex:47-67) -> Channels.Companion.broadcast
@@ -594,7 +594,7 @@ Casts(m) ==
 \* msg{client_msg_id} (Requests.request -> claim_and_run -> acquire_and_run
 \* -> run_started -> ingest_span, requests.ex:126-134, :245-338):
 \*  - claim_client_request claims the id durably (claim_request_in_tx,
-\*    mobile_sql.ex:1297-1306), and accepted{duplicate} goes to this client's
+\*    mobile_sql.ex:1454-1463), and accepted{duplicate} goes to this client's
 \*    Connection (accepted_event, requests.ex:710-713) before anything runs;
 \*  - the coordinator's acquire starts an attempt, or none for a request
 \*    running, completed or failed (request_coordinator.ex:166-173);
@@ -629,7 +629,7 @@ OnMsg(c, m) ==
 \* cancel{client_msg_id} (dispatch, connection.ex:563-564 -> Requests.cancel,
 \* requests.ex:192-208), in the Connection's own step.
 \*  - CancelMarksRequest: the mark is recorded on a request that has not
-\*    settled, in one Repo call (cancel_request, mobile_sql.ex:821-840;
+\*    settled, in one Repo call (cancel_request, mobile_sql.ex:978-997;
 \*    settled for one that has, not_found for one never claimed), then Turns
 \*    is asked (Turns.cancel, a call into its mailbox, turns.ex:240-243).
 \*  - Otherwise the old code: the Connection calls Queue.stop_turn itself,
@@ -660,7 +660,7 @@ OnCancel(m) ==
 \* take that finds the token applies the answer and announces
 \* approval_resolved (notify_approval, sandbox.ex:411-419 ->
 \* approval_resolution_fn, requests.ex:619-624 -> Approvals.resolve,
-\* approvals.ex:154-162, :271-279, which forgets the card first). Without
+\* approvals.ex:154-162, :292-300, which forgets the card first). Without
 \* SingleAnswer the token survives its first answer.
 OnAnswer(c) ==
     /\ answeredBy' = answeredBy \cup {c}
@@ -720,7 +720,7 @@ Resend(m) ==
 \* to the socket, and right behind it every card still waiting
 \* (ResendsPendingApprovals; hello, join, send_pending_approvals,
 \* connection.ex:609-748). The store keeps a card before it announces it, in
-\* one step (Approvals.announce, approvals.ex:119-128, :262-266), and the
+\* one step (Approvals.announce, approvals.ex:119-128, :283-287), and the
 \* Connection joins before it reads the kept cards, so however the two
 \* interleave, a connection gets the
 \* card from the one, the other, or both (a client deduplicates by
@@ -888,7 +888,7 @@ Join(c) ==
 \*    then the request is completed (settle_completed, :697-709); one reply
 \*    here. A request already settled refuses the write as a stale attempt
 \*    (append_client_output_in_tx, ensure_running_attempt,
-\*    mobile_sql.ex:1578-1588): no row and no text_done;
+\*    mobile_sql.ex:1735-1745): no row and no text_done;
 \*  - {:completed} of a turn its runner said ends with no reply (handle_cast
 \*    {:silent, ...}, its [SILENT] reply dropped, silent_ending?): no row,
 \*    the request completed, and turn_done to the version 2 clients
@@ -959,7 +959,7 @@ TurnsNext ==
 \* and the channel's approval store keeps the card, then announces it to this
 \* transport's connections alone, through the announce it announces the
 \* card's end with (send_approval, channels/companion.ex:341-344 ->
-\* Approvals.announce, approvals.ex:119-128, :262-266). The turn does not wait
+\* Approvals.announce, approvals.ex:119-128, :283-287). The turn does not wait
 \* for it.
 Ask(m) ==
     /\ turn[m] = "running" /\ appr = "none" /\ Approvals > 0
@@ -971,7 +971,7 @@ Ask(m) ==
 \* The card's ttl_s runs out: the token is refused from then on
 \* (validate_pending, sandbox.ex:838-844), and Approvals drops the card and
 \* announces approval_resolved{expired} to its transport (handle_info
-\* {:approval_expired, ...}, expire, approvals.ex:286-291, :373-382). The two
+\* {:approval_expired, ...}, expire, approvals.ex:307-312, :409-418). The two
 \* clocks run the same window, 60 s or the one an access-sensitive request
 \* names (a phone call's 5 minutes, grant_ttl_ms, sandbox.ex:268-275, which
 \* its card carries as ttl_s), and start a moment apart; either order leaves

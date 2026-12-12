@@ -404,7 +404,7 @@ Re-read on 2026-10-17 against M60 (cues and watchers, not yet committed on
   code, and a crash inside the cue subtree (its own supervisor is
   `one_for_one` over its intake and filtering groups and its sweeper)
   restarts nothing the spec models.
-- `mobile.ex`: `delivered_effects` (`:572-579`) skips the link-preview fetch
+- `mobile.ex`: `delivered_effects` (`:575-582`) skips the link-preview fetch
   when a send passes `link_previews: false` (a cue run's message, M60 §9.5).
   A reminder send passes no such option, the proactive dedupe the spec cites
   is unchanged, and no reminder platform is either channel.
@@ -716,6 +716,20 @@ itself: the same copy, on a phone's own turn, not a delivery. No delivery
 path the spec models changed. The `delivered_effects` citation above moved
 up five lines with the code and now names the function's own lines (it had
 drifted to `:564-571`).
+
+Re-read on 2026-12-11 for a phone's push on acknowledgement (`118363f07`),
+which staled the `mobile_sql.ex` and `mobile.ex` pins, both pinned whole.
+`mobile_sql.ex` gains the push cursor (migration 78's column of
+`mobile_profile_state`, `advance_push_cursor`, `push_cursor`, `profiles`,
+`push_resume_row`), which no reminder's send or row reads. In `mobile.ex`,
+the push task every pushed row starts (`notify_timeline_row`) now moves the
+profile's cursor when it ends (`after_push`, `advance_push_cursor`), the push
+tasks run under their own `Task.Supervisor` (`default_push_launcher`), and an
+approval's push names its card (`push_approval/4`). A reminder's send, its
+row, its proactive dedupe and the launch of its push are as before, and the
+spec models no push, so no delivery path the spec models changed. The
+`delivered_effects` citation above moved down three lines with the code
+(`:572-579` is `:575-582`). Its 29 checks keep their verdicts.
 
 ## Code and doc drift
 

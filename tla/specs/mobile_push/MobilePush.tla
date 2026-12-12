@@ -7,8 +7,10 @@
 (*  - the writer of a pushable row (the reply that ends a turn, or a       *)
 (*    proactive row), which announces the row to the live sockets and      *)
 (*    starts that row's push task;                                         *)
-(*  - one push task per row: its one wait, its decision, its attempts at   *)
-(*    the dispatcher, and the write of the profile's push cursor;          *)
+(*  - one push task per row: its decision in two steps (at once for a      *)
+(*    phone with no socket, 5 s later for one held because it had a        *)
+(*    socket), its attempts at the dispatcher, and the write of the        *)
+(*    profile's push cursor;                                               *)
 (*  - the DeviceRegistry and each device's socket, which carries the       *)
 (*    phone's ack;                                                         *)
 (*  - the push platform, the service a phone is pushed through, which      *)
@@ -20,23 +22,27 @@
 (*  - the faults: an app frozen with its socket open, a dispatcher call    *)
 (*    that fails or whose answer is lost, and a daemon crash.              *)
 (*                                                                         *)
-(* The SOURCE pins name the code the design replaces. Every mechanism      *)
-(* switch is TRUE for the design; where today's code is that mechanism     *)
-(* switched off, the switch says so, and its `needs` check is then also    *)
-(* the statement of what today's code gets wrong. When stage D2 lands,     *)
-(* this spec goes STALE and is re-read against the implementation. The     *)
-(* phone app lives in another repository and has no pin.                   *)
+(* The SOURCE pins name the code that implements the design, since the two *)
+(* steps landed. Every mechanism switch is TRUE for the design; where the  *)
+(* code before them (a451ecb8a) was that mechanism switched off, the       *)
+(* switch says so, and its `needs` check is then also the statement of     *)
+(* what that code got wrong. RetriesTransient off is still today's code    *)
+(* for an iPhone. The phone app lives in another repository and has no     *)
+(* pin.                                                                    *)
 (*                                                                         *)
 (* Rows are numbered in server_seq order. Time is abstract: the task's     *)
-(* one wait of 5 s is "the decision has not run yet", and the 2 s, 10 s    *)
+(* start is "the first step has not run yet", its one wait of 5 s for the  *)
+(* held phones is "the second step has not run yet", and the 2 s, 10 s     *)
 (* and 30 s between attempts are "the next attempt has not run yet".       *)
 (*                                                                         *)
 (* Not modelled:                                                           *)
-(*  - approvals and failed turns. They carry no server_seq, go to every    *)
-(*    registered device at once through the same attempts, and the phone   *)
-(*    deduplicates them by id in the same notified set. What is theirs     *)
-(*    alone (no retry past expires_at, a late approval shown as expired)   *)
-(*    is a single-call rule;                                               *)
+(*  - approvals and failed turns. They carry no server_seq and a phone     *)
+(*    cannot ack them. An approval takes the same two steps: a phone with  *)
+(*    no socket is pushed at once, and one with a socket is held and       *)
+(*    pushed 5 s later if the approval still waits, whether or not that    *)
+(*    phone is still connected. The phone deduplicates them by id in the   *)
+(*    same notified set. What is theirs alone (no retry past expires_at,   *)
+(*    a late approval shown as expired) is a single-call rule;             *)
 (*  - registration: push_register, push_subscribe and push_unregister,     *)
 (*    each a phone's whole registration; UNREGISTERED / NOT_FOUND, the     *)
 (*    relay's gone and its answers that name a fault, terminal before any  *)
@@ -61,17 +67,20 @@
 (*                                                                         *)
 (* One step = one callback of one process, one Memory.Repo call, one call  *)
 (* at the push platform, or one thing the app, the owner or the            *)
-(* environment does. Three steps fold calls together; each says why.       *)
+(* environment does. Four steps fold calls together; each says why.        *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex @ 13abf27561c3
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex @ 0ded1a7cb0b7
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay_leg.ex#deliver,send_all @ 3d54acd4a290
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send,deliver,classify,classify_answer,settle,next_step,@max_attempts,@budget_ms,@retried_words @ dc7ab6d9d630
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,launch_push,default_push_launcher,notify_timeline_row,push_notify,maybe_schedule_proactive_push,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,schedule_request_push,broadcast,emit,emit_after_commit @ ffc68d25a429
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,launch_push,default_push_launcher,notify_timeline_row,after_push,advance_push_cursor,push_notify,maybe_schedule_proactive_push,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,schedule_request_push,broadcast,emit,emit_after_commit @ d727815c92a9
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/event_router.ex#after_settle,end_phone_turn,schedule_settled_push @ d42cb71bf67e
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ d5049d7572d2
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/session.ex#dispatch_event,terminate,idle_timeout_ms,@idle_grace_ms @ a405afbe3b6d
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ cf8af738b2db
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/session.ex#dispatch_event,terminate,idle_timeout_ms,@idle_grace_ms @ e3adedbed724
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/router.ex#socket_options @ c961dba4f2d3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/iroh/bridge_connection.ex#handle_info,arm_idle,stop_session,finish,terminate @ a04ac00c19ea
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_resume.ex @ dad32f0fd1ab
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/supervisor.ex#init @ fea60c076c41
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/mobile_sql.ex#advance_push_cursor,push_resume_row @ f60304280ff7
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
@@ -91,10 +100,14 @@ CONSTANTS
     \* Mechanism switches: what the design does about it. TRUE is the design
     \* (M51 section 10); each is switched off by at least one check.
     DecidesOnEvidence,    \* D20: the decision reads the read frontier and each
-                          \* device's acked cursor. FALSE is today's code: a
-                          \* phone whose socket is registered is not pushed,
-                          \* and the phones beside it are (away_decision,
-                          \* push.ex:216-233; connected_devices, :572-584)
+                          \* device's acked cursor, in two steps: a phone with
+                          \* no socket is pushed at once, one with a socket is
+                          \* held and decided 5 s later (decide/3,
+                          \* push.ex:910-913; two_steps, :236-262). FALSE is
+                          \* the code before the two steps (a451ecb8a): one
+                          \* decision, and a phone whose socket is registered
+                          \* is not pushed, and the phones beside it are
+                          \* (away_decision, connected_devices)
     AcksAfterAnnounce,    \* the app acks a row once it has announced it (shown
                           \* it on screen or posted its notification), never
                           \* on persisting it alone
@@ -104,12 +117,13 @@ CONSTANTS
                           \* brought it
     RetriesTransient,     \* D21: a transient dispatcher error is retried.
                           \* FALSE is today's code for an iPhone: one APNs
-                          \* attempt, its failure logged (notify_timeline_row,
-                          \* channels/mobile.ex:662-671). A phone sent through
+                          \* attempt, its failure logged (after_push,
+                          \* channels/mobile.ex:683-692). A phone sent through
                           \* the relay retries inside its one send (AfterFailure)
     AttemptCap,           \* D21: at most three attempts per device
-    BootCheck,            \* D21: the boot step that reads push_attempted_seq.
-                          \* FALSE is today's code: nothing runs at boot
+    BootCheck,            \* D21: the boot step that reads push_attempted_seq
+                          \* (Mobile.PushResume). FALSE is the code before
+                          \* the two steps (a451ecb8a): nothing ran at boot
     \* Design option: FALSE is the design as written.
     WatermarkCursor       \* the cursor is the highest row below which every
                           \* row concluded, and the boot step decides every
@@ -129,11 +143,12 @@ VARIABLES
     wire,       \* per device: row events sent to its socket and not yet taken
                 \* by the app; lost when the socket goes
     task,       \* push task, per row: "none" (never started, or lost in a
-                \* crash), "wait" (started, not decided), "run" (decided) or
-                \* "done" (concluded)
+                \* crash), "wait" (started, its first step not run), "run"
+                \* (its first step decided) or "done" (concluded)
     ob,         \* push task, per row and device: "none", "pending" (to be
-                \* pushed), or how it ended: "sent", "read", "acked",
-                \* "presence" (today's suppression) or "failed"
+                \* pushed), "held" (it had a socket at the first step, and
+                \* waits for the second), or how it ended: "sent", "read",
+                \* "acked", "presence" (the old suppression) or "failed"
     tries,      \* push task, per row and device: dispatcher calls made
     atPlatform, \* platform, per device: pushes accepted and not yet handed
                 \* to the phone
@@ -211,15 +226,16 @@ AckTarget(d) ==
 (* The writer and the push task (Channels.Mobile, Mobile.Push) *)
 
 \* deliver_persisted_text / deliver_persisted_media for a row nobody asked
-\* for (channels/mobile.ex:542-584), and for a request's reply its
+\* for (channels/mobile.ex:545-587), and for a request's reply its
 \* settlement: build_turn_result when it became a turn (:190-196,
-\* :933-943), Mobile.EventRouter.after_settle -> schedule_settled_push when
+\* :969-979), Mobile.EventRouter.after_settle -> schedule_settled_push when
 \* it did not (event_router.ex:191-217), after the turn_done that ends the
 \* request's turn on the phones (end_phone_turn, :197-202; not a row). The
 \* row's Repo write, then emit_after_commit -> DeviceRegistry.broadcast
-\* (:621-626, :817-832), then schedule_push -> Task.Supervisor.start_child
-\* (:393-398, :641-656). A row nobody asked for reaches the sockets as a
-\* `row`, a reply as its turn's `text_done` (delivered_text, :554-559): either
+\* (:624-629, :853-868), then schedule_push -> Task.Supervisor.start_child
+\* under Mobile.PushTasks (:396-401, :639-661). A row nobody asked for
+\* reaches the sockets as a `row`, a reply as its turn's `text_done`
+\* (delivered_text, :557-562): either
 \* way the phone takes the row.
 \* Three calls folded into one step: a crash between them leaves what a crash
 \* right after them leaves, a durable row with no task, because the registry
@@ -235,33 +251,47 @@ WriteRow ==
 
 EverySocket == \A d \in Devices : reg[d] = "open"
 
-\* The design, M51 section 10 Trigger: "no push at all if the profile's
-\* read_up_to_seq covers the row ...; else a push to every registered device
-\* whose acked cursor has not reached the row, which includes a device with
-\* no socket and one whose socket closed or froze meanwhile."
-\* Today's code, push.ex:216-244: presence first, phone by phone. The phones
-\* with a registered socket are left out (away_decision, :216-225); with
-\* none left nobody is pushed (decide_away, :230); else the frontier decides
-\* for every phone (read_decision, :235-244); else each phone left out is
-\* pushed, and a phone with a socket silences only itself.
+\* The design (NOTIFY_ON_ACKNOWLEDGEMENT draft 2, owner 2026-12-10; M51
+\* section 10 Trigger): one decision for one phone, from the read frontier,
+\* the row's number, and the phone's registered socket and what that socket
+\* has acked. No phone is pushed if the profile's read_up_to_seq covers the
+\* row; a phone whose registered socket has acked the row is skipped; a
+\* phone with a socket that has not is held; any other phone is pushed. The
+\* second step reads "held" as a push, so a socket by itself skips nobody.
+\* The code: decide/3 (push.ex:910-913), the frontier first, then what the
+\* phone's registered connection acked (a missing entry is :none). Before
+\* the two steps (a451ecb8a) it was presence first, phone by phone: the
+\* phones with a registered socket were left out (away_decision); with none
+\* left nobody was pushed; else the frontier decided for every phone; else
+\* each phone left out was pushed, and a phone with a socket silenced only
+\* itself. Nobody was held.
 Decision(r, d) ==
     IF DecidesOnEvidence
     THEN IF readUpTo >= r THEN "read"
          ELSE IF reg[d] = "open" /\ acked[d] >= r THEN "acked"
+         ELSE IF reg[d] = "open" THEN "held"
          ELSE "pending"
     ELSE IF EverySocket THEN "presence"
          ELSE IF readUpTo >= r THEN "read"
          ELSE IF reg[d] = "open" THEN "presence"
          ELSE "pending"
 
-\* Mobile.Push.notify after the task's one wait (push.ex:164-183). Today it
-\* reads the registry (one GenServer call, connected_devices, :572-584), the
-\* registered phones (list_registered_devices, :597-604; registration is not
-\* modelled) and then the frontier (one Repo call, :592-595). The reads are
-\* folded into one step: both values only grow while a socket lives, a socket
-\* that goes takes its acked cursor with it and is then pushed, and a read
-\* that lands after the decision is the race Witness_AlertAfterRead keeps in
-\* view.
+\* The second step's answer for a held phone: the same decision, with a
+\* socket that has not acked the row read as a push.
+SecondDecision(r, d) ==
+    IF Decision(r, d) = "held" THEN "pending" ELSE Decision(r, d)
+
+\* The task's first step, at once (Mobile.Push.notify -> two_steps -> step,
+\* push.ex:202-215, :236-245, :279-298; decide_step, :339-346). It reads
+\* the acked cursors of the registered connections (one GenServer call,
+\* acked_devices -> DeviceRegistry.acked, :753-764), the registered phones
+\* (list_registered_devices, :818-825; registration is not modelled) and
+\* then the frontier (one Repo call, read_frontier, :808-816). The reads
+\* are folded into one step: both values only grow while a socket lives, a
+\* socket that goes takes its acked cursor with it and is then pushed, and
+\* a read that lands after the decision is the race Witness_AlertAfterRead
+\* keeps in view. The phones it marks "pending" are
+\* pushed at once; the held ones wait for DecideHeld.
 Decide(r) ==
     /\ daemon = "up" /\ task[r] = "wait"
     /\ task' = [task EXCEPT ![r] = "run"]
@@ -270,9 +300,24 @@ Decide(r) ==
     /\ UNCHANGED <<durable, daemon, sockets, platform, app, have, unannounced,
                    noted, observers, budgets>>
 
+\* The task's second step, once its one wait of 5 s is over, for the phones
+\* the first step held and for them alone: a phone pushed at once is never
+\* pushed again here, whatever it did in between (second_step,
+\* push.ex:252-262; in_step, :376-377). The wait is 5 s from the first
+\* decision (hold_rest, :247-250). The same reads as the first step, folded
+\* the same way. The task waits only if a phone was held;
+\* the first step's pushes may still be in their attempts.
+DecideHeld(r) ==
+    /\ daemon = "up" /\ task[r] = "run"
+    /\ \E d \in Devices : ob[r][d] = "held"
+    /\ ob' = [ob EXCEPT ![r] = [d \in Devices |->
+                IF ob[r][d] = "held" THEN SecondDecision(r, d) ELSE ob[r][d]]]
+    /\ UNCHANGED <<durable, daemon, sockets, task, tries, platform, app, have,
+                   unannounced, noted, observers, budgets>>
+
 \* What a failed attempt numbered n leaves. M51 section 10, Retries: "at
 \* most three attempts". Today an iPhone gets one (dispatch/3 and
-\* handle_dispatch_result, push.ex:390-420). A phone's one send through the
+\* handle_dispatch_result, push.ex:569-599). A phone's one send through the
 \* relay tries the relay's busy, unavailable or permission, the gateway's
 \* 429 or 5xx, or a transport error again, at most three attempts, none
 \* starting a minute or more after the first (PushRelay.send/4,
@@ -285,8 +330,8 @@ AfterFailure(n) ==
 
 \* One attempt at the push platform for one device. Today an iPhone's is one
 \* dispatcher call that carries every away iPhone's notification (dispatch/3,
-\* push.ex:390-396); a subscribed phone's is one POST of its own send to the
-\* relay, the phones sent beside one another (send_relay, :320-321;
+\* push.ex:569-575); a subscribed phone's is one POST of its own send to the
+\* relay, the phones sent beside one another (send_relay, :499-518;
 \* Push.RelayLeg.send_all, push_relay_leg.ex:104-114). The platform takes
 \* the push and says so, or the call fails, or the platform takes the push
 \* and the daemon sees a timeout. The spec stops at a fourth attempt: that is
@@ -319,7 +364,12 @@ Watermark(t) ==
 
 \* M51 section 10, Retries: "When the attempts for a row conclude, the daemon
 \* advances the profile's push_attempted_seq in mobile_profile_state
-\* (monotonic)." One Repo call. No such cursor exists today.
+\* (monotonic)." One Repo call: Channels.Mobile.after_push ->
+\* advance_push_cursor (channels/mobile.ex:683-701) once Push.notify has
+\* returned, the relay's attempts inside it, whether it sent or failed;
+\* MobileSql.advance_push_cursor (mobile_sql.ex:811-819) keeps the cursor
+\* monotonic and at most the newest row. A task whose own read failed
+\* (push_undecided) leaves it, as a task the crash cut does.
 Conclude(r) ==
     /\ daemon = "up" /\ task[r] = "run"
     /\ \A d \in Devices : ob[r][d] \in Ended
@@ -345,7 +395,7 @@ DaemonCrash ==
     /\ daemon' = "down"
     /\ task' = [r \in Rows |-> IF task[r] \in {"wait", "run"} THEN "none" ELSE task[r]]
     /\ ob' = [r \in Rows |-> [d \in Devices |->
-                IF ob[r][d] = "pending" THEN "none" ELSE ob[r][d]]]
+                IF ob[r][d] \in {"pending", "held"} THEN "none" ELSE ob[r][d]]]
     /\ reg' = [d \in Devices |-> "none"]
     /\ acked' = [d \in Devices |-> 0]
     /\ wire' = [d \in Devices |-> {}]
@@ -364,6 +414,12 @@ Relaunched ==
 \* The mobile channel boots (M51 section 11.4: "a boot step runs the
 \* restart-gap check once per profile"). Two Repo reads and the task starts,
 \* folded into one step: nothing else runs on the channel before it.
+\* Mobile.PushResume (push_resume.ex:52-105) runs in Mobile.Supervisor's
+\* rest_for_one start, after the push tasks' supervisor and before the
+\* RequestCoordinator and the carriers (supervisor.ex:373-379), and starts
+\* the row's usual task; MobileSql.push_resume_row (mobile_sql.ex:878-911)
+\* also asks the row to be pushable and younger than a day, a clock the
+\* spec does not have (see the README).
 Boot ==
     /\ daemon = "down"
     /\ daemon' = "up"
@@ -379,12 +435,12 @@ Boot ==
 (* A socket, seen from the daemon *)
 
 \* Either carrier's idle timeout closes a socket nothing was read from for
-\* 150 s (Session.idle_timeout_ms, session.ex:325): the WebSocket's through
+\* 150 s (Session.idle_timeout_ms, session.ex:327): the WebSocket's through
 \* Bandit's timeout (router.ex:53-60), the iroh bridge connection's through
 \* its own timer (bridge_connection.ex:108, :233-241). Session.terminate
 \* (session.ex:627-638), which both carriers call, and the registry's :DOWN
-\* (device_registry.ex:289) drop the entry. Only a frozen app leaves its
-\* socket to this timeout.
+\* (device_registry.ex:335) drop the entry, and its acked cursor with it.
+\* Only a frozen app leaves its socket to this timeout.
 IdleTimeout(d) ==
     /\ daemon = "up" /\ reg[d] = "open" /\ app[d] = "frozen"
     /\ reg' = [reg EXCEPT ![d] = "none"]
@@ -393,10 +449,11 @@ IdleTimeout(d) ==
     /\ UNCHANGED <<durable, daemon, pushTask, platform, app, have, unannounced,
                    noted, observers, budgets>>
 
-\* dispatch_event "ack" (session.ex:1756-1758) and, in the design, the
-\* registry entry's acked_seq (M51 section 11.4). The app's send and the
-\* daemon's handling are one step: an ack lost on the way is an ack sent
-\* late, and the app may ack at any moment here.
+\* dispatch_event "ack" (session.ex:1761-1764) records it on the registry
+\* entry (DeviceRegistry.ack, a cast, device_registry.ex:122-128,
+\* :331-332): from the entry's own socket only, and only forward. The
+\* app's send and the daemon's handling are one step: an ack lost on the
+\* way is an ack sent late, and the app may ack at any moment here.
 AckArrives(d) ==
     /\ Linked(d)
     /\ acked[d] < AckTarget(d)
@@ -408,7 +465,8 @@ AckArrives(d) ==
 (* The phone's app (another repository; M51 sections 8.2, 10 and 12.5) *)
 
 \* The app's reconnect loop: hello, hello_ack, then the rows it lacks.
-\* Attaching replaces any older entry (device_registry.ex:189-199, :358-370).
+\* Attaching replaces any older entry (device_registry.ex:221-231,
+\* :404-432), and a new entry starts with no acked cursor.
 Connect(d) ==
     /\ Running(d) /\ reg[d] = "none" /\ daemon = "up"
     /\ reg' = [reg EXCEPT ![d] = "open"]
@@ -535,7 +593,7 @@ TypeOK ==
     /\ acked \in [Devices -> 0..MaxRows]
     /\ wire \in [Devices -> SUBSET Rows]
     /\ task \in [Rows -> {"none", "wait", "run", "done"}]
-    /\ ob \in [Rows -> [Devices -> {"none", "pending"} \cup Ended]]
+    /\ ob \in [Rows -> [Devices -> {"none", "pending", "held"} \cup Ended]]
     /\ tries \in [Rows -> [Devices -> 0..(Cap + 1)]]
     /\ atPlatform \in [Devices -> SUBSET Rows]
     /\ accepted \in [Rows -> [Devices -> BOOLEAN]]
@@ -571,7 +629,7 @@ Init ==
 \* state where nothing at all can happen is still reported.
 Next ==
     \/ WriteRow \/ DaemonCrash \/ Boot \/ ReadElsewhere
-    \/ \E r \in Rows : Decide(r) \/ Conclude(r)
+    \/ \E r \in Rows : Decide(r) \/ DecideHeld(r) \/ Conclude(r)
     \/ \E r \in Rows, d \in Devices : Attempt(r, d) \/ PushArrives(d, r)
     \/ \E d \in Devices :
           \/ IdleTimeout(d) \/ AckArrives(d) \/ Connect(d) \/ TakeRow(d)
@@ -585,7 +643,8 @@ Next ==
 \* the faults.
 Fairness ==
     /\ WF_vars(Boot)
-    /\ \A r \in Rows : WF_vars(Decide(r)) /\ WF_vars(Conclude(r))
+    /\ \A r \in Rows :
+          WF_vars(Decide(r)) /\ WF_vars(DecideHeld(r)) /\ WF_vars(Conclude(r))
     /\ \A r \in Rows, d \in Devices : WF_vars(Attempt(r, d))
     /\ \A d \in Devices :
           /\ WF_vars(IdleTimeout(d)) /\ WF_vars(AckArrives(d))
@@ -648,13 +707,19 @@ Witness_AlertAfterRead == ~alertedAfterRead
 Witness_RedundantPush ==
     \A d \in Devices : atPlatform[d] \cap noted[d] = {}
 
-\* The decision marks a device for a push while its socket is registered,
-\* because the socket's ack has not reached the row: the case D20 exists
-\* for. It is a rule about the decision's step, so that a phone connecting
-\* after the decision does not count.
+\* The second step marks a held device for a push while its socket is
+\* registered, because the socket's ack has not reached the row: the case
+\* D20 exists for. It is a rule about the second step, so that a phone
+\* connecting after the decision does not count.
 Witness_PushBehindOpenSocket ==
     [][\A r \in Rows, d \in Devices :
-          (task[r] = "wait" /\ task'[r] = "run" /\ reg[d] = "open")
-              => ob'[r][d] /= "pending"]_vars
+          (ob[r][d] = "held" /\ ob'[r][d] = "pending") => reg[d] /= "open"]_vars
+
+\* The second step skips a held device because its socket acked the row in
+\* the wait: the case the hold exists for. Without it every held phone
+\* could be pushed and each holds check would still pass.
+Witness_HeldThenAcked ==
+    [][\A r \in Rows, d \in Devices :
+          ob[r][d] = "held" => ob'[r][d] /= "acked"]_vars
 
 =============================================================================
