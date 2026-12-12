@@ -62,6 +62,10 @@
 (*    bubbles before the last one, and a reply that only repeats how an    *)
 (*    approval card ended, echoes_approval, the owner's own answer, whose  *)
 (*    task reads the row and ends);                                        *)
+(*  - the phone channel's switch: phones are served throughout. A row      *)
+(*    written while the channel is switched off has its push decided as it *)
+(*    is written (Channels.Mobile.push_row/3): nobody, and the cursor      *)
+(*    passes over it, so the boot check never takes it up;                 *)
 (*  - history paging: a connecting phone receives every row at once;       *)
 (*  - what a turn is, and the Queue (turn_queue, companion_session).       *)
 (*                                                                         *)
@@ -69,16 +73,16 @@
 (* at the push platform, or one thing the app, the owner or the            *)
 (* environment does. Four steps fold calls together; each says why.        *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex @ b87b421266e1
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex @ 9a00201ca487
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay_leg.ex#deliver,send_all @ 3d54acd4a290
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send,deliver,classify,classify_answer,settle,next_step,@max_attempts,@budget_ms,@retried_words @ dc7ab6d9d630
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,launch_push,default_push_launcher,notify_timeline_row,after_push,advance_push_cursor,push_notify,maybe_schedule_proactive_push,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,schedule_request_push,broadcast,emit,emit_after_commit @ d727815c92a9
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/event_router.ex#after_settle,end_phone_turn,schedule_settled_push @ d42cb71bf67e
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,push_row,phones_served,pass_over_push,launch_push,default_push_launcher,notify_timeline_row,after_push,advance_push_cursor,push_notify,maybe_push_delivered,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,push_request_reply,broadcast,emit,emit_after_commit @ 9ab7f38f788b
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/event_router.ex#after_settle,end_phone_turn,schedule_settled_push @ 90059bc4f79c
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ cf8af738b2db
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/session.ex#dispatch_event,terminate,idle_timeout_ms,@idle_grace_ms @ e3adedbed724
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/router.ex#socket_options @ c961dba4f2d3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/iroh/bridge_connection.ex#handle_info,arm_idle,stop_session,finish,terminate @ a04ac00c19ea
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_resume.ex @ dad32f0fd1ab
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_resume.ex @ 7be537a4da9e
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/supervisor.ex#init @ fea60c076c41
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/mobile_sql.ex#advance_push_cursor,max_merge_push_cursor,history_head,push_resume_row @ b497eef1eccc
 EXTENDS Naturals, FiniteSets
@@ -103,7 +107,7 @@ CONSTANTS
                           \* device's acked cursor, in two steps: a phone with
                           \* no socket is pushed at once, one with a socket is
                           \* held and decided 5 s later (decide/3,
-                          \* push.ex:919-922; two_steps, :240-267). FALSE is
+                          \* push.ex:934-937; two_steps, :252-279). FALSE is
                           \* the code before the two steps (a451ecb8a): one
                           \* decision, and a phone whose socket is registered
                           \* is not pushed, and the phones beside it are
@@ -118,7 +122,7 @@ CONSTANTS
     RetriesTransient,     \* D21: a transient dispatcher error is retried.
                           \* FALSE is today's code for an iPhone: one APNs
                           \* attempt, its failure logged (after_push,
-                          \* channels/mobile.ex:683-692). A phone sent through
+                          \* channels/mobile.ex:730-739). A phone sent through
                           \* the relay retries inside its one send (AfterFailure)
     AttemptCap,           \* D21: at most three attempts per device
     BootCheck,            \* D21: the boot step that reads push_attempted_seq
@@ -226,16 +230,17 @@ AckTarget(d) ==
 (* The writer and the push task (Channels.Mobile, Mobile.Push) *)
 
 \* deliver_persisted_text / deliver_persisted_media for a row nobody asked
-\* for (channels/mobile.ex:540-582), and for a request's reply its
-\* settlement: build_turn_result when it became a turn (:190-196,
-\* :964-974), Mobile.EventRouter.after_settle -> schedule_settled_push when
-\* it did not (event_router.ex:191-217), after the turn_done that ends the
+\* for (channels/mobile.ex:589-628), and for a request's reply its
+\* settlement: build_turn_result when it became a turn (:191-197,
+\* :1011-1021), Mobile.EventRouter.after_settle -> schedule_settled_push when
+\* it did not (event_router.ex:191-218), after the turn_done that ends the
 \* request's turn on the phones (end_phone_turn, :197-202; not a row). The
 \* row's Repo write, then emit_after_commit -> DeviceRegistry.broadcast
-\* (:619-624, :848-861), then schedule_push -> Task.Supervisor.start_child
-\* under Mobile.PushTasks (:396-401, :639-661). A row nobody asked for
+\* (:665-670, :895-908), then push_row, which with the phones served
+\* schedules the push (:426-450) -> Task.Supervisor.start_child under
+\* Mobile.PushTasks (:397-402, :686-708). A row nobody asked for
 \* reaches the sockets as a `row`, a reply as its turn's `text_done`
-\* (delivered_text, :552-557): either
+\* (delivered_text, :601-606): either
 \* way the phone takes the row.
 \* Three calls folded into one step: a crash between them leaves what a crash
 \* right after them leaves, a durable row with no task, because the registry
@@ -282,11 +287,11 @@ SecondDecision(r, d) ==
     IF Decision(r, d) = "held" THEN "pending" ELSE Decision(r, d)
 
 \* The task's first step, at once (Mobile.Push.notify -> two_steps -> step,
-\* push.ex:206-219, :240-246, :286-305; decide_step, :348-355). It reads
+\* push.ex:209-223, :252-258, :298-317; decide_step, :360-367). It reads
 \* the acked cursors of the registered connections (one GenServer call,
-\* acked_devices -> DeviceRegistry.acked, :762-773), the registered phones
-\* (list_registered_devices, :827-834; registration is not modelled) and
-\* then the frontier (one Repo call, read_frontier, :817-825). The reads
+\* acked_devices -> DeviceRegistry.acked, :774-785), the registered phones
+\* (list_registered_devices, :842-849; registration is not modelled) and
+\* then the frontier (one Repo call, read_frontier, :832-840). The reads
 \* are folded into one step: both values only grow while a socket lives, a
 \* socket that goes takes its acked cursor with it and is then pushed, and
 \* a read that lands after the decision is the race Witness_AlertAfterRead
@@ -303,9 +308,9 @@ Decide(r) ==
 \* The task's second step, once its one wait of 5 s is over, for the phones
 \* the first step held and for them alone: a phone pushed at once is never
 \* pushed again here, whatever it did in between (second_step,
-\* push.ex:248-256; in_step, :385-386). The wait ends 5 s after the first
+\* push.ex:260-268; in_step, :397-398). The wait ends 5 s after the first
 \* decision, and a first step that took longer waits no more (hold_rest,
-\* :261-264). The same reads as the first step, folded
+\* :273-276). The same reads as the first step, folded
 \* the same way. The task waits only if a phone was held;
 \* the first step's pushes may still be in their attempts.
 DecideHeld(r) ==
@@ -318,7 +323,7 @@ DecideHeld(r) ==
 
 \* What a failed attempt numbered n leaves. M51 section 10, Retries: "at
 \* most three attempts". Today an iPhone gets one (dispatch/3 and
-\* handle_dispatch_result, push.ex:578-608). A phone's one send through the
+\* handle_dispatch_result, push.ex:590-620). A phone's one send through the
 \* relay tries the relay's busy, unavailable or permission, the gateway's
 \* 429 or 5xx, or a transport error again, at most three attempts, none
 \* starting a minute or more after the first (PushRelay.send/4,
@@ -331,8 +336,8 @@ AfterFailure(n) ==
 
 \* One attempt at the push platform for one device. Today an iPhone's is one
 \* dispatcher call that carries every away iPhone's notification (dispatch/3,
-\* push.ex:578-584); a subscribed phone's is one POST of its own send to the
-\* relay, the phones sent beside one another (send_relay, :508-527;
+\* push.ex:590-596); a subscribed phone's is one POST of its own send to the
+\* relay, the phones sent beside one another (send_relay, :520-539;
 \* Push.RelayLeg.send_all, push_relay_leg.ex:104-114). The platform takes
 \* the push and says so, or the call fails, or the platform takes the push
 \* and the daemon sees a timeout. The spec stops at a fourth attempt: that is
@@ -366,9 +371,9 @@ Watermark(t) ==
 \* M51 section 10, Retries: "When the attempts for a row conclude, the daemon
 \* advances the profile's push_attempted_seq in mobile_profile_state
 \* (monotonic)." One Repo call: Channels.Mobile.after_push ->
-\* advance_push_cursor (channels/mobile.ex:683-701) once Push.notify has
+\* advance_push_cursor (channels/mobile.ex:730-748) once Push.notify has
 \* returned, the relay's attempts inside it, whether it sent or failed;
-\* MobileSql.advance_push_cursor (mobile_sql.ex:811-819) keeps the cursor
+\* MobileSql.advance_push_cursor (mobile_sql.ex:812-820) keeps the cursor
 \* monotonic and at most the newest row. A task whose own read failed
 \* (push_undecided) leaves it, as a task the crash cut does.
 Conclude(r) ==
@@ -415,10 +420,10 @@ Relaunched ==
 \* The mobile channel boots (M51 section 11.4: "a boot step runs the
 \* restart-gap check once per profile"). Two Repo reads and the task starts,
 \* folded into one step: nothing else runs on the channel before it.
-\* Mobile.PushResume (push_resume.ex:52-105) runs in Mobile.Supervisor's
+\* Mobile.PushResume (push_resume.ex:55-108) runs in Mobile.Supervisor's
 \* rest_for_one start, after the push tasks' supervisor and before the
 \* RequestCoordinator and the carriers (supervisor.ex:373-379), and starts
-\* the row's usual task; MobileSql.push_resume_row (mobile_sql.ex:878-911)
+\* the row's usual task; MobileSql.push_resume_row (mobile_sql.ex:879-912)
 \* also asks the row to be pushable and younger than a day, a clock the
 \* spec does not have (see the README).
 Boot ==

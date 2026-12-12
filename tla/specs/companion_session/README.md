@@ -405,7 +405,7 @@ the checks that show a rule needs it):
 - `AnnouncesEveryRow`: every row written outside a turn's completion is
   announced as a `row` as it is written: the user's row (`announce_user_row`,
   `connection.ex:1395-1396`) and a delivery (`announce_written`,
-  `channels/companion.ex:492-495`), both built by `Companion.Output.row` and
+  `channels/companion.ex:501-504`), both built by `Companion.Output.row` and
   sent through `Companion.Fanout.announce`. `FALSE` announces no user row.
 - `SingleAnswer`: `Confirmations.take` is an `:ets.take`, the sole consumer of
   a token (`confirmations.ex:21-31`).
@@ -1264,3 +1264,22 @@ the code and name the same lines: `approvals.ex` by the 21 lines of
 `:1235`, `:1084-1093` is `:1241-1250`, `:1297-1306` is `:1454-1463`,
 `:1578-1588` is `:1735-1745`). With the citations changed, all 36 checks ran
 fresh and keep their verdicts.
+
+## Re-read for the phone channel's switch (2026-12-12)
+
+`a73ab652e` staled `channels/companion.ex#…,send_message,write_call_row,…`.
+Function by function:
+- **`send_message`** decides a delivery's push through
+  `Mobile.push_row/3`, in the store that wrote the row, where it called
+  `Mobile.schedule_push` while the phones were served: a row written while
+  the phone channel is switched off now moves the push cursor past it.
+- **`write_call_row`** decides the push of a task's end (`task_done`, a task
+  that outlived its call) when it creates that row (`push_task_end`), which
+  `Voice.Detached` did after the write; a repeated write pushes nothing.
+
+No step, variable or check changed: no step here reads a push, and each row
+is written and announced as before, the push decided after the announce.
+The spec's comment on the job's row names `Mobile.push_row/3`, and the
+citations moved with the code and name the same lines: `announce_written`
+is `:501-504` (it was `:492-495`, in the spec and in `AnnouncesEveryRow`
+above), and `write_call_row` `:409-430` (`:409-428`).

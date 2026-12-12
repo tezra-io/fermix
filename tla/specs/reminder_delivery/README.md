@@ -404,7 +404,7 @@ Re-read on 2026-10-17 against M60 (cues and watchers, not yet committed on
   code, and a crash inside the cue subtree (its own supervisor is
   `one_for_one` over its intake and filtering groups and its sweeper)
   restarts nothing the spec models.
-- `mobile.ex`: `delivered_effects` (`:575-582`) skips the link-preview fetch
+- `mobile.ex`: `delivered_effects` (`:624-628`) skips the link-preview fetch
   when a send passes `link_previews: false` (a cue run's message, M60 §9.5).
   A reminder send passes no such option, the proactive dedupe the spec cites
   is unchanged, and no reminder platform is either channel.
@@ -730,6 +730,17 @@ row, its proactive dedupe and the launch of its push are as before, and the
 spec models no push, so no delivery path the spec models changed. The
 `delivered_effects` citation above moved down three lines with the code
 (`:572-579` is `:575-582`). Its 29 checks keep their verdicts.
+
+Re-read on 2026-12-12 for the phone channel's switch (`a73ab652e`), which
+staled the `mobile.ex` and `mobile_sql.ex` pins, both pinned whole.
+`delivered_effects` hands a delivered row's push to `push_row/3`, which, with
+the phone channel switched off, moves the profile's push cursor past the row
+in the store that wrote it instead of doing nothing; a phone turn's reply goes
+the same way. In `mobile_sql.ex` only the push cursor's comment changed. A
+reminder's send, its row and its proactive dedupe are as before, and the spec
+models no push, so no delivery path the spec models changed. The
+`delivered_effects` citation above moved down with the code and now names the
+function's own lines (`:575-582` is `:624-628`).
 
 ## Code and doc drift
 

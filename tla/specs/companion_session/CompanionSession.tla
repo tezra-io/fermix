@@ -87,13 +87,15 @@
 (* D9): a phone turn waits as another sender's would, its cancel names its *)
 (* own message id (the named stop turn_queue proves), it is never offered  *)
 (* silence, and it ends on its own wire. A delivery written through        *)
-(* Channels.Companion.send_message (the job's row) is also pushed to the   *)
-(* phones while their channel runs, after its announce                     *)
-(* (Mobile.schedule_push, the proactive row's push mobile_push models); no *)
-(* rule here reads it. A phone's revocation is not modelled either: Turns  *)
-(* runs it in its own mailbox as a cancel of every unsettled request the   *)
-(* device claimed, one step that marks them all and stops each turn it     *)
-(* handed off (handle_cast {:revoke_device}, turns.ex:362-374);            *)
+(* Channels.Companion.send_message (the job's row), and a call's task that *)
+(* ends after its call (write_call_row's task_done row), have their push   *)
+(* decided after the announce (Mobile.push_row/3: pushed while the phones  *)
+(* are served, passed over once their channel is switched off; mobile_push *)
+(* models the push); no rule here reads it. A phone's revocation is not    *)
+(* modelled either: Turns runs it in its own mailbox as a cancel of every  *)
+(* unsettled request the device claimed, one step that marks them all and  *)
+(* stops each turn it handed off (handle_cast {:revoke_device},            *)
+(* turns.ex:362-374);                                                      *)
 (* - a cancel that arrives before its request is claimed: there is no      *)
 (* request to mark (cancel_request answers not_found), as PROTOCOL.md      *)
 (* scopes the guarantee to a cancel after accepted;                        *)
@@ -226,7 +228,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/fanout.ex @ ed792729ed3c
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/approvals.ex @ 966a4d450761
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/endpoint.ex#@max_clients,accept_connection,start_connection,hand_over @ c9885a5286f1
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/companion.ex#broadcast,dispatch,build_text_reply,build_turn_result,send_approval,send_message,write_call_row,announce_written,message,build_raw_stream_callback,every_client_reads? @ bb9ec05f77cb
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/companion.ex#broadcast,dispatch,build_text_reply,build_turn_result,send_approval,send_message,write_call_row,announce_written,message,build_raw_stream_callback,every_client_reads? @ 9e72f8095d08
 \* SOURCE: apps/fermix_core/lib/fermix_core/companion/timeline.ex#append_client_message,append_proactive,history_page,claim_client_request,get_client_request,cancel_client_request,start_client_request,append_client_output,complete_client_request,fail_client_request @ bfe43cb17172
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/mobile_sql.ex#history,cancel_request,cancelled_request,append_in_tx,next_server_seq,increment_server_seq,claim_request_in_tx,classify_claim,complete_request,settle_request_in_tx,request_transition,append_client_output_in_tx,ensure_running_attempt @ 1ec47b7ff12f
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/request_coordinator.ex#handle_call @ 176aadf6651d
@@ -290,7 +292,7 @@ CONSTANTS
     AnnouncesEveryRow,   \* every row written outside a turn's completion is announced as
                          \* a row as it is written: the user's (announce_user_row,
                          \* connection.ex:1395-1396) and a delivery's (announce_written,
-                         \* channels/companion.ex:492-495), both built by Output.row and
+                         \* channels/companion.ex:501-504), both built by Output.row and
                          \* sent through Fanout.announce; FALSE announces no user row
     SingleAnswer,        \* an approval token is consumed once: Confirmations.take is
                          \* an :ets.take (confirmations.ex:21-26, take_pending
@@ -1011,7 +1013,7 @@ Finish(m) ==
 -----------------------------------------------------------------------------
 (* A scheduled job reporting back: Channels.Companion.send_message in the   *)
 (* job's own process (channels/companion.ex:389-404). A GPT-Live call's    *)
-(* rows (write_call_row, :409-428, M56 sections 4.2 and 4.5) are written   *)
+(* rows (write_call_row, :409-430, M56 sections 4.2 and 4.5) are written   *)
 (* and announced the same way: a result shown, from the call's session,    *)
 (* and the call's one row when it ends, from the task that made its gist   *)
 (* or from the boot pass after a restart. So the job stands for them too.  *)
@@ -1034,7 +1036,7 @@ JobWrite ==
     /\ UNCHANGED <<client, conn, turns, reqs, queue, env, obs>>
 
 \* announce_written -> Fanout.announce: the job announces its row
-\* (channels/companion.ex:492-495).
+\* (channels/companion.ex:501-504).
 JobAnnounce ==
     /\ job = "written"
     /\ job' = "done"

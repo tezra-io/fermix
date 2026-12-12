@@ -67,7 +67,7 @@ one check):
 | `AcksAfterAnnounce` | The app acks a row once it has announced it: shown it on screen, or posted its notification. | The design's first draft: the app acks as soon as the row is persisted (PUSH-2). |
 | `LocalNotify` | The app posts the notification itself for a row that arrives while its chat is off screen. | The row is only listed. |
 | `NotifiedSet` | D22: the app announces an id once, whichever path brought it. | Every arrival alerts. |
-| `RetriesTransient` | D21: a transient dispatcher error is retried. | **Today's code for an iPhone:** one APNs attempt, its failure logged (`after_push`, `channels/mobile.ex:683-692`). A phone's send through the relay retries; see "What the code did before the two steps". |
+| `RetriesTransient` | D21: a transient dispatcher error is retried. | **Today's code for an iPhone:** one APNs attempt, its failure logged (`after_push`, `channels/mobile.ex:730-739`). A phone's send through the relay retries; see "What the code did before the two steps". |
 | `AttemptCap` | D21: at most three attempts per device. | The retry has no bound. |
 | `BootCheck` | D21: a boot step reads `push_attempted_seq` and decides once for the newest unread row above it. | **The code before the two steps:** nothing ran at boot. |
 
@@ -407,8 +407,9 @@ connects. The paths below are the short ones.
   cannot ack them. An approval takes the same two steps: a phone with no
   socket is pushed at once, and one with a socket is held and pushed 5 s
   later if the approval still waits (`Companion.Approvals.waiting/3`),
-  whether or not that phone is still connected. Its push names no approval,
-  so a phone cannot match it to a card it already holds. What is theirs alone (no retry past
+  whether or not that phone is still connected. Its push names the card by
+  `approval_id`, so a phone can show nothing for a card it already holds.
+  What is theirs alone (no retry past
   `expires_at`, a late approval shown as expired) is a single-call rule.
 - **Registration:** `push_register`, `push_subscribe` and `push_unregister`,
   each a phone's whole registration; `UNREGISTERED` / `NOT_FOUND`, the
@@ -428,6 +429,10 @@ connects. The paths below are the short ones.
   bubbles before the last one, and a reply that only repeats how an approval
   card ended (`echoes_approval`), the owner's own answer: its push task reads
   the row and ends there, deciding nothing.
+- **The phone channel's switch.** Phones are served throughout. A row
+  written while the channel is switched off has its push decided as it is
+  written (`Channels.Mobile.push_row/3`): nobody, and the cursor passes over
+  it, so the boot step never takes it up.
 - **History paging.** A connecting phone receives every row at once.
 - **What a turn is, and the Queue** (`turn_queue`, `companion_session`).
 - **More than one profile.** The cursor, the read frontier and the decision
@@ -649,3 +654,47 @@ What the re-read corrected in the text:
 
 With the comments and checks changed, all 19 checks ran fresh and keep their
 verdicts and state counts (01 and 06 231,852, 11 187,315, 14 186,047).
+
+## Re-read for the approval's id and the phone channel's switch (2026-12-12)
+
+`a73ab652e` takes two of the owner's decisions, which staled the `push.ex`,
+`push_resume.ex`, `channels/mobile.ex` and `event_router.ex` pins (and renamed
+two functions the `channels/mobile.ex` pin names). Function by function:
+- **`Push`** carries an approval's `approval_id` inside the push's fields, into
+  the relay's sealed message and the APNs encrypted object, so a phone can
+  match the push to a card it holds. Who is pushed, and when, is unchanged.
+- **`Channels.Mobile.push_row/3`** is the one decision for a row a push could
+  be for, as it is written: with phones served it schedules the push task, as
+  `schedule_push` was called before; with the channel on and its subtree not
+  running it does nothing and leaves the row to the boot step, as before; with
+  the channel switched off it moves the push cursor past the row, so the boot
+  step never takes it up. Every writer goes through it: a delivery
+  (`maybe_push_delivered`, `delivered_effects`), a phone turn's reply
+  (`push_request_reply`, which was `schedule_request_push`), a request
+  `EventRouter` settles (`schedule_settled_push`), and the Mac chat's and a
+  call's writers (`channels/companion.ex`, unpinned here).
+- **`Mobile.PushResume`**'s moduledoc says a row written while the channel was
+  switched off is never among the rows it looks at.
+
+No step, variable or check changed: the spec serves the phones throughout,
+and *Not modelled* now names the switch. One divergence noted in "Re-read
+against the implementation" is gone: the done row the boot writes for a
+detached task the restart cut is now decided as it is written, like every
+task's end (`Companion.write_call_row/3`), instead of being left to the next
+boot step. *Not modelled* says an approval's push names its card.
+
+The citations moved with the code and name the same lines: in `push.ex`,
+`decide/3` is `:934-937`, `notify` `:209-223` (a line longer for the
+`approval_id` field), `two_steps` and its helpers `:252-279`, `step`
+`:298-317`, `decide_step` `:360-367`, `in_step` `:397-398`, `hold_rest`
+`:273-276`, `acked_devices` `:774-785`, `read_frontier` `:832-840`,
+`list_registered_devices` `:842-849`, `send_relay` `:520-539` and `dispatch`
+through `handle_dispatch_result` `:590-620`; in `channels/mobile.ex`, the
+delivery functions are `:589-628`, `build_turn_result` `:191-197`,
+`push_request_reply` `:1011-1021`, `emit_after_commit` `:665-670`, `broadcast`
+`:895-908`, `push_row` `:426-450`, `schedule_push` `:397-402`, the launch
+`:686-708`, `delivered_text` `:601-606` and `after_push` `:730-748`
+(`:730-739` in the table above); `schedule_settled_push` is
+`event_router.ex:191-218`; `PushResume`'s check is `push_resume.ex:55-108`;
+and `mobile_sql.ex`'s `advance_push_cursor` and `push_resume_row` moved one
+line, to `:812-820` and `:879-912`, under a corrected comment.
