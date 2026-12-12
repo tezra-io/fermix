@@ -152,6 +152,9 @@ defmodule FermixChannels.Voice.DetachedTest do
                     %{"t" => "row", "text" => "The calendar could not be reached."} = row}
 
     assert row["metadata"]["call"]["state"] == "failed"
+    # The writer announces the row before it decides its push, both in its
+    # own callback: a call to it orders the cursor's read after that.
+    _state = :sys.get_state(detached)
     seq = row["server_seq"]
     assert {:ok, ^seq} = Timeline.push_cursor("main", repo: @repo)
     assert {:ok, nil} = Timeline.push_resume_row("main", repo: @repo)
