@@ -19,6 +19,6 @@ concurrency:
 
 jobs:
   security:
-    uses: tezra-io/.github/.github/workflows/security-review.yml@0c28590065895f38dc06731d2c6267f76c62d665
+    uses: tezra-io/.github/.github/workflows/security-review.yml@222258494df8ff5f04a05820f1654e9a3c750875
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
