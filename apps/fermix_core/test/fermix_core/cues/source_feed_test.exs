@@ -182,10 +182,11 @@ defmodule FermixCore.Cues.Source.FeedTest do
     message
   end
 
-  # Delivers a timer by hand and waits until the worker handled it.
+  # Delivers a timer by hand and waits until the worker handled it, within the
+  # file's arrival bound: `:sys.get_state/1`'s own five seconds undercut it.
   defp fire(pid, message) do
     send(pid, message)
-    _state = :sys.get_state(pid)
+    _state = :sys.get_state(pid, @wait_ms)
     :ok
   end
 
