@@ -122,6 +122,22 @@ defmodule FermixCore.Memory.RepoTest do
              Repo.migration_versions(server: repo)
   end
 
+  # Once its supervisor reports the Repo stopped, the database is closed and
+  # its WAL checkpointed. A connection left to its destructor closes after the
+  # stop is reported, and checkpoints into whatever file is at the path by
+  # then (an older copy put back in its place). The test holding a reference
+  # to the connection stands in for that late destructor.
+  test "a stopped Repo has closed its database, whoever still holds the connection",
+       %{repo: repo, db_path: db_path} do
+    %{conn: conn} = :sys.get_state(repo)
+    assert File.exists?(db_path <> "-wal")
+
+    :ok = stop_supervised!(Repo)
+
+    refute File.exists?(db_path <> "-wal")
+    assert {:error, _closed} = Sqlite3.execute(conn, "SELECT 1")
+  end
+
   test "enabled_server returns nil when a named repo exits during lookup" do
     repo_name = :"exiting_repo_#{System.unique_integer([:positive])}"
 
