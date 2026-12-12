@@ -5,7 +5,7 @@ defmodule FermixCore.PhoneCalls.Supervisor do
   companion socket and the local voice switch.
 
   Order — `CallRegistry`, `HandoffSupervisor`, `Manager`, `CallSupervisor`,
-  `DeliveryWorker`:
+  the transports' own processes, `DeliveryWorker`:
 
     * the `CallRegistry` (a unique `Registry`) finds a live call's worker by
       its call id, for the in-call controls its backend turn uses
@@ -19,8 +19,14 @@ defmodule FermixCore.PhoneCalls.Supervisor do
       only rows no worker owns and settles them by what they prove (a known
       session is asked to hang up; nothing is redialed). Without the order a
       restarted Manager would settle rows whose workers still run.
-    * a `CallSupervisor` crash restarts only the `DeliveryWorker`; the
-      surviving Manager sees each worker's DOWN and settles its row.
+    * the processes a certified profile's transport runs its calls in
+      (`CallTransport.children/1`: Grok's bridges, `Grok.Supervisor`), over
+      the transports' wiring, come after the workers, so the Manager's crash
+      that ends every worker ends these too, and their crash costs no worker
+      its Manager.
+    * a `CallSupervisor` crash restarts the transports' processes and the
+      `DeliveryWorker`; the surviving Manager sees each worker's DOWN and
+      settles its row.
 
   Options: `:call_module` (required, the per-call worker module, see
   `PhoneCalls.Manager`'s worker contract) and `:hangup` (required, a
@@ -29,9 +35,11 @@ defmodule FermixCore.PhoneCalls.Supervisor do
   other option (`:repo`, `:now_fn`, `:delivery_opts`,
   `:continuation_dispatcher`, `:readiness`, `:config`, `:timer_enabled`, …)
   goes to the Manager and the DeliveryWorker as `Harness.Supervisor` passes
-  its own. `:names` (a map of `:supervisor`, `:call_registry`,
-  `:handoff_supervisor`, `:manager`, `:call_supervisor`, `:delivery_worker`)
-  replaces the registered names, for a test.
+  its own. The transports' wiring is the one every worker is handed
+  (`:call_args`' `:transport_opts`), and names their processes' own.
+  `:names` (a map of `:supervisor`, `:call_registry`, `:handoff_supervisor`,
+  `:manager`, `:call_supervisor`, `:delivery_worker`) replaces the
+  registered names, for a test.
 
   `FermixCore.Application` starts it always, the `Harness.Supervisor` way,
   so cleanup, status and recovery stay alive while phone calls are off; it is
@@ -41,6 +49,7 @@ defmodule FermixCore.PhoneCalls.Supervisor do
   use Supervisor
 
   alias FermixCore.PhoneCalls.CallSupervisor
+  alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.DeliveryWorker
   alias FermixCore.PhoneCalls.Manager
 
@@ -85,13 +94,15 @@ defmodule FermixCore.PhoneCalls.Supervisor do
       ])
       |> Keyword.put(:name, names.delivery_worker)
 
-    children = [
-      {Registry, keys: :unique, name: names.call_registry},
-      {Task.Supervisor, name: names.handoff_supervisor},
-      {Manager, manager_opts},
-      {CallSupervisor, name: names.call_supervisor},
-      {DeliveryWorker, worker_opts}
-    ]
+    transport_opts = opts |> Keyword.get(:call_args, %{}) |> Map.get(:transport_opts, [])
+
+    children =
+      [
+        {Registry, keys: :unique, name: names.call_registry},
+        {Task.Supervisor, name: names.handoff_supervisor},
+        {Manager, manager_opts},
+        {CallSupervisor, name: names.call_supervisor}
+      ] ++ CallTransport.children(transport_opts) ++ [{DeliveryWorker, worker_opts}]
 
     Supervisor.init(children, strategy: :rest_for_one)
   end

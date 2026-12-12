@@ -242,7 +242,7 @@ defmodule Fermix.CLI.SettingsCommand.Render do
       safe(call["call_id"]),
       "\n",
       if(called == [], do: [], else: ["Called: ", safe(Enum.join(called, " ")), "\n"]),
-      optional_line("OpenAI session: ", call["provider_session_id"]),
+      optional_line(session_label(call["engine_name"]), call["provider_session_id"]),
       optional_line("Telnyx call: ", call["carrier_call_id"]),
       paragraph(call["release"]),
       "\n",
@@ -255,6 +255,12 @@ defmodule Fermix.CLI.SettingsCommand.Render do
 
   defp optional_line(label, value) when is_binary(value), do: [label, safe(value), "\n"]
   defp optional_line(_label, _value), do: []
+
+  # The session id is the call's on its own engine (OpenAI's on GPT-Live,
+  # Fermix's own on Grok), so it is named by the engine the daemon says the
+  # call ran on; a daemon that names none gets no engine said for it.
+  defp session_label(engine) when is_binary(engine), do: [safe(engine), " session: "]
+  defp session_label(_none), do: "Session: "
 
   @doc "A failure as `{exit_code, sentence}`: 3 for no daemon, 1 for every other."
   @spec error(term(), context()) :: {pos_integer(), String.t()}

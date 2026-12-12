@@ -7,9 +7,16 @@ defmodule FermixCore.Plugins.Dist.Installer do
 
   Serialization (§7): every mutating op (`run_install`/`run_uninstall`/`run_gc`)
   runs under the cross-VM `Dist.Lock`, so a CLI VM and the daemon VM sharing
-  one `$FERMIX_HOME` cannot interleave. The GenServer exists only for daemon
-  boot hygiene — the transient-staging sweep in `init`; mutations are plain
-  functions callable from any VM.
+  one `$FERMIX_HOME` cannot interleave. The GenServer exists only for boot
+  hygiene: in every boot it makes the store's directories, and in the home's
+  daemon's it runs the transient sweep (`:sweep`, which
+  `FermixCore.Application` passes; a process started without it does not
+  sweep). The sweep deletes every token file under `run/`, which
+  a running daemon's signed-in plugins read, and the store lock that keeps it
+  off an install in flight does not cover them; so no other boot (`fermix
+  memory`, a supervised `fermix setup`, a source run) runs it, whether or not
+  a daemon serves the home. Mutations are plain functions callable from any
+  VM.
 
   Seams (injected in tests, real impls in prod): `:fetcher` (a `Dist.Fetcher`),
   `:verifier` (a `Dist.Verifier`), and the index via `:index_opts`.
@@ -45,7 +52,7 @@ defmodule FermixCore.Plugins.Dist.Installer do
   # `src/`, no `bin/`, no ecosystem/lock file (§12 Stage 2).
   @remote_allowed_top ~w(plugin.json skills assets CHANGELOG.md README.md LICENSE yanked.json)
 
-  # --- GenServer (daemon boot hygiene: sweep) ---
+  # --- GenServer (boot hygiene: the store's directories, the daemon's sweep) ---
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []) do
@@ -57,9 +64,14 @@ defmodule FermixCore.Plugins.Dist.Installer do
   def init(config) do
     root = resolve_root(config)
     Store.ensure!(root)
-    sweep_under_lock(root)
+    :ok = boot_sweep(root, Keyword.get(config, :sweep, false))
     {:ok, config}
   end
+
+  # Only the home's daemon sweeps: what the sweep takes for an ended run's
+  # leftovers is, beside a running daemon, that daemon's own.
+  defp boot_sweep(root, true), do: sweep_under_lock(root)
+  defp boot_sweep(_root, false), do: :ok
 
   # Boot hygiene: GC staging leftovers and run tokens from a crashed prior
   # run. Under the cross-VM lock with a small bounded budget — a held lock

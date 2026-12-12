@@ -26,7 +26,9 @@ defmodule FermixChannels.Companion.Turns do
       `row` to the phones, and completes the request. The place records the
       conversation's searches returned are taken once for the turn, and each
       reply is written with the blocks its text makes of them, in the row's
-      own write (`FermixCore.ReplyBlocks`, M72). A companion turn that
+      own write (`FermixCore.ReplyBlocks`, M72): the answers the turn offered
+      and the drafts it sealed under its last reply alone
+      (`ReplyBlocks.before_last_reply/1`). A companion turn that
       holds no reply ends with `turn_done` instead (companion protocol 2),
       and a phone turn always does, after the rows it wrote (mobile protocol
       2);
@@ -267,10 +269,16 @@ defmodule FermixChannels.Companion.Turns do
   @spec silent(Message.t()) :: :ok
   def silent(%Message{} = message), do: GenServer.cast(__MODULE__, {:silent, message})
 
-  @doc "Hold one reply of a tracked turn, or write it now for anything else."
-  @spec reply(Message.t(), String.t()) :: :ok | {:error, term()}
-  def reply(%Message{} = message, text) when is_binary(text) do
-    GenServer.call(__MODULE__, {:reply, message, text}, :infinity)
+  @doc """
+  Hold one reply of a tracked turn, or write it now for anything else.
+  `opts` take `:echoes_approval`, the card a slash command's answer only
+  repeats the end of, which the row it writes stores
+  (`Channels.Companion.send_approval_echo/3`); a held reply is a turn's own
+  words, which answer no card, and is written as text alone.
+  """
+  @spec reply(Message.t(), String.t(), keyword()) :: :ok | {:error, term()}
+  def reply(%Message{} = message, text, opts \\ []) when is_binary(text) and is_list(opts) do
+    GenServer.call(__MODULE__, {:reply, message, text, opts}, :infinity)
   end
 
   @doc """
@@ -303,7 +311,7 @@ defmodule FermixChannels.Companion.Turns do
     {:reply, :ok, state}
   end
 
-  def handle_call({:reply, message, text}, _from, state) do
+  def handle_call({:reply, message, text, opts}, _from, state) do
     key = turn_key(message)
     attempt = message_attempt(message)
 
@@ -311,7 +319,7 @@ defmodule FermixChannels.Companion.Turns do
       silent_ending?(state, key, attempt, text) -> {:reply, :ok, state}
       tracked?(state, key, attempt) -> {:reply, :ok, hold(state, key, text)}
       {key, attempt} in state.ended -> {:reply, :ok, state}
-      true -> {:reply, write_untracked(state, message, text), state}
+      true -> {:reply, write_untracked(state, message, text, opts), state}
     end
   end
 
@@ -532,13 +540,21 @@ defmodule FermixChannels.Companion.Turns do
 
   defp finish(state, %{own?: true} = turn, {:completed}) do
     records = reply_records(state, turn)
-    turn.replies |> Enum.reverse() |> Enum.each(&deliver_own(turn, &1, records))
+
+    turn
+    |> held_replies(records)
+    |> Enum.each(fn {text, records} -> deliver_own(turn, text, records) end)
+
     {nil, ended(state, turn)}
   end
 
   defp finish(state, turn, {:completed}) do
     records = reply_records(state, turn)
-    turn.replies |> Enum.reverse() |> Enum.each(&write_reply(state, turn, &1, records))
+
+    turn
+    |> held_replies(records)
+    |> Enum.each(fn {text, records} -> write_reply(state, turn, text, records) end)
+
     :ok = announce_completed(turn)
     :ok = mirror_answer(turn)
     {settle_completed(state, turn), ended(state, turn)}
@@ -596,6 +612,17 @@ defmodule FermixChannels.Companion.Turns do
 
   defp reply_records(state, turn),
     do: take_records(state, turn.client_id, turn.conversation)
+
+  # Each held reply, oldest first, with the records it is built from: the
+  # turn's last reply, which ends with its question and its drafts' words,
+  # with every record, and each earlier one without those the last reply's
+  # alone (`ReplyBlocks.before_last_reply/1`).
+  defp held_replies(%{replies: []}, _records), do: []
+
+  defp held_replies(%{replies: [last | earlier]}, records) do
+    before = ReplyBlocks.before_last_reply(records)
+    Enum.reduce(earlier, [{last, records}], &[{&1, before} | &2])
+  end
 
   defp take_records(state, client_id, conversation) do
     take = fn -> ReplyBlocks.take(state.reply_blocks, conversation) end
@@ -729,13 +756,14 @@ defmodule FermixChannels.Companion.Turns do
 
   # Not a queue turn: a slash command's answer or a background run's result,
   # written as the request's output with the blocks its text makes of the
-  # conversation's place records, and announced at once, exactly as a
-  # delivery is.
-  defp write_untracked(state, message, text) do
+  # conversation's place records, and the card it only echoes when it names
+  # one, and announced at once, exactly as a delivery is.
+  defp write_untracked(state, message, text, reply_opts) do
     records = take_records(state, message.id, ConversationKey.from(message))
 
     opts =
       [blocks: ReplyBlocks.build(text, records)] ++
+        Keyword.take(reply_opts, [:echoes_approval]) ++
         Companion.reply_opts(message) ++ Message.reply_preview_opts(message)
 
     write = fn -> Companion.send_message(message.reply_target, text, opts) end

@@ -23,6 +23,9 @@ defmodule FermixChannels.Companion.Requests do
   `uncertain_after_restart` (or `cancelled` when it carried a cancel). Its
   claim stays: a resend of the same id is a duplicate that never runs and is
   told its ending again, and running it again takes a new `client_msg_id`.
+  That is the form the transports' at-most-once limit takes here, where
+  `accepted` answers a stored request (`FermixChannels.Gateway`, "Delivery is
+  at most once").
 
   `Companion.Turns` is the Gateway's agent for both transports, so a request
   that becomes a turn is handed to the queue through it and settled by it from

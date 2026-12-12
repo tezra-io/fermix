@@ -165,8 +165,12 @@ defmodule FermixTestSupport.WireSchema do
     if byte_size(value) <= max, do: [], else: ["more than #{max} bytes"]
   end
 
+  # A pattern reads code points, as JSON Schema's ECMA-262 dialect does with
+  # its unicode flag, and its `$` is the end of the string, never before a
+  # last newline.
   defp bound_errors({"pattern", pattern}, value) when is_binary(value) do
-    if Regex.match?(Regex.compile!(pattern), value), do: [], else: ["does not match #{pattern}"]
+    regex = Regex.compile!(pattern, [:unicode, :ucp, :dollar_endonly])
+    if Regex.match?(regex, value), do: [], else: ["does not match #{pattern}"]
   end
 
   defp bound_errors({"minimum", min}, value) when is_number(value) do

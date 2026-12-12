@@ -81,7 +81,7 @@ defmodule FermixCore.Capabilities.MCP.OperatorSecretLifecycleTest do
     start_supervised!({CapabilityRegistry, name: @opts[:capability_registry]})
     path = System.get_env("PATH")
     start_supervised!({LoginPath, name: @opts[:login_path], read: fn -> {:ok, path} end})
-    start_supervised!({McpSupervisor, [name: @supervisor, servers: []] ++ @opts})
+    start_supervised!({McpSupervisor, [name: @supervisor, serve?: true, servers: []] ++ @opts})
 
     on_exit(fn ->
       Enum.each(core, fn {key, value} -> restore(key, value) end)

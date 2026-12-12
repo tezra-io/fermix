@@ -81,8 +81,7 @@ defmodule FermixCore.Tools.GitCommand do
       when is_binary(repo) and is_binary(command) and is_list(args) and is_map(context) and
              is_list(opts) do
     with :ok <- validate_repo(repo),
-         :ok <- validate_args(args),
-         :ok <- validate_flags(command, args),
+         :ok <- validate(command, args),
          {:ok, git} <- resolve_executable(opts),
          {:ok, {executable, argv}} <- confine(git, [command | args], context) do
       executable
@@ -93,6 +92,16 @@ defmodule FermixCore.Tools.GitCommand do
       )
       |> translate(command)
     end
+  end
+
+  @doc """
+  Whether `args` may reach `git command` at all, read from the arguments alone.
+  `run/5` asks it for every command; a tool asks it first, so an argument it
+  refuses costs no sandbox decision and starts no git.
+  """
+  @spec validate(String.t(), [String.t()]) :: :ok | {:error, String.t()}
+  def validate(command, args) when is_binary(command) and is_list(args) do
+    with :ok <- validate_args(args), do: validate_flags(command, args)
   end
 
   defp confine(git, argv, context) do

@@ -4,11 +4,15 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
 
   @moduletag capture_log: true
 
+  alias FermixChannels.Companion.Approvals
+  alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Authorization
   alias FermixChannels.Gateway.Commands
   alias FermixChannels.Gateway.Message
   alias FermixCore.Memory.Repo
   alias FermixCore.SkillCuration.Proposals
+
+  @stamped ~U[2026-07-01 11:00:00Z]
 
   defmodule MinerStub do
     def chat(_messages, [], _opts) do
@@ -90,7 +94,14 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
       |> maybe_put_defer(Keyword.get(opts, :defer_command_fn))
 
     message = message(content, opts)
-    reply_fn = fn {:text, text} -> send(test_pid, {:skills_reply, text}) end
+    # A skill proposal's answer says more than its card's end (what is drafted,
+    # how to undo it), so it never names the card; a reply that did is told
+    # apart, for the tests to refuse.
+    reply_fn = fn
+      {:text, text} -> send(test_pid, {:skills_reply, text})
+      {:approval_echo, approval_id, _text} -> send(test_pid, {:skills_echo, approval_id})
+    end
+
     Commands.dispatch(Commands.parse(message), reply_fn, context)
   end
 
@@ -330,6 +341,123 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
     refute File.exists?(Path.join(ctx.skills_root, "dusty"))
   end
 
+  # A proposal says the skill is unused. One made before a job was bound to
+  # the skill, or before bindings were read at all, is no longer true.
+  test "approving an archive proposal for a skill a job still uses is refused, naming the job",
+       ctx do
+    row = archive_proposal!(ctx, "weekly_review")
+    bound_job!(ctx, "weekly", "weekly_review", %{})
+    bound_job!(ctx, "parked", "weekly_review", %{enabled?: false, state: "paused"})
+
+    assert :ok = dispatch("/skills approve #{row.token}", ctx)
+    assert_receive {:skills_reply, reply}
+
+    assert reply ==
+             ~s(Not archived: weekly_review is the skill of the scheduled jobs "Job parked" ) <>
+               ~s(and "Job weekly". `/skills archive weekly_review` archives it anyway.)
+
+    assert File.dir?(Path.join(ctx.skills_root, "weekly_review"))
+
+    assert {:ok, %{status: "active"}} =
+             Repo.get_skill_curation_ledger("weekly_review", server: ctx.repo)
+
+    # The approval is spent: the proposal does not stay open to be tapped again.
+    assert {:ok, %{status: "failed"}} =
+             Repo.get_skill_curation_proposal(row.token, server: ctx.repo)
+  end
+
+  test "the refusal names one job alone, and three of many with the rest counted", ctx do
+    one = archive_proposal!(ctx, "one_job")
+    bound_job!(ctx, "solo", "one_job", %{})
+
+    many = archive_proposal!(ctx, "many_jobs")
+    for id <- ~w(a b c d e), do: bound_job!(ctx, id, "many_jobs", %{})
+
+    assert :ok = dispatch("/skills approve #{one.token}", ctx)
+    assert_receive {:skills_reply, reply}
+    assert reply =~ ~s(one_job is the skill of the scheduled job "Job solo". )
+
+    assert :ok = dispatch("/skills approve #{many.token}", ctx)
+    assert_receive {:skills_reply, reply}
+
+    assert reply =~
+             ~s(many_jobs is the skill of the scheduled jobs "Job a", "Job b", "Job c" and 2 more. )
+  end
+
+  test "a job that is over does not hold its skill: the archive proposal is approved", ctx do
+    row = archive_proposal!(ctx, "finished_once")
+
+    bound_job!(ctx, "once", "finished_once", %{
+      enabled?: false,
+      state: "completed",
+      next_run_at: nil
+    })
+
+    assert :ok = dispatch("/skills approve #{row.token}", ctx)
+    assert_receive {:skills_reply, reply}
+    assert reply =~ "Archived finished_once"
+    refute File.exists?(Path.join(ctx.skills_root, "finished_once"))
+  end
+
+  # A curation-made skill on disk and in the ledger, with its archive proposal.
+  defp archive_proposal!(ctx, skill_name) do
+    File.mkdir_p!(Path.join(ctx.skills_root, skill_name))
+
+    File.write!(
+      Path.join([ctx.skills_root, skill_name, "SKILL.md"]),
+      "---\nname: #{skill_name}\ndescription: d\n---\n\nbody\n"
+    )
+
+    {:ok, _} =
+      Repo.insert_skill_curation_ledger(
+        %{
+          skill_name: skill_name,
+          task_signature: "#{skill_name} sig",
+          status: "active",
+          created_proposal_id: System.unique_integer([:positive]),
+          created_at: ~U[2026-06-01 10:00:00Z]
+        },
+        server: ctx.repo
+      )
+
+    insert_proposal!(ctx, %{
+      kind: "archive_skill",
+      skill_name: skill_name,
+      task_signature: "archive:#{skill_name}"
+    })
+  end
+
+  defp bound_job!(ctx, id, skill_name, overrides) do
+    job =
+      Map.merge(
+        %{
+          id: id,
+          name: "Job #{id}",
+          schedule_kind: "cron",
+          schedule_expr: "0 9 * * 1",
+          timezone: "UTC",
+          next_run_at: ~U[2026-08-03 09:00:00Z],
+          task_prompt: "Run.",
+          skill_name: skill_name,
+          memory_source_id: "job:#{id}",
+          created_by_trust: "operator"
+        },
+        overrides
+      )
+
+    source = %{
+      id: "job:#{id}",
+      source_type: "scheduled_job",
+      name: "Job #{id}",
+      description: "A job bound to #{skill_name}.",
+      memory_scope: "job:#{id}",
+      output_scope: "cron:#{id}",
+      metadata: %{"job_id" => id}
+    }
+
+    {:ok, _job} = Repo.create_job_with_source(job, source, server: ctx.repo)
+  end
+
   test "proposals lists actionable, declined, and parked entries", ctx do
     insert_proposal!(ctx, %{})
     declined = insert_proposal!(ctx, %{task_signature: "declined sig", skill_name: "declined_x"})
@@ -548,5 +676,165 @@ defmodule FermixChannels.Gateway.Commands.SkillsTest do
     assert :ok = dispatch("/skills review", ctx)
     assert_receive {:skills_reply, reply}
     assert reply =~ "requires memory persistence"
+  end
+
+  # M106 §8: a proposal bound to the Fermix app waits on an approval card
+  # there (`SkillCuration.AppCard`), which a tap answers by these commands. An
+  # app keeps an answered card waiting until it is told how it ended, so every
+  # answer typed in the app ends its card, on the Mac and the phones.
+  describe "a proposal's card in the Fermix app" do
+    setup do
+      test_pid = self()
+      previous = Application.fetch_env(:fermix_channels, :companion_approvals)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, value} -> Application.put_env(:fermix_channels, :companion_approvals, value)
+          :error -> Application.delete_env(:fermix_channels, :companion_approvals)
+        end
+      end)
+
+      store =
+        start_supervised!(
+          {Approvals,
+           name: nil,
+           schedule: fn _message, _delay_ms -> make_ref() end,
+           announce: fn profile, event, audience ->
+             send(test_pid, {:announced, profile, event, audience})
+             :ok
+           end}
+        )
+
+      Application.put_env(:fermix_channels, :companion_approvals, store)
+      :ok
+    end
+
+    test "an answer in the app ends its card on the Mac and the phones", ctx do
+      approved = app_proposal!(ctx, "companion", %{})
+
+      assert :ok =
+               dispatch("/skills approve #{approved.token}", ctx,
+                 channel: "mobile",
+                 chat_id: "main"
+               )
+
+      assert_receive {:skills_reply, ack}
+      assert ack =~ "drafting invoice_chase"
+      assert_card_ended(approved.token, "approved")
+      assert_receive {:skills_reply, _outcome}, 2_000
+
+      denied = app_proposal!(ctx, "mobile", %{skill_name: "tide_tables"})
+
+      assert :ok =
+               dispatch("/skills deny #{denied.token}", ctx,
+                 channel: "companion",
+                 chat_id: "main"
+               )
+
+      assert_receive {:skills_reply, _noted}
+      assert_card_ended(denied.token, "denied")
+      refute_received {:skills_echo, _approval_id}
+    end
+
+    test "an answer the engine refuses ends the card too, as what became of the proposal", ctx do
+      answered = app_proposal!(ctx, "companion", %{})
+      {:ok, _row} = Proposals.decline(answered.token, DateTime.utc_now(), repo: ctx.repo)
+
+      assert :ok =
+               dispatch("/skills approve #{answered.token}", ctx,
+                 channel: "mobile",
+                 chat_id: "main"
+               )
+
+      assert_receive {:skills_reply, refusal}
+      assert refusal =~ "no longer pending"
+      assert_card_ended(answered.token, "denied")
+
+      assert :ok = dispatch("/skills deny NOSUCHTOKEN", ctx, channel: "mobile", chat_id: "main")
+      assert_receive {:skills_reply, "Unknown proposal token."}
+      assert_card_ended("NOSUCHTOKEN", "expired")
+
+      # Not answered at all (curation is off): the card ends, and comes again
+      # after the next hello while its proposal waits.
+      Application.put_env(:fermix_core, :skill_curation, enabled: false)
+      waiting = app_proposal!(ctx, "companion", %{skill_name: "quay_lights"})
+
+      assert :ok =
+               dispatch("/skills approve #{waiting.token}", ctx,
+                 channel: "mobile",
+                 chat_id: "main"
+               )
+
+      assert_receive {:skills_reply, disabled}
+      assert disabled =~ "disabled in config"
+      assert_card_ended(waiting.token, "expired")
+
+      assert {:ok, %{status: "pending"}} =
+               Repo.get_skill_curation_proposal(waiting.token, server: ctx.repo)
+    end
+
+    # An approval the engine took and then could not carry out leaves the
+    # proposal failed: its card ends as an answer the engine did not take,
+    # which the reply explains, never as approved.
+    test "an approval that fails ends its card as expired, never as approved", ctx do
+      in_use = archive_proposal!(ctx, "weekly_review")
+
+      {:ok, _} =
+        Proposals.stamp_origin(in_use.token, "companion", "main", @stamped, repo: ctx.repo)
+
+      bound_job!(ctx, "weekly", "weekly_review", %{})
+
+      gone = archive_proposal!(ctx, "gone_skill")
+      {:ok, _} = Proposals.stamp_origin(gone.token, "mobile", "main", @stamped, repo: ctx.repo)
+      FermixTestSupport.SafeRm.rm_rf!(Path.join(ctx.skills_root, "gone_skill"))
+
+      for {row, said} <- [
+            {in_use, "Not archived: weekly_review is the skill of the scheduled job"},
+            {gone, "Approve failed: not_found"}
+          ] do
+        assert :ok =
+                 dispatch("/skills approve #{row.token}", ctx, channel: "mobile", chat_id: "main")
+
+        assert_receive {:skills_reply, reply}
+        assert reply =~ said
+        assert_card_ended(row.token, "expired")
+
+        assert {:ok, %{status: "failed"}} =
+                 Repo.get_skill_curation_proposal(row.token, server: ctx.repo)
+      end
+    end
+
+    test "an answer typed in a chat tells the app nothing", ctx do
+      row = insert_proposal!(ctx, %{})
+      {:ok, _} = Proposals.stamp_origin(row.token, "telegram", "chat-1", @stamped, repo: ctx.repo)
+
+      assert :ok = dispatch("/skills deny #{row.token}", ctx)
+      assert_receive {:skills_reply, denied}
+      assert denied =~ "won't suggest that again"
+      refute_received {:announced, _profile, _event, _audience}
+    end
+  end
+
+  defp app_proposal!(ctx, stamped_on, overrides) do
+    row =
+      insert_proposal!(
+        ctx,
+        Map.put_new(overrides, :task_signature, "sig-#{System.unique_integer([:positive])}")
+      )
+
+    {:ok, _} = Proposals.stamp_origin(row.token, stamped_on, "main", @stamped, repo: ctx.repo)
+    row
+  end
+
+  defp assert_card_ended(token, outcome) do
+    approval_id = Output.approval_id(:skill, token)
+
+    assert_receive {:announced, "main",
+                    %{
+                      "t" => "approval_resolved",
+                      "approval_id" => ^approval_id,
+                      "outcome" => ^outcome
+                    }, :all},
+                   2_000
   end
 end

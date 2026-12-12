@@ -29,7 +29,7 @@ defmodule FermixChannels.ApplicationStopTest do
       do: Call.start_link(Map.merge(args, PhoneCallFakes.scripted(:seams, %{})))
 
     def cancel(pid, why), do: Call.cancel(pid, why)
-    def prompt_version, do: "phone-stop-1"
+    def prompt_version(_profile), do: "phone-stop-1"
   end
 
   defmodule SinkDispatcher do
@@ -64,7 +64,7 @@ defmodule FermixChannels.ApplicationStopTest do
     start_supervised!(
       {FermixCore.PhoneCalls.Supervisor,
        call_module: ShimCall,
-       hangup: fn _session -> {:error, {:not_sent, :never_here}} end,
+       hangup: fn _row -> {:error, {:not_sent, :never_here}} end,
        names: names,
        repo: repo,
        readiness: fn -> :ready end,
@@ -101,7 +101,7 @@ defmodule FermixChannels.ApplicationStopTest do
     assert is_pid(Process.whereis(FermixChannels.Supervisor))
 
     closed = %{reason: "close_requested", seconds: 12.0, event_id: nil}
-    send(call.worker, {:phone_sideband, call.sideband, {:event, {:session_closed, closed}}})
+    send(call.worker, {:phone_call_transport, call.sideband, {:event, {:session_closed, closed}}})
 
     assert :state = Task.await(stopper, 15_000)
 
@@ -160,11 +160,12 @@ defmodule FermixChannels.ApplicationStopTest do
     )
 
     assert_receive {:attach, sideband, @session, _api_key}
-    send(call.worker, {:phone_sideband, sideband, :attached})
+    send(call.worker, {:phone_call_transport, sideband, :attached})
 
     send(
       call.worker,
-      {:phone_sideband, sideband, {:event, {:answered, %{session_id: @session, event_id: nil}}}}
+      {:phone_call_transport, sideband,
+       {:event, {:answered, %{session_id: @session, event_id: nil}}}}
     )
 
     # Nobody speaks within the opening's wait: the opening goes once.

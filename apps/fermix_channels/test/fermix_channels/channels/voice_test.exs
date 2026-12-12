@@ -133,6 +133,8 @@ defmodule FermixChannels.Channels.VoiceTest do
       {:ok,
        Map.merge(attrs, %{profile_id: profile, server_seq: 7, created_at: DateTime.utc_now()})}
     end
+
+    def advance_push_cursor(_profile, server_seq, _opts), do: {:ok, server_seq}
   end
 
   # A picture or file a delegation sends goes to the owner's chat, whichever

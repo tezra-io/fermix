@@ -69,8 +69,10 @@ below. The four models
 released 2026-09-22 (gpt-6-sol, gpt-6-luna, claude-opus-5-5, grok-4.7) were
 read from the same first-party pages that day, gpt-6.1-sol on its release
 day, 2026-09-29, gpt-6.1-terra (with its OpenRouter twin) on its release
-day, 2026-10-26, and gpt-6.2-astra and gpt-6.2-sol (with their OpenRouter
-twins) from their first-party model pages on their release day, 2026-11-17.
+day, 2026-10-26, gpt-6.2-astra and gpt-6.2-sol (with their OpenRouter
+twins) from their first-party model pages on their release day, 2026-11-17,
+and gpt-6.3-astra (with its OpenRouter and Vercel twins) from its first-party
+model page on its release day, 2026-12-11.
 The OpenRouter and Venice entries added with the catalog's
 2026-10-03 refresh were read from each one's public listing that day,
 claude-haiku-5-5 from the first-party model page on 2026-10-10, and the
@@ -79,8 +81,9 @@ Vercel AI Gateway block from its public listing on 2026-11-22:
   OpenAI      https://developers.openai.com/api/docs/pricing (first-party;
               input / cached input / output for every slug). Cache WRITES are
               billed at 1.25x uncached input from GPT-5.6 onward — gpt-6-astra,
-              gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol, gpt-6.1-terra,
-              gpt-6-sol, gpt-6-luna, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna.
+              gpt-6.3-astra, gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-sol,
+              gpt-6.1-terra, gpt-6-sol, gpt-6-luna, gpt-5.6-sol, gpt-5.6-terra,
+              gpt-5.6-luna.
               Every older slug carded here predates that line and bills a
               written token as ordinary input; that is a read fact
               (`BILLS_AT_INPUT_RATE`), not a gap.
@@ -191,7 +194,7 @@ from typing import Protocol
 # onto a stored row. It is not an ordered sequence and the values in between
 # need not exist: `.1` never did, and renaming `.2` now would make a token that
 # is already on disk mean two different tables.
-CARD_VERSION = "2026-11-23.1"
+CARD_VERSION = "2026-12-11.1"
 
 
 class LlmSpanUsage(Protocol):
@@ -303,6 +306,8 @@ _OPENAI_RATES: dict[str, Rate] = {
     # CHEAPER than GPT-6 Astra on every leg, cached read 0.05x input; do not
     # price it by analogy to its predecessor.
     "gpt-6.2-astra": Rate(8.00, 40.00, 0.40, 10.00),
+    # GPT-6.2 Astra's rate exactly, on every leg.
+    "gpt-6.3-astra": Rate(8.00, 40.00, 0.40, 10.00),
     # GPT-6.1 Sol's rate exactly, 0.10 cached read included.
     "gpt-6.2-sol": Rate(2.00, 10.00, 0.10, 2.50),
     # Standard rates, and CHEAPER than their GPT-5.6 namesakes below on every
@@ -457,6 +462,7 @@ _OPENROUTER_RATES: dict[str, Rate] = {
     "anthropic/claude-opus-5.5": Rate(4.00, 20.00, 0.20, 5.00),
     "anthropic/claude-opus-4.8": Rate(5.00, 25.00, 0.50, 6.25),
     "openai/gpt-6-astra": Rate(10.00, 50.00, 1.00, 12.50),
+    "openai/gpt-6.3-astra": Rate(8.00, 40.00, 0.40, 10.00),
     "openai/gpt-6.2-astra": Rate(8.00, 40.00, 0.40, 10.00),
     "openai/gpt-6.2-sol": Rate(2.00, 10.00, 0.10, 2.50),
     "openai/gpt-6.1-sol": Rate(2.00, 10.00, 0.10, 2.50),
@@ -517,6 +523,7 @@ _VERCEL_RATES: dict[str, Rate] = {
     "anthropic/claude-opus-5.5": Rate(4.00, 20.00, 0.20, 5.00),
     "anthropic/claude-opus-4.8": Rate(5.00, 25.00, 0.50, 6.25),
     "openai/gpt-6-astra": Rate(10.00, 50.00, 1.00, 12.50),
+    "openai/gpt-6.3-astra": Rate(8.00, 40.00, 0.40, 10.00),
     "openai/gpt-6.2-astra": Rate(8.00, 40.00, 0.40, 10.00),
     "openai/gpt-6.2-sol": Rate(2.00, 10.00, 0.10, 2.50),
     "openai/gpt-6.1-sol": Rate(2.00, 10.00, 0.10, 2.50),
@@ -546,6 +553,7 @@ CARD: dict[tuple[str, str], Rate] = {
 # fast span there is a defect to surface, not a rate to quote.
 _OPENAI_FAST_RATES: dict[str, Rate] = {
     "gpt-6-astra": Rate(20.00, 100.00, 2.00, 25.00),
+    "gpt-6.3-astra": Rate(16.00, 80.00, 0.80, 20.00),
     "gpt-6.2-astra": Rate(16.00, 80.00, 0.80, 20.00),
     "gpt-6.2-sol": Rate(4.00, 20.00, 0.20, 5.00),
     "gpt-6-sol": Rate(4.00, 20.00, 0.40, 5.00),

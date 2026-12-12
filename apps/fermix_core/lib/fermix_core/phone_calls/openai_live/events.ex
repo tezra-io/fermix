@@ -3,64 +3,49 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Events do
   The sideband's server events, as the call worker reads them.
 
   `normalize/1` maps one decoded server event (a JSON object) to one tuple of
-  the small vocabulary below. It is pure: it never reorders, never fills a
-  missing field with a made-up value (a missing offset is `nil`, never `0`) and
-  never infers a transition the event does not state. A `transport.answered`
-  with no `transport.ringing` before it stays exactly that: the 3-second replay
-  window means a late attach can miss earlier progress (OpenAI, *Telephony and
-  SIP*).
+  the seam's event vocabulary (`t:PhoneCalls.CallTransport.event/0`, whose
+  moduledoc says what each one means), or to reflected audio, which is
+  GPT-Live's own and never leaves the sideband. It is pure: it never
+  reorders, never fills a missing field with a made-up value (a missing
+  offset is `nil`, never `0`) and never infers a transition the event does
+  not state. A `transport.answered` with no `transport.ringing` before it
+  stays exactly that: the 3-second replay window means a late attach can miss
+  earlier progress (OpenAI, *Telephony and SIP*).
 
   Every map carries the server's `event_id` (`nil` when the event has none)
   so a row or a trace can name the exact event.
 
-  ## Vocabulary
+  ## From GPT-Live's events
 
-    * `{:ringing, %{session_id, event_id}}` — `transport.ringing`: the carrier
-      reports ringing or early media.
-    * `{:answered, %{session_id, event_id}}` — `transport.answered`: the
-      outbound leg answered and media is established. Answered says nothing
-      about who answered (a person, a menu, voicemail).
-    * `{:call_failed, %{session_id, code, message, param, event_id}}` —
-      `transport.failed`: setup failed after initialization, with the vendor's
-      own `error.code` and `error.message`.
-    * `{:transcript, %{speaker, text, start_ms, end_ms, event_id}}` — one
-      transcript fragment, verbatim. `speaker` is `:remote` for
-      `session.input_transcript.delta` (what the model heard on the call) and
-      `:assistant` for `session.output_transcript.delta` (what it said). A
-      fragment is not a complete turn and may contain recognition mistakes.
-    * `{:delegation, %{id, target, offset_ms, event_id}}` —
-      `session.delegation.created`. It carries no request text; the request is
-      in the transcript. Only a `target` of `"client"` is this application's to
-      answer.
-    * `{:usage, %{seconds, cumulative: true, context_usage_ratio, event_id}}` —
-      `session.usage.updated`. `seconds` is the running total: replace the
-      previous value, never add to it.
-    * `{:dtmf_sent, %{key, client_event_id, event_id}}` — `transport.dtmf.sent`,
-      the acknowledgement of one `transport.dtmf.send`; `client_event_id` is
-      the `event_id` the send carried.
-    * `{:dtmf_received, %{key, event_id}}` — `transport.dtmf.received`: the
-      called party pressed a key.
-    * `{:append_acked, %{kind, client_event_id, event_id}}` — the
-      acknowledgement of an instructions, thinking or commentary append; `kind`
-      is `:instructions`, `:thinking` or `:commentary`.
-    * `{:session_started, %{session_id, expires_at, event_id}}` —
-      `session.started`, when a replay carries it. `expires_at` is Unix seconds.
-    * `{:session_closed, %{reason, seconds, event_id}}` — `session.closed`, the
-      only event that confirms finalization. `reason` is the vendor's
+    * `transport.ringing` → `:ringing`, `transport.answered` → `:answered`.
+    * `transport.failed` → `:call_failed`, with the vendor's own
+      `error.code` and `error.message`.
+    * `session.input_transcript.delta` → `:transcript` of the `:remote`
+      speaker (what the model heard on the call), and
+      `session.output_transcript.delta` of the `:assistant` (what it said).
+    * `session.delegation.created` → `:delegation`.
+    * `session.usage.updated` → `:usage`, its `usage.seconds` the running
+      total and `context_window.usage_ratio` the context used.
+    * `transport.dtmf.sent` → `:dtmf_sent`, the acknowledgement of one
+      `transport.dtmf.send`, whose `event_id` it carries as
+      `client_event_id`; `transport.dtmf.received` → `:dtmf_received`.
+    * `session.instructions.appended`, `session.thinking.appended` and
+      `session.commentary.appended` → `:append_acked` of kind
+      `:instructions`, `:thinking` or `:commentary`.
+    * `session.started`, when a replay carries it → `:session_started`.
+    * `session.closed` → `:session_closed`, its `reason` the vendor's own
       (`close_requested`, `expired`, `content`, `remote_hangup`,
-      `connection_lost`); `seconds` is the final cumulative usage, `nil` when
-      absent.
-    * `{:vendor_error, %{type, code, message, param, client_event_id, event_id}}`
-      — `error`, in the vendor's words. `client_event_id` names the client
-      event it refuses (a DTMF send, an append), from `error.client_event_id`
-      or the event's own.
-    * `{:reflected_audio, :input | :output}` — reflected sideband audio. The
+      `connection_lost`, the seam's words) and `usage.seconds` the final
+      cumulative usage.
+    * `error` → `:vendor_error`, in the vendor's words, its
+      `client_event_id` from `error.client_event_id` or the event's own.
+    * `session.output_audio.delta` and `session.input_audio.append` →
+      `{:reflected_audio, :output | :input}`, reflected sideband audio. The
       sideband process discards it; it never reaches the call worker.
-    * `{:malformed, type, event}` — a documented type without the field needed
-      to act on it (a delegation with no id, usage with no number, a transcript
-      with no text, an empty one included), or an object with no `type`.
-    * `{:unknown, type, event}` — every other type, documented or future: kept
-      observable, never a transition.
+    * A documented type without the field needed to act on it (a delegation
+      with no id, usage with no number, a transcript with no text, an empty
+      one included), or an object with no `type` → `:malformed`; every other
+      type, documented or future → `:unknown`.
 
   ## Duplicates
 
@@ -70,50 +55,10 @@ defmodule FermixCore.PhoneCalls.OpenAILive.Events do
   id (reflected audio) are never treated as duplicates.
   """
 
+  alias FermixCore.PhoneCalls.CallTransport
   alias FermixCore.PhoneCalls.Limits
 
-  @type speaker :: :remote | :assistant
-  @type append_kind :: :instructions | :thinking | :commentary
-  @type event_id :: String.t() | nil
-
-  @type t ::
-          {:ringing, %{session_id: String.t() | nil, event_id: event_id()}}
-          | {:answered, %{session_id: String.t() | nil, event_id: event_id()}}
-          | {:call_failed, map()}
-          | {:transcript,
-             %{
-               speaker: speaker(),
-               text: String.t(),
-               start_ms: non_neg_integer() | nil,
-               end_ms: non_neg_integer() | nil,
-               event_id: event_id()
-             }}
-          | {:delegation,
-             %{
-               id: String.t(),
-               target: String.t() | nil,
-               offset_ms: non_neg_integer() | nil,
-               event_id: event_id()
-             }}
-          | {:usage,
-             %{
-               seconds: number(),
-               cumulative: true,
-               context_usage_ratio: number() | nil,
-               event_id: event_id()
-             }}
-          | {:dtmf_sent,
-             %{key: String.t() | nil, client_event_id: event_id(), event_id: event_id()}}
-          | {:dtmf_received, %{key: String.t() | nil, event_id: event_id()}}
-          | {:append_acked,
-             %{kind: append_kind(), client_event_id: event_id(), event_id: event_id()}}
-          | {:session_started, map()}
-          | {:session_closed,
-             %{reason: String.t() | nil, seconds: number() | nil, event_id: event_id()}}
-          | {:vendor_error, map()}
-          | {:reflected_audio, :input | :output}
-          | {:malformed, String.t() | nil, map()}
-          | {:unknown, String.t(), map()}
+  @type t :: CallTransport.event() | {:reflected_audio, :input | :output}
 
   @opaque seen :: %{
             ids: MapSet.t(String.t()),

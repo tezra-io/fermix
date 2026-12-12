@@ -1,0 +1,49 @@
+{
+  "name": "voice_ends_unknown_reason",
+  "number": "+16175550183",
+  "engines": [
+    "xai_realtime"
+  ],
+  "party": "Harborview Tailors in Boston. The tailor says a hem can be ready by Thursday; the voice says goodbye and ends the call with a reason the engine does not know, which it refuses, so the call goes on and the voice ends it properly (Grok only).",
+  "steps": [
+    {
+      "ring": true
+    },
+    {
+      "pause_ms": 600
+    },
+    {
+      "pick_up": "Harborview Tailors, this is Ines."
+    },
+    {
+      "voice": "Hi Ines, I'm an AI assistant calling for a customer. Could a pair of trousers be hemmed by Thursday, February 25th?"
+    },
+    {
+      "pause_ms": 400
+    },
+    {
+      "say": "Yes, if they come in by Monday we can have them ready Thursday afternoon. It's fifteen dollars."
+    },
+    {
+      "end_call": {
+        "say": "Wonderful, thank you. Goodbye.",
+        "reason": "all_set"
+      }
+    },
+    {
+      "pause_ms": 400
+    },
+    {
+      "end_call": {
+        "reason": "done"
+      }
+    },
+    {
+      "await": "hangup",
+      "timeout_ms": 30000
+    },
+    {
+      "hang_up": true
+    }
+  ]
+}

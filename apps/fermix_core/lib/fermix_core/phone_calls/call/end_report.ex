@@ -10,10 +10,10 @@ defmodule FermixCore.PhoneCalls.Call.EndReport do
       time, confirmed: nothing was placed;
     * the create's answer was lost (`:unknown`) → `dispatch_unknown`, usage
       incomplete, outcome `unknown`;
-    * a session existed (`:created`) and `session.closed` arrived → `ended`,
+    * a session existed (`:created`) and `session_closed` arrived → `ended`,
       or `failed` when the carrier reported the call failed; its final usage
-      is confirmed only when `session.closed` carried it;
-    * a session existed and `session.closed` never arrived →
+      is confirmed only when `session_closed` carried it;
+    * a session existed and `session_closed` never arrived →
       `closure_unconfirmed`, usage incomplete, whatever the transport said.
 
   The outcome is the extraction's (`Outcome.to_report/1`'s shape), or

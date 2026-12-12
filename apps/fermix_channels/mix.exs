@@ -4,7 +4,7 @@ defmodule FermixChannels.MixProject do
   def project do
     [
       app: :fermix_channels,
-      version: "0.21.0",
+      version: "0.22.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
@@ -27,7 +27,7 @@ defmodule FermixChannels.MixProject do
     [
       {:fermix_core, in_umbrella: true},
       {:fermix_nif, in_umbrella: true},
-      {:req, "~> 0.5"},
+      {:req, "~> 0.6.3"},
       {:jason, "~> 1.4"},
       {:plug, "~> 1.16"},
       {:websockex, "~> 0.4"},

@@ -11,9 +11,25 @@ defmodule FermixCore.Memory.Compactor do
   auto-compaction and the channel `/compact` command) via
   `FermixCore.Providers.Failover.run_chain/3`. Orphaned callers without a
   route fail loudly.
-  """
 
-  require Logger
+  Compaction reads and writes nothing of its own. Its prior summary is the
+  checkpoint the caller's snapshot hands over (`prior:`, from
+  `ConversationStore.get_history_snapshot/2`), and the checkpoint it makes
+  comes back as data in the result, which the caller hands to
+  `ConversationStore.replace_history/3` with the snapshot's version: the
+  store's durable replace commits the checkpoint and the compacted history in
+  one transaction, so a compaction whose replace is refused as stale, or
+  fails, leaves no checkpoint behind. Its reads all come from one snapshot,
+  and its writes all go in one replace.
+
+  One compaction makes one summary call. When everything older than the turns
+  it keeps is more than that call can take, it summarizes the oldest part that
+  fits and keeps the rest. While what it keeps is still over the budget its
+  result says that more remains (`more?`): its callers then run it again on a
+  new snapshot, whose prior is the checkpoint this one committed, up to
+  `max_passes/0` times for one request. Nothing a compaction does not
+  summarize is dropped.
+  """
 
   alias FermixCore.ComputerHistory.Gate
   alias FermixCore.Memory.Config
@@ -26,8 +42,25 @@ defmodule FermixCore.Memory.Compactor do
   @type compact_result :: %{
           messages: [message()],
           compacted?: boolean(),
-          cache: map() | nil
+          more?: boolean(),
+          cache: map() | nil,
+          checkpoint: Repo.message_checkpoint() | nil
         }
+
+  # The most passes one request makes (`max_passes/0`). A pass is one summary
+  # call on up to the largest prompt a call takes (`summary_call_tokens/1`),
+  # a buffered call that may run for minutes; four keep a turn that waits on
+  # them to a few minutes, and cover a conversation compacted at a 1M-token
+  # model's ceiling and then switched to a 200,000-token one.
+  @max_passes 4
+
+  @doc """
+  The most compaction passes one request (a turn's compaction, a `/compact`)
+  makes. At the bound it stops with what the passes committed, and the next
+  request continues from there.
+  """
+  @spec max_passes() :: pos_integer()
+  def max_passes, do: @max_passes
 
   @spec compact([message()], keyword()) :: {:ok, compact_result()} | {:error, term()}
   def compact(messages, opts \\ []) when is_list(messages) and is_list(opts) do
@@ -57,6 +90,10 @@ defmodule FermixCore.Memory.Compactor do
     end
   end
 
+  # The summary leads what the compaction keeps: the turns older than the
+  # newest it keeps that its one call could not take, then those newest. It
+  # may still be over the budget; what is over it is a later pass's to
+  # summarize, and nothing is dropped.
   defp compact_over_budget(messages, budget, opts) do
     {protected, history} = split_protected(messages)
     protected = Enum.reject(protected, &checkpoint_summary_message?/1)
@@ -66,21 +103,35 @@ defmodule FermixCore.Memory.Compactor do
     if older == [] do
       {:ok, unchanged(messages)}
     else
-      with {:ok, summary, cache} <- summary_for(older, budget, opts) do
-        tainted? = Map.get(cache || %{}, :tainted?, any_tainted?(older))
+      with {:ok, made} <- summary_for(older, budget, opts) do
+        tainted? = Map.get(made.cache, :tainted?, any_tainted?(made.summarized))
 
         summary_message =
-          maybe_taint_summary(checkpoint_message(summary, List.last(older)), tainted?)
+          maybe_taint_summary(
+            checkpoint_message(made.summary, List.last(made.summarized)),
+            tainted?
+          )
+
+        kept = protected ++ [summary_message] ++ made.left ++ recent
 
         {:ok,
          %{
-           messages: trim_recent_to_budget(protected, summary_message, recent, budget),
+           messages: kept,
            compacted?: true,
-           cache: cache
+           more?: more?(made.left, kept, budget),
+           cache: made.cache,
+           checkpoint: made.checkpoint
          }}
       end
     end
   end
+
+  # More remains for a next pass when this one left turns its call could not
+  # take and what it keeps is still over the budget: the next compaction of
+  # that history summarizes them. Left within the budget they stay as they
+  # are, and a next compaction would have nothing to do.
+  defp more?([], _kept, _budget), do: false
+  defp more?(_left, kept, budget), do: estimate_tokens(kept) > budget
 
   # §13.6: a checkpoint summary distilled from a history-tainted turn (or from a
   # tainted prior checkpoint) is itself activity-derived, so it carries the
@@ -97,10 +148,14 @@ defmodule FermixCore.Memory.Compactor do
   defp tainted_message?(message),
     do: Map.get(message, :history_tainted, Map.get(message, "history_tainted")) == true
 
+  # The summary of `older`, or of its oldest part one call can take: the
+  # messages it covers (`summarized`) and the newer ones it left (`left`). A
+  # summary carried in from an earlier compaction makes no call and no new
+  # checkpoint, and covers all of them.
   defp summary_for(older, budget, opts) do
     case Keyword.get(opts, :cache) do
       %{summary: summary} = cache when is_binary(summary) ->
-        {:ok, summary, cache}
+        {:ok, %{summary: summary, cache: cache, checkpoint: nil, summarized: older, left: []}}
 
       _cache ->
         create_summary(older, budget, opts)
@@ -108,13 +163,68 @@ defmodule FermixCore.Memory.Compactor do
   end
 
   defp create_summary(older, budget, opts) do
-    {prior, prior_tainted?} = latest_checkpoint(opts)
-    tainted? = prior_tainted? or any_tainted?(older)
+    persist? = persist_checkpoints!(opts)
+    {prior, prior_tainted?} = prior_for_route(Keyword.get(opts, :prior), opts)
+    {summarized, left} = split_for_summary_call(older, prior, budget)
+    tainted? = prior_tainted? or any_tainted?(summarized)
 
-    with {:ok, summary} <- call_summary_provider(older, prior, budget, opts) do
-      # Persistence errors are logged and must not block the turn.
-      _ = maybe_persist_checkpoint(summary, length(older), budget, tainted?, opts)
-      {:ok, summary, %{summary: summary, tainted?: tainted?}}
+    with {:ok, summary} <- call_summary_provider(summarized, prior, budget, opts) do
+      checkpoint = checkpoint_for(summary, length(summarized), budget, tainted?, persist?, opts)
+
+      {:ok,
+       %{
+         summary: summary,
+         cache: %{summary: summary, tainted?: tainted?},
+         checkpoint: checkpoint,
+         summarized: summarized,
+         left: left
+       }}
+    end
+  end
+
+  # The oldest of `older` that one summary call can take, at least one, and
+  # the newer ones it leaves. The call's whole prompt, its instructions, the
+  # prior and the messages (`summary_prompt/3`), is held to
+  # `summary_call_tokens/1`.
+  defp split_for_summary_call(older, prior, budget) do
+    room = summary_call_tokens(budget) - prompt_tokens([], prior, budget)
+    Enum.split(older, summary_call_count(older, room))
+  end
+
+  # One summary call is held to three quarters of the context its route keeps
+  # a conversation within, `ModelCatalog.context_budget_for/2`, of which the
+  # budget is half: one and a half budgets. The last quarter is the
+  # summary's, which is asked for a quarter of the budget, and the margin of
+  # the byte estimate.
+  defp summary_call_tokens(budget), do: div(budget * 3, 2)
+
+  defp summary_call_count([first | rest], room) do
+    rest
+    |> Enum.reduce_while({1, rendered_tokens(first)}, fn message, {count, tokens} ->
+      tokens = tokens + rendered_tokens(message)
+      if tokens <= room, do: {:cont, {count + 1, tokens}}, else: {:halt, {count, tokens}}
+    end)
+    |> elem(0)
+  end
+
+  # A message as the summary prompt shows it, and the blank line after it.
+  defp rendered_tokens(message), do: count_tokens(render_message(message)) + 1
+
+  defp prompt_tokens(older, prior, budget) do
+    count_tokens(summary_system_message().content) +
+      count_tokens(summary_user_content(older, prior, budget))
+  end
+
+  # Read before the summary call, so a setting that is neither true nor false
+  # fails before the provider is paid for.
+  defp persist_checkpoints!(opts) do
+    case Keyword.get(opts, :persist_checkpoints, Config.checkpoint_persistence_enabled?(opts)) do
+      persist? when is_boolean(persist?) ->
+        persist?
+
+      other ->
+        raise ArgumentError,
+              "checkpoint persistence must be true or false, got: #{inspect(other)}"
     end
   end
 
@@ -199,44 +309,24 @@ defmodule FermixCore.Memory.Compactor do
     Enum.split_while(messages, fn message -> role(message) == "system" end)
   end
 
+  # The newest messages that fit half the budget are kept, the newest always,
+  # and the first that does not fit is summarized with everything older than
+  # it: the kept turns are a suffix of the history, each newer than every turn
+  # the summary covers (`put_checkpoint_timestamp/2` rests on that).
   defp split_for_compaction(history, budget) do
     target = max(div(budget, 2), 1)
-
-    {recent, older, _tokens} =
-      Enum.reduce(Enum.reverse(history), {[], [], 0}, fn message, {recent, older, tokens} ->
-        message_tokens = estimate_tokens([message])
-
-        cond do
-          recent == [] ->
-            {[message], older, tokens + message_tokens}
-
-          tokens + message_tokens <= target ->
-            {[message | recent], older, tokens + message_tokens}
-
-          true ->
-            {recent, [message | older], tokens}
-        end
-      end)
-
-    {older, recent}
+    Enum.split(history, length(history) - kept_count(Enum.reverse(history), target))
   end
 
-  defp trim_recent_to_budget(protected, summary_message, recent, budget) do
-    Enum.reduce_while(recent, recent, fn _message, current ->
-      messages = protected ++ [summary_message] ++ current
+  defp kept_count([], _target), do: 0
 
-      cond do
-        estimate_tokens(messages) <= budget ->
-          {:halt, current}
-
-        length(current) <= 1 ->
-          {:halt, current}
-
-        true ->
-          {:cont, tl(current)}
-      end
+  defp kept_count([newest | older], target) do
+    older
+    |> Enum.reduce_while({1, estimate_tokens([newest])}, fn message, {count, tokens} ->
+      tokens = tokens + estimate_tokens([message])
+      if tokens <= target, do: {:cont, {count + 1, tokens}}, else: {:halt, {count, tokens}}
     end)
-    |> then(fn current -> protected ++ [summary_message] ++ current end)
+    |> elem(0)
   end
 
   # The first line stays byte-identical — checkpoint_summary_message?/1 and
@@ -262,7 +352,8 @@ defmodule FermixCore.Memory.Compactor do
 
   # History reloads from SQLite in created_at order and the kept turns keep
   # their original times, so the checkpoint takes the time of the last turn it
-  # summarizes: it reloads ahead of the kept turns. Unstamped, the store would
+  # summarizes: the kept turns are all newer (`split_for_compaction/2`), so it
+  # reloads ahead of them. Unstamped, the store would
   # persist it as "now", after them, and a system message that no longer leads
   # the transcript is refused by the Anthropic adapter. A history that carries
   # no timestamps (an in-memory list never persisted) has nothing to order by.
@@ -271,84 +362,76 @@ defmodule FermixCore.Memory.Compactor do
 
   defp put_checkpoint_timestamp(message, _unstamped), do: message
 
-  defp checkpoint_summary_message?(message) do
+  @doc """
+  Whether `message` is a compaction's summary in a history: the system
+  message `Compactor.compact/2` puts ahead of the turns it keeps.
+  """
+  @spec checkpoint_summary_message?(message()) :: boolean()
+  def checkpoint_summary_message?(message) when is_map(message) do
     role(message) == "system" and
       String.starts_with?(content(message), "Conversation checkpoint summary:")
   end
 
-  # Returns `{content | nil, tainted?}`. A checkpoint row that folded
-  # activity-derived content (its metadata carries `"history_tainted"`) may
-  # feed the next summarization prompt only when this compaction's route is
-  # permitted to carry history (§13.6) — otherwise the prior is dropped rather
-  # than sent, and an absent/unknown route fails closed the same way.
-  defp latest_checkpoint(opts) do
-    with {:ok, repo} <- repo_server(Keyword.get(opts, :context, %{})),
-         {:ok, selector} <- checkpoint_selector(opts),
-         {:ok, [checkpoint]} <- Repo.get_messages(selector, server: repo, limit: 1) do
-      classify_prior(checkpoint, opts)
-    else
-      _no_checkpoint -> {nil, false}
-    end
-  end
+  # Returns `{summary | nil, tainted?}` for the prior the caller's snapshot
+  # handed over (`ConversationStore.get_history_snapshot/2`'s `checkpoint`,
+  # passed as `prior:`). One that folded activity-derived content may feed the
+  # next summarization prompt only when this compaction's route is permitted
+  # to carry history (§13.6) — otherwise the prior is dropped rather than
+  # sent, and an absent/unknown route fails closed the same way.
+  defp prior_for_route(nil, _opts), do: {nil, false}
 
-  defp classify_prior(%{metadata: %{"history_tainted" => true}} = checkpoint, opts) do
+  defp prior_for_route(%{summary: summary, tainted?: false}, _opts) when is_binary(summary),
+    do: {summary, false}
+
+  defp prior_for_route(%{summary: summary, tainted?: true}, opts) when is_binary(summary) do
     case Keyword.get(opts, :route) do
       nil -> {nil, false}
-      route -> tainted_prior_for_route(checkpoint, route)
+      route -> tainted_prior_for_route(summary, route)
     end
   end
 
-  defp classify_prior(checkpoint, _opts), do: {checkpoint.content, false}
+  defp prior_for_route(prior, _opts) do
+    raise ArgumentError,
+          "prior: must be a snapshot's checkpoint (%{summary: String.t(), tainted?: boolean()}) " <>
+            "or nil, got: #{inspect(prior)}"
+  end
 
-  defp tainted_prior_for_route(checkpoint, route) do
+  defp tainted_prior_for_route(summary, route) do
     if Gate.chain_permits_history?([route]) do
-      {checkpoint.content, true}
+      {summary, true}
     else
       {nil, false}
     end
   end
 
-  defp maybe_persist_checkpoint(summary, message_count, budget, tainted?, opts) do
-    persist? =
-      Keyword.get(opts, :persist_checkpoints, Config.checkpoint_persistence_enabled?(opts))
+  # The checkpoint as data: the row and the revision that the replace
+  # committing this compaction writes in its one transaction
+  # (`Repo.replace_messages/4`). None when checkpoints are off or the context
+  # names no conversation.
+  defp checkpoint_for(_summary, _message_count, _budget, _tainted?, false, _opts), do: nil
 
-    if persist? do
-      persist_checkpoint(summary, message_count, budget, tainted?, opts)
-    else
-      :ok
-    end
-  end
-
-  defp persist_checkpoint(summary, message_count, budget, tainted?, opts) do
+  defp checkpoint_for(summary, message_count, budget, tainted?, true, opts) do
     context = Keyword.get(opts, :context, %{})
 
-    with {:ok, repo} <- repo_server(context),
-         {:ok, attrs} <- checkpoint_attrs(summary, tainted?, context),
-         {:ok, _row} <- Repo.insert_message(attrs, server: repo),
-         {:ok, _revision} <-
-           commit_checkpoint_revision(summary, message_count, budget, context, repo) do
-      :ok
+    with {:ok, message} <- checkpoint_attrs(summary, tainted?, context),
+         {:ok, {agent_id, scope_id}} <- checkpoint_revision_selector(context) do
+      revision = checkpoint_revision(agent_id, scope_id, summary, message_count, budget)
+      %{message: message, revision: revision}
     else
-      {:error, :missing_checkpoint_context} ->
-        :ok
-
-      {:error, :disabled} ->
-        :ok
-
-      {:error, reason} ->
-        Logger.error("compaction checkpoint persistence failed: #{inspect(reason)}")
-        {:error, reason}
+      {:error, :missing_checkpoint_context} -> nil
     end
   end
 
-  defp commit_checkpoint_revision(summary, message_count, budget, context, repo) do
-    with {:ok, {agent_id, scope_id}} <- checkpoint_revision_selector(context) do
-      Registry.commit(agent_id, "checkpoint", scope_id, summary,
+  # The type and the source are this module's constants, so a refusal is a
+  # defect here and raises.
+  defp checkpoint_revision(agent_id, scope_id, summary, message_count, budget) do
+    {:ok, revision} =
+      Registry.revision_attrs(agent_id, "checkpoint", scope_id, summary,
         mutation_source: :compaction,
-        provenance: checkpoint_provenance(message_count, budget),
-        repo: repo
+        provenance: checkpoint_provenance(message_count, budget)
       )
-    end
+
+    revision
   end
 
   defp checkpoint_revision_selector(context) do
@@ -397,34 +480,6 @@ defmodule FermixCore.Memory.Compactor do
   defp checkpoint_metadata(true), do: %{source: "agent_loop_compaction", history_tainted: true}
   defp checkpoint_metadata(false), do: %{source: "agent_loop_compaction"}
 
-  defp checkpoint_selector(opts) do
-    context = Keyword.get(opts, :context, %{})
-
-    case Map.get(context, :conversation_key) do
-      {channel, chat_id, thread_scope} ->
-        {:ok,
-         %{
-           agent_id: Map.get(context, :memory_agent_id, "main"),
-           channel: channel,
-           chat_id: chat_id,
-           thread_scope: thread_scope,
-           kind: "checkpoint_summary"
-         }}
-
-      _missing ->
-        {:error, :missing_checkpoint_context}
-    end
-  end
-
-  defp repo_server(%{memory_repo: repo}) when is_pid(repo) or is_atom(repo) do
-    case Repo.enabled_server(repo) do
-      nil -> {:error, :disabled}
-      server -> {:ok, server}
-    end
-  end
-
-  defp repo_server(_context), do: {:error, :missing_checkpoint_context}
-
   defp render_message(message) do
     "[#{render_timestamp(message)}#{role(message)}] #{content(message)}"
   end
@@ -445,11 +500,12 @@ defmodule FermixCore.Memory.Compactor do
 
   # Byte-length heuristic (~4 bytes/token), NOT a real tokenizer. There is no
   # tokenizer NIF — `FermixNif` exports only `hello/0`. This estimate is used
-  # solely for the compactor's per-message relative split
-  # (`split_for_compaction/2`, `trim_recent_to_budget/4`), where a relative size
-  # is correct and unavoidable. The auto-compaction TRIGGER decision is made by
-  # the caller (TurnRunner) on the provider's real reported context_tokens.
+  # solely for the compactor's splits (`split_for_compaction/2`,
+  # `split_for_summary_call/3`), where a relative size is correct and
+  # unavoidable. The auto-compaction TRIGGER decision is made by the caller
+  # (TurnRunner) on the provider's real reported context_tokens.
   defp count_tokens(text), do: div(byte_size(text) + 3, 4)
 
-  defp unchanged(messages), do: %{messages: messages, compacted?: false, cache: nil}
+  defp unchanged(messages),
+    do: %{messages: messages, compacted?: false, more?: false, cache: nil, checkpoint: nil}
 end

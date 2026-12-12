@@ -34,7 +34,7 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
   @owner "111"
   @prompt "Sign in to github.com as alice@example.com?"
   @confirm_expired "Confirmed, but that request expired or was already handled"
-  @deny_expired "That request expired or was already handled."
+  @request_gone "That request expired or was already handled."
   # A waiting call's deny says only that; its turn tells the owner the outcome.
   @denied "Denied."
   @parked_denied "Not sent: the command was not approved."
@@ -178,6 +178,33 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
   defp result(task), do: Task.await(task, 10_000)
 
+  # The apps' side of an answer: told a card's end (`approval_resolution_fn`,
+  # `Companion.Requests`), which this test hears.
+  defp tell do
+    test_pid = self()
+
+    %{
+      approval_resolution_fn: fn resolution ->
+        send(test_pid, {:approval_resolution, resolution})
+        :ok
+      end
+    }
+  end
+
+  # The card's end is told before the reply that echoes it, and the reply
+  # names the card the end named.
+  defp assert_ended_before_echo(token) do
+    receive do
+      {:approval_resolution, %{kind: :sandbox, token: ^token}} -> :ok
+      {:command_echo, _approval_id} -> flunk("the reply named its card before the card ended")
+    after
+      2_000 -> flunk("the card's end was never told")
+    end
+
+    approval_id = Output.approval_id(:sandbox, token)
+    assert_receive {:command_echo, ^approval_id}
+  end
+
   defp telegram(content, chat_id \\ "123") do
     Message.new!(%{
       id: "msg-#{System.unique_integer([:positive])}",
@@ -202,15 +229,58 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
     })
   end
 
+  # An answer that only repeats how its card ended names the card first.
   defp dispatch(message, context \\ %{}, ingress_context \\ nil) do
     test_pid = self()
-    reply_fn = fn {:text, text} -> send(test_pid, {:command_reply, text}) end
+
+    reply_fn = fn
+      {:text, text} ->
+        send(test_pid, {:command_reply, text})
+
+      {:approval_echo, approval_id, text} ->
+        send(test_pid, {:command_echo, approval_id})
+        send(test_pid, {:command_reply, text})
+    end
 
     Commands.dispatch(
       Commands.parse(message),
       reply_fn,
       Map.put(context, :authorization, authorization(message, ingress_context))
     )
+  end
+
+  # An answer dispatched from a process of its own, as two transports' answers
+  # are, told the card's end as `tell/0` tells it; its reply parts come back
+  # tagged with `answer`.
+  defp answer_async(answer, message) do
+    test_pid = self()
+    context = Map.put(tell(), :authorization, authorization(message, nil))
+
+    reply_fn = fn part ->
+      send(test_pid, {:answer, answer, part})
+      :ok
+    end
+
+    Task.async(fn -> Commands.dispatch(Commands.parse(message), reply_fn, context) end)
+  end
+
+  # While the test holds the gate's store, a call to it about `id` waits in its
+  # mailbox: an answer is inside its gate call once its call is there. Polled
+  # every 10 ms, for 2 s at most.
+  defp await_gate_calls(gate, id, count, polls \\ 200)
+
+  defp await_gate_calls(_gate, id, count, 0),
+    do: flunk("the gate never held #{count} calls about #{id}")
+
+  defp await_gate_calls(gate, id, count, polls) do
+    {:messages, messages} = Process.info(gate, :messages)
+
+    if Enum.count(messages, &match?({:"$gen_call", _from, {_request, ^id}}, &1)) >= count do
+      :ok
+    else
+      Process.sleep(10)
+      await_gate_calls(gate, id, count, polls - 1)
+    end
   end
 
   defp authorization(message, ingress_context) do
@@ -231,11 +301,26 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       test_pid = self()
       defer = fn -> send(test_pid, :command_deferred) end
 
-      assert :ok = dispatch(telegram("/confirm #{token}"), %{defer_command_fn: defer})
+      assert :ok =
+               dispatch(telegram("/confirm #{token}"), Map.put(tell(), :defer_command_fn, defer))
+
       assert_receive {:command_reply, "Approved."}
+      assert_ended_before_echo(token)
       assert result(task) == {:ok, :confirmed}
       refute_received :command_deferred
       refute_received {:command_reply, _}
+    end
+
+    # A bare /confirm answers the one thing waiting in the chat, so its answer
+    # names the card that ended as a typed token's does.
+    test "a bare /confirm answers the one call waiting, and names its card" do
+      chat_id = "bare-confirm-#{System.unique_integer([:positive])}"
+      {task, token, _id, _text} = wait_in_call(turn_context(chat_origin("telegram", chat_id)))
+
+      assert :ok = dispatch(telegram("/confirm", chat_id), Map.merge(bare_context(), tell()))
+      assert_receive {:command_reply, "Approved."}
+      assert_ended_before_echo(token)
+      assert result(task) == {:ok, :confirmed}
     end
 
     test "a chat's Approve button answers it" do
@@ -255,6 +340,7 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       assert :ok = dispatch(telegram("/confirm #{token}"))
       assert_receive {:command_reply, reply}
       assert reply =~ @confirm_expired
+      refute_received {:command_echo, _approval_id}
     end
   end
 
@@ -262,8 +348,9 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
     test "the typed /deny" do
       {task, token, _id, _text} = wait_in_call(turn_context(chat_origin()))
 
-      assert :ok = dispatch(telegram("/deny #{token}"))
+      assert :ok = dispatch(telegram("/deny #{token}"), tell())
       assert_receive {:command_reply, @denied}
+      assert_ended_before_echo(token)
       assert result(task) == {:error, :denied}
     end
 
@@ -353,7 +440,22 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       assert result(task) == {:error, :unanswered}
 
       assert :ok = dispatch(telegram("/deny #{token}"))
-      assert_receive {:command_reply, @deny_expired}
+      assert_receive {:command_reply, @request_gone}
+      refute_received {:command_echo, _approval_id}
+    end
+
+    # A bare /deny answers the one thing waiting in the chat, so its answer
+    # names the card that ended as a typed token's does. The chat is the
+    # test's own: the store of held records is the application's, and another
+    # module's records in a shared chat would make the deny ask which one.
+    test "a bare /deny answers the one call waiting, and names its card" do
+      chat_id = "bare-deny-#{System.unique_integer([:positive])}"
+      {task, token, _id, _text} = wait_in_call(turn_context(chat_origin("telegram", chat_id)))
+
+      assert :ok = dispatch(telegram("/deny", chat_id), Map.merge(bare_context(), tell()))
+      assert_receive {:command_reply, @denied}
+      assert_ended_before_echo(token)
+      assert result(task) == {:error, :denied}
     end
 
     # D3 for a parked call: the deny now drops its gate record too, so nothing
@@ -377,8 +479,9 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       assert_receive {:owner_prompt, {:approval_prompt, _text, token}}
       id = intent(token)
 
-      assert :ok = dispatch(telegram("/deny #{token}"))
+      assert :ok = dispatch(telegram("/deny #{token}"), tell())
       assert_receive {:command_reply, @parked_denied}
+      assert_ended_before_echo(token)
       assert {:error, "that request expired or was already handled"} = AccessGate.confirm(id)
       refute_received {:unlocked, _args}
     end
@@ -420,8 +523,9 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       {task, token, id, spec} = wait_always(turn_context(chat_origin()))
       assert spec.text =~ "`/always #{token}` approves and stops this question."
 
-      assert :ok = dispatch(telegram("/always #{token}"))
+      assert :ok = dispatch(telegram("/always #{token}"), tell())
       assert_receive {:command_reply, @always_approved}
+      assert_ended_before_echo(token)
       assert result(task) == {:ok, :always}
       assert :error = Confirmations.peek(token)
       assert {:error, :not_in_call} = AccessGate.always_in_call(id)
@@ -437,11 +541,14 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       assert result(task) == {:ok, :always}
     end
 
+    # In a chat of the test's own, as the bare /deny's, and it names its card.
     test "a bare /always answers the one question waiting that offers it" do
-      {task, _token, _id, _spec} = wait_always(turn_context(chat_origin()))
+      chat_id = "bare-always-#{System.unique_integer([:positive])}"
+      {task, token, _id, _spec} = wait_always(turn_context(chat_origin("telegram", chat_id)))
 
-      assert :ok = dispatch(telegram("/always"), bare_context())
+      assert :ok = dispatch(telegram("/always", chat_id), Map.merge(bare_context(), tell()))
       assert_receive {:command_reply, @always_approved}
+      assert_ended_before_echo(token)
       assert result(task) == {:ok, :always}
     end
 
@@ -450,6 +557,7 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
       assert :ok = dispatch(telegram("/always #{token}"))
       assert_receive {:command_reply, @always_cards_only}
+      refute_received {:command_echo, _approval_id}
       assert {:ok, %{mutation: {:access_sensitive, ^id}}} = Confirmations.peek(token)
 
       assert :ok = dispatch(telegram("/always"), bare_context())
@@ -472,9 +580,69 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
       assert result(task) == {:error, :denied}
     end
 
-    # The Mac app's and the phone's card keeps its two answers, and its text
-    # still names `/always`, which the owner can type in the app's chat.
-    test "the app's card keeps Approve and Deny, and its text names /always" do
+    # Of two answers to one question, the one that takes its token answers
+    # it. The gate is held while /always asks it about the call, so a /deny
+    # takes the token in that window: the deny answers the call and ends the
+    # card, and /always answers nothing, tells no end, names no card and says
+    # the request was already handled.
+    test "a /deny that takes the token while /always checks the call answers it alone" do
+      {task, token, id, _spec} = wait_always(turn_context(chat_origin()))
+      gate = Process.whereis(AccessGate.Pending)
+      :ok = :sys.suspend(gate)
+
+      answers =
+        try do
+          always = answer_async(:always, telegram("/always #{token}"))
+          await_gate_calls(gate, id, 1)
+          deny = answer_async(:deny, telegram("/deny #{token}"))
+          assert_receive {:approval_resolution, %{token: ^token, outcome: :denied}}
+          [always, deny]
+        after
+          :ok = :sys.resume(gate)
+        end
+
+      assert [:ok, :ok] = Enum.map(answers, &Task.await(&1, 10_000))
+      approval_id = Output.approval_id(:sandbox, token)
+      assert_received {:answer, :always, {:text, @request_gone}}
+      assert_received {:answer, :deny, {:approval_echo, ^approval_id, @denied}}
+      refute_received {:approval_resolution, _resolution}
+      assert result(task) == {:error, :denied}
+    end
+
+    # The call can stop waiting after /always checked it (its deadline passes
+    # while the gate is held past the check): the token is spent by then, so
+    # the card ends expired, and the reply says the request is gone and names
+    # no card.
+    test "an /always whose call stops waiting after the check ends its card expired" do
+      {task, token, id, _spec} = wait_always(turn_context(chat_origin()))
+      gate = Process.whereis(AccessGate.Pending)
+      :ok = :sys.suspend(gate)
+
+      always =
+        try do
+          always = answer_async(:always, telegram("/always #{token}"))
+          await_gate_calls(gate, id, 1)
+          send(task.pid, {:access_timeout, id})
+          await_gate_calls(gate, id, 2)
+          always
+        after
+          :ok = :sys.resume(gate)
+        end
+
+      assert :ok = Task.await(always, 10_000)
+      assert_received {:approval_resolution, %{token: ^token, outcome: :expired}}
+      assert_received {:answer, :always, {:text, @request_gone}}
+      refute_received {:approval_resolution, _resolution}
+      assert :error = Confirmations.peek(token)
+      assert result(task) == {:error, :unanswered}
+    end
+
+    # The Mac app's and the phone's card carries the third answer's route
+    # beside its two, so an app draws all three as buttons, and shows the
+    # question with one sentence on the third answer, never the token. The
+    # sentence still names `/always`, which an app that draws two buttons
+    # takes typed in its chat.
+    test "the app's card carries the third answer's route, and its text names /always" do
       origin =
         Map.put(chat_origin("companion", "main", nil), :ingress_context, %{transport: :companion})
 
@@ -483,8 +651,12 @@ defmodule FermixChannels.Gateway.Commands.InCallApprovalTest do
 
       assert card["approve_command"] == "/confirm #{token}"
       assert card["deny_command"] == "/deny #{token}"
-      assert card["text"] =~ "/always #{token}"
-      refute Map.has_key?(card, "always_command")
+      assert card["always_command"] == "/always #{token}"
+
+      assert card["text"] ==
+               @job_prompt <> "\n\nAlways allow, or /always, approves and stops this question."
+
+      refute card["text"] =~ token
 
       assert :ok = dispatch(app_message("companion", "/always #{token}"))
       assert_receive {:command_reply, @always_approved}

@@ -18,6 +18,19 @@ defmodule FermixCore.Tools.GitCommandTest do
     %{dir: dir}
   end
 
+  # Every git tool passes through run/5, so it refuses a dangerous argument by
+  # itself, whatever a tool checked before it. The executable is one that
+  # cannot run, so a refusal that let it through would fail differently.
+  test "run/5 refuses an argument that can escape the sandbox, before any git", %{dir: dir} do
+    context = %{sandbox_config: Config.normalize(mode: :strict, workspace_root: dir)}
+    opts = [executable: Path.join(dir, "no-git-here")]
+
+    for args <- [["--upload-pack=true", "file:///tmp/x"], ["--git-dir=/tmp/other.git"]] do
+      assert {:error, refusal} = GitCommand.run(dir, "pull", args, context, opts)
+      assert refusal =~ "escape sandbox containment"
+    end
+  end
+
   test "a never-completing git times out with the tool error and sweeps its group", %{dir: dir} do
     pidfile = Path.join(dir, "git.pid")
     stub = write_stub_git(dir, pidfile)

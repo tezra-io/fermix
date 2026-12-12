@@ -8,7 +8,10 @@ defmodule FermixCore.Trips.Telemetry do
   `[:fermix, :trip, :edit]`: one event per `trip_edit` call or device edit,
   the one transaction it is. Measurements: `duration_us`, `trips` (the trips
   it touched), `ops`, and what the place lookup did for it: `lookups`,
-  `placed`, `offered`, `not_found`, `not_looked_up`. Metadata on both:
+  `placed`, `offered`, `not_found`, `not_looked_up`, and `places_left` (the
+  stops whose place the call gave, as a place looked up, words to wait or a
+  clear, the store left as they were because their place or the words they
+  wait for had changed since the call read the trip). Metadata on both:
   `component: "trips"`, `made_via` (`chat | job | mac | phone`, and
   `trip_place` for the trip placer's write), `outcome`
   (`ok | refused | failed`), `error_code` (the refusal's tag,
@@ -93,6 +96,7 @@ defmodule FermixCore.Trips.Telemetry do
     :offered,
     :not_found,
     :not_looked_up,
+    :places_left,
     :towns,
     :towns_found,
     :towns_not_found

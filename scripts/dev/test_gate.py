@@ -102,6 +102,15 @@ class StepsTest(GateCase):
         positions = [next(i for i, c in enumerate(self.commands) if step in c) for step in order]
         self.assertEqual(positions, sorted(positions))
 
+    def test_the_format_check_reads_this_trees_own_formatter_config(self):
+        code, out = self.run_gate()
+
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            self.ran("mix format"),
+            [f"mix format --check-formatted --dot-formatter {self.root / '.formatter.exs'}"],
+        )
+
     def test_the_first_failure_stops_the_gate_and_shows_its_log(self):
         code, out = self.run_gate(fail="mix credo")
 

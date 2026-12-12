@@ -37,6 +37,15 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
   # wire carries any string, and these are the ones documented.
   @call_endings ~w(ended lost link_too_slow revoked unknown_call)
   @call_refusals ~w(voice_off no_key engine_not_for_phones)
+
+  # The echoes the Approvals section quotes, by the end each repeats: a
+  # golden reply that echoes a card agrees with the card's golden end only if
+  # it is one of these for that end. An expired card has no echo.
+  @echoes_by_end %{
+    "approved" => ["Approved.", "Approved. Fermix will not ask this again."],
+    "denied" => ["Denied.", "Not sent: the command was not approved."]
+  }
+
   # M51 §7: the trust inputs a phone's attestation is verified against are
   # exported, and a changed byte in either is a changed contract.
   @attestation_roots_sha256 "1c8f9da8b5a13da216198541d276e424c6a73c72af9fa3433f43e096100ae5ed"
@@ -92,6 +101,11 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert defs["approval"]["properties"]["approve_command"]["maxLength"] == 1_024
     assert defs["approval"]["properties"]["deny_command"]["minLength"] == 1
     assert defs["approval"]["properties"]["deny_command"]["maxLength"] == 1_024
+    # The third answer's route is a route as the other two are, and optional.
+    assert defs["approval"]["properties"]["always_command"] ==
+             defs["approval"]["properties"]["approve_command"]
+
+    refute "always_command" in defs["approval"]["required"]
 
     for field <- ~w(device_name model app_version) do
       assert defs["pair_request"]["properties"][field]["maxLength"] ==
@@ -298,7 +312,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
 
     for {header, _block} <- events do
       payload = Map.drop(header, ~w(v t seq))
-      old = ReplyBlocks.for_session(header["t"], payload, :mobile, 2)
+      old = ReplyBlocks.for_session(header["t"], payload, :mobile, 2, [])
 
       refute old |> Jason.encode!() |> String.contains?(~s("type":"events")),
              inspect(header["t"])
@@ -335,12 +349,165 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     end
 
     for {header, _block} <- trips do
-      old = ReplyBlocks.for_session(header["t"], Map.drop(header, ~w(v t seq)), :mobile, 2)
+      old = ReplyBlocks.for_session(header["t"], Map.drop(header, ~w(v t seq)), :mobile, 2, [])
       refute old |> Jason.encode!() |> String.contains?(~s("type":"trips"))
       assert {:ok, _frame} = Protocol.encode_server_frame(header["t"], old, 1, <<>>, version: 2)
     end
 
     assert protocol =~ "A `trips` block is the companion socket's too"
+  end
+
+  # A block type added after protocol 3 rides no new version: a phone names
+  # the ones it draws in its hello (`caps.phone.draws`), and the golden hello
+  # names both types sent by name. The schema says what a phone sends; the
+  # codec reads more than it, so a later phone that names more, or a name of
+  # a form this engine does not expect, keeps its chat. It refuses the hello
+  # `invalid_field` (`caps.phone`) only for a `phone` that is not an object or
+  # a `draws` that is not a list, and the engine reads the first 32 entries,
+  # skipping one that is not a name (`Protocol.phone_draws/1`).
+  test "a phone's hello names the block types it draws; the codec refuses only a wrong shape",
+       %{schema: schema, protocol: protocol} do
+    [hello] = Enum.filter(client_headers(), &get_in(&1, ["caps", "phone"]))
+    assert hello["caps"] == %{"phone" => %{"draws" => ["choices", "email_drafts"]}}
+    assert hello["v"] == Protocol.protocol_version()
+    refute Map.has_key?(hello, "platform")
+
+    draws = get_in(schema, ~w($defs hello properties caps properties phone properties draws))
+    assert draws["maxItems"] == ReplyBlocks.max_hello_draws()
+    assert draws["items"]["pattern"] == "^[a-z][a-z0-9_]{0,31}$"
+
+    names = for n <- 1..ReplyBlocks.max_hello_draws(), do: "type_#{n}"
+    longest = "a" <> String.duplicate("b", 31)
+
+    # Each `caps`, and the names the engine reads of it.
+    as_sent = [
+      {%{"phone" => %{"draws" => ["choices", "email_drafts"]}}, ["choices", "email_drafts"]},
+      {%{"phone" => %{"draws" => []}}, []},
+      {%{"phone" => %{}}, []},
+      {%{"phone" => %{"draws" => ["places", "maps", "choices", "choices"], "later" => 1}},
+       ["places", "maps", "choices", "choices"]},
+      {%{"phone" => %{"draws" => names}}, names},
+      {%{"phone" => %{"draws" => [longest]}}, [longest]},
+      {%{"phone" => %{"draws" => ["choices"]}, "computer" => %{"machine_settings" => true}},
+       ["choices"]}
+    ]
+
+    read_past_the_schema = [
+      {%{"phone" => %{"draws" => names ++ ["choices", "type_34"]}}, names},
+      {%{"phone" => %{"draws" => Enum.map(1..40, &"type_#{&1}")}}, names},
+      {%{"phone" => %{"draws" => [longest <> "c", "choices"]}}, ["choices"]},
+      {%{"phone" => %{"draws" => ["Choices", "_choices", "1st", ""]}}, []},
+      {%{"phone" => %{"draws" => ["email-drafts", "choices"]}}, ["choices"]},
+      {%{"phone" => %{"draws" => [7, nil, %{"a" => 1}, ["choices"], "email_drafts"]}},
+       ["email_drafts"]}
+    ]
+
+    for {caps, read} <- as_sent ++ read_past_the_schema do
+      header = Map.put(hello, "caps", caps)
+
+      assert {:ok, %{payload: payload}} = Protocol.decode_client_frame(frame(header)),
+             inspect(caps)
+
+      assert Protocol.phone_draws(payload) == read, inspect(caps)
+      assert client_errors(header, schema) == [] == {caps, read} in as_sent, inspect(caps)
+    end
+
+    refused = [
+      %{"phone" => %{"draws" => "choices"}},
+      %{"phone" => %{"draws" => %{"choices" => true}}},
+      %{"phone" => %{"draws" => 7}},
+      %{"phone" => ["choices"]},
+      %{"phone" => "draws"}
+    ]
+
+    for caps <- refused do
+      header = Map.put(hello, "caps", caps)
+
+      assert {:error, {:invalid_field, "caps.phone"}} =
+               Protocol.decode_client_frame(frame(header)),
+             inspect(caps)
+
+      refute client_errors(header, schema) == [], inspect(caps)
+    end
+
+    assert protocol =~ "### What a phone draws"
+    assert protocol =~ "`caps?`"
+    assert protocol =~ "skips an entry it cannot read"
+  end
+
+  # The goldens are what a phone that named `choices` and `email_drafts` is
+  # sent, and a Fermix app's connection on companion 8 that named them too.
+  # The row the engine stores ends with each draft's words, so a phone that
+  # named none, one at protocol 2, and a connection that named none or is on
+  # companion 7, are sent that whole text and neither block.
+  test "a phone that named the types sent by name is sent the goldens, every other reader the whole",
+       %{schema: schema, protocol: protocol} do
+    named = ["choices", "email_drafts"]
+    goldens = named_goldens()
+
+    assert Enum.any?(goldens, &match?({%{"t" => "text_done"}, %{"type" => "choices"}}, &1))
+    assert Enum.any?(goldens, &match?({%{"t" => "text_done"}, %{"type" => "email_drafts"}}, &1))
+    assert Enum.any?(goldens, &match?({%{"t" => "row"}, %{"type" => "email_drafts"}}, &1))
+
+    assert Enum.any?(
+             goldens,
+             &match?({%{"t" => "history_page"}, %{"type" => "email_drafts"}}, &1)
+           )
+
+    drafts =
+      for {_header, %{"type" => "email_drafts"} = block} <- goldens,
+          draft <- block["drafts"],
+          do: draft
+
+    assert Enum.any?(drafts, &match?(%{"from" => from} when not is_map_key(from, "address"), &1))
+    assert Enum.any?(drafts, &Map.has_key?(&1, "cc"))
+    assert Enum.any?(drafts, &Map.has_key?(&1, "bcc"))
+    assert Enum.any?(drafts, &match?(%{"from" => %{"plugin" => "agentmail"}}, &1))
+    # A draft made with no mail plugin connected, its recipient not known yet.
+    assert Enum.any?(drafts, &(not is_map_key(&1, "from") and not is_map_key(&1, "to")))
+    assert Enum.any?(goldens, fn {header, _block} -> "" in row_texts(header) end)
+
+    for header <- goldens |> Enum.map(&elem(&1, 0)) |> Enum.uniq() do
+      type = header["t"]
+      golden = payload(header)
+      stored = stored_rows(golden)
+
+      assert ReplyBlocks.for_session(type, stored, :mobile, 3, named) == golden
+      assert ReplyBlocks.for_session(type, stored, :companion, 8, named) == golden
+      assert {:ok, _frame} = encode_at(header, type, golden)
+      assert server_errors(header, schema) == [], type
+
+      for {wire, version, named} <- [
+            {:mobile, 3, []},
+            {:mobile, 2, named},
+            {:companion, 8, []},
+            {:companion, 7, named}
+          ] do
+        sent = ReplyBlocks.for_session(type, stored, wire, version, named)
+        assert sent == without_named(stored), "#{type} to #{wire} #{version} #{inspect(named)}"
+        assert {:ok, _frame} = encode_at(header, type, sent)
+      end
+    end
+
+    assert protocol =~ "**A row's text differs by reader.**"
+  end
+
+  # A reader builds its decoder from the goldens, so they keep the key order
+  # the shapes are documented in.
+  test "the goldens of the types sent by name keep the documented key order" do
+    lines =
+      @server_fixtures
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.filter(&(&1 =~ ~s("type":"email_drafts") or &1 =~ ~s("type":"choices")))
+
+    assert length(lines) == 5
+
+    for line <- lines,
+        object <- ordered_objects(Jason.decode!(line, objects: :ordered_objects)) do
+      keys = Enum.map(object.values, &elem(&1, 0))
+      assert keys == documented_order(keys), inspect(keys)
+    end
   end
 
   test "binary fixture wrappers reconstruct and round-trip exact frames" do
@@ -1419,7 +1586,7 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     approvals = String.replace(approvals, ~r/\s+/, " ")
     squashed = String.replace(protocol, ~r/\s+/, " ")
 
-    assert approvals =~ "Its `kind` is `sandbox`, `soul` or `job_change`"
+    assert approvals =~ "Its `kind` is `sandbox`, `soul`, `job_change` or `skill`"
     assert approvals =~ "goes to the phones and the Mac alike, is answered from either"
     assert approvals =~ "is kept in the home's record, not in memory, and lives up to seven days"
     assert approvals =~ "sent again after every `hello_ack` while it waits, after a restart too"
@@ -1430,6 +1597,154 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
                "alert after the approval ended is noise"
 
     refute squashed =~ "300 (five minutes) for an approval"
+  end
+
+  # The third answer and the skill proposal's card: an optional field and a
+  # kind, with no version and no capability, so a phone that reads neither
+  # loses nothing (it shows Approve and Deny, and draws the kind as any card).
+  test "documentation says what always_command and a skill card are", %{protocol: protocol} do
+    [_before, approvals] = String.split(protocol, "## Approvals", parts: 2)
+    [approvals | _rest] = String.split(approvals, "\n## ", parts: 2)
+    approvals = String.replace(approvals, ~r/\s+/, " ")
+
+    assert approvals =~ "carries its route as `always_command`, a route as the other two are"
+    assert approvals =~ "A card without the field offers Approve and Deny alone"
+    assert approvals =~ "The field needs no version and no capability"
+
+    assert approvals =~
+             "a skill proposal (`kind` `skill`, whose `text` is a question that names the skill"
+
+    assert approvals =~ "sent again after every `hello_ack` while the proposal waits"
+    assert approvals =~ "`ttl_s` is no deadline: every offer carries 1,296,000"
+    assert approvals =~ "Its routes are `/skills approve TOKEN` and `/skills deny TOKEN`"
+
+    assert approvals =~
+             "A `skill` card sends none: its row's push is the proposal's one notification"
+  end
+
+  # An answer that only repeats how a card ended names the card on its row:
+  # an optional field with no version and no capability, so a phone that does
+  # not read it draws the row as before. Goldens carry it on a live row, a
+  # text_done and a history message, each naming a golden card that a golden
+  # approval_resolved ends, in words that repeat that end. No phone is pushed
+  # for such a row.
+  test "documentation and goldens say what a reply that echoes a card's end is", %{
+    protocol: protocol
+  } do
+    [_before, approvals] = String.split(protocol, "## Approvals", parts: 2)
+    [approvals | _rest] = String.split(approvals, "\n## ", parts: 2)
+    approvals = String.replace(approvals, ~r/\s+/, " ")
+
+    assert approvals =~ "carry `echoes_approval`: the card's `approval_id`"
+    assert approvals =~ "never its token"
+    assert approvals =~ "the `approval_id` its `approval_resolved` carried"
+    assert approvals =~ "receives that end before the row or `text_done` that echoes the card"
+    assert approvals =~ "never draws the row and then takes it away"
+
+    assert approvals =~
+             "On a phone that order rests on the daemon being one node: the answer's " <>
+               "resolution (`Approvals.resolve`) is a call that returns only after it has " <>
+               "cast the end to the registry that relays events to the phones (`DeviceRegistry`)"
+
+    assert approvals =~
+             "cast to that registry after the call returns, from another process, so the " <>
+               "registry relays the end first, and the phone's session sends the two on one " <>
+               "lane in the order it was handed them"
+
+    assert approvals =~ "A reply whose card's end the daemon could not announce names no card"
+
+    assert approvals =~
+             "A client may hide a row whose `echoes_approval` names a card it holds ended, " <>
+               "with one exception: a card that carried `always_command` and ended " <>
+               "`approved` through an answer this client did not send"
+
+    assert approvals =~
+             "That client draws the row, because the reply may be the only place it learns " <>
+               "the question is switched off"
+
+    assert approvals =~
+             "an Always allow and a plain approval both end such a card `approved`, and " <>
+               "only the reply, `Approved. Fermix will not ask this again.`, tells them apart"
+
+    assert approvals =~
+             "A client that sent the answer itself knows which one it sent, and may hide the row"
+
+    refute approvals =~ "says what the row says"
+
+    assert approvals =~
+             "A client that hides such a row hides it whenever that becomes true, whichever " <>
+               "of the two it got first: a row it holds before the card's end shows only " <>
+               "until the end arrives"
+
+    assert approvals =~
+             "leaves it out of everything it derives from rows: the chat list's last line, " <>
+               "the unread count and a notification's words"
+
+    assert approvals =~ "no client refuses one"
+    assert approvals =~ "says more than the card's end"
+    assert approvals =~ "`echoes_approval` needs no version and no capability"
+
+    # No phone is pushed for such a row, as the push section says too.
+    assert approvals =~
+             "No phone is pushed for a row that carries it (see *Push notifications*): the " <>
+               "owner gave the answer, and a phone gets the row when it next connects"
+
+    [_before, push] = String.split(protocol, "## Push notifications\n", parts: 2)
+
+    assert String.replace(push, ~r/\s+/, " ") =~
+             "A row that carries `echoes_approval`, a reply that only repeats how an approval " <>
+               "card ended (see *Approvals*), pushes nobody either"
+
+    for {_end, echoes} <- @echoes_by_end, echo <- echoes, do: assert(approvals =~ "`#{echo}`")
+
+    headers = server_headers()
+    cards = for %{"t" => "approval", "approval_id" => id} <- headers, do: id
+
+    ends =
+      for %{"t" => "approval_resolved", "approval_id" => id, "outcome" => outcome} <- headers,
+          reduce: %{},
+          do: (acc -> Map.update(acc, id, [outcome], &[outcome | &1]))
+
+    live = for %{"t" => t, "echoes_approval" => id, "text" => text} <- headers, do: {t, id, text}
+
+    paged =
+      for %{"t" => "history_page", "messages" => messages} <- headers,
+          %{"echoes_approval" => id, "content" => text} <- messages,
+          do: {id, text}
+
+    assert Enum.sort(Enum.uniq(Enum.map(live, &elem(&1, 0)))) == ["row", "text_done"]
+    assert paged != [], "no golden history message echoes a card"
+
+    echoes = Enum.map(live, fn {_t, id, text} -> {id, text} end) ++ paged
+    assert Enum.flat_map(echoes, fn {id, text} -> echo_problems(id, text, cards, ends) end) == []
+
+    # The goldens show both kinds of echo: a plain question waiting in its
+    # call, denied, and a question that offers Always allow, answered so.
+    offers =
+      for %{"t" => "approval", "approval_id" => id} = card <- headers,
+          into: %{},
+          do: {id, Map.has_key?(card, "always_command")}
+
+    shown = for {id, text} <- echoes, do: {Map.fetch!(offers, id), text}
+    assert {false, "Denied."} in shown
+    assert {true, "Approved. Fermix will not ask this again."} in shown
+  end
+
+  # What is wrong with a golden reply that echoes card `id` in `text`: no
+  # golden card, no golden end, or words that do not repeat its end.
+  defp echo_problems(id, text, cards, ends) do
+    outcomes = Map.get(ends, id, [])
+    card = if id in cards, do: [], else: ["#{id} echoes no golden card"]
+
+    ended =
+      if outcomes == [], do: ["#{id} echoes a card no golden approval_resolved ends"], else: []
+
+    words =
+      for outcome <- outcomes,
+          text not in Map.get(@echoes_by_end, outcome, []),
+          do: "#{inspect(text)} does not repeat how #{id} ended, #{outcome}"
+
+    card ++ ended ++ words
   end
 
   test "documentation has a table row for every catalog event", %{protocol: protocol} do
@@ -1471,6 +1786,33 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     assert File.exists?(Path.join(@priv_dir, "push_vectors.json"))
   end
 
+  # NOTIFY_ON_ACKNOWLEDGEMENT: who is pushed is decided by what each phone's
+  # connection acknowledged, in two steps, and an app acknowledges a row only
+  # once it announced it, which the vendored words must say.
+  test "documentation records who is pushed: by acknowledgement, in two steps",
+       %{protocol: protocol} do
+    [_before, push] = String.split(protocol, "## Push notifications\n", parts: 2)
+    push = String.replace(push, ~r/\s+/, " ")
+
+    for words <- [
+          "decided once more 5 s after the first decision",
+          "A phone pushed in the first step is not decided again",
+          "A phone acknowledges a row only once it has announced it",
+          "never on receipt alone",
+          "while that row is less than a day old",
+          "A row written while the phone channel is switched off is pushed to nobody, then or later",
+          "an approval push names its card by `approval_id`",
+          "or an approval it already announced"
+        ] do
+      assert push =~ words, words
+    end
+
+    refute push =~ "not connected for the profile at that moment"
+
+    assert protocol =~
+             "| `ack` | `server_seq` | cumulative cursor of the rows this connection has announced"
+  end
+
   # M99 §14: what an Android app needs to receive a push through the relay, in
   # the words it vendors, beside the vectors it is held to.
   test "documentation records the push through the relay an Android app has to receive",
@@ -1488,7 +1830,8 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
           "2,150 bytes",
           "2,867 characters",
           "Firebase Installation ID",
-          ~s({"v":1,"kind":"message","profile_id":"main","server_seq":42,"preview_text":"…"}),
+          ~s({"v":1,"kind":"message","profile_id":"main","server_seq":42,"approval_id":null,) <>
+            ~s("preview_text":"…"}),
           "`push_subscribe`",
           ~s({"error":"gone"}),
           "webpush_vectors.json"
@@ -1761,6 +2104,75 @@ defmodule FermixChannels.Mobile.ProtocolContractTest do
     |> File.read!()
     |> String.split("\n", trim: true)
     |> Enum.map(&Jason.decode!/1)
+  end
+
+  # Each golden row a block sent by name rides, with that block.
+  defp named_goldens do
+    for header <- jsonl(@server_fixtures),
+        header["t"] in ~w(text_done row history_page),
+        row <- [header | Map.get(header, "messages", [])],
+        %{"type" => type} = block <- Map.get(row, "blocks", []),
+        type in ~w(choices email_drafts),
+        do: {header, block}
+  end
+
+  # A golden payload's rows as the engine stores them: a row with drafts holds
+  # its sentence, then each draft's words, the sentence left out when empty.
+  defp stored_rows(%{"messages" => messages} = page),
+    do: %{page | "messages" => Enum.map(messages, &stored_row(&1, "content"))}
+
+  defp stored_rows(row), do: stored_row(row, "text")
+
+  defp stored_row(row, key) do
+    case Enum.find(Map.get(row, "blocks", []), &(&1["type"] == "email_drafts")) do
+      nil ->
+        row
+
+      %{"drafts" => drafts} ->
+        words = Enum.map_join(drafts, "\n\n", & &1["text"])
+        Map.update!(row, key, &if(&1 == "", do: words, else: &1 <> "\n\n" <> words))
+    end
+  end
+
+  # A stored payload as a reader sent no block by name is sent it.
+  defp without_named(%{"messages" => messages} = page),
+    do: %{page | "messages" => Enum.map(messages, &without_named/1)}
+
+  defp without_named(row) do
+    case Enum.reject(Map.get(row, "blocks", []), &(&1["type"] in ~w(choices email_drafts))) do
+      [] -> Map.delete(row, "blocks")
+      kept -> Map.put(row, "blocks", kept)
+    end
+  end
+
+  defp row_texts(%{"messages" => messages}), do: Enum.map(messages, & &1["content"])
+  defp row_texts(row), do: [row["text"]]
+
+  defp ordered_objects(%Jason.OrderedObject{values: values} = object),
+    do: [object | Enum.flat_map(values, fn {_key, value} -> ordered_objects(value) end)]
+
+  defp ordered_objects(values) when is_list(values), do: Enum.flat_map(values, &ordered_objects/1)
+  defp ordered_objects(_scalar), do: []
+
+  # The documented order of a draft's keys, its mailbox's and its block's;
+  # any other object's keys as they are.
+  defp documented_order(keys) do
+    cond do
+      "draft_id" in keys ->
+        Enum.filter(~w(draft_id from to cc bcc subject body text), &(&1 in keys))
+
+      "plugin" in keys ->
+        Enum.filter(~w(plugin name address), &(&1 in keys))
+
+      "drafts" in keys ->
+        ~w(type drafts)
+
+      "choices" in keys ->
+        ~w(type choices)
+
+      true ->
+        keys
+    end
   end
 
   # A fixture file's companion lines: each channel's frames in file order,

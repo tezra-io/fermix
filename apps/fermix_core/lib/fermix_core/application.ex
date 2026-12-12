@@ -52,6 +52,7 @@ defmodule FermixCore.Application do
   alias FermixCore.Management.Plugins.Discovery, as: ManagementPluginDiscovery
   alias FermixCore.Meetings.Supervisor, as: MeetingsSupervisor
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Store
   alias FermixCore.Native.Provider, as: NativeProvider
@@ -75,6 +76,7 @@ defmodule FermixCore.Application do
   alias FermixCore.Prompt.TemplateReconciler
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Realtime.Supervisor, as: RealtimeSupervisor
+  alias FermixCore.Realtime.XAIRealtimeClient
   alias FermixCore.Sandbox.CommandCapabilities
   alias FermixCore.Sandbox.DecisionTelemetry
   alias FermixCore.Setup.BootReport
@@ -88,12 +90,18 @@ defmodule FermixCore.Application do
   alias FermixCore.SkillCuration.Scheduler, as: SkillCurationScheduler
   alias FermixCore.Temporal.DeliverySupervisor, as: TemporalDeliverySupervisor
   alias FermixCore.Temporal.Scheduler, as: TemporalScheduler
+  alias FermixCore.Timeouts
   alias FermixCore.Tools.WebFetch.EvalFixture
   alias FermixCore.Trace
 
   # Compile-time env: the boot-time computer-use sidecar ensure is a network
   # side effect, so it is gated OUT of `:test` here (never in `mix test`).
   @compiled_env Mix.env()
+
+  # The engine's own source checkout, which a development build runs from, and
+  # the eval harness's simulated phone helper in it (`phone_call_transport_opts/2`).
+  @source_checkout Path.expand("../../../..", __DIR__)
+  @sip_simulator Path.join(["benchmark", "bin", "fermix-sip-sim"])
 
   # What `start/2` hands `prep_stop/1` and `stop/1`: the home's lock a daemon
   # boot holds for the life of the application, nil on any other boot.
@@ -424,25 +432,35 @@ defmodule FermixCore.Application do
   # other boot (`fermix memory`, a supervised `fermix setup`, a source run,
   # `mix test`) ends at `MainAgent`, which a memory review tells that the
   # runtime context changed, whether or not a daemon serves the home beside it
-  # (BOOT-1, `tla/specs/engine_boot`). Public (@doc false) so tests read the
-  # real list for a role without booting a second tree.
+  # (BOOT-1, `tla/specs/engine_boot`). The engine's own work before
+  # `MainAgent` is the daemon's alone too: the list hands `daemon?` to each
+  # child that has some (the browser bridge's socket, the plugin store's boot
+  # sweep, the MCP servers) and starts the reinstall of the plugins a move
+  # brought in a daemon boot only (BOOT-2). Public (@doc false) so tests read
+  # the real list for a role without booting a second tree.
   @doc false
   @spec supervision_children(Egress.t(), Role.role(), boolean()) :: [Role.child()]
   def supervision_children(%Egress{} = egress, role, daemon?)
       when role in [:primary, :device, :candidate] and is_boolean(daemon?) do
-    [every_boot_children(egress, daemon?), daemon_children(role, daemon?)]
+    [every_boot_children(egress, role, daemon?), daemon_children(role, daemon?)]
     |> List.flatten()
     |> Role.children(role)
   end
 
-  # The children every boot starts, through `MainAgent`.
-  defp every_boot_children(egress, daemon?) do
+  # The children every boot starts, through `MainAgent`. The engine's own work
+  # among them is the daemon's alone, and the list says so to each child that
+  # has some: no child reads what kind of boot this is for itself.
+  defp every_boot_children(egress, role, daemon?) do
     [
       # First child (`:rest_for_one`): every process that can run an external
       # command starts after its owner supervisor exists. `:temporary` hosts
       # add no restart intensity to the tree.
       CommandHostSupervisor,
       {Task.Supervisor, name: FermixCore.TaskSupervisor},
+      # The conversation store's durable steps, before `Repo` and the store
+      # (`Memory.HistoryWriter`): they outlive a crash of either, and of any
+      # sibling between them, wait for the Repo to be back, and land.
+      HistoryWriter,
       # Which files `home.status` reads cannot be read now, so each is
       # logged once a stretch however often the apps poll; in every role,
       # before anything that answers `home.status`.
@@ -459,12 +477,11 @@ defmodule FermixCore.Application do
       CapabilityRegistry,
       BuiltinSeeder,
       {CommandCapabilities, capability_registry: CapabilityRegistry},
-      PluginInstaller,
-      # After a move from another system, installs its plugins again for
-      # this computer once the installer's boot sweep is done; `:temporary`,
-      # so it restarts nothing after it, and it ends at once when nothing
-      # waits.
-      PluginReinstall,
+      # Makes the plugin store's directories in every boot. Its boot sweep
+      # deletes the token files a running daemon's signed-in plugins read, so
+      # it sweeps in a daemon and nowhere else.
+      {PluginInstaller, sweep: daemon?},
+      plugin_reinstall(daemon?),
       {PluginCapabilitySeeder, capability_registry: CapabilityRegistry},
       {SkillRegistry, capability_registry: CapabilityRegistry},
       # Outside the MCP tree on purpose (M27 §7.8): a remote server's subtree
@@ -474,7 +491,10 @@ defmodule FermixCore.Application do
       # The login shell's PATH, read the first time an operator stdio server
       # starts, never at boot: most homes have none.
       McpLoginPath,
-      {McpSupervisor, capability_registry: CapabilityRegistry},
+      # Every configured MCP server runs in the home's one engine, so the
+      # supervisor starts them in a daemon and nowhere else. In any other
+      # boot it is there and answers, and starts none (`:serve?`).
+      {McpSupervisor, capability_registry: CapabilityRegistry, serve?: daemon?},
       Repo,
       # Prompt-template reconciliation (M43 §9.3) runs here and nowhere else:
       # it needs the resource registry, so it cannot join `BootstrapRename` and
@@ -487,7 +507,7 @@ defmodule FermixCore.Application do
       # restart state and the boot report so both read the seeded file as
       # the baseline rather than as a change made behind their backs.
       HomeSeeder,
-      ConversationStore,
+      conversation_store_child(role),
       Store,
       # Before the boot report and the restart state, because both of those
       # start by reading state a secret write can change, and a write that
@@ -527,6 +547,38 @@ defmodule FermixCore.Application do
       MainAgent
     ]
   end
+
+  # The conversation store, as this boot runs it, and whether it keeps its
+  # history in a database: decided here, once, for the engine's whole life,
+  # and the store never asks whether its Repo is running. It has one when
+  # memory is on and this role's tree starts the `Repo`: it then hands every
+  # durable step to its writer, and is told how long a step waits for a Repo
+  # that is not running, since this tree stops every child after a Repo that
+  # died before it starts it again (`Timeouts.repo_return/0`). It has none
+  # with memory turned off (`config/runtime.exs` reads the setting as the VM
+  # starts, and nothing writes it afterwards) or in a tree that starts no
+  # Repo (a device's, whose database is its primary's): it then keeps its
+  # conversations in memory alone, starts no durable step and says so.
+  defp conversation_store_child(role) do
+    if FermixCore.Memory.Config.enabled?() and starts_repo?(role) do
+      {ConversationStore, durable_repo_wait_ms: Timeouts.repo_return()}
+    else
+      {ConversationStore, repo: nil}
+    end
+  end
+
+  # After a move from another system, installs its plugins again for this
+  # computer once the installer's boot sweep is done; `:temporary`, so it
+  # restarts nothing after it, and it ends at once when nothing waits. It
+  # takes the move's record, downloads and writes the record back between
+  # tries, which two processes on one home must not do at once: only the
+  # home's daemon starts it.
+  defp plugin_reinstall(true), do: [PluginReinstall]
+  defp plugin_reinstall(false), do: []
+
+  # Whether this role's tree starts the Repo, by the one rule of what each
+  # role starts (`Role.children/2`).
+  defp starts_repo?(role), do: Role.children([Repo], role) == [Repo]
 
   # The home's daemon's own children, after `MainAgent`; no other boot starts
   # one of them.
@@ -585,7 +637,8 @@ defmodule FermixCore.Application do
       # What the move in hand counted (`Home.MoveProgress`), in memory, for
       # the Always On summary. Late, so a crash restarts only the
       # primary-only children after it, which the device a move runs on
-      # never starts; it raises on nothing its guarded callers hand it. A
+      # never starts, and the model lists, which read nothing there; it
+      # raises on nothing its guarded callers hand it. A
       # candidate's tree leaves it out (`Role.children/2` keeps only
       # `candidate_keeps/0`).
       FermixCore.Home.MoveProgress,
@@ -619,8 +672,17 @@ defmodule FermixCore.Application do
       # engine reads none.
       {FermixCore.Home.ReleaseTable, fetching: always_on_server?()},
       # The primary's snapshots (M75 §8), before the cue tree so a crash of
-      # either restarts nothing but the cue tree.
+      # either restarts nothing but the cue tree (a crash of the snapshots
+      # also restarts the model lists between them).
       SnapshotScheduler,
+      # The vendor-listed providers' own model lists, late and right before
+      # the cue tree: a crash of it restarts only the cue tree, which re-reads
+      # its rows, and it raises on nothing it is handed or read, each failed
+      # read becoming a sentence. After the config it reads its keys from; a
+      # device's or a candidate's reads nothing (`Role.admit/1`), and a
+      # candidate's tree leaves it out (`Role.children/2` keeps only
+      # `candidate_keeps/0`).
+      FermixCore.Providers.ListedModels,
       # Cue tree (M60 §5.3) LAST, and that order is load-bearing, as it is
       # for the temporal rail above: under `:rest_for_one` a crash of
       # `JobScheduler` or anything before it restarts the cue subsystem,
@@ -638,16 +700,6 @@ defmodule FermixCore.Application do
   # checkout discards stale connections and handshakes fresh ones (a few
   # hundred ms of TLS, noise next to an LLM call).
   @http_conn_max_idle_ms 15_000
-
-  # Finch's default pool count is 1 — a single pool process per host. Right
-  # after wake-from-sleep that lone process can block ~5s tearing down a stale
-  # socket (a synchronous `:ssl.close`), and every checkout queued behind it
-  # times out as "excess queuing for connections" — which has silently dropped
-  # scheduled Telegram deliveries. Running a few pool processes per host lets a
-  # checkout be served while one process is mid-teardown, so the wider
-  # `pool_timeout` (see `FermixCore.Net.HttpClient`) is a rarely-needed floor
-  # rather than the common path.
-  @http_pool_count 2
 
   # Web-search backend hosts get the same idle-capped pool plus the backends'
   # fail-fast connect budget (they degrade to DuckDuckGo on failure, so a dead
@@ -670,8 +722,8 @@ defmodule FermixCore.Application do
   ]
 
   # Public (@doc false) because Finch has no API to read pool config back,
-  # so tests pin these literals here — a regression to the :infinity / count:1
-  # defaults would otherwise be invisible to the suite. Every pool dials IPv6
+  # so tests pin these literals here — a regression to the :infinity idle
+  # default would otherwise be invisible to the suite. Every pool dials IPv6
   # first and falls back to IPv4 (`Egress.prefer_ipv6/1`).
   @doc false
   @spec finch_pools() :: %{(atom() | String.t()) => keyword()}
@@ -680,7 +732,6 @@ defmodule FermixCore.Application do
       %{
         :default => [
           conn_max_idle_time: @http_conn_max_idle_ms,
-          count: @http_pool_count,
           conn_opts: Egress.prefer_ipv6([])
         ]
       },
@@ -691,7 +742,6 @@ defmodule FermixCore.Application do
   defp web_search_pool do
     [
       conn_max_idle_time: @http_conn_max_idle_ms,
-      count: @http_pool_count,
       conn_opts: Egress.prefer_ipv6(transport_opts: [timeout: @web_search_connect_timeout_ms])
     ]
   end
@@ -700,7 +750,7 @@ defmodule FermixCore.Application do
   The outbound pools this process runs: the direct one always, and a second one
   for proxied destinations when `[fermix_core.network]` names a proxy. The
   proxied table is the direct table with the proxy added, so both keep the idle
-  caps and pool counts above.
+  caps above.
   """
   @spec finch_instances(Egress.t()) :: [keyword()]
   def finch_instances(%Egress{} = egress) do
@@ -913,13 +963,21 @@ defmodule FermixCore.Application do
     end
   end
 
-  # A real in-process daemon run (`fermix run` / `mix fermix.dev`) — both enable
-  # the daemon control socket before the tree builds — and never `mix test`,
-  # `fermix setup`, or `fermix memory`. Only this boot takes the home's lock
-  # (`start_holding_home_lock/3`), and only this boot starts the children after
-  # `MainAgent` (`supervision_children/3`).
-  defp daemon_boot? do
-    @compiled_env != :test and
+  @doc """
+  Whether this boot is the home's daemon's: a real in-process daemon run
+  (`fermix run`, the app's engine, `mix fermix.dev`), each of which turns the
+  daemon control socket on before any application starts, and never a test
+  build, `fermix setup`, `fermix memory` or a source run that turns no socket
+  on. Only this boot takes the home's lock (`start_holding_home_lock/3`),
+  starts the children after `MainAgent` and does the work before it that is
+  the engine's own (`supervision_children/3`), and starts the channels
+  application's transports and boot sweeps (`FermixChannels.Application`),
+  which asks this same question. `build` is the build's `Mix.env/0`, this
+  one's unless a test names another.
+  """
+  @spec daemon_boot?(atom()) :: boolean()
+  def daemon_boot?(build \\ @compiled_env) when is_atom(build) do
+    build != :test and
       Application.get_env(:fermix_core, :daemon_socket_enabled, false)
   end
 
@@ -959,12 +1017,13 @@ defmodule FermixCore.Application do
 
   # The phone-call subtree's wiring, decided here once (M94 §04): the
   # per-call worker; what every call's worker is handed beside the Manager's
-  # own args (the transport's wiring, `phone_call_transport_opts/2`, and the
-  # backend a call's turns run on, `config :fermix_core, :phone_calls_delegate`
-  # read through `PhoneCalls.Delegate.configured/0`; with none, `Readiness`
-  # refuses every call); and the Manager's cleanup for a known session no
-  # worker owns, one single-attempt hangup over the same wiring, its key
-  # resolved when it runs.
+  # own args (the transports' wiring, `phone_call_transport_opts/2`, one
+  # keyword each transport takes its own keys from, and the backend a call's
+  # turns run on, `config :fermix_core, :phone_calls_delegate` read through
+  # `PhoneCalls.Delegate.configured/0`; with none, `Readiness` refuses every
+  # call); and the Manager's cleanup for a known session no worker owns, one
+  # single-attempt hangup over the same wiring through the transport the
+  # row's own profile names, its key resolved when it runs.
   #
   # Only the home's daemon starts the subtree (`daemon_children/2`), so its
   # boot reconciliation, retention prune and delivery ticks run in the home's
@@ -987,18 +1046,20 @@ defmodule FermixCore.Application do
     [
       call_module: PhoneCallWorker,
       call_args: %{transport_opts: transport_opts, delegate: delegate},
-      hangup: fn session_id -> PhoneCallTransport.manager_hangup(session_id, transport_opts) end
+      hangup: fn row -> PhoneCallTransport.cleanup_hangup(row, transport_opts) end
     ]
   end
 
   # Where a build's phone calls go, decided here and nowhere else: the
-  # vendor's origins in a release; in a development build, the eval runners'
-  # simulated endpoint when `FERMIX_EVAL_FIXTURE_ORIGIN` is set and honoured
+  # vendors' origins in a release; in a development build, the eval runners'
+  # simulated endpoints when `FERMIX_EVAL_FIXTURE_ORIGIN` is set and honoured
   # (`Tools.WebFetch.EvalFixture.origin/1`, `opts[:home]` the home whose
-  # manifest is read), a refusal of every call when it is set and not
-  # honoured (never the vendor), the vendor's when it is unset; and in a test
-  # build a refusal of every call, so a test that misses a seam cannot reach
-  # the vendor through the tree's transport.
+  # manifest is read): GPT-Live's, and Grok's as `grok_simulator_wiring/2`
+  # wires it; a refusal of every call when it is set and not honoured (never
+  # the vendor), the vendors' when it is unset; and in a test build a refusal
+  # of every call, so a test that misses a seam cannot reach a vendor through
+  # the tree's transport. `opts[:source_checkout]` is the checkout the
+  # simulated phone helper is found in, the engine's own by default.
   @doc false
   @spec phone_call_transport_opts(atom(), keyword()) :: keyword()
   def phone_call_transport_opts(build, opts \\ [])
@@ -1011,7 +1072,10 @@ defmodule FermixCore.Application do
         vendor_phone_origins()
 
       {:ok, "http://" <> authority = origin} ->
-        [base_url: origin, ws_base_url: "ws://" <> authority]
+        checkout = Keyword.get(opts, :source_checkout, @source_checkout)
+
+        [base_url: origin, ws_base_url: "ws://" <> authority] ++
+          grok_simulator_wiring(origin, checkout)
 
       {:error, refusal} ->
         [refused: {:eval_fixture_origin, refusal}]
@@ -1020,10 +1084,46 @@ defmodule FermixCore.Application do
 
   def phone_call_transport_opts(_release, _opts), do: vendor_phone_origins()
 
+  # Grok on the eval fixture: the voice's socket to the fixture's simulated
+  # xAI, the phone helper the simulated one in this checkout (never a path the
+  # environment or a home's file names), the carrier's address the fixture's,
+  # which is the simulated helper's carrier, and no address-discovery server,
+  # so neither real address is named. A checkout without the simulated helper
+  # refuses every Grok call: never the real helper, never the vendor.
+  defp grok_simulator_wiring(origin, checkout) do
+    %URI{host: host, port: port, authority: authority} = URI.parse(origin)
+    helper = Path.join(checkout, @sip_simulator)
+
+    case runnable(helper) do
+      :ok ->
+        [
+          xai_ws_base_url: "ws://" <> authority,
+          sip_helper_path: helper,
+          carrier_address: %{host: host, port: port},
+          stun_address: nil
+        ]
+
+      {:error, reason} ->
+        [grok_refused: {:eval_fixture_origin, {:sip_simulator_unusable, helper, reason}}]
+    end
+  end
+
+  # Whether a file is there that can be run, or why not (`:enoent` when it is
+  # not there at all).
+  defp runnable(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{type: :regular, mode: mode}} when :erlang.band(mode, 0o111) != 0 -> :ok
+      {:ok, %File.Stat{type: :regular}} -> {:error, :not_executable}
+      {:ok, %File.Stat{type: type}} -> {:error, {:not_a_file, type}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp vendor_phone_origins,
     do: [
       base_url: PhoneCallOpenAILive.api_base_url(),
-      ws_base_url: PhoneCallSideband.ws_base_url()
+      ws_base_url: PhoneCallSideband.ws_base_url(),
+      xai_ws_base_url: XAIRealtimeClient.ws_base_url()
     ]
 
   # The temporal scheduler has no operator TOML surface: reminder timing is
@@ -1074,7 +1174,9 @@ defmodule FermixCore.Application do
 
   @doc """
   The directory `FermixCore.Trace` writes its JSONL rows under:
-  `[:fermix_core, :trace] :base_dir`, else the workspace's `traces` directory.
+  `[:fermix_core, :trace] :base_dir`, else the workspace's `traces` directory,
+  as an absolute path (a relative one, or one under `~`, as written in
+  `FERMIX_TRACE_DIR`, is resolved here), which Trace requires.
 
   Public so the Doctor's provider health check
   (`FermixCore.Setup.ProviderHealth`) reads the rows the Trace child writes:
@@ -1085,6 +1187,7 @@ defmodule FermixCore.Application do
     :fermix_core
     |> Application.get_env(:trace, [])
     |> Keyword.get_lazy(:base_dir, &default_trace_dir/0)
+    |> Path.expand()
   end
 
   defp default_trace_dir, do: ConfigStore.workspace_paths().traces

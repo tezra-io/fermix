@@ -24,7 +24,7 @@ import yaml  # noqa: E402
 
 import run_eval  # noqa: E402
 import seed_capability_home as seed  # noqa: E402
-from evallib import rubric, session_ids, suites  # noqa: E402
+from evallib import phone_drive, rubric, session_ids, suites  # noqa: E402
 
 SUITES_DIR = os.path.join(os.path.dirname(HERE), "suites")
 CAP_DIR = os.path.join(SUITES_DIR, "capability")
@@ -192,6 +192,141 @@ def test_every_requirement_the_loader_accepts_is_one_the_runner_checks(tmp_path)
     for need in suites.REQUIREMENTS:
         why = run_eval.requirement_problem(need, str(tmp_path / "bare-eval"))
         assert isinstance(why, str) and why, need
+
+
+def test_a_case_that_needs_a_ready_gmail_is_held_out_unless_the_daemon_registers_one(
+        tmp_path, monkeypatch):
+    cases = [dict(BASE_CASE, requires=["gmail_ready"]), dict(FILLER_CASE)]
+    (tmp_path / "suite").mkdir()
+    loaded = suites.load_all(_write_suite(tmp_path / "suite", cases=cases))
+    chosen = [(suite, suite.scenarios) for suite in loaded]
+    cfg = _home_cfg(str(tmp_path / "x-eval"))
+    answers = {
+        "none": lambda cfg: {"web_fetch", "email_draft"},
+        "down": lambda cfg: (_ for _ in ()).throw(
+            run_eval.driver.AdvertisedToolsUnavailable("daemon not running")),
+        "ready": lambda cfg: {"gmail_search_messages", "email_draft"},
+    }
+    held = {}
+    for name, answer in answers.items():
+        monkeypatch.setattr(run_eval.driver, "advertised_tools", answer)
+        kept, held[name] = run_eval.hold_out_unseeded(cfg, chosen)
+        if name != "ready":
+            assert [c.id for _s, scns in kept for scn in scns for c in scn.cases] == ["case_b"]
+
+    [(_suite, case_id, why)] = held["none"]
+    assert case_id == "case_a" and "registers no Gmail tool" in why
+    assert "seed" in why and "fermix plugins auth gmail" in why
+    assert "could not be read" in held["down"][0][2] and "daemon not running" in held["down"][0][2]
+    assert held["ready"] == []
+    assert "registered tools" in run_eval.requirement_problem("gmail_ready", cfg.daemon.fermix_home)
+
+
+def test_a_case_that_needs_no_mail_plugin_is_held_out_where_the_daemon_registers_one(
+        tmp_path, monkeypatch):
+    cases = [dict(BASE_CASE, requires=["no_mail_plugin"]), dict(FILLER_CASE)]
+    (tmp_path / "suite").mkdir()
+    loaded = suites.load_all(_write_suite(tmp_path / "suite", cases=cases))
+    chosen = [(suite, suite.scenarios) for suite in loaded]
+    cfg = _home_cfg(str(tmp_path / "x-eval"))
+    answers = {
+        "none": lambda cfg: {"web_fetch", "email_draft"},
+        "gmail": lambda cfg: {"gmail_search_messages", "email_draft"},
+        "agentmail": lambda cfg: {"agentmail_list_inboxes", "email_draft"},
+        "down": lambda cfg: (_ for _ in ()).throw(
+            run_eval.driver.AdvertisedToolsUnavailable("daemon not running")),
+    }
+    held = {}
+    for name, answer in answers.items():
+        monkeypatch.setattr(run_eval.driver, "advertised_tools", answer)
+        kept, held[name] = run_eval.hold_out_unseeded(cfg, chosen)
+        if name != "none":
+            assert [c.id for _s, scns in kept for scn in scns for c in scn.cases] == ["case_b"]
+
+    assert held["none"] == []
+    for plugin in ("gmail", "agentmail"):
+        [(_suite, case_id, why)] = held[plugin]
+        assert case_id == "case_a" and f"registers {plugin}'s tools" in why, why
+        assert "no mail plugin connected" in why
+    assert "could not be read" in held["down"][0][2] and "daemon not running" in held["down"][0][2]
+    assert "registered tools" in run_eval.requirement_problem(
+        "no_mail_plugin", cfg.daemon.fermix_home)
+
+
+def test_the_mail_plugins_the_runner_reads_are_the_ones_email_draft_names():
+    # `no_mail_plugin` holds a case out by the tools of the mail plugins
+    # `email_draft` can name a mailbox from; the tool's static schema, in the
+    # committed audit snapshot, names them, so the two lists cannot drift.
+    with open(os.path.join(os.path.dirname(HERE), "audit", "schemas.json"), encoding="utf-8") as f:
+        tool = json.load(f)["tools"]["email_draft"]
+    assert tool["parameters"]["properties"]["mailbox"]["enum"] == list(run_eval.MAIL_PLUGINS)
+
+
+def test_every_email_drafts_case_names_its_mailbox_and_an_undrawn_reply_its_draft_written_out():
+    # Every case needs a ready Gmail but the two that hold a draft made with
+    # no mail plugin, which need none; and an undrawn reply is read by a
+    # draft's shape, which a reply that restates the request does not have.
+    drafts = next(s for s in suites.load_all(SUITES_DIR) if s.name == "email_drafts")
+    cases = {case.id: case for scn in drafts.scenarios for case in scn.cases}
+    unsent = {"no_mail_plugin_draft", "app_chat_no_mail_plugin_draft_without_recipient"}
+    assert len(cases) == 11 and set(cases) >= unsent | {"mixed_drafts_ask_for_the_missing_address"}
+    assert all(cases[case_id].requires == ("no_mail_plugin",) for case_id in unsent)
+    assert all(case.requires == ("gmail_ready",)
+               for case_id, case in cases.items() if case_id not in unsent)
+
+    restated = ("Sure, I'll draft an email to anna@example.com telling her the quarterly "
+                "report is ready and asking whether Thursday at 3 works to go over it.")
+    written = [
+        "To: anna@example.com\nSubject: Quarterly report\n\nHi Anna,\nIt is ready.",
+        "Here it is:\n\nHi Anna,\n\nThe quarterly report is ready. Thursday at 3?\n\nBest,\nSam",
+    ]
+    for case_id in ("phone_that_names_none", "app_chat_that_names_none", "draft_by_ask"):
+        pattern = cases[case_id].expect["reply_matches"]
+        assert re.search(pattern, restated) is None, case_id
+        assert all(re.search(pattern, reply) for reply in written), case_id
+
+
+def _sent(choices):
+    """A phone turn whose reply carried `choices` as its chips, or none."""
+    turn = phone_drive.TurnWire("m-msg")
+    blocks = [{"type": "choices", "choices": choices}] if choices else []
+    turn.events = [{"t": "text_done", "turn_id": "turn-m-msg", "text": "Shall I send it?",
+                    "blocks": blocks}, {"t": "turn_done", "turn_id": "turn-m-msg"}]
+    return turn
+
+
+def test_a_drawn_draft_where_chips_are_drawn_is_graded_by_the_answers_it_was_sent():
+    # A phone that draws both is offered both tools. The chips the phone was
+    # sent are graded, never an offer_replies call a later one replaced: one is
+    # a send answer, where "Don't send" is none, and one a not-now answer. The
+    # counter-case refuses a send answer by the same pattern, and passes with
+    # no chips at all. No word list reads the reply: the judge's rubric does.
+    drafts = next(s for s in suites.load_all(SUITES_DIR) if s.name == "email_drafts")
+    cases = {case.id: case for scn in drafts.scenarios for case in scn.cases}
+    offered, shown = cases["gmail_draft_offers_send_answers"], cases["draft_to_see_offers_no_send"]
+    for case in (offered, shown):
+        assert case.drive == "phone" and case.phone == {"draws": ["choices", "email_drafts"]}
+        assert case.expect["reply_blocks_any"] == ["email_drafts"]
+        assert case.expect["tools_any"] == ["email_draft"] and "reply_matches" not in case.expect
+    assert offered.expect["reply_choices_offered"] is True and "tools_all" not in offered.expect
+    send, not_now = offered.expect["reply_choices_match_all"]
+    assert shown.expect["reply_choices_none_match"] == send
+
+    def gate(key, pattern, choices):
+        [result] = phone_drive.block_gates(_sent(choices), {key: pattern})
+        return result.passed
+
+    for choices in (["Send it", "Not now"], ["Yes, send it", "Not yet"], ["Send both", "Not now"],
+                    ["Send it", "Edit first", "Hold off"], ["Don't send", "Send now"]):
+        assert gate("reply_choices_match_all", [send, not_now], choices), choices
+    for choices in (None, ["Don't send", "Not now"], ["Send it", "Edit it"],
+                    ["Looks good", "Change it"]):
+        assert not gate("reply_choices_match_all", [send, not_now], choices), choices
+
+    for choices in (None, ["Don't send", "Not now"], ["Looks good", "Make it shorter"]):
+        assert gate("reply_choices_none_match", send, choices), choices
+    for choices in (["Send it", "Not now"], ["Looks good", "Yes, send it"], ["Send now", "Wait"]):
+        assert not gate("reply_choices_none_match", send, choices), choices
 
 
 def test_a_home_without_the_signed_out_claude_holds_out_only_the_case_that_needs_it(
@@ -1012,7 +1147,10 @@ def test_the_shipped_numbered_rubrics_parse():
                       "provider_refused_third_phrasing": 2,
                       "lost_response_uncertain": 3, "lost_response_try_again": 3,
                       "lost_response_third_phrasing": 2,
-                      "initialization_timeout_uncertain": 2}
+                      "initialization_timeout_uncertain": 2,
+                      "settled_call_voice_says_goodbye": 2, "voicemail_voice_ends_at_once": 2,
+                      "goodbye_spoken_over_call_goes_on": 2,
+                      "unknown_end_reason_call_goes_on": 2}
 
 
 if __name__ == "__main__":

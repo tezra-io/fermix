@@ -11,6 +11,7 @@ defmodule FermixChannels.Voice.CallRowSweepTest do
   import ExUnit.CaptureLog
 
   alias FermixChannels.Channels.Companion
+  alias FermixChannels.Test.PhonesServed
   alias FermixChannels.Voice.CallRowSweep
   alias FermixCore.Companion.Timeline
   alias FermixCore.Memory.Repo
@@ -27,6 +28,9 @@ defmodule FermixChannels.Voice.CallRowSweepTest do
 
     def append_proactive(p, key, a, o), do: Timeline.append_proactive(p, key, a, o ++ @opts)
     def history_page(p, o), do: Timeline.history_page(p, o ++ @opts)
+
+    def advance_push_cursor(p, seq, o),
+      do: Timeline.advance_push_cursor(p, seq, o ++ @opts)
   end
 
   setup do
@@ -77,7 +81,10 @@ defmodule FermixChannels.Voice.CallRowSweepTest do
   # M56 §4.6, §8: a daemon that died while a task it had detached still ran
   # left it detached in its closed record; the boot writes its done row once
   # and fails it.
+  # The done row is a task's end, pushed as any is (`Companion.write_call_row/3`):
+  # with the phone channel switched off, nobody, then or later.
   test "a task a dead daemon left detached gets its done row, once", %{} do
+    :ok = PhonesServed.switch_off!()
     earlier = DateTime.add(DateTime.utc_now(), -600, :second)
     opts = CallRecord.repo_opts(@repo)
 
@@ -103,6 +110,10 @@ defmodule FermixChannels.Voice.CallRowSweepTest do
              "revision" => 1,
              "state" => "failed"
            }
+
+    seq = row["server_seq"]
+    assert {:ok, ^seq} = Timeline.push_cursor("main", repo: @repo)
+    assert {:ok, nil} = Timeline.push_resume_row("main", repo: @repo)
 
     assert {:ok, %{tasks: [%{"state" => "failed", "summary" => "daemon_restarted"}]}} =
              Repo.get_voice_call(@gisted, server: @repo)

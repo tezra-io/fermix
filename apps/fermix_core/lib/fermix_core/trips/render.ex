@@ -39,7 +39,10 @@ defmodule FermixCore.Trips.Render do
   **The answer** (`answer/2`) is the trip's line, what each place given in the
   call came to (placed, offered by another name with its link, offered with
   no place to search near and what to give, or not placed and why, from
-  `Trips.Lookup`), what each near the call asked was found as, so a misread
+  `Trips.Lookup`; a stop whose place, or the words it waits for, was changed
+  while the call worked is left as changed, whatever the call gave it, a
+  clear included, `Trips.Placing`), what each near the call asked was found
+  as, so a misread
   town shows (M89, `Trips.Towns`), and each fixed stop whose date the call
   moved (C14). A
   provider's words, and the owner's, are JSON-quoted there. When a place given
@@ -80,7 +83,10 @@ defmodule FermixCore.Trips.Render do
   to: placed (the record it keeps), offered by another name, with no place to
   search near or by its name found away from the near (the search's own
   record), or not placed and why; `kept` when an edit's stop kept the place
-  it had because the lookup placed nothing.
+  it had because the lookup placed nothing. `:place_changed` is a stop whose
+  place the call left as it is, a record, a wait or a clear unwritten,
+  because its place or the words it waits for had changed since the call
+  read the trip.
   """
   @type placement :: %{
           required(:row) => map(),
@@ -88,7 +94,7 @@ defmodule FermixCore.Trips.Render do
             {:placed, map()}
             | {:offered, map()}
             | {:offered, map(), Lookup.unanchored()}
-            | {:none, Lookup.why() | :unstorable},
+            | {:none, Lookup.why() | :unstorable | :place_changed},
           required(:kept) => boolean(),
           optional(:ref) => pos_integer()
         }
@@ -525,6 +531,18 @@ defmodule FermixCore.Trips.Render do
 
   defp why_heading(:unstorable),
     do: "Not placed, the search's record of that place is too large to keep"
+
+  # A stop the store left because its place, or the words it waits for, had
+  # changed since the call read the trip (`Trips.Placing.leave_changed/4`):
+  # a place looked up, words to wait or a clear, the same words for each. So
+  # the words claim only what holds in every case: the stop changed, or is one
+  # another writer added under the number the call used, and what the call
+  # gave for its place was not applied. A call that looked nothing up read the
+  # trip too, so it says the call was working, not looking up.
+  defp why_heading(:place_changed) do
+    "Place left as it is, these stops changed or were added while this call was working, so " <>
+      "what the call gave for each one's place was not applied"
+  end
 
   defp why_heading(why), do: Lookup.heading(why)
 

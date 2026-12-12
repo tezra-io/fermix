@@ -70,6 +70,7 @@ defmodule FermixCore.Management.ProtocolContractTest do
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.CuesSql
   alias FermixCore.Memory.Repo.PhoneCallsSql
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Readiness, as: PhoneCallReadiness
   alias FermixCore.Readiness
   alias FermixCore.Setup.ConfigStore
@@ -112,6 +113,14 @@ defmodule FermixCore.Management.ProtocolContractTest do
     {"phone_calls_recovery_get_unconfirmed", :history, "phone_calls.recovery.get", %{}},
     {"phone_calls_recovery_confirm", :lost, "phone_calls.recovery.confirm",
      %{"call_id" => "pc_3d4e5f607182"}}
+  ]
+  # M108 §09: the Grok home's goldens, drawn the same way: ready, needing the
+  # setup only Grok needs, and its calls in their own engine's words.
+  @grok_phone_call_goldens [
+    {"phone_calls_status_grok", {:grok, :empty}, "phone_calls.status", %{}},
+    {"phone_calls_status_grok_needs_setup", :grok_needs_setup, "phone_calls.status", %{}},
+    {"phone_calls_list_grok", {:grok, :history}, "phone_calls.list", %{}},
+    {"phone_calls_recovery_get_grok", {:grok, :history}, "phone_calls.recovery.get", %{}}
   ]
 
   @mcp_router_toml ~S"""
@@ -842,7 +851,7 @@ defmodule FermixCore.Management.ProtocolContractTest do
   # M94 §12: every Phone calls golden is the engine's own answer to its case,
   # value for value, drawn from `PhoneCallGoldens`' invented calls.
   test "the golden phone calls answers are the engine's own" do
-    for {golden, world, method, params} <- @phone_call_goldens do
+    for {golden, world, method, params} <- @phone_call_goldens ++ @grok_phone_call_goldens do
       request = %{request_id: "req-1", protocol_version: 2, method: method, params: params}
 
       assert {:ok, result} =
@@ -853,16 +862,22 @@ defmodule FermixCore.Management.ProtocolContractTest do
     end
   end
 
-  # The section's golden is what its home publishes: phone calls set up and
-  # on, both credentials stored, Talk to Fermix on Grok.
-  test "the golden Phone calls section is the one the daemon publishes" do
-    {:ok, view} =
-      Settings.get("phone_calls",
-        snapshot: PhoneCallGoldens.snapshot(),
-        phone_calls: PhoneCallGoldens.world(:empty)
-      )
+  # The section's goldens are what their homes publish: phone calls set up
+  # and on, both credentials stored, calling with GPT-Live while Talk to
+  # Fermix speaks with Grok, and the other way round.
+  test "the golden Phone calls sections are the ones the daemon publishes" do
+    for {golden, home, world} <- [
+          {"settings_get_phone_calls", :gpt_live, :empty},
+          {"settings_get_phone_calls_grok", :grok, {:grok, :empty}}
+        ] do
+      {:ok, view} =
+        Settings.get("phone_calls",
+          snapshot: PhoneCallGoldens.snapshot(home),
+          phone_calls: PhoneCallGoldens.world(world)
+        )
 
-    assert named_fixture_result("settings_get_phone_calls") == json(view)
+      assert named_fixture_result(golden) == json(view), golden
+    end
   end
 
   test "the golden phone calls refusals are the engine's own" do
@@ -899,6 +914,16 @@ defmodule FermixCore.Management.ProtocolContractTest do
          %{"call_id" => PhoneCallGoldens.ids().in_progress},
          in_progress
        )},
+      # The lost dispatch's answer never came: a minute after its claim it
+      # could still be placed, so the owner's word is not taken yet.
+      {"unavailable_phone_calls_confirm_not_yet",
+       phone_route(
+         "phone_calls.recovery.confirm",
+         %{"call_id" => PhoneCallGoldens.ids().lost},
+         :lost
+         |> PhoneCallGoldens.world()
+         |> Keyword.put(:now, DateTime.add(PhoneCallGoldens.now(), -60, :second))
+       )},
       {"invalid_params_phone_calls_call_id", stop.("pc_9f8e7d6c5b4a", history)},
       {"invalid_params_phone_calls_caller_number",
        Router.route(%{
@@ -927,10 +952,25 @@ defmodule FermixCore.Management.ProtocolContractTest do
     assert defs["phoneCallsSummary"]["properties"]["state"]["enum"] ==
              ManagementPhoneCalls.summary_states()
 
-    requirement = defs["phoneCallsReadiness"]["properties"]["missing"]["items"]["properties"]
+    missing = defs["phoneCallsReadiness"]["properties"]["missing"]
+    requirement = missing["items"]["properties"]
 
     assert requirement["requirement"]["enum"] ==
              Enum.map(PhoneCallReadiness.reasons(), &Atom.to_string/1)
+
+    assert missing["maxItems"] == length(PhoneCallReadiness.reasons())
+
+    # The engines a status and a call name are the certified profiles'. A
+    # call's is optional: it came after the method, and a client that finds
+    # none names no engine for the call.
+    engines = Enum.map(CarrierProfile.all(), & &1.engine_name)
+    status = defs["phone_calls_status_result"]["properties"]["engine"]["properties"]
+    assert status["name"]["enum"] == engines
+
+    for view <- ~w(phoneCall phoneCallRecovery) do
+      assert defs[view]["properties"]["engine_name"]["enum"] == engines, view
+      refute "engine_name" in defs[view]["required"], view
+    end
 
     call = defs["phoneCall"]["properties"]
 
@@ -955,6 +995,57 @@ defmodule FermixCore.Management.ProtocolContractTest do
              PhoneCallsSql.uncertain_statuses()
   end
 
+  # Every phone call golden, the Grok home's among them, holds the shape the
+  # schema declares: each view carries every field its definition requires
+  # and none it does not declare, each closed word is among its words, and
+  # the status's engine and readiness are inside theirs.
+  test "every phone call golden carries the shape the schema declares", %{schema: schema} do
+    defs = schema["$defs"]
+
+    goldens =
+      Enum.filter(fixtures(@successes), &String.starts_with?(&1["method"], "phone_calls."))
+
+    assert length(goldens) == length(@phone_call_goldens ++ @grok_phone_call_goldens)
+
+    for record <- goldens, {view, name} <- phone_views(record) do
+      assert_declared(view, defs[name], "#{record["name"]} #{name}")
+    end
+
+    for %{"method" => "phone_calls.status"} = record <- goldens do
+      result = record["response"]["result"]
+      status = defs["phone_calls_status_result"]["properties"]
+      missing = defs["phoneCallsReadiness"]["properties"]["missing"]
+
+      assert_declared(result["engine"], status["engine"], "#{record["name"]} engine")
+      assert length(result["readiness"]["missing"]) <= missing["maxItems"]
+
+      for item <- result["readiness"]["missing"],
+          do: assert_declared(item, missing["items"], "#{record["name"]} readiness")
+    end
+  end
+
+  defp phone_views(%{
+         "method" => "phone_calls.recovery.get",
+         "response" => %{"result" => result}
+       }),
+       do: Enum.map(result["calls"], &{&1, "phoneCallRecovery"})
+
+  defp phone_views(%{"response" => %{"result" => result}}) do
+    calls = Map.get(result, "calls", []) ++ List.wrap(result["call"])
+    Enum.map(calls, &{&1, "phoneCall"})
+  end
+
+  defp assert_declared(view, definition, where) do
+    properties = definition["properties"]
+
+    assert definition["required"] -- Map.keys(view) == [], "#{where} lacks a required field"
+    assert Map.keys(view) -- Map.keys(properties) == [], "#{where} has a field not declared"
+
+    for {key, value} <- view, is_list(properties[key]["enum"]) do
+      assert value in properties[key]["enum"], "#{where}: #{key} #{inspect(value)} is not a word"
+    end
+  end
+
   defp phone_route(method, params, opts) do
     request = %{request_id: "req-1", protocol_version: 2, method: method, params: params}
     Router.route(request, operation_opts: [phone_calls: opts])
@@ -964,6 +1055,16 @@ defmodule FermixCore.Management.ProtocolContractTest do
   # dispatch with phone calls turned off.
   defp phone_world(:lost_off),
     do: :lost |> PhoneCallGoldens.world() |> Keyword.update!(:config, &%{&1 | enabled: false})
+
+  # The Grok home with the setup only Grok needs missing: its key, a route
+  # around the network proxy and the phone helper.
+  defp phone_world(:grok_needs_setup) do
+    missing = [api_key?: false, sip_password?: true, route?: false, phone_helper?: false]
+
+    {:grok, :empty}
+    |> PhoneCallGoldens.world()
+    |> Keyword.put(:readiness, PhoneCallGoldens.host() ++ missing)
+  end
 
   defp phone_world(world), do: PhoneCallGoldens.world(world)
 

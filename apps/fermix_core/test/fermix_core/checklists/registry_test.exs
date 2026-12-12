@@ -10,6 +10,19 @@ defmodule FermixCore.Checklists.RegistryTest do
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.TelemetryCapture
 
+  # A scheduled run's job row, read through the context's `:jobs_registry`
+  # (`Harness.Authorization.authorize_scheduled/2`): one naming both list
+  # tools, and one naming none, as a job with no list bound to a skill.
+  defmodule NamingRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["checklist_read", "checklist_edit"]}}
+  end
+
+  defmodule ListlessRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: []}}
+  end
+
   # Every item and title here is invented.
   @now ~U[2031-06-02 14:00:00Z]
   @owner %{
@@ -641,6 +654,8 @@ defmodule FermixCore.Checklists.RegistryTest do
       job = %{
         agent_name: "scheduled:job_1",
         conversation_key: {:scheduled_job, "job_1", "run_1"},
+        job_id: "job_1",
+        jobs_registry: NamingRow,
         source_trust: :operator,
         effective_trust: :operator,
         effective_allowed_tools: ["checklist_read"],
@@ -648,6 +663,10 @@ defmodule FermixCore.Checklists.RegistryTest do
       }
 
       assert read!(repo, %{"folder" => "Projects"}, job) =~ ~s(# List "Fermix")
+
+      # On the run's surface only through a skill: the row names nothing.
+      assert refusal(Registry.read(%{}, %{job | jobs_registry: ListlessRow}, repo: repo)) =~
+               "checklist_read is available only"
 
       assert refusal(
                edit(repo, [%{"list" => "Fermix", "ops" => [%{"op" => "check", "n" => 2}]}], job)

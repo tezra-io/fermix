@@ -587,6 +587,24 @@ defmodule FermixCore.Companion.ProtocolTest do
     end
   end
 
+  # A Fermix app names the block types it draws that are sent by name
+  # (`client_hello.draws`), read by the phone's rule: the hello is refused
+  # only for a `draws` that is not a list, and what the engine reads of one is
+  # `ReplyBlocks.hello_draws/1`, so a later app that names more keeps its chat.
+  test "client_hello takes an optional list of the block types it draws" do
+    for draws <- [[], ["choices", "email_drafts"], ["Choices", 7, nil, "maps"]] do
+      assert {:ok, %{payload: %{"draws" => ^draws}}} =
+               decode(%{"type" => "client_hello", "protocol_version" => 8, "draws" => draws}),
+             inspect(draws)
+    end
+
+    for bad <- ["choices", %{"choices" => true}, 7, nil] do
+      assert {:error, {:invalid_field, "draws"}} =
+               decode(%{"type" => "client_hello", "protocol_version" => 8, "draws" => bad}),
+             inspect(bad)
+    end
+  end
+
   # Version 7: a message may name files. The codec decodes it on every
   # version; the connection judges whether this connection may send one.
   test "a message keeps the mobile shape, and one naming files decodes for the connection" do
@@ -830,6 +848,42 @@ defmodule FermixCore.Companion.ProtocolTest do
 
     assert {:error, {:invalid_field, "metadata"}} =
              Protocol.encode_server_event("row", %{row | "metadata" => "call"})
+  end
+
+  # A reply that only repeats how an approval card ended names that card, on
+  # its row and on its text_done; a client may hide it where it shows the card.
+  test "a row and a text_done may name the approval card they only echo" do
+    row = %{
+      "profile_id" => "main",
+      "server_seq" => 30,
+      "role" => "assistant",
+      "text" => "Denied.",
+      "ts" => "2026-12-05T10:00:00Z",
+      "media_refs" => []
+    }
+
+    done = %{"turn_id" => "turn-phone-9", "server_seq" => 30, "text" => "Denied."}
+    approval_id = "sandbox-xHy6A_WbNEWYP5UKOiIcpqbO_pF53WF6iO29_F_UJAQ"
+
+    for {type, payload} <- [{"row", row}, {"text_done", done}] do
+      assert {:ok, _line} = Protocol.encode_server_event(type, payload)
+
+      assert {:ok, _line} =
+               Protocol.encode_server_event(
+                 type,
+                 Map.put(payload, "echoes_approval", approval_id)
+               )
+
+      for bad <- ["", 7] do
+        assert {:error, {:invalid_field, "echoes_approval"}} =
+                 Protocol.encode_server_event(type, Map.put(payload, "echoes_approval", bad)),
+               "#{type} accepted echoes_approval #{inspect(bad)}"
+      end
+
+      # Absent is absent: the encoder refuses a null before any field's check.
+      assert {:error, {:null_field, "echoes_approval"}} =
+               Protocol.encode_server_event(type, Map.put(payload, "echoes_approval", nil))
+    end
   end
 
   # M66: a row carries the history message's media refs, always, and its link

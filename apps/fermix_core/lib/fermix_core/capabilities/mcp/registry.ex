@@ -22,6 +22,11 @@ defmodule FermixCore.Capabilities.MCP.Registry do
   a clean error instead of crashing. The backing ETS table is derived from the
   registered GenServer name so multiple registries (e.g. one per test) don't
   collide on a shared table.
+
+  The registry also keeps what its tree's start said of servers (`:serve?`,
+  `serves?/1`): `MCP.Supervisor` holds no state of its own, and asks the
+  registry it started. A registry started without `:serve?`, as a test starts
+  one on its own, belongs to no tree that serves.
   """
 
   use GenServer
@@ -33,6 +38,15 @@ defmodule FermixCore.Capabilities.MCP.Registry do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
     GenServer.start_link(__MODULE__, Keyword.put(opts, :name, name), name: name)
   end
+
+  @doc """
+  Whether the MCP tree this registry belongs to runs servers, as
+  `MCP.Supervisor`'s start said (`:serve?`): only the home's daemon's does.
+  A tree that runs none publishes nothing here, so every lookup answers
+  `{:error, :not_found}`.
+  """
+  @spec serves?(GenServer.server()) :: boolean()
+  def serves?(server \\ __MODULE__), do: GenServer.call(server, :serves?)
 
   @doc "Publish a public (stdio) client for a source-qualified identity."
   @spec register(GenServer.server(), source_id(), pid()) :: :ok
@@ -99,12 +113,14 @@ defmodule FermixCore.Capabilities.MCP.Registry do
   @impl true
   def init(opts) do
     name = Keyword.fetch!(opts, :name)
+    serve? = Keyword.get(opts, :serve?, false)
+    true = is_boolean(serve?)
     table_name = table_name(name)
 
     table =
       :ets.new(table_name, [:named_table, :protected, :set, read_concurrency: true])
 
-    {:ok, %{table: table, name: name, monitors: %{}}}
+    {:ok, %{table: table, name: name, monitors: %{}, serve?: serve?}}
   end
 
   @impl true
@@ -122,6 +138,8 @@ defmodule FermixCore.Capabilities.MCP.Registry do
   end
 
   def handle_call(:table_name, _from, state), do: {:reply, state.table, state}
+
+  def handle_call(:serves?, _from, state), do: {:reply, state.serve?, state}
 
   @impl true
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do

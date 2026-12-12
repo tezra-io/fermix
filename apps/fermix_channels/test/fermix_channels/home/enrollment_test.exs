@@ -237,12 +237,14 @@ defmodule FermixChannels.Home.EnrollmentTest do
     enrollment =
       start_supervised!(
         {Enrollment,
-         name: :"enrollment_waking_#{suffix}",
-         home: ctx.primary.root,
-         helper: rail,
-         device_store: ctx.primary.store,
-         host_name: fn -> {:ok, "studio-mac"} end,
-         status_changed: fn -> :ok end}
+         [
+           name: :"enrollment_waking_#{suffix}",
+           home: ctx.primary.root,
+           helper: rail,
+           device_store: ctx.primary.store,
+           host_name: fn -> {:ok, "studio-mac"} end,
+           status_changed: fn -> :ok end
+         ] ++ HomeMove.served()}
       )
 
     opening = Task.async(fn -> Enrollment.open(enrollment) end)
@@ -260,7 +262,9 @@ defmodule FermixChannels.Home.EnrollmentTest do
 
     enrollment =
       start_supervised!(
-        {Enrollment, name: :"enrollment_slow_#{suffix}", helper: rail, rail_wait_ms: 100}
+        {Enrollment,
+         [name: :"enrollment_slow_#{suffix}", home: home!(), helper: rail, rail_wait_ms: 100] ++
+           HomeMove.served()}
       )
 
     assert {:error, {:unavailable, sentence}} = Enrollment.open(enrollment)
@@ -273,17 +277,126 @@ defmodule FermixChannels.Home.EnrollmentTest do
     assert Enrollment.status(enrollment) == nil
   end
 
-  test "no code is opened while the rail is not ready" do
+  # The window has the transport aligned to it before it asks for the rail,
+  # so one still off then could not start, whatever the phone's switches say:
+  # the refusal names no setting of a phone's.
+  test "no code is opened while the rail is not running" do
     rail = start_supervised!({HomeMove.RailStatus, %{state: :off}})
     suffix = System.unique_integer([:positive])
 
     enrollment =
-      start_supervised!({Enrollment, name: :"enrollment_off_#{suffix}", helper: rail})
+      start_supervised!(
+        {Enrollment,
+         [name: :"enrollment_off_#{suffix}", home: home!(), helper: rail] ++ HomeMove.served()}
+      )
 
-    assert {:error, {:unavailable, "Remote reach is off." <> _rest}} =
-             Enrollment.open(enrollment)
-
+    assert {:error, {:unavailable, sentence}} = Enrollment.open(enrollment)
+    assert sentence == "Remote reach is not running, so Fermix opened no code; Doctor says why."
+    assert Copy.summary_violations(sentence) == []
     assert Enrollment.status(enrollment) == nil
+  end
+
+  # A computer reaches the primary only by the rail, so the window is among
+  # what the device transport serves (`Mobile.Served`), with the phone channel
+  # on or off. It says whether it admits, and has the transport aligned.
+  describe "the window and the device transport" do
+    test "opening a code says it admits and waits for the transport before the rail" do
+      test = self()
+      # A home that never opened a code: nothing says it admits yet.
+      fresh = HomeMove.primary!()
+      home = fresh.root
+      rail = start_supervised!({HomeMove.WakingRail, self()})
+      suffix = System.unique_integer([:positive])
+
+      enrollment =
+        start_supervised!(
+          {Enrollment,
+           name: :"enrollment_served_#{suffix}",
+           home: home,
+           helper: rail,
+           device_store: fresh.store,
+           host_name: fn -> {:ok, "studio-mac"} end,
+           status_changed: fn -> :ok end,
+           serve: fn ->
+             send(test, {:serve, Enrollment.admitting?(home)})
+             {:ok, %{transport: true, rail: true}}
+           end,
+           served_changed: fn ->
+             send(test, {:served_changed, Enrollment.admitting?(home)}) && :ok
+           end}
+        )
+
+      # Its start said the home admits nobody.
+      assert_receive {:served_changed, false}
+      refute Enrollment.admitting?(home)
+
+      opening = Task.async(fn -> Enrollment.open(enrollment) end)
+
+      # The transport is asked first, already told the window admits: its
+      # starts read that, and the rail is only then waited for.
+      assert_receive {:serve, true}
+      assert_receive {:awaited, ^rail}, 10_000
+      HomeMove.WakingRail.wake(rail, %{state: :ready, endpoint_id: fresh.node_id})
+
+      assert {:ok, %{code: _code}} = Task.await(opening, 15_000)
+      assert Enrollment.admitting?(home)
+      assert_receive {:served_changed, true}
+    end
+
+    test "a window that ends admits no more, and the transport is aligned to that" do
+      test = self()
+
+      primary =
+        HomeMove.primary!(
+          served_changed: fn -> send(test, :served_changed) && :ok end,
+          schedule: fn message, _ms -> send(test, {:scheduled, message}) end
+        )
+
+      # A home that never opened a code admits nobody.
+      refute Enrollment.admitting?(primary.root)
+
+      {:ok, %{code: _code}} = Enrollment.open(primary.enrollment)
+      assert Enrollment.admitting?(primary.root)
+      assert_receive :served_changed
+
+      :ok = Enrollment.withdraw(primary.enrollment)
+      refute Enrollment.admitting?(primary.root)
+      assert_receive :served_changed
+
+      # One that runs out ends the same way.
+      {:ok, %{expires_at: expires_at}} = Enrollment.open(primary.enrollment)
+      assert Enrollment.admitting?(primary.root)
+      Agent.update(primary.clock, fn _now -> expires_at end)
+      send(Process.whereis(primary.enrollment), {:expire, expires_at})
+      assert Enrollment.status(primary.enrollment).state == :expired
+      refute Enrollment.admitting?(primary.root)
+    end
+
+    test "a code that could not be made leaves the window as it stood" do
+      test = self()
+      home = home!()
+      rail = start_supervised!({HomeMove.RailStatus, %{state: :failed, failure: "no relay"}})
+      suffix = System.unique_integer([:positive])
+
+      enrollment =
+        start_supervised!(
+          {Enrollment,
+           name: :"enrollment_unserved_#{suffix}",
+           home: home,
+           helper: rail,
+           serve: fn -> {:error, :not_ready} end,
+           served_changed: fn ->
+             send(test, {:served_changed, Enrollment.admitting?(home)}) && :ok
+           end}
+        )
+
+      # Its start said it admits nobody.
+      assert_receive {:served_changed, false}
+
+      assert {:error, {:unavailable, _sentence}} = Enrollment.open(enrollment)
+      assert_receive {:served_changed, false}
+      refute Enrollment.admitting?(home)
+    end
   end
 
   # The refusal is a sentence an owner reads, in Always On too (a create
@@ -295,12 +408,23 @@ defmodule FermixChannels.Home.EnrollmentTest do
     suffix = System.unique_integer([:positive])
 
     enrollment =
-      start_supervised!({Enrollment, name: :"enrollment_failed_#{suffix}", helper: rail})
+      start_supervised!(
+        {Enrollment,
+         [name: :"enrollment_failed_#{suffix}", home: home!(), helper: rail] ++
+           HomeMove.served()}
+      )
 
     assert {:error, {:unavailable, sentence}} = Enrollment.open(enrollment)
     refute sentence =~ failure
     assert Copy.violations(sentence, :prose) == []
     assert Copy.summary_violations(sentence) == []
+  end
+
+  # A home of a test's own, for a window that reads no primary's.
+  defp home! do
+    home = FermixTestSupport.SafeRm.make_tmp_dir!("enrollment-window")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)
+    home
   end
 
   defp open_enrollment(primary, code, home \\ nil) do

@@ -22,11 +22,22 @@ defmodule FermixCore.PhoneCalls.Call.EndingTest do
     {{:finish, :voicemail}, :voicemail, nil},
     {:core_turn_limit, :deadline, "core_turn_limit_reached"},
     {:call_failed, :failed, "call_failed"},
+    {{:call_failed, "carrier_unanswered"}, :connection_lost, "carrier_unanswered"},
+    {{:call_failed, "carrier_connection_lost"}, :connection_lost, "carrier_connection_lost"},
+    {{:call_failed, "encryption_not_agreed"}, :failed, "encryption_not_agreed"},
+    {{:call_failed, "audio_not_agreed"}, :failed, "audio_not_agreed"},
+    {{:call_failed, "a_new_reason"}, :failed, "call_failed"},
     {{:remote_closed, "remote_hangup"}, :hangup, nil},
     {{:remote_closed, "close_requested"}, :hangup, nil},
     {{:remote_closed, "expired"}, :deadline, "provider_session_expired"},
     {{:remote_closed, "connection_lost"}, :connection_lost, "provider_connection_lost"},
     {{:remote_closed, "content"}, :failed, "provider_closed_for_content"},
+    {{:remote_closed, "voice_lost"}, :connection_lost, "voice_connection_lost"},
+    {{:remote_closed, "no_media"}, :connection_lost, "no_call_audio"},
+    {{:remote_closed, "voice_overrun"}, :failed, "voice_overrun"},
+    {{:remote_closed, "call_failed"}, :failed, "call_failed"},
+    {{:remote_closed, "busy"}, :no_answer, "line_busy"},
+    {{:remote_closed, "declined"}, :no_answer, "call_declined"},
     {{:remote_closed, "a_new_reason"}, :failed, "provider_closed"},
     {{:remote_closed, nil}, :failed, "provider_closed"},
     {:sideband_lost, :connection_lost, "sideband_lost"},
@@ -41,6 +52,20 @@ defmodule FermixCore.PhoneCalls.Call.EndingTest do
       assert Ending.end_reason(ending) == end_reason, inspect(cause)
       assert Ending.failure_reason(ending, @confirmed) == word, inspect(cause)
     end
+  end
+
+  # The seam's `call_failed` names a failure the transport found itself
+  # (`CallTransport`); one that names none is the provider's own, as every
+  # GPT-Live failure is.
+  test "a call_failed event gives the failure it names, or the provider's own" do
+    assert Ending.failed_cause(%{reason: "audio_not_agreed", code: nil, message: nil}) ==
+             {:call_failed, "audio_not_agreed"}
+
+    assert Ending.failed_cause(%{code: "sip_trunk_error", message: "OpenAI's words"}) ==
+             :call_failed
+
+    assert Ending.failed_causes() ==
+             ~w(carrier_unanswered carrier_connection_lost encryption_not_agreed audio_not_agreed)
   end
 
   test "a cause outside the vocabulary is refused at once" do
@@ -89,6 +114,20 @@ defmodule FermixCore.PhoneCalls.Call.EndingTest do
       |> Enum.count()
 
     assert windows == Limits.max_speech_checks() - 1
+  end
+
+  # The voice's own finish (the transport's `finish` event) comes only once
+  # what it said last has been played: nothing is left to wait for.
+  test "an end whose speech the transport says was played waits for none" do
+    played = Ending.new({:finish, :done}, speech_played?: true)
+
+    refute Ending.waits_for_speech?(played, false)
+    assert :done = Ending.speech_checked(played, true, false)
+    assert Ending.end_reason(played) == :hangup
+    assert Ending.failure_reason(played, @confirmed) == nil
+
+    refute Ending.new({:finish, :done}).speech_played?
+    assert_raise FunctionClauseError, fn -> Ending.new({:finish, :done}, speech_played?: :yes) end
   end
 
   test "stages move only through the named ones" do

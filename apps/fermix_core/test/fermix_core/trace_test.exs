@@ -31,6 +31,16 @@ defmodule FermixCore.TraceTest do
     |> Enum.map(&Jason.decode!/1)
   end
 
+  test "a relative trace folder is refused when Trace starts" do
+    name = :"trace_relative_#{System.unique_integer([:positive])}"
+    opts = [base_dir: "traces/relative", name: name, today: fn -> @today end]
+
+    assert {:error, {{%ArgumentError{message: message}, _stack}, _child}} =
+             start_supervised({Trace, opts}, id: name)
+
+    assert message =~ "must be absolute"
+  end
+
   test "writes JSONL entry to date-partitioned file", %{dir: dir, server: server} do
     Trace.record(:llm_call, "main", %{provider: "openai"}, server: server)
     sync(server)

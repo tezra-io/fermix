@@ -15,6 +15,7 @@ defmodule FermixCore.PhoneCalls.OpenAILiveTest do
 
   alias FermixCore.Net.Egress
   alias FermixCore.PhoneCalls.OpenAILive
+  alias FermixCore.PhoneCalls.SecretScrub
 
   @fixture Path.expand("../../fixtures/phone_calls/gpt_live_wire.json", __DIR__)
   @external_resource @fixture
@@ -459,112 +460,22 @@ defmodule FermixCore.PhoneCalls.OpenAILiveTest do
     end
   end
 
-  # The one scrub the sideband passes every message through (`scrubber/1`).
+  # The one scrub the sideband passes every message through (`scrubber/1`):
+  # the shared scrub (`PhoneCalls.SecretScrubTest` holds its forms and its
+  # walk), with OpenAI's own rule for a key it quotes back masked.
   describe "scrubber/1" do
-    # A password with characters `inspect/1` and JSON write escaped.
-    @odd_password ~s(pw"In\\vent/é-7731)
+    test "is the shared scrub of the call's secrets, wherever no masked key appears" do
+      scrub = OpenAILive.scrubber([@api_key, @password])
+      shared = SecretScrub.scrubber([@api_key, @password])
 
-    test "every form a message can carry a secret in is scrubbed" do
-      scrub = OpenAILive.scrubber([@api_key <> "\n", @odd_password])
-
-      for carried <- [
-            @api_key,
+      for term <- [
             "Bearer " <> @api_key,
-            @odd_password,
-            inspect(@odd_password),
-            Jason.encode!(%{"password" => @odd_password}),
-            Jason.encode!(%{"password" => @odd_password}, escape: :unicode_safe),
-            Jason.encode!(%{"password" => @odd_password}, escape: :html_safe),
-            Jason.encode!(%{"auth" => "Bearer " <> @api_key})
+            Base.encode64("u:" <> @password),
+            {:unknown, "vendor.#{@api_key}", %{@password => [~c"refused " ++ ~c"x"]}},
+            {:closed, :local_close, 1000, self()}
           ] do
-        scrubbed = scrub.("vendor said: " <> carried)
-        assert scrubbed =~ "[REDACTED]", carried
-        refute scrubbed =~ @api_key, carried
-        refute scrubbed =~ "In", carried
+        assert scrub.(term) == shared.(term)
       end
-    end
-
-    test "every string of a term is scrubbed, its keys too, and its shape kept" do
-      scrub = OpenAILive.scrubber([@api_key, @password])
-
-      event =
-        {:unknown, "vendor.#{@api_key}",
-         %{
-           "detail" => ["ok", %{@password => {:nested, "Bearer #{@api_key}"}}],
-           "count" => 3
-         }}
-
-      assert scrub.(event) ==
-               {:unknown, "vendor.[REDACTED]",
-                %{
-                  "detail" => ["ok", %{"[REDACTED]" => {:nested, "Bearer [REDACTED]"}}],
-                  "count" => 3
-                }}
-
-      error = %RuntimeError{message: "refused #{@password}"}
-
-      assert scrub.({:transport, error}) ==
-               {:transport, %RuntimeError{message: "refused [REDACTED]"}}
-
-      assert scrub.({:closed, :local_close, 1000, self()}) ==
-               {:closed, :local_close, 1000, self()}
-    end
-
-    test "a part nested past the bound is replaced whole, never passed on unread" do
-      scrub = OpenAILive.scrubber([@api_key])
-      deep = Enum.reduce(1..40, @api_key, fn _level, inner -> [inner] end)
-
-      refute inspect(scrub.(deep), limit: :infinity) =~ @api_key
-      assert inspect(scrub.(deep), limit: :infinity) =~ "[REDACTED]"
-    end
-
-    test "the function prints none of the secrets it scrubs" do
-      scrub = OpenAILive.scrubber([@api_key, @password])
-      printed = inspect(scrub, limit: :infinity, printable_limit: :infinity)
-
-      refute printed =~ @api_key
-      refute printed =~ @password
-    end
-
-    test "the encodings a credential travels in are scrubbed too" do
-      scrub = OpenAILive.scrubber([@api_key, @odd_password])
-      percent = URI.encode(@odd_password, &URI.char_unreserved?/1)
-
-      for carried <- [
-            URI.encode_www_form(@odd_password),
-            percent,
-            String.replace(percent, ~r/%[0-9A-F]{2}/, &String.downcase/1),
-            Base.encode64(@api_key),
-            Base.url_encode64(@api_key, padding: false),
-            # Basic auth: the password at any offset inside a longer encoding.
-            Base.encode64("fermixtrunk01:" <> @odd_password),
-            Base.encode64("u:" <> @odd_password),
-            Base.encode64("ab:" <> @odd_password <> "!")
-          ] do
-        scrubbed = scrub.("auth=" <> carried <> "; next")
-        assert scrubbed =~ "[REDACTED]", carried
-        refute scrubbed =~ carried, carried
-      end
-    end
-
-    test "a charlist, the shape of Erlang's transport reasons, is scrubbed and kept a charlist" do
-      scrub = OpenAILive.scrubber([@api_key])
-
-      reason =
-        {:tls_alert, {:handshake_failure, ~c"refused Bearer " ++ String.to_charlist(@api_key)}}
-
-      assert scrub.(reason) == {:tls_alert, {:handshake_failure, ~c"refused Bearer [REDACTED]"}}
-    end
-
-    test "any term is answered, an improper list and a bitstring included, and nothing raises" do
-      scrub = OpenAILive.scrubber([@api_key])
-
-      assert scrub.([@api_key | "Bearer " <> @api_key]) == ["[REDACTED]" | "Bearer [REDACTED]"]
-      assert scrub.([1, 2 | :tail]) == [1, 2 | :tail]
-      assert scrub.(<<1::3>>) == <<1::3>>
-      assert scrub.(<<255, 0>> <> @api_key) == <<255, 0>> <> "[REDACTED]"
-      assert scrub.(%{{@api_key, 1} => [@api_key]}) == %{{"[REDACTED]", 1} => ["[REDACTED]"]}
-      assert is_function(scrub.(&String.upcase/1), 1)
     end
 
     test "a key OpenAI quotes back masked is scrubbed whole" do
@@ -572,6 +483,10 @@ defmodule FermixCore.PhoneCalls.OpenAILiveTest do
       masked = "Incorrect API key provided: sk-inve************0001. See the dashboard."
 
       assert scrub.(masked) == "Incorrect API key provided: [REDACTED]. See the dashboard."
+
+      assert scrub.({:error, %{"message" => masked}}) ==
+               {:error,
+                %{"message" => "Incorrect API key provided: [REDACTED]. See the dashboard."}}
     end
   end
 

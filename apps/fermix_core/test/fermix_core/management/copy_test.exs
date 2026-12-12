@@ -295,6 +295,40 @@ defmodule FermixCore.Management.CopyTest do
       end
     end
 
+    # A Grok phone-call section publishes Grok's voices and the SpaceXAI key
+    # row in place of OpenAI's (M108 §09), so it is walked from a Grok
+    # snapshot too.
+    test "every row only a Grok phone-call section publishes obeys the rules" do
+      phone_calls = [engine: "xai_realtime"]
+
+      snapshot =
+        Map.update(
+          ConfigStore.current_snapshot(),
+          :fermix_core,
+          [phone_calls: phone_calls],
+          fn core ->
+            Keyword.put(core, :phone_calls, phone_calls)
+          end
+        )
+
+      {:ok, view} = Settings.get("phone_calls", snapshot: snapshot)
+      keys = Enum.map(view["rows"], & &1["key"])
+
+      assert "xai_api_key" in keys
+      refute "openai_api_key" in keys
+
+      for row <- view["rows"] do
+        where = "phone_calls.#{row["key"]}"
+
+        assert_clean(row["label"], :prose, [], "row label #{where}")
+        assert_clean(row["footer"], :prose, [], "row footer #{where}")
+
+        for option <- row["options"] do
+          assert_clean(option["label"], :name, [], "option label #{where}")
+        end
+      end
+    end
+
     test "every remediation title and body obeys the rules" do
       for key <- Remediation.keys() do
         [id, status] = String.split(key, ".")

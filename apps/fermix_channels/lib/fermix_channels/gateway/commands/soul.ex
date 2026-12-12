@@ -13,6 +13,7 @@ defmodule FermixChannels.Gateway.Commands.Soul do
 
   require Logger
 
+  alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Commands.Authorization
   alias FermixChannels.Gateway.Commands.Soul.Confirmations
   alias FermixCore.Agents.MainAgent
@@ -238,8 +239,11 @@ defmodule FermixChannels.Gateway.Commands.Soul do
 
   defp apply_token(token, message, reply_fn, context) do
     case take_pending(token, message) do
+      # An apply's reply names the revision it made, more than the card's
+      # end, so whether the apps were told that end changes nothing here; a
+      # failure to tell them is logged (`notify_approval/4`).
       {:ok, record} ->
-        :ok = notify_approval(context, :soul, token, :approved)
+        _told = notify_approval(context, :soul, token, :approved)
         run_pending(record, reply_fn, context)
 
       {:error, reason} ->
@@ -249,9 +253,15 @@ defmodule FermixChannels.Gateway.Commands.Soul do
 
   defp deny_token(token, message, reply_fn, context) do
     case take_pending(token, message) do
+      # The reply only repeats how the card ended, so it names the card, by
+      # the id its card and its `approval_resolved` carry
+      # (`FermixCore.Reply.approval_echo/0`), once the apps were told that end;
+      # every other reply says more.
       {:ok, _record} ->
-        :ok = notify_approval(context, :soul, token, :denied)
-        reply(reply_fn, "SOUL.md change denied — the pending edit was discarded.")
+        told = notify_approval(context, :soul, token, :denied)
+        text = "SOUL.md change denied — the pending edit was discarded."
+        reply_fn.(denied_reply(told, token, text))
+        :ok
 
       {:error, reason} ->
         reply(reply_fn, "Denial failed: #{format_error(reason)}")
@@ -297,6 +307,10 @@ defmodule FermixChannels.Gateway.Commands.Soul do
     end
   end
 
+  # The apps are told the card's end (`Companion.Requests`' resolution, which
+  # announces `approval_resolved` before it returns): `:ok` once they were, or
+  # when no app is behind this chat; `:untold` when the telling failed, which
+  # is logged.
   defp notify_approval(context, kind, token, outcome) do
     case Map.get(context, :approval_resolution_fn) do
       nil ->
@@ -325,8 +339,16 @@ defmodule FermixChannels.Gateway.Commands.Soul do
       "#{kind} approval resolution callback failed after #{outcome}: #{inspect(error)}"
     )
 
-    :ok
+    :untold
   end
+
+  # A deny's line names its card only after the apps were told the card's
+  # end, so none of them is sent the line first; when the telling failed or
+  # timed out (the end reaches them late or never), the line is text.
+  defp denied_reply(:ok, token, text),
+    do: {:approval_echo, Output.approval_id(:soul, token), text}
+
+  defp denied_reply(:untold, _token, text), do: {:text, text}
 
   defp overview_text(context) do
     case SoulCuration.revisions(agent_id(context), soul_opts(context)) do

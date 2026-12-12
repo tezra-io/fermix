@@ -19,7 +19,7 @@ defmodule FermixChannels.Companion.AppInboxTest do
   alias FermixChannels.Gateway.Commands.Sandbox.Confirmations
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.OwnerInboxApproval
-  alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
+  alias FermixChannels.Test.PhonesServed
   alias FermixCore.Delivery.OwnerInbox
   alias FermixCore.Jobs.HealCard
   alias FermixCore.Jobs.Registry, as: JobsRegistry
@@ -56,8 +56,8 @@ defmodule FermixChannels.Companion.AppInboxTest do
     Application.put_env(:fermix_channels, :companion_approvals, store)
     Application.put_env(:fermix_core, :app_approval_listener, Approvals)
 
-    Application.put_env(:fermix_channels, :mobile_approval_push, fn profile, ttl_s ->
-      send(test_pid, {:approval_push, profile, ttl_s})
+    Application.put_env(:fermix_channels, :mobile_approval_push, fn profile, approval_id, ttl_s ->
+      send(test_pid, {:approval_push, profile, approval_id, ttl_s})
       {:ok, %{status: :sent, sent: 1}}
     end)
 
@@ -66,11 +66,8 @@ defmodule FermixChannels.Companion.AppInboxTest do
       :ok
     end)
 
-    # The phones' subtree runs: its supervisor's name is registered.
-    start_supervised!(%{
-      id: :phone_subtree,
-      start: {Agent, :start_link, [fn -> :phone_subtree end, [name: MobileSupervisor]]}
-    })
+    # Phones are served: their channel is on and the subtree's name is registered.
+    :ok = PhonesServed.start!(:phone_subtree)
 
     %{repo: repo, now: now, durable: durable, store: store}
   end
@@ -105,7 +102,8 @@ defmodule FermixChannels.Companion.AppInboxTest do
 
       assert text == ~s(Change job "#{job.name}"?\n- Schedule: "every 2 hours")
       assert detail =~ "Schedule after the change: every 2 hours"
-      assert_received {:approval_push, "main", 604_800}
+      approval_id = card["approval_id"]
+      assert_received {:approval_push, "main", ^approval_id, 604_800}
 
       # Not kept in memory: what a hello offers is read from its record, once.
       assert [offered] = Approvals.pending(ctx.store, "main", :companion)
@@ -188,7 +186,8 @@ defmodule FermixChannels.Companion.AppInboxTest do
       assert_received {:announced, "main",
                        %{"t" => "approval", "kind" => "sandbox", "token" => ^token} = card, :all}
 
-      assert_received {:approval_push, "main", 60}
+      approval_id = card["approval_id"]
+      assert_received {:approval_push, "main", ^approval_id, 60}
 
       assert {:ok, %{channel: "companion", chat_id: "main", user_id: "app"}} =
                Confirmations.peek(token)

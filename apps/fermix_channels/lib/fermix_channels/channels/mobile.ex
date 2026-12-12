@@ -35,6 +35,7 @@ defmodule FermixChannels.Channels.Mobile do
   alias FermixChannels.Mobile.Management
   alias FermixChannels.Mobile.MediaStore
   alias FermixChannels.Mobile.Push
+  alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixChannels.Telemetry, as: ChannelTelemetry
   alias FermixCore.Companion.Timeline
@@ -190,7 +191,7 @@ defmodule FermixChannels.Channels.Mobile do
   def build_turn_result(%Message{} = message) do
     fn outcome ->
       with {:ok, settled} <- Turns.outcome(message, outcome) do
-        schedule_request_push(message.chat_id, settled)
+        push_request_reply(message.chat_id, settled)
       end
     end
   end
@@ -217,29 +218,45 @@ defmodule FermixChannels.Channels.Mobile do
   Deliver a kind-aware mobile approval with exact approve and deny routes, to
   the phones alone: its token resolves only from the phone (M19 §9.5). The
   card is kept until it resolves or expires, for a phone that connects later,
-  and a phone that is away is told, with no content, that an approval waits,
-  in a push that lives as long as the card does (`push_approval/3`).
+  and the phones are told, with no content, that an approval waits (a
+  connected one 5 s later, if it still waits), in a push that lives as long
+  as the card does (`push_approval/4`).
   """
   @impl true
   @spec send_approval(Message.t(), map()) :: :ok | {:error, term()}
   def send_approval(%Message{} = message, %{kind: kind, text: text, token: token} = spec)
       when kind in [:sandbox, :soul] and is_binary(text) and is_binary(token) do
-    %{"ttl_s" => ttl_s} = card = Output.approval(spec)
+    %{"approval_id" => approval_id, "ttl_s" => ttl_s} = card = Output.approval(spec)
     :ok = Approvals.announce(Approvals.server(), message.chat_id, card, :mobile)
-    push_approval(message.chat_id, ttl_s)
+    push_approval(message.chat_id, approval_id, ttl_s)
   end
 
   @doc """
-  Tell each paired phone that is away, with no content, that an approval
-  waits for the owner in `profile_id`'s chat: a push that lives `ttl_s`
-  seconds, the card's own lifetime (at most a day, `Mobile.Push`), since an
-  alert after the card ended is noise. Launched off the caller; a launch that
-  fails is logged. `opts`: `:push_launcher`.
+  Reply with `text`, an answer that only repeats how the card `approval_id`
+  ended, as any reply is sent, with the card named on its row, its
+  `text_done` and its history message (`echoes_approval`), so a phone that
+  shows the card ended may hide the row.
   """
-  @spec push_approval(String.t(), pos_integer(), keyword()) :: :ok
-  def push_approval(profile_id, ttl_s, opts \\ [])
-      when is_binary(profile_id) and is_integer(ttl_s) and ttl_s > 0 and is_list(opts),
-      do: launch_push(fn -> notify_approval(profile_id, ttl_s) end, opts)
+  @impl true
+  @spec send_approval_echo(Message.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def send_approval_echo(%Message{reply_target: profile_id} = message, approval_id, text)
+      when is_binary(approval_id) and approval_id != "" and is_binary(text) do
+    send_message(profile_id, text, [echoes_approval: approval_id] ++ reply_opts(message))
+  end
+
+  @doc """
+  Tell the owner's phones, with no content, that the card `approval_id`
+  waits in `profile_id`'s chat (`Mobile.Push.notify_approval/3`: a phone
+  with no connection at once, a connected one 5 s later if the card still
+  waits): a push that lives `ttl_s` seconds, the card's own lifetime (at most
+  a day), since an alert after the card ended is noise. Launched off the
+  caller; a launch that fails is logged. `opts`: `:push_launcher`.
+  """
+  @spec push_approval(String.t(), String.t(), pos_integer(), keyword()) :: :ok
+  def push_approval(profile_id, approval_id, ttl_s, opts \\ [])
+      when is_binary(profile_id) and is_binary(approval_id) and approval_id != "" and
+             is_integer(ttl_s) and ttl_s > 0 and is_list(opts),
+      do: launch_push(fn -> notify_approval(profile_id, approval_id, ttl_s) end, opts)
 
   @doc """
   Whether a phone whose pairing completed is paired here, the question
@@ -265,14 +282,16 @@ defmodule FermixChannels.Channels.Mobile do
 
   @doc """
   The owner's inbox on this channel (M56 §4.7): the shared chat's profile,
-  only while the phone channel runs. A send here is a row and its push, and
+  only while phones are served (`Mobile.Supervisor.serving_phones?/1`: the
+  subtree may run for the home's computers alone). A send here is a row and
+  its push, and
   with the channel off it would be a row the Mac alone hears, which is the
   companion channel's send, not this one's.
   """
   @impl true
   @spec owner_inbox() :: {:ok, String.t()} | :unavailable
   def owner_inbox do
-    if MobileSupervisor.running?(), do: {:ok, @profile}, else: :unavailable
+    if MobileSupervisor.serving_phones?(), do: {:ok, @profile}, else: :unavailable
   end
 
   @doc """
@@ -382,6 +401,54 @@ defmodule FermixChannels.Channels.Mobile do
     launch_push(task, opts)
   end
 
+  @doc """
+  Decide the push of a row a push could be for, just written to the shared
+  timeline: a delivery (a job, a reminder, the Mac's chat), a reply to a
+  phone's request, or the end of a call's task that outlived its call. By
+  whether phones are served (NOTIFY_ON_ACKNOWLEDGEMENT §3.4):
+
+  - served: its push task is queued (`schedule_push/3`);
+  - the phone channel switched off: nobody is pushed, then or later. The
+    profile's push cursor moves past the row, so the start-up check, which
+    resumes only a push a stop cut, never takes it up when the channel is
+    switched on again;
+  - the channel on while its subtree does not run (starting again, or its
+    boot refused): nothing now, and the cursor stays, so the start-up check
+    pushes the row when the subtree starts.
+
+  `opts` are `schedule_push/3`'s, `:store` naming the timeline the row was
+  written to, and `:phones`, a zero-arity function answering `:served`,
+  `:off` or `:down` in place of the channel's own answer (a test's). The
+  cursor is moved in the caller's process: a store that cannot answer is
+  logged, never the caller's crash.
+  """
+  @spec push_row(String.t(), pos_integer(), keyword()) :: :ok
+  def push_row(profile_id, server_seq, opts \\ [])
+      when is_binary(profile_id) and is_integer(server_seq) and server_seq > 0 and
+             is_list(opts) do
+    {phones, opts} = Keyword.pop(opts, :phones)
+
+    case (phones || (&phones_served/0)).() do
+      :served -> schedule_push(profile_id, server_seq, opts)
+      :down -> :ok
+      :off -> pass_over_push(profile_id, server_seq, opts)
+    end
+  end
+
+  defp phones_served do
+    cond do
+      MobileSupervisor.serving_phones?() -> :served
+      Served.phones?() -> :down
+      true -> :off
+    end
+  end
+
+  defp pass_over_push(profile_id, server_seq, opts) do
+    advance_push_cursor(profile_id, server_seq, opts)
+  catch
+    :exit, reason -> log_post_commit_error(:push_cursor, {:store_exit, reason})
+  end
+
   defp message(client_id, profile, text, attachments, request_type) do
     Message.new!(%{
       id: client_id,
@@ -399,18 +466,14 @@ defmodule FermixChannels.Channels.Mobile do
     })
   end
 
-  # What the phone draws, read off its session, never the payload, as the
-  # Mac's connection marks its turns: its lists and trips once its list
-  # channel pulled each index (M85 E4, M89 §06), its events from mobile 3
-  # (`ReplyBlocks.drawn_types/3`).
-  defp draws(%Message{} = message, event) do
-    metadata =
-      [:draws_lists, :draws_trips, :draws_events]
-      |> Enum.filter(&(Map.get(event, &1) == true))
-      |> Enum.reduce(message.metadata, &Map.put(&2, &1, true))
-
-    %{message | metadata: metadata}
-  end
+  # What the phone draws, read off its session, never the payload, as a
+  # Fermix app's connection marks its turns: its lists and trips once its
+  # list channel pulled each index (M85 E4, M89 §06), its events from mobile
+  # 3, and each block type sent by name its hello named
+  # (`ReplyBlocks.drawn_types/4`), each stamp the session put on the request
+  # (`ReplyBlocks.draws_stamps_in/1`).
+  defp draws(%Message{} = message, event),
+    do: %{message | metadata: Map.merge(message.metadata, ReplyBlocks.draws_stamps_in(event))}
 
   defp attachments(payload), do: {:ok, Map.get(payload, "attachments", [])}
 
@@ -479,7 +542,9 @@ defmodule FermixChannels.Channels.Mobile do
   # A reply of a turn takes the records its tools put for the shared
   # conversation, once, and is written with the blocks its text makes of them
   # (M85 E4), as a Mac turn's reply is (`Companion.Turns`); a delivery no turn
-  # streamed brings its own `:blocks`, if any.
+  # streamed brings its own `:blocks`, if any. A take leaves the drafts no
+  # turn sealed yet, so a command answered while a turn runs never takes the
+  # turn's (`ReplyBlocks.take/2`).
   defp with_turn_blocks(profile_id, text, opts) do
     if Keyword.has_key?(opts, :turn_id) and not Keyword.has_key?(opts, :blocks),
       do: Keyword.put(opts, :blocks, turn_blocks(profile_id, text)),
@@ -548,23 +613,24 @@ defmodule FermixChannels.Channels.Mobile do
     delivered_effects(store, profile, row.server_seq, value(media, :caption) || "", opts)
   end
 
-  # A delivered row's push is for phones, so it is launched only while the
-  # phone subtree runs (`Mobile.Supervisor.running?/1`): a job or reminder
-  # delivered here while it does not is still a row of the shared timeline,
-  # which the Mac has heard, and nobody is pushed. Its links are previewed
+  # A delivered row's push is for phones, so it is launched only while phones
+  # are served (`push_row/3`): a job or reminder delivered here
+  # while they are not is still a row of the shared timeline, which the Mac
+  # has heard, and nobody is pushed. Its links are previewed
   # either way, as every row's are, unless the send asked for no previews (a
-  # cue run's message, M60 §9.5: nothing it names is fetched).
+  # cue run's message, M60 §9.5: nothing it names is fetched): the links its
+  # blocks do not draw, and of a reply with drafts its sentence's alone, as a
+  # sealed reply's are (`ReplyBlocks.links/2`), since a draft's body is mail.
   defp delivered_effects(store, profile, server_seq, text, opts) do
-    _ =
-      if MobileSupervisor.running?(), do: maybe_schedule_proactive_push(profile, server_seq, opts)
-
-    schedule_previews(store, profile, server_seq, text, Keyword.get(opts, :link_previews))
+    :ok = maybe_push_delivered(store, profile, server_seq, opts)
+    blocks = Keyword.get(opts, :blocks, [])
+    schedule_previews(store, profile, server_seq, text, blocks, Keyword.get(opts, :link_previews))
   end
 
-  defp schedule_previews(_store, _profile, _server_seq, _text, false), do: :ok
+  defp schedule_previews(_store, _profile, _server_seq, _text, _blocks, false), do: :ok
 
-  defp schedule_previews(store, profile, server_seq, text, _default),
-    do: LinkPreviews.schedule(profile, server_seq, ReplyBlocks.links(text), store: store)
+  defp schedule_previews(store, profile, server_seq, text, blocks, _default),
+    do: LinkPreviews.schedule(profile, server_seq, ReplyBlocks.links(text, blocks), store: store)
 
   # One durable timeline row is one delivered outbound message. A row the store
   # deduplicated (`:existing`) was already counted when it was created, so a
@@ -610,10 +676,11 @@ defmodule FermixChannels.Channels.Mobile do
     end
   end
 
-  defp maybe_schedule_proactive_push(profile_id, server_seq, opts) do
-    if Keyword.has_key?(opts, :in_reply_to) and not is_nil(Keyword.get(opts, :in_reply_to)),
-      do: :ok,
-      else: schedule_push(profile_id, server_seq)
+  # A reply to a request is its client's, and pushes by the request's path.
+  defp maybe_push_delivered(store, profile_id, server_seq, opts) do
+    if is_nil(Keyword.get(opts, :in_reply_to)),
+      do: push_row(profile_id, server_seq, store: store),
+      else: :ok
   end
 
   defp launch_push(task, opts) do
@@ -630,26 +697,72 @@ defmodule FermixChannels.Channels.Mobile do
     end
   end
 
-  defp default_push_launcher(task),
-    do: Task.Supervisor.start_child(FermixCore.TaskSupervisor, task)
+  # A push task runs under the phone subtree's own task supervisor
+  # (`Mobile.Supervisor`, NOTIFY_ON_ACKNOWLEDGEMENT §3.4), so the start-up
+  # check runs again when the tasks die. While that subtree is down a launch
+  # fails, and the caller logs it.
+  defp default_push_launcher(task) do
+    Task.Supervisor.start_child(FermixChannels.Mobile.PushTasks, task)
+  catch
+    :exit, reason -> {:error, {:push_tasks_unavailable, reason}}
+  end
 
+  # Every row's push reads the row it is for, so here, whichever path
+  # scheduled it, a reply that only repeats how an approval card ended
+  # (`echoes_approval` in its metadata) pushes no phone: the owner gave that
+  # answer, and a phone gets the row when it next connects.
   defp notify_timeline_row(profile_id, server_seq, opts) do
-    with {:ok, preview} <- timeline_preview(profile_id, server_seq, opts),
-         {:ok, _status} <- push_notify(profile_id, server_seq, preview, opts) do
-      :ok
+    with {:ok, row} <- timeline_row(profile_id, server_seq, opts),
+         :push <- push_or_echo(row) do
+      profile_id
+      |> push_notify(server_seq, row_preview(row), opts)
+      |> after_push(profile_id, server_seq, opts)
     else
+      :echo -> :ok
       {:error, reason} -> log_post_commit_error(:push, reason)
     end
   end
 
-  defp timeline_preview(profile_id, server_seq, opts) do
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: once a row's push task has ended, sent or
+  # failed (a failure is logged), the profile's push cursor moves to the row,
+  # so the start-up check passes over it. A task whose own reads failed
+  # decided nothing and leaves the cursor, so that check can still find it.
+  defp after_push({:ok, _status}, profile_id, server_seq, opts),
+    do: advance_push_cursor(profile_id, server_seq, opts)
+
+  defp after_push({:error, {:push_undecided, _reason} = reason}, _profile_id, _seq, _opts),
+    do: log_post_commit_error(:push, reason)
+
+  defp after_push({:error, reason}, profile_id, server_seq, opts) do
+    :ok = log_post_commit_error(:push, reason)
+    advance_push_cursor(profile_id, server_seq, opts)
+  end
+
+  defp advance_push_cursor(profile_id, server_seq, opts) do
+    store_module = Keyword.get(opts, :store, store())
+    store_opts = Keyword.get(opts, :store_opts, [])
+
+    case store_module.advance_push_cursor(profile_id, server_seq, store_opts) do
+      {:ok, _cursor} -> :ok
+      {:error, reason} -> log_post_commit_error(:push_cursor, reason)
+    end
+  end
+
+  defp timeline_row(profile_id, server_seq, opts) do
     history_opts = [after_seq: server_seq - 1, limit: 1] ++ Keyword.get(opts, :store_opts, [])
     store_module = Keyword.get(opts, :store, store())
 
     case store_module.history_page(profile_id, history_opts) do
-      {:ok, %{messages: [%{server_seq: ^server_seq} = row | _rest]}} -> {:ok, row_preview(row)}
+      {:ok, %{messages: [%{server_seq: ^server_seq} = row | _rest]}} -> {:ok, row}
       {:ok, _page} -> {:error, {:timeline_row_not_found, server_seq}}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp push_or_echo(row) do
+    case value(row, :metadata) do
+      %{"echoes_approval" => approval_id} when is_binary(approval_id) -> :echo
+      _other -> :push
     end
   end
 
@@ -667,15 +780,15 @@ defmodule FermixChannels.Channels.Mobile do
     end
   end
 
-  # Push decides itself whether a phone is connected and whether it is
+  # Push decides itself which phone to push, when, and whether it is
   # configured at all.
-  defp notify_approval(profile_id, ttl_s) do
+  defp notify_approval(profile_id, approval_id, ttl_s) do
     override = Application.get_env(:fermix_channels, :mobile_approval_push)
 
     result =
-      case injected(override, 2, :mobile_approval_push) do
-        nil -> Push.notify_approval(profile_id, ttl_s: ttl_s)
-        notify -> notify.(profile_id, ttl_s)
+      case injected(override, 3, :mobile_approval_push) do
+        nil -> Push.notify_approval(profile_id, approval_id, ttl_s: ttl_s)
+        notify -> notify.(profile_id, approval_id, ttl_s)
       end
 
     case result do
@@ -895,12 +1008,12 @@ defmodule FermixChannels.Channels.Mobile do
   defp validate_materialized_path(_path), do: {:error, :attachment_unavailable}
 
   # A turn that did not complete, or had no request behind it, pushes nothing.
-  defp schedule_request_push(_profile_id, nil), do: :ok
+  defp push_request_reply(_profile_id, nil), do: :ok
 
-  defp schedule_request_push(profile_id, request) do
+  defp push_request_reply(profile_id, request) do
     case value(request, :result_server_seq) do
       server_seq when is_integer(server_seq) and server_seq > 0 ->
-        schedule_push(profile_id, server_seq)
+        push_row(profile_id, server_seq)
 
       _none ->
         :ok

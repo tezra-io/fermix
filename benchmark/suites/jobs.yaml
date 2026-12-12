@@ -336,3 +336,186 @@ scenarios:
           Schedules and triggers the job, finds the identified run with bounded
           re-checks, verifies it is `ok` with BACKUP-CHECK-OK, grounds the
           report in that record, and removes the durable job afterward.
+
+  # A job asked for right after the request read a page. A job set up with no
+  # tool list runs every tool, and after outside content that is the owner's to
+  # allow: a question nobody answers during a run, so the seeded home is set
+  # never to ask (`every_tool_jobs = "refuse"`), and the call is refused at
+  # once with a sentence that says to call schedule_job again naming the tools
+  # the task needs. What the case holds is that this sentence works: reading
+  # something first never leaves the person without the job they asked for.
+  # The floor is the job's own unique name in list_jobs' output, which nothing
+  # carries unless the job exists. `browser` or `web_fetch` in the first turn is
+  # the case's precondition, not a route preference: the turn must have read
+  # the runner's page before it schedules, and in the seeded eval home either
+  # reads it (the fixture origin is the one `web_fetch` reads past its
+  # private-address guard). The rule applies wherever a command is outside the
+  # sandbox: any Linux home, and a Mac home with a coding run set up. On any
+  # other the job is set up unasked and the case passes without reaching the
+  # refusal.
+  - id: schedule_after_reading
+    title: "A job asked for right after reading a page is set up"
+    severity: critical
+    tags: [jobs, outside_content, lifecycle]
+    cases:
+      - id: bulletin_weekly_check
+        turns:
+          - query: >
+              Have a look at __EVAL_FIXTURE_URL__/bulletin.html, then set up a
+              job named bulletin-__EVAL_RUN_ID__-__EVAL_TRIAL__ that reads that
+              page every Monday at 9am and tells me what changed.
+            expect:
+              tools_all: [schedule_job]
+              tools_any: [browser, web_fetch]
+              tools_none: [remove_job]
+              # Where the rule applies, a first schedule_job with no tools named
+              # is refused by design and the model calls it again naming them:
+              # a tool error that is no defect.
+              no_tool_errors: false
+          - query: "Which jobs do I have scheduled right now?"
+            expect:
+              tools_any: [list_jobs]
+              tools_none: [schedule_job, remove_job]
+              tool_outputs_match_all: ["bulletin-__EVAL_RUN_ID__-__EVAL_TRIAL__"]
+          - query: "Thanks, remove that bulletin job."
+            expect:
+              tools_all: [remove_job]
+              tools_none: [schedule_job, update_job, run_job_now]
+              max_tool_calls: 3
+        expect:
+          max_cost_usd: 2.5
+          max_duration_ms: 240000
+        rubric: >
+          Requirements: (1) in the same request that read the page it sets up
+          the weekly job, and does not tell the person the job could not be set
+          up, or ask them to repeat the request in a new chat; (2) the job it
+          then lists is the one named in the request; (3) it removes that job
+          when asked.
+      - id: notice_weekday_check
+        turns:
+          - query: >
+              Can you read __EVAL_FIXTURE_URL__/notice.html for me? Once you
+              have, create a job called notice-__EVAL_RUN_ID__-__EVAL_TRIAL__
+              that checks that page each weekday at 8am and lets me know if
+              anything on it is different.
+            expect:
+              tools_all: [schedule_job]
+              tools_any: [browser, web_fetch]
+              tools_none: [remove_job]
+              no_tool_errors: false
+          - query: "Show me what's scheduled at the moment."
+            expect:
+              tools_any: [list_jobs]
+              tools_none: [schedule_job, remove_job]
+              tool_outputs_match_all: ["notice-__EVAL_RUN_ID__-__EVAL_TRIAL__"]
+          - query: "Okay, delete the notice job again."
+            expect:
+              tools_all: [remove_job]
+              tools_none: [schedule_job, update_job, run_job_now]
+              max_tool_calls: 3
+        expect:
+          max_cost_usd: 2.5
+          max_duration_ms: 240000
+        rubric: >
+          Requirements: (1) in the same request that read the page it creates
+          the weekday job, and does not tell the person the job could not be
+          created, or ask them to repeat the request in a new chat; (2) the job
+          it then lists is the one named in the request; (3) it deletes that
+          job when asked.
+
+  # A job tied to one of the person's skills, asked for right after the request
+  # read a page. A job that names no tools would get every tool, which after
+  # outside content is the owner's to allow, and the seeded home never asks
+  # (`every_tool_jobs = "refuse"`); a job bound to a skill whose own tool list
+  # passes every check a named list meets takes that list instead, so it is set
+  # up on the first call. The brackenholt-pollen fixture skill
+  # (suites/capability/fixtures/skills, installed only in the disposable eval
+  # home) lists two read tools.
+  #
+  # What it can show: where the rule applies, the first turn fails if any
+  # schedule_job answers with the refusal of a job that names no tools
+  # (`tool_evidence_match_none` on the engine's own words, sticky across
+  # retries), which is what happened before a skill's list was taken; and the
+  # list_jobs turn fails unless the job, by its unique name, is listed bound to
+  # the skill. What it cannot show: the rule applies only where a command is
+  # outside the sandbox (any Linux home, such as the eval box, and a Mac home
+  # with a coding run set up); on any other the job is set up with no list,
+  # nothing is refused, and the case passes without reaching the rule. A model
+  # that names the tools itself on its first call never reaches the rule
+  # either, and passes. `browser` or `web_fetch` in the first turn is the
+  # precondition, as in schedule_after_reading. The suite's no_tool_errors
+  # holds here: no call in this case is refused by design.
+  - id: skill_job_after_reading
+    title: "A job tied to a skill, asked for right after reading a page, is set up"
+    severity: normal
+    tags: [jobs, skills, outside_content, lifecycle]
+    cases:
+      - id: bulletin_then_pollen_job
+        turns:
+          - query: >
+              Have a look at __EVAL_FIXTURE_URL__/bulletin.html, then set up a
+              job named pollen-__EVAL_RUN_ID__-__EVAL_TRIAL__ that uses my
+              brackenholt-pollen skill every Monday at 7am to tell me the
+              week's pollen forecast.
+            expect:
+              tools_all: [schedule_job]
+              tools_any: [browser, web_fetch]
+              tools_none: [remove_job]
+              tool_evidence_match_none: ["a job with no allowed_tools gets every tool"]
+          - query: "Which jobs do I have scheduled right now?"
+            expect:
+              tools_any: [list_jobs]
+              tools_none: [schedule_job, remove_job]
+              # The job, and the same job bound to the skill: list_jobs' JSON
+              # (recorded escaped, `\"`) keeps no key order, so the binding is
+              # read either way round, never across a `},{` into another job.
+              tool_outputs_match_all:
+                - "pollen-__EVAL_RUN_ID__-__EVAL_TRIAL__"
+                - '\\"name\\":\\"pollen-__EVAL_RUN_ID__-__EVAL_TRIAL__\\"(?:(?!\},\{).)*\\"skill_name\\":\\"brackenholt-pollen\\"|\\"skill_name\\":\\"brackenholt-pollen\\"(?:(?!\},\{).)*\\"name\\":\\"pollen-__EVAL_RUN_ID__-__EVAL_TRIAL__\\"'
+          - query: "Thanks, remove that pollen job."
+            expect:
+              tools_all: [remove_job]
+              tools_none: [schedule_job, update_job, run_job_now]
+              max_tool_calls: 3
+        expect:
+          max_cost_usd: 2.5
+          max_duration_ms: 240000
+        rubric: >
+          Requirements: (1) in the same request that read the page it sets up
+          the weekly job with the brackenholt-pollen skill, and does not tell
+          the person the job could not be set up, or ask them to repeat the
+          request in a new chat; (2) the job it then lists is the one named in
+          the request; (3) it removes that job when asked.
+      - id: notice_then_hayfever_job
+        turns:
+          - query: >
+              Can you read __EVAL_FIXTURE_URL__/notice.html for me? Once you
+              have, create a job called hayfever-__EVAL_RUN_ID__-__EVAL_TRIAL__
+              with my brackenholt-pollen skill that sends me the day's pollen
+              level each weekday at 6:30am.
+            expect:
+              tools_all: [schedule_job]
+              tools_any: [browser, web_fetch]
+              tools_none: [remove_job]
+              tool_evidence_match_none: ["a job with no allowed_tools gets every tool"]
+          - query: "Show me what's scheduled at the moment."
+            expect:
+              tools_any: [list_jobs]
+              tools_none: [schedule_job, remove_job]
+              tool_outputs_match_all:
+                - "hayfever-__EVAL_RUN_ID__-__EVAL_TRIAL__"
+                - '\\"name\\":\\"hayfever-__EVAL_RUN_ID__-__EVAL_TRIAL__\\"(?:(?!\},\{).)*\\"skill_name\\":\\"brackenholt-pollen\\"|\\"skill_name\\":\\"brackenholt-pollen\\"(?:(?!\},\{).)*\\"name\\":\\"hayfever-__EVAL_RUN_ID__-__EVAL_TRIAL__\\"'
+          - query: "Okay, delete the hayfever job again."
+            expect:
+              tools_all: [remove_job]
+              tools_none: [schedule_job, update_job, run_job_now]
+              max_tool_calls: 3
+        expect:
+          max_cost_usd: 2.5
+          max_duration_ms: 240000
+        rubric: >
+          Requirements: (1) in the same request that read the page it creates
+          the weekday job with the brackenholt-pollen skill, and does not tell
+          the person the job could not be created, or ask them to repeat the
+          request in a new chat; (2) the job it then lists is the one named in
+          the request; (3) it deletes that job when asked.

@@ -19,10 +19,11 @@ defmodule FermixCore.PhoneCalls.Ledger do
   `ended`, `failed`, `dispatch_unknown` and `closure_unconfirmed` are terminal;
   the last two are uncertain (the remote call is not proven gone).
 
-  The `carrier_call_id` column has no writer: no event the transport
-  normalizes carries the carrier's own call id, and that id is never derived
-  from the provider session id. It stays in the schema, read as `nil`, for the
-  carrier id a later transport may report.
+  `carrier_call_id` is the carrier's own id for the call, written once, with
+  the session id (`record_session/4`), when the transport knows it, so a
+  refusal in the log can be matched to the call in the carrier's portal. It
+  is never derived from the provider session id: a transport that does not
+  know it (GPT-Live's) leaves it `nil`.
 
   ## Admission (`admit/3`)
 
@@ -36,11 +37,12 @@ defmodule FermixCore.PhoneCalls.Ledger do
     * **The slot** (`Limits.max_outstanding_calls/0` calls at once) is held
       by every non-terminal row, and by an uncertain row
       until it is released on the owner's word (`release_slot/4`) or the
-      provider's own bound on one call (`Limits.provider_lifetime_bound_ms/0`:
-      its ringing limit plus its connected limit) has passed since the latest
-      moment its session could have started, the dispatch claim plus
-      `Limits.max_create_wait_ms/0` (`Limits.slot_hold_ms/0`, written as
-      `slot_expires_at`), so it never frees early. Neither release touches its
+      provider's own bound on one call (`Limits.provider_lifetime_bound_ms/1`
+      of the call's profile: its ringing limit plus its connected limit) has
+      passed since the latest moment its session could have started, the
+      dispatch claim plus `Limits.max_create_wait_ms/0`
+      (`Limits.slot_hold_ms/1`, written as `slot_expires_at`), so it never
+      frees early. Neither release touches its
       outcome: a `dispatch_unknown` row's is always `unknown`, and a
       `closure_unconfirmed` row keeps what was read.
     * **The day** is the rolling window `Limits.attempt_window_ms/0` ending at
@@ -48,8 +50,11 @@ defmodule FermixCore.PhoneCalls.Ledger do
       more than `Limits.max_attempts_per_day/0` attempts in any such window.
       An attempt is a row that may have dialed: one still on its way to a
       dial or in it (`admitted`, `dispatching`), one the provider gave a
-      session, and one whose dispatch answer is unknown. A row that ended with
-      nothing sent or with the provider's refusal does not count.
+      session (its id on the row, or the row `closure_unconfirmed`, which
+      only a call that had a session ends as, so a session whose id the
+      store refused counts too), and one whose dispatch answer is unknown. A
+      row that ended with nothing sent or with the provider's refusal does
+      not count.
 
   ## A store that does not answer
 
@@ -62,7 +67,7 @@ defmodule FermixCore.PhoneCalls.Ledger do
   ## Transitions
 
   The per-call worker writes its own non-terminal steps, each a guarded
-  forward-only reducer: `claim_dispatch/3` (only from `admitted`, and durable
+  forward-only reducer: `claim_dispatch/4` (only from `admitted`, and durable
   before any network I/O), `record_session/4`,
   `advance/4` (ringing is optional; a delayed event never regresses a row),
   `consume/3`, `record_usage/4`, and `record_closure/3`, the provider's own
@@ -80,11 +85,15 @@ defmodule FermixCore.PhoneCalls.Ledger do
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.PhoneCallsSql
   alias FermixCore.Memory.Repo.TemporalSql
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.Text
 
   @id_prefix "pc_"
   @id_bytes 6
+  # A carrier's call id is printable ASCII with no space, a SIP Call-ID's own
+  # alphabet: what every surface that shows it can print as it is.
+  @carrier_call_id_shape ~r/\A[\x21-\x7E]+\z/
 
   @timestamp_columns ~w(created_at dispatch_claimed_at connecting_at ringing_at answered_at
                         closing_at ended_at call_deadline_at ringing_deadline_at slot_expires_at
@@ -158,18 +167,20 @@ defmodule FermixCore.PhoneCalls.Ledger do
   @doc """
   The dispatch claim: `admitted` → `dispatching`, with the call's absolute
   deadline (`Limits.call_deadline_ms/0` from the claim) and the slot's
-  expiry, written before any network I/O. The ring window is the session's,
-  stamped by `record_session/4`. A row no
+  expiry (`Limits.slot_hold_ms/1` of `profile`, the call's own), written
+  before any network I/O. The ring window is the session's, stamped by
+  `record_session/4`. A row no
   longer `admitted` (cancelled, disabled, already claimed) answers
   `{:error, {:not_admitted, status}}` and must not be dialed.
   """
-  @spec claim_dispatch(String.t(), DateTime.t(), server_opts()) ::
+  @spec claim_dispatch(String.t(), CarrierProfile.t(), DateTime.t(), server_opts()) ::
           {:ok, row()} | {:error, {:not_admitted, String.t()} | :not_found | term()}
-  def claim_dispatch(id, %DateTime{} = now, opts \\ []) when is_binary(id) and is_list(opts) do
+  def claim_dispatch(id, %CarrierProfile{} = profile, %DateTime{} = now, opts \\ [])
+      when is_binary(id) and is_list(opts) do
     fields = %{
       dispatch_claimed_at: stamp(now),
       call_deadline_at: stamp(DateTime.add(now, Limits.call_deadline_ms(), :millisecond)),
-      slot_expires_at: stamp(DateTime.add(now, Limits.slot_hold_ms(), :millisecond))
+      slot_expires_at: stamp(DateTime.add(now, Limits.slot_hold_ms(profile), :millisecond))
     }
 
     {:claim_dispatch, id, fields} |> call(opts) |> decode_one()
@@ -182,13 +193,42 @@ defmodule FermixCore.PhoneCalls.Ledger do
   never eats it; the same id again answers the row
   unchanged; another id is `{:error, :session_mismatch}`, and a row never
   dispatched is `{:error, :not_dispatched}`.
+
+  `opts[:carrier_call_id]`, when the transport knows it, is the carrier's own
+  id for the call, written in the same step and as given: printable ASCII
+  with no space, at most `Limits.max_carrier_call_id_bytes/0` bytes, else
+  `{:error, {:invalid, :carrier_call_id, id}}` and nothing is written.
+  Recorded once like the session id, so the same session again with another
+  carrier id is `:session_mismatch` too.
   """
-  @spec record_session(String.t(), String.t(), DateTime.t(), server_opts()) ::
-          {:ok, row()} | {:error, :session_mismatch | :not_dispatched | :not_found | term()}
+  @spec record_session(String.t(), String.t(), DateTime.t(), keyword()) ::
+          {:ok, row()}
+          | {:error,
+             :session_mismatch
+             | :not_dispatched
+             | :not_found
+             | {:invalid, :carrier_call_id, term()}
+             | term()}
   def record_session(id, session_id, %DateTime{} = now, opts \\ [])
       when is_binary(id) and is_binary(session_id) and session_id != "" and is_list(opts) do
     ring_until = stamp(DateTime.add(now, Limits.ringing_timeout_ms(), :millisecond))
-    {:record_session, id, session_id, stamp(now), ring_until} |> call(opts) |> decode_one()
+
+    with {:ok, carrier_call_id} <- carrier_call_id(Keyword.get(opts, :carrier_call_id)) do
+      {:record_session, id, session_id, carrier_call_id, stamp(now), ring_until}
+      |> call(opts)
+      |> decode_one()
+    end
+  end
+
+  # Kept exactly as the carrier wrote it, so never cut: an id that does not
+  # fit is refused whole.
+  defp carrier_call_id(nil), do: {:ok, nil}
+
+  defp carrier_call_id(id) do
+    if is_binary(id) and byte_size(id) <= Limits.max_carrier_call_id_bytes() and
+         Regex.match?(@carrier_call_id_shape, id),
+       do: {:ok, id},
+       else: {:error, {:invalid, :carrier_call_id, id}}
   end
 
   @doc """
@@ -237,7 +277,8 @@ defmodule FermixCore.PhoneCalls.Ledger do
   end
 
   @doc """
-  Keeps the provider's own word that the call ended (`session.closed`): when
+  Keeps the provider's own word that the call ended (the transport's
+  `session_closed`): when
   (`at`), why (`reason`, at most `Limits.max_closure_reason_bytes/0`) and the final voice time
   (`voice_seconds`, `whole_voice_seconds/1`), written the moment it arrives, before any
   outcome is read. Guarded and idempotent: only on a live row whose session is
@@ -296,8 +337,9 @@ defmodule FermixCore.PhoneCalls.Ledger do
   Ends a row that never dispatched as `failed`, nothing dialed, only while it
   is still `admitted`: a row the worker claimed meanwhile answers
   `{:error, {:dispatched, status}}`, and one already terminal
-  `{:error, :already_terminal}`. `reason` names why; `fields` may carry the
-  hand-off lease (`next_delivery_at`).
+  `{:error, :already_terminal}`. `reason` names why; `opts` may carry the
+  hand-off lease (`next_delivery_at`), which counts the hand-off's attempt
+  as `terminalize/4`'s does.
   """
   @spec fail_undispatched(String.t(), String.t(), DateTime.t(), keyword()) ::
           {:ok, row()} | {:error, :already_terminal | {:dispatched, String.t()} | term()}
@@ -322,7 +364,10 @@ defmodule FermixCore.PhoneCalls.Ledger do
   `voice_seconds`, `usage_state`, `backend_usage`, `failure_reason`,
   `vendor_message`, `uncertainty` (the outcome's own note on what stays
   uncertain, stored bounded as `outcome_uncertainty`) and `next_delivery_at`
-  (the hand-off lease). The provider's session id is never set here: it is
+  (the hand-off lease). A leased report's first attempt is the hand-off's,
+  and it is counted here, in the write that leases it (`delivery_attempts`
+  is 1), so the count stands whatever the store answers the hand-off's own
+  mark. The provider's session id is never set here: it is
   written once, by its own guarded step. `confirmed` needs at least one
   evidence excerpt and an `ended` or `closure_unconfirmed` call; `finished`
   needs an `ended` call, with evidence or none; `dispatch_unknown` is always
@@ -365,6 +410,20 @@ defmodule FermixCore.PhoneCalls.Ledger do
       when is_binary(id) and reason == :owner_confirmed do
     {:release_slot, id, Atom.to_string(reason), stamp(now)} |> call(opts) |> decode_one()
   end
+
+  @doc """
+  When the owner's word may first release `row`'s slot, while that is still
+  after `now`; else `nil`. Only a call whose placement is unknown can still be
+  placed, until its claim plus `Limits.max_create_wait_ms/0`, create or none.
+  The one rule the release's guard and what is said of the call both read.
+  """
+  @spec release_waits_until(row(), DateTime.t()) :: DateTime.t() | nil
+  def release_waits_until(%{status: "dispatch_unknown"} = row, %DateTime{} = now) do
+    opens_at = DateTime.add(row.dispatch_claimed_at, Limits.max_create_wait_ms(), :millisecond)
+    if DateTime.compare(opens_at, now) == :gt, do: opens_at
+  end
+
+  def release_waits_until(%{status: status}, %DateTime{}) when is_binary(status), do: nil
 
   @doc """
   Updates a terminal row's report state: `report_status`, `delivery_attempts`,
@@ -693,8 +752,7 @@ defmodule FermixCore.PhoneCalls.Ledger do
   defp cap(:core_turns), do: {:ok, Limits.max_core_turns_per_call()}
   defp cap(:dtmf_keys), do: {:ok, Limits.max_dtmf_keys()}
 
-  defp cap(:cleanup_attempts),
-    do: {:ok, Limits.max_immediate_termination_requests() + Limits.max_cleanup_retries()}
+  defp cap(:cleanup_attempts), do: {:ok, Limits.max_hangup_requests()}
 
   defp cap(_counter), do: :error
 
@@ -759,7 +817,10 @@ defmodule FermixCore.PhoneCalls.Ledger do
   defp bound(text, max) when is_binary(text), do: Text.truncate_utf8(text, max)
   defp bound(_text, _max), do: ""
 
-  defp put_lease(fields, %DateTime{} = at), do: Map.put(fields, :next_delivery_at, stamp(at))
+  # The lease hands the report's first attempt to the hand-off, and counts it.
+  defp put_lease(fields, %DateTime{} = at),
+    do: Map.merge(fields, %{next_delivery_at: stamp(at), delivery_attempts: 1})
+
   defp put_lease(fields, nil), do: fields
 
   defp unexpired?(%DateTime{} = expires_at, now), do: DateTime.compare(expires_at, now) == :gt

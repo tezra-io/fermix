@@ -206,6 +206,9 @@ defmodule FermixChannels.Channels.Slack.SocketMode do
     state |> retire() |> ended({:slack_disconnect, reason})
   end
 
+  # The `envelope_id` written back here is the acknowledgement Slack waits
+  # for, and from it on the event is delivered at most once
+  # (`FermixChannels.Gateway`, "Delivery is at most once").
   defp on_envelope(%{"envelope_id" => id, "type" => type} = envelope, state)
        when is_binary(id) and id != "" do
     case deliver(type, id, Map.get(envelope, "payload"), state.ingest) do

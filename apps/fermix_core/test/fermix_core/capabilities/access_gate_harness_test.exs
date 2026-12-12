@@ -641,10 +641,12 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
     refute_received {:approval, _}
   end
 
+  # Where the owner cannot be asked; where they can, they are
+  # (`access_gate_every_tool_job_test.exs`).
   describe "a job with no allowed tools from a tainted turn" do
     test "on a Mac, is refused while the run tools are registered, and allowed when not", ctx do
       assert {:error, text} = AccessGate.check_job_tools([], tainted(ctx, @darwin))
-      assert text =~ "Name the tools the job needs"
+      assert text =~ "with allowed_tools naming the tools the job's task needs"
 
       :ok = CapabilityRegistry.unregister(ctx.registry, "codex_run")
       assert :ok = AccessGate.check_job_tools([], tainted(ctx, @darwin))
@@ -652,7 +654,7 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
 
     test "on Linux, is refused with the run tools registered", ctx do
       assert {:error, text} = AccessGate.check_job_tools([], tainted(ctx, @linux))
-      assert text =~ "Name the tools the job needs"
+      assert text =~ "with allowed_tools naming the tools the job's task needs"
 
       assert {:error, _named} =
                AccessGate.check_job_tools(["codex_run"], tainted(ctx, @linux))

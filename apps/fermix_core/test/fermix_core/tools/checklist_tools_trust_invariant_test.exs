@@ -16,6 +16,19 @@ defmodule FermixCore.Tools.ChecklistToolsTrustInvariantTest do
 
   @family_prefix "checklist_"
 
+  # A scheduled run's job row, read through the context's `:jobs_registry`
+  # (`Harness.Authorization.authorize_scheduled/2`): one naming both tools, and
+  # one naming none, as a job with no list bound to a skill that lists them.
+  defmodule NamingRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["checklist_read", "checklist_edit"]}}
+  end
+
+  defmodule ListlessRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: []}}
+  end
+
   @non_attended [
     {"guest trust",
      %{source_trust: :guest, computer_use_origin: :interactive, chat_type: "private"}},
@@ -148,6 +161,8 @@ defmodule FermixCore.Tools.ChecklistToolsTrustInvariantTest do
       base(%{
         agent_name: "scheduled:job_1",
         conversation_key: {:scheduled_job, "job_1", "run_1"},
+        job_id: "job_1",
+        jobs_registry: NamingRow,
         source_trust: :operator,
         effective_trust: :operator,
         effective_allowed_tools: ["checklist_read"]
@@ -155,11 +170,11 @@ defmodule FermixCore.Tools.ChecklistToolsTrustInvariantTest do
 
     assert advertised(job) == ["checklist_read"]
 
-    assert advertised(%{job | effective_allowed_tools: ["checklist_read", "checklist_edit"]}) == [
-             "checklist_edit",
-             "checklist_read"
-           ]
+    both = %{job | effective_allowed_tools: ["checklist_read", "checklist_edit"]}
+    assert advertised(both) == ["checklist_edit", "checklist_read"]
 
+    # Its run's surface holds them only through a skill: the row names none.
+    assert advertised(%{both | jobs_registry: ListlessRow}) == []
     assert advertised(%{job | effective_trust: :guest}) == []
     assert advertised(Map.put(job, :subagent_depth, 1)) == []
 

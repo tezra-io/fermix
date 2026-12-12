@@ -46,6 +46,26 @@ defmodule FermixCore.Plugins.RuntimeTest do
     end
   end
 
+  # Stands where the production starter runs a server's program: none runs.
+  defmodule NoProgramStarter do
+    @moduledoc false
+    @behaviour FermixCore.Capabilities.MCP.AnubisStarter
+
+    @impl true
+    def child_specs_for(_server, _config), do: %{children: [], client_name: nil}
+  end
+
+  defmodule NoToolsDiscoverer do
+    @moduledoc false
+    @behaviour FermixCore.Capabilities.MCP.Discoverer
+
+    @impl true
+    def server_info(_client), do: nil
+
+    @impl true
+    def list_tools(_client), do: {:ok, []}
+  end
+
   setup do
     home = FermixTestSupport.SafeRm.make_tmp_dir!("plugins-runtime")
     old_home = System.get_env("FERMIX_HOME")
@@ -132,8 +152,27 @@ defmodule FermixCore.Plugins.RuntimeTest do
     assert summary.mcp == :skipped
   end
 
-  test "reload diffs the MCP supervisor when it is running", %{registry: registry} do
+  # The supervisor is this test's own, started as the daemon's is (it serves),
+  # and `Runtime.reload/1` hands it no options: the reload reads the
+  # configuration again and diffs the running servers against it, so the
+  # configured server keeps running. A reload that read no configuration
+  # would stop it.
+  test "reload diffs the MCP supervisor against the configured servers when it is running", %{
+    registry: registry
+  } do
     suffix = System.unique_integer([:positive])
+    servers = Application.fetch_env(:fermix_core, :mcp_servers)
+    Application.put_env(:fermix_core, :mcp_servers, [configured_server()])
+
+    on_exit(fn ->
+      case servers do
+        {:ok, value} -> Application.put_env(:fermix_core, :mcp_servers, value)
+        :error -> Application.delete_env(:fermix_core, :mcp_servers)
+      end
+    end)
+
+    status = :"runtime_mcp_status_#{suffix}"
+    start_supervised!({FermixCore.Capabilities.MCP.RuntimeStatus, name: status})
 
     mcp_sup =
       start_supervised!(
@@ -142,10 +181,14 @@ defmodule FermixCore.Plugins.RuntimeTest do
            name: :"runtime_mcp_sup_#{suffix}",
            mcp_registry: :"runtime_mcp_reg_#{suffix}",
            capability_registry: registry,
-           servers: []
+           runtime_status: status,
+           anubis_starter: NoProgramStarter,
+           serve?: true
          ]},
         id: :runtime_mcp_sup_test
       )
+
+    assert FermixCore.Capabilities.MCP.Supervisor.subtree_alive?(mcp_sup, {:operator, "kept"})
 
     assert {:ok, summary} =
              Runtime.reload(
@@ -156,6 +199,26 @@ defmodule FermixCore.Plugins.RuntimeTest do
                mcp_supervisor: mcp_sup
              )
 
-    assert %{started: [], stopped: [], unchanged: []} = summary.mcp
+    assert summary.mcp == %{started: [], stopped: [], unchanged: ["kept"], failed: []}
+    assert FermixCore.Capabilities.MCP.Supervisor.subtree_alive?(mcp_sup, {:operator, "kept"})
+  end
+
+  # One `[mcp.servers.kept]` block as the boot read applies it, with the
+  # discoverer a test names in place of the client's.
+  defp configured_server do
+    %{
+      name: "kept",
+      transport: :stdio,
+      enabled?: true,
+      origin: nil,
+      command: "fermix-mcp-stand-in",
+      args: [],
+      cwd: nil,
+      env: %{},
+      env_secrets: [],
+      pass_env: [],
+      tools_overrides: %{},
+      discoverer: NoToolsDiscoverer
+    }
   end
 end

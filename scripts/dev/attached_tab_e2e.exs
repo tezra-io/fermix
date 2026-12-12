@@ -109,7 +109,9 @@ defmodule E2E.Page do
   """
 
   def start do
-    {:ok, listen} = :gen_tcp.listen(0, [:binary, {:active, false}, {:reuseaddr, true}, {:ip, {127, 0, 0, 1}}])
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, {:active, false}, {:reuseaddr, true}, {:ip, {127, 0, 0, 1}}])
+
     {:ok, port} = :inet.port(listen)
     spawn_link(fn -> accept(listen) end)
     {listen, port}

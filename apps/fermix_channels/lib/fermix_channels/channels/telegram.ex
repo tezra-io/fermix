@@ -867,7 +867,7 @@ defmodule FermixChannels.Channels.Telegram do
   # outside a per-request option still add to a ladder run. `HttpClient` re-issues
   # a request once on a transport `:closed`, so an attempt can cost two windows;
   # connection setup happens inside the pool checkout under Mint's own timeout;
-  # and `@pool_checkout_timeout_ms` is its own ceiling. The ladder is therefore
+  # and Finch's pool-checkout timeout is its own ceiling. The ladder is therefore
   # much tighter than Req's default, not provably inside the engine's deadline.
   @seal_retry_attempts 3
   @seal_retry_base_ms 400

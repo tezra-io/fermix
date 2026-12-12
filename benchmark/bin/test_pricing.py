@@ -414,9 +414,9 @@ def test_malformed_spans_raise_rather_than_being_skipped():
 # checked against first-party vendor pricing; the card carries the reason beside
 # the entry, and the assertion here is what makes the reason enforceable.
 
-_OPENAI_CACHE_WRITE_MODELS = ("gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol",
-                              "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol",
-                              "gpt-5.6-terra", "gpt-5.6-luna")
+_OPENAI_CACHE_WRITE_MODELS = ("gpt-6-astra", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol",
+                              "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna",
+                              "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna")
 
 
 @pytest.mark.parametrize("model", _OPENAI_CACHE_WRITE_MODELS)
@@ -634,6 +634,20 @@ def test_gpt_6_2_astra_undercuts_gpt_6_astra_and_gpt_6_2_sol_keeps_gpt_6_1_sol_r
         assert getattr(new, leg) < getattr(old, leg), leg
 
 
+def test_gpt_6_3_astra_keeps_gpt_6_2_astra_rate_on_every_route():
+    # Read first-party 2026-12-11, its release day: standard 8.00/40.00 with a
+    # 0.40 cached read and a 10.00 write, GPT-6.2 Astra's row exactly, and the
+    # Fast table at twice each leg. OpenRouter and Vercel list the same
+    # standard prices that day.
+    for route, prefix in (("openai", ""), ("openai_codex", ""), ("openrouter", "openai/"),
+                          ("vercel", "openai/")):
+        assert pricing.CARD[(route, f"{prefix}gpt-6.3-astra")] == \
+            pricing.Rate(8.00, 40.00, 0.40, 10.00), route
+    assert pricing.CARD[("openai", "gpt-6.3-astra")] == pricing.CARD[("openai", "gpt-6.2-astra")]
+    assert pricing.FAST_CARD[("openai", "gpt-6.3-astra")] == \
+        pricing.Rate(16.00, 80.00, 0.80, 20.00)
+
+
 def test_fable_5_1_caches_at_a_tenth_of_its_siblings_read_rate():
     # Verified first-party: the vendor's table footnotes Fable 5.1 and Mythos
     # 5.1 as the only models at 0.025x input; everything else but Opus 5.5
@@ -779,8 +793,9 @@ def test_a_vercel_slug_prices_exactly_as_its_direct_entry():
     """Vercel AI Gateway bills at the model maker's list price and a cache leg
     belongs to the vendor's price list, so every curated Vercel slug prices as
     the direct entry for the same model. Vercel's public listing
-    (`GET https://ai-gateway.vercel.sh/v1/models`, read 2026-11-22) agrees on
-    every leg it publishes for every pair here."""
+    (`GET https://ai-gateway.vercel.sh/v1/models`, read 2026-11-22, and for
+    `openai/gpt-6.3-astra` 2026-12-11) agrees on every leg it publishes for
+    every pair here."""
     pairs = {}
     for (route, model), rate in pricing.CARD.items():
         if route != "vercel":
@@ -790,19 +805,21 @@ def test_a_vercel_slug_prices_exactly_as_its_direct_entry():
         direct = slug.replace(".", "-") if direct_route == "anthropic" else slug
         pairs[model] = (rate, pricing.CARD[(direct_route, direct)])
     # Derived, so it must not pass by finding nothing.
-    assert len(pairs) == 16, sorted(pairs)
+    assert len(pairs) == 17, sorted(pairs)
     for model, (routed, direct) in pairs.items():
         assert routed == direct, model
 
 
 # The figures Vercel's listing publishes for the curated `@vercel` list, read
-# 2026-11-22: `pricing.input`, `.output` and `.input_cache_read`, per token in
+# 2026-11-22 (`openai/gpt-6.3-astra` on 2026-12-11, its release day):
+# `pricing.input`, `.output` and `.input_cache_read`, per token in
 # the listing and per million here. Standard tier only: the listing's tiers
 # above 272k (GPT) and 200k (Grok) input tokens are the long-context cliffs the
 # card does not model.
 _VERCEL_LISTING_RATES = (
     ("anthropic/claude-sonnet-4.6", (3.00, 15.00, 0.30)),
     ("anthropic/claude-fable-5.2", (8.00, 40.00, 0.20)),
+    ("openai/gpt-6.3-astra", (8.00, 40.00, 0.40)),
     ("openai/gpt-6.2-astra", (8.00, 40.00, 0.40)),
     ("openai/gpt-5.5", (5.00, 30.00, 0.50)),
     ("spacexai/grok-4.7", (2.00, 6.00, 0.50)),

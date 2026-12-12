@@ -1059,7 +1059,7 @@ defmodule FermixCore.Setup.DoctorTest do
       report = Doctor.compaction_report()
 
       assert report.context_window == 1_000_000
-      assert report.compact_at_tokens == 200_000
+      assert report.compact_at_tokens == 400_000
     end
   end
 

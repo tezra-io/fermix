@@ -70,11 +70,13 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   )a
 
   # What a terminal write may set beside `status`. Never the provider's or the
-  # carrier's id: each is written once, by its own guarded step.
+  # carrier's id: each is written once, by its own guarded step. A write that
+  # leases the report to the hand-off (`next_delivery_at`) counts the
+  # hand-off's attempt with it (`delivery_attempts`).
   @terminal_columns ~w(
     outcome usage_state ended_at
     outcome_facts_json evidence_json usage_json voice_seconds backend_usage_json
-    failure_reason vendor_message next_delivery_at outcome_uncertainty
+    failure_reason vendor_message next_delivery_at delivery_attempts outcome_uncertainty
   )a
 
   # What a report mark may set.
@@ -320,10 +322,11 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   def handle(conn, {:claim_dispatch, id, fields}) when is_binary(id) and is_map(fields),
     do: claim_dispatch(conn, id, fields)
 
-  def handle(conn, {:record_session, id, session_id, stamp, ring_until})
-      when is_binary(id) and is_binary(session_id) and is_binary(stamp) and
+  def handle(conn, {:record_session, id, session_id, carrier_call_id, stamp, ring_until})
+      when is_binary(id) and is_binary(session_id) and
+             (is_binary(carrier_call_id) or is_nil(carrier_call_id)) and is_binary(stamp) and
              is_binary(ring_until),
-      do: record_session(conn, id, session_id, stamp, ring_until)
+      do: record_session(conn, id, {session_id, carrier_call_id}, stamp, ring_until)
 
   def handle(conn, {:advance, id, step, stamp})
       when is_binary(id) and step in @step_names and is_binary(stamp),
@@ -464,14 +467,16 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
 
   # An attempt is a row that may have dialed: one still on its way to a dial
   # or in it (`admitted`, `dispatching`), one the provider gave a session, and
-  # one whose dispatch answer is unknown. A row that ended with nothing sent
-  # or with the provider's refusal (no session, not unknown) placed nothing
-  # and does not count.
+  # one whose dispatch answer is unknown. A session counts by its id on the
+  # row, or by `closure_unconfirmed`, the end only a call that had a session
+  # can have: the id itself is absent from a row whose session record the
+  # store refused. A row that ended with nothing sent or with the provider's
+  # refusal (`failed`, no session) placed nothing and does not count.
   defp attempts_left(conn, since, max) do
     sql = """
     SELECT COUNT(*) FROM phone_calls
     WHERE created_at >= ?
-      AND (status IN ('admitted', 'dispatching', 'dispatch_unknown')
+      AND (status IN ('admitted', 'dispatching', 'dispatch_unknown', 'closure_unconfirmed')
         OR provider_session_id IS NOT NULL)
     """
 
@@ -513,13 +518,14 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
   end
 
   # The provider's session id is written once, exactly as the provider gave
-  # it. The first one moves a dispatching row to `connecting` and starts its
-  # ring window (`ringing_deadline_at`), which belongs to the session, never
-  # to the claim; the same id again changes nothing; a different one is
-  # refused, never overwritten.
-  defp record_session(conn, id, session_id, stamp, ring_until) do
+  # it, and the carrier's own call id with it when the transport knows one
+  # (`NULL` otherwise). The first one moves a dispatching row to `connecting`
+  # and starts its ring window (`ringing_deadline_at`), which belongs to the
+  # session, never to the claim; the same ids again change nothing; a
+  # different one is refused, never overwritten.
+  defp record_session(conn, id, {session_id, carrier_call_id} = ids, stamp, ring_until) do
     sql = """
-    UPDATE phone_calls SET provider_session_id = ?,
+    UPDATE phone_calls SET provider_session_id = ?, carrier_call_id = ?,
       status = CASE WHEN status = 'dispatching' THEN 'connecting' ELSE status END,
       connecting_at = CASE WHEN status = 'dispatching' THEN ? ELSE connecting_at END,
       ringing_deadline_at = CASE WHEN status = 'dispatching' THEN ? ELSE ringing_deadline_at END
@@ -529,15 +535,20 @@ defmodule FermixCore.Memory.Repo.PhoneCallsSql do
     changed_or(
       conn,
       sql,
-      [session_id, stamp, ring_until, id],
+      [session_id, carrier_call_id, stamp, ring_until, id],
       id,
-      &session_refusal(&1, session_id)
+      &session_refusal(&1, ids)
     )
   end
 
-  defp session_refusal(%{provider_session_id: session_id} = row, session_id), do: {:ok, row}
-  defp session_refusal(%{status: "admitted"}, _session_id), do: {:error, :not_dispatched}
-  defp session_refusal(_row, _session_id), do: {:error, :session_mismatch}
+  defp session_refusal(
+         %{provider_session_id: session, carrier_call_id: carrier} = row,
+         {session, carrier}
+       ),
+       do: {:ok, row}
+
+  defp session_refusal(%{status: "admitted"}, _ids), do: {:error, :not_dispatched}
+  defp session_refusal(_row, _ids), do: {:error, :session_mismatch}
 
   # Forward only: a step is taken from a lower step, never from itself or a
   # higher one, so a delayed event answers the row as it stands. Ringing is

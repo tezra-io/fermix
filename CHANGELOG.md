@@ -6,6 +6,506 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-12
+
+### Security
+
+- **A file name can no longer add to the upload that carries it, and an
+  answer is unpacked only where Fermix asked for it.** Fermix's HTTP library
+  now escapes a quote or line break in the name of a file Fermix uploads (a
+  Telegram, Discord or WhatsApp attachment, an image edit, a voice note sent
+  for transcription), so such a name can no longer inject a header or a part
+  into the request. It also no longer decompresses an answer, or unpacks one
+  that arrives as an archive, unless Fermix asked for that, so a small hostile
+  reply cannot expand to fill memory.
+- **A scheduled job no longer reaches your lists or trips through its
+  skill.** A job is meant to read or change your lists and trips only when it
+  was set up asking for that, which Fermix allows only from your own private
+  chat before the request has read anything from outside. A job set up with no
+  tools of its own but tied to a skill that lists a list or trip tool could
+  read and change them anyway, and such a job could be set up, or tied to
+  that skill later, from any conversation. Such a job now gets neither. If a
+  job of yours should keep working with your lists or trips, set it up again
+  from your own chat, asking for it to use them.
+
+### Added
+
+- **A provider's newest models can be picked without waiting for a Fermix
+  update.** With an API key connected, the OpenAI, Anthropic and SpaceXAI
+  model menus (the Mac and Linux apps, browser setup, a cue's model choices)
+  now show the provider's own current list in place of Fermix's built-in
+  one. Fermix reads each list shortly after it starts and once a day, and
+  keeps the models released in 2026 or later that the provider has not
+  marked for retirement and that are one of Fermix's built-in models or a
+  newer version of one. A newer version runs on what Fermix knows of the
+  nearest built-in version at or below it (its context budget, output limit,
+  image input and reasoning-effort ceiling), never in Fast mode, whether you
+  pick it from the menu or type its id. The
+  built-in list still shows on a subscription sign-in, with no API key,
+  until the first read, and after a first read that fails; a later read
+  that fails keeps the list already read. The apps' Doctor says which list
+  each connected provider shows and why. Mistral keeps its built-in list,
+  and the providers that already listed their own models are unchanged.
+
+- **GPT-6.3 Astra is in the built-in model lists.** OpenAI's GPT-6.3 Astra
+  (`gpt-6.3-astra`) follows GPT-6 Astra in the built-in OpenAI list, and on
+  OpenRouter and Vercel AI Gateway, so it shows even where the provider's own
+  list is not read; no provider's default changes. Fast mode applies to it,
+  and a conversation on it compacts where the rest of the GPT-6 generation
+  does, on an API key and on a ChatGPT sign-in, which offers it whenever the
+  account does.
+
+- **Phone calls can use Grok.** **Calls with** under Phone calls is now a
+  choice: GPT-Live, as before, or Grok, SpaceXAI's voice
+  (`engine = "xai_realtime"` in `[fermix_core.phone_calls]`). A home that
+  never chooses stays on GPT-Live, whose calls are unchanged. xAI cannot dial,
+  so on Grok Fermix itself is the telephone: a phone helper, `fermix-sip`,
+  places the call over your same Telnyx connection and carries its audio, and
+  Fermix passes that audio to and from Grok. A Grok call needs your SpaceXAI
+  API key (the SpaceXAI provider's own; an OpenAI key or a SpaceXAI sign-in
+  does not place one), the phone helper, and, on a network that goes through a
+  proxy, SpaceXAI and Telnyx listed in `proxy_bypass`; your caller number and
+  the connection's username and password are the ones you already set. No
+  release carries the phone helper yet, so until one does, choosing Grok makes
+  the Phone calls status read Needs setup, naming the helper. On a Grok call
+  Fermix hears Telnyx itself, so a busy line or a declined call is said as
+  such and ends as one nobody answered does, and a call Telnyx refuses is
+  reported in Telnyx's own words; the voice starts before anything is dialed,
+  so a refused SpaceXAI key dials nothing; and the voice hangs up by itself
+  once the conversation is over, while Fermix still presses the keys, looks
+  things up and reads the outcome. The call's audio passes through your
+  computer and its network, so their quality is the call's: a Mac is kept
+  awake for the call, and an answered call with no sound coming through is
+  hung up, its report saying your network may not carry call audio. Voice time
+  is Fermix's own timing. A Grok call whose end was never confirmed holds the
+  one call slot for 15 minutes from the dial, not GPT-Live's two hours, since
+  Telnyx ends a call that carries no audio; that bound is a placeholder until
+  a real call measures it. Each call keeps the engine it was placed with, and
+  Fermix never moves a call to the other engine. Everything else is as on
+  GPT-Live: who can be called, the brief, the confirmation in your chat, one
+  call at a time and twenty attempts in any 24 hours, the limits on a call,
+  that it says it is an AI, no incoming calls, nothing recorded, and a report
+  that only reports. No real call has been placed on Grok yet.
+- **An approval card can carry Always allow.** The question Fermix asks
+  before a turn that read outside content sets up, or points elsewhere, a job
+  that signs in to websites has three answers: Approve, Deny, or Always
+  allow. Telegram drew all three as buttons; the card in the Mac and Linux
+  apps and on the phone had two, and you typed `/always`. The card now
+  carries the third answer too (`always_command` on `approval`, on the
+  phone's wire and the computer apps' chat), so an app that reads it draws
+  all three. Nothing else moved: no
+  protocol version, no capability, and the answer is the `/always` command
+  that already existed. An app that does not read the field keeps Approve and
+  Deny, and the card's words still say that `/always` can be typed.
+- **A reply that only repeats how an approval card ended names the card.**
+  Answering a card in the Mac or Linux app or on the phone, by a tap or by
+  typing `/deny` or `/confirm`, wrote a reply such as "Denied." or
+  "Approved." under a card that already showed it. That reply is still
+  written and sent, and now names the card it repeats (`echoes_approval` on
+  `row`, `text_done` and a history message, on the phone's wire and the
+  computer apps' chat), so an app that
+  shows the card ended may hide it, and leave it out of the chat list's last
+  line, the unread count and a notification. It still draws the reply under a
+  card that offered Always allow and ended approved after an answer sent from
+  elsewhere, since an Always allow and a plain approval end such a card alike
+  and only the reply says which it was. An app told that the card ended is
+  told so before the reply that repeats it, and no phone is pushed for such a
+  reply. Only a reply that says nothing more is named: "Denied." and
+  "Approved." for a question waiting in its call, Always allow's "Approved.
+  Fermix will not ask this again.", "Not sent: the command was not approved."
+  for a held command, and the line a denied sandbox or SOUL.md change gets. A
+  reply that says what a change did or why an answer failed is not. No
+  protocol version and no capability: an app that does not read the field
+  draws the reply as before, and every other chat gets the same words as
+  before.
+- **Quick answers under a question, in a Fermix app that draws them.** When
+  Fermix's reply ends by asking you to choose among two or three short
+  answers, a Fermix app (on a phone, or the Mac or Linux app's chat) that says
+  it draws them shows those answers under the reply, and a tap sends that answer as your own message, as if
+  you had typed it; anything that needs your yes still asks on its card.
+  Most replies offer none, and the reply still names every answer in its
+  words. Fermix decides when to offer them (`offer_replies`, offered only on
+  a turn from a Fermix app that draws them); each answer is plain words of
+  at most 32 characters, never a link, a command or the words of an approval
+  card's answer (Approve, Deny, Always allow), and never holds a character
+  you cannot see, so an emoji drawn with a hidden selector is refused where
+  a plain one passes, and Fermix is asked for plain words. A Fermix app that
+  does not draw them, Telegram and every other channel are sent the same
+  words as before, with no answers to tap; an app that names more than this
+  Fermix reads in its hello, or names one it does not know, keeps its chat.
+- **An email Fermix drafts shows as a card, in a Fermix app that draws it.**
+  When you have Fermix write an email, a Fermix app (on a phone, or the Mac
+  or Linux app's chat) that says it draws email drafts shows each draft as a
+  card under the reply, whether or not a mail plugin is connected: the
+  subject and the body, every recipient in full once Fermix knows who the
+  mail goes to, and, with Gmail or AgentMail connected, the mailbox it would
+  leave from, which Fermix fills in itself (Gmail with the address you
+  signed in with, AgentMail with the inbox the draft names when that is an
+  address, which AgentMail will not send from unless it is yours). A mailbox
+  and a recipient are needed only to send. With no mail plugin connected,
+  Fermix keeps the draft on the card for you to copy and does not bring up
+  sending, whether the draft has a recipient or not, unless something else
+  you added can send mail. With Gmail or AgentMail connected, a draft with
+  no recipient yet gets a short question about who the mail goes to, and
+  otherwise Fermix's reply is a short sentence, usually asking whether to
+  send it. Up to three drafts can ride one reply: for versions of one mail
+  Fermix asks which one to send, for separate mails whether to send them,
+  and if any of them has no recipient yet it asks for that first.
+  In an app that also draws quick answers, Fermix is asked to offer
+  that question's answers too, such as Send it and Not now, or Send both,
+  and to ask in words when no three answers cover it; a tap is your OK just
+  as typing "send it" is. Fermix is asked not to bring up sending when you
+  said not to send or asked only to see, check or rephrase a draft. A
+  draft card sends nothing and saves nothing in your mailbox: sending still
+  waits for your OK and goes through the mail plugin as before, and saving
+  to Gmail's own drafts happens when you ask for that. The message is kept
+  with each draft written out in words after the sentence, so a Fermix app
+  that does not draw the card, Telegram and every other channel read the
+  draft as before, and so does Fermix when you answer "send it". An address
+  holding a character you cannot see is refused, so the card shows where the
+  mail goes.
+
+### Changed
+
+- **A job with no tools named asks you first, instead of being refused.**
+  A job set up without a tool list runs every tool. When the request had
+  read something from outside (a page, a plugin's reply, the Recent Activity
+  note) and a job like that could reach a command Fermix cannot sandbox,
+  Fermix refused to set it up, change it, resume it or run it now, in a
+  sentence that could be read as blaming the skill the job was bound to. On
+  your own chat or app it now asks you: one message shows the job's name,
+  schedule, skill and task as literal text, and Approve lets it go ahead. It
+  asks each time and offers no Always allow. A home where nobody can answer
+  can set `every_tool_jobs = "refuse"` in `[fermix_core.jobs]` to refuse such
+  a request at once instead of asking (`"ask"` is the default); no setting
+  lets one through unasked. A new task too long for that message is not
+  asked about: the assistant is told to name the tools the task needs, as it
+  is wherever you cannot be asked (a voice call, a delegated worker, a
+  scheduled run, a shared channel). A job whose tools can start a skill or
+  manage other jobs is still refused, now naming those tools. A new job tied
+  to a skill that lists its own tools usually needs no question: it gets
+  exactly that skill's tools, kept with the job, and the assistant is told
+  so, on a voice call too, and also where such a request would otherwise be
+  turned down at once. That happens only when every one of those tools is
+  one the request could have given the job by name and the skill's runs can
+  use, and none is the browser, a coding agent or a plugin action that needs
+  your approval; otherwise you are asked, or the assistant is told to name
+  the job's tools, as before. A tool added to the skill later does not reach
+  such a job: set the job up again to give it one.
+- **In the Fermix app a skill proposal is an approval card.** With a phone
+  paired the Fermix app is where Fermix writes to you, and a skill proposal
+  arrived there as a message ending with two commands to type, `/skills
+  approve` and `/skills deny` with a token. It is now one line in the chat
+  that names the skill, which stays as the record of what was proposed, and
+  an approval card that asks by the skill's name and carries the proposal,
+  with **Approve** and **Deny** in the Mac and Linux apps and on the phones
+  (kind `skill`). The card comes back after every reconnect and restart
+  while the proposal waits, and it ends on every app when you answer from
+  one, or when a later review expires the proposal; an approval that could
+  not be carried out (an archive refused because a job uses the skill, or
+  one that failed) never ends it as approved, and the reply says why. A tap
+  sends the command the buttons on Telegram and Discord send, so the typed
+  commands work as before, and
+  `/skills proposals` still lists what waits. A proposal waits until a later
+  review replaces it, a time Fermix does not know ahead, so the card's
+  countdown is not a deadline: each time it is sent it carries fifteen days.
+  An app released before this draws the card as it draws any other, with the
+  countdown worded for a turn's approval. Telegram, Discord and every other
+  channel are unchanged.
+- **Auto Heal looks for a smaller or split job before it proposes more than
+  30 minutes.** A job whose run timed out
+  and would need more than the 30-minute default got the longer limit
+  proposed on an approval card straight away. The look is now asked to
+  consider first whether the job does too much in one run: to propose a
+  change that makes a run smaller or faster, or to tell you how to split the
+  job, and to propose a longer limit only when the work needs it. A longer
+  limit is still only a proposal you approve, and within 30 minutes Fermix
+  still raises the limit on its own.
+- **Fermix no longer tells you that a run on a locked Mac is in Chrome.**
+  What Fermix knows of its own
+  browser said a run on a locked Mac, or one whose display sleeps, is in
+  Chrome, and so cannot use a saved website login. The engine has always
+  followed the Mac app's report, and a Mac app that keeps its pane's pages
+  drawn behind the lock screen stays ready there: such a run is in the pane,
+  with its sign-ins. An older app still reports not ready at every lock, and
+  a run that starts then still goes to Chrome.
+- **Claude conversations compact at 400,000 tokens instead of 200,000.**
+  Every Claude model with a million-token window but Haiku 5.5, direct or
+  through OpenRouter or Vercel AI Gateway, now keeps twice as much of a
+  conversation before compacting it, whatever the compaction threshold says
+  (a threshold low enough to come first still does). A long task digests
+  older tool results at the same line, and `/compact` aims at half of it.
+  Each call still costs what it carries, so a long conversation costs more
+  per message before it compacts. Doctor shows the line as "compact at
+  400000 tokens". Haiku 5.5 still compacts at 100,000, above which it bills
+  at five times the price, and Haiku 4.5, whose window is 200,000, still
+  compacts at the threshold.
+
+### Fixed
+
+- **A long conversation is no longer summarized ahead of a reply when it does
+  not need to be.** Once a conversation had grown to the size where Fermix
+  summarizes its older messages, Fermix went on treating it as that large
+  until it restarted. A later reply in that conversation could then wait while
+  the history was summarized first, at about half the size intended, with
+  "Trimmed older conversation history" sent ahead of the answer. Fermix now
+  goes by what the conversation's last reply measured, so the summary runs
+  after a reply, as it was meant to.
+
+- **A conversation that outgrew the model's context window recovers on the
+  next message.** When a message was refused because the conversation had
+  grown larger than the model's context window, later messages could be
+  refused the same way until `/compact` or `/new`. The next message now has
+  the older history summarized first and is then answered. A conversation
+  still larger than the window after four passes is summarized further at
+  the message after. A single message larger than the window still needs
+  `/new`.
+
+- **A service that answers late no longer crashes Fermix's next request to
+  it.** When a request timed out and the service answered anyway, the late
+  answer could reach the next request on the same connection and crash
+  whatever sent it: the Telegram channel restarted itself this way whenever
+  Telegram's servers were slow. A request that times out now closes its
+  connection.
+
+- **Deny and Always allow sent at once no longer disagree.** When the
+  question about a job that signs in was answered Always allow from one place
+  while Deny from another was taking it, Always allow took effect, yet the
+  card ended as denied, and the Deny was told the request was already
+  handled. Now the answer that takes the question first answers it alone,
+  and the other ends nothing: an Always allow that comes second is told that
+  the request expired or was already handled, and a Deny or an Approve that
+  comes second is told "Denial failed: :unknown_token" or "Confirmation
+  failed: :unknown_token". An Always allow that arrives just as the question
+  stops waiting ends the card as expired.
+- **A file Fermix sends you now says what kind of file it is.** Unless the
+  model named a file's type itself, the file went out with none: the Fermix
+  app on your phone was told only that it was some file, and could not tell a
+  PDF was a PDF, and Slack, Discord and iMessage were told the same. Fermix
+  now reads the start of the file, as it does for a file you send it, and
+  names it a PDF, a picture, a sound or a video by what it is, or text, which
+  is Markdown when the file's name ends in `.md` or `.markdown`. A file
+  nothing identifies still goes as some file. The same naming now holds for a
+  file you send Fermix: a text file named `.md` or `.markdown` that your chat
+  gave no type is taken as Markdown, and the copy Fermix keeps of it keeps
+  its `.md` or `.markdown` ending, no longer `.txt`.
+
+- **A long conversation comes back whole after a restart.** After a restart
+  Fermix read only a conversation's newest 1,000 messages, and the next
+  compaction deleted the older ones without ever summarizing them. It now
+  brings the whole conversation back, so the next compaction summarizes all
+  of it.
+
+- **A conversation too large to summarize at once is compacted in passes.**
+  A conversation larger than one summary call can take, such as a long one
+  after a restart or one moved to a model with a smaller context window,
+  failed to compact and left every message refused until `/new`. Fermix now
+  summarizes it in several passes, each building on the last, up to four at
+  a time, and carries on at the next message. `/compact` says how many passes
+  it ran and whether more remains.
+
+- **A summary that comes back long no longer costs recent messages.** When a
+  summary came back longer than expected, Fermix dropped the oldest of the
+  recent messages it was keeping, which no summary covered. It now keeps
+  them, and a conversation still over its limit is compacted further at the
+  next message.
+
+- **Fermix asks again when a request to end a phone call does not end it.**
+  When Fermix asked to end a call and the request was refused, went
+  unanswered or never went out, the call stayed connected until the other
+  side hung up or the provider's own limit ended it. Fermix now asks again,
+  up to three requests per call in all. A request it could not record, or
+  whose call it could not read, is retried instead of dropped, and when
+  Fermix loses hold of a call after starting to hang up, its recovery asks to
+  end the call too. A request the provider accepted is not repeated by the
+  one that sent it. While Fermix itself is stopping, it asks again only when
+  the first request failed within half a second, so a call never holds up the
+  stop.
+
+- **Running a Fermix command beside the running engine no longer disturbs
+  it.** `fermix memory`, or `fermix setup` in the terminal, run while Fermix
+  was running deleted the sign-in files connected plugins rely on and started
+  a second copy of each MCP server. Neither happens now.
+
+- **Running Fermix from source beside the running engine starts none of its
+  work.** A source run on a home whose engine was running started a second
+  copy of every channel, of the links between your computers and of the pass
+  that settles finished calls. It now starts none of them.
+
+- **Auto Heal no longer tells you about a failure that is already over.**
+  Fermix used to send a scheduled job's failure message even when the job
+  had recovered just before the message went out. It now checks first and
+  sends nothing. If a clean run lands while the message is on its way, one
+  short message follows, tried once, saying what that run showed and when:
+  that the job has since run without an error, or with its tool working
+  again; that the provider has since answered; or that the plugin has since
+  worked. For a job it adds when the job runs next, that it is paused, or
+  that it will not run again, and
+  after a proposed change that the proposal is closed; in the Fermix app that
+  proposal's card is also taken away. So one failure can bring up to three
+  messages: the first, one saying the job is still failing after what Fermix
+  did, and this one. A failure message sent this way is now kept in the
+  conversation's history too, so the assistant knows what you were sent.
+
+- **A job that is over is no longer said to be paused.** Auto Heal's messages
+  end with when the job runs next. For a one-time job that had run, or a job
+  past its end date, that line read "It is paused."; it now reads "It will
+  not run again."
+
+- **A message that cannot be saved is dropped at once, not at the next
+  restart.** When the memory database refuses a message after its retries,
+  or is still not back a minute after a crash, Fermix now forgets that
+  message right away, so what it remembers always matches what is saved.
+  Before, it kept the message until the next restart and lost it then. A
+  `/new` that could not be saved shows the earlier conversation again right
+  away.
+
+- **Messages waiting to be saved survive a crash inside Fermix.** A crash of
+  the part that holds conversations in memory could lose a conversation's
+  last messages that were still waiting to be saved, although they had been
+  accepted. They are now kept through such a crash, and through a restart of
+  the memory database, which they wait for (up to a minute) and are then
+  saved, as is a reply that finishes while the database is restarting.
+  Anything still waiting when Fermix itself stops can still be lost.
+
+- **A conversation is read only after everything waiting to be saved for it
+  is saved.** After such a crash, a conversation could come back missing a
+  message saved a moment later, or with a cleared conversation's old messages
+  back.
+
+- **A slow memory database no longer restarts most of Fermix.** A database
+  that took more than five seconds to answer made Fermix restart most of
+  itself. Now only the request that was waiting gives up.
+
+- **A call's report is no longer sent over and over when its delivery cannot
+  be recorded.** When Fermix could not record that a call's report was
+  delivered, it sent the report again every 30 seconds. While Fermix keeps
+  running, a report now goes out at most three times, and every copy after the
+  first says it was sent again.
+
+- **A phone call is closed once.** When Fermix's call records answered slowly
+  while a call was being stopped, the call could be closed twice: its report
+  sent twice and its closing hang-up made twice. A call is now closed once,
+  with one report, and its hang-up requests stay within the three every call
+  gets.
+
+- **Confirming that an unresolved call ended waits until the call can no
+  longer be placed.** When Fermix does not know whether a call was placed,
+  confirming that it ended is refused for the first 90 seconds after the dial,
+  while the call could still be placed; the recovery view, the setup page and
+  the call's status say from what time it can be confirmed. A call that was
+  placed can be confirmed ended at once, as before.
+
+- **A placed phone call always counts toward the day's limit.** A call that
+  was placed but whose connection Fermix could not record was left out of the
+  day's twenty call attempts. It now counts.
+
+- **A trip stop you change is no longer overwritten by a request already in
+  progress.** When you asked Fermix to set or clear a stop's place while that
+  same stop was being changed in the Fermix app, on your phone or by another
+  request, Fermix's change could replace the newer one, at once or later, when
+  a place it had saved to look up was found. The newer change now stays:
+  Fermix applies the rest of what you asked, leaves that stop as it is, and
+  tells you which stops it left.
+
+- **Fermix no longer proposes archiving a skill a scheduled job uses.** A job
+  bound to a skill runs it without the step that counts a skill's use, so a
+  skill only its job used read as unused: after 30 days Fermix proposed
+  archiving it with a stale "last used" date, and once you approved, the
+  job's next run could not start. A skill is no longer proposed while any job
+  that can still run is bound to it, a paused job included, and each run of
+  such a job that starts counts as a use of its skill. Approving a proposal
+  made earlier for such a skill archives nothing and names the job. A skill
+  already archived this way comes back with `/skills restore NAME`.
+
+- **Turning off a phone setting no longer disconnects your computers.** The
+  computers linked to a home, and a home that runs on your own server, reach
+  Fermix over the same connection as a phone away from home. Turning off
+  **Reach from anywhere**, or **Phone companion** itself, stopped that
+  connection for all of them at once: the Mac lost its server, the phone list
+  read as unreachable, and no app could turn the switch back on, only a
+  command on the server. Both switches are now a phone's alone. With a
+  computer linked, a server being set up or an enrollment code open, the
+  connection stays up for them whatever either switch says, and serves no
+  phone the switches keep out: a phone is turned away there and tries again
+  once it is back on. With no computer to serve, turning Reach from anywhere
+  off still stops the connection and its contact with Fermix's relays, as
+  before. Always On no longer asks you to turn the phone settings on before
+  it opens a code, so a home with no phone can move to a server and add
+  computers. The switch's explanation says so, and names the network Fermix
+  is on in place of a home network, which a server does not have.
+
+- **Auto Heal no longer offers a job the time limit it already runs at.** A
+  job with no time limit of its own runs at the 30-minute default, and a
+  proposal of exactly 30 minutes for it reached you as a card that would
+  have changed nothing. It is now read as no change, and you are told what
+  failed instead.
+
+- **A long conversation no longer stops answering after a restart on Claude
+  models.** When Fermix summarizes the older part of a long conversation it
+  could keep a short earlier message while summarizing a longer later one.
+  After a restart that message loaded ahead of the summary, Claude models
+  refused the conversation, and every message failed until `/new`. A summary
+  now covers everything before the messages it keeps, and a conversation
+  already saved this way recovers at the next start.
+
+- **Starting a fresh session while a summary is being made no longer carries
+  the old conversation into the new one.** A summary in progress when you
+  sent `/new` was saved after the conversation was cleared, and the new
+  session's next summary built on it. A summary is now saved only together
+  with the history it belongs to.
+
+- **A summary made while Fermix's conversation memory restarted no longer
+  erases a message that arrived in the meantime.** When the part of Fermix
+  that holds conversations in memory restarted while a summary was being
+  made, the summary could still be accepted and replace the conversation
+  without what had arrived since. It is now refused, and the next one starts
+  from the conversation as it is.
+
+- **Auto Heal asks for the rerun it told you about.** When Fermix told you it
+  had asked a failed job to run again but stopped before the request went
+  through, the job never ran and nothing more happened until its next
+  scheduled run. Fermix now makes that request once it is running again,
+  unless more than an hour has passed, in which case it leaves the job to
+  its next run.
+
+- **A failed job whose message cannot be sent is no longer retried without
+  end.** When Fermix could not get as far as sending the message about a
+  failed job, it tried again every five minutes for as long as the job kept
+  failing, looked into the failure again each time, and never told you.
+  Those attempts now count toward the same limit as a message that fails to
+  send: after 20 tries or one day the attempt ends, and one already a day
+  old ends at its first such failure. Between tries Fermix waits 30 seconds,
+  then longer each time.
+
+- **A question your chat could not show is no longer waited on.** When the
+  message carrying a question Fermix asks in the middle of a request
+  (whether to use a saved website login, or whether a job that signs in may
+  go ahead) could not be sent to your chat, Fermix still waited for an answer
+  that could not come, then called it unanswered. It now stops at once and
+  says it could not ask you there.
+
+- **A place shown as a card on your phone no longer gets a link preview as
+  well.** When a reply reached the Fermix phone app whole rather than as it
+  was written (a provider that does not stream, or a reply whose live text
+  could not be finished), Fermix previewed every link in it, so a place
+  already drawn as a card under the reply got a second card, a link preview.
+  It now previews only the links no card shows, as it already did for a
+  reply written live.
+
+- **A phone whose app froze while connected is now told of a reply.** Fermix
+  notified only the phones that were not connected when a reply was written,
+  so a phone whose app the system froze or closed while its connection was
+  still up got no notification of a reply it never showed. Each phone is now
+  decided by what its app acknowledged: one with no connection is notified at
+  once, and a connected one whose app has not acknowledged the reply 5
+  seconds later. An approval waiting for you reaches a connected phone the
+  same way, 5 seconds later while it still waits. A notification Fermix was
+  stopped before sending, by a restart between a reply and its notification,
+  is sent when it starts again, for the newest unread reply less than a day
+  old; a reply written while the phone channel was switched off notifies
+  nobody, then or later. No phone app is released yet.
+
 ## [0.21.0] - 2026-11-28
 
 ### Security

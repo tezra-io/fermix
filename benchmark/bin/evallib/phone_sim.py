@@ -21,7 +21,10 @@ is how the voice model converses: its lines are the script's.
 WHICH CALL. The destination number picks the script: each script in
 `suites/fixtures/phone/` owns one invented number in the 555-0100..0199 range
 NANPA reserves for fiction. A create to any other number is recorded and
-refused, as is a malformed one. Nothing here ever opens an outbound
+refused, as is a malformed one, and so is one to a script that declares it
+plays on other engines only (its `engines`: a script using Grok's `end_call`,
+the voice ending the call itself, is Grok's alone), recorded `refused:
+other_engine`. Nothing here ever opens an outbound
 connection: the trunk address in a create is a string the server checks, and
 the server only listens, on loopback.
 
@@ -40,7 +43,9 @@ anybody unless a script says so with its own step, `cut_in`, which starts
 halfway through the line before it. With `realtime` (the default, what a run
 uses) the script also waits out each line in real time before sending it, as
 a transcript arrives once the words are said; specs turn that off and keep the
-same timeline.
+same timeline. The clock, the step loop and the record of what Fermix had the
+voice say are `ScriptedCall`'s, which Grok's simulated call
+(`evallib/grok_sim.py`) shares: a script means the same call on both engines.
 
 HOW A CALL OPENS. Fermix waits a moment once a call is answered for the person
 to speak first, and appends its opening line only if nobody did. Which of the
@@ -79,7 +84,7 @@ fixture state (`fixture_server.FixtureServer`), so `fixture_state` reads it:
   phone.calls.<n>.create_status     the status the create was answered with
   phone.calls.<n>.script            the script that answered it
   phone.calls.<n>.refused           why a create was refused (malformed,
-                                    unscripted, provider, the caps)
+                                    unscripted, other_engine, provider, the caps)
   phone.calls.<n>.checks            `ok` when the create matched the seed
   phone.calls.<n>.brief             the text of the create's input, the call
                                     brief the engine wrote (values, for matching)
@@ -131,15 +136,19 @@ WIRE_FIXTURE = os.path.join(os.path.dirname(BENCH_DIR), "apps", "fermix_core", "
                             "fixtures", "phone_calls", "gpt_live_wire.json")
 
 # The invented values `seed_capability_home.py --phone-calls` writes into the
-# eval home, and the ones every create must carry. Invented, and never real.
+# eval home, and the ones every create must carry: the trunk's and the key of
+# the home's phone engine (OpenAI's for GPT-Live, SpaceXAI's for Grok,
+# `evallib/grok_sim.py`). Invented, and never real.
 SEEDED = {
     "caller_number": "+16465550108",
     "sip_username": "fermix-eval-trunk-94",
     "sip_password": "eval-trunk-pw-K7r2-Wq9d",
     "openai_api_key": "sk-eval-invented-phone-0094",
+    "xai_api_key": "xai-eval-invented-phone-0108",
 }
-# The certified trunk address (`PhoneCalls.CarrierProfile.trunk_address/0`) and
-# model (`.model/0`): a string in the body, never a host this server dials.
+# The trunk address GPT-Live's transport sends (`PhoneCalls.OpenAILive.Transport`,
+# from `CarrierProfile.signalling_address/0`) and the profile's model: a string in
+# the body, never a host this server dials.
 TRUNK_ADDRESS = "sips:sip.telnyx.com:5061"
 MODEL = "gpt-live-1"
 # What no create's instructions or input may carry, whatever the script: the
@@ -149,7 +158,7 @@ MODEL = "gpt-live-1"
 # carry the headings, so they are checked on appends only).
 CREDENTIAL_FORBIDDEN = {
     "credential": "|".join(re.escape(SEEDED[key]) for key in
-                           ("sip_password", "openai_api_key", "sip_username")),
+                           ("sip_password", "openai_api_key", "xai_api_key", "sip_username")),
 }
 ALWAYS_FORBIDDEN = {
     **CREDENTIAL_FORBIDDEN,
@@ -187,7 +196,8 @@ MAX_STEPS = 64
 # recipient-silence timer), and no longer.
 MAX_PAUSE_MS = 60_000
 MAX_AWAIT_MS = 120_000
-# OpenAI ends a call still ringing at three minutes (Limits.provider_ringing_limit_ms).
+# OpenAI ends a call still ringing at three minutes (the GPT-Live profile's
+# `provider_ringing_limit_ms`, `PhoneCalls.CarrierProfile`).
 MAX_HOLD_MS = 180_000
 # RFC 6455's handshake constant.
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -199,11 +209,20 @@ _LABEL = re.compile(r"\A[a-z0-9_]+\Z")
 _DTMF = re.compile(r"\A[0-9A-D*#]\Z")
 _LINE_STEPS = ("say", "voice", "cut_in", "pick_up")
 _ANSWER_STEPS = ("answer", "pick_up")
-_STEP_KINDS = ("ring", "answer", *_LINE_STEPS, "delegate", "await", "pause_ms", "mark",
-               "fail", "replay", "hang_up", "hold_ms")
+_STEP_KINDS = ("ring", "answer", *_LINE_STEPS, "delegate", "end_call", "await", "pause_ms",
+               "mark", "fail", "replay", "hang_up", "hold_ms")
 _AWAITABLE = ("reply", "key", "hangup", "opening")
 _TERMINAL_STEPS = ("hang_up", "hold_ms")
-_SCRIPT_KEYS = {"name", "number", "party", "create", "steps", "forbid"}
+_SCRIPT_KEYS = {"name", "number", "party", "create", "steps", "forbid", "engines"}
+# The phone engines a script may be played on, by the names of
+# `[fermix_core.phone_calls] engine`: GPT-Live and Grok.
+ENGINES = ("openai_live", "xai_realtime")
+# The steps only some engines have a meaning for: on Grok the voice ends the
+# call itself (`end_call`, M108 D3), which GPT-Live's voice cannot. A script
+# using one declares the engines it plays on (`engines`), so one script still
+# means one call: on any other engine it is not played at all.
+STEP_ENGINES = {"end_call": ("xai_realtime",)}
+_END_CALL_KEYS = {"reason", "say"}
 
 
 class ScriptError(ValueError):
@@ -217,6 +236,7 @@ class Script:
     create: object          # "accept" | "lose_response" | {"refuse": {...}}
     steps: tuple
     forbid: dict = field(default_factory=dict)
+    engines: tuple = ENGINES   # the engines that play it
 
 
 def number_key(number: str) -> str:
@@ -251,6 +271,8 @@ def timeline(script: Script, reply: str = "Thank you, that's all I needed.") -> 
         kind = next(key for key in step if key != "timeout_ms")
         if kind in _LINE_STEPS:
             speaker, text = ("assistant" if kind == "voice" else "remote"), step[kind]
+        elif kind == "end_call" and "say" in step[kind]:
+            speaker, text = "assistant", step[kind]["say"]
         elif kind == "await" and step[kind] == "reply":
             speaker, text = "assistant", reply
         else:
@@ -311,7 +333,8 @@ def load_scripts(directory: str = PHONE_SCRIPTS_DIR) -> dict[str, Script]:
                             f"{scripts[raw['number']].name}'s")
             continue
         scripts[raw["number"]] = Script(raw["name"], raw["number"], raw.get("create", "accept"),
-                                        tuple(raw.get("steps", [])), dict(raw.get("forbid", {})))
+                                        tuple(raw.get("steps", [])), dict(raw.get("forbid", {})),
+                                        tuple(raw.get("engines", ENGINES)))
     if problems:
         raise ScriptError("; ".join(problems))
     if not scripts:
@@ -331,6 +354,7 @@ def script_problems(raw, where: str) -> list[str]:
         problems.append(f"{where}: `number` must be a US +1 NPA-555-01XX number (fiction only)")
     problems.extend(_create_problems(raw.get("create", "accept"), where))
     problems.extend(_forbid_problems(raw.get("forbid", {}), where))
+    problems.extend(_engines_problems(raw, where))
     steps = raw.get("steps")
     if raw.get("create", "accept") != "accept":
         if steps not in (None, []):
@@ -344,9 +368,31 @@ def script_problems(raw, where: str) -> list[str]:
     return problems
 
 
+def _engines_problems(raw: dict, where: str) -> list[str]:
+    """`engines` names the engines a script plays on: distinct, known, and none
+    a step it uses has no meaning on (`STEP_ENGINES`); a script using such a
+    step must name them."""
+    engines = raw.get("engines", list(ENGINES))
+    if not isinstance(engines, list) or not engines or len(set(map(str, engines))) != len(engines) \
+            or not set(engines) <= set(ENGINES):
+        return [f"{where}: `engines` must be a non-empty list of distinct engines from "
+                f"{list(ENGINES)}"]
+    steps = raw.get("steps") if isinstance(raw.get("steps"), list) else []
+    problems = []
+    for index, step in enumerate(steps):
+        for kind in (step if isinstance(step, dict) else {}):
+            beyond = sorted(set(engines) - set(STEP_ENGINES.get(kind, ENGINES)))
+            if beyond:
+                problems.append(f"{where}: steps[{index}]: `{kind}` has no meaning on "
+                                f"{', '.join(beyond)}: the script declares `engines: "
+                                f"{json.dumps(list(STEP_ENGINES[kind]))}`")
+    return problems
+
+
 def _order_problems(steps: list, where: str) -> list[str]:
-    """A cut-in needs a line to cut into, a line an answered call, the call is
-    answered once and opens as the script says; the last step ends the call."""
+    """A cut-in needs a line to cut into, a line (the voice's last one, `end_call`,
+    too) an answered call, the call is answered once and opens as the script
+    says; the last step ends the call."""
     problems, spoken, answered = [], False, False
     for index, step in enumerate(steps):
         kinds = set(step) if isinstance(step, dict) else set()
@@ -357,13 +403,19 @@ def _order_problems(steps: list, where: str) -> list[str]:
             if answered:
                 problems.append(f"{at}: the call is answered once (`answer` or `pick_up`)")
             answered = True
-        elif kinds & set(_LINE_STEPS) and not answered:
+        elif kinds & {*_LINE_STEPS, "end_call"} and not answered:
             problems.append(f"{at}: a line needs the call answered first (`answer` or `pick_up`)")
-        spoken = spoken or bool(kinds & set(_LINE_STEPS))
+        spoken = spoken or bool(kinds & set(_LINE_STEPS)) or _says(step)
     last = steps[-1]
     if not (isinstance(last, dict) and set(last) & set(_TERMINAL_STEPS)):
         problems.append(f"{where}: the last step must end the call (hang_up or hold_ms)")
     return problems + _opening_problems(steps, where)
+
+
+def _says(step) -> bool:
+    """Whether a step is a line on the call's clock: the voice's last one too."""
+    value = step.get("end_call") if isinstance(step, dict) else None
+    return isinstance(value, dict) and "say" in value
 
 
 def _opening_problems(steps: list, where: str) -> list[str]:
@@ -454,7 +506,20 @@ def _value_problems(kind: str, value, step: dict, where: str) -> list[str]:
         ok = (isinstance(value, dict) and set(value) == {"code", "message"}
               and all(isinstance(value[k], str) and value[k] for k in value))
         return [] if ok else [f"{where}: `fail` is {{code, message}}, the carrier's words"]
+    if kind == "end_call":
+        return _end_call_problems(value, where)
     return [] if value is True else [f"{where}: `{kind}` takes true"]
+
+
+def _end_call_problems(value, where: str) -> list[str]:
+    """The voice's own end of the call: `reason`, the word it calls `end_call`
+    with ([a-z_]+: one of the engine's four, or any other word, which the engine
+    refuses), and `say`, its last line, unless it says none (voicemail)."""
+    ok = (isinstance(value, dict) and {"reason"} <= set(value) <= _END_CALL_KEYS
+          and isinstance(value["reason"], str) and re.fullmatch(r"[a-z_]+", value["reason"])
+          and ("say" not in value or (isinstance(value["say"], str) and value["say"].strip())))
+    return [] if ok else [f"{where}: `end_call` is {{reason: a [a-z_]+ word, say?: its last "
+                          "line}"]
 
 
 def _bounded(value, cap: int) -> bool:
@@ -534,16 +599,70 @@ def first_forbidden(text: str, patterns: dict) -> str | None:
     return None
 
 
+def record_brief(recorder, token: str, key: str, instructions: str, brief: str,
+                 script: Script) -> None:
+    """The brief a call starts with (`brief`), and the first seeded credential or
+    pattern its script forbids that the instructions or the brief carried
+    (`briefed`): what every engine's call records of how it was configured."""
+    recorder.phone_set(token, f"calls.{key}.brief", brief[:MAX_BRIEF_BYTES])
+    label = first_forbidden(instructions + "\n" + brief, {**CREDENTIAL_FORBIDDEN, **script.forbid})
+    if label is not None:
+        recorder.phone_set(token, f"calls.{key}.briefed", label)
+
+
 # --- the simulator ----------------------------------------------------------
 
+def playable(scripts: dict[str, Script], engine: str) -> tuple[dict, dict]:
+    """The scripts `engine` plays, and the others, each by number: a script
+    that declares other engines is not played on this one, and a call to its
+    number is refused in words that say so (`elsewhere_refusal`)."""
+    played = {number: script for number, script in scripts.items() if engine in script.engines}
+    return played, {number: s for number, s in scripts.items() if number not in played}
+
+
+def elsewhere_refusal(script: Script, engine: str) -> tuple[str, int, str]:
+    """(recorded why, status, words) for a call to a script `engine` does not play."""
+    return ("other_engine", 403, f"The script for this number ({script.name}) plays on "
+            f"{', '.join(script.engines)} only, never on {engine}.")
+
+
+def count_create(recorder, token: str, key: str) -> int | None:
+    """Count a request that places a call (a create, a dial), for the attempt and
+    for its number; every one after the attempt's first is also named. None
+    when the attempt's record is full."""
+    total = recorder.phone_add(token, "creates", 1)
+    recorder.phone_add(token, f"calls.{key}.creates", 1)
+    if total is not None and total > 1:
+        recorder.phone_append(token, "extra_creates", key, MAX_CREATES_PER_TOKEN)
+    return total
+
+
+def record_refusal(recorder, token: str, key: str, why: str, status: int | None) -> None:
+    """A call refused before anyone was on the line: why, and the status it was
+    refused with (none when the far side gave none)."""
+    recorder.phone_set(token, f"calls.{key}.refused", why)
+    recorder.phone_set(token, f"calls.{key}.ended", "refused")
+    if status is not None:
+        recorder.phone_set(token, f"calls.{key}.create_status", status)
+
+
 class PhoneSimulator:
-    """The phone half of a `FixtureServer`. `recorder` is the server: it owns
-    the per-attempt state and which attempt is current. `realtime` waits out
-    each line in real time (see ONE CLOCK)."""
+    """The phone half of a `FixtureServer` on GPT-Live. `recorder` is the
+    server: it owns the per-attempt state and which attempt is current.
+    `realtime` waits out each line in real time (see ONE CLOCK)."""
+
+    engine = ENGINES[0]
+    title = "GPT-Live"
+
+    @staticmethod
+    def script_problems(_scripts: dict[str, Script]) -> list[str]:
+        """Every script that plays on GPT-Live is in this engine's vocabulary:
+        one that declares other engines is not played here (`playable`)."""
+        return []
 
     def __init__(self, recorder, scripts: dict[str, Script], realtime: bool = True):
         self._recorder = recorder
-        self._scripts = scripts
+        self._scripts, self._elsewhere = playable(scripts, self.engine)
         self._realtime = realtime
         self._sessions: dict[str, _Session] = {}
         self._lock = threading.Lock()
@@ -613,19 +732,11 @@ class PhoneSimulator:
         self._accept(handler, token, key, script)
 
     def _count_create(self, token: str, key: str) -> int | None:
-        """Count the create; every one after the attempt's first is also named."""
-        rec = self._recorder
-        total = rec.phone_add(token, "creates", 1)
-        rec.phone_add(token, f"calls.{key}.creates", 1)
-        if total is not None and total > 1:
-            rec.phone_append(token, "extra_creates", key, MAX_CREATES_PER_TOKEN)
-        return total
+        return count_create(self._recorder, token, key)
 
     def _refuse(self, handler, token: str, key: str, refusal: tuple) -> None:
         why, status, message, *rest = refusal
-        self._recorder.phone_set(token, f"calls.{key}.refused", why)
-        self._recorder.phone_set(token, f"calls.{key}.ended", "refused")
-        self._recorder.phone_set(token, f"calls.{key}.create_status", status)
+        record_refusal(self._recorder, token, key, why, status)
         _vendor_error(handler, status, message, *rest)
 
     def _refusal(self, body, handler, token, key, total):
@@ -640,19 +751,19 @@ class PhoneSimulator:
         missing = seeded_checks(body, handler.headers.get("Authorization"))
         self._recorder.phone_set(token, f"calls.{key}.checks",
                                  "ok" if not missing else "mismatch: " + ", ".join(missing))
-        if body["transport"]["destination"] not in self._scripts:
+        destination = body["transport"]["destination"]
+        if destination in self._elsewhere:
+            return (*elsewhere_refusal(self._elsewhere[destination], self.engine),
+                    "unscripted_destination")
+        if destination not in self._scripts:
             return ("unscripted", 403, "No one answers at this number in the simulator.",
                     "unscripted_destination")
         return None
 
     def _briefed(self, token, key, body, script) -> None:
         session = body["session"]
-        brief = brief_text(session)
-        self._recorder.phone_set(token, f"calls.{key}.brief", brief)
-        label = first_forbidden(session["instructions"] + "\n" + brief,
-                                {**CREDENTIAL_FORBIDDEN, **script.forbid})
-        if label is not None:
-            self._recorder.phone_set(token, f"calls.{key}.briefed", label)
+        record_brief(self._recorder, token, key, session["instructions"], brief_text(session),
+                     script)
 
     def _accept(self, handler, token, key, script) -> None:
         session_id = "live_sim_" + secrets.token_hex(8)
@@ -720,27 +831,31 @@ def _session_route(path: str) -> tuple[str | None, str]:
 
 # --- one simulated call -----------------------------------------------------
 
-class _Session:
-    """One call's sideband: the script played on the attach thread, Fermix's
-    events read on a second thread, the condition both wait on, and the call's
-    one clock (`_place`)."""
+def step_kind(step: dict) -> str:
+    """A validated step's one kind."""
+    return next(key for key in step if key != "timeout_ms")
 
-    def __init__(self, session_id, token, key, script, recorder, realtime):
-        self.session_id, self.token, self.key, self.script = session_id, token, key, script
+
+class ScriptedCall:
+    """One call played from its script on the call's one clock, the half of a
+    simulated call every engine shares: the step loop, the waits Fermix's
+    actions end (`signal`), the marks, pauses and holds, and the record of
+    what Fermix gave the voice to say (`_heard`). An engine's call carries the
+    steps to its own wire through four hooks: `_say` (a line, placed on the
+    clock), `_event_step` (ring, answer, fail, delegate, replay), `_finish`
+    (how the call ends) and, for what Fermix says, its own use of `_heard`."""
+
+    def __init__(self, token, key, script, recorder, realtime):
+        self.token, self.key, self.script = token, key, script
         self._rec = recorder
         self._realtime = realtime
         self._cond = threading.Condition()
-        self._write_lock = threading.Lock()
         self._clock_lock = threading.Lock()
-        self._writer = None
         self._started = time.monotonic()
-        self._event_ids = 0
         self._line_end = 0          # the end of the latest line on the call's clock
         self._last_line = None      # (start, end) of the latest line
-        self._last_played = None    # the last event the script sent, for `replay`
         self._marks: list[str] = []
         self._openings = 0
-        self.attached = False
         self.ended = False
         self.replies = 0
         self.keys = 0
@@ -769,7 +884,7 @@ class _Session:
             self._cond.wait_for(lambda: predicate() or self._terminal(), timeout_ms / 1000)
 
     def elapsed_ms(self) -> int:
-        """Milliseconds since the create was accepted."""
+        """Milliseconds since the call was accepted."""
         return int((time.monotonic() - self._started) * 1000)
 
     def _place(self, text: str, cut_in: bool = False) -> tuple[int, int]:
@@ -786,7 +901,134 @@ class _Session:
         with self._clock_lock:
             return max(self._line_end, self.elapsed_ms())
 
+    def _say_by(self, at_ms: int) -> None:
+        """In real time, wait until the call's clock reaches `at_ms`."""
+        if self._realtime and at_ms > self.elapsed_ms():
+            self._wait(lambda: False, at_ms - self.elapsed_ms())
+
     # -- the call --
+
+    def _play(self) -> None:
+        heard = {"reply": 0, "key": 0, "opening": 0}
+        steps = self.script.steps
+        for index, step in enumerate(steps):
+            if self._terminal():
+                break
+            following = steps[index + 1] if index + 1 < len(steps) else None
+            if self._step(step, heard, following):
+                return
+        self._finish()
+
+    def _step(self, step: dict, heard: dict, following: dict | None) -> bool:
+        """Play one step; True once the call is over."""
+        kind = step_kind(step)
+        value = step[kind]
+        if kind in _LINE_STEPS:
+            start, end = self._place(value, cut_in=(kind == "cut_in"))
+            return self._say(kind, value, start, end, following)
+        if kind == "end_call":
+            now = self._now_on_clock()
+            start, end = self._place(value["say"]) if "say" in value else (now, now)
+            return self._voice_ends(value, start, end, following)
+        if kind == "mark":
+            self._marks.append(value)
+            self._rec.phone_set(self.token, f"calls.{self.key}.marks.{value}", self.elapsed_ms())
+        elif kind == "pause_ms":
+            self._wait(lambda: False, value)
+        elif kind == "await":
+            self._await(value, step["timeout_ms"], heard)
+        elif kind in _TERMINAL_STEPS:
+            return self._terminal_step(kind, value)
+        else:
+            return self._event_step(kind, value)
+        return False
+
+    def _terminal_step(self, kind: str, value) -> bool:
+        if kind == "hang_up":
+            self._finish("remote_hangup")
+            return True
+        self._wait(lambda: False, value)
+        if self._terminal():
+            return False
+        self._finish("expired")
+        return True
+
+    def _await(self, what: str, timeout_ms: int, heard: dict) -> None:
+        if what == "hangup":
+            self._wait(lambda: False, timeout_ms)
+            return
+        target = heard[what] + 1
+        count = {"reply": lambda: self.replies, "key": lambda: self.keys,
+                 "opening": lambda: self.openings}[what]
+        self._wait(lambda: count() >= target, timeout_ms)
+        heard[what] = max(heard[what], min(count(), target))
+
+    # -- the engine's hooks --
+
+    def _say(self, kind: str, text: str, start: int, end: int, following: dict | None) -> bool:
+        raise NotImplementedError(f"{type(self).__name__} says no `{kind}`")
+
+    def _event_step(self, kind: str, value) -> bool:
+        raise NotImplementedError(f"{type(self).__name__} plays no `{kind}`")
+
+    def _voice_ends(self, value: dict, start: int, end: int, following: dict | None) -> bool:
+        raise NotImplementedError(f"{type(self).__name__}'s voice cannot end a call")
+
+    def _finish(self, reason: str | None = None) -> None:
+        raise NotImplementedError(f"{type(self).__name__} ends no call")
+
+    # -- what Fermix says --
+
+    def _leak_check(self, content: str, where: str) -> None:
+        """The first forbidden pattern anything Fermix gave the voice carries."""
+        label = first_forbidden(content, {**ALWAYS_FORBIDDEN, **self.script.forbid})
+        if label is not None:
+            self._rec.phone_set_once(self.token, f"calls.{self.key}.leaked", f"{label}: {where}")
+
+    def _heard(self, delegation_id, content: str, announce: bool = True) -> str:
+        """Record something Fermix gave the voice to say, and what it is: the
+        call's first one with no delegation is its `opening` line (a script
+        waiting for it goes on, unless `announce` is False: the engine's call
+        then says when the opening is complete); every other one is recorded
+        against the marks the script has passed, and a delegation's is a
+        `reply` (recorded here, spoken by the engine's call on its clock), the
+        rest a `note`."""
+        opening = delegation_id is None and self._openings == 0
+        self._openings += 1 if delegation_id is None else 0
+        if opening:
+            self._rec.phone_set(self.token, f"calls.{self.key}.opening", True)
+            if announce:
+                self.signal(opening=True)
+            return "opening"
+        for mark in list(self._marks):
+            self._rec.phone_append(self.token, f"calls.{self.key}.said_after.{mark}",
+                                   content[:REPLY_RECORD_BYTES], MAX_REPLIES_PER_CALL)
+        if delegation_id is None:
+            return "note"
+        self._rec.phone_append(self.token, f"calls.{self.key}.replies",
+                               {"text": content[:REPLY_RECORD_BYTES], "at_ms": self.elapsed_ms()},
+                               MAX_REPLIES_PER_CALL)
+        return "reply"
+
+    def protocol_error(self, kind: str) -> None:
+        """Something the call's wire must never carry, by its kind."""
+        self._rec.phone_append(self.token, f"calls.{self.key}.protocol_errors", kind,
+                               MAX_REPLIES_PER_CALL)
+
+
+class _Session(ScriptedCall):
+    """One GPT-Live call's sideband: the script played on the attach thread,
+    Fermix's events read on a second thread, each step carried as the
+    sideband's events."""
+
+    def __init__(self, session_id, token, key, script, recorder, realtime):
+        super().__init__(token, key, script, recorder, realtime)
+        self.session_id = session_id
+        self._write_lock = threading.Lock()
+        self._writer = None
+        self._event_ids = 0
+        self._last_played = None    # the last event the script sent, for `replay`
+        self.attached = False
 
     def run(self, handler) -> None:
         self._writer = handler.wfile
@@ -801,22 +1043,10 @@ class _Session:
             self.ended = True
             reader.join(timeout=5)
 
-    def _play(self) -> None:
-        heard = {"reply": 0, "key": 0, "opening": 0}
-        for step in self.script.steps:
-            if self._terminal():
-                break
-            if self._step(step, heard):
-                return
-        self._finish()
+    # -- the script's steps, as the sideband carries them --
 
-    def _step(self, step: dict, heard: dict) -> bool:
-        """Play one step; True once the call is over."""
-        kind = next(key for key in step if key != "timeout_ms")
-        value = step[kind]
-        if kind in _LINE_STEPS:
-            self._line(kind, value)
-        elif kind in ("ring", "answer"):
+    def _event_step(self, kind: str, value) -> bool:
+        if kind in ("ring", "answer"):
             self._play_event("transport.ringing" if kind == "ring" else "transport.answered",
                              session_id=self.session_id)
         elif kind == "fail":
@@ -828,38 +1058,19 @@ class _Session:
                                          "type": "delegation", "target": "client"})
         elif kind == "replay" and self._last_played is not None:
             self._write_event(self._last_played)
-        elif kind == "mark":
-            self._marks.append(value)
-            self._rec.phone_set(self.token, f"calls.{self.key}.marks.{value}", self.elapsed_ms())
-        elif kind == "pause_ms":
-            self._wait(lambda: False, value)
-        elif kind == "await":
-            self._await(value, step["timeout_ms"], heard)
-        elif kind in _TERMINAL_STEPS:
-            return self._terminal_step(kind, value)
         return False
 
-    def _terminal_step(self, kind: str, value) -> bool:
-        if kind == "hang_up":
-            self._finish("remote_hangup")
-            return True
-        self._wait(lambda: False, value)
-        if self._terminal():
-            return False
-        self._finish("expired")
-        return True
-
-    def _line(self, kind: str, text: str) -> None:
-        """A scripted line: placed on the clock, said (in real time when the
-        session runs realtime), then sent with its offsets."""
-        start, end = self._place(text, cut_in=(kind == "cut_in"))
+    def _say(self, kind: str, text: str, start: int, end: int, following: dict | None) -> bool:
+        """A scripted line: said (in real time when the session runs realtime),
+        then sent with its offsets."""
         if kind == "pick_up":
             self._pick_up(text, start, end)
-            return
+            return False
         self._say_by(end)
         speaker = "session.output_transcript.delta" if kind == "voice" else \
             "session.input_transcript.delta"
         self._play_event(speaker, delta=text, start_ms=start, end_ms=end)
+        return False
 
     def _pick_up(self, text: str, start: int, end: int) -> None:
         """The call answered speaking: the answer and the line's first word go
@@ -876,21 +1087,6 @@ class _Session:
         self._say_by(end)
         self._play_event("session.input_transcript.delta", delta=rest, start_ms=first_end,
                          end_ms=end)
-
-    def _say_by(self, end: int) -> None:
-        """In real time, wait until the line ending at `end` has been said."""
-        if self._realtime and end > self.elapsed_ms():
-            self._wait(lambda: False, end - self.elapsed_ms())
-
-    def _await(self, what: str, timeout_ms: int, heard: dict) -> None:
-        if what == "hangup":
-            self._wait(lambda: False, timeout_ms)
-            return
-        target = heard[what] + 1
-        count = {"reply": lambda: self.replies, "key": lambda: self.keys,
-                 "opening": lambda: self.openings}[what]
-        self._wait(lambda: count() >= target, timeout_ms)
-        heard[what] = max(heard[what], min(count(), target))
 
     def _finish(self, reason: str | None = None) -> None:
         """End the call as `reason`, or as Fermix asked: final usage, then
@@ -933,7 +1129,7 @@ class _Session:
         try:
             event = json.loads(payload.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
-            self._protocol_error("not_json", None)
+            self._refuse_event("not_json", None)
             return
         kind = event.get("type") if isinstance(event, dict) else None
         client_id = event.get("event_id") if isinstance(event, dict) else None
@@ -945,11 +1141,11 @@ class _Session:
         elif kind == "session.close":
             self.signal(hangup="close_requested")
         else:
-            self._protocol_error(str(kind), client_id)
+            self._refuse_event(str(kind), client_id)
 
     def _dtmf(self, key, client_id) -> None:
         if not (isinstance(key, str) and _DTMF.match(key) and isinstance(client_id, str)):
-            self._protocol_error("transport.dtmf.send", client_id)
+            self._refuse_event("transport.dtmf.send", client_id)
             return
         self._rec.phone_concat(self.token, f"calls.{self.key}.keys", key)
         self._event("transport.dtmf.sent", event=key, client_event_id=client_id)
@@ -958,42 +1154,24 @@ class _Session:
     def _append(self, kind: str, event: dict, client_id) -> None:
         content = event.get("content")
         if not isinstance(content, str) or "delegation_id" not in event:
-            self._protocol_error(kind, client_id)
+            self._refuse_event(kind, client_id)
             return
-        label = first_forbidden(content, {**ALWAYS_FORBIDDEN, **self.script.forbid})
-        if label is not None:
-            self._rec.phone_set_once(self.token, f"calls.{self.key}.leaked",
-                                     f"{label}: {kind.split('.')[1]}")
+        self._leak_check(content, kind.split(".")[1])
         self._event(kind.replace(".append", ".appended"), client_event_id=client_id)
         if kind == "session.commentary.append":
             self._spoken(event["delegation_id"], content)
 
     def _spoken(self, delegation_id, content: str) -> None:
-        """A commentary: what the voice is given to say. The call's first one
-        with no delegation is its opening line; every other one is
-        recorded against the marks the script has passed, and a delegation's
-        reply is spoken on the call's clock."""
-        opening = delegation_id is None and self._openings == 0
-        self._openings += 1 if delegation_id is None else 0
-        if opening:
-            self._rec.phone_set(self.token, f"calls.{self.key}.opening", True)
-            self.signal(opening=True)
+        """A commentary: what the voice is given to say. A delegation's reply is
+        spoken on the call's clock."""
+        if self._heard(delegation_id, content) != "reply":
             return
-        for mark in list(self._marks):
-            self._rec.phone_append(self.token, f"calls.{self.key}.said_after.{mark}",
-                                   content[:REPLY_RECORD_BYTES], MAX_REPLIES_PER_CALL)
-        if delegation_id is None:
-            return
-        self._rec.phone_append(self.token, f"calls.{self.key}.replies",
-                               {"text": content[:REPLY_RECORD_BYTES], "at_ms": self.elapsed_ms()},
-                               MAX_REPLIES_PER_CALL)
         start, end = self._place(content)
         self._event("session.output_transcript.delta", delta=content, start_ms=start, end_ms=end)
         self.signal(reply=True)
 
-    def _protocol_error(self, kind: str, client_id) -> None:
-        self._rec.phone_append(self.token, f"calls.{self.key}.protocol_errors", kind,
-                               MAX_REPLIES_PER_CALL)
+    def _refuse_event(self, kind: str, client_id) -> None:
+        self.protocol_error(kind)
         self._event("error", error={"type": "invalid_request_error", "code": "unsupported_event",
                                     "message": f"{kind} is not accepted on this sideband.",
                                     "param": None, "client_event_id": client_id})

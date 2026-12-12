@@ -15,16 +15,18 @@ defmodule FermixCore.PhoneCalls.Delivery do
       outside the Manager's process, while the terminal write's lease keeps the
       `PhoneCalls.DeliveryWorker` off the row: a chat origin re-enters its
       conversation (`PhoneCalls.Continuation`); otherwise, or after a failed
-      dispatch, one inline send (`deliver/2`). A send that fails counts as the
-      first of `Limits.max_report_delivery_attempts/0` and leaves the row
-      pending for the worker.
-    * **One send** (`deliver/2`) is `Delivery.FrozenSend.send_text/3`, the
+      dispatch, one inline send (`deliver/3`). It is the first of
+      `Limits.max_report_delivery_attempts/0`, counted on the row by the
+      terminal write that leased it (`Ledger.terminalize/4`), before anything
+      is sent; a send that fails leaves the row pending for the worker.
+    * **One send** (`deliver/3`) is `Delivery.FrozenSend.send_text/3`, the
       bounded single attempt every run kind shares, of the report a person
       reads (`PhoneCalls.Report.text/1`: no prompt framing, no engine code),
       under `Limits.report_send_wait_ms/0`, with link previews off: the report quotes words the called party said, and a
-      link among them is never fetched by the engine. A resend after a failed
-      attempt says the earlier one may have arrived, since a timed-out send can
-      still have been delivered.
+      link among them is never fetched by the engine. Every attempt after the
+      first says the earlier one may have arrived, since a timed-out send can
+      still have been delivered, and so can one whose record the store
+      refused.
 
   Nothing here ever dials: retrying a report never retries its call.
   """
@@ -122,25 +124,25 @@ defmodule FermixCore.PhoneCalls.Delivery do
   defp conversation(_other), do: nil
 
   @doc """
-  One bounded send of `row`'s report to its frozen destination. Answers
-  `{:ok, :sent}` or the send's error for the caller to record.
+  One bounded send of `row`'s report to its frozen destination, as the
+  report's attempt number `attempt` (the hand-off's is 1): one after the
+  first says it is sent again. Answers `{:ok, :sent}` or the send's error for
+  the caller to record.
   """
-  @spec deliver(map(), keyword()) :: {:ok, :sent} | {:error, term()}
-  def deliver(row, opts \\ []) when is_map(row) and is_list(opts),
-    do:
-      FrozenSend.send_text(
-        row,
-        text(row),
-        opts
-        |> Keyword.put(:link_previews, false)
-        |> Keyword.put_new(:timeout_ms, Limits.report_send_wait_ms())
-      )
+  @spec deliver(map(), pos_integer(), keyword()) :: {:ok, :sent} | {:error, term()}
+  def deliver(row, attempt, opts \\ [])
+      when is_map(row) and is_integer(attempt) and attempt >= 1 and is_list(opts),
+      do:
+        FrozenSend.send_text(
+          row,
+          text(row, attempt),
+          opts
+          |> Keyword.put(:link_previews, false)
+          |> Keyword.put_new(:timeout_ms, Limits.report_send_wait_ms())
+        )
 
-  defp text(row) do
-    if (Map.get(row, :delivery_attempts) || 0) > 0,
-      do: @resent_label <> "\n" <> Report.text(row),
-      else: Report.text(row)
-  end
+  defp text(row, 1), do: Report.text(row)
+  defp text(row, _later), do: @resent_label <> "\n" <> Report.text(row)
 
   @doc """
   The terminal hand-off (see the moduledoc). `opts`: `:repo` (required), `:now_fn`,
@@ -180,7 +182,7 @@ defmodule FermixCore.PhoneCalls.Delivery do
   end
 
   defp send_inline(row, opts) do
-    case deliver(row, Keyword.get(opts, :delivery_opts, [])) do
+    case deliver(row, 1, Keyword.get(opts, :delivery_opts, [])) do
       {:ok, :sent} -> mark(row, %{report_status: "written", delivered_at: now(opts)}, opts)
       {:error, reason} -> mark(row, first_failure(reason, opts), opts)
     end

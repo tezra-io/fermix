@@ -904,12 +904,7 @@ defmodule FermixCore.Auth.StoreTest do
       bounds = RefreshClient.request_bounds()
       assert Keyword.fetch!(bounds, :retry) == false
 
-      request_ms =
-        Keyword.fetch!(bounds, :pool_timeout) +
-          Keyword.fetch!(Keyword.fetch!(bounds, :connect_options), :timeout) +
-          Keyword.fetch!(bounds, :receive_timeout)
-
-      section_ms = 3 * request_ms + wait_ms(Store.lock_opts(:store))
+      section_ms = 3 * RefreshClient.attempt_ms() + wait_ms(Store.lock_opts(:store))
 
       assert section_ms + 1_000 < Keyword.fetch!(Store.lock_opts(:profile), :stale_after_ms)
     end

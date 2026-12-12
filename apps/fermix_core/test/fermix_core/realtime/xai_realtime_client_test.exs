@@ -2,12 +2,46 @@ defmodule FermixCore.Realtime.XAIRealtimeClientTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Net.Egress
-  alias FermixCore.Realtime.Config
   alias FermixCore.Realtime.XAIRealtimeClient, as: Client
 
-  # A struct literal rather than `Config.normalize/1`: the builder reads the
-  # engine and the voice, and nothing else about how a config is normalized.
-  @grok %Config{engine: "xai_realtime", provider: "xai", model: "grok-voice-3.0", voice: "eve"}
+  @arrival_ms 10_000
+
+  # What Talk to Fermix configures (`GrokSessionServer`): its voice, PCM16
+  # at 24 kHz both ways.
+  defp talk(instructions, tools) do
+    %{
+      instructions: instructions,
+      voice: "eve",
+      tools: tools,
+      audio: %{input: Client.pcm_format(24_000), output: Client.pcm_format(24_000)}
+    }
+  end
+
+  # Refuses every upgrade with the status the test chose.
+  defmodule Refuser do
+    @moduledoc false
+    @behaviour Plug
+
+    import Plug.Conn
+
+    @impl true
+    def init(opts), do: opts
+
+    @impl true
+    def call(conn, %{status: status}), do: send_resp(conn, status, "")
+  end
+
+  defp refuser!(status) do
+    server =
+      start_supervised!(
+        {Bandit,
+         plug: {Refuser, %{status: status}}, ip: {127, 0, 0, 1}, port: 0, startup_log: false},
+        id: make_ref()
+      )
+
+    {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
+    "ws://127.0.0.1:#{port}/v1/realtime?model=grok-voice-3.0"
+  end
 
   describe "connection" do
     test "the model rides the URL, and the key is the only header" do
@@ -51,6 +85,50 @@ defmodule FermixCore.Realtime.XAIRealtimeClientTest do
              ) == {:error, :proxy_unsupported_transport}
     end
 
+    # With none of the three options, what reaches WebSockex is what it always
+    # was: `start_options/2`'s, nothing added.
+    test "connect options: none by default, else an async connect and the two real limits" do
+      assert Client.connect_options([]) == []
+      assert Client.connect_options(url: "wss://api.x.ai/v1/realtime", parent: self()) == []
+
+      assert Client.connect_options(async: true, connect_ms: 10_000, handshake_read_ms: 12_000) ==
+               [
+                 async: true,
+                 handle_initial_conn_failure: true,
+                 socket_connect_timeout: 10_000,
+                 socket_recv_timeout: 12_000
+               ]
+
+      assert Client.connect_options(async: false, connect_ms: 7_000) ==
+               [socket_connect_timeout: 7_000]
+
+      for bad <- [[connect_ms: 0], [handshake_read_ms: -1], [connect_ms: "10"], [async: :yes]] do
+        assert_raise ArgumentError, fn -> Client.connect_options(bad) end
+      end
+    end
+
+    # The bridge must not block in a connect: an async start returns at once,
+    # and a refused upgrade ends the socket's own process with its reason,
+    # which the linked caller sees as the socket's EXIT.
+    test "an async connect returns at once, and a refused upgrade is the socket's EXIT" do
+      Process.flag(:trap_exit, true)
+      url = refuser!(401)
+
+      assert {:ok, pid} =
+               Client.start_link(
+                 url: url,
+                 headers: Client.headers("xai-invented-0094"),
+                 parent: self(),
+                 egress: Egress.new([]),
+                 async: true,
+                 connect_ms: @arrival_ms,
+                 handshake_read_ms: @arrival_ms
+               )
+
+      assert_receive {:EXIT, ^pid, {:error, %WebSockex.RequestError{code: 401}}}, @arrival_ms
+      refute_received {:xai_realtime_event, ^pid, _event}
+    end
+
     test "client item ids are prefixed and unique" do
       ids = for _ <- 1..50, do: Client.new_item_id()
 
@@ -63,7 +141,7 @@ defmodule FermixCore.Realtime.XAIRealtimeClientTest do
     test "session.update configures voice, VAD, reasoning and PCM, and nothing hosted" do
       tool = %{type: "function", name: "fermix_task", parameters: %{"type" => "object"}}
 
-      assert Client.session_update_event(@grok, "be brief", [tool]) == %{
+      assert Client.session_update_event(talk("be brief", [tool])) == %{
                type: "session.update",
                session: %{
                  instructions: "be brief",
@@ -83,16 +161,45 @@ defmodule FermixCore.Realtime.XAIRealtimeClientTest do
     # The model rides the URL; an idle timer would make the vendor start
     # check-in turns of its own.
     test "session.update carries no model and no idle timeout" do
-      %{session: session} = Client.session_update_event(@grok, "ins", [])
+      %{session: session} = Client.session_update_event(talk("ins", []))
 
       refute Map.has_key?(session, :model)
       refute Map.has_key?(session.turn_detection, :idle_timeout_ms)
     end
 
-    test "session.update refuses a config for another engine" do
-      openai = %Config{engine: "openai_live", voice: "marin"}
+    # A phone call's voice: telephone audio both ways, which takes no rate.
+    test "session.update takes each direction's format: PCM at a rate, or G.711 mu-law" do
+      config = %{
+        talk("ins", [])
+        | audio: %{input: Client.pcmu_format(), output: Client.pcmu_format()}
+      }
 
-      assert_raise FunctionClauseError, fn -> Client.session_update_event(openai, "ins", []) end
+      assert Client.session_update_event(config).session.audio == %{
+               input: %{format: %{type: "audio/pcmu"}},
+               output: %{format: %{type: "audio/pcmu"}}
+             }
+
+      assert Client.pcm_format(8_000) == %{type: "audio/pcm", rate: 8_000}
+      assert_raise FunctionClauseError, fn -> Client.pcm_format(12_345) end
+    end
+
+    test "session.update refuses a hosted tool, an unknown format and a missing voice" do
+      for tool <- [%{type: "web_search"}, %{type: "x_search"}, %{"type" => "function"}] do
+        assert_raise ArgumentError, fn -> Client.session_update_event(talk("ins", [tool])) end
+      end
+
+      for format <- [
+            %{type: "audio/opus"},
+            %{type: "audio/pcmu", rate: 8_000},
+            %{type: "audio/pcm"}
+          ] do
+        config = %{talk("ins", []) | audio: %{input: format, output: Client.pcmu_format()}}
+        assert_raise ArgumentError, fn -> Client.session_update_event(config) end
+      end
+
+      assert_raise FunctionClauseError, fn ->
+        Client.session_update_event(%{talk("ins", []) | voice: ""})
+      end
     end
 
     test "an audio append carries base64 PCM and refuses an odd byte count" do
@@ -102,6 +209,22 @@ defmodule FermixCore.Realtime.XAIRealtimeClientTest do
              }
 
       assert_raise FunctionClauseError, fn -> Client.audio_append_event(<<1, 2, 3>>) end
+    end
+
+    # A phone call's frame arrives already in base64, the helper's form, and
+    # goes out as it came.
+    test "an audio append of audio already encoded carries it unchanged" do
+      frame = Base.encode64(:binary.copy(<<0xFF>>, 160))
+
+      assert Client.encoded_audio_append_event(frame) == %{
+               type: "input_audio_buffer.append",
+               audio: frame
+             }
+
+      assert Client.audio_append_event(<<1, 2>>) ==
+               Client.encoded_audio_append_event(Base.encode64(<<1, 2>>))
+
+      assert_raise FunctionClauseError, fn -> Client.encoded_audio_append_event("") end
     end
 
     test "a context item keeps its client id, and its part type follows the role" do
@@ -179,6 +302,40 @@ defmodule FermixCore.Realtime.XAIRealtimeClientTest do
 
       assert_raise FunctionClauseError, fn -> Client.truncate_event("msg_4", -1, 0) end
       assert_raise FunctionClauseError, fn -> Client.truncate_event("msg_4", 0, -1) end
+    end
+  end
+
+  describe "what both sessions read of the wire" do
+    test "a vendor error is one line: its code, else its type, then its message" do
+      assert Client.error_text(%{type: "t", code: "c", message: "m", param: nil}) == "c: m"
+      assert Client.error_text(%{type: "t", code: nil, message: "m", param: nil}) == "t: m"
+      assert Client.error_text(%{type: nil, code: nil, message: "m", param: "p"}) == "m"
+      assert Client.error_text(%{type: "t", code: nil, message: nil, param: nil}) == "t"
+
+      assert Client.error_text(%{type: nil, code: nil, message: nil, param: nil}) ==
+               "provider error"
+    end
+
+    test "a finished response is one provider call, with the vendor's own token counts" do
+      assert Client.provider_call("grok-voice-3.0", "voice_live", "completed", %{
+               "input_tokens" => 12,
+               "output_tokens" => 30
+             }) == %{
+               provider: :xai,
+               model: "grok-voice-3.0",
+               status: :ok,
+               agent: "voice_live",
+               tokens: %{prompt: 12, completion: 30, total: 42}
+             }
+
+      # Cut short by the caller speaking is the wire working.
+      assert Client.provider_call("grok-voice-3.0", "phone_call", "cancelled", nil).status == :ok
+      assert Client.provider_call("grok-voice-3.0", "phone_call", "cancelled", nil).tokens == %{}
+      assert Client.provider_call("grok-voice-3.0", "phone_call", "failed", %{}).status == :error
+
+      # Never a fabricated count: an absent or odd one counts as none.
+      assert Client.provider_call("m", "a", "completed", %{"input_tokens" => -1}).tokens ==
+               %{prompt: 0, completion: 0, total: 0}
     end
   end
 

@@ -21,6 +21,7 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   alias FermixCore.Trips.Ops, as: TripOps
   alias FermixCore.Trips.Place
   alias FermixCore.Trips.Registry, as: TripRegistry
+  alias FermixTestSupport.WireSchema
 
   @priv_dir Application.app_dir(:fermix_core, "priv/companion")
   @schema_path Path.join(@priv_dir, "protocol.schema.json")
@@ -28,6 +29,7 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   @client_fixtures Path.join(@priv_dir, "fixtures/client_events.jsonl")
   @server_fixtures Path.join(@priv_dir, "fixtures/server_events.jsonl")
   @mobile_schema_path Application.app_dir(:fermix_core, "priv/mobile/protocol.schema.json")
+  @mobile_protocol_path Application.app_dir(:fermix_core, "priv/mobile/PROTOCOL.md")
   @inert_keywords ~w($schema $id $defs title description)
   # The fields the phone's wire requires of a shared event beyond this wire's.
   # None since version 3, when this wire's `row` came to require `media_refs`.
@@ -57,6 +59,13 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   @minted_trip_id ~r/\At[ri]_[0-9a-hjkmnp-tv-z]{10}\z/
   # The follow-up's fields of a card version 5 brought (M60_WATCHER_CODING_RUNS.md §6.2).
   @follow_up_fields ~w(asks offers_always_allow name instructions tools reports_to)
+  # The echoes the Approvals section quotes, by the end each repeats: a
+  # golden reply that echoes a card agrees with the card's golden end only if
+  # it is one of these for that end. An expired card has no echo.
+  @echoes_by_end %{
+    "approved" => ["Approved.", "Approved. Fermix will not ask this again."],
+    "denied" => ["Denied.", "Not sent: the command was not approved."]
+  }
 
   setup_all do
     %{
@@ -662,7 +671,8 @@ defmodule FermixCore.Companion.ProtocolContractTest do
 
     for def <-
           ~w(mediaRef linkPreviewCard replyBlock placesBlock place checklistsBlock checklistRef
-             eventsBlock eventCard tripsBlock tripRef commandDescriptor) do
+             eventsBlock eventCard tripsBlock tripRef choicesBlock emailDraftsBlock emailDraft
+             emailAddress commandDescriptor) do
       assert schema["$defs"][def] == mobile["$defs"][def], "#{def} differs between the wires"
     end
 
@@ -671,6 +681,110 @@ defmodule FermixCore.Companion.ProtocolContractTest do
       update_in(mobile["$defs"]["historyMessage"], ["properties"], &Map.delete(&1, "truncated"))
 
     assert schema["$defs"]["historyMessage"] == phone_message
+  end
+
+  # An answer that only repeats how an approval card ended names the card by
+  # its `approval_id`, additive and optional on every version and on both
+  # wires alike: on its row, its text_done and its history message, with a
+  # golden row and a golden history message that echo a golden card by the
+  # id a golden `approval_resolved` ends it by, in words that repeat that end.
+  test "a reply that only echoes a card's end names the card, with goldens", %{
+    schema: schema,
+    protocol: protocol
+  } do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+    approval_id = schema["$defs"]["approval"]["properties"]["approval_id"]
+
+    # The id is a card's, bounded as the card and its end bound it, on both
+    # wires alike.
+    for wire <- [schema, mobile], card <- ~w(approval approval_resolved) do
+      assert wire["$defs"][card]["properties"]["approval_id"] == approval_id
+    end
+
+    for wire <- [schema, mobile], def <- ~w(row text_done historyMessage) do
+      assert wire["$defs"][def]["properties"]["echoes_approval"] == approval_id,
+             "#{def} publishes echoes_approval unlike a card's approval_id"
+
+      refute "echoes_approval" in wire["$defs"][def]["required"]
+    end
+
+    goldens = jsonl(@server_fixtures)
+    cards = for %{"type" => "approval", "approval_id" => id} <- goldens, do: id
+
+    ends =
+      for %{"type" => "approval_resolved", "approval_id" => id, "outcome" => outcome} <- goldens,
+          reduce: %{},
+          do: (acc -> Map.update(acc, id, [outcome], &[outcome | &1]))
+
+    # Every live event that names a card, a `row` and a `text_done` alike, and
+    # every paged message.
+    live =
+      for %{"type" => type, "echoes_approval" => id} = event <- goldens,
+          do: {type, id, Map.fetch!(event, "text")}
+
+    paged =
+      for %{"type" => "history_page", "messages" => messages} <- goldens,
+          %{"echoes_approval" => id, "content" => text} <- messages,
+          do: {id, text}
+
+    assert "row" in Enum.map(live, &elem(&1, 0)), "no golden row echoes a card"
+    assert paged != [], "no golden history message echoes a card"
+    echoes = Enum.map(live, fn {_type, id, text} -> {id, text} end) ++ paged
+    assert Enum.flat_map(echoes, fn {id, text} -> echo_problems(id, text, cards, ends) end) == []
+
+    approvals = section(protocol, "## Approvals")
+    for {_end, echoes} <- @echoes_by_end, echo <- echoes, do: assert(approvals =~ "`#{echo}`")
+    assert approvals =~ "carry `echoes_approval`: the card's `approval_id`"
+    assert approvals =~ "never its token"
+    assert approvals =~ "the `approval_id` its `approval_resolved` carried"
+    assert approvals =~ "receives that end before the row or `text_done` that echoes the card"
+    assert approvals =~ "never draws the row and then takes it away"
+
+    assert approvals =~
+             "That order rests on the daemon being one node: the answer's resolution " <>
+               "(`Approvals.resolve`) is a call that returns only after it has sent the end " <>
+               "to each Mac connection and cast it to the registry that relays events to the " <>
+               "phones (`DeviceRegistry`)"
+
+    assert approvals =~ "after the call returns, from another process"
+    assert approvals =~ "A reply whose card's end the daemon could not announce names no card"
+
+    assert approvals =~
+             "A client may hide a row whose `echoes_approval` names a card it holds ended, " <>
+               "with one exception: a card that carried `always_command` and ended " <>
+               "`approved` through an answer this client did not send"
+
+    assert approvals =~
+             "That client draws the row, because the reply may be the only place it learns " <>
+               "the question is switched off"
+
+    assert approvals =~
+             "an Always allow and a plain approval both end such a card `approved`, and " <>
+               "only the reply, `Approved. Fermix will not ask this again.`, tells them apart"
+
+    assert approvals =~
+             "A client that sent the answer itself knows which one it sent, and may hide the row"
+
+    refute approvals =~ "says what the row says"
+
+    assert approvals =~
+             "A client that hides such a row hides it whenever that becomes true, whichever " <>
+               "of the two it got first: a row it holds before the card's end shows only " <>
+               "until the end arrives"
+
+    assert approvals =~
+             "leaves it out of everything it derives from rows: the chat list's last line, " <>
+               "the unread count and a notification's words"
+
+    assert approvals =~ "no client refuses one"
+
+    assert approvals =~
+             "A `search_results` hit carries no `echoes_approval`: a client hides a hit only " <>
+               "through the row it holds at the hit's `server_seq`"
+
+    assert approvals =~ "says more than the card's end"
+    assert approvals =~ "`echoes_approval` needs no version"
+    assert section(protocol, "### Timeline shapes") =~ "`echoes_approval`"
   end
 
   # M56 §6: additive and optional on version 1, as a history message carries
@@ -808,7 +922,9 @@ defmodule FermixCore.Companion.ProtocolContractTest do
     assert Enum.any?(dones, &Map.has_key?(stored, &1["server_seq"])),
            "no golden text_done shares its seq with a golden row or history message"
 
-    assert protocol =~ "| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?` |"
+    assert protocol =~
+             "| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, " <>
+               "`echoes_approval?` |"
   end
 
   # M72 §8.3: a reply's blocks have one shape wherever the reply is carried, the
@@ -938,10 +1054,10 @@ defmodule FermixCore.Companion.ProtocolContractTest do
         type in ~w(text_done row history_page),
         payload = Map.delete(frame, "type"),
         golden_event_blocks([frame]) != [] do
-      old = ReplyBlocks.for_session(type, payload, :companion, 7)
+      old = ReplyBlocks.for_session(type, payload, :companion, 7, [])
       assert golden_event_blocks([Map.put(old, "type", type)]) == []
       assert :ok = Protocol.validate_server_payload(type, old)
-      assert ReplyBlocks.for_session(type, payload, :companion, 8) == payload
+      assert ReplyBlocks.for_session(type, payload, :companion, 8, []) == payload
     end
   end
 
@@ -982,10 +1098,10 @@ defmodule FermixCore.Companion.ProtocolContractTest do
         type in ~w(text_done row history_page),
         payload = Map.delete(frame, "type"),
         golden_blocks([frame], "trips") != [] do
-      old = ReplyBlocks.for_session(type, payload, :companion, 7)
+      old = ReplyBlocks.for_session(type, payload, :companion, 7, [])
       assert golden_blocks([Map.put(old, "type", type)], "trips") == []
       assert :ok = Protocol.validate_server_payload(type, old)
-      assert ReplyBlocks.for_session(type, payload, :companion, 8) == payload
+      assert ReplyBlocks.for_session(type, payload, :companion, 8, []) == payload
     end
   end
 
@@ -1064,6 +1180,548 @@ defmodule FermixCore.Companion.ProtocolContractTest do
                "#{type} accepted blocks #{inspect(blocks)}"
       end
     end
+  end
+
+  # Two block types are sent by name: only to a session whose hello named
+  # them, on this socket from version 8 (`client_hello.draws`) and on the
+  # phone's from protocol 3 (`caps.phone.draws`), so they carry a marker
+  # naming each wire's field in place of `x-since-versions`. The hello's
+  # field is additive and optional, as the phone's is, and moves no version.
+  test "choices and email_drafts are sent by name, from version 8, to a hello that named them",
+       %{schema: schema, protocol: protocol} do
+    defs = schema["$defs"]
+    named = ["choices", "email_drafts"]
+
+    for def <- ~w(choicesBlock emailDraftsBlock) do
+      assert defs[def]["x-sent-when-named"] ==
+               %{"companion" => "client_hello.draws", "mobile" => "hello.caps.phone.draws"}
+
+      refute Map.has_key?(defs[def], "x-since-versions")
+    end
+
+    assert defs["choicesBlock"]["properties"]["choices"]["minItems"] == 2
+    assert defs["choicesBlock"]["properties"]["choices"]["maxItems"] == ReplyBlocks.max_choices()
+
+    assert defs["emailDraftsBlock"]["properties"]["drafts"]["maxItems"] ==
+             ReplyBlocks.max_drafts()
+
+    draws = defs["client_hello"]["properties"]["draws"]
+    assert draws["maxItems"] == ReplyBlocks.max_hello_draws()
+    assert draws["items"]["pattern"] == "^[a-z][a-z0-9_]{0,31}$"
+    refute "draws" in defs["client_hello"]["required"]
+
+    assert ReplyBlocks.sent_types(:companion, 8, named) == ReplyBlocks.types()
+    assert ReplyBlocks.sent_types(:companion, 8, []) == ~w(places checklists events trips)
+    assert ReplyBlocks.sent_types(:companion, 7, named) == ~w(places checklists)
+
+    refute protocol =~ "never on this socket"
+
+    assert protocol =~
+             "| `client_hello` | `protocol_version` (int > 0); `primary_epoch?` " <>
+               "(int > 0); `draws?` (block types) |"
+
+    [_before, section] = String.split(protocol, "## Blocks under a reply", parts: 2)
+    assert section =~ "sent by name"
+    assert section =~ "`client_hello.draws`"
+    assert section =~ "needs no version"
+  end
+
+  # The golden hello names both types sent by name, and the goldens carry a
+  # reply with each block as a connection whose hello named them is sent it,
+  # each the builder's own: the chips under a question, and a draft under
+  # its sentence alone. The row the engine stores ends with the draft's
+  # words, so a connection that named none, and one on version 7, is sent
+  # that whole text and neither block.
+  test "a connection that named the types sent by name is sent the goldens, every other the whole",
+       %{schema: schema} do
+    [hello] = @client_fixtures |> jsonl() |> Enum.filter(&Map.has_key?(&1, "draws"))
+    assert hello == %{"type" => "client_hello", "protocol_version" => 8, "draws" => named_types()}
+    named = ReplyBlocks.named_types(ReplyBlocks.hello_draws(hello["draws"]))
+    assert named == named_types()
+
+    goldens =
+      for %{"type" => "text_done"} = frame <- jsonl(@server_fixtures),
+          named_blocks(frame) != [],
+          do: Map.delete(frame, "type")
+
+    assert [[%{"type" => "choices"}], [%{"type" => "email_drafts"}], [unsent]] =
+             Enum.map(goldens, &named_blocks/1)
+
+    # A draft made with no mail plugin connected and no recipient known yet.
+    assert [%{"draft_id" => _id} = draft] = unsent["drafts"]
+    refute Map.has_key?(draft, "from")
+    refute Map.has_key?(draft, "to")
+
+    for golden <- goldens do
+      stored = stored_reply(golden)
+      assert ReplyBlocks.build(stored["text"], built_from(golden["blocks"])) == golden["blocks"]
+      assert ReplyBlocks.for_session("text_done", stored, :companion, 8, named) == golden
+      assert schema_errors(Map.put(golden, "type", "text_done"), ref("serverEvent"), schema) == []
+
+      for {version, named} <- [{8, []}, {7, named}] do
+        sent = ReplyBlocks.for_session("text_done", stored, :companion, version, named)
+        assert sent == Map.delete(stored, "blocks"), "version #{version} #{inspect(named)}"
+        assert :ok = Protocol.validate_server_payload("text_done", sent)
+      end
+    end
+  end
+
+  defp named_types, do: ["choices", "email_drafts"]
+
+  defp named_blocks(frame),
+    do: Enum.filter(Map.get(frame, "blocks", []), &(&1["type"] in named_types()))
+
+  # The reply as the engine stores it: the sentence, then each draft's words.
+  defp stored_reply(%{"blocks" => [%{"type" => "email_drafts", "drafts" => drafts}]} = golden),
+    do: %{golden | "text" => ReplyBlocks.stored_text(golden["text"], drafts)}
+
+  defp stored_reply(golden), do: golden
+
+  # The holder's records a golden block is built from.
+  defp built_from(blocks) do
+    Enum.map(blocks, fn
+      %{"type" => "choices", "choices" => chips} -> {:choices, chips}
+      %{"type" => "email_drafts", "drafts" => drafts} -> {:email_drafts, drafts}
+    end)
+  end
+
+  # The codec's block check is the one both wires share: it takes each block
+  # the export describes, and refuses each field outside its bounds, one by
+  # one, as the schema does wherever a schema can say it.
+  test "the codec takes choices and email_drafts, and refuses each field the export rules out",
+       %{schema: schema} do
+    done = %{"turn_id" => "t-1", "server_seq" => 7, "text" => ""}
+    choices = %{"type" => "choices", "choices" => ["Book Thursday", "Friday instead", "Not now"]}
+    drafts = %{"type" => "email_drafts", "drafts" => [golden_draft()]}
+
+    for blocks <- taken_named_blocks(choices, drafts) do
+      assert :ok = Protocol.validate_server_payload("text_done", Map.put(done, "blocks", blocks)),
+             inspect(blocks)
+
+      for block <- blocks, do: assert(block_errors(block, schema) == [], inspect(block))
+    end
+
+    refused =
+      Enum.map(refused_choices(), &{%{choices | "choices" => &1.value}, &1.schema?}) ++
+        Enum.map(refused_drafts(), &{%{drafts | "drafts" => &1.value}, &1.schema?})
+
+    for {block, schema?} <- refused do
+      assert {:error, {:invalid_field, "blocks"}} =
+               Protocol.validate_server_payload("text_done", Map.put(done, "blocks", [block])),
+             "codec took #{inspect(block)}"
+
+      refused_by_schema? = block_errors(block, schema) != []
+      assert refused_by_schema? == schema?, "schema on #{inspect(block)}"
+    end
+
+    assert {:error, {:invalid_field, "blocks"}} =
+             Protocol.validate_server_payload(
+               "text_done",
+               Map.put(done, "blocks", [drafts, drafts])
+             )
+  end
+
+  # A mailbox is needed only to send a mail and a recipient only once it is
+  # known, so a draft's from and to are absent keys, never nulls, on both
+  # wires: each export requires neither, says when each is absent and what a
+  # client that reads a draft's fields whole does, and so do both protocols.
+  test "a draft has its mailbox and its recipients only when it has them", %{schema: schema} do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+    phone_protocol = @mobile_protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+    protocol = @protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+
+    for root <- [schema, mobile] do
+      draft = root["$defs"]["emailDraft"]
+      assert draft["required"] == ~w(draft_id subject body text)
+      assert draft["description"] =~ "from is absent when the draft was made with no mail plugin"
+      assert draft["description"] =~ "to is absent while the draft names no recipient"
+      assert draft["description"] =~ ~s(draws such a draft from its text under the word "Email")
+    end
+
+    assert phone_protocol =~ "`from?`"
+    assert phone_protocol =~ "| `to?` |"
+    assert phone_protocol =~ ~s(from its `text` under the word "Email", and refuses nothing)
+    [_before, section] = String.split(protocol, "## Blocks under a reply", parts: 2)
+    assert section =~ "no `from` when it was made with no mail plugin connected"
+  end
+
+  # A draft's words are what a reader that draws no card reads, and what a
+  # card whose fields a client cannot read is drawn from; Copy on a card
+  # takes the body, or the words where the card is drawn from them. And the
+  # contract says only what the engine knows: a draft with no mailbox is one
+  # the owner copies, never one Fermix cannot send.
+  test "a draft's words are what a card with no fields is drawn from, and Copy takes the body",
+       %{schema: schema} do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+    phone_protocol = @mobile_protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+    protocol = @protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+    copy = "Copy on a card takes the body, or these words where the card is drawn from them"
+
+    for root <- [schema, mobile] do
+      description = root["$defs"]["emailDraft"]["description"]
+
+      assert description =~
+               "what a card whose fields a client cannot read is drawn from; " <> copy
+
+      refute description =~ "what Copy on a card copies"
+      refute description =~ "cannot send"
+    end
+
+    [_before, row] = String.split(phone_protocol, "| `text` | The engine's words", parts: 2)
+    assert row =~ "what a card whose fields a phone cannot read is drawn from; " <> copy
+    refute phone_protocol =~ "what Copy on a card copies"
+
+    for text <- [phone_protocol, protocol], do: refute(text =~ "Fermix cannot send")
+  end
+
+  # A draft's mailbox name and its words are bounded in the export as the
+  # codec bounds them: the name one line, as a subject is; the words plain
+  # text, as a body is, at most the bytes the tool's words can reach.
+  test "a draft's mailbox name and words carry the codec's bounds", %{schema: schema} do
+    draft = schema["$defs"]["emailDraft"]["properties"]
+    name = draft["from"]["properties"]["name"]
+
+    assert name["minLength"] == 1
+    assert name["x-max-bytes"] == ReplyBlocks.max_mailbox_name_bytes()
+    assert name["pattern"] == draft["subject"]["pattern"]
+    assert draft["text"]["x-max-bytes"] == ReplyBlocks.max_draft_text_bytes()
+    assert draft["text"]["pattern"] == draft["body"]["pattern"]
+  end
+
+  # An address is where the mail goes, so a character that hides or turns
+  # what a card shows (a direction mark, a zero-width space, a tag character:
+  # category Cf, which `ReplyBlocks.unseen?/1` refuses) is refused in every
+  # address of a draft, by the codec and the export alike. A subject, a body
+  # and a text are prose, where such a character is ordinary (a zero-width
+  # non-joiner in Persian), so they keep it.
+  test "an address refuses a format character, a subject and a body keep it", %{schema: schema} do
+    done = %{"turn_id" => "t-1", "server_seq" => 7, "text" => ""}
+    draft = golden_draft()
+    block = &%{"type" => "email_drafts", "drafts" => [&1]}
+
+    for address <- hidden_addresses(),
+        field <- ~w(to cc bcc from) do
+      refused =
+        if field == "from",
+          do: put_in(draft, ["from", "address"], address),
+          else: %{draft | field => [address]}
+
+      assert {:error, {:invalid_field, "blocks"}} =
+               Protocol.validate_server_payload(
+                 "text_done",
+                 Map.put(done, "blocks", [block.(refused)])
+               ),
+             "codec took #{inspect(address)} in #{field}"
+
+      assert block_errors(block.(refused), schema) != [],
+             "schema took #{inspect(address)} in #{field}"
+    end
+
+    for mark <- ["\u{202E}", "\u{200B}", "\u{E0041}", "\u{200C}"] do
+      kept = %{
+        draft
+        | "subject" => "Lunch#{mark} on Thursday",
+          "body" => "Hi Anna,#{mark}\nThursday?",
+          "text" => "Email draft#{mark}, not sent"
+      }
+
+      assert :ok =
+               Protocol.validate_server_payload(
+                 "text_done",
+                 Map.put(done, "blocks", [block.(kept)])
+               ),
+             inspect(mark)
+
+      assert block_errors(block.(kept), schema) == [], inspect(mark)
+    end
+  end
+
+  # One address per format character the rule names, in the local part, the
+  # domain and at the end.
+  defp hidden_addresses,
+    do: ["anna\u{202E}@example.com", "anna@exa\u{200B}mple.com", "anna@example.com\u{E0041}"]
+
+  defp block_errors(block, schema),
+    do: WireSchema.errors(block, WireSchema.ref("replyBlock"), schema)
+
+  # One rule for a character the owner cannot see (`ReplyBlocks.unseen?/1`):
+  # each character below, inside a chip and inside an address's local part
+  # and its domain, is refused or taken alike by the codec and by both
+  # wires' schemas, as the rule says of it.
+  test "a character the owner cannot see is one rule in the codec and both schemas", %{
+    schema: schema
+  } do
+    mobile = @mobile_schema_path |> File.read!() |> Jason.decode!()
+
+    for {char, unseen?} <- unseen_table() do
+      assert ReplyBlocks.unseen?(char) == unseen?, inspect(char)
+      chips = %{"type" => "choices", "choices" => ["Not now", "Yes" <> char <> "x"]}
+
+      drafts =
+        for address <- ["an" <> char <> "na@example.com", "anna@exa" <> char <> "mple.com"],
+            do: %{"type" => "email_drafts", "drafts" => [%{golden_draft() | "to" => [address]}]}
+
+      for block <- [chips | drafts] do
+        assert codec_takes?(block) == not unseen?, "codec on #{inspect(block)}"
+
+        for root <- [schema, mobile],
+            do: assert(block_errors(block, root) == [] == not unseen?, inspect(block))
+      end
+    end
+
+    # The phone's PROTOCOL.md states the rule once, for chips and addresses,
+    # and the schemas say what their pattern cannot: a card's answers.
+    phone_protocol = @mobile_protocol_path |> File.read!() |> String.replace(~r/\s+/, " ")
+    named = "U+3164, U+FE00–U+FE0F, U+FFA0, U+FFF0–U+FFF8 and U+E0000–U+E0FFF"
+    assert length(String.split(phone_protocol, named)) == 2
+
+    for root <- [schema, mobile] do
+      choices = root["$defs"]["choicesBlock"]["description"]
+      assert choices =~ String.replace(named, "\u{2013}", "-")
+      assert choices =~ "Approve, Deny or Always allow"
+
+      assert root["$defs"]["emailAddress"]["description"] =~
+               String.replace(named, "\u{2013}", "-")
+    end
+  end
+
+  defp codec_takes?(block) do
+    done = %{"turn_id" => "t-1", "server_seq" => 7, "text" => "", "blocks" => [block]}
+    Protocol.validate_server_payload("text_done", done) == :ok
+  end
+
+  # Each character and whether the owner cannot see it: every category the
+  # rule names and every named range at both ends, then visible ones beside
+  # them, a joining mark, and code points Unicode has not assigned.
+  defp unseen_table do
+    unseen =
+      ~w(0009 0085 00A0 00AD 034F 115F 1160 17B4 17B5 180B 180E 180F 200B 202E 2028 2065
+         2800 3000 3164 E000 F8FF FE00 FE0F FEFF FFA0 FFF0 FFF8 E0000 E0041 E0080 E0100
+         E01EF E0FFF F0000 10FFFD)
+
+    seen =
+      ~w(00ED 0301 034E 0378 0947 115E 1161 17B3 17B6 180A 2764 2801 306F 3165 FFA1 FFEF
+         E1000 1F44D)
+
+    Enum.map(unseen, &{code_point(&1), true}) ++ Enum.map(seen, &{code_point(&1), false})
+  end
+
+  defp code_point(hex), do: <<String.to_integer(hex, 16)::utf8>>
+
+  defp golden_draft do
+    %{
+      "draft_id" => "dr_0a1b2c3d4e",
+      "from" => %{"plugin" => "gmail", "name" => "Gmail", "address" => "me@example.com"},
+      "to" => ["anna@example.com"],
+      "cc" => ["bob@example.com"],
+      "bcc" => ["carol@example.com"],
+      "subject" => "Lunch on Thursday",
+      "body" => "Hi Anna,\n\tThursday at 12:30?\n\nSam",
+      "text" => "Email from me@example.com to anna@example.com: Lunch on Thursday"
+    }
+  end
+
+  defp taken_named_blocks(choices, drafts) do
+    draft = golden_draft()
+    twenty = for n <- 1..20, do: "guest#{n}@example.com"
+    long_address = String.duplicate("a", 254 - byte_size("@example.com")) <> "@example.com"
+
+    [
+      [choices, drafts],
+      [%{choices | "choices" => ["Yes", "No"]}],
+      [%{choices | "choices" => ["Café à 8 h", "Ça marche", "Pas ce soir"]}],
+      [%{choices | "choices" => [String.duplicate("é", 32), "No"]}],
+      [%{choices | "choices" => [String.duplicate("😀", 32), "No"]}],
+      [%{choices | "choices" => ["Book it: 12:30", "Send it (now)"]}],
+      [
+        %{
+          drafts
+          | "drafts" => [
+              Map.drop(draft, ~w(cc bcc)),
+              put_in(draft, ["from"], %{"plugin" => "agentmail", "name" => "AgentMail"}),
+              %{draft | "to" => twenty, "cc" => twenty, "bcc" => [long_address]}
+            ]
+        }
+      ],
+      [
+        %{
+          drafts
+          | "drafts" => [
+              Map.delete(draft, "from"),
+              Map.delete(draft, "to"),
+              Map.drop(draft, ~w(from to cc bcc))
+            ]
+        }
+      ],
+      [
+        %{
+          drafts
+          | "drafts" => [
+              %{
+                draft
+                | "to" => [
+                    "jos\u{00E9}@m\u{00FC}ller.example",
+                    "\u{7528}\u{6237}@\u{4F8B}\u{5B50}.\u{4E2D}\u{56FD}"
+                  ]
+              }
+            ]
+        }
+      ],
+      [
+        %{
+          drafts
+          | "drafts" => [
+              %{
+                draft
+                | "subject" => String.duplicate("é", 125),
+                  "body" => String.duplicate("a", 16_384)
+              }
+            ]
+        }
+      ],
+      [
+        %{
+          drafts
+          | "drafts" => [
+              %{
+                draft
+                | "from" => %{"plugin" => "gmail", "name" => String.duplicate("é", 32)},
+                  "text" => "Email draft\n\t" <> String.duplicate("a", 32_768 - 13)
+              }
+            ]
+        }
+      ]
+    ]
+  end
+
+  # Each chip list the codec refuses; `schema?` is false where a schema
+  # cannot say the rule (no two equal, ignoring case).
+  defp refused_choices do
+    plain = [
+      ["Yes"],
+      ["Yes", "No", "Maybe", "Later"],
+      ["Yes", ""],
+      ["Yes", String.duplicate("a", 33)],
+      ["Yes", " No"],
+      ["Yes", "No "],
+      ["Yes", "No\u00A0thanks"],
+      ["Yes", "No\u3000thanks"],
+      ["Yes", "No\tthanks"],
+      ["Yes", "No\nthanks"],
+      ["Yes", "No\u0085thanks"],
+      ["Yes", "No\u200Bthanks"],
+      ["Yes", "No\u200Dthanks"],
+      ["Yes", "\u202ENo"],
+      ["Yes", "No\u2028thanks"],
+      ["Yes", "No\u2029thanks"],
+      ["Yes", "See http://example.com"],
+      ["Yes", "ftp://x"],
+      ["Yes", "WWW.Example"],
+      ["Yes", "go to www.x"],
+      ["Yes", "/new"],
+      ["Yes", 7],
+      "Yes"
+    ]
+
+    marks = for mark <- ~w(* _ ` ~ [ ] < > | #), do: ["Yes", "No #{mark} thanks"]
+
+    unseen = [
+      ["Book it" <> String.duplicate("\u{E0100}", 25), "Not now"],
+      ["Love it \u{2764}\u{FE0F}", "Not now"]
+    ]
+
+    # An approval card's answer, which the schema's description names.
+    card_answers =
+      for answer <- ["Approve", "deny", "Always Allow"],
+          do: %{value: ["Not now", answer], schema?: false}
+
+    Enum.map(plain ++ marks ++ unseen, &%{value: &1, schema?: true}) ++
+      [%{value: ["Yes", "yes"], schema?: false}, %{value: ["Not now", "NOT NOW"], schema?: false}] ++
+      card_answers
+  end
+
+  defp refused_drafts do
+    draft = golden_draft()
+    twenty_one = for n <- 1..21, do: "guest#{n}@example.com"
+    over = String.duplicate("a", 255 - byte_size("@example.com")) <> "@example.com"
+
+    bad_addresses =
+      [
+        "Anna <anna@example.com>",
+        "anna@example.com ",
+        "anna smith@example.com",
+        "anna@ex,ample.com"
+      ] ++
+        [
+          "anna;b@example.com",
+          "\"anna\"@example.com",
+          "anna@example.com\n",
+          "anna@exam\u00A0ple.com"
+        ] ++
+        ["annaexample.com", "anna@b@example.com", "@example.com", "anna@", over, ""]
+
+    drafts =
+      [[], List.duplicate(draft, 4), [Map.put(draft, "cc", [])], [Map.put(draft, "bcc", [])]] ++
+        Enum.map(~w(draft_id subject body text), &[Map.delete(draft, &1)]) ++
+        [[%{draft | "from" => nil}], [%{draft | "to" => nil}]] ++
+        Enum.map(
+          ["dr_0a1b2c3d4", "DR_0a1b2c3d4e", "dr_0A1B2C3D4E", "dr_0a1b2c3d4e5"],
+          &[%{draft | "draft_id" => &1}]
+        ) ++
+        Enum.map(
+          [
+            "gmail",
+            %{"plugin" => "Gmail", "name" => "Gmail"},
+            %{"plugin" => "gmail", "name" => ""},
+            %{"plugin" => "gmail"},
+            %{"name" => "Gmail"},
+            %{"plugin" => "gmail", "name" => "Gmail", "address" => "me"}
+          ] ++ Enum.map(refused_mailbox_names(), &%{"plugin" => "gmail", "name" => &1}),
+          &[%{draft | "from" => &1}]
+        ) ++
+        Enum.map(bad_addresses, &[%{draft | "to" => [&1]}]) ++
+        [
+          [%{draft | "to" => []}],
+          [%{draft | "to" => twenty_one}],
+          [%{draft | "to" => "anna@example.com"}]
+        ] ++
+        [[%{draft | "cc" => twenty_one}], [%{draft | "bcc" => ["Anna <anna@example.com>"]}]] ++
+        Enum.map(
+          [
+            "",
+            String.duplicate("a", 251),
+            "Lunch\nThursday",
+            "Lunch\tThursday",
+            "Lunch\u2028Thursday",
+            "Lunch\u2029"
+          ],
+          &[%{draft | "subject" => &1}]
+        ) ++
+        Enum.map(
+          ["", String.duplicate("a", 16_385), "Hi\rAnna", "Hi\u0000", "Hi\u0085Anna", "Hi\u007F"],
+          &[%{draft | "body" => &1}]
+        ) ++
+        Enum.map(
+          ["", 7, String.duplicate("a", 32_769), "Email\rdraft", "Email\u0000", "Email\u0085"],
+          &[%{draft | "text" => &1}]
+        ) ++
+        [[%{draft | "text" => "Email\u007F"}]]
+
+    Enum.map(drafts, &%{value: &1, schema?: true})
+  end
+
+  # A mailbox name is one line of 1 to 64 bytes.
+  defp refused_mailbox_names do
+    [
+      String.duplicate("a", 65),
+      String.duplicate("é", 32) <> "a",
+      "Gm\nail",
+      "Gmail\r",
+      "Gm\u0000ail",
+      "Gm\u0085ail",
+      "Gmail\u2028",
+      "Gm\u2029ail"
+    ]
   end
 
   # M56 §4.2: the call's one row when it ends, as the Mac hears it and as a
@@ -1561,6 +2219,30 @@ defmodule FermixCore.Companion.ProtocolContractTest do
   defp fixture_lines(path), do: path |> File.read!() |> String.split("\n", trim: true)
 
   defp jsonl(path), do: path |> fixture_lines() |> Enum.map(&Jason.decode!/1)
+
+  # What is wrong with a golden reply that echoes card `id` in `text`: no
+  # golden card, no golden end, or words that do not repeat its end.
+  defp echo_problems(id, text, cards, ends) do
+    outcomes = Map.get(ends, id, [])
+    card = if id in cards, do: [], else: ["#{id} echoes no golden card"]
+
+    ended =
+      if outcomes == [], do: ["#{id} echoes a card no golden approval_resolved ends"], else: []
+
+    words =
+      for outcome <- outcomes,
+          text not in Map.get(@echoes_by_end, outcome, []),
+          do: "#{inspect(text)} does not repeat how #{id} ended, #{outcome}"
+
+    card ++ ended ++ words
+  end
+
+  # A PROTOCOL.md section up to the next heading, its whitespace squashed.
+  defp section(protocol, heading) do
+    [_before, rest] = String.split(protocol, heading <> "\n", parts: 2)
+    [section | _rest] = String.split(rest, "\n#", parts: 2)
+    String.replace(section, ~r/\s+/, " ")
+  end
 
   # The time each golden row and history message gives its seq.
   defp stored_times(server) do

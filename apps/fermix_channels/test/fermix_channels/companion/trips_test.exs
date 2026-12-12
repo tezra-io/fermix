@@ -131,9 +131,7 @@ defmodule FermixChannels.Companion.TripsTest do
     assert {Trips.index_event(), Trips.object_event(), Trips.id_field()} ==
              {"trips", "trip", "trip_id"}
 
-    assert {Trips.drawn_kind(), Trips.block_type(), Trips.draws_key()} ==
-             {:trips, "trips", :draws_trips}
-
+    assert Trips.drawn_kind() == :trips
     assert Trips.flush_message() == :trips_flush
     assert Trips.draws_message() == :trip_channel_draws
     assert Trips.gone?({:no_such_trip, "tr_4q8m2x7v1d"})

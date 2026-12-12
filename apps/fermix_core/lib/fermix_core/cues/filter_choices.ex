@@ -24,6 +24,7 @@ defmodule FermixCore.Cues.FilterChoices do
   alias FermixCore.Management.Settings.Source
   alias FermixCore.Providers.DecisionModel
   alias FermixCore.Providers.Descriptor
+  alias FermixCore.Providers.ListedModels
   alias FermixCore.Providers.ModelCatalog
   alias FermixCore.Providers.PrimaryConfig
   alias FermixCore.Providers.Selection
@@ -75,14 +76,15 @@ defmodule FermixCore.Cues.FilterChoices do
   end
 
   @doc """
-  The catalog's models for `provider` as suggestions; none for an unknown name
-  or a provider whose list is the account's own.
+  The models a picker offers for `provider` (`ListedModels.offered/1`) as
+  suggestions; none for an unknown name or a provider whose list is the
+  account's own.
   """
   @spec models(String.t()) :: [choice()]
   def models(provider) when is_binary(provider) do
     case Enum.find(ModelCatalog.providers(), &(Atom.to_string(&1) == provider)) do
       nil -> []
-      id -> Enum.map(ModelCatalog.models_for(id), &%{id: &1.id, label: &1.label})
+      id -> Enum.map(ListedModels.offered(id), &%{id: &1.id, label: &1.label})
     end
   end
 

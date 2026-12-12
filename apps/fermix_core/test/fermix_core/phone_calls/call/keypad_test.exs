@@ -8,6 +8,25 @@ defmodule FermixCore.PhoneCalls.Call.KeypadTest do
 
   defp acked(event_id), do: {:dtmf_sent, %{client_event_id: event_id}}
 
+  test "the telephone's keys: 0-9, A-D, * and #, one at a time or in order" do
+    for key <- String.graphemes("0123456789ABCD*#"), do: assert(Keypad.dtmf_key?(key))
+    for key <- ["a", "E", "12", "", " ", nil, ?1], do: refute(Keypad.dtmf_key?(key))
+
+    assert Keypad.dtmf_keys?("12#*AD")
+    for keys <- ["", "12x", "1 2", nil], do: refute(Keypad.dtmf_keys?(keys))
+  end
+
+  test "an acknowledgement or a refusal is read by the id its key went out as" do
+    refused = {:vendor_error, %{client_event_id: "evt_1", message: "Invalid key."}}
+
+    assert Keypad.dtmf_outcome("evt_1", acked("evt_1")) == :acknowledged
+    assert {:refused, %{message: "Invalid key."}} = Keypad.dtmf_outcome("evt_1", refused)
+    assert Keypad.dtmf_outcome("evt_2", acked("evt_1")) == :unrelated
+
+    assert Keypad.dtmf_outcome("evt_1", {:answered, %{session_id: nil, event_id: nil}}) ==
+             :unrelated
+  end
+
   test "one key at a time: each waits for its own acknowledgement" do
     keypad = Keypad.new(@from, "del_1", "12#")
     assert {:press, "1"} = Keypad.next(keypad)

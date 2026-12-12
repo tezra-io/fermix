@@ -25,9 +25,12 @@ defmodule FermixCore.Trace.Retention do
   `.jsonl` files and hidden ones (a Finder's `.DS_Store`), so a dated folder
   of something else in a directory `FERMIX_TRACE_DIR` names stays, and does
   not count toward the size. A day it cannot list, size or remove is named in
-  the report's `refused` with the reason; while a day cannot be sized, the
-  pass removes nothing for size. `Trace` runs a pass
-  at its start and every hour, after closing the files of earlier days.
+  the report's `refused` with the reason, or, where a removal stops partway,
+  the entry in it that stayed; while a day cannot be sized, the pass removes
+  nothing for size. `Trace` runs a pass
+  at its start and every hour, after closing the files of earlier days. A pass
+  does its file work in `Trace`'s own process (`FermixCore.RawFile`), so it
+  waits behind no other file call in the VM.
 
   **Bodies.** On an Always On server `Trace` writes the bodies of a record
   (a prompt, a reply, a tool's input or output) to the day's
@@ -40,6 +43,8 @@ defmodule FermixCore.Trace.Retention do
   traces and to #{@max_removals} days a pass, leaves a day past the age bound
   to `prune/3`, and refuses by name a file it cannot remove.
   """
+
+  alias FermixCore.RawFile
 
   @type limits :: %{
           max_age_days: non_neg_integer(),
@@ -130,7 +135,7 @@ defmodule FermixCore.Trace.Retention do
   end
 
   defp remove_file(file) do
-    case File.rm(file) do
+    case RawFile.rm(file) do
       :ok -> []
       {:error, :enoent} -> []
       {:error, reason} -> [{file, reason}]
@@ -140,7 +145,7 @@ defmodule FermixCore.Trace.Retention do
   defp days("/"), do: {:error, "/", :unsafe_trace_dir}
 
   defp days(base) do
-    case File.ls(base) do
+    case RawFile.ls(base) do
       {:ok, names} ->
         {days, unseen} = names |> Enum.flat_map(&day(base, &1)) |> Enum.split_with(&is_map/1)
         {:ok, Enum.sort_by(days, & &1.date, Date), unseen}
@@ -168,8 +173,8 @@ defmodule FermixCore.Trace.Retention do
   # but hidden files. An entry named as a day that cannot be looked at is
   # refused, so a day it cannot see is never silent.
   defp trace_day(path, date) do
-    with {:ok, %File.Stat{type: :directory}} <- File.lstat(path),
-         {:ok, names} <- File.ls(path) do
+    with {:ok, %File.Stat{type: :directory}} <- RawFile.lstat(path),
+         {:ok, names} <- RawFile.ls(path) do
       case Enum.all?(names, &(String.ends_with?(&1, ".jsonl") or String.starts_with?(&1, "."))) do
         true -> [%{date: date, path: path, names: Enum.sort(names)}]
         false -> []
@@ -215,7 +220,7 @@ defmodule FermixCore.Trace.Retention do
 
   # The bytes of the files directly in a day folder, where `Trace` writes.
   defp day_bytes(path) do
-    with {:ok, names} <- File.ls(path) do
+    with {:ok, names} <- RawFile.ls(path) do
       Enum.reduce_while(names, {:ok, 0}, &add_file_bytes(path, &1, &2))
     end
   end
@@ -223,7 +228,7 @@ defmodule FermixCore.Trace.Retention do
   # A file gone since the listing holds nothing; anything but a regular file
   # is not one `Trace` wrote.
   defp add_file_bytes(dir, name, {:ok, sum}) do
-    case File.lstat(Path.join(dir, name)) do
+    case RawFile.lstat(Path.join(dir, name)) do
       {:ok, %File.Stat{type: :regular, size: size}} -> {:cont, {:ok, sum + size}}
       {:ok, %File.Stat{}} -> {:cont, {:ok, sum}}
       {:error, :enoent} -> {:cont, {:ok, sum}}
@@ -243,7 +248,7 @@ defmodule FermixCore.Trace.Retention do
   # whatever the plan says.
   defp remove_day(%{date: date, path: path}, today, report) do
     with :lt <- Date.compare(date, today),
-         {:ok, _removed} <- File.rm_rf(path) do
+         :ok <- RawFile.rm_rf(path) do
       %{report | removed: [date | report.removed]}
     else
       {:error, reason, file} -> %{report | refused: [{file, reason} | report.refused]}

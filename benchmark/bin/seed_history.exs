@@ -41,21 +41,41 @@ defmodule SeedHistory do
     yesterday = Date.add(today, -1)
 
     notes = [
-      note(@studio, today, {~T[08:30:00], ~T[09:40:00]},
+      note(
+        @studio,
+        today,
+        {~T[08:30:00], ~T[09:40:00]},
         "Drafted the reply to the Juniper Street lease renewal: accepted the new rent from " <>
           "March and asked the landlord to fix the porch light first.",
-        ["com.apple.mail", "com.apple.iWork.Pages"], ["Re: Juniper Street lease renewal"]),
-      note(@studio, yesterday, {~T[14:00:00], ~T[15:10:00]},
+        ["com.apple.mail", "com.apple.iWork.Pages"],
+        ["Re: Juniper Street lease renewal"]
+      ),
+      note(
+        @studio,
+        yesterday,
+        {~T[14:00:00], ~T[15:10:00]},
         "Built the tomato seed order in Numbers: twelve varieties, trimmed to a budget of " <>
           "sixty dollars, order not yet placed.",
-        ["com.apple.iWork.Numbers"], ["Seed order 2027"]),
-      note(@loft, yesterday, {~T[10:15:00], ~T[11:05:00]},
+        ["com.apple.iWork.Numbers"],
+        ["Seed order 2027"]
+      ),
+      note(
+        @loft,
+        yesterday,
+        {~T[10:15:00], ~T[11:05:00]},
         "Wrote the build list for the garden shed: cedar boards, roofing felt and two hinges, " <>
           "with the lumber yard's quote still to come.",
-        ["Text Editor"], ["shed-build-list.txt"]),
-      note("", yesterday, {~T[16:00:00], ~T[16:45:00]},
+        ["Text Editor"],
+        ["shed-build-list.txt"]
+      ),
+      note(
+        "",
+        yesterday,
+        {~T[16:00:00], ~T[16:45:00]},
         "Paid the electricity bill on the utility's website and saved the receipt.",
-        ["com.google.Chrome"], ["Pay your bill — Riverbend Power"])
+        ["com.google.Chrome"],
+        ["Pay your bill — Riverbend Power"]
+      )
     ]
 
     ids = Enum.map(notes, &insert!/1)

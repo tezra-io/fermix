@@ -1,7 +1,8 @@
 defmodule FermixWebWeb.SetupLive.ModelSource do
   @moduledoc """
-  Which models the setup page's provider picker shows (M107): the built-in
-  catalog's options, and, for a provider with a live listing
+  Which models the setup page's provider picker shows (M107): the offered
+  options (`ListedModels.offered/1`: a vendor-listed provider's own list once
+  read, else the built-in catalog), and, for a provider with a live listing
   (`ModelListing.live?/1`), the listing of the **source** the Provider pane
   shows.
 
@@ -38,7 +39,7 @@ defmodule FermixWebWeb.SetupLive.ModelSource do
   alias FermixCore.Config
   alias FermixCore.Home.Role
   alias FermixCore.Providers.Descriptor
-  alias FermixCore.Providers.ModelCatalog
+  alias FermixCore.Providers.ListedModels
   alias FermixCore.Providers.ModelListing
   alias Phoenix.LiveView.Socket
 
@@ -222,7 +223,7 @@ defmodule FermixWebWeb.SetupLive.ModelSource do
 
   defp catalog_models(provider) do
     if provider in Descriptor.ids(),
-      do: ModelCatalog.models_for(provider),
-      else: ModelCatalog.models_for(:openai)
+      do: ListedModels.offered(provider),
+      else: ListedModels.offered(:openai)
   end
 end

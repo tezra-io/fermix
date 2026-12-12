@@ -84,12 +84,12 @@ defmodule FermixChannels.Gateway.AlbumBuffer do
       Telegram sends an update again only when the poller stopped before its
       next call confirmed it, and a dispatch error leaves the update recorded
       and logged.
-    * **At-most-once across restart.** A daemon restart inside the (sub-second)
-      debounce window drops unflushed parts, as it drops the deliveries waiting
-      in the lanes and those in flight; webhook acks are already sent, and a
-      part Telegram sends again is skipped as already recorded, so there is no
-      re-delivery backstop. Acceptable for a rare restart vs. a short window;
-      documented, not silently degraded.
+    * **At-most-once across restart.** The buffer is one place a message
+      waits inside the limit `FermixChannels.Gateway` states under "Delivery
+      is at most once": a daemon restart drops the parts still in the debounce
+      window (3 seconds by default), as it drops the deliveries waiting in the
+      lanes and those in flight. What each provider was told by then, and what
+      a part sent again meets, are stated there.
   """
 
   use GenServer

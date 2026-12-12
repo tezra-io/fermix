@@ -1103,6 +1103,45 @@ defmodule FermixCore.Jobs.RunnerTest do
     assert_receive {:adapter_chat, _messages, ["skill_read"]}
   end
 
+  # The staleness audit (`SkillCuration`) reads this counter, so a skill only
+  # its job uses must not read as unused.
+  test "a run counts as a run of the skill its job is bound to, once it has the skill", %{
+    repo: repo,
+    capability_registry: capability_registry,
+    output_base_dir: output_base_dir
+  } do
+    {:ok, skills} =
+      SkillRegistryStub.start_link(%{"research" => skill_definition("research", [])})
+
+    run_opts = [
+      repo: repo,
+      capability_registry: capability_registry,
+      skill_registry: skills,
+      output_base_dir: output_base_dir,
+      script: [%{content: "done"}]
+    ]
+
+    assert {:ok, {bound, bound_run}} =
+             create_claimed_job(repo, name: "Bound to a skill", skill_name: "research")
+
+    assert_runner_exits_normally(bound, bound_run, run_opts)
+
+    assert {:ok, %{runs: 1, views: 0, last_used_at: %DateTime{}}} =
+             Repo.get_skill_usage("research", server: repo)
+
+    # A job with no skill, and a run that never got its skill, count nothing.
+    assert {:ok, {plain, plain_run}} = create_claimed_job(repo, name: "No skill")
+    assert_runner_exits_normally(plain, plain_run, run_opts)
+
+    assert {:ok, {gone, gone_run}} =
+             create_claimed_job(repo, name: "Skill gone", skill_name: "harbour_tides")
+
+    assert_runner_exits_normally(gone, gone_run, run_opts)
+
+    assert {:ok, usage} = Repo.list_skill_usage(server: repo)
+    assert Enum.map(usage, &{&1.skill_name, &1.runs}) == [{"research", 1}]
+  end
+
   test "a scheduled job inherits its skill's capability policy", %{
     repo: repo,
     capability_registry: capability_registry,
@@ -2216,6 +2255,138 @@ defmodule FermixCore.Jobs.RunnerTest do
       for {:adapter_continue, [%{output: output}]} <- flush_adapter_continues(), do: output
 
     assert Enum.any?(refusals, &(&1 =~ "(sign_in_not_allowed)"))
+  end
+
+  # Kept.Access: a job reaches the owner's lists and trips only when its own
+  # row names the tool, the owner's consent given where `schedule_job` lets a
+  # job name one. A skill's list narrows a job's run; it never names a kept
+  # tool on the job's behalf (a skill file is one the agent can write itself).
+  test "a run reaches a list or a trip tool only when its job's own row names it", %{
+    repo: repo,
+    capability_registry: capability_registry,
+    output_base_dir: output_base_dir
+  } do
+    for module <- [FermixCore.Tools.ChecklistRead, FermixCore.Tools.TripRead] do
+      capability = BuiltinCapability.from_tool_module(module)
+      :ok = CapabilityRegistry.register(capability_registry, capability)
+    end
+
+    :ok = CapabilityRegistry.register(capability_registry, test_capability("skill_read"))
+
+    skills =
+      start_supervised!(
+        {SkillRegistryStub,
+         %{
+           "keeper" =>
+             skill_definition("keeper",
+               allowed_tools: ["checklist_read", "trip_read", "skill_read"]
+             ),
+           "reader" => skill_definition("reader", allowed_tools: ["skill_read"])
+         }}
+      )
+
+    run_opts = [
+      repo: repo,
+      capability_registry: capability_registry,
+      skill_registry: skills,
+      output_base_dir: output_base_dir
+    ]
+
+    outcomes =
+      for tool <- ["checklist_read", "trip_read"],
+          {label, attrs} <- [
+            named: [allowed_tools: [tool]],
+            # No list of its own, bound to a skill that lists it.
+            skill_lists_it: [skill_name: "keeper"],
+            named_skill_leaves_it_out: [allowed_tools: [tool], skill_name: "reader"],
+            no_list_no_skill: []
+          ],
+          into: %{},
+          do: {{tool, label}, kept_reach(tool, attrs, run_opts)}
+
+    assert outcomes == %{
+             {"checklist_read", :named} => :reached,
+             {"checklist_read", :skill_lists_it} => :refused,
+             {"checklist_read", :named_skill_leaves_it_out} => :absent,
+             {"checklist_read", :no_list_no_skill} => :refused,
+             {"trip_read", :named} => :reached,
+             {"trip_read", :skill_lists_it} => :refused,
+             {"trip_read", :named_skill_leaves_it_out} => :absent,
+             {"trip_read", :no_list_no_skill} => :refused
+           }
+  end
+
+  # The other way a job with no list comes to sit under a skill that lists a
+  # kept tool: `update_job` binds it, from any turn, since it sees only the
+  # job's empty list. Its runs do not reach the tool either: the row names
+  # nothing.
+  test "a list-less job update_job binds to a skill listing a list tool does not reach it", %{
+    repo: repo,
+    capability_registry: capability_registry,
+    output_base_dir: output_base_dir
+  } do
+    checklist_read = BuiltinCapability.from_tool_module(FermixCore.Tools.ChecklistRead)
+    :ok = CapabilityRegistry.register(capability_registry, checklist_read)
+
+    skills =
+      start_supervised!(
+        {SkillRegistryStub,
+         %{"keeper" => skill_definition("keeper", allowed_tools: ["checklist_read"])}}
+      )
+
+    {:ok, {job, run}} = create_claimed_job(repo, name: "Rebound")
+
+    # A shared channel's turn that read a page: neither private nor clean.
+    shared_turn = %{
+      memory_repo: repo,
+      skill_registry: skills,
+      capability_registry: capability_registry,
+      source_trust: :operator,
+      conversation_key: {"slack", "C1", :root},
+      session_id: "slack:C1:root",
+      outside_sources: MapSet.new([{:tool, "web_fetch"}])
+    }
+
+    assert {:ok, %{success: true}} =
+             UpdateJob.execute(%{"job_id" => job.id, "skill_name" => "keeper"}, shared_turn)
+
+    assert {:ok, %{skill_name: "keeper", allowed_tools: []} = rebound} =
+             Registry.get_job(job.id, repo: repo)
+
+    run_opts = [
+      repo: repo,
+      capability_registry: capability_registry,
+      skill_registry: skills,
+      output_base_dir: output_base_dir
+    ]
+
+    assert reach_in_run("checklist_read", rebound, run, run_opts) == :refused
+  end
+
+  # One run of a job built from `attrs` whose model calls `tool` once.
+  defp kept_reach(tool, attrs, run_opts) do
+    name = "Kept #{System.unique_integer([:positive])}"
+    {:ok, {job, run}} = create_claimed_job(Keyword.fetch!(run_opts, :repo), [name: name] ++ attrs)
+    reach_in_run(tool, job, run, run_opts)
+  end
+
+  # What became of the run's one call of `tool`: offered and run
+  # (`:reached`); not offered, its call answered with the refusal the tool
+  # gives every run it is kept from (`:refused`: on the run's surface, as on
+  # a job's with no list and no skill, kept off by the tool itself); or not
+  # offered and no such tool on the run's surface (`:absent`). An offered tool
+  # that refused would be none of them.
+  defp reach_in_run(tool, job, run, run_opts) do
+    script = [%{tool_calls: [scripted_call("call_1", tool)]}, %{content: "Done."}]
+    assert_runner_exits_normally(job, run, Keyword.put(run_opts, :script, script))
+    assert_receive {:adapter_chat, _messages, offered}
+    assert_receive {:adapter_continue, [%{output: output}]}
+
+    case {tool in offered, output =~ "is available only"} do
+      {true, false} -> :reached
+      {false, true} -> :refused
+      {false, false} -> :absent
+    end
   end
 
   defp flush_adapter_continues(seen \\ []) do

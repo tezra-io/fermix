@@ -14,6 +14,7 @@ defmodule FermixChannels.Gateway.Commands.Skills do
 
   require Logger
 
+  alias FermixChannels.Companion.Approvals
   alias FermixChannels.Gateway.ChannelRegistry
   alias FermixChannels.Gateway.Commands.Authorization
   alias FermixCore.Config, as: CoreConfig
@@ -24,6 +25,7 @@ defmodule FermixChannels.Gateway.Commands.Skills do
   alias FermixCore.SkillCuration.Proposals
 
   @ack_gate_timeout_ms 5_000
+  @in_use_jobs_shown 3
 
   @impl true
   def name, do: "skills"
@@ -54,11 +56,17 @@ defmodule FermixChannels.Gateway.Commands.Skills do
         private(message, reply_fn, fn -> run_review(message, reply_fn, context) end)
       end)
 
-  defp dispatch(["approve", token], message, reply_fn, context),
-    do: gated(reply_fn, fn -> approve(token, message, reply_fn, context) end)
+  defp dispatch(["approve", token], message, reply_fn, context) do
+    result = gated(reply_fn, fn -> approve(token, message, reply_fn, context) end)
+    :ok = end_app_card(token, message, context)
+    result
+  end
 
-  defp dispatch(["deny", token], message, reply_fn, context),
-    do: deny(token, message, reply_fn, context)
+  defp dispatch(["deny", token], message, reply_fn, context) do
+    result = deny(token, message, reply_fn, context)
+    :ok = end_app_card(token, message, context)
+    result
+  end
 
   defp dispatch(["proposals"], message, reply_fn, context),
     do: private(message, reply_fn, fn -> list_proposals(message, reply_fn, context) end)
@@ -79,6 +87,47 @@ defmodule FermixChannels.Gateway.Commands.Skills do
     do: restore(skill_name, reply_fn, context)
 
   defp dispatch(_args, _message, reply_fn, _context), do: reply(reply_fn, usage_text())
+
+  # A proposal bound to the Fermix app waits on an approval card there
+  # (`SkillCuration.AppCard`), and an app keeps an answered card waiting until
+  # it is told how it ended. So an answer typed in the app, whatever came of
+  # it, ends that card on the Mac and the phones as what became of the
+  # proposal: approved, denied, or expired for one this answer did not settle
+  # (refused, unknown, no longer waiting), which is offered again after the
+  # next hello while it still waits there, and for one whose approval failed
+  # (an archive refused or not made, a draft that failed already): the reply
+  # says why, and the card never claims it was done. An answer typed anywhere
+  # else tells the app nothing: no card of the app's is answered from there.
+  defp end_app_card(token, message, context) do
+    case OwnerInbox.answered_in_app(message.channel, message.chat_id) do
+      {:ok, app} -> Approvals.skill_card_ended(app.chat_id, token, card_end(token, context))
+      :error -> :ok
+    end
+  end
+
+  defp card_end(token, context) do
+    case SkillCuration.get_proposal(token, core_opts(context)) do
+      {:ok, %{status: "declined"}} ->
+        :denied
+
+      {:ok, %{status: status}} when status in ["pending", "deferred", "expired", "failed"] ->
+        :expired
+
+      {:ok, _approved_or_past_it} ->
+        :approved
+
+      {:error, :not_found} ->
+        :expired
+
+      {:error, reason} ->
+        Logger.warning(
+          "skills: proposal #{token} could not be read after its answer, " <>
+            "so its card in the app ends as expired: #{inspect(reason)}"
+        )
+
+        :expired
+    end
+  end
 
   # Disabled semantics (§6.1): with curation off, pending proposals stop being
   # actionable except deny; with memory off nothing works at all.
@@ -206,6 +255,10 @@ defmodule FermixChannels.Gateway.Commands.Skills do
         reply(reply_fn, "This proposal is no longer pending (status: #{status}).")
         settle_completed(finish_command)
 
+      {:error, {:skill_in_use, jobs}} ->
+        reply(reply_fn, in_use_text(row.skill_name, jobs))
+        settle_completed(finish_command)
+
       {:error, reason} ->
         reply(reply_fn, "Approve failed: #{format_reason(reason)}")
         settle_completed(finish_command)
@@ -213,6 +266,29 @@ defmodule FermixChannels.Gateway.Commands.Skills do
 
     :ok
   end
+
+  # The jobs by name, three at most and the rest counted, and the command
+  # that archives the skill whatever is bound to it.
+  defp in_use_text(skill_name, jobs) do
+    "Not archived: #{skill_name} is the skill of the scheduled #{job_names(jobs)}. " <>
+      "`/skills archive #{skill_name}` archives it anyway."
+  end
+
+  defp job_names([job]), do: "job #{quoted(job)}"
+
+  defp job_names(jobs) do
+    {shown, rest} = Enum.split(jobs, @in_use_jobs_shown)
+    "jobs " <> listed(Enum.map(shown, &quoted/1), length(rest))
+  end
+
+  defp listed(names, 0) do
+    {head, [last]} = Enum.split(names, -1)
+    Enum.join(head, ", ") <> " and " <> last
+  end
+
+  defp listed(names, more), do: Enum.join(names, ", ") <> " and #{more} more"
+
+  defp quoted(name), do: ~s("#{name}")
 
   # One cell the command and the drafting task race to set: whichever sets it
   # first is ahead of the other, so the outcome is delivered after the ack.

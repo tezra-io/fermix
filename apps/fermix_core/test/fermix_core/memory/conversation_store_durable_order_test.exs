@@ -19,12 +19,16 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
+  alias FermixCore.Timeouts
+  alias FermixTestSupport.ConversationDrain
 
   require Logger
 
   @key {"telegram", "harbour-chat", :root}
   @check_in "A check-in: did the Port Alder ferry work out on Saturday?"
+  @follow_up "And the return ferry on Sunday evening?"
   @summary "Conversation checkpoint summary:\nThe owner is taking the Saturday ferry from Port Alder."
   @checkpoint "The owner is taking the Saturday ferry from Port Alder."
   # The one row the database refuses in the all-or-nothing case: a trigger the
@@ -44,8 +48,9 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
 
   # Stands in front of a real Repo. It forwards every call, tells the test each
   # write once it is applied, and, when `hold:` names a content, holds the first
-  # insert of it until the test sends `:release`, so the test decides where
-  # that write lands.
+  # insert of it (or, when it names `:delete_messages` or `:replace_messages`,
+  # the first such write) until the test sends `:release`, so the test decides
+  # where that write lands.
   defmodule RecordingRepo do
     use GenServer
 
@@ -63,24 +68,29 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
     end
 
     @impl true
-    def handle_call(
-          {:insert_message, %{content: content}} = request,
-          from,
-          %{hold: content} = state
-        )
-        when is_binary(content) do
-      {writer, _tag} = from
-      send(state.test_pid, {:held, writer})
-      {:noreply, %{state | hold: nil, held: {request, from}}}
+    def handle_call(request, from, state) do
+      if holds?(request, state.hold) do
+        {writer, _tag} = from
+        send(state.test_pid, {:held, writer})
+        {:noreply, %{state | hold: nil, held: {request, from}}}
+      else
+        {:reply, forward(request, state), state}
+      end
     end
-
-    def handle_call(request, _from, state), do: {:reply, forward(request, state), state}
 
     @impl true
     def handle_info(:release, %{held: {request, from}} = state) do
       GenServer.reply(from, forward(request, state))
       {:noreply, %{state | held: nil}}
     end
+
+    defp holds?({:insert_message, %{content: content}}, content) when is_binary(content),
+      do: true
+
+    defp holds?(request, write) when write in [:delete_messages, :replace_messages],
+      do: elem(request, 0) == write
+
+    defp holds?(_request, _hold), do: false
 
     defp forward(request, state) do
       reply = GenServer.call(state.repo, request)
@@ -94,27 +104,64 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
     defp report({:delete_messages, _selector}, test_pid),
       do: send(test_pid, {:applied, :delete, nil})
 
-    defp report({:replace_messages, _selector, rows}, test_pid),
+    defp report({:replace_messages, _selector, rows, _checkpoint}, test_pid),
       do: Enum.each(rows, &send(test_pid, {:applied, :insert, &1.content}))
 
     defp report(_read, _test_pid), do: :ok
+  end
+
+  # Stands for the children after the store in the application's tree. It
+  # tells the test when it starts. Told `:hold_stop`, it also tells the test
+  # when its supervisor stops it, and ends only once the test sends
+  # `:stop_now`: the test decides how long a Repo that died stays away, since
+  # `:rest_for_one` stops every later child before it starts the Repo again.
+  defmodule HeldStop do
+    use GenServer
+
+    def start_link(test_pid), do: GenServer.start_link(__MODULE__, test_pid)
+
+    def child_spec(test_pid) do
+      %{id: __MODULE__, start: {__MODULE__, :start_link, [test_pid]}, shutdown: 15_000}
+    end
+
+    @impl true
+    def init(test_pid) do
+      Process.flag(:trap_exit, true)
+      send(test_pid, {:after_the_store, :started, self()})
+      {:ok, %{test_pid: test_pid, hold?: false}}
+    end
+
+    @impl true
+    def handle_info(:hold_stop, state), do: {:noreply, %{state | hold?: true}}
+
+    @impl true
+    def terminate(_reason, %{hold?: false}), do: :ok
+
+    def terminate(_reason, %{hold?: true, test_pid: test_pid}) do
+      send(test_pid, {:after_the_store, :stopping, self()})
+
+      receive do
+        :stop_now -> :ok
+      end
+    end
   end
 
   setup do
     unique = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-conversation-order-#{unique}.db")
     repo = :"conversation_order_repo_#{unique}"
+    writer = :"conversation_order_writer_#{unique}"
     tasks = :"conversation_order_tasks_#{unique}"
 
     start_supervised!({Repo, name: repo, enabled: true, database_path: db_path}, id: repo)
-    start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
 
     on_exit(fn ->
       Enum.each([db_path, "#{db_path}-wal", "#{db_path}-shm"], &FermixTestSupport.SafeRm.rm/1)
     end)
 
     seed(repo, @stored)
-    %{repo: repo, tasks: tasks, db_path: db_path}
+    %{repo: repo, writer: writer, tasks: tasks, db_path: db_path}
   end
 
   describe "a write right after a replace or a clear" do
@@ -194,6 +241,237 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
     end
   end
 
+  # STORE-1: the queue of acknowledged writes outlives the store that took
+  # them, so a store that stops with a write queued behind a running one
+  # loses neither.
+  describe "a store that stops with a write queued" do
+    test "leaves the queued write to land after the running one", ctx do
+      proxy =
+        start_supervised!({RecordingRepo, repo: ctx.repo, test_pid: self(), hold: @check_in})
+
+      store = start_store(ctx, proxy)
+
+      :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
+      assert_receive {:held, _held_writer}, @durable_write_wait_ms
+      :ok = ConversationStore.add_message(@key, "user", @follow_up, server: store)
+      :ok = stop_supervised!(store)
+
+      _restarted = start_store(ctx, ctx.repo)
+      send(proxy, :release)
+
+      await_applied(@check_in, 1)
+      await_applied(@follow_up, 1)
+      assert restarted_contents(ctx) == stored_contents(@stored) ++ [@check_in, @follow_up]
+    end
+  end
+
+  # STORE-2: a store's first read or write of a conversation comes after every
+  # durable step an earlier store queued for it, so a write the store that
+  # died had running cannot land after the next store has read or written.
+  describe "a write the store that stopped had running" do
+    test "an insert is in the next store's first read of the conversation", ctx do
+      proxy =
+        start_supervised!({RecordingRepo, repo: ctx.repo, test_pid: self(), hold: @check_in})
+
+      store = start_store(ctx, proxy)
+      :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
+      assert_receive {:held, _held_writer}, @durable_write_wait_ms
+      :ok = stop_supervised!(store)
+
+      restarted = start_store(ctx, ctx.repo)
+      read = taken_request(restarted, {:get_history, @key, nil})
+      send(proxy, :release)
+
+      assert contents(response!(read)) == stored_contents(@stored) ++ [@check_in]
+      await_applied(@check_in, 1)
+      assert durable_contents(ctx) == stored_contents(@stored) ++ [@check_in]
+    end
+
+    test "a clear's delete is behind the next store's first write to the conversation", ctx do
+      proxy =
+        start_supervised!(
+          {RecordingRepo, repo: ctx.repo, test_pid: self(), hold: :delete_messages}
+        )
+
+      store = start_store(ctx, proxy)
+      assert length(ConversationStore.get_history(@key, server: store)) == 3
+      :ok = ConversationStore.clear(@key, server: store)
+      assert_receive {:held, _held_writer}, @durable_write_wait_ms
+      :ok = stop_supervised!(store)
+
+      restarted = start_store(ctx, ctx.repo)
+      add = taken_request(restarted, {:add_message, @key, "assistant", @check_in, []})
+      send(proxy, :release)
+
+      assert response!(add) == :ok
+      ConversationDrain.await(restarted, @key)
+      assert contents(ConversationStore.get_history(@key, server: restarted)) == [@check_in]
+      assert durable_contents(ctx) == [@check_in]
+    end
+
+    test "a replace is behind the next store's first write to the conversation", ctx do
+      proxy =
+        start_supervised!(
+          {RecordingRepo, repo: ctx.repo, test_pid: self(), hold: :replace_messages}
+        )
+
+      store = start_store(ctx, proxy)
+      last = List.last(ConversationStore.get_history(@key, server: store))
+      compacted = [%{role: "system", content: @summary, timestamp: last.timestamp}, last]
+      :ok = ConversationStore.replace_history(@key, compacted, server: store)
+      assert_receive {:held, _held_writer}, @durable_write_wait_ms
+      :ok = stop_supervised!(store)
+
+      restarted = start_store(ctx, ctx.repo)
+      add = taken_request(restarted, {:add_message, @key, "assistant", @check_in, []})
+      send(proxy, :release)
+
+      assert response!(add) == :ok
+      ConversationDrain.await(restarted, @key)
+      compacted_contents = [@summary, last.content, @check_in]
+
+      assert contents(ConversationStore.get_history(@key, server: restarted)) ==
+               compacted_contents
+
+      assert durable_contents(ctx) == compacted_contents
+    end
+  end
+
+  # STORE-3: a clear whose delete the database refuses for good did not take.
+  # The store forgets the conversation, so the earlier history is back at
+  # once with the turns added after the clear behind it, as the next store
+  # reads it: memory and the database agree that the clear did not take.
+  describe "a clear the database refuses for good" do
+    test "is visibly undone at once, in this store as in the next", ctx do
+      refuse_deletes(ctx.db_path)
+      store = start_store(ctx, ctx.repo)
+      assert length(ConversationStore.get_history(@key, server: store)) == 3
+
+      log =
+        capture_log(fn ->
+          :ok = ConversationStore.clear(@key, server: store)
+          :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
+          ConversationDrain.await(store, @key)
+          Logger.flush()
+        end)
+
+      undone = stored_contents(@stored) ++ [@check_in]
+      assert contents(ConversationStore.get_history(@key, server: store)) == undone
+      assert restarted_contents(ctx) == undone
+      assert log =~ "conversation durable delete failed after 3 attempts"
+      assert log =~ "delete refused by the test"
+    end
+  end
+
+  # The writer starts before the Repo and outlives it, so the writes a store
+  # took can run while the Repo is away: it died, and `:rest_for_one` stops
+  # every child after it before it starts it again. A Repo that is not
+  # running is not a refused write: the step waits for it and then runs,
+  # having spent no attempt, so what the store took lands and the next store
+  # reads what the calls described.
+  describe "a Repo that dies with a clear and a message waiting to be written" do
+    test "is waited for: both land once it is back, as the next store reads", ctx do
+      %{store: store, tasks: tasks} = start_tree(ctx)
+      assert_receive {:after_the_store, :started, after_the_store}, @durable_write_wait_ms
+      assert length(ConversationStore.get_history(@key, server: store)) == 3
+      trace_step_calls(tasks)
+      repo = ctx.repo
+
+      capture_log(fn ->
+        # The Repo is busy: the clear and the message are taken, and their
+        # writes wait on it. Then it dies, and stays away for as long as
+        # the child after the store takes to stop.
+        :ok = :sys.suspend(repo)
+        :ok = ConversationStore.clear(@key, server: store)
+        :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
+        send(after_the_store, :hold_stop)
+        Process.exit(Process.whereis(repo), :kill)
+        assert_receive {:after_the_store, :stopping, ^after_the_store}, @durable_write_wait_ms
+
+        # A step asks for its Repo while it is away, and goes on waiting.
+        flush_step_calls()
+
+        assert_receive {:trace, _step, :call, {GenServer, :call, [^repo, :enabled?, _bound]}},
+                       @durable_write_wait_ms
+
+        send(after_the_store, :stop_now)
+        assert_receive {:after_the_store, :started, _restarted}, @durable_write_wait_ms
+        ConversationDrain.await(store, @key)
+      end)
+
+      # Both landed: the rows are the clear and the message after it. A write
+      # that had failed, or run out its wait, would have left the earlier rows
+      # or dropped the message, so the rows say it and no log line is read:
+      # this module runs beside others, whose lines a capture also holds.
+      assert contents(ConversationStore.get_history(@key, server: store)) == [@check_in]
+      assert durable_contents(ctx) == [@check_in]
+    end
+
+    # The wait has a bound, the time a store is told its tree may take, which
+    # a store started outside the application is not: its writes wait for no
+    # Repo. One still away when the wait is spent fails the write for good,
+    # which is said, and the next store reads what the database holds.
+    test "kept away past the wait its writes are given, fails each of them, and says so", ctx do
+      store = start_store(ctx, ctx.repo, durable_retry_initial_ms: 0)
+      assert length(ConversationStore.get_history(@key, server: store)) == 3
+
+      log =
+        capture_log(fn ->
+          :ok = :sys.suspend(ctx.repo)
+          :ok = ConversationStore.clear(@key, server: store)
+          :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
+          :ok = stop_supervised!(store)
+          :ok = stop_supervised!(ctx.repo)
+
+          ConversationDrain.await(start_store(ctx, ctx.repo), @key)
+          Logger.flush()
+        end)
+
+      start_supervised!(
+        {Repo, name: ctx.repo, enabled: true, database_path: ctx.db_path},
+        id: ctx.repo
+      )
+
+      assert log =~ "conversation durable delete failed for telegram/harbour-chat"
+      assert log =~ "conversation durable insert failed for telegram/harbour-chat"
+      assert durable_contents(ctx) == stored_contents(@stored)
+      assert restarted_contents(ctx) == stored_contents(@stored)
+    end
+  end
+
+  # `:rest_for_one` stops the children after a Repo that died before it
+  # starts the Repo again, the store last among them, so the store still
+  # answers for a moment with its Repo gone. A store with a Repo hands every
+  # write to its writer, whether the Repo runs at that moment or not: what
+  # it takes then waits for the Repo with the rest, and is saved.
+  describe "a store whose Repo died and which the tree has not stopped yet" do
+    test "takes a message whose write waits for the Repo and lands once it is back", ctx do
+      %{store: store} = start_tree(ctx)
+      assert_receive {:after_the_store, :started, after_the_store}, @durable_write_wait_ms
+      assert length(ConversationStore.get_history(@key, server: store)) == 3
+
+      capture_log(fn ->
+        send(after_the_store, :hold_stop)
+        Process.exit(Process.whereis(ctx.repo), :kill)
+        assert_receive {:after_the_store, :stopping, ^after_the_store}, @durable_write_wait_ms
+
+        # The child after the store is stopping, so the store has not been
+        # stopped yet, and its Repo is not running.
+        assert Process.whereis(ctx.repo) == nil
+        :ok = ConversationStore.add_message(@key, "assistant", @check_in, server: store)
+
+        send(after_the_store, :stop_now)
+        assert_receive {:after_the_store, :started, _restarted}, @durable_write_wait_ms
+        ConversationDrain.await(store, @key)
+      end)
+
+      assert contents(ConversationStore.get_history(@key, server: store)) ==
+               stored_contents(@stored) ++ [@check_in]
+
+      assert durable_contents(ctx) == stored_contents(@stored) ++ [@check_in]
+    end
+  end
+
   describe "what a replace and a clear leave of the stored rows" do
     test "a compaction's checkpoint row outlives the replace, and a clear removes it", ctx do
       store = start_store(ctx, ctx.repo)
@@ -202,13 +480,13 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
       last = List.last(ConversationStore.get_history(@key, server: store))
       compacted = [%{role: "system", content: @summary, timestamp: last.timestamp}, last]
       :ok = ConversationStore.replace_history(@key, compacted, server: store)
-      await_durable_writes(ctx.tasks)
+      ConversationDrain.await(store, @key)
 
       assert durable_contents(ctx) == [@summary, last.content]
       assert checkpoint_contents(ctx) == [@checkpoint]
 
       :ok = ConversationStore.clear(@key, server: store)
-      await_durable_writes(ctx.tasks)
+      ConversationDrain.await(store, @key)
 
       assert durable_contents(ctx) == []
       assert checkpoint_contents(ctx) == []
@@ -227,7 +505,7 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
       log =
         capture_log(fn ->
           :ok = ConversationStore.replace_history(@key, replacement, server: store)
-          await_durable_writes(ctx.tasks)
+          ConversationDrain.await(store, @key)
           Logger.flush()
         end)
 
@@ -243,21 +521,71 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
     start_supervised!({RecordingRepo, repo: ctx.repo, test_pid: self()})
   end
 
-  defp start_store(ctx, repo) do
+  defp start_store(ctx, repo, opts \\ []) do
     name = :"conversation_order_store_#{System.unique_integer([:positive])}"
 
-    start_supervised!(
-      {ConversationStore,
-       name: name,
-       max_messages: :infinity,
-       repo: repo,
-       durable_task_supervisor: ctx.tasks,
-       agent_id: "main",
-       owner_id: "default"},
-      id: name
-    )
+    base = [
+      name: name,
+      max_messages: :infinity,
+      repo: repo,
+      writer: ctx.writer,
+      agent_id: "main",
+      owner_id: "default"
+    ]
 
+    start_supervised!({ConversationStore, base ++ opts}, id: name)
     name
+  end
+
+  # The application's order under `:rest_for_one`: a writer, the Repo over the
+  # test's database, a store, and a child after it. The Repo the setup
+  # started gives way to the tree's.
+  defp start_tree(ctx) do
+    unique = System.unique_integer([:positive])
+    writer = :"conversation_order_tree_writer_#{unique}"
+    tasks = :"conversation_order_tree_tasks_#{unique}"
+    store = :"conversation_order_tree_store_#{unique}"
+    :ok = stop_supervised!(ctx.repo)
+
+    children = [
+      {HistoryWriter, name: writer, task_supervisor: tasks},
+      {Repo, name: ctx.repo, enabled: true, database_path: ctx.db_path},
+      {ConversationStore,
+       name: store,
+       max_messages: :infinity,
+       repo: ctx.repo,
+       writer: writer,
+       agent_id: "main",
+       owner_id: "default",
+       durable_retry_initial_ms: 0,
+       durable_repo_wait_ms: Timeouts.repo_return()},
+      {HeldStop, self()}
+    ]
+
+    start_supervised!(%{
+      id: :tree,
+      start: {Supervisor, :start_link, [children, [strategy: :rest_for_one]]},
+      type: :supervisor
+    })
+
+    %{store: store, tasks: tasks}
+  end
+
+  # Every process the writer's task supervisor starts reports its
+  # `GenServer.call/3`s to the test, through a session only this test uses.
+  defp trace_step_calls(tasks) do
+    session = :trace.session_create(:conversation_order_step_calls, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    1 = :trace.function(session, {GenServer, :call, 3}, true, [:local])
+    1 = :trace.process(session, Process.whereis(tasks), true, [:call, :set_on_spawn])
+  end
+
+  defp flush_step_calls do
+    receive do
+      {:trace, _step, :call, _call} -> flush_step_calls()
+    after
+      0 -> :ok
+    end
   end
 
   # The calls reach the store in this order with nothing between them: the
@@ -271,6 +599,19 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
     Enum.each(requests, fn request ->
       assert {:reply, :ok} = :gen_server.receive_response(request, @durable_write_wait_ms)
     end)
+  end
+
+  # A request the store has taken, answered or not: the store has handled
+  # every message sent to it before the test's own read of its state.
+  defp taken_request(store, request) do
+    request = :gen_server.send_request(store, request)
+    _state = :sys.get_state(store)
+    request
+  end
+
+  defp response!(request) do
+    assert {:reply, reply} = :gen_server.receive_response(request, @durable_write_wait_ms)
+    reply
   end
 
   defp await_applied(content, count) do
@@ -293,16 +634,6 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
   defp restarted_contents(ctx) do
     store = start_store(ctx, ctx.repo)
     contents(ConversationStore.get_history(@key, server: store))
-  end
-
-  # Every durable write starts as a child of the test's task supervisor inside
-  # the store's own call, so once that call returns, its write is listed there
-  # or has already finished.
-  defp await_durable_writes(tasks) do
-    Enum.each(Task.Supervisor.children(tasks), fn pid ->
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, @durable_write_wait_ms
-    end)
   end
 
   defp durable_contents(ctx) do
@@ -343,6 +674,22 @@ defmodule FermixCore.Memory.ConversationStoreDurableOrderTest do
         CREATE TRIGGER refuse_test_row BEFORE INSERT ON messages
         WHEN NEW.content = '#{content}'
         BEGIN SELECT RAISE(ABORT, 'row refused by the test'); END;
+        """)
+    after
+      :ok = Sqlite3.close(conn)
+    end
+  end
+
+  # Through a second connection to the test's own database file: from now on
+  # the database aborts every delete from `messages`.
+  defp refuse_deletes(db_path) do
+    {:ok, conn} = Sqlite3.open(db_path)
+
+    try do
+      :ok =
+        Sqlite3.execute(conn, """
+        CREATE TRIGGER refuse_test_delete BEFORE DELETE ON messages
+        BEGIN SELECT RAISE(ABORT, 'delete refused by the test'); END;
         """)
     after
       :ok = Sqlite3.close(conn)

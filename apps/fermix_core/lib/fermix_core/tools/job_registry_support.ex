@@ -37,7 +37,29 @@ defmodule FermixCore.Tools.JobRegistrySupport do
   `run_job_now`: a job whose allowlist names an access-sensitive tool may be
   changed, resumed or run now only from a turn that would run that tool
   directly (`Capabilities.AccessGate`), judged at the trust the job itself
-  runs at, whoever asks. Returns the row it read.
+  runs at, whoever asks. Returns the row it read, and the question the owner
+  is owed before the call goes ahead (`AccessGate.job_tools_verdict/3`): a job
+  that names no tools is theirs to allow after outside content, which the
+  caller settles with `confirm_every_tool/5` once its other checks have passed.
+  """
+  @spec job_access(String.t(), map(), AccessGate.job_change()) ::
+          {:ok, map(), AccessGate.job_question()} | {:error, term()}
+  def job_access(job_id, context, change)
+      when is_binary(job_id) and is_map(context) and is_atom(change) do
+    with {:ok, job} <- JobsRegistry.get_job(job_id, repo: repo(context)),
+         {:ok, question} <-
+           AccessGate.job_tools_verdict(Map.get(job, :allowed_tools) || [], context,
+             job_trust: Runner.effective_trust(job),
+             change: change
+           ) do
+      {:ok, job, question}
+    end
+  end
+
+  @doc """
+  `job_access/3` for a caller that asks the owner nothing (a watcher
+  follow-up's run by hand): where a question would be owed, it is refused.
+  Returns the row it read.
   """
   @spec check_job_access(String.t(), map()) :: {:ok, map()} | {:error, term()}
   def check_job_access(job_id, context) when is_binary(job_id) and is_map(context) do
@@ -49,6 +71,59 @@ defmodule FermixCore.Tools.JobRegistrySupport do
              Runner.effective_trust(job)
            ) do
       {:ok, job}
+    end
+  end
+
+  @doc """
+  The question `job_access/3` found owed, asked once the rest of the call has
+  passed (`AccessGate.confirm_every_tool_job/4`). The owner is shown `job` as
+  it would be after `changes`, `update_job`'s attributes, with whatever else
+  the edit sets on a line of its own; a resume or a run now changes nothing. A
+  task the call leaves as it is may be named as too long to show; a new one
+  never. A job a watcher starts shows the words it has in place of a schedule
+  (`schedule_label/2`).
+  """
+  @spec confirm_every_tool(
+          AccessGate.job_question(),
+          map(),
+          AccessGate.job_change(),
+          map(),
+          map()
+        ) :: :ok | {:error, String.t()}
+  def confirm_every_tool(question, job, change, context, changes \\ %{})
+
+  def confirm_every_tool(:none, job, change, context, changes)
+      when is_map(job) and is_atom(change) and is_map(context) and is_map(changes),
+      do: :ok
+
+  def confirm_every_tool(:every_tool, job, change, context, changes)
+      when is_map(job) and is_atom(change) and is_map(context) and is_map(changes) do
+    shown = %{
+      name: job.name,
+      schedule: Map.get(changes, :schedule) || shown_schedule(job, context),
+      skill_name: Map.get(changes, :skill_name, job.skill_name),
+      task: Map.get(changes, :task_prompt, job.task_prompt),
+      task_kept: Map.get(changes, :task_prompt, job.task_prompt) == job.task_prompt,
+      other_changes: other_changes(changes)
+    }
+
+    AccessGate.confirm_every_tool_job(:every_tool, shown, context, change: change)
+  end
+
+  defp shown_schedule(job, context),
+    do: schedule_label(job, repo(context)) || job.schedule_expr
+
+  # What an edit sets besides the schedule, skill and task, which have lines
+  # of their own: each field and its new value, or nil for none.
+  @shown_changes [:schedule, :skill_name, :task_prompt]
+
+  defp other_changes(changes) do
+    case Map.drop(changes, @shown_changes) do
+      rest when map_size(rest) == 0 ->
+        nil
+
+      rest ->
+        Enum.map_join(Enum.sort(rest), ", ", fn {field, to} -> "#{field} = #{inspect(to)}" end)
     end
   end
 
@@ -219,7 +294,7 @@ defmodule FermixCore.Tools.JobRegistrySupport do
   end
 
   @doc """
-  For `update_job`, on the row `check_job_access/2` returned: a run below
+  For `update_job`, on the row `job_access/3` returned: a run below
   operator trust (`CapabilityRegistry.run_trust/1`: a plugin skill's worker
   under the owner's turn, or a job bound to a plugin skill) cannot change an
   operator job, whatever tools both hold: the job would keep running at
@@ -292,7 +367,7 @@ defmodule FermixCore.Tools.JobRegistrySupport do
   end
 
   @doc """
-  For `update_job`, on the row `check_job_access/2` returned: a narrowed run
+  For `update_job`, on the row `job_access/3` returned: a narrowed run
   (`run_tools/1`) changes only a job whose tools, after the change, are all its
   own, since whatever the change sets the job to do runs with the job's tools.
   Those are the job's list narrowed by its skill's, as `Jobs.Runner` narrows a

@@ -6,8 +6,12 @@ defmodule FermixCore.Attachments.Kind do
   A platform's mime can lie (a Telegram photo is always called JPEG) and a CLI
   file declares none, so a signature in the leading bytes wins. Without one the
   declared mime decides; without a telling mime, text is recognised as UTF-8
-  with no NUL; the hint names what is left. What none of them names is
-  `:unknown`, under its declared mime.
+  with no NUL, and is Markdown when its file name ends `.md` or `.markdown`;
+  the hint names what is left. What none of them names is `:unknown`, under its
+  declared mime.
+
+  A file Fermix sends that the model named no type for is named by the same
+  rules, from its name and its leading bytes (`Tools.SendAttachment`).
 
   The platform's word refines what the bytes cannot tell apart: Telegram sends
   a GIF as a silent MP4 (`animation`), whose container reads as a video, so a
@@ -32,10 +36,11 @@ defmodule FermixCore.Attachments.Kind do
                  application/toml application/x-toml application/x-ndjson)
   @heic_brands ~w(heic heix heim heis hevc hevx mif1 msf1)
   @signed_mimes ~w(image/png image/jpeg image/jpg image/gif image/webp application/pdf)
+  @markdown_extensions ~w(.md .markdown)
 
   @doc """
   The kind and mime of downloaded `bytes`, declared as `declared` (its
-  `:mime_type` and `:hint` are read). The mime is never nil:
+  `:mime_type`, `:hint` and `:file_name` are read). The mime is never nil:
   `application/octet-stream` names a file nothing identified.
   """
   @spec classify(map(), binary()) :: {Attachments.kind(), String.t()}
@@ -46,7 +51,7 @@ defmodule FermixCore.Attachments.Kind do
     bytes
     |> signature(mime, hint)
     |> or_else(fn -> by_mime(mime, bytes) end)
-    |> or_else(fn -> by_text(bytes) end)
+    |> or_else(fn -> by_text(bytes, Map.get(declared, :file_name)) end)
     |> or_else(fn -> by_hint(hint, mime) end)
     |> or_else(fn -> {:unknown, mime || @octet_stream} end)
     |> refine(hint)
@@ -178,7 +183,17 @@ defmodule FermixCore.Attachments.Kind do
 
   # --- Text and the hint ---
 
-  defp by_text(bytes), do: if(text?(bytes), do: {:text, "text/plain"})
+  defp by_text(bytes, name), do: if(text?(bytes), do: {:text, text_mime(name)})
+
+  # The name tells only which text: Markdown, which the Fermix apps preview as
+  # such, or plain.
+  defp text_mime(name) when is_binary(name) do
+    if String.downcase(Path.extname(name)) in @markdown_extensions,
+      do: "text/markdown",
+      else: "text/plain"
+  end
+
+  defp text_mime(_name), do: "text/plain"
 
   # Every byte the manifest can inline must be UTF-8 with no NUL. A file longer
   # than that may cut a character in two at the limit; one that ends inside it

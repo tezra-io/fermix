@@ -1,6 +1,8 @@
 defmodule FermixChannels.ApplicationRoleTest do
   # async: false: the transport children are read from channel settings in
-  # application environment, which these cases set.
+  # application environment, which these cases set. Each case reads the plan
+  # of the home's daemon, the one boot that starts transports
+  # (`FermixChannels.ApplicationDaemonBootTest` holds every other boot's).
   use ExUnit.Case, async: false
 
   alias FermixChannels.Application, as: ChannelsApplication
@@ -65,7 +67,7 @@ defmodule FermixChannels.ApplicationRoleTest do
   defp module(module) when is_atom(module), do: module
 
   test "the primary starts every enabled transport beside the kept children" do
-    %{children: children} = ChannelsApplication.boot_plan(@ready, "primary-epoch", :primary)
+    %{children: children} = ChannelsApplication.boot_plan(@ready, "primary-epoch", :primary, true)
 
     for module <- @transports ++ @kept do
       assert module in modules(children), "the primary tree lost #{inspect(module)}"
@@ -73,8 +75,8 @@ defmodule FermixChannels.ApplicationRoleTest do
   end
 
   test "a device starts no transport and keeps everything else, in the same order" do
-    %{children: primary} = ChannelsApplication.boot_plan(@ready, "device-epoch", :primary)
-    %{children: device} = ChannelsApplication.boot_plan(@ready, "device-epoch", :device)
+    %{children: primary} = ChannelsApplication.boot_plan(@ready, "device-epoch", :primary, true)
+    %{children: device} = ChannelsApplication.boot_plan(@ready, "device-epoch", :device, true)
 
     for module <- Role.primary_only() do
       refute module in modules(device), "a device tree starts #{inspect(module)}"
@@ -101,8 +103,8 @@ defmodule FermixChannels.ApplicationRoleTest do
 
   # M75 §2: the desktop's link to its primary is the device's alone.
   test "only a device starts the tree that reaches its primary" do
-    %{children: primary} = ChannelsApplication.boot_plan(@ready, "link-epoch", :primary)
-    %{children: device} = ChannelsApplication.boot_plan(@ready, "link-epoch", :device)
+    %{children: primary} = ChannelsApplication.boot_plan(@ready, "link-epoch", :primary, true)
+    %{children: device} = ChannelsApplication.boot_plan(@ready, "link-epoch", :device, true)
 
     assert FermixChannels.Desktop.DeviceSupervisor in modules(device)
     refute FermixChannels.Desktop.DeviceSupervisor in modules(primary)
@@ -111,8 +113,8 @@ defmodule FermixChannels.ApplicationRoleTest do
   # M97 §6.4: a Mac carries its server's Messages with the helper alone; the
   # listener, which makes turns, is the primary's.
   test "only a device carries Messages for its server, and only the primary listens" do
-    %{children: primary} = ChannelsApplication.boot_plan(@ready, "bridge-epoch", :primary)
-    %{children: device} = ChannelsApplication.boot_plan(@ready, "bridge-epoch", :device)
+    %{children: primary} = ChannelsApplication.boot_plan(@ready, "bridge-epoch", :primary, true)
+    %{children: device} = ChannelsApplication.boot_plan(@ready, "bridge-epoch", :device, true)
 
     assert FermixChannels.Channels.IMessage.Bridge in modules(device)
     refute FermixChannels.Channels.IMessage.Bridge in modules(primary)
@@ -123,9 +125,12 @@ defmodule FermixChannels.ApplicationRoleTest do
   # A held transport asks for the restart that would start it; a device's
   # restart starts none, so a device boot holds nothing and asks for nothing.
   test "a device boot holds no transport for setup, so it never waits for a restart" do
-    assert %{held: held} = ChannelsApplication.boot_plan(@setup_required, "held-epoch", :primary)
+    assert %{held: held} =
+             ChannelsApplication.boot_plan(@setup_required, "held-epoch", :primary, true)
+
     assert FermixChannels.Channels.Telegram.Poller in held
 
-    assert %{held: []} = ChannelsApplication.boot_plan(@setup_required, "held-epoch", :device)
+    assert %{held: []} =
+             ChannelsApplication.boot_plan(@setup_required, "held-epoch", :device, true)
   end
 end

@@ -1,0 +1,199 @@
+{
+  "about": "The xAI realtime wire shapes a Grok phone call's voice bridge sends and reads (PhoneCalls.Grok.Voice, over Realtime.XAIRealtimeClient), taken from xAI's realtime WebSocket schema and its speech-to-speech guide as published on 28 November 2026 and unverified on a live call. Read by apps/fermix_core/test/fermix_core/phone_calls/grok_voice_wire_contract_test.exs, which builds every client event and decodes and maps every server event. Two readings of the documentation are taken here: a function tool is the flat form (type, name, description, parameters) every working example and the existing Grok code use, where the schema also describes a nested `function` object; and audio travels base64 inside JSON, the documented default. Every key, id, number and word is invented.",
+  "session": {
+    "instructions": "You are an AI assistant making a phone call.",
+    "voice": "eve",
+    "event": {
+      "type": "session.update",
+      "session": {
+        "instructions": "You are an AI assistant making a phone call.",
+        "voice": "eve",
+        "turn_detection": {"type": "server_vad"},
+        "reasoning": {"effort": "high"},
+        "resumption": {"enabled": false},
+        "audio": {
+          "input": {"format": {"type": "audio/pcmu"}},
+          "output": {"format": {"type": "audio/pcmu"}}
+        },
+        "tools": [
+          {
+            "type": "function",
+            "name": "ask_fermix",
+            "description": "Hand work to Fermix, the system behind this call: a key press an automated menu asks for, whether an offer fits the brief, a lookup with the owner's tools, or a correction to work already asked for. Fermix reads the conversation itself, so this takes no arguments; its answer comes back as this function's result.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": false}
+          },
+          {
+            "type": "function",
+            "name": "end_call",
+            "description": "End this phone call once the conversation is over and you have said goodbye, or at once when voicemail or an answering machine answers. Say nothing after it.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "enum": ["done", "needs_owner", "cannot_proceed", "voicemail"],
+                  "description": "Why the call ends: done (the task is finished, whatever its outcome), needs_owner (the owner must follow up on something the brief does not settle), cannot_proceed (the person declined, or the task cannot go on) or voicemail."
+                }
+              },
+              "required": ["reason"],
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    }
+  },
+  "client_events": {
+    "context": {
+      "item_id": "fx_wire_1",
+      "text": "Call brief. Objective: \"Ask whether a table for two is free at seven.\"",
+      "event": {
+        "type": "conversation.item.create",
+        "item": {
+          "id": "fx_wire_1",
+          "type": "message",
+          "role": "system",
+          "content": [{"type": "input_text", "text": "Call brief. Objective: \"Ask whether a table for two is free at seven.\""}]
+        }
+      }
+    },
+    "commentary_for_a_delegation": {
+      "item_id": "fx_wire_2",
+      "delegation_id": "call_wire_7",
+      "text": "The 7:30 table is free.",
+      "event": {
+        "type": "conversation.item.create",
+        "item": {"id": "fx_wire_2", "type": "function_call_output", "call_id": "call_wire_7", "output": "The 7:30 table is free."}
+      }
+    },
+    "commentary_for_the_call": {
+      "item_id": "fx_wire_3",
+      "delegation_id": null,
+      "text": "Greet the person on the line.",
+      "event": {
+        "type": "conversation.item.create",
+        "item": {
+          "id": "fx_wire_3",
+          "type": "message",
+          "role": "system",
+          "content": [{"type": "input_text", "text": "Greet the person on the line."}]
+        }
+      }
+    },
+    "input_audio_buffer.append": {
+      "frame": "/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////w==",
+      "event": {
+        "type": "input_audio_buffer.append",
+        "audio": "/////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////w=="
+      }
+    },
+    "conversation.item.truncate": {
+      "item_id": "item_wire_4",
+      "content_index": 0,
+      "audio_end_ms": 1480,
+      "event": {"type": "conversation.item.truncate", "item_id": "item_wire_4", "content_index": 0, "audio_end_ms": 1480}
+    },
+    "response.create": {
+      "continuation": "c1",
+      "event": {"type": "response.create", "response": {"metadata": {"fermix_continuation": "c1"}}}
+    }
+  },
+  "server_events": {
+    "session.created": {
+      "decoded": "session_created",
+      "seam": null,
+      "event": {"event_id": "event_wire_1", "type": "session.created", "session": {"id": "sess_wire_1"}}
+    },
+    "session.updated": {
+      "decoded": "session_updated",
+      "seam": null,
+      "event": {"event_id": "event_wire_2", "type": "session.updated", "session": {"voice": "eve", "instructions": "You are an AI assistant making a phone call.", "turn_detection": {"type": "server_vad"}}}
+    },
+    "input_audio_buffer.speech_started": {
+      "decoded": "speech_started",
+      "seam": null,
+      "event": {"event_id": "event_wire_3", "type": "input_audio_buffer.speech_started", "item_id": "item_wire_3"}
+    },
+    "input_audio_buffer.speech_stopped": {
+      "decoded": "speech_stopped",
+      "seam": null,
+      "event": {"event_id": "event_wire_4", "type": "input_audio_buffer.speech_stopped", "item_id": "item_wire_3"}
+    },
+    "conversation.item.added": {
+      "decoded": "item_added",
+      "seam": null,
+      "event": {"event_id": "event_wire_5", "type": "conversation.item.added", "item": {"id": "fx_wire_1", "type": "message", "role": "system"}}
+    },
+    "conversation.item.input_audio_transcription.completed": {
+      "decoded": "user_transcript",
+      "seam": "transcript",
+      "speaker": "remote",
+      "text": "Copperleaf Grill, this is Imani.",
+      "event": {"event_id": "event_wire_6", "type": "conversation.item.input_audio_transcription.completed", "item_id": "item_wire_3", "content_index": 0, "transcript": "Copperleaf Grill, this is Imani."}
+    },
+    "response.created": {
+      "decoded": "response_created",
+      "seam": null,
+      "event": {"event_id": "event_wire_7", "type": "response.created", "response": {"id": "resp_wire_1", "object": "realtime.response", "status": "in_progress", "output": [], "metadata": null}}
+    },
+    "response.output_audio.delta": {
+      "decoded": "audio_delta",
+      "seam": null,
+      "event": {"event_id": "event_wire_8", "type": "response.output_audio.delta", "response_id": "resp_wire_1", "item_id": "item_wire_4", "output_index": 0, "content_index": 0, "delta": "//////////8="}
+    },
+    "response.audio.delta": {
+      "decoded": "audio_delta",
+      "seam": null,
+      "event": {"event_id": "event_wire_9", "type": "response.audio.delta", "response_id": "resp_wire_1", "item_id": "item_wire_4", "output_index": 0, "content_index": 0, "delta": "//////////8="}
+    },
+    "response.output_audio_transcript.delta": {
+      "decoded": "assistant_transcript_delta",
+      "seam": "transcript",
+      "speaker": "assistant",
+      "text": "A table for two, please.",
+      "event": {"event_id": "event_wire_10", "type": "response.output_audio_transcript.delta", "response_id": "resp_wire_1", "item_id": "item_wire_4", "delta": "A table for two, please."}
+    },
+    "response.function_call_arguments.done ask_fermix": {
+      "decoded": "function_call",
+      "seam": "delegation",
+      "event": {"event_id": "event_wire_11", "type": "response.function_call_arguments.done", "response_id": "resp_wire_2", "item_id": "item_wire_5", "output_index": 0, "call_id": "call_wire_7", "name": "ask_fermix", "arguments": "{}"}
+    },
+    "response.function_call_arguments.done end_call": {
+      "decoded": "function_call",
+      "seam": "finish",
+      "reason": "needs_owner",
+      "event": {"event_id": "event_wire_12", "type": "response.function_call_arguments.done", "response_id": "resp_wire_3", "item_id": "item_wire_6", "output_index": 0, "call_id": "call_wire_8", "name": "end_call", "arguments": "{\"reason\": \"needs_owner\"}"}
+    },
+    "conversation.item.truncated": {
+      "decoded": "item_truncated",
+      "seam": null,
+      "event": {"event_id": "event_wire_13", "type": "conversation.item.truncated", "item_id": "item_wire_4", "content_index": 0, "audio_end_ms": 1480, "transcript": "A table for"}
+    },
+    "response.done": {
+      "decoded": "response_done",
+      "seam": null,
+      "event": {"event_id": "event_wire_14", "type": "response.done", "response": {"id": "resp_wire_1", "object": "realtime.response", "status": "completed", "metadata": null}}
+    },
+    "error": {
+      "decoded": "error",
+      "seam": "vendor_error",
+      "event": {"event_id": "event_wire_15", "type": "error", "error": {"type": "invalid_request_error", "code": "invalid_audio_format", "message": "Audio format not supported. Use audio/pcm, audio/pcmu, or audio/pcma."}}
+    }
+  },
+  "function_calls": {
+    "ask_fermix with no arguments": {"name": "ask_fermix", "arguments": "{}", "read": "delegation"},
+    "ask_fermix with spaces": {"name": "ask_fermix", "arguments": " { } ", "read": "delegation"},
+    "end_call done": {"name": "end_call", "arguments": "{\"reason\":\"done\"}", "read": "finish", "reason": "done"},
+    "end_call needs_owner": {"name": "end_call", "arguments": "{\"reason\":\"needs_owner\"}", "read": "finish", "reason": "needs_owner"},
+    "end_call cannot_proceed": {"name": "end_call", "arguments": "{\"reason\":\"cannot_proceed\"}", "read": "finish", "reason": "cannot_proceed"},
+    "end_call voicemail": {"name": "end_call", "arguments": "{\"reason\":\"voicemail\"}", "read": "finish", "reason": "voicemail"},
+    "ask_fermix with arguments": {"name": "ask_fermix", "arguments": "{\"request\":\"Book the 7:30 table.\"}", "read": "refused"},
+    "ask_fermix with no JSON": {"name": "ask_fermix", "arguments": "", "read": "refused"},
+    "end_call with no reason": {"name": "end_call", "arguments": "{}", "read": "refused"},
+    "end_call with an unknown reason": {"name": "end_call", "arguments": "{\"reason\":\"hold_on\"}", "read": "refused"},
+    "end_call with a key more": {"name": "end_call", "arguments": "{\"reason\":\"done\",\"note\":\"Booked.\"}", "read": "refused"},
+    "end_call with a list": {"name": "end_call", "arguments": "[\"done\"]", "read": "refused"},
+    "a hosted tool's name": {"name": "web_search", "arguments": "{\"query\":\"Copperleaf Grill\"}", "read": "refused"},
+    "the voice feature's function": {"name": "fermix_task", "arguments": "{\"action\":\"submit\"}", "read": "refused"}
+  }
+}

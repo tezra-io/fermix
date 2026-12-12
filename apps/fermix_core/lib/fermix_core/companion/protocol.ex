@@ -130,14 +130,28 @@ defmodule FermixCore.Companion.Protocol do
   (EVENTS_DRAWN_AS_CARDS §04): every event the turn's event tools returned,
   one to eight, each as its card (`FermixCore.Temporal.Card`). A connection on
   version 7 is sent only `places` and `checklists`, wherever a row leaves for
-  it (`ReplyBlocks.for_session/4`: its `text_done`, its `row`, its history),
+  it (`ReplyBlocks.for_session/5`: its `text_done`, its `row`, its history),
   and a turn it carries is not told its events are drawn; a turn from a
-  version 8 connection is (`ReplyBlocks.drawn_types/3`). No event or field
+  version 8 connection is (`ReplyBlocks.drawn_types/4`). No event or field
   of its own names the version: a block's type does. The window is now
   {7, 8}. Version 8 also carries `trips` (M89 §06), the lists' block for the
   owner's trips: one to four trips the turn's trip tools read or changed,
   each its id, title and the ids of the rows the turn added or changed, sent
   to a version 8 connection and drawn by one that pulled the trips index.
+
+  Two block types are sent by name rather than by a version: `choices`, two
+  or three short answers a reply offers, and `email_drafts`, one to three
+  email drafts, each with the engine's words for it. A connection on version
+  8 is sent them only when its hello named them (`client_hello.draws`,
+  additive and optional, read as a phone's `caps.phone.draws` is,
+  `ReplyBlocks.hello_draws/1`), and a phone's session only when the phone's
+  hello did (`priv/mobile/PROTOCOL.md`); every other session is sent neither
+  (`ReplyBlocks.sent_types/3`). This module checks their shape,
+  since both wires share its one block check, a chip by the one rule
+  `offer_replies` is held to (`ReplyBlocks.check_choices/1`) and a draft by
+  the one rule `email_draft` is held to (`ReplyBlocks.check_draft/1`), whose
+  addresses are held to the one rule for a character the owner cannot see
+  that a chip is held to too (`ReplyBlocks.unseen?/1`).
 
   The window runs both ways (M97 §3.4: the server leads). A client newer
   than the daemon names the oldest version it still speaks
@@ -693,13 +707,15 @@ defmodule FermixCore.Companion.Protocol do
 
   # `client_hello` is transport, not chat: it has no payload rules beyond the
   # version, whose two errors are the Realtime socket's, verbatim, the oldest
-  # version the client still speaks (at most its own, M97 §3.4) and the
-  # optional highest primary epoch the client has seen (M75 D14).
+  # version the client still speaks (at most its own, M97 §3.4), the
+  # optional highest primary epoch the client has seen (M75 D14) and the
+  # optional block types it draws that are sent by name.
   defp validate_client_event("client_hello", payload) do
     case Map.get(payload, "protocol_version") do
       version when is_integer(version) and version > 0 ->
         with :ok <- optional_min_protocol_version(payload, version),
-             do: optional_positive_u64(payload, "primary_epoch")
+             :ok <- optional_positive_u64(payload, "primary_epoch"),
+             do: optional_draws(payload)
 
       nil ->
         {:error, :missing_protocol_version}
@@ -722,6 +738,15 @@ defmodule FermixCore.Companion.Protocol do
     do: {:error, {:invalid_field, "min_protocol_version"}}
 
   defp optional_min_protocol_version(_payload, _version), do: :ok
+
+  # A list, when present, as a phone's `caps.phone.draws` is. What the engine
+  # reads of it is `ReplyBlocks.hello_draws/1`, so a later app that names
+  # more, or a name of a form this engine does not expect, keeps its chat.
+  defp optional_draws(payload) do
+    if is_list(Map.get(payload, "draws", [])),
+      do: :ok,
+      else: {:error, {:invalid_field, "draws"}}
+  end
 
   defp validate_client("msg", payload) do
     with :ok <- nonempty(payload, "client_msg_id"),
@@ -912,10 +937,13 @@ defmodule FermixCore.Companion.Protocol do
     end
   end
 
+  # A reply that only repeats how an approval card ended names that card
+  # (`echoes_approval`), on its text_done as on its row.
   defp validate_server("text_done", payload) do
     with :ok <- text_event(payload),
          :ok <- positive_u64(payload, "server_seq"),
-         :ok <- optional_nonempty(payload, "ts") do
+         :ok <- optional_nonempty(payload, "ts"),
+         :ok <- optional_nonempty(payload, "echoes_approval") do
       optional_blocks(payload)
     end
   end
@@ -932,7 +960,8 @@ defmodule FermixCore.Companion.Protocol do
          :ok <- optional_link_previews(payload),
          :ok <- optional_blocks(payload),
          :ok <- optional_nonempty(payload, "kind"),
-         :ok <- optional_map(payload, "metadata") do
+         :ok <- optional_map(payload, "metadata"),
+         :ok <- optional_nonempty(payload, "echoes_approval") do
       optional_nonempty(payload, "client_msg_id")
     end
   end
@@ -947,7 +976,8 @@ defmodule FermixCore.Companion.Protocol do
     with :ok <- strings(payload, ~w(approval_id kind text token)),
          :ok <- positive_u64(payload, "ttl_s"),
          :ok <- bounded_nonempty(payload, "approve_command", @max_approval_command_length),
-         :ok <- bounded_nonempty(payload, "deny_command", @max_approval_command_length) do
+         :ok <- bounded_nonempty(payload, "deny_command", @max_approval_command_length),
+         :ok <- optional_always_command(payload) do
       optional_binary(payload, "detail")
     end
   end
@@ -1515,6 +1545,13 @@ defmodule FermixCore.Companion.Protocol do
     if is_map(Map.get(payload, field, %{})), do: :ok, else: {:error, {:invalid_field, field}}
   end
 
+  # A card that offers Always allow names its third route, a route as the
+  # other two are; a card that offers none carries no such field.
+  defp optional_always_command(%{"always_command" => _route} = payload),
+    do: bounded_nonempty(payload, "always_command", @max_approval_command_length)
+
+  defp optional_always_command(_payload), do: :ok
+
   defp optional_binary(payload, field) do
     value = Map.get(payload, field)
     if is_nil(value) or is_binary(value), do: :ok, else: {:error, {:invalid_field, field}}
@@ -1582,7 +1619,10 @@ defmodule FermixCore.Companion.Protocol do
   # type: a `places` block holds one to ten places, a `checklists` block one
   # to eight lists, each its id, title and row ids, an `events` block
   # (version 8) one to eight events, each its card, and a `trips` block
-  # (version 8) one to four trips, each its id, title and row ids.
+  # (version 8) one to four trips, each its id, title and row ids. The two
+  # types a phone is sent by name ride this one check too: a `choices`
+  # block holds two or three chips, an `email_drafts` block one to three
+  # drafts.
   defp optional_blocks(%{"blocks" => blocks}) do
     if blocks?(blocks), do: :ok, else: {:error, {:invalid_field, "blocks"}}
   end
@@ -1615,6 +1655,18 @@ defmodule FermixCore.Companion.Protocol do
 
   defp block?(%{"type" => "trips", "trips" => trips}) when is_list(trips) do
     trips != [] and length(trips) <= ReplyBlocks.max_trips() and Enum.all?(trips, &trip_ref?/1)
+  end
+
+  # A reply's chips are held to the one rule `offer_replies` and the holder
+  # keep them by (`ReplyBlocks.check_choices/1`).
+  defp block?(%{"type" => "choices", "choices" => choices}) when is_list(choices),
+    do: ReplyBlocks.check_choices(choices) == :ok
+
+  # A reply's drafts are held to the one rule `email_draft` and the holder
+  # keep them by (`ReplyBlocks.check_draft/1`).
+  defp block?(%{"type" => "email_drafts", "drafts" => drafts}) when is_list(drafts) do
+    drafts != [] and length(drafts) <= ReplyBlocks.max_drafts() and
+      Enum.all?(drafts, &(ReplyBlocks.check_draft(&1) == :ok))
   end
 
   defp block?(_block), do: false

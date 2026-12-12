@@ -33,11 +33,11 @@ defmodule FermixCore.Auth.Store do
 
   Each lock's stale threshold exceeds the section it covers, so a live
   holder's lockfile is never broken, barring a wall-clock jump. A refresh is at
-  most three attempts and two store-lock waits (about 107 s,
+  most three attempts and two store-lock waits (about 122 s,
   `RefreshClient.worst_case_ms/0`); a sign-in is at most three single-attempt
   requests (the exchange, the account lookup, a region probe;
-  `RefreshClient.request_bounds/0`) and one store-lock wait (about 98 s). The
-  profile lock's threshold is 120 s, and `store_test.exs` ("lock bounds")
+  `RefreshClient.attempt_ms/0`) and one store-lock wait (about 113 s). The
+  profile lock's threshold is 135 s, and `store_test.exs` ("lock bounds")
   holds these bounds.
 
   Profiles are the providers' fixed ones (`profile/1`), a plugin's own, and one
@@ -174,8 +174,8 @@ defmodule FermixCore.Auth.Store do
   # a sleep or a clock step mid-section can still make a live holder's lock
   # look stale. Every taker (a refresher, a sign-in, an import, a logout) fails
   # loud after the same 10 s; a VM that died holding the lock blocks the
-  # profile 120 s.
-  @profile_lock_opts [attempts: 100, delay_ms: 100, stale_after_ms: 120_000]
+  # profile 135 s.
+  @profile_lock_opts [attempts: 100, delay_ms: 100, stale_after_ms: 135_000]
 
   @spec write(provider(), entry(), Path.t()) :: :ok | {:error, term()}
   def write(provider, %{} = entry, path \\ default_path())

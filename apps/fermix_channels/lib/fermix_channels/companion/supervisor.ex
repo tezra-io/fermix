@@ -12,7 +12,8 @@ defmodule FermixChannels.Companion.Supervisor do
   `Companion.Turns` runs right after the registry: the settlement owner both
   transports hand their turns to, the Mac's socket and the phone's channel
   alike, so it runs whether or not this boot serves `companion.sock` (a
-  `:source` boot with the phone on serves no socket). It starts before
+  boot that is not the daemon's serves no socket and runs no phone channel,
+  so nothing hands its `Turns` a turn). It starts before
   `Approvals` so that nothing of the approvals' own restarts it and loses the
   endings of the turns it holds.
 
@@ -109,8 +110,9 @@ defmodule FermixChannels.Companion.Supervisor do
 
   # A card and its end are announced to the connections of this tree's
   # registry, or to the phones, whichever transport raised it, or to both. A
-  # heal's proposals in the app are read again after a hello from `durable`
-  # (`Approvals.job_change_cards/1` on a real boot; none in a test's tree).
+  # heal's proposals and the skill proposals in the app are read again after a
+  # hello from `durable` (`Approvals.waiting_cards/1` on a real boot; none in
+  # a test's tree).
   defp approvals_child(approvals, registry, durable) do
     {Approvals,
      name: approvals,

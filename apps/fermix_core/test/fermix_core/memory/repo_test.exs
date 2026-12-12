@@ -116,7 +116,8 @@ defmodule FermixCore.Memory.RepoTest do
               74,
               75,
               76,
-              77
+              77,
+              78
             ]} =
              Repo.migration_versions(server: repo)
   end
@@ -208,7 +209,8 @@ defmodule FermixCore.Memory.RepoTest do
               74,
               75,
               76,
-              77
+              77,
+              78
             ]} =
              Repo.migration_versions(server: repo)
 
@@ -290,7 +292,8 @@ defmodule FermixCore.Memory.RepoTest do
               74,
               75,
               76,
-              77
+              77,
+              78
             ]} =
              Repo.migration_versions(server: repo)
   end
@@ -768,6 +771,33 @@ defmodule FermixCore.Memory.RepoTest do
     assert :ok = Repo.delete_messages(selector, server: repo)
     assert {:ok, 0} = Repo.message_count(selector, server: repo)
     assert {:ok, []} = Repo.get_messages(selector, server: repo)
+  end
+
+  # What a conversation's load reads: every row, where an integer limit still
+  # reads the newest that many; both oldest first.
+  test "reads a conversation's newest messages, or every one with no limit", %{repo: repo} do
+    selector = %{agent_id: "main", channel: "telegram", chat_id: "chat-all", thread_scope: "root"}
+
+    for {content, second} <- [{"Ferry at 07:40?", 1}, {"Yes, pier two.", 2}, {"Thanks.", 3}] do
+      {:ok, _row} =
+        Repo.insert_message(
+          Map.merge(selector, %{
+            owner_id: "default",
+            sender: "alice",
+            role: "user",
+            kind: "chat_message",
+            content: content,
+            created_at: DateTime.add(~U[2026-03-14 09:00:00Z], second, :second)
+          }),
+          server: repo
+        )
+    end
+
+    assert {:ok, newest} = Repo.get_messages(selector, limit: 2, server: repo)
+    assert Enum.map(newest, & &1.content) == ["Yes, pier two.", "Thanks."]
+
+    assert {:ok, every} = Repo.get_messages(selector, limit: :infinity, server: repo)
+    assert Enum.map(every, & &1.content) == ["Ferry at 07:40?", "Yes, pier two.", "Thanks."]
   end
 
   test "requires conversation scope when fetching messages", %{repo: repo} do

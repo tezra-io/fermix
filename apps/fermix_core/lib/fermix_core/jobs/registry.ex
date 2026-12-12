@@ -114,6 +114,17 @@ defmodule FermixCore.Jobs.Registry do
     end
   end
 
+  @doc """
+  Whether an error `check_run_now/2` returned refuses a run now for good: the
+  cue rule's sentence, or a job that is gone. Any other error is the store's
+  (a timeout, a busy store) and says nothing about the job, so a caller that
+  can ask again later does.
+  """
+  @spec run_now_refused?(term()) :: boolean()
+  def run_now_refused?(@cue_no_run_now), do: true
+  def run_now_refused?(:not_found), do: true
+  def run_now_refused?(_store_error), do: false
+
   @spec get_job(String.t(), keyword()) :: {:ok, Repo.scheduled_job_row()} | {:error, term()}
   def get_job(id, opts \\ []) when is_binary(id) and is_list(opts) do
     Repo.get_scheduled_job(id, repo_opts(opts))

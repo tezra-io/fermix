@@ -27,6 +27,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
   alias FermixCore.Management.Settings.Row
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Limits
@@ -64,6 +65,9 @@ defmodule FermixCore.Management.PhoneCallsTest do
   @rows ~w(phone_calls_enabled phone_calls_status phone_calls_engine phone_calls_voice
            phone_calls_caller_number phone_calls_sip_username phone_calls_sip_password
            openai_api_key)
+  # A Grok section's rows: the same, with its own engine's key.
+  @grok_rows List.replace_at(@rows, -1, "xai_api_key")
+  @grok CarrierProfile.fetch!("telnyx_credential_grok_v1")
 
   # The per-call worker as the Manager's contract defines it: it announces its
   # start and reports a stop request, and dials nothing.
@@ -71,7 +75,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
     use GenServer
 
     def start_link(args), do: GenServer.start_link(__MODULE__, args)
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
 
     def cancel(pid, why) do
       send(pid, {:cancel, why})
@@ -158,7 +162,8 @@ defmodule FermixCore.Management.PhoneCallsTest do
   end
 
   describe "the section" do
-    test "publishes five settings and two facts, and no phone row asks for a restart", ctx do
+    test "publishes six settings, the summary and the engine's key, and no phone row asks for a restart",
+         ctx do
       seed!(ctx, phone_calls: phone(true))
       rows = rows(ctx)
 
@@ -172,13 +177,24 @@ defmodule FermixCore.Management.PhoneCallsTest do
       # provider section's wherever its row is shown.
       assert row(rows, "openai_api_key")["restart"] == Row.restart?(:providers)
 
-      assert %{"read_only" => true, "value" => "GPT-Live · gpt-live-1"} =
-               row(rows, "phone_calls_engine")
+      # A home that never chose an engine calls with GPT-Live, and chooses
+      # among every certified engine, each named as it calls.
+      engine = row(rows, "phone_calls_engine")
+
+      assert %{"kind" => "choice", "read_only" => false, "suggestions" => false} = engine
+      assert engine["value"] == "openai_live"
+
+      assert Enum.map(engine["options"], &{&1["value"], &1["label"], &1["disabled"]}) == [
+               {"openai_live", "GPT-Live · gpt-live-1", false},
+               {"xai_realtime", "Grok · grok-voice-3.0", false}
+             ]
+
+      assert Enum.map(engine["options"], & &1["value"]) == CarrierProfile.engines()
 
       assert %{"read_only" => true, "kind" => "text"} = row(rows, "phone_calls_status")
 
       assert Enum.map(row(rows, "phone_calls_voice")["options"], & &1["value"]) ==
-               Config.voices()
+               Config.voices(CarrierProfile.default())
 
       assert row(rows, "phone_calls_enabled")["value"] == true
       assert row(rows, "phone_calls_caller_number")["value"] == @caller
@@ -196,7 +212,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
       assert footers["phone_calls_enabled"] ==
                "Lets Fermix place calls from your Telnyx number when you ask."
 
-      assert footers["phone_calls_engine"] == "Talk to Fermix keeps its own model."
+      assert footers["phone_calls_engine"] == "Talk to Fermix keeps its own engine."
       assert footers["phone_calls_voice"] == nil
       assert footers["phone_calls_caller_number"] == "The number you bought from Telnyx."
 
@@ -223,7 +239,9 @@ defmodule FermixCore.Management.PhoneCallsTest do
 
       assert row(rows, "phone_calls_enabled")["value"] == false
       assert row(rows, "phone_calls_caller_number")["value"] == ""
-      assert row(rows, "phone_calls_voice")["value"] == Config.default_voice()
+
+      assert row(rows, "phone_calls_voice")["value"] ==
+               Config.default_voice(CarrierProfile.default())
     end
 
     test "a Grok-only home shows the OpenAI key and reads Needs setup naming it", ctx do
@@ -285,6 +303,78 @@ defmodule FermixCore.Management.PhoneCallsTest do
                "model" => "gpt-live-1",
                "carrier" => "Telnyx"
              }
+    end
+
+    # M108 §09: the rows below the choice are the chosen engine's, as Talk to
+    # Fermix's are: Grok's voices, and the SpaceXAI key in place of OpenAI's.
+    test "a Grok home publishes Grok's voices and the SpaceXAI provider's own key", ctx do
+      seed!(ctx,
+        phone_calls: [engine: "xai_realtime"] ++ phone(true),
+        secrets: [{"xai_api_key", @xai_key}]
+      )
+
+      rows = rows(ctx)
+
+      assert Enum.map(rows, & &1["key"]) == @grok_rows
+      assert row(rows, "phone_calls_engine")["value"] == "xai_realtime"
+
+      voice = row(rows, "phone_calls_voice")
+      assert voice["value"] == Config.default_voice(@grok)
+      assert voice["value"] == "eve"
+      assert Enum.map(voice["options"], & &1["value"]) == Config.voices(@grok)
+      assert Enum.map(voice["options"], & &1["label"]) == ~w(Eve Ara Rex Sal Leo)
+
+      assert %{
+               "kind" => "secret",
+               "label" => "SpaceXAI key",
+               "footer" => "The SpaceXAI provider's own key: changing it here changes it there.",
+               "present" => true,
+               "value" => nil
+             } = row(rows, "xai_api_key")
+
+      assert row(rows, "xai_api_key")["restart"] == Row.restart?(:providers)
+      for row <- rows, row["key"] != "xai_api_key", do: refute(row["restart"], row["key"])
+    end
+
+    # The key row is the provider's own secret, not a copy: the SpaceXAI
+    # provider's section and Talk to Fermix on Grok read the one stored here.
+    test "the SpaceXAI key stored from the section is the provider's and Talk to Fermix's", ctx do
+      seed!(ctx, realtime: grok(true), phone_calls: [engine: "xai_realtime"] ++ phone(true))
+
+      assert row(rows(ctx), "xai_api_key")["present"] == false
+      assert {:ok, %{"present" => true}} = set_secret(ctx, "xai_api_key", @xai_key)
+
+      assert row(rows(ctx), "xai_api_key")["present"] == true
+      assert {:ok, %{"rows" => provider}} = Settings.get("providers.xai")
+      assert row(provider, "xai_api_key")["present"] == true
+      assert {:ok, %{"rows" => voice}} = Settings.get("realtime")
+      assert row(voice, "xai_api_key")["present"] == true
+    end
+
+    test "a Grok home without its key reads Needs setup naming SpaceXAI's", ctx do
+      seed!(ctx,
+        phone_calls: [engine: "xai_realtime"] ++ phone(true),
+        secrets: [{"openai_api_key", @openai_key}, {"phone_calls_sip_password", @password}]
+      )
+
+      assert {:ok, status} = route(ctx, "phone_calls.status")
+      assert status["summary"]["state"] == "needs_setup"
+
+      assert status["readiness"]["missing"] == [
+               %{
+                 "requirement" => "xai_api_key_missing",
+                 "sentence" => Readiness.sentence(:xai_api_key_missing)
+               }
+             ]
+
+      assert status["engine"] == %{
+               "name" => "Grok",
+               "model" => "grok-voice-3.0",
+               "carrier" => "Telnyx"
+             }
+
+      assert row(rows(ctx), "phone_calls_status")["footer"] ==
+               Readiness.sentence(:xai_api_key_missing)
     end
   end
 
@@ -368,6 +458,224 @@ defmodule FermixCore.Management.PhoneCallsTest do
                Settings.apply("phone_calls", %{"phone_calls_sip_password" => @password})
 
       assert sentence =~ "secret.set"
+    end
+  end
+
+  # M108 §09: what becomes of the saved voice when the engine changes is the
+  # writer's, as it is for Talk to Fermix (`Setup.Wizard`'s engine switch): a
+  # voice the new engine has is kept, one it lacks lands on its default, and
+  # an answered voice is merged on top and checked against the new engine.
+  # The writer is called directly here, and through the row below.
+  describe "an engine change" do
+    test "through the row moves the voice, names it, says it, and asks for no restart", ctx do
+      seed!(ctx, phone_calls: [voice: "cedar"] ++ phone(true))
+      restart = Settings.restart()
+
+      assert {:ok, result} = apply_phone(ctx, %{"phone_calls_engine" => "xai_realtime"})
+
+      # The voice is a key the daemon derived, so a client that draws back
+      # only what it sent reloads the section, whose rows are now Grok's.
+      assert result["applied"] == ["phone_calls_engine", "phone_calls_voice"]
+      assert result["side_effects"] == ["The voice changed to eve."]
+      assert result["restart"] == restart
+
+      assert %Config{engine: "xai_realtime", voice: "eve"} = Config.get()
+      assert Enum.map(rows(ctx), & &1["key"]) == @grok_rows
+
+      # Every value of a write is checked against the rows published before
+      # it, so a voice of the engine being chosen is refused beside it: a
+      # client chooses the engine, reads the section again, then its voice.
+      assert {:error, {:invalid_params, "phone_calls_voice", _sentence}} =
+               apply_phone(ctx, %{
+                 "phone_calls_engine" => "openai_live",
+                 "phone_calls_voice" => "sage"
+               })
+
+      assert %Config{engine: "xai_realtime", voice: "eve"} = Config.get()
+
+      assert {:ok, %{"applied" => ["phone_calls_engine", "phone_calls_voice"]} = back} =
+               apply_phone(ctx, %{"phone_calls_engine" => "openai_live"})
+
+      assert back["side_effects"] == ["The voice changed to marin."]
+
+      assert {:ok, %{"applied" => ["phone_calls_voice"]}} =
+               apply_phone(ctx, %{"phone_calls_voice" => "sage"})
+
+      assert %Config{engine: "openai_live", voice: "sage"} = Config.get()
+    end
+
+    test "an engine no profile is certified for is refused in the owner's words", ctx do
+      seed!(ctx, phone_calls: phone(true))
+
+      # Through the row, its options are the value space.
+      assert {:error, {:invalid_params, "phone_calls_engine", sentence}} =
+               apply_phone(ctx, %{"phone_calls_engine" => "openai_realtime"})
+
+      assert sentence == "This setting takes one of its published values."
+
+      # The writer says it itself, for any caller that reaches it.
+      assert PhoneCallsSection.save(engine: "openai_realtime") ==
+               {:error,
+                {:invalid_value, "phone_calls_engine", "Choose one of the engines listed."}}
+
+      assert "Choose one of the engines listed." in PhoneCallsSection.refusal_sentences()
+      assert persisted!(:phone_calls) == phone(true)
+      assert Config.get().engine == "openai_live"
+    end
+
+    # A call admitted on one engine keeps it (its row's profile), so a change
+    # of the setting mid-call moves the next call only and holds nothing new:
+    # the credentials that call reads stay held by its own profile.
+    test "during a call moves the next call, and the call keeps its own engine", ctx do
+      seed_ready!(ctx)
+      seed_call!(ctx, "main-engine-1", [:claim, :session])
+
+      assert {:ok, %{"applied" => ["phone_calls_engine" | _derived]}} =
+               apply_phone(ctx, %{"phone_calls_engine" => "xai_realtime"})
+
+      assert {:ok, %{"engine" => %{"name" => "Grok"}, "call" => call}} =
+               route(ctx, "phone_calls.status")
+
+      assert call["engine_name"] == "GPT-Live"
+
+      assert {:error, {:unavailable, "phone_calls", _held}} =
+               set_secret(ctx, "openai_api_key", "sk-another-invented-key")
+
+      assert {:ok, %{"present" => true}} = set_secret(ctx, "xai_api_key", "xai-another-key")
+    end
+
+    test "lands a voice the new engine lacks on its default, both ways", ctx do
+      seed!(ctx, phone_calls: [voice: "cedar"] ++ phone(true))
+
+      assert {:ok, _result} = PhoneCallsSection.save(engine: "xai_realtime")
+      assert persisted!(:phone_calls) == [enabled: true, engine: "xai_realtime"] ++ phone(false)
+      assert %Config{engine: "xai_realtime", voice: "eve"} = Config.get()
+
+      assert {:ok, _result} = PhoneCallsSection.save(voice: "rex")
+      assert {:ok, _result} = PhoneCallsSection.save(engine: "openai_live")
+      assert persisted!(:phone_calls) == phone(true)
+      assert %Config{engine: "openai_live", voice: "marin"} = Config.get()
+    end
+
+    test "keeps the voice when the engine is the one saved", ctx do
+      seed!(ctx, phone_calls: [voice: "cedar"] ++ phone(true))
+
+      assert {:ok, _result} = PhoneCallsSection.save(engine: "openai_live")
+      assert %Config{engine: "openai_live", voice: "cedar"} = Config.get()
+    end
+
+    test "takes a voice answered with the engine, checked against that engine", ctx do
+      seed!(ctx, phone_calls: [voice: "cedar"] ++ phone(true))
+
+      assert {:ok, _result} = PhoneCallsSection.save(engine: "xai_realtime", voice: "ara")
+      assert %Config{engine: "xai_realtime", voice: "ara"} = Config.get()
+
+      assert PhoneCallsSection.save(engine: "openai_live", voice: "rex") ==
+               {:error, {:invalid_value, "phone_calls_voice", "Choose one of the voices listed."}}
+
+      assert %Config{engine: "xai_realtime", voice: "ara"} = Config.get()
+    end
+  end
+
+  # A Grok call's own words wherever the section shows it, its bound minutes
+  # and Telnyx's, never OpenAI's.
+  describe "a Grok call" do
+    test "an unresolved one says its own bound when phone calls are turned on", ctx do
+      seed_ready!(ctx, phone_calls_enabled: false)
+      seed_call!(ctx, "main-grok-1", [:claim, {:end, "dispatch_unknown"}], "default", @grok)
+
+      assert {:ok, on} = apply_phone(ctx, %{"phone_calls_enabled" => true})
+
+      assert on["side_effects"] == [
+               "An earlier call's termination is unconfirmed, so a new call waits until you " <>
+                 "confirm it ended or Telnyx's own limit on a call with no sound passes."
+             ]
+
+      assert {:ok, %{"calls" => [view]}} = route(ctx, "phone_calls.recovery.get")
+
+      assert view["sentence"] ==
+               "Whether the call was placed is unknown, because Telnyx never answered " <>
+                 "Fermix's call request. Fermix never dials it again."
+
+      assert view["release"] =~ "Telnyx's own limit on a call with no sound passes, 15 minutes"
+    end
+
+    # Each view names the engine the call ran on, by its own row, whatever the
+    # section's engine is now: a home back on GPT-Live still says Grok of it.
+    test "its call view and its recovery view name Grok", ctx do
+      seed!(ctx, phone_calls: phone(true))
+
+      id =
+        seed_call!(
+          ctx,
+          "main-grok-2",
+          [:claim, :session, {:end, "closure_unconfirmed"}],
+          "default",
+          @grok
+        )
+
+      assert {:ok, %{"calls" => [call]}} = route(ctx, "phone_calls.list")
+      assert %{"call_id" => ^id, "engine_name" => "Grok"} = call
+
+      assert {:ok, %{"calls" => [recovery]}} = route(ctx, "phone_calls.recovery.get")
+      assert %{"call_id" => ^id, "engine_name" => "Grok"} = recovery
+      assert recovery["provider_session_id"] == "sess_seeded"
+      refute Jason.encode!([call, recovery]) =~ "OpenAI"
+    end
+
+    test "the sentences the section publishes name every engine's bound", _ctx do
+      for profile <- CarrierProfile.all() do
+        sentence =
+          "An earlier call's termination is unconfirmed, so a new call waits until you " <>
+            "confirm it ended or #{Report.slot_limit(profile)} passes."
+
+        assert sentence in PhoneCalls.sentences()
+      end
+    end
+  end
+
+  # The status and the section's row judge the wiring the call manager hands
+  # its calls (`Manager.transport_opts/1`), so they say what admission and
+  # the worker will find: a helper the wiring names and has is no reason, one
+  # it names and lacks is, and where no manager runs nothing judges one.
+  describe "the wiring the status judges" do
+    for {label, present?} <- [{"its helper there", true}, {"its helper missing", false}] do
+      @present present?
+      @tag :tmp_dir
+      test "a Grok section whose manager's wiring has #{label}", ctx do
+        helper = Path.join(ctx.tmp_dir, "fermix-sip")
+        if @present, do: File.write!(helper, "#!/bin/sh\n")
+
+        seed!(ctx,
+          phone_calls: [engine: "xai_realtime"] ++ phone(true),
+          secrets: [{"xai_api_key", @xai_key}, {"phone_calls_sip_password", @password}]
+        )
+
+        manager = start_manager(ctx, call_args: %{transport_opts: [sip_helper_path: helper]})
+
+        assert {:ok, %{"readiness" => readiness, "summary" => summary}} =
+                 route(ctx, "phone_calls.status", %{}, manager)
+
+        footer = row(rows(ctx, manager), "phone_calls_status")["footer"]
+
+        if @present do
+          assert readiness == %{"ready" => true, "missing" => []}
+          assert summary["state"] == "ready"
+          refute footer =~ "phone helper"
+        else
+          assert [%{"requirement" => "phone_helper_missing"}] = readiness["missing"]
+          assert footer == Readiness.sentence(:phone_helper_missing)
+        end
+      end
+    end
+
+    test "where no call manager runs, no wiring is judged", ctx do
+      seed!(ctx,
+        phone_calls: [engine: "xai_realtime"] ++ phone(true),
+        secrets: [{"xai_api_key", @xai_key}, {"phone_calls_sip_password", @password}]
+      )
+
+      assert {:ok, %{"readiness" => %{"ready" => true}}} = route(ctx, "phone_calls.status")
     end
   end
 
@@ -513,8 +821,11 @@ defmodule FermixCore.Management.PhoneCallsTest do
                "destination_kind" => "business",
                "sentence" => "The call ended.",
                "slot" => nil,
-               "why_stopped" => nil
+               "why_stopped" => nil,
+               "engine_name" => "GPT-Live"
              } = calls[ended]
+
+      assert calls[unknown]["engine_name"] == "GPT-Live"
 
       assert calls[ended]["usage"] == %{
                "voice_seconds" => 95,
@@ -686,7 +997,7 @@ defmodule FermixCore.Management.PhoneCallsTest do
       id = seed_call!(ctx, "main-recovery-1", [:claim, {:end, "dispatch_unknown"}])
 
       assert {:ok, %{"calls" => [view]}} = route(ctx, "phone_calls.recovery.get")
-      release_at = DateTime.add(@t0, Limits.slot_hold_ms(), :millisecond)
+      release_at = DateTime.add(@t0, Limits.slot_hold_ms(CarrierProfile.default()), :millisecond)
 
       assert %{
                "call_id" => ^id,
@@ -694,7 +1005,8 @@ defmodule FermixCore.Management.PhoneCallsTest do
                "destination" => @destination,
                "contact_name" => "Calloway Bistro",
                "provider_session_id" => nil,
-               "carrier_call_id" => nil
+               "carrier_call_id" => nil,
+               "engine_name" => "GPT-Live"
              } = view
 
       assert view["attempted_at"] == DateTime.to_iso8601(@t0)
@@ -727,7 +1039,9 @@ defmodule FermixCore.Management.PhoneCallsTest do
     test "a call whose slot passed OpenAI's limit is no longer listed", ctx do
       seed!(ctx, phone_calls: phone(true))
       seed_call!(ctx, "main-recovery-3", [:claim, {:end, "dispatch_unknown"}])
-      later = DateTime.add(@t0, Limits.slot_hold_ms() + 1_000, :millisecond)
+
+      later =
+        DateTime.add(@t0, Limits.slot_hold_ms(CarrierProfile.default()) + 1_000, :millisecond)
 
       assert {:ok, %{"calls" => []}} =
                PhoneCalls.recovery(Keyword.put(phone_opts(ctx), :now, later))
@@ -774,12 +1088,69 @@ defmodule FermixCore.Management.PhoneCallsTest do
       seed!(ctx, phone_calls: phone(true))
       id = seed_call!(ctx, "main-confirm-2", [:claim, {:end, "dispatch_unknown"}])
       manager = start_manager(ctx)
+      opts = Keyword.put(phone_opts(ctx, manager), :now, create_waited())
 
       assert {:ok, %{"call" => %{"placed" => "unknown", "holds_slot" => false}}} =
-               route(ctx, "phone_calls.recovery.confirm", %{"call_id" => id}, manager)
+               PhoneCalls.route("phone_calls.recovery.confirm", %{"call_id" => id}, opts)
 
       assert row!(ctx, id).slot_release_reason == "owner_confirmed"
-      refute Manager.slot_held?(@t0, manager.name)
+      refute Manager.slot_held?(create_waited(), manager.name)
+    end
+
+    # Until the dispatch claim plus `Limits.max_create_wait_ms/0` the call it
+    # dialed could still be placed: the word is not taken before then, and the
+    # recovery view and the refusal say so, and from when, in the owner's zone.
+    test "is not taken while the call could still be placed, and says from when", ctx do
+      Application.put_env(:fermix_core, :personalization, timezone: "America/New_York")
+      seed!(ctx, phone_calls: phone(true))
+      id = seed_call!(ctx, "main-confirm-early", [:claim, {:end, "dispatch_unknown"}])
+      manager = start_manager(ctx)
+      early = Keyword.put(phone_opts(ctx, manager), :now, DateTime.add(@t0, 10, :second))
+      confirm = &PhoneCalls.route("phone_calls.recovery.confirm", %{"call_id" => id}, &1)
+
+      not_yet =
+        "Not yet: until 10:02 AM EST the call could still be placed, so it can be confirmed " <>
+          "ended from then."
+
+      assert {:ok, %{"calls" => [view]}} = PhoneCalls.recovery(early)
+      assert String.ends_with?(view["release"], " " <> not_yet)
+      assert {:error, :unavailable, %{"sentence" => ^not_yet}} = confirm.(early)
+      assert is_nil(row!(ctx, id).slot_released_at)
+
+      taken = Keyword.put(phone_opts(ctx, manager), :now, create_waited())
+      assert {:ok, %{"calls" => [view]}} = PhoneCalls.recovery(taken)
+      refute view["release"] =~ "Not yet"
+      assert {:ok, %{"call" => %{"holds_slot" => false}}} = confirm.(taken)
+    end
+
+    # A call that was placed cannot still be placed: its end unconfirmed, the
+    # word is taken at once and nothing says not yet, whether or not the
+    # store kept its session's id.
+    for {steps, said} <- [
+          {[:claim, :session, {:end, "closure_unconfirmed"}], "recorded"},
+          {[:claim, {:end, "closure_unconfirmed"}], "refused by the store"}
+        ] do
+      test "is taken at once for a placed call, its session id #{said}, and nothing says not yet",
+           ctx do
+        seed!(ctx, phone_calls: phone(true))
+        id = seed_call!(ctx, "main-confirm-placed", unquote(steps))
+        manager = start_manager(ctx)
+        early = Keyword.put(phone_opts(ctx, manager), :now, DateTime.add(@t0, 10, :second))
+
+        assert {:ok, %{"calls" => [%{"call_id" => ^id, "slot" => slot}]}} = PhoneCalls.list(early)
+        assert {:ok, %{"calls" => [%{"release" => release}]}} = PhoneCalls.recovery(early)
+
+        assert {:error, :unavailable, %{"sentence" => stop}} =
+                 PhoneCalls.route("phone_calls.stop", %{"call_id" => id}, early)
+
+        for said <- [slot, release, stop], do: refute(said =~ "Not yet", said)
+        assert slot == release
+
+        assert {:ok, %{"call" => %{"holds_slot" => false}}} =
+                 PhoneCalls.route("phone_calls.recovery.confirm", %{"call_id" => id}, early)
+
+        assert row!(ctx, id).slot_release_reason == "owner_confirmed"
+      end
     end
 
     test "is refused for a call in progress, one already over, and another owner's", ctx do
@@ -805,14 +1176,18 @@ defmodule FermixCore.Management.PhoneCallsTest do
       seed!(ctx, phone_calls: phone(true))
       manager = start_manager(ctx)
       id = seed_call!(ctx, "main-confirm-6", [:claim, {:end, "dispatch_unknown"}])
-      confirm = &route(ctx, "phone_calls.recovery.confirm", %{"call_id" => &1}, manager)
+      waited = Keyword.put(phone_opts(ctx, manager), :now, create_waited())
+
+      confirm =
+        &PhoneCalls.route("phone_calls.recovery.confirm", %{"call_id" => &1}, waited)
+
       assert {:ok, _confirmed} = confirm.(id)
 
       assert {:error, :unavailable,
               %{"sentence" => "That call has no unconfirmed end to confirm."}} = confirm.(id)
 
       expired = seed_call!(ctx, "main-confirm-7", [:claim, {:end, "dispatch_unknown"}])
-      later = DateTime.add(@t0, Limits.slot_hold_ms(), :millisecond)
+      later = DateTime.add(@t0, Limits.slot_hold_ms(CarrierProfile.default()), :millisecond)
       opts = Keyword.put(phone_opts(ctx, manager), :now, later)
 
       assert {:error, :unavailable,
@@ -1091,8 +1466,8 @@ defmodule FermixCore.Management.PhoneCallsTest do
     )
   end
 
-  # A row of the ledger without a worker: admitted, then each step.
-  defp seed_call!(ctx, request_id, steps, owner \\ "default") do
+  # A row of the ledger without a worker: admitted on `profile`, then each step.
+  defp seed_call!(ctx, request_id, steps, owner \\ "default", profile \\ CarrierProfile.default()) do
     brief = brief!()
 
     attrs = %{
@@ -1105,18 +1480,21 @@ defmodule FermixCore.Management.PhoneCallsTest do
       destination: "40017",
       mandate: Brief.to_map(brief),
       mandate_hash: Brief.hash(brief),
-      model: "gpt-live-1",
-      voice: "marin",
+      model: profile.model,
+      voice: Config.default_voice(profile),
       prompt_version: "phone-test-1",
-      carrier_profile: "telnyx_credential_v1"
+      carrier_profile: profile.id
     }
 
     {:ok, {:admitted, row}} = Ledger.admit(attrs, @t0, server: ctx.repo)
-    Enum.each(steps, &step!(ctx, row.id, &1))
+    Enum.each(steps, &step!(ctx, row.id, &1, profile))
     row.id
   end
 
-  defp step!(ctx, id, :claim), do: {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo)
+  defp step!(ctx, id, :claim, profile),
+    do: {:ok, _row} = Ledger.claim_dispatch(id, profile, @t0, server: ctx.repo)
+
+  defp step!(ctx, id, step, _profile), do: step!(ctx, id, step)
 
   defp step!(ctx, id, :session),
     do: {:ok, _row} = Ledger.record_session(id, "sess_seeded", @t0, server: ctx.repo)
@@ -1166,11 +1544,11 @@ defmodule FermixCore.Management.PhoneCallsTest do
       {Manager,
        name: names.name,
        call_module: FakeCall,
-       hangup: fn _session_id -> :ok end,
+       hangup: fn _row -> :ok end,
        repo: ctx.repo,
        call_supervisor: names.calls,
        handoff_supervisor: names.handoff,
-       readiness: fn -> Readiness.current(@host) end,
+       readiness: fn -> Readiness.current(@host ++ [transport_opts: []]) end,
        now_fn: fn -> @t0 end,
        continuation_dispatcher: SinkDispatcher,
        timer_enabled: false}
@@ -1216,7 +1594,11 @@ defmodule FermixCore.Management.PhoneCallsTest do
   end
 
   defp claim!(call),
-    do: FakeCall.run(call.pid, &Ledger.claim_dispatch(&1.call_id, @t0, server: &1.repo))
+    do:
+      FakeCall.run(
+        call.pid,
+        &Ledger.claim_dispatch(&1.call_id, CarrierProfile.default(), @t0, server: &1.repo)
+      )
 
   defp session!(call, session_id) do
     {:ok, _row} = claim!(call)
@@ -1238,6 +1620,10 @@ defmodule FermixCore.Management.PhoneCallsTest do
 
   # A case with no call manager of its own names one that never runs, so the
   # application's own is never reached.
+  # The first moment the owner's word is taken for a call claimed at `@t0`:
+  # the create's wait from the claim has passed.
+  defp create_waited, do: DateTime.add(@t0, Limits.max_create_wait_ms(), :millisecond)
+
   defp phone_opts(ctx, manager \\ nil) do
     name = if manager, do: manager.name, else: :"management_phone_no_manager_#{ctx.unique}"
     [repo: ctx.repo, now: @t0, readiness: @host, manager: name]

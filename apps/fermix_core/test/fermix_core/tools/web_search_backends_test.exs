@@ -129,6 +129,38 @@ defmodule FermixCore.Tools.WebSearchBackendsTest do
     :telemetry.detach(handler_id)
   end
 
+  # Brave is asked for gzip, so it answers gzip: a stub answering plain JSON
+  # stays green while every real search fails to parse.
+  test "brave backend asks for gzip and reads the gzip answer it gets" do
+    result =
+      execute_search(
+        [backend: :brave, brave_api_key: "brave-secret"],
+        fn conn ->
+          assert {"accept-encoding", "gzip"} in conn.req_headers
+
+          body =
+            Jason.encode!(%{
+              "web" => %{
+                "results" => [
+                  %{
+                    "title" => "Brave",
+                    "url" => "https://brave.example",
+                    "description" => "gzipped"
+                  }
+                ]
+              }
+            })
+
+          conn
+          |> Plug.Conn.put_resp_content_type("application/json")
+          |> Plug.Conn.put_resp_header("content-encoding", "gzip")
+          |> Plug.Conn.resp(200, :zlib.gzip(body))
+        end
+      )
+
+    assert_result(result, "Brave", "https://brave.example", "gzipped")
+  end
+
   test "firecrawl backend sends bearer POST and normalizes data.web results" do
     handler_id = attach_tool_telemetry()
 

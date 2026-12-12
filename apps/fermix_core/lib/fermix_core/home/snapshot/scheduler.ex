@@ -340,7 +340,8 @@ defmodule FermixCore.Home.Snapshot.Scheduler do
   end
 
   # The phones' own push path: a message in the owner's phone chat, pushed to
-  # every paired phone that is away from it, while the phones' channel runs.
+  # the paired phones that have not acknowledged it, while the phones' channel
+  # runs.
   defp push_to_phones(sentence, key) do
     channels =
       :fermix_core |> Application.get_env(:jobs, []) |> Keyword.get(:delivery_channels, %{})

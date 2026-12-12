@@ -69,6 +69,18 @@ defmodule FermixChannels.Gateway.DeliveryTest do
     end
   end
 
+  # A Fermix app: it stores the answer that only repeats a card's end with the
+  # card's id beside it.
+  defmodule EchoingChannel do
+    def build_text_reply(_message), do: fn _text -> :ok end
+    def build_media_reply(_message), do: fn _media -> :ok end
+
+    def send_approval_echo(%Message{id: id}, approval_id, text) do
+      send(self(), {:echo_sent, id, approval_id, text})
+      :ok
+    end
+  end
+
   # Stands in for the CLI sync-capture / bench override: it handles exactly the
   # `Reply.outbound()` shapes an override is expected to, and fails loud on the rest.
   defp capturing_override(test_pid) do
@@ -236,6 +248,40 @@ defmodule FermixChannels.Gateway.DeliveryTest do
 
       assert :ok = deliver.({:approval_answer, "55", "Running."})
       assert_received {:override_part, {:text, "Running."}}
+    end
+  end
+
+  describe "build_deliver — an answer that only repeats a card's end" do
+    test "a channel that stores the card's id is handed it; every other one sends the text" do
+      echoing = Delivery.build_deliver(ReplyContext.new(EchoingChannel, message()))
+      assert :ok = echoing.({:approval_echo, "sandbox-abc", "Denied."})
+      assert_received {:echo_sent, "42", "sandbox-abc", "Denied."}
+
+      plain = Delivery.build_deliver(ReplyContext.new(TextOnlyChannel, message()))
+      assert :ok = plain.({:approval_echo, "sandbox-abc", "Denied."})
+      assert_received {:text_sent, "Denied."}
+    end
+
+    test "an override gets the line as text" do
+      deliver =
+        Delivery.build_deliver(
+          ReplyContext.new(EchoingChannel, message()),
+          capturing_override(self())
+        )
+
+      assert :ok = deliver.({:approval_echo, "sandbox-abc", "Denied."})
+      assert_received {:override_part, {:text, "Denied."}}
+      refute_received {:echo_sent, _id, _approval_id, _text}
+    end
+
+    test "an echo that names no card is an invalid part" do
+      deliver = Delivery.build_deliver(ReplyContext.new(EchoingChannel, message()))
+
+      for bad <- [{:approval_echo, "", "Denied."}, {:approval_echo, nil, "Denied."}] do
+        assert {:error, {:invalid_reply_part, ^bad}} = deliver.(bad)
+      end
+
+      refute_received {:echo_sent, _id, _approval_id, _text}
     end
   end
 

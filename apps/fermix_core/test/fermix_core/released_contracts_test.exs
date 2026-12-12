@@ -69,11 +69,11 @@ defmodule FermixCore.ReleasedContractsTest do
       current = management_samples(@priv)
 
       for release <- ReleasedContracts.releases() do
+        root = ReleasedContracts.dir(release)
+        released = management_samples(root)
+
         breaks =
-          ReleasedContracts.shape_breaks(
-            management_samples(ReleasedContracts.dir(release)),
-            current
-          )
+          ReleasedContracts.shape_breaks(released, current, management_schema(root, released))
 
         assert breaks == [], "#{release}'s apps can no longer read:\n" <> Enum.join(breaks, "\n")
       end
@@ -110,11 +110,9 @@ defmodule FermixCore.ReleasedContractsTest do
       current = realtime_samples(@priv)
 
       for release <- ReleasedContracts.releases() do
-        breaks =
-          ReleasedContracts.shape_breaks(
-            realtime_samples(ReleasedContracts.dir(release)),
-            current
-          )
+        root = ReleasedContracts.dir(release)
+        schema = ReleasedContracts.event_schema(root, "realtime", "type")
+        breaks = ReleasedContracts.shape_breaks(realtime_samples(root), current, schema)
 
         assert breaks == [], "#{release}'s apps can no longer read:\n" <> Enum.join(breaks, "\n")
       end
@@ -122,11 +120,107 @@ defmodule FermixCore.ReleasedContractsTest do
   end
 
   describe "the comparison" do
+    # A schema that places no kind, so every null is held to the goldens alone.
+    @no_schema %{document: %{}, roots: %{}}
+
+    # A release's schema in the shapes its management schema states null with:
+    # a `$ref` or null, a type list, an enum holding null, a list's elements and
+    # a map keyed by name.
+    @schema %{
+      document: %{
+        "$defs" => %{
+          "status_get_result" => %{
+            "type" => "object",
+            "properties" => %{
+              "call" => %{"oneOf" => [%{"$ref" => "#/$defs/call"}, %{"type" => "null"}]},
+              "note" => %{"type" => ["string", "null"]},
+              "tone" => %{"enum" => ["calm", nil]},
+              "mood" => %{"type" => ["string", "null"], "enum" => ["calm"]},
+              "rows" => %{"type" => "array", "items" => %{"$ref" => "#/$defs/row"}},
+              "spend" => %{
+                "type" => "object",
+                "additionalProperties" => %{"type" => ["number", "null"]}
+              },
+              "summary" => %{
+                "type" => "object",
+                "properties" => %{"state" => %{"type" => "string"}}
+              }
+            }
+          },
+          "call" => %{"type" => "object", "properties" => %{"id" => %{"type" => "string"}}},
+          "row" => %{
+            "type" => "object",
+            "properties" => %{"label" => %{"type" => ["string", "null"]}}
+          }
+        }
+      },
+      roots: %{"status.get" => "#/$defs/status_get_result"}
+    }
+
+    test "null is no break where the release's own schema says the field may be null" do
+      shown = %{
+        "call" => %{"id" => "call-7"},
+        "note" => "on hold",
+        "tone" => "calm",
+        "rows" => [%{"label" => "Ready"}],
+        "spend" => %{"model-1.5" => 0.25}
+      }
+
+      idle = %{
+        "call" => nil,
+        "note" => nil,
+        "tone" => nil,
+        "rows" => [%{"label" => nil}],
+        "spend" => %{"model-1.5" => nil}
+      }
+
+      assert ReleasedContracts.shape_breaks(
+               [{"status.get", shown}],
+               [{"status.get", shown}, {"status.get", idle}],
+               @schema
+             ) == []
+    end
+
+    test "null is a break where the release's schema does not say the field may be null" do
+      released = [
+        {"status.get",
+         %{
+           "call" => %{"id" => "call-7"},
+           "mood" => "calm",
+           "summary" => %{"state" => "ready"},
+           "extra" => "kept"
+         }},
+        {"status.list", %{"next" => "page-2"}}
+      ]
+
+      current = [
+        {"status.get",
+         %{"call" => %{"id" => nil}, "mood" => nil, "summary" => nil, "extra" => nil}},
+        {"status.list", %{"next" => nil}}
+      ]
+
+      assert ReleasedContracts.shape_breaks(released, current, @schema) == [
+               "status.get $.call.id: now null, where the release showed string",
+               "status.get $.extra: now null, where the release showed string",
+               "status.get $.mood: now null, where the release showed string",
+               "status.get $.summary: now null, where the release showed object",
+               "status.get $.summary.state: gone",
+               "status.list $.next: now null, where the release showed string"
+             ]
+    end
+
+    test "a kind rooted at a definition the schema lacks fails loud" do
+      schema = %{@schema | roots: %{"status.get" => "#/$defs/status_list_result"}}
+      sample = [{"status.get", %{"note" => "on hold"}}]
+
+      assert_raise KeyError, fn -> ReleasedContracts.shape_breaks(sample, sample, schema) end
+    end
+
     test "a field the release showed that is gone is a break" do
       released = [{"overview.get", %{"health" => %{"state" => "ok", "since" => "2031-05-04"}}}]
       current = [{"overview.get", %{"health" => %{"state" => "ok"}}}]
 
-      assert ReleasedContracts.shape_breaks(released, current) == [
+      assert ReleasedContracts.shape_breaks(released, current, @no_schema) == [
                "overview.get $.health.since: gone"
              ]
     end
@@ -139,14 +233,18 @@ defmodule FermixCore.ReleasedContractsTest do
         {"job.get", %{"progress" => 4, "label" => nil}}
       ]
 
-      assert ReleasedContracts.shape_breaks(released, current) == [
+      assert ReleasedContracts.shape_breaks(released, current, @no_schema) == [
                "job.get $.label: now null, where the release showed string",
                "job.get $.progress: now string, where the release showed integer"
              ]
     end
 
     test "a kind no longer sent is a break" do
-      assert ReleasedContracts.shape_breaks([{"turn_done", %{"t" => "turn_done"}}], []) == [
+      assert ReleasedContracts.shape_breaks(
+               [{"turn_done", %{"t" => "turn_done"}}],
+               [],
+               @no_schema
+             ) == [
                "turn_done: no longer sent"
              ]
     end
@@ -155,7 +253,7 @@ defmodule FermixCore.ReleasedContractsTest do
       released = [{"logs.query", %{"entries" => [%{"at" => "2031-05-04", "line" => "ready"}]}}]
       current = [{"logs.query", %{"entries" => [%{"line" => "ready"}]}}]
 
-      assert ReleasedContracts.shape_breaks(released, current) == [
+      assert ReleasedContracts.shape_breaks(released, current, @no_schema) == [
                "logs.query $.entries[].at: gone"
              ]
     end
@@ -177,7 +275,7 @@ defmodule FermixCore.ReleasedContractsTest do
         {"home.status", %{"state" => "ready"}}
       ]
 
-      assert ReleasedContracts.shape_breaks(released, current) == []
+      assert ReleasedContracts.shape_breaks(released, current, @no_schema) == []
     end
   end
 
@@ -207,6 +305,17 @@ defmodule FermixCore.ReleasedContractsTest do
 
     results ++ errors
   end
+
+  # A release's management schema, each kind rooted where it defines that
+  # body: a method's result as `<method>_result`, an error as the error
+  # envelope's `error`.
+  defp management_schema(root, samples) do
+    roots = Map.new(samples, fn {kind, _body} -> {kind, management_root(kind)} end)
+    %{document: ReleasedContracts.json(root, schema("management")), roots: roots}
+  end
+
+  defp management_root("error " <> _code), do: "#/$defs/error/properties/error"
+  defp management_root(method), do: "#/$defs/#{String.replace(method, ".", "_")}_result"
 
   defp realtime_samples(root) do
     for event <- ReleasedContracts.jsonl(root, "realtime/fixtures/server_events.jsonl"),

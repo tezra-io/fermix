@@ -121,6 +121,8 @@ defmodule FermixWebWeb.WebhookController do
   # A verified payload takes the one path every transport of the channel
   # shares (`Gateway.WebhookIngress`); the provider is acknowledged once its
   # fresh messages are handed off, and told to retry when nothing could be.
+  # From that 200 on a message is delivered at most once
+  # (`FermixChannels.Gateway`, "Delivery is at most once").
   defp ingest(conn, channel_key, channel_module, params, label) do
     case WebhookIngress.ingest(channel_key, channel_module, params) do
       :ok ->

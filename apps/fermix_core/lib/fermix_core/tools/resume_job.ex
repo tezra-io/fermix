@@ -50,10 +50,12 @@ defmodule FermixCore.Tools.ResumeJob do
   end
 
   # Resuming re-arms the job, so a job naming an access-sensitive tool resumes
-  # only from a turn that would run that tool directly, as run-now does.
+  # only from a turn that would run that tool directly, as run-now does, and
+  # one that names no tools asks the owner first after outside content.
   defp do_execute(args, context) do
     with {:ok, job_id} <- Support.required_string(args, "job_id"),
-         {:ok, _job} <- Support.check_job_access(job_id, context) do
+         {:ok, job, question} <- Support.job_access(job_id, context, :resumed),
+         :ok <- Support.confirm_every_tool(question, job, :resumed, context) do
       case Registry.resume_job(job_id, repo: Support.repo(context)) do
         {:ok, job} -> Support.success_json(Support.job_payload(job, Support.repo(context)))
         {:error, reason} -> Support.error(reason)

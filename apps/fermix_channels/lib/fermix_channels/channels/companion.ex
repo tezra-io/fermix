@@ -72,6 +72,7 @@ defmodule FermixChannels.Channels.Companion do
   alias FermixCore.Companion.Timeline
   alias FermixCore.Reply
   alias FermixCore.ReplyBlocks
+  alias FermixCore.SkillCuration.AppCard
   alias FermixCore.Telemetry
   alias FermixCore.Text
 
@@ -250,6 +251,18 @@ defmodule FermixChannels.Channels.Companion do
     fn media -> send_media(profile_id, media, opts) end
   end
 
+  @doc """
+  Reply with `text`, an answer that only repeats how the card `approval_id`
+  ended, as `build_text_reply/1`'s reply is written, with the card named on
+  its row and its history message (`echoes_approval`), so a client that
+  shows the card ended may hide the row.
+  """
+  @impl true
+  @spec send_approval_echo(Message.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def send_approval_echo(%Message{} = message, approval_id, text)
+      when is_binary(approval_id) and approval_id != "" and is_binary(text),
+      do: Turns.reply(message, text, echoes_approval: approval_id)
+
   # A provider call is not a tool: `tool_event` is a tool's lifecycle, named,
   # never the model call that picks it. The turn's thinking state already
   # reaches the client through `turn_started` and the first `text_delta`. A
@@ -301,8 +314,8 @@ defmodule FermixChannels.Channels.Companion do
   A card asked in the owner's inbox when that is the Fermix app (M106 §8,
   D12; the message `Gateway.OwnerInboxApproval` hands over, marked
   `owner_inbox`) is answered from the Mac chat or a paired phone, so it goes
-  to both, and each paired phone that is away is pushed, for as long as the
-  card lives: an access confirmation that had no chat of its own, kept as a
+  to both, and the paired phones are pushed (`Mobile.push_approval/4`), for
+  as long as the card lives: an access confirmation that had no chat of its own, kept as a
   turn's card is, and a heal's proposal for a job (`:job_change`), offered
   and never kept, since its record offers it again after every hello.
   """
@@ -310,9 +323,9 @@ defmodule FermixChannels.Channels.Companion do
   @spec send_approval(Message.t(), map()) :: :ok | {:error, term()}
   def send_approval(%Message{} = message, %{kind: :job_change, text: text, token: token} = spec)
       when is_binary(text) and is_binary(token) do
-    %{"ttl_s" => ttl_s} = card = Output.approval(spec)
+    %{"approval_id" => approval_id, "ttl_s" => ttl_s} = card = Output.approval(spec)
     :ok = Approvals.offer(Approvals.server(), message.chat_id, card)
-    push_approval(message.chat_id, ttl_s)
+    push_approval(message.chat_id, approval_id, ttl_s)
   end
 
   def send_approval(
@@ -320,9 +333,9 @@ defmodule FermixChannels.Channels.Companion do
         %{kind: kind, text: text, token: token} = spec
       )
       when kind in [:sandbox, :soul] and is_binary(text) and is_binary(token) do
-    %{"ttl_s" => ttl_s} = card = Output.approval(spec)
+    %{"approval_id" => approval_id, "ttl_s" => ttl_s} = card = Output.approval(spec)
     :ok = Approvals.announce(Approvals.server(), message.chat_id, card, :all)
-    push_approval(message.chat_id, ttl_s)
+    push_approval(message.chat_id, approval_id, ttl_s)
   end
 
   def send_approval(%Message{} = message, %{kind: kind, text: text, token: token} = spec)
@@ -330,10 +343,34 @@ defmodule FermixChannels.Channels.Companion do
     Approvals.announce(Approvals.server(), message.chat_id, Output.approval(spec), :companion)
   end
 
-  # A card in the owner's inbox reaches the paired phones that are away while
-  # their channel runs, as a delivered row does (`push_delivered/4`).
-  defp push_approval(profile_id, ttl_s) do
-    if MobileSupervisor.running?(), do: Mobile.push_approval(profile_id, ttl_s), else: :ok
+  @doc """
+  Deliver a skill proposal to the owner's inbox when that is the Fermix app
+  (M106 §8; MILESTONE_26 §6.6): its message as a row of one line that names
+  the skill (`SkillCuration.AppCard.row_text/1`), written, announced and
+  pushed as any delivery is, then its approval card (kind `skill`), offered to the Mac and
+  the phones and never kept, since the proposal's record offers it again
+  after every hello. A tap sends the route the card names, the typed
+  `/skills approve|deny <token>` path. A row that cannot be written sends no
+  card, and the card is not pushed apart from its row: the row's push is the
+  proposal's one notification.
+  """
+  @impl true
+  @spec send_proposal(map(), String.t(), String.t()) :: :ok | {:error, term()}
+  def send_proposal(%{chat_id: profile_id}, text, token)
+      when is_binary(profile_id) and is_binary(text) and text != "" and is_binary(token) and
+             token != "" do
+    with :ok <- send_message(profile_id, AppCard.row_text(text)) do
+      card = text |> AppCard.spec(token) |> Output.approval()
+      Approvals.offer(Approvals.server(), profile_id, card)
+    end
+  end
+
+  # A card in the owner's inbox is pushed to the paired phones while phones
+  # are served, as a delivered row is (`push_delivered/4`).
+  defp push_approval(profile_id, approval_id, ttl_s) do
+    if MobileSupervisor.serving_phones?(),
+      do: Mobile.push_approval(profile_id, approval_id, ttl_s),
+      else: :ok
   end
 
   @doc """
@@ -379,8 +416,10 @@ defmodule FermixChannels.Channels.Companion do
   row when it ends `"voice:<uuid>:ended"`, so a repeated write answers the row
   already written
   and announces nothing; a new row is announced to the Mac and the phones like
-  any other. `text` past 32 KB is cut at the end, on a character, behind
-  `call_row_cut_marker/0`.
+  any other, and a new task's end (`task_done`, a task that outlived its call:
+  nobody is on the call to hear it) is pushed as a delivered row is
+  (`Mobile.push_row/3`). `text` past 32 KB is cut at the end, on a character,
+  behind `call_row_cut_marker/0`.
 
   Answers the row, whose `server_seq` the realtime wire's `task` names.
   """
@@ -396,6 +435,7 @@ defmodule FermixChannels.Channels.Companion do
              {:ok, {status, row}} <-
                Output.persist_text(store(), profile_id, call_row_text(text), attrs) do
           announce_written(status, profile_id, row)
+          :ok = push_task_end(status, profile_id, call, row)
           {:ok, {status, row}}
         end
       end)
@@ -422,6 +462,12 @@ defmodule FermixChannels.Channels.Companion do
   defp call_row_key(%{"event" => "ended"} = call), do: {:ok, "voice:#{call["uuid"]}:ended"}
 
   defp task_row_key(call), do: "voice:#{call["uuid"]}:#{call["task_id"]}:#{call["revision"]}"
+
+  # The one call row a push is for; a repeated write was decided when created.
+  defp push_task_end(:created, profile, %{"event" => "task_done"}, row),
+    do: Mobile.push_row(profile, row.server_seq, store: store())
+
+  defp push_task_end(_status, _profile, _call, _row), do: :ok
 
   defp call_row_text(text) when byte_size(text) <= @call_row_max_bytes, do: text
 
@@ -459,14 +505,16 @@ defmodule FermixChannels.Channels.Companion do
 
   # The phone and the Mac draw one timeline (M56 D9), so a delivery written
   # here reaches the phones as one through the phone's own channel does: its
-  # row is pushed while the phone tree runs, and the phone's rule decides from
-  # there (no push to a connected device, nor for a row already read), so an
-  # owner watching the Mac is not pinged. A reply to a request (a slash
+  # row is pushed while phones are served, and never once it was written with
+  # the phone channel switched off (`Mobile.push_row/3`), and the phone's rule
+  # decides from there (`Mobile.Push`: nobody for a row already read, and no
+  # phone whose connection acknowledged it), so an owner who reads it on the
+  # Mac within the wait is not pinged. A reply to a request (a slash
   # command's answer) is its client's, and a row the store deduplicated was
   # pushed when it was written: neither is pushed.
   defp push_delivered(:created, profile, row, opts) do
-    if is_nil(Keyword.get(opts, :in_reply_to)) and MobileSupervisor.running?(),
-      do: Mobile.schedule_push(profile, row.server_seq),
+    if is_nil(Keyword.get(opts, :in_reply_to)),
+      do: Mobile.push_row(profile, row.server_seq, store: store()),
       else: :ok
   end
 
@@ -520,6 +568,11 @@ defmodule FermixChannels.Channels.Companion do
       turn_id: "turn-" <> client_id
     }
 
+    # What the connection that carried the turn draws, read off the
+    # connection, never the payload: each stamp its queued request carries
+    # (`ReplyBlocks.draws_stamps_in/1`), its lists and trips once it pulled
+    # each index (M85 §07, M89 §06), its events from version 8, and each
+    # type sent by name its hello named.
     Message.new!(%{
       id: client_id,
       content: text,
@@ -527,12 +580,7 @@ defmodule FermixChannels.Channels.Companion do
       channel: @channel,
       chat_id: profile,
       reply_target: profile,
-      metadata:
-        metadata
-        |> put_caller(event)
-        |> put_draws_lists(event)
-        |> put_draws_trips(event)
-        |> put_draws_events(event),
+      metadata: metadata |> put_caller(event) |> Map.merge(ReplyBlocks.draws_stamps_in(event)),
       attachments: declared_attachments(event)
     })
   end
@@ -553,23 +601,6 @@ defmodule FermixChannels.Channels.Companion do
     do: raise(ArgumentError, "unknown companion caller #{inspect(other)}")
 
   defp put_caller(metadata, _event), do: metadata
-
-  # Whether the connection that carried the turn draws the owner's lists: it
-  # pulled their index (M85 §07), read off the connection, never the payload.
-  defp put_draws_lists(metadata, %{draws_lists: true}), do: Map.put(metadata, :draws_lists, true)
-  defp put_draws_lists(metadata, _event), do: metadata
-
-  # Whether it draws the owner's trips: it pulled their index (M89 §06), read
-  # off the connection, never the payload.
-  defp put_draws_trips(metadata, %{draws_trips: true}), do: Map.put(metadata, :draws_trips, true)
-  defp put_draws_trips(metadata, _event), do: metadata
-
-  # Whether it draws the events a reply carries: it negotiated version 8
-  # (`ReplyBlocks.drawn_types/3`), read off the connection, never the payload.
-  defp put_draws_events(metadata, %{draws_events: true}),
-    do: Map.put(metadata, :draws_events, true)
-
-  defp put_draws_events(metadata, _event), do: metadata
 
   @doc "The send options a reply to `message` carries: its turn, request and attempt."
   @spec reply_opts(Message.t()) :: keyword()

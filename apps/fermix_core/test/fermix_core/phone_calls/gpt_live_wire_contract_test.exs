@@ -18,6 +18,7 @@ defmodule FermixCore.PhoneCalls.GptLiveWireContractTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Net.Egress
+  alias FermixCore.PhoneCalls.Call.Keypad
   alias FermixCore.PhoneCalls.OpenAILive
   alias FermixCore.PhoneCalls.OpenAILive.Controls
   alias FermixCore.PhoneCalls.OpenAILive.Events
@@ -63,6 +64,10 @@ defmodule FermixCore.PhoneCalls.GptLiveWireContractTest do
         normalized = Events.normalize(event)
         assert elem(normalized, 0) == String.to_existing_atom(tag), type
         refute elem(normalized, 0) in [:unknown, :malformed], type
+        # GPT-Live's transcript streams as the recipient speaks: it never
+        # reports a speech start of its own (`CallTransport`), so no exemplar
+        # names that event.
+        refute tag == "remote_speech_started", type
       end
     end
 
@@ -78,10 +83,10 @@ defmodule FermixCore.PhoneCalls.GptLiveWireContractTest do
       # The keypad is the one control whose acknowledgement the call reads.
       %{"event" => sent, "acknowledged_by" => ack} = @wire["client_events"]["transport.dtmf.send"]
       acknowledged = Events.normalize(events[ack]["event"])
-      assert Controls.dtmf_outcome(sent["event_id"], acknowledged) == :acknowledged
+      assert Keypad.dtmf_outcome(sent["event_id"], acknowledged) == :acknowledged
 
       refused = Events.normalize(events["error"]["event"])
-      assert {:refused, _error} = Controls.dtmf_outcome("ev_wire_7", refused)
+      assert {:refused, _error} = Keypad.dtmf_outcome("ev_wire_7", refused)
     end
 
     test "the sideband delivers every exemplar once, in order, the replay dropped" do
@@ -92,22 +97,26 @@ defmodule FermixCore.PhoneCalls.GptLiveWireContractTest do
       frames = Enum.map(events, &Jason.encode!(&1["event"])) ++ [Jason.encode!(replayed)]
       base = pusher!(frames)
 
+      # The step limits are real timers: at the arrival bound, neither runs
+      # out while this test still waits for the stand-in.
       assert {:ok, pid} =
                Sideband.start_link(
                  session_id: "live_sim_0123456789abcdef",
                  api_key: "sk-eval-invented-phone-0094",
                  ws_base_url: base,
-                 egress: @direct
+                 egress: @direct,
+                 sideband_connect_ms: @arrival_ms,
+                 sideband_handshake_read_ms: @arrival_ms
                )
 
-      assert_receive {:phone_sideband, ^pid, :attached}, @arrival_ms
+      assert_receive {:phone_call_transport, ^pid, :attached}, @arrival_ms
 
       for %{"normalized" => tag} <- events do
-        assert_receive {:phone_sideband, ^pid, {:event, normalized}}, @arrival_ms
+        assert_receive {:phone_call_transport, ^pid, {:event, normalized}}, @arrival_ms
         assert elem(normalized, 0) == String.to_existing_atom(tag)
       end
 
-      refute_received {:phone_sideband, ^pid, {:event, _replayed}}
+      refute_received {:phone_call_transport, ^pid, {:event, _replayed}}
       Sideband.stop(pid)
     end
   end

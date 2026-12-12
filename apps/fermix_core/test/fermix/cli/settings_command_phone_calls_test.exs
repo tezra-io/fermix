@@ -5,7 +5,8 @@ defmodule Fermix.CLI.SettingsCommandPhoneCallsTest do
   writer that holds it: refused with the hold's sentence while a call is in
   progress, stored value untouched, and through once the call has ended. And
   `phone-calls recovery` and `phone-calls confirm-ended`, the owner's way out
-  of a call whose end is unconfirmed.
+  of a call whose end is unconfirmed, each call's session named by the engine
+  it ran on; and `show` and `set` of the engine that calls (M108 §09).
 
   The daemon here is the router itself, in this process, against a temporary
   FERMIX_HOME, the stub keychain and a ledger of the case's own
@@ -20,6 +21,7 @@ defmodule Fermix.CLI.SettingsCommandPhoneCallsTest do
   alias FermixCore.Management.Protocol
   alias FermixCore.Management.Router
   alias FermixCore.Management.Secrets
+  alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.Setup.RestartState
   alias FermixTestSupport.PhoneCallGoldens
@@ -115,6 +117,49 @@ defmodule Fermix.CLI.SettingsCommandPhoneCallsTest do
                  "confirm-ended #{lost}\n"
     end
 
+    # The session id is the call's on its own engine, so its line is named by
+    # the engine the daemon says the call ran on: a Grok call's is Fermix's
+    # own bridge id, and nothing in its view says OpenAI.
+    test "recovery names each call's session by the engine it ran on" do
+      grok = PhoneCallGoldens.world({:grok, :history})
+      assert {0, out, ""} = run(["phone-calls", "recovery"], grok)
+
+      assert out =~
+               "Grok session: grok_bH7pZ4eN9qJ2wC6vL0tRsg\n" <>
+                 "Telnyx call: 9c4e2a7b-1f86-4d3a-8e5b-6a0f3c2d1e94\n"
+
+      refute out =~ "OpenAI"
+
+      assert {0, gpt_live, ""} =
+               run(["phone-calls", "recovery"], PhoneCallGoldens.world(:history))
+
+      assert gpt_live =~ "GPT-Live session: sess_golden_3\n"
+      refute gpt_live =~ "Telnyx call:"
+    end
+
+    # A daemon from before a call named its engine sends no `engine_name`:
+    # the line then names no engine.
+    test "recovery from a daemon that names no engine says Session" do
+      assert {:ok, %{"calls" => [call]}} =
+               Router.route(
+                 %{
+                   request_id: "req-1",
+                   protocol_version: 2,
+                   method: "phone_calls.recovery.get",
+                   params: %{}
+                 },
+                 operation_opts: [phone_calls: PhoneCallGoldens.world(:history)]
+               )
+
+      older = fn "phone_calls.recovery.get", _params, _opts ->
+        {:ok, %{"calls" => [Map.delete(call, "engine_name")]}}
+      end
+
+      assert {0, out, ""} = run_with(["phone-calls", "recovery"], older)
+      assert out =~ "\nSession: sess_golden_3\n"
+      refute out =~ "GPT-Live session"
+    end
+
     test "confirm-ended frees its slot, and the recovery view is then empty" do
       world = PhoneCallGoldens.world(:lost)
       lost = PhoneCallGoldens.ids().lost
@@ -141,16 +186,58 @@ defmodule Fermix.CLI.SettingsCommandPhoneCallsTest do
     end
   end
 
+  # M108 §09: the engine row is a choice like any other, so the command shows
+  # its options and writes it with no code of its own, the daemon deriving
+  # the voice and refusing an engine no profile is certified for.
+  describe "the engine that calls" do
+    test "show lists the certified engines, and set chooses one", %{world: world} do
+      assert {0, shown, ""} = run(["show", "phone_calls"], world)
+
+      assert shown =~ "Calls with: openai_live  [choice]\n"
+      assert shown =~ "Talk to Fermix keeps its own engine.\n"
+      assert shown =~ "- openai_live (GPT-Live · gpt-live-1)\n"
+      assert shown =~ "- xai_realtime (Grok · grok-voice-3.0)\n"
+      assert shown =~ "OpenAI key: stored"
+
+      assert {0, saved, ""} =
+               run(["set", "phone_calls", "phone_calls_engine=xai_realtime"], world)
+
+      assert saved =~
+               "Saved Phone calls (phone_calls): phone_calls_engine, phone_calls_voice\n"
+
+      assert saved =~ "The voice changed to eve.\n"
+      assert saved =~ "fermix settings show phone_calls"
+      assert %Config{engine: "xai_realtime", voice: "eve"} = Config.get()
+
+      assert {0, grok, ""} = run(["show", "phone_calls"], world)
+      assert grok =~ "Calls with: xai_realtime  [choice]\n"
+      assert grok =~ "SpaceXAI key: not set"
+      refute grok =~ "OpenAI key"
+    end
+
+    test "set refuses an engine no profile is certified for, in the daemon's words",
+         %{world: world} do
+      assert run(["set", "phone_calls", "phone_calls_engine=openai_realtime"], world) ==
+               {1, "",
+                "fermix settings: phone_calls_engine: This setting takes one of its " <>
+                  "published values.\n"}
+
+      assert Config.get().engine == "openai_live"
+    end
+  end
+
   # The command with the management router as its daemon, the secret writers
   # handed the case's ledger, as `secret.set` and `secret.clear` reach them.
-  defp run(argv, world, value \\ "") do
+  defp run(argv, world, value \\ ""), do: run_with(argv, daemon(world), value)
+
+  defp run_with(argv, client, value \\ "") do
     {:ok, stdout} = StringIO.open("")
     {:ok, stderr} = StringIO.open("")
     {:ok, device} = StringIO.open(value <> "\n")
 
     status =
       SettingsCommand.run(argv,
-        client: daemon(world),
+        client: client,
         stdout: stdout,
         stderr: stderr,
         app_managed?: fn -> false end,

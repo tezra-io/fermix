@@ -1,0 +1,124 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "gpt-5.5-pro",
+      "object": "model",
+      "created": 1776894349,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "chat-latest",
+      "object": "model",
+      "created": 1777704602,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-6.2-astra",
+      "object": "model",
+      "created": 1793430042,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-image-2.6-flare",
+      "object": "model",
+      "created": 1793222647,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-5.4",
+      "object": "model",
+      "created": 1772691852,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-6-astra",
+      "object": "model",
+      "created": 1787853604,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "object": "model",
+      "created": 1793642820,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-6-luna",
+      "object": "model",
+      "created": 1789406102,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-5.5-2026-04-23",
+      "object": "model",
+      "created": 1776839241,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-5.4-mini",
+      "object": "model",
+      "created": 1773451123,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-live-1",
+      "object": "model",
+      "created": 1788889407,
+      "owned_by": "system",
+      "shutdown_date": "2027-06-01"
+    },
+    {
+      "id": "gpt-5.2",
+      "object": "model",
+      "created": 1765313051,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-6.2-sol-healthcare",
+      "object": "model",
+      "created": 1793642076,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-realtime-2.1",
+      "object": "model",
+      "created": 1782254687,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-5.5",
+      "object": "model",
+      "created": 1776824847,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "text-embedding-3-large",
+      "object": "model",
+      "created": 1705953180,
+      "owned_by": "system",
+      "shutdown_date": null
+    },
+    {
+      "id": "gpt-6-sol",
+      "object": "model",
+      "created": 1789405937,
+      "owned_by": "system",
+      "shutdown_date": null
+    }
+  ]
+}

@@ -63,7 +63,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   the process environment or configuration: which origins a build's calls go
   to is the composition root's decision (`FermixCore.Application`, which
   wires a development build's eval fixture origin and refuses every call in a
-  test build), handed down through `PhoneCalls.CallTransport`.
+  test build), handed down through `OpenAILive.Transport`.
 
   ## Credentials
 
@@ -73,43 +73,37 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   task that sends it. What does leave is the reason, which becomes a call's
   failure words in the owner's chat, the ledger and telemetry. So every reason
   of every shape is free of both secrets: vendor words and exception messages
-  are scrubbed of each secret as stored, trimmed, as `inspect/1` prints it, as
-  JSON escapes it, percent-encoded and in base64, a refused key's message (which quotes the key, masked)
-  is withheld, and a key no request could carry is refused before it is sent
-  (`sendable_api_key?/1`). The same scrub, as a function (`scrubber/1`), is
-  what `OpenAILive.Sideband` passes every message it hands the worker through,
-  so what the vendor says during a call is free of both secrets too.
+  are scrubbed of each secret in every form it can take inside a message
+  (`PhoneCalls.SecretScrub`), a refused key's message (which quotes the key,
+  masked) is withheld, and a key no request could carry is refused before it
+  is sent (`CallTransport.sendable_api_key?/1`). The same scrub, as a function
+  (`scrubber/1`), is what `OpenAILive.Sideband` passes every message it hands
+  the worker through, so what the vendor says during a call is free of both
+  secrets too.
   """
 
   alias FermixCore.Net.Egress
   alias FermixCore.Net.HttpClient
+  alias FermixCore.PhoneCalls.CallTransport
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.OpenAILive.Sideband
+  alias FermixCore.PhoneCalls.SecretScrub
   alias FermixCore.PhoneCalls.UsNumbers
 
   @api_base_url "https://api.openai.com"
   @sessions_path "/v1/live/sessions"
   @vendor_text_limit 1_000
-  @redacted "[REDACTED]"
-  # How deep `scrubber/1` reads a term: a vendor event nests a few levels.
-  # Reached: the part below is replaced whole, never passed on unread.
-  @scrub_depth 32
+  @redacted SecretScrub.redacted()
   # The vendor's `error.code` and `error.type` are fixed identifiers.
   @identifier ~r/\A[a-z0-9_.]{1,64}\z/
   # OpenAI quotes a refused key back masked, with its first and last
   # characters: `sk-proj-ab****…****wxyz`.
   @masked_key ~r/sk-[A-Za-z0-9_\-]*\*{3,}[A-Za-z0-9_\-]*/
-  # A base64 run shorter than this could be anything, so it is not a form.
-  @min_base64_form 8
-  # A bearer token is printable ASCII with no space: the only bytes an HTTP/1
-  # header value, and the sideband's unchecked upgrade request, can carry.
-  @api_key_shape ~r/\A[\x21-\x7E]+\z/
 
   # `sips:host[:port][;transport=tcp]`: no userinfo, path, headers or other
   # parameters (create reference).
   @provider_url ~r/\Asips:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?(?:;transport=tcp)?\z/
-  @max_username_bytes 256
-  @max_password_bytes 4_096
   @max_input_items 128
   @max_session_id_bytes 512
 
@@ -130,11 +124,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
           trunk: trunk()
         }
 
-  @type vendor :: %{
-          message: String.t() | nil,
-          code: String.t() | nil,
-          type: String.t() | nil
-        }
+  @type vendor :: CallTransport.vendor()
 
   @type created :: %{
           session_id: String.t(),
@@ -148,12 +138,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
           | {:error, {:not_sent, term()}}
           | {:error, {:unknown, term()}}
 
-  @type hangup_result ::
-          {:ok, :accepted}
-          | {:ok, {:already_ended, pos_integer(), vendor()}}
-          | {:error, {:rejected, pos_integer(), vendor()}}
-          | {:error, {:not_sent, term()}}
-          | {:error, {:unknown, term()}}
+  @type hangup_result :: CallTransport.hangup_result()
 
   @doc "The production API origin."
   @spec api_base_url() :: String.t()
@@ -278,7 +263,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
     api_key = Keyword.fetch!(opts, :api_key)
 
     with :ok <- check(valid_session_id?(session_id), :session_id),
-         :ok <- check(sendable_api_key?(api_key), :api_key) do
+         :ok <- check(CallTransport.sendable_api_key?(api_key), :api_key) do
       origins(opts).http
       |> hangup_req(session_id, api_key)
       |> HttpClient.request_once("openai_live_sip_hangup", egress(opts))
@@ -346,37 +331,6 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   end
 
   @doc """
-  The create reference's rule for a trunk credential: 1 to
-  #{@max_username_bytes} bytes for the `username`, 1 to #{@max_password_bytes}
-  for the `password`, none of CR, LF or NUL. `:ok`, or why not: `:empty`,
-  `:too_long`, `:control_characters`, `:not_a_string`. Pure and explicit, so
-  the settings' check (`PhoneCalls.Config`) and this request's are one rule.
-  """
-  @spec check_credential(:username | :password, term()) ::
-          :ok | {:error, :empty | :too_long | :control_characters | :not_a_string}
-  def check_credential(kind, value) when kind in [:username, :password] do
-    max = if kind == :username, do: @max_username_bytes, else: @max_password_bytes
-
-    cond do
-      not is_binary(value) -> {:error, :not_a_string}
-      value == "" -> {:error, :empty}
-      byte_size(value) > max -> {:error, :too_long}
-      String.contains?(value, ["\r", "\n", <<0>>]) -> {:error, :control_characters}
-      true -> :ok
-    end
-  end
-
-  @doc """
-  Whether `key` can be sent as a bearer token at all: printable ASCII with no
-  space. A stored key with a trailing line break is the common failure; it is
-  refused before any request (`{:not_sent, {:invalid, :api_key}}`) rather than
-  raised inside the HTTP client, whose error would quote it back.
-  `Sideband.start_link/1` refuses the same keys.
-  """
-  @spec sendable_api_key?(term()) :: boolean()
-  def sendable_api_key?(key), do: is_binary(key) and Regex.match?(@api_key_shape, key)
-
-  @doc """
   Whether a call placed now could be controlled: `:ok` when its sideband
   origin is dialed directly, `{:error, {:not_sent, :proxy_unsupported_transport}}`
   when the network proxy would carry it. The very test `create_session/2`
@@ -402,7 +356,7 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   defp validate_request(request) do
     trunk = Map.get(request, :trunk)
 
-    with :ok <- check(sendable_api_key?(request[:api_key]), :api_key),
+    with :ok <- check(CallTransport.sendable_api_key?(request[:api_key]), :api_key),
          :ok <- check(present?(request[:model]), :model),
          :ok <- check(present?(request[:instructions]), :instructions),
          :ok <- check(valid_input?(request[:input]), :input),
@@ -414,13 +368,16 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
 
   defp validate_trunk(%{} = trunk) do
     with :ok <- check(provider_url?(trunk[:provider_url]), :provider_url),
-         :ok <- check(check_credential(:username, trunk[:username]) == :ok, :username),
-         :ok <- check(check_credential(:password, trunk[:password]) == :ok, :password) do
+         :ok <- check(credential?(:username, trunk[:username]), :username),
+         :ok <- check(credential?(:password, trunk[:password]), :password) do
       check(UsNumbers.e164?(trunk[:caller_number]), :caller_number)
     end
   end
 
   defp validate_trunk(_trunk), do: {:error, {:not_sent, {:invalid, :trunk}}}
+
+  # The connection's one credential rule, which the settings keep too.
+  defp credential?(kind, value), do: CarrierProfile.check_credential(kind, value) == :ok
 
   defp check(true, _field), do: :ok
   defp check(false, field), do: {:error, {:not_sent, {:invalid, field}}}
@@ -550,116 +507,26 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
     if scrubbed == printed, do: term, else: String.slice(scrubbed, 0, @vendor_text_limit)
   end
 
-  defp scrub(text, secrets), do: replace_forms(text, secret_forms(secrets))
+  defp scrub(text, secrets), do: openai_text(text, SecretScrub.forms(secrets))
 
-  defp replace_forms(text, forms) do
-    forms
-    |> Enum.reduce(text, &String.replace(&2, &1, @redacted))
-    |> then(&Regex.replace(@masked_key, &1, @redacted))
-  end
+  # The shared scrub's forms, then OpenAI's own rule: a key it quotes back
+  # masked, which no exact-match form can see.
+  defp openai_text(text, forms),
+    do: text |> SecretScrub.text(forms) |> then(&Regex.replace(@masked_key, &1, @redacted))
 
   @doc """
   The scrub every vendor word leaves this adapter through, as a function of
-  the call's `secrets` (its API key and trunk password): it answers its term
-  with every string inside it, map keys included, scrubbed as the create's
-  and hangup's answers are (each secret as stored, trimmed, as `inspect/1`
-  prints it, as JSON escapes it, percent-encoded and in base64 at any offset,
-  and a key OpenAI quotes back masked). A charlist, the shape Erlang's
-  transport reasons take, is read as text and stays a charlist. Structure is
-  kept, an improper list included, and no term makes it raise; a part nested
-  deeper than #{@scrub_depth} levels is replaced whole by `#{@redacted}`. The
-  function closes over the secrets, so whoever holds it (the sideband, for the
-  life of a call) holds no credential it could print.
+  the call's `secrets` (its API key and trunk password): the shared scrub
+  (`PhoneCalls.SecretScrub`: every string of its term, map keys included,
+  scrubbed of each secret in every form it can take inside a message, the
+  term's structure kept), with OpenAI's own rule added, so a key OpenAI
+  quotes back masked is scrubbed whole too. The function closes over the
+  secrets, so whoever holds it (the sideband, for the life of a call) holds
+  no credential it could print.
   """
   @spec scrubber([String.t()]) :: (term() -> term())
   def scrubber(secrets) when is_list(secrets) do
-    forms = secret_forms(secrets)
-    fn term -> scrub_all(term, forms, @scrub_depth) end
-  end
-
-  defp scrub_all(_term, _forms, 0), do: @redacted
-  defp scrub_all(text, forms, _depth) when is_binary(text), do: replace_forms(text, forms)
-
-  defp scrub_all(list, forms, depth) when is_list(list) do
-    if :io_lib.printable_unicode_list(list),
-      do: list |> List.to_string() |> replace_forms(forms) |> String.to_charlist(),
-      else: scrub_list(list, forms, depth - 1)
-  end
-
-  defp scrub_all(tuple, forms, depth) when is_tuple(tuple),
-    do: tuple |> Tuple.to_list() |> scrub_all(forms, depth) |> List.to_tuple()
-
-  defp scrub_all(%{__struct__: _module} = struct, forms, depth),
-    do: :maps.map(fn _field, value -> scrub_all(value, forms, depth - 1) end, struct)
-
-  defp scrub_all(%{} = map, forms, depth),
-    do:
-      Map.new(map, fn {key, value} ->
-        {scrub_all(key, forms, depth - 1), scrub_all(value, forms, depth - 1)}
-      end)
-
-  defp scrub_all(other, _forms, _depth), do: other
-
-  # Element by element, so an improper list's tail is read like any term.
-  defp scrub_list([head | tail], forms, depth),
-    do: [scrub_all(head, forms, depth) | scrub_list(tail, forms, depth)]
-
-  defp scrub_list([], _forms, _depth), do: []
-  defp scrub_list(tail, forms, depth), do: scrub_all(tail, forms, depth)
-
-  # A secret as it can appear inside a message: as stored, trimmed, and as
-  # `inspect/1` prints, JSON escapes, a URL percent-encodes or base64 encodes
-  # either, longest first so no form is left half replaced.
-  defp secret_forms(secrets) do
-    secrets
-    |> Enum.filter(&(is_binary(&1) and &1 != ""))
-    |> Enum.flat_map(&[&1, String.trim(&1)])
-    |> Enum.flat_map(&([&1, inspected(&1)] ++ json_escaped(&1) ++ encoded(&1)))
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.uniq()
-    |> Enum.sort_by(&byte_size/1, :desc)
-  end
-
-  defp encoded(form), do: percent_encoded(form) ++ base64_forms(form)
-
-  # As a query string or a path writes it, its escapes in either case.
-  defp percent_encoded(form) do
-    [URI.encode_www_form(form), URI.encode(form, &URI.char_unreserved?/1)]
-    |> Enum.flat_map(
-      &[&1, Regex.replace(~r/%[0-9A-F]{2}/, &1, fn escape -> String.downcase(escape) end)]
-    )
-  end
-
-  # The base64 characters `form` alone decides wherever it sits in a longer
-  # encoding (a basic-auth `user:password`, say): for each of the three
-  # offsets it can start at within a 3-byte group, the whole groups it fills,
-  # in both alphabets.
-  defp base64_forms(form) do
-    for offset <- 0..2,
-        alphabet <- [:standard, :url],
-        run = aligned_base64(form, offset, alphabet),
-        byte_size(run) >= @min_base64_form,
-        do: run
-  end
-
-  defp aligned_base64(form, offset, alphabet) do
-    padded = :binary.copy(<<0>>, offset) <> form
-    whole = div(byte_size(padded), 3) * 4
-    skip = if offset == 0, do: 0, else: 4
-    encoded = base64(padded, alphabet)
-    if whole > skip, do: binary_part(encoded, skip, whole - skip), else: ""
-  end
-
-  defp base64(bytes, :standard), do: Base.encode64(bytes)
-  defp base64(bytes, :url), do: Base.url_encode64(bytes)
-
-  defp inspected(form), do: form |> inspect() |> String.slice(1..-2//1)
-
-  # As a JSON encoder writes it inside a string: plainly, with every
-  # non-ASCII character as `\uXXXX`, and with `/`, `<`, `>` and `&` escaped too.
-  defp json_escaped(form) do
-    for escape <- [:json, :unicode_safe, :html_safe],
-        {:ok, encoded} <- [Jason.encode(form, escape: escape)],
-        do: String.slice(encoded, 1..-2//1)
+    forms = SecretScrub.forms(secrets)
+    fn term -> SecretScrub.term(term, &openai_text(&1, forms)) end
   end
 end

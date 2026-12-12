@@ -27,8 +27,8 @@ A chat turn:
 3. The queue checks a turn-state snapshot out of `FermixCore.Agents.MainAgent`
    (the cached runtime context: bootstrap prompt, prompt memory, capability
    profiles, provider routes) and runs `FermixCore.Agents.TurnRunner` in a task.
-4. `TurnRunner` loads recent history, compacts it when needed, persists the user
-   message, and calls `FermixCore.AgentLoop`.
+4. `TurnRunner` loads the conversation's history, compacts it when needed,
+   persists the user message, and calls `FermixCore.AgentLoop`.
 5. `AgentLoop` calls the provider route chain, executes tool calls through the
    run's capability snapshot, and loops until a final response or a bounded stop.
 6. The queue delivers the reply through the channel's reply function;
@@ -94,8 +94,10 @@ before it left. Then it checks `auth.json` permissions, installs the
 redacting logger, attaches telemetry, and starts the core tree under
 `:rest_for_one`, in this order:
 
-1. command hosting, `FermixCore.TaskSupervisor`, the `FermixCore.Finch` HTTP
-   pool, and `Trace`
+1. command hosting, `FermixCore.TaskSupervisor`, `Memory.HistoryWriter` (the
+   conversation store's queue of durable writes, ahead of `Memory.Repo` and
+   the store so that it outlives both), the `FermixCore.Finch` HTTP pool, and
+   `Trace`
 2. `Auth.TokenSupervisor`
 3. `Browser.Supervisor`
 4. `Capabilities.Registry` and its seeders (built-ins, sandbox commands, the
@@ -127,7 +129,18 @@ worker of their VM holds, tick, claim work or serve, which only the home's one
 engine may do. So a boot that is not a daemon's, and holds no lock (`fermix
 memory`, a supervised `fermix setup`, `iex -S mix`, `mix run`, `mix test`),
 stops after `MainAgent` (`FermixCore.Application.supervision_children/3`),
-whether or not a daemon serves the home beside it.
+whether or not a daemon serves the home beside it. The engine's own work
+before `MainAgent` is the daemon's alone too, and the list tells each child
+that has some: in any other boot the browser bridge opens no socket, the
+plugin installer makes the store's directories and runs no boot sweep (which
+deletes the token files a running daemon's signed-in plugins read), the
+plugins a move brought are not installed again, and `MCP.Supervisor` is there
+and starts no server. The channels application asks the same question
+(`FermixCore.Application.daemon_boot?/1`, the one definition): a source run
+that is not the daemon's starts no transport, no link to another computer, no
+enrollment window, no accessories watcher and no boot sweep, serves neither
+socket and holds no transport for setup
+(`FermixChannels.Application.boot_plan/4`).
 
 Architecture Invariant: core is the only place where agent runtime state, memory
 state, prompt composition, capability state, and provider calls meet. Channels
@@ -211,7 +224,15 @@ on the public Responses API), `Anthropic.Messages`, and `XAI.Responses`; OpenAI
 is `:routed` (model + base_url pick Responses vs ChatCompletions). OpenAI Codex
 ships no model catalog: `ModelListing` reads the signed-in account's list, and
 after a sign-in `Setup.LiveModel` sets the configured model to the first listed
-one when the list does not have it.
+one when the list does not have it. OpenAI, Anthropic and xAI are
+vendor-listed: `Providers.ListedModels`, the daemon's core-tree child right
+before the cue tree, reads each one's own model list with its API key after boot and daily
+(`ModelListing.vendor_models/2`, filtered by the pure `VendorModels`) and
+publishes it through `:persistent_term`; the pickers read
+`ListedModels.offered/1`, which is the shipped `ModelCatalog` list while none
+is held. Per-model facts always come from
+`ModelCatalog.entry_for/2`, which gives a newer version of a shipped id that
+id's facts (the newest of its family at or below it) and an older one none.
 
 `Selection` builds the primary-plus-fallback chain (at most one provider may be
 marked `primary`), `RouteResolver` resolves a route to `{route_key,
@@ -263,8 +284,8 @@ previews and Cue feeds.
 `FermixCore.Timeouts` names the non-HTTP deadlines.
 `Net.HttpClient.request_once/3` is the one request retried by neither the
 wrapper nor Req, and it says whether a failure provably never left
-(`:not_sent`) or may have been acted on (`:unknown`); a phone call's create
-uses it.
+(`:not_sent`) or may have been acted on (`:unknown`); a GPT-Live phone call's
+create uses it.
 
 Architecture Invariant: core boot aborts if `auth.json` exists with a mode other
 than 0600. `Net.TimeoutPolicy` has no default, so an unknown request kind raises.
@@ -374,7 +395,10 @@ skipped and logged; it never prevents Fermix from booting.
 Memory has two layers:
 
 - hot-path GenServers and ETS: `ConversationStore` for conversation history and
-  `Store` for scoped facts, writing through to the database
+  `Store` for scoped facts, writing through to the database (the conversation
+  store through `Memory.HistoryWriter`, which holds its writes in order, and
+  reads a conversation it does not hold whole; whether a store has a database
+  at all is decided as the tree is built, none on a device or with memory off)
 - durable SQLite: `Memory.Repo`, an Exqlite GenServer in WAL mode over
   `FERMIX_HOME/memory.db`
 
@@ -382,7 +406,7 @@ The same database also holds full-text search, versioned resources, scheduled
 jobs and their runs (with the facts, retries and heals behind them,
 `job_run_facts`, `job_retries`, `job_heals`), temporal events and reminders,
 open loops, the owner's lists and trips, harness runs, meetings, phone calls
-(`phone_calls`, migrations 67 and 68), skill usage and curation, the companion
+(`phone_calls`, migrations 67, 68 and 77), skill usage and curation, the companion
 timeline, computer-history rows, and
 the inbound channel event ids `Gateway.Idempotency` keeps for 24 hours
 (`channel_event_ids`, migration 53, M75), so a provider's retry, or a
@@ -397,7 +421,8 @@ messages that applies add, replace, and archive operations through
 `memory_store` and `memory_forget` tools: a save under a category, a correction
 by row id, or a forget, applied at once and reported with what actually
 happened. `Admission` holds the category and scope policy both writers share,
-`Compactor` summarizes long conversations, and `Search` runs FTS5 lookups.
+`Compactor` summarizes long conversations (one summary call a pass, in passes
+when a backlog is more than one call takes), and `Search` runs FTS5 lookups.
 
 Architecture Invariant: SQLite is canonical for durable memory. Prompt memory
 files are derived prompt artifacts, not the source of truth.
@@ -824,8 +849,9 @@ sandbox check, `FermixOpik.TraceFile`) read `<type>.jsonl` and need no body.
 A phone call is a run kind (`PhoneCalls.Telemetry`, `session_id =
 "phone_call_<call id>"`, its bookends emitted only by `PhoneCalls.Manager`):
 its root outlives the turn that asked for it, whose session it carries as
-`parent_session`, correlation only, and its backend turns and its outcome
-extraction carry the call's own session, so their spans nest under it.
+`parent_session`, correlation only, and its backend turns, its outcome
+extraction and, on Grok, the voice's own responses carry the call's own
+session, so their spans nest under it.
 
 Architecture Invariant: trace writes are best-effort. `Trace` is an early child of
 core's `:rest_for_one` supervisor, so it never raises on its I/O: an entry it
@@ -933,7 +959,16 @@ and their retries, `job_heal:<id>:verdict` for the verdict and its retries, so
 a channel that answers a repeated key as already sent, the app timeline or
 iMessage's ledger, never takes the verdict for the first), and on a failed
 send backs off by the harness ladder, a dead
-letter after 20 attempts, a day, or an error no wait clears. The reconcile pass
+letter after 20 attempts, a day, or an error no wait clears. Each send, the
+app's row and its card each, follows a read of the heal: one a clean run
+closed since, or a later claim holds, gets no send, no mark, no history row
+and no counted attempt. A send that went out and that the run then cannot
+conclude (its mark refused, for a lost lease or by the store, or in the app
+its card stopped after its row) has the heal read once more: one found closed
+keeps what went out in the conversation's history, and one a clean run closed
+`healed` then gets one line saying what that run proved
+(`HealMessage.recovered/4`), tried once, under `job_heal:<id>:recovered`. The
+reconcile pass
 closes a heal waiting 7 days as `expired`, and removing a job takes its heal.
 A failure's sentence is Fermix's own, one per kind on `Jobs.Failure`'s closed
 list (`Jobs.Failure.sentence/2`, built from the tagged reason: a limit in
@@ -977,7 +1012,7 @@ its provider's heal and never its job's. A heal of this kind is about one
 tool, so only that tool succeeding in an ok run, of any operator's or guest's
 job and tripping or not, closes it; a run that does not call it proves
 nothing, and the heal ends by the seven-day expiry. A plugin's heal runs no
-model and sends one message naming the plugin, the tool and its jobs; a job's
+model and its message names the plugin, the tool and its jobs; a job's
 is diagnosed with the tool's name and failed calls per run among Fermix's
 facts and its last error inside the frame.
 
@@ -1340,15 +1375,84 @@ it reminds), and `ReplyBlocks.events/1` keeps each event once, in its last
 state, at most eight, for the reply's `events` block, a job's delivery
 included. Nothing new is stored; the card is a receipt.
 
+A reply's chips ride it too: `offer_replies`, offered only to a top-level
+turn on one of Fermix's app channels (`ChannelPresentation.app_channel?/1`)
+whose session named `choices` (`draws_choices`, which the phone's or the
+companion connection's channel stamps on the turn's message, read off the
+session and never the payload, `ReplyBlocks.draws_stamps/1`, and
+`TurnRunner` carries into the loop context), hands
+`ReplyBlocks.put_choices/3` two or three answers, of which a conversation
+keeps the newest set alone, and `build/2` adds the `choices` block after
+every other one, never under a reply with no words and never in a job's
+delivery; a companion turn that holds several replies draws its chips and
+its sealed drafts under its last alone (`ReplyBlocks.before_last_reply/1`,
+which `Companion.Turns` builds every earlier reply's records with).
+`ReplyBlocks.check_choices/1` is the one chip rule: the codec's block check,
+the tool's refusal and the holder all apply it. Within it
+`ReplyBlocks.unseen?/1` is the one rule for a character the owner cannot see
+(by category and by a named list, never by being unassigned), which the
+codec holds an email draft's addresses to as well, and a chip is never the
+words of an approval card's answer (`AccessGate.always_actions/0`).
+
+A reply's email drafts ride it the same way, with one rule more: the words.
+`email_draft`, offered to every top-level turn on an app channel whose
+session named `email_drafts` (`draws_email_drafts`, stamped and carried as
+the chips' stamp is), hands `ReplyBlocks.put_draft/3` one draft a call, at
+most three a turn. A mailbox is needed only to send a mail and a recipient
+only once it is known: while a mail plugin of the known set (`gmail`,
+`agentmail`) is ready by `Plugins.Status`, among the mailboxes the turn read
+once as it began, the call names one and the draft's From is written by the
+engine (the plugin's display name, and Gmail's signed-in address or the
+AgentMail inbox the draft names when that is a bare address, which AgentMail
+refuses to send from unless it is the owner's); with none ready the turn's
+schema names no mailbox and the draft has no From, and a draft whose
+recipient is not known yet has no To. The holder answers each with the
+drafts the turn now holds, read in the call that keeps it, and the result
+guides the reply by those drafts as a whole, never by the one just kept, so
+the turn's last result holds for every draft. The mailbox rule wins: with
+none ready, every draft of the turn has no From, and the result offers no
+sending and no answer that sends it, unless another tool the model has can
+send mail, whether the draft names a recipient or not, since the engine
+knows only that no mail plugin is ready; the owner copies the draft from
+its card. With a mailbox, while any draft of the turn names no recipient,
+the reply asks who that mail goes to and nothing of sending, and offers no
+answers; while every draft names one, it asks whether to send the draft,
+or, for a later draft, in place of that, which version or whether to send
+them all, and, on a turn `offer_replies` is offered
+(`OfferReplies.advertise?/1`), offers that question's answers. The tool's
+per-turn description (`EmailDraft.dynamic_description/1`), which the model
+reads before any result, is a function of whether a mailbox is ready for
+the turn and whether it is offered `offer_replies`, and names
+`offer_replies` only on such a turn, since a model may offer answers in the
+draft's own step. The engine never offers them itself.
+`ReplyBlocks.check_draft/1` is the one draft rule, as `check_choices/1` is
+for chips. When such a turn ends, `TurnRunner` seals its drafts
+(`ReplyBlocks.seal_drafts/2`) and writes their words after the reply's
+sentence (`stored_text/2`) before the queue delivers it and `commit/4`
+stores it, since ConversationStore keeps a turn's text alone and the next
+turn knows a draft only from those words; the reply's seal builds the
+`email_drafts` block from that same sealed list, never from a draft put
+later, so a row's words and its block are always the same drafts. Only the
+seal takes a draft: a reply's `take/2` leaves the unsealed ones, so a
+command answered while the turn runs never takes them, and the next turn's
+start drops what a failed or stopped turn left (`ReplyBlocks.drop/2`).
+
 Architecture Invariant: one function decides which block types a session
-draws and which it is sent (`ReplyBlocks.drawn_types/3`): a snapshot of tool
+draws and which it is sent (`ReplyBlocks.drawn_types/4`): a snapshot of tool
 records (`places`, `events`) from the protocol version that brought it, a
 kept kind (`checklists`, and `trips` from companion 8 and mobile 3) once its
-index is pulled. Every row leaves by one
-filter on it (`ReplyBlocks.for_session/4`), at `Companion.Connection`'s
-encoder and `Mobile.Session`'s, so a companion 7 or mobile 2 client, which
-refuses a row with a third block type, is never sent `events`, and a turn is
-never told a card is drawn that its connection is not sent.
+index is pulled, and a type added after mobile 3 (`choices`, `email_drafts`)
+by name, only to a phone at mobile 3 or a companion connection at 8 or later
+whose hello named it (`caps.phone.draws`, `client_hello.draws`, of which
+`ReplyBlocks.hello_draws/1` reads the first `ReplyBlocks.max_hello_draws/0`
+names and skips what it cannot read, so the hello never fails on it). Every
+row leaves by one filter on it (`ReplyBlocks.for_session/5`), at
+`Companion.Connection`'s encoder and `Mobile.Session`'s, so a companion 7 or
+mobile 2 client, which refuses a row with a third block type, is never sent
+`events`, and a turn is never told a card is drawn that its connection is
+not sent. The same filter sends a session that draws `email_drafts` a row's
+sentence alone, cut by the drafts' own words, which every other reader is
+sent the row's text with.
 
 ### `FermixCore.Trips`: the owner's trips
 
@@ -1590,43 +1694,104 @@ loudly, and at most one meeting runs at a time.
 
 ### `FermixCore.PhoneCalls`
 
-Outbound phone calls (M94) are the coding run's shape with a different worker.
-`PhoneCalls.Supervisor` is always started, a `:rest_for_one` subtree that is
-one of `Home.Role`'s primary-only children and independent of
+Outbound phone calls (M94, M108) are the coding run's shape with a different
+worker. `PhoneCalls.Supervisor` is always started, a `:rest_for_one` subtree
+that is one of `Home.Role`'s primary-only children and independent of
 `Realtime.Supervisor`: `CallRegistry`, `HandoffSupervisor`, `Manager`,
-`CallSupervisor`, `DeliveryWorker`. `Manager` is the one owner of admission,
-terminal writes and reconciliation, and publishes whether a call holds the
-one-call slot for a turn to read without asking it (`slot_held?/2`), always the
-ledger's own answer, never a row in hand.
-`start_call/2` re-reads readiness (`Readiness`: phone calls on, this engine
-the primary, durable memory on, a sendable OpenAI Platform key, the owner's
-Telnyx caller number and trunk credentials in `[fermix_core.phone_calls]`
-(`PhoneCalls.Config`, whose `credentials/1` resolves them for the call's I/O),
-an egress route the call's control connection can take, and a backend for its
-turns), checks the server-owned authorization evidence
+`CallSupervisor`, the processes each certified profile's transport runs its
+calls in (`CallTransport.children/1`: `Grok.Supervisor`), `DeliveryWorker`.
+`Manager` is the one owner of admission, terminal writes and reconciliation.
+It holds the wiring the composition root decided for the subtree's calls
+(`phone_calls_opts/1`, handed to every worker as `transport_opts`) and answers
+it to every other reader that judges a call before it runs
+(`transport_opts/1`: the settings status, the `phone_call` tool), so no two
+readers judge different worlds and a process that runs no subtree judges no
+transport at all; and it publishes whether a call holds the one-call slot for
+a turn to read without asking it (`slot_held?/2`), always the ledger's own
+answer, never a row in hand.
+
+A call runs on one certified profile (`CarrierProfile`), the one the section's
+`engine` chooses (`Config.profile/1`; a section that names none runs on
+GPT-Live's). A profile is constants, never settings: the voice engine and its
+pinned model (checked at compile time against `Realtime.Config`'s catalog),
+its transport, the engine's and the vendor's names, the provider whose API key
+the call reads, the prompt policy its instructions follow (`Prompt`), who is
+the telephone on the call (`telephone`), and the provider's own limits on a
+call's life, the only bound on a call once Fermix is gone, on which
+`Limits.slot_hold_ms/1` builds the slot an unresolved call holds. Both
+certified profiles call through the owner's Telnyx credential connection and
+share its credential rule (`CarrierProfile.check_credential/2`, what the
+settings save and what an engine sends) and its signalling address
+(`signalling_address/0`, never a setting). `telnyx_credential_v1` is GPT-Live
+(`gpt-live-1`, the `gpt-live.1` policy, the OpenAI key), the default, on
+which OpenAI is the telephone and ends a call still ringing at 3 minutes and a
+connected one at 2 hours whether or not Fermix runs. `telnyx_credential_grok_v1`
+is Grok (`grok-voice-3.0`, the `grok.1` policy, the SpaceXAI key), on which
+Fermix is the telephone, and its two limits (3 minutes ringing, 10 minutes
+connected) are unmeasured placeholders until a real call sets them: no real
+call has been placed on it. The row stamps its profile's id at admission, and
+from then on the row's profile decides everything the call does (the worker's
+second readiness check at dispatch, the credentials held for it, the Manager's
+cleanup, how its report is said), never the setting of the moment; nothing
+falls back from one profile to another.
+
+`start_call/2` re-reads readiness (`Readiness`, on the section's profile:
+phone calls on, this engine the primary, durable memory on, a sendable key of
+the profile's provider, OpenAI's for GPT-Live and SpaceXAI's for Grok, the
+owner's Telnyx caller number and trunk credentials in
+`[fermix_core.phone_calls]` (`PhoneCalls.Config`, whose `credentials/2`
+resolves them for the call's I/O), an egress route everything the call dials
+can take and the phone helper its transport runs on, both asked of the
+profile's transport (`CallTransport.route/1`, `phone_helper?/1`) over the
+wiring the call runs with, and a backend for its turns), checks the
+server-owned authorization evidence
 (the owner request's identity, `Agents.RequestIdentity`, and the brief's hash:
-the same request and mandate find their existing call) and the brief's grants
-(`Grants`), and writes the row (`Ledger`, the `phone_calls` table behind
-`Memory.Repo`, laid down by migration 67, which 68 rebuilds once on a store
-that had its first shape: the request's own call, the one-call slot and the
-day's attempts, which count only calls that may have dialed, in one
-transaction) before it starts a `:temporary` `PhoneCalls.Call`.
+the same request and mandate find their existing call), the brief's grants
+(`Grants`) and that its prompt fits the profile's bounds (`Prompt.render/3`),
+and writes the row (`Ledger`, the `phone_calls` table behind `Memory.Repo`,
+laid down by migration 67, which 68 rebuilds once on a store that had its
+first shape and 77 once more on one from before a call could read `finished`:
+the request's own call, the one-call slot and the day's attempts, which count
+only calls that may have dialed, in one transaction) before it starts a
+`:temporary` `PhoneCalls.Call`.
 
 The worker is that one process over parts of its own (`Call.Delegations`,
 `Call.Keypad`, `Call.Ending`, `Call.Timers`, `Call.Tasks`, `Call.EndReport`,
 `Call.LastWords`, `Call.Printable`), and other modules reach it only through
-`PhoneCalls.CallControls`. It claims the dispatch, sends the one create through
-`CallTransport` (`OpenAILive`, `OpenAILive.Sideband`), records the session id
-before anything else, attaches the sideband, and once the call is answered
+`PhoneCalls.CallControls`. It reaches its engine only through the
+`CallTransport` seam, by the transport its row's profile names, and names no
+engine of its own. The seam is the callbacks (among them the create, the
+attach of the call's connection, the keypad, the voice's "say this", the
+hang-up, the Manager's cleanup hang-up, and the two answers readiness asks,
+`route/1` and `phone_helper?/1`), one vocabulary of results (`{:rejected, status, vendor}`
+when the provider's own answer proves it did not act, `{:not_sent, _}` when
+the request provably never left, `{:unknown, _}` for anything else), and the
+events a call's connection reports as `{:phone_call_transport, pid, payload}`,
+from `ringing` and `answered` to the `session_closed` that alone confirms an
+end, with the close words `Call.Ending` reads. Every call through it is one
+attempt (one create, one hang-up, a connection that never reconnects),
+credentials are arguments resolved at the moment of the I/O, and a wiring's
+`refused:` sends nothing on any transport. `OpenAILive.Transport` is
+GPT-Live's: one `POST /v1/live/sessions` (`OpenAILive`) naming the owner's
+trunk, after which OpenAI dials out and holds the call, and the call's
+connection is the sideband WebSocket (`OpenAILive.Sideband`). `Grok.Transport`
+is Grok's: the call's connection is a bridge of Fermix's own (below).
+
+The worker claims the dispatch, sends the one create, records the session id
+(and the carrier's id for the call, where the transport knows it) before anything
+else, attaches the call's connection, and once the call is answered
 waits `Limits.opening_wait_ms/0` for the recipient to speak first: their words
 mean the voice answers them from its instructions, and only silence sends the
 opening line, once. It runs each delegation as one scoped backend turn
 through the `PhoneCalls.Delegate` it was handed, fenced by a handle it mints per
 turn; it never waits on the delegate, and a turn's keys stop with the turn. A
 turn that ends the call (`phone_call_end`) begins the ending at once, for every
-reason: its reply is never said and nothing waits for it. At the end it hangs
+reason: its reply is never said and nothing waits for it. A voice that ends
+the call itself (Grok's `end_call`, the seam's `finish` once what it said last
+has been played) is taken as such a turn's finish is. At the end it hangs
 up once, after the voice's own speech goes quiet (bounded, and not on
-voicemail; sent again only when the first provably never left), writes a
+voicemail or after a finish already played; sent again only when the first
+provably never left), writes a
 confirmed closure the moment it arrives (`Ledger.record_closure/3`), drains,
 reads the outcome once (`Outcome`: one tool-free extraction at a moderate
 effort of its own, tried once more on the same route after a transient
@@ -1667,34 +1832,98 @@ else or a failed dispatch is one send (`PhoneCalls.Delivery`, over
 by `Delivery.FrozenOrigin`, or for a call asked by voice the owner's inbox by
 `Delivery.OwnerInbox.resolve/1`), and `DeliveryWorker` owns the bounded rest.
 `Report.view/2` is the one view of a call, rendered for a person (`text/1`) and
-for a model (`notice/1`, the recipient's and OpenAI's words framed as
-untrusted). While a call is in progress (a ledger row not yet ended, failing
-closed) `PhoneCalls.CallHold` holds the two credentials it reads, and while a
-call's worker runs it refuses the owner's restart (`lifecycle.prepare_restart`,
-which `fermix restart` asks, and the setup page's Restart; the apps' restart
-does not ask yet).
+for a model (`notice/1`, the recipient's and the vendor's or the carrier's
+words framed as untrusted), said by the facts of the row's own profile: each
+sentence that differs between engines is defined once, from who is the
+telephone, the vendor's name and the slot's hold (on GPT-Live OpenAI places
+the call, ends it when asked and confirms its end and voice time; on Grok
+Telnyx answers Fermix's own request and acknowledges its hang-up, and Fermix
+times the voice). While a call is in progress (a ledger row not yet ended,
+failing closed) `PhoneCalls.CallHold` holds the two credentials its own
+profile reads (its provider's API key and the trunk password, never the other
+engine's key), and while a call's worker runs it refuses the owner's restart
+(`lifecycle.prepare_restart`, which `fermix restart` and an app's own Restart
+from the release that carries it ask, and the setup page's Restart; an app
+that still asks with `lifecycle.prepare`, as the Linux app does, is not
+refused).
 `phone_call` (start, status, cancel) is the owner's tool and
 `Management.PhoneCalls` the apps'.
 
+On a Grok call Fermix is the telephone, since xAI cannot dial. Each call has
+a bridge, `Grok.Session`, a `:temporary` process under `Grok.Supervisor` (a
+session `Registry`, then a `DynamicSupervisor`, so a registry crash takes the
+bridges with it), which the worker attaches to by the session id the bridge
+mints. It opens the voice's socket first (`XAIRealtimeClient`, with the
+call's instructions, context and the `grok.1` policy's two functions,
+`ask_fermix` and `end_call`, `Grok.Voice`), so a refused key or an
+unreachable voice dials nothing, and only then has the phone leg dial once:
+`PhoneLeg`, the GenServer that owns the `fermix-sip` helper for the call,
+spawned with no arguments and an empty environment (through the `disclaim`
+shim on macOS) and held to the helper protocol (`PhoneLeg.Protocol`, exported
+as `priv/sip_helper/PROTOCOL.md`). The helper asks Telnyx's STUN server for
+this computer's public address, places the call over the owner's connection
+at the profile's signalling address, and is handed the password only in that
+dial; the leg's `trying` answers the create with the bridge's session id and
+the request's SIP `Call-ID`, which Telnyx's records show and the row keeps as
+`carrier_call_id`. The leg's port closing is the helper's hang-up, so a call
+outlives the process carrying its audio by no more than the carrier's own
+no-audio timeout, and a cleanup hang-up for a bridge already gone has nothing
+to end. The helper is the call's clock: every wait of the live call is
+counted in its 20 ms audio ticks. The bridge turns both sides into the seam's
+events through pure parts beside it (`Grok.Carrier`, `Grok.Conversation`
+over `Grok.Playout`, `Realtime.GrokTurn` and `Grok.Utterances`, which keeps
+what the called party said ahead of the voice's reply to it), reports what
+the voice said only once the called party heard it, hangs up itself for a lost voice (`voice_lost`), an
+answered call with no audio (`no_media`) or a voice that outran the call's
+play queue (`voice_overrun`), times the voice on its own monotonic clock, and
+keeps the Mac awake while the helper runs (`Meetings.Caffeinate`; nothing is
+held off macOS). xAI transcribes the called party only once an utterance
+ends, so the bridge reports each utterance's start (`remote_speech_started`,
+no words) and the worker hears them from it, as from their first words: the
+opening is never sent over a long greeting. A busy line (486, 600) or a
+declined call (603) closes as `busy` or `declined`, an end like one nobody
+answered; any other refusal of Telnyx's is a `call_failed` in its own words,
+then a confirmed close; one the helper found failing with no answer from
+Telnyx (no final answer, the connection lost before one, audio or its
+encryption not agreed) is a `call_failed` naming which, quoting nothing, its
+end unconfirmed; a key the helper could not send keeps no words, so the only
+other outside words a Grok call keeps are SpaceXAI's. Every payload the
+bridge sends the worker passes the call's scrub (`PhoneCalls.SecretScrub`)
+over the key and the password. No build carries the helper yet
+(`PhoneLeg.default_binary_path/0`), so `Grok.Transport.phone_helper?/1` is
+false and readiness names it.
+
 Where a build's calls go is decided once, at the composition root
-(`FermixCore.Application.phone_call_transport_opts/2`, handed to every worker and
-to the Manager's cleanup): the vendor in a release, a development build's eval
-fixture origin when it is set and honoured, and a refusal of every call in a
-test build. The transport reads no environment. The subtree runs only in the
-home's daemon (`Application.daemon_children/2`), so boot reconciliation,
-pruning and the delivery ticks run there and nowhere else; where no Manager
-runs, `Management.PhoneCalls` answers a stop or a confirmation `unavailable`
-with its own sentence and changes nothing.
+(`FermixCore.Application.phone_call_transport_opts/2`, one keyword handed to
+every worker and to the Manager's cleanup, each transport taking its own keys
+from it): the vendors in a release, a development build's eval fixture origin
+when it is set and honoured (with every Grok call refused, the fixture
+having no Grok), and a refusal of every call in a test build. The
+transport reads no environment. The Manager's cleanup of a row no worker owns
+(`CallTransport.cleanup_hangup/2`) goes through the transport the row's own
+profile names, and refuses a row whose profile this engine does not know.
+The subtree runs only in the home's daemon (`Application.daemon_children/2`),
+so boot reconciliation, pruning and the delivery ticks run there and nowhere
+else; where no Manager runs, `Management.PhoneCalls` answers a stop or a
+confirmation `unavailable` with its own sentence and changes nothing.
 
 Architecture Invariant: a mandate dials at most once. The row is written before
-any network I/O, the create is `Net.HttpClient.request_once/3` and is never
-sent again, a lost answer (or a 5xx without the vendor's own error envelope) is
-`dispatch_unknown`, and a known session whose end was not confirmed is
-`closure_unconfirmed`, whose cleanup hang-up the Manager sends again only while
-it provably never left (`Limits.max_cleanup_retries/0`). Either holds the
-one-call slot until the owner confirms the call ended
-(`phone_calls.recovery.confirm`) or `Limits.slot_hold_ms/0` passes (the latest
-its session could start, then OpenAI's own bound on a call). The owner's word
+any network I/O, and the create is one attempt that is never sent again
+(GPT-Live's is `Net.HttpClient.request_once/3`; Grok's is the phone leg's one
+dial, after its voice has opened). A create whose answer never came or proves
+nothing (on GPT-Live a lost answer, or a 5xx without the vendor's own error
+envelope; on Grok a dial with no report in time that its request left, or a
+helper gone after its dial was written) is `dispatch_unknown`, and a known
+session whose end was not confirmed is `closure_unconfirmed`. A hang-up
+that did not end its call or prove it over is asked again
+(`CallTransport.hangup_again?/1`), by the worker and, for a session no
+worker owns, by the Manager's cleanup: `Limits.max_hangup_requests/0`
+requests a session in all, each counted on the row before it is sent.
+Either uncertain end holds the one-call slot until the
+owner confirms the call ended (`phone_calls.recovery.confirm`) or
+`Limits.slot_hold_ms/1` of the row's profile passes (the latest its session
+could start, then the provider's own bound on a call: OpenAI's limit on
+GPT-Live, the carrier's on a call with no audio on Grok). The owner's word
 frees the slot and changes no outcome: `dispatch_unknown` is always `unknown`,
 and `closure_unconfirmed` keeps what was read. Supervision never restarts a
 worker, boot reconciliation settles a row by what it proves, and no switch,
@@ -2034,8 +2263,11 @@ first out within a conversation, keyed by `Gateway.conversation_key/2` (the key
 the queue gives the turn, threads included), up to 8 conversations at once,
 and at most 200 deliveries waiting. Past that a delivery is refused, logged and
 counted (`[:fermix, :dispatcher, :ingress_failed]`, `reason:
-:ingress_lanes_full`), and a webhook's ids are forgotten so the provider's
-retry runs. So one chat's slow attachment holds neither another chat nor the
+:ingress_lanes_full`), and a webhook's ids are forgotten, but its request is
+answered 200 all the same and the provider sends nothing again: from a
+transport's acknowledgement on, a message is delivered at most once
+(`FermixChannels.Gateway`, "Delivery is at most once"). So one chat's slow
+attachment holds neither another chat nor the
 buffer's flush timers, a dispatch that crashes ends only its own task, and a
 dispatch in flight stops with its buffer.
 
@@ -2103,8 +2335,12 @@ Current channels:
   `Mobile.Supervisor` (`:rest_for_one`) starts, in order,
   the device store and registry, `PairManager`, the APNs
   dispatcher when push is configured (it connects on the first push, never at
-  boot, and a push waits for that connect only until its deadline), the
-  transport's `RequestCoordinator`, `Desktop.Supervisor` (the connected
+  boot, and a push waits for that connect only until its deadline), the push
+  tasks' own task supervisor and the start-up check after it
+  (`Mobile.PushResume`: a row's push is decided by evidence in two steps,
+  `Mobile.Push`, and the check starts the push of the newest unread row a stop
+  cut, from each profile's push cursor; it runs again whenever the push tasks
+  start again), the transport's `RequestCoordinator`, `Desktop.Supervisor` (the connected
   desktops' peers), `Mobile.Discovery` (a cached list of the
   addresses a phone can reach), the `Listener` and the mDNS advertiser. The
   `Listener` binds through `Mobile.TlsTransport`, ThousandIsland's TLS
@@ -2151,6 +2387,19 @@ Current channels:
   (the 2^20-frame rekey still bounds its keys); an `IK` key with no row is
   closed `4003 device unknown` at the handshake. The peer holds at most 32
   open payloads and 64 MiB across them.
+- Whom the device transport serves is `Mobile.Served`'s to say, and nobody
+  else's: phones while `[fermix_channels.mobile] enabled`, phones on the rail
+  while `iroh` too, and the home's computers while it has one to serve (a
+  paired computer, a held candidate, or an enrollment window that can still
+  admit one). `Mobile.Supervisor` runs while anyone is served, the phone's
+  own carriers (`Listener`, `MdnsAdvertiser`) while phones are, and the rail
+  while it serves a phone from anywhere or a computer; every start reads its
+  own answer, and `Served`'s process aligns the running tree to them one
+  change at a time (a settings write, the enrollment window, a removed
+  computer). So the phone channel's two switches are a phone's alone: neither
+  ends a computer's session, and a rail kept up for a computer refuses a
+  phone they keep out (`1008`, `phones not served`). What is for phones asks
+  `Mobile.Supervisor.serving_phones?/1`, never `running?/1`.
 - Remote reach is the iroh rail (M62), `Mobile.Iroh`, the last child of
   `Mobile.Supervisor` (`:rest_for_one`: the bridge's connections, `Iroh.Bridge`
   on `mobile/bridge.sock`, then `Iroh.Helper`). `Iroh.Helper` owns the

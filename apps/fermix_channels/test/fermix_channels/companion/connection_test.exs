@@ -17,6 +17,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
   alias FermixCore.Companion.Timeline
   alias FermixCore.Home.StatusWatch
   alias FermixCore.Memory.Repo
+  alias FermixCore.ReplyBlocks
   alias FermixTestSupport.ParentProcess
 
   @voice_ref "9879f6d3c9efefe8c4f4aabe9d3269762264be52794e96f62ab8ffa53b7fadec"
@@ -206,7 +207,11 @@ defmodule FermixChannels.Companion.ConnectionTest do
     log =
       ExUnit.CaptureLog.capture_log(fn ->
         client = connect(path)
-        send_line(client, %{"type" => "client_hello", "protocol_version" => 7})
+        hello = Jason.encode!(%{"type" => "client_hello", "protocol_version" => 7}) <> "\n"
+        # The gate closes the connection as soon as it is accepted, so this hello
+        # leaves before that close or meets it; the send's answer says which, and
+        # the test holds neither. The read below is what shows the peer unanswered.
+        _ = :gen_tcp.send(client, hello)
         assert :gen_tcp.recv(client, 0, 2_000) == {:error, :closed}
       end)
 
@@ -262,7 +267,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
   # tool's start with its words (version 6) and a file's answer (version 7).
   # What version 8 brought, a reply's `events` block, never reaches the
   # version 7 client: its `text_done` and its `row` leave without it
-  # (`ReplyBlocks.for_session/4`), and the version 8 client's carry it.
+  # (`ReplyBlocks.for_session/5`), and the version 8 client's carry it.
   test "every event reaches both clients; a reply's events reach the version 8 client only",
        ctx do
     old = hello(ctx.socket_path, 7)
@@ -353,6 +358,86 @@ defmodule FermixChannels.Companion.ConnectionTest do
         do: assert(%{"type" => "attach_status", "attach_id" => "mac-att-1"} = recv(client))
 
     assert_nothing_before_read_state([old, new])
+  end
+
+  # Version 8: the block types sent by name (`choices`, `email_drafts`) reach
+  # a connection only when its hello named them (`client_hello.draws`), and a
+  # row with drafts reaches it with its text cut to the reply's sentence;
+  # every other connection, one that named none and one on version 7, is
+  # sent the whole text and neither block.
+  test "a connection is sent the block types its hello named, from version 8", ctx do
+    restart_endpoint_for(ctx, 4)
+    named = hello(ctx.socket_path, 8, %{"draws" => ["choices", "email_drafts", "maps"]})
+    choices_only = hello(ctx.socket_path, 8, %{"draws" => ["choices"]})
+    plain = hello(ctx.socket_path, 8)
+    old = hello(ctx.socket_path, 7, %{"draws" => ["choices", "email_drafts"]})
+
+    sentence = "Drafted. Send it from your Gmail?"
+    drafts = %{"type" => "email_drafts", "drafts" => [draft()]}
+    choices = %{"type" => "choices", "choices" => ["Send it", "Not now"]}
+    stored = ReplyBlocks.stored_text(sentence, drafts["drafts"])
+
+    done = %{
+      "t" => "text_done",
+      "turn_id" => "turn-drafts",
+      "server_seq" => 5,
+      "text" => stored,
+      "blocks" => [drafts, choices]
+    }
+
+    :ok = Companion.broadcast("main", done, ctx.registry)
+
+    assert %{"text" => ^sentence, "blocks" => [^drafts, ^choices]} = recv(named)
+    assert %{"text" => ^stored, "blocks" => [^choices]} = recv(choices_only)
+
+    for client <- [plain, old] do
+      assert %{"type" => "text_done", "text" => ^stored} = line = recv(client)
+      refute Map.has_key?(line, "blocks")
+    end
+
+    assert_nothing_before_read_state([named, choices_only, plain, old])
+  end
+
+  # A turn a connection carries says it draws each type its hello named, from
+  # version 8, read off the connection (`ReplyBlocks.drawn_types/4`), as its
+  # lists and its events are.
+  test "a turn says it draws the types its connection's hello named, from version 8", ctx do
+    restart_endpoint_for(ctx, 4)
+
+    clients = [
+      {hello(ctx.socket_path, 8, %{"draws" => ["choices", "email_drafts"]}), "named-1"},
+      {hello(ctx.socket_path, 8, %{"draws" => ["email_drafts"]}), "drafts-1"},
+      {hello(ctx.socket_path, 8), "plain-1"},
+      {hello(ctx.socket_path, 7, %{"draws" => ["choices", "email_drafts"]}), "old-1"}
+    ]
+
+    for {client, id} <- clients do
+      send_line(client, message(id, "hi"))
+      accepted!(client, id)
+    end
+
+    stamps =
+      for _client <- clients do
+        assert_receive {:gateway_ingest, message, _opts}, @arrival_ms
+        {message.id, message.metadata[:draws_choices], message.metadata[:draws_email_drafts]}
+      end
+
+    assert Enum.sort(stamps) == [
+             {"drafts-1", nil, true},
+             {"named-1", true, true},
+             {"old-1", nil, nil},
+             {"plain-1", nil, nil}
+           ]
+  end
+
+  # The codec reads `draws` by the phone's rule: a hello whose `draws` is not
+  # a list is refused, and the connection closed.
+  test "a hello whose draws is not a list is refused invalid_field and closed", ctx do
+    client = connect(ctx.socket_path)
+    send_line(client, %{"type" => "client_hello", "protocol_version" => 8, "draws" => "choices"})
+
+    assert recv(client) == %{"type" => "error", "reason" => "invalid_field", "field" => "draws"}
+    assert closed?(client)
   end
 
   # Companion protocol 6 (M75 lean v1 §7): the app reads `home.status` when
@@ -491,7 +576,7 @@ defmodule FermixChannels.Companion.ConnectionTest do
         assert %{"type" => "approval", "token" => "SOUL-T"} = recv(client)
       end)
 
-    assert log =~ "the waiting heal cards could not be read"
+    assert log =~ "the waiting cards could not be read from their records"
   end
 
   # R1-2: a card raised on the phone resolves only from the phone (M19 §9.5),
@@ -1686,11 +1771,46 @@ defmodule FermixChannels.Companion.ConnectionTest do
     forward(test_pid)
   end
 
-  defp hello(path, version \\ 7) do
+  defp hello(path, version \\ 7, fields \\ %{}) do
     client = connect(path)
-    send_line(client, %{"type" => "client_hello", "protocol_version" => version})
+
+    send_line(
+      client,
+      Map.merge(%{"type" => "client_hello", "protocol_version" => version}, fields)
+    )
+
     assert %{"type" => "server_hello"} = recv(client)
     client
+  end
+
+  # The endpoint again, taking `clients` connections at once.
+  defp restart_endpoint_for(ctx, clients) do
+    stop_supervised!(Endpoint)
+    start_supervised!({Endpoint, Keyword.put(ctx.endpoint_opts, :max_clients, clients)})
+  end
+
+  # The `accepted` for `id`, past the rows another connection's message announced.
+  defp accepted!(client, id, rows \\ 0) when rows < 20 do
+    case recv(client) do
+      %{"type" => "accepted", "client_msg_id" => ^id} -> :ok
+      %{"type" => "row"} -> accepted!(client, id, rows + 1)
+    end
+  end
+
+  # An email draft as an `email_drafts` block carries it.
+  defp draft do
+    body = "Hi Anna,\n\nThursday at 12:30?\n\nSam"
+
+    %{
+      "draft_id" => "dr_0a1b2c3d4e",
+      "from" => %{"plugin" => "gmail", "name" => "Gmail", "address" => "me@example.com"},
+      "to" => ["anna@example.com"],
+      "subject" => "Lunch on Thursday",
+      "body" => body,
+      "text" =>
+        "Email draft from Gmail (me@example.com), not sent\n\n- To: anna@example.com\n" <>
+          "- Subject: Lunch on Thursday\n\n" <> body
+    }
   end
 
   # A place and an event as a reply's blocks carry them.

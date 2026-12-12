@@ -137,12 +137,14 @@ defmodule FermixChannels.Home.MoveEndToEndTest do
 
     start_supervised!(
       {Enrollment,
-       name: enrollment,
-       home: root,
-       helper: helper,
-       device_store: store,
-       clock: &HomeMove.now/0,
-       host_name: fn -> {:ok, "studio-mac"} end},
+       [
+         name: enrollment,
+         home: root,
+         helper: helper,
+         device_store: store,
+         clock: &HomeMove.now/0,
+         host_name: fn -> {:ok, "studio-mac"} end
+       ] ++ HomeMove.served()},
       id: :enrollment
     )
 

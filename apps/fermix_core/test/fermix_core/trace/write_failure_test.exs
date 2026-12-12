@@ -6,9 +6,9 @@ defmodule FermixCore.Trace.WriteFailureTest do
   stays full repeats the crash until the supervisor gives up and core exits.
 
   The disk is an injected device in front of the real file: while the test
-  says the disk is full it answers every write as the file server answers for
-  a full disk (`{:error, :enospc}`), so the refusal reaches Trace as a real
-  one does, without filling a real disk. A failure is logged once when it
+  says the disk is full it answers every write as a full disk does
+  (`{:error, :enospc}`), so Trace meets the refusal it would meet, without
+  filling a real disk; one case refuses through Trace's own raw files. A failure is logged once when it
   starts and once when a later entry is written again, with the count of the
   entries dropped in between, so these tests count log lines and run alone.
   """
@@ -25,8 +25,8 @@ defmodule FermixCore.Trace.WriteFailureTest do
   defmodule Device do
     @moduledoc false
     # The day's real file behind an IO device that asks `disk` at each request:
-    # `:full` refuses a write and `:bad_close` a close with `:enospc`, as the
-    # file server does for a full disk; otherwise the file does the work.
+    # `:full` refuses a write and `:bad_close` a close with `:enospc`, as a
+    # full disk does; otherwise the file does the work.
     def open(path, disk) do
       {:ok, file} = File.open(path, [:append, :binary])
       {:ok, spawn_link(fn -> loop(file, disk) end)}
@@ -133,6 +133,52 @@ defmodule FermixCore.Trace.WriteFailureTest do
     assert Process.alive?(supervisor)
     assert lines(log, "Trace cannot write #{base}") == 1, log
     assert log =~ "no space left on device"
+  end
+
+  # The real files, with no device in front: a trace folder Trace may not
+  # write into refuses the day's folder, as a full disk would.
+  test "a day's folder the system refuses is logged once; Trace and the children after it keep running, and write again once it is made",
+       %{base: base} do
+    traces = Path.join(base, "traces")
+    File.mkdir!(traces)
+    name = :"trace_refused_folder_#{System.unique_integer([:positive])}"
+    after_trace = :"after_trace_#{System.unique_integer([:positive])}"
+    opts = [base_dir: traces, name: name, today: fn -> @today end, timer_enabled: false]
+
+    start_supervised!(%{
+      id: :tree,
+      type: :supervisor,
+      start:
+        {Supervisor, :start_link,
+         [
+           [
+             {Trace, opts},
+             %{id: :after, start: {Agent, :start_link, [fn -> :ok end, [name: after_trace]]}}
+           ],
+           [strategy: :rest_for_one]
+         ]}
+    })
+
+    trace = Process.whereis(name)
+    later = Process.whereis(after_trace)
+    File.chmod!(traces, 0o500)
+    on_exit(fn -> File.chmod(traces, 0o700) end)
+
+    log =
+      capture_log(fn ->
+        for n <- 1..3, do: record(name, n)
+        :sys.get_state(name)
+        File.chmod!(traces, 0o700)
+        record(name, 4)
+        :sys.get_state(name)
+      end)
+
+    assert Process.whereis(name) == trace, "Trace restarted: a refused folder crashed it"
+    assert Process.whereis(after_trace) == later, "a Trace crash restarted the children after it"
+    assert lines(log, "Trace cannot open #{traces}") == 1, log
+    assert log =~ "permission denied"
+    assert lines(log, "Trace writes again in #{traces} after dropping 3 entries") == 1, log
+    assert entries(traces, @today) == [4]
   end
 
   test "an open the disk refuses is logged once, not once per entry", %{base: base, disk: disk} do

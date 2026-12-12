@@ -52,6 +52,10 @@ defmodule FermixChannels.Gateway.Delivery do
       {:approval_answer, message_id, text} when is_binary(message_id) and is_binary(text) ->
         deliver_approval_answer(channel, message, text_reply, message_id, text)
 
+      {:approval_echo, approval_id, text}
+      when is_binary(approval_id) and approval_id != "" and is_binary(text) ->
+        deliver_approval_echo(channel, message, text_reply, approval_id, text)
+
       other ->
         {:error, {:invalid_reply_part, other}}
     end
@@ -82,6 +86,23 @@ defmodule FermixChannels.Gateway.Delivery do
     if function_exported?(channel, :edit_approval, 3) do
       observe_reply(
         fn -> channel.edit_approval(message, message_id, text) end,
+        :text,
+        nil,
+        message
+      )
+    else
+      observe_reply(fn -> text_reply.(text) end, :text, nil, message)
+    end
+  end
+
+  # Naming the card an answer only echoes is a per-channel capability too: a
+  # channel that stores it with the row (the Fermix apps) implements
+  # `send_approval_echo/3`; every other one delivers the line as a reply,
+  # exactly as `{:text, text}`.
+  defp deliver_approval_echo(channel, message, text_reply, approval_id, text) do
+    if function_exported?(channel, :send_approval_echo, 3) do
+      observe_reply(
+        fn -> channel.send_approval_echo(message, approval_id, text) end,
         :text,
         nil,
         message
@@ -141,8 +162,9 @@ defmodule FermixChannels.Gateway.Delivery do
   # render it. This is the single seam every override goes through, so the spec
   # is flattened here: exactly one approval shape ever reaches an override,
   # instead of each override growing its own second clause, and an answer on a
-  # tapped card is its line as text. An unknown `kind` passes through
-  # untouched and the override rejects it as an invalid part.
+  # tapped card, or one that only echoes a card's end, is its line as text. An
+  # unknown `kind` passes through untouched and the override rejects it as an
+  # invalid part.
   defp for_override({:approval_prompt, %{kind: kind, text: text, token: token}})
        when kind in @approval_kinds and is_binary(text) and is_binary(token) do
     {:approval_prompt, text, token}
@@ -150,6 +172,10 @@ defmodule FermixChannels.Gateway.Delivery do
 
   defp for_override({:approval_answer, message_id, text})
        when is_binary(message_id) and is_binary(text),
+       do: {:text, text}
+
+  defp for_override({:approval_echo, approval_id, text})
+       when is_binary(approval_id) and approval_id != "" and is_binary(text),
        do: {:text, text}
 
   defp for_override(part), do: part

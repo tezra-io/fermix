@@ -39,6 +39,7 @@ defmodule FermixCore.Trace do
 
   use GenServer
 
+  alias FermixCore.RawFile
   alias FermixCore.Trace.Retention
 
   require Logger
@@ -97,7 +98,7 @@ defmodule FermixCore.Trace do
   @impl true
   def init(opts) when is_list(opts) do
     state = %{
-      base_dir: Keyword.get_lazy(opts, :base_dir, &default_base_dir/0),
+      base_dir: base_dir!(opts),
       today: Keyword.get(opts, :today, &Date.utc_today/0),
       open: Keyword.get(opts, :open, &open_append/1),
       timer_enabled: Keyword.get(opts, :timer_enabled, true),
@@ -138,6 +139,19 @@ defmodule FermixCore.Trace do
   end
 
   # --- Private ---
+
+  # Absolute, as `FermixCore.Application.trace_dir/0` resolves it: a relative
+  # folder would be resolved against the current folder at every retention
+  # pass, which asks the VM's one file server and raises once that folder is
+  # gone, and Trace must never raise once it runs.
+  defp base_dir!(opts) do
+    case Keyword.get_lazy(opts, :base_dir, &default_base_dir/0) do
+      dir when is_binary(dir) ->
+        if Path.type(dir) == :absolute,
+          do: dir,
+          else: raise(ArgumentError, "Trace's folder must be absolute, got: #{inspect(dir)}")
+    end
+  end
 
   defp separate_bodies!(value) when is_boolean(value), do: value
 
@@ -194,8 +208,8 @@ defmodule FermixCore.Trace do
   end
 
   # `:file.write/2` returns the disk's refusal, where `IO.write/2` raises it.
-  # A refused write closes the file, so the next entry opens it afresh: a
-  # handle whose file server died answers every later write `:terminated`.
+  # A refused write closes the file, so the next entry opens it afresh rather
+  # than writing again to a handle that may refuse every later write.
   defp write_line(state, key, line) do
     case :file.write(Map.fetch!(state.handles, key), line) do
       :ok ->
@@ -271,11 +285,12 @@ defmodule FermixCore.Trace do
   end
 
   # The day's folder and file are made here, so a full disk can refuse
-  # either: both come back as the open's failure.
+  # either: both come back as the open's failure. Every new day and file
+  # passes here, so neither asks the VM's one file server (`RawFile`).
   defp open_trace_file(state, key) do
     path = trace_path(state.base_dir, key)
 
-    with :ok <- File.mkdir_p(Path.dirname(path)),
+    with :ok <- RawFile.mkdir_p(Path.dirname(path)),
          {:ok, handle} <- state.open.(path) do
       {:ok, key, put_in(state, [:handles, key], handle)}
     else
@@ -284,8 +299,9 @@ defmodule FermixCore.Trace do
   end
 
   # Binary, so a write is the bytes given and `:file.write/2` reports a
-  # refusal instead of raising it.
-  defp open_append(path), do: File.open(path, [:append, :binary])
+  # refusal instead of raising it. Raw, so the open runs in this process, which
+  # alone holds the file, and not in the VM's one file server.
+  defp open_append(path), do: File.open(path, [:append, :binary, :raw])
 
   defp trace_path(base_dir, {date, file}),
     do: Path.join([base_dir, Date.to_iso8601(date), "#{file_name(file)}.jsonl"])

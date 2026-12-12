@@ -65,6 +65,16 @@ defmodule FermixChannels.Mobile.Session do
   companion family refuses chat to a computer past the window
   (`settings_only`), which keeps its link for settings alone.
 
+  The two kinds are served on different terms (`Mobile.Served`). A computer
+  is served wherever its session reaches, since the rail is its only carrier.
+  A phone is served by the rail only while `:rail_serves_phones` says so (the
+  phone channel's switch and its reach from anywhere; a session given none
+  always serves one): where it does not, a paired phone's `IK` handshake and
+  a pairing's are closed `1008` (`phones not served`) with nothing sent, no
+  failed pairing counted, and no phone is told of the rail's route
+  (`hello_ack`, `pair_approved`). The rail may be running all the while, for
+  a computer.
+
   ## A phone's call
 
   A phone's call channel (M87; `call_open`, `call_line`, `call_audio`,
@@ -124,12 +134,24 @@ defmodule FermixChannels.Mobile.Session do
   ## Blocks under a reply (mobile 3)
 
   Every frame is encoded after the one filter a reply's blocks leave by
-  (`FermixCore.ReplyBlocks.for_session/4`): a `text_done`, a `row` and each
+  (`FermixCore.ReplyBlocks.for_session/5`): a `text_done`, a `row` and each
   message of a `history_page` keep only the block types this session's
   negotiated version carries, so a phone at mobile 2 is sent only `places`
   and `checklists`. Each `msg` and `command` this session queues says what
-  it draws by the same answer (`ReplyBlocks.drawn_types/3`): its lists once
+  it draws by the same answer (`ReplyBlocks.drawn_types/4`): its lists once
   its list channel pulled the index, its events from mobile 3.
+
+  A block type added after mobile 3 is sent by name: a phone's hello names
+  the types it draws (`caps.phone.draws`, of which the engine reads the
+  first `ReplyBlocks.max_hello_draws/0` names and skips an entry it cannot
+  read, `Protocol.phone_draws/1`),
+  and the session keeps the ones this engine sends by name
+  (`ReplyBlocks.named_types/1`, `choices` and `email_drafts`) for the
+  session's life. Only such a phone at mobile 3 is sent them, and a row with
+  drafts reaches it with its text cut to the reply's sentence; its turns say
+  they draw them (`draws_choices`, `draws_email_drafts`). A desktop's
+  session reads none of it; a Fermix app's companion connection names its
+  own by the same rule (`Companion.Connection`).
 
   ## Push through the relay (mobile 3)
 
@@ -206,6 +228,10 @@ defmodule FermixChannels.Mobile.Session do
   @session_lifetime_ms 3_600_000
   @handshake_deadline_ms 10_000
   @handshake_deadline_close {1008, "mobile handshake deadline"}
+  # What a phone is given where it is not served: on a rail that runs for the
+  # home's computers while the phone channel, or its reach from anywhere, is
+  # off (`Mobile.Served`). A phone reconnects, as after any `1008`.
+  @not_served_close {1008, "phones not served"}
   # The phases a peer passes through before it is a paired device or a phone
   # waiting for the owner; the handshake deadline bounds all of them.
   @deadline_phases [:prelude, :await_hello, :await_pair_request]
@@ -327,6 +353,24 @@ defmodule FermixChannels.Mobile.Session do
   @spec handshake_deadline_close() :: close()
   def handshake_deadline_close, do: @handshake_deadline_close
 
+  @doc """
+  The close of a phone's connection on a rail that does not serve phones: at
+  its handshake, or when the rail stops serving them while it stays up for the
+  home's computers (`Iroh.end_phones/1`).
+  """
+  @spec not_served_close() :: close()
+  def not_served_close, do: @not_served_close
+
+  @doc """
+  Whether the session is a phone's: a pairing, which only a phone makes, or
+  one a paired phone's key authenticated. A session still in its prelude is
+  nobody's yet, and one an enrollment or a move took is a computer's.
+  """
+  @spec phone?(state()) :: boolean()
+  def phone?(%{phase: phase}) when phase in [:prelude, :delegated], do: false
+  def phone?(%{phase: phase}) when phase in [:await_pair_request, :await_pair_decision], do: true
+  def phone?(state), do: session_kind(state) == :phone
+
   @doc "The carrier process's memory bound before the phone has said `hello`."
   @spec unauthenticated_heap_cap() :: map()
   def unauthenticated_heap_cap, do: heap_cap(@unauthenticated_heap_bytes)
@@ -389,6 +433,7 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:device_id, nil)
     |> Map.put_new(:authenticated_device, nil)
     |> Map.put_new(:peer_kind, :phone)
+    |> Map.put_new(:rail_serves_phones, fn -> true end)
     |> Map.put_new(:client_seq, 0)
     |> Map.put_new(:server_seq, 0)
     |> Map.put_new(:negotiated_version, nil)
@@ -411,6 +456,7 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:phone_families, %{companion: {DesktopCompanion, [kind: :phone]}})
     |> Map.put_new(:draws_lists?, false)
     |> Map.put_new(:draws_trips?, false)
+    |> Map.put_new(:named_draws, [])
     |> Map.put_new(:calls, FermixChannels.Mobile.Calls)
     |> Map.put_new(:call_supervisor, FermixChannels.Mobile.CallSupervisor)
     |> Map.put_new(:call_options, [])
@@ -617,6 +663,7 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:submit_pair, &PairManager.submit_request/3)
     |> Map.put_new(:record_pair_failure, &PairManager.record_failure/3)
     |> Map.put_new(:attach_socket, &DeviceRegistry.attach/4)
+    |> Map.put_new(:record_ack, &DeviceRegistry.ack/3)
     |> Map.put_new(:send_device_event, &DeviceRegistry.send_device_event/3)
     |> Map.put_new(:authorize_socket, &DeviceRegistry.authorized?/3)
     |> Map.put_new(:discover, fn -> Discovery.candidates(discovery) end)
@@ -762,6 +809,11 @@ defmodule FermixChannels.Mobile.Session do
     end
   end
 
+  # No failed pairing and no unknown device: the phone is served again when
+  # the owner turns its channel, or its reach from anywhere, back on.
+  defp handshake_error(_pattern, :phones_not_served, state),
+    do: {:stop, :phones_not_served, @not_served_close, state}
+
   defp handshake_error(:ikpsk2, reason, state), do: pairing_error(reason, state)
 
   # A key the trust store holds no row for belongs to a device that was revoked
@@ -777,6 +829,15 @@ defmodule FermixChannels.Mobile.Session do
   end
 
   defp handshake_options(:ikpsk2, keypair, state) when not is_nil(keypair) do
+    if serves_phones?(state),
+      do: pairing_options(keypair, state),
+      else: {:error, :phones_not_served, state}
+  end
+
+  defp handshake_options(_pattern, _keypair, state),
+    do: {:error, :gateway_identity_unavailable, state}
+
+  defp pairing_options(keypair, state) do
     case state.current_pair.(state.pair_manager, state.peer) do
       {:ok, %{secret: secret} = window} ->
         bound =
@@ -792,24 +853,10 @@ defmodule FermixChannels.Mobile.Session do
     end
   end
 
-  defp handshake_options(_pattern, _keypair, state),
-    do: {:error, :gateway_identity_unavailable, state}
-
   defp authenticate_handshake(:ik, remote_static, noise, _pairing, state) do
     case state.find_device.(state.device_store, remote_static) do
-      {:ok, device} ->
-        {:ok,
-         Map.merge(state, %{
-           phase: :await_hello,
-           noise: noise,
-           authenticated_device: device,
-           peer_kind: device_kind(device)
-         })
-         |> scrub_identity_source()
-         |> mark_session_start()}
-
-      {:error, reason} ->
-        {:error, {:unpaired_device, reason}}
+      {:ok, device} -> admit(device, device_kind(device), noise, state)
+      {:error, reason} -> {:error, {:unpaired_device, reason}}
     end
   end
 
@@ -829,6 +876,30 @@ defmodule FermixChannels.Mobile.Session do
      |> scrub_identity_source()
      |> mark_session_start()}
   end
+
+  # A paired key says whose session this is, and so whether it is served: a
+  # computer always, a phone wherever phones are (`serves_phones?/1`).
+  defp admit(device, kind, noise, state) do
+    if kind == :desktop or serves_phones?(state) do
+      {:ok,
+       Map.merge(state, %{
+         phase: :await_hello,
+         noise: noise,
+         authenticated_device: device,
+         peer_kind: kind
+       })
+       |> scrub_identity_source()
+       |> mark_session_start()}
+    else
+      {:error, :phones_not_served}
+    end
+  end
+
+  # Every carrier serves the phones its session reaches, bar the rail, which
+  # may run for the home's computers alone: there the phone channel's switch
+  # and its reach from anywhere decide (`Mobile.Served.remote_phones?/1`).
+  defp serves_phones?(%{peer: {:iroh, _endpoint_id}} = state), do: state.rail_serves_phones.()
+  defp serves_phones?(_state), do: true
 
   defp handle_hello(ciphertext, state) do
     with {:ok, event, state} <- decrypt_event(ciphertext, state),
@@ -1278,7 +1349,7 @@ defmodule FermixChannels.Mobile.Session do
   defp acknowledge_relays(_previous, _current, state), do: state.relay_list_acknowledged.()
 
   defp hello_ack(state, event) do
-    state = put_standing(state, event)
+    state = state |> put_standing(event) |> put_named_draws(event)
 
     with {:ok, payload} <- build_hello_ack(state, ack_window(state, event)),
          {:ok, frames, state} <- encode_event("hello_ack", payload, <<>>, state) do
@@ -1489,6 +1560,20 @@ defmodule FermixChannels.Mobile.Session do
   defp server_engine_version(state),
     do: Map.get_lazy(state, :engine_version, &BuildInfo.product_version/0)
 
+  # The block types a phone's hello named that this engine sends by name, of
+  # the names it reads there (`Protocol.phone_draws/1`), kept for the
+  # session. A desktop's session reads none of it.
+  defp put_named_draws(state, %{payload: payload}) do
+    case session_kind(state) do
+      :phone ->
+        names = Protocol.phone_draws(payload)
+        Map.put(state, :named_draws, ReplyBlocks.named_types(names))
+
+      :desktop ->
+        state
+    end
+  end
+
   # M51 D3: the phone's key attestation is verified before the owner hears of
   # the phone. A refusal ends the session: the pairing manager closes the
   # window as failed and the phone is told why.
@@ -1671,8 +1756,11 @@ defmodule FermixChannels.Mobile.Session do
     queue_media_fetch(payload["ref"], state)
   end
 
-  defp dispatch_event(%{type: "ack", payload: payload}, state) do
-    {:ok, nil, Map.put(state, :last_ack_seq, payload["server_seq"])}
+  # What the phone has announced (NOTIFY_ON_ACKNOWLEDGEMENT §3.3), held on
+  # this connection's registry entry, where a push reads it as evidence.
+  defp dispatch_event(%{type: "ack", payload: %{"server_seq" => server_seq}}, state) do
+    :ok = state.record_ack.(state.device_registry, state.device_id, server_seq)
+    {:ok, nil, state}
   end
 
   defp dispatch_event(%{type: "unpair"}, state) do
@@ -1770,16 +1858,14 @@ defmodule FermixChannels.Mobile.Session do
   end
 
   # What this phone draws, by the one answer that also decides which blocks
-  # it is sent (`ReplyBlocks.drawn_types/3`): its lists and its trips once its
+  # it is sent (`ReplyBlocks.drawn_types/4`): its lists and its trips once its
   # list channel pulled each index (trips from mobile 3), its events from
-  # mobile 3.
+  # mobile 3, and each type sent by name its hello named, each as its stamp
+  # (`ReplyBlocks.draws_stamps/1`).
   defp with_draws(event, state) do
     pulled = for {kind, true} <- [lists: state.draws_lists?, trips: state.draws_trips?], do: kind
-    drawn = ReplyBlocks.drawn_types(:mobile, state.negotiated_version, pulled)
-
-    [draws_lists: "checklists", draws_trips: "trips", draws_events: "events"]
-    |> Enum.filter(fn {_key, type} -> type in drawn end)
-    |> Enum.reduce(event, fn {key, _type}, event -> Map.put(event, key, true) end)
+    drawn = ReplyBlocks.drawn_types(:mobile, state.negotiated_version, pulled, state.named_draws)
+    Map.merge(event, ReplyBlocks.draws_stamps(drawn))
   end
 
   defp report_request_failure(event, context, opts, reason) do
@@ -2337,16 +2423,18 @@ defmodule FermixChannels.Mobile.Session do
 
   # Every frame this session writes is encoded here, after the one filter a
   # reply's blocks leave by: a `text_done`, a `row` and a history page's
-  # messages keep only the block types this session's version carries
-  # (`ReplyBlocks.for_session/4`; mobile 2 is sent no `events`).
+  # messages keep only the block types this session's version carries and
+  # its hello named (`ReplyBlocks.for_session/5`; mobile 2 is sent no
+  # `events`, a phone that named no `email_drafts` a row's whole text).
   defp encode_plaintexts(event, state) do
     version = Map.get(state, :negotiated_version)
+    named = Map.get(state, :named_draws, [])
 
     with {:ok, type, payload, bytes} <- normalize_logical_event(event) do
       call_encoder(
         state.encode_server,
         type,
-        ReplyBlocks.for_session(type, payload, :mobile, version),
+        ReplyBlocks.for_session(type, payload, :mobile, version, named),
         state.server_seq + 1,
         bytes,
         version
@@ -2615,10 +2703,19 @@ defmodule FermixChannels.Mobile.Session do
   # says so where the operator reads. The rail's candidate, when it is ready,
   # comes last (M62 §2).
   defp current_candidates(state) do
-    case state.iroh_candidate.() do
+    case rail_candidate(state) do
       {:ok, iroh} -> host_candidates(state, @max_host_candidates_with_iroh) ++ [iroh]
       :none -> host_candidates(state, @max_candidates)
     end
+  end
+
+  # A computer always hears the rail's route, its only one. A phone hears it
+  # only while the rail serves phones: one that runs for a computer alone is
+  # no route of a phone's.
+  defp rail_candidate(state) do
+    if session_kind(state) == :desktop or state.rail_serves_phones.(),
+      do: state.iroh_candidate.(),
+      else: :none
   end
 
   # A desktop also hears where it may dial this engine directly (an Always

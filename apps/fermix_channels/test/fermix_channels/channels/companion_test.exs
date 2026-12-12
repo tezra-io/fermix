@@ -12,6 +12,7 @@ defmodule FermixChannels.Channels.CompanionTest do
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.Source
   alias FermixChannels.Mobile.MediaStore
+  alias FermixChannels.Test.PhonesServed
   alias FermixCore.Delivery.ChannelSend
 
   @config_exs Path.expand("../../../../../config/config.exs", __DIR__)
@@ -116,6 +117,9 @@ defmodule FermixChannels.Channels.CompanionTest do
       row = %{profile_id: profile, server_seq: seq, content: "your 9am summary"}
       {:ok, %{messages: [row]}}
     end
+
+    # The push cursor a row's push task moves once it has ended.
+    def advance_push_cursor(_profile, server_seq, _opts), do: {:ok, server_seq}
 
     # A request is cancelled when the test recorded a cancel on it.
     def get_client_request(profile, client_id, _opts) do
@@ -259,6 +263,38 @@ defmodule FermixChannels.Channels.CompanionTest do
 
     assert attached.attachments == [declared]
     assert message.attachments == []
+  end
+
+  # What the connection that carried the turn draws is read off the
+  # connection, which stamps its queued request, never off the client's
+  # payload: each stamp it put as true, the block types sent by name too.
+  test "a message says what its connection draws, from the connection and never the payload" do
+    payload = %{
+      "client_msg_id" => "mac-4",
+      "profile_id" => "main",
+      "text" => "hi",
+      "attach_ids" => [],
+      "draws_trips" => true
+    }
+
+    event = %{
+      type: "msg",
+      payload: payload,
+      draws_lists: false,
+      draws_events: true,
+      draws_choices: true,
+      draws_email_drafts: true
+    }
+
+    assert {:ok, [message]} = Companion.parse_event(event)
+    assert %{draws_events: true, draws_choices: true, draws_email_drafts: true} = message.metadata
+    refute Map.has_key?(message.metadata, :draws_lists)
+    refute Map.has_key?(message.metadata, :draws_trips)
+
+    assert {:ok, [plain]} = Companion.parse_event(%{type: "msg", payload: payload})
+
+    for stamp <- ~w(draws_lists draws_events draws_trips draws_choices draws_email_drafts)a,
+        do: refute(Map.has_key?(plain.metadata, stamp))
   end
 
   # Companion protocol 7: a file the owner attached is in the phone's media
@@ -943,14 +979,8 @@ defmodule FermixChannels.Channels.CompanionTest do
     })
   end
 
-  # The phone tree runs while its supervisor's name is registered.
-  defp start_phone_tree do
-    start_supervised!(%{
-      id: :phone_tree,
-      start:
-        {Agent, :start_link, [fn -> :phone_tree end, [name: FermixChannels.Mobile.Supervisor]]}
-    })
-  end
+  # Phones are served: their channel is on and the subtree's name is registered.
+  defp start_phone_tree, do: PhonesServed.start!(:phone_tree)
 
   defp attach_message_telemetry do
     handler_id = "companion-message-telemetry-#{System.unique_integer([:positive])}"

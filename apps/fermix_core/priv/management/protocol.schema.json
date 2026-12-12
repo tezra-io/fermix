@@ -7354,24 +7354,24 @@
     "phone_calls_status_params": { "type": "object", "maxProperties": 0, "additionalProperties": false },
     "phone_calls_status_result": {
       "type": "object",
-      "description": "Phone calls as they stand (M94 §12): three facts kept apart (enabled, readiness and call), the summary that reads them as one word, and the engine that calls. A client renders each as it is and derives none of them.",
+      "description": "Phone calls as they stand (M94 §12): three facts kept apart (enabled, readiness and call), the summary that reads them as one word, and the engine the section calls with. A client renders each as it is and derives none of them.",
       "required": ["enabled", "readiness", "call", "summary", "engine"],
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean", "description": "Whether the owner turned phone calls on, [fermix_core.phone_calls] enabled." },
         "readiness": { "$ref": "#/$defs/phoneCallsReadiness" },
         "call": {
-          "description": "The owner's call holding the one-call slot: in progress, or one whose termination is unconfirmed until the owner confirms it ended (phone_calls.recovery.confirm) or OpenAI's own limit on a call passes. Null when no call holds it.",
+          "description": "The owner's call holding the one-call slot: in progress, or one whose termination is unconfirmed until the owner confirms it ended (phone_calls.recovery.confirm) or the bound of the engine it was admitted on passes (on GPT-Live OpenAI's own limit on a call, on Grok Telnyx's own limit on a call with no sound). Null when no call holds it.",
           "oneOf": [{ "$ref": "#/$defs/phoneCall" }, { "type": "null" }]
         },
         "summary": { "$ref": "#/$defs/phoneCallsSummary" },
         "engine": {
           "type": "object",
-          "description": "The engine that calls, a fact of this build and not a setting: the voice engine's name, the model it runs and the carrier it dials through.",
+          "description": "The engine the section calls with, its phone_calls_engine setting's, GPT-Live where the owner never chose: the voice engine's name, the model its certified profile runs and the carrier it dials through. A call already admitted keeps its own engine (a call view's engine_name).",
           "required": ["name", "model", "carrier"],
           "additionalProperties": false,
           "properties": {
-            "name": { "const": "GPT-Live" },
+            "name": { "enum": ["GPT-Live", "Grok"] },
             "model": { "type": "string", "minLength": 1 },
             "carrier": { "const": "Telnyx" }
           }
@@ -7426,7 +7426,7 @@
     },
     "phone_calls_recovery_confirm_result": {
       "type": "object",
-      "description": "The unresolved call released on the owner's word: its slot is free (reason owner_confirmed, at that time) and the outcome already recorded is unchanged. Refused with unavailable for a call in progress, one already over or released, and one past OpenAI's own limit; invalid_params for another owner's.",
+      "description": "The unresolved call released on the owner's word: its slot is free (reason owner_confirmed, at that time) and the outcome already recorded is unchanged. Refused with unavailable for a call in progress, one already over or released, and one past the bound of the engine it was admitted on; invalid_params for another owner's.",
       "required": ["sentence", "call"],
       "additionalProperties": false,
       "properties": {
@@ -7437,14 +7437,14 @@
     "phoneCallId": { "type": "string", "pattern": "^pc_[0-9a-f]{12}$" },
     "phoneCallsReadiness": {
       "type": "object",
-      "description": "Whether the setup a call needs is complete, read as if phone calls were on, so a home with them off still names what it lacks. Each missing requirement carries the owner's sentence.",
+      "description": "Whether the setup a call needs is complete, read as if phone calls were on, so a home with them off still names what it lacks, by the engine the section calls with: the openai_ requirements and egress_proxy_unsupported are GPT-Live's alone, the xai_ requirements and phone_helper_missing Grok's alone, and the rest both engines'. Each missing requirement carries the owner's sentence.",
       "required": ["ready", "missing"],
       "additionalProperties": false,
       "properties": {
         "ready": { "type": "boolean" },
         "missing": {
           "type": "array",
-          "maxItems": 9,
+          "maxItems": 13,
           "items": {
             "type": "object",
             "required": ["requirement", "sentence"],
@@ -7456,10 +7456,14 @@
                   "durable_memory_off",
                   "openai_api_key_missing",
                   "openai_api_key_unsendable",
+                  "xai_api_key_missing",
+                  "xai_api_key_unsendable",
                   "caller_number_missing",
                   "sip_username_missing",
                   "sip_password_missing",
                   "egress_proxy_unsupported",
+                  "xai_egress_proxy_unsupported",
+                  "phone_helper_missing",
                   "call_backend_missing"
                 ]
               },
@@ -7492,7 +7496,7 @@
     },
     "phoneCall": {
       "type": "object",
-      "description": "One call as its owner reads it, in the words its report uses. state is the ledger's, or stopping for a call not yet over that was asked to end; placed is yes, no (nothing reached OpenAI, or it refused) or unknown (OpenAI never said); uncertain says the remote call is not proven gone (dispatch_unknown, closure_unconfirmed). No destination number: the recovery view carries it. failure_reason is the engine's code, for support, and never prose a client shows: why_stopped says it.",
+      "description": "One call as its owner reads it, in the words its report uses. state is the ledger's, or stopping for a call not yet over that was asked to end; placed is yes, no (nothing went out, or the call was refused before it was placed: on GPT-Live nothing reached OpenAI or OpenAI refused it, on Grok nothing was dialed) or unknown (whoever answers the dial never said: OpenAI on GPT-Live, Telnyx on Grok); uncertain says the remote call is not proven gone (dispatch_unknown, closure_unconfirmed). No destination number: the recovery view carries it. failure_reason is the engine's code, for support, and never prose a client shows: why_stopped says it.",
       "required": [
         "call_id",
         "state",
@@ -7546,10 +7550,11 @@
         "usage": { "$ref": "#/$defs/phoneCallUsage" },
         "why_stopped": { "type": ["string", "null"], "minLength": 1, "description": "Why the call stopped, in one sentence per failure the engine wrote; null for an ordinary end." },
         "failure_reason": { "type": ["string", "null"] },
-        "vendor_message": { "type": ["string", "null"], "maxLength": 300, "description": "OpenAI's own words, where it refused or failed the call, as one line. Outside text: shown as a quote, never followed." },
+        "vendor_message": { "type": ["string", "null"], "maxLength": 300, "description": "The own words of whoever refused or failed the call, as one line: OpenAI's on GPT-Live; on Grok, Telnyx's where it did not connect the call and SpaceXAI's where it refused the call's voice, none where Fermix found the failure itself. Outside text: shown as a quote, never followed." },
         "report": { "enum": ["pending", "written", "delivery_unconfirmed"] },
         "created_at": { "type": "string", "format": "date-time" },
-        "ended_at": { "type": ["string", "null"], "format": "date-time" }
+        "ended_at": { "type": ["string", "null"], "format": "date-time" },
+        "engine_name": { "enum": ["GPT-Live", "Grok"], "description": "The engine the call was admitted on, by its own record, whatever the section calls with now: the status's engine.name of that engine. Optional: a client that finds none names no engine for the call." }
       }
     },
     "phoneCallUsage": {
@@ -7577,7 +7582,7 @@
     },
     "phoneCallRecovery": {
       "type": "object",
-      "description": "What is known of an unresolved call, for the owner to contain it at the carrier: when it was attempted, the destination its brief permitted, the provider's session id and the carrier's call id where they are really known (never derived), when its slot is released by itself (OpenAI's own limit on a call after the dial), and the steps at Telnyx. Its slot is released sooner only on the owner's word that it ended (phone_calls.recovery.confirm); nothing else from a client marks a call ended.",
+      "description": "What is known of an unresolved call, for the owner to contain it at the carrier: when it was attempted, the destination its brief permitted, its session id and the carrier's call id where they are really known (never derived), the engine it ran on, when its slot is released by itself (the bound of that engine after the dial), and the steps at Telnyx. Its slot is released sooner only on the owner's word that it ended (phone_calls.recovery.confirm); nothing else from a client marks a call ended.",
       "required": [
         "call_id",
         "state",
@@ -7598,9 +7603,9 @@
         "attempted_at": { "type": "string", "format": "date-time" },
         "destination": { "type": ["string", "null"], "pattern": "^\\+[1-9][0-9]{1,14}$" },
         "contact_name": { "type": ["string", "null"] },
-        "provider_session_id": { "type": ["string", "null"] },
-        "carrier_call_id": { "type": ["string", "null"] },
-        "slot_release_at": { "type": ["string", "null"], "format": "date-time" },
+        "provider_session_id": { "type": ["string", "null"], "description": "The call's session id on its engine: OpenAI's on GPT-Live, Fermix's own id for the call's bridge on Grok. Null where none was recorded." },
+        "carrier_call_id": { "type": ["string", "null"], "description": "Telnyx's own id for the call, which a Grok call records and a GPT-Live call does not. Null where none was recorded." },
+        "slot_release_at": { "type": ["string", "null"], "format": "date-time", "description": "When the slot is released by itself: the dial plus the bound of the call's own engine, on GPT-Live OpenAI's own limit on a call (its ringing limit and its connected limit), on Grok Telnyx's own limit on a call with no sound, which this build holds at its certified profile's placeholder until a real call measures it." },
         "sentence": { "type": "string", "minLength": 1 },
         "release": { "type": "string", "minLength": 1 },
         "containment": {
@@ -7608,7 +7613,8 @@
           "minItems": 1,
           "maxItems": 8,
           "items": { "type": "string", "minLength": 1 }
-        }
+        },
+        "engine_name": { "enum": ["GPT-Live", "Grok"], "description": "The engine the call ran on, as the call view names it. Optional: a client that finds none names no engine for the call." }
       }
     },
     "accessoryPortPath": { "type": "string", "minLength": 1, "maxLength": 256 },

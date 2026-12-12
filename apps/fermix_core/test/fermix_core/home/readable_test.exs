@@ -154,7 +154,14 @@ defmodule FermixCore.Home.ReadableTest do
     # engine at this format either never reads that table or says a word its
     # view does not know as an unknown outcome, and every word it writes the
     # wider CHECK takes: the format stays.
-    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..77)
+    # 78 (NOTIFY_ON_ACKNOWLEDGEMENT §3.4, the push cursor) adds one column to
+    # `mobile_profile_state`, a whole number from 0 with a default, and sets
+    # it to each profile's newest row. An engine at this format reads that
+    # table by column name and writes it naming its own columns, which the
+    # default fills: the format stays. That engine never moves the cursor, so
+    # a newer engine started after it may push the newest unread row of the
+    # last day once more.
+    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..78)
     @manifest_keys ~w(created_at engine_version files format home_format home_root host links
                       primary_epoch)
     @entry_keys ~w(bytes mode path sha256)

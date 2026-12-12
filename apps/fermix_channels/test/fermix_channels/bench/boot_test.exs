@@ -77,7 +77,7 @@ defmodule FermixChannels.Bench.BootTest do
       Boot.with_engine(fn -> bench(Probe.WrongReply) end)
       :no_failure
     rescue
-      error in RuntimeError -> Exception.message(error)
+      error in FermixChannels.Bench.InvalidRun -> Exception.message(error)
     end
 
     def home_of_raising_run do

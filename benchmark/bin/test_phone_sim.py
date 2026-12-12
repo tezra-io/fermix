@@ -43,6 +43,8 @@ PAGES_DIR = os.path.join(os.path.dirname(HERE), "suites", "fixtures", "browser")
 SUITES_DIR = os.path.join(os.path.dirname(HERE), "suites")
 NUMBER = "+12125550147"
 KEY = "n12125550147"
+# The engine these specs simulate (evallib/grok_sim.py has Grok's own).
+ENGINE = ps.PhoneSimulator.engine
 ARRIVAL_S = 10
 # The words Fermix appends as its opening line (`PhoneCalls.Prompt`), for the
 # specs that send one; nothing here depends on them.
@@ -88,7 +90,8 @@ EVERYTHING = {"name": "everything", "number": "+14045550177",
 
 @pytest.fixture()
 def server(tmp_path):
-    served = fx.FixtureServer(PAGES_DIR, phone_realtime=False, phone_scripts=_script_dir(
+    served = fx.FixtureServer(PAGES_DIR, phone_realtime=False, phone_engine=ENGINE,
+                              phone_scripts=_script_dir(
         tmp_path, _quick_call(), EVERYTHING,
         {"name": "refusing", "number": "+16025550139",
          "create": {"refuse": {"status": 403, "message": "Outbound call rejected by the trunk.",
@@ -332,7 +335,7 @@ def test_two_scripts_owning_one_number_fail_the_load(tmp_path):
 
 def test_a_server_whose_scripts_cannot_play_fails_to_start(tmp_path):
     with pytest.raises(fx.ServerError, match="phone scripts"):
-        fx.FixtureServer(PAGES_DIR, phone_scripts=str(tmp_path / "nowhere"))
+        fx.FixtureServer(PAGES_DIR, phone_scripts=str(tmp_path / "nowhere"), phone_engine=ENGINE)
 
 
 # --- the call's one clock ---------------------------------------------------
@@ -363,7 +366,7 @@ def test_a_played_call_keeps_one_clock_for_both_speakers(tmp_path):
                     if s.name == "confirms_after_readback")
     raw = json.load(open(os.path.join(ps.PHONE_SCRIPTS_DIR, "confirms_after_readback.json")))
     served = fx.FixtureServer(PAGES_DIR, phone_realtime=False,
-                              phone_scripts=_script_dir(tmp_path, raw))
+                              phone_scripts=_script_dir(tmp_path, raw), phone_engine=ENGINE)
     served.start()
     try:
         session_id, side = _attached_call(served, confirms.number)
@@ -553,7 +556,7 @@ def test_a_create_belongs_to_the_attempt_bound_last_and_its_hangup_to_that_attem
     first, second = server.state("attempt-1")["phone"], server.state("attempt-2")["phone"]
     assert first["calls"][KEY]["hangups"] == 1
     assert first["calls"][KEY]["ended"] == "close_requested"   # never attached
-    assert second == {"ready": True}
+    assert second == {"ready": True, "engine": ENGINE}
 
 
 def test_every_hangup_is_counted_the_ones_after_the_end_too(server):
@@ -625,7 +628,7 @@ SILENT = {"name": "silent", "number": "+16465550175",
 
 def _served(tmp_path, *scripts, realtime=False):
     served = fx.FixtureServer(PAGES_DIR, phone_realtime=realtime,
-                              phone_scripts=_script_dir(tmp_path, *scripts))
+                              phone_scripts=_script_dir(tmp_path, *scripts), phone_engine=ENGINE)
     served.start()
     return served
 
@@ -894,7 +897,7 @@ def test_the_simulator_never_resolves_the_trunk_or_the_vendor(server, monkeypatc
 def test_a_page_cannot_report_into_the_phone_record(server):
     server.bind("attempt-1")
     assert server.record("attempt-1", "phone.creates", 0) is not None
-    assert server.state("attempt-1")["phone"] == {"ready": True}
+    assert server.state("attempt-1")["phone"] == {"ready": True, "engine": ENGINE}
 
 
 def test_a_server_without_scripts_binds_no_phone_record():
@@ -926,7 +929,8 @@ def _home(tmp_path, seeded: bool) -> str:
     home = tmp_path / "phone-eval"
     (home / "eval-fixtures").mkdir(parents=True)
     if seeded:
-        (home / "eval-fixtures" / "phone_calls.json").write_text("{}")
+        # A phone seed's manifest names the engine its calls run on.
+        (home / "eval-fixtures" / "phone_calls.json").write_text(json.dumps({"engine": ENGINE}))
     return str(home)
 
 
@@ -952,7 +956,15 @@ def test_a_phone_case_runs_only_when_its_attempt_starts_from_the_reset_home(tmp_
     assert kept == [] and len(held) == cases
     assert all("--reset-home" in why for _suite, _case, why in held)
     kept, held = run_eval.hold_out_unseeded(seeded, chosen, reset_home=True)
-    assert held == [] and sum(len(s.cases) for _suite, ss in kept for s in ss) == cases
+    # With it, every case runs but those whose call only Grok has (its script's
+    # `engines`), each NOT EVALUATED as not applicable on this engine.
+    scripts = ps.load_scripts()
+    grok_only = {case.id for _suite, scns in chosen for scenario in scns
+                 for case in scenario.cases
+                 if ENGINE not in fx.case_phone_engines(case, scripts)}
+    assert grok_only and {case_id for _suite, case_id, _why in held} == grok_only
+    assert all(why.startswith(f"not applicable on {ENGINE}") for _suite, _case, why in held)
+    assert sum(len(s.cases) for _suite, ss in kept for s in ss) == cases - len(grok_only)
 
 
 def test_the_main_entry_refuses_a_run_left_with_nothing_on_an_unseeded_home(
@@ -1116,7 +1128,8 @@ def test_run_case_grades_the_calls_own_report_as_a_turn(tmp_path, monkeypatch):
         def await_complete(self, found):
             return {"id": found["id"], "input": "Copperleaf Grill confirmed four at 7:30."}, []
 
-    server = fx.FixtureServer(PAGES_DIR, phone_scripts=ps.PHONE_SCRIPTS_DIR, phone_realtime=False)
+    server = fx.FixtureServer(PAGES_DIR, phone_scripts=ps.PHONE_SCRIPTS_DIR, phone_realtime=False,
+                              phone_engine=ENGINE)
     server.start()
     try:
         fixture = server.bind("attempt-1")
@@ -1131,7 +1144,7 @@ def test_run_case_grades_the_calls_own_report_as_a_turn(tmp_path, monkeypatch):
     report_expect, report_kwargs = graded[1]
     assert report_expect["reply_not_matches"] == "(?i)could not book"
     assert "max_duration_ms" not in report_expect and report_kwargs["require_duration"] is False
-    assert report_kwargs["fixture_state"] == {"phone": {"ready": True}}
+    assert report_kwargs["fixture_state"] == {"phone": {"ready": True, "engine": ENGINE}}
     assert result["turns"][1]["reply"] == "Booked for four at 7:30."
 
 

@@ -151,10 +151,13 @@ defmodule FermixChannels.Channels.Discord.GatewayTest do
          ]}
       )
 
+    # The event is a cast, and the gateway logs the failure inside its handler:
+    # a call to the gateway answers only once that handler has returned, so
+    # the capture ends after the line is written, however busy the runner.
     log =
       capture_log(fn ->
         assert :ok = Gateway.dispatch_event(gateway, dm_event("hello gateway"))
-        Process.sleep(50)
+        _state = :sys.get_state(gateway)
       end)
 
     assert log =~ "Discord gateway dispatch failed"

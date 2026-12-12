@@ -30,9 +30,20 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   is not a phone that makes a push unnecessary. A desktop is found through
   `FermixChannels.Desktop.Peer`.
 
+  ## What a phone has acknowledged
+
+  Each entry also holds the highest row its connection has acknowledged
+  (`ack/3`), which a push of that row reads as evidence the owner was told on
+  that phone (NOTIFY_ON_ACKNOWLEDGEMENT §3.3). The number belongs to the
+  connection: it starts at 0 when the entry is made, when a new socket
+  replaces it, and when the same socket attaches under another profile; it
+  goes with the entry on a detach or the socket's end; and only the socket
+  that owns the entry moves it, only forwards. `acked/2` reads it for a
+  profile's phones, never a desktop's.
+
   ## The push relay's reach (M99 §6)
 
-  A phone that is away is reached through Fermix's push relay, and this
+  An Android phone is pushed through Fermix's push relay, and this
   registry also holds, in memory alone, whether the relay could be reached
   when it was last asked (`push_relay/1`): `:unknown` until a push to an
   Android phone has ended since the channel started, `:unreachable` once one
@@ -59,6 +70,8 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   @type profile_id :: String.t()
   @type kind :: :phone | :desktop
   @type entry :: %{device_id: device_id(), pid: pid(), profile_id: profile_id(), kind: kind()}
+  @typedoc "The highest row a connection has acknowledged; 0 until it says."
+  @type acked_seq :: non_neg_integer()
   @typedoc "Whether Fermix's push relay could be reached when it was last asked."
   @type push_relay :: :unknown | :reachable | :unreachable
   @typedoc "What one push leg learned of the relay (`Push.RelayLeg.relay_outcome/0`)."
@@ -97,6 +110,25 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   def connected(server \\ __MODULE__, profile_id \\ "main")
       when is_binary(profile_id) and profile_id != "" do
     GenServer.call(server, {:connected, profile_id})
+  end
+
+  @doc """
+  Records, without waiting, that the calling process's connection has
+  acknowledged every row of its profile up to `server_seq`. It moves the
+  entry of `device_id` only when the caller is that entry's socket, and only
+  forwards; anything else is ignored.
+  """
+  @spec ack(GenServer.server(), device_id(), acked_seq()) :: :ok
+  def ack(server, device_id, server_seq)
+      when is_binary(device_id) and device_id != "" and is_integer(server_seq) and
+             server_seq >= 0 do
+    GenServer.cast(server, {:ack, device_id, self(), server_seq})
+  end
+
+  @doc "The phones connected under `profile_id`, by device id, with what each connection acknowledged; never a desktop."
+  @spec acked(GenServer.server(), profile_id()) :: [{device_id(), acked_seq()}]
+  def acked(server, profile_id) when is_binary(profile_id) and profile_id != "" do
+    GenServer.call(server, {:acked, profile_id})
   end
 
   @spec detach(GenServer.server(), device_id(), pid()) :: :ok
@@ -224,6 +256,17 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
     {:reply, connected, state}
   end
 
+  def handle_call({:acked, profile_id}, _from, state) do
+    acked =
+      state.by_device
+      |> Map.values()
+      |> Enum.filter(&phone_of?(&1, profile_id))
+      |> Enum.map(&{&1.device_id, &1.acked_seq})
+      |> Enum.sort_by(&elem(&1, 0))
+
+    {:reply, acked, state}
+  end
+
   def handle_call({:detach, device_id, pid}, _from, state) do
     {:reply, :ok, remove_if_current(state, device_id, pid)}
   end
@@ -284,6 +327,9 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   end
 
   def handle_cast({:relay_outcome, outcome}, state), do: {:noreply, record_relay(state, outcome)}
+
+  def handle_cast({:ack, device_id, pid, server_seq}, state),
+    do: {:noreply, record_ack(state, device_id, pid, server_seq)}
 
   @impl true
   def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
@@ -358,13 +404,44 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   defp put_socket(state, device_id, pid, {profile_id, kind}) do
     case Map.get(state.by_device, device_id) do
       %{pid: ^pid} = entry ->
-        put_in(state, [:by_device, device_id], %{entry | profile_id: profile_id, kind: kind})
+        entry = %{
+          entry
+          | profile_id: profile_id,
+            kind: kind,
+            acked_seq: same_profile(entry, profile_id)
+        }
+
+        put_in(state, [:by_device, device_id], entry)
 
       old_entry ->
         ref = Process.monitor(pid)
-        entry = %{device_id: device_id, pid: pid, profile_id: profile_id, kind: kind, ref: ref}
+
+        entry = %{
+          device_id: device_id,
+          pid: pid,
+          profile_id: profile_id,
+          kind: kind,
+          ref: ref,
+          acked_seq: 0
+        }
+
         state = replace_entry(state, entry, old_entry)
         if old_entry, do: send(old_entry.pid, {:mobile_replaced, pid})
+        state
+    end
+  end
+
+  # The numbers belong to a profile's rows, so another profile starts at 0.
+  defp same_profile(%{profile_id: profile_id, acked_seq: acked_seq}, profile_id), do: acked_seq
+  defp same_profile(_entry, _profile_id), do: 0
+
+  # Only the entry's own socket moves it, and only forwards (moduledoc).
+  defp record_ack(state, device_id, pid, server_seq) do
+    case Map.get(state.by_device, device_id) do
+      %{pid: ^pid, acked_seq: acked_seq} = entry when server_seq > acked_seq ->
+        put_in(state, [:by_device, device_id], %{entry | acked_seq: server_seq})
+
+      _stale_missing_or_behind ->
         state
     end
   end

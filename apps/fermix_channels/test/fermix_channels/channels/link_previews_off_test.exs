@@ -30,6 +30,8 @@ defmodule FermixChannels.Channels.LinkPreviewsOffTest do
       {:ok, row} = append(profile_id, attrs, [])
       {:ok, {:created, row}}
     end
+
+    def advance_push_cursor(_profile_id, server_seq, _opts), do: {:ok, server_seq}
   end
 
   setup do

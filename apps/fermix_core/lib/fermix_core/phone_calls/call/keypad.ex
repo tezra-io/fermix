@@ -10,9 +10,17 @@ defmodule FermixCore.PhoneCalls.Call.Keypad do
   again: the sequence stops, and the key in flight and every key after it
   come back unconfirmed with why it stopped. The sequence belongs to the turn
   that asked (`turn`), and ends with it.
+
+  The keys are the telephone's, whichever engine presses them: `0`-`9`,
+  `A`-`D`, `*` and `#`, one definition of a key (`dtmf_key?/1`) and of a
+  sequence of them (`dtmf_keys?/1`) for the tools, the controls and every
+  transport. A key is acknowledged as the call's transport reports it
+  (`dtmf_outcome/2`, over `PhoneCalls.CallTransport`'s events).
   """
 
-  alias FermixCore.PhoneCalls.OpenAILive.Controls
+  alias FermixCore.PhoneCalls.CallTransport
+
+  @dtmf_keys "0123456789ABCD*#"
 
   @enforce_keys [:from, :turn]
   defstruct [:from, :turn, pending: [], confirmed: "", current: nil]
@@ -53,13 +61,13 @@ defmodule FermixCore.PhoneCalls.Call.Keypad do
       do: %{keypad | current: {key, event_id}}
 
   @doc """
-  What a sideband event says of the key in flight: `{:confirmed, keypad}`
+  What a transport's event says of the key in flight: `{:confirmed, keypad}`
   with it confirmed, `:refused` when the vendor refused it, `:unrelated` for
   any other event (a late acknowledgement of a key given up on included).
   """
   @spec acknowledge(t(), term()) :: {:confirmed, t()} | :refused | :unrelated
   def acknowledge(%__MODULE__{current: {key, event_id}} = keypad, event) do
-    case Controls.dtmf_outcome(event_id, event) do
+    case dtmf_outcome(event_id, event) do
       :acknowledged -> {:confirmed, confirmed(keypad, key)}
       {:refused, _error} -> :refused
       :unrelated -> :unrelated
@@ -68,11 +76,38 @@ defmodule FermixCore.PhoneCalls.Call.Keypad do
 
   def acknowledge(%__MODULE__{current: nil}, _event), do: :unrelated
 
-  @doc "Why a key the sideband would not take stopped the sequence."
+  @doc "Why a key the transport would not take stopped the sequence."
   @spec send_stopped(term()) :: stopped()
   def send_stopped({:not_sent, _reason}), do: :not_sent
   def send_stopped({:unknown, _reason}), do: :send_unknown
   def send_stopped(:invalid_dtmf_key), do: :invalid_key
+
+  @doc "Whether `key` is one keypad key: `0`-`9`, `A`-`D`, `*` or `#`."
+  @spec dtmf_key?(term()) :: boolean()
+  def dtmf_key?(key),
+    do: is_binary(key) and byte_size(key) == 1 and String.contains?(@dtmf_keys, key)
+
+  @doc "Whether `keys` is one or more keypad keys, pressed in order."
+  @spec dtmf_keys?(term()) :: boolean()
+  def dtmf_keys?(keys),
+    do: is_binary(keys) and keys != "" and Enum.all?(String.graphemes(keys), &dtmf_key?/1)
+
+  @doc """
+  What a transport's event says about the keypad press that went out as
+  `event_id` (the id the transport's `send_dtmf/2` answered): `:acknowledged`,
+  `{:refused, vendor_error}` in the vendor's words, or `:unrelated` for any
+  other event.
+  """
+  @spec dtmf_outcome(String.t(), CallTransport.event()) ::
+          :acknowledged | {:refused, map()} | :unrelated
+  def dtmf_outcome(event_id, {:dtmf_sent, %{client_event_id: event_id}}) when is_binary(event_id),
+    do: :acknowledged
+
+  def dtmf_outcome(event_id, {:vendor_error, %{client_event_id: event_id} = error})
+      when is_binary(event_id),
+      do: {:refused, error}
+
+  def dtmf_outcome(event_id, _event) when is_binary(event_id), do: :unrelated
 
   @doc "Whether the turn `id` asked for this sequence."
   @spec asked_by?(t(), String.t()) :: boolean()

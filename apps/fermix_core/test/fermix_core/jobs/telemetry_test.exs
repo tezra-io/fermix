@@ -331,6 +331,29 @@ defmodule FermixCore.Jobs.TelemetryTest do
                   "the last (job job-7, platform slack)"}
     end
 
+    # HEAL-2: the line that follows a message a clean run overtook is traced
+    # as a delivery with the heal's outcome, and is said as that line, never
+    # as the message or the verdict a second time.
+    test "the line after a clean run is said as that line" do
+      for conclusion <- ["first", "verdict"] do
+        facts =
+          Map.merge(heal_run_facts("jhl_64"), %{
+            conclusion: conclusion,
+            outcome: "healed",
+            platform: "telegram"
+          })
+
+        assert JobTelemetry.heal_line("delivered", facts) ==
+                 {:info,
+                  "Job heal jhl_64: its line after a clean run was delivered (job job-7, " <>
+                    "platform telegram)"}
+
+        # One that could not be sent is its caller's warning, as an end before
+        # a send is.
+        refute JobTelemetry.heal_line("delivery_failed", Map.put(facts, :dead_letter, false))
+      end
+    end
+
     # An ok run's close carries only its own job and run, which for a
     # provider's or a plugin's heal is whichever job's run proved it: the line
     # names that run as the one that closed it, never as the heal's own job.

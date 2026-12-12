@@ -315,7 +315,7 @@ defmodule FermixCore.Net.Egress do
 
   @doc """
   The pool table for proxied destinations: `pools` with the proxy added to every
-  entry, each entry's idle caps, counts and connect budget kept and its IPv6-first
+  entry, each entry's idle caps and connect budget kept and its IPv6-first
   dial dropped. `nil` when no proxy is configured, so no second pool is started.
   """
   @spec proxied_pools(t(), map()) :: map() | nil
@@ -446,11 +446,11 @@ defmodule FermixCore.Net.Egress do
   defp run_adapter(hop, inner) when is_function(inner, 1), do: inner.(hop)
   defp run_adapter(hop, {module, function, args}), do: apply(module, function, [hop | args])
 
-  # Req normalizes Mint's HTTP/1 and HTTP/2 errors and passes the tunnel's own
-  # through untouched, so a refused `CONNECT` would otherwise reach callers as
-  # a raw `%Mint.HTTPError{}` none of them classify.
+  # A refused `CONNECT` reaches here as an HTTP/1 protocol error whose reason
+  # is the tunnel's own `{:proxy, detail}` (Finch wraps Mint's tunnel error and
+  # Req converts the wrapper), which none of the callers classify.
   defp name_proxy_failure(
-         {request, %Mint.HTTPError{module: Mint.TunnelProxy, reason: {:proxy, detail}}},
+         {request, %Req.HTTPError{reason: {:proxy, detail}}},
          {:proxy, _proxy}
        ) do
     proxy_failed(request, tunnel_failure(detail), detail)

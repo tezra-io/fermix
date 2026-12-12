@@ -57,7 +57,11 @@ defmodule FermixChannels.BrowserHost.ConnectionTest do
     log =
       capture_log(fn ->
         client = connect(ctx.socket_path)
-        send_line(client, %{"type" => "client_hello", "protocol_version" => 2})
+        hello = Jason.encode!(%{"type" => "client_hello", "protocol_version" => 2}) <> "\n"
+        # The gate closes the connection as soon as it is accepted, so this hello
+        # leaves before that close or meets it; the send's answer says which, and
+        # the test holds neither. The read below is what shows the peer unanswered.
+        _ = :gen_tcp.send(client, hello)
         assert :gen_tcp.recv(client, 0, 2_000) == {:error, :closed}
       end)
 

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
-from . import app_drive, companion, cue_drive, voice
+from . import app_drive, companion, cue_drive, phone_drive, voice
 from .fixture_server import (FIXTURE_URL_PLACEHOLDER, case_uses_fixture,
                              clause_problems)
 from .rubric import numbered_requirements
@@ -31,13 +31,24 @@ _TOP_KEYS = {
 # and seed_cues.exs; `computers`: with --computers; `coding_signed_out`: with
 # --coding-signed-out (a stub `claude` that fails every run as signed out);
 # `phone_calls`: with --phone-calls (phone calls on, reaching the runners'
-# simulated GPT-Live endpoint; evallib/phone_sim.py); `owner_inbox_cli`: with
+# simulated endpoint of the home's phone engine, evallib/phone_sim.py for GPT-Live
+# and evallib/grok_sim.py for Grok); `owner_inbox_cli`: with
 # --owner-inbox-cli (the owner's inbox is the local cli chat, which a message to
 # the owner reaches; evallib/owner_inbox.py); `owner_inbox_app`: with
 # --owner-inbox-app (the owner's inbox is the Fermix app's chat on the companion
-# socket; evallib/owner_inbox.py, evallib/app_drive.py).
+# socket; evallib/owner_inbox.py, evallib/app_drive.py); `paired_phone`: with
+# --paired-phone (a phone paired to the home and its phone listener on loopback,
+# which a `drive: phone` case connects to as that phone; evallib/phone_drive.py);
+# `gmail_ready`: no seed makes it, since a grant the seed invented would send a token
+# that is no one's to Google: Gmail connected on the eval home by its owner, read from
+# the running daemon, which registers Gmail's tools only while Gmail is ready
+# (run_eval.py, `gmail_ready_problem`); `no_mail_plugin`: its opposite, no mail
+# plugin `email_draft` can name (Gmail, AgentMail) ready on the eval home, read the
+# same way (run_eval.py, `no_mail_plugin_problem`), which a fresh home is.
+GMAIL_READY = "gmail_ready"
+NO_MAIL_PLUGIN = "no_mail_plugin"
 REQUIREMENTS = ("cues", "computers", "coding_signed_out", "phone_calls", "owner_inbox_cli",
-                "owner_inbox_app")
+                "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY, NO_MAIL_PLUGIN)
 # A phone case's turn may instead be the call's own report (`await: call_report`:
 # no query, the out-of-turn turn Fermix starts when the call ends), or wait for
 # every call of the attempt to end before its query (`after: call_end`).
@@ -55,7 +66,7 @@ _CASE_KEYS = {
     "id", "query", "turns", "expect", "rubric", "judge", "timeout_ms", "drive",
     "image", "images", "score", "checker", "requires_tools", "requires_tools_all",
     "cross_session", "companion", "watch", "voice", "cue", "requires", "state", "app",
-    "command",
+    "command", "phone",
 }
 _TURN_KEYS = {"query", "expect", "await", "after"}
 # The one profile a behavioral case's `state:` may run under: the seed deletes every
@@ -124,6 +135,18 @@ EXPECT_SPEC: dict[str, tuple] = {
     # instead of from the trace (evallib/companion.py and evallib/voice.py own
     # the two vocabularies). A case-level `drive: companion | voice` gate only.
     "wire": (dict,),
+    # The block types the reply carried as the phone was sent it, read off the
+    # phone's wire (evallib/phone_drive.py): at least one of them, or none of
+    # them. `drive: phone` only, on the case or a turn.
+    "reply_blocks_any": (list,),
+    "reply_blocks_none": (list,),
+    # The chips the reply's `choices` block carried, off the same wire: that they
+    # are the answers the turn's last kept `offer_replies` call took (`true`), that
+    # none matches a pattern, and that each of a list of patterns matches one.
+    # `drive: phone` only, with `choices` drawn.
+    "reply_choices_offered": (bool,),
+    "reply_choices_none_match": (str,),
+    "reply_choices_match_all": (list,),
 }
 
 # `ask` and `companion` run unattended; `telegram_operator` needs a human to
@@ -136,8 +159,12 @@ EXPECT_SPEC: dict[str, tuple] = {
 # companion socket as the owner's inbox (M106 §8): the runner seeds the case's state
 # with the socket open, then runs its `app.steps` (wait for a heal's card or row,
 # answer the card as the app does, reconnect, type in the terminal chat, say
-# something), and is capability-tier only (evallib/app_drive.py).
-DRIVES = ("ask", "companion", "telegram_operator", "voice", "cue", "owner_command", "app")
+# something), and is capability-tier only (evallib/app_drive.py); `phone` is the
+# Fermix phone app on the phone's own wire, a phone the seed paired to the home that
+# names the reply blocks it draws in its hello (`phone.draws`), and runs unattended
+# (evallib/phone_drive.py).
+DRIVES = ("ask", "companion", "telegram_operator", "voice", "cue", "owner_command", "app",
+          "phone")
 # The chats an `owner_command` case may type in: the owner's inbox chat (`fermix
 # ask`'s default session, where a card bound to the local CLI inbox answers from), or
 # the trial's own session, which is another chat.
@@ -209,6 +236,8 @@ class Case:
     #   the owner types: `inbox` (default) or `trial`. COMMAND_CHATS.
     app: dict = field(default_factory=dict)  # drive: app — the `steps` the runner takes
     #   on the companion socket once the state is seeded; evallib/app_drive.py.
+    phone: dict = field(default_factory=dict)  # drive: phone — `draws`, the block types
+    #   the eval phone names in its hello; evallib/phone_drive.py.
     requires: tuple[str, ...] = ()  # what the eval home must be seeded with for this case
     #   beyond its suite's `requires` (REQUIREMENTS); run_eval.py holds it out without.
     phone_calls: bool = False       # its suite or itself requires `phone_calls`: its calls
@@ -864,6 +893,49 @@ def _app_spec(cs: dict, drive: str, case_expect: dict, suite_name: str, cloc: st
     return {} if found else spec
 
 
+def _phone_spec(cs: dict, drive: str, turns: list, where: dict,
+                problems: list[str]) -> dict:
+    """Validate a case's `phone:` map and its `reply_blocks_*` gates against each other.
+
+    Both belong to `drive: phone` alone: the blocks are what the phone was sent, and
+    the phone names the ones sent by name in its hello. `where` names the case:
+    `suite`, `cloc`, `expect` (the case's), and `requires`, its suite's requirements
+    and its own; a phone case runs only on a home seeded with the paired phone it
+    connects as."""
+    cloc = where["cloc"]
+    expects = [where["expect"], *(t.expect for t in turns)]
+    blocked = any(key in expect for expect in expects for key in phone_drive.BLOCK_KEYS)
+    chipped = any(key in expect for expect in expects for key in phone_drive.CHOICES_KEYS)
+    if drive != "phone":
+        if "phone" in cs:
+            problems.append(f"{cloc}: `phone` needs `drive: phone`")
+        if blocked:
+            problems.append(f"{cloc}: expect `reply_blocks_any` and `reply_blocks_none` need "
+                            "`drive: phone`")
+        if chipped:
+            problems.append(f"{cloc}: expect `reply_choices_*` keys need `drive: phone`")
+        return {}
+    spec = cs.get("phone")
+    found = (phone_drive.spec_problems(spec, cloc) if spec is not None
+             else [f"{cloc}: `drive: phone` needs a `phone` map with its `draws`"])
+    if not found:
+        found.extend(dict.fromkeys(
+            problem for turn in turns
+            for problem in phone_drive.block_problems(turn.expect, spec["draws"],
+                                                      f"{cloc}.expect")))
+    if where["suite"].startswith(CAPABILITY_SUITE_PREFIX):
+        found.append(f"{cloc}: `drive: phone` is driven by run_eval.py only; a capability "
+                     "suite's case would be driven as `fermix ask`")
+    if phone_drive.REQUIREMENT not in where["requires"]:
+        found.append(f"{cloc}: a `drive: phone` case declares `requires: "
+                     f"[{phone_drive.REQUIREMENT}]` (its suite's or its own), so a home "
+                     "seeded without --paired-phone holds it out")
+    if cs.get("image") is not None or cs.get("images") is not None:
+        found.append(f"{cloc}: the phone drive sends no attachments; drop `image`/`images`")
+    problems.extend(found)
+    return {} if found else {"draws": list(spec["draws"])}
+
+
 def _validate_watch(raw, rubric: str | None, cloc: str, problems: list[str]
                     ) -> tuple[tuple[int, str], ...]:
     """`watch: [{n, reason}]` on a numbered rubric. A watched requirement is still
@@ -1156,6 +1228,9 @@ def _load_one(path: str, fixtures_dir: str, problems: list[str]) -> Suite | None
             if app_spec:
                 turns = [Turn(query=json.dumps(step, sort_keys=True), expect={})
                          for step in app_spec["steps"]]
+            phone_spec = _phone_spec(cs, drive, turns, {
+                "suite": str(name), "cloc": cloc, "expect": case_expect,
+                "requires": (*suite_requires, *case_requires)}, problems)
 
             # `image: <path>` (single) or `images: [<path>...]` (multi-image /
             # album) names known local fixtures. `drive: ask` passes each one to
@@ -1208,7 +1283,7 @@ def _load_one(path: str, fixtures_dir: str, problems: list[str]) -> Suite | None
                         requires_tools=requires_tools, cross_session=cross_session,
                         requires_tools_all=tuple(requires_all), companion=companion_spec,
                         watch=watch, voice=voice_spec, cue=cue_spec, command=command_spec,
-                        app=app_spec,
+                        app=app_spec, phone=phone_spec,
                         requires=case_requires,
                         phone_calls="phone_calls" in (*suite_requires, *case_requires),
                         state=state)

@@ -1,0 +1,674 @@
+#!/usr/bin/python3
+"""fermix-sip-sim: the eval runners' stand-in for `fermix-sip`, the phone helper.
+
+WHY /usr/bin/python3 AND NOT `uv run`. Every other script here runs with `uv run`
+and a PEP 723 header. This one cannot: the engine spawns its phone helper with no
+arguments and an EMPTY environment (no PATH, no HOME), through macOS's disclaim
+exec shim (`PhoneCalls.PhoneLeg`), so nothing on a PATH can be found and no
+virtual environment can be made. It is the system interpreter's script, standard
+library only, written for Python 3.9 (the oldest a development Mac carries).
+
+WHAT IT IS. A development build whose eval fixture origin is honoured spawns this
+file in place of the real helper (`FermixCore.Application.phone_call_transport_opts/2`
+finds it in the engine's own source checkout). It is the telephone of one
+simulated Grok call: to the engine it speaks the helper protocol exactly as
+`apps/fermix_core/priv/sip_helper/PROTOCOL.md` states it, and for the carrier and
+the called party's line it reaches the runners' fixture server, whose
+`evallib/grok_sim.py` plays the call's script.
+
+THE PROTOCOL, as it holds here. `hello` first; one `dial`, refused unless it is
+the first op; `trying` once the request has left, `ringing` at most once,
+`answered` once; from the answer until the call ends, one `audio` event every
+20 ms, scheduled by absolute time, each the called party's line for that
+interval (the simulated carrier's line is silence: the called party's words are
+the voice simulator's, since no audio is listened to, so `no_media` never
+comes); the frames it is handed played one every 20 ms, at most 100 held, the
+oldest giving way with one `log` a call; `clear` drops them; each `key` sent in
+turn, one every 200 ms, and answered `key_sent` (or `key_failed` once the call is
+ending); `hangup`, a termination signal and the end of stdin all end the call
+(the end of stdin before any dial exits 0 with no event); exactly one `failed` or
+`ended`, then exit 0 within 2 s; a malformed or out-of-order op is `error`
+`bad_request`, then exit 1. `--version` prints `fermix-sip <version>`; any other
+argument exits 2. A helper whose events go unread for 30 s, or whose stdout
+fails, ends its call and exits 1 with no `error`. Its life is bounded: no `dial`
+within a minute of `hello` exits 0, and a call ends at the dial's `max_call_ms`
+from `trying` (`ended` `by` `limit`).
+
+ITS CARRIER. The dial's `server` must be the loopback address (the fixture
+server's, which the engine hands it in this posture); it never reaches any other
+host, so a dial naming the real carrier, or any address-discovery (`stun`)
+server, fails at once as `unreachable` with nothing sent. It connects over plain
+TCP, upgrades to `fermix-sim-carrier` at `/v1/sim/carrier`, and speaks one JSON
+object a line (`grok_sim.CarrierLink` states both directions). The carrier's
+connection dropping is the helper's lost connection.
+"""
+
+from __future__ import annotations
+
+import base64
+import collections
+import json
+import os
+import re
+import secrets
+import select
+import signal
+import socket
+import sys
+import threading
+import time
+
+PROTOCOL_VERSION = 1
+HELPER_VERSION = "0.0.0-sim"
+MAX_LINE_BYTES = 65_536
+MAX_TEXT_BYTES = 512
+FRAME_BYTES = 160
+TICK_S = 0.020
+SILENCE = base64.b64encode(b"\xff" * FRAME_BYTES).decode("ascii")
+MAX_PLAY_FRAMES = 100
+KEY_SPACING_S = 0.200
+HANGUP_ANSWER_S = 5.0
+ERROR_HANGUP_S = 1.5
+CONNECT_S = 10.0
+UNREAD_S = 30.0
+BEFORE_DIAL_S = 60.0
+MAX_CALL_MS = 7_200_000
+# The loop wakes at least this often, so a signal or a stalled writer is seen.
+MAX_WAIT_S = 0.25
+# Every turn of the loop past this many is a fault of this program's own.
+MAX_TURNS = 50_000_000
+LOOPBACK = "127.0.0.1"
+CARRIER_PATH = "/v1/sim/carrier"
+CARRIER_UPGRADE = "fermix-sim-carrier"
+MAX_HEAD_BYTES = 8_192
+
+E164 = re.compile(r"\A\+[1-9][0-9]{1,14}\Z")
+HOSTNAME = re.compile(r"\A(?=.{1,253}\Z)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                      r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\Z")
+IPV4 = re.compile(r"\A(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}"
+                  r"(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\Z")
+FRAME = re.compile(r"\A[A-Za-z0-9+/]{213}[AQgw]==\Z")
+KEYS = frozenset("0123456789*#ABCD")
+# Each op's required fields, and its optional ones.
+OPS = {
+    "dial": ({"server", "destination", "caller_number", "username", "password",
+              "max_call_ms"}, {"stun"}),
+    "audio": ({"pcmu"}, set()),
+    "clear": (set(), set()),
+    "key": ({"id", "key"}, set()),
+    "hangup": (set(), set()),
+}
+
+
+class BadRequest(Exception):
+    """An op the protocol refuses: the helper's `bad_request`."""
+
+
+class Fault(Exception):
+    """A fault of this program's own (its carrier said something it never says)."""
+
+
+# --- the ops, read as strictly as the protocol states them --------------------
+
+def _no_repeats(pairs):
+    names = [name for name, _value in pairs]
+    if len(names) != len(set(names)):
+        raise BadRequest("a repeated field")
+    return dict(pairs)
+
+
+def parse_op(raw: bytes) -> dict:
+    """One line the daemon wrote, its newline removed, checked."""
+    if len(raw) > MAX_LINE_BYTES:
+        raise BadRequest("a line past 64 KiB")
+    try:
+        frame = json.loads(raw.decode("utf-8"), object_pairs_hook=_no_repeats)
+    except UnicodeDecodeError:
+        raise BadRequest("text that is not UTF-8")
+    except ValueError:
+        raise BadRequest("a line that is not JSON")
+    if not isinstance(frame, dict):
+        raise BadRequest("a line that is not a JSON object")
+    op = frame.get("op")
+    if op not in OPS:
+        raise BadRequest("an unknown op")
+    required, optional = OPS[op]
+    fields = set(frame) - {"op"}
+    if required - fields:
+        raise BadRequest(f"{op} without {sorted(required - fields)[0]}")
+    if fields - required - optional:
+        raise BadRequest(f"{op} with an unknown field")
+    _check_values(op, frame)
+    return frame
+
+
+def _check_values(op: str, frame: dict) -> None:
+    checks = {
+        "dial": lambda: _dial_problem(frame),
+        "audio": lambda: None if _text(frame["pcmu"]) and FRAME.match(frame["pcmu"]) else "pcmu",
+        "clear": lambda: None,
+        "key": lambda: None if _sized(frame["id"], 1, 64) and frame["key"] in KEYS else "key",
+        "hangup": lambda: None,
+    }
+    problem = checks[op]()
+    if problem is not None:
+        raise BadRequest(f"{op} with an invalid {problem}")
+
+
+def _dial_problem(dial: dict) -> str | None:
+    checks = [
+        (_address(dial["server"], {"roots_pem"}), "server"),
+        ("stun" not in dial or _address(dial["stun"], set()), "stun"),
+        (_text(dial["destination"]) and E164.match(dial["destination"]), "destination"),
+        (_text(dial["caller_number"]) and E164.match(dial["caller_number"]), "caller_number"),
+        (_credential(dial["username"], 256), "username"),
+        (_credential(dial["password"], 4096), "password"),
+        (_integer(dial["max_call_ms"]) and 1 <= dial["max_call_ms"] <= MAX_CALL_MS,
+         "max_call_ms"),
+    ]
+    return next((field for ok, field in checks if not ok), None)
+
+
+def _address(value, optional: set) -> bool:
+    if not isinstance(value, dict) or not {"host", "port"} <= set(value) \
+            or set(value) - {"host", "port"} - optional:
+        return False
+    host, port = value["host"], value["port"]
+    roots = value.get("roots_pem", "x")
+    return (_text(host) and bool(HOSTNAME.match(host) or IPV4.match(host))
+            and _integer(port) and 1 <= port <= 65_535 and _sized(roots, 1, MAX_LINE_BYTES))
+
+
+def _credential(value, max_bytes: int) -> bool:
+    return _sized(value, 1, max_bytes) and not any(c in value for c in "\r\n\0")
+
+
+def _sized(value, low: int, high: int) -> bool:
+    return isinstance(value, str) and low <= len(value.encode("utf-8")) <= high
+
+
+def _text(value) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _integer(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _bounded(text: str) -> str:
+    """A text field cut to the protocol's 512 bytes."""
+    return text.encode("utf-8")[:MAX_TEXT_BYTES].decode("utf-8", "ignore")
+
+
+# --- the events, written in order on a thread of their own ---------------------
+
+class Out:
+    """The control channel's writing half: one compact JSON object a line, in
+    order. A write that fails, or that has waited past `UNREAD_S`, is a stall."""
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._lines = collections.deque()
+        self._ready = threading.Condition()
+        self.failed = False
+        self.busy_since = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def emit(self, event: dict) -> None:
+        line = json.dumps(event, separators=(",", ":"), ensure_ascii=False) + "\n"
+        with self._ready:
+            self._lines.append(line.encode("utf-8"))
+            self._ready.notify()
+
+    def stalled(self, now: float) -> bool:
+        busy = self.busy_since
+        return self.failed or (busy is not None and now - busy > UNREAD_S)
+
+    def finish(self, timeout_s: float) -> None:
+        """Wait, bounded, for every event to be written."""
+        with self._ready:
+            self._lines.append(None)
+            self._ready.notify()
+        self._thread.join(timeout_s)
+
+    def _run(self) -> None:
+        for _line in range(MAX_TURNS):
+            with self._ready:
+                self._ready.wait_for(lambda: self._lines)
+                line = self._lines.popleft()
+            if line is None:
+                return
+            self.busy_since = time.monotonic()
+            try:
+                self._stream.write(line)
+                self._stream.flush()
+            except (OSError, ValueError):
+                self.failed = True
+                return
+            self.busy_since = None
+
+
+# --- the carrier: the fixture server, loopback only ---------------------------------
+
+class Carrier:
+    """The carrier connection: one JSON object a line, both ways."""
+
+    def __init__(self, sock: socket.socket, rest: bytes):
+        self.sock = sock
+        self._buffer = rest
+
+    @classmethod
+    def open(cls, host: str, port: int) -> "Carrier":
+        sock = socket.create_connection((host, port), timeout=CONNECT_S)
+        sock.sendall((f"GET {CARRIER_PATH} HTTP/1.1\r\nHost: {host}:{port}\r\n"
+                      f"Upgrade: {CARRIER_UPGRADE}\r\nConnection: Upgrade\r\n\r\n").encode())
+        head = b""
+        for _read in range(MAX_HEAD_BYTES):
+            if b"\r\n\r\n" in head or len(head) > MAX_HEAD_BYTES:
+                break
+            chunk = sock.recv(MAX_HEAD_BYTES)
+            if not chunk:
+                break
+            head += chunk
+        status, _sep, rest = head.partition(b"\r\n\r\n")
+        if not status.startswith(b"HTTP/1.1 101"):
+            sock.close()
+            raise OSError("the carrier refused the connection")
+        return cls(sock, rest)
+
+    def send(self, message: dict) -> None:
+        self.sock.sendall((json.dumps(message, separators=(",", ":")) + "\n").encode("utf-8"))
+
+    def lines(self) -> tuple[list, bool]:
+        """What the carrier has sent since the last read, and whether its
+        connection ended: called once its socket is readable."""
+        chunk = self.sock.recv(MAX_LINE_BYTES)
+        self._buffer += chunk
+        *lines, self._buffer = self._buffer.split(b"\n")
+        if len(self._buffer) > MAX_LINE_BYTES:
+            raise Fault("a carrier line past its bound")
+        return [json.loads(line.decode("utf-8")) for line in lines if line], not chunk
+
+    def close(self) -> None:
+        self.sock.close()
+
+
+# --- the call ------------------------------------------------------------------
+
+class Helper:
+    """One helper process's call, a state machine over the ops, the carrier's
+    lines and the clock: idle, dialed (the request asked for), trying, ringing,
+    answered, ending (a hang-up asked for), over."""
+
+    def __init__(self, out: Out, clock=time.monotonic):
+        self.out = out
+        self.clock = clock
+        self.phase = "idle"
+        self.carrier = None
+        self.call_id = secrets.token_hex(16)
+        self.started = clock()
+        self.trying_at = None
+        self.answered_at = None
+        self.max_call_s = None
+        self.next_tick = None
+        self.next_key = 0.0
+        self.play = collections.deque()
+        self.keys = collections.deque()
+        self.ending_by = None
+        self.ending_until = None
+        self.warned_full = False
+        self.exit_code = None
+
+    # -- the daemon's ops --
+
+    def hello(self) -> None:
+        self.out.emit({"event": "hello", "protocol_version": PROTOCOL_VERSION,
+                       "helper_version": HELPER_VERSION})
+
+    def op(self, frame: dict) -> None:
+        kind = frame["op"]
+        if self.phase == "over":
+            return
+        if kind == "dial":
+            self._dial(frame)
+        elif self.phase == "idle":
+            raise BadRequest(f"{kind} before dial")
+        elif kind == "hangup":
+            self.hang_up("local", "hangup")
+        elif kind == "audio":
+            self._audio(frame["pcmu"])
+        elif kind == "clear":
+            self.play.clear()
+        else:
+            self._key(frame["id"], frame["key"])
+
+    def _dial(self, dial: dict) -> None:
+        if self.phase != "idle":
+            raise BadRequest("a second dial")
+        self.phase = "dialed"
+        self.max_call_s = dial["max_call_ms"] / 1000
+        server = dial["server"]
+        if server["host"] != LOOPBACK or "stun" in dial:
+            self._failed(False, None, "unreachable",
+                         "the simulated helper reaches only a loopback carrier and asks no "
+                         "address-discovery server")
+            return
+        try:
+            self.carrier = Carrier.open(server["host"], server["port"])
+            self.carrier.send({"op": "dial", "destination": dial["destination"],
+                               "caller_number": dial["caller_number"],
+                               "username": dial["username"], "password": dial["password"]})
+        except OSError:
+            self._failed(False, None, "unreachable", "the carrier's address did not answer")
+
+    def _audio(self, pcmu: str) -> None:
+        if self.phase in ("dialed", "trying", "ringing"):
+            raise BadRequest("audio before answered")
+        if self.phase != "answered":
+            return
+        if len(self.play) >= MAX_PLAY_FRAMES:
+            self.play.popleft()
+            if not self.warned_full:
+                self.warned_full = True
+                self.out.emit({"event": "log", "level": "warn",
+                               "message": "the play queue was full; its oldest frame gave way"})
+        self.play.append(pcmu)
+
+    def _key(self, key_id: str, key: str) -> None:
+        if self.phase in ("dialed", "trying", "ringing"):
+            raise BadRequest("key before answered")
+        if self.phase == "answered":
+            self.keys.append((key_id, key))
+            return
+        self.out.emit({"event": "key_failed", "id": key_id, "reason": "call_ended"})
+
+    def hang_up(self, by: str, relay: str) -> None:
+        """End the call: `by` the daemon (`local`) or the helper's own bound
+        (`limit`); `relay` is how the carrier hears of it. Idempotent."""
+        if self.phase == "idle":
+            if relay == "hangup":
+                raise BadRequest("hangup before dial")
+            self._exit(0)
+        elif self.phase == "dialed":
+            self._relay({"op": relay})
+            self._failed(False, None, "unreachable", "hung up before the call request left")
+        elif self.phase in ("trying", "ringing", "answered"):
+            self._relay({"op": relay})
+            self.phase, self.ending_by = "ending", by
+            self.ending_until = self.clock() + HANGUP_ANSWER_S
+            for key_id, _key in self.keys:
+                self.out.emit({"event": "key_failed", "id": key_id, "reason": "call_ended"})
+            self.keys.clear()
+            self.play.clear()
+
+    # -- the carrier's lines --
+
+    def carrier_line(self, message: dict) -> None:
+        said = message.get("carrier") if isinstance(message, dict) else None
+        handler = {"trying": self._trying, "ringing": self._ringing,
+                   "answered": self._answered, "rejected": self._rejected,
+                   "bye": self._bye, "ok": self._ok}.get(said)
+        if handler is None or not handler(message):
+            raise Fault(f"the carrier said {said!r} while {self.phase}")
+
+    def _trying(self, _message) -> bool:
+        if self.phase != "dialed":
+            return False
+        self.phase, self.trying_at = "trying", self.clock()
+        self.out.emit({"event": "trying", "call_id": self.call_id})
+        return True
+
+    def _ringing(self, _message) -> bool:
+        if self.phase != "trying":
+            return self.phase == "ending"
+        self.phase = "ringing"
+        self.out.emit({"event": "ringing"})
+        return True
+
+    def _answered(self, _message) -> bool:
+        if self.phase == "ending":
+            # The answer crossed the hang-up: acknowledged and ended at once.
+            self._ended(self.ending_by, True)
+            return True
+        if self.phase not in ("trying", "ringing"):
+            return False
+        self.phase, self.answered_at = "answered", self.clock()
+        self.next_tick = self.answered_at + TICK_S
+        self.out.emit({"event": "answered"})
+        return True
+
+    def _rejected(self, message) -> bool:
+        if self.phase == "ending":
+            self._ended(self.ending_by, True)
+            return True
+        status = message.get("status")
+        if self.phase not in ("trying", "ringing") or not _integer(status) \
+                or not 300 <= status <= 699 or not isinstance(message.get("detail"), str):
+            return False
+        self._failed(True, status, "rejected", _bounded(message["detail"]))
+        return True
+
+    def _bye(self, _message) -> bool:
+        if self.phase not in ("answered", "ending"):
+            return False
+        self._ended("remote" if self.phase == "answered" else self.ending_by, True)
+        return True
+
+    def _ok(self, _message) -> bool:
+        if self.phase != "ending":
+            return False
+        self._ended(self.ending_by, True)
+        return True
+
+    def carrier_lost(self) -> None:
+        """The carrier's connection ended."""
+        self.carrier = None
+        if self.phase == "dialed":
+            self._failed(False, None, "unreachable", "the carrier closed before the request left")
+        elif self.phase in ("trying", "ringing"):
+            self._failed(True, None, "connection_lost",
+                         "the carrier's connection was lost before an answer")
+        elif self.phase == "answered":
+            self._ended("connection_lost", False)
+        elif self.phase == "ending":
+            self._ended(self.ending_by, False)
+
+    # -- the clock --
+
+    def due(self) -> float:
+        """Seconds until the next thing this call must do, at most `MAX_WAIT_S`."""
+        now = self.clock()
+        times = [now + MAX_WAIT_S]
+        if self.phase == "answered":
+            times.append(self.next_tick)
+            if self.keys:
+                times.append(self.next_key)
+        if self.phase == "ending":
+            times.append(self.ending_until)
+        return max(0.0, min(times) - now)
+
+    def tick(self) -> None:
+        now = self.clock()
+        if self.phase == "idle" and now - self.started > BEFORE_DIAL_S:
+            self._exit(0)
+        if self.phase in ("trying", "ringing", "answered") and now - self.trying_at >= self.max_call_s:
+            self.hang_up("limit", "limit")
+        if self.phase == "answered":
+            self._frames(now)
+            self._send_key(now)
+        if self.phase == "ending" and now >= self.ending_until:
+            self._ended(self.ending_by, False)
+
+    def _frames(self, now: float) -> None:
+        """Every 20 ms frame due by now, in order: the line's, and one played."""
+        for _frame in range(int((now - self.next_tick) / TICK_S) + 2):
+            if self.next_tick > now:
+                return
+            self.out.emit({"event": "audio", "pcmu": SILENCE})
+            if self.play:
+                self.play.popleft()
+            self.next_tick += TICK_S
+
+    def _send_key(self, now: float) -> None:
+        if not self.keys or now < self.next_key:
+            return
+        key_id, key = self.keys.popleft()
+        self._relay({"op": "key", "key": key})
+        self.out.emit({"event": "key_sent", "id": key_id})
+        self.next_key = now + KEY_SPACING_S
+
+    # -- the end --
+
+    def _relay(self, message: dict) -> None:
+        if self.carrier is None:
+            return
+        try:
+            self.carrier.send(message)
+        except OSError:
+            self.carrier_lost()
+
+    def _failed(self, sent: bool, status, reason: str, detail: str) -> None:
+        self.out.emit({"event": "failed", "sent": sent, "status": status, "reason": reason,
+                       "detail": detail})
+        self._over()
+
+    def _ended(self, by: str, acknowledged: bool) -> None:
+        duration = 0 if self.answered_at is None else int((self.clock() - self.answered_at) * 1000)
+        self.out.emit({"event": "ended", "by": by, "acknowledged": acknowledged,
+                       "duration_ms": duration})
+        self._over()
+
+    def _over(self) -> None:
+        self.phase = "over"
+        if self.carrier is not None:
+            self.carrier.close()
+            self.carrier = None
+        self._exit(0)
+
+    def _exit(self, code: int) -> None:
+        if self.exit_code is None:
+            self.exit_code = code
+
+    def abandon(self) -> None:
+        """Its events no longer read: the call is hung up with no word to the
+        daemon, which can no longer hear one."""
+        self._relay({"op": "hangup"})
+        if self.carrier is not None:
+            self.carrier.close()
+            self.carrier = None
+        self.phase = "over"
+        self.exit_code = 1
+
+    def error(self, code: str, message: str) -> None:
+        """The last event: then the call, if one is up, is ended, and exit 1."""
+        self.out.emit({"event": "error", "code": code, "message": _bounded(message)})
+        if self.carrier is not None:
+            self._relay({"op": "hangup"})
+            self.carrier.sock.settimeout(ERROR_HANGUP_S)
+            try:
+                self.carrier.sock.recv(MAX_LINE_BYTES)
+            except OSError:
+                pass  # no answer within the 1.5 s the protocol gives it
+            self.carrier.close()
+            self.carrier = None
+        self.phase = "over"
+        self.exit_code = 1
+
+
+# --- the process ---------------------------------------------------------------------
+
+class Stdin:
+    """The control channel's reading half: whole lines, the last one ended."""
+
+    def __init__(self, fd: int):
+        self.fd = fd
+        self.open = True
+        self._buffer = b""
+
+    def lines(self) -> list:
+        chunk = os.read(self.fd, MAX_LINE_BYTES)
+        if not chunk:
+            self.open = False
+            if self._buffer:
+                raise BadRequest("a last line with no line break")
+            return []
+        self._buffer += chunk
+        *lines, self._buffer = self._buffer.split(b"\n")
+        if len(self._buffer) > MAX_LINE_BYTES:
+            raise BadRequest("a line past 64 KiB")
+        return lines
+
+
+def serve(helper: Helper, stdin: Stdin, signalled: list) -> int:
+    """The call's loop, until the helper has said its last event."""
+    for _turn in range(MAX_TURNS):
+        if helper.exit_code is not None:
+            return helper.exit_code
+        if helper.out.stalled(helper.clock()):
+            helper.abandon()
+            return 1
+        readable = [stdin.fd] if stdin.open else []
+        readable += [helper.carrier.sock] if helper.carrier is not None else []
+        ready = _wait(readable, helper.due())
+        try:
+            _turn_once(helper, stdin, ready, signalled)
+        except BadRequest as problem:
+            helper.error("bad_request", str(problem))
+        except (Fault, ValueError) as problem:
+            helper.error("internal", str(problem))
+    helper.error("internal", "the helper's loop ran past its bound")
+    return 1
+
+
+def _wait(readable: list, timeout_s: float) -> list:
+    """What is readable within `timeout_s`; with nothing to read, the wait alone."""
+    if not readable:
+        time.sleep(timeout_s)
+        return []
+    return select.select(readable, [], [], timeout_s)[0]
+
+
+def _turn_once(helper: Helper, stdin: Stdin, ready: list, signalled: list) -> None:
+    if stdin.fd in ready:
+        for line in stdin.lines():
+            if helper.phase == "over":
+                break  # nothing follows the helper's last event
+            helper.op(parse_op(line))
+        if not stdin.open:
+            helper.hang_up("local", "stdin_closed")
+    if helper.carrier is not None and helper.carrier.sock in ready:
+        try:
+            messages, closed = helper.carrier.lines()
+        except OSError:
+            messages, closed = [], True
+        for message in messages:
+            helper.carrier_line(message)
+        if closed and helper.carrier is not None:
+            helper.carrier_lost()
+    if signalled and helper.phase != "over":
+        signalled.clear()
+        helper.hang_up("local", "stdin_closed")
+    helper.tick()
+
+
+def main(argv: list) -> int:
+    if argv:
+        if argv == ["--version"]:
+            sys.stdout.write(f"fermix-sip {HELPER_VERSION}\n")
+            sys.stdout.flush()
+            return 0
+        return 2
+    signalled = []
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, lambda _number, _frame: signalled.append(True))
+    out = Out(sys.stdout.buffer)
+    helper = Helper(out)
+    helper.hello()
+    code = serve(helper, Stdin(sys.stdin.fileno()), signalled)
+    out.finish(2.0)
+    return code
+
+
+if __name__ == "__main__":
+    os._exit(main(sys.argv[1:]))

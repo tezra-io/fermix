@@ -176,7 +176,7 @@ defmodule FermixCore.Tools.UpdateJob do
   defp do_execute(args, context) do
     with {:ok, job_id} <- Support.required_string(args, "job_id"),
          {:ok, attrs, skill} <- change_attrs(args, context),
-         {:ok, job} <- Support.check_job_access(job_id, context),
+         {:ok, job, question} <- Support.job_access(job_id, context, :changed),
          :ok <- KeptAccess.check_job_tools(Map.get(job, :allowed_tools) || [], context),
          :ok <- Support.check_change_trust(job, context),
          :ok <- Support.check_cue_skill(job, skill, context),
@@ -185,6 +185,7 @@ defmodule FermixCore.Tools.UpdateJob do
          :ok <- Support.check_watcher_consent(job_id, context),
          :ok <- Mandates.check_update_consent(job_id, context),
          {:ok, _patch} <- Registry.check_update(job_id, attrs, repo: Support.repo(context)),
+         :ok <- Support.confirm_every_tool(question, job, :changed, context, attrs),
          :ok <- confirm_change(job, attrs, context),
          :ok <- disable_mandates(job_id, context) do
       case Registry.update_job(job_id, attrs, repo: Support.repo(context)) do
@@ -205,8 +206,10 @@ defmodule FermixCore.Tools.UpdateJob do
 
   # New instructions for a job that signs in ask the owner after outside
   # content (`AccessGate.confirm_sign_in_job/4`), once the edit itself is
-  # valid, judged at the trust the job runs at, as `Support.check_job_access/2`
-  # judges it. Every other edit asks nothing.
+  # valid, judged at the trust the job runs at, as `Support.job_access/3`
+  # judges it. Every other edit of such a job asks nothing. (After outside
+  # content, any edit of a job that names no tools asks first:
+  # `Support.confirm_every_tool/5`.)
   defp confirm_change(job, attrs, context) do
     if new_instructions?(job, attrs) do
       AccessGate.confirm_sign_in_job(job.name, Map.get(job, :allowed_tools) || [], context,

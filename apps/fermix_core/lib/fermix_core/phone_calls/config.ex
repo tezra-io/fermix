@@ -1,49 +1,59 @@
 defmodule FermixCore.PhoneCalls.Config do
   @moduledoc """
   `[fermix_core.phone_calls]`, the owner's phone-call settings (M94 §12,
-  decision D5): whether Fermix may place calls, the voice that speaks on them,
-  the owner's caller number, and the username and password of the owner's
-  Telnyx trunk connection. Everything else a call needs is a constant: the
-  carrier, the trunk address and the model are `CarrierProfile`'s, every bound
+  decision D5; M108 §09): whether Fermix may place calls, the voice engine
+  that calls (`engine`: `openai_live`, GPT-Live, the default, or
+  `xai_realtime`, Grok), the voice that speaks on them, the owner's caller
+  number, and the username and password of the owner's Telnyx trunk
+  connection, which both engines share. Everything else a call needs is a
+  constant: the carrier, the model and the transport are the certified
+  profile of the chosen engine's (`CarrierProfile`, `profile/1`), every bound
   and retention period is `Limits`'.
 
   The section is the home's, in `config.toml`, never a computer's. It is its
   own: nothing here reads `[fermix_core.realtime]`, so the voice the owner talks
-  to and the voice that calls a business are chosen apart. The phone voice is
-  validated against the engine's one catalog of GPT-Live voices
-  (`Realtime.Config.valid_voices/1`), never a copy of it.
+  to and the voice that calls a business are chosen apart, on either engine.
+  The phone voice is the chosen engine's, validated against that engine's one
+  catalog (`Realtime.Config.valid_voices/1`, `voices/1`), never a copy of it,
+  and an unset voice is that engine's default (`default_voice/1`). A voice of
+  another engine's is refused, as `[fermix_core.realtime]` refuses one: what
+  becomes of a saved voice when the engine changes is the section's writer's
+  (`Management.Settings.PhoneCalls.save/1`).
 
   `sip_password` is a secret (`Setup.SecretPaths`, `:phone_calls_sip_password`):
   the file holds its store's sentinel, and application environment the value
   resolved out of that store at boot, or the sentinel when the store could not
-  be read. `sip_password/1` and `openai_api_key/0` are the two credential reads,
-  shared by readiness and by the call's I/O boundary. The phone engine reuses
-  the OpenAI provider's Platform key; a SpaceXAI key never stands in for it.
+  be read. `sip_password/1` and the profile's API key (`api_key/1`: for
+  GPT-Live `openai_api_key/0`, for Grok `xai_api_key/0`) are the credential
+  reads, shared by readiness and by the call's I/O boundary (`credentials/2`).
+  Each engine reuses its provider's own key, and neither stands in for the
+  other.
 
   The settings file's loader runs `normalize/1` (which raises naming the
   section, each key and why) and the persist path writes `to_keyword/1`, its
-  inverse, which writes only what is set: the default section renders nothing.
-  `validate/1` is the same check returning every problem, for a caller that
-  answers rather than raises.
+  inverse, which writes only what is set: the default section renders nothing,
+  a home that never chose an engine writes none, and a voice is written only
+  when it is not its engine's default. `validate/1` is the same check
+  returning every problem, for a caller that answers rather than raises.
   """
 
   alias FermixCore.Config, as: CoreConfig
   alias FermixCore.PhoneCalls.CarrierProfile
-  alias FermixCore.PhoneCalls.OpenAILive
   alias FermixCore.PhoneCalls.UsNumbers
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Setup.SecretWriter
 
   @section "config.toml [fermix_core.phone_calls]"
-  @config_keys [:enabled, :voice, :caller_number, :sip_username, :sip_password]
+  @config_keys [:enabled, :engine, :voice, :caller_number, :sip_username, :sip_password]
   @key_names Enum.map(@config_keys, &Atom.to_string/1)
-  @default_voice RealtimeConfig.default_voice(CarrierProfile.voice_engine())
-
-  # The provider's digest bounds (OpenAI's create reference): a username of at
-  # most 256 bytes, a password of at most 4096, neither carrying CR, LF or NUL.
+  # A section that names no engine calls with the default profile's, in its
+  # default voice.
+  @default_engine CarrierProfile.default().voice_engine
+  @default_voice RealtimeConfig.default_voice(@default_engine)
 
   @derive {Inspect, except: [:sip_password]}
   defstruct enabled: false,
+            engine: @default_engine,
             voice: @default_voice,
             caller_number: nil,
             sip_username: nil,
@@ -51,6 +61,7 @@ defmodule FermixCore.PhoneCalls.Config do
 
   @type t :: %__MODULE__{
           enabled: boolean(),
+          engine: String.t(),
           voice: String.t(),
           caller_number: String.t() | nil,
           sip_username: String.t() | nil,
@@ -60,6 +71,7 @@ defmodule FermixCore.PhoneCalls.Config do
   @type reason ::
           :not_boolean
           | :not_a_string
+          | :unknown_engine
           | :unknown_voice
           | :too_long
           | :control_characters
@@ -73,13 +85,30 @@ defmodule FermixCore.PhoneCalls.Config do
   @spec config_keys() :: [atom(), ...]
   def config_keys, do: @config_keys
 
-  @doc "The voices a phone call may speak in: the GPT-Live catalog."
-  @spec voices() :: [String.t(), ...]
-  def voices, do: RealtimeConfig.valid_voices(CarrierProfile.voice_engine())
+  @doc "The voices a call of `profile` may speak in: its engine's catalog."
+  @spec voices(CarrierProfile.t()) :: [String.t(), ...]
+  def voices(%CarrierProfile{voice_engine: engine}), do: RealtimeConfig.valid_voices(engine)
 
-  @doc "The voice an unset `voice` is."
-  @spec default_voice() :: String.t()
-  def default_voice, do: @default_voice
+  @doc "The voice an unset `voice` is on a call of `profile`."
+  @spec default_voice(CarrierProfile.t()) :: String.t()
+  def default_voice(%CarrierProfile{voice_engine: engine}),
+    do: RealtimeConfig.default_voice(engine)
+
+  @doc """
+  The certified profile a call admitted under `config` runs on: its
+  engine's (`CarrierProfile.for_engine/1`). Raises for an engine no profile
+  is certified for, which no section `normalize/1` builds holds.
+  """
+  @spec profile(t()) :: CarrierProfile.t()
+  def profile(%__MODULE__{engine: engine}) do
+    case CarrierProfile.for_engine(engine) do
+      {:ok, profile} ->
+        profile
+
+      :error ->
+        raise ArgumentError, "no certified phone-call profile has engine #{inspect(engine)}"
+    end
+  end
 
   @doc "The running section, from application environment."
   @spec get() :: t()
@@ -94,43 +123,36 @@ defmodule FermixCore.PhoneCalls.Config do
   def validate(nil), do: validate([])
 
   def validate(raw) when is_map(raw) or is_list(raw) do
-    entries = Enum.map(raw, fn {key, value} -> {key_name(key), value} end)
-    unknown = for {key, _value} <- entries, key not in @key_names, do: {key, :unknown_key}
-
-    {fields, problems} =
-      Enum.reduce(@config_keys, {%{}, []}, fn key, {fields, problems} ->
-        case field(key, lookup(entries, key)) do
-          {:ok, value} -> {Map.put(fields, key, value), problems}
-          {:error, reason} -> {fields, [{key, reason} | problems]}
-        end
-      end)
-
-    case Enum.reverse(problems) ++ unknown do
-      [] -> {:ok, struct!(__MODULE__, fields)}
-      all -> {:error, all}
+    case checked(raw) do
+      {fields, []} -> {:ok, struct!(__MODULE__, fields)}
+      {_fields, problems} -> {:error, problems}
     end
   end
 
   @doc "The section from a raw block. Raises naming the section, each key and why."
   @spec normalize(nil | map() | keyword()) :: t()
-  def normalize(raw) when is_nil(raw) or is_map(raw) or is_list(raw) do
-    case validate(raw) do
-      {:ok, config} -> config
-      {:error, problems} -> raise ArgumentError, message(problems)
+  def normalize(nil), do: normalize([])
+
+  def normalize(raw) when is_map(raw) or is_list(raw) do
+    case checked(raw) do
+      {fields, []} -> struct!(__MODULE__, fields)
+      {fields, problems} -> raise ArgumentError, message(problems, fields)
     end
   end
 
   @doc """
   The inverse of `normalize/1`, as the persist path writes it: each key that is
-  set, in `config_keys/0` order. `enabled` is written only when on and `voice`
-  only when not the default, so a section nobody set renders nothing and an
-  unchosen voice follows the default.
+  set, in `config_keys/0` order. `enabled` is written only when on, `engine`
+  only when not the default and `voice` only when not the chosen engine's
+  default, so a section nobody set renders nothing and an unchosen voice
+  follows its engine's default.
   """
   @spec to_keyword(t()) :: keyword()
   def to_keyword(%__MODULE__{} = config) do
     [
       enabled: if(config.enabled, do: true),
-      voice: if(config.voice != @default_voice, do: config.voice),
+      engine: if(config.engine != @default_engine, do: config.engine),
+      voice: if(config.voice != default_voice(profile(config)), do: config.voice),
       caller_number: config.caller_number,
       sip_username: config.sip_username,
       sip_password: config.sip_password
@@ -139,21 +161,36 @@ defmodule FermixCore.PhoneCalls.Config do
   end
 
   @doc """
-  The credentials a call's I/O needs, resolved now: the OpenAI Platform key
-  and the trunk connection's username and password, never kept. The first
-  one missing is named in `PhoneCalls.Readiness`'s words, the one vocabulary
-  for what a call lacks.
+  The credentials a call of `profile` needs for its I/O, resolved now: the
+  API key of the profile's provider (`api_key_provider`) and the trunk
+  connection's username and password, never kept. The first one missing is
+  named in `PhoneCalls.Readiness`'s words, the one vocabulary for what a call
+  lacks.
   """
-  @spec credentials(t()) ::
+  @spec credentials(t(), CarrierProfile.t()) ::
           {:ok, %{api_key: String.t(), sip_username: String.t(), sip_password: String.t()}}
-          | {:error, :openai_api_key_missing | :sip_username_missing | :sip_password_missing}
-  def credentials(%__MODULE__{} = config) do
-    with {:ok, api_key} <- openai_api_key(),
+          | {:error,
+             :openai_api_key_missing
+             | :xai_api_key_missing
+             | :sip_username_missing
+             | :sip_password_missing}
+  def credentials(%__MODULE__{} = config, %CarrierProfile{} = profile) do
+    with {:ok, api_key} <- api_key(profile),
          {:ok, username} <- sip_username(config),
          {:ok, password} <- sip_password(config) do
       {:ok, %{api_key: api_key, sip_username: username, sip_password: password}}
     end
   end
+
+  @doc """
+  The API key a call of `profile` authenticates with, resolved now: its
+  provider's (`api_key_provider`), never another's. Missing, it is named in
+  `PhoneCalls.Readiness`'s words.
+  """
+  @spec api_key(CarrierProfile.t()) ::
+          {:ok, String.t()} | {:error, :openai_api_key_missing | :xai_api_key_missing}
+  def api_key(%CarrierProfile{api_key_provider: :openai}), do: openai_api_key()
+  def api_key(%CarrierProfile{api_key_provider: :xai}), do: xai_api_key()
 
   defp sip_username(%__MODULE__{sip_username: username})
        when is_binary(username) and username != "",
@@ -170,33 +207,77 @@ defmodule FermixCore.PhoneCalls.Config do
   end
 
   @doc """
-  The OpenAI Platform key the phone engine authenticates with: the `openai`
+  The OpenAI Platform key GPT-Live calls authenticate with: the `openai`
   provider's, the existing `:openai_api_key` secret. An unresolved sentinel is
   no key.
   """
   @spec openai_api_key() :: {:ok, String.t()} | {:error, :openai_api_key_missing}
-  def openai_api_key do
-    case CoreConfig.provider_api_key(:openai) do
-      {:ok, key} -> if SecretWriter.sentinel?(key), do: missing_key(), else: {:ok, key}
-      {:error, :not_configured} -> missing_key()
+  def openai_api_key, do: provider_key(:openai, :openai_api_key_missing)
+
+  @doc """
+  The SpaceXAI key Grok calls authenticate with: the `xai` provider's, the
+  existing `:xai_api_key` secret. An unresolved sentinel is no key.
+  """
+  @spec xai_api_key() :: {:ok, String.t()} | {:error, :xai_api_key_missing}
+  def xai_api_key, do: provider_key(:xai, :xai_api_key_missing)
+
+  defp provider_key(provider, missing) do
+    case CoreConfig.provider_api_key(provider) do
+      {:ok, key} -> if SecretWriter.sentinel?(key), do: {:error, missing}, else: {:ok, key}
+      {:error, :not_configured} -> {:error, missing}
     end
   end
 
-  defp missing_key, do: {:error, :openai_api_key_missing}
+  # Every key's value and every problem with the section, the engine first:
+  # the voice is checked against the engine's catalog, so it is judged only
+  # once the engine is known. `fields` holds every value that passed.
+  defp checked(raw) do
+    entries = Enum.map(raw, fn {key, value} -> {key_name(key), value} end)
+    unknown = for {key, _value} <- entries, key not in @key_names, do: {key, :unknown_key}
+    engine = field(:engine, lookup(entries, :engine))
+
+    {fields, problems} =
+      Enum.reduce(@config_keys, {%{}, []}, fn key, {fields, problems} ->
+        case check(key, lookup(entries, key), engine) do
+          {:ok, value} -> {Map.put(fields, key, value), problems}
+          {:error, reason} -> {fields, [{key, reason} | problems]}
+        end
+      end)
+
+    {fields, Enum.reverse(problems) ++ unknown}
+  end
+
+  defp check(:engine, _value, engine), do: engine
+  defp check(:voice, value, engine), do: voice(value, engine)
+  defp check(key, value, _engine), do: field(key, value)
 
   defp field(:enabled, nil), do: {:ok, false}
   defp field(:enabled, value) when is_boolean(value), do: {:ok, value}
   defp field(:enabled, _value), do: {:error, :not_boolean}
 
-  defp field(:voice, nil), do: {:ok, @default_voice}
-  defp field(:voice, value) when not is_binary(value), do: {:error, :not_a_string}
-  defp field(:voice, value), do: if(value in voices(), do: {:ok, value}, else: unknown_voice())
+  defp field(:engine, nil), do: {:ok, @default_engine}
+  defp field(:engine, value) when not is_binary(value), do: {:error, :not_a_string}
+
+  defp field(:engine, value),
+    do: if(value in CarrierProfile.engines(), do: {:ok, value}, else: {:error, :unknown_engine})
 
   defp field(:caller_number, value), do: optional(value, &caller_number/1)
   defp field(:sip_username, value), do: optional(value, &username/1)
   defp field(:sip_password, value), do: optional(value, &password/1)
 
-  defp unknown_voice, do: {:error, :unknown_voice}
+  # The chosen engine's voice, its default when unset. Under an engine the
+  # section refuses, only the voice's type can be judged.
+  defp voice(value, _engine) when not (is_nil(value) or is_binary(value)),
+    do: {:error, :not_a_string}
+
+  defp voice(value, {:error, _reason}), do: {:ok, value}
+  defp voice(nil, {:ok, engine}), do: {:ok, RealtimeConfig.default_voice(engine)}
+
+  defp voice(value, {:ok, engine}) do
+    if value in RealtimeConfig.valid_voices(engine),
+      do: {:ok, value},
+      else: {:error, :unknown_voice}
+  end
 
   # A blank optional value is unset, so a form that clears a field clears it.
   defp optional(nil, _check), do: {:ok, nil}
@@ -224,10 +305,10 @@ defmodule FermixCore.PhoneCalls.Config do
   # Never trimmed: a password is the bytes the owner gave.
   defp password(value), do: credential(:password, value)
 
-  # The call's own create request's rule, so a saved credential is one the
-  # call can send (`OpenAILive.check_credential/2`).
+  # The connection's one credential rule, so a saved credential is one every
+  # call can send (`CarrierProfile.check_credential/2`).
   defp credential(kind, value) do
-    case OpenAILive.check_credential(kind, value) do
+    case CarrierProfile.check_credential(kind, value) do
       :ok -> {:ok, value}
       {:error, reason} -> {:error, reason}
     end
@@ -244,15 +325,24 @@ defmodule FermixCore.PhoneCalls.Config do
     end
   end
 
-  defp message(problems) do
-    "#{@section} is invalid: " <> Enum.map_join(problems, "; ", &problem_text/1) <> "."
+  # `fields` are the values that passed, the engine among them whenever a
+  # voice is refused for it.
+  defp message(problems, fields) do
+    "#{@section} is invalid: " <>
+      Enum.map_join(problems, "; ", &problem_text(&1, fields)) <> "."
   end
 
-  defp problem_text({key, reason}), do: "#{key} #{describe(reason)}"
+  defp problem_text({key, :unknown_voice}, %{engine: engine}),
+    do: "#{key} must be one of #{Enum.join(RealtimeConfig.valid_voices(engine), ", ")}"
+
+  defp problem_text({key, reason}, _fields), do: "#{key} #{describe(reason)}"
 
   defp describe(:not_boolean), do: "must be true or false"
   defp describe(:not_a_string), do: "must be a string"
-  defp describe(:unknown_voice), do: "must be one of #{Enum.join(voices(), ", ")}"
+
+  defp describe(:unknown_engine),
+    do: "must be one of #{Enum.join(CarrierProfile.engines(), ", ")}"
+
   defp describe(:too_long), do: "is too long"
   defp describe(:control_characters), do: "must not contain a line break or NUL"
   defp describe(:invalid_utf8), do: "must be UTF-8 text"

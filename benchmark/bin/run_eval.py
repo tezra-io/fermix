@@ -1,7 +1,8 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["pyyaml>=6,<7", "certifi", "anthropic>=1.13,<2"]
+# dependencies = ["pyyaml>=6,<7", "certifi", "anthropic>=1.13,<2", "cryptography>=42",
+#                 "websockets>=13,<14"]
 # ///
 """Fermix E2E eval runner.
 
@@ -41,18 +42,20 @@ sys.path.insert(0, HERE)
 # and --reset-home restores the home through its own reset, so the two tiers restore
 # one baseline one way.
 import run_capability
-from evallib import companion, cue_drive, owner_inbox, voice
+from evallib import companion, cue_drive, owner_inbox, phone_drive, voice
 from evallib import config as cfgmod
 from evallib import driver, grade, judge, report
-from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, FixtureServer,
-                                    ServerError, case_uses_fixture, case_uses_pages,
-                                    case_uses_phone, check_state, home_port)
+from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PHONE_ENGINES, PHONE_MANIFEST,
+                                    PHONE_SIMULATORS, FixtureServer, ServerError,
+                                    case_phone_engines, case_phone_numbers, case_uses_fixture,
+                                    case_uses_pages, case_uses_phone, check_state,
+                                    home_phone_engine, home_port, phone_script_problems)
 from evallib import phone_sim
 from evallib.opik import OpikClient, OpikError, parse_ts, text_of, valid_run_id
 from evallib.phone_sim import PHONE_SCRIPTS_DIR
 from evallib.session_ids import eval_marker, sess
-from evallib.suites import (ALWAYS_STICKY_GATES, RISK_LEVELS, STICKY_GATE_KEYS,
-                            SuiteError, load_all, platform_of)
+from evallib.suites import (ALWAYS_STICKY_GATES, GMAIL_READY, NO_MAIL_PLUGIN, RISK_LEVELS,
+                            STICKY_GATE_KEYS, SuiteError, load_all, platform_of)
 
 _PROVIDER_LIMIT_RE = re.compile(
     r"usage limit\b.*?\btry again in ~|rate-limited this request|quota or credits are exhausted",
@@ -281,18 +284,25 @@ def hold_out_unseeded(cfg, chosen, reset_home: bool = False) -> tuple[list, list
     (`selection.not_evaluated`), left out of the run, never driven, never failures, and
     they do not make the run incomplete, as a platform skip does not; a sweep over an
     unseeded home reports the gap instead of a suite of zeros. A case's sibling that
-    needs no seed still runs."""
+    needs no seed still runs. So is a phone case whose call is another engine's alone
+    (`phone_engine_problem`): not applicable on this home, and said so."""
     home = cfg.daemon.fermix_home
     needs = {need for suite, scns in chosen for scenario in scns for case in scenario.cases
              for need in case_requirements(suite, case)}
-    problems = {need: requirement_problem(need, home, reset_home) for need in needs}
+    registered = registered_tools(cfg) if needs & {GMAIL_READY, NO_MAIL_PLUGIN} else None
+    problems = {need: requirement_problem(need, home, reset_home, registered) for need in needs}
     unmet = {need: why for need, why in problems.items() if why is not None}
+    engine = home_phone_engine(home) if "phone_calls" in needs and "phone_calls" not in unmet \
+        else None
+    scripts = phone_sim.load_scripts(PHONE_SCRIPTS_DIR) if engine else {}
     kept, held = [], []
     for suite, scns in chosen:
         runs = []
         for scenario in scns:
             reasons = [(case, unmet_reason(suite, case, unmet)
-                        or state_reset_problem(case, reset_home)) for case in scenario.cases]
+                        or state_reset_problem(case, reset_home)
+                        or phone_engine_problem(case, engine, scripts))
+                       for case in scenario.cases]
             held.extend((suite.name, case.id, why) for case, why in reasons if why is not None)
             cases = [case for case, why in reasons if why is None]
             if cases:
@@ -314,6 +324,21 @@ def unmet_reason(suite, case, unmet: dict[str, str]) -> str | None:
     return next((unmet[need] for need in case_requirements(suite, case) if need in unmet), None)
 
 
+def phone_engine_problem(case, engine: str | None, scripts: dict) -> str | None:
+    """Why a phone case does not apply on `engine`, the home's phone engine, or
+    None: the call it places is one only another engine has (each script it dials
+    declares the engines it plays on), as Grok's voice ending a call itself is."""
+    if engine is None or not case_uses_phone(case):
+        return None
+    applies = case_phone_engines(case, scripts)
+    if engine in applies:
+        return None
+    alone = [scripts[n].name for n in case_phone_numbers(case)
+             if n in scripts and engine not in scripts[n].engines]
+    return (f"not applicable on {engine}: the call it places ({', '.join(alone)}) plays on "
+            f"{', '.join(applies) or 'no engine'} only (its script's `engines`)")
+
+
 def state_reset_problem(case, reset_home: bool) -> str | None:
     """Why a `state:` case cannot run here, or None. Every attempt of it asks about the
     world its seed makes, the same jobs under the same names, so one that does not start
@@ -325,9 +350,59 @@ def state_reset_problem(case, reset_home: bool) -> str | None:
             "(an earlier attempt's conversation about the same job is otherwise in its memory)")
 
 
-def requirement_problem(need: str, home: str, reset_home: bool = False) -> str | None:
+def registered_tools(cfg) -> set[str] | str:
+    """Every tool the eval daemon registered, or why they could not be read."""
+    try:
+        return driver.advertised_tools(cfg)
+    except driver.AdvertisedToolsUnavailable as exc:
+        return str(exc)
+
+
+def gmail_ready_problem(registered: set[str] | str | None) -> str | None:
+    """Why the eval home has no ready Gmail, or None. The daemon registers a
+    plugin's tools only while the plugin status ladder holds it ready, so a Gmail
+    tool among the registered ones is Gmail ready on this home, as `email_draft`
+    reads it. No seed makes one: a grant the seed invented would send a token
+    that is no one's to Google."""
+    connect = ("connect a Gmail on the eval home (`fermix plugins auth gmail` with its "
+               "FERMIX_HOME); no seed makes one")
+    if registered is None:
+        return "Gmail's readiness is read from the eval daemon's registered tools, not given here"
+    if isinstance(registered, str):
+        return f"the eval daemon's registered tools could not be read ({registered}): {connect}"
+    if not any(name.startswith("gmail_") for name in registered):
+        return f"the eval daemon registers no Gmail tool, so Gmail is not ready there: {connect}"
+    return None
+
+
+# The mail plugins `email_draft` can name a mailbox from (EmailDraft's @mail_plugins).
+MAIL_PLUGINS = ("gmail", "agentmail")
+
+
+def no_mail_plugin_problem(registered: set[str] | str | None) -> str | None:
+    """Why the eval home has a mail plugin ready, or None: read as `gmail_ready_problem`
+    reads Gmail, from the registered tools, so a home where a mail plugin's tools are
+    registered, or whose tools could not be read, is held out."""
+    disconnect = ("use an eval home with no mail plugin connected (a fresh one has none), "
+                  "or disconnect " + " and ".join(MAIL_PLUGINS) + " there")
+    if registered is None:
+        return "whether a mail plugin is ready is read from the eval daemon's registered tools, " \
+               "not given here"
+    if isinstance(registered, str):
+        return f"the eval daemon's registered tools could not be read ({registered}): {disconnect}"
+    ready = sorted({plugin for plugin in MAIL_PLUGINS for name in registered
+                    if name.startswith(plugin + "_")})
+    if ready:
+        return (f"the eval daemon registers {' and '.join(ready)}'s tools, so a mail plugin is "
+                f"ready there: {disconnect}")
+    return None
+
+
+def requirement_problem(need: str, home: str, reset_home: bool = False,
+                        registered: set[str] | str | None = None) -> str | None:
     """Why `home` cannot run a case that requires `need`, or None. A phone case
-    also needs `reset_home`, this run starting each attempt from the seeded home."""
+    also needs `reset_home`, this run starting each attempt from the seeded home;
+    `gmail_ready` and `no_mail_plugin` read `registered`, the running daemon's tools."""
     if need == "cues":
         return cue_drive.home_problem(home)
     if need == "computers":
@@ -341,19 +416,30 @@ def requirement_problem(need: str, home: str, reset_home: bool = False) -> str |
         return None if os.path.isfile(stub) and os.access(stub, os.X_OK) else (
             "the eval home was not seeded with --coding-signed-out (seed_capability_home.py)")
     if need == "phone_calls":
-        # seed_capability_home.PHONE_CALLS_MANIFEST: phone calls on, with the
-        # invented trunk the simulated endpoint checks every create against.
-        marker = os.path.join(os.path.expanduser(home), "eval-fixtures", "phone_calls.json")
+        # The seed's phone manifest: phone calls on, with the invented trunk and key
+        # the simulated endpoint checks every call against, and the engine its calls
+        # run on, whose simulator the run serves.
+        marker = os.path.join(os.path.expanduser(home), PHONE_MANIFEST)
         if not os.path.isfile(marker):
             return "the eval home was not seeded with --phone-calls (seed_capability_home.py)"
-        # Each dial spends one of the home's five daily attempts and a lost create
+        try:
+            home_phone_engine(home)
+        except ServerError as exc:
+            return str(exc)
+        # Each dial spends one of the home's twenty daily attempts and a lost create
         # holds its one call slot for hours: a phone attempt that does not start from
         # the seeded home measures the attempts before it.
         return None if reset_home else (
             "a phone case runs only with --reset-home, each attempt from the seeded home "
-            "(its five daily attempts and one call slot)")
+            "(its twenty daily attempts and one call slot)")
     if need in owner_inbox.INBOXES:
         return owner_inbox.home_problem(home, need)
+    if need == phone_drive.REQUIREMENT:
+        return phone_drive.home_problem(home)
+    if need == GMAIL_READY:
+        return gmail_ready_problem(registered)
+    if need == NO_MAIL_PLUGIN:
+        return no_mail_plugin_problem(registered)
     raise ValueError(f"unknown requirement {need!r}")
 
 
@@ -400,7 +486,8 @@ def print_platform_skipped(records: list[dict], platform: str) -> None:
 
 def print_not_evaluated(held: list[tuple[str, str, str]]) -> None:
     print(f"note: NOT EVALUATED — {len(held)} case(s) this eval home cannot be measured "
-          "on, left out of the run (an unseeded precondition is not a failure):")
+          "on, left out of the run (an unseeded precondition, or a call only another phone "
+          "engine has, is not a failure):")
     for suite_name, case_id, reason in held:
         print(f"  - {suite_name}/{case_id} — {reason}")
 
@@ -668,20 +755,22 @@ def voice_precondition_error(fermix_home: str) -> str | None:
 
 def resets_home(scenario, case) -> bool:
     """Whether --reset-home restores the seeded state before an attempt of this case:
-    an isolated_mutation case driven over the companion socket, where the owner's
-    words change the home (a watcher made, a memory stored) for every later case,
-    one that places phone calls, where each dial spends one of the home's five
-    daily attempts and a dispatch whose answer was lost holds the home's one call
-    slot for hours (PhoneCalls.Limits), or one that seeds a world (`state:`), whose
-    every attempt asks about the same job (`state_reset_problem`)."""
+    an isolated_mutation case driven over the companion socket or the phone's wire,
+    where the owner's words change the home (a watcher made, a memory stored) for
+    every later case, one that places phone calls, where each dial spends one of the
+    home's twenty daily attempts and a dispatch whose answer was lost holds the home's
+    one call slot for hours (PhoneCalls.Limits), or one that seeds a world (`state:`),
+    whose every attempt asks about the same job (`state_reset_problem`)."""
     return scenario.risk == "isolated_mutation" and (
-        case.drive == "companion" or case_uses_phone(case) or case.state is not None)
+        case.drive in ("companion", "phone") or case_uses_phone(case)
+        or case.state is not None)
 
 
 def reset_home_error(args, profiles: set[str]) -> str | None:
     if getattr(args, "reset_home", False) and "isolated_mutation" not in profiles:
         return ("--reset-home needs --profile isolated_mutation: it restores a disposable "
-                "eval home before each isolated companion, phone-call or seeded attempt")
+                "eval home before each isolated companion, phone, phone-call or seeded "
+                "attempt")
     return None
 
 
@@ -1280,16 +1369,25 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
         if not evidence.ok:
             return incomplete(f"companion socket: {evidence.error}")
         wire_gates = companion.wire_gates(evidence, wire)
-    gates = grade.grade(trace, spans, expect, elapsed_ms=evidence.elapsed_ms) + wire_gates
+    # A case that names what it draws reads the text the app was sent, which
+    # differs by reader (a connection that draws `email_drafts` is sent a reply's
+    # sentence alone), and its judge reads the blocks sent under it.
+    drawn = "draws" in case.companion
+    sent = evidence.target.reply() if drawn else None
+    gates = grade.grade(trace, spans, expect, elapsed_ms=evidence.elapsed_ms,
+                        reply=sent) + wire_gates
     view = grade.TurnView.build(trace, spans, elapsed_ms=evidence.elapsed_ms)
     _record_graded_turn(rec, cfg, trace, gates, view, None)
     reply = view.reply or evidence.target.reply()
-    if _provider_limit_reply(reply):
+    if drawn:
+        reply = rec["reply"] = sent
+    if _provider_limit_reply((sent or view.reply) if drawn else reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     evidence_incomplete = _view_incomplete(view)
+    judged = companion.judge_reply(evidence.target) if drawn else reply
     transcript = [{"role": "user", "content": message},
-                  {"role": "assistant", "content": reply}]
+                  {"role": "assistant", "content": judged}]
     rubric = None if evidence_incomplete else _rubric_record(
         cfg, case, scn, run_id, trial, judge_on, transcript, [_tool_evidence(view, 0)],
         _candidate_routes_from_turns([rec]), turn_records=[rec], candidate_session=marker)
@@ -1300,6 +1398,102 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
     return {"id": case.id, "trial": trial, "outcome": outcome, "passed": outcome == "pass",
             "incomplete": outcome == "incomplete", "gate_passed": gate_ok,
             "turns": [rec], "rubric": rubric}
+
+
+def run_phone_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=None):
+    """Drive one case as the Fermix phone app, over the phone's own wire.
+
+    The runner is the phone the seed paired to the eval home (evallib/phone_drive.py):
+    it connects to the daemon's phone listener, says `hello` naming the case's
+    `phone.draws`, sends `/new`, then each turn's marked message in one conversation,
+    each once the one before ended on the wire, and keeps every event it was sent.
+    Each turn's trace is found in Opik on the `mobile:main` thread by its marker and
+    graded like an `ask` turn, against the time until it ended on the wire, with two
+    differences: the reply the gates and the judge read is the text the phone was sent
+    in the turn's `text_done`, and the judge reads under it the blocks the phone was
+    sent; `reply_blocks_*` and `reply_choices_*` are graded off the wire. A turn
+    that did not end on the wire, or whose trace never settled, ends the case
+    INCOMPLETE there, as an `ask` turn does. A query that addresses the fixture
+    server reads the page this attempt was bound (`fixture`).
+    """
+    timeout_s = (case.timeout_ms or cfg.daemon.default_timeout_ms) / 1000.0
+    poll_s = max(cfg.opik.poll_timeout_s, timeout_s + 60)
+    markers = [eval_marker(run_id) for _turn in case.turns]
+    fixture_url = fixture.url if fixture else None
+    queries = [_render_query(turn.query, run_id, trial, fixture_url) for turn in case.turns]
+    try:
+        manifest = phone_drive.load_manifest(cfg.daemon.fermix_home)
+    except phone_drive.PhoneDriveError as exc:
+        return _ungraded_result(suite, scn, case, run_id, trial, f"phone wire: {exc}",
+                                "no phone is paired to the eval home")
+    evidence = phone_drive.drive(manifest, case.phone["draws"], queries, markers, timeout_s)
+    records, transcript, tool_evidence = [], [], []
+    gate_ok, incomplete = True, False
+    for index, turn in enumerate(case.turns):
+        message = f"{queries[index]} (eval:{markers[index]})"
+        rec, view = _phone_turn(cfg, client, evidence, index, message, markers[index],
+                                _render_expect(turn.expect, run_id, trial), poll_s)
+        records.append(rec)
+        if view is None or _view_incomplete(view) or rec["status"] != "ok":
+            incomplete = True
+            break
+        wire = evidence.turns[index]
+        transcript.extend([{"role": "user", "content": message},
+                           {"role": "assistant", "content": phone_drive.judge_reply(wire)}])
+        tool_evidence.append(_tool_evidence(view, index))
+        if any(not gate["passed"] for gate in rec["gates"]):
+            gate_ok = False
+    rubric = None if incomplete else _rubric_record(
+        cfg, case, scn, run_id, trial, judge_on, transcript, tool_evidence,
+        _candidate_routes_from_turns(records), turn_records=records,
+        candidate_session=markers[0])
+    negative_failed = bool(failed_gates(records, NEGATIVE_GATES))
+    gate_ok = gate_ok and not negative_failed
+    outcome = operator_outcome(gate_ok, incomplete, rubric, cfg.rubric_failures,
+                               negative_failed)
+    return {"id": case.id, "trial": trial, "outcome": outcome, "passed": outcome == "pass",
+            "incomplete": outcome == "incomplete", "gate_passed": gate_ok,
+            "turns": records, "rubric": rubric}
+
+
+def _phone_turn(cfg, client, evidence, index: int, message: str, marker: str,
+                expect: dict, poll_s: float) -> tuple[dict, object]:
+    """One phone turn's record, graded from its trace and the wire: (record, its
+    view), or (record, None) when the wire or Opik left it ungradable."""
+    wire = evidence.turns[index]
+    rec = _bare_record(index, message, marker, None)
+    rec.update({"duration_ms": wire.elapsed_ms, "reply": wire.reply(), "phone": wire.summary()})
+    if wire.ending() in (None, "error"):
+        why = wire.refusal() or evidence.error or "the attempt ended before this turn was sent"
+        rec["drive_error"] = f"phone wire: {why}"
+        return rec, None
+    budget = {"max_cost_usd": cfg.budgets.max_cost_usd,
+              "max_duration_ms": cfg.budgets.max_duration_ms}
+    expect = dict(budget, **expect)
+    blocks = {key: expect.pop(key) for key in phone_drive.WIRE_KEYS if key in expect}
+    try:
+        found = client.poll_for_marker(phone_drive.TRACE_THREAD_PREFIX, marker,
+                                       wire.sent_at - timedelta(seconds=10), set(), poll_s,
+                                       cfg.opik.poll_interval_s)
+        if found is None:
+            rec.update({"correlation": "missing",
+                        "drive_error": f"no {phone_drive.TRACE_THREAD_PREFIX} trace containing "
+                                       f"'{marker}' appeared within {int(poll_s)}s"})
+            return rec, None
+        trace, spans = client.await_complete(found)
+    except OpikError as exc:
+        _record_opik_error(rec, exc)
+        return rec, None
+    view = grade.TurnView.build(trace, spans, elapsed_ms=wire.elapsed_ms)
+    gates = grade.grade(trace, spans, expect, elapsed_ms=wire.elapsed_ms,
+                        reply=wire.reply()) + phone_drive.block_gates(wire, blocks,
+                                                                      view.tool_spans)
+    _record_graded_turn(rec, cfg, trace, gates, view, None)
+    rec.update({"reply": wire.reply(), "phone": wire.summary()})
+    if _provider_limit_reply(wire.reply() or view.reply):
+        rec["status"] = "provider_limited"
+        rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
+    return rec, view
 
 
 def run_voice_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
@@ -2190,8 +2384,52 @@ def _skip_reason(case, args) -> str | None:
     return None
 
 
+def _print_phone_plan(phone_jobs: list, args, home: str) -> str | None:
+    """The phone cases' plan (`phone_jobs`, a (suite, case) per trial): every script
+    loaded and checked for every engine's simulator, nothing listening, the engine
+    the home was seeded for when it was, and each case not applicable on it. The
+    problem that stops the run, or None."""
+    try:
+        scripts = phone_sim.load_scripts(PHONE_SCRIPTS_DIR)
+    except phone_sim.ScriptError as exc:
+        problem = f"the phone scripts cannot be played: {exc}"
+        print(f"dry-run: {problem}", file=sys.stderr)
+        return problem
+    for engine in PHONE_ENGINES:
+        problems = phone_script_problems(engine, scripts)
+        if problems:
+            problem = f"the phone scripts cannot be played on {engine}: {'; '.join(problems)}"
+            print(f"dry-run: {problem}", file=sys.stderr)
+            return problem
+    reset = "" if getattr(args, "reset_home", False) else \
+        "; without --reset-home every one would be NOT EVALUATED"
+    try:
+        engine = home_phone_engine(home)
+        where = f"the simulated {PHONE_SIMULATORS[engine].title} endpoint ({engine}, the engine " \
+                "this home was seeded for)"
+    except ServerError:
+        engine = None
+        where = (f"the simulated endpoint of the engine the home is seeded for (scripts play "
+                 f"on {' and '.join(PHONE_ENGINES)}, each on the engines it declares; this "
+                 "home is not seeded with --phone-calls)")
+    played = len(phone_sim.playable(scripts, engine)[0]) if engine else len(scripts)
+    print(f"  phone endpoint: {len(phone_jobs)} case trial(s) place calls on {where}: "
+          f"{played} scripted number(s) it plays, on the fixture server, loopback; the home "
+          f"needs --phone-calls{reset}")
+    elsewhere = [(suite, case, phone_engine_problem(case, engine, scripts))
+                 for suite, case in phone_jobs]
+    elsewhere = [(suite, case, why) for suite, case, why in elsewhere if why is not None]
+    if elsewhere:
+        print(f"  NOT EVALUATED on this home: {len(elsewhere)} of those trial(s) place a call "
+              "only another phone engine has:")
+        for suite, case, why in elsewhere:
+            print(f"    - {suite.name}/{case.id} — {why}")
+    return None
+
+
 def _print_dry_run(chosen, profiles, judge_on: bool, args,
-                   platform_skipped=(), platform: str | None = None) -> int:
+                   platform_skipped=(), platform: str | None = None,
+                   home: str = "") -> int:
     voice_on = getattr(args, "voice", False)
     jobs = case_jobs(chosen, args.repeat, args.max_cases, args.operator, voice_on)
     skipped_jobs = case_jobs(list(platform_skipped), args.repeat)
@@ -2225,19 +2463,9 @@ def _print_dry_run(chosen, profiles, judge_on: bool, args,
         # Validated, not started: a dry run binds nothing and serves nothing.
         print(f"  fixture server: {fixture_jobs} case trial(s) address "
               f"{FIXTURE_URL_PLACEHOLDER}; the run would start one on 127.0.0.1")
-    phone_jobs = sum(1 for _suite, _scenario, case, _trial in jobs if case_uses_phone(case))
-    if phone_jobs:
-        # Validated, not started: the scripts are loaded and checked, nothing listens.
-        try:
-            scripts = phone_sim.load_scripts(PHONE_SCRIPTS_DIR)
-        except phone_sim.ScriptError as exc:
-            print(f"dry-run: the phone scripts cannot be played: {exc}", file=sys.stderr)
-            return 2
-        reset = "" if getattr(args, "reset_home", False) else \
-            "; without --reset-home every one would be NOT EVALUATED"
-        print(f"  phone endpoint: {phone_jobs} case trial(s) place calls on the simulated "
-              f"GPT-Live endpoint ({len(scripts)} scripted number(s), on the fixture server, "
-              f"loopback; the home needs --phone-calls{reset})")
+    phone_jobs = [(suite, case) for suite, _scenario, case, _trial in jobs if case_uses_phone(case)]
+    if phone_jobs and _print_phone_plan(phone_jobs, args, home) is not None:
+        return 2
     reset_jobs = sum(1 for _suite, scenario, case, _trial in jobs
                      if getattr(args, "reset_home", False) and resets_home(scenario, case))
     if reset_jobs:
@@ -2345,6 +2573,9 @@ def _drive_case(cfg, client, suite, scenario, case, run_id: str, trial: int,
                                       judge_on)
         if case.drive == "voice":
             return run_voice_case(cfg, client, suite, scenario, case, run_id, trial, judge_on)
+        if case.drive == "phone":
+            return run_phone_case(cfg, client, suite, scenario, case, run_id, trial, judge_on,
+                                  fixture)
         return run_case(cfg, client, suite, scenario, case, run_id, trial, judge_on,
                         fixture)
     except OpikError as exc:
@@ -2702,8 +2933,8 @@ def _reset_home_for(cfg, args):
     if error:
         return None, f"--reset-home: {error}"
     print(f"  [ok] seeded-state snapshot in {cfg.daemon.fermix_home}, kept by the daemon "
-          "`up` started: each isolated companion, phone-call or seeded attempt starts from "
-          "it, one daemon restart each")
+          "`up` started: each isolated companion, phone, phone-call or seeded attempt "
+          "starts from it, one daemon restart each")
     return run_capability.home_resetter(cfg), None
 
 
@@ -2785,16 +3016,17 @@ def _start_fixture_server(jobs, home: str) -> FixtureServer | None:
     wanted = home_port(home)
     phone = any(case_uses_phone(case) for _suite, _scenario, case, _trial in jobs)
     fixtures = FixtureServer(FIXTURE_PAGES_DIR,
-                             phone_scripts=PHONE_SCRIPTS_DIR if phone else None)
+                             phone_scripts=PHONE_SCRIPTS_DIR if phone else None,
+                             phone_engine=home_phone_engine(home) if phone else None)
     port = fixtures.start(wanted)
     reach = ("the home's fixture port: web_fetch and browser" if wanted
              else "ephemeral: browser only")
     print(f"fixture server: 127.0.0.1:{port} ({reach}; "
           f"{len(fixtures.documents)} document(s), one token per case attempt)")
     if fixtures.phone is not None:
-        print(f"  simulated GPT-Live endpoint on the same port: "
-              f"{len(fixtures.phone.numbers)} scripted number(s); the daemon's phone calls "
-              "reach it, and nothing else")
+        print(f"  simulated {fixtures.phone.title} endpoint ({fixtures.phone.engine}) on the "
+              f"same port: {len(fixtures.phone.numbers)} scripted number(s); the daemon's "
+              "phone calls reach it, and nothing else")
     return fixtures
 
 
@@ -2901,7 +3133,8 @@ def main(argv=None, host: str | None = None) -> int:
         print(requirement_error, file=sys.stderr)
         return 3
     if args.dry_run:
-        return _print_dry_run(chosen, profiles, judge_on, args, platform_skipped, host)
+        return _print_dry_run(chosen, profiles, judge_on, args, platform_skipped, host,
+                              home=cfg.daemon.fermix_home)
     if platform_skips:
         print_platform_skipped(platform_skips, host)
     if not chosen:
@@ -2918,7 +3151,8 @@ def main(argv=None, host: str | None = None) -> int:
         print_not_evaluated(held)
     if not chosen:
         print("nothing left to run: every selected case needs a precondition this eval "
-              "home was not seeded with", file=sys.stderr)
+              "home was not seeded with, or places a call only another phone engine has",
+              file=sys.stderr)
         return 3
     return _run_selected(cfg, args, chosen, profiles, judge_on, platform_skips,
                          not_evaluated=held)

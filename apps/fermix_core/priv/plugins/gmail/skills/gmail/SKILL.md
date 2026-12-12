@@ -31,7 +31,7 @@ Write tools need their scope granted (`gmail.send`, `gmail.compose`, or `gmail.m
 1. Use Gmail query syntax for precision: `from:`, `to:`, `subject:`, `is:unread`, `newer_than:7d`, `has:attachment`, `label:...`, exclusions with `-`. Keep `query` focused and `max_results` small.
 2. Summarize from the search summaries. Call `gmail_get_message` only when the snippet isn't enough — full content, an exact quote, or to get `message_id`/`references` for a reply.
 3. Confirm before any state change. Draft `to`/`subject`/`body` and get the user's explicit OK before `gmail_send_message`, `gmail_reply_to_thread`, `gmail_send_draft`, or `gmail_trash_message`. Preserve exact recipients/subject from the source thread unless asked to change them; call out assumptions.
-4. Prefer `gmail_create_draft` when the user wants to review before sending; reserve send/`gmail_send_draft` for explicit "send it" intent.
+4. Prefer `gmail_create_draft` when the user wants to review before sending; reserve send/`gmail_send_draft` for explicit "send it" intent. Only when `email_draft` is offered (the user's app draws an email as a card): show the draft for review with it instead, `mailbox: "gmail"`, before you reply, and do not repeat it in words: reply with one short sentence, such as asking whether to send it. `email_draft` sends nothing and saves nothing in Gmail; after the user's OK, send what it shows with `gmail_send_message` or `gmail_reply_to_thread`. On such a turn, save to Gmail's own drafts (`gmail_create_draft`) only when the user asks for that by name.
 5. Label and read-state changes (`gmail_modify_message_labels`, `gmail_untrash_message`) are reversible — apply them on clear intent without a heavy confirmation gate.
 
 ## Output

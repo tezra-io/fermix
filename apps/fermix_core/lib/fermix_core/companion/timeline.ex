@@ -14,6 +14,8 @@ defmodule FermixCore.Companion.Timeline do
   alias FermixCore.Plugins.CanonicalJson
 
   @request_ttl_seconds 86_400
+  # How long a push lives, and so how old a row the start-up check resumes.
+  @push_life_seconds 86_400
   # The wire types every sequence and cursor as u64; SQLite integers are i64.
   # No row can sit above this, so a larger cursor means the same as this one.
   @max_sqlite_integer 9_223_372_036_854_775_807
@@ -207,6 +209,51 @@ defmodule FermixCore.Companion.Timeline do
           {:ok, non_neg_integer()} | {:error, term()}
   def read_frontier(profile_id, opts \\ []) when is_binary(profile_id) do
     Repo.get_mobile_read_frontier(profile_selector(profile_id, opts), repo_opts(opts))
+  end
+
+  @doc """
+  Move the profile's push cursor (NOTIFY_ON_ACKNOWLEDGEMENT §3.4: the newest
+  row whose push was decided, its push task finished or the row written with
+  the phone channel switched off) to `server_seq`, never back and never past
+  the newest row.
+  """
+  @spec advance_push_cursor(String.t(), pos_integer(), keyword()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def advance_push_cursor(profile_id, server_seq, opts \\ []) when is_binary(profile_id) do
+    with :ok <- validate_push_seq(server_seq) do
+      Repo.advance_mobile_push_cursor(
+        profile_selector(profile_id, opts),
+        server_seq,
+        now(opts),
+        repo_opts(opts)
+      )
+    end
+  end
+
+  @spec push_cursor(String.t(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def push_cursor(profile_id, opts \\ []) when is_binary(profile_id) do
+    Repo.get_mobile_push_cursor(profile_selector(profile_id, opts), repo_opts(opts))
+  end
+
+  @doc """
+  The profiles with a phone timeline, by name, at most `limit`: the ones the
+  start-up check looks at (NOTIFY_ON_ACKNOWLEDGEMENT §3.4).
+  """
+  @spec profiles(pos_integer(), keyword()) :: {:ok, [String.t()]} | {:error, term()}
+  def profiles(limit, opts \\ []) when is_integer(limit) and limit > 0 and is_list(opts) do
+    Repo.mobile_profiles(owner_selector(opts), limit, repo_opts(opts))
+  end
+
+  @doc """
+  The row whose push the start-up check resumes (NOTIFY_ON_ACKNOWLEDGEMENT
+  §3.4, `MobileSql.push_resume_row/3`): the newest row a push could be for,
+  above the push cursor and the read frontier and younger than a day (the
+  life of a push) at `:now`; or nil.
+  """
+  @spec push_resume_row(String.t(), keyword()) :: {:ok, pos_integer() | nil} | {:error, term()}
+  def push_resume_row(profile_id, opts \\ []) when is_binary(profile_id) do
+    since = DateTime.add(now(opts), -@push_life_seconds, :second)
+    Repo.mobile_push_resume_row(profile_selector(profile_id, opts), since, repo_opts(opts))
   end
 
   @doc """
@@ -515,6 +562,9 @@ defmodule FermixCore.Companion.Timeline do
 
   defp repo_opts(opts), do: [server: Config.repo_server(opts)]
   defp now(opts), do: Keyword.get(opts, :now, DateTime.utc_now())
+
+  defp validate_push_seq(value) when is_integer(value) and value > 0, do: :ok
+  defp validate_push_seq(value), do: {:error, {:invalid_server_seq, value}}
 
   defp validate_after_seq(value) when is_integer(value) and value >= 0, do: :ok
   defp validate_after_seq(value), do: {:error, {:invalid_after_seq, value}}

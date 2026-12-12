@@ -22,9 +22,11 @@ defmodule FermixCore.PhoneCalls.Telemetry do
   `error` read from it, which append the vendor's words to the engine's own
   (a create's unknown answer, a hang-up's refusal). The row and the owner's
   report keep the words whole. Those words arrive already free of the API
-  key and the trunk password: every vendor word, from the create and hang-up
-  answers to whatever the sideband carries during the call, passes the one
-  scrub in `OpenAILive` (`scrubber/1`) before it leaves the transport. The events also route into
+  key and the trunk password: every vendor or carrier word, from the create
+  and hang-up answers to whatever the call's connection carries during the
+  call, passes the call's scrub (`PhoneCalls.SecretScrub`; on GPT-Live
+  `OpenAILive.scrubber/1`, which adds OpenAI's masked-key rule) before it
+  leaves the transport. The events also route into
   `FermixCore.Trace` as `agent_event` rows.
   """
 

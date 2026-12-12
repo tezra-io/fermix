@@ -18,6 +18,7 @@ defmodule FermixCore.Jobs.HealAnswerTest do
   alias FermixCore.Jobs.HealDecision
   alias FermixCore.Jobs.HealMessage
   alias FermixCore.Jobs.Registry
+  alias FermixCore.Jobs.Runner
   alias FermixCore.Memory.Repo
   alias FermixCore.Tools.GetJobRun
   alias FermixCore.Tools.ListJobs
@@ -128,6 +129,20 @@ defmodule FermixCore.Jobs.HealAnswerTest do
 
       assert answered.heal_id == heal.id
       refute_received {:telemetry, @heal_event, _, %{phase: "closed"}}
+    end
+
+    # The engine's run limit bounds what Fermix raises alone, never what the
+    # owner approves: a card offering more makes the change it shows.
+    test "a waiting proposal of a limit above the engine's still applies what it shows", ctx do
+      FermixTestSupport.NamedTest.register!(ctx.scheduler)
+      over = div(Runner.default_timeout_ms(), 1_000) * 2
+      {job, heal} = waiting!(ctx, %{"timeout_seconds" => %{"from" => 600, "to" => over}})
+
+      assert {:ok, :applied, sentence} = apply_change(ctx, heal)
+
+      assert {:ok, %{timeout_seconds: ^over}} = get_job(ctx, job.id)
+      assert {:ok, %{state: "watching", answer: "apply"}} = get_heal(ctx, heal.id)
+      assert sentence =~ "Time limit: 1 hour"
     end
 
     test "a second apply does nothing and says the change was already made", ctx do

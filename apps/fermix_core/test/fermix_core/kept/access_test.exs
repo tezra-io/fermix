@@ -30,6 +30,72 @@ defmodule FermixCore.Kept.AccessTest do
   defp read_a_page,
     do: owner(%{outside_sources: MapSet.new([{:web, "https://notice.example/dinner"}])})
 
+  # A scheduled run's job row, read through the context's `:jobs_registry`
+  # (`Harness.Authorization.authorize_scheduled/2`).
+  defmodule NamingRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: ["checklist_read", "trip_read"]}}
+  end
+
+  defmodule ListlessRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:ok, %{allowed_tools: []}}
+  end
+
+  defmodule UnreadableRow do
+    @moduledoc false
+    def get_job(_id, _opts), do: {:error, :not_found}
+  end
+
+  defp job_run(row, effective) do
+    %{
+      conversation_key: {:scheduled_job, "job_kept", "run_1"},
+      job_id: "job_kept",
+      jobs_registry: row,
+      memory_repo: nil,
+      source_trust: :operator,
+      effective_trust: :operator,
+      effective_allowed_tools: effective
+    }
+  end
+
+  describe "job_run?/2" do
+    test "a run reaches a kept tool its job's row names and its surface holds" do
+      for tool <- ["checklist_read", "trip_read"] do
+        assert Access.job_run?(job_run(NamingRow, [tool]), tool)
+        assert Access.permitted?(job_run(NamingRow, [tool]), tool)
+      end
+    end
+
+    # The run's surface is the row's list met with its skill's, and an empty
+    # row narrows nothing: a skill that lists the tool puts it on the surface.
+    test "a surface that holds the tool is not enough when the row names nothing" do
+      for tool <- ["checklist_read", "trip_read"] do
+        refute Access.permitted?(job_run(ListlessRow, [tool]), tool)
+      end
+    end
+
+    test "a row that names the tool is not enough when the surface leaves it out" do
+      refute Access.permitted?(job_run(NamingRow, ["web_search"]), "checklist_read")
+      refute Access.permitted?(job_run(NamingRow, nil), "checklist_read")
+    end
+
+    test "a row that cannot be read refuses, and says so in the log" do
+      for context <- [
+            job_run(UnreadableRow, ["checklist_read"]),
+            Map.delete(job_run(NamingRow, ["checklist_read"]), :job_id)
+          ] do
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            refute Access.permitted?(context, "checklist_read")
+          end)
+
+        assert log =~ "kept access: checklist_read refused to the run of job"
+        assert log =~ "its row could not be read"
+      end
+    end
+  end
+
   describe "check_job_tools/2" do
     test "the owner's clean private turn may give a job any kept kind's tool" do
       for tool <- @kept_tools do

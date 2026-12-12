@@ -14,8 +14,9 @@ defmodule FermixCore.PhoneCalls.Limits do
   Durations are milliseconds, for an injected monotonic clock and for the
   absolute deadlines a call persists; retention is in days. The local timers
   bound a call only while Fermix runs. Once Fermix is gone, the provider's
-  documented limits are the only bound on a call (decision D2), so they are
-  stated here too, for the slot an unresolved call holds.
+  documented limits are the only bound on a call (decision D2): they are each
+  certified profile's (`CarrierProfile`), and the slot an unresolved call
+  holds is built on them here.
 
   ## What lives here
 
@@ -27,13 +28,15 @@ defmodule FermixCore.PhoneCalls.Limits do
   property of a vendor's interface, or a size derived from one, because it
   moves when the vendor's documentation does, not when the feature changes
   its mind. They are the field shapes and sizes OpenAI's create reference
-  documents (`OpenAILive`), the event names and the keypad's keys
-  (`OpenAILive.Controls`), how far back the sideband replays
-  (`OpenAILive.Sideband`), the instructions and input a call's prompt may
-  send (`Prompt`, from the create reference's token caps) and the reply a
-  call speaks (`Disclosure`, under the vendor's 500-token append limit). The
-  provider's limits on a call's life are here, because the slot an uncertain
-  call holds is built on them. A parameter of an algorithm is no bound at
+  documents (`OpenAILive`), GPT-Live's event names (`OpenAILive.Controls`),
+  how far back its sideband replays (`OpenAILive.Sideband`), xAI's wire for
+  a phone call (`Grok.Voice`), the phone helper's protocol
+  (`PhoneLeg.Protocol`), the instructions and context a call's prompt may
+  send (`Prompt`, each prompt policy's, from its vendor's token caps), the
+  reply a call speaks (`Disclosure`, under GPT-Live's 500-token append
+  limit) and the provider's limits on a call's life (`CarrierProfile`). The
+  keypad's keys are the telephone's (`Call.Keypad`). A parameter of an
+  algorithm is no bound at
   all and stays beside its code: it shapes how a result is computed, never
   how long a call waits, how often it tries or how much it keeps, sends or
   shows. `Outcome.Record`'s fitting rounds (8) and smallest value (16 bytes)
@@ -44,6 +47,8 @@ defmodule FermixCore.PhoneCalls.Limits do
   only by a migration.
   """
 
+  alias FermixCore.PhoneCalls.CarrierProfile
+
   @minute 60 * 1000
   @hour 60 * @minute
 
@@ -51,7 +56,7 @@ defmodule FermixCore.PhoneCalls.Limits do
 
   # Reached: a new start is refused before dispatch, an uncertain dispatch
   # included. A mandate is dialed at most once: its row leaves `admitted` by
-  # the one dispatch claim (`Ledger.claim_dispatch/3`), so a timeout or a lost
+  # the one dispatch claim (`Ledger.claim_dispatch/4`), so a timeout or a lost
   # response never creates again.
   @spec max_outstanding_calls() :: pos_integer()
   def max_outstanding_calls, do: 1
@@ -163,39 +168,44 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec max_speech_checks() :: pos_integer()
   def max_speech_checks, do: 6
 
-  # A hangup's own receive bound is 15 s (`OpenAILive`). Reached: the request
-  # is stopped and its result unknown; it is never sent again.
+  # GPT-Live's hangup request has its own 15 s receive bound (`OpenAILive`);
+  # Grok's is answered by its bridge at once, or not within
+  # `bridge_control_wait_ms/0`. Reached: the request is stopped and its result
+  # unknown, and the worker sends no other after it: `cleanup_window_ms/0`,
+  # as long and counted from the first request, has passed by then.
   @spec hangup_wait_ms() :: pos_integer()
   def hangup_wait_ms, do: 30 * 1000
 
-  # The wait before a hangup that provably never left is sent again. Reached:
-  # it is sent, while `cleanup_window_ms/0` and the cleanup cap allow.
+  # The worker's wait before its next hangup request, after one that did not
+  # end the call or a count the store did not take. Reached: it is sent,
+  # while `cleanup_window_ms/0` and `max_hangup_requests/0` allow (in the
+  # engine's stop, while `shutdown_hangup_min_wait_ms/0` is still left).
   @spec hangup_resend_spacing_ms() :: pos_integer()
   def hangup_resend_spacing_ms, do: 2_000
 
-  # One hangup request that may reach the provider, per session: the worker's
-  # own, or, only when the row counts none, the Manager's cleanup after the
-  # worker was lost. Reached: no second such request; closure stays
-  # unconfirmed. The vendor documents nothing about repeating a hangup.
-  @spec max_immediate_termination_requests() :: pos_integer()
-  def max_immediate_termination_requests, do: 1
+  # The hangup requests a session gets in all, whoever sends them (its
+  # worker, or the Manager's cleanup for a session no worker owns) and
+  # whatever became of each. Each is counted on the row before it is sent,
+  # so the count holds across a worker's death, a Manager's restart and both
+  # senders. A request follows the one before only once that one answered,
+  # or its own wait ran out, without ending the call or proving it over: it
+  # never left, the provider refused it, or its answer is unknown
+  # (`CallTransport.hangup_again?/1`). An accepted one is not repeated.
+  # Reached: no further request; closure stays unconfirmed until the
+  # provider's own close or its limit on a call. The vendor documents
+  # nothing about repeating a hangup.
+  @spec max_hangup_requests() :: pos_integer()
+  def max_hangup_requests, do: 3
 
-  # Further hangup requests for a session, only when the one before provably
-  # never left (`{:not_sent, _}`): a request that may have reached the
-  # provider is never repeated, by anyone. The worker sends them inside
-  # `cleanup_window_ms/0`; the Manager, for a session no worker owns, after
-  # `cleanup_retry_ms/0` doubling (2 s, then 4 s, inside the same window).
-  # Every one is counted on the row first, capped at one plus this, so neither
-  # can send more. Reached: closure stays unconfirmed.
-  @spec max_cleanup_retries() :: non_neg_integer()
-  def max_cleanup_retries, do: 2
-
-  # The Manager's wait before resending a cleanup hangup that provably never
-  # left, doubling before each one after.
+  # The Manager's wait before its next cleanup try for a session no worker
+  # owns, doubling before each one after (2 s, then 4 s). Its tries are
+  # `max_hangup_requests/0` in all, a count the store did not take and a row
+  # it did not read among them.
   @spec cleanup_retry_ms() :: pos_integer()
   def cleanup_retry_ms, do: 2 * 1000
 
-  # Reached: no further cleanup request for the session; closure stays unconfirmed.
+  # How long after its first try the worker may still start another. Reached:
+  # no further hangup request from the worker; closure stays unconfirmed.
   @spec cleanup_window_ms() :: pos_integer()
   def cleanup_window_ms, do: 30 * 1000
 
@@ -235,18 +245,30 @@ defmodule FermixCore.PhoneCalls.Limits do
   # (`Fermix.CLI.Service.Templates`). Fermix enforces no such window, so it
   # is stated here, and `limits_test.exs` holds the bounds to it.
 
-  # On the engine's orderly stop, how long a call's one hangup request is
-  # waited for (its ordinary wait is the request's own 15 s bound). Reached:
-  # the request is stopped and its result unknown, never sent again; the call
-  # goes on to the terminal drain and reports its closure unconfirmed.
+  # On the engine's orderly stop, how long a call's hangup requests are
+  # waited for in all (their ordinary bounds are `hangup_wait_ms/0` and
+  # `cleanup_window_ms/0`): the call's first, or one outstanding when the
+  # stop comes, has all of it; a further one made in the stop has only what
+  # is left of it from the call's first try. Reached: the request is stopped
+  # and its result unknown, and none follows it; the call goes on to the
+  # terminal drain and reports its closure unconfirmed.
   @spec shutdown_hangup_wait_ms() :: pos_integer()
   def shutdown_hangup_wait_ms, do: 3 * 1000
 
+  # The least that must be left of `shutdown_hangup_wait_ms/0` for a further
+  # hangup request to be made in the engine's stop: with less, a request
+  # would be stopped before its answer could come, and its count spent.
+  # Reached: none is counted or sent; the call goes on to the terminal drain.
+  @spec shutdown_hangup_min_wait_ms() :: pos_integer()
+  def shutdown_hangup_min_wait_ms, do: 500
+
   # An orderly stop of the engine waits this long for the call in progress to
   # end: the hangup wait above, the terminal drain and a second for the end
-  # report. It leaves the rest of the tree 10 s of the smallest stop window
-  # (the 20 s above). Reached: nothing is forced; the stop goes on,
-  # and the call's row is settled by what it proves at the next boot.
+  # report. The sum holds for a call that asks again, since every hangup
+  # request of a stop ends inside that one wait. It leaves the rest of the
+  # tree 10 s of the smallest stop window (the 20 s above). Reached: nothing
+  # is forced; the stop goes on, and the call's row is settled by what it
+  # proves at the next boot.
   @spec shutdown_drain_ms() :: pos_integer()
   def shutdown_drain_ms, do: 10 * 1000
 
@@ -325,6 +347,13 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec max_closure_reason_bytes() :: pos_integer()
   def max_closure_reason_bytes, do: 120
 
+  # The carrier's own id for a call, kept beside its session id. Reached: the
+  # id is refused, never cut (a cut id would match no call in the carrier's
+  # portal), so the session is not recorded and the call is hung up. A SIP
+  # Call-ID or a carrier's call id is a fraction of it.
+  @spec max_carrier_call_id_bytes() :: pos_integer()
+  def max_carrier_call_id_bytes, do: 256
+
   # How many of the owner's calls a recent list shows. Reached: older ones
   # are left out of it.
   @spec max_recent_calls() :: pos_integer()
@@ -356,7 +385,7 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec max_report_vendor_bytes() :: pos_integer()
   def max_report_vendor_bytes, do: 300
 
-  # -- the transport -----------------------------------------------------------------
+  # -- GPT-Live's transport (`OpenAILive`, `OpenAILive.Sideband`) -----------------
 
   # The create request's wait for its response: the session initializes, and
   # answers, before anyone picks up; the vendor's own initialization timeout
@@ -366,7 +395,7 @@ defmodule FermixCore.PhoneCalls.Limits do
   def create_response_wait_ms, do: 60 * 1000
 
   # The hangup request's wait for its response. Reached: whether it ended the
-  # call is unknown, and it is never sent again.
+  # call is unknown, which another request may follow (`max_hangup_requests/0`).
   @spec hangup_response_wait_ms() :: pos_integer()
   def hangup_response_wait_ms, do: 15 * 1000
 
@@ -388,6 +417,94 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec max_seen_event_ids() :: pos_integer()
   def max_seen_event_ids, do: 1_024
 
+  # -- the voice bridge ----------------------------------------------------------
+  #
+  # A call whose engine Fermix carries the audio for (Grok's: the phone
+  # helper hands the bridge one 20 ms frame of the call every 20 ms, and the
+  # bridge carries it to the voice and the voice's speech back). The helper
+  # reports an answered call on which no audio has arrived from the carrier
+  # for 5 s; the bridge hangs up the moment it does, so that wait is the
+  # helper's alone and there is no second timer for it here.
+
+  # How long the voice session may take to open, before anything is dialed.
+  # Reached: the call fails with nothing dialed.
+  @spec voice_session_open_ms() :: pos_integer()
+  def voice_session_open_ms, do: 15 * 1000
+
+  # How long the phone helper may take to report that the call request has
+  # left. Reached: whether the call was placed is unknown, and it is never
+  # dialed again.
+  @spec dial_report_wait_ms() :: pos_integer()
+  def dial_report_wait_ms, do: 15 * 1000
+
+  # The create's own wait for the bridge's answer: the voice session's open
+  # and the dial's report, each bounded by the bridge, and 5 s for a bridge
+  # that stops answering. Reached: whether the call was placed is unknown,
+  # and it is never dialed again.
+  @spec max_place_wait_ms() :: pos_integer()
+  def max_place_wait_ms, do: voice_session_open_ms() + dial_report_wait_ms() + 5 * 1000
+
+  # The phone helper's own bound on a call from its request (its dial's
+  # `max_call_ms`): a minute past the call's deadline, so the worker's
+  # deadline, its wait for speech and its hangup always come first and the
+  # helper's is only the backstop. Reached: the helper hangs up by itself.
+  @spec helper_call_limit_ms() :: pos_integer()
+  def helper_call_limit_ms, do: call_deadline_ms() + @minute
+
+  # How long a bridge whose create has answered lives with nothing attached
+  # to it. Reached: the bridge hangs up the call and ends.
+  @spec unattached_bridge_ms() :: pos_integer()
+  def unattached_bridge_ms, do: 10 * 1000
+
+  # What a bridge with nothing attached yet holds for the worker, in
+  # messages, in order. Reached: the bridge hangs up the call and ends, as
+  # it does when nobody attaches in time.
+  @spec max_unattached_messages() :: pos_integer()
+  def max_unattached_messages, do: 1_024
+
+  # The bound on attaching to a bridge, which the call's worker times.
+  # Reached: the attach failed.
+  @spec bridge_attach_ms() :: pos_integer()
+  def bridge_attach_ms, do: 5 * 1000
+
+  # How long a control of the call (a key to press, words for the voice, a
+  # hangup) waits for its bridge's answer. A bridge answers each as soon as
+  # it has handed it to the leg or to the voice's socket, never waiting for
+  # what the carrier or the voice makes of it, so this is reached only by a
+  # bridge that has stopped answering. Reached: what became of the control
+  # is unknown (`{:unknown, :bridge_timeout}`).
+  @spec bridge_control_wait_ms() :: pos_integer()
+  def bridge_control_wait_ms, do: 5 * 1000
+
+  # The speech the call's play queue may hold, in 20 ms frames: 120 s.
+  # Reached: the voice outran the call, and the bridge hangs up rather than
+  # drop speech unheard.
+  @spec max_play_queue_frames() :: pos_integer()
+  def max_play_queue_frames, do: 6_000
+
+  # After the called party stops speaking, how long the voice's own reply may
+  # take to start before Fermix asks it to continue with what it owes.
+  # Counted in the helper's 20 ms audio ticks, never on a timer. Reached: the
+  # continuation is asked for.
+  @spec speech_end_grace_ms() :: pos_integer()
+  def speech_end_grace_ms, do: 1_500
+
+  # How long the voice's words, heard by the called party, wait for the
+  # transcription of what the called party said just before them, so the
+  # worker's transcript keeps the conversation's order: xAI may finish
+  # transcribing an utterance after the reply to it has begun. Counted in
+  # the helper's 20 ms audio ticks, never on a timer. Reached: the voice's
+  # words go on, and a transcription that comes later follows them.
+  @spec transcript_order_wait_ms() :: pos_integer()
+  def transcript_order_wait_ms, do: 1_500
+
+  # How long a continuation Fermix asked for may go unanswered before it is
+  # asked again, at most twice (`Realtime.GrokTurn`'s own bound on attempts).
+  # Counted in the helper's 20 ms audio ticks, never on a timer. Reached: the
+  # continuation is asked for again, or given up once the attempts are spent.
+  @spec continuation_wait_ms() :: pos_integer()
+  def continuation_wait_ms, do: 5 * 1000
+
   # -- the provider's documented remote bounds -----------------------------------
 
   # The longest a create request can go unanswered before the worker stops
@@ -397,25 +514,20 @@ defmodule FermixCore.PhoneCalls.Limits do
   @spec max_create_wait_ms() :: pos_integer()
   def max_create_wait_ms, do: 90 * 1000
 
-  # OpenAI ends a call still ringing at this age, whether or not Fermix runs.
-  @spec provider_ringing_limit_ms() :: pos_integer()
-  def provider_ringing_limit_ms, do: 3 * @minute
-
-  # OpenAI ends a connected call at this age, whether or not Fermix runs.
-  @spec provider_connected_limit_ms() :: pos_integer()
-  def provider_connected_limit_ms, do: 2 * @hour
-
   # Reached after the latest a session could have started (the dispatch claim
   # plus `max_create_wait_ms/0`): an unresolved call's slot may be released,
-  # its outcome unknown.
-  @spec provider_lifetime_bound_ms() :: pos_integer()
-  def provider_lifetime_bound_ms, do: provider_ringing_limit_ms() + provider_connected_limit_ms()
+  # its outcome unknown. The provider ends a call still ringing, and a
+  # connected one, at the ages its profile names, whether or not Fermix runs.
+  @spec provider_lifetime_bound_ms(CarrierProfile.t()) :: pos_integer()
+  def provider_lifetime_bound_ms(%CarrierProfile{} = profile),
+    do: profile.provider_ringing_limit_ms + profile.provider_connected_limit_ms
 
   # How long an uncertain call holds the slot after its dispatch claim: the
   # latest its session could start, then the provider's own bound on it, so
   # the slot never frees while the provider could still hold the call.
-  @spec slot_hold_ms() :: pos_integer()
-  def slot_hold_ms, do: max_create_wait_ms() + provider_lifetime_bound_ms()
+  @spec slot_hold_ms(CarrierProfile.t()) :: pos_integer()
+  def slot_hold_ms(%CarrierProfile{} = profile),
+    do: max_create_wait_ms() + provider_lifetime_bound_ms(profile)
 
   # -- retention -----------------------------------------------------------------
 

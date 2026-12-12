@@ -34,6 +34,11 @@
 /apps/fermix_core/priv/iroh_helper/bin/
 /apps/fermix_core/priv/iroh_helper/THIRD-PARTY-NOTICES.txt
 
+# The pinned fermix-sip helper and its third-party notices: release builds
+# place them
+/apps/fermix_core/priv/sip_helper/bin/
+/apps/fermix_core/priv/sip_helper/THIRD-PARTY-NOTICES.txt
+
 # SwiftPM macOS clients
 /clients/macos/*/.build/
 /clients/macos/*/.swiftpm/

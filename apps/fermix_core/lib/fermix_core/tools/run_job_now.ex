@@ -66,18 +66,27 @@ defmodule FermixCore.Tools.RunJobNow do
     Support.run(name(), context, fn -> do_execute(args, context) end)
   end
 
+  # A job that names no tools asks the owner first after outside content
+  # (`Support.confirm_every_tool/5`). The Scheduler's own claim comes after
+  # their yes, and can still refuse a job that is running, paused or expired.
   defp do_execute(args, context) do
     with {:ok, job_id} <- Support.required_string(args, "job_id"),
          :ok <- Registry.check_run_now(job_id, repo: Support.repo(context)),
-         {:ok, _job} <- Support.check_job_access(job_id, context) do
-      scheduler = Map.get(context, :scheduler, Scheduler)
-
-      case Scheduler.run_now(scheduler, job_id) do
-        {:ok, run} -> Support.success_json(Support.job_run_summary(run))
-        {:error, reason} -> Support.error(reason)
-      end
+         {:ok, job, question} <- Support.job_access(job_id, context, :run_now),
+         :ok <- Support.confirm_every_tool(question, job, :run_now, context) do
+      run_now(job_id, context)
     else
       {:error, reason} when is_binary(reason) -> {:ok, Tool.error(reason)}
+      {:error, reason} -> Support.error(reason)
+    end
+  end
+
+  # Only the Scheduler's exit is the Scheduler being unavailable.
+  defp run_now(job_id, context) do
+    scheduler = Map.get(context, :scheduler, Scheduler)
+
+    case Scheduler.run_now(scheduler, job_id) do
+      {:ok, run} -> Support.success_json(Support.job_run_summary(run))
       {:error, reason} -> Support.error(reason)
     end
   catch

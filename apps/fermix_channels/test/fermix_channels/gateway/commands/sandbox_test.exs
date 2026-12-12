@@ -1,6 +1,9 @@
 defmodule FermixChannels.Gateway.Commands.SandboxTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
+  alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Authorizer
   alias FermixChannels.Gateway.Commands
   alias FermixChannels.Gateway.Commands.Sandbox
@@ -79,6 +82,103 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
 
     assert :ok = dispatch(message("/confirm #{token}", user_id: "owner-1"))
     assert_receive {:sandbox_reply, "Confirmation failed: :unknown_token"}
+  end
+
+  # A deny's line only repeats how the card ended, so it names the card
+  # (`Companion.Output.approval_id/2`, the id its `approval` carried); a
+  # confirm's says what changed, and a failure why, so neither names one.
+  test "a deny names the card it only echoes; a confirm and a failure name none", %{root: root} do
+    denied = propose_grant(root, message("/grant path #{root}", user_id: "owner-1"))
+    assert :ok = dispatch(message("/deny #{denied}", user_id: "owner-1"))
+    echoed = Output.approval_id(:sandbox, denied)
+    assert_receive {:sandbox_echo, ^echoed}
+    assert_receive {:sandbox_reply, "Sandbox change denied — the pending grant was discarded."}
+
+    assert :ok = dispatch(message("/deny #{denied}", user_id: "owner-1"))
+    assert_receive {:sandbox_reply, "Denial failed: :unknown_token"}
+
+    confirmed = propose_grant(root, message("/grant path #{root}", user_id: "owner-1"))
+    assert :ok = dispatch(message("/confirm #{confirmed}", user_id: "owner-1"))
+    assert_receive {:sandbox_reply, "Sandbox updated.\n" <> _diff}
+    refute_received {:sandbox_echo, _approval_id}
+  end
+
+  # The card's end is told to the apps before the line that echoes it, so a
+  # client is sent the end first; an end the apps could not be told (logged)
+  # leaves the line naming no card, since it would come with no end before it.
+  test "a deny tells the card's end before its echo, and names no card when it cannot", %{
+    root: root
+  } do
+    told = propose_grant(root, message("/grant path #{root}", user_id: "owner-1"))
+    flush_replies()
+
+    tell = fn resolution ->
+      send(self(), {:approval_resolution, resolution})
+      :ok
+    end
+
+    assert :ok =
+             dispatch_with_context(message("/deny #{told}", user_id: "owner-1"),
+               approval_resolution_fn: tell
+             )
+
+    assert_ended_before_echo(told, Output.approval_id(:sandbox, told))
+    assert_receive {:sandbox_reply, "Sandbox change denied — the pending grant was discarded."}
+
+    untold_root = root <> "-untold"
+    File.mkdir_p!(untold_root)
+    untold = propose_grant(untold_root, message("/grant path #{untold_root}", user_id: "owner-1"))
+    flush_replies()
+
+    log =
+      capture_log(fn ->
+        assert :ok =
+                 dispatch_with_context(message("/deny #{untold}", user_id: "owner-1"),
+                   approval_resolution_fn: fn _resolution -> {:error, :approvals_down} end
+                 )
+      end)
+
+    assert_receive {:sandbox_reply, "Sandbox change denied — the pending grant was discarded."}
+    refute_received {:sandbox_echo, _approval_id}
+    assert log =~ "approval resolution callback failed after denied: {:error, :approvals_down}"
+  end
+
+  # A resolution that raises, or whose call to the apps times out, is an end
+  # the apps were not told, as an error is: it is logged, and the deny's line
+  # names no card. The call times out against a stand-in that never answers.
+  test "a deny whose resolution raises or times out names no card", %{root: root} do
+    silent =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    failures = [
+      {fn _resolution -> raise "approvals down" end,
+       ~s(%RuntimeError{message: "approvals down"})},
+      {fn _resolution -> GenServer.call(silent, :resolve, 50) end,
+       "{:exit, {:timeout, {GenServer, :call, ["}
+    ]
+
+    for {resolution, logged} <- failures do
+      token = propose_grant(root, message("/grant path #{root}", user_id: "owner-1"))
+      flush_replies()
+
+      log =
+        capture_log(fn ->
+          assert :ok =
+                   dispatch_with_context(message("/deny #{token}", user_id: "owner-1"),
+                     approval_resolution_fn: resolution
+                   )
+        end)
+
+      assert_receive {:sandbox_reply, "Sandbox change denied — the pending grant was discarded."}
+      refute_received {:sandbox_echo, _approval_id}
+      assert log =~ "approval resolution callback failed after denied: " <> logged
+    end
+
+    send(silent, :stop)
   end
 
   test "successful approve and deny report resolution without exposing it on failures", %{
@@ -293,6 +393,7 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
 
   # M60 §10.9: a mandate proposal's token goes to core, with the message's
   # origin; core answers only the owner's DM it sent the proposal to (C50).
+  # Its card is a proposal's, with no `approval_id`, so no answer names one.
   describe "a mandate proposal's token" do
     setup do
       proposal_setup()
@@ -302,6 +403,7 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
          ctx do
       assert :ok = dispatch_proposal(dm("/confirm #{ctx.token}"), ctx)
       assert_receive {:sandbox_reply, "Confirmed. github_create_issue ran:\n" <> framed}
+      refute_received {:sandbox_echo, _approval_id}
       assert framed =~ ~s(<untrusted_tool_result source="github_create_issue">)
       assert_receive {:executed, "github_create_issue", _args, %{access_gate: "confirmed"}}
 
@@ -330,6 +432,7 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
     test "/deny settles the proposal and nothing runs", ctx do
       assert :ok = dispatch_proposal(dm("/deny #{ctx.token}"), ctx)
       assert_receive {:sandbox_reply, "Denied. github_create_issue will not run."}
+      refute_received {:sandbox_echo, _approval_id}
 
       assert :ok = dispatch_proposal(dm("/confirm #{ctx.token}"), ctx)
       assert_receive {:sandbox_reply, "That call was already denied."}
@@ -348,6 +451,8 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
 
       assert_receive {:sandbox_reply,
                       {:approval_answer, "55", "Denied. github_create_issue will not run."}}
+
+      refute_received {:sandbox_echo, _approval_id}
     end
 
     # The 2026-10-31 revision: Always allow is a follow-up's card's alone.
@@ -369,7 +474,8 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
 
   # The 2026-10-31 revision of M60_WATCHER_CODING_RUNS.md: `/always`, by token
   # or bare for the one card waiting, runs a follow-up and lets its later items
-  # run with no card, as the card's Always allow button does.
+  # run with no card, as the card's Always allow button does. Its card is a
+  # proposal's, with no `approval_id`, so its answer names none.
   describe "/always on a follow-up's card" do
     setup do
       follow_up_setup()
@@ -380,6 +486,7 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
       assert_receive {:sandbox_reply, line}
       assert line =~ ~s(Starting "Deploy check" for post-1's post · )
       assert line =~ "Always allowed: from now on it runs with no card."
+      refute_received {:sandbox_echo, _approval_id}
       assert {:ok, true} = Watchers.always_allowed(ctx.watcher, repo: ctx.repo)
     end
 
@@ -388,6 +495,7 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
       tap = %{dm("/always") | metadata: %{user_id: "owner-1", approval_message_id: "57"}}
       assert :ok = dispatch_proposal(tap, ctx)
       assert_receive {:sandbox_reply, {:approval_answer, "57", "Starting " <> _line}}
+      refute_received {:sandbox_echo, _approval_id}
       assert {:ok, true} = Watchers.always_allowed(ctx.watcher, repo: ctx.repo)
 
       assert :ok = dispatch_proposal(dm("/always"), ctx)
@@ -493,9 +601,12 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
       heal_card_setup(OwnerInbox.app_origin("main"))
     end
 
+    # A heal's answer says what became of the job, more than how its card
+    # ended, so neither names the card (`echoes_approval`).
     test "the Mac chat's Approve makes the recorded change", ctx do
       assert :ok = dispatch_proposal(app_message("companion", "/confirm #{ctx.heal.id}"), ctx)
       assert_receive {:sandbox_reply, "Fermix made the change it proposed to job " <> _rest}
+      refute_received {:sandbox_echo, _approval_id}
       assert {:ok, %{schedule_expr: "every 2 hours"}} = job(ctx)
 
       assert {:ok, %{decided_from: "companion:main:app", state: "watching"}} =
@@ -506,6 +617,7 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
       assert :ok = dispatch_proposal(app_message("mobile", "/deny #{ctx.heal.id}"), ctx)
       assert_receive {:sandbox_reply, "Job " <> rest}
       assert rest =~ "is left as it is"
+      refute_received {:sandbox_echo, _approval_id}
 
       assert {:ok, %{state: "closed", outcome: "skipped"}} =
                Repo.job_heals_call({:get, ctx.heal.id}, server: ctx.repo)
@@ -829,6 +941,27 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
     )
   end
 
+  # The first of the card's end and its echo this process was sent is the end.
+  defp assert_ended_before_echo(token, approval_id) do
+    receive do
+      {:approval_resolution, %{token: ^token}} -> :ok
+      {:sandbox_echo, _approval_id} -> flunk("the reply named its card before the card ended")
+    after
+      2_000 -> flunk("the card's end was never told")
+    end
+
+    assert_receive {:sandbox_echo, ^approval_id}
+  end
+
+  defp flush_replies do
+    receive do
+      {:sandbox_reply, _text} -> flush_replies()
+      {:sandbox_approval, _spec} -> flush_replies()
+    after
+      0 -> :ok
+    end
+  end
+
   defp race_reply do
     receive do
       {:race_reply, text} -> text
@@ -872,6 +1005,12 @@ defmodule FermixChannels.Gateway.Commands.SandboxTest do
         :ok
 
       {:text, text} ->
+        send(test_pid, {:sandbox_reply, text})
+        :ok
+
+      # The card it echoes first, then its line, as every other reply's.
+      {:approval_echo, approval_id, text} ->
+        send(test_pid, {:sandbox_echo, approval_id})
         send(test_pid, {:sandbox_reply, text})
         :ok
 

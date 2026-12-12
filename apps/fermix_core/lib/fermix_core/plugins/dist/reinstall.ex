@@ -8,9 +8,10 @@ defmodule FermixCore.Plugins.Dist.Reinstall do
   them (`request/2`): the installed plugins of a home restored from another
   host (`Archive.install/5`'s `plugins_to_reinstall`), in
   `<plugins>/reinstall.json` (`0600`, device-local), which moves into place
-  with the staged home. The new primary's first boot starts this task
-  (`run/1`), which installs each again at the version its lockfile entry
-  names, through the plugin installer (`Installer.run_install/2`: the
+  with the staged home. The new primary's daemon starts this task at its
+  first boot (`run/1`; no other boot starts it, `FermixCore.Application`),
+  which installs each again at the version its lockfile entry names,
+  through the plugin installer (`Installer.run_install/2`: the
   catalog's build for this computer, its checksum and its cosign signature).
   A plugin built for any system is already in place, and the installer says
   so without fetching anything.

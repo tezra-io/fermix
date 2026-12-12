@@ -1,9 +1,12 @@
 defmodule FermixChannels.Gateway.Commands.SoulTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   # SoulCuration audit-logs draft/apply/revert/reset outcomes; keep the suite quiet.
   @moduletag capture_log: true
 
+  alias FermixChannels.Companion.Output
   alias FermixChannels.Gateway.Authorization
   alias FermixChannels.Gateway.Commands
   alias FermixChannels.Gateway.Commands.Soul.Confirmations
@@ -166,6 +169,92 @@ defmodule FermixChannels.Gateway.Commands.SoulTest do
 
     assert :ok = dispatch("/soul apply #{token}", ctx)
     assert_receive {:soul_reply, "Confirmation failed: :unknown_token"}
+  end
+
+  # A deny's line only repeats how the card ended, so it names the card; an
+  # apply's names the revision it made, more than the card shows, so it names
+  # none.
+  test "a deny names the card it only echoes; an apply names none", ctx do
+    denied = propose("/soul revert 1", ctx, ~r/reverting SOUL.md/)
+    assert :ok = dispatch("/soul deny #{denied}", ctx)
+    echoed = Output.approval_id(:soul, denied)
+    assert_receive {:soul_echo, ^echoed}
+    assert_receive {:soul_reply, "SOUL.md change denied — the pending edit was discarded."}
+
+    applied = propose("/soul revert 1", ctx, ~r/reverting SOUL.md/)
+    assert :ok = dispatch("/soul apply #{applied}", ctx)
+    assert_receive {:soul_reply, "Reverted SOUL.md to revision 1 (new revision " <> _rest}
+    refute_received {:soul_echo, _approval_id}
+  end
+
+  # The card's end is told to the apps before the line that echoes it; an end
+  # the apps could not be told (logged) leaves the line naming no card.
+  test "a deny tells the card's end before its echo, and names no card when it cannot", ctx do
+    told = propose("/soul revert 1", ctx, ~r/reverting SOUL.md/)
+
+    tell = fn resolution ->
+      send(self(), {:approval_resolution, resolution})
+      :ok
+    end
+
+    assert :ok = dispatch("/soul deny #{told}", ctx, approval_resolution_fn: tell)
+
+    receive do
+      {:approval_resolution, %{token: ^told, outcome: :denied}} -> :ok
+      {:soul_echo, _approval_id} -> flunk("the reply named its card before the card ended")
+    after
+      2_000 -> flunk("the card's end was never told")
+    end
+
+    echoed = Output.approval_id(:soul, told)
+    assert_receive {:soul_echo, ^echoed}
+    assert_receive {:soul_reply, "SOUL.md change denied — the pending edit was discarded."}
+
+    untold = propose("/soul reset", ctx, ~r/resetting SOUL.md/)
+    down = fn _resolution -> {:error, :approvals_down} end
+
+    log =
+      capture_log(fn ->
+        assert :ok = dispatch("/soul deny #{untold}", ctx, approval_resolution_fn: down)
+      end)
+
+    assert_receive {:soul_reply, "SOUL.md change denied — the pending edit was discarded."}
+    refute_received {:soul_echo, _approval_id}
+    assert log =~ "approval resolution callback failed after denied: {:error, :approvals_down}"
+  end
+
+  # A resolution that raises, or whose call to the apps times out, is an end
+  # the apps were not told, as an error is: it is logged, and the deny's line
+  # names no card. The call times out against a stand-in that never answers.
+  test "a deny whose resolution raises or times out names no card", ctx do
+    silent =
+      spawn(fn ->
+        receive do
+          :stop -> :ok
+        end
+      end)
+
+    failures = [
+      {fn _resolution -> raise "approvals down" end,
+       ~s(%RuntimeError{message: "approvals down"})},
+      {fn _resolution -> GenServer.call(silent, :resolve, 50) end,
+       "{:exit, {:timeout, {GenServer, :call, ["}
+    ]
+
+    for {resolution, logged} <- failures do
+      untold = propose("/soul reset", ctx, ~r/resetting SOUL.md/)
+
+      log =
+        capture_log(fn ->
+          assert :ok = dispatch("/soul deny #{untold}", ctx, approval_resolution_fn: resolution)
+        end)
+
+      assert_receive {:soul_reply, "SOUL.md change denied — the pending edit was discarded."}
+      refute_received {:soul_echo, _approval_id}
+      assert log =~ "approval resolution callback failed after denied: " <> logged
+    end
+
+    send(silent, :stop)
   end
 
   test "successful apply and deny report their exact approval resolution", ctx do
@@ -494,6 +583,12 @@ defmodule FermixChannels.Gateway.Commands.SoulTest do
         :ok
 
       {:text, text} ->
+        send(test_pid, {:soul_reply, text})
+        :ok
+
+      # The card it echoes first, then its line, as every other reply's.
+      {:approval_echo, approval_id, text} ->
+        send(test_pid, {:soul_echo, approval_id})
         send(test_pid, {:soul_reply, text})
         :ok
 

@@ -13,8 +13,9 @@ defmodule Mix.Tasks.FermixBenchTest do
   Each run warms up and makes two passes in one VM, as `--runs` does, so a
   sample identity that repeats across the warmup, the samples or the passes
   fails here. The first test is the invocation people run, with no
-  `--scenarios`, which is every shared scenario; the second covers the channel
-  families that set leaves out: end to end, a media send and webhook ingress.
+  `--scenarios`, which is every shared and durable scenario; the second covers
+  the channel families that set leaves out: end to end, a media send and
+  webhook ingress. The third is a report the task cannot write.
 
   Tagged `:subprocess` (`mix test --exclude subprocess` skips it).
   """
@@ -24,6 +25,7 @@ defmodule Mix.Tasks.FermixBenchTest do
   alias FermixChannels.Bench.AdapterRunner
   alias FermixChannels.Bench.Runner
   alias FermixCore.Agents.IterationLimits
+  alias FermixCore.Bench.Reporter
   alias FermixTestSupport.SafeRm
 
   @moduletag :subprocess
@@ -60,7 +62,17 @@ defmodule Mix.Tasks.FermixBenchTest do
 
     shared = Runner.list_scenarios() -- AdapterRunner.list_scenarios()
     assert report["scenarios"] |> Map.keys() |> Enum.sort() == Enum.sort(shared)
-    assert report["config"]["runs"] == @runs
+    assert "durable_text_minimal" in shared
+    assert :ok = Reporter.validate(report)
+
+    # What the run observed in a VM that booted no engine: the mock answered
+    # every call, and no trace writer is attached.
+    assert %{
+             "runs" => @runs,
+             "provider_mode" => "mock",
+             "provider_adapters" => ["bench_mock"],
+             "trace_writes_enabled" => false
+           } = report["config"]
 
     for {name, scenario} <- report["scenarios"] do
       assert {name, scenario["messages_dispatched"], scenario["messages_processed"]} ==
@@ -96,16 +108,40 @@ defmodule Mix.Tasks.FermixBenchTest do
     assert File.ls!(home) == [], "the run wrote into the caller's FERMIX_HOME"
   end
 
-  defp bench!(home, output, args) do
-    {out, status} =
-      System.cmd("mix", ["fermix.bench", "--output", output | args],
-        cd: umbrella_root(),
-        env: [{"MIX_ENV", "test"}, {"FERMIX_HOME", home}],
-        stderr_to_stdout: true
-      )
+  # Red case: `--compare` reads the report back from `--output`, so a write
+  # that failed and was let pass compared whatever file was there before.
+  test "a report the task cannot write fails the run", %{home: home, output: output} do
+    File.write!(output, "a regular file, so nothing can be written under it")
+    unwritable = Path.join(output, "current.json")
 
+    {out, status} =
+      mix_bench(home, [
+        "--output",
+        unwritable,
+        "--scenarios",
+        "shared_text_minimal",
+        "--samples",
+        "1",
+        "--warmup",
+        "0"
+      ])
+
+    assert status != 0, out
+    assert out =~ "benchmark report not written to #{unwritable}: :enotdir"
+  end
+
+  defp bench!(home, output, args) do
+    {out, status} = mix_bench(home, ["--output", output | args])
     assert status == 0, out
     {out, output |> File.read!() |> Jason.decode!()}
+  end
+
+  defp mix_bench(home, args) do
+    System.cmd("mix", ["fermix.bench" | args],
+      cd: umbrella_root(),
+      env: [{"MIX_ENV", "test"}, {"FERMIX_HOME", home}],
+      stderr_to_stdout: true
+    )
   end
 
   defp alarm_lines(out) do

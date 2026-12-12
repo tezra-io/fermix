@@ -142,15 +142,17 @@ defmodule FermixCore.PhoneCalls.Outcome.Extraction do
   transient failure, both inside one bound, `opts[:timeout_ms]` (default
   `Limits.result_extraction_timeout_ms/0`).
   `opts[:session_id]` is required, the call's own; `opts[:routes]` replaces
-  the configured chain (each route's opts may pre-bind an `:adapter`).
+  the configured chain (each route's opts may pre-bind an `:adapter`), and
+  `opts[:yield_fn]` the bound's wait (`Task.yield/2`), for tests.
   """
   @spec run([map(), ...], keyword()) :: result()
   def run([_ | _] = messages, opts) when is_list(opts) do
     session_id = Keyword.fetch!(opts, :session_id)
     timeout_ms = Keyword.get(opts, :timeout_ms, Limits.result_extraction_timeout_ms())
+    yield = Keyword.get(opts, :yield_fn, &Task.yield/2)
 
     fn -> ask(messages, session_id, opts) end
-    |> bounded(timeout_ms)
+    |> bounded(timeout_ms, yield)
   end
 
   defp ask(messages, session_id, opts) do
@@ -163,10 +165,10 @@ defmodule FermixCore.PhoneCalls.Outcome.Extraction do
   # The whole call inside one bound. One that raises or exits is a failed
   # extraction, never a crash of the worker that asked for it; its reason,
   # which carries what the reading held (what was said), is kept as its codes.
-  defp bounded(fun, timeout_ms) do
+  defp bounded(fun, timeout_ms, yield) do
     task = Task.Supervisor.async_nolink(FermixCore.TaskSupervisor, fun)
 
-    case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
+    case yield.(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, result} -> result
       {:exit, reason} -> failed(:crashed, Printable.reason(reason))
       nil -> failed(:timeout, "no answer within #{timeout_ms} ms")

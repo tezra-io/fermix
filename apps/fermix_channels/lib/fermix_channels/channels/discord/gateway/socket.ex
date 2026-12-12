@@ -142,6 +142,9 @@ defmodule FermixChannels.Channels.Discord.Gateway.Socket do
 
   defp handle_gateway_event(_event, state), do: {:ok, state}
 
+  # The sequence moves before the event is handed on and is all Discord is
+  # told of it, so from here the event is delivered at most once
+  # (`FermixChannels.Gateway`, "Delivery is at most once").
   defp update_sequence(%{"s" => sequence}, state) when not is_nil(sequence) do
     Map.put(state, :sequence, sequence)
   end

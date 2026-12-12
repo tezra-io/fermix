@@ -82,7 +82,7 @@ defmodule FermixCore.Tools.PhoneCallToolsTrustInvariantTest do
     end
 
     def cancel(_pid, _why), do: :ok
-    def prompt_version, do: "phone-invariant-1"
+    def prompt_version(_profile), do: "phone-invariant-1"
   end
 
   # A backend turn's model: names what it was offered, presses a key and
@@ -179,7 +179,7 @@ defmodule FermixCore.Tools.PhoneCallToolsTrustInvariantTest do
     start_supervised!(
       {FermixCore.PhoneCalls.Supervisor,
        call_module: NoCall,
-       hangup: fn _session -> {:error, :never_hung_up_here} end,
+       hangup: fn _row -> {:error, :never_hung_up_here} end,
        names: names,
        repo: repo,
        now_fn: fn -> @t0 end,
@@ -536,12 +536,14 @@ defmodule FermixCore.Tools.PhoneCallToolsTrustInvariantTest do
 
     test "a device-role engine refuses start, and never runs the phone subtree", ctx do
       readiness = fn ->
+        # A device engine runs no phone-call subtree: no wiring to judge.
         Readiness.current(
-          openai_api_key?: true,
+          api_key?: true,
           sip_password?: true,
           primary?: false,
           durable_memory?: true,
-          call_backend?: true
+          call_backend?: true,
+          transport_opts: :none
         )
       end
 
@@ -564,10 +566,12 @@ defmodule FermixCore.Tools.PhoneCallToolsTrustInvariantTest do
 
       readiness = fn ->
         Readiness.current(
-          openai_api_key?: true,
+          api_key?: true,
           sip_password?: true,
           primary?: true,
-          call_backend?: true
+          call_backend?: true,
+          route?: true,
+          phone_helper?: true
         )
       end
 

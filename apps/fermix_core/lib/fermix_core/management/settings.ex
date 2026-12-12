@@ -42,6 +42,7 @@ defmodule FermixCore.Management.Settings do
   alias FermixCore.Management.Settings.Tools
   alias FermixCore.Management.Settings.Voice
   alias FermixCore.Meetings.Config, as: MeetingsConfig
+  alias FermixCore.PhoneCalls.Config, as: PhoneCallsConfig
   alias FermixCore.Readiness
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Setup.ConfigStore
@@ -343,19 +344,38 @@ defmodule FermixCore.Management.Settings do
     current = ConfigStore.current_snapshot()
     switch = engine_switch(before, current)
     mobile = mobile_switch(before, current, opts)
+    {phone_keys, phone_sentences} = phone_calls_voice(keys, before, current)
 
     %{
-      "applied" => keys ++ derived_keys(keys, switch),
+      "applied" => keys ++ derived_keys(keys, switch) ++ phone_keys,
       "restart" => restart(),
       "readiness" => readiness(),
       "side_effects" =>
         side_effects(before, current, switch) ++
+          phone_sentences ++
           mobile ++
           reach_switch(before, current, opts) ++
           accessories_switch(before, current, opts) ++
           phone_calls_switch(before, current, opts)
     }
   end
+
+  # Phone calls' engine carries the saved voice with it as Talk to Fermix's
+  # does (`Settings.PhoneCalls.save/1`, M108 §09), so a voice the write moved
+  # that the owner did not send is named and said as that engine change says
+  # its own. The engine is the row they chose, so it is not said back.
+  defp phone_calls_voice(keys, before, current) do
+    previous = phone_calls_config(before)
+    now = phone_calls_config(current)
+    moved? = previous.engine != now.engine and previous.voice != now.voice
+
+    if moved? and "phone_calls_voice" not in keys,
+      do: {["phone_calls_voice"], voice_sentence(previous.voice, now.voice)},
+      else: {[], []}
+  end
+
+  defp phone_calls_config(snapshot),
+    do: snapshot |> Source.core(:phone_calls) |> PhoneCallsConfig.normalize()
 
   # Phone calls' switch is live (M94 §12), and its runtime half runs only once
   # the section's write has landed, so a write that failed stops nothing. Off

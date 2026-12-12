@@ -8,6 +8,7 @@ defmodule FermixChannels.Mobile.Iroh.BridgeTest do
 
   alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.Iroh.Bridge
+  alias FermixChannels.Mobile.Iroh.BridgeConnection
   alias FermixChannels.Mobile.Iroh.Carrier
   alias FermixTestSupport.SafeRm
 
@@ -328,6 +329,45 @@ defmodule FermixChannels.Mobile.Iroh.BridgeTest do
 
     assert {:close, 1000, "daemon shutting down"} = recv_frame(socket)
     assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1_000)
+  end
+
+  # The rail stays up for the home's computers while the phone channel, or
+  # its reach from anywhere, is turned off (`Iroh.end_phones/1`): a phone's
+  # session on it ends, closed as a phone it does not serve is; a computer's,
+  # and a stream still in its handshake, are left alone.
+  test "a rail that stops serving phones ends a phone's session and no other", ctx do
+    computer =
+      Keyword.merge(paired_session(self()),
+        find_device: fn :store, <<7::256>> -> {:ok, %{device_id: "studio", kind: :desktop}} end
+      )
+
+    for {session, ends?} <- [{paired_session(self()), true}, {computer, false}] do
+      %{bridge: bridge, connections: connections} = start_bridge(ctx, session_opts: session)
+      socket = connect(ctx)
+      send_frame(socket, @preamble)
+      socket = framed(socket)
+      send_frame(socket, Carrier.message(<<"FXM1", 1, "handshake">>))
+      assert {:message, "response"} = recv_frame(socket)
+
+      # A second stream that has said nothing yet: nobody's session so far.
+      silent = connect(ctx)
+      send_frame(silent, @preamble)
+
+      for {_id, connection, :worker, _modules} <- DynamicSupervisor.which_children(connections),
+          do: BridgeConnection.end_phone(connection)
+
+      if ends? do
+        assert {:close, 1008, "phones not served"} = recv_frame(socket)
+        assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1_000)
+      else
+        assert {:error, :timeout} = :gen_tcp.recv(socket, 0, 100)
+      end
+
+      assert {:error, :timeout} = :gen_tcp.recv(silent, 0, 100)
+      stop_supervised!(Bridge)
+      stop_supervised!(DynamicSupervisor)
+      refute Process.alive?(bridge)
+    end
   end
 
   test "a revocation ends a live remote session with 4003", ctx do

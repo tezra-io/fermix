@@ -60,16 +60,9 @@ defmodule FermixCore.Auth.ChatGPT.Logout do
   @spec worst_case_ms() :: pos_integer()
   def worst_case_ms do
     store_wait = Store.lock_opts(:store)
-    bounds = RefreshClient.request_bounds()
-
-    attempt_ms =
-      Keyword.fetch!(bounds, :pool_timeout) +
-        Keyword.fetch!(Keyword.fetch!(bounds, :connect_options), :timeout) +
-        Keyword.fetch!(bounds, :receive_timeout)
-
     sleeps_ms = Enum.sum(for attempt <- 1..(@attempts - 1), do: @retry_base_ms * attempt)
 
-    @attempts * attempt_ms + sleeps_ms +
+    @attempts * RefreshClient.attempt_ms() + sleeps_ms +
       Keyword.fetch!(store_wait, :attempts) * Keyword.fetch!(store_wait, :delay_ms)
   end
 

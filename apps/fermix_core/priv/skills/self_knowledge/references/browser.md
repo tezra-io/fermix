@@ -84,7 +84,13 @@ conversation's browser use runs in its own pane task while one is live, else
 in the owner's shared Chrome while that is live, and only with neither is it
 decided afresh, for that conversation alone: the pane when the app's
 browser host is connected and its last report says the pane is ready, the
-managed Chrome otherwise. A pane task belongs to the conversation that
+managed Chrome otherwise. The engine never looks at the lock itself: it
+follows the app's report. A current app stays ready while the Mac is locked or
+its display sleeps, so a task that starts then runs in the pane, with its
+sign-ins. An older app reports not ready at every lock and display sleep, and
+a current one does from the first time it finds a task's page hidden under one
+until it is restarted; a task that starts while the app says so runs on
+Chrome. A pane task belongs to the conversation that
 started it and ends with that conversation's turn, so one conversation's pane
 task never ends, moves or fails another's, while every owner conversation that
 lands on Chrome shares the one Chrome and its sign-ins. When
@@ -96,7 +102,8 @@ before it connects, or it crashes), a short cooldown follows before the engine
 tries opening it again, so a burst of tasks in that window all run on Chrome
 rather than each opening the app in turn. The choice holds for as long as that
 browser use lives. A Chrome task stays in Chrome when the pane appears, and a
-pane task that loses its pane mid-task (the app quit, the Mac locked or slept)
+pane task that loses its pane mid-task (the app quit, or it reported the pane
+not ready under a locked screen or a sleeping display)
 answers `host_lost` with the app's reason and ends there; tell the person, and
 do not redo the task in another browser on your own. The person can also
 cancel a pane task directly, from its own tab in the app ("Cancel task"):
@@ -174,8 +181,9 @@ from a shared channel, a delegated worker or a cue, and never in Chrome
 (`fermix_chrome` included), the person's own tab or on Linux
 (`sign_in_pane_only`). A job's run asks no one, since naming `browser` on the
 job was the owner's yes; a job with no tool list of its own, and a guest's,
-never signs in (`sign_in_not_allowed`), and a run while the Mac is locked or
-its display sleeps is in Chrome, so it cannot sign in then. When no login fits
+never signs in (`sign_in_not_allowed`). A run while the Mac is locked or its
+display sleeps signs in as any other does while it is in the pane; one that
+landed in Chrome cannot (`sign_in_pane_only`). When no login fits
 the page's host (`sign_in_no_login`),
 the agent tells the owner to add one in Settings > Browser > Website logins in
 the Fermix app on their Mac, and never asks for the password in the chat. A

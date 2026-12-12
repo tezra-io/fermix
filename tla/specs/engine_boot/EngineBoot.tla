@@ -14,9 +14,10 @@
 (* number of times within a bound. Each start is a daemon's (`fermix run`, *)
 (* the app's engine, `mix fermix.dev`) or, where the check allows it, a    *)
 (* command's that boots the tree in a process of its own (`fermix          *)
-(* memory`, a supervised `fermix setup`). A serving engine takes work on   *)
-(* each rail and settles it; an engine can die, or be stopped, with its    *)
-(* work in flight.                                                         *)
+(* memory`, a supervised `fermix setup`, or a source run, which goes on to *)
+(* start the channels application). A serving engine takes work on each    *)
+(* rail and settles it; an engine can die, or be stopped, with its work in *)
+(* flight.                                                                 *)
 (*                                                                         *)
 (* What it describes:                                                      *)
 (*  - FermixCore.Application: start_supervision_tree/0, which for a daemon *)
@@ -26,8 +27,17 @@
 (*    EngineOwner.record/0), which write the home, and                     *)
 (*    supervision_children/3, whose order puts every rail before the       *)
 (*    control socket and which starts the rails in a daemon's boot alone   *)
-(*    (daemon_children/2: any other boot ends at MainAgent); stop/1,       *)
+(*    (daemon_children/2: any other boot ends at MainAgent) and hands      *)
+(*    daemon? to the children before MainAgent that have work of the       *)
+(*    engine's own (every_boot_children/3, plugin_reinstall/1); stop/1,    *)
 (*    which lets go of the lock.                                           *)
+(*  - FermixCore.Plugins.Dist.Installer: init/1, whose boot sweep          *)
+(*    (boot_sweep/2) deletes the plugin store's token files, a daemon's    *)
+(*    alone.                                                               *)
+(*  - FermixChannels.Application: start/2, which asks the same question    *)
+(*    (FermixCore.Application.daemon_boot?/1), and boot_plan/4, which      *)
+(*    starts Voice.CallRowSweep (call_row_sweep/1), the channels           *)
+(*    application's boot sweep, in a daemon's boot alone.                  *)
 (*  - Fermix.CLI.Daemon.Lock: acquire/2 (the file beside the socket, held  *)
 (*    in SQLite's exclusive mode), released when its process ends however  *)
 (*    it ends.                                                             *)
@@ -55,16 +65,24 @@
 (*    takes the same lock at the same step;                                *)
 (*  - the timers a daemon's rails arm beside their sweeps (a due job       *)
 (*    claimed and run): the sweep stands for both;                         *)
+(*  - a second copy of what a daemon serves (an MCP server, a transport,   *)
+(*    a socket, a link to another computer), which settles nothing at its  *)
+(*    start: ExUnit holds that no boot but the daemon's starts one         *)
+(*    (application_command_tree_test.exs and                               *)
+(*    application_daemon_boot_test.exs);                                   *)
 (*  - two homes: a lock is per home, and nothing here is shared between    *)
 (*    homes.                                                               *)
 (*                                                                         *)
 (* One step = the lock's acquire, the home's preparation (prepare_home/2   *)
-(* and the marker), the rails' start with their sweeps, the control        *)
-(* socket's bind, one claim or settle of a row by a serving engine's       *)
-(* worker, or the end of a process.                                        *)
+(* and the marker), the tree's start (the rails with their sweeps, and     *)
+(* every other child that settles at its start what an ended engine left), *)
+(* the control socket's bind, one claim or settle of a row by a serving    *)
+(* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,daemon_children,maybe_daemon_socket,daemon_boot? @ b94d874cc4e9
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 4f9ff619be62
+\* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,call_row_sweep @ fb5e9be454fb
 \* SOURCE: apps/fermix_core/lib/fermix/cli/daemon/lock.ex @ c68d18c190c1
 \* SOURCE: apps/fermix_core/lib/fermix/cli/daemon.ex#init,bind,clear_stale_socket,terminate @ 851bd39720d1
 
@@ -74,14 +92,17 @@ CONSTANTS
     Boots,            \* the processes that boot a tree on the home, e.g. {b1, b2}
     Rails,            \* the rails that keep claimed rows, e.g. {calls, jobs}:
                       \* `jobs` stands for the jobs, reminder, coding-run and
-                      \* meeting rails, which reconcile alike
+                      \* meeting rails, which reconcile alike, and for the
+                      \* work in flight a child outside the rails settles at
+                      \* its start (a plugin's token file, a call's owed row)
     MaxStarts,        \* how many times each process starts (a bound)
     MaxClaims,        \* how many rows the engines take in all (a bound)
     \* Environment switches: what may happen.
     EnginesCanEnd,    \* a serving engine dies or is stopped; its work in
                       \* flight stays claimed in the database
     CommandsCanBoot,  \* a command boots the tree in its own process beside
-                      \* a daemon (`fermix memory`, a supervised `fermix setup`)
+                      \* a daemon (`fermix memory`, a supervised `fermix setup`,
+                      \* a source run)
     \* Mechanism switches: TRUE is the code.
     LockFirst,        \* a daemon boot takes the home's lock before it reads
                       \* or writes the home and before any child starts
@@ -90,10 +111,18 @@ CONSTANTS
                       \* prepared and every rail swept
     SweepsAtBoot,     \* each rail settles, as it starts, the rows no worker
                       \* of its VM holds (Jobs.Scheduler.init/1 and the rest)
-    SweepNeedsEngine  \* a command's tree starts no rail
+    SweepNeedsEngine, \* a command's tree starts no rail
                       \* (Application.supervision_children/3 ends a boot
                       \* that is not a daemon's at MainAgent); FALSE starts
                       \* every rail, each reconciling, in any tree boot
+    EveryChildAsks    \* no child of a command's tree outside the rails does
+                      \* a rail's work: before MainAgent the list hands the
+                      \* plugin installer daemon? (sweep: daemon?), and a
+                      \* source run's channels application asks the same
+                      \* question (FermixCore.Application.daemon_boot?/1)
+                      \* before it starts Voice.CallRowSweep; FALSE settles,
+                      \* as the tree starts, what those children take an
+                      \* ended engine to have left, in any tree boot
 
 Kinds == {"daemon", "command"}
 Pcs == {"off", "lock", "home", "rails", "socket", "serving", "command"}
@@ -192,17 +221,25 @@ PrepareHome(b) ==
     /\ UNCHANGED <<home_vars, kind, starts, hist_vars>>
 
 \* Whether this boot reconciles the rail: a daemon's always does; a
-\* command's starts no rail, so reconciles none.
+\* command's starts no rail, so reconciles none, and no other child of its
+\* tree (the plugin installer before MainAgent, a source run's
+\* Voice.CallRowSweep) settles the rail's work either.
 Sweeps(b, r) ==
     /\ SweepsAtBoot
-    /\ kind[b] = "daemon" \/ ~SweepNeedsEngine
+    /\ \/ kind[b] = "daemon"
+       \/ ~SweepNeedsEngine
+       \/ ~EveryChildAsks
 
 \* The rows this boot's rails settle as they start: every claim, since a
 \* VM that has just started holds none.
 Swept(b) == {r \in Rails : Sweeps(b, r) /\ row[r] = "claimed"}
 
-\* The rails start (supervision_children/3), each with its reconciliation;
-\* a command's tree ends before them (daemon_children/2).
+\* The tree starts: the rails (supervision_children/3), each with its
+\* reconciliation, and every other child that settles at its start what
+\* an ended engine left (Dist.Installer's boot_sweep/2; in a source run,
+\* the channels application's Voice.CallRowSweep, boot_plan/4). A
+\* command's tree ends before the rails (daemon_children/2), and those
+\* other children do their sweep in a daemon's boot alone.
 StartRails(b) ==
     /\ pc[b] = "rails"
     /\ Goto(b, IF kind[b] = "daemon" THEN "socket" ELSE "command")
@@ -290,7 +327,8 @@ Spec == Init /\ [][Next]_vars
 \* outlives the scheduler" (Temporal.Scheduler). The sweep's own VM is the
 \* authority only while no other engine serves the home: no boot settles a
 \* row a running engine's worker holds, a command's beside it included
-\* ("Any other boot ... ends at `MainAgent`", Application).
+\* ("Any other boot ... ends at `MainAgent`", Application; "Only the home's
+\* daemon ... runs a boot sweep", FermixChannels.Application.boot_plan/4).
 OnlyGoneWorkIsSwept == \A r \in Rails : ~sweptLive[r]
 
 \* "a second daemon that finds it held does not start" (Fermix.CLI.Daemon):

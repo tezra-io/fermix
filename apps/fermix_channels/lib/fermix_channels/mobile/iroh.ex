@@ -1,10 +1,13 @@
 defmodule FermixChannels.Mobile.Iroh do
   @moduledoc """
   Remote reach: the rail that lets a paired phone reach this daemon from any
-  network through `fermix-iroh` and Fermix's relays (M62).
+  network through `fermix-iroh` and Fermix's relays (M62), and the one
+  carrier the home's computers reach it by (M75 §6).
 
-  A small `rest_for_one` supervisor, the last child of `Mobile.Supervisor` and
-  the one its live switch (`[fermix_channels.mobile] iroh`) starts and stops:
+  A small `rest_for_one` supervisor, the last child of `Mobile.Supervisor`,
+  which runs while it serves someone (`Mobile.Served.rail?/2`): a phone from
+  anywhere, which `[fermix_channels.mobile] iroh` decides, or a computer,
+  which no phone setting does. It holds:
 
   1. the connections' `DynamicSupervisor`, one `Iroh.BridgeConnection` per iroh
      stream;
@@ -16,22 +19,40 @@ defmodule FermixChannels.Mobile.Iroh do
   died with the socket; a helper fault restarts nothing, because `Iroh.Helper`
   never stops over one (it reports and retries).
 
-  `start_link/1` returns `:ignore` while the switch is off, so the child stays
-  registered and the switch can start it again (the phone subtree's own
-  pattern).
+  `start_link/1` returns `:ignore` while its `:switch` reads off
+  (`Mobile.Served.starts?/1`), so the child stays registered and an alignment
+  can start it again (the subtree's own pattern).
+
+  A rail that runs for a computer serves no phone the switches keep out: its
+  sessions refuse one and tell no phone of its route (`Mobile.Session`), the
+  pairing link names none (`Mobile.Management`), and `end_phones/1` ends the
+  phones' sessions it carries when it stops serving them.
   """
 
   use Supervisor
 
   alias FermixChannels.Mobile.Identity
   alias FermixChannels.Mobile.Iroh.Bridge
+  alias FermixChannels.Mobile.Iroh.BridgeConnection
   alias FermixChannels.Mobile.Iroh.Helper
   alias FermixChannels.Mobile.Iroh.Hints
+  alias FermixChannels.Mobile.Served
 
-  @doc "Whether `[fermix_channels.mobile] iroh` is on in the running config; on unless set off."
-  @spec switch_on?() :: boolean()
-  def switch_on? do
-    :fermix_channels |> Application.get_env(:mobile, []) |> Keyword.get(:iroh, true) == true
+  @doc """
+  Ends the phones' sessions the running `rail` carries, each with the close a
+  phone it does not serve is given (`Mobile.Session.not_served_close/0`). A
+  computer's session, and a stream still in its handshake, are left alone:
+  the handshake refuses a phone itself.
+  """
+  @spec end_phones(pid()) :: :ok
+  def end_phones(rail) when is_pid(rail) do
+    for {_id, connections, :supervisor, [DynamicSupervisor]} when is_pid(connections) <-
+          Supervisor.which_children(rail),
+        {_id, connection, _type, _modules} when is_pid(connection) <-
+          DynamicSupervisor.which_children(connections),
+        do: BridgeConnection.end_phone(connection)
+
+    :ok
   end
 
   @spec child_spec(keyword()) :: Supervisor.child_spec()
@@ -46,9 +67,7 @@ defmodule FermixChannels.Mobile.Iroh do
 
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts) when is_list(opts) do
-    switch = Keyword.get(opts, :switch, &switch_on?/0)
-
-    if switch.() == true, do: Supervisor.start_link(__MODULE__, opts), else: :ignore
+    if Served.starts?(opts), do: Supervisor.start_link(__MODULE__, opts), else: :ignore
   end
 
   @impl true

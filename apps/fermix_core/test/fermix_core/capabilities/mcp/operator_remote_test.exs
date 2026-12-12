@@ -102,7 +102,7 @@ defmodule FermixCore.Capabilities.MCP.OperatorRemoteTest do
     File.write!(Path.join(home, "config.toml"), config(url))
     :ok = ConfigStore.apply_mcp_config()
     :ok = RestartState.record_persisted_baseline()
-    start_supervised!({McpSupervisor, [name: @supervisor, servers: []] ++ @opts})
+    start_supervised!({McpSupervisor, [name: @supervisor, serve?: true, servers: []] ++ @opts})
   end
 
   defp config(url) do
@@ -198,7 +198,7 @@ defmodule FermixCore.Capabilities.MCP.OperatorRemoteTest do
     :ok = McpSecrets.put(@server, {:header, "Authorization"}, @key)
 
     capture_log(fn ->
-      start_supervised!({McpSupervisor, [name: @supervisor] ++ @opts})
+      start_supervised!({McpSupervisor, [name: @supervisor, serve?: true] ++ @opts})
 
       assert eventually(fn ->
                match?(

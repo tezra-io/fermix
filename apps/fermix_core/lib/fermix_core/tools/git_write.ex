@@ -92,6 +92,7 @@ defmodule FermixCore.Tools.GitWrite do
          :ok <- validate_command(command),
          repo = Map.get(args, "repo", File.cwd!()),
          git_args = Support.optional_string_list(args, "args"),
+         :ok <- GitCommand.validate(command, git_args),
          {:ok, repo_dir} <- sandbox_repo_path(repo, context),
          {:ok, repo_root} <- git_root(repo_dir, context),
          {:ok, _allowed_root} <- sandbox_repo_root(repo_root, repo_dir, context),

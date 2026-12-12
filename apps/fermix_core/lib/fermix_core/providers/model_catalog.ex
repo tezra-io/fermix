@@ -8,11 +8,13 @@ defmodule FermixCore.Providers.ModelCatalog do
   — these capability flags used to live in separate per-slug tables that drift
   silently when a model is added; co-locating them makes that drift impossible.
 
-  The first entry in each list is the wizard default for that provider.
-  Catalog updates ship in code, not config — see
-  `docs/MILESTONE_4_10_CODEX_PARITY.md` §4.7. The wizard offers a
-  free-form `Custom...` escape hatch for models not in the catalog;
-  typos are caught by the doctor probe at boot/wizard finalize.
+  The first entry in each list is the wizard default for that provider. A
+  newer version of a shipped model runs on that model's facts (`entry_for/2`),
+  so a vendor's newer model needs no entry here to run; an older one stays
+  unknown, and the lists themselves stay exactly what ships. Catalog updates
+  ship in code, not config — see `docs/MILESTONE_4_10_CODEX_PARITY.md` §4.7.
+  The wizard offers a free-form `Custom...` escape hatch for models not in the
+  catalog; typos are caught by the doctor probe at boot/wizard finalize.
   """
 
   alias FermixCore.Providers.Descriptor
@@ -44,15 +46,17 @@ defmodule FermixCore.Providers.ModelCatalog do
   # a slug the account may not have, so the provider has none until one is
   # chosen (`Setup.LiveModel.ensure/2` picks the first listed one after a
   # sign-in), and the route refuses until then. A slug it runs with takes the
-  # unknown-model rule (`context_window_for/3`).
+  # `openai` catalog's facts, a sibling's included (`find_entry/2`), or else
+  # the unknown-model rule (`context_window_for/3`).
   @openai_codex []
 
   # The OpenAI API models. `context_window` is the compaction denominator
   # (`context_tokens / context_window >= compaction.threshold`, default 0.85 —
   # see `TurnRunner`), NOT a declared capability, so it is not a straight copy
-  # of a published number. astra = frontier (default); GPT-6.2 astra and
-  # GPT-6.2 sol = the newest frontier and cheaper frontier, released
-  # 2026-11-17, beside the default rather than replacing it; GPT-6.1 sol,
+  # of a published number. astra = frontier (default); GPT-6.3 astra, released
+  # 2026-12-11, = the newest frontier, and GPT-6.2 astra and GPT-6.2 sol = the
+  # frontier and cheaper frontier released 2026-11-17, all beside the default
+  # rather than replacing it; GPT-6.1 sol,
   # GPT-6.1 terra and GPT-6 luna = the generation's cheaper
   # frontier/balanced/fast tiers; the gpt-5.6 sol/terra/luna =
   # frontier/balanced/fast of the prior generation.
@@ -64,11 +68,12 @@ defmodule FermixCore.Providers.ModelCatalog do
   # and 1.5x output "for the full request" — a cliff rather than a ramp, so one
   # token over doubles the bill for everything before it:
   #
-  #   * astra, GPT-6.2 astra, GPT-6.2 sol, GPT-6.1 sol, GPT-6.1 terra and
-  #     GPT-6 luna, 320_000 is NOT their real 1,050,000 window (6.1 sol takes
-  #     the calibration of the GPT-6 sol it replaced, and 6.1 terra, released
-  #     2026-10-26, and the two 6.2 models, released 2026-11-17, all under the
-  #     same cliff, take it too).
+  #   * astra, GPT-6.3 astra, GPT-6.2 astra, GPT-6.2 sol, GPT-6.1 sol,
+  #     GPT-6.1 terra and GPT-6 luna, 320_000 is NOT their real 1,050,000
+  #     window (6.1 sol takes the calibration of the GPT-6 sol it replaced, and
+  #     6.1 terra, released 2026-10-26, the two 6.2 models, released
+  #     2026-11-17, and 6.3 astra, released 2026-12-11, all under the same
+  #     cliff, take it too).
   #     0.85 * 320_000 = 272_000 puts compaction exactly on that
   #     boundary, so the standard-priced tier is used in full. Do not
   #     "correct" it upward.
@@ -112,6 +117,13 @@ defmodule FermixCore.Providers.ModelCatalog do
     %Entry{
       id: "gpt-6-astra",
       label: "GPT-6 Astra (default, recommended)",
+      context_window: 320_000,
+      openai_codex_window: 1_050_000,
+      fast?: true
+    },
+    %Entry{
+      id: "gpt-6.3-astra",
+      label: "GPT-6.3 Astra",
       context_window: 320_000,
       openai_codex_window: 1_050_000,
       fast?: true
@@ -199,7 +211,7 @@ defmodule FermixCore.Providers.ModelCatalog do
   #
   # `compaction_ceiling` is where those 1M models compact, whatever the
   # threshold: `compact_at_tokens/3` takes the lower of threshold * window and
-  # the ceiling. No price cliff sets 200_000 for the 4.6+ generation (1M is
+  # the ceiling. No price cliff sets 400_000 for the 4.6+ generation (1M is
   # standard-priced): a call costs what it carries, and at 0.85 of 1M a
   # conversation carried up to 850k tokens. A chat turn that arrives after the
   # prompt cache expired re-writes all of it at 1.25x input, and every step of a
@@ -235,21 +247,21 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "claude-sonnet-4-6",
       label: "Claude Sonnet 4.6 (recommended)",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 64_000
     },
     %Entry{
       id: "claude-sonnet-5-5",
       label: "Claude Sonnet 5.5",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000
     },
     %Entry{
       id: "claude-fable-5-2",
       label: "Claude Fable 5.2",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000,
       fast?: true
     },
@@ -257,21 +269,21 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "claude-fable-5-1",
       label: "Claude Fable 5.1",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000
     },
     %Entry{
       id: "claude-fable-5",
       label: "Claude Fable 5",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 64_000
     },
     %Entry{
       id: "claude-opus-5-5",
       label: "Claude Opus 5.5 (best quality)",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000,
       fast?: true
     },
@@ -279,14 +291,14 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "claude-opus-5",
       label: "Claude Opus 5",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000
     },
     %Entry{
       id: "claude-opus-4-8",
       label: "Claude Opus 4.8",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000,
+      compaction_ceiling: 400_000,
       max_output_tokens: 128_000
     },
     %Entry{
@@ -373,7 +385,7 @@ defmodule FermixCore.Providers.ModelCatalog do
   # A vendor line's newer models sit beside its older entries, which stay
   # because a person may have configured them, in the vendor list's own order;
   # the head follows the Anthropic default. The Claude entries take
-  # @anthropic's 200_000 compaction ceiling. The GPT-6 entries take @openai's
+  # @anthropic's 400_000 compaction ceiling. The GPT-6 entries take @openai's
   # 320_000 calibration, not the listed 1,050,000: OpenRouter bills them at the
   # same 2x/1.5x above 272k input tokens (its listing's pricing override, read
   # 2026-10-03).
@@ -382,47 +394,52 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "anthropic/claude-sonnet-4.6",
       label: "Claude Sonnet 4.6 via OpenRouter (default)",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-sonnet-5.5",
       label: "Claude Sonnet 5.5 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5.2",
       label: "Claude Fable 5.2 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5.1",
       label: "Claude Fable 5.1 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5",
       label: "Claude Fable 5 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-opus-5.5",
       label: "Claude Opus 5.5 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-opus-4.8",
       label: "Claude Opus 4.8 via OpenRouter",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "openai/gpt-6-astra",
       label: "GPT-6 Astra via OpenRouter",
+      context_window: 320_000
+    },
+    %Entry{
+      id: "openai/gpt-6.3-astra",
+      label: "GPT-6.3 Astra via OpenRouter",
       context_window: 320_000
     },
     %Entry{
@@ -530,7 +547,7 @@ defmodule FermixCore.Providers.ModelCatalog do
   # and in the same order, under Vercel's own ids from its public listing of
   # 2026-11-22. They are `maker/model` like OpenRouter's but not always the same
   # string: Grok is `spacexai/` here and `x-ai/` there. The Claude entries take
-  # @anthropic's 200_000 compaction ceiling and the GPT-6 entries @openai's
+  # @anthropic's 400_000 compaction ceiling and the GPT-6 entries @openai's
   # 320_000 calibration, as on OpenRouter: Vercel lists them at 1,050,000 and
   # reprices the input above 272k tokens. GPT-5.5 and the Groks take the
   # listed window. When a vendor's list moves, this one moves with @openrouter.
@@ -539,45 +556,50 @@ defmodule FermixCore.Providers.ModelCatalog do
       id: "anthropic/claude-sonnet-4.6",
       label: "Claude Sonnet 4.6 via Vercel (default)",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-sonnet-5.5",
       label: "Claude Sonnet 5.5 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5.2",
       label: "Claude Fable 5.2 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5.1",
       label: "Claude Fable 5.1 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-fable-5",
       label: "Claude Fable 5 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-opus-5.5",
       label: "Claude Opus 5.5 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{
       id: "anthropic/claude-opus-4.8",
       label: "Claude Opus 4.8 via Vercel",
       context_window: 1_000_000,
-      compaction_ceiling: 200_000
+      compaction_ceiling: 400_000
     },
     %Entry{id: "openai/gpt-6-astra", label: "GPT-6 Astra via Vercel", context_window: 320_000},
+    %Entry{
+      id: "openai/gpt-6.3-astra",
+      label: "GPT-6.3 Astra via Vercel",
+      context_window: 320_000
+    },
     %Entry{
       id: "openai/gpt-6.2-astra",
       label: "GPT-6.2 Astra via Vercel",
@@ -690,7 +712,8 @@ defmodule FermixCore.Providers.ModelCatalog do
 
   @doc """
   The model's context window in tokens, or the catalog default for a model
-  it does not know. An unknown model emits `[:fermix, :model_catalog,
+  it does not know (no shipped entry and no sibling, `entry_for/2`). An
+  unknown model emits `[:fermix, :model_catalog,
   :unknown_model]` once per call; a caller that resolves the window on every
   loop run passes `unknown_model_telemetry: false` so a long-lived
   uncatalogued route does not emit on every turn.
@@ -867,16 +890,34 @@ defmodule FermixCore.Providers.ModelCatalog do
   def documents?(:vercel, "spacexai/" <> _model), do: false
   def documents?(provider, model_id) when is_atom(provider) and is_binary(model_id), do: true
 
-  # Quiet lookup — no unknown_model telemetry. Callers that need that signal
-  # use context_window_for/2, which wraps this and emits on a miss. Returns nil
-  # for providers outside the catalog (e.g. direct-adapter `:mock`) so callers
-  # degrade to their default instead of raising on models_for/1.
+  @doc """
+  The facts Fermix runs `model_id` on: its shipped entry, else one derived from
+  its nearest shipped sibling of the same provider, else `nil` (a provider
+  outside the catalog included). Quiet: no unknown-model telemetry, which
+  `context_window_for/3` emits on a `nil`.
+
+  The id splits on `-`. A version token is a number (`5`, `6.2`, `0309`) or
+  `latest`; the family is the other tokens joined (`gpt-6.2-astra` is
+  `gpt-astra` at version `[6, 2]`, `claude-opus-5-5` is `claude-opus` at
+  `[5, 5]`). The sibling is the shipped entry of the same family with the
+  highest version not above the id's: one of the catalog's ids or a newer
+  version of one derives, and an id older than every one of them derives
+  nothing, so it never takes a newer model's facts. The derived entry is that sibling under the id, as its id and label, and
+  never fast. A dated snapshot (`gpt-5.5-2026-04-23`,
+  `claude-haiku-4-5-20251001`) is a pinned build of one model and derives
+  nothing. The model lists, `known_model?/2` and `provider_for_model/1` stay
+  the shipped catalog's.
+  """
+  @spec entry_for(atom(), String.t()) :: entry() | nil
+  def entry_for(provider, model_id) when is_atom(provider) and is_binary(model_id),
+    do: find_entry(provider, model_id)
+
   # OpenAI Codex lists the signed-in account's models live, and its plan route
   # serves the public API's models, so a slug's window and effort ceiling are
-  # the `openai` catalog's. Only per-model facts read through here: the model
-  # list and `known_model?/2` stay the live listing's. A ChatGPT plan has usage
-  # limits rather than the API's 272k repricing, so a GPT-6-or-later slug runs
-  # within its `openai_codex_window` and compacts at
+  # the `openai` catalog's, a sibling's included. Only per-model facts read
+  # through here: the model list and `known_model?/2` stay the live listing's.
+  # A ChatGPT plan has usage limits rather than the API's 272k repricing, so a
+  # GPT-6-or-later slug runs within its `openai_codex_window` and compacts at
   # @openai_codex_compaction_ceiling; an older one keeps the API's facts.
   defp find_entry(:openai_codex, model_id) do
     case find_entry(:openai, model_id) do
@@ -892,13 +933,66 @@ defmodule FermixCore.Providers.ModelCatalog do
     end
   end
 
+  # Returns nil for providers outside the catalog (e.g. direct-adapter `:mock`)
+  # so callers degrade to their default instead of raising on models_for/1.
   defp find_entry(provider, model_id) do
     if provider in Descriptor.ids() do
-      Enum.find(models_for(provider), &(&1.id == model_id))
+      shipped = models_for(provider)
+      Enum.find(shipped, &(&1.id == model_id)) || sibling_entry(shipped, model_id)
     else
       nil
     end
   end
+
+  defp sibling_entry(shipped, model_id) do
+    if dated_snapshot?(model_id) do
+      nil
+    else
+      {family, version} = family_version(model_id)
+
+      shipped
+      |> Enum.filter(&(elem(family_version(&1.id), 0) == family))
+      |> nearest(version)
+      |> derived(model_id)
+    end
+  end
+
+  # The newest sibling not above `version`; none when every one is newer, so
+  # an older id never takes a newer model's facts.
+  defp nearest(siblings, version) do
+    by_version = &elem(family_version(&1.id), 1)
+
+    siblings
+    |> Enum.filter(&(by_version.(&1) <= version))
+    |> Enum.max_by(by_version, fn -> nil end)
+  end
+
+  defp derived(nil, _model_id), do: nil
+
+  defp derived(%Entry{} = sibling, model_id),
+    do: %Entry{sibling | id: model_id, label: model_id, fast?: false}
+
+  defp dated_snapshot?(model_id),
+    do: Regex.match?(~r/-(\d{4}-\d{2}-\d{2}|\d{8})$/, model_id)
+
+  # `{family, version}`: the id's tokens that are not versions, joined by `-`,
+  # and the numbers of the ones that are, in order (`latest` adds none).
+  defp family_version(model_id) do
+    {versions, words} =
+      model_id
+      |> String.split("-")
+      |> Enum.split_with(&version_token?/1)
+
+    numbers =
+      for token <- versions,
+          token != "latest",
+          part <- String.split(token, "."),
+          do: String.to_integer(part)
+
+    {Enum.join(words, "-"), numbers}
+  end
+
+  defp version_token?(token), do: token == "latest" or Regex.match?(~r/^\d+(\.\d+)*$/, token)
 
   defp emit_unknown_model(provider, model_id) do
     :telemetry.execute(

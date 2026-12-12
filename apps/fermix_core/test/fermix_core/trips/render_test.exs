@@ -488,6 +488,28 @@ defmodule FermixCore.Trips.RenderTest do
                """
     end
 
+    # A stop the store left because its place had changed since the call read
+    # the trip: not counted as placed, named once, never marked "(place
+    # unchanged)", and the reply is asked to report it.
+    test "a stop whose place was changed while the call worked is named as left" do
+      rows = rows()
+      [_, _arrive, _, tower, coffee, lookout, _dinner] = rows
+
+      placements = [
+        %{row: tower, outcome: {:placed, @tower}, kept: false},
+        %{row: coffee, outcome: {:none, :place_changed}, kept: false},
+        %{row: lookout, outcome: {:none, :place_changed}, kept: false}
+      ]
+
+      assert Render.answer(applied(rows), placements) ==
+               """
+               Varonne · rev 3 · created; 5 stops added · 2 days, 5 stops · 1 placed
+               [9] "Torre de Vale Escuro": "Torre de Vale Escuro, Rua da Torre 4, Varonne"
+               Place left as it is, these stops changed or were added while this call was working, so what the call gave for each one's place was not applied: [10] "Coffee somewhere", [11] "Miradouro do Corvo".
+               #{@report}\
+               """
+    end
+
     # Every place given was placed: nothing to set apart, so no line asks for it.
     test "with every place placed, no line asks the reply to report them" do
       rows = rows()

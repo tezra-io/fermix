@@ -11,6 +11,81 @@ defmodule FermixChannels.Gateway do
   `reply_fn` so core replies without knowing the channel). Channel transports
   (pollers, webhooks, CLI) all route through here; `FermixChannels.Dispatcher`
   is a thin compatibility alias.
+
+  ## Delivery is at most once
+
+  A chat transport takes a message from its provider, and acknowledges it
+  where the provider expects that, before the message is in its conversation.
+  From then on the message is delivered at most once. Until its own turn
+  starts and `FermixCore.Agents.TurnRunner` writes it to the conversation's
+  history, the message exists only in memory, wherever the hand-off has
+  carried it: the transport's own process, an album buffer (Telegram,
+  WhatsApp), `ingest/2` while its attachments are fetched and transcribed,
+  `Gateway.Queue` behind the conversation's running turn. An engine that
+  crashes or is stopped in that window loses the message, as does a crash of
+  the process holding it: no start replays it, the sender gets no reply and
+  has to send it again. A hand-off that fails after the acknowledgement is
+  logged and not retried.
+
+  A provider's redelivery is not a backstop. A provider sends a message again
+  only while it holds no acknowledgement for it, and a transport that records
+  ids (`Gateway.Idempotency`) records a message's id before the hand-off and
+  before the acknowledgement, so the copy of a message recorded and then lost
+  is dropped as a duplicate. With memory turned off the ids live in the
+  running engine only, and after a restart a copy runs as new, whether or not
+  the first was answered.
+
+  The limit is accepted. `Gateway.AlbumBuffer`'s debounce window is one
+  instance of it.
+
+  Per transport: its acknowledgement, whether the provider sends again, and
+  what a second copy meets.
+
+    * **Telegram** (`Channels.Telegram.Poller`): the next `getUpdates` call,
+      whose offset passes the updates taken. Telegram sends an update again
+      when the poller stops before that call; an update handed off by then
+      has its id recorded, so its copy is skipped as already recorded.
+    * **WhatsApp** (`POST /webhook/whatsapp`): the HTTP 200, answered once
+      each new message id is recorded and the messages are given to a task,
+      which passes them to WhatsApp's album buffer. Meta sends a request again
+      only when it did not get the 200; a message whose id is recorded is
+      dropped as a duplicate, and that request is answered 200 as well.
+    * **Slack**: over the Events API (`POST /webhook/slack`) the HTTP 200,
+      and over Socket Mode (`Channels.Slack.SocketMode`) the envelope's
+      `envelope_id` written back on the socket, each sent once
+      `Gateway.WebhookIngress` has recorded the event's id and started its
+      task. Slack sends an event again only when it did not get that
+      acknowledgement; a copy whose id is recorded is dropped as a duplicate
+      and acknowledged.
+    * **Discord** (`Channels.Discord.Gateway`): no message is acknowledged.
+      The socket keeps the sequence number of the last event it received,
+      moved before the event is handed on, and names it when it resumes a
+      dropped connection, so Discord replays only what the socket never
+      received. After an engine restart the socket identifies as a new
+      session and Discord replays nothing to it. No id is recorded: a second
+      copy would run as a second turn.
+    * **Signal** (`Channels.Signal.Listener`): none of Fermix's own. Each poll
+      runs `signal-cli receive` to its end, and signal-cli has taken the
+      messages from Signal by the time the listener reads its output. Signal
+      does not send them again, and no id is recorded.
+    * **iMessage** (`Channels.IMessage.Listener`): its own cursor file, moved
+      past a row once the row is settled, which for an admitted row is after
+      `ingest/2` answered `:ok`: after the hand-off to the queue, and still
+      before the turn. Messages keeps every row and a restart replays, within
+      its bounds, the rows after the cursor; a row's guid is recorded before
+      its hand-off, so a replayed row that was handed off is settled as a
+      duplicate.
+    * **The Mac app's chat and the phone** (`Companion.Requests`): `accepted`,
+      sent once the request is stored under its `client_msg_id`, so the limit
+      takes another form here. A restart runs a stored request that had not
+      started; one that had is not run again but ended
+      (`uncertain_after_restart`, or `cancelled` when it carried a cancel),
+      and a resend of its id is told that ending.
+    * **ACP and the CLI** acknowledge nothing ahead of the answer: whoever
+      asked is still waiting on it when the engine stops. **A Live call's
+      hand-offs** (`Voice.Bridge`) come from the engine's own Live session, in
+      process, and a stop ends the call itself. No provider stands behind any
+      of the three to send anything again.
   """
 
   require Logger

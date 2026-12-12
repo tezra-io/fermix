@@ -11,9 +11,11 @@ defmodule FermixCore.PhoneCalls.CallTest do
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.Call
   alias FermixCore.PhoneCalls.CallControls
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Limits
+  alias FermixCore.PhoneCalls.OpenAILive
   alias FermixCore.PhoneCalls.Outcome
   alias FermixCore.PhoneCalls.Readiness
   alias FermixTestSupport.PhoneCallFakes, as: Fakes
@@ -23,7 +25,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
   @session "sess_invented_1"
 
   defmodule PromptTooLarge do
-    def render(_brief, _opts), do: {:error, {:prompt_too_large, :input, 40_000}}
+    def render(_brief, _profile, _opts), do: {:error, {:prompt_too_large, :input, 40_000, 24_576}}
   end
 
   setup do
@@ -65,7 +67,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
     brief
   end
 
-  defp admit!(ctx, brief, voice) do
+  defp admit!(ctx, brief, voice, profile \\ CarrierProfile.default()) do
     attrs = %{
       request_id: "main-#{System.unique_integer([:positive])}",
       owner_id: "default",
@@ -76,10 +78,10 @@ defmodule FermixCore.PhoneCalls.CallTest do
       destination: "40017",
       mandate: Brief.to_map(brief),
       mandate_hash: Brief.hash(brief),
-      model: "gpt-live-1",
+      model: profile.model,
       voice: voice,
       prompt_version: "phone-test-1",
-      carrier_profile: "telnyx_credential_v1"
+      carrier_profile: profile.id
     }
 
     {:ok, {:admitted, row}} = Ledger.admit(attrs, @t0, server: ctx.repo)
@@ -87,11 +89,13 @@ defmodule FermixCore.PhoneCalls.CallTest do
   end
 
   # Starts a worker linked to this test, which stands in for the Manager.
-  # `:row_voice` in `overrides` is the voice the row was admitted with.
+  # `:row_voice` in `overrides` is the voice the row was admitted with, and
+  # `:row_profile` its profile.
   defp start!(ctx, overrides \\ %{}, prepare \\ fn _id -> :ok end) do
     brief = brief!()
     {voice, overrides} = Map.pop(overrides, :row_voice, "marin")
-    row = admit!(ctx, brief, voice)
+    {profile, overrides} = Map.pop(overrides, :row_profile, CarrierProfile.default())
+    row = admit!(ctx, brief, voice, profile)
     prepare.(row.id)
 
     args =
@@ -139,7 +143,9 @@ defmodule FermixCore.PhoneCalls.CallTest do
     call
   end
 
-  defp sideband!(call, payload), do: send(call.pid, {:phone_sideband, call.sideband, payload})
+  defp sideband!(call, payload),
+    do: send(call.pid, {:phone_call_transport, call.sideband, payload})
+
   defp event!(call, event), do: sideband!(call, {:event, event})
 
   defp said!(call, speaker, text, start_ms \\ nil, end_ms \\ nil) do
@@ -218,6 +224,27 @@ defmodule FermixCore.PhoneCalls.CallTest do
   # end does not wait for it.
   defp quiet!(ctx, call), do: Fakes.advance_clock!(ctx.clock, call.pid, 60_000)
 
+  defp vendor_error!(call, message, code) do
+    event!(
+      call,
+      {:vendor_error,
+       %{
+         type: "invalid_request_error",
+         code: code,
+         message: message,
+         param: nil,
+         client_event_id: nil,
+         event_id: nil
+       }}
+    )
+  end
+
+  # The recipient hangs up: a confirmed close, nothing kept by it.
+  defp close_out!(call) do
+    closed!(call, 30, "remote_hangup")
+    assert_receive {:extract, _entries, _facts, _opts}
+  end
+
   defp ended!(call) do
     pid = call.pid
     assert_receive {:phone_call_ended, id, report}
@@ -245,6 +272,19 @@ defmodule FermixCore.PhoneCalls.CallTest do
     :ok
   end
 
+  # The worker's overrides for a call admitted on `engine`'s profile, its
+  # section calling with that engine. Either reaches the worker through the
+  # same seam, here the fake transport.
+  defp engine(:gpt_live), do: %{}
+
+  defp engine(:grok) do
+    %{
+      row_profile: CarrierProfile.fetch!("telnyx_credential_grok_v1"),
+      row_voice: "eve",
+      config: fn -> %{Fakes.config() | engine: "xai_realtime", voice: "eve"} end
+    }
+  end
+
   # --- dispatch -----------------------------------------------------------------------
 
   describe "dispatch" do
@@ -257,19 +297,26 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert row.status == "dispatching"
       assert %DateTime{} = row.dispatch_claimed_at
 
+      # The seam's request, naming nothing of an engine: the transport makes
+      # its own of it (GPT-Live's: `OpenAILive.TransportTest`).
+      assert request |> Map.keys() |> Enum.sort() ==
+               ~w(api_key caller_number context destination instructions model parent_session
+                  session_id sip_password sip_username voice)a
+
+      # The call's telemetry identifiers, for an engine that calls a model
+      # provider itself and reports it correlated to this call.
+      assert request.session_id == "phone_call_" <> call.id
+      assert request.parent_session == row!(ctx, call.id).request_id
+
       assert request.model == "gpt-live-1"
       assert request.voice == "marin"
       assert request.destination == "+12125550101"
       assert request.api_key == "sk-invented-phone-key"
-      assert [_brief_text, _opening] = request.input
+      assert [_brief_text, _how_it_opens] = request.context
       assert request.instructions =~ "Delegation policy"
-
-      assert request.trunk == %{
-               provider_url: "sips:sip.telnyx.com:5061",
-               username: "fermixtrunk01",
-               password: "invented-trunk-secret",
-               caller_number: Fakes.caller()
-             }
+      assert request.caller_number == Fakes.caller()
+      assert request.sip_username == "fermixtrunk01"
+      assert request.sip_password == "invented-trunk-secret"
 
       assert_receive {:scheduled, {:phone_call_timer, :create_watchdog, _token}, 90_000}
 
@@ -293,6 +340,22 @@ defmodule FermixCore.PhoneCalls.CallTest do
       refute_received {:attach, _sideband, _session, _key}
     end
 
+    # A voice vendor's refusal on a socket (Grok's) comes with no HTTP status:
+    # the failure word names none, and the vendor's words stay its own.
+    test "a refusal that came with no HTTP status: failed, the word naming no status", ctx do
+      call = start!(ctx)
+      {task, _request} = create!()
+
+      vendor = %{message: "Invalid API key", code: "invalid_api_key", type: nil}
+      Fakes.answer(task, {:error, {:rejected, nil, vendor}})
+
+      report = ended!(call)
+      assert report.status == "failed"
+      assert report.failure_reason == "create_rejected"
+      assert report.vendor_message == "Invalid API key"
+      assert report.voice_seconds == 0
+    end
+
     test "phone calls turned off before the claim: failed, nothing claimed or dialed", ctx do
       call = start!(ctx, %{config: fn -> %{Fakes.config() | enabled: false} end})
 
@@ -304,7 +367,8 @@ defmodule FermixCore.PhoneCalls.CallTest do
     end
 
     test "a credential missing at the I/O boundary: failed, nothing claimed or dialed", ctx do
-      call = start!(ctx, %{credentials: fn %Config{} -> {:error, :sip_password_missing} end})
+      missing = fn %Config{}, %CarrierProfile{} -> {:error, :sip_password_missing} end
+      call = start!(ctx, %{credentials: missing})
 
       report = ended!(call)
       assert report.failure_reason == "sip_password_missing"
@@ -325,11 +389,106 @@ defmodule FermixCore.PhoneCalls.CallTest do
       call = start!(ctx, %{readiness: readiness})
       assert_receive {:readiness, inputs}
       assert Keyword.fetch!(inputs, :config) == Fakes.config()
+      assert Keyword.fetch!(inputs, :profile) == CarrierProfile.default()
       assert Keyword.fetch!(inputs, :call_backend?) == true
       {task, _request} = create!()
       Fakes.answer(task, {:error, {:not_sent, :econnrefused}})
       assert ended!(call).failure_reason =~ "create_not_sent"
       refute_received {:readiness, _again}
+    end
+
+    # The row decides, never the setting of the moment (M108 §09): a section
+    # whose engine changed since admission changes nothing the call reads,
+    # its readiness, its credentials and its create all the row's profile's.
+    for {row_id, section_engine, section_voice} <- [
+          {"telnyx_credential_v1", "xai_realtime", "eve"},
+          {"telnyx_credential_grok_v1", "openai_live", "marin"}
+        ] do
+      @moved {row_id, section_engine, section_voice}
+      test "a call admitted on #{row_id} keeps its profile when the section moves to " <>
+             section_engine,
+           ctx do
+        {row_id, section_engine, section_voice} = @moved
+        profile = CarrierProfile.fetch!(row_id)
+        row_voice = Config.default_voice(profile)
+        test = self()
+
+        readiness = fn inputs ->
+          send(test, {:readiness, inputs})
+          Fakes.readiness(inputs)
+        end
+
+        credentials = fn config, used ->
+          send(test, {:credentials, used})
+          Fakes.credentials(config, used)
+        end
+
+        section = fn -> %{Fakes.config() | engine: section_engine, voice: section_voice} end
+
+        wiring = [sip_helper_path: "/invented/fermix-sip", base_url: "http://127.0.0.1:9"]
+
+        call =
+          start!(ctx, %{
+            row_profile: profile,
+            row_voice: row_voice,
+            readiness: readiness,
+            credentials: credentials,
+            config: section,
+            transport_opts: wiring
+          })
+
+        assert_receive {:readiness, inputs}
+        assert Keyword.fetch!(inputs, :profile) == profile
+        # Judged in the world the call runs in: the worker's own wiring.
+        assert Keyword.fetch!(inputs, :transport_opts) == wiring
+        assert Keyword.fetch!(inputs, :config).engine == section_engine
+        assert_receive {:credentials, ^profile}
+
+        {task, request} = create!()
+        assert {request.model, request.voice} == {profile.model, row_voice}
+        assert row!(ctx, call.id).carrier_profile == row_id
+
+        Fakes.answer(task, {:error, {:not_sent, :econnrefused}})
+        assert ended!(call).failure_reason =~ "create_not_sent"
+      end
+    end
+
+    # The worker's check at dispatch reads the helper where its own wiring
+    # says the call's bridge will start it, not where a release keeps it.
+    for {label, present?} <- [{"there", true}, {"missing", false}] do
+      @present present?
+      @tag :tmp_dir
+      test "readiness at dispatch judges the helper of the worker's own wiring: #{label}", ctx do
+        helper = Path.join(ctx.tmp_dir, "fermix-sip")
+        if @present, do: File.write!(helper, "#!/bin/sh\n")
+
+        host = [
+          api_key?: true,
+          api_key_unsendable?: false,
+          sip_password?: true,
+          primary?: true,
+          durable_memory?: true,
+          route?: true
+        ]
+
+        call =
+          start!(ctx, %{
+            row_profile: CarrierProfile.fetch!("telnyx_credential_grok_v1"),
+            row_voice: "eve",
+            readiness: fn inputs -> Readiness.current(inputs ++ host) end,
+            config: fn -> %{Fakes.config() | engine: "xai_realtime", voice: "eve"} end,
+            transport_opts: [sip_helper_path: helper]
+          })
+
+        if @present do
+          {task, _request} = create!()
+          Fakes.answer(task, {:error, {:not_sent, :econnrefused}})
+          assert ended!(call).failure_reason =~ "create_not_sent"
+        else
+          assert ended!(call).failure_reason == "phone_helper_missing"
+          refute_received {:create, _task, _request}
+        end
+      end
     end
 
     for {name, delegate} <- [none: nil, not_a_delegate: String] do
@@ -438,7 +597,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
     # crash's codes alone.
     test "a create task that crashes is recorded by the crash's codes, never its request", ctx do
       crash = fn request ->
-        args = [request.api_key, request.trunk.password, request.destination]
+        args = [request.api_key, request.sip_password, request.destination]
         exit({:shutdown, {:function_clause, [{Fakes.Transport, :create_session, args, []}]}})
       end
 
@@ -477,6 +636,37 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert request.voice == "cedar"
       Fakes.answer(task, {:error, {:not_sent, :proxy_unsupported_transport}})
       ended!(call)
+    end
+
+    # Shown by the refusal only the GPT-Live transport gives over this wiring:
+    # the fake transport would have told the sink of the create instead.
+    test "with no transport in its start args, it dials through its row's profile's", ctx do
+      brief = brief!()
+      row = admit!(ctx, brief, "marin")
+
+      args =
+        %{
+          call_id: row.id,
+          row: row,
+          brief: brief,
+          manager: self(),
+          repo: ctx.repo,
+          now_fn: fn -> @t0 end,
+          session_id: "phone_call_" <> row.id,
+          parent_session: row.request_id,
+          registry: ctx.registry,
+          transport_opts: [refused: :test_build]
+        }
+        |> Map.merge(Map.delete(Fakes.seams(ctx.clock), :transport))
+
+      assert CarrierProfile.fetch!(row.carrier_profile).transport == OpenAILive.Transport
+
+      {:ok, pid} = Call.start_link(args)
+      report = ended!(%{pid: pid, id: row.id})
+
+      assert report.status == "failed"
+      assert report.failure_reason == "create_not_sent: :test_build"
+      refute_received {:create, _task, _request}
     end
   end
 
@@ -540,6 +730,42 @@ defmodule FermixCore.PhoneCalls.CallTest do
         report = ended!(call)
         assert report.status == "closure_unconfirmed"
         assert report.failure_reason == "attach_failed"
+      end)
+
+      refute_received {:attach, _sideband, _session, _key}
+    end
+
+    test "the carrier's own call id, when the transport gives one, is recorded with the session",
+         ctx do
+      call = start!(ctx)
+      {task, _request} = create!()
+
+      Fakes.answer(
+        task,
+        {:ok, %{session_id: @session, carrier_call_id: "invented-call-0094@carrier.test"}}
+      )
+
+      assert_receive {:attach, _sideband, @session, _key}
+      row = row!(ctx, call.id)
+
+      assert {row.provider_session_id, row.carrier_call_id} ==
+               {@session, "invented-call-0094@carrier.test"}
+    end
+
+    test "a create that names no carrier call id leaves the row's empty", ctx do
+      call = ctx |> start!() |> created!()
+      assert is_nil(row!(ctx, call.id).carrier_call_id)
+    end
+
+    test "a carrier call id the ledger refuses is hung up by the session, never attached", ctx do
+      capture_log(fn ->
+        call = start!(ctx)
+        {task, _request} = create!()
+        Fakes.answer(task, {:ok, %{session_id: @session, carrier_call_id: "no spaces allowed"}})
+
+        assert_receive {:hangup, _task, @session}
+        assert ended!(call).failure_reason == "session_not_recorded"
+        assert is_nil(row!(ctx, call.id).provider_session_id)
       end)
 
       refute_received {:attach, _sideband, _session, _key}
@@ -634,6 +860,26 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert hung_up_and_closed!(call, 3).status == "ended"
     end
 
+    # Every message names its connection, and the worker acts only on its
+    # own: one from a connection it never attached, or has let go, changes
+    # nothing, whatever it says.
+    test "a message from a connection that is not the call's own is ignored", ctx do
+      call = live!(ctx)
+      other = %{call | sideband: self()}
+
+      said!(other, :remote, "Words from another connection.")
+      closed!(other, 12, "remote_hangup")
+      sideband!(other, {:closed, :connection_lost})
+
+      assert sync!(call).transcript_bytes == 0
+      assert row!(ctx, call.id).status == "active"
+      refute_received {:hangup, _task, _session}
+
+      quiet!(ctx, call)
+      Call.cancel(call.pid, :owner)
+      assert hung_up_and_closed!(call, 3).status == "ended"
+    end
+
     test "the recipient's words make the call active when answered was missed", ctx do
       call = ctx |> start!() |> created!() |> attached!()
       event!(call, {:ringing, %{session_id: @session, event_id: "evt_ringing"}})
@@ -684,6 +930,52 @@ defmodule FermixCore.PhoneCalls.CallTest do
       send(call.pid, opening)
       sync!(call)
       refute_received {:said, nil, _opening}
+    end
+
+    # A transport that knows the recipient began to speak says so before any
+    # of their words (Grok's, whose transcription comes when they stop): the
+    # recipient is heard from then on, exactly as by their first words.
+    test "a speech start within the wait means no opening, however late the words come", ctx do
+      call = ctx |> start!() |> created!() |> attached!()
+      event!(call, {:answered, %{session_id: @session, event_id: "evt_answered"}})
+      assert_receive {:scheduled, {:phone_call_timer, :opening, _token} = opening, 2_000}
+
+      event!(call, {:remote_speech_started, %{event_id: nil}})
+      send(call.pid, opening)
+      sync!(call)
+      refute_received {:said, nil, _opening}
+
+      # Their words arrive long after the wait: still no opening.
+      said!(call, :remote, "Calloway Bistro, good evening, how can I help you today?")
+      send(call.pid, opening)
+      sync!(call)
+      refute_received {:said, nil, _opening}
+      refute :sys.get_state(call.pid).opening_sent?
+    end
+
+    test "a speech start after the opening was said changes nothing of the opening", ctx do
+      call = live!(ctx)
+      event!(call, {:remote_speech_started, %{event_id: nil}})
+      sync!(call)
+      refute_received {:said, nil, _again}
+      assert row!(ctx, call.id).status == "active"
+    end
+
+    test "a speech start makes the call active when answered was missed", ctx do
+      call = ctx |> start!() |> created!() |> attached!()
+      event!(call, {:ringing, %{session_id: @session, event_id: "evt_ringing"}})
+      event!(call, {:remote_speech_started, %{event_id: nil}})
+
+      sync!(call)
+      assert row!(ctx, call.id).status == "active"
+      refute_received {:scheduled, {:phone_call_timer, :opening, _token}, _ms}
+      refute_received {:said, nil, _opening}
+      # It carries no words: nothing is added to the transcript.
+      assert :sys.get_state(call.pid).transcript == []
+
+      quiet!(ctx, call)
+      Call.cancel(call.pid, :owner)
+      hung_up_and_closed!(call, 4)
     end
 
     test "nothing is sent once the call is ending", ctx do
@@ -798,6 +1090,57 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert report.vendor_message == "Busy Here"
       assert report.failure_reason == "call_failed"
     end
+
+    # A transport that found the failure itself names it (`CallTransport`'s
+    # `call_failed` reason): its own failure word, nothing of its own to
+    # quote, and whatever the vendor said before it kept as it was.
+    test "a failure the transport named ends in its own word, its kept words the vendor's", ctx do
+      call = ctx |> start!() |> created!() |> attached!()
+      vendor_error!(call, "Conversation item not found.", "item_not_found")
+
+      event!(
+        call,
+        {:call_failed,
+         %{
+           session_id: @session,
+           reason: "audio_not_agreed",
+           code: nil,
+           message: nil,
+           param: nil,
+           event_id: nil
+         }}
+      )
+
+      assert_receive {:hangup, _task, @session}
+      capture_log(fn -> sideband!(call, {:closed, :local_close}) end)
+      report = ended!(call)
+      assert_receive {:extract, [], %{answered: false, end_reason: :failed}, _opts}
+      assert report.status == "closure_unconfirmed"
+      assert report.failure_reason == "audio_not_agreed"
+      assert report.vendor_message == "Conversation item not found."
+    end
+
+    # An error that carries no words of its own (a refused key's on Grok,
+    # whose reason is its type) leaves the words kept before it; GPT-Live's
+    # one difference: an error with neither a message nor a code no longer
+    # erases the words of an earlier one.
+    test "an error with no words keeps the words an earlier one kept", ctx do
+      call = live!(ctx)
+      vendor_error!(call, "Conversation item not found.", "item_not_found")
+      vendor_error!(call, nil, nil)
+      close_out!(call)
+
+      assert ended!(call).vendor_message == "Conversation item not found."
+    end
+
+    test "an error's code is its words where it gave no message", ctx do
+      call = live!(ctx)
+      vendor_error!(call, "Conversation item not found.", "item_not_found")
+      vendor_error!(call, nil, "rate_limited")
+      close_out!(call)
+
+      assert ended!(call).vendor_message == "rate_limited"
+    end
   end
 
   # --- the sideband lost ---------------------------------------------------------------
@@ -846,7 +1189,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
         end)
 
       assert ended!(call).failure_reason == "sideband_lost"
-      assert log =~ "sideband lost: {:exited, {:function_clause, [{"
+      assert log =~ "connection lost: {:exited, {:function_clause, [{"
       assert log =~ ":handle_frame, 1,"
       refute log =~ "4417"
     end
@@ -1501,6 +1844,102 @@ defmodule FermixCore.PhoneCalls.CallTest do
     end
   end
 
+  # --- the voice's own finish ----------------------------------------------------------
+  #
+  # On an engine whose voice ends a call (the transport's `finish` event): taken
+  # as a backend turn's finish is, with no note and no finishing turn, and the
+  # hangup does not wait for speech, which the transport sends only once played.
+
+  defp voice_finish!(call, reason),
+    do: event!(call, {:finish, %{reason: reason, event_id: nil}})
+
+  describe "the voice's finish" do
+    test "ends the call at once, with no wait for speech the transport says was played", ctx do
+      # The opening was just said, so by the worker's clock the voice is
+      # still speaking: a backend turn's finish would wait for it.
+      call = live!(ctx)
+      voice_finish!(call, :done)
+
+      assert_receive {:hangup, _task, @session}
+      refute_received {:scheduled, {:phone_call_timer, :speech, _token}, _ms}
+
+      report = hung_up_and_closed_after_hangup!(call, 61)
+      assert_receive {:extract, _entries, %{answered: true, end_reason: :hangup}, _opts}
+      assert report.status == "ended"
+      assert is_nil(report.failure_reason)
+      # The voice's finish carries no note.
+      assert is_nil(report.outcome_facts)
+    end
+
+    test "each of the call's reasons ends it as a backend turn's finish would", ctx do
+      for {reason, end_reason, failure} <- [
+            {:needs_owner, :hangup, nil},
+            {:cannot_proceed, :hangup, "cannot_proceed"},
+            {:voicemail, :voicemail, nil}
+          ] do
+        call = live!(ctx)
+        voice_finish!(call, reason)
+
+        assert_receive {:hangup, _task, @session}
+        report = hung_up_and_closed_after_hangup!(call, 7)
+        assert_receive {:extract, _entries, %{end_reason: ^end_reason}, _opts}
+        assert report.failure_reason == failure, inspect(reason)
+        {:ok, _row} = Ledger.terminalize(call.id, "ended", %{ended_at: @t0}, server: ctx.repo)
+      end
+    end
+
+    test "stops every backend turn running, since no turn asked for it", ctx do
+      call = live!(ctx)
+      running!(call, "del_1")
+      voice_finish!(call, :done)
+
+      assert_receive {:delegate_cancel, _call_id, "del_1"}
+      assert_receive {:hangup, _task, @session}
+      report = hung_up_and_closed_after_hangup!(call, 12)
+      assert report.backend_usage == %{"turns" => 1, "turns_unmeasured" => 1}
+    end
+
+    test "is acted on only while the call is live and not already ending", ctx do
+      call = ctx |> start!() |> created!()
+      voice_finish!(call, :done)
+      sync!(call)
+      refute_received {:hangup, _task, _session}
+
+      attached!(call)
+      event!(call, {:answered, %{session_id: @session, event_id: "evt_answered"}})
+      quiet!(ctx, call)
+      Call.cancel(call.pid, :owner)
+      assert_receive {:hangup, _task, @session}
+
+      voice_finish!(call, :cannot_proceed)
+      report = hung_up_and_closed_after_hangup!(call, 3)
+      assert report.failure_reason == "cancelled_by_owner"
+      refute_received {:hangup, _task, _session}
+    end
+
+    test "a finish with any other reason is malformed: logged by its kind, never acted on",
+         ctx do
+      call = live!(ctx)
+
+      log =
+        capture_log(fn ->
+          voice_finish!(call, :hold_on)
+          event!(call, {:finish, %{reason: "Calloway Bistro said goodbye", event_id: nil}})
+          event!(call, {:finish, :done})
+          sync!(call)
+        end)
+
+      assert log =~ "malformed finish event not acted on"
+      refute log =~ "Calloway"
+      refute_received {:hangup, _task, _session}
+      assert sync!(call).ending == nil
+
+      quiet!(ctx, call)
+      Call.cancel(call.pid, :owner)
+      hung_up_and_closed!(call, 2)
+    end
+  end
+
   # --- ending -------------------------------------------------------------------------------
 
   describe "ending" do
@@ -1540,19 +1979,226 @@ defmodule FermixCore.PhoneCalls.CallTest do
       refute_received {:hangup, _task, _session}
     end
 
-    test "a refused hangup is kept in the record, and never sent again", ctx do
+    # A hangup that did not end the call and did not prove it over is asked
+    # again, on each engine's own answers: the next request only once the one
+    # before has answered, each counted on the row first.
+    for {engine, label, answer} <- [
+          {:gpt_live, "refused",
+           {:rejected, 400, %{message: "Session is not active.", code: nil, type: nil}}},
+          {:gpt_live, "with no answer in time", {:unknown, {:transport, :timeout}}},
+          {:grok, "with no answer from its bridge", {:unknown, :bridge_timeout}},
+          {:grok, "by a bridge that went down", {:unknown, {:bridge_down, :killed}}}
+        ] do
+      @again {engine, answer}
+      test "on #{engine}, a hangup answered #{label} is sent again, and the next ends the call",
+           ctx do
+        {engine, answer} = @again
+        Fakes.script(:hangup, :wait)
+        call = live!(ctx, engine(engine))
+        quiet!(ctx, call)
+        Call.cancel(call.pid, :owner)
+
+        # The first is in flight: nothing else goes out meanwhile.
+        assert_receive {:hangup, first, @session}
+        sync!(call)
+        refute_received {:scheduled, {:phone_call_timer, :hangup_resend, _token}, _ms}
+
+        Fakes.advance_clock!(ctx.clock, call.pid, 15_000)
+        Fakes.answer(first, {:error, answer})
+        resend = latest_timer!(:hangup_resend)
+        sync!(call)
+        refute_received {:hangup, _task, _session}
+        assert row!(ctx, call.id).cleanup_attempts == 1
+
+        send(call.pid, resend)
+        assert_receive {:hangup, second, @session}
+        Fakes.answer(second, {:ok, :accepted})
+
+        report = hung_up_and_closed_after_hangup!(call, 6)
+        assert report.status == "ended"
+        assert report.failure_reason == "cancelled_by_owner"
+        assert row!(ctx, call.id).cleanup_attempts == 2
+        refute_received {:hangup, _task, _session}
+      end
+    end
+
+    # Each request counted first: the session's cap in all, whatever became of
+    # each, then none, and the call's connection is closed at the drain's end.
+    # Grok's own answers are taken alike, and so is a wiring that refuses every
+    # request the same way.
+    for {engine, label, answers} <- [
+          {:gpt_live, "refused each time",
+           List.duplicate(
+             {:rejected, 400, %{message: "Session is not active.", code: nil, type: nil}},
+             3
+           )},
+          {:grok, "unanswered or gone each time",
+           [
+             {:unknown, :bridge_timeout},
+             {:unknown, {:bridge_down, :killed}},
+             {:unknown, :bridge_timeout}
+           ]},
+          {:grok, "refused by its wiring each time", List.duplicate({:not_sent, :test_build}, 3)}
+        ] do
+      @spent {engine, answers}
+      test "on #{engine}, hangups #{label}: the cap's requests, then none, and the connection " <>
+             "closed",
+           ctx do
+        {engine, answers} = @spent
+        Fakes.script(:hangup, {:sequence, Enum.map(answers, &{:error, &1})})
+        call = live!(ctx, engine(engine))
+        quiet!(ctx, call)
+
+        {report, _log} =
+          with_log(fn ->
+            Call.cancel(call.pid, :owner)
+            assert_receive {:hangup, _task, @session}
+
+            for _next <- 2..Limits.max_hangup_requests() do
+              fire!(call, :hangup_resend)
+              assert_receive {:hangup, _task, @session}
+            end
+
+            fire!(call, :hangup_resend)
+            fire!(call, :drain)
+            sideband = call.sideband
+            assert_receive {:closed_by_worker, ^sideband}
+            ended!(call)
+          end)
+
+        assert report.status == "closure_unconfirmed"
+        assert report.failure_reason =~ "cancelled_by_owner; hangup "
+        refute report.failure_reason =~ "cap_reached"
+        refute_received {:hangup, _task, _session}
+        assert row!(ctx, call.id).cleanup_attempts == Limits.max_hangup_requests()
+      end
+    end
+
+    test "a refused hangup's own words are kept in the record", ctx do
       vendor = %{message: "Session is not active.", code: nil, type: nil}
       Fakes.script(:hangup, {:result, {:error, {:rejected, 400, vendor}}})
+      call = live!(ctx, %{}, &consume!(ctx, &1, :cleanup_attempts, 2))
+      quiet!(ctx, call)
+
+      {report, _log} =
+        with_log(fn ->
+          Call.cancel(call.pid, :owner)
+          assert_receive {:hangup, _task, @session}
+          fire!(call, :hangup_resend)
+          fire!(call, :drain)
+          ended!(call)
+        end)
+
+      assert report.status == "closure_unconfirmed"
+      assert report.failure_reason =~ "hangup rejected, HTTP 400: Session is not active."
+      refute_received {:hangup, _task, _session}
+    end
+
+    # The words kept are the last answer's: a hangup taken after one that
+    # failed leaves no failure of the first behind it, even when the call's
+    # close then never comes.
+    test "a hangup taken after a refused one leaves no failure words, the close never coming",
+         ctx do
+      vendor = %{message: "Session is not active.", code: nil, type: nil}
+      Fakes.script(:hangup, {:sequence, [{:error, {:rejected, 400, vendor}}, {:ok, :accepted}]})
+      call = live!(ctx)
+      quiet!(ctx, call)
+      Call.cancel(call.pid, :owner)
+
+      assert_receive {:hangup, _first, @session}
+      fire!(call, :hangup_resend)
+      assert_receive {:hangup, _second, @session}
+      fire!(call, :drain)
+
+      report = ended!(call)
+      assert report.status == "closure_unconfirmed"
+      assert report.failure_reason == "cancelled_by_owner"
+      refute_received {:hangup, _task, _session}
+      assert row!(ctx, call.id).cleanup_attempts == 2
+    end
+
+    # A transport that answers outside the seam has a defect. The worker that
+    # holds the call reads the answer as unknown and goes on, as after any
+    # hangup whose end it does not know: it is never the worker's crash.
+    for {label, answer, kept} <- [
+          {"an error of none of the seam's kinds", {:error, :timeout}, "{:error, :timeout}"},
+          {"what only a cleanup answers", :ok, ":ok"}
+        ] do
+      @outside {answer, kept}
+      test "a hangup answered #{label} is an unknown answer: kept, asked again to the cap, " <>
+             "and the call still reports",
+           ctx do
+        {answer, kept} = @outside
+        Fakes.script(:hangup, {:result, answer})
+        call = live!(ctx)
+        quiet!(ctx, call)
+
+        {report, log} =
+          with_log(fn ->
+            Call.cancel(call.pid, :owner)
+
+            for _request <- 2..Limits.max_hangup_requests() do
+              assert_receive {:hangup, _task, @session}
+              send(call.pid, latest_timer!(:hangup_resend))
+            end
+
+            assert_receive {:hangup, _task, @session}
+            fire!(call, :hangup_resend)
+            fire!(call, :drain)
+            ended!(call)
+          end)
+
+        assert report.status == "closure_unconfirmed"
+
+        assert report.failure_reason ==
+                 "cancelled_by_owner; hangup {:unknown, {:unexpected_answer, #{kept}}}"
+
+        assert log =~ "outside the transport seam"
+        refute_received {:hangup, _task, _session}
+        assert row!(ctx, call.id).cleanup_attempts == Limits.max_hangup_requests()
+      end
+    end
+
+    for engine <- [:gpt_live, :grok] do
+      @engine engine
+      test "on #{engine}, a hangup the provider accepted is not sent again, and the " <>
+             "connection is closed at the drain's end",
+           ctx do
+        call = live!(ctx, engine(@engine))
+        quiet!(ctx, call)
+        Call.cancel(call.pid, :owner)
+
+        assert_receive {:hangup, _task, @session}
+        fire!(call, :drain)
+        sideband = call.sideband
+        assert_receive {:closed_by_worker, ^sideband}
+
+        report = ended!(call)
+        assert report.status == "closure_unconfirmed"
+        assert report.failure_reason == "cancelled_by_owner"
+        refute_received {:scheduled, {:phone_call_timer, :hangup_resend, _token}, _ms}
+        refute_received {:hangup, _task, _session}
+        assert row!(ctx, call.id).cleanup_attempts == 1
+      end
+    end
+
+    test "the call's close arriving between two tries ends them", ctx do
+      vendor = %{message: "The service is unavailable.", code: nil, type: nil}
+      Fakes.script(:hangup, {:result, {:error, {:rejected, 503, vendor}}})
       call = live!(ctx)
       quiet!(ctx, call)
       Call.cancel(call.pid, :owner)
 
       assert_receive {:hangup, _task, @session}
-      fire!(call, :drain)
+      _resend = latest_timer!(:hangup_resend)
+      closed!(call, 14)
+
       report = ended!(call)
-      assert report.status == "closure_unconfirmed"
-      assert report.failure_reason =~ "hangup rejected, HTTP 400: Session is not active."
+      assert report.status == "ended"
+      assert report.voice_seconds == 14
+      assert report.failure_reason == "cancelled_by_owner"
       refute_received {:hangup, _task, _session}
+      assert row!(ctx, call.id).cleanup_attempts == 1
     end
 
     test "the session's cleanup attempts spent: no hangup request at all", ctx do
@@ -1576,8 +2222,12 @@ defmodule FermixCore.PhoneCalls.CallTest do
 
       assert_receive {:hangup, task, @session}
       task_ref = monitored!(task)
+      # The watchdog fires at its own wait, which spends the window.
+      Fakes.advance_clock!(ctx.clock, call.pid, Limits.hangup_wait_ms())
       fire!(call, :hangup_watchdog)
       assert_receive {:DOWN, ^task_ref, :process, ^task, :killed}
+      assert_receive {:scheduled, {:phone_call_timer, :drain, _token}, 5_000}
+      refute_received {:scheduled, {:phone_call_timer, :hangup_resend, _token}, _ms}
 
       closed!(call, 12)
       assert ended!(call).status == "ended"
@@ -1636,19 +2286,6 @@ defmodule FermixCore.PhoneCalls.CallTest do
       refute_received {:hangup, _task, _session}
     end
 
-    test "an unknown hangup is never sent again", ctx do
-      Fakes.script(:hangup, {:result, {:error, {:unknown, {:transport, :timeout}}}})
-      call = live!(ctx)
-      quiet!(ctx, call)
-      Call.cancel(call.pid, :owner)
-
-      assert_receive {:hangup, _task, @session}
-      fire!(call, :drain)
-      assert ended!(call).status == "closure_unconfirmed"
-      refute_received {:scheduled, {:phone_call_timer, :hangup_resend, _token}, _ms}
-      refute_received {:hangup, _task, _session}
-    end
-
     test "a hangup that never left is not sent again past the window", ctx do
       Fakes.script(:hangup, :wait)
       call = live!(ctx)
@@ -1682,18 +2319,35 @@ defmodule FermixCore.PhoneCalls.CallTest do
       assert row!(ctx, call.id).cleanup_attempts == 3
     end
 
-    test "a cleanup count that times out sends no hangup", ctx do
-      Fakes.script({:ledger, {:consume, :cleanup_attempts}}, {:result, {:error, :timeout}})
-      call = live!(ctx)
-      quiet!(ctx, call)
+    # A count the store refused or did not answer sends nothing, and is tried
+    # again on the same spacing, as a request that never left.
+    for engine <- [:gpt_live, :grok] do
+      @engine engine
+      test "on #{engine}, a hangup whose count the store does not answer is counted and sent " <>
+             "on the next try",
+           ctx do
+        Fakes.script(
+          {:ledger, {:consume, :cleanup_attempts}},
+          {:sequence, [{:result, {:error, :timeout}}, :real]}
+        )
 
-      capture_log(fn ->
-        Call.cancel(call.pid, :owner)
-        fire!(call, :drain)
-        assert ended!(call).status == "closure_unconfirmed"
-      end)
+        call = live!(ctx, engine(@engine))
+        quiet!(ctx, call)
 
-      refute_received {:hangup, _task, _session}
+        capture_log(fn ->
+          Call.cancel(call.pid, :owner)
+          resend = latest_timer!(:hangup_resend)
+          sync!(call)
+          refute_received {:hangup, _task, _session}
+          assert row!(ctx, call.id).cleanup_attempts == 0
+          send(call.pid, resend)
+        end)
+
+        assert_receive {:hangup, _task, @session}
+        assert hung_up_and_closed_after_hangup!(call, 8).status == "ended"
+        assert row!(ctx, call.id).cleanup_attempts == 1
+        refute_received {:hangup, _task, _session}
+      end
     end
   end
 
@@ -1756,6 +2410,224 @@ defmodule FermixCore.PhoneCalls.CallTest do
     end
   end
 
+  # In the engine's stop every hangup request of the call shares one wait,
+  # `Limits.shutdown_hangup_wait_ms/0` from the first try, so the call's end
+  # fits the stop's drain whatever its hangups answer: a further request is
+  # waited for only what is left of it, and none is sent once less than
+  # `Limits.shutdown_hangup_min_wait_ms/0` would be left. Each engine's own
+  # failure is taken alike.
+  describe "the hangups of an engine stop" do
+    @stop_failures %{
+      gpt_live: {:rejected, 503, %{message: "The service is unavailable.", code: nil, type: nil}},
+      grok: {:unknown, {:bridge_down, :killed}}
+    }
+    @stop_words %{
+      gpt_live: "rejected, HTTP 503: The service is unavailable.",
+      grok: "{:unknown, {:bridge_down, :killed}}"
+    }
+
+    # The stop begins the call's end, and its first hangup is in flight.
+    defp stopping!(ctx, engine) do
+      Fakes.script(:hangup, :wait)
+      call = live!(ctx, engine(engine))
+      quiet!(ctx, call)
+      :ok = Call.cancel(call.pid, :shutdown)
+      assert_receive {:hangup, first, @session}
+      assert_receive {:scheduled, {:phone_call_timer, :hangup_watchdog, _token}, wait}
+      assert wait == Limits.shutdown_hangup_wait_ms()
+      {call, first}
+    end
+
+    # The first hangup fails `ms` after it was asked.
+    defp fails_after!(ctx, call, task, engine, ms) do
+      if ms > 0, do: Fakes.advance_clock!(ctx.clock, call.pid, ms)
+      Fakes.answer(task, {:error, Map.fetch!(@stop_failures, engine)})
+    end
+
+    for engine <- [:gpt_live, :grok], {failed_at, left} <- [{0, 1_000}, {500, 500}] do
+      @repeat {engine, failed_at, left}
+      test "on #{engine}, one that fails #{failed_at} ms in is asked once more, and waited " <>
+             "for only the #{left} ms left",
+           ctx do
+        {engine, failed_at, left} = @repeat
+        {call, first} = stopping!(ctx, engine)
+        fails_after!(ctx, call, first, engine, failed_at)
+
+        assert_receive {:scheduled, {:phone_call_timer, :hangup_resend, _token} = resend, spacing}
+        assert spacing == Limits.hangup_resend_spacing_ms()
+        Fakes.advance_clock!(ctx.clock, call.pid, spacing)
+        send(call.pid, resend)
+
+        assert_receive {:hangup, second, @session}
+
+        assert_receive {:scheduled, {:phone_call_timer, :hangup_watchdog, _token} = watchdog,
+                        ^left}
+
+        assert failed_at + spacing + left == Limits.shutdown_hangup_wait_ms()
+
+        # Unanswered, it is stopped when the stop's one wait has run out.
+        Fakes.advance_clock!(ctx.clock, call.pid, left)
+        ref = monitored!(second)
+        send(call.pid, watchdog)
+        assert_receive {:DOWN, ^ref, :process, ^second, :killed}
+        assert_receive {:scheduled, {:phone_call_timer, :drain, _token} = drain, 5_000}
+        send(call.pid, drain)
+
+        report = ended!(call)
+        assert report.status == "closure_unconfirmed"
+
+        assert report.failure_reason ==
+                 "engine_stopped; hangup {:unknown, {:hangup_stopped, :watchdog}}"
+
+        refute_received {:hangup, _task, _session}
+        refute_received {:scheduled, {:phone_call_timer, :hangup_resend, _token}, _ms}
+        assert row!(ctx, call.id).cleanup_attempts == 2
+      end
+    end
+
+    for engine <- [:gpt_live, :grok] do
+      @engine engine
+      test "on #{engine}, the one more it asks for can still end the call inside the stop's wait",
+           ctx do
+        {call, first} = stopping!(ctx, @engine)
+        fails_after!(ctx, call, first, @engine, 0)
+        resend = latest_timer!(:hangup_resend)
+        Fakes.advance_clock!(ctx.clock, call.pid, Limits.hangup_resend_spacing_ms())
+        send(call.pid, resend)
+
+        assert_receive {:hangup, second, @session}
+        Fakes.answer(second, {:ok, :accepted})
+        assert_receive {:scheduled, {:phone_call_timer, :drain, _token}, 5_000}
+        closed!(call, 21)
+
+        report = ended!(call)
+        assert report.status == "ended"
+        assert report.failure_reason == "engine_stopped"
+        assert row!(ctx, call.id).cleanup_attempts == 2
+      end
+    end
+
+    # Too little would be left for another request to answer in: none is
+    # sent, and the call goes to its drain as it does when the wait runs out.
+    for engine <- [:gpt_live, :grok], failed_at <- [501, 1_000] do
+      @late {engine, failed_at}
+      test "on #{engine}, one that fails #{failed_at} ms in is followed by none, and the call " <>
+             "ends inside the stop's budget",
+           ctx do
+        {engine, failed_at} = @late
+        {call, first} = stopping!(ctx, engine)
+        fails_after!(ctx, call, first, engine, failed_at)
+
+        assert_receive {:scheduled, {:phone_call_timer, :drain, _token} = drain, drain_ms}
+        assert drain_ms == Limits.terminal_drain_ms()
+        refute_received {:scheduled, {:phone_call_timer, :hangup_resend, _token}, _ms}
+        assert failed_at + drain_ms + 1_000 <= Limits.shutdown_drain_ms()
+        send(call.pid, drain)
+
+        report = ended!(call)
+        assert report.status == "closure_unconfirmed"
+
+        assert report.failure_reason ==
+                 "engine_stopped; hangup " <> Map.fetch!(@stop_words, engine)
+
+        refute_received {:hangup, _task, _session}
+        assert row!(ctx, call.id).cleanup_attempts == 1
+      end
+    end
+
+    test "a further try that comes due with too little left is neither counted nor sent", ctx do
+      {call, first} = stopping!(ctx, :gpt_live)
+      fails_after!(ctx, call, first, :gpt_live, 0)
+      resend = latest_timer!(:hangup_resend)
+
+      # Its timer comes late: less than a request is worth sending for is left.
+      late = Limits.shutdown_hangup_wait_ms() - Limits.shutdown_hangup_min_wait_ms() + 1
+      Fakes.advance_clock!(ctx.clock, call.pid, late)
+      send(call.pid, resend)
+
+      assert_receive {:scheduled, {:phone_call_timer, :drain, _token} = drain, 5_000}
+      send(call.pid, drain)
+      report = ended!(call)
+      assert report.status == "closure_unconfirmed"
+      assert report.failure_reason == "engine_stopped; hangup " <> @stop_words.gpt_live
+      refute_received {:hangup, _task, _session}
+      assert row!(ctx, call.id).cleanup_attempts == 1
+    end
+
+    # The end began before the stop: the request outstanding keeps the stop's
+    # own wait, and one after it only what is left from the call's first.
+    test "a hangup outstanding when the stop comes: one after it gets what is left from the " <>
+           "first",
+         ctx do
+      Fakes.script(:hangup, :wait)
+      call = live!(ctx)
+      quiet!(ctx, call)
+      :ok = Call.cancel(call.pid, :owner)
+      assert_receive {:hangup, first, @session}
+      assert_receive {:scheduled, {:phone_call_timer, :hangup_watchdog, _token}, 30_000}
+
+      Fakes.advance_clock!(ctx.clock, call.pid, 200)
+      :ok = Call.cancel(call.pid, :shutdown)
+      assert_receive {:scheduled, {:phone_call_timer, :hangup_watchdog, _token}, 3_000}
+      fails_after!(ctx, call, first, :gpt_live, 100)
+
+      resend = latest_timer!(:hangup_resend)
+      Fakes.advance_clock!(ctx.clock, call.pid, Limits.hangup_resend_spacing_ms())
+      send(call.pid, resend)
+      assert_receive {:hangup, _second, @session}
+      assert_receive {:scheduled, {:phone_call_timer, :hangup_watchdog, _token}, 700}
+    end
+
+    # The stop's wait is counted from the call's first try, one whose count
+    # the store did not take included: the request after it gets what is
+    # left, though it is the first to leave.
+    test "a first try the store did not count: the request after it gets what is left", ctx do
+      Fakes.script(
+        {:ledger, {:consume, :cleanup_attempts}},
+        {:sequence, [{:result, {:error, :timeout}}, :real]}
+      )
+
+      call = live!(ctx)
+      quiet!(ctx, call)
+
+      capture_log(fn ->
+        :ok = Call.cancel(call.pid, :shutdown)
+        resend = latest_timer!(:hangup_resend)
+        Fakes.advance_clock!(ctx.clock, call.pid, Limits.hangup_resend_spacing_ms())
+        send(call.pid, resend)
+      end)
+
+      assert_receive {:hangup, _task, @session}
+      assert_receive {:scheduled, {:phone_call_timer, :hangup_watchdog, _token}, 1_000}
+      fire!(call, :drain)
+      assert ended!(call).status == "closure_unconfirmed"
+      assert row!(ctx, call.id).cleanup_attempts == 1
+    end
+
+    test "the stop coming between two tries drops the next", ctx do
+      Fakes.script(:hangup, {:result, {:error, @stop_failures.gpt_live}})
+      call = live!(ctx)
+      quiet!(ctx, call)
+      :ok = Call.cancel(call.pid, :owner)
+      assert_receive {:hangup, _first, @session}
+      resend = latest_timer!(:hangup_resend)
+
+      :ok = Call.cancel(call.pid, :shutdown)
+      assert_receive {:scheduled, {:phone_call_timer, :drain, _token} = drain, 5_000}
+      send(call.pid, resend)
+      send(call.pid, drain)
+
+      report = ended!(call)
+      assert report.status == "closure_unconfirmed"
+
+      assert report.failure_reason ==
+               "cancelled_by_owner; engine_stopped; hangup " <> @stop_words.gpt_live
+
+      refute_received {:hangup, _task, _session}
+      assert row!(ctx, call.id).cleanup_attempts == 1
+    end
+  end
+
   # --- the ledger stalling ------------------------------------------------------------
 
   describe "a ledger write that times out" do
@@ -1806,7 +2678,7 @@ defmodule FermixCore.PhoneCalls.CallTest do
       handled = [
         {:phone_call_delegation, call.id, "del_1",
          {:ok, %{reply: "The account ends in 4417.", backend_usage: nil}}},
-        {:phone_sideband, call.sideband,
+        {:phone_call_transport, call.sideband,
          {:event,
           {:transcript,
            %{speaker: :remote, text: "It ends 4417", start_ms: 1, end_ms: 2, event_id: nil}}}},

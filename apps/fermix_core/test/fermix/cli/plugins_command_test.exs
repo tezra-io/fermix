@@ -23,10 +23,15 @@ defmodule Fermix.CLI.PluginsCommandTest do
     old_home = System.get_env("FERMIX_HOME")
     plugins = Application.get_env(:fermix_core, :plugins, [])
     oauth = Application.get_env(:fermix_core, :oauth, %{})
+    # `auth set` stores a key through the config, which puts it in
+    # :plugin_secrets; left there, a later test's save of the whole config
+    # writes it again.
+    plugin_secrets = Application.get_env(:fermix_core, :plugin_secrets, %{})
 
     System.put_env("FERMIX_HOME", home)
     Application.put_env(:fermix_core, :plugins, [])
     Application.put_env(:fermix_core, :oauth, %{})
+    Application.put_env(:fermix_core, :plugin_secrets, %{})
     _ = Runtime.reload()
 
     on_exit(fn ->
@@ -37,6 +42,7 @@ defmodule Fermix.CLI.PluginsCommandTest do
 
       Application.put_env(:fermix_core, :plugins, plugins)
       Application.put_env(:fermix_core, :oauth, oauth)
+      Application.put_env(:fermix_core, :plugin_secrets, plugin_secrets)
 
       CapabilityRegistry.unregister_kind(CapabilityRegistry, :builtin,
         metadata: %{plugin_owned?: true}
@@ -502,13 +508,10 @@ defmodule Fermix.CLI.PluginsCommandTest do
           "config" => [%{"key" => "DISCORD_GUILD_ID", "prompt" => "Server id"}]
         })
 
-      plugin_secrets = Application.get_env(:fermix_core, :plugin_secrets, %{})
-      Application.put_env(:fermix_core, :plugin_secrets, %{})
       FermixTestSupport.SecretWriterStub.reset()
 
       on_exit(fn ->
         Application.delete_env(:fermix_core, :secret_terminal)
-        Application.put_env(:fermix_core, :plugin_secrets, plugin_secrets)
         FermixTestSupport.SecretWriterStub.reset()
       end)
 

@@ -40,7 +40,7 @@ defmodule FermixWebWeb.SetupLiveCuesTest do
       core:
         Map.new(
           ~w(providers agent secret_writer tools transcription realtime meetings harness routing
-             plugins plugins_dist_opts oauth cues personalization)a,
+             plugins plugin_secrets plugins_dist_opts oauth cues personalization)a,
           &{&1, Application.fetch_env(:fermix_core, &1)}
         ),
       web:
@@ -73,6 +73,9 @@ defmodule FermixWebWeb.SetupLiveCuesTest do
     Application.put_env(:fermix_core, :harness, [])
     Application.put_env(:fermix_core, :routing, [])
     Application.put_env(:fermix_core, :plugins, [])
+    # Each save writes the whole config, so a plugin key another test left here
+    # would be written, and refused by a locked keyring, before the source.
+    Application.put_env(:fermix_core, :plugin_secrets, %{})
     Application.put_env(:fermix_core, :plugins_dist_opts, [])
     Application.put_env(:fermix_core, :oauth, %{})
     Application.put_env(:fermix_core, :cues, [])

@@ -303,6 +303,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
         {McpSupervisor,
          [
            name: :"mcp_sup_happy_#{suffix}",
+           serve?: true,
            mcp_registry: :"mcp_sup_happy_reg_#{suffix}",
            capability_registry: cap_registry,
            servers: [
@@ -338,6 +339,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
     {:ok, sup_pid} =
       McpSupervisor.start_link(
         name: sup_name,
+        serve?: true,
         mcp_registry: :"mcp_sup_mixed_reg_#{suffix}",
         capability_registry: cap_registry,
         servers: [
@@ -386,6 +388,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
     {:ok, sup_pid} =
       McpSupervisor.start_link(
         name: sup_name,
+        serve?: true,
         mcp_registry: :"mcp_sup_giveup_reg_#{suffix}",
         capability_registry: cap_registry,
         servers: [
@@ -423,6 +426,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
         {McpSupervisor,
          [
            name: :"mcp_sup_anubis_#{suffix}",
+           serve?: true,
            mcp_registry: :"mcp_sup_anubis_reg_#{suffix}",
            capability_registry: cap_registry,
            anubis_starter: RecordingAnubisStarter,
@@ -468,6 +472,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
         {McpSupervisor,
          [
            name: :"mcp_sup_pass_env_#{suffix}",
+           serve?: true,
            mcp_registry: :"mcp_sup_pass_env_reg_#{suffix}",
            capability_registry: cap_registry,
            anubis_starter: RecordingAnubisStarter,
@@ -503,6 +508,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
         {McpSupervisor,
          [
            name: :"mcp_sup_pass_env_all_#{suffix}",
+           serve?: true,
            mcp_registry: :"mcp_sup_pass_env_all_reg_#{suffix}",
            capability_registry: cap_registry,
            anubis_starter: RecordingAnubisStarter,
@@ -533,6 +539,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
     assert_raise ArgumentError, ~r/FERMIX_MCP_PASS_TOKEN is not allowed/, fn ->
       McpSupervisor.init(
         name: :"mcp_sup_pass_env_denied_#{suffix}",
+        serve?: true,
         mcp_registry: :"mcp_sup_pass_env_denied_reg_#{suffix}",
         capability_registry: cap_registry,
         anubis_starter: RecordingAnubisStarter,
@@ -554,6 +561,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
     assert_raise ArgumentError, ~r/FERMIX_MCP_PASS_TOKEN is denied/, fn ->
       McpSupervisor.init(
         name: :"mcp_sup_pass_env_all_denied_#{suffix}",
+        serve?: true,
         mcp_registry: :"mcp_sup_pass_env_all_denied_reg_#{suffix}",
         capability_registry: cap_registry,
         anubis_starter: RecordingAnubisStarter,
@@ -569,6 +577,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
         {McpSupervisor,
          [
            name: :"mcp_sup_prefix_#{suffix}",
+           serve?: true,
            mcp_registry: :"mcp_sup_prefix_reg_#{suffix}",
            capability_registry: cap_registry,
            servers: [
@@ -619,6 +628,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
           {McpSupervisor,
            [
              name: :"mcp_sup_reload_#{suffix}",
+             serve?: true,
              mcp_registry: reg_name,
              capability_registry: cap_registry,
              servers: [server_a]
@@ -669,6 +679,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
           {McpSupervisor,
            [
              name: :"mcp_sup_reload_teardown_#{suffix}",
+             serve?: true,
              mcp_registry: reg_name,
              capability_registry: cap_registry,
              servers: [server]
@@ -701,6 +712,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
           {McpSupervisor,
            [
              name: :"mcp_sup_reload_chg_#{suffix}",
+             serve?: true,
              mcp_registry: reg_name,
              capability_registry: cap_registry,
              servers: [server]
@@ -754,7 +766,8 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
 
       sup =
         start_supervised!(
-          {McpSupervisor, [name: :"mcp_sup_retool_#{suffix}", servers: [server]] ++ opts},
+          {McpSupervisor,
+           [name: :"mcp_sup_retool_#{suffix}", serve?: true, servers: [server]] ++ opts},
           id: :mcp_supervisor_retool_test
         )
 
@@ -820,6 +833,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
           {McpSupervisor,
            [
              name: :"mcp_sup_startable_#{suffix}",
+             serve?: true,
              mcp_registry: :"mcp_sup_startable_reg_#{suffix}",
              capability_registry: cap_registry,
              anubis_starter: RecordingAnubisStarter
@@ -833,6 +847,82 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
     end
   end
 
+  # Servers run in the home's one engine. A tree runs them only when its
+  # start says so (`:serve?`), and the answer is the tree's own.
+  describe "a tree that does not serve" do
+    @none %{started: [], stopped: [], unchanged: [], failed: []}
+
+    # A start that leaves the option out must not turn the daemon's work on.
+    test "is what a supervisor started without :serve? is", %{
+      cap_registry: cap_registry,
+      suffix: suffix
+    } do
+      server = %{name: "alpha", discoverer: HappyDiscoverer, caller: StubCaller}
+
+      opts = [
+        capability_registry: cap_registry,
+        mcp_registry: :"mcp_sup_untold_reg_#{suffix}"
+      ]
+
+      sup =
+        start_supervised!(
+          {McpSupervisor, [name: :"mcp_sup_untold_#{suffix}", servers: [server]] ++ opts},
+          id: :mcp_supervisor_untold_test
+        )
+
+      assert server_child_pid(sup, "alpha") == nil
+      assert McpSupervisor.reload(sup, [{:servers, [server]} | opts]) == {:ok, @none}
+
+      assert McpSupervisor.restart_server(sup, {:operator, "alpha"}, server, opts) ==
+               {:error, :not_serving}
+
+      assert server_child_pid(sup, "alpha") == nil
+    end
+
+    # A caller's options name the registry a started server publishes in,
+    # which another tree may own: they never say whether this tree serves.
+    test "starts none whichever registry a caller's options name", %{
+      cap_registry: cap_registry,
+      suffix: suffix
+    } do
+      server = %{name: "alpha", discoverer: HappyDiscoverer, caller: StubCaller}
+      serving_registry = :"mcp_sup_serving_reg_#{suffix}"
+
+      start_supervised!(
+        {McpSupervisor,
+         [
+           name: :"mcp_sup_serving_#{suffix}",
+           mcp_registry: serving_registry,
+           capability_registry: cap_registry,
+           serve?: true,
+           servers: []
+         ]},
+        id: :mcp_supervisor_serving_test
+      )
+
+      sup =
+        start_supervised!(
+          {McpSupervisor,
+           [
+             name: :"mcp_sup_not_serving_#{suffix}",
+             mcp_registry: :"mcp_sup_not_serving_reg_#{suffix}",
+             capability_registry: cap_registry,
+             serve?: false
+           ]},
+          id: :mcp_supervisor_not_serving_test
+        )
+
+      opts = [capability_registry: cap_registry, mcp_registry: serving_registry]
+
+      assert McpSupervisor.reload(sup, [{:servers, [server]} | opts]) == {:ok, @none}
+
+      assert McpSupervisor.restart_server(sup, {:operator, "alpha"}, server, opts) ==
+               {:error, :not_serving}
+
+      assert server_child_pid(sup, "alpha") == nil
+    end
+  end
+
   test "skips Anubis starter for servers without command (test/discoverer-only path)", %{
     cap_registry: cap_registry,
     suffix: suffix
@@ -842,6 +932,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
         {McpSupervisor,
          [
            name: :"mcp_sup_no_anubis_#{suffix}",
+           serve?: true,
            mcp_registry: :"mcp_sup_no_anubis_reg_#{suffix}",
            capability_registry: cap_registry,
            anubis_starter: RecordingAnubisStarter,
@@ -871,6 +962,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
           {McpSupervisor,
            [
              name: :"mcp_sup_source_#{suffix}",
+             serve?: true,
              mcp_registry: :"mcp_sup_source_reg_#{suffix}",
              capability_registry: cap_registry,
              servers: [
@@ -903,6 +995,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
           {McpSupervisor,
            [
              name: :"mcp_sup_stop_#{suffix}",
+             serve?: true,
              mcp_registry: :"mcp_sup_stop_reg_#{suffix}",
              capability_registry: cap_registry,
              servers: [
@@ -936,6 +1029,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
           {McpSupervisor,
            [
              name: :"mcp_sup_stop_absent_#{suffix}",
+             serve?: true,
              mcp_registry: :"mcp_sup_stop_absent_reg_#{suffix}",
              capability_registry: cap_registry,
              servers: []
@@ -958,6 +1052,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
           {McpSupervisor,
            [
              name: :"mcp_sup_restart_#{suffix}",
+             serve?: true,
              mcp_registry: reg_name,
              capability_registry: cap_registry,
              servers: [spec]
@@ -1000,6 +1095,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
       assert_raise ArgumentError, ~r/must not declare/, fn ->
         McpSupervisor.init(
           name: :"mcp_sup_remote_env_#{suffix}",
+          serve?: true,
           mcp_registry: :"mcp_sup_remote_env_reg_#{suffix}",
           capability_registry: cap_registry,
           servers: [
@@ -1026,6 +1122,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
           {McpSupervisor,
            [
              name: :"mcp_sup_remote_#{suffix}",
+             serve?: true,
              mcp_registry: :"mcp_sup_remote_reg_#{suffix}",
              capability_registry: cap_registry,
              runtime_status: status,
@@ -1056,6 +1153,7 @@ defmodule FermixCore.Capabilities.MCP.SupervisorTest do
         {McpSupervisor,
          [
            name: :"mcp_sup_remote_bad_#{suffix}",
+           serve?: true,
            mcp_registry: :"mcp_sup_remote_bad_reg_#{suffix}",
            capability_registry: cap_registry,
            runtime_status: status,

@@ -53,7 +53,14 @@ defmodule FermixCore.Jobs.HealRun do
        of it, `job_heal:<id>:verdict` for the verdict and its retries, so a
        channel that answers a repeated key as already sent never takes the
        verdict for the first (never `job:`, the prefix
-       `Companion.OriginBackfill` reads as a run);
+       `Companion.OriginBackfill` reads as a run). Each send, the app's row
+       and its card each, follows a read of the heal: a clean run of the job
+       closes its heal whatever this run is doing, so a heal found closed,
+       or held by a later claim, gets no send, no delivered mark, no history
+       row and no rerun, and counts no attempt, as a write refused for a
+       lost lease counts none. A read cannot close the window, since a send
+       is outside any transaction: a close can still land between the read
+       and the channel taking the message;
     5. on a confirmed send, FIRST marks the delivery delivered, which takes
        the heal where its decision says (watching after a rerun or a raised
        limit, waiting otherwise, closed still failing on a verdict), THEN
@@ -69,22 +76,58 @@ defmodule FermixCore.Jobs.HealRun do
        proves no run will come; the heal then waits on the owner) or
        unanswered (anything that leaves a run possible; the heal keeps
        watching). A history write that exits is logged and the run still
-       ends normally;
+       ends normally. A send that went out and that the run then cannot
+       conclude is one rule's, whichever step finds it: a mark refused, for
+       a lost lease or by the store itself; in the app, a row whose card
+       was stopped, when the read before the card finds the lease lost, or
+       the count of the attempt does after that read could not be answered
+       or the card's send failed. The heal is read once more. One found
+       closed, whatever its outcome, keeps what went out in history as a
+       delivered message is kept (the owner was sent it; only the mark was
+       refused), at once, and one a clean run closed healed then gets one
+       line after it (`HealMessage.recovered/4`: what the close proved, for
+       a job's heal that it has since run without an error, or with its
+       tool working, for a provider's that it has since answered, for a
+       plugin's that it has since worked, its tool working, and when; for a
+       job's, when it runs next or that it is paused; and after a proposal
+       that the change is closed):
+       sent once, to the inbox the heal holds, under
+       `job_heal:<id>:recovered`, one attempt and no ladder, traced as
+       `delivered` or `delivery_failed` with `outcome` `healed`, and kept in
+       history after a confirmed send. An app's card that went out is told
+       it ended again first: the clean run's settle told the app when it
+       closed the heal, which can be before the card arrived;
     6. on a failed send, counts the attempt and sets the next by the harness
        ladder (30 s doubling to a 30 min cap, a rate limit's wait the floor),
        the heal open again; an error no wait clears, the 20th attempt or a
        message a day old makes the delivery a dead letter, which concludes
-       the heal as a delivered send does.
+       the heal as a delivered send does. A run that ends before its send
+       is an attempt that did not deliver, counted and decided the same way,
+       so one that recurs ends at the 20th attempt or a day on as a dead
+       letter: a step that returns an error is counted here; one whose lease
+       was lost, or whose card's send was already concluded, counts nothing,
+       since another run or a close holds the heal, and neither does one
+       whose job was removed, since the heal went with it.
 
-  A heal run that dies leaves its lease to run out, and a later pass claims
-  the heal again. So the owner can get the message twice: a run that dies
-  after its send landed and before its delivered mark (or whose mark found the
-  lease gone) leaves a heal the next run sends again. The delivered mark comes
-  before the history row so a death between those two never resends. A job
+  A heal run that ends abnormally (a raise, a store call past its bound or
+  another exit, a kill) is counted by the Scheduler at its DOWN, under the
+  lease it held, through the same count (`count_ended_run/3`), so the heal is
+  open again on the ladder; one that dies with no Scheduler to see it leaves
+  its lease to run out, and a later pass claims the heal again. So the owner
+  can get the message twice: a run that dies after its send landed and before
+  its delivered mark, or whose mark was refused while the heal stayed open
+  (the store refusing it, or a later claim holding the lease), leaves a heal
+  a later run sends again; a heal found closed is sent no more. The
+  delivered mark comes before the history row so a death between those two
+  never resends. A job
   write and the decision's record are one transaction, so no death leaves a
   job Fermix changed with no record of the change: a run that dies before it
   leaves the heal undecided and the job as it was, and the run that claims it
-  next diagnoses it again.
+  next diagnoses it again. A run that ends after a rerun's concluding write
+  and before what came of its ask is recorded leaves the heal watching with
+  no outcome, which no claim takes: the Scheduler asks for that rerun from
+  the record, once, or records the run of the job created since the stamp as
+  the one that started (`Jobs.Scheduler`, `settle_rerun/3`).
   """
 
   use GenServer, restart: :temporary
@@ -145,7 +188,8 @@ defmodule FermixCore.Jobs.HealRun do
   Starts the run for a claimed heal. `opts`: `:heal` (the claimed row),
   `:repo`, `:conversation_store`, `:delivery_opts` (`ChannelSend`'s `:adapter`
   or `:channels`), `:card_sender` (the card sender `Cues.Proposals.send_card/3`
-  takes as `:proposal_sender`; the registered one otherwise), `:inbox_opts`
+  takes as `:proposal_sender`; the registered one otherwise), `:heal_card_opts`
+  (`Jobs.HealCard.announce_ended/3`'s listener seam), `:inbox_opts`
   (`OwnerInbox.for_approval/2`'s seams), `:clock`
   and `:clock_opts` (`FermixCore.Clock`'s); for the diagnosis
   `:capability_registry`, `:skill_registry`, `:scheduler` (the name the
@@ -173,6 +217,7 @@ defmodule FermixCore.Jobs.HealRun do
       conversation_store: Keyword.get(opts, :conversation_store, ConversationStore),
       delivery_opts: Keyword.get(opts, :delivery_opts, []),
       card_sender: Keyword.get(opts, :card_sender),
+      heal_card_opts: Keyword.get(opts, :heal_card_opts, []),
       inbox_opts: Keyword.get(opts, :inbox_opts, []),
       clock: Keyword.get(opts, :clock, &DateTime.utc_now/0),
       clock_opts: Keyword.get(opts, :clock_opts, []),
@@ -191,15 +236,35 @@ defmodule FermixCore.Jobs.HealRun do
 
   @impl true
   def handle_continue(:run, state) do
-    with {:ok, inbox} <- inbox(state),
-         {:ok, state} <- diagnosis(state, inbox),
-         {:ok, text} <- message(state) do
-      deliver(state, inbox, text)
-    else
-      {:error, reason} -> log_unsent(state, reason)
+    case prepare(state) do
+      {:ok, state, inbox, outgoing} -> deliver(state, inbox, outgoing)
+      {:error, reason, state} -> unsent(state, reason)
     end
 
     {:stop, :normal, state}
+  end
+
+  # What comes before the send, each step under the lease: the inbox, the
+  # diagnosis, the message and what goes out. A step that returns an error
+  # ends the attempt unsent, with the heal as far as this run took it. A step
+  # that raises or exits ends the run abnormally, and the Scheduler counts
+  # that end at its DOWN (`count_ended_run/3`).
+  defp prepare(state) do
+    with {:ok, inbox} <- inbox(state),
+         {:ok, state} <- diagnosis(state, inbox) do
+      prepare_send(state, inbox)
+    else
+      {:error, reason} -> {:error, reason, state}
+    end
+  end
+
+  defp prepare_send(state, inbox) do
+    with {:ok, text} <- message(state),
+         {:ok, outgoing} <- outgoing(state, inbox, text) do
+      {:ok, state, inbox, outgoing}
+    else
+      {:error, reason} -> {:error, reason, state}
+    end
   end
 
   # --- the inbox and the message, each settled once -----------------------------
@@ -220,7 +285,10 @@ defmodule FermixCore.Jobs.HealRun do
              do: {:ok, inbox}
 
       :no_delivery_target ->
-        dead_letter(state, :no_delivery_target)
+        state.heal
+        |> dead_letter(:no_delivery_target, state.heal.delivery_attempts, count_opts(state, nil))
+        |> after_attempt(state)
+
         {:error, :no_delivery_target}
     end
   end
@@ -328,7 +396,8 @@ defmodule FermixCore.Jobs.HealRun do
   # record or not at all. A job that moved while the diagnosis ran is not
   # written, and the decision goes on as tell, refused as `job_changed`; a
   # write the registry refuses is never retried another way, and goes on as
-  # tell too. A lost lease writes nothing and records nothing.
+  # tell too. A lost lease writes nothing to the job or the heal and records
+  # no decision: a stale run must not act on either.
   defp carry_out(%{decision: "raise_limit", change: change} = plan, _job, stored, state) do
     %{"timeout_seconds" => %{"to" => seconds}} = change
     move(plan, {:update, %{timeout_seconds: seconds}}, stored, state)
@@ -424,14 +493,95 @@ defmodule FermixCore.Jobs.HealRun do
 
   # --- the one send ----------------------------------------------------------------
 
-  defp deliver(state, inbox, text) do
-    with {:ok, outgoing} <- outgoing(state, inbox, text) do
-      case send_once(state, inbox, outgoing) do
-        :ok -> delivered(state, inbox, history_text(outgoing))
-        {:error, reason} -> send_failed(state, inbox, reason)
-      end
+  # Each send follows a read of the heal (`held/1`). One that does not find
+  # the heal this run's ends the attempt unsent (`unsent/2`): nothing is
+  # sent, marked delivered, kept in history or asked for, and a lease that
+  # was lost counts nothing. In the app the row can have gone out when its
+  # card is stopped, which is told apart (`card_stopped/4`).
+  defp deliver(state, inbox, outgoing) do
+    case send_each(state, inbox, sends(state, outgoing), 0) do
+      :ok -> delivered(state, inbox, outgoing)
+      {:row_sent, stopped} -> card_stopped(state, inbox, outgoing, stopped)
+      {:error, reason} -> attempt_failed(state, inbox, reason)
+      {:unsent, reason} -> unsent(state, reason)
+    end
+  end
+
+  # In the app the row went out and its card did not. The row is a confirmed
+  # send, so whatever stopped the card, a lease then found lost leaves the
+  # row overtaken, as a concluding write that finds it lost does
+  # (`overtaken/4`): found by the read before the card, or by the count of
+  # the attempt when that read could not be answered or the card's send
+  # failed. With the lease still held it is an attempt that did not deliver,
+  # counted as any, and the next attempt sends the card. A job removed
+  # meanwhile took the heal with it.
+  defp card_stopped(state, inbox, outgoing, {:unsent, :lease_lost}),
+    do: overtaken(state, inbox, {outgoing, :row_sent}, :lease_lost)
+
+  defp card_stopped(state, _inbox, _outgoing, {:unsent, :not_found}),
+    do: log_job_removed(state)
+
+  defp card_stopped(state, inbox, outgoing, stopped) do
+    case attempt(state.heal, counted_as(stopped), count_opts(state, inbox)) do
+      {:error, :lease_lost} -> overtaken(state, inbox, {outgoing, :row_sent}, :lease_lost)
+      counted -> card_unsent(state, stopped, counted)
+    end
+  end
+
+  # What a card stopped after its row is counted as: a failed send by its
+  # error, a read the store could not answer as an end before the send.
+  defp counted_as({:error, reason}), do: reason
+  defp counted_as({:unsent, reason}), do: {:unsent, reason}
+
+  # Said once the count has landed, so it is true: the row was sent.
+  defp card_unsent(state, {:unsent, reason}, counted) when counted in [:retry, :dead_letter] do
+    Logger.warning(
+      "Job heal #{state.heal.id}: its row was sent, and its card was not " <>
+        "(#{inspect(reason)}); the attempt is counted"
+    )
+
+    after_attempt(counted, state)
+  end
+
+  defp card_unsent(state, _stopped, counted), do: after_attempt(counted, state)
+
+  # What goes to the channel, one send each, in order. In the app, the row
+  # and then the card: a retry sends the row again under its key, which the
+  # app's timeline answers as already sent. What a text carries is read
+  # here, so nothing stands between the heal's read and a send.
+  defp sends(state, {:text, text}), do: [{:text, text, text_opts(state, state.heal)}]
+  defp sends(_state, {:card, _card, _spec} = card), do: [card]
+
+  defp sends(state, {:app_card, card, row, spec}),
+    do: [{:text, row, text_opts(state, state.heal)}, {:card, card, spec}]
+
+  # At most two sends, `sent` of them gone out so far. The first whose read
+  # does not find the heal this run's, or that fails, ends them; what stops
+  # a send once one went out (the app's card, after its row) is told apart.
+  defp send_each(_state, _inbox, [], _sent), do: :ok
+
+  defp send_each(state, inbox, [next | rest], sent) do
+    with :ok <- held(state),
+         :ok <- send_once(state, inbox, next) do
+      send_each(state, inbox, rest, sent + 1)
     else
-      {:error, reason} -> log_unsent(state, reason)
+      stopped when sent > 0 -> {:row_sent, stopped}
+      stopped -> stopped
+    end
+  end
+
+  # The heal as the store holds it just before a send. A clean run of the
+  # job closes its heal whatever the heal run is doing (`JobHealsSql`'s
+  # settle), and a send is outside any transaction, so the run's last write
+  # under its lease does not say the heal is still its own when a send
+  # starts, and a retried text makes no such write at all. This read does,
+  # as far as a read can: a close can still land between it and the channel
+  # taking the message.
+  defp held(%{heal: %{id: id, lease_token: token}} = state) do
+    case Repo.job_heals_call({:get, id}, server: state.repo) do
+      {:ok, %{lease_token: ^token, state: "diagnosing"}} -> :ok
+      {:ok, _closed_or_claimed_again} -> {:unsent, :lease_lost}
+      {:error, reason} -> {:unsent, reason}
     end
   end
 
@@ -493,13 +643,6 @@ defmodule FermixCore.Jobs.HealRun do
   defp history_text({:card, card, _spec}), do: HealCard.history_text(card)
   defp history_text({:app_card, card, _row, _spec}), do: HealCard.history_text(card)
 
-  # In the app, the row and then the card: a retry sends the row again under
-  # its key, which the app's timeline answers as already sent.
-  defp send_once(state, inbox, {:app_card, card, row, spec}) do
-    with :ok <- send_once(state, inbox, {:text, row}),
-         do: send_once(state, inbox, {:card, card, spec})
-  end
-
   # The card through the answer rail's one sender, watched as a text is.
   defp send_once(state, inbox, {:card, _card, spec}) do
     sender = if state.card_sender, do: [proposal_sender: state.card_sender], else: []
@@ -509,14 +652,7 @@ defmodule FermixCore.Jobs.HealRun do
     |> Error.normalize()
   end
 
-  defp send_once(state, inbox, {:text, text}) do
-    send_opts =
-      Delivery.put_origin(
-        [proactive_key: HealMessage.send_key(state.heal), link_previews: false],
-        :job,
-        job_name(state)
-      )
-
+  defp send_once(state, inbox, {:text, text, send_opts}) do
     opts = Keyword.put(state.delivery_opts, :delivery_max_attempts, 1)
 
     @send_timeout_ms
@@ -524,6 +660,17 @@ defmodule FermixCore.Jobs.HealRun do
       ChannelSend.send(inbox.platform, inbox.destination, text, send_opts, opts)
     end)
     |> Error.normalize()
+  end
+
+  # What a text's send carries: the key of the message `keyed` sends (the
+  # heal as claimed, or as a clean run closed it), link previews off, and the
+  # job it is about as its origin.
+  defp text_opts(state, keyed) do
+    Delivery.put_origin(
+      [proactive_key: HealMessage.send_key(keyed), link_previews: false],
+      :job,
+      job_name(state)
+    )
   end
 
   # The origin a job's message carries names the job; a provider's or a
@@ -545,28 +692,204 @@ defmodule FermixCore.Jobs.HealRun do
 
   defp job_name(_state), do: nil
 
-  defp delivered(state, inbox, text) do
+  defp delivered(state, inbox, outgoing) do
     case write(state, {:delivered, state.heal.id, token(state), now(state)}) do
       :ok ->
         trace(state, "delivered", %{platform: inbox.platform})
-        trace_concluded(state)
-        record_history(state, inbox, text)
+        trace_concluded(state.heal)
+        record_history(state, inbox, history_text(outgoing))
         rerun_once(state)
+
+      {:error, :not_found} ->
+        log_job_removed(state)
+
+      {:error, refusal} ->
+        overtaken(state, inbox, {outgoing, :all_sent}, refusal)
+    end
+  end
+
+  # A heal not found went with its job, and nothing is left to read.
+  defp log_job_removed(state) do
+    Logger.warning(
+      "Job heal #{state.heal.id}: its message was sent, but its job was removed before the " <>
+        "delivery was marked, so nothing sends it again"
+    )
+  end
+
+  # --- a confirmed send the run could not conclude (HEAL-2) ------------------------
+  #
+  # A send went out and the run could not conclude it: its mark was refused,
+  # for a lost lease or by the store itself, or in the app, once the row went
+  # out, the read before the card or the count of an attempt whose card was
+  # not sent found the lease lost (`card_stopped/4`). A clean run of the job
+  # closes its heal whatever this run is doing, and no read before a send can
+  # keep that close from landing between it and the channel taking the
+  # message, so the owner may have been told of a failure that is over. This
+  # is the one place that decides what follows, whichever step found it. The
+  # heal is read once more. One that was closed, however, keeps its message
+  # in history as a delivered one is (the owner was sent it, and only the
+  # mark was refused), at once, before anything else is tried; one a clean
+  # run closed healed then gets one line saying what holds now
+  # (`follow_up/4`). One not closed gets nothing from this run: the run that
+  # holds it now, or the pass that claims it once its lease runs out, sends
+  # and marks, and that mark writes the row. A closed heal is never claimed
+  # again, so no other run follows this one for it.
+  defp overtaken(state, inbox, {outgoing, sent} = went_out, refusal) do
+    case Repo.job_heals_call({:get, state.heal.id}, server: state.repo) do
+      {:ok, %{state: "closed"} = closed} ->
+        log_unmarked(state, refusal, :closed)
+        record_history(state, inbox, sent_text(outgoing, sent))
+        after_close(state, inbox, went_out, closed)
+
+      {:ok, _open_or_claimed_again} ->
+        log_unmarked(state, refusal, :open)
+
+      {:error, reason} ->
+        log_unmarked(state, refusal, {:unread, reason})
+    end
+  end
+
+  # What the log says of a send whose mark did not land, once the heal was
+  # read (`found`), so that it holds either way. A lease lost is a close,
+  # after which nothing sends the message again (a clean run's close is
+  # followed by one line), or a later claim, whose run may. A mark the store
+  # refused leaves an open heal's lease to run out and a later pass to send
+  # the message again, and a closed heal's message sent no more.
+  defp log_unmarked(state, :lease_lost, found) do
+    Logger.warning(
+      "Job heal #{state.heal.id}: its message was sent, but its lease was lost before the " <>
+        "delivery was marked: the heal was closed, and nothing sends it again, or a later " <>
+        "claim holds it, whose run may send it again"
+    )
+
+    log_unread(state, found)
+  end
+
+  defp log_unmarked(state, refusal, :closed) do
+    Logger.warning(
+      "Job heal #{state.heal.id}: its message was sent, but the delivery could not be " <>
+        "marked (#{inspect(refusal)}): the heal was closed, so nothing sends it again"
+    )
+  end
+
+  defp log_unmarked(state, refusal, :open) do
+    Logger.warning(
+      "Job heal #{state.heal.id}: its message was sent, but the delivery could not be " <>
+        "marked (#{inspect(refusal)}), so a later pass may send it again"
+    )
+  end
+
+  defp log_unmarked(state, refusal, {:unread, reason}) do
+    Logger.warning(
+      "Job heal #{state.heal.id}: its message was sent, but the delivery could not be " <>
+        "marked (#{inspect(refusal)}), and whether its heal was closed could not be read " <>
+        "(#{inspect(reason)}): if it is still open a later pass may send it again, and if " <>
+        "it was closed its message is not kept in history and no line follows"
+    )
+  end
+
+  defp log_unread(state, {:unread, reason}) do
+    Logger.warning(
+      "Job heal #{state.heal.id}: whether its heal was closed could not be read " <>
+        "(#{inspect(reason)}), so its message is not kept in history and no line follows"
+    )
+  end
+
+  defp log_unread(_state, _closed_or_open), do: :ok
+
+  # What went out, as history keeps it: in the app, the row alone when its
+  # card was not sent; otherwise the whole message, as a delivered one is
+  # kept (a card's lines and detail).
+  defp sent_text({:app_card, _card, row, _spec}, :row_sent), do: row
+  defp sent_text(outgoing, :all_sent), do: history_text(outgoing)
+
+  # Only a clean run's close is followed by the line.
+  defp after_close(state, inbox, {outgoing, sent}, %{outcome: "healed"} = healed) do
+    card_ended(state, outgoing, sent)
+    follow_up(state, inbox, outgoing, healed)
+  end
+
+  defp after_close(_state, _inbox, _sent, _closed_otherwise), do: :ok
+
+  # The clean run's settle told the app the card ended when it closed the
+  # heal (`Jobs.Runner`), which can come before the card reached the app,
+  # and the app shows a card it is offered until it is told it ended: so it
+  # is told again once the card went out. A chat's card is told nothing
+  # (`HealCard.announce_ended/3`); the line tells the owner there.
+  defp card_ended(state, {:app_card, _card, _row, _spec}, :all_sent),
+    do:
+      HealCard.announce_ended(
+        [state.heal.id],
+        :expired,
+        [repo: state.repo] ++ state.heal_card_opts
+      )
+
+  defp card_ended(_state, _outgoing, _sent), do: :ok
+
+  # One line, once: to the inbox the heal holds, through the one text send,
+  # one attempt and no ladder (the attempts a ladder counts are the closed
+  # heal's), under the line's own key (`HealMessage.send_key/1` of the heal
+  # as closed), saying what the clean run's close proved for the heal's kind
+  # (`HealMessage.recovered/4`).
+  defp follow_up(state, inbox, outgoing, healed) do
+    case recovered_line(state, outgoing, healed) do
+      {:ok, line} ->
+        send_follow_up(state, inbox, healed, line)
 
       {:error, reason} ->
         Logger.warning(
-          "Job heal #{state.heal.id}: its message was sent, but the delivery could not be " <>
-            "marked (#{inspect(reason)}), so a later pass may send it again"
+          "Job heal #{state.heal.id}: a clean run has since closed it, and the line saying " <>
+            "so could not be built (#{inspect(reason)})"
         )
     end
   end
 
+  defp recovered_line(state, outgoing, healed) do
+    with {:ok, facts} <- Repo.job_heals_call({:message_facts, healed.id}, server: state.repo),
+         do:
+           {:ok,
+            HealMessage.recovered(facts, healed.closed_at, card?(outgoing), state.clock_opts)}
+  end
+
+  # Whether the message that went out was a proposal's: a chat's card, or
+  # the app's row and its card.
+  defp card?({:text, _text}), do: false
+  defp card?(_card_or_app_card), do: true
+
+  # Traced as a delivery of the line (`outcome` healed); one that could not
+  # be sent is traced and logged, and nothing sends it again.
+  defp send_follow_up(state, inbox, healed, line) do
+    facts = %{platform: inbox.platform, outcome: "healed"}
+
+    case send_once(state, inbox, {:text, line, text_opts(state, healed)}) do
+      :ok ->
+        trace(state, "delivered", facts)
+        keep_history(state, inbox, line)
+
+      {:error, reason} ->
+        trace(state, "delivery_failed", Map.merge(facts, %{dead_letter: false, error: reason}))
+
+        Logger.warning(
+          "Job heal #{state.heal.id}: a clean run has since closed it, and the line saying " <>
+            "so could not be sent (#{inspect(reason)}); nothing sends it again"
+        )
+    end
+  end
+
+  # --- the history --------------------------------------------------------------------
+
   # The history holds the message without the heal run's note
   # (`HealMessage.history_copy/2`): the owner was sent it, and the main agent
-  # reads it only through `get_job_run`, as outside content.
-  defp record_history(state, inbox, text) do
+  # reads it only through `get_job_run`, as outside content. Written after a
+  # confirmed send whose mark landed, or whose mark found the heal closed.
+  defp record_history(state, inbox, text),
+    do: keep_history(state, inbox, HealMessage.history_copy(text, note(state)))
+
+  # Only for an inbox keyed as a turn there is
+  # (`OwnerInbox.history_conversation/1`: a DM, or the app's conversation).
+  defp keep_history(state, inbox, text) do
     case OwnerInbox.history_conversation(inbox) do
-      {:ok, key} -> add_history(state, key, HealMessage.history_copy(text, note(state)))
+      {:ok, key} -> add_history(state, key, text)
       :error -> :ok
     end
   end
@@ -589,10 +912,10 @@ defmodule FermixCore.Jobs.HealRun do
   end
 
   # A verdict's concluding write closed the heal still failing (§5.9).
-  defp trace_concluded(%{heal: %{conclusion: "verdict"}} = state),
-    do: trace(state, "closed", %{outcome: "still_failing"})
+  defp trace_concluded(%{conclusion: "verdict"} = heal),
+    do: trace_heal(heal, "closed", %{outcome: "still_failing"})
 
-  defp trace_concluded(_state), do: :ok
+  defp trace_concluded(_heal), do: :ok
 
   # A rerun's one run, asked for after the concluding write that stamped the
   # ask, so the run's settle finds the heal watching. Once per heal: a heal
@@ -601,13 +924,40 @@ defmodule FermixCore.Jobs.HealRun do
   # what did is recorded on the heal before it is traced, and a refusal
   # leaves the heal waiting on the owner, since no run is coming.
   defp rerun_once(%{heal: %{conclusion: "first", decision: "rerun", rerun_at: nil}} = state) do
-    {outcome, facts} = state |> start_rerun() |> rerun_outcome(state.rerun_timeout_ms)
-    record_rerun(state, outcome)
-    log_rerun(state, outcome, facts)
-    trace(state, "rerun", Map.put(facts, :rerun_outcome, outcome))
+    settle_rerun(state.heal, start_rerun(state),
+      repo_opts: [server: state.repo],
+      now: now(state),
+      timeout_ms: state.rerun_timeout_ms
+    )
   end
 
   defp rerun_once(_state), do: :ok
+
+  @doc """
+  What came of a heal's rerun, from what its ask came back with (as
+  `rerun_outcome/2` reads it): recorded on the heal by the one write of a
+  rerun's outcome (`{:rerun_outcome, ...}`, which lands once only), then
+  logged and traced as the `rerun` step. The heal run settles its own ask
+  here; the Scheduler, the ask it makes for a heal whose run ended between
+  its concluding write and this record (`Jobs.Scheduler`). `opts`:
+  `:repo_opts` (the Repo call's options), `:now`, and `:timeout_ms`, how long
+  the ask was waited for.
+  """
+  @spec settle_rerun(
+          map(),
+          {:ok, map()}
+          | {:error, term()}
+          | {:exit, term()}
+          | {:not_asked, term()}
+          | {:too_late, non_neg_integer()},
+          keyword()
+        ) :: :ok
+  def settle_rerun(%{id: id} = heal, result, opts) when is_binary(id) and is_list(opts) do
+    {outcome, facts} = rerun_outcome(result, Keyword.fetch!(opts, :timeout_ms))
+    record_rerun(heal, outcome, Keyword.fetch!(opts, :repo_opts), Keyword.fetch!(opts, :now))
+    log_rerun(heal, outcome, facts)
+    trace_heal(heal, "rerun", Map.put(facts, :rerun_outcome, outcome))
+  end
 
   # The path "run now" takes (`run_job_now`): the cue rule, then the
   # Scheduler's own claim and start, asked of the Scheduler registered under
@@ -637,8 +987,10 @@ defmodule FermixCore.Jobs.HealRun do
   @doc """
   What came of a rerun's "run now", from what came back: the Scheduler's
   reply (`{:ok, run}` or `{:error, reason}`), the call's exit
-  (`{:exit, reason}`), or the check before the call that stopped it
-  (`{:not_asked, reason}`), with how long the call was waited for. Returns the
+  (`{:exit, reason}`), the check before the call that stopped it
+  (`{:not_asked, reason}`), or the Scheduler's own finding that the rerun is
+  too late to start, so many seconds after its stamp (`{:too_late, seconds}`),
+  with how long the call was waited for. Returns the
   outcome `job_heals.rerun_outcome` records and what the trace and the log
   say of it.
 
@@ -655,7 +1007,11 @@ defmodule FermixCore.Jobs.HealRun do
   `:not_found`, a store error, or exits.
   """
   @spec rerun_outcome(
-          {:ok, map()} | {:error, term()} | {:exit, term()} | {:not_asked, term()},
+          {:ok, map()}
+          | {:error, term()}
+          | {:exit, term()}
+          | {:not_asked, term()}
+          | {:too_late, non_neg_integer()},
           pos_integer()
         ) :: {String.t(), map()}
   def rerun_outcome(result, timeout_ms) when is_integer(timeout_ms) and timeout_ms > 0,
@@ -689,6 +1045,14 @@ defmodule FermixCore.Jobs.HealRun do
   # no run can come of it, whatever the store does later with that read.
   defp classify_rerun({:not_asked, reason}, _timeout_ms),
     do: {"refused", %{error: {:not_asked, reason}}}
+
+  # The Scheduler's recovery found the rerun past the freshness window and
+  # asked for nothing: no run of this ask, but the job's next run is still
+  # the one the heal watches, so it is no refusal.
+  defp classify_rerun({:too_late, late_s}, _timeout_ms),
+    do:
+      {"unanswered",
+       %{late_s: late_s, error: "concluded #{late_s}s ago, past the run freshness window"}}
 
   # No Scheduler was registered under the name at that instant: the call
   # reached nobody, so no run can come of it.
@@ -729,75 +1093,206 @@ defmodule FermixCore.Jobs.HealRun do
     }
   end
 
-  defp record_rerun(state, outcome) do
-    case write(state, {:rerun_outcome, state.heal.id, outcome, now(state)}) do
+  defp record_rerun(heal, outcome, repo_opts, now) do
+    case Repo.job_heals_call({:rerun_outcome, heal.id, outcome, now}, repo_opts) do
       :ok ->
         :ok
 
       {:error, reason} ->
         Logger.warning(
-          "Job heal #{state.heal.id}: what came of its rerun (#{outcome}) could not be " <>
+          "Job heal #{heal.id}: what came of its rerun (#{outcome}) could not be " <>
             "recorded: #{inspect(reason)}"
         )
     end
   end
 
-  defp log_rerun(_state, "started", _facts), do: :ok
+  defp log_rerun(_heal, "started", _facts), do: :ok
 
-  defp log_rerun(state, "running", _facts) do
+  defp log_rerun(heal, "running", _facts) do
     Logger.info(
-      "Job heal #{state.heal.id}: its job was already running, so that run is the one the " <>
+      "Job heal #{heal.id}: its job was already running, so that run is the one the " <>
         "heal watches"
     )
   end
 
-  defp log_rerun(state, "unanswered", facts) do
+  defp log_rerun(heal, "unanswered", %{late_s: late_s}) do
     Logger.warning(
-      "Job heal #{state.heal.id}: its rerun was asked for, and whether a run started is not " <>
+      "Job heal #{heal.id}: its rerun was concluded #{late_s}s ago and what came of it was " <>
+        "never recorded; that is past the window a run of the Scheduler's own may start in, " <>
+        "so none is asked for, and the heal watches the job's next run"
+    )
+  end
+
+  defp log_rerun(heal, "unanswered", facts) do
+    Logger.warning(
+      "Job heal #{heal.id}: its rerun was asked for, and whether a run started is not " <>
         "known (#{facts.error}); the heal watches the job's next run"
     )
   end
 
-  defp log_rerun(state, "refused", %{error: {:not_asked, reason}}) do
+  defp log_rerun(heal, "refused", %{error: {:not_asked, reason}}) do
     Logger.warning(
-      "Job heal #{state.heal.id}: its rerun was never asked for: the check before it " <>
+      "Job heal #{heal.id}: its rerun was never asked for: the check before it " <>
         "stopped it (#{inspect(reason)}); no run started, so the heal waits on the owner"
     )
   end
 
-  defp log_rerun(state, "refused", facts) do
+  defp log_rerun(heal, "refused", facts) do
     Logger.warning(
-      "Job heal #{state.heal.id}: its rerun did not start (#{inspect(facts.error)}); the " <>
+      "Job heal #{heal.id}: its rerun did not start (#{inspect(facts.error)}); the " <>
         "heal waits on the owner, and its record says so"
     )
   end
 
-  # --- a failed send ----------------------------------------------------------------
+  # --- an attempt that did not deliver ------------------------------------------------
 
-  defp send_failed(state, inbox, reason) do
-    attempts = state.heal.delivery_attempts + 1
-    now = now(state)
+  # A run that ends before its send. With no inbox the delivery is already a
+  # dead letter (`inbox/1`). A lost lease, or a card whose send was
+  # concluded, leaves a heal another run or a close holds now, and a job not
+  # found was removed with its heal: none is this run's to count. Any other
+  # end is an attempt that did not deliver,
+  # counted and decided as a failed send is, so one that recurs ends at the
+  # attempt cap or a day on as a dead letter.
+  defp unsent(_state, :no_delivery_target), do: :ok
 
-    if dead?(reason, attempts, state.heal, now) do
-      dead_letter(state, reason, attempts, inbox)
-    else
-      next = DateTime.add(now, backoff_ms(attempts, reason), :millisecond)
-      failure = %{attempts: attempts, next_delivery_at: next, error: inspect(reason)}
-      trace(state, "delivery_failed", %{attempts: attempts, dead_letter: false, error: reason})
+  defp unsent(state, reason) when reason in [:lease_lost, :card_concluded, :not_found],
+    do: log_unsent(state, reason)
 
-      log_write(
-        state,
-        write(state, {:delivery_failed, state.heal.id, token(state), failure, now})
-      )
+  defp unsent(state, reason) do
+    Logger.warning(
+      "Job heal #{state.heal.id}: its message was not sent (#{inspect(reason)}); the attempt " <>
+        "is counted"
+    )
+
+    attempt_failed(state, nil, {:unsent, reason})
+  end
+
+  # A failed send, or an end before it (`{:unsent, reason}`), counted on the
+  # heal under this run's lease (`attempt/3`). A dead letter that landed
+  # concluded the heal, so the rerun is this run's to ask for.
+  defp attempt_failed(state, inbox, reason) do
+    state.heal
+    |> attempt(reason, count_opts(state, inbox))
+    |> after_attempt(state)
+  end
+
+  defp after_attempt(:dead_letter, state), do: rerun_once(state)
+  defp after_attempt(:retry, _state), do: :ok
+  defp after_attempt({:error, reason}, state), do: log_write(state, {:error, reason})
+
+  defp count_opts(state, inbox),
+    do: [repo_opts: [server: state.repo], now: now(state), inbox: inbox]
+
+  @doc """
+  Counts the end of a heal run that ended abnormally (a raise, an exit, a
+  kill), at its DOWN, in the Scheduler that monitored it: the attempt that
+  run was making did not deliver, so it is counted on `heal` under the lease
+  that run held (`heal.lease_token`), by the one count a failed send and an
+  end before the send take (`attempt/3`). The write is guarded on that lease:
+  a run that had concluded its send, counted its own end or lost its lease
+  counts nothing, and neither does one whose job was removed, its heal with
+  it. A dead letter it writes concludes the heal, and the
+  Scheduler's recovery asks for its rerun (`Jobs.Scheduler`). The end is
+  kept by its kind, never its words. A heal whose lease is not known (the
+  Scheduler could not read it when it adopted the run) is not counted: its
+  lease runs out and a later claim takes it. `opts`: `:repo_opts`, `:now`.
+  """
+  @spec count_ended_run(map(), term(), keyword()) :: :ok
+  def count_ended_run(%{id: id} = heal, down_reason, opts)
+      when is_binary(id) and is_list(opts) do
+    case heal do
+      %{lease_token: token} when is_binary(token) ->
+        heal
+        |> attempt({:heal_run_ended, end_kind(down_reason)}, opts)
+        |> log_ended(heal)
+
+      %{lease_token: nil} ->
+        log_ended({:error, :lease_lost}, heal)
+
+      _lease_unknown ->
+        Logger.warning(
+          "Job heal #{id}: its heal run ended abnormally with its lease unknown, so the " <>
+            "attempt is not counted; the lease runs out and a later claim takes the heal"
+        )
+    end
+  end
+
+  defp log_ended(counted, _heal) when counted in [:retry, :dead_letter], do: :ok
+
+  defp log_ended({:error, :lease_lost}, heal) do
+    Logger.info(
+      "Job heal #{heal.id}: its heal run no longer held its lease when it ended, so there " <>
+        "is no attempt to count"
+    )
+  end
+
+  # A dead letter's write reads the heal first (`conclude/5`), so a heal that
+  # went with its job answers `:not_found` there: no row is left to count on,
+  # and no claim comes for it.
+  defp log_ended({:error, :not_found}, heal) do
+    Logger.warning(
+      "Job heal #{heal.id}: its job was removed before its heal run ended, so there is " <>
+        "nothing to count"
+    )
+  end
+
+  defp log_ended({:error, reason}, heal) do
+    Logger.warning(
+      "Job heal #{heal.id}: its heal run's end could not be counted (#{inspect(reason)}); " <>
+        "the lease runs out and a later claim takes the heal"
+    )
+  end
+
+  # What an abnormal end is kept as: an exception by its module, an exit of a
+  # call by its reason, nothing more, since its words can carry the content
+  # it was built over.
+  defp end_kind({%{__exception__: true} = error, _stacktrace}), do: error.__struct__
+
+  defp end_kind({reason, {module, function, _args}})
+       when is_atom(reason) and is_atom(module) and is_atom(function),
+       do: {:exit, reason}
+
+  defp end_kind(reason) when is_atom(reason), do: reason
+  defp end_kind(_reason), do: :other
+
+  # The one count of an attempt that did not deliver, from the row as the
+  # claim read it: the next attempt set by the harness ladder, the heal open
+  # again with its lease let go; or, at the cap, a day after the heal became
+  # due, or for a send's error no wait clears, a dead letter (`dead?/4`).
+  # Traced once the write has landed. `{:error, :lease_lost}` when the lease
+  # is gone, and nothing is written.
+  defp attempt(heal, reason, opts) do
+    attempts = heal.delivery_attempts + 1
+
+    if dead?(reason, attempts, heal, Keyword.fetch!(opts, :now)),
+      do: dead_letter(heal, reason, attempts, opts),
+      else: retry_later(heal, reason, attempts, opts)
+  end
+
+  defp retry_later(heal, reason, attempts, opts) do
+    now = Keyword.fetch!(opts, :now)
+    next = DateTime.add(now, backoff_ms(attempts, reason), :millisecond)
+    failure = %{attempts: attempts, next_delivery_at: next, error: inspect(reason)}
+    request = {:delivery_failed, heal.id, heal.lease_token, failure, now}
+
+    with :ok <- Repo.job_heals_call(request, Keyword.fetch!(opts, :repo_opts)) do
+      trace_heal(heal, "delivery_failed", %{attempts: attempts, dead_letter: false, error: reason})
+
+      :retry
     end
   end
 
   # A message is a day old from when it became due: the heal's opening, or
-  # for a verdict the failure that reopened it.
+  # for a verdict the failure that reopened it. Only a send's error can be
+  # one no wait clears; an end before the send waits for the cap or the day.
   defp dead?(reason, attempts, heal, now) do
-    not Error.retryable?(reason) or attempts >= @max_attempts or
+    terminal?(reason) or attempts >= @max_attempts or
       DateTime.diff(now, due_since(heal), :second) >= @max_age_s
   end
+
+  defp terminal?({:unsent, _reason}), do: false
+  defp terminal?({:heal_run_ended, _kind}), do: false
+  defp terminal?(reason), do: not Error.retryable?(reason)
 
   defp due_since(%{conclusion: "verdict", last_failed_at: %DateTime{} = at}), do: at
   defp due_since(%{opened_at: at}), do: at
@@ -817,28 +1312,23 @@ defmodule FermixCore.Jobs.HealRun do
 
   # A dead letter concludes the heal as a delivered send does, so a rerun
   # still starts and a verdict still closes.
-  defp dead_letter(state, reason, attempts \\ nil, inbox \\ nil) do
-    attempts = attempts || state.heal.delivery_attempts
-    platform = inbox && inbox.platform
-
-    Logger.warning("Job heal #{state.heal.id}: its message is a dead letter: #{inspect(reason)}")
-
-    trace(state, "delivery_failed", %{
-      attempts: attempts,
-      dead_letter: true,
-      error: reason,
-      platform: platform
-    })
-
+  defp dead_letter(heal, reason, attempts, opts) do
+    inbox = Keyword.get(opts, :inbox)
     failure = %{attempts: attempts, error: inspect(reason)}
+    request = {:dead_letter, heal.id, heal.lease_token, failure, Keyword.fetch!(opts, :now)}
 
-    case write(state, {:dead_letter, state.heal.id, token(state), failure, now(state)}) do
-      :ok ->
-        trace_concluded(state)
-        rerun_once(state)
+    with :ok <- Repo.job_heals_call(request, Keyword.fetch!(opts, :repo_opts)) do
+      Logger.warning("Job heal #{heal.id}: its message is a dead letter: #{inspect(reason)}")
 
-      {:error, reason} ->
-        log_write(state, {:error, reason})
+      trace_heal(heal, "delivery_failed", %{
+        attempts: attempts,
+        dead_letter: true,
+        error: reason,
+        platform: inbox && inbox.platform
+      })
+
+      trace_concluded(heal)
+      :dead_letter
     end
   end
 
@@ -846,36 +1336,39 @@ defmodule FermixCore.Jobs.HealRun do
 
   defp write(state, request), do: Repo.job_heals_call(request, server: state.repo)
 
-  defp log_write(_state, :ok), do: :ok
-
   defp log_write(state, {:error, reason}) do
     Logger.warning(
       "Job heal #{state.heal.id}: its delivery could not be recorded: #{inspect(reason)}"
     )
   end
 
-  defp log_unsent(_state, :no_delivery_target), do: :ok
-
   defp log_unsent(state, reason) do
     trace(state, "delivery_failed", %{dead_letter: false, error: reason})
 
     Logger.warning(
       "Job heal #{state.heal.id}: its message was not sent (#{inspect(reason)}); " <>
-        "a later pass tries again once its lease runs out"
+        unsent_said(reason)
     )
   end
 
-  defp trace(state, phase, facts) do
+  defp unsent_said(:not_found), do: "its job was removed, so there is nothing to count"
+
+  defp unsent_said(_held_elsewhere),
+    do: "another run or a close holds the heal now, so this run counts nothing"
+
+  defp trace(state, phase, facts), do: trace_heal(state.heal, phase, facts)
+
+  defp trace_heal(heal, phase, facts) do
     JobTelemetry.heal(
       phase,
       Map.merge(
         %{
-          heal_id: state.heal.id,
-          job_id: state.heal.job_id,
-          subject_kind: state.heal.subject_kind,
-          subject_id: state.heal.subject_id,
-          failure_kind: state.heal.failure_kind,
-          conclusion: state.heal.conclusion
+          heal_id: heal.id,
+          job_id: heal.job_id,
+          subject_kind: heal.subject_kind,
+          subject_id: heal.subject_id,
+          failure_kind: heal.failure_kind,
+          conclusion: heal.conclusion
         },
         facts
       )

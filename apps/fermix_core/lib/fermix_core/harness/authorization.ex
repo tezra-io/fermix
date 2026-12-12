@@ -88,7 +88,17 @@ defmodule FermixCore.Harness.Authorization do
       match?({:scheduled_job, _job_id, _run_id}, Map.get(context, :conversation_key))
   end
 
-  defp authorize_scheduled(tool_name, context) do
+  @doc """
+  For a scheduled context (`scheduled?/1`): `:ok` when its job's own row names
+  `tool_name` in its persisted `allowed_tools`, read through the context's
+  `:jobs_registry` (default `Jobs.Registry`) on its `:memory_repo`, else the
+  class-distinct refusal: `:cron_not_allowlisted`, or `:missing_job_id` and
+  `{:job_lookup_failed, reason}` for a row that cannot be read. The check
+  `authorize/2` makes of a scheduled run, and the one `Kept.Access` makes
+  before a job's run reaches the owner's lists and trips.
+  """
+  @spec authorize_scheduled(String.t(), map()) :: :ok | {:error, reason()}
+  def authorize_scheduled(tool_name, context) when is_binary(tool_name) and is_map(context) do
     case fetch_job(context) do
       {:ok, job} -> check_allowlist(tool_name, job)
       {:error, reason} -> {:error, reason}

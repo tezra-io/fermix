@@ -4,6 +4,8 @@ defmodule FermixChannels.Bench.AdapterRunner do
   require Logger
 
   alias FermixChannels.Bench.Runner
+  alias FermixChannels.Bench.Teardown
+  alias FermixChannels.Bench.Turn
   alias FermixChannels.Channels.Discord
   alias FermixChannels.Channels.IMessage
   alias FermixChannels.Channels.Signal
@@ -11,17 +13,14 @@ defmodule FermixChannels.Bench.AdapterRunner do
   alias FermixChannels.Channels.Telegram
   alias FermixChannels.Channels.WhatsApp
   alias FermixChannels.CLI
-  alias FermixChannels.Gateway
   alias FermixChannels.Gateway.Idempotency
   alias FermixChannels.Gateway.Queue
   alias FermixCore.Agents.MainAgent
   alias FermixCore.Bench.MockProvider
   alias FermixCore.Bench.Recorder
-  alias FermixCore.Bench.Stats
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Memory.ConversationStore
-  alias FermixCore.Telemetry
 
   @http_stub :fermix_bench_http
   @agent_adapter_opts [bench_script: :text, model: "bench-mock"]
@@ -139,50 +138,141 @@ defmodule FermixChannels.Bench.AdapterRunner do
   @spec scenario?(String.t()) :: boolean()
   def scenario?(name) when is_binary(name), do: Map.has_key?(@scenario_specs, name)
 
-  @spec run!(String.t(), keyword(), [{[atom()], String.t()}]) :: map()
-  def run!(name, opts, events) when is_binary(name) and is_list(opts) and is_list(events) do
+  @doc """
+  Runs channel scenario `name` and returns its report. `opts` are the
+  runner's (`clock:` and `tmp_dir:` resolved), `recorder_opts` what its
+  recorder records; the scenario adds how its stages split (`splits/1`).
+  """
+  @spec run!(String.t(), keyword(), keyword()) :: map()
+  def run!(name, opts, recorder_opts)
+      when is_binary(name) and is_list(opts) and is_list(recorder_opts) do
     spec = Map.fetch!(@scenario_specs, name)
     samples = Keyword.get(opts, :samples) || Map.fetch!(spec, :samples)
     warmup = Keyword.get(opts, :warmup, 20)
     before_snapshot = runtime_snapshot()
 
-    {result, wall_time_us} =
-      Telemetry.timed_us(fn ->
-        with_env(name, spec, opts, fn env -> run_samples(spec, env, samples, warmup, events) end)
+    recorder_opts = Keyword.put(recorder_opts, :splits, splits(spec))
+
+    result =
+      with_env(name, spec, opts, fn env ->
+        run_samples(spec, env, samples, warmup, recorder_opts)
       end)
 
     %{
       messages_dispatched: samples,
       messages_processed: result.processed,
-      wall_time_us: wall_time_us,
-      throughput_messages_per_second: throughput(result.processed, wall_time_us),
+      wall_time_us: result.window_us,
+      throughput_messages_per_second: throughput(result.processed, result.window_us),
       setup: result.setup,
-      stages: summarize_samples(result.raw_samples),
+      shape: shape(spec),
+      stages: result.stages,
+      provider_adapters: result.provider_adapters,
       memory: memory_delta(before_snapshot, runtime_snapshot())
     }
   end
 
+  # The samples each stage records per sample of a scenario: what its report
+  # is validated against. The counts are the channels' own: Telegram and
+  # iMessage render their text, an iMessage media send stages its caption as a
+  # message of its own, and `long_markdown/1` splits into ten Telegram messages
+  # and five iMessage ones. A channel message is recorded by its direction and,
+  # where a sample sends more than one, by which send of the sample it is
+  # (`splits/1`). An end-to-end turn is a shared text turn
+  # (`Runner.turn_shape/1`) between the channel's parse and its send, and
+  # records the one clock it can read: its reply's.
+  defp shape(%{kind: :parse}), do: %{"channel_parse" => 1, "channel_message.inbound" => 1}
+
+  defp shape(%{kind: :send_short_text, channel: channel}),
+    do: rendered(channel, %{"channel_message.outbound" => 1})
+
+  defp shape(%{kind: :send_long_text_split} = spec),
+    do: rendered(spec.channel, sends(split_parts(spec)))
+
+  defp shape(%{kind: :send_media, channel: :imessage}),
+    do: Map.merge(sends(2), %{"channel_render" => 1, "outbound_media_claim" => 1})
+
+  defp shape(%{kind: :send_media}),
+    do: %{"channel_message.outbound" => 1, "outbound_media_claim" => 1}
+
+  defp shape(%{kind: :e2e, channel: channel}) do
+    :text
+    |> Runner.turn_shape()
+    |> Map.merge(%{
+      "channel_parse" => 1,
+      "channel_message.inbound" => 1,
+      "channel_message.outbound" => 1,
+      "receipt_to_reply" => 1
+    })
+    |> then(&rendered(channel, &1))
+  end
+
+  defp shape(%{kind: :webhook_idempotency}), do: %{"idempotency_check" => 1}
+
+  defp sends(count), do: Map.new(1..count//1, &{"channel_message.outbound.#{&1}", 1})
+
+  defp split_parts(%{channel: :telegram}), do: 10
+  defp split_parts(%{channel: :imessage}), do: 5
+
+  defp rendered(channel, shape) when channel in [:telegram, :imessage],
+    do: Map.put(shape, "channel_render", 1)
+
+  defp rendered(_channel, shape), do: shape
+
+  @by_direction [{:by, :direction}]
+
+  # A sample's sends run one after another in the benchmark's own process.
+  defp splits(%{kind: :webhook_idempotency}), do: %{}
+
+  defp splits(%{kind: :send_long_text_split} = spec),
+    do: %{"channel_message" => @by_direction ++ [{:nth, split_parts(spec), :process}]}
+
+  defp splits(%{kind: :send_media, channel: :imessage}),
+    do: %{"channel_message" => @by_direction ++ [{:nth, 2, :process}]}
+
+  defp splits(%{kind: :e2e}),
+    do: Map.put(Runner.turn_splits(:text), "channel_message", @by_direction)
+
+  defp splits(_spec), do: %{"channel_message" => @by_direction}
+
   # The warmup takes indexes 1..warmup and the measured samples the ones after
   # it, so no index repeats within a pass (`Runner` numbers its samples the
   # same way). A sample's identity is minted from its index and the pass's
-  # `run_id` (`sample_id/2`).
-  defp run_samples(spec, env, samples, warmup, events) do
+  # `run_id` (`sample_id/2`). The window, read on the runner's clock, holds the
+  # measured samples and nothing else.
+  defp run_samples(spec, env, samples, warmup, recorder_opts) do
     Enum.each(1..warmup//1, &run_sample!(spec, env, &1))
 
-    {:ok, recorder} = Recorder.start(events: events)
+    {:ok, recorder} = Recorder.start(recorder_opts)
 
     try do
+      started = env.clock.()
+
       processed =
         Enum.reduce((warmup + 1)..(warmup + samples)//1, 0, fn index, count ->
-          run_sample!(spec, env, index)
+          record_clocks(recorder, run_sample!(spec, env, index))
           count + 1
         end)
 
-      %{processed: processed, raw_samples: Recorder.samples(recorder), setup: env.setup}
+      %{
+        processed: processed,
+        window_us: env.clock.() - started,
+        stages: Recorder.summaries(recorder),
+        provider_adapters: provider_adapters(recorder),
+        setup: env.setup
+      }
     after
       Recorder.stop(recorder)
     end
   end
+
+  defp provider_adapters(recorder) do
+    recorder |> Recorder.labels() |> Map.get("provider_call", []) |> Enum.map(&to_string/1)
+  end
+
+  defp record_clocks(recorder, %{reply_us: reply_us}),
+    do: Recorder.record(recorder, "receipt_to_reply", reply_us)
+
+  defp record_clocks(_recorder, :ok), do: :ok
 
   defp run_sample!(%{kind: :parse, channel: channel}, _env, index) do
     {:ok, _messages} = parse_message(channel, index)
@@ -205,43 +295,13 @@ defmodule FermixChannels.Bench.AdapterRunner do
     :ok = send_media(channel, reply_target(channel), media_part(env, index), env)
   end
 
+  # The turn runs through the channel's own adapter module, which attaches no
+  # turn-result callback, so it ends at its task's exit (`Turn.await!/3`) and
+  # its reply is the one clock it has.
   defp run_sample!(%{kind: :e2e, channel: channel}, env, index) do
     {:ok, [message]} = parse_message(channel, index)
-    ref = make_ref()
-    parent = self()
-
-    reply_fn = fn
-      {:text, text} = part ->
-        result = send_text(channel, message.reply_target, text, env)
-        send(parent, {:adapter_e2e_reply, ref, part, result})
-        result
-
-      {:media, media_part} = part ->
-        result = send_media(channel, message.reply_target, media_part, env)
-        send(parent, {:adapter_e2e_reply, ref, part, result})
-        result
-
-      {:react, _emoji} ->
-        {:error, :reaction_unsupported}
-
-      # One-tap approval degrades to the prompt text (which carries `/confirm`).
-      {:approval_prompt, text, _token} = part ->
-        result = send_text(channel, message.reply_target, text, env)
-        send(parent, {:adapter_e2e_reply, ref, part, result})
-        result
-    end
-
-    :ok =
-      Gateway.ingest([message],
-        channel: adapter_module(channel),
-        agent: Queue,
-        agent_server: env.queue,
-        conversation_store: env.conversation_store,
-        reply_fn: reply_fn
-      )
-
-    await_e2e_reply!(env, ref)
-    wait_until_idle!(env.queue)
+    turn = Turn.dispatch!(env, message)
+    %{reply_us: _reply_us} = Turn.await!(env, turn, %{reply: env.reply, outcome: :none})
   end
 
   defp run_sample!(%{kind: :webhook_idempotency, channel: channel}, env, index) do
@@ -249,110 +309,166 @@ defmodule FermixChannels.Bench.AdapterRunner do
     :ok
   end
 
+  # The channels' configuration is restored, and whatever of the environment
+  # started is stopped, on every path: a start that fails part way included.
   defp with_env(name, spec, opts, fun) when is_function(fun, 1) do
     # This mutates Application env for channel adapters; adapter scenarios must
     # stay sequential at this layer.
     old_env = snapshot_channel_env()
-    Req.Test.set_req_test_to_shared()
-    stub_http()
-    env = build_env(name, spec, opts)
 
     try do
-      fun.(env)
+      Req.Test.set_req_test_to_shared()
+      stub_http()
+      env = build_env!(name, spec, opts)
+
+      try do
+        fun.(env)
+      after
+        stop_env(env)
+      end
     after
-      stop_env(env)
       restore_channel_env(old_env)
     end
   end
 
-  defp build_env(name, %{kind: :e2e}, opts) do
-    name
-    |> base_env()
-    |> Map.merge(start_agent_env!(Keyword.get(opts, :provider, MockProvider)))
-  end
-
-  defp build_env(name, _spec, _opts), do: base_env(name)
-
-  defp base_env(name) do
+  # Its processes start while the caller traps exits, as `Runner`'s do: one
+  # whose start fails returns its failure rather than exiting the caller
+  # through the link, and each step that raises stops every earlier one.
+  defp build_env!(name, spec, opts) do
     put_bench_channel_env()
-    media_path = write_media_file!()
 
-    %{
+    env = %{
       name: name,
-      media_path: media_path,
-      imessage_home: make_imessage_home!(),
+      clock: Keyword.fetch!(opts, :clock),
+      tmp_dir: Keyword.fetch!(opts, :tmp_dir),
       run_id: System.unique_integer([:positive]),
+      media_path: nil,
+      imessage_home: nil,
+      pids: [],
       setup: %{
         environments_started: 0,
         history_conversations_seeded: 0,
         history_messages_seeded: 0
       }
     }
+
+    trapping = Process.flag(:trap_exit, true)
+
+    try do
+      env
+      |> Teardown.step!(&%{&1 | media_path: write_media_file!(&1.tmp_dir)}, &stop_env/1)
+      |> Teardown.step!(&%{&1 | imessage_home: make_imessage_home!(&1.tmp_dir)}, &stop_env/1)
+      |> start_agent_env!(spec, Keyword.get(opts, :provider, MockProvider))
+    after
+      Process.flag(:trap_exit, trapping)
+    end
   end
 
-  defp start_agent_env!(provider) do
+  defp start_agent_env!(env, %{kind: :e2e, channel: channel}, provider) do
+    names = agent_names()
+
+    names
+    |> agent_starts(provider)
+    |> Enum.reduce(env, fn {what, start}, acc ->
+      Teardown.step!(acc, &start_one!(&1, what, start), &stop_env/1)
+    end)
+    |> Map.merge(%{
+      conversation_store: names.conversation_store,
+      queue: names.queue,
+      channel: adapter_module(channel),
+      send: fn message, part -> deliver(channel, message.reply_target, part, env) end,
+      reply: {:text, MockProvider.final_text(@agent_adapter_opts)},
+      setup: %{env.setup | environments_started: 1}
+    })
+  end
+
+  defp start_agent_env!(env, _spec, _provider), do: env
+
+  defp agent_names do
     unique = System.unique_integer([:positive])
-    task_supervisor = :"adapter_bench_task_supervisor_#{unique}"
-    conversation_store = :"adapter_bench_conversation_store_#{unique}"
-    capability_registry = :"adapter_bench_capability_registry_#{unique}"
-    agent = :"adapter_bench_main_agent_#{unique}"
-    queue = :"adapter_bench_gateway_queue_#{unique}"
-
-    {:ok, task_pid} = Task.Supervisor.start_link(name: task_supervisor)
-    {:ok, store_pid} = ConversationStore.start_link(name: conversation_store, repo: nil)
-    {:ok, registry_pid} = CapabilityRegistry.start_link(name: capability_registry)
-    :ok = CapabilityRegistry.register(capability_registry, bench_capability())
-
-    {:ok, agent_pid} =
-      MainAgent.start_link(
-        name: agent,
-        provider: provider,
-        capability_registry: capability_registry,
-        conversation_store: conversation_store,
-        task_supervisor: task_supervisor,
-        extraction_enabled: false,
-        memory_repo: nil,
-        adapter_opts: @agent_adapter_opts
-      )
-
-    {:ok, queue_pid} =
-      Queue.start_link(name: queue, main_agent: agent, task_supervisor: task_supervisor)
 
     %{
-      task_pid: task_pid,
-      store_pid: store_pid,
-      registry_pid: registry_pid,
-      agent_pid: agent_pid,
-      queue_pid: queue_pid,
-      conversation_store: conversation_store,
-      agent: agent,
-      queue: queue,
-      reply: {:text, MockProvider.final_text(@agent_adapter_opts)},
-      setup: %{
-        environments_started: 1,
-        history_conversations_seeded: 0,
-        history_messages_seeded: 0
-      }
+      task_supervisor: :"adapter_bench_task_supervisor_#{unique}",
+      conversation_store: :"adapter_bench_conversation_store_#{unique}",
+      capability_registry: :"adapter_bench_capability_registry_#{unique}",
+      agent: :"adapter_bench_main_agent_#{unique}",
+      queue: :"adapter_bench_gateway_queue_#{unique}"
     }
   end
 
+  # In start order.
+  defp agent_starts(names, provider) do
+    [
+      {"task supervisor", fn -> Task.Supervisor.start_link(name: names.task_supervisor) end},
+      {"conversation store",
+       fn -> ConversationStore.start_link(name: names.conversation_store, repo: nil) end},
+      {"capability registry", fn -> start_registry(names.capability_registry) end},
+      {"agent",
+       fn ->
+         MainAgent.start_link(
+           name: names.agent,
+           provider: provider,
+           capability_registry: names.capability_registry,
+           conversation_store: names.conversation_store,
+           task_supervisor: names.task_supervisor,
+           extraction_enabled: false,
+           memory_repo: nil,
+           adapter_opts: @agent_adapter_opts
+         )
+       end},
+      {"queue",
+       fn ->
+         Queue.start_link(
+           name: names.queue,
+           main_agent: names.agent,
+           conversation_store: names.conversation_store,
+           task_supervisor: names.task_supervisor
+         )
+       end}
+    ]
+  end
+
+  defp start_one!(env, what, start) do
+    case start.() do
+      {:ok, pid} -> %{env | pids: [pid | env.pids]}
+      other -> raise "the benchmark could not start its #{what}: #{inspect(other)}"
+    end
+  end
+
+  # The registry is stopped here if registering into it fails: it is not yet
+  # among the environment's processes.
+  defp start_registry(name) do
+    with {:ok, pid} <- CapabilityRegistry.start_link(name: name) do
+      case CapabilityRegistry.register(name, bench_capability()) do
+        :ok ->
+          {:ok, pid}
+
+        error ->
+          Teardown.stop_pid(pid)
+          {:error, {:capability_not_registered, error}}
+      end
+    end
+  end
+
+  # Stops whatever of the environment started, newest first. Never raises, so
+  # it never replaces the failure that ended a run; what it could not remove
+  # is logged.
   defp stop_env(env) do
-    if is_binary(Map.get(env, :media_path)), do: File.rm(env.media_path)
-    if is_binary(Map.get(env, :imessage_home)), do: remove_imessage_home(env.imessage_home)
-
-    env
-    |> Map.take([:queue_pid, :agent_pid, :registry_pid, :store_pid, :task_pid])
-    |> Map.values()
-    |> Enum.each(&stop_pid/1)
+    Enum.each(env.pids, &Teardown.stop_pid/1)
+    if env.media_path, do: remove_media_file(env.media_path)
+    if env.imessage_home, do: remove_imessage_home(env.imessage_home)
+    :ok
   end
 
-  defp stop_pid(pid) when is_pid(pid) do
-    if Process.alive?(pid), do: GenServer.stop(pid)
-  catch
-    :exit, _reason -> :ok
-  end
+  defp remove_media_file(path) do
+    case File.rm(path) do
+      :ok ->
+        :ok
 
-  defp stop_pid(_pid), do: :ok
+      {:error, reason} ->
+        Logger.warning("bench media file not removed: #{path}: #{inspect(reason)}")
+    end
+  end
 
   defp put_bench_channel_env do
     Application.put_env(:fermix_channels, :telegram,
@@ -438,6 +554,18 @@ defmodule FermixChannels.Bench.AdapterRunner do
   defp parse_message(:imessage, index),
     do: {:ok, IMessage.parse_batch([imessage_row(index)], @imessage_policy, %{})}
 
+  # One reply part through the channel's own send. One-tap approval degrades
+  # to the prompt text (which carries `/confirm`).
+  defp deliver(channel, target, {:text, text}, env), do: send_text(channel, target, text, env)
+
+  defp deliver(channel, target, {:media, media_part}, env),
+    do: send_media(channel, target, media_part, env)
+
+  defp deliver(_channel, _target, {:react, _emoji}, _env), do: {:error, :reaction_unsupported}
+
+  defp deliver(channel, target, {:approval_prompt, text, _token}, env),
+    do: send_text(channel, target, text, env)
+
   defp send_text(:telegram, target, text, _env), do: Telegram.send_message(target, text)
   defp send_text(:discord, target, text, _env), do: Discord.send_message(target, text)
   defp send_text(:slack, target, text, _env), do: Slack.send_message(target, text)
@@ -498,45 +626,6 @@ defmodule FermixChannels.Bench.AdapterRunner do
   defp long_markdown(index) do
     paragraph = "**bench #{index}** [link](https://example.com) text\n"
     String.duplicate(paragraph, 450)
-  end
-
-  # The turn must end with its scenario's reply, delivered (M107): a turn that
-  # replies with anything else fails the run like a send that fails.
-  defp await_e2e_reply!(%{reply: reply} = env, ref) do
-    receive do
-      {:adapter_e2e_reply, ^ref, ^reply, :ok} ->
-        :ok
-
-      {:adapter_e2e_reply, ^ref, ^reply, {:error, reason}} ->
-        raise "#{env.name}: adapter e2e failed: #{inspect(reason)}"
-
-      {:adapter_e2e_reply, ^ref, part, _result} when part != reply ->
-        raise "#{env.name}: a benchmark turn replied #{inspect(part)}; " <>
-                "its scenario defines #{inspect(reply)}"
-    after
-      Runner.reply_timeout_ms() -> raise "#{env.name}: adapter e2e reply timed out"
-    end
-  end
-
-  defp wait_until_idle!(agent) do
-    deadline = System.monotonic_time(:millisecond) + Runner.reply_timeout_ms()
-    wait_until_idle!(agent, deadline)
-  end
-
-  defp wait_until_idle!(agent, deadline) do
-    status = Queue.status(agent)
-
-    cond do
-      status.active_requests == 0 and status.pending_requests == 0 ->
-        :ok
-
-      System.monotonic_time(:millisecond) >= deadline ->
-        raise "adapter e2e agent did not become idle"
-
-      true ->
-        Process.sleep(5)
-        wait_until_idle!(agent, deadline)
-    end
   end
 
   defp bench_capability do
@@ -647,11 +736,9 @@ defmodule FermixChannels.Bench.AdapterRunner do
     }
   end
 
-  defp make_imessage_home! do
-    home =
-      Path.join(System.tmp_dir!(), "fermix-bench-imessage-#{System.unique_integer([:positive])}")
-
-    File.mkdir_p!(home)
+  defp make_imessage_home!(tmp_dir) do
+    home = Path.join(tmp_dir, "fermix-bench-imessage-#{System.unique_integer([:positive])}")
+    File.mkdir!(home)
     home
   end
 
@@ -671,25 +758,10 @@ defmodule FermixChannels.Bench.AdapterRunner do
     end)
   end
 
-  defp write_media_file! do
-    path =
-      Path.join(System.tmp_dir!(), "fermix-bench-media-#{System.unique_integer([:positive])}.png")
-
-    {:ok, file} = File.open(path, [:write, :binary])
-
-    try do
-      :ok = IO.binwrite(file, <<0::8>>)
-    after
-      File.close(file)
-    end
-
+  defp write_media_file!(tmp_dir) do
+    path = Path.join(tmp_dir, "fermix-bench-media-#{System.unique_integer([:positive])}.png")
+    File.write!(path, <<0::8>>)
     path
-  end
-
-  defp summarize_samples(samples_by_stage) do
-    samples_by_stage
-    |> Enum.map(fn {stage, samples} -> {stage, Stats.summarize(samples)} end)
-    |> Map.new()
   end
 
   defp throughput(_processed, 0), do: 0.0

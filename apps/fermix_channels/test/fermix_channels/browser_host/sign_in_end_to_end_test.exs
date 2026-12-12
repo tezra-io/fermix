@@ -617,8 +617,11 @@ defmodule FermixChannels.BrowserHost.SignInEndToEndTest do
     {:ok, authorization} =
       message |> Map.from_struct() |> Source.from_message(nil) |> Authorizer.resolve()
 
+    # The chat is Telegram's, which sends an answer that only repeats how
+    # its card ended as the line it is (`Delivery`).
     reply = fn
       {:text, text} -> send(test, {:chat_reply, text}) && :ok
+      {:approval_echo, _approval_id, text} -> send(test, {:chat_reply, text}) && :ok
       _other -> :ok
     end
 

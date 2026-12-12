@@ -96,6 +96,26 @@ defmodule FermixCore.Capabilities.AccessGate do
   (`confirm_in_call/2`, `deny/2`, `always_in_call/2`) instead of running a
   recorded call.
 
+  A job that names no tools gets every tool, so where its runs could reach a
+  host command this turn could not run itself, it is the owner's to allow
+  (owner decision, `every_tool_job_owners_to_allow?/1`): on their own turn,
+  setting it up, changing it, resuming it or running it now asks them first,
+  in the call, each time (`job_tools_verdict/3`, then
+  `confirm_every_tool_job/4`). The question shows the job's name, schedule,
+  skill and task, each as literal text, in one chat message, and offers no
+  Always allow. Any other turn is refused, a shared Buzz channel's included,
+  and a new job is told to name its tools. On such a turn of the owner's,
+  whatever the home's `every_tool_jobs` says, `schedule_job` instead gives a
+  new job bound to a skill that lists its own tools exactly that list, asking
+  no one, when the whole list passes every check a list the model named
+  would and names no tool that gives the job's runs on this computer
+  something a job with no list never has (`job_consent_tool?/2`: the
+  browser's sign-in, an access-sensitive command, a coding-harness tool);
+  otherwise the job is asked about or refused as above. A host command is no
+  such tool, which leaves one known limit: a job whose list names a confined
+  command (`shell`, `git_write`) may run it after outside content on a Linux
+  computer of the same home, where a job with no list is refused it.
+
   Two related questions live here too: `owner_consent_turn?/1`, whether a turn
   may change what a watcher reads or what a task may do (with
   `owner_private_turn?/1`, the same less its taint condition), and
@@ -139,6 +159,7 @@ defmodule FermixCore.Capabilities.AccessGate do
   alias FermixCore.Cues.MandateGate
   alias FermixCore.Harness.Authorization
   alias FermixCore.Harness.Ledger
+  alias FermixCore.Jobs.EveryToolJobs
   alias FermixCore.Jobs.SignInConfirm
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.CommandTool
@@ -161,11 +182,19 @@ defmodule FermixCore.Capabilities.AccessGate do
   @max_outcome_chars 400
   @max_source_labels 5
   @max_job_name_chars 60
+  # A question about a job is one chat message wherever it is sent, so its
+  # answer sits under the whole of it: a Telegram card, the tightest, carries
+  # 1,400 UTF-16 units, the approval line under the question included. Counted
+  # in bytes, which a text never has fewer of than UTF-16 units.
+  @max_job_question_bytes 1_000
   # The stamp a decided call carries once a scheduled run's job row let it
   # through (`dispatch_label/1`), which `job_sign_in?/1` reads back.
   @scheduled_label "scheduled"
   @after_confirm "Once you confirm, Fermix runs exactly this command."
   @after_confirm_in_call "Fermix goes ahead only once you confirm."
+  # What a card says of its third answer where an app draws it as a button
+  # (`always_card_lines/1`).
+  @always_card_line "Always allow, or /always, approves and stops this question."
   # An effect outside the machine: the owner reads a whole rendering (a phone
   # call's brief) before answering, so its confirmation waits longer than a
   # command's 60 seconds, and is refused rather than cut when it cannot be
@@ -245,6 +274,9 @@ defmodule FermixCore.Capabilities.AccessGate do
           | :sign_in_not_on_voice
   @type decision :: :dispatch | :chained | {:confirm, surface()} | {:refuse, refusal()}
   @type gate_kind :: :access_sensitive | :host_command | :external_effect | :sign_in | nil
+  # What a job tool does to a job, and the question the owner is owed first.
+  @type job_change :: :set_up | :changed | :run_now | :resumed
+  @type job_question :: :none | :every_tool
   @type in_call_result ::
           {:ok, :confirmed | :always}
           | {:error, :denied | :unanswered | {:not_delivered, term()}}
@@ -452,7 +484,8 @@ defmodule FermixCore.Capabilities.AccessGate do
   line follows, and it goes out on the turn's surface as a parked call's prompt
   does: this chat (`approval_fn`, then `reply_fn`'s `{:approval_prompt, text,
   token}`) or the owner's own inbox (`owner_inbox_approval_fn`, the request
-  marked `in_call: true`).
+  marked `in_call: true`). A question of several lines is a list of them, each
+  made `visible/1` on its own, so no value in one can start another.
 
   `opts`: `always: true` offers Always allow as a third answer
   (`always_in_call/2`, which answers `{:ok, :always}`): the approval line
@@ -472,24 +505,41 @@ defmodule FermixCore.Capabilities.AccessGate do
   call included, and the store's monitor drops the record, so a later answer
   finds nothing waiting. `{:error, {:not_delivered, reason}}` when the owner
   could not be asked (`:no_surface`, `:voice`, `:too_many_pending`, the owner
-  inbox's own reason); the record is dropped first.
+  inbox's own reason, or `{:send_failed, reason}` when this chat refused the
+  prompt); the record is dropped first.
   """
-  @spec ask_in_call(String.t(), map(), pos_integer(), keyword()) :: in_call_result()
+  @spec ask_in_call(String.t() | [String.t(), ...], map(), pos_integer(), keyword()) ::
+          in_call_result()
   def ask_in_call(prompt, context, timeout_ms, opts \\ [])
-      when is_binary(prompt) and prompt != "" and is_map(context) and is_integer(timeout_ms) and
+      when (is_binary(prompt) or is_list(prompt)) and is_map(context) and is_integer(timeout_ms) and
              timeout_ms > 0 and is_list(opts) do
     if timeout_ms > Pending.ttl_ms(),
       do: raise(ArgumentError, "ask_in_call waits at most #{Pending.ttl_ms()} ms")
 
     always = Keyword.get(opts, :always, false)
     unless is_boolean(always), do: raise(ArgumentError, "always must be a boolean")
+    question = question_text(prompt)
 
     with {:ok, surface} <- in_call_surface(context),
          {:ok, id} <- park_in_call(context, always),
-         :ok <- deliver_in_call(surface, id, visible(prompt), context, always) do
+         :ok <- deliver_in_call(surface, id, question, context, always) do
       await_answer(id, context, timeout_ms)
     end
   end
+
+  # The question as it goes out: one line, or one per element of a list, each
+  # made `visible/1` alone. An empty question, or an empty line of one, raises.
+  defp question_text(prompt) when is_binary(prompt) and prompt != "", do: visible(prompt)
+
+  defp question_text([_ | _] = lines) do
+    unless Enum.all?(lines, &(is_binary(&1) and &1 != "")),
+      do: raise(ArgumentError, "every line of a question is a non-empty string")
+
+    Enum.map_join(lines, "\n", &visible/1)
+  end
+
+  defp question_text(prompt),
+    do: raise(ArgumentError, "a question is a non-empty string or list: #{inspect(prompt)}")
 
   @doc """
   The owner's yes to a call waiting in `ask_in_call/3`: its process is answered
@@ -540,6 +590,18 @@ defmodule FermixCore.Capabilities.AccessGate do
   """
   @spec always_actions() :: %{confirm: String.t(), deny: String.t(), always_allow: String.t()}
   def always_actions, do: %{confirm: "Approve", deny: "Deny", always_allow: "Always allow"}
+
+  @doc """
+  The lines a question that offers Always allow shows where an app draws its
+  answers as buttons (`FermixChannels.Companion.Output.approval/1`), in
+  place of the spec's `text`, which ends with a chat's line on how to type
+  an answer: `prompt`, the question, then one sentence on the third answer.
+  The sentence names `/always` too, which an app that draws no third button
+  still takes typed.
+  """
+  @spec always_card_lines(String.t()) :: [String.t()]
+  def always_card_lines(prompt) when is_binary(prompt) and prompt != "",
+    do: [prompt, @always_card_line]
 
   @doc """
   The owner's no, from any deny path, answered with the kind of request it
@@ -694,32 +756,315 @@ defmodule FermixCore.Capabilities.AccessGate do
   command, so a tainted turn where commands are not confined cannot launder one
   through it. A `subagents` worker takes the job's own list and widens nothing.
   Unknown names and every other tool pass.
+
+  This is the answer for a caller that asks the owner nothing (a watcher's
+  follow-up): `job_tools_verdict/3` with the one question it may find owed
+  refused instead.
   """
   @spec check_job_tools([String.t()], map(), :operator | :guest | nil) ::
           :ok | {:error, String.t()}
   def check_job_tools(names, context, job_trust \\ nil)
       when is_list(names) and is_map(context) and job_trust in [:operator, :guest, nil] do
-    registry = Map.get(context, :capability_registry) || CapabilityRegistry
+    case job_tools_verdict(names, context, job_trust: job_trust, ask: false) do
+      {:ok, :none} -> :ok
+      {:error, sentence} -> {:error, sentence}
+    end
+  end
+
+  @job_changes [:set_up, :changed, :run_now, :resumed]
+
+  @doc """
+  `check_job_tools/3`'s decision for `schedule_job`, `update_job`,
+  `run_job_now` and `resume_job`, which can put a question to the owner: the
+  refusal, or the question the owner is owed before the call goes ahead, which
+  the caller hands to `confirm_every_tool_job/4` once every other check of
+  the call has passed.
+
+  The one question is `:every_tool`, about a job that names no tools where its
+  runs could reach a host command this turn could not run itself. It is owed
+  on the owner's own turn alone (`every_tool_job_owners_to_allow?/1`): one
+  where each such command would wait for their confirmation (`decide/3`
+  answers `{:confirm, surface}`, or finds no surface to ask on), outside a
+  shared Buzz channel, where other people post. Every other turn is refused
+  in the change's own sentence, which tells a new job to name its tools; so
+  is the owner's turn in a home set never to ask (`Jobs.EveryToolJobs`, for
+  one where nobody can answer). `schedule_job` asks this of the list it
+  chose: a new job bound to a skill that lists its tools may hold that list
+  instead of none, and is then judged on it, as any named list is.
+
+  Where such a command is held, a list that names a tool which widens it
+  (`skill_run`, a skill by name, a job tool) is refused on every turn, the
+  owner's included, naming those tools.
+
+  `opts`: `:job_trust`, as `check_job_tools/3` takes it; `:change`
+  (`:set_up`, the default, `:changed`, `:run_now` or `:resumed`), which picks
+  the sentences; `ask: false` for a caller that cannot ask, which is refused
+  where the question would be owed.
+  """
+  @spec job_tools_verdict([String.t()], map(), keyword()) ::
+          {:ok, job_question()} | {:error, String.t()}
+  def job_tools_verdict(names, context, opts \\ [])
+      when is_list(names) and is_map(context) and is_list(opts) do
+    job_trust = Keyword.get(opts, :job_trust)
+    change = Keyword.get(opts, :change, :set_up)
+    ask = Keyword.get(opts, :ask, true)
+
+    unless job_trust in [:operator, :guest, nil] and change in @job_changes and is_boolean(ask),
+      do: raise(ArgumentError, "bad options: #{inspect(opts)}")
+
+    registry = registry(context)
     trust = job_trust || CapabilityRegistry.run_trust(context)
 
     case Enum.find(names, &blocked_job_tool?(registry, &1, context, trust)) do
-      nil -> check_wider_surface(registry, names, context)
+      nil -> wider_surface_verdict(registry, names, context, {change, ask})
       name -> {:error, job_refusal(registry, name)}
     end
   end
 
-  defp check_wider_surface(registry, names, context) do
-    if reaches_unnamed_tools?(registry, names) and
-         registry |> host_commands() |> Enum.any?(&held_for_job?(&1, context)),
-       do: {:error, open_job_refusal()},
-       else: :ok
+  # A job reaches host commands its list does not name when it names no tools,
+  # or names one that widens it, wherever this turn could not run one of them
+  # itself (`held_for_job?/2`).
+  defp wider_surface_verdict(registry, names, context, {change, ask}) do
+    held = held_commands(registry, context)
+
+    cond do
+      held == [] -> {:ok, :none}
+      names == [] -> every_tool_verdict(held, context, {change, ask})
+      true -> widening_verdict(registry, names, change)
+    end
+  end
+
+  defp widening_verdict(registry, names, change) do
+    case Enum.filter(names, &widens?(registry, &1)) do
+      [] -> {:ok, :none}
+      widening -> {:error, widening_refusal(change, widening)}
+    end
+  end
+
+  defp every_tool_verdict(held, context, {change, ask}) do
+    if ask and owners_to_allow?(held, context) and EveryToolJobs.mode(context) == :ask,
+      do: {:ok, :every_tool},
+      else: {:error, every_tool_refusal(change)}
+  end
+
+  @doc """
+  Whether, on the turn in `context`, a job that names no tools is the owner's
+  to allow: its runs could reach a host command this turn could not run
+  itself (one is held for jobs here), and the turn is the owner's own, where
+  each such command would wait for their confirmation or finds no surface to
+  ask them on, outside a shared Buzz channel. A delegated worker, a cue or
+  scheduled run, an unattended turn and a guest's are refused such a command,
+  so none of them is the owner's; a turn that read nothing, or a Mac where
+  every command is confined, holds none.
+
+  What the home's `every_tool_jobs` says does not count here:
+  `job_tools_verdict/3` asks the owner on such a turn, or refuses where the
+  setting says never to ask, and `schedule_job` may give a job bound to a
+  skill that lists its tools that list instead.
+  """
+  @spec every_tool_job_owners_to_allow?(map()) :: boolean()
+  def every_tool_job_owners_to_allow?(context) when is_map(context),
+    do: owners_to_allow?(held_commands(registry(context), context), context)
+
+  # The one definition, from the commands held for jobs on this turn
+  # (`held_commands/2`), which the verdict computes once and hands in.
+  defp owners_to_allow?([], _context), do: false
+  defp owners_to_allow?(held, context), do: owner_turn?(held, context)
+
+  @doc """
+  Whether naming `name` on a job gives its runs on this computer something a
+  job with no list never has, so only the owner's own words may put it on a
+  job's list: the built-in `browser` (matched on its module, as the job rule
+  matches it), whose runs sign in to websites with the owner's saved logins
+  and ask no one; an access-sensitive command (`gate_kind/2`), which a run of
+  a job naming it runs unasked; and a coding-harness tool (a built-in whose
+  module's `category/0` is `:harness`, carried as `metadata.category`), which
+  `Harness.Authorization` lets a scheduled run call only when its job row
+  names it. Neither what the turn read nor the `confirm_sign_in_jobs` setting
+  counts. A name no capability carries is not one. `schedule_job` never gives
+  a job a skill's list that holds one.
+
+  A host command is not one (owner decision). Where one is held on the turn
+  that sets the job up, `job_tools_verdict/3` keeps a list naming it off; on
+  a Mac, where the kernel holds a confined command, a job with no list runs it
+  too. The known limit: a job whose row names a confined command (`shell`,
+  `git_write`, a confined declared command) may run it after outside content
+  on a Linux computer of the same home, where a job with no list is refused
+  it.
+  """
+  @spec job_consent_tool?(String.t(), map()) :: boolean()
+  def job_consent_tool?(name, context) when is_binary(name) and is_map(context) do
+    case CapabilityRegistry.find(registry(context), name) do
+      {:ok, %Capability{metadata: %{tool_module: Browser}}} -> true
+      {:ok, %Capability{metadata: %{category: :harness}}} -> true
+      {:ok, %Capability{} = capability} -> gate_kind(capability, %{}) == :access_sensitive
+      :error -> false
+    end
+  end
+
+  # The owner's own turn, read from the commands the job could reach: each
+  # would wait for the owner's confirmation here, or finds no surface to ask
+  # them on. A worker, a cue or scheduled run and an unattended turn are
+  # refused one, so none of them is the owner's; nor is a turn in a shared
+  # Buzz channel, where a request is no proof the owner asked.
+  defp owner_turn?(held, context) do
+    not shared_channel?(context) and
+      Enum.all?(held, fn capability ->
+        case decide(capability, context) do
+          {:confirm, _surface} -> true
+          {:refuse, :no_surface} -> true
+          _refused -> false
+        end
+      end)
+  end
+
+  @doc """
+  For `schedule_job`, `update_job`, `run_job_now` and `resume_job`, once the
+  checks the tool makes before it writes have passed (a new or changed job's
+  own validity included): the question `job_tools_verdict/3` found owed.
+  `:none` asks nothing.
+
+  `:every_tool` asks the owner in the call (`ask_in_call/4`, with no Always
+  allow) whether the job may use every tool: the question, then what the job
+  is, one line each. Every value is the model's, so each is redacted, made
+  `visible/1` and set as a code span, where a chat that draws Markdown draws
+  nothing: no link whose address hides behind its text.
+
+  The whole question is one chat message (`job_question_limit/0`), so the
+  answer sits under all of it. Past that the call is refused, with one
+  exception: a task the call does not change (`task_kept: true`: a run now, a
+  resume, an edit of something else) is named as unchanged and too long to
+  show. A yes lets the call go ahead. A no, no answer in the window, or a turn
+  that cannot be asked (a voice call) leaves the job as it was, and the
+  sentence says so; a new job that could not be asked about is told to name
+  its tools.
+
+  `job` holds the job as it would be after the call: its `:name`, and its
+  `:schedule`, `:skill_name` and `:task` where it has them; `:other_changes`,
+  whatever else an edit sets, as its caller words it. `opts`: `:change`, as
+  `job_tools_verdict/3` takes it.
+  """
+  @spec confirm_every_tool_job(job_question(), map(), map(), keyword()) ::
+          :ok | {:error, String.t()}
+  def confirm_every_tool_job(question, job, context, opts \\ [])
+
+  def confirm_every_tool_job(:none, job, context, opts)
+      when is_map(job) and is_map(context) and is_list(opts),
+      do: :ok
+
+  def confirm_every_tool_job(:every_tool, %{name: name} = job, context, opts)
+      when is_binary(name) and is_map(context) and is_list(opts) do
+    change = Keyword.get(opts, :change, :set_up)
+    unless change in @job_changes, do: raise(ArgumentError, "bad options: #{inspect(opts)}")
+
+    case every_tool_lines(change, job, context) do
+      {:ok, lines} ->
+        lines
+        |> ask_in_call(context, Timeouts.sign_in_approval())
+        |> every_tool_answer(change)
+
+      :too_long ->
+        Logger.info("access_gate: a job with every tool is too long to ask the owner about")
+        {:error, every_tool_too_long_text(change)}
+    end
+  end
+
+  @doc "The most bytes a question about a job is, which every chat sends as one message."
+  @spec job_question_limit() :: pos_integer()
+  def job_question_limit, do: @max_job_question_bytes
+
+  # The question's lines, within one message: whole, or with a task the call
+  # leaves as it is named as too long to show.
+  defp every_tool_lines(change, job, context) do
+    question = every_tool_question(change, short_name(job.name, context), read_first(context))
+    whole = [question | detail_lines(job, :whole, context)]
+    kept = [question | detail_lines(job, :task_kept, context)]
+
+    cond do
+      one_message?(whole) -> {:ok, whole}
+      Map.get(job, :task_kept, false) and one_message?(kept) -> {:ok, kept}
+      true -> :too_long
+    end
+  end
+
+  defp one_message?(lines), do: byte_size(question_text(lines)) <= @max_job_question_bytes
+
+  # What the job is, one named line each. The name has a line only when the
+  # question cut it short.
+  defp detail_lines(job, how, context) do
+    [
+      {"Name", long_name(job.name)},
+      {"Schedule", Map.get(job, :schedule)},
+      {"Skill", Map.get(job, :skill_name)},
+      {"Task", Map.get(job, :task)},
+      {"Other changes", Map.get(job, :other_changes)}
+    ]
+    |> Enum.filter(fn {_label, value} -> is_binary(value) and value != "" end)
+    |> Enum.map(&detail_line(&1, how, context))
+  end
+
+  defp detail_line({"Task", task}, :task_kept, _context),
+    do: "Task: unchanged, and too long to show here (#{String.length(task)} characters)"
+
+  defp detail_line({label, value}, _how, context), do: label <> ": " <> literal(value, context)
+
+  defp long_name(name),
+    do: if(String.length(visible(name)) > @max_job_name_chars, do: name, else: nil)
+
+  defp short_name(name, context),
+    do: name |> shown(context) |> bounded(@max_job_name_chars) |> code_span()
+
+  # A model's value as the owner reads it: redacted, made `visible/1`, and a
+  # code span, which no chat draws Markdown inside.
+  defp literal(value, context), do: value |> shown(context) |> code_span()
+
+  # A backtick of the text's own would end the span, so it is an apostrophe.
+  defp code_span(text), do: "`" <> String.replace(text, "`", "'") <> "`"
+
+  defp every_tool_question(:set_up, name, read),
+    do: "Let the new job #{name} use every tool? It names none, and #{read}."
+
+  defp every_tool_question(:changed, name, read),
+    do: "Change the job #{name}? #{no_tools_reason(read)}"
+
+  defp every_tool_question(:run_now, name, read),
+    do: "Run the job #{name} now? #{no_tools_reason(read)}"
+
+  defp every_tool_question(:resumed, name, read),
+    do: "Resume the job #{name}? #{no_tools_reason(read)}"
+
+  defp no_tools_reason(read), do: "It names no tools, so it uses every tool, and #{read}."
+
+  # What the turn read, as the question says it: its outside sources' labels,
+  # or that Fermix could not tell (a context the loop never stamped).
+  defp read_first(context) do
+    case context |> source_set() |> Enum.map(fn {_kind, label} -> label end) |> Enum.sort() do
+      [] -> "Fermix could not tell what this request read first"
+      labels -> "this request read #{labels |> Enum.take(@max_source_labels) |> words()} first"
+    end
+  end
+
+  # Names as a sentence lists them: "a", "a and b", "a, b and c".
+  defp words([one]), do: one
+  defp words(names), do: Enum.join(Enum.drop(names, -1), ", ") <> " and " <> List.last(names)
+
+  defp every_tool_answer({:ok, :confirmed}, _change), do: :ok
+  defp every_tool_answer({:error, :denied}, change), do: {:error, job_denied_text(change)}
+
+  defp every_tool_answer({:error, :unanswered}, change),
+    do: {:error, job_unanswered_text(change)}
+
+  defp every_tool_answer({:error, {:not_delivered, reason}}, change) do
+    Logger.info(
+      "access_gate: the question about a job with every tool was not delivered: " <>
+        inspect(reason)
+    )
+
+    {:error, every_tool_not_asked_text(change)}
   end
 
   # The tools through which a job's run can set up or retarget a job.
   @job_managers ~w(schedule_job update_job run_job_now resume_job)
-
-  defp reaches_unnamed_tools?(_registry, []), do: true
-  defp reaches_unnamed_tools?(registry, names), do: Enum.any?(names, &widens?(registry, &1))
 
   defp widens?(_registry, name) when name in @job_managers or name == "skill_run", do: true
 
@@ -731,6 +1076,10 @@ defmodule FermixCore.Capabilities.AccessGate do
     |> CapabilityRegistry.list()
     |> Enum.filter(&(gate_kind(&1, %{}) == :host_command))
   end
+
+  # The host commands this turn could not run itself (`held_for_job?/2`).
+  defp held_commands(registry, context),
+    do: registry |> host_commands() |> Enum.filter(&held_for_job?(&1, context))
 
   @doc """
   For `schedule_job`, and `update_job` when it changes what the job is told to
@@ -829,10 +1178,10 @@ defmodule FermixCore.Capabilities.AccessGate do
   end
 
   defp sign_in_job_answer({:error, :denied}, change, _context),
-    do: {:error, sign_in_job_denied_text(change)}
+    do: {:error, job_denied_text(change)}
 
   defp sign_in_job_answer({:error, :unanswered}, change, _context),
-    do: {:error, sign_in_job_unanswered_text(change)}
+    do: {:error, job_unanswered_text(change)}
 
   defp sign_in_job_answer({:error, {:not_delivered, reason}}, change, _context) do
     Logger.info(
@@ -840,7 +1189,7 @@ defmodule FermixCore.Capabilities.AccessGate do
         inspect(reason)
     )
 
-    {:error, sign_in_job_not_delivered_text(change)}
+    {:error, job_not_delivered_text(change)}
   end
 
   @doc """
@@ -1472,8 +1821,7 @@ defmodule FermixCore.Capabilities.AccessGate do
     case context.approval_fn.(%{access_sensitive: id}) do
       {:ok, token, :new} ->
         text = prompt <> "\n\n" <> approval_line(token, context, :in_call, always: always)
-        context.reply_fn.(in_call_prompt(text, token, always))
-        :ok
+        sent(context.reply_fn.(in_call_prompt(prompt, text, token, always)), id, context)
 
       {:ok, _token, :existing} ->
         not_delivered(id, context, :existing_token)
@@ -1488,6 +1836,10 @@ defmodule FermixCore.Capabilities.AccessGate do
     end
   end
 
+  # A send the chat refused never reached the owner, so nothing waits on it.
+  defp sent({:error, reason}, id, context), do: not_delivered(id, context, {:send_failed, reason})
+  defp sent(_delivered, _id, _context), do: :ok
+
   defp in_call_request(id, prompt, false),
     do: %{access_sensitive: id, prompt: prompt, in_call: true}
 
@@ -1495,11 +1847,20 @@ defmodule FermixCore.Capabilities.AccessGate do
     do: %{access_sensitive: id, prompt: prompt, in_call: true, always: true}
 
   # A question that offers Always allow goes as a spec whose `actions` a chat
-  # with buttons draws; every other as the two-button prompt.
-  defp in_call_prompt(text, token, false), do: {:approval_prompt, text, token}
+  # with buttons draws, and whose `lines` an app shows beside its own
+  # buttons; every other as the two-button prompt.
+  defp in_call_prompt(_prompt, text, token, false), do: {:approval_prompt, text, token}
 
-  defp in_call_prompt(text, token, true),
-    do: {:approval_prompt, %{kind: :sandbox, text: text, token: token, actions: always_actions()}}
+  defp in_call_prompt(prompt, text, token, true) do
+    {:approval_prompt,
+     %{
+       kind: :sandbox,
+       text: text,
+       token: token,
+       actions: always_actions(),
+       lines: always_card_lines(prompt)
+     }}
+  end
 
   defp not_delivered(id, context, reason) do
     Logger.warning("access_gate: intent #{id} not delivered: #{inspect(reason)}")
@@ -2219,23 +2580,26 @@ defmodule FermixCore.Capabilities.AccessGate do
       "given allowed tools that leave it out."
   end
 
-  defp sign_in_job_denied_text(change) do
+  # The owner's answers to a question about a job, whichever question it was.
+  defp job_denied_text(change) do
     "The owner said no, so the job was not #{undone(change)}. Do not ask again; tell the " <>
       "owner it was not done."
   end
 
-  defp sign_in_job_unanswered_text(change) do
+  defp job_unanswered_text(change) do
     "The owner did not answer within #{div(Timeouts.sign_in_approval(), 1_000)} seconds, so " <>
       "the job was not #{undone(change)}. Tell the owner, and ask again once they are back."
   end
 
-  defp sign_in_job_not_delivered_text(change) do
+  defp job_not_delivered_text(change) do
     "Fermix could not ask the owner about this job here, so it was not #{undone(change)}. " <>
       "Ask the owner to make the request from their own chat or the Fermix app."
   end
 
   defp undone(:set_up), do: "set up"
   defp undone(:changed), do: "changed"
+  defp undone(:run_now), do: "run"
+  defp undone(:resumed), do: "resumed"
 
   defp job_refusal(tool) do
     "A scheduled job that may run #{tool} can be set up, changed or run now only when you " <>
@@ -2243,11 +2607,56 @@ defmodule FermixCore.Capabilities.AccessGate do
       "from outside. Ask again directly."
   end
 
-  defp open_job_refusal do
-    "A scheduled job with no allowed_tools, or one that can start a skill or manage jobs, " <>
-      "can run commands Fermix cannot sandbox here, so it cannot be set up, changed or run " <>
-      "now from a request that read content from outside. Name the tools the job needs in " <>
-      "allowed_tools (no skill or job tools), or ask again in a request that has read " <>
-      "nothing from outside."
+  # A job with every tool, on a turn that is not the owner's own or cannot ask
+  # them. A new job can be set up with its tools named instead, which the
+  # sentence says; a job that exists holds the list it was set up with.
+  defp every_tool_refusal(:set_up) do
+    "Not set up: this request read content from outside, and a job with no allowed_tools " <>
+      "gets every tool, including commands Fermix cannot sandbox here. Call schedule_job " <>
+      "again with allowed_tools naming the tools the job's task needs; skill_name can stay. " <>
+      "If you cannot tell which tools it needs, ask the owner."
   end
+
+  defp every_tool_refusal(change) do
+    "Not #{undone(change)}: this request read content from outside, and this job names no " <>
+      "tools, so its runs get every tool, including commands Fermix cannot sandbox here. " <>
+      "Only the owner can allow that, from their own chat or the Fermix app. Tell the owner."
+  end
+
+  # The owner's own turn, which could not be asked (a voice call, no chat to
+  # ask on, too many questions waiting).
+  defp every_tool_not_asked_text(:set_up), do: every_tool_refusal(:set_up)
+  defp every_tool_not_asked_text(change), do: job_not_delivered_text(change)
+
+  defp every_tool_too_long_text(:set_up) do
+    "Not set up: this request read content from outside, so the owner must allow a job " <>
+      "with no allowed_tools, and this one is too long to show them whole in one message. " <>
+      "Call schedule_job again with allowed_tools naming the tools the job's task needs, " <>
+      "or with a shorter task."
+  end
+
+  defp every_tool_too_long_text(change) do
+    "Not #{undone(change)}: this request read content from outside, so the owner must " <>
+      "allow a job that names no tools, and what this call would leave is too long to " <>
+      "show them whole in one message. Tell the owner it was not #{undone(change)}."
+  end
+
+  # A list naming a tool that widens it (`widens?/2`), in a turn that could not
+  # run every host command itself.
+  defp widening_refusal(:set_up, names) do
+    "Not set up: this request read content from outside, and #{words(names)} in " <>
+      "allowed_tools #{verb(names, "lets", "let")} the job start a skill or set up, change " <>
+      "or start other jobs, which reaches commands Fermix cannot sandbox here. Call " <>
+      "schedule_job again without #{verb(names, "it", "them")}."
+  end
+
+  defp widening_refusal(change, names) do
+    "Not #{undone(change)}: this request read content from outside, and #{words(names)} in " <>
+      "this job's allowed_tools #{verb(names, "lets", "let")} it start a skill or set up, " <>
+      "change or start other jobs, which reaches commands Fermix cannot sandbox here. The " <>
+      "owner can ask again in a request that has read nothing from outside."
+  end
+
+  defp verb([_one], singular, _plural), do: singular
+  defp verb(_several, _singular, plural), do: plural
 end

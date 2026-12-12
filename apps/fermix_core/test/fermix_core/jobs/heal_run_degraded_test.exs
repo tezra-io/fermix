@@ -15,6 +15,7 @@ defmodule FermixCore.Jobs.HealRunDegradedTest do
   alias FermixCore.Jobs.HealRun
   alias FermixCore.Jobs.Registry
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Tools.GetJobRun
   alias FermixCore.Tools.JobHealRespond
@@ -133,11 +134,10 @@ defmodule FermixCore.Jobs.HealRunDegradedTest do
       {Repo, name: repo, enabled: true, database_path: Path.join(dir, "memory.db")}
     )
 
-    start_supervised!({Task.Supervisor, name: tasks})
+    writer = :"heal_degraded_writer_#{unique}"
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
 
-    start_supervised!(
-      {ConversationStore, name: store, repo: repo, durable_task_supervisor: tasks}
-    )
+    start_supervised!({ConversationStore, name: store, repo: repo, writer: writer})
 
     start_supervised!({CapabilityRegistry, name: caps})
     start_supervised!({SkillRegistryStub, skills})

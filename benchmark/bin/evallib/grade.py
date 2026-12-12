@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from math import isfinite
 
@@ -404,10 +404,16 @@ def grade(trace: dict, spans: list[dict], expect: dict,
           require_duration: bool = True,
           fixture_state: dict | None = None,
           workspace_paths: dict | None = None,
-          require_tokens: bool = True) -> list[GateResult]:
+          require_tokens: bool = True,
+          reply: str | None = None) -> list[GateResult]:
+    """`reply`, when given, is what the reply gates read in place of the trace's
+    output: the text the client was sent, where a runner holds it and it differs
+    by reader (a phone that draws email drafts is sent the reply's sentence alone)."""
     v = TurnView.build(
         trace, spans, elapsed_ms=elapsed_ms, require_duration=require_duration,
         require_tokens=require_tokens)
+    if reply is not None:
+        v = replace(v, reply=reply)
     out: list[GateResult] = []
 
     def add(key, passed, detail, conclusive=True):

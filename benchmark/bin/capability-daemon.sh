@@ -44,7 +44,8 @@
 # eval-fixtures/fixture_server.json, and the daemon starts with
 # FERMIX_EVAL_FIXTURE_ORIGIN=http://127.0.0.1:<that port>, the one origin a dev
 # build's web_fetch reads past its private-address guard, and where a dev build's
-# phone calls go (the runners' simulated GPT-Live endpoint). A home without that
+# phone calls go (the runners' simulated endpoint of the home's phone engine,
+# GPT-Live or Grok, the latter's phone helper the simulated one). A home without that
 # manifest starts the daemon with the variable removed, inherited or not, so its
 # web_fetch refuses loopback as every other Fermix does.
 set -euo pipefail
@@ -62,6 +63,7 @@ READY_TIMEOUT="${READY_TIMEOUT:-90}"
 REFUSED=3
 
 FIXTURE_MANIFEST="$HOME_DIR/eval-fixtures/fixture_server.json"
+PHONE_MANIFEST="$HOME_DIR/eval-fixtures/paired_phone.json"
 
 log() { printf '\033[36m[cap-daemon]\033[0m %s\n' "$*" >&2; }
 
@@ -111,6 +113,35 @@ up() {
   log "snapshotting the seeded state"
   "$BIN_DIR/eval_home_state.py" snapshot "$HOME_DIR"
   start_keeper
+  # With --paired-phone the daemon's phone listener comes up after its control
+  # socket answers; up is done once the seeded phone could connect to it.
+  if [ -f "$PHONE_MANIFEST" ]; then
+    log "waiting for the phone listener (--paired-phone)"
+    if ! phone_listener_ready; then
+      log "the daemon starts its phone listener only once the home's setup is finished: a"
+      log "provider with no credentials (keyless ollama with no base_url among them) holds"
+      log "it; its mobile_status names a hold or a refusal"
+      return 1
+    fi
+  fi
+}
+
+# Whether the phone listener the paired-phone manifest names answers /healthz with
+# the seeded certificate, asked by the drive's own check (evallib.phone_drive).
+phone_listener_ready() {
+  ( cd "$BIN_DIR" && uv run --no-project python -c '
+import sys
+from evallib.phone_drive import PhoneDriveError, await_listener, load_manifest
+try:
+    manifest = load_manifest(sys.argv[1])
+except PhoneDriveError as exc:
+    sys.exit(f"capability-daemon: {exc}")
+problem = await_listener(manifest, float(sys.argv[2]))
+if problem:
+    sys.exit(f"capability-daemon: {problem}")
+host, port = manifest["host"], manifest["port"]
+print(f"phone listener ready on {host}:{port}")
+' "$HOME_DIR" "$READY_TIMEOUT" ) >&2
 }
 
 # The origin the manifest names, read by the runners' own reader of it
@@ -125,6 +156,23 @@ try:
 except ServerError as exc:
     sys.exit(f"capability-daemon: {exc}")
 ' "$HOME_DIR" )
+}
+
+# The environment variable the phone seed's key is, read from its manifest
+# (`api_key_env`), so the seed's one engine-to-key table is the only one.
+phone_key_env() {
+  ( cd "$BIN_DIR" && uv run --no-project python -c '
+import json, re, sys
+try:
+    with open(sys.argv[1], encoding="utf-8") as fh:
+        name = json.load(fh).get("api_key_env")
+except (OSError, ValueError) as exc:
+    sys.exit(f"capability-daemon: cannot read the phone manifest {sys.argv[1]}: {exc}")
+if not isinstance(name, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]*_API_KEY", name):
+    sys.exit(f"capability-daemon: the phone manifest {sys.argv[1]} names no api_key_env; "
+             "reseed the home with --phone-calls")
+print(name)
+' "$HOME_DIR/eval-fixtures/phone_calls.json" )
 }
 
 start_keeper() {
@@ -153,9 +201,10 @@ start_keeper() {
   if [ -x "$HOME_DIR/eval-bin/codex" ] || [ -x "$HOME_DIR/eval-bin/claude" ]; then
     daemon_path="$HOME_DIR/eval-bin:$PATH"
   fi
-  # With --phone-calls the phone engine's OpenAI key is the invented one the seed
-  # stored; an OPENAI_API_KEY the caller's environment carries would overlay it at
-  # boot (config/runtime.exs), so that home's daemon starts without it.
+  # With --phone-calls the phone engine's key (OpenAI's for GPT-Live, SpaceXAI's
+  # for Grok) is the invented one the seed stored; that variable in the caller's
+  # environment would overlay it at boot (config/runtime.exs), so that home's
+  # daemon starts without it.
   local -a drop_env=(-u FERMIX_EVAL_FIXTURE_ORIGIN -u EVAL_KEEPER_ENV_END)
   if [ -f "$HOME_DIR/eval-fixtures/phone_calls.json" ]; then
     if [ ! -f "$FIXTURE_MANIFEST" ]; then
@@ -163,8 +212,10 @@ start_keeper() {
       log "daemon's calls would not reach the simulated endpoint; reseed the home"
       return 1
     fi
-    drop_env+=(-u OPENAI_API_KEY)
-    log "phone calls on: the daemon's OpenAI key is the seed's invented one, and its calls reach the fixture origin only"
+    local key_env
+    key_env="$(phone_key_env)" || return 1
+    drop_env+=(-u "$key_env")
+    log "phone calls on: the daemon's $key_env is the seed's invented one, and its calls reach the fixture origin only"
   fi
   local -a daemon_env=("${drop_env[@]}"
     PATH="$daemon_path"

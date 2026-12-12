@@ -26,6 +26,8 @@ defmodule FermixCore.Management.Doctor.Descriptor do
   alias FermixCore.BuildInfo
   alias FermixCore.Management.Doctor.Remediation
   alias FermixCore.Management.Text
+  alias FermixCore.Providers.Descriptor, as: ProviderDescriptor
+  alias FermixCore.Providers.ModelListing
 
   @max_summary_bytes 256
 
@@ -205,7 +207,17 @@ defmodule FermixCore.Management.Doctor.Descriptor do
       # D18: a primary that is no Always On server's but names an S3 bucket;
       # no row anywhere else.
       spec("s3_backups", :configuration, :warning, :configured, &Checks.s3_backups/0)
-    ]
+    ] ++ model_list_checks()
+  end
+
+  # Which list each vendor-listed provider's picker shows, for a provider that
+  # is set up; read from what the running engine publishes, so offline.
+  defp model_list_checks do
+    for provider <- ProviderDescriptor.ids(), ModelListing.vendor_listed?(provider) do
+      spec("model_list_#{provider}", :configuration, :info, :configured, fn ->
+        Checks.model_list(provider)
+      end)
+    end
   end
 
   defp network_checks do

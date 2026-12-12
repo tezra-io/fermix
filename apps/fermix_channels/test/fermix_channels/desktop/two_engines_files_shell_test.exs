@@ -220,6 +220,20 @@ defmodule FermixChannels.Desktop.TwoEnginesFilesShellTest do
       assert [%{op: "file.send", status: "ok"}] = journal(e)
     end
 
+    # The computer's answer names no type the model did not name, whatever
+    # version it runs: this server names it from the bytes it received.
+    test "send_attachment sends a computer's file under the type its bytes name",
+         %{ws: ws} = ctx do
+      File.write!(Path.join(ws, "harvest.pdf"), "%PDF-1.7\n" <> :crypto.strong_rand_bytes(2_048))
+
+      assert {:ok, %{success: true}} =
+               call(ctx, SendAttachment, %{"path" => Path.join(ws, "harvest.pdf")})
+
+      assert_received {:reply, {:media, %{filename: "harvest.pdf", mime_type: "application/pdf"}}}
+
+      assert exec_event("send_attachment").invoke_status == :ok
+    end
+
     test "content above 256 KiB goes up as the request's part", %{ws: ws} = ctx do
       content = :binary.copy("row\n", 80 * 1_024)
       path = Path.join(ws, "log.csv")

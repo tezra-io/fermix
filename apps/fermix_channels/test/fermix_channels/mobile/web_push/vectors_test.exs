@@ -42,6 +42,7 @@ defmodule FermixChannels.Mobile.WebPush.VectorsTest do
                kind: Map.fetch!(@kinds, payload["kind"]),
                profile_id: payload["profile_id"],
                server_seq: payload["server_seq"],
+               approval_id: payload["approval_id"],
                preview_text: payload["preview_text"]
              })
 

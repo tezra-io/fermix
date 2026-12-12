@@ -7,8 +7,8 @@ defmodule FermixCore.PhoneCalls.Continuation do
   under `Limits.continuation_dispatch_wait_ms/0`.
 
   The notice is the report a model reads (`PhoneCalls.Report.notice/1`, the
-  recipient's words and OpenAI's already framed) and a closing in Fermix's
-  own voice. It
+  recipient's words and the vendor's or the carrier's already framed) and a
+  closing in Fermix's own voice. It
   carries the continuation marker a coding run's notice carries, at depth 1
   (`harness_continuation`, `harness_continuation_depth`), so the turn it starts
   is a follow-up turn and not the owner's own, and its message is stored as

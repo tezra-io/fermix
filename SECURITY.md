@@ -154,9 +154,22 @@ What this deliberately does not cover:
 - Only the turn that read the content waits. Replayed history on a later turn,
   and memory, skills or a job's task that a tainted turn wrote, run clean later.
   A tainted turn cannot set up, change or run now a job whose tools would
-  include such a command (one naming it, one with no allowlist, or one that can
-  start a skill or manage jobs), but a job it creates with narrower tools runs
-  them freely. With the coding runs set up this holds on macOS too: such a job
+  include such a command (one naming it, or one that can start a skill or
+  manage jobs), but a job it creates with narrower tools runs them freely. A
+  job with no allowlist runs every tool, so from a tainted turn it is the
+  owner's to allow: on their own turn they are asked first, each time, in one
+  message that shows the job's name, schedule, skill and task as literal text
+  (a new task too long for it is refused, not cut), unless the new job is
+  bound to a skill that lists its tools, whose whole list it then takes
+  unasked when that list passes every check a named list meets and names
+  none of `browser`, an access-sensitive command or a coding-harness tool.
+  A host command does not keep such a list off on its own: a skill's list
+  naming a confined command such as `shell` is taken on a Mac, where a job
+  with no list runs it too, and that job may then run it after outside
+  content on a Linux computer of the same home, where a job with no list is
+  refused it. Every other turn is
+  refused, a shared channel's included, and no setting lets such a job through
+  unasked. With the coding runs set up this holds on macOS too: such a job
   could start one. A request that runs again after the owner's `/confirm` (a
   directory grant, a coding-agent config acknowledgment) is the same request
   and keeps what it had read. Three things carry it further: an open loop noted

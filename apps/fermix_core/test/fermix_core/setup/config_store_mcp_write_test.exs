@@ -468,7 +468,8 @@ defmodule FermixCore.Setup.ConfigStoreMcpWriteTest do
 
       start_supervised!(
         {McpSupervisor,
-         [name: TreeReloader.supervisor(), servers: []] ++ TreeReloader.collaborators()}
+         [name: TreeReloader.supervisor(), serve?: true, servers: []] ++
+           TreeReloader.collaborators()}
       )
 
       reload = [mcp_supervisor: TreeReloader]

@@ -22,6 +22,16 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   Rows are selected by column name and decoded by name (`decode_row/1`) into
   the map `Trips.Ops` names `row`.
 
+  A model's call looks its places up before its transaction, for as long as
+  45 s, so the rows and waits an edit loads may not be the ones the call
+  read. The call carries what each stop whose place it writes held then, its
+  place and its wait (`places_read`), and the edit writes that stop's place,
+  as a record, a wait or a clear, only while the stop still holds it
+  (`apply_call/3`, `Trips.Placing.leave_changed/4`): a place or a wait a
+  device, the placer or another turn gave or took away since is left as it
+  is, and the edit's answer names the ops left (`places_left`). A device's
+  edit carries no read, and nothing holds it back.
+
   Migration 64 (D10) adds `near` to both tables (`near_columns/0`): the
   place's name a trip, or one of its days, is searched near; a stop has none.
 
@@ -32,7 +42,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   reached the place search pushes it back) and whether its call had read
   outside content (`outside`, so the stop is marked when it is placed, D9),
   never on a device's wire (`Trips.Waiting`); a model's read of the trip
-  marks each waiting stop (`{:read_trip, ...}`'s `waiting`). Every edit
+  marks each waiting stop (`{:read_trip, ...}`'s `waits`, by row id). Every edit
   keeps them in its own transaction, whoever makes it: it ends the waits its
   ops end and saves the ones its lookups left (`keep_waits/5`). The placer
   takes the oldest that are due (`{:take_waits, now, limit}`, ending those
@@ -59,6 +69,7 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   alias FermixCore.Memory.Repo.KeptSql
   alias FermixCore.Memory.Repo.TemporalSql
   alias FermixCore.Trips.Ops
+  alias FermixCore.Trips.Placing
   alias FermixCore.Trips.Towns
   alias FermixCore.Trips.Waiting
 
@@ -282,15 +293,16 @@ defmodule FermixCore.Memory.Repo.TripsSql do
     trip_values |> decode_trip() |> Map.merge(%{days: days, stops: stops})
   end
 
-  # The trip, its live rows, and the ids of its stops that wait for their
-  # place, which only the model's read marks.
+  # The trip, its live rows, and the waits of its stops that wait for their
+  # place, by row id: the model's read marks them, and a model's edit reads
+  # them with the rows before its lookups (`Trips.Placing.places_read/2`).
   defp read_trip(conn, owner_id, agent_id, ref) do
     with {:ok, trips} <- live_trips(conn, owner_id, agent_id),
          {:ok, trip} <- Ops.resolve(trips, ref),
          {:ok, rows} <- live_rows(conn, trip.id),
-         {:ok, waiting} <- waits_of(conn, trip.id),
+         {:ok, waits} <- waits_of(conn, trip.id),
          {:ok, towns} <- towns_of(conn, trip.id) do
-      {:ok, %{trip: trip, rows: rows, waiting: MapSet.new(Map.keys(waiting)), towns: towns}}
+      {:ok, %{trip: trip, rows: rows, waits: waits, towns: towns}}
     end
   end
 
@@ -369,11 +381,30 @@ defmodule FermixCore.Memory.Repo.TripsSql do
   # was.
   defp edit(conn, owner, call, edit) do
     with {:ok, loaded} <- load(conn, owner, call, edit.now),
-         {:ok, result} <- Ops.apply(loaded, call, edit),
+         {:ok, result} <- apply_call(loaded, call, edit),
          :ok <- write(conn, owner, result, edit.now),
          :ok <- keep_waits(conn, call, loaded.rows, result, edit) do
       keep_towns(conn, result, edit)
     end
+  end
+
+  # A model's call carries what it read of each stop whose place it writes
+  # (`places_read`, and `places_given`): it writes that place, in any form,
+  # only onto a stop that holds, in the rows and waits loaded here, what the
+  # call read (`Trips.Placing.leave_changed/4`); whoever changed it since
+  # stands, the rest of the call is applied, and the result names the ops
+  # left (`places_left`, by position from 1). A device's edit carries no
+  # read, so nothing holds it back.
+  defp apply_call(loaded, call, %{places_read: read, places_given: given} = edit) do
+    {standing, left} = Placing.leave_changed(call, loaded, given, read)
+
+    with {:ok, result} <- Ops.apply(loaded, standing, edit),
+         do: {:ok, Map.put(result, :places_left, left)}
+  end
+
+  defp apply_call(loaded, call, edit) do
+    with {:ok, result} <- Ops.apply(loaded, call, edit),
+         do: {:ok, Map.put(result, :places_left, [])}
   end
 
   defp load(conn, {owner_id, agent_id}, call, now) do
@@ -382,13 +413,18 @@ defmodule FermixCore.Memory.Repo.TripsSql do
          trips = live ++ gone,
          id = Ops.referenced(trips, call),
          {:ok, rows} <- rows_of(conn, id, &live_rows/2),
-         {:ok, removed} <- rows_of(conn, id, &removed_rows/2) do
-      {:ok, %{trips: trips, rows: rows, removed: removed, kept_from: kept_from(now)}}
+         {:ok, removed} <- rows_of(conn, id, &removed_rows/2),
+         {:ok, waits} <- trip_waits(conn, id) do
+      {:ok,
+       %{trips: trips, rows: rows, removed: removed, waits: waits, kept_from: kept_from(now)}}
     end
   end
 
   defp rows_of(_conn, nil, _read), do: {:ok, []}
   defp rows_of(conn, id, read), do: read.(conn, id)
+
+  defp trip_waits(_conn, nil), do: {:ok, %{}}
+  defp trip_waits(conn, id), do: waits_of(conn, id)
 
   # The first moment a removed row is still kept once a call at `now` is
   # written: the purge that ends it deletes every row removed before.

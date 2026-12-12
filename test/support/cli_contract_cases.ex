@@ -218,7 +218,8 @@ defmodule FermixTestSupport.CliContractCases do
   # step's answer (the create's job running, nothing more to hand over), and
   # `changed` with the screen read again (a server ready for the move).
   defp always_on_cases do
-    changed = MachineOutput.error(:changed, error_details(:changed), %{"summary" => golden("ready")})
+    changed =
+      MachineOutput.error(:changed, error_details(:changed), %{"summary" => golden("ready")})
 
     [
       {"always_on/status.json", encoded(MachineOutput.ok(HomeSummary.summary(off_facts())))},
@@ -436,7 +437,9 @@ defmodule FermixTestSupport.CliContractCases do
     do: [output: "That is not the recovery passphrase you set."]
 
   def error_details(:confirm_required),
-    do: [confirm: "Move Fermix to your server now? This computer serves nothing while the move runs."]
+    do: [
+      confirm: "Move Fermix to your server now? This computer serves nothing while the move runs."
+    ]
 
   def error_details(:changed),
     do: [reason: "Always On changed since this was shown, so look at it again."]

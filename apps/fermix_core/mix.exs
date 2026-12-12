@@ -4,7 +4,7 @@ defmodule FermixCore.MixProject do
   def project do
     [
       app: :fermix_core,
-      version: "0.21.0",
+      version: "0.22.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
@@ -48,7 +48,7 @@ defmodule FermixCore.MixProject do
       {:plug, "~> 1.18"},
       # Explicit because FermixCore.Application supervises the shared
       # FermixCore.Finch pool directly (req would only pull it transitively).
-      {:finch, "~> 0.21"},
+      {:finch, "~> 0.25"},
       # Explicit because the remote-MCP rail drives Mint directly
       # (`Capabilities.MCP.Remote.Connection`): it pins the connection to a
       # guard-validated peer and enforces response caps while streaming, neither
@@ -61,7 +61,7 @@ defmodule FermixCore.MixProject do
       {:mint_web_socket, "~> 1.0"},
       # The terminal QR code `fermix pair` prints for the phone to scan.
       {:qr_code, "~> 3.2"},
-      {:req, "~> 0.5"},
+      {:req, "~> 0.6.3"},
       # Cue feed sources parse RSS and Atom with a SAX parser that creates no
       # atoms and never resolves a DTD or an external entity (M60 §6.9).
       {:saxy, "~> 1.6"},

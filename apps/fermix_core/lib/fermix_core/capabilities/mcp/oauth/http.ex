@@ -39,7 +39,9 @@ defmodule FermixCore.Capabilities.MCP.OAuth.Http do
   @doc """
   Sends one request to `url` and reads its answer. `:stop` is the
   connection's (`:first_event` for a request whose answer may be a stream
-  that never ends). `opts` may carry `:connect_opts` for the connection.
+  that never ends). `opts` may carry `:connect_opts` for the connection, and
+  `:clock`, the monotonic milliseconds `deadline` is read against (a test's
+  own; the system's otherwise).
   """
   @spec request(
           String.t(),
@@ -52,7 +54,7 @@ defmodule FermixCore.Capabilities.MCP.OAuth.Http do
           {:ok, response()} | {:error, term()}
   def request(method, url, headers, body, deadline, opts \\ []) when is_binary(url) do
     with {:ok, endpoint} <- endpoint(url),
-         {:ok, budget} <- budget(deadline),
+         {:ok, budget} <- budget(deadline, opts),
          {:ok, connection} <- Connection.open(endpoint, connect_opts(opts, budget)) do
       exchange(connection, method, headers, body, budget, opts)
     end
@@ -94,12 +96,16 @@ defmodule FermixCore.Capabilities.MCP.OAuth.Http do
     end
   end
 
-  defp budget(deadline) do
-    case deadline - System.monotonic_time(:millisecond) do
+  defp budget(deadline, opts) do
+    clock = Keyword.get(opts, :clock, &monotonic_ms/0)
+
+    case deadline - clock.() do
       left when left > 0 -> {:ok, min(left, @max_request_ms)}
       _spent -> {:error, {:remote_unreachable, :sign_in_deadline}}
     end
   end
+
+  defp monotonic_ms, do: System.monotonic_time(:millisecond)
 
   defp connect_opts(opts, budget),
     do: Keyword.put(Keyword.get(opts, :connect_opts, []), :connect_timeout_ms, budget)

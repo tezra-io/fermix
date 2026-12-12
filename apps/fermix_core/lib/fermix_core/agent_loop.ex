@@ -816,8 +816,8 @@ defmodule FermixCore.AgentLoop do
   # unmeasured timeouts stay out (a slow model re-issued for nothing).
   # `:connection_unavailable` is a Finch pool-checkout timeout, which fires
   # BEFORE the request function runs — zero bytes on the wire, so re-issuing
-  # cannot duplicate work — and Finch picks among the host's `count: 2` pool
-  # processes at random, so a bounded retry usually lands on a healthy one.
+  # cannot duplicate work — and a bounded retry gives a busy pool time to free a
+  # connection.
   # Interactive turns have no outer recovery (only cron runs reach the
   # scheduled-job runner's backoff), so excluding it here killed live turns.
   defp continuation_retryable?(reason) do

@@ -8,7 +8,10 @@ defmodule FermixCore.Memory.CompactorHistoryTaintTest do
   """
   use ExUnit.Case, async: false
 
+  @key {"telegram", "chat-1", :root}
+
   alias FermixCore.Memory.Compactor
+  alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.ComputerHistoryCanary
 
@@ -33,9 +36,8 @@ defmodule FermixCore.Memory.CompactorHistoryTaintTest do
     %{repo: repo_name}
   end
 
-  defp context(repo) do
+  defp context do
     %{
-      memory_repo: repo,
       memory_agent_id: "main",
       memory_owner_id: "default",
       conversation_key: {"telegram", "chat-1", :root}
@@ -109,12 +111,54 @@ defmodule FermixCore.Memory.CompactorHistoryTaintTest do
     ]
   end
 
+  # The prior a compaction is handed: the conversation's newest checkpoint
+  # row, which a store's cold load reads for a history that begins with the
+  # summary it stands for, and its snapshot hands over, its taint read from
+  # the row's metadata.
+  defp snapshot_prior(repo) do
+    Enum.each(
+      [
+        {"system", "Conversation checkpoint summary:\nThe owner edited a sheet."},
+        {"user", "When does the ferry leave?"}
+      ],
+      fn {role, content} ->
+        {:ok, _row} =
+          Repo.insert_message(
+            %{
+              agent_id: "main",
+              owner_id: "default",
+              channel: "telegram",
+              chat_id: "chat-1",
+              thread_scope: :root,
+              sender: role,
+              role: role,
+              kind: "chat_message",
+              content: content
+            },
+            server: repo
+          )
+      end
+    )
+
+    store = :"compactor_taint_store_#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      {ConversationStore, name: store, repo: repo, agent_id: "main", owner_id: "default"},
+      id: store
+    )
+
+    %{checkpoint: prior} = ConversationStore.get_history_snapshot(@key, server: store)
+    assert %{tainted?: true} = prior
+    prior
+  end
+
   defp compact(repo) do
     Compactor.compact(compactable_messages(),
       enabled: true,
       token_budget: 60,
       route: route(),
-      context: context(repo)
+      prior: snapshot_prior(repo),
+      context: context()
     )
   end
 

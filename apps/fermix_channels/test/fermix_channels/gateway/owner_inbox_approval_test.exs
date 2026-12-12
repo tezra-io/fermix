@@ -12,6 +12,7 @@ defmodule FermixChannels.Gateway.OwnerInboxApprovalTest do
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.OwnerInboxApproval
   alias FermixChannels.Gateway.Source
+  alias FermixCore.Capabilities.AccessGate
   alias FermixCore.Cues.Proposals, as: CueProposals
 
   # A Telegram-shaped adapter that reports every send to the test.
@@ -112,6 +113,21 @@ defmodule FermixChannels.Gateway.OwnerInboxApprovalTest do
 
     assert {:ok, %{expires_at: expires_at}} = Confirmations.peek(token)
     assert expires_at >= before + 300_000
+  end
+
+  # A question that offers Always allow, asked in the owner's inbox: its card
+  # names the three answers, and carries the lines an app shows in place of
+  # the text a chat gets.
+  test "a question that offers Always allow goes as a card with its lines" do
+    request = Map.merge(request(), %{in_call: true, always: true})
+
+    assert {:ok, token, :new} =
+             OwnerInboxApproval.request(request, telegram_owner(adapter: CardAdapter))
+
+    assert_received {:card_adapter, _message, %{kind: :sandbox, token: ^token} = spec}
+    assert spec.actions == AccessGate.always_actions()
+    assert spec.lines == AccessGate.always_card_lines(request.prompt)
+    assert spec.text =~ "`/always #{token}` approves and stops this question."
   end
 
   test "a repeat for a live prompt sends nothing" do

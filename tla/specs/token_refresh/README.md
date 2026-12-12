@@ -371,18 +371,19 @@ describes, and the **Fix** bullets cite the code as it is now.
     idle period, for example from parallel subagents, both send the expired
     entry's token.
 - **Fix:** one refresher per profile at a time, across processes and VMs.
-  `Store.with_profile_lock/3` (`store.ex:242-248`) wraps
+  `Store.with_profile_lock/3` (`store.ex:245-249`) wraps
   `Plugins.Dist.Lock.with_lock` on `auth.json.<base64 profile>.lock` (the name
   is encoded, so no `/` or `..` in an operator-set profile name leaves the auth
-  file's directory): 100 attempts 100 ms apart, broken as stale after 120 s.
+  file's directory): 100 attempts 100 ms apart, broken as stale after 135 s.
   It is taken around `TokenManager.do_refresh` (read, refresh, status write;
   `token_manager.ex:284-309`) and `TokenSupervisor.direct_refresh`
   (`token_supervisor.ex:335-343`), the only two refreshers. The manager's own
   state and token file change after the lock is released. A busy lock is a
   transient, logged error, never a refresh from memory. `RefreshClient` states
-  its per-attempt bounds (pool 5 s, connect 10 s, receive 15 s;
-  `refresh_client.ex:46-48`, `:60-69`, `:174-191`), so a live refresh (about
-  107 s with two store-lock waits) ends before its lockfile looks stale,
+  its per-attempt bounds (pool 5 s, connect 10 s, receive 15 s, then up to 5 s
+  closing a connection whose answer timed out; `refresh_client.ex:48-54`,
+  `:66-82`, `:187-204`), so a live refresh (about 122 s with two store-lock
+  waits) ends before its lockfile looks stale,
   unless the wall clock jumps mid-refresh (a system sleep or a clock step; see
   "Lock staleness"); a test holds that bound.
 - **Impact (before the fix):**
@@ -617,7 +618,7 @@ the Codex CLI's session and then Fermix's, closed when that import was retired
   check-then-remove (`lock.ex:191-200`), so right after a holder dies, two of
   three or more contenders could each come to hold the lock; `SingletonLock`
   documents the same limit. A VM killed while holding a profile lock blocks
-  that profile's refreshes, sign-ins, imports and logouts for up to 120 s;
+  that profile's refreshes, sign-ins, imports and logouts for up to 135 s;
   they fail loudly meanwhile (`:profile_busy`, nothing spent).
 - **A wedged filesystem exits the caller.** `Lock.with_lock` bounds its own
   calls to the lock owner: `acquire` gets the attempt budget plus 5 s, and the
@@ -691,14 +692,17 @@ the Codex CLI's session and then Fermix's, closed when that import was retired
 - Each lock's stale threshold exceeds the section it covers, so a live holder's
   lock is not broken, unless the wall clock jumps under it (a system sleep or a
   clock step; see "Lock staleness"). The store lock covers milliseconds of
-  local I/O against 5 s. The profile lock covers at most one refresh, about
-  107 s (`RefreshClient.worst_case_ms/0`, three attempts at 30 s plus 1.05 s of
-  sleeps, plus two 8 s store-lock waits), one sign-in, about 98 s (the code
-  exchange, the account lookup and a region probe, each one 30 s attempt with
-  no retry, `RefreshClient.request_bounds/0`, plus one 8 s store-lock wait), or
-  ChatGPT's sign-out, about 99 s (three revoke attempts at 30 s, 1.05 s of
-  sleeps and one 8 s store-lock wait, `ChatGPT.Logout.worst_case_ms/0`,
-  `chatgpt/logout.ex:56-74`), against 120 s. A lockfile's age is
+  local I/O against 5 s. Each request under the profile lock is at most 35 s
+  (`RefreshClient.attempt_ms/0`: the 30 s of `request_bounds/0`, then up to
+  5 s closing a connection whose answer timed out, which Finch does before it
+  returns the error). The profile lock covers at most one refresh, about
+  122 s (`RefreshClient.worst_case_ms/0`, three attempts plus 1.05 s of
+  sleeps, plus two 8 s store-lock waits), one sign-in, about 113 s (the code
+  exchange, the account lookup and a region probe, each one attempt with no
+  retry, plus one 8 s store-lock wait), or ChatGPT's sign-out, about 114 s
+  (three revoke attempts, 1.05 s of sleeps and one 8 s store-lock wait,
+  `ChatGPT.Logout.worst_case_ms/0`, `chatgpt/logout.ex:56-67`), against
+  135 s. A lockfile's age is
   read from its whole-second mtime, so it can look up to a second older; the
   bounds keep that second of margin, and `store_test.exs` ("lock bounds")
   holds them.
@@ -829,3 +833,16 @@ gone, now reads as running for as long as its application does, which only
 narrows the window in which a CLI could take a busy daemon for a stopped one.
 No modelled step changed, and the line numbers into `cli/daemon.ex` moved with
 the code.
+
+## Re-read for the close a timed-out request waits for (0a2616e70, 2026-12-05)
+
+`0a2616e70` staled the `store.ex`, `refresh_client.ex` and `chatgpt/logout.ex`
+pins. Finch now closes a connection whose answer timed out before it returns
+the error, and closing TLS waits up to 5 s for the peer, so one request under
+the profile lock is at most 35 s (`RefreshClient.attempt_ms/0`), the one bound
+the refresh, sign-in and sign-out sums now share. A refresh is then about
+122 s, so the profile lock's stale threshold rose from 120 s to 135 s and every
+locked section still ends before its lockfile looks stale; Assumptions and the
+TOKEN-2 **Fix** give the new numbers, and the line numbers into those three
+files point at the committed code. The lock's mechanism, its takers and the
+order of their steps are unchanged. No modelled step changed.

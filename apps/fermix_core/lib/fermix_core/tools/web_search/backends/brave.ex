@@ -55,11 +55,13 @@ defmodule FermixCore.Tools.WebSearch.Backends.Brave do
     end
   end
 
+  # `compressed: true` both asks Brave for gzip and decompresses the answer;
+  # Req does neither by default.
   defp request_options(context, query, api_key) do
     Support.request_options(context,
+      compressed: true,
       headers: [
         {"accept", "application/json"},
-        {"accept-encoding", "gzip"},
         {"x-subscription-token", api_key}
       ],
       params: [q: query, count: 10, safesearch: "moderate"]

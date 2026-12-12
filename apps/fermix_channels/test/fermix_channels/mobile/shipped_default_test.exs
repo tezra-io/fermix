@@ -19,7 +19,6 @@ defmodule FermixChannels.Mobile.ShippedDefaultTest do
   use ExUnit.Case, async: false
 
   alias FermixChannels.Gateway.ChannelRegistry
-  alias FermixChannels.Mobile.Iroh
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState
@@ -84,7 +83,8 @@ defmodule FermixChannels.Mobile.ShippedDefaultTest do
 
     assert mobile_enabled?()
     assert {MobileSupervisor, []} in ChannelRegistry.transport_children(@ready)
-    assert boot_switch().()
+    assert boot_switches().anyone.()
+    assert boot_switches().phones.()
   end
 
   test "an explicit enabled = false keeps the listener off", %{home: home} do
@@ -93,10 +93,12 @@ defmodule FermixChannels.Mobile.ShippedDefaultTest do
     assert :ok = ConfigStore.bootstrap_runtime_config(supervised: false)
 
     refute mobile_enabled?()
-    # The subtree stays registered so the switch can turn it on live; its own
-    # start reads the switch and starts nothing while it is off.
+    # The subtree stays registered so an alignment can start it live; its own
+    # start reads whom the home serves, and this one has no phone to serve
+    # and no computer, so it starts nothing.
     assert {MobileSupervisor, []} in ChannelRegistry.transport_children(@ready)
-    refute boot_switch().()
+    refute boot_switches().phones.()
+    refute boot_switches().anyone.()
   end
 
   test "a home with no mobile section hydrates with the announcement off", %{home: home} do
@@ -115,7 +117,8 @@ defmodule FermixChannels.Mobile.ShippedDefaultTest do
 
     assert :ok = ConfigStore.bootstrap_runtime_config(supervised: false)
 
-    assert Iroh.switch_on?()
+    assert boot_switches().remote_phones.()
+    assert boot_switches().rail.()
   end
 
   test "an explicit iroh = false turns remote reach off", %{home: home} do
@@ -123,7 +126,9 @@ defmodule FermixChannels.Mobile.ShippedDefaultTest do
 
     assert :ok = ConfigStore.bootstrap_runtime_config(supervised: false)
 
-    refute Iroh.switch_on?()
+    # Off for phones, and this home has no computer the rail would run for.
+    refute boot_switches().remote_phones.()
+    refute boot_switches().rail.()
     assert mobile_enabled?()
   end
 
@@ -142,9 +147,9 @@ defmodule FermixChannels.Mobile.ShippedDefaultTest do
 
   defp mobile_config, do: Application.get_env(:fermix_channels, :mobile, [])
 
-  defp boot_switch do
+  defp boot_switches do
     {MobileSupervisor, opts} = MobileSupervisor.boot_child("shipped-default-epoch")
-    Keyword.fetch!(opts, :switch)
+    Keyword.fetch!(opts, :switches)
   end
 
   # The phone block a fresh BEAM of `env` boots with, straight from the shipped config.

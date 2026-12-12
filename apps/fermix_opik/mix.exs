@@ -29,7 +29,7 @@ defmodule FermixOpik.MixProject do
   defp deps do
     [
       {:telemetry, "~> 1.0"},
-      {:req, "~> 0.5"},
+      {:req, "~> 0.6.3"},
       {:jason, "~> 1.4"},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false}
     ]

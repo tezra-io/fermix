@@ -23,7 +23,8 @@ defmodule FermixChannels.Channels.IMessage.Listener do
   `carrier`, so a different Mac's rows never move another's cursor. A row is acknowledged only once it is settled: dropped by
   admission, already handed off (dedupe on its guid), or accepted by
   `Gateway.ingest/2`. A daemon crash after the in-memory hand-off loses that
-  turn, exactly as on every remote channel (D11). The cursor is valid only for
+  turn: delivery is at most once (D11; `FermixChannels.Gateway`, "Delivery is
+  at most once"). The cursor is valid only for
   the database generation it was written under; a different generation at
   `initialize`, or `db.state {generation_changed}`, resets it to now with one
   log line.

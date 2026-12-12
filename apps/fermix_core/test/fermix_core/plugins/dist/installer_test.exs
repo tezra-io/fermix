@@ -10,6 +10,11 @@ defmodule FermixCore.Plugins.Dist.InstallerTest do
 
   @core "0.5.0"
 
+  # How long one install waits for another to release the store's lock, and
+  # how long the test waits for both: 2,000 looks 5 ms apart, and room past it.
+  @contended_lock_wait [attempts: 2_000, delay_ms: 5]
+  @contended_install_wait_ms 15_000
+
   setup do
     root = FermixTestSupport.SafeRm.make_tmp_dir!("fermix-dist-installer")
     fixtures = Path.join(root, "fixtures")
@@ -431,14 +436,18 @@ defmodule FermixCore.Plugins.Dist.InstallerTest do
       {tgz, sha} = build_tarball(ctx.fixtures, "github", "1.2.0")
       idx = wire(ctx, "github", "1.2.0", tgz, sha)
       DistVerifierStub.allow("github", "1.2.0")
-      opts = install_opts(ctx, idx, lock_opts: [attempts: 200, delay_ms: 5])
+      # The second install waits for the first to let go of the store's lock.
+      # A busy machine makes the first slow, never wrong, so the wait is a
+      # bound of its own (`@contended_lock_wait`, ten seconds of looks) and not
+      # a guess at how long an install takes.
+      opts = install_opts(ctx, idx, lock_opts: @contended_lock_wait)
 
       results =
         [
           Task.async(fn -> Installer.run_install("github", opts) end),
           Task.async(fn -> Installer.run_install("github", opts) end)
         ]
-        |> Enum.map(&Task.await(&1, 5_000))
+        |> Enum.map(&Task.await(&1, @contended_install_wait_ms))
         |> Enum.sort()
 
       assert results == [ok: :already_installed, ok: :installed]
@@ -454,10 +463,24 @@ defmodule FermixCore.Plugins.Dist.InstallerTest do
       token = Path.join(Store.paths(ctx.root).run, "github.token")
       File.write!(token, "tok")
 
-      start_supervised!({Installer, [root: ctx.root, name: :test_boot_installer]})
+      start_supervised!({Installer, [root: ctx.root, name: :test_boot_installer, sweep: true]})
 
       refute File.exists?(staging_junk)
       refute File.exists?(token)
+    end
+
+    # The sweep is the home's daemon's alone, so a start that leaves the
+    # option out must not run it.
+    test "init sweeps nothing unless its start says to", ctx do
+      staging_junk = Path.join(Store.paths(ctx.root).staging, "another-engines-1.0.0")
+      File.mkdir_p!(staging_junk)
+      token = Path.join(Store.paths(ctx.root).run, "github.token")
+      File.write!(token, "tok")
+
+      start_supervised!({Installer, [root: ctx.root, name: :test_untold_installer]})
+
+      assert File.exists?(staging_junk)
+      assert File.exists?(token)
     end
 
     test "init skips the sweep when another VM holds the store lock", ctx do
@@ -465,7 +488,7 @@ defmodule FermixCore.Plugins.Dist.InstallerTest do
       File.mkdir_p!(staging_junk)
       File.write!(Store.paths(ctx.root).lock, "held\n")
 
-      start_supervised!({Installer, [root: ctx.root, name: :test_busy_installer]})
+      start_supervised!({Installer, [root: ctx.root, name: :test_busy_installer, sweep: true]})
 
       assert File.exists?(staging_junk)
       FermixTestSupport.SafeRm.rm!(Store.paths(ctx.root).lock)

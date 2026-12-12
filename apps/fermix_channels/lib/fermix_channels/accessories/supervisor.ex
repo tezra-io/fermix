@@ -12,10 +12,11 @@ defmodule FermixChannels.Accessories.Supervisor do
 
     * **The switch.** `[fermix_channels.accessories] enabled`, default off
       (`FermixCore.Accessories.Config`). The channels application registers
-      this subtree for the whole boot, on or off (`boot_child/0`), and
-      `start_link/1` starts nothing while it is off; `switch/2` starts or
-      stops the registered child when the setting changes, the mobile
-      channel's precedent. Off, there is no watcher and no port is opened.
+      this subtree for the whole of a daemon's boot, on or off
+      (`boot_child/0`), and `start_link/1` starts nothing while it is off;
+      `switch/2` starts or stops the registered child when the setting
+      changes, the mobile channel's precedent. Off, there is no watcher and
+      no port is opened.
     * **The role.** Only a primary: it is in `Home.Role`'s primary-only list,
       so a device-role or candidate engine never starts it, whatever its
       `machine.toml` says after a move.
@@ -25,8 +26,9 @@ defmodule FermixChannels.Accessories.Supervisor do
       accessory stays attached and is told voice is not ready while voice is
       off, its key missing, or its runtime not started this boot.
 
-  A test tree never registers it (`FermixChannels.Application`): a suite run
-  against a home that has accessories on must open no port.
+  No boot but the home's daemon's registers it
+  (`FermixChannels.Application`): a source run beside the daemon, or a suite
+  run against a home that has accessories on, must open no port.
   """
 
   use Supervisor
@@ -70,9 +72,9 @@ defmodule FermixChannels.Accessories.Supervisor do
   `FermixChannels.Mobile.Supervisor.switch/2` does the phone's: on, the
   registered child starts again and reads its switch (`:not_started` when it
   still reads off, or this is not a Mac); `{:error, :not_ready}` when this
-  boot registered none (a device-role engine, or a test tree); off, the child
-  stops and stays registered. `:parent` replaces the channels supervisor in
-  a test.
+  boot registered none (a device-role engine, or a boot that is not the
+  daemon's: a source run, a test tree); off, the child stops and stays
+  registered. `:parent` replaces the channels supervisor in a test.
   """
   @spec switch(boolean(), keyword()) ::
           {:ok, :started | :not_started | :stopped} | {:error, :not_ready | term()}

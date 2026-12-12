@@ -16,12 +16,17 @@ defmodule FermixChannels.Mobile.Management do
   them into wire JSON and owns every sentence. A device row names its kind
   (M75 §3): a phone or a desktop.
 
-  The enable switch is live: once core has written it, `apply_enabled/2` starts
-  or stops the subtree at once (M51 §5.5). The port, the address and the
-  announcement are still read when the subtree starts. Every verb gates on
-  whether the subtree is running, never on the switch alone, and the paired
-  devices, which are a file, are listed and revoked from that file while it is
-  not running.
+  The phone channel's two switches are live: once core has written one,
+  `apply_enabled/2` or `apply_iroh/2` has the transport brought to whom the
+  home serves now (`Mobile.Served`), at once (M51 §5.5). The port, the
+  address and the announcement are still read when the subtree starts.
+
+  The subtree carries the home's computers too, and runs for them alone while
+  the phone channel is off. So a phone's verbs and facts gate on phones being
+  served, the switch on and the subtree running, never on either alone; the
+  paired devices, which are a file, are listed and revoked from that file
+  while the subtree is not running, and a computer is linked whatever the
+  phone's switches say.
   """
 
   require Logger
@@ -39,6 +44,7 @@ defmodule FermixChannels.Mobile.Management do
   alias FermixChannels.Mobile.Protocol
   alias FermixChannels.Mobile.Push.Config, as: PushConfig
   alias FermixChannels.Mobile.Push.PigeonDispatcher
+  alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Session
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixCore.Computers.Store, as: ComputerStore
@@ -387,7 +393,7 @@ defmodule FermixChannels.Mobile.Management do
   def status(opts) when is_list(opts) do
     config = mobile_config(opts)
     refusal = surface_refusal(opts)
-    started? = refusal == :none and subtree_started?(opts)
+    started? = refusal == :none and serving_phones?(config, opts)
 
     with {:ok, runtime} <- runtime_facts(started?, config, opts) do
       {:ok,
@@ -398,7 +404,7 @@ defmodule FermixChannels.Mobile.Management do
          refusal: refusal_fact(refusal),
          hold: hold_fact(enabled?(config) and not started? and refusal == :none, opts),
          identity: identity_fact(opts),
-         remote: remote_fact(started?, opts),
+         remote: remote_fact(started? and Served.remote_phones?(config), opts),
          apns: apns_status(Keyword.get(config, :push, enabled: false), started?, opts),
          protocol_version: Protocol.protocol_version()
        })}
@@ -407,20 +413,27 @@ defmodule FermixChannels.Mobile.Management do
 
   @doc """
   Turns the phone channel on or off while the daemon runs, after core has
-  written the switch (`FermixCore.Management.Settings`). Answers what the
-  subtree did: see `FermixChannels.Mobile.Supervisor.switch/2`. A boot that
+  written the switch (`FermixCore.Management.Settings`): the transport is
+  brought to whom the home serves now (`Mobile.Served.align/1`), and this
+  answers what that did for phones. On: `:started` once the subtree runs, and
+  `:not_started` when its start came back empty (the admission check refused
+  it and recorded why). Off: `:stopped`, whether the subtree stopped or stays
+  up for the home's computers with the phone's own carriers down. A boot that
   registered no subtree has nothing to start: `{:error, :waiting_for_setup}`
   while setup still is not finished, and `{:error, :not_ready}` once it is,
-  when the next start runs it.
+  when the next start runs it. `:align` replaces the alignment in a test.
   """
   @spec apply_enabled(boolean(), keyword()) ::
           {:ok, :started | :not_started | :stopped}
           | {:error, :waiting_for_setup | :not_ready | term()}
-  def apply_enabled(enabled?, opts \\ []) when is_boolean(enabled?) and is_list(opts) do
-    enabled?
-    |> MobileSupervisor.switch(Keyword.take(opts, [:parent, :device_store]))
-    |> name_what_it_waits_for(opts)
-  end
+  def apply_enabled(enabled?, opts \\ []) when is_boolean(enabled?) and is_list(opts),
+    do: opts |> align() |> phones_follow(enabled?) |> name_what_it_waits_for(opts)
+
+  defp phones_follow({:ok, %{transport: true}}, true), do: {:ok, :started}
+  defp phones_follow({:ok, %{transport: false}}, true), do: {:ok, :not_started}
+  defp phones_follow({:ok, _alignment}, false), do: {:ok, :stopped}
+  defp phones_follow({:error, :not_ready}, false), do: {:ok, :stopped}
+  defp phones_follow({:error, _reason} = error, _enabled?), do: error
 
   defp name_what_it_waits_for({:error, :not_ready}, opts) do
     if held_for_setup?(opts), do: {:error, :waiting_for_setup}, else: {:error, :not_ready}
@@ -430,13 +443,26 @@ defmodule FermixChannels.Mobile.Management do
 
   @doc """
   Turns the phone channel's reach from anywhere on or off while the daemon
-  runs, after core has written the switch. Answers what the rail did: see
-  `FermixChannels.Mobile.Supervisor.switch_iroh/2`.
+  runs, after core has written the switch, as `apply_enabled/2` does the
+  channel. On: `:started` once the rail runs, and `:not_started` when its
+  start came back empty. Off: `:stopped`, whether the rail stopped or stays
+  up for the home's computers, the phones' sessions on it ended.
+  `{:error, :not_ready}` is a subtree that is not running, so there is no
+  rail to move; it reads the switch when it starts.
   """
   @spec apply_iroh(boolean(), keyword()) ::
           {:ok, :started | :not_started | :stopped} | {:error, :not_ready | term()}
   def apply_iroh(on?, opts \\ []) when is_boolean(on?) and is_list(opts),
-    do: MobileSupervisor.switch_iroh(on?, Keyword.take(opts, [:parent]))
+    do: opts |> align() |> rail_follows(on?)
+
+  defp rail_follows({:ok, %{rail: true}}, true), do: {:ok, :started}
+  defp rail_follows({:ok, %{transport: true}}, true), do: {:ok, :not_started}
+  defp rail_follows({:ok, %{transport: false}}, true), do: {:error, :not_ready}
+  defp rail_follows({:ok, _alignment}, false), do: {:ok, :stopped}
+  defp rail_follows({:error, :not_ready}, false), do: {:ok, :stopped}
+  defp rail_follows({:error, _reason} = error, _on?), do: error
+
+  defp align(opts), do: Keyword.get(opts, :align, &Served.align/0).()
 
   @doc """
   Whether a phone is paired here (M106 §8, D3): the phones' channel is on,
@@ -461,19 +487,18 @@ defmodule FermixChannels.Mobile.Management do
   end
 
   @doc """
-  Whether a computer of this home is linked here (M106 §8, D9): the phones'
-  channel is on, since a computer's link runs on it, and its paired devices
-  hold a computer, connected now or not, since a row written while it is
-  away reaches the Mac chat at its next connection. These rows are the home's
-  own record of its computers (`Home.Link.computer_rows/0` reads the same
-  ones, with whether each is connected). Read as `phone_paired?/1` reads, so
-  the daemon and a tree-less CLI give one answer; seams as there.
+  Whether a computer of this home is linked here (M106 §8, D9): its paired
+  devices hold a computer, connected now or not, since a row written while it
+  is away reaches the Mac chat at its next connection, and whatever the phone
+  channel's switches say, since a computer's link is none of theirs
+  (`Mobile.Served`). These rows are the home's own record of its computers
+  (`Home.Link.computer_rows/0` reads the same ones, with whether each is
+  connected). Read as `phone_paired?/1` reads, so the daemon and a tree-less
+  CLI give one answer; seams as there, bar `:config`.
   """
   @spec computer_linked?(keyword()) :: boolean()
-  def computer_linked?(opts \\ []) when is_list(opts) do
-    enabled?(mobile_config(opts)) and
-      any_device?(opts, &(value(&1, :kind) == :desktop), "whether a computer is linked")
-  end
+  def computer_linked?(opts \\ []) when is_list(opts),
+    do: any_device?(opts, &(value(&1, :kind) == :desktop), "whether a computer is linked")
 
   defp any_device?(opts, counts?, question) do
     case paired_devices(opts) do
@@ -514,16 +539,18 @@ defmodule FermixChannels.Mobile.Management do
     end
   end
 
-  # The pairing verbs' gate: a running subtree serves, and the switch decides
-  # whether it runs. With nothing running the refusal is named before any
-  # process call: the switch off, a surface refused, one this boot held for
-  # setup that still is not finished, or one turned on that has not started.
-  # Without the gate these surfaced as raw `{:dependency_exit, _, {:noproc, _}}`
-  # tuples.
+  # The pairing verbs' gate: phones are served while their switch is on and
+  # the subtree runs. Otherwise the refusal is named before any process call:
+  # the switch off, where a subtree may still run for the home's computers, a
+  # surface refused, one this boot held for setup that still is not finished,
+  # or one turned on that has not started. Without the gate these surfaced as
+  # raw `{:dependency_exit, _, {:noproc, _}}` tuples.
   defp require_serving(opts) do
+    config = mobile_config(opts)
+
     cond do
-      subtree_started?(opts) -> :ok
-      not enabled?(mobile_config(opts)) -> {:error, :mobile_disabled}
+      serving_phones?(config, opts) -> :ok
+      not enabled?(config) -> {:error, :mobile_disabled}
       surface_refusal(opts) != :none -> {:error, :mobile_surface_refused}
       held_for_setup?(opts) -> {:error, :mobile_waiting_for_setup}
       true -> {:error, :mobile_not_started}
@@ -554,8 +581,13 @@ defmodule FermixChannels.Mobile.Management do
   defp refusal_fact(:none), do: nil
   defp refusal_fact({:error, reason}), do: MobileSupervisor.refusal_word(reason)
 
-  # An enabled flag is not a running channel, and a disabled one does not stop
-  # one. The running subtree is its supervisor (`Mobile.Supervisor.running?/1`).
+  # An enabled flag is not a running channel, and a running subtree is not a
+  # phone's: it runs for the home's computers too. Phones are served while
+  # both hold (`Mobile.Supervisor.serving_phones?/1`, of this call's config).
+  defp serving_phones?(config, opts), do: enabled?(config) and subtree_started?(opts)
+
+  # The running subtree is its supervisor (`Mobile.Supervisor.running?/1`): what
+  # decides whether the trust store is asked or its file read.
   defp subtree_started?(opts),
     do: MobileSupervisor.running?(Keyword.get(opts, :whereis, &GenServer.whereis/1))
 
@@ -789,9 +821,12 @@ defmodule FermixChannels.Mobile.Management do
 
   # A removed computer's record of what it offered goes with its row
   # (`FermixCore.Computers.Store`); a record that cannot go is said in the log,
-  # since the computer itself is already removed.
+  # since the computer itself is already removed. It may have been the last
+  # the transport served, so the transport is aligned (`Served.changed/1`;
+  # `:served_changed` replaces it in a test).
   defp revoked(%{kind: :desktop}, device_id, opts) do
     home = Keyword.get_lazy(opts, :root, &ConfigStore.fermix_home/0)
+    :ok = Keyword.get(opts, :served_changed, &Served.changed/0).()
 
     case ComputerStore.forget(home, device_id) do
       :ok ->
@@ -967,6 +1002,12 @@ defmodule FermixChannels.Mobile.Management do
   # One that is not ready after the wait adds nothing; the phone learns the
   # route from `pair_approved` once it is ready.
   defp remote_params(opts) do
+    if Served.remote_phones?(mobile_config(opts)), do: rail_params(opts), else: []
+  end
+
+  # Asked only while the rail serves phones: one that runs for a computer
+  # alone is no route of a phone's, and is not waited for.
+  defp rail_params(opts) do
     helper = Keyword.get(opts, :iroh_helper, Helper)
     :ok = await_rail(helper, opts)
 

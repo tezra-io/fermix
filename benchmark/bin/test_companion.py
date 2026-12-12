@@ -47,7 +47,7 @@ class FakeDaemon:
     inbox (unless `inbox` is False); an `attach_file` is checked against the
     file there, recorded with the file's mode, and the file removed, or refused
     by name with `refuse_attach`; a message's user row carries the files its
-    `attach_ids` name."""
+    `attach_ids` name. Every `client_hello` is kept in `hellos`."""
 
     def __init__(self, stray: bool = False, offline_row: str | None = None,
                  inbox: bool = True, refuse_attach: bool = False):
@@ -64,6 +64,7 @@ class FakeDaemon:
         self.stray = stray
         self.offline_row = offline_row
         self.connections = 0
+        self.hellos: list[dict] = []
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.server.bind(self.path)
         self.server.listen(4)
@@ -118,10 +119,11 @@ class FakeDaemon:
     def _on(self, event, send):
         kind = event["type"]
         if kind == "client_hello":
-            if event["protocol_version"] not in (6, 7):
+            self.hellos.append(event)
+            if event["protocol_version"] not in (6, 7, 8):
                 send({"type": "error", "reason": "unsupported_protocol_version"})
                 return
-            hello = {"type": "server_hello", "min_version": 6, "max_version": 7}
+            hello = {"type": "server_hello", "min_version": 6, "max_version": 8}
             if self.inbox:
                 hello["attachments"] = {"dir": self.inbox, "max_bytes": 1_048_576}
             send(hello)
@@ -356,6 +358,23 @@ def test_a_replys_blocks_are_kept_with_its_text_done(daemon):
     evidence = _drive(daemon(), {})
 
     assert evidence.target.block_types() == {"places"}
+    assert evidence.target.blocks() == [{"type": "places", "places": []}]
+
+
+# A case that names the block types it draws says them in its hello, at the first
+# version that sends a type by name; one that names none says the driver's own.
+def test_a_case_that_names_draws_says_them_in_a_version_8_hello(daemon):
+    fake = daemon()
+
+    named = _drive(fake, {"draws": ["choices", "email_drafts"]})
+    none = _drive(fake, {"draws": []})
+    plain = _drive(fake, {})
+
+    assert named.ok and none.ok and plain.ok
+    assert fake.hellos == [
+        {"type": "client_hello", "protocol_version": 8, "draws": ["choices", "email_drafts"]},
+        {"type": "client_hello", "protocol_version": 8, "draws": []},
+        {"type": "client_hello", "protocol_version": 7}]
 
 
 def test_a_stray_announcement_never_ends_a_watched_request(daemon):
@@ -477,6 +496,17 @@ def test_a_companion_case_loads_unattended_with_its_spec(tmp_path):
     assert case.expect["wire"] == {"reads_find_marker": True}
 
 
+def test_a_companion_case_that_draws_a_named_block_may_expect_it(tmp_path):
+    cases = [_case("a", companion={"draws": ["choices"]},
+                   expect={"wire": {"text_done_blocks": ["choices", "places"]}}),
+             _case("b", companion={"draws": []}, expect={"wire": {"text_done_blocks": ["places"]}})]
+
+    first, second = _load(tmp_path, cases)[0].scenarios[0].cases
+
+    assert first.companion == {"draws": ["choices"]}
+    assert second.companion == {"draws": []}
+
+
 def test_companion_keys_are_refused_off_the_companion_drive(tmp_path):
     cases = [{"id": "a", "query": "hello", "companion": {"reads": ["search"]},
               "expect": {"wire": {"events_all": ["text_done"]}}}, _case("b")]
@@ -516,6 +546,11 @@ def test_a_cancelled_message_is_graded_on_the_wire_alone(tmp_path):
     ({"offline_wait_s": 0}, "`companion.offline_wait_s` must be an integer"),
     ({"cancel": "running", "reads": ["search"]}, "go without `cancel`"),
     ({"surprise": 1}, "unknown `companion` key `surprise`"),
+    ({"draws": "choices"}, "`companion.draws` must be a list"),
+    ({"draws": ["Choices"]}, "`companion.draws` must be a list"),
+    ({"draws": ["choices", "choices"]}, "distinct"),
+    ({"draws": [f"t{i}" for i in range(33)]}, "at most 32"),
+    ({"draws": ["email_drafts"], "offline_wait_s": 1}, "`companion.draws` goes without"),
 ])
 def test_a_malformed_companion_spec_is_named(tmp_path, spec, fragment):
     assert any(fragment in p for p in _problems(tmp_path, [_case("a", companion=spec),
@@ -530,6 +565,7 @@ def test_a_malformed_companion_spec_is_named(tmp_path, spec, fragment):
     ({"blocker_events_all": ["text_done"]}, "needs `companion.cancel: waiting`"),
     ({"text_done_blocks": []}, "`wire.text_done_blocks` must be a non-empty list"),
     ({"media_row": False}, "`wire.media_row` must be true"),
+    ({"text_done_blocks": ["choices"]}, "which `companion.draws` does not name"),
     ({"latency": 1}, "unknown `wire` key `latency`"),
 ])
 def test_a_malformed_wire_map_is_named(tmp_path, wire, fragment):
@@ -588,6 +624,88 @@ def test_a_cancelled_case_is_graded_from_the_wire_without_opik(tmp_path, monkeyp
     assert result["outcome"] == "pass"
     assert [g["key"] for g in result["turns"][0]["gates"]] == ["wire.events_all",
                                                               "wire.error_code"]
+
+
+class FakeOpik:
+    """Every marker's trace is at hand, its output the reply as the engine stored it."""
+
+    def __init__(self, stored):
+        self.stored, self.asked = stored, []
+
+    def poll_for_marker(self, prefix, marker, after, seen, timeout_s, interval_s):
+        self.asked.append(prefix)
+        return {"id": f"trace-{marker}"}
+
+    def await_complete(self, found):
+        trace = {"id": found["id"], "output": {"text": self.stored},
+                 "_eval_trace_complete": True, "total_estimated_cost": 0.01,
+                 "usage": {"total_tokens": 10}, "metadata": {"iterations": 1},
+                 "start_time": "2026-12-06T10:00:00Z"}
+        return trace, [{"type": "llm", "metadata": {"status": "ok"}, "model": "m"}]
+
+
+DRAFTS = {"type": "email_drafts", "drafts": [{"draft_id": "dr_1", "to": ["anna@example.com"]}]}
+STORED = "Drafted. Send it?\n\nEmail draft from Gmail, not sent\n\n- To: anna@example.com"
+
+
+def _sent(text, blocks):
+    """A completed turn's evidence: the text and blocks its `text_done` carried."""
+    target = companion.TurnWire("m")
+    target.events = [{"type": "accepted"}, {"type": "turn_started"},
+                     {"type": "text_done", "text": text, "blocks": blocks, "server_seq": 4}]
+    return companion.Evidence(True, None, run_eval.now_utc(), 1200.0, target)
+
+
+# A case that names what it draws is graded on the text the app was sent, as the
+# phone's is: a session that draws `email_drafts` is sent the reply's sentence
+# alone, where the trace holds the stored text with each draft's words; and the
+# judge reads the blocks sent under it.
+def test_a_case_that_names_draws_is_graded_on_what_the_app_was_sent(tmp_path, monkeypatch):
+    expect = {"reply_not_matches": "Email draft", "reply_matches": "Send it",
+              "wire": {"text_done_blocks": ["email_drafts"]}}
+    loaded = _load(tmp_path, [_case("a", companion={"draws": ["email_drafts"]}, expect=expect,
+                                    rubric="1. It asks whether to send."),
+                              _case("b", expect={**expect,
+                                                 "wire": {"events_all": ["text_done"]}})])
+    suite, scenario = loaded[0], loaded[0].scenarios[0]
+    monkeypatch.setattr(companion, "drive",
+                        lambda *a, **k: _sent("Drafted. Send it?", [DRAFTS]))
+    seen = {}
+
+    def judge_case(cfg, query, reply, rubric, **kwargs):
+        seen["reply"] = reply
+        return SimpleNamespace(evaluated=True, passed=True, score=1.0, rationale="", error=None,
+                               backend="fake", called=True, provider="p", model="m",
+                               reasoning_effort=None, finish_reason="stop", input_tokens=1,
+                               output_tokens=1, total_tokens=2, requirements=None)
+    monkeypatch.setattr(run_eval.judge, "judge_case", judge_case)
+    home = tmp_path / "x-eval"
+    home.mkdir()
+    (home / "config.toml").write_text("")
+    cfg = SimpleNamespace(
+        daemon=SimpleNamespace(fermix_home=str(home), default_timeout_ms=60_000),
+        opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=1, ui_base="http://opik"),
+        budgets=SimpleNamespace(max_cost_usd=1.0, max_duration_ms=600_000),
+        rubric_failures="fail")
+
+    drawn = run_eval.run_companion_case(cfg, FakeOpik(STORED), suite, scenario,
+                                        scenario.cases[0], "run1", 1, judge_on=True)
+    plain = run_eval.run_companion_case(cfg, FakeOpik(STORED), suite, scenario,
+                                        scenario.cases[1], "run1", 1, judge_on=False)
+
+    assert drawn["outcome"] == "pass", drawn["turns"][0]["gates"]
+    assert drawn["turns"][0]["reply"] == "Drafted. Send it?"
+    assert json.dumps(DRAFTS, ensure_ascii=False, sort_keys=True) in seen["reply"]
+    assert seen["reply"].startswith("Drafted. Send it?\n\n[Sent to the app")
+    gates = {g["key"]: g["passed"] for g in plain["turns"][0]["gates"]}
+    assert gates["reply_not_matches"] is False
+    assert plain["turns"][0]["reply"] == STORED
+
+    # A case that names nothing records the trace's reply, as it always has,
+    # even where the trace recorded none and the wire carried text.
+    unrecorded = run_eval.run_companion_case(cfg, FakeOpik(""), suite, scenario,
+                                             scenario.cases[1], "run1", 1, judge_on=False)
+    assert unrecorded["turns"][0]["reply"] == ""
 
 
 def test_an_unreachable_socket_is_incomplete_not_failed(tmp_path, monkeypatch):

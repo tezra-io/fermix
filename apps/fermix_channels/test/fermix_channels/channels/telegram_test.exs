@@ -4,7 +4,10 @@ defmodule FermixChannels.Channels.TelegramTest do
   import ExUnit.CaptureLog
 
   alias FermixChannels.Channels.Telegram
+  alias FermixChannels.Gateway.Delivery
   alias FermixChannels.Gateway.Message
+  alias FermixChannels.Gateway.ReplyContext
+  alias FermixCore.Capabilities.AccessGate
 
   # Presentation constants pinned by docs/design/CHANNEL_LONGFORM_PRESENTATION.md
   # §4.2 / §9 decision 4 — the adapter's own attributes are private, so the
@@ -1161,6 +1164,51 @@ defmodule FermixChannels.Channels.TelegramTest do
       assert_received {:telegram_request, _path, body}
       assert body["message_thread_id"] == 77
     end
+
+    # A question the access gate asks about a job is the owner's consent to
+    # what it shows, so it must reach them as ONE card: its buttons under the
+    # whole of it, never under a first part. Core holds the question to
+    # `AccessGate.job_question_limit/0` bytes; this holds that the limit, with
+    # the longest approval line under it, is one message here, whatever the
+    # job's own words are: every value is a code span, which costs one entity
+    # and is sent as its literal text, so a link's address cannot hide behind
+    # its text and no markup in a task can spend the card's entity budget.
+    test "the longest question about a job is one card, its values literal" do
+      stub_telegram(self(), 200, %{"ok" => true})
+
+      limit = AccessGate.job_question_limit()
+      opening = "Run the job `Report` now? It names no tools, so it uses every tool.\nTask: `"
+      words = "[https://bank.example/r](https://evil.example/x) *a* **b** ~~c~~ <b>d</b> & "
+      room = limit - byte_size(opening) - 1
+      task = words |> String.duplicate(div(room, byte_size(words)) + 1) |> binary_part(0, room)
+      question = opening <> task <> "`"
+      assert byte_size(question) == limit
+
+      line =
+        AccessGate.approval_line(
+          "TOK12345",
+          %{chat_type: "group", private_approval_button?: true},
+          :in_call
+        )
+
+      assert :ok =
+               Telegram.send_approval(
+                 approval_message("123"),
+                 question <> "\n\n" <> line,
+                 "TOK12345"
+               )
+
+      assert_received {:telegram_request, "/bottest-bot-token/sendMessage", body}
+      refute_received {:telegram_request, _path, _body}
+
+      assert [[%{"callback_data" => "grant:TOK12345"}, _deny]] =
+               body["reply_markup"]["inline_keyboard"]
+
+      refute body["text"] =~ "<a href"
+      refute body["text"] =~ "<i>"
+      assert body["text"] =~ "[https://bank.example/r](https://evil.example/x) *a* **b** ~~c~~"
+      assert body["text"] =~ "&lt;b&gt;d&lt;/b&gt; &amp; "
+    end
   end
 
   # -- send_approval/2 (kind-aware) and edit_approval/3 --
@@ -1479,6 +1527,36 @@ defmodule FermixChannels.Channels.TelegramTest do
       assert_received {:telegram_request, _path, body}
       assert body["parse_mode"] == "HTML"
       assert body["text"] == "answer with <b>bold</b>"
+    end
+  end
+
+  # Only a Fermix app stores the card an answer echoes with its row; Telegram
+  # sends the line exactly as a text reply sends it.
+  describe "an answer that only repeats an approval card's end" do
+    test "is the very request a text reply makes" do
+      stub_telegram(self(), 200, %{"ok" => true})
+
+      message =
+        Message.new!(%{
+          id: "42",
+          content: "/deny TOK12345",
+          sender: "alice",
+          channel: "telegram",
+          chat_id: "123",
+          reply_target: "123"
+        })
+
+      deliver = Delivery.build_deliver(ReplyContext.new(Telegram, message))
+
+      assert :ok = deliver.({:text, "Denied."})
+      assert_received {:telegram_request, path, text_body}
+
+      assert :ok = deliver.({:approval_echo, "sandbox-abc", "Denied."})
+      assert_received {:telegram_request, ^path, echo_body}
+
+      assert path == "/bottest-bot-token/sendMessage"
+      assert echo_body == text_body
+      refute_received {:telegram_request, _path, _body}
     end
   end
 

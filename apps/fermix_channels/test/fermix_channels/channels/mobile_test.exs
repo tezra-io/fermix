@@ -14,8 +14,13 @@ defmodule FermixChannels.Channels.MobileTest do
   alias FermixChannels.Mobile.MediaStore
   alias FermixChannels.Mobile.SocketHandler
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
+  alias FermixChannels.Test.PhonesServed
+  alias FermixCore.Companion.Protocol, as: ChatProtocol
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.ReplyBlocks
+  alias FermixCore.Tools.EmailDraft
+  alias FermixCore.Tools.OfferReplies
+  alias FermixCore.Tools.SendAttachment
 
   defmodule StoreStub do
     def append(profile_id, attrs, _opts) do
@@ -70,7 +75,15 @@ defmodule FermixChannels.Channels.MobileTest do
     end
 
     def history_page(_profile, _opts) do
-      {:ok, %{messages: [Process.get({__MODULE__, :last_row})], next_after_seq: nil}}
+      case Process.get({__MODULE__, :history}) do
+        nil -> {:ok, %{messages: [Process.get({__MODULE__, :last_row})], next_after_seq: nil}}
+        answer -> answer
+      end
+    end
+
+    def advance_push_cursor(profile, server_seq, _opts) do
+      send(self(), {:push_cursor, profile, server_seq})
+      {:ok, server_seq}
     end
 
     def get_client_request(profile, client_id, _opts),
@@ -80,6 +93,20 @@ defmodule FermixChannels.Channels.MobileTest do
       send(self(), {:preview_attached, profile, server_seq, preview})
       {:ok, %{server_seq: server_seq, media_refs: [], link_previews: [preview]}}
     end
+  end
+
+  # Tells the test which process read the row: the push task.
+  defmodule LaunchedStore do
+    def history_page(_profile, opts) do
+      send(Keyword.fetch!(opts, :test_pid), {:task_ran, Process.get(:"$ancestors")})
+      {:error, :stand_in}
+    end
+  end
+
+  # A store that cannot answer, a Repo down or late, exits its caller.
+  defmodule ExitingStore do
+    def advance_push_cursor(_profile, _server_seq, _opts),
+      do: exit({:noproc, {GenServer, :call, [FermixCore.Memory.Repo]}})
   end
 
   # Reports each request settlement to the test by name: the Queue fires a
@@ -168,8 +195,10 @@ defmodule FermixChannels.Channels.MobileTest do
 
     Application.put_env(:fermix_channels, :companion_approvals, approvals)
 
-    Application.put_env(:fermix_channels, :mobile_approval_push, fn profile_id, ttl_s ->
-      send(test_pid, {:approval_push, profile_id, ttl_s})
+    Application.put_env(:fermix_channels, :mobile_approval_push, fn profile_id,
+                                                                    approval_id,
+                                                                    ttl_s ->
+      send(test_pid, {:approval_push, profile_id, approval_id, ttl_s})
       {:ok, %{status: :sent, sent: 1}}
     end)
 
@@ -182,11 +211,8 @@ defmodule FermixChannels.Channels.MobileTest do
     start_supervised!(Turns)
     start_supervised!({DeviceRegistry, name: DeviceRegistry})
 
-    # The phone subtree runs: its supervisor's name is registered.
-    start_supervised!(%{
-      id: :phone_subtree,
-      start: {Agent, :start_link, [fn -> :phone_subtree end, [name: MobileSupervisor]]}
-    })
+    # Phones are served: their channel is on and the subtree's name is registered.
+    :ok = PhonesServed.start!(:phone_subtree)
 
     Application.put_env(:fermix_channels, :mobile_media_resolver, fn media ->
       {:ok,
@@ -312,21 +338,34 @@ defmodule FermixChannels.Channels.MobileTest do
 
     # What the phone draws is read off its session's event, never the payload
     # (M85 E4, M89 §06): its lists and trips once its channel pulled each
-    # index, its events from mobile 3.
+    # index, its events from mobile 3, and the block types its hello named.
     test "a message carries what its phone draws into the turn's metadata" do
       payload = %{
         "client_msg_id" => "client-3",
         "profile_id" => "main",
         "text" => "What is on Saturday?",
         "attach_ids" => [],
-        "draws_lists" => true
+        "draws_lists" => true,
+        "draws_email_drafts" => true
       }
 
-      event = %{type: "msg", payload: payload, draws_trips: true, draws_events: true}
+      event = %{
+        type: "msg",
+        payload: payload,
+        draws_trips: true,
+        draws_events: true,
+        draws_choices: true
+      }
 
       assert {:ok, [%Message{metadata: metadata}]} = Mobile.parse_event(event)
-      assert %{draws_trips: true, draws_events: true} = metadata
+      assert %{draws_trips: true, draws_events: true, draws_choices: true} = metadata
       refute Map.has_key?(metadata, :draws_lists)
+      refute Map.has_key?(metadata, :draws_email_drafts)
+
+      named = %{event | draws_choices: false} |> Map.put(:draws_email_drafts, true)
+      assert {:ok, [%Message{metadata: metadata}]} = Mobile.parse_event(named)
+      assert %{draws_email_drafts: true} = metadata
+      refute Map.has_key?(metadata, :draws_choices)
     end
 
     test "refuses a raw wire envelope: only decoded protocol events parse" do
@@ -419,6 +458,249 @@ defmodule FermixChannels.Channels.MobileTest do
 
       assert_receive {:mobile_event, "main", %{"t" => "text_done", "blocks" => [^block]}}
       assert ReplyBlocks.take(ctx.holder, ctx.key) == []
+    end
+  end
+
+  # A turn from a phone that draws chips: the answers `offer_replies` kept
+  # ride its reply's row and text_done as the `choices` block, once, and leave
+  # by the one filter every row leaves by: a phone that named `choices` is
+  # sent them, the Mac and a phone that named none the row without them.
+  describe "a phone turn's chips" do
+    setup do
+      previous = Application.fetch_env(:fermix_channels, :mobile_reply_blocks)
+      on_exit(fn -> restore_env(:mobile_reply_blocks, previous) end)
+      holder = start_supervised!({ReplyBlocks, name: nil}, id: :phone_turn_chips)
+      Application.put_env(:fermix_channels, :mobile_reply_blocks, holder)
+      key = Companion.conversation_key("main")
+
+      turn = %{
+        agent_name: "main",
+        conversation_key: key,
+        reply_blocks: holder,
+        channel: "mobile",
+        draws_choices: true,
+        source_trust: :operator,
+        computer_use_origin: :interactive
+      }
+
+      %{holder: holder, key: key, turn: turn}
+    end
+
+    test "the reply carries them on its row and text_done, sent only where drawn", ctx do
+      chips = ["Book Thursday", "Friday instead", "Not now"]
+      block = %{"type" => "choices", "choices" => chips}
+      assert {:ok, %{success: true}} = OfferReplies.execute(%{"choices" => chips}, ctx.turn)
+
+      text = "Shall I book Thursday, move it to Friday instead, or leave it for now?"
+      message = mobile_message()
+      {:ok, handle} = Mobile.open_draft(message, "Shall")
+      assert {:ok, nil} = Mobile.seal_draft(message, handle, text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [^block]}}
+      assert_receive {:mobile_event, "main", %{"t" => "text_done", "blocks" => [^block]} = done}
+      assert ReplyBlocks.take(ctx.holder, ctx.key) == []
+
+      assert :ok = ChatProtocol.validate_server_payload("text_done", Map.delete(done, "t"))
+      row = Output.row("main", Process.get({StoreStub, :last_row}))
+      assert row["blocks"] == [block]
+
+      for {type, payload} <- [{"text_done", done}, {"row", row}] do
+        drawn = ReplyBlocks.for_session(type, payload, :mobile, 3, ["choices"])
+        assert drawn["blocks"] == [block]
+        assert drawn["text"] == text
+
+        for {wire, version} <- [{:companion, 8}, {:mobile, 3}] do
+          sent = ReplyBlocks.for_session(type, payload, wire, version, [])
+          assert sent == Map.delete(payload, "blocks"), "#{type} on #{wire}"
+        end
+      end
+    end
+
+    test "the next reply in the conversation carries none", ctx do
+      {:ok, %{success: true}} = OfferReplies.execute(%{"choices" => ["Yes", "No"]}, ctx.turn)
+      message = mobile_message()
+
+      {:ok, handle} = Mobile.open_draft(message, "Send")
+      assert {:ok, nil} = Mobile.seal_draft(message, handle, "Send it now?")
+      assert_received {:timeline_append, "main", %{blocks: [%{"type" => "choices"}]}}
+
+      {:ok, handle} = Mobile.open_draft(message, "Sent")
+      assert {:ok, nil} = Mobile.seal_draft(message, handle, "Sent.")
+      assert_received {:timeline_append, "main", %{content: "Sent."} = second}
+      refute Map.has_key?(second, :blocks)
+    end
+  end
+
+  # A turn from a phone that draws email drafts: the drafts `email_draft`
+  # kept are sealed as the turn ends and their words written after its
+  # sentence (`Agents.TurnRunner`, as `ReplyBlocks.seal_drafts/2` and
+  # `stored_text/2` here), and the reply's row and text_done carry them as the
+  # `email_drafts` block, once. A phone that named `email_drafts` is sent the
+  # sentence and the card, the Mac and a phone that named none the whole text
+  # without it.
+  describe "a phone turn's email drafts" do
+    setup do
+      previous = Application.fetch_env(:fermix_channels, :mobile_reply_blocks)
+      on_exit(fn -> restore_env(:mobile_reply_blocks, previous) end)
+      holder = start_supervised!({ReplyBlocks, name: nil}, id: :phone_turn_drafts)
+      Application.put_env(:fermix_channels, :mobile_reply_blocks, holder)
+      key = Companion.conversation_key("main")
+
+      turn = %{
+        agent_name: "main",
+        conversation_key: key,
+        reply_blocks: holder,
+        channel: "mobile",
+        draws_email_drafts: true,
+        mailboxes: [%{plugin: "gmail", name: "Gmail", address: "me@example.com"}],
+        source_trust: :operator,
+        computer_use_origin: :interactive
+      }
+
+      %{holder: holder, key: key, turn: turn}
+    end
+
+    defp mail(subject),
+      do: %{
+        "mailbox" => "gmail",
+        "to" => ["anna@example.com"],
+        "subject" => subject,
+        "body" => "Hi Anna,\nLunch?"
+      }
+
+    # The turn's end, as the turn runner writes it: the drafts sealed, their
+    # words after the sentence.
+    defp turn_end(ctx, sentence) do
+      drafts = ReplyBlocks.seal_drafts(ctx.holder, ctx.key)
+      {drafts, ReplyBlocks.stored_text(sentence, drafts)}
+    end
+
+    defp seal(text) do
+      message = mobile_message()
+      {:ok, handle} = Mobile.open_draft(message, "Draft")
+      assert {:ok, nil} = Mobile.seal_draft(message, handle, text)
+    end
+
+    test "the reply carries them on its row and text_done, its text cut only where drawn", ctx do
+      for subject <- ["Lunch", "Dinner"] do
+        assert {:ok, %{success: true}} = EmailDraft.execute(mail(subject), ctx.turn)
+      end
+
+      sentence = "Shall I send both?"
+      {drafts, text} = turn_end(ctx, sentence)
+      block = %{"type" => "email_drafts", "drafts" => drafts}
+      assert Enum.map(drafts, & &1["subject"]) == ["Lunch", "Dinner"]
+      seal(text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [^block]}}
+      assert_receive {:mobile_event, "main", %{"t" => "text_done", "blocks" => [^block]} = done}
+      assert ReplyBlocks.take(ctx.holder, ctx.key) == []
+
+      assert :ok = ChatProtocol.validate_server_payload("text_done", Map.delete(done, "t"))
+      row = Output.row("main", Process.get({StoreStub, :last_row}))
+      assert row["blocks"] == [block]
+
+      for {type, payload} <- [{"text_done", done}, {"row", row}] do
+        drawn = ReplyBlocks.for_session(type, payload, :mobile, 3, ["email_drafts"])
+        assert drawn["blocks"] == [block]
+        assert drawn["text"] == sentence
+
+        for {wire, version} <- [{:companion, 8}, {:mobile, 3}] do
+          sent = ReplyBlocks.for_session(type, payload, wire, version, [])
+          assert sent == Map.delete(payload, "blocks"), "#{type} on #{wire}"
+          assert sent["text"] == text
+        end
+      end
+    end
+
+    test "a reply that is its drafts alone carries no chips, and is drawn as its card alone",
+         ctx do
+      chips = Map.put(ctx.turn, :draws_choices, true)
+
+      {:ok, %{success: true}} =
+        OfferReplies.execute(%{"choices" => ["Send it", "Not now"]}, chips)
+
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Lunch"), ctx.turn)
+
+      {drafts, text} = turn_end(ctx, "")
+      block = %{"type" => "email_drafts", "drafts" => drafts}
+      assert text == hd(drafts)["text"]
+      seal(text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [^block]}}
+      assert_receive {:mobile_event, "main", %{"t" => "text_done", "blocks" => [^block]} = done}
+
+      named = ["choices", "email_drafts"]
+
+      assert %{"text" => "", "blocks" => [^block]} =
+               ReplyBlocks.for_session("text_done", done, :mobile, 3, named)
+    end
+
+    test "a draft kept after the turn sealed its drafts joins neither the words nor the card",
+         ctx do
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Lunch"), ctx.turn)
+      {drafts, text} = turn_end(ctx, "Send it?")
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Dinner"), ctx.turn)
+      seal(text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [block]}}
+      assert block == %{"type" => "email_drafts", "drafts" => drafts}
+      refute text =~ "Dinner"
+    end
+
+    test "the next reply in the conversation carries none", ctx do
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Lunch"), ctx.turn)
+      {_drafts, text} = turn_end(ctx, "Send it?")
+      seal(text)
+      assert_received {:timeline_append, "main", %{blocks: [%{"type" => "email_drafts"}]}}
+
+      seal("Sent.")
+      assert_received {:timeline_append, "main", %{content: "Sent."} = second}
+      refute Map.has_key?(second, :blocks)
+    end
+
+    # A command answered while the turn runs (an approval's "Approved.", a
+    # /status) is a reply under a turn id of its own: whatever it takes, it
+    # never takes the running turn's loose drafts, which are the turn's seal's
+    # alone.
+    test "a command answered while the turn runs leaves its drafts to the turn's seal", ctx do
+      {:ok, %{success: true}} = EmailDraft.execute(mail("Lunch"), ctx.turn)
+
+      command = %{
+        mobile_message()
+        | id: "client-cmd",
+          content: "/confirm TOKEN",
+          metadata: %{
+            client_msg_id: "client-cmd",
+            turn_id: "turn-client-cmd",
+            mobile_request_type: "command"
+          }
+      }
+
+      assert :ok = Mobile.build_text_reply(command).("Approved.")
+      assert_received {:timeline_append, "main", %{content: "Approved."} = approved}
+      refute Map.has_key?(approved, :blocks)
+
+      {[draft], text} = turn_end(ctx, "Shall I send it?")
+      seal(text)
+
+      assert_received {:timeline_append, "main", %{content: ^text, blocks: [block]}}
+      assert block == %{"type" => "email_drafts", "drafts" => [draft]}
+    end
+
+    # A reply the queue sends whole (no delta reached the phone, a provider
+    # that does not stream, a seal that failed) previews its sentence's links
+    # as a sealed one does: a draft's body is mail, never fetched.
+    test "a reply sent whole previews its sentence's links, never its drafts' bodies'", ctx do
+      body = "Hi Anna,\nThe deck is at https://deck.example.org/q3 if you want it."
+      {:ok, %{success: true}} = EmailDraft.execute(Map.put(mail("Lunch"), "body", body), ctx.turn)
+      {_drafts, text} = turn_end(ctx, "See https://menu.example.org/today first.")
+      assert :ok = Mobile.build_text_reply(mobile_message()).(text)
+
+      assert_receive {:mobile_event, "main",
+                      %{"t" => "text_done", "blocks" => [%{"type" => "email_drafts"}]}}
+
+      assert_receive {:previews_resolve, ["https://menu.example.org/today"]}
     end
   end
 
@@ -562,8 +844,10 @@ defmodule FermixChannels.Channels.MobileTest do
              Approvals.pending(approvals, "main", :mobile)
 
     assert Approvals.pending(approvals, "main", :companion) == []
-    # The push lives as long as the card does (M106 §11.1).
-    assert_receive {:approval_push, "main", 60}
+    # The push lives as long as the card does (M106 §11.1), and names the card
+    # whose wait it checks after holding a connected phone
+    # (NOTIFY_ON_ACKNOWLEDGEMENT §3.2).
+    assert_receive {:approval_push, "main", ^id, 60}
   end
 
   # M106 §8, D3: the question the owner's inbox rule asks this channel, the
@@ -751,6 +1035,44 @@ defmodule FermixChannels.Channels.MobileTest do
              )
   end
 
+  # A file Fermix sends with no type named reaches the phone under the type
+  # its own bytes name, in the row's `media_refs[].mime` and in `media_begin`,
+  # so the app can tell a PDF, Markdown or text from any other file.
+  test "a file sent with no type named reaches the phone under the type its bytes name" do
+    dir = FermixTestSupport.SafeRm.make_tmp_dir!("mobile-sent-type")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(dir) end)
+    start_supervised!({MediaStore, root: Path.join(dir, "store"), name: MediaStore})
+    # The phone's own media write, not the stand-in the other cases use
+    # (setup restores it).
+    Application.delete_env(:fermix_channels, :mobile_media_resolver)
+
+    context = %{
+      cwd: dir,
+      sandbox_config: %{mode: :strict, workspace_root: dir, allowed_roots: [dir]},
+      reply_fn: fn {:media, part} -> Mobile.send_media("main", part, []) end
+    }
+
+    files = [
+      {"harvest.pdf", "%PDF-1.7\n1 0 obj\n<<>>\nendobj\n", "application/pdf"},
+      {"harvest.md", "# Harvest\n\n- pears — 12 crates\n", "text/markdown"},
+      {"harvest.txt", "pears: 12 crates\n", "text/plain"},
+      {"harvest.bin", <<0, 1, 2, 255, 0x9C, 0>>, "application/octet-stream"}
+    ]
+
+    for {name, bytes, mime} <- files do
+      path = Path.join(dir, name)
+      File.write!(path, bytes)
+
+      assert {:ok, %{success: true}} = SendAttachment.execute(%{"path" => path}, context)
+
+      assert_receive {:timeline_append, "main",
+                      %{kind: "media", media_refs: [%{"filename" => ^name, "mime" => ^mime}]}}
+
+      assert_receive {:mobile_event, "main",
+                      %{"t" => "media_begin", "filename" => ^name, "mime" => ^mime}}
+    end
+  end
+
   # STB-11: the preview is the row's own card, stored on the row before the
   # phone hears of it, so a history reload rebuilds it and media_fetch serves
   # its image through it; the thumbnail is never one of the row's attachments.
@@ -768,6 +1090,168 @@ defmodule FermixChannels.Channels.MobileTest do
 
     assert_raise ArgumentError, ~r/mobile_media_resolver override/, fn ->
       Mobile.send_media("main", %{kind: :image, path: "/unused", mime_type: "image/png"}, [])
+    end
+  end
+
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4 and tests 13 and 16: the push cursor moves
+  # once a row's push task has ended, whatever its sends did (a failure is
+  # logged), so the start-up check passes over it. A task whose own reads
+  # failed decided nothing and leaves it; a reply that only repeats how a card
+  # ended decides nothing at all.
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: a row's push task runs under the phone
+  # subtree's own task supervisor, so the start-up check runs again when the
+  # tasks die. While that subtree is down a launch fails, and the caller is
+  # told so in the log, never crashed.
+  describe "where a push task runs" do
+    setup do
+      Application.delete_env(:fermix_channels, :mobile_push_launcher)
+      :ok
+    end
+
+    test "under the phone subtree's push tasks" do
+      tasks = start_supervised!({Task.Supervisor, name: FermixChannels.Mobile.PushTasks})
+
+      capture_log(fn ->
+        assert :ok =
+                 Mobile.schedule_push("main", 73,
+                   store: LaunchedStore,
+                   store_opts: [test_pid: self()]
+                 )
+
+        assert_receive {:task_ran, ancestors}
+        assert Enum.any?(ancestors, &(&1 in [FermixChannels.Mobile.PushTasks, tasks]))
+      end)
+    end
+
+    test "nowhere while the subtree is down, and the log says so" do
+      refute Process.whereis(FermixChannels.Mobile.PushTasks)
+
+      log =
+        capture_log(fn ->
+          assert :ok = Mobile.schedule_push("main", 73, store: LaunchedStore)
+          assert :ok = Mobile.push_approval("main", "apr-1", 60)
+        end)
+
+      assert [_row, _approval] =
+               Regex.scan(~r/push_launch failed: \{:push_tasks_unavailable/, log)
+
+      refute_received {:task_ran, _ancestors}
+    end
+  end
+
+  describe "the push cursor after a row's push task" do
+    setup do
+      assert :ok = Mobile.send_message("main", "seed", [])
+      flush_effects()
+      :ok
+    end
+
+    test "moves to the row once the task has ended, sent or failed" do
+      schedule = fn answer ->
+        capture_log(fn ->
+          Mobile.schedule_push("main", 73,
+            push: fn "main", 73, _preview ->
+              refute_received {:push_cursor, _profile, _seq}
+              answer
+            end,
+            push_launcher: fn task -> task.() end
+          )
+        end)
+      end
+
+      schedule.({:ok, %{status: :sent, sent: 1}})
+      assert_received {:push_cursor, "main", 73}
+
+      assert schedule.({:error, {:push_failed, [:one]}}) =~ "push_failed"
+      assert_received {:push_cursor, "main", 73}
+    end
+
+    test "stays when the task decided nothing, read no row, or the row is an echo" do
+      undecided = fn "main", 73, _preview -> {:error, {:push_undecided, :registry_down}} end
+
+      log =
+        capture_log(fn ->
+          Mobile.schedule_push("main", 73,
+            push: undecided,
+            push_launcher: fn task -> task.() end
+          )
+        end)
+
+      assert log =~ "push_undecided"
+      refute_received {:push_cursor, _profile, _seq}
+
+      Process.put({StoreStub, :history}, {:error, :repo_down})
+
+      capture_log(fn ->
+        Mobile.schedule_push("main", 73,
+          push: fn _profile, _seq, _preview -> flunk("an unread row was pushed") end,
+          push_launcher: fn task -> task.() end
+        )
+      end)
+
+      refute_received {:push_cursor, _profile, _seq}
+      Process.delete({StoreStub, :history})
+      assert :ok = Mobile.send_message("main", "approved", echoes_approval: "apr-1")
+      flush_effects()
+
+      Mobile.schedule_push("main", 73,
+        push: fn _profile, _seq, _preview -> flunk("an echo was pushed") end,
+        push_launcher: fn task -> task.() end
+      )
+
+      refute_received {:push_cursor, _profile, _seq}
+    end
+  end
+
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: a delivered row is pushed while phones
+  # are served. Once the phone channel is switched off nobody is pushed for
+  # it, then or later: the push cursor passes over it, so the start-up check,
+  # which resumes only a push a stop cut, never takes it up. While the channel
+  # is on and its subtree does not run, the row is left to that check.
+  describe "a delivered row's push" do
+    test "is made while phones are served" do
+      assert :ok = Mobile.send_message("main", "your 9am summary", [])
+      assert_received {:push_notify, "main", 73, "your 9am summary"}
+      assert_received {:push_cursor, "main", 73}
+    end
+
+    test "is passed over for good while the phone channel is switched off" do
+      :ok = PhonesServed.switch_off!()
+
+      assert :ok = Mobile.send_message("main", "your 9am summary", [])
+      assert_received {:timeline_append, "main", %{content: "your 9am summary"}}
+      assert_received {:push_cursor, "main", 73}
+      refute_received {:push_notify, _profile, _seq, _preview}
+    end
+
+    # A reply to a phone's request, written after the switch went off (the
+    # turn was in flight), is decided as a delivery is.
+    test "of a phone turn's reply is passed over too once the channel is switched off" do
+      message = mobile_message()
+      opts = [turn_id: "turn-client-1", in_reply_to: "client-1", request_type: "msg", attempt: 2]
+      assert :ok = Mobile.send_message("main", "final", opts)
+      flush_effects()
+      :ok = PhonesServed.switch_off!()
+
+      track(message)
+      assert :ok = Mobile.build_turn_result(message).({:completed})
+      assert_received {:push_cursor, "main", 73}
+      refute_received {:push_notify, _profile, _seq, _preview}
+    end
+
+    test "is left to the start-up check while the channel is on and its subtree does not run" do
+      stop_supervised!(:phone_subtree)
+
+      assert :ok = Mobile.push_row("main", 73)
+      refute_received {:push_cursor, _profile, _seq}
+      refute_received {:push_notify, _profile, _seq, _preview}
+    end
+
+    test "logs a store that cannot move the cursor, and never crashes its caller" do
+      :ok = PhonesServed.switch_off!()
+
+      log = capture_log(fn -> assert :ok = Mobile.push_row("main", 73, store: ExitingStore) end)
+      assert log =~ "mobile post-commit push_cursor failed: {:store_exit, {:noproc"
     end
   end
 
@@ -864,6 +1348,7 @@ defmodule FermixChannels.Channels.MobileTest do
     assert_received {:timeline_append, "main", %{content: "read https://intranet.example/report"}}
     assert_received {:companion_event, %{"t" => "row", "server_seq" => 73}}
     refute_received :push_launched
+    refute_received {:push_cursor, _profile, _seq}
     assert_received :previews_launched
   end
 
@@ -1006,6 +1491,16 @@ defmodule FermixChannels.Channels.MobileTest do
       },
       overrides
     )
+  end
+
+  # The push effects a write before the test's own may have left.
+  defp flush_effects do
+    receive do
+      {:push_cursor, _profile, _seq} -> flush_effects()
+      {:push_notify, _profile, _seq, _preview} -> flush_effects()
+    after
+      0 -> :ok
+    end
   end
 
   defp restore_env(key, {:ok, value}), do: Application.put_env(:fermix_channels, key, value)

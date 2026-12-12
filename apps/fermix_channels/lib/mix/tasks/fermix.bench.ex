@@ -10,15 +10,23 @@ defmodule Mix.Tasks.Fermix.Bench do
       mix fermix.bench.diff bench/before.json bench/after.json
 
   For a trustworthy regression gate pass `--runs N`: the report is the
-  median-merge of N back-to-back runs, which collapses the run-to-run variance a
-  single run shows on the parallel-contention scenarios. The gate
-  (`mix fermix.bench.diff`) compares the p50 median with absolute floors, so
-  microsecond jitter never reads as a regression.
+  median-merge of N back-to-back passes, which collapses the run-to-run
+  variance a single pass shows on the parallel-contention scenarios. Every pass
+  is held to its scenarios' shapes before the merge, and a pass that differs
+  from the first fails the run (`FermixCore.Bench.Reporter.aggregate/1`). The
+  gate (`mix fermix.bench.diff`, or `--compare`) compares the p50 median with
+  absolute floors, and reports a stage it cannot resolve as unresolved; it
+  exits non-zero on a regression, a stage the baseline has and the candidate
+  lost, a report that fails its shape, or a comparison that judged nothing (a
+  comparison of the informational scenarios alone judges nothing). A stage a
+  turn records more than once is reported and never judged; the summary says
+  how many rows were judged, unresolved, informational and new.
 
   `FERMIX_HOME` is never read: the run makes a home of its own before the
   configuration is read, boots what a turn needs from an engine, and removes
-  both when it ends (`FermixChannels.Bench.Boot`). A turn that does not end
-  with its scenario's reply fails the run, and the task exits non-zero.
+  both when it ends (`FermixChannels.Bench.Boot`). A turn that does not end as
+  its scenario defines fails the run (`FermixChannels.Bench.InvalidRun`), a
+  report that cannot be written fails it too, and the task exits non-zero.
   """
 
   use Mix.Task
@@ -26,6 +34,7 @@ defmodule Mix.Tasks.Fermix.Bench do
   alias FermixChannels.Bench.Boot
   alias FermixChannels.Bench.Runner
   alias FermixCore.Bench.Reporter
+  alias Mix.Tasks.Fermix.Bench.Diff
 
   @shortdoc "Run Fermix latency benchmarks"
 
@@ -67,32 +76,40 @@ defmodule Mix.Tasks.Fermix.Bench do
     output = opts |> Keyword.get(:output, "bench/current.json") |> project_path()
 
     # Capture each pass WITHOUT writing (output: nil returns the report instead of
-    # persisting), median-merge, then write the aggregate once with the real
-    # output path threaded back so `--compare` and the summary find it.
+    # persisting), median-merge the passes in the order they ran, then write the
+    # aggregate once with the real output path threaded back so `--compare` and
+    # the summary find it.
     base_opts = opts |> runner_opts() |> Keyword.put(:output, nil)
+    passes = Enum.map(1..runs, fn _pass -> run_pass!(base_opts) end)
 
-    case capture_runs(base_opts, runs) do
-      {:ok, reports} ->
-        report = reports |> Reporter.aggregate() |> put_output(output)
-        Reporter.write_json(report, output)
-        print_result({:ok, report}, compare_path)
+    case Reporter.aggregate(passes) do
+      {:ok, report} ->
+        report = put_in(report, ["config", "output"], output)
+        write_report!(report, output)
+        print_result(report, compare_path)
 
-      {:error, reason} ->
-        Mix.raise("benchmark failed: #{inspect(reason)}")
+      {:error, problems} ->
+        Mix.raise("benchmark passes cannot be merged:\n  " <> Enum.join(problems, "\n  "))
     end
   end
 
-  defp capture_runs(base_opts, runs) do
-    Enum.reduce_while(1..runs, {:ok, []}, fn _i, {:ok, acc} ->
-      case Runner.run(base_opts) do
-        {:ok, report} -> {:cont, {:ok, [report | acc]}}
-        {:error, _reason} = error -> {:halt, error}
-      end
-    end)
+  defp run_pass!(base_opts) do
+    case Runner.run(base_opts) do
+      {:ok, report} -> Reporter.to_document(report)
+      {:error, reason} -> Mix.raise("benchmark failed: #{inspect(reason)}")
+    end
   end
 
-  defp put_output(report, output) do
-    Map.update(report, :config, %{output: output}, &Map.put(&1, :output, output))
+  # `--compare` reads the report back from this path, so a failed write must
+  # stop the run: a file already there would be compared in its place.
+  defp write_report!(report, output) do
+    case Reporter.write_json(report, output) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Mix.raise("benchmark report not written to #{output}: #{inspect(reason)}")
+    end
   end
 
   defp runner_opts(opts) do
@@ -111,68 +128,60 @@ defmodule Mix.Tasks.Fermix.Bench do
     |> Enum.map(&String.trim/1)
   end
 
-  defp print_result({:ok, report}, nil) do
-    print_summary(report)
-  end
+  defp print_result(report, nil), do: print_summary(report)
 
-  defp print_result({:ok, report}, compare_path) when is_binary(compare_path) do
+  defp print_result(report, compare_path) when is_binary(compare_path) do
     print_summary(report)
-    output = get_in(report, [:config, :output]) || "bench/current.json"
 
-    case Reporter.compare_files(compare_path, output) do
-      {:ok, diff} -> print_diff(diff)
+    case Reporter.compare_files(compare_path, report["config"]["output"]) do
+      {:ok, diff} -> Diff.print_and_judge!(diff)
       {:error, reason} -> Mix.raise("benchmark compare failed: #{inspect(reason)}")
     end
   end
 
   defp print_summary(report) do
+    config = report["config"]
     Mix.shell().info("Fermix benchmark complete")
-    Mix.shell().info("git: #{report.git_sha}")
+    Mix.shell().info("git: #{report["git_sha"]}")
 
-    Enum.each(report.scenarios, fn {name, scenario} ->
+    Mix.shell().info(
+      "provider: #{config["provider_mode"]} #{inspect(config["provider_adapters"])} " <>
+        "trace writes: #{config["trace_writes_enabled"]} runs: #{config["runs"]}"
+    )
+
+    report["scenarios"]
+    |> Enum.sort()
+    |> Enum.each(fn {name, scenario} ->
       Mix.shell().info(scenario_line(name, scenario))
-      print_stage_summary(scenario.stages)
+      print_stage_summary(scenario["stages"])
     end)
   end
 
   defp scenario_line(name, scenario) do
-    "#{name}: dispatched=#{scenario.messages_dispatched} processed=#{scenario.messages_processed} " <>
-      "throughput=#{scenario.throughput_messages_per_second}/s"
+    "#{name}: dispatched=#{scenario["messages_dispatched"]} " <>
+      "processed=#{scenario["messages_processed"]} " <>
+      "window=#{scenario["wall_time_us"]}us " <>
+      "throughput=#{scenario["throughput_messages_per_second"]}/s"
   end
 
   defp print_stage_summary(stages) do
     stage_order = Runner.stage_order()
 
     stages
-    |> Enum.sort_by(fn {stage, _stats} -> stage_index(stage, stage_order) end)
+    |> Enum.sort_by(fn {stage, _stats} -> {stage_index(stage, stage_order), stage} end)
     |> Enum.each(fn {stage, stats} ->
       Mix.shell().info(
-        "  #{stage}: p50=#{stats.p50_us}us p95=#{stats.p95_us}us p99=#{stats.p99_us}us"
+        "  #{stage}: p50=#{stats["p50_us"]}us p95=#{stats["p95_us"]}us " <>
+          "p99=#{stats["p99_us"]}us n=#{stats["count"]} resolution=#{stats["resolution_us"]}us"
       )
     end)
   end
 
+  # A stage split into its operations (`memory_message.2`) sorts where its
+  # event does.
   defp stage_index(stage, stage_order) do
-    Enum.find_index(stage_order, &(&1 == stage)) || length(stage_order)
-  end
-
-  defp print_diff(diff) do
-    Mix.shell().info("compare status: #{diff.status}")
-    Mix.shell().info(summary_line(diff.summary))
-
-    diff.rows
-    |> Enum.sort_by(fn row -> {row.scenario, row.stage} end)
-    |> Enum.each(fn row ->
-      Mix.shell().info(
-        "  #{row.scenario}/#{row.stage}: p50 #{row.old_p50_us}us -> #{row.new_p50_us}us #{row.status}"
-      )
-    end)
-
-    if diff.status == :fail, do: Mix.raise("benchmark regression detected")
-  end
-
-  defp summary_line(summary) do
-    "#{summary.regressions} regressions, #{summary.warnings} warnings across #{summary.measurements} measurements"
+    [event_stage | _operation] = String.split(stage, ".", parts: 2)
+    Enum.find_index(stage_order, &(&1 == event_stage)) || length(stage_order)
   end
 
   defp print_scenarios do

@@ -618,6 +618,62 @@ class VerifyStandaloneTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("whose lock another process holds must exit 1, got 3", result.stderr)
 
+    # ── a second engine on the held home ─────────────────────────────────
+
+    def test_a_second_engine_on_a_held_home_is_refused_and_leaves_it_as_it_was(self):
+        self._write_artifact(create_disclaim=True)
+
+        result = self._run("macos_aarch64")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("{another_daemon_running,", result.stdout)
+
+    def test_rejects_a_second_engine_that_exits_zero(self):
+        self._write_artifact(create_disclaim=True, run="exits_zero")
+
+        result = self._run("macos_aarch64")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("another engine holds must exit non-zero, got 0", result.stderr)
+
+    def test_rejects_a_second_engine_refused_for_another_reason(self):
+        self._write_artifact(create_disclaim=True, run="other_reason")
+
+        result = self._run("macos_aarch64")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("did not name the running engine as its reason (exit 1)", result.stderr)
+
+    # The class this stage exists for: an engine that reaches the home before
+    # it finds the lock held.
+    def test_rejects_a_second_engine_that_writes_the_home_before_it_stops(self):
+        self._write_artifact(create_disclaim=True, run="writes_home")
+
+        result = self._run("macos_aarch64")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("another engine holds changed the home", result.stderr)
+        self.assertIn("fermix.db", result.stderr)
+
+    def test_rejects_a_second_engine_that_leaves_a_process_and_ends_it(self):
+        self._write_artifact(create_disclaim=True, run="lingers")
+
+        result = self._run("macos_aarch64")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("exited (1) and left a process running", result.stderr)
+        lingering = int((self.base / "lingering.pid").read_text(encoding="utf-8"))
+        self.assertTrue(self._ends(lingering), f"the process {lingering} the run left outlived the stage")
+
+    def test_linux_artifact_runs_the_second_engine_stage_too(self):
+        self.artifact = self.base / "fermix_linux_x86_64"
+        self._write_artifact(create_disclaim=False, migrate="refused:not_macos", run="exits_zero")
+
+        result = self._run("linux_x86_64")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("another engine holds must exit non-zero, got 0", result.stderr)
+
     # Whether `pid` has ended, looked at every 0.1 s for 10 s at most.
     @staticmethod
     def _ends(pid):
@@ -1360,6 +1416,7 @@ class VerifyStandaloneTest(unittest.TestCase):
         always_on="stops",
         home="carries",
         status="reads_lock",
+        run="refuses",
         iroh_helper="pinned",
         iroh_notices="pinned",
         maintenance="answers",
@@ -1417,6 +1474,9 @@ class VerifyStandaloneTest(unittest.TestCase):
             "fi\n"
             'if [ "${1:-}" = "status" ]; then\n'
             f"{self._status_behaviour(status)}"
+            "fi\n"
+            'if [ "${1:-}" = "run" ]; then\n'
+            f"{self._run_behaviour(run)}"
             "fi\n"
             f"printf 'fermix {version}\\n'\n",
             encoding="utf-8",
@@ -1659,6 +1719,49 @@ class VerifyStandaloneTest(unittest.TestCase):
             + "  fi\n"
             + "  printf 'fermix status: the lock could not be read\\n' >&2\n  exit 1\n"
         )
+
+    # The real boot's shape on a home another engine holds: the lock is read
+    # for real, and while the stage's stand-in holds it the boot stops with the
+    # application's reason, as the release's VM prints it. The broken shapes:
+    # one that exits 0, one that stops for another reason, one that writes the
+    # home before it stops (an engine from before the lock moved), and one
+    # that leaves a process behind, whose PID it keeps beside the test.
+    def _run_behaviour(self, run):
+        refused = (
+            "  printf 'Kernel pid terminated (application_controller) ({application_start_failure,"
+            "fermix_core,{{another_daemon_running,<<\"%s\">>},start}})\\n' \"$FERMIX_HOME/daemon.sock\"\n"
+            "  exit 1\n"
+        )
+        start = '  [ "$*" = "run" ] || exit 64\n'
+        if run == "exits_zero":
+            return start + "  exit 0\n"
+        if run == "other_reason":
+            return (
+                start
+                + "  printf 'Kernel pid terminated (application_controller) ({application_start_failure,"
+                "fermix_web,{eaddrinuse,start}})\\n'\n  exit 1\n"
+            )
+        if run == "writes_home":
+            return start + "  printf 'invented' > \"$FERMIX_HOME/fermix.db\"\n" + refused
+        if run == "lingers":
+            return start + f"  sleep 30 &\n  printf '%s' \"$!\" > '{self.base}/lingering.pid'\n" + refused
+        if run != "refuses":
+            raise ValueError(f"unknown run behaviour: {run}")
+        probe = (
+            '  lock="$(uv run --no-project python - "$FERMIX_HOME/daemon.sock.lock" <<\'PY\'\n'
+            "import sqlite3, sys\n"
+            "try:\n"
+            "    lock = sqlite3.connect(sys.argv[1], timeout=0)\n"
+            "    lock.execute('SELECT count(*) FROM sqlite_master').fetchall()\n"
+            "    lock.close()\n"
+            "    print('free')\n"
+            "except sqlite3.OperationalError as error:\n"
+            "    print('held' if 'locked' in str(error) else 'unreadable')\n"
+            "PY\n"
+            ')"\n'
+        )
+        not_held = "  printf 'fake run: the lock was %s, not held\\n' \"$lock\" >&2\n  exit 70\n"
+        return start + probe + '  if [ "$lock" = held ]; then\n' + refused + "  fi\n" + not_held
 
     # The real verbs' shapes in the throwaway world: export seals the home the
     # environment names, import makes the next primary with the home's own path
