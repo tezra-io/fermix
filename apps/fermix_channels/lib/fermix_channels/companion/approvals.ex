@@ -177,6 +177,27 @@ defmodule FermixChannels.Companion.Approvals do
   end
 
   @doc """
+  Whether the card `approval_id` still waits for a phone in `profile_id`'s
+  chat, as `pending/3` would offer it to `:mobile`, and what it has left:
+  `{:ok, {:waiting, ttl_s}}` or `{:ok, :ended}`. A phone's push asks this
+  after holding a connected phone (NOTIFY_ON_ACKNOWLEDGEMENT §3.2), so unlike
+  `pending/3` a record source that fails is the answer, `{:error, reason}`,
+  never "none": a missed approval is worse than an extra one.
+  """
+  @spec waiting(GenServer.server(), String.t(), String.t()) ::
+          {:ok, {:waiting, pos_integer()} | :ended} | {:error, term()}
+  def waiting(server, profile_id, approval_id)
+      when is_binary(profile_id) and is_binary(approval_id) and approval_id != "" do
+    {kept, durable} = GenServer.call(server, {:pending, profile_id, :mobile})
+
+    with {:ok, recorded} <- recorded_cards(durable, profile_id) do
+      (kept ++ recorded)
+      |> Enum.find(&(&1["approval_id"] == approval_id))
+      |> waiting_answer()
+    end
+  end
+
+  @doc """
   The heal proposals waiting in `profile_id`'s app chat, as the approval
   cards a hello offers again (`Jobs.HealCard.app_cards/2`, whose `opts` these
   are): the source the companion supervisor gives the store.
@@ -351,6 +372,21 @@ defmodule FermixChannels.Companion.Approvals do
       other -> log_unread(other)
     end
   end
+
+  # The same cards for `waiting/3`, whose caller is told when they cannot be
+  # read.
+  defp recorded_cards(nil, _profile_id), do: {:ok, []}
+
+  defp recorded_cards(source, profile_id) when is_function(source, 1) do
+    case source.(profile_id) do
+      {:ok, cards} when is_list(cards) -> {:ok, Enum.filter(cards, &offerable?/1)}
+      {:error, _reason} = error -> error
+      other -> {:error, {:invalid_waiting_cards, other}}
+    end
+  end
+
+  defp waiting_answer(nil), do: {:ok, :ended}
+  defp waiting_answer(%{"ttl_s" => ttl_s}), do: {:ok, {:waiting, ttl_s}}
 
   defp offerable?(%{"t" => "approval", "approval_id" => id, "ttl_s" => ttl_s})
        when is_binary(id) and is_integer(ttl_s) and ttl_s > 0,

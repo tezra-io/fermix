@@ -118,6 +118,9 @@ defmodule FermixChannels.Channels.CompanionTest do
       {:ok, %{messages: [row]}}
     end
 
+    # The push cursor a row's push task moves once it has ended.
+    def advance_push_cursor(_profile, server_seq, _opts), do: {:ok, server_seq}
+
     # A request is cancelled when the test recorded a cancel on it.
     def get_client_request(profile, client_id, _opts) do
       cancelled = :persistent_term.get({__MODULE__, :cancelled}, [])

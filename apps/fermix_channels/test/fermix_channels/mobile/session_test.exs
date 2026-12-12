@@ -233,6 +233,34 @@ defmodule FermixChannels.Mobile.SessionTest do
     assert %{"call" => true, "attach" => true} = header(ack)["caps"]["computer"]
   end
 
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.3: a phone's ack is evidence a push reads,
+  # so it reaches the registry as this session's own, for its own phone.
+  test "an ack reaches the registry as the session's own, for its own phone" do
+    test_pid = self()
+    {_oldest, newest} = Protocol.supported_version_range()
+
+    state =
+      hello_state(
+        primary_epoch: 3,
+        record_ack: fn :registry, device_id, server_seq ->
+          send(test_pid, {:ack_recorded, device_id, server_seq, self()})
+          :ok
+        end
+      )
+
+    assert {:push, [_ack], ready} =
+             Session.handle_frame(
+               hello_frame(%{"v" => newest, "protocol_v" => newest}),
+               ready_socket(state)
+             )
+
+    assert {:ok, ready} =
+             Session.handle_frame(frame_with(newest, "ack", 2, %{"server_seq" => 7}), ready)
+
+    assert_received {:ack_recorded, "paired-device", 7, ^test_pid}
+    refute Map.has_key?(ready, :last_ack_seq)
+  end
+
   # M97 §3.4: the hello's window runs both ways. A hello that names the oldest
   # version its sender speaks is served the newest version both windows hold:
   # its hello_ack's `v` says which, and every later frame carries it.
@@ -638,6 +666,11 @@ defmodule FermixChannels.Mobile.SessionTest do
 
   defp frame(version, type, seq) do
     json = Jason.encode!(%{"v" => version, "t" => type, "seq" => seq})
+    <<byte_size(json)::32, json::binary>>
+  end
+
+  defp frame_with(version, type, seq, fields) do
+    json = Jason.encode!(Map.merge(fields, %{"v" => version, "t" => type, "seq" => seq}))
     <<byte_size(json)::32, json::binary>>
   end
 

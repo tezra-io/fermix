@@ -43,6 +43,7 @@ defmodule FermixChannels.Mobile.Supervisor do
   alias FermixChannels.Mobile.PairManager
   alias FermixChannels.Mobile.Push.Config, as: PushConfig
   alias FermixChannels.Mobile.Push.PigeonDispatcher
+  alias FermixChannels.Mobile.PushResume
   alias FermixChannels.Mobile.RequestCoordinator
   alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.Session
@@ -364,6 +365,16 @@ defmodule FermixChannels.Mobile.Supervisor do
       base_children ++
         push_children ++
         [
+          # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: the push tasks' own supervisor,
+          # after the registry they read and the APNs dispatcher they send
+          # through, then the start-up check, which runs again exactly when
+          # they start again, both before any turn runs or carrier takes a
+          # phone.
+          Supervisor.child_spec({Task.Supervisor, name: names.push_tasks}, id: names.push_tasks),
+          {PushResume,
+           serving: switch(opts, :phones),
+           store_opts: Keyword.get(opts, :store_opts, []),
+           push_launcher: &Task.Supervisor.start_child(names.push_tasks, &1)},
           Supervisor.child_spec(
             {RequestCoordinator,
              name: names.request_coordinator,
@@ -425,6 +436,7 @@ defmodule FermixChannels.Mobile.Supervisor do
       listener: Listener,
       mdns_advertiser: MdnsAdvertiser,
       push_dispatcher: PigeonDispatcher,
+      push_tasks: FermixChannels.Mobile.PushTasks,
       request_coordinator: RequestCoordinator,
       iroh_helper: Iroh.Helper,
       bridge: Iroh.Bridge,

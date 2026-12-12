@@ -768,6 +768,163 @@ defmodule FermixCore.Memory.Repo.MobileSql do
     end)
   end
 
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4, migration 78: each profile's push cursor,
+  # the newest row whose push task finished, beside its read frontier. At the
+  # migration it starts at the profile's newest row, so nothing written before
+  # the update is decided again.
+  @profile_state_columns_77 ~w(agent_id owner_id profile_id next_server_seq read_up_to_seq
+                               created_at updated_at)
+  @push_cursor_sql """
+  ALTER TABLE mobile_profile_state
+    ADD COLUMN push_attempted_seq INTEGER NOT NULL DEFAULT 0 CHECK (push_attempted_seq >= 0);
+  UPDATE mobile_profile_state
+  SET push_attempted_seq = COALESCE((
+    SELECT MAX(t.server_seq) FROM mobile_timeline t
+    WHERE t.agent_id = mobile_profile_state.agent_id
+      AND t.owner_id = mobile_profile_state.owner_id
+      AND t.profile_id = mobile_profile_state.profile_id
+  ), 0);
+  """
+
+  @doc """
+  The column migration 78 adds to `mobile_profile_state`, the push cursor,
+  each profile's starting at its newest row, as `Memory.Repo` adds columns:
+  added while the table holds 77's columns, nothing while it holds them and
+  this one (so a cursor already moved is never set back), refused for any
+  other set.
+  """
+  @spec push_cursor_columns() :: %{before: [String.t()], after: [String.t()], sql: String.t()}
+  def push_cursor_columns,
+    do: %{
+      before: @profile_state_columns_77,
+      after: @profile_state_columns_77 ++ ["push_attempted_seq"],
+      sql: @push_cursor_sql
+    }
+
+  @doc """
+  Move the profile's push cursor to `server_seq`, never back and never past
+  the newest row, as the read frontier moves. A profile with no row has none
+  to move: its cursor reads 0.
+  """
+  @spec advance_push_cursor(term(), map(), pos_integer(), DateTime.t()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def advance_push_cursor(conn, selector, server_seq, now) do
+    profile = normalize_profile(selector)
+
+    transaction(conn, fn ->
+      with {:ok, head} <- history_head(conn, profile),
+           :ok <- max_merge_push_cursor(conn, profile, server_seq, head, timestamp(now)),
+           do: push_cursor(conn, profile)
+    end)
+  end
+
+  @spec push_cursor(term(), map()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def push_cursor(conn, selector) do
+    profile = normalize_profile(selector)
+
+    with {:ok, rows} <-
+           query_all(
+             conn,
+             """
+             SELECT push_attempted_seq FROM mobile_profile_state
+             WHERE agent_id = ? AND owner_id = ? AND profile_id = ? LIMIT 1
+             """,
+             profile_params(profile)
+           ) do
+      read_frontier_result(rows)
+    end
+  end
+
+  @doc """
+  The profiles of an agent's owner that have a phone timeline, by name, at
+  most `limit`: the ones the start-up check looks at (NOTIFY_ON_ACKNOWLEDGEMENT
+  §3.4). A home has one, `main`.
+  """
+  @spec profiles(term(), map(), pos_integer()) :: {:ok, [String.t()]} | {:error, term()}
+  def profiles(conn, selector, limit) do
+    owner = normalize_owner(selector)
+
+    with {:ok, rows} <-
+           query_all(
+             conn,
+             """
+             SELECT profile_id FROM mobile_profile_state
+             WHERE agent_id = ? AND owner_id = ?
+             ORDER BY profile_id LIMIT ?
+             """,
+             [owner.agent_id, owner.owner_id, limit]
+           ) do
+      {:ok, List.flatten(rows)}
+    end
+  end
+
+  @doc """
+  The row the start-up check resumes a push for (NOTIFY_ON_ACKNOWLEDGEMENT
+  §3.4): the newest row a push could be for, when it is above both the push
+  cursor and the read frontier and was written after `since`; else
+  nil. Above both cursors is read first, so the scan stops at them; whether
+  the newest such row is young enough is read last, so an older one is never
+  taken for it. Which row a push could be for is read from the row, as the
+  paths that push decide: one Fermix wrote (`assistant`) that is no reply
+  that only repeats how a card ended (`echoes_approval`), no row of a call
+  but the one a task that outlived its call ends with (`call.event`
+  `task_done`, which `Voice.Detached` pushes), and either answers nobody (no
+  request, no `in_reply_to`) or is the last bubble of a phone request's
+  completed reply (its `result_server_seq`, while the request is kept: a day
+  from its claim).
+  """
+  @spec push_resume_row(term(), map(), DateTime.t()) ::
+          {:ok, pos_integer() | nil} | {:error, term()}
+  def push_resume_row(conn, selector, since) do
+    profile = normalize_profile(selector)
+
+    with {:ok, rows} <-
+           query_all(
+             conn,
+             """
+             WITH newest AS (
+               SELECT t.server_seq, t.created_at FROM mobile_timeline t
+               JOIN mobile_profile_state s
+                 ON s.agent_id = t.agent_id AND s.owner_id = t.owner_id
+                   AND s.profile_id = t.profile_id
+               WHERE t.agent_id = ? AND t.owner_id = ? AND t.profile_id = ?
+                 AND t.server_seq > s.push_attempted_seq
+                 AND t.server_seq > s.read_up_to_seq
+                 AND t.role = 'assistant'
+                 AND json_extract(COALESCE(t.metadata_json, '{}'), '$.echoes_approval') IS NULL
+                 AND (json_extract(COALESCE(t.metadata_json, '{}'), '$.call') IS NULL
+                   OR json_extract(t.metadata_json, '$.call.event') = 'task_done')
+                 AND ((t.request_client_msg_id IS NULL AND t.in_reply_to IS NULL)
+                   OR EXISTS (
+                     SELECT 1 FROM mobile_client_requests r
+                     WHERE r.agent_id = t.agent_id AND r.owner_id = t.owner_id
+                       AND r.profile_id = t.profile_id AND r.result_server_seq = t.server_seq
+                       AND r.transport = 'mobile' AND r.status = 'completed'))
+               ORDER BY t.server_seq DESC LIMIT 1
+             )
+             SELECT server_seq FROM newest WHERE created_at > ?
+             """,
+             profile_params(profile) ++ [timestamp(since)]
+           ) do
+      resume_row_result(rows)
+    end
+  end
+
+  defp resume_row_result([[server_seq]]), do: {:ok, server_seq}
+  defp resume_row_result([]), do: {:ok, nil}
+
+  defp max_merge_push_cursor(conn, profile, server_seq, head, stamp) do
+    execute(
+      conn,
+      """
+      UPDATE mobile_profile_state
+      SET push_attempted_seq = MIN(MAX(push_attempted_seq, ?), ?), updated_at = ?
+      WHERE agent_id = ? AND owner_id = ? AND profile_id = ?
+      """,
+      [server_seq, head, stamp] ++ profile_params(profile)
+    )
+  end
+
   @spec read_frontier(term(), map()) :: {:ok, non_neg_integer()} | {:error, term()}
   def read_frontier(conn, selector) do
     profile = normalize_profile(selector)

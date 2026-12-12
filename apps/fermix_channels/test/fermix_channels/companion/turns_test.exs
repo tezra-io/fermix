@@ -58,6 +58,9 @@ defmodule FermixChannels.Companion.TurnsTest do
     def append_proactive(p, key, a, o), do: Timeline.append_proactive(p, key, a, o ++ @opts)
     def history_page(p, o), do: Timeline.history_page(p, o ++ @opts)
 
+    def advance_push_cursor(p, seq, o),
+      do: Timeline.advance_push_cursor(p, seq, o ++ @opts)
+
     def attach_link_preview(p, seq, preview, o),
       do: Timeline.attach_link_preview(p, seq, preview, o ++ @opts)
 
@@ -249,7 +252,7 @@ defmodule FermixChannels.Companion.TurnsTest do
     Application.put_env(:fermix_channels, :mobile_push_launcher, fn task -> task.() end)
     Application.put_env(:fermix_channels, :link_preview_launcher, fn _task -> :ok end)
 
-    Application.put_env(:fermix_channels, :mobile_approval_push, fn profile, _ttl_s ->
+    Application.put_env(:fermix_channels, :mobile_approval_push, fn profile, _id, _ttl_s ->
       send(test_pid, {:approval_push, profile})
       {:ok, %{status: :sent, sent: 1}}
     end)

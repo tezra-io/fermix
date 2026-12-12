@@ -217,16 +217,17 @@ defmodule FermixChannels.Channels.Mobile do
   Deliver a kind-aware mobile approval with exact approve and deny routes, to
   the phones alone: its token resolves only from the phone (M19 §9.5). The
   card is kept until it resolves or expires, for a phone that connects later,
-  and a phone that is away is told, with no content, that an approval waits,
-  in a push that lives as long as the card does (`push_approval/3`).
+  and the phones are told, with no content, that an approval waits (a
+  connected one 5 s later, if it still waits), in a push that lives as long
+  as the card does (`push_approval/4`).
   """
   @impl true
   @spec send_approval(Message.t(), map()) :: :ok | {:error, term()}
   def send_approval(%Message{} = message, %{kind: kind, text: text, token: token} = spec)
       when kind in [:sandbox, :soul] and is_binary(text) and is_binary(token) do
-    %{"ttl_s" => ttl_s} = card = Output.approval(spec)
+    %{"approval_id" => approval_id, "ttl_s" => ttl_s} = card = Output.approval(spec)
     :ok = Approvals.announce(Approvals.server(), message.chat_id, card, :mobile)
-    push_approval(message.chat_id, ttl_s)
+    push_approval(message.chat_id, approval_id, ttl_s)
   end
 
   @doc """
@@ -243,16 +244,18 @@ defmodule FermixChannels.Channels.Mobile do
   end
 
   @doc """
-  Tell each paired phone that is away, with no content, that an approval
-  waits for the owner in `profile_id`'s chat: a push that lives `ttl_s`
-  seconds, the card's own lifetime (at most a day, `Mobile.Push`), since an
-  alert after the card ended is noise. Launched off the caller; a launch that
-  fails is logged. `opts`: `:push_launcher`.
+  Tell the owner's phones, with no content, that the card `approval_id`
+  waits in `profile_id`'s chat (`Mobile.Push.notify_approval/3`: a phone
+  with no connection at once, a connected one 5 s later if the card still
+  waits): a push that lives `ttl_s` seconds, the card's own lifetime (at most
+  a day), since an alert after the card ended is noise. Launched off the
+  caller; a launch that fails is logged. `opts`: `:push_launcher`.
   """
-  @spec push_approval(String.t(), pos_integer(), keyword()) :: :ok
-  def push_approval(profile_id, ttl_s, opts \\ [])
-      when is_binary(profile_id) and is_integer(ttl_s) and ttl_s > 0 and is_list(opts),
-      do: launch_push(fn -> notify_approval(profile_id, ttl_s) end, opts)
+  @spec push_approval(String.t(), String.t(), pos_integer(), keyword()) :: :ok
+  def push_approval(profile_id, approval_id, ttl_s, opts \\ [])
+      when is_binary(profile_id) and is_binary(approval_id) and approval_id != "" and
+             is_integer(ttl_s) and ttl_s > 0 and is_list(opts),
+      do: launch_push(fn -> notify_approval(profile_id, approval_id, ttl_s) end, opts)
 
   @doc """
   Whether a phone whose pairing completed is paired here, the question
@@ -647,8 +650,15 @@ defmodule FermixChannels.Channels.Mobile do
     end
   end
 
-  defp default_push_launcher(task),
-    do: Task.Supervisor.start_child(FermixCore.TaskSupervisor, task)
+  # A push task runs under the phone subtree's own task supervisor
+  # (`Mobile.Supervisor`, NOTIFY_ON_ACKNOWLEDGEMENT §3.4), so the start-up
+  # check runs again when the tasks die. While that subtree is down a launch
+  # fails, and the caller logs it.
+  defp default_push_launcher(task) do
+    Task.Supervisor.start_child(FermixChannels.Mobile.PushTasks, task)
+  catch
+    :exit, reason -> {:error, {:push_tasks_unavailable, reason}}
+  end
 
   # Every row's push reads the row it is for, so here, whichever path
   # scheduled it, a reply that only repeats how an approval card ended
@@ -656,12 +666,38 @@ defmodule FermixChannels.Channels.Mobile do
   # answer, and a phone gets the row when it next connects.
   defp notify_timeline_row(profile_id, server_seq, opts) do
     with {:ok, row} <- timeline_row(profile_id, server_seq, opts),
-         :push <- push_or_echo(row),
-         {:ok, _status} <- push_notify(profile_id, server_seq, row_preview(row), opts) do
-      :ok
+         :push <- push_or_echo(row) do
+      profile_id
+      |> push_notify(server_seq, row_preview(row), opts)
+      |> after_push(profile_id, server_seq, opts)
     else
       :echo -> :ok
       {:error, reason} -> log_post_commit_error(:push, reason)
+    end
+  end
+
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: once a row's push task has ended, sent or
+  # failed (a failure is logged), the profile's push cursor moves to the row,
+  # so the start-up check passes over it. A task whose own reads failed
+  # decided nothing and leaves the cursor, so that check can still find it.
+  defp after_push({:ok, _status}, profile_id, server_seq, opts),
+    do: advance_push_cursor(profile_id, server_seq, opts)
+
+  defp after_push({:error, {:push_undecided, _reason} = reason}, _profile_id, _seq, _opts),
+    do: log_post_commit_error(:push, reason)
+
+  defp after_push({:error, reason}, profile_id, server_seq, opts) do
+    :ok = log_post_commit_error(:push, reason)
+    advance_push_cursor(profile_id, server_seq, opts)
+  end
+
+  defp advance_push_cursor(profile_id, server_seq, opts) do
+    store_module = Keyword.get(opts, :store, store())
+    store_opts = Keyword.get(opts, :store_opts, [])
+
+    case store_module.advance_push_cursor(profile_id, server_seq, store_opts) do
+      {:ok, _cursor} -> :ok
+      {:error, reason} -> log_post_commit_error(:push_cursor, reason)
     end
   end
 
@@ -697,15 +733,15 @@ defmodule FermixChannels.Channels.Mobile do
     end
   end
 
-  # Push decides itself whether a phone is connected and whether it is
+  # Push decides itself which phone to push, when, and whether it is
   # configured at all.
-  defp notify_approval(profile_id, ttl_s) do
+  defp notify_approval(profile_id, approval_id, ttl_s) do
     override = Application.get_env(:fermix_channels, :mobile_approval_push)
 
     result =
-      case injected(override, 2, :mobile_approval_push) do
-        nil -> Push.notify_approval(profile_id, ttl_s: ttl_s)
-        notify -> notify.(profile_id, ttl_s)
+      case injected(override, 3, :mobile_approval_push) do
+        nil -> Push.notify_approval(profile_id, approval_id, ttl_s: ttl_s)
+        notify -> notify.(profile_id, approval_id, ttl_s)
       end
 
     case result do

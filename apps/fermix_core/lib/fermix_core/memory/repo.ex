@@ -117,6 +117,7 @@ defmodule FermixCore.Memory.Repo do
   @owner_hours_index_migration_version 75
   @job_heal_card_migration_version 76
   @phone_call_finished_migration_version 77
+  @mobile_push_cursor_migration_version 78
   @sqlite_open_intent :readwritecreate
 
   # The home's requests about notes from every machine (M97 §8), all served by
@@ -1730,6 +1731,37 @@ defmodule FermixCore.Memory.Repo do
           {:ok, non_neg_integer()} | {:error, term()}
   def get_mobile_read_frontier(selector, opts \\ []) when is_map(selector) do
     call({:get_mobile_read_frontier, selector}, opts)
+  end
+
+  @spec advance_mobile_push_cursor(
+          mobile_profile_selector(),
+          pos_integer(),
+          DateTime.t(),
+          keyword()
+        ) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def advance_mobile_push_cursor(selector, server_seq, %DateTime{} = now, opts \\ [])
+      when is_map(selector) and is_sqlite_seq(server_seq) and server_seq > 0 do
+    call({:advance_mobile_push_cursor, selector, server_seq, now}, opts)
+  end
+
+  @spec get_mobile_push_cursor(mobile_profile_selector(), keyword()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def get_mobile_push_cursor(selector, opts \\ []) when is_map(selector) do
+    call({:get_mobile_push_cursor, selector}, opts)
+  end
+
+  @spec mobile_profiles(%{agent_id: String.t(), owner_id: String.t()}, pos_integer(), keyword()) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def mobile_profiles(selector, limit, opts \\ [])
+      when is_map(selector) and is_integer(limit) and limit > 0 do
+    call({:mobile_profiles, selector, limit}, opts)
+  end
+
+  @spec mobile_push_resume_row(mobile_profile_selector(), DateTime.t(), keyword()) ::
+          {:ok, pos_integer() | nil} | {:error, term()}
+  def mobile_push_resume_row(selector, %DateTime{} = since, opts \\ []) when is_map(selector) do
+    call({:mobile_push_resume_row, selector, since}, opts)
   end
 
   @spec claim_mobile_client_request(mobile_profile_selector(), map(), keyword()) ::
@@ -4587,6 +4619,26 @@ defmodule FermixCore.Memory.Repo do
     {:reply, reply, state}
   end
 
+  def handle_call({:advance_mobile_push_cursor, selector, server_seq, now}, _from, state) do
+    reply = with_connection(state, &MobileSql.advance_push_cursor(&1, selector, server_seq, now))
+    {:reply, reply, state}
+  end
+
+  def handle_call({:get_mobile_push_cursor, selector}, _from, state) do
+    reply = with_connection(state, &MobileSql.push_cursor(&1, selector))
+    {:reply, reply, state}
+  end
+
+  def handle_call({:mobile_profiles, selector, limit}, _from, state) do
+    reply = with_connection(state, &MobileSql.profiles(&1, selector, limit))
+    {:reply, reply, state}
+  end
+
+  def handle_call({:mobile_push_resume_row, selector, since}, _from, state) do
+    reply = with_connection(state, &MobileSql.push_resume_row(&1, selector, since))
+    {:reply, reply, state}
+  end
+
   def handle_call({:claim_mobile_client_request, selector, attrs}, _from, state) do
     reply = with_connection(state, &MobileSql.claim_request(&1, selector, attrs))
     {:reply, reply, state}
@@ -5663,8 +5715,33 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_job_heal_answer_migration(conn, versions),
          :ok <- apply_owner_hours_index_migration(conn, versions),
          :ok <- apply_job_heal_card_migration(conn, versions),
-         :ok <- apply_phone_call_finished_migration(conn, versions) do
+         :ok <- apply_phone_call_finished_migration(conn, versions),
+         :ok <- apply_mobile_push_cursor_migration(conn, versions) do
       :ok
+    end
+  end
+
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: each phone profile's push cursor, the newest
+  # row whose push task finished, beside its read frontier, with its version in
+  # one transaction, after 77. It starts at each profile's newest row, so
+  # nothing written before the update is decided again; reapplying it changes
+  # nothing (`MobileSql.push_cursor_columns/0`).
+  defp apply_mobile_push_cursor_migration(conn, versions) do
+    if Enum.member?(versions, @mobile_push_cursor_migration_version) do
+      :ok
+    else
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        conn |> mobile_push_cursor_step() |> commit_migration(conn)
+      end
+    end
+  end
+
+  defp mobile_push_cursor_step(conn) do
+    with :ok <- add_columns(conn, "mobile_profile_state", MobileSql.push_cursor_columns()) do
+      Sqlite3.execute(
+        conn,
+        "INSERT INTO schema_migrations(version) VALUES (#{@mobile_push_cursor_migration_version});"
+      )
     end
   end
 

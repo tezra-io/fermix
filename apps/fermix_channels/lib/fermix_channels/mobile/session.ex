@@ -663,6 +663,7 @@ defmodule FermixChannels.Mobile.Session do
     |> Map.put_new(:submit_pair, &PairManager.submit_request/3)
     |> Map.put_new(:record_pair_failure, &PairManager.record_failure/3)
     |> Map.put_new(:attach_socket, &DeviceRegistry.attach/4)
+    |> Map.put_new(:record_ack, &DeviceRegistry.ack/3)
     |> Map.put_new(:send_device_event, &DeviceRegistry.send_device_event/3)
     |> Map.put_new(:authorize_socket, &DeviceRegistry.authorized?/3)
     |> Map.put_new(:discover, fn -> Discovery.candidates(discovery) end)
@@ -1755,8 +1756,11 @@ defmodule FermixChannels.Mobile.Session do
     queue_media_fetch(payload["ref"], state)
   end
 
-  defp dispatch_event(%{type: "ack", payload: payload}, state) do
-    {:ok, nil, Map.put(state, :last_ack_seq, payload["server_seq"])}
+  # What the phone has announced (NOTIFY_ON_ACKNOWLEDGEMENT §3.3), held on
+  # this connection's registry entry, where a push reads it as evidence.
+  defp dispatch_event(%{type: "ack", payload: %{"server_seq" => server_seq}}, state) do
+    :ok = state.record_ack.(state.device_registry, state.device_id, server_seq)
+    {:ok, nil, state}
   end
 
   defp dispatch_event(%{type: "unpair"}, state) do

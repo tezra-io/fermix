@@ -76,6 +76,9 @@ defmodule FermixChannels.Mobile.EventRouterTest do
       end
     end
 
+    # The push cursor a row's push task moves once it has ended.
+    def advance_push_cursor("main", server_seq, _opts), do: {:ok, server_seq}
+
     # A proactive row written before FEAT-4, with the preview STB-11 stores.
     defp previewed_row do
       image = String.duplicate("b", 64)

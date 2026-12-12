@@ -2335,8 +2335,12 @@ Current channels:
   `Mobile.Supervisor` (`:rest_for_one`) starts, in order,
   the device store and registry, `PairManager`, the APNs
   dispatcher when push is configured (it connects on the first push, never at
-  boot, and a push waits for that connect only until its deadline), the
-  transport's `RequestCoordinator`, `Desktop.Supervisor` (the connected
+  boot, and a push waits for that connect only until its deadline), the push
+  tasks' own task supervisor and the start-up check after it
+  (`Mobile.PushResume`: a row's push is decided by evidence in two steps,
+  `Mobile.Push`, and the check starts the push of the newest unread row a stop
+  cut, from each profile's push cursor; it runs again whenever the push tasks
+  start again), the transport's `RequestCoordinator`, `Desktop.Supervisor` (the connected
   desktops' peers), `Mobile.Discovery` (a cached list of the
   addresses a phone can reach), the `Listener` and the mDNS advertiser. The
   `Listener` binds through `Mobile.TlsTransport`, ThousandIsland's TLS

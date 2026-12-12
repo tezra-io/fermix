@@ -314,8 +314,8 @@ defmodule FermixChannels.Channels.Companion do
   A card asked in the owner's inbox when that is the Fermix app (M106 §8,
   D12; the message `Gateway.OwnerInboxApproval` hands over, marked
   `owner_inbox`) is answered from the Mac chat or a paired phone, so it goes
-  to both, and each paired phone that is away is pushed, for as long as the
-  card lives: an access confirmation that had no chat of its own, kept as a
+  to both, and the paired phones are pushed (`Mobile.push_approval/4`), for
+  as long as the card lives: an access confirmation that had no chat of its own, kept as a
   turn's card is, and a heal's proposal for a job (`:job_change`), offered
   and never kept, since its record offers it again after every hello.
   """
@@ -323,9 +323,9 @@ defmodule FermixChannels.Channels.Companion do
   @spec send_approval(Message.t(), map()) :: :ok | {:error, term()}
   def send_approval(%Message{} = message, %{kind: :job_change, text: text, token: token} = spec)
       when is_binary(text) and is_binary(token) do
-    %{"ttl_s" => ttl_s} = card = Output.approval(spec)
+    %{"approval_id" => approval_id, "ttl_s" => ttl_s} = card = Output.approval(spec)
     :ok = Approvals.offer(Approvals.server(), message.chat_id, card)
-    push_approval(message.chat_id, ttl_s)
+    push_approval(message.chat_id, approval_id, ttl_s)
   end
 
   def send_approval(
@@ -333,9 +333,9 @@ defmodule FermixChannels.Channels.Companion do
         %{kind: kind, text: text, token: token} = spec
       )
       when kind in [:sandbox, :soul] and is_binary(text) and is_binary(token) do
-    %{"ttl_s" => ttl_s} = card = Output.approval(spec)
+    %{"approval_id" => approval_id, "ttl_s" => ttl_s} = card = Output.approval(spec)
     :ok = Approvals.announce(Approvals.server(), message.chat_id, card, :all)
-    push_approval(message.chat_id, ttl_s)
+    push_approval(message.chat_id, approval_id, ttl_s)
   end
 
   def send_approval(%Message{} = message, %{kind: kind, text: text, token: token} = spec)
@@ -365,11 +365,11 @@ defmodule FermixChannels.Channels.Companion do
     end
   end
 
-  # A card in the owner's inbox reaches the paired phones that are away while
-  # phones are served, as a delivered row does (`push_delivered/4`).
-  defp push_approval(profile_id, ttl_s) do
+  # A card in the owner's inbox is pushed to the paired phones while phones
+  # are served, as a delivered row is (`push_delivered/4`).
+  defp push_approval(profile_id, approval_id, ttl_s) do
     if MobileSupervisor.serving_phones?(),
-      do: Mobile.push_approval(profile_id, ttl_s),
+      do: Mobile.push_approval(profile_id, approval_id, ttl_s),
       else: :ok
   end
 
@@ -497,8 +497,9 @@ defmodule FermixChannels.Channels.Companion do
   # The phone and the Mac draw one timeline (M56 D9), so a delivery written
   # here reaches the phones as one through the phone's own channel does: its
   # row is pushed while phones are served, and the phone's rule decides from
-  # there (no push to a connected device, nor for a row already read), so an
-  # owner watching the Mac is not pinged. A reply to a request (a slash
+  # there (`Mobile.Push`: nobody for a row already read, and no phone whose
+  # connection acknowledged it), so an owner who reads it on the Mac within
+  # the wait is not pinged. A reply to a request (a slash
   # command's answer) is its client's, and a row the store deduplicated was
   # pushed when it was written: neither is pushed.
   defp push_delivered(:created, profile, row, opts) do

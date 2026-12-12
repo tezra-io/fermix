@@ -3,12 +3,30 @@ defmodule FermixChannels.Mobile.Push do
   Tells the owner's phones of a row they have not read, or an approval that
   waits for them, phone by phone (M99 §6).
 
-  **Who is pushed.** Each registered phone (one with a `push_token`) that
-  `DeviceRegistry` does not list as connected for the profile at that moment:
-  a connected phone has the row already, and the phones beside it are still
-  pushed. A row the profile has read (its read frontier covers the row) is
-  pushed to nobody. Presence and read state are settled before any credential
-  is loaded or any push service reached.
+  **Who is pushed: by evidence, in two steps** (NOTIFY_ON_ACKNOWLEDGEMENT
+  draft 2). Each registered phone (one with a `push_token`) is decided by
+  `phone_decision/3`: nobody is pushed for a row the profile has read (its
+  read frontier covers the row); a phone whose connection has acknowledged
+  the row is skipped; a phone with a connection that has not is held; any
+  other phone is pushed at once. When a phone was held, the same call waits
+  once (`@hold_ms` from the first decision, so the first step's sends never
+  lengthen it; injected as `:wait`) and decides the held phones alone
+  again, a connection that still has not acknowledged the row being read as
+  a push: a connection by itself skips nobody, and a connection that ends
+  takes its acknowledgements with it (`DeviceRegistry.acked/2`). A phone
+  pushed in the first step is never pushed in the second.
+
+  An approval, which a phone cannot acknowledge, takes the same two steps:
+  a phone with no connection is pushed at once, and a held one 5 s later if
+  the approval still waits (`Companion.Approvals.waiting/3`), for what it has
+  left; a check that fails pushes them and is logged.
+
+  Every read is settled before any credential is loaded or any push service
+  reached. Each step that decides says so in one log line: its kind, the
+  row's number, and how many phones were pushed, held, had acknowledged it,
+  or were skipped as read or answered; never a text or an address. A read
+  that fails ends the call with `{:push_undecided, reason}`, so the caller can
+  tell a decision that was never made from one whose sends failed.
 
   **Which way.** One route per phone, by what it registered; never both, and
   never a second try through the other:
@@ -44,6 +62,7 @@ defmodule FermixChannels.Mobile.Push do
 
   require Logger
 
+  alias FermixChannels.Companion.Approvals
   alias FermixChannels.Mobile.DeviceRegistry
   alias FermixChannels.Mobile.DeviceStore
   alias FermixChannels.Mobile.DeviceStore.Device
@@ -73,12 +92,23 @@ defmodule FermixChannels.Mobile.Push do
   # Past `PushRelay.send/4`'s own worst case, about 75 s.
   @relay_timeout_ms 90_000
 
+  # How long a phone with a connection is held before it is decided again.
+  # U1 (2026-12-11, mobile data): a connected phone's ack reached the engine
+  # within 239 ms of its row.
+  @hold_ms 5_000
+
   @type delivery_status ::
           %{
             status: :disabled | :no_registered_devices | :unconfigured_platform | :sent,
             sent: non_neg_integer()
           }
-          | %{status: :suppressed, reason: :connected | :read, sent: 0}
+          | %{status: :suppressed, reason: :acked | :read | :answered, sent: 0}
+
+  @typedoc "One phone's decision for one row (`phone_decision/3`)."
+  @type phone_decision :: :read | :acked | :hold | :push
+
+  @typedoc "A phone's connection: none, or the highest row it acknowledged."
+  @type connection :: :none | non_neg_integer()
 
   @doc "Maximum APNs JSON payload size accepted by the v1 contract."
   @spec max_payload_bytes() :: pos_integer()
@@ -148,29 +178,31 @@ defmodule FermixChannels.Mobile.Push do
     do: {:error, {:invalid_push_device, device}}
 
   @doc """
-  Return the deterministic suppression decision for one row; `connected?` is
-  whether every phone the row could reach is connected.
+  One phone's decision for one row (moduledoc): `:read` when the read
+  frontier covers the row, `:acked` when the phone's connection acknowledged
+  it, `:hold` when the phone has a connection that has not, `:push` when it
+  has none. The second step reads `:hold` as `:push`.
   """
-  @spec delivery_decision(boolean(), non_neg_integer(), pos_integer()) ::
-          {:ok, :suppress_connected | :suppress_read | :deliver} | {:error, term()}
-  def delivery_decision(connected?, read_frontier, server_seq) do
-    with :ok <- validate_connected(connected?),
-         :ok <- validate_read_frontier(read_frontier),
-         :ok <- validate_server_seq(server_seq) do
-      {:ok, decide(connected?, read_frontier, server_seq)}
+  @spec phone_decision(non_neg_integer(), pos_integer(), connection()) ::
+          {:ok, phone_decision()} | {:error, term()}
+  def phone_decision(read_frontier, server_seq, connection) do
+    with :ok <- validate_read_frontier(read_frontier),
+         :ok <- validate_server_seq(server_seq),
+         :ok <- validate_connection(connection) do
+      {:ok, decide(read_frontier, server_seq, connection)}
     end
   end
 
-  @doc "Send an unread timeline row to every registered phone that is not connected."
+  @doc """
+  Tell the owner's phones of an unread timeline row, in the two steps of the
+  moduledoc; it returns once the second step, if any, has run.
+  """
   @spec notify(String.t(), pos_integer(), String.t(), keyword()) ::
           {:ok, delivery_status()} | {:error, term()}
   def notify(profile_id, server_seq, preview_text, opts \\ []) when is_list(opts) do
     with :ok <- validate_profile(profile_id),
          :ok <- validate_server_seq(server_seq),
-         :ok <- validate_preview(preview_text),
-         apns = apns_config(opts),
-         {:ok, decision} <- away_decision(apns, profile_id, opts),
-         {:ok, decision} <- read_decision(decision, profile_id, server_seq, opts) do
+         :ok <- validate_preview(preview_text) do
       fields = %{
         kind: :message,
         profile_id: profile_id,
@@ -178,26 +210,115 @@ defmodule FermixChannels.Mobile.Push do
         preview_text: preview_text
       }
 
-      deliver_decision(decision, apns, %{fields: fields, ttl_s: @row_ttl_s}, opts)
+      two_steps(%{fields: fields, ttl_s: @row_ttl_s, approval_id: nil}, opts)
     end
   end
 
   @doc """
-  Tell every registered phone that is not connected, with no content, that an
-  approval waits for the owner. `ttl_s:` is how long the approval waits, and
-  so how long its push through the relay lives: at most a day, 300 s when not
-  given.
+  Tell the owner's phones, with no content, that the approval `approval_id`
+  waits, in the two steps of the moduledoc. `ttl_s:` is how long the approval
+  waits, and so how long its push through the relay lives: at most a day,
+  300 s when not given; the second step's push lives what is left.
   """
-  @spec notify_approval(String.t(), keyword()) :: {:ok, delivery_status()} | {:error, term()}
-  def notify_approval(profile_id, opts \\ []) when is_list(opts) do
+  @spec notify_approval(String.t(), String.t(), keyword()) ::
+          {:ok, delivery_status()} | {:error, term()}
+  def notify_approval(profile_id, approval_id, opts) when is_list(opts) do
     with :ok <- validate_profile(profile_id),
-         {:ok, ttl_s} <- approval_ttl(opts),
-         apns = apns_config(opts),
-         {:ok, decision} <- away_decision(apns, profile_id, opts) do
+         :ok <- nonempty_text(:approval_id, approval_id, 255),
+         {:ok, ttl_s} <- approval_ttl(opts) do
       fields = %{kind: :approval, profile_id: profile_id, server_seq: nil, preview_text: nil}
-      deliver_decision(decision, apns, %{fields: fields, ttl_s: ttl_s}, opts)
+      two_steps(%{fields: fields, ttl_s: ttl_s, approval_id: approval_id}, opts)
     end
   end
+
+  # The first step at once, and the second after the one wait, only when a
+  # phone was held (moduledoc).
+  defp two_steps(push, opts) do
+    held_from = System.monotonic_time(:millisecond)
+
+    with {:ok, first, held} <- step(:first, push, opts) do
+      opts = Keyword.put_new(opts, :wait, fn -> hold_rest(held_from) end)
+      second_step(first, held, push, opts)
+    end
+  end
+
+  # The hold runs from the first decision, so the first step's sends (a relay
+  # retrying another phone) never lengthen it.
+  defp hold_rest(held_from) do
+    held = System.monotonic_time(:millisecond) - held_from
+    Process.sleep(max(@hold_ms - held, 0))
+  end
+
+  defp second_step(first, [], _push, _opts), do: first
+
+  defp second_step(first, held, push, opts) do
+    :ok = wait(opts)
+
+    with {:ok, second, _none_held} <- step({:second, held}, push, opts) do
+      combine_steps(first, second)
+    end
+  end
+
+  # Both steps' answers: what either sent counts, and what either failed is
+  # the answer (each step's own line has already said it).
+  defp combine_steps({:ok, first}, {:ok, second}) do
+    case first.sent + second.sent do
+      0 -> {:ok, second}
+      sent -> {:ok, %{status: :sent, sent: sent}}
+    end
+  end
+
+  defp combine_steps({:error, {:push_failed, first}}, {:error, {:push_failed, second}}),
+    do: {:error, {:push_failed, first ++ second}}
+
+  defp combine_steps(first, {:ok, _second}), do: first
+  defp combine_steps(_first, second), do: second
+
+  # One step: its reads and decision, then its sends, said in one line. A
+  # read that fails decides nothing.
+  defp step(which, push, opts) do
+    apns = apns_config(opts)
+
+    case decide_step(which, push, opts) do
+      {:ok, group} ->
+        push = Map.merge(push, Map.take(group, [:ttl_s]))
+        result = deliver_decision(outcome(group, apns), apns, push, opts)
+        log_step(which, push, group, result)
+        {:ok, result, group.held}
+
+      {:error, reason} ->
+        Logger.error(
+          "mobile push #{push_label(push)}, #{step_name(which)} step, decided nothing: " <>
+            inspect(reason)
+        )
+
+        {:error, {:push_undecided, reason}}
+    end
+  end
+
+  # One line for each step that decides (moduledoc).
+  defp log_step(which, push, group, result) do
+    Logger.log(
+      log_level(result),
+      "mobile push #{push_label(push)}, #{step_name(which)} step: " <>
+        "pushed #{length(group.push)}, held #{length(group.held)}, acked #{group.acked}, " <>
+        "read #{group.read}, answered #{group.answered}; #{result_words(result)}"
+    )
+  end
+
+  defp log_level({:ok, _status}), do: :info
+  defp log_level({:error, _reason}), do: :warning
+
+  defp push_label(%{fields: %{kind: :message, server_seq: seq}}), do: "row #{seq}"
+  defp push_label(%{approval_id: id}), do: "approval #{id}"
+
+  defp step_name(:first), do: "first"
+  defp step_name({:second, _held}), do: "second"
+
+  defp result_words({:ok, %{status: status, sent: sent}}), do: "#{status}, sent #{sent}"
+  defp result_words({:error, reason}), do: "failed: #{inspect(reason)}"
+
+  defp wait(opts), do: :ok = Keyword.fetch!(opts, :wait).()
 
   defp approval_ttl(opts) do
     case Keyword.get(opts, :ttl_s, @approval_ttl_s) do
@@ -213,41 +334,99 @@ defmodule FermixChannels.Mobile.Push do
   defp apns_off?({:ok, %Config{enabled: false}}), do: true
   defp apns_off?(_resolved_or_not), do: false
 
-  # Who would be pushed, before the row's read state: every registered phone
-  # that is not connected for the profile.
-  defp away_decision(apns, profile_id, opts) do
-    with {:ok, connected} <- connected_devices(profile_id, opts),
-         {:ok, devices} <- list_registered_devices(opts),
+  # Every registered phone of the step, grouped by its decision: in the first
+  # step all of them, in the second the held ones alone.
+  defp decide_step(which, %{fields: %{kind: :message} = fields}, opts) do
+    with {:ok, connections} <- acked_devices(fields.profile_id, opts),
+         {:ok, devices} <- step_devices(which, opts),
+         {:ok, frontier} <- read_frontier(fields.profile_id, opts) do
+      decide_phones(devices, which, fn device ->
+        decide(frontier, fields.server_seq, Map.get(connections, device.device_id, :none))
+      end)
+    end
+  end
+
+  # An approval has no number to acknowledge: a connection holds its phone,
+  # and the second step pushes every held phone while it still waits.
+  defp decide_step(:first, %{fields: %{kind: :approval} = fields}, opts) do
+    with {:ok, connections} <- acked_devices(fields.profile_id, opts),
+         {:ok, devices} <- step_devices(:first, opts) do
+      decide_phones(devices, :first, &approval_first(connections, &1))
+    end
+  end
+
+  defp decide_step({:second, _held} = which, %{fields: %{kind: :approval}} = push, opts) do
+    with {:ok, devices} <- step_devices(which, opts),
+         {:ok, waiting} <- approval_waiting(push, opts),
+         {:ok, group} <- decide_phones(devices, which, fn _device -> held_approval(waiting) end) do
+      {:ok, with_ttl(group, waiting)}
+    end
+  end
+
+  defp approval_first(connections, device),
+    do: if(Map.has_key?(connections, device.device_id), do: :hold, else: :push)
+
+  defp step_devices(which, opts) do
+    with {:ok, devices} <- list_registered_devices(opts),
          :ok <- validate_device_count(devices) do
-      away = Enum.reject(devices, &(&1.device_id in connected))
-      {:ok, decide_away(apns, away, connected)}
+      {:ok, in_step(devices, which)}
     end
   end
 
-  defp decide_away(apns, away, connected) do
-    cond do
-      apns_off?(apns) and not Enum.any?(away, &subscribed?/1) -> :disabled
-      away == [] and connected != [] -> :suppress_connected
-      true -> {:deliver, away}
-    end
+  defp in_step(devices, :first), do: devices
+  defp in_step(devices, {:second, held}), do: Enum.filter(devices, &(&1.device_id in held))
+
+  defp decide_phones(devices, which, decide_one) do
+    groups =
+      Enum.group_by(devices, fn device -> second_reading(which, decide_one.(device)) end)
+
+    {:ok,
+     %{
+       push: Map.get(groups, :push, []),
+       held: groups |> Map.get(:hold, []) |> Enum.map(& &1.device_id),
+       acked: length(Map.get(groups, :acked, [])),
+       read: length(Map.get(groups, :read, [])),
+       answered: length(Map.get(groups, :answered, []))
+     }}
   end
 
-  defp read_decision({:deliver, away}, profile_id, server_seq, opts) do
-    with {:ok, frontier} <- read_frontier(profile_id, opts) do
-      case delivery_decision(false, frontier, server_seq) do
-        {:ok, :deliver} -> {:ok, {:deliver, away}}
-        decided -> decided
-      end
-    end
+  defp second_reading({:second, _held}, :hold), do: :push
+  defp second_reading(_which, decision), do: decision
+
+  defp held_approval(:ended), do: :answered
+  defp held_approval({:waiting, _ttl_s}), do: :push
+
+  defp with_ttl(group, {:waiting, ttl_s}), do: Map.put(group, :ttl_s, ttl_s)
+  defp with_ttl(group, :ended), do: group
+
+  # What one step does with its phones. A phone held for the second step is
+  # sent nothing now; a step that pushes nobody says why.
+  defp outcome(%{push: [], held: [_ | _]}, _apns), do: :held
+  defp outcome(%{push: []} = group, apns), do: skipped_all(group) || send_outcome([], apns)
+  defp outcome(group, apns), do: send_outcome(group.push, apns)
+
+  defp skipped_all(%{answered: answered}) when answered > 0, do: :suppress_answered
+  defp skipped_all(%{acked: acked}) when acked > 0, do: :suppress_acked
+  defp skipped_all(%{read: read}) when read > 0, do: :suppress_read
+  defp skipped_all(_group), do: nil
+
+  defp send_outcome(phones, apns) do
+    if apns_off?(apns) and not Enum.any?(phones, &subscribed?/1),
+      do: :disabled,
+      else: {:deliver, phones}
   end
 
-  defp read_decision(decision, _profile, _seq, _opts), do: {:ok, decision}
+  defp deliver_decision(:held, _apns, _push, _opts),
+    do: {:ok, %{status: :held, sent: 0}}
 
   defp deliver_decision(:disabled, _apns, _push, _opts),
     do: {:ok, %{status: :disabled, sent: 0}}
 
-  defp deliver_decision(:suppress_connected, _apns, _push, _opts),
-    do: {:ok, %{status: :suppressed, reason: :connected, sent: 0}}
+  defp deliver_decision(:suppress_acked, _apns, _push, _opts),
+    do: {:ok, %{status: :suppressed, reason: :acked, sent: 0}}
+
+  defp deliver_decision(:suppress_answered, _apns, _push, _opts),
+    do: {:ok, %{status: :suppressed, reason: :answered, sent: 0}}
 
   defp deliver_decision(:suppress_read, _apns, _push, _opts),
     do: {:ok, %{status: :suppressed, reason: :read, sent: 0}}
@@ -569,29 +748,71 @@ defmodule FermixChannels.Mobile.Push do
     if size <= @max_payload_bytes, do: :ok, else: {:error, :push_payload_too_large}
   end
 
-  # The device ids with a socket open for the profile at this moment.
-  defp connected_devices(profile_id, opts) do
+  # The phones with a connection for the profile at this moment, each with the
+  # highest row that connection has acknowledged.
+  defp acked_devices(profile_id, opts) do
     callback =
-      Keyword.get(opts, :connected_devices, fn profile ->
-        {:ok, DeviceRegistry |> DeviceRegistry.connected(profile) |> Enum.map(&elem(&1, 0))}
+      Keyword.get(opts, :acked_devices, fn profile ->
+        {:ok, DeviceRegistry.acked(DeviceRegistry, profile)}
       end)
 
-    case call_dependency(:connected_devices, callback, [profile_id]) do
-      {:ok, ids} when is_list(ids) -> connected_ids(ids)
+    case call_dependency(:acked_devices, callback, [profile_id]) do
+      {:ok, connections} when is_list(connections) -> connections_map(connections)
       {:error, _reason} = error -> error
-      other -> {:error, {:invalid_connected_devices_result, other}}
+      other -> {:error, {:invalid_acked_devices_result, other}}
     end
   end
 
-  defp connected_ids(ids) do
-    if Enum.all?(ids, &is_binary/1),
-      do: {:ok, ids},
-      else: {:error, {:invalid_connected_devices_result, ids}}
+  defp connections_map(connections) do
+    if Enum.all?(connections, &valid_connection_entry?/1),
+      do: {:ok, Map.new(connections)},
+      else: {:error, {:invalid_acked_devices_result, connections}}
   end
 
+  defp valid_connection_entry?({id, acked}),
+    do: is_binary(id) and is_integer(acked) and acked >= 0
+
+  defp valid_connection_entry?(_entry), do: false
+
+  # Whether the approval still waits, and what it has left: `{:waiting,
+  # ttl_s}` or `:ended`. A check that fails pushes the held phones for what
+  # the approval had left after the wait, and is logged (moduledoc).
+  defp approval_waiting(push, opts) do
+    callback = Keyword.get(opts, :approval_waiting, &default_approval_waiting/2)
+
+    case call_dependency(:approval_waiting, callback, [push.fields.profile_id, push.approval_id]) do
+      {:ok, :ended} -> {:ok, :ended}
+      {:ok, {:waiting, ttl_s}} when is_integer(ttl_s) -> waiting_left(ttl_s)
+      {:error, reason} -> unknown_wait(push, reason)
+      other -> unknown_wait(push, {:invalid_approval_waiting_result, other})
+    end
+  end
+
+  defp waiting_left(ttl_s) when ttl_s > 0, do: {:ok, {:waiting, min(ttl_s, @max_ttl_s)}}
+  defp waiting_left(_ttl_s), do: {:ok, :ended}
+
+  defp unknown_wait(push, reason) do
+    Logger.error(
+      "mobile push could not tell whether approval #{push.approval_id} still waits " <>
+        "(#{inspect(reason)}); its held phones are pushed"
+    )
+
+    waiting_left(push.ttl_s - div(@hold_ms, 1_000))
+  end
+
+  defp default_approval_waiting(profile_id, approval_id),
+    do: Approvals.waiting(Approvals.server(), profile_id, approval_id)
+
+  # A frontier that is no number would read as later than every row in
+  # Erlang's term order, and push nobody: it is refused instead.
   defp read_frontier(profile_id, opts) do
     callback = Keyword.get(opts, :read_frontier, &Timeline.read_frontier/1)
-    call_dependency(:read_frontier, callback, [profile_id])
+
+    case call_dependency(:read_frontier, callback, [profile_id]) do
+      {:ok, frontier} -> with :ok <- validate_read_frontier(frontier), do: {:ok, frontier}
+      {:error, _reason} = error -> error
+      other -> {:error, {:invalid_read_frontier_result, other}}
+    end
   end
 
   defp list_registered_devices(opts) do
@@ -686,9 +907,10 @@ defmodule FermixChannels.Mobile.Push do
 
   defp nested_value(_values, _key, default), do: default
 
-  defp decide(true, _frontier, _seq), do: :suppress_connected
-  defp decide(false, frontier, seq) when frontier >= seq, do: :suppress_read
-  defp decide(false, _frontier, _seq), do: :deliver
+  defp decide(frontier, seq, _connection) when frontier >= seq, do: :read
+  defp decide(_frontier, seq, acked) when is_integer(acked) and acked >= seq, do: :acked
+  defp decide(_frontier, _seq, acked) when is_integer(acked), do: :hold
+  defp decide(_frontier, _seq, :none), do: :push
 
   defp validate_device(%Device{push_token: token, noise_pk: key, apns_key_salt: salt}) do
     with :ok <- nonempty_text(:push_token, token, 255),
@@ -713,8 +935,9 @@ defmodule FermixChannels.Mobile.Push do
 
   defp validate_preview(_value), do: {:error, {:invalid_preview_text, :not_binary}}
 
-  defp validate_connected(value) when is_boolean(value), do: :ok
-  defp validate_connected(value), do: {:error, {:invalid_connected, value}}
+  defp validate_connection(:none), do: :ok
+  defp validate_connection(acked) when is_integer(acked) and acked >= 0, do: :ok
+  defp validate_connection(value), do: {:error, {:invalid_connection, value}}
 
   defp validate_read_frontier(value) when is_integer(value) and value >= 0, do: :ok
   defp validate_read_frontier(value), do: {:error, {:invalid_read_frontier, value}}

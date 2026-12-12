@@ -11,6 +11,7 @@ defmodule FermixChannels.Mobile.SupervisorTest do
   alias FermixChannels.Mobile.Listener
   alias FermixChannels.Mobile.Management
   alias FermixChannels.Mobile.MdnsAdvertiser
+  alias FermixChannels.Mobile.PushResume
   alias FermixChannels.Mobile.RequestCoordinator
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
   alias FermixChannels.Test.PhonesServed
@@ -70,11 +71,44 @@ defmodule FermixChannels.Mobile.SupervisorTest do
     assert Enum.find_index(ids, &(&1 == FermixChannels.Mobile.Discovery)) <
              Enum.find_index(ids, &(&1 == Listener))
 
+    # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: the push tasks' own supervisor after the
+    # registry, then the start-up check right after it, so it runs again
+    # exactly when they do, and both before any turn runs or carrier takes a
+    # phone.
+    tasks = Enum.find_index(ids, &(&1 == instance_names.push_tasks))
+    assert is_integer(tasks)
+    assert Enum.find_index(ids, &(&1 == FermixChannels.Mobile.DeviceRegistry)) < tasks
+    assert Enum.at(ids, tasks + 1) == PushResume
+    assert tasks + 1 < Enum.find_index(ids, &(&1 == instance_names.request_coordinator))
+
     # The media store and the link previews are the timeline's, shared with
     # the Mac: the channels application runs them, whether or not a phone is
-    # paired, so this subtree starts neither.
+    # paired, so this subtree starts neither. Its one task supervisor is the
+    # push tasks' own.
     refute Enum.any?(ids, &match?({FermixChannels.Mobile.MediaStore, _instance}, &1))
-    refute Enum.any?(children, &match?(%{start: {Task.Supervisor, _function, _args}}, &1))
+
+    assert [instance_names.push_tasks] ==
+             for(%{start: {Task.Supervisor, _function, _args}, id: id} <- children, do: id)
+  end
+
+  test "the start-up check reads the phones' own switch and launches into the push tasks" do
+    instance_names = names()
+    phones = fn -> false end
+    children = init_children(names: instance_names, switches: %{phones: phones})
+
+    %{start: {PushResume, :start_link, [resume]}} = Enum.find(children, &(&1.id == PushResume))
+    assert resume[:serving] == phones
+
+    tasks = start_supervised!({Task.Supervisor, name: instance_names.push_tasks})
+    test_pid = self()
+
+    assert {:ok, _pid} =
+             resume[:push_launcher].(fn ->
+               send(test_pid, {:ran_under, Process.get(:"$ancestors")})
+             end)
+
+    assert_receive {:ran_under, ancestors}
+    assert Enum.any?(ancestors, &(&1 in [instance_names.push_tasks, tasks]))
   end
 
   # M51 §5.5: the candidates a phone is given are the addresses the listener
@@ -401,6 +435,11 @@ defmodule FermixChannels.Mobile.SupervisorTest do
 
     assert Enum.find_index(ids, &(&1 == instance_names.push_dispatcher)) <
              Enum.find_index(ids, &(&1 == Listener))
+
+    # A row the start-up check resumes may be an iPhone's, sent through it.
+    tasks = Enum.find_index(ids, &(&1 == instance_names.push_tasks))
+    assert is_integer(tasks)
+    assert Enum.find_index(ids, &(&1 == instance_names.push_dispatcher)) < tasks
 
     # The sessions on either carrier tell a phone the services this daemon
     # has: APNs, and the relay's fcm, which every phone channel has (M99 §14).
@@ -920,6 +959,7 @@ defmodule FermixChannels.Mobile.SupervisorTest do
       listener: Module.concat(__MODULE__, "Listener#{suffix}"),
       mdns_advertiser: Module.concat(__MODULE__, "Mdns#{suffix}"),
       push_dispatcher: Module.concat(__MODULE__, "Push#{suffix}"),
+      push_tasks: Module.concat(__MODULE__, "PushTasks#{suffix}"),
       iroh_helper: Module.concat(__MODULE__, "IrohHelper#{suffix}"),
       bridge: Module.concat(__MODULE__, "Bridge#{suffix}"),
       bridge_connections: Module.concat(__MODULE__, "BridgeConnections#{suffix}"),

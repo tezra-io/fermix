@@ -75,7 +75,15 @@ defmodule FermixChannels.Channels.MobileTest do
     end
 
     def history_page(_profile, _opts) do
-      {:ok, %{messages: [Process.get({__MODULE__, :last_row})], next_after_seq: nil}}
+      case Process.get({__MODULE__, :history}) do
+        nil -> {:ok, %{messages: [Process.get({__MODULE__, :last_row})], next_after_seq: nil}}
+        answer -> answer
+      end
+    end
+
+    def advance_push_cursor(profile, server_seq, _opts) do
+      send(self(), {:push_cursor, profile, server_seq})
+      {:ok, server_seq}
     end
 
     def get_client_request(profile, client_id, _opts),
@@ -84,6 +92,14 @@ defmodule FermixChannels.Channels.MobileTest do
     def attach_link_preview(profile, server_seq, preview, _opts) do
       send(self(), {:preview_attached, profile, server_seq, preview})
       {:ok, %{server_seq: server_seq, media_refs: [], link_previews: [preview]}}
+    end
+  end
+
+  # Tells the test which process read the row: the push task.
+  defmodule LaunchedStore do
+    def history_page(_profile, opts) do
+      send(Keyword.fetch!(opts, :test_pid), {:task_ran, Process.get(:"$ancestors")})
+      {:error, :stand_in}
     end
   end
 
@@ -173,8 +189,10 @@ defmodule FermixChannels.Channels.MobileTest do
 
     Application.put_env(:fermix_channels, :companion_approvals, approvals)
 
-    Application.put_env(:fermix_channels, :mobile_approval_push, fn profile_id, ttl_s ->
-      send(test_pid, {:approval_push, profile_id, ttl_s})
+    Application.put_env(:fermix_channels, :mobile_approval_push, fn profile_id,
+                                                                    approval_id,
+                                                                    ttl_s ->
+      send(test_pid, {:approval_push, profile_id, approval_id, ttl_s})
       {:ok, %{status: :sent, sent: 1}}
     end)
 
@@ -820,8 +838,10 @@ defmodule FermixChannels.Channels.MobileTest do
              Approvals.pending(approvals, "main", :mobile)
 
     assert Approvals.pending(approvals, "main", :companion) == []
-    # The push lives as long as the card does (M106 §11.1).
-    assert_receive {:approval_push, "main", 60}
+    # The push lives as long as the card does (M106 §11.1), and names the card
+    # whose wait it checks after holding a connected phone
+    # (NOTIFY_ON_ACKNOWLEDGEMENT §3.2).
+    assert_receive {:approval_push, "main", ^id, 60}
   end
 
   # M106 §8, D3: the question the owner's inbox rule asks this channel, the
@@ -1067,6 +1087,116 @@ defmodule FermixChannels.Channels.MobileTest do
     end
   end
 
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4 and tests 13 and 16: the push cursor moves
+  # once a row's push task has ended, whatever its sends did (a failure is
+  # logged), so the start-up check passes over it. A task whose own reads
+  # failed decided nothing and leaves it; a reply that only repeats how a card
+  # ended decides nothing at all.
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: a row's push task runs under the phone
+  # subtree's own task supervisor, so the start-up check runs again when the
+  # tasks die. While that subtree is down a launch fails, and the caller is
+  # told so in the log, never crashed.
+  describe "where a push task runs" do
+    setup do
+      Application.delete_env(:fermix_channels, :mobile_push_launcher)
+      :ok
+    end
+
+    test "under the phone subtree's push tasks" do
+      tasks = start_supervised!({Task.Supervisor, name: FermixChannels.Mobile.PushTasks})
+
+      capture_log(fn ->
+        assert :ok =
+                 Mobile.schedule_push("main", 73,
+                   store: LaunchedStore,
+                   store_opts: [test_pid: self()]
+                 )
+
+        assert_receive {:task_ran, ancestors}
+        assert Enum.any?(ancestors, &(&1 in [FermixChannels.Mobile.PushTasks, tasks]))
+      end)
+    end
+
+    test "nowhere while the subtree is down, and the log says so" do
+      refute Process.whereis(FermixChannels.Mobile.PushTasks)
+
+      log =
+        capture_log(fn ->
+          assert :ok = Mobile.schedule_push("main", 73, store: LaunchedStore)
+          assert :ok = Mobile.push_approval("main", "apr-1", 60)
+        end)
+
+      assert [_row, _approval] =
+               Regex.scan(~r/push_launch failed: \{:push_tasks_unavailable/, log)
+
+      refute_received {:task_ran, _ancestors}
+    end
+  end
+
+  describe "the push cursor after a row's push task" do
+    setup do
+      assert :ok = Mobile.send_message("main", "seed", [])
+      flush_effects()
+      :ok
+    end
+
+    test "moves to the row once the task has ended, sent or failed" do
+      schedule = fn answer ->
+        capture_log(fn ->
+          Mobile.schedule_push("main", 73,
+            push: fn "main", 73, _preview ->
+              refute_received {:push_cursor, _profile, _seq}
+              answer
+            end,
+            push_launcher: fn task -> task.() end
+          )
+        end)
+      end
+
+      schedule.({:ok, %{status: :sent, sent: 1}})
+      assert_received {:push_cursor, "main", 73}
+
+      assert schedule.({:error, {:push_failed, [:one]}}) =~ "push_failed"
+      assert_received {:push_cursor, "main", 73}
+    end
+
+    test "stays when the task decided nothing, read no row, or the row is an echo" do
+      undecided = fn "main", 73, _preview -> {:error, {:push_undecided, :registry_down}} end
+
+      log =
+        capture_log(fn ->
+          Mobile.schedule_push("main", 73,
+            push: undecided,
+            push_launcher: fn task -> task.() end
+          )
+        end)
+
+      assert log =~ "push_undecided"
+      refute_received {:push_cursor, _profile, _seq}
+
+      Process.put({StoreStub, :history}, {:error, :repo_down})
+
+      capture_log(fn ->
+        Mobile.schedule_push("main", 73,
+          push: fn _profile, _seq, _preview -> flunk("an unread row was pushed") end,
+          push_launcher: fn task -> task.() end
+        )
+      end)
+
+      refute_received {:push_cursor, _profile, _seq}
+      Process.delete({StoreStub, :history})
+      assert :ok = Mobile.send_message("main", "approved", echoes_approval: "apr-1")
+      flush_effects()
+
+      Mobile.schedule_push("main", 73,
+        push: fn _profile, _seq, _preview -> flunk("an echo was pushed") end,
+        push_launcher: fn task -> task.() end
+      )
+
+      refute_received {:push_cursor, _profile, _seq}
+    end
+  end
+
   test "delivered rows emit outbound channel telemetry exactly once" do
     handler_id = attach_message_telemetry(self())
     on_exit(fn -> :telemetry.detach(handler_id) end)
@@ -1302,6 +1432,16 @@ defmodule FermixChannels.Channels.MobileTest do
       },
       overrides
     )
+  end
+
+  # The push effects a write before the test's own may have left.
+  defp flush_effects do
+    receive do
+      {:push_cursor, _profile, _seq} -> flush_effects()
+      {:push_notify, _profile, _seq, _preview} -> flush_effects()
+    after
+      0 -> :ok
+    end
   end
 
   defp restore_env(key, {:ok, value}), do: Application.put_env(:fermix_channels, key, value)
