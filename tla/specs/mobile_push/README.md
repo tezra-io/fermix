@@ -406,9 +406,9 @@ connects. The paths below are the short ones.
 - **Approvals and failed turns.** They carry no `server_seq`, and a phone
   cannot ack them. An approval takes the same two steps: a phone with no
   socket is pushed at once, and one with a socket is held and pushed 5 s
-  later if the approval still waits (`Companion.Approvals.pending/3`),
-  whether or not that phone is still connected. The phone deduplicates them
-  by id in the same notified set. What is theirs alone (no retry past
+  later if the approval still waits (`Companion.Approvals.waiting/3`),
+  whether or not that phone is still connected. Its push names no approval,
+  so a phone cannot match it to a card it already holds. What is theirs alone (no retry past
   `expires_at`, a late approval shown as expired) is a single-call rule.
 - **Registration:** `push_register`, `push_subscribe` and `push_unregister`,
   each a phone's whole registration; `UNREGISTERED` / `NOT_FOUND`, the
@@ -619,3 +619,33 @@ is `:327`. The header and the switch tables name the code before the two
 steps (`a451ecb8a`) where they named today's. With the comments changed,
 all 19 checks ran fresh and keep their verdicts and state counts (01 and 06
 231,852, 11 187,315, 14 186,047).
+
+## Re-read for the hold's clock (2026-12-11)
+
+`2d31ae133` changed how the hold is measured, not what it decides. The wait
+is handed the milliseconds left until 5 s after the first decision, read from
+an injected clock (`hold_rest`, `now_ms`), so a test runs the real arithmetic;
+a first step that took longer than the hold, a relay retrying another phone,
+waits no more, and the moduledoc now says so instead of saying the first
+step's sends never lengthen the hold. A step with no registered phone logs
+nothing. `Decide`, `DecideHeld` and `Conclude` are unchanged, and so is every
+check's expectation.
+
+What the re-read corrected in the text:
+- The `push.ex` line numbers in the comments name `2d31ae133`, and
+  `DecideHeld` says the wait ends 5 s after the first decision.
+- Five `channels/mobile.ex` citations in `WriteRow` were five lines high, and
+  had been since before `a451ecb8a`: `delivered_text` is `:552-557`,
+  `emit_after_commit` `:619-624`, `broadcast` `:848-861`,
+  `schedule_request_push` `:964-974`, and the delivery functions
+  `:540-582`.
+- The `mobile_sql.ex` pin gains `max_merge_push_cursor`, whose
+  `MIN(MAX(push_attempted_seq, ?), ?)` is what `Conclude` cites as monotonic
+  and at most the newest row, and `history_head`, which bounds it.
+- Checks 05, 07 and 10 name the code before the two steps (`a451ecb8a`)
+  where they still named it as today's.
+- *Not modelled* names `Approvals.waiting/3`, and says that an approval's push
+  names no approval, so a phone cannot match it to a card it already holds.
+
+With the comments and checks changed, all 19 checks ran fresh and keep their
+verdicts and state counts (01 and 06 231,852, 11 187,315, 14 186,047).
