@@ -23,14 +23,17 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
   alias FermixCore.Agents.TurnRunner
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
+  alias FermixCore.Memory.Scope
+  alias FermixCore.Resource.Registry
+  alias FermixTestSupport.ConversationDrain
   alias FermixTestSupport.TelemetryCapture
 
   @check_in "A check-in: did the Port Alder ferry work out on Saturday?"
   @stale_log "auto-compaction was not committed"
-
-  # SQLite work behind a loaded runner's file-server queue.
-  @durable_write_wait_ms 10_000
+  # What `InterleavingAdapter` answers a summary call with.
+  @summary "Summary: the owner is planning a Saturday ferry from Port Alder."
 
   defmodule NoopReviewer do
     def start_background(_opts), do: :ok
@@ -157,14 +160,15 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
     store = :"stale_compaction_store_#{unique}"
 
     start_supervised!({Repo, name: repo, enabled: true, database_path: db_path}, id: repo)
-    start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
+    writer = :"stale_compaction_writer_#{unique}"
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
 
     start_supervised!(
       {ConversationStore,
        name: store,
        max_messages: :infinity,
        repo: repo,
-       durable_task_supervisor: tasks,
+       writer: writer,
        agent_id: "main",
        owner_id: "default"},
       id: store
@@ -206,7 +210,7 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
     assert contents(ConversationStore.get_history(ctx.key, server: ctx.store)) ==
              [older, "assistant reply", @check_in]
 
-    await_durable_writes(ctx.tasks)
+    ConversationDrain.await(ctx.store, ctx.key)
     assert durable_contents(ctx) == [older, "assistant reply", @check_in]
 
     assert result == :ok
@@ -236,6 +240,73 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
     assert Enum.take(history, -2) == [@check_in, "second reply"]
   end
 
+  # The checkpoint travels with the replace that commits the compaction, so
+  # a post-delivery compaction leaves its checkpoint row and its revision once
+  # its replace has landed.
+  test "a post-delivery compaction leaves its checkpoint and its revision", ctx do
+    older = String.duplicate("older harbour planning ", 25_000)
+    :ok = ConversationStore.add_message(ctx.key, "user", older, server: ctx.store)
+    main_agent = start_supervised!({MainAgentStub, test_pid: self()})
+
+    assert :compacted =
+             TurnRunner.commit(
+               message(ctx.chat_id, "latest question"),
+               commit_state(ctx, main_agent, nil),
+               "assistant reply",
+               50_000
+             )
+
+    ConversationDrain.await(ctx.store, ctx.key)
+    {channel, chat_id, thread_scope} = ctx.key
+    summary = "Summary: the owner is planning a Saturday ferry from Port Alder."
+
+    assert {:ok, [%{content: ^summary}]} =
+             Repo.get_messages(%{chat_selector(ctx) | kind: "checkpoint_summary"},
+               limit: 10,
+               server: ctx.repo
+             )
+
+    scope_id = Scope.conversation_scope_id(channel, chat_id, thread_scope)
+
+    assert {:ok, [%{content: ^summary, mutation_source: "compaction"}]} =
+             Registry.list_revisions("main", "checkpoint", scope_id, repo: ctx.repo)
+  end
+
+  # The store keeps the checkpoint a committed compaction carried, and the
+  # next compaction's snapshot hands it over: the second summary is asked for
+  # on the first, which the history it summarizes no longer holds.
+  test "a second post-delivery compaction summarizes on the first one's summary", ctx do
+    main_agent = start_supervised!({MainAgentStub, test_pid: self()})
+    older = String.duplicate("older harbour planning ", 25_000)
+    :ok = ConversationStore.add_message(ctx.key, "user", older, server: ctx.store)
+
+    assert :compacted =
+             TurnRunner.commit(
+               message(ctx.chat_id, "latest question"),
+               commit_state(ctx, main_agent, nil),
+               "first reply",
+               50_000
+             )
+
+    assert_receive {:summary_call, first}
+    later = String.duplicate("later ferry planning ", 25_000)
+    :ok = ConversationStore.add_message(ctx.key, "user", later, server: ctx.store)
+
+    assert :compacted =
+             TurnRunner.commit(
+               message(ctx.chat_id, "and the return trip?"),
+               commit_state(ctx, main_agent, nil),
+               "second reply",
+               50_000
+             )
+
+    assert_receive {:summary_call, second}
+    ConversationDrain.await(ctx.store, ctx.key)
+
+    refute first =~ "Prior checkpoint summary:"
+    assert second =~ "Prior checkpoint summary:\n#{@summary}"
+  end
+
   test "a message written while the preflight compaction runs is still there after it", ctx do
     old = String.duplicate("old harbour context ", 25_000)
     :ok = ConversationStore.add_message(ctx.key, "user", old, server: ctx.store)
@@ -261,7 +332,7 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
     assert contents(ConversationStore.get_history(ctx.key, server: ctx.store)) ==
              [old, "old answer", @check_in, "latest question"]
 
-    await_durable_writes(ctx.tasks)
+    ConversationDrain.await(ctx.store, ctx.key)
     assert durable_contents(ctx) == [old, "old answer", @check_in, "latest question"]
 
     assert_receive {:telemetry, [:fermix, :compaction, :auto_skipped], _, %{reason: reason}}
@@ -361,29 +432,21 @@ defmodule FermixCore.Agents.TurnRunnerStaleCompactionTest do
     }
   end
 
-  # Every durable write starts as a child of the test's task supervisor inside
-  # the store's own call, so once that call returns, its write is listed there
-  # or has already finished.
-  defp await_durable_writes(tasks) do
-    Enum.each(Task.Supervisor.children(tasks), fn pid ->
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, @durable_write_wait_ms
-    end)
+  defp durable_contents(ctx) do
+    {:ok, rows} = Repo.get_messages(chat_selector(ctx), limit: 100, server: ctx.repo)
+    contents(rows)
   end
 
-  defp durable_contents(ctx) do
+  defp chat_selector(ctx) do
     {channel, chat_id, thread_scope} = ctx.key
 
-    selector = %{
+    %{
       agent_id: "main",
       channel: channel,
       chat_id: chat_id,
       thread_scope: thread_scope,
       kind: "chat_message"
     }
-
-    {:ok, rows} = Repo.get_messages(selector, limit: 100, server: ctx.repo)
-    contents(rows)
   end
 
   defp contents(messages), do: Enum.map(messages, & &1.content)

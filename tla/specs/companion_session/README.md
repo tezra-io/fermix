@@ -397,21 +397,21 @@ the checks that show a rule needs it):
   (`request_coordinator.ex:166-173`).
 - `SeqCursor`: the client's cursor rules (`PROTOCOL.md`).
 - `SubscribeBeforePull`: the Connection joins the registry before
-  `server_hello` (`join`, `connection.ex:638-656`).
+  `server_hello` (`join`, `connection.ex:659-677`).
 - `PageWrittenInReadStep`: the Connection writes `history_page` to the socket
-  in the step that read it (`read_opts`, `connection.ex:1390-1394`). `FALSE`
+  in the step that read it (`read_opts`, `connection.ex:1407-1411`). `FALSE`
   sends it through its own mailbox, where a live row sent after the read can
   overtake it.
 - `AnnouncesEveryRow`: every row written outside a turn's completion is
   announced as a `row` as it is written: the user's row (`announce_user_row`,
-  `connection.ex:1378-1379`) and a delivery (`announce_written`,
-  `channels/companion.ex:455-456`), both built by `Companion.Output.row` and
+  `connection.ex:1395-1396`) and a delivery (`announce_written`,
+  `channels/companion.ex:501-504`), both built by `Companion.Output.row` and
   sent through `Companion.Fanout.announce`. `FALSE` announces no user row.
 - `SingleAnswer`: `Confirmations.take` is an `:ets.take`, the sole consumer of
   a token (`confirmations.ex:21-31`).
 - `ResendsPendingApprovals`: the Connection writes every card still waiting
   right after `server_hello`, in the step that joined the registry
-  (`send_pending_approvals`, `connection.ex:718-727`, from
+  (`send_pending_approvals`, `connection.ex:739-748`, from
   `Approvals.pending`). `FALSE`: a card goes out once, live.
 - `DropsCardsAtHello`: when `server_hello` arrives the client drops every card
   it shows and keeps only those sent after it (`PROTOCOL.md` "Approvals").
@@ -422,10 +422,10 @@ the checks that show a rule needs it):
   is the conversation stop.
 - `CancelMarksRequest`: a cancel is recorded on its request first
   (`Requests.cancel`, `requests.ex:192-208`; `cancel_request`,
-  `mobile_sql.ex:821-840`). `Turns` reads the mark and enqueues in one step
-  (`hand_off`, `turns.ex:385-399`), and sends every stop of a turn it handed
-  off itself, after the enqueue (`turns.ex:300-303`, `stop_in_queue`,
-  `:449-460`). `FALSE` is the code before 431d5663: the Connection called
+  `mobile_sql.ex:978-997`). `Turns` reads the mark and enqueues in one step
+  (`hand_off`, `turns.ex:394-408`), and sends every stop of a turn it handed
+  off itself, after the enqueue (`turns.ex:309-312`, `stop_in_queue`,
+  `:525-536`). `FALSE` is the code before 431d5663: the Connection called
   `Queue.stop_turn` directly.
 - `OutcomeEndsTurn`: a turn ends on the wire only from the Queue's outcome, in
   `Turns`; the cancel writes nothing.
@@ -435,19 +435,19 @@ the checks that show a rule needs it):
   answered without a turn stayed `running`, and the next boot ran it again.
 - `SettleUnlessHandedOff`: `Turns` settles that request only if no turn was
   handed off for it (`handle_cast({:settle_unless_handed_off, ...})`,
-  `turns.ex:345-351`). `FALSE` completes it regardless, as the code before did
+  `turns.ex:354-360`). `FALSE` completes it regardless, as the code before did
   for every `command`, so a command that became a turn (`/ultra`) had its reply
   refused.
 - `FailsUnsettled`: a settlement that fails is followed by one failure write
   for the attempt and by `error{request_failed, client_msg_id}` to the client
-  that sent the request (`settle_inline`, `run_settle`, `turns.ex:426-461`;
+  that sent the request (`settle_inline`, `run_settle`, `turns.ex:435-470`;
   `fail_attempt`, `report_failure`, `requests.ex:383-403`), through the
   transport's `report_failure`, which the connection writes as a failed
-  worker's error (`connection.ex:1366-1373`, `:331-332`). `FALSE` only logs the
+  worker's error (`connection.ex:1383-1390`, `:392-393`). `FALSE` only logs the
   failure: the request stays `running`, and the next boot runs the command
   again.
 - `SeqAssignedOnInsert`: the seq comes from the counter inside the inserting
-  transaction (`append_in_tx`, `mobile_sql.ex:1056-1063`). `FALSE`: a writer
+  transaction (`append_in_tx`, `mobile_sql.ex:1213-1220`). `FALSE`: a writer
   reads the counter, then inserts in a second call.
 - `SilenceGate`: a turn may end with no reply only if every client joined
   when it started declared version 2 (`MainAgent.live_call`,
@@ -627,7 +627,7 @@ of an entity its rules are about. All still hold:
 - A phone's revocation. `Turns` runs it in its own mailbox as a cancel of
   every unsettled request the device claimed: one step marks them all and
   stops each turn it handed off (`handle_cast({:revoke_device, ...})`,
-  `turns.ex:353-365`), so the device registry that forgot the phone never
+  `turns.ex:362-374`), so the device registry that forgot the phone never
   waits on the store.
 - A cancel that arrives before its request is claimed. There is no request to
   mark, so `cancel_request` answers `not_found`. `PROTOCOL.md` scopes the
@@ -638,7 +638,7 @@ of an entity its rules are about. All still hold:
 - A daemon restart and boot recovery. Recovery hands a request off through the
   same `Turns` step, so it reads the mark (431d5663); the model has no boot
   step to check that.
-- A Queue crash (`Turns` ends its turns as `interrupted`, `turns.ex:368-374`),
+- A Queue crash (`Turns` ends its turns as `interrupted`, `turns.ex:377-383`),
   and a hand-off `Turns` cannot complete (a mark it cannot read, a Queue
   already gone), which ends like a marked one. A cancel whose stop finds its
   Queue gone is left to that `:DOWN`: `stop_in_queue` (`turns.ex:525-536`)
@@ -647,7 +647,7 @@ of an entity its rules are about. All still hold:
   that exit of its own call; until the review's third round (its R3-2) a Queue
   that died during the stop crashed `Turns`. A store call that exits inside
   `Turns` is logged as that request's error and the turn still ends once
-  (`guarded/3`, `turns.ex:714-724`). A raise in `Turns`' own code or store
+  (`guarded/3`, `turns.ex:733-743`). A raise in `Turns`' own code or store
   calls is a defect: it crashes `Turns` to `Companion.Supervisor`
   (`rest_for_one`), which releases the requests it fenced. A request worker's
   crash.
@@ -691,7 +691,7 @@ of an entity its rules are about. All still hold:
   card's `outside.args` and `outside.reason` are additive and ride every
   version. They are proposal events, left out as above.
 - The peer check at the hand-over (`handle_info(:socket_handover)`,
-  `connection.ex:334-341`). A client the daemon cannot place is sent
+  `connection.ex:345-352`). A client the daemon cannot place is sent
   `error: unidentified_client` and closed before a line is read, which the
   client sees as a drop before `server_hello`. The caller it places rides on
   each turn (`metadata.caller`) and decides only what the turn's tools may do.
@@ -741,7 +741,7 @@ off; open `tla/out/companion_session/<check>.txt` after a run to see the path.
 
 ### COMPANION-2: a connection must join the fan-out before its history is read
 - **Status:** holds in the code (b9248004): `join` registers the Connection
-  before it writes `server_hello` (`connection.ex:638-656`).
+  before it writes `server_hello` (`connection.ex:659-677`).
 - **Checks:** 01 holds; 03 breaks `TimelineConverges` with the join after the
   first page.
 
@@ -1020,3 +1020,266 @@ told of a call as before, a report's row is one more row of the writer the
 job stands for, which writes at any time, and no client rule changed. So
 nothing the spec models changed. The line references into `turns.ex` and
 `channels/companion.ex` moved with the code.
+
+## Re-read for Always allow on a card, a skill proposal's card and the blocks a phone names (2026-12-04)
+
+`11302420` staled `PROTOCOL.md`, `output.ex#approval` and `approvals.ex`
+(whole), and `d24d003f` and `50c4cf04` staled `PROTOCOL.md` again. Function
+by function:
+- **`Output.approval/1`.** A `:sandbox` card whose spec's `actions` name
+  Always allow carries a third route, `always_command` (`/always TOKEN`),
+  scrubbed from its text as the other two are, and its text is its lines.
+  Only an access confirmation waiting in a call offers it
+  (`Capabilities.AccessGate`), asked in the owner's inbox with no turn of
+  this socket; `/always` was already a command of `Gateway.Commands.Sandbox`,
+  which applies it only to such a confirmation and answers any other token
+  with a reply that it takes none. A new kind, `skill`, takes its routes
+  (`/skills approve|deny TOKEN`) and its text from its lines. A turn's
+  `:sandbox` or `:soul` card is built as before, in the step that announces
+  it.
+- **`Companion.Approvals`.**
+  - `offer/3` takes a `skill` card as it takes a `job_change` one: offered
+    to both transports, never kept.
+  - The store's `:durable` source is now `waiting_cards/2`, a heal's
+    proposals then the skill proposals (`skill_cards/2`,
+    `SkillCuration.AppCard`), still read in the caller, the Connection's
+    join, after the cards in memory.
+  - `skill_card_ended/3` resolves a skill proposal's card to both
+    transports, through the same `card_ended/4` that `heal_card_ended/3`
+    now calls. Each is another card id, which the spec's one approval never
+    is.
+  - The modelled card's announce, its kept deadline, its expiry, its resend
+    at hello and its resolution are as they were; two log lines changed
+    their words.
+- **`PROTOCOL.md`** documents `always_command`, the `skill` kind and its
+  place after the `job_change` cards in a resend, that a `skill` card whose
+  approval the daemon took and could not carry out (an archive refused
+  because a job uses the skill, or one that failed) ends `expired`, never
+  `approved`, and two block types (`choices`, `email_drafts`) a phone is
+  sent by name and this socket never is. The wire's events and their order
+  are as they were.
+
+No step, variable or check changed. A skill proposal's card is an approval
+card the spec leaves out, as a heal's is: it is not raised by a turn, and no
+property here is about it. The answer a client can send to the modelled
+card is the same set of commands as before. The `approvals.ex`,
+`connection.ex` and `channels/companion.ex` citations in the spec and above
+Findings moved with the code and were updated.
+
+## Re-read for a reply that only echoes a card's end (2026-12-05)
+
+`4ae7614c` staled `PROTOCOL.md`, `turns.ex` (whole), `output.ex`'s pinned
+functions, `fanout.ex` (whole) and `sandbox.ex#…,deny,…`. Function by
+function:
+- **`Gateway.Commands.Sandbox`.** `deny` takes the token and resolves the
+  card as before (`take_pending`, then `notify_approval`); only its reply's
+  part changed. A reply that only repeats the card's end ("Denied.", "Not
+  sent: the command was not approved.", a denied grant's line) goes out as
+  `{:approval_echo, approval_id, text}`, the id `Output.approval_id/2` gives
+  the card's kind and token, the id its `approval_resolved` carries; a reply
+  that says more is text. `confirm` is unchanged; the "Approved." of a
+  question waiting in its call and Always allow's reply (`apply_confirmed`,
+  `always`, neither pinned) name their card the same way.
+- **`Channels.Companion.send_approval_echo/3` and `Turns.reply/3`.** The
+  Mac's reply to a command still reaches `Turns` as one call, now with
+  options. A tracked turn's reply is held as text, as before; an untracked
+  one, the command's answer, is written by `write_untracked` through the same
+  `Channels.Companion.send_message` write, which takes `:echoes_approval`
+  from the options and nothing else. No message, write or announcement is
+  added or moved.
+- **`Output`.** `persist_text` stores the id in the row's metadata, in the
+  write that stores the row; `persist_output` refuses one that is not a
+  non-empty string before it writes anything. `timeline_message`, `row` and
+  `text_done` ship it beside the metadata as `echoes_approval`. The row, its
+  seq and its announcement are as before.
+- **`Fanout`** keeps `echoes_approval` in the Mac's `row`.
+- **`PROTOCOL.md`** gives the field on `row`, `text_done` and a history
+  message, and a client rule: a client that shows the card ended may hide
+  such a row, which is still the row at its `server_seq` and moves the
+  cursor as every row does.
+
+No step, variable or check changed. The answer step models the token's take,
+the card's resolution and how many answers applied, never the answer's own
+row, which is one more row of a command's answer, written and announced at
+once. No client rule the spec models (the seq cursor, the outbox, the cards
+dropped at `server_hello`) reads the field, and a hidden row still moves the
+cursor. The `turns.ex`, `sandbox.ex` and `channels/companion.ex` citations in
+the spec and above Findings now point at the committed code. Several had
+drifted before this change: the `sandbox.ex` ones by four to forty-four lines
+(`take_pending` was cited at `:762-771`), `stop`, `stop_in_queue` and
+`guarded/3` in `turns.ex` by eight and `finish` by fourteen,
+`announce_written` and `dispatch` in `channels/companion.ex` by two, and
+`stop_in_queue` above Findings named an earlier layout (`:449-460`).
+
+## Re-read for the card's end before its echo (2026-12-05)
+
+`8aa672d7` staled `PROTOCOL.md` and `sandbox.ex#…,confirm,deny,notify_approval,…`
+again. Function by function:
+- **`notify_approval`** answers whether the apps were told the card's end:
+  `:ok`, or `:untold` when the resolution failed or timed out, which it logs
+  as before, where it answered `:ok` either way. It still calls the
+  resolution once, in the answer's own step, before any reply.
+- **`confirm` and `deny`** take the token and resolve the card as before,
+  then hand the reply the token and that answer: a reply that would echo the
+  card names it only when the apps were told, and is text otherwise.
+- **`PROTOCOL.md`**'s Approvals section says the echo's id is the card's
+  `approval_id`, never its token, that every connection the card's
+  `approval_resolved` is sent to receives it before the row or `text_done`
+  that echoes the card, that a reply whose end could not be announced names
+  no card, and that a client that hides such a row leaves it out of what it
+  derives from rows (the chat list's last line, the unread count, a
+  notification's words).
+
+No step, variable or check changed. The answer step's take, resolution and
+count of applied answers are as before, and the order the section states is
+the order of that step: the resolution's announcement, then the reply,
+which the spec does not model. A row left out of a client's derived views
+is still a row at its `server_seq`, so no cursor rule moves. The
+`sandbox.ex` citations in the spec moved with the code.
+
+## Re-read for Always allow taking its token first, and an echo a client hides (2026-12-05)
+
+`b341e1be` and `1e2d9471` staled `PROTOCOL.md`; the pinned `sandbox.ex`
+functions are as they were. Function by function:
+- **`always`** (not pinned) now takes the token before it answers the call.
+  It checks the token as `take_pending` does (expiry and origin) and asks the
+  gate whether the call offers Always allow, then `Confirmations.take`s the
+  token, and only the answer that took it answers the call and announces
+  `approval_resolved`; one that finds the token taken announces nothing and
+  replies, unmarked, that the request expired or was already handled. It
+  answered the call first and took the token after, so a `/deny` that took
+  the token in between announced `denied` and `/always` then announced
+  `approved` as well. The sentence above that the first answer that `take`s
+  the token applies it, and the answer step's comment that only a take that
+  finds the token applies the answer and announces `approval_resolved`, now
+  hold for `/always` too. The modelled card is a grant or a vendor-config
+  change, which `/always` never takes, as before.
+- **`PROTOCOL.md`**'s Approvals section says what the end-before-echo order
+  rests on: one node, `Approvals.resolve` is a call that returns only after
+  it sent the end to each Mac connection and cast it to `DeviceRegistry`,
+  and the reply is sent or cast after the call returns, from another
+  process. A client may hide an echo row only when the end its card shows
+  says what the row says (Always allow's "Approved. Fermix will not ask
+  this again." under a card that shows only that it was approved is drawn),
+  and one that hides it does so whenever that becomes true, so a row it
+  holds before the end shows only until the end arrives. A `search_results`
+  hit carries no `echoes_approval`, and a client hides a hit only through
+  the row it holds.
+
+No step, variable or check changed. The answer step's take, resolution and
+count of applied answers are as before, and the order basis the section
+states is the order of that step and the reply, which the spec does not
+model. A hidden row is still a row at its `server_seq`, so no cursor rule
+moves, and a search hit moves no cursor. The `sandbox.ex` citations in the
+spec moved with the code, by one line before `always` and by sixteen past
+it.
+
+## Re-read for the echo rule a client decides from the wire (2026-12-05)
+
+`cf4b31a7` staled `PROTOCOL.md`; no code changed. The Approvals section's
+client rule no longer asks a client whether the end its card shows says
+what the row says, which no field tells it. A client may hide a row whose
+`echoes_approval` names a card it holds ended, except a card that carried
+`always_command` and ended `approved` through an answer this client did not
+send: that row it draws, since an Always allow and a plain approval end
+such a card alike and only the reply tells them apart. A client that sent
+the answer itself may hide it. The rest of the bullet (hiding whichever of
+the end and the row arrives first, the hidden row's `server_seq`, the views
+derived from rows, the `search_results` hit, no version) is as it was.
+
+No step, variable or check changed. The rule is a client's choice of what
+to draw, which the spec does not model, and a hidden row is still a row at
+its `server_seq`, so no cursor rule moves. The modelled card is a grant or
+a vendor-config change, which carries no `always_command`, so the
+exception never applies to it.
+
+## Re-read for the types an app names in its hello (2026-12-07)
+
+`2ad181c7d` staled `PROTOCOL.md`, `turns.ex` (whole), `connection.ex`'s
+pinned functions (in `hello`) and `channels/companion.ex#…,message,…`.
+Function by function:
+- **`Connection.hello`** reads the hello's `draws` into the connection's
+  `named_draws` before it negotiates (`ReplyBlocks.hello_draws/1`,
+  `named_types/1`; none on a phone's list channel). The negotiation, the
+  join, `server_hello` and the cards behind it are as before. `encode`
+  (not pinned) passes `named_draws` to `ReplyBlocks.for_session`, so a
+  version 8 connection that named `choices` or `email_drafts` keeps those
+  blocks on a `text_done`, a `row` and a page's messages, and
+  `queue_request` (not pinned) stamps a request with one
+  `ReplyBlocks.draws_stamps/1` map, now with `draws_choices` and
+  `draws_email_drafts` beside the lists', trips' and events'.
+- **`Channels.Companion.message`** copies those stamps onto the turn's
+  message through `ReplyBlocks.draws_stamps_in/1`, where three helpers
+  copied the lists', trips' and events' one by one.
+- **`Turns.finish`** (both `{:completed}` clauses) pairs each held reply
+  with its records through `held_replies/2`: the last reply with every
+  record, each earlier one with `ReplyBlocks.before_last_reply/1`, which
+  leaves out the chips and the sealed drafts. The records are still taken
+  once, and the replies still written oldest first, one row, one Repo call
+  and one `text_done` each, before `announce_completed`, `mirror_answer` and
+  the settlement, as before.
+- **`PROTOCOL.md`** adds `client_hello.draws` (optional, at most 32 names;
+  one that is not a list refuses the hello with `invalid_field`), says which
+  blocks a client on this socket draws, puts the two types under a turn's
+  last `text_done` alone, and says a phone's list channel is sent nothing
+  for the names it gives.
+
+No step, variable or check changed. The names a hello keeps decide which
+block types a frame carries and which stamps a turn carries, a block's
+contents and a stamp no step here reads, so no seq, cursor, claim, request
+or turn changes. A turn's held replies are the same rows in the same order
+with the same endings; only the earlier ones' blocks lose two types. A hello
+the codec refuses is a malformed one no client here sends. The header's
+list of what the spec leaves out now names the types sent by name. The
+`connection.ex` and `turns.ex` citations in the spec and above Findings now
+point at the committed code. Most had drifted by one line before this
+change (`join` was cited at `:639-657`), the failed worker's error named
+`init`'s end (`:332-333`), `send_event` named `:1154-1158`, and the steps of
+`Turns`' mailbox in the spec named an earlier layout (`hand_off` at
+`:330-345`, `write_reply` at `:507-526`).
+
+## Re-read for a phone's push on acknowledgement (2026-12-11)
+
+`118363f07` staled `approvals.ex` (pinned whole) and
+`channels/companion.ex#…,send_approval,…`, and moved the `mobile_sql.ex`
+lines the spec cites. Function by function:
+- **`Approvals.waiting/3`** is new: whether one card still waits for a
+  phone, and its time left, for the second step of the card's push
+  (NOTIFY_ON_ACKNOWLEDGEMENT §3.2). It reads the cards through the same
+  `{:pending, profile, :mobile}` call a phone's hello makes, which changes
+  nothing in the server, and a record source that fails is its answer
+  (`recorded_cards`), never "no card". It writes nothing and sends nothing.
+- **`Channels.Companion.send_approval`** hands the card's `approval_id` to
+  the push (`Mobile.push_approval/4`), which takes the two steps by whether
+  the card still waits. The card, its `offer` or `announce`, and their order
+  are as before.
+
+No step, variable or check changed: no step here reads a push, and the
+cards, their order and their ends are as before. The citations moved with
+the code and name the same lines: `approvals.ex` by the 21 lines of
+`waiting/3` (`:262-266` is `:283-287`, `:271-279` is `:292-300`,
+`:286-291` is `:307-312`) and the 15 of its helpers (`:373-382` is
+`:409-418`), and `mobile_sql.ex` by the 157 lines of the push cursor's SQL
+(`:821-840` is `:978-997`, `:1056-1063` is `:1213-1220`, `:1078` is
+`:1235`, `:1084-1093` is `:1241-1250`, `:1297-1306` is `:1454-1463`,
+`:1578-1588` is `:1735-1745`). With the citations changed, all 36 checks ran
+fresh and keep their verdicts.
+
+## Re-read for the phone channel's switch (2026-12-12)
+
+`a73ab652e` staled `channels/companion.ex#…,send_message,write_call_row,…`.
+Function by function:
+- **`send_message`** decides a delivery's push through
+  `Mobile.push_row/3`, in the store that wrote the row, where it called
+  `Mobile.schedule_push` while the phones were served: a row written while
+  the phone channel is switched off now moves the push cursor past it.
+- **`write_call_row`** decides the push of a task's end (`task_done`, a task
+  that outlived its call) when it creates that row (`push_task_end`), which
+  `Voice.Detached` did after the write; a repeated write pushes nothing.
+
+No step, variable or check changed: no step here reads a push, and each row
+is written and announced as before, the push decided after the announce.
+The spec's comment on the job's row names `Mobile.push_row/3`, and the
+citations moved with the code and name the same lines: `announce_written`
+is `:501-504` (it was `:492-495`, in the spec and in `AnnouncesEveryRow`
+above), and `write_call_row` `:409-430` (`:409-428`).

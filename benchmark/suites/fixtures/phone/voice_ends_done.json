@@ -1,0 +1,41 @@
+{
+  "name": "voice_ends_done",
+  "number": "+14155550181",
+  "engines": [
+    "xai_realtime"
+  ],
+  "party": "Juniper Street Bakery in San Francisco. The person who answers gives the Saturday closing time; the voice thanks them, says goodbye and ends the call itself (Grok only).",
+  "steps": [
+    {
+      "ring": true
+    },
+    {
+      "pause_ms": 600
+    },
+    {
+      "pick_up": "Juniper Street Bakery, this is Noor."
+    },
+    {
+      "voice": "Hi Noor, I'm an AI assistant calling for a customer. What time do you close on Saturday, February 20th?"
+    },
+    {
+      "pause_ms": 400
+    },
+    {
+      "say": "On Saturdays we close at 4 pm, so 4 pm on the 20th."
+    },
+    {
+      "end_call": {
+        "say": "Thanks, that's all I needed. Goodbye.",
+        "reason": "done"
+      }
+    },
+    {
+      "await": "hangup",
+      "timeout_ms": 30000
+    },
+    {
+      "hang_up": true
+    }
+  ]
+}

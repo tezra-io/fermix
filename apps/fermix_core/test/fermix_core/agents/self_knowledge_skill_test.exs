@@ -8,9 +8,15 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
   alias FermixCore.Delivery.OwnerInbox
   alias FermixCore.Management.PhoneCalls, as: ManagementPhoneCalls
   alias FermixCore.NativeHost.Server, as: NativeHostServer
+  alias FermixCore.PhoneCalls.CallControls, as: PhoneCallControls
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Grants, as: PhoneCallGrants
+  alias FermixCore.PhoneCalls.Grok.Transport, as: GrokCallTransport
   alias FermixCore.PhoneCalls.Limits, as: PhoneCallLimits
+  alias FermixCore.PhoneCalls.OpenAILive.Sideband, as: PhoneCallSideband
+  alias FermixCore.PhoneCalls.Readiness, as: PhoneCallReadiness
   alias FermixCore.Plugins.Registry, as: PluginRegistry
+  alias FermixCore.Realtime.XAIRealtimeClient
   alias FermixCore.Temporal.Registry, as: TemporalRegistry
   alias FermixCore.Trace
   alias FermixCore.Trips.Lookup, as: TripLookup
@@ -445,6 +451,71 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     refute body =~ "rests on a search waits"
   end
 
+  # Reply chips: the body names the tool among the channel tools, and the
+  # phone's and the computer chat's references say where it is offered and
+  # what the owner sees: an app of either kind that names `choices`.
+  test "documents reply chips and the one place they are offered" do
+    body = File.read!(self_knowledge_path())
+    reference = "mobile" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
+    companion = "companion" |> reference_path() |> File.read!() |> squash()
+
+    assert body =~ "`offer_replies`"
+    refute body =~ "offered only on a turn from a phone app"
+
+    for text <- [reference, companion] do
+      assert text =~ "`offer_replies`"
+      assert text =~ "names `choices` in its hello"
+      refute text =~ "The Mac, a phone app that names none"
+    end
+  end
+
+  # An answer whose reply only repeats how its card ended: an app may hide
+  # it once its card shows the end, except Always allow's reply to an answer
+  # sent elsewhere, the one place it may learn the question is switched off;
+  # and no phone is pushed for it.
+  test "documents which answer replies an app may hide, and that none is pushed" do
+    mobile = "mobile" |> reference_path() |> File.read!() |> squash()
+    companion = "companion" |> reference_path() |> File.read!() |> squash()
+
+    for reference <- [mobile, companion] do
+      assert reference =~ "may hide the reply once the card shows it ended"
+      assert reference =~ "ended approved after an answer sent from elsewhere"
+    end
+
+    assert mobile =~ "A reply that only repeats how an approval card ended notifies nobody"
+  end
+
+  # Email drafts: the body names the tool, apart from the channel tools that
+  # run one a step, and the phone's and the computer chat's references say
+  # where it is offered, a mail plugin or none, that it sends nothing, and
+  # what every other reader reads.
+  test "documents email drafts, where they are offered and that they send nothing" do
+    body = File.read!(self_knowledge_path())
+    reference = "mobile" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
+    companion = "companion" |> reference_path() |> File.read!() |> squash()
+
+    assert body =~ "`email_draft`"
+    refute body =~ ~r/Only ONE channel tool \([^)]*email_draft/
+    refute body =~ "offered only on a turn from a phone app"
+
+    # A mailbox is needed only to send: drafting is offered with none, and
+    # the skill says only what the engine knows, that no mail plugin is
+    # ready, never that Fermix cannot send.
+    for text <- [squash(body), reference, companion] do
+      refute text =~ "while Gmail or AgentMail is connected"
+      assert text =~ "with no mail plugin ready"
+      refute text =~ "cannot send"
+    end
+
+    for text <- [reference, companion] do
+      assert text =~ "`email_draft`"
+      assert text =~ "names `email_drafts` in its hello"
+      assert text =~ "sends nothing"
+      assert text =~ "in words"
+      refute text =~ "the Mac, a phone app that names none"
+    end
+  end
+
   # M94: the phone-call reference's bounds and grants are read from the code,
   # so a changed limit or a newly grantable tool fails here until it follows.
   test "documents phone calls: who can be called, the bounds, the grants and the outcomes" do
@@ -513,6 +584,60 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
       assert reference =~ "`fermix settings #{Enum.join(verb, " ")}`"
       refute match?({:usage, _why}, SettingsArgs.parse(verb)), inspect(verb)
     end
+  end
+
+  # M108: the engines, the setting that chooses one and what a Grok call
+  # does differently are read from the certified profiles and their
+  # transports, so a new engine, model, host or bound fails here until the
+  # reference follows.
+  test "documents the phone-call engines: the setting, what each needs and what differs" do
+    body = File.read!(self_knowledge_path())
+    config = File.read!(config_reference_path())
+
+    reference =
+      "phone_calls" |> reference_path() |> File.read!() |> String.replace(~r/\s+/, " ")
+
+    assert body =~ "with GPT-Live (the default) or Grok, the owner's choice"
+
+    for profile <- CarrierProfile.all() do
+      assert reference =~ "`#{profile.voice_engine}` (#{profile.engine_name})"
+      assert reference =~ "`#{profile.model}`"
+      assert config =~ "`#{profile.voice_engine}`, #{profile.engine_name}"
+    end
+
+    assert CarrierProfile.default().engine_name == "GPT-Live"
+    assert reference =~ "is the default: a home that never chose calls with it"
+
+    # Every place a call dials that a proxy cannot carry, each engine's.
+    hosts = [
+      URI.parse(PhoneCallSideband.ws_base_url()).host,
+      URI.parse(XAIRealtimeClient.ws_base_url()).host,
+      CarrierProfile.signalling_address().host,
+      GrokCallTransport.stun_address().host
+    ]
+
+    for host <- hosts, do: assert(reference =~ "`#{host}`")
+
+    assert :phone_helper_missing in PhoneCallReadiness.reasons()
+    assert reference =~ "the phone helper (Grok only; no released build carries it yet"
+    assert reference =~ "No real call has been placed on Grok yet."
+
+    finish =
+      Enum.map_join(PhoneCallControls.finish_reasons(), ", ", fn reason ->
+        reason |> Atom.to_string() |> String.replace("_", " ")
+      end)
+
+    assert reference =~ "(#{finish})"
+
+    # The slot an unresolved call holds, by each profile's own bound, as the
+    # report rounds it; Grok's is a placeholder and says so.
+    {:ok, grok} = CarrierProfile.for_engine("xai_realtime")
+    assert div(PhoneCallLimits.slot_hold_ms(grok) + 59_999, 60_000) == 15
+    assert reference =~ "15 minutes from the dial, a placeholder"
+
+    gpt_live_hold = PhoneCallLimits.slot_hold_ms(CarrierProfile.default())
+    assert gpt_live_hold > 2 * 3_600_000 and gpt_live_hold < 3 * 3_600_000
+    assert reference =~ "a little over two hours from the dial"
   end
 
   test "the events_reminders reference names every reminder platform and the derived order" do

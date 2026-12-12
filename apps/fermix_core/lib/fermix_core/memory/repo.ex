@@ -117,6 +117,7 @@ defmodule FermixCore.Memory.Repo do
   @owner_hours_index_migration_version 75
   @job_heal_card_migration_version 76
   @phone_call_finished_migration_version 77
+  @mobile_push_cursor_migration_version 78
   @sqlite_open_intent :readwritecreate
 
   # The home's requests about notes from every machine (M97 §8), all served by
@@ -887,6 +888,13 @@ defmodule FermixCore.Memory.Repo do
           optional(:kind) => String.t()
         }
 
+  # A compaction's checkpoint as data: its `checkpoint_summary` row and the
+  # resource revision `Resource.Registry.revision_attrs/5` made of it.
+  @type message_checkpoint :: %{
+          required(:message) => message_attrs(),
+          required(:revision) => map()
+        }
+
   @type mobile_profile_selector :: %{
           required(:agent_id) => String.t(),
           required(:owner_id) => String.t(),
@@ -1489,6 +1497,10 @@ defmodule FermixCore.Memory.Repo do
     call({:insert_message, attrs}, opts)
   end
 
+  @doc """
+  The selector's newest `limit:` rows (50 by default), or every row with
+  `limit: :infinity`, oldest first.
+  """
   @spec get_messages(message_selector(), keyword()) :: {:ok, [message_row()]} | {:error, term()}
   def get_messages(selector, opts \\ []) when is_map(selector) do
     call({:get_messages, selector, Keyword.get(opts, :limit, 50)}, opts)
@@ -1512,15 +1524,23 @@ defmodule FermixCore.Memory.Repo do
 
   @doc """
   Replaces the conversation's rows of the selector's `kind`, which a replace
-  requires, with `rows` in order, in one `BEGIN IMMEDIATE` transaction: any
-  failure rolls it back and leaves the stored rows exactly as they were. Rows
-  of other kinds, such as a compaction's `checkpoint_summary`, are kept.
+  requires, with `rows` in order, and writes the `checkpoint` that commits with
+  them (a compaction's `checkpoint_summary` row and its resource revision, or
+  `nil` for none), in one `BEGIN IMMEDIATE` transaction: any failure rolls it
+  back and leaves the stored rows, and the checkpoint's, exactly as they were.
+  Rows of other kinds, such as an earlier compaction's checkpoint, are kept.
   """
-  @spec replace_messages(message_selector(), [message_attrs()], keyword()) ::
-          :ok | {:error, term()}
-  def replace_messages(%{kind: kind} = selector, rows, opts \\ [])
-      when is_binary(kind) and is_list(rows) do
-    call({:replace_messages, selector, rows}, opts)
+  @spec replace_messages(
+          message_selector(),
+          [message_attrs()],
+          message_checkpoint() | nil,
+          keyword()
+        ) :: :ok | {:error, term()}
+  def replace_messages(%{kind: kind} = selector, rows, checkpoint, opts \\ [])
+      when is_binary(kind) and is_list(rows) and
+             (is_nil(checkpoint) or
+                (is_map_key(checkpoint, :message) and is_map_key(checkpoint, :revision))) do
+    call({:replace_messages, selector, rows, checkpoint}, opts)
   end
 
   # SQLite integers are signed 64-bit, and Exqlite raises on a wider bind
@@ -1530,6 +1550,47 @@ defmodule FermixCore.Memory.Repo do
 
   defguardp is_sqlite_seq(value)
             when is_integer(value) and value >= 0 and value <= @max_sqlite_integer
+
+  @doc """
+  Raises, in the calling process, for a checkpoint `replace_messages/4` could
+  not write: it runs the normalizing the write runs on the row and the
+  revision, encodes what the write encodes (the row's metadata, the
+  revision's provenance), and checks what it binds, so no checkpoint a caller
+  passes raises inside the Repo's process. Stamps, when given, are
+  `DateTime`s: a stamp the write stores as text is read back as one.
+  """
+  @spec check_message_checkpoint!(message_checkpoint()) :: :ok
+  def check_message_checkpoint!(%{message: message, revision: revision} = checkpoint)
+      when is_map(message) and is_map(revision) do
+    Enum.each([message, revision], &check_stamp!/1)
+    %{message: row, revision: commit} = normalize_message_checkpoint(checkpoint)
+    _metadata = encode_metadata(row.metadata)
+    _provenance = encode_metadata(commit.provenance)
+
+    unless is_sqlite_seq(commit.byte_size) do
+      raise ArgumentError, "a checkpoint revision's byte_size is past SQLite's integers"
+    end
+
+    :ok
+  end
+
+  defp check_stamp!(%{created_at: %DateTime{}}), do: :ok
+
+  defp check_stamp!(%{created_at: stamp}),
+    do:
+      raise(ArgumentError, "a checkpoint's created_at must be a DateTime, got: #{inspect(stamp)}")
+
+  defp check_stamp!(_attrs), do: :ok
+
+  @doc """
+  Raises, in the calling process, for a message row's metadata the Repo's
+  write could not store: it encodes it as the write does.
+  """
+  @spec check_message_metadata!(term()) :: :ok
+  def check_message_metadata!(metadata) do
+    _encoded = encode_metadata(metadata)
+    :ok
+  end
 
   @spec append_mobile_timeline(mobile_timeline_attrs(), keyword()) ::
           {:ok, mobile_timeline_row()} | {:error, term()}
@@ -1670,6 +1731,37 @@ defmodule FermixCore.Memory.Repo do
           {:ok, non_neg_integer()} | {:error, term()}
   def get_mobile_read_frontier(selector, opts \\ []) when is_map(selector) do
     call({:get_mobile_read_frontier, selector}, opts)
+  end
+
+  @spec advance_mobile_push_cursor(
+          mobile_profile_selector(),
+          pos_integer(),
+          DateTime.t(),
+          keyword()
+        ) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def advance_mobile_push_cursor(selector, server_seq, %DateTime{} = now, opts \\ [])
+      when is_map(selector) and is_sqlite_seq(server_seq) and server_seq > 0 do
+    call({:advance_mobile_push_cursor, selector, server_seq, now}, opts)
+  end
+
+  @spec get_mobile_push_cursor(mobile_profile_selector(), keyword()) ::
+          {:ok, non_neg_integer()} | {:error, term()}
+  def get_mobile_push_cursor(selector, opts \\ []) when is_map(selector) do
+    call({:get_mobile_push_cursor, selector}, opts)
+  end
+
+  @spec mobile_profiles(%{agent_id: String.t(), owner_id: String.t()}, pos_integer(), keyword()) ::
+          {:ok, [String.t()]} | {:error, term()}
+  def mobile_profiles(selector, limit, opts \\ [])
+      when is_map(selector) and is_integer(limit) and limit > 0 do
+    call({:mobile_profiles, selector, limit}, opts)
+  end
+
+  @spec mobile_push_resume_row(mobile_profile_selector(), DateTime.t(), keyword()) ::
+          {:ok, pos_integer() | nil} | {:error, term()}
+  def mobile_push_resume_row(selector, %DateTime{} = since, opts \\ []) when is_map(selector) do
+    call({:mobile_push_resume_row, selector, since}, opts)
   end
 
   @spec claim_mobile_client_request(mobile_profile_selector(), map(), keyword()) ::
@@ -4450,8 +4542,8 @@ defmodule FermixCore.Memory.Repo do
     {:reply, reply, state}
   end
 
-  def handle_call({:replace_messages, selector, rows}, _from, state) do
-    reply = with_connection(state, &replace_message_rows_tx(&1, selector, rows))
+  def handle_call({:replace_messages, selector, rows, checkpoint}, _from, state) do
+    reply = with_connection(state, &replace_message_rows_tx(&1, selector, rows, checkpoint))
     {:reply, reply, state}
   end
 
@@ -4524,6 +4616,26 @@ defmodule FermixCore.Memory.Repo do
 
   def handle_call({:get_mobile_read_frontier, selector}, _from, state) do
     reply = with_connection(state, &MobileSql.read_frontier(&1, selector))
+    {:reply, reply, state}
+  end
+
+  def handle_call({:advance_mobile_push_cursor, selector, server_seq, now}, _from, state) do
+    reply = with_connection(state, &MobileSql.advance_push_cursor(&1, selector, server_seq, now))
+    {:reply, reply, state}
+  end
+
+  def handle_call({:get_mobile_push_cursor, selector}, _from, state) do
+    reply = with_connection(state, &MobileSql.push_cursor(&1, selector))
+    {:reply, reply, state}
+  end
+
+  def handle_call({:mobile_profiles, selector, limit}, _from, state) do
+    reply = with_connection(state, &MobileSql.profiles(&1, selector, limit))
+    {:reply, reply, state}
+  end
+
+  def handle_call({:mobile_push_resume_row, selector, since}, _from, state) do
+    reply = with_connection(state, &MobileSql.push_resume_row(&1, selector, since))
     {:reply, reply, state}
   end
 
@@ -5485,11 +5597,16 @@ defmodule FermixCore.Memory.Repo do
 
   defp copy_template(_template, ":memory:"), do: {:ok, false}
 
+  # In this process, with `:raw`: `File.exists?/1` and `File.cp/2` run in the
+  # VM's one file server, so each store a test opened held every other test's
+  # file calls behind its copy.
   defp copy_template(template, database_path) do
-    if File.exists?(database_path) do
+    if File.exists?(database_path, [:raw]) do
       {:ok, false}
     else
-      with :ok <- File.cp(template, database_path), do: {:ok, true}
+      with {:ok, bytes} <- :file.read_file(template, [:raw]),
+           :ok <- :file.write_file(database_path, bytes, [:raw]),
+           do: {:ok, true}
     end
   end
 
@@ -5503,10 +5620,12 @@ defmodule FermixCore.Memory.Repo do
 
   defp ensure_database_dir(":memory:"), do: :ok
 
+  # `File.mkdir_p/1` asks the VM's one file server twice for every folder
+  # above the database, even when all of them are there, so it runs only for a
+  # folder that is not, as `ComputerHistory.SingletonLock` does.
   defp ensure_database_dir(database_path) do
-    database_path
-    |> Path.dirname()
-    |> File.mkdir_p()
+    dir = Path.dirname(database_path)
+    if File.dir?(dir, [:raw]), do: :ok, else: File.mkdir_p(dir)
   end
 
   defp configure_connection(conn) do
@@ -5596,8 +5715,33 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_job_heal_answer_migration(conn, versions),
          :ok <- apply_owner_hours_index_migration(conn, versions),
          :ok <- apply_job_heal_card_migration(conn, versions),
-         :ok <- apply_phone_call_finished_migration(conn, versions) do
+         :ok <- apply_phone_call_finished_migration(conn, versions),
+         :ok <- apply_mobile_push_cursor_migration(conn, versions) do
       :ok
+    end
+  end
+
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: each phone profile's push cursor, the newest
+  # row whose push task finished, beside its read frontier, with its version in
+  # one transaction, after 77. It starts at each profile's newest row, so
+  # nothing written before the update is decided again; reapplying it changes
+  # nothing (`MobileSql.push_cursor_columns/0`).
+  defp apply_mobile_push_cursor_migration(conn, versions) do
+    if Enum.member?(versions, @mobile_push_cursor_migration_version) do
+      :ok
+    else
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        conn |> mobile_push_cursor_step() |> commit_migration(conn)
+      end
+    end
+  end
+
+  defp mobile_push_cursor_step(conn) do
+    with :ok <- add_columns(conn, "mobile_profile_state", MobileSql.push_cursor_columns()) do
+      Sqlite3.execute(
+        conn,
+        "INSERT INTO schema_migrations(version) VALUES (#{@mobile_push_cursor_migration_version});"
+      )
     end
   end
 
@@ -7379,6 +7523,8 @@ defmodule FermixCore.Memory.Repo do
   end
 
   defp fetch_messages(conn, selector, limit) do
+    {limit_sql, limit_params} = fetch_limit(limit)
+
     with {:ok, {where_sql, params}} <- message_fetch_where_clause(selector),
          {:ok, rows} <-
            query_all(
@@ -7388,13 +7534,18 @@ defmodule FermixCore.Memory.Repo do
              FROM messages
              WHERE #{where_sql}
              ORDER BY created_at DESC, id DESC
-             LIMIT ?
+             #{limit_sql}
              """,
-             params ++ [limit]
+             params ++ limit_params
            ) do
       {:ok, rows |> Enum.map(&message_row/1) |> Enum.reverse()}
     end
   end
+
+  # Every row for `:infinity`; the newest `limit` for anything else, bound as
+  # it always was.
+  defp fetch_limit(:infinity), do: {"", []}
+  defp fetch_limit(limit), do: {"LIMIT ?", [limit]}
 
   defp count_messages(conn, selector) do
     message_selector = normalize_message_selector(selector)
@@ -7437,29 +7588,51 @@ defmodule FermixCore.Memory.Repo do
   end
 
   # A conversation's rows of one kind rewritten in one BEGIN IMMEDIATE: the
-  # delete and every insert commit together or not at all, so a refused row or
-  # a VM that dies midway leaves the stored rows as they were. The rows are
-  # normalized before the transaction opens. A BEGIN that fails (`:busy`) never
-  # opened the transaction, so it returns as is; every failure inside it rolls
-  # the whole replace back.
-  defp replace_message_rows_tx(conn, selector, rows) do
+  # delete, every insert and the checkpoint commit together or not at all, so a
+  # refused row or a VM that dies midway leaves the stored rows as they were.
+  # The rows are normalized before the transaction opens. A BEGIN that fails
+  # (`:busy`) never opened the transaction, so it returns as is; every failure
+  # inside it rolls the whole replace back.
+  defp replace_message_rows_tx(conn, selector, rows, checkpoint) do
     message_selector =
       selector
       |> normalize_message_selector()
       |> Map.put(:kind, fetch_string!(selector, :kind))
 
     messages = Enum.map(rows, &normalize_message_attrs/1)
+    checkpoint = normalize_message_checkpoint(checkpoint)
 
     with :ok <- execute(conn, "BEGIN IMMEDIATE", []) do
       conn
-      |> replace_message_rows_in_tx(message_selector, messages)
+      |> replace_message_rows_in_tx(message_selector, messages, checkpoint)
       |> finish_message_replace(conn)
     end
   end
 
-  defp replace_message_rows_in_tx(conn, message_selector, messages) do
-    with :ok <- delete_message_rows_of_kind(conn, message_selector) do
-      insert_message_rows(conn, messages)
+  defp replace_message_rows_in_tx(conn, message_selector, messages, checkpoint) do
+    with :ok <- delete_message_rows_of_kind(conn, message_selector),
+         :ok <- insert_message_rows(conn, messages) do
+      insert_message_checkpoint(conn, checkpoint)
+    end
+  end
+
+  defp normalize_message_checkpoint(nil), do: nil
+
+  defp normalize_message_checkpoint(%{message: message, revision: revision}) do
+    %{
+      message: normalize_message_attrs(message),
+      revision: normalize_commit_revision_attrs(revision)
+    }
+  end
+
+  # The checkpoint's row and its revision, inside the replace's transaction. A
+  # revision whose content is already the current one records nothing new.
+  defp insert_message_checkpoint(_conn, nil), do: :ok
+
+  defp insert_message_checkpoint(conn, %{message: message, revision: revision}) do
+    with :ok <- execute_message_insert(conn, message),
+         {:ok, _revision} <- commit_resource_revision_in_tx(conn, revision) do
+      :ok
     end
   end
 

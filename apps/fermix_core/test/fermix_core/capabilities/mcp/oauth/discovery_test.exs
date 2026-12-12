@@ -192,18 +192,34 @@ defmodule FermixCore.Capabilities.MCP.OAuth.DiscoveryTest do
                Discovery.protected_resource(base(server) <> "/mcp", nil, deadline())
     end
 
+    # The step's clock is the test's, so what is left of the step when the
+    # request starts is exact, however long a busy runner took to get there:
+    # on the real clock that time came out of the step, and once all of it was
+    # gone the request was refused before it was sent. What is left is also
+    # the client's limit for connecting to the stand-in, so it is the suite's
+    # arrival bound and no shorter.
+    @left_ms 2_000
     test "is bounded in time by the step's deadline" do
       server =
         start_server(fn _request ->
           {:stream, 200, [{"content-type", "application/json"}], "{"}
         end)
 
-      started = System.monotonic_time(:millisecond)
+      clock = fn -> 10_000 end
+      ends = 10_000 + @left_ms
 
-      assert {:error, {:remote_unreachable, {:timeout, :mcp_remote_response, _ms}}} =
-               Discovery.protected_resource(base(server) <> "/mcp", nil, Http.deadline(300))
+      assert {:error, {:remote_unreachable, {:timeout, :mcp_remote_response, @left_ms}}} =
+               Discovery.protected_resource(base(server) <> "/mcp", nil, ends, clock: clock)
+    end
 
-      assert System.monotonic_time(:millisecond) - started < 2_000
+    test "is asked for only before the step's deadline" do
+      server = start_server(fn _request -> {404, [], ""} end)
+      clock = fn -> 10_000 end
+
+      assert {:error, {:remote_unreachable, :sign_in_deadline}} =
+               Discovery.protected_resource(base(server) <> "/mcp", nil, 10_000, clock: clock)
+
+      assert paths(server) == []
     end
   end
 

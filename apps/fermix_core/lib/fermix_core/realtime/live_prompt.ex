@@ -380,11 +380,14 @@ defmodule FermixCore.Realtime.LivePrompt do
   defp excluded?(%Capability{metadata: %{category: :phone_call}}),
     do: not PhoneCallsConfig.enabled?()
 
-  # A job's heal run's decision tool is never named either (M106 §5.5).
+  # A job's heal run's decision tool is never named either (M106 §5.5), nor
+  # the tools that make a block an app's turn draws by name (its chips, its
+  # email drafts), which a hand-off is never offered.
   defp excluded?(capability),
     do:
       capability.metadata[:category] == :plugin or RuntimeSections.open_loop_unlisted?(capability) or
-        RuntimeSections.heal_run_unlisted?(capability)
+        RuntimeSections.heal_run_unlisted?(capability) or
+        RuntimeSections.named_blocks_unlisted?(capability)
 
   defp format_category({category, capabilities}) do
     names =

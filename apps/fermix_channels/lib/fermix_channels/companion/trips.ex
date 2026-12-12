@@ -69,12 +69,6 @@ defmodule FermixChannels.Companion.Trips do
   def drawn_kind, do: :trips
 
   @impl true
-  def block_type, do: "trips"
-
-  @impl true
-  def draws_key, do: :draws_trips
-
-  @impl true
   def draws_message, do: :trip_channel_draws
 
   # --- the wire's shapes --------------------------------------------------------------

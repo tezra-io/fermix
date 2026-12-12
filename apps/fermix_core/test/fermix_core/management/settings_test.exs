@@ -394,8 +394,14 @@ defmodule FermixCore.Management.SettingsTest do
       assert "claude-fable-5-2" in published.("providers.anthropic")
       assert "grok-4.7" in published.("providers.xai")
 
-      assert ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"] --
-               published.("providers.openai") == []
+      assert [
+               "gpt-6.3-astra",
+               "gpt-6.2-astra",
+               "gpt-6.2-sol",
+               "gpt-6.1-sol",
+               "gpt-6.1-terra",
+               "gpt-6-luna"
+             ] -- published.("providers.openai") == []
 
       refute "gpt-6-sol" in published.("providers.openai")
 
@@ -405,6 +411,7 @@ defmodule FermixCore.Management.SettingsTest do
                "anthropic/claude-fable-5.1",
                "anthropic/claude-opus-5.5",
                "openai/gpt-6-astra",
+               "openai/gpt-6.3-astra",
                "openai/gpt-6.2-astra",
                "openai/gpt-6.2-sol",
                "openai/gpt-6.1-sol",
@@ -418,6 +425,7 @@ defmodule FermixCore.Management.SettingsTest do
 
       assert [
                "anthropic/claude-fable-5.2",
+               "openai/gpt-6.3-astra",
                "openai/gpt-6.2-astra",
                "openai/gpt-6.2-sol",
                "spacexai/grok-4.7"
@@ -1661,7 +1669,8 @@ defmodule FermixCore.Management.SettingsTest do
           do: assert(String.length(footer) <= 55, "#{key}'s footer wraps: #{footer}")
 
       assert row("channels.mobile", "mobile_iroh")["info"] =~
-               "Off keeps your phone to your home network and Tailscale."
+               "Off keeps your phone to the same network as this Fermix, or Tailscale. " <>
+                 "Computers linked to this Fermix stay connected either way."
 
       # The phone channel runs on Linux too, so none of its rows names the Mac.
       for %{"key" => key} = row <- rows,

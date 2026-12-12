@@ -60,21 +60,35 @@ defmodule FermixCore.Resource.Registry do
           {:ok, Revision.t() | :unchanged} | {:error, term()}
   def commit(agent_id, resource_type, scope_id, content, opts)
       when is_binary(agent_id) and is_binary(scope_id) and is_binary(content) and is_list(opts) do
+    with {:ok, attrs} <- revision_attrs(agent_id, resource_type, scope_id, content, opts) do
+      commit_with_retry(attrs, opts, 1)
+    end
+  end
+
+  @doc """
+  The revision `commit/5` records, as data, for a writer that commits it in a
+  transaction of its own: a compaction's checkpoint commits with the replace
+  of the history it summarizes (`Repo.replace_messages/4`). Takes the same
+  `:mutation_source`, `:provenance` and `:resource_path` options.
+  """
+  @spec revision_attrs(String.t(), String.t() | atom(), String.t(), String.t(), keyword()) ::
+          {:ok, map()} | {:error, term()}
+  def revision_attrs(agent_id, resource_type, scope_id, content, opts)
+      when is_binary(agent_id) and is_binary(scope_id) and is_binary(content) and is_list(opts) do
     with {:ok, type} <- normalize_resource_type(resource_type),
          {:ok, source} <- required_mutation_source(opts) do
-      attrs = %{
-        agent_id: agent_id,
-        resource_type: type,
-        scope_id: scope_id,
-        content_hash: content_hash(content),
-        content: content,
-        byte_size: byte_size(content),
-        mutation_source: source,
-        provenance: Keyword.get(opts, :provenance),
-        resource_path: Keyword.get(opts, :resource_path)
-      }
-
-      commit_with_retry(attrs, opts, 1)
+      {:ok,
+       %{
+         agent_id: agent_id,
+         resource_type: type,
+         scope_id: scope_id,
+         content_hash: content_hash(content),
+         content: content,
+         byte_size: byte_size(content),
+         mutation_source: source,
+         provenance: Keyword.get(opts, :provenance),
+         resource_path: Keyword.get(opts, :resource_path)
+       }}
     end
   end
 

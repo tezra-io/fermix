@@ -25,8 +25,8 @@ defmodule FermixCore.Tools.PhoneCallPressKeys do
 
   alias FermixCore.Agents.PhoneCallTurn
   alias FermixCore.Capabilities.Builtin.Tool
+  alias FermixCore.PhoneCalls.Call.Keypad
   alias FermixCore.PhoneCalls.Limits
-  alias FermixCore.PhoneCalls.OpenAILive.Controls
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
 
   @name "phone_call_press_keys"
@@ -115,7 +115,7 @@ defmodule FermixCore.Tools.PhoneCallPressKeys do
   end
 
   defp fetch_keys(%{"keys" => keys}) when is_binary(keys) do
-    if Controls.dtmf_keys?(keys) and String.length(keys) <= Limits.max_dtmf_keys(),
+    if Keypad.dtmf_keys?(keys) and String.length(keys) <= Limits.max_dtmf_keys(),
       do: {:ok, keys},
       else: {:error, :invalid_keys}
   end

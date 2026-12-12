@@ -64,7 +64,9 @@ defmodule FermixCore.Agents.TurnRunner do
   alias FermixCore.Setup.SecretPaths
   alias FermixCore.Telemetry
   alias FermixCore.Temporal.Access, as: TemporalAccess
+  alias FermixCore.Tools.EmailDraft
   alias FermixCore.Tools.HarnessSupport
+  alias FermixCore.Tools.OfferReplies
   alias FermixCore.Trips.Note, as: TripNote
 
   @auto_compaction_failure_backoff_ms 60_000
@@ -249,10 +251,7 @@ defmodule FermixCore.Agents.TurnRunner do
         context_tokens
       )
 
-    # Carry this turn's real peak so the NEXT turn's preflight gate reads it
-    # (same real measure as this post-delivery gate). Best-effort, off the
-    # reply path — mirrors clear_auto_compaction_failure.
-    record_context_tokens_peak(turn_state, conversation_key, context_tokens)
+    :ok = carry_context_tokens(turn_state, conversation_key, {:committed, result, context_tokens})
     result
   end
 
@@ -710,6 +709,20 @@ defmodule FermixCore.Agents.TurnRunner do
       # Plain data, never the channel module — the `react` tool reads it to gate
       # its own advertisement and build the emoji enum (EMOJI_REACTION_ACKS §5.4).
       reaction_spec: Map.get(msg, :reaction_spec),
+      # The app session that carried the turn draws chips (`draws_choices`,
+      # stamped by its channel from its hello, never read from a payload):
+      # `offer_replies` reads it to gate its own advertisement.
+      draws_choices: draws_choices?(msg),
+      # The app session that carried the turn draws email drafts
+      # (`draws_email_drafts`, stamped the same way): `email_draft` reads it
+      # to gate its own advertisement, and the turn's end writes the drafts'
+      # words after its sentence (`with_drafts/3`).
+      draws_email_drafts: draws_email_drafts?(msg),
+      # The mail plugins ready as such a turn begins, read once
+      # (`EmailDraft.ready_mailboxes/0`): the tool's schema, its description
+      # and its calls read this one list, so a mailbox going unready mid-turn
+      # never leaves the schema an empty choice. No other turn reads them.
+      mailboxes: drawn_mailboxes(msg),
       # This-turn inbound channel pictures (M14), so `generate_image` edit can
       # reference `inbound:last`. Transient like `:parts`, never persisted.
       inbound_images: Enum.filter(parts, &match?(%{type: :image}, &1)),
@@ -755,6 +768,7 @@ defmodule FermixCore.Agents.TurnRunner do
 
     messages = append_system_note(messages, trips.rules)
     messages = append_system_note(messages, events_note(context, msg))
+    messages = append_system_note(messages, choices_note(context))
     messages = inject_current_date(messages)
     messages = append_system_note(messages, ChecklistNote.index(context))
     messages = append_system_note(messages, trips.index)
@@ -791,7 +805,40 @@ defmodule FermixCore.Agents.TurnRunner do
     # The instant the run starts, on the turn's own clock: every rung 1 raise
     # the run records comes at or after it (`record_open_loop_outside_content/3`).
     opened_at = open_loop_now(context)
-    run_normal(loop_opts, context, msg, {start, Map.get(state, :live_call), opened_at})
+    ran = run_normal(loop_opts, context, msg, {start, Map.get(state, :live_call), opened_at})
+    :ok = carry_context_tokens(state, conversation_key, ran)
+    with_drafts(ran, state, context)
+  end
+
+  # A turn whose session draws email drafts ends by sealing the drafts its
+  # `email_draft` calls kept and writing their words after its sentence, the
+  # one text the queue delivers and `commit/4` stores (ConversationStore
+  # keeps role and content alone, so the model's next turn knows a draft only
+  # from these words). One call hands back the list the reply's block is
+  # sealed from (`ReplyBlocks.seal_drafts/2`), so the words and the block
+  # cannot differ. A turn that made none, and every other turn, returns its
+  # reply as the loop gave it. `:reply_blocks` is a test's own holder.
+  defp with_drafts({:ok, sentence, tokens}, state, %{draws_email_drafts: true} = context) do
+    holder = Map.get(state, :reply_blocks, ReplyBlocks)
+    drafts = sealed_drafts(holder, context.conversation_key)
+    {:ok, ReplyBlocks.stored_text(sentence, drafts), tokens}
+  end
+
+  defp with_drafts(outcome, _state, _context), do: outcome
+
+  # A holder that cannot answer is the operator's to read: the reply stands
+  # as its sentence, and the session's seal, which takes from the same holder,
+  # draws no card either.
+  defp sealed_drafts(holder, conversation_key) do
+    ReplyBlocks.seal_drafts(holder, conversation_key)
+  catch
+    :exit, reason ->
+      Logger.error(
+        "the email drafts of a turn in #{inspect(conversation_key)} were not sealed: " <>
+          inspect(reason)
+      )
+
+      []
   end
 
   # M56 §9: a hand-off's reply reaches its Live session before `commit/4`
@@ -961,15 +1008,15 @@ defmodule FermixCore.Agents.TurnRunner do
   # A reply draws only what its own turn's tools put (`FermixCore.ReplyBlocks`):
   # what an earlier turn in the conversation put and no reply took (a Live
   # call's hand-off in the chat, a turn that ended with no reply, failed or was
-  # stopped) is dropped as this turn begins, before any tool of it runs. The
+  # stopped) is dropped as this turn begins, before any tool of it runs, the
+  # drafts such a turn never sealed with it, which no reply takes. The
   # conversation's turns run one at a time, and a reply takes its turn's
   # records before that turn ends, so none a reply is owed is here. The place
   # index stays (`ReplyBlocks.place_by_url/3`). A holder that cannot answer is
   # the operator's to read: the turn runs, and a reply stands as its text.
   # `:reply_blocks` is a test's own holder.
   defp drop_earlier_records(state, conversation_key) do
-    _left = state |> Map.get(:reply_blocks, ReplyBlocks) |> ReplyBlocks.take(conversation_key)
-    :ok
+    state |> Map.get(:reply_blocks, ReplyBlocks) |> ReplyBlocks.drop(conversation_key)
   catch
     :exit, reason ->
       Logger.error(
@@ -1036,6 +1083,28 @@ defmodule FermixCore.Agents.TurnRunner do
   end
 
   defp events_note(_context, _msg), do: nil
+
+  # The app session that carried the turn draws chips (`draws_choices`,
+  # stamped by its channel under an atom key, never read from a payload).
+  defp draws_choices?(%{metadata: %{draws_choices: true}}), do: true
+  defp draws_choices?(_msg), do: false
+
+  # The app session that carried the turn draws email drafts
+  # (`draws_email_drafts`, stamped by its channel under an atom key, never
+  # read from a payload).
+  defp draws_email_drafts?(%{metadata: %{draws_email_drafts: true}}), do: true
+  defp draws_email_drafts?(_msg), do: false
+
+  defp drawn_mailboxes(msg),
+    do: if(draws_email_drafts?(msg), do: EmailDraft.ready_mailboxes(), else: [])
+
+  # A turn offered `offer_replies` is told its app draws the answers it
+  # offers: one predicate, the tool's own, so the line rides exactly the
+  # turns the tool does. Byte-stable for the app's session, so it sits
+  # before the date as the events line does.
+  defp choices_note(context) do
+    if OfferReplies.advertise?(context), do: ChannelPresentation.choices_line()
+  end
 
   # Kept in the leading system run (the Anthropic adapter requires system
   # messages to lead) so the date sits with the rest of the system prompt.
@@ -1727,10 +1796,14 @@ defmodule FermixCore.Agents.TurnRunner do
 
   # Gate the preflight compaction on the REAL provider-reported context_tokens
   # carried from the prior turn (turn_state.last_context_tokens, set at
-  # checkout), so preflight behaves identically to the post-delivery gate. A 0
-  # means no prior measurement exists (cold/first turn, or first turn after a
-  # daemon restart): skip cleanly — there is NO byte-estimate fallback on the
-  # trigger path. Post-delivery still catches an over-budget turn this turn.
+  # checkout; carry_context_tokens/3 says what each turn leaves), so preflight
+  # behaves identically to the post-delivery gate. A 0 means no prior
+  # measurement exists (cold/first turn, first turn after a daemon restart, or
+  # the prior turn reported no usage or its commit compacted the history):
+  # skip cleanly — there is NO byte-estimate fallback on the trigger path.
+  # Post-delivery catches an over-budget turn that commits; one the provider
+  # refuses for context length commits nothing, but leaves the window, so the
+  # next turn's check here compacts.
   defp preflight_auto_compact_now(
          conversation_key,
          state,
@@ -1888,16 +1961,66 @@ defmodule FermixCore.Agents.TurnRunner do
     }
   end
 
+  # One compaction request runs passes (`Compactor`): each an ordinary
+  # compaction of a snapshot of its own, made on the checkpoint the pass
+  # before it committed, repeated while a committed pass says more remains,
+  # up to `Compactor.max_passes/0`. A pass refused as stale, or whose summary
+  # fails, ends the request: what the passes before it committed stays, and
+  # the next request continues from there. `:compacted` once a pass
+  # committed, `:ok` when none did.
+  defp run_auto_compaction(conversation_key, snapshot, target, config, state),
+    do: compaction_passes(conversation_key, snapshot, {target, config, state}, 1)
+
+  defp compaction_passes(conversation_key, snapshot, run, pass) do
+    case compaction_pass(conversation_key, snapshot, run, pass) do
+      {:compacted, true} -> next_compaction_pass(conversation_key, run, pass + 1)
+      {:compacted, false} -> :compacted
+      :ok -> :ok
+    end
+  end
+
+  # At the bound the request stops with what its passes committed, as a
+  # compaction that could not make the history fit goes on, and says so.
+  defp next_compaction_pass(conversation_key, run, pass) do
+    if pass > Compactor.max_passes() do
+      Logger.warning(
+        "auto-compaction of #{inspect(conversation_key)} stopped after " <>
+          "#{Compactor.max_passes()} passes with more to compact; the next one continues"
+      )
+    else
+      _next = compact_new_snapshot(conversation_key, run, pass)
+    end
+
+    :compacted
+  end
+
+  # The next pass reads a snapshot of its own, whose prior is the checkpoint
+  # the pass before committed.
+  defp compact_new_snapshot(conversation_key, {_target, _config, state} = run, pass) do
+    case conversation_history(conversation_key, state) do
+      {:ok, snapshot} -> compaction_passes(conversation_key, snapshot, run, pass)
+      {:error, reason} -> emit_auto_compaction_skipped(conversation_key, reason)
+    end
+  end
+
   # Compaction failover runs through the same shared executor as the agent
   # loop's initial chat — no second retry loop. Compactor itself stays
-  # single-route; the chain lives here.
-  defp run_auto_compaction(conversation_key, snapshot, {adapter, routes}, config, state) do
+  # single-route; the chain lives here, and runs for each pass.
+  defp compaction_pass(conversation_key, snapshot, {{adapter, routes}, config, state}, pass) do
     # Strict taint (MILESTONE_32 §13.6): mask any activity-derived assistant turn
     # before it is summarized on an ungranted-remote compaction chain. Both the
     # preflight and post-delivery compaction paths funnel through here.
     history = Taint.mask_for_chain(snapshot.messages, routes, history_gate_opts(state))
     before_tokens = Compactor.estimate_tokens(history)
-    attempt = compaction_attempt(history, adapter, config, conversation_key, state)
+
+    attempt =
+      compaction_attempt(
+        %{snapshot | messages: history},
+        adapter,
+        config,
+        conversation_key,
+        state
+      )
 
     {compaction_result, duration_us} =
       Telemetry.timed_us(fn ->
@@ -1907,11 +2030,17 @@ defmodule FermixCore.Agents.TurnRunner do
       end)
 
     case compaction_result do
-      {:ok, {%{messages: compacted, compacted?: true}, route_key}} ->
+      {:ok, {%{compacted?: true} = compacted, route_key}} ->
         commit_compacted_history(
           conversation_key,
           state,
-          %{messages: compacted, version: snapshot.version},
+          %{
+            messages: compacted.messages,
+            version: snapshot.version,
+            checkpoint: compacted.checkpoint,
+            pass: pass,
+            more?: compacted.more?
+          },
           route_key,
           {before_tokens, duration_us}
         )
@@ -1926,19 +2055,22 @@ defmodule FermixCore.Agents.TurnRunner do
     end
   end
 
-  defp compaction_attempt(history, adapter, config, conversation_key, state) do
+  # The snapshot's history and its latest checkpoint, the prior the summary
+  # is made on: a compaction reads nothing else.
+  defp compaction_attempt(snapshot, adapter, config, conversation_key, state) do
     fn {route_key, adapter_opts} ->
       # Route opts may carry a pre-bound :adapter (the same seam as
       # AgentLoop.bind_route); it is never re-resolved via for_route.
       {route_adapter, adapter_opts} = Keyword.pop(adapter_opts, :adapter)
 
       result =
-        Compactor.compact(history,
+        Compactor.compact(snapshot.messages,
           enabled: true,
           token_budget:
             trunc(0.5 * ModelCatalog.context_budget_for(route_key.provider, route_key.model)),
           route: {route_key, compaction_adapter_opts(adapter_opts, config)},
           adapter: adapter || route_adapter,
+          prior: snapshot.checkpoint,
           context: compaction_context(conversation_key, state)
         )
 
@@ -1966,24 +2098,20 @@ defmodule FermixCore.Agents.TurnRunner do
 
   # A compaction replaces exactly the history it read, as `/compact` does: a
   # message written meanwhile (outside the turn, M106 §5.8) makes its read
-  # stale, and a stale compaction is never committed. It is dropped and said,
-  # with no retry and no failure backoff; the next reply's check reads afresh
-  # and compacts again.
+  # stale, and a stale compaction is never committed, its checkpoint included.
+  # It is dropped and said, with no retry and no failure backoff; the next
+  # reply's check reads afresh and compacts again. A committed pass answers
+  # whether more remains.
   defp commit_compacted_history(conversation_key, state, compacted, route_key, timing) do
     case ConversationStore.replace_history(conversation_key, compacted.messages,
            server: state.conversation_store,
            agent_id: state.memory_agent_id,
            owner_id: state.memory_owner_id,
-           expected_version: compacted.version
+           expected_version: compacted.version,
+           checkpoint: compacted.checkpoint
          ) do
       :ok ->
-        compacted_history_committed(
-          conversation_key,
-          state,
-          compacted.messages,
-          route_key,
-          timing
-        )
+        compacted_history_committed(conversation_key, state, compacted, route_key, timing)
 
       {:error, :stale_history} ->
         Logger.warning(
@@ -1995,9 +2123,11 @@ defmodule FermixCore.Agents.TurnRunner do
     end
   end
 
+  # Each committed pass is said, with which pass of the request it was, the
+  # most one request makes, and whether more remains after it.
   defp compacted_history_committed(conversation_key, state, compacted, route_key, timing) do
     {before_tokens, duration_us} = timing
-    after_tokens = Compactor.estimate_tokens(compacted)
+    after_tokens = Compactor.estimate_tokens(compacted.messages)
 
     :telemetry.execute(
       [:fermix, :compaction, :auto],
@@ -2005,7 +2135,10 @@ defmodule FermixCore.Agents.TurnRunner do
       %{
         conversation_key: conversation_key,
         provider: route_key.provider,
-        model: route_key.model
+        model: route_key.model,
+        pass: compacted.pass,
+        max_passes: Compactor.max_passes(),
+        more?: compacted.more?
       }
     )
 
@@ -2014,13 +2147,12 @@ defmodule FermixCore.Agents.TurnRunner do
     # picking up any memory the reviewer wrote during this conversation.
     invalidate_runtime_context(state)
     clear_auto_compaction_failure(state, conversation_key)
-    :compacted
+    {:compacted, compacted.more?}
   end
 
   defp compaction_context(conversation_key, state) do
     %{
       conversation_key: conversation_key,
-      memory_repo: state.memory_repo,
       memory_agent_id: state.memory_agent_id,
       memory_owner_id: state.memory_owner_id
     }
@@ -2060,21 +2192,61 @@ defmodule FermixCore.Agents.TurnRunner do
     :ok
   end
 
-  # Best-effort: a missing/restarting MainAgent must not crash the commit (which
-  # runs after the reply is delivered). A 0 means no provider call this turn —
-  # skip, so a no-op turn never overwrites a real peak.
-  defp record_context_tokens_peak(%{main_agent_server: nil}, _conversation_key, _tokens), do: :ok
+  # The NEXT turn's preflight gate reads what the conversation's most recent
+  # turn measured of its history, which replaces whatever an earlier turn left:
+  #
+  #   * A committed turn leaves its own peak (the same real measure as the
+  #     post-delivery gate), or 0 (no measurement) when the provider reported
+  #     none or its commit compacted the history, which the peak no longer
+  #     describes.
+  #   * A turn the provider refused for context length
+  #     (`refused_for_context_length?/1`) commits nothing, though its user
+  #     message stays in the history. What was refused can be more than the
+  #     history holds (an attachment, this turn's tool output), so the turn
+  #     leaves the window of the route the preflight gate judges by: the next
+  #     turn's gate then checks the history before it replies, and compacts it
+  #     when it is over half the budget by estimate.
+  #   * Any other outcome leaves the value as it was: a run that succeeded is
+  #     carried at its commit, and a failure that is not the history's size
+  #     (`:context_overflow_after_compaction`, `{:context_recovery_failed, _}`,
+  #     any other error) measured nothing compacting the history would change.
+  #
+  # Best-effort, a cast as clear_auto_compaction_failure is: it waits on
+  # nothing, and a missing/restarting MainAgent must not crash the turn.
+  defp carry_context_tokens(%{main_agent_server: nil}, _conversation_key, _outcome), do: :ok
 
-  defp record_context_tokens_peak(state, _conversation_key, _tokens)
+  defp carry_context_tokens(state, _conversation_key, _outcome)
        when not is_map_key(state, :main_agent_server),
        do: :ok
 
-  defp record_context_tokens_peak(_state, _conversation_key, tokens) when tokens <= 0, do: :ok
-
-  defp record_context_tokens_peak(state, conversation_key, tokens) do
+  defp carry_context_tokens(state, conversation_key, {:committed, :ok, tokens}) do
     MainAgent.record_context_tokens(state.main_agent_server, conversation_key, tokens)
-    :ok
   end
+
+  defp carry_context_tokens(state, conversation_key, {:committed, :compacted, _tokens}) do
+    MainAgent.record_context_tokens(state.main_agent_server, conversation_key, 0)
+  end
+
+  defp carry_context_tokens(state, conversation_key, {:error, reason}) do
+    if refused_for_context_length?(reason) do
+      {_adapter, [{lead_key, _lead_opts} | _rest]} = compaction_target(state)
+      window = ModelCatalog.context_window_for(lead_key.provider, lead_key.model)
+      MainAgent.record_context_tokens(state.main_agent_server, conversation_key, window)
+    else
+      :ok
+    end
+  end
+
+  defp carry_context_tokens(_state, _conversation_key, {:ok, _response, _tokens}), do: :ok
+
+  # The refusal the owner is told of (`reply_for/2`): the turn's own reason,
+  # or the last route's when the chain failed over before it was refused.
+  defp refused_for_context_length?({:all_routes_failed, [{_provider, _reason} | _rest] = tried}) do
+    {_last_provider, last_reason} = List.last(tried)
+    context_length_error?(last_reason)
+  end
+
+  defp refused_for_context_length?(reason), do: context_length_error?(reason)
 
   # Best-effort: a missing/restarting MainAgent must not crash the commit (which
   # runs after the reply is already delivered). The next checkout rebuilds the

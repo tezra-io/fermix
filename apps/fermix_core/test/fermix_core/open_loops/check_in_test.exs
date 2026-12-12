@@ -11,6 +11,7 @@ defmodule FermixCore.OpenLoops.CheckInTest do
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.OpenLoops.ActiveHours
   alias FermixCore.OpenLoops.CheckIn
@@ -18,6 +19,7 @@ defmodule FermixCore.OpenLoops.CheckInTest do
   alias FermixCore.OpenLoops.Defaults
   alias FermixCore.Tools.OpenLoopList
   alias FermixCore.Tools.OpenLoopRespond
+  alias FermixTestSupport.ConversationDrain
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
 
@@ -180,11 +182,10 @@ defmodule FermixCore.OpenLoops.CheckInTest do
     start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
     start_supervised!({CapabilityRegistry, name: registry})
     start_supervised!({CheckInSupervisor, name: supervisor})
-    start_supervised!({Task.Supervisor, name: tasks})
+    writer = :"open_loops_checkin_writer_#{unique}"
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
 
-    start_supervised!(
-      {ConversationStore, name: store, repo: repo, durable_task_supervisor: tasks}
-    )
+    start_supervised!({ConversationStore, name: store, repo: repo, writer: writer})
 
     bootstrap = Path.join(dir, "bootstrap")
     File.mkdir_p!(Path.join(bootstrap, "main"))
@@ -348,16 +349,9 @@ defmodule FermixCore.OpenLoops.CheckInTest do
     row
   end
 
-  # The history row's durable write runs on the store's task supervisor; every
-  # task it started has finished once each one's `:DOWN` arrives.
-  defp await_durable_writes(ctx) do
-    for pid <- Task.Supervisor.children(ctx.tasks) do
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}, 10_000
-    end
-
-    :ok
-  end
+  # The history row's durable write runs in the store's writer; it has
+  # finished once the writer holds no step for the conversation.
+  defp await_durable_writes(ctx, key), do: ConversationDrain.await(ctx.store, key)
 
   describe "decisions" do
     test "speak sends once, writes the history row, then advances the ledger", ctx do
@@ -379,7 +373,7 @@ defmodule FermixCore.OpenLoops.CheckInTest do
       history = ConversationStore.get_history(key, server: ctx.store)
       assert [%{role: "assistant", content: @message}] = history
 
-      :ok = await_durable_writes(ctx)
+      :ok = await_durable_writes(ctx, key)
 
       {:ok, [row]} =
         Repo.get_messages(

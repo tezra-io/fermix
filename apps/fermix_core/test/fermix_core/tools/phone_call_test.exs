@@ -16,11 +16,13 @@ defmodule FermixCore.Tools.PhoneCallTest do
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Config
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.Manager
   alias FermixCore.PhoneCalls.Prompt
+  alias FermixCore.PhoneCalls.Readiness
   alias FermixCore.PhoneCalls.Report
   alias FermixCore.Tools.PhoneCall
   alias FermixCore.Tools.Telemetry, as: ToolTelemetry
@@ -73,7 +75,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
   defmodule NeverStarted do
     def start_link(_args), do: {:error, :never_started_here}
     def cancel(_pid, _why), do: :ok
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
   end
 
   # A store that tells the test it was asked, and answers that it is off.
@@ -258,15 +260,69 @@ defmodule FermixCore.Tools.PhoneCallTest do
       refute_received {:start_call, _request}
     end
 
+    # A holder whose row is not read names no bound of its own.
     test "the Manager's refusal is named", ctx do
       held = {:error, {:slot_held, "pc_ffffffffffff"}}
       busy = start_supervised!({StubManager, {self(), held}}, id: :busy_manager)
 
-      text =
-        refusal(PhoneCall.execute(start_args(), owner_turn(ctx, %{phone_call_manager: busy})))
+      {text, _log} =
+        ExUnit.CaptureLog.with_log(fn ->
+          refusal(PhoneCall.execute(start_args(), owner_turn(ctx, %{phone_call_manager: busy})))
+        end)
 
       assert text =~ "pc_ffffffffffff"
+      assert text =~ "until the owner confirms it ended. Check it with status."
       assert text =~ "Nothing was dialed"
+    end
+
+    # The call holding the slot is said by its own row's bound
+    # (`Report.slot_limit/1`), never the engine the section names now.
+    test "the call holding the slot names its own bound", ctx do
+      for {profile_id, bound} <- [
+            {"telnyx_credential_v1", "OpenAI's own limit on a call passes"},
+            {"telnyx_credential_grok_v1", "Telnyx's own limit on a call with no sound passes"}
+          ] do
+        holder = seed_call!(ctx, "default", CarrierProfile.fetch!(profile_id))
+        held = {:error, {:slot_held, holder}}
+        busy = start_supervised!({StubManager, {self(), held}}, id: {:held_by, profile_id})
+        turn = owner_turn(ctx, %{phone_call_manager: busy})
+
+        assert refusal(PhoneCall.execute(start_args(), turn)) ==
+                 "Another call, #{holder}, holds the one call Fermix places at a time until it " <>
+                   "ends, or, if its termination is unconfirmed, until the owner confirms it " <>
+                   "ended or #{bound}. Check it with status. Nothing was dialed and no attempt " <>
+                   "was used."
+
+        {:ok, _row} = Ledger.terminalize(holder, "failed", %{ended_at: @t0}, server: ctx.repo)
+      end
+    end
+
+    # The tool's own check judges the wiring the call manager hands its
+    # calls (`Manager.transport_opts/1`), as admission does.
+    @tag :tmp_dir
+    test "a start is checked with the helper of the manager's own wiring", ctx do
+      helper = Path.join(ctx.tmp_dir, "fermix-sip")
+      File.write!(helper, "#!/bin/sh\n")
+
+      grok = fn ->
+        %Config{enabled: true, engine: "xai_realtime", voice: "eve", caller_number: @caller}
+      end
+
+      sentence = Readiness.sentence(:phone_helper_missing)
+
+      for {path, missing?} <- [{helper, false}, {Path.join(ctx.tmp_dir, "none-here"), true}] do
+        manager =
+          boot_manager!(ctx, "wiring", call_args: %{transport_opts: [sip_helper_path: path]})
+
+        turn =
+          ctx
+          |> owner_turn(%{phone_call_manager: manager, phone_call_config: grok})
+          |> Map.delete(:phone_call_readiness)
+
+        text = refusal(PhoneCall.execute(start_args(), turn))
+        assert text =~ "Phone calls need setup: "
+        assert String.contains?(text, sentence) == missing?, text
+      end
     end
 
     # What the owner reads once they confirmed a start (`AccessGate`) is read
@@ -300,14 +356,15 @@ defmodule FermixCore.Tools.PhoneCallTest do
     end
 
     test "a brief too large for the call's prompt is refused with its size and the bound", ctx do
-      big = {:error, {:prompt_too_large, :input, 30_123}}
+      bound = Prompt.bounds(CarrierProfile.default()).input
+      big = {:error, {:prompt_too_large, :input, 30_123, bound}}
       large = start_supervised!({StubManager, {self(), big}}, id: :large_manager)
 
       text =
         refusal(PhoneCall.execute(start_args(), owner_turn(ctx, %{phone_call_manager: large})))
 
       assert text =~ "too long to give the call whole"
-      assert text =~ "30123 bytes, past the #{Prompt.bounds().input}"
+      assert text =~ "30123 bytes, past the #{bound}"
       assert text =~ "no attempt was used"
     end
 
@@ -466,7 +523,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
             {nil, "The call is still being placed, so Fermix ends it as soon as OpenAI"}
           ] do
         id = seed_call!(ctx, "default")
-        {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo)
+        {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
         if session, do: {:ok, _row} = Ledger.record_session(id, session, @t0, server: ctx.repo)
 
         body =
@@ -495,6 +552,52 @@ defmodule FermixCore.Tools.PhoneCallTest do
       assert text =~ "whether it was placed is unknown"
       assert text =~ "It holds the call slot until it is confirmed ended"
       refute text =~ "already ended"
+    end
+
+    # The owner's word that it ended is not taken while the call it dialed
+    # could still be placed: what the tool says of the call says not yet, and
+    # from when, and stops saying it once that has passed.
+    test "an unresolved call that could still be placed says not yet, and from when", ctx do
+      id = seed_unresolved!(ctx)
+      manager = boot_manager!(ctx, "not-yet")
+      opens_at = DateTime.add(@t0, Limits.max_create_wait_ms(), :millisecond)
+      not_yet = " " <> Report.release_not_yet(opens_at)
+      turn = &owner_turn(ctx, %{phone_call_manager: manager, phone_call_now: fn -> &1 end})
+      status = &decoded(PhoneCall.execute(%{"action" => "status", "call_id" => id}, &1))
+      cancel = &refusal(PhoneCall.execute(%{"action" => "cancel", "call_id" => id}, &1))
+
+      early = turn.(DateTime.add(@t0, 10, :second))
+      assert String.ends_with?(status.(early)["uncertainty"], not_yet)
+      assert String.ends_with?(cancel.(early), not_yet)
+
+      later = turn.(opens_at)
+      refute status.(later)["uncertainty"] =~ "Not yet"
+      refute cancel.(later) =~ "Not yet"
+    end
+
+    # A call that was placed cannot still be placed, so nothing the tool says
+    # of it says not yet, whether or not the store kept its session's id.
+    for {kept?, said} <- [{true, "recorded"}, {false, "refused by the store"}] do
+      test "a placed call whose end is unconfirmed, its session id #{said}, never says not yet",
+           ctx do
+        id = seed_call!(ctx, "default")
+        opts = [server: ctx.repo]
+        {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, opts)
+        if unquote(kept?), do: {:ok, _row} = Ledger.record_session(id, "sess_placed_2", @t0, opts)
+        {:ok, _row} = Ledger.terminalize(id, "closure_unconfirmed", %{ended_at: @t0}, opts)
+
+        manager = boot_manager!(ctx, "placed")
+        early = DateTime.add(@t0, 10, :second)
+        turn = owner_turn(ctx, %{phone_call_manager: manager, phone_call_now: fn -> early end})
+        status = decoded(PhoneCall.execute(%{"action" => "status", "call_id" => id}, turn))
+        cancel = refusal(PhoneCall.execute(%{"action" => "cancel", "call_id" => id}, turn))
+
+        assert status["holds_call_slot"]
+        assert status["uncertainty"] =~ "confirmed ended from the Telnyx portal"
+        refute status["uncertainty"] =~ "Not yet"
+        assert cancel =~ "holds the call slot"
+        refute cancel =~ "Not yet"
+      end
     end
 
     test "status and cancel need a call id and a known action", ctx do
@@ -589,7 +692,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
       held = boot_manager!(ctx, "held")
       assert PhoneCall.advertise?(off_turn(ctx, held, @t0))
 
-      expires = DateTime.add(@t0, Limits.slot_hold_ms(), :millisecond)
+      expires = DateTime.add(@t0, Limits.slot_hold_ms(CarrierProfile.default()), :millisecond)
       assert PhoneCall.advertise?(off_turn(ctx, held, DateTime.add(expires, -1, :second)))
       refute PhoneCall.advertise?(off_turn(ctx, held, expires))
 
@@ -789,7 +892,7 @@ defmodule FermixCore.Tools.PhoneCallTest do
       {Manager,
        name: name,
        call_module: NeverStarted,
-       hangup: fn _session -> {:error, :never_hung_up_here} end,
+       hangup: fn _row -> {:error, :never_hung_up_here} end,
        repo: ctx.repo,
        now_fn: fn -> @t0 end,
        timer_enabled: false}
@@ -805,12 +908,12 @@ defmodule FermixCore.Tools.PhoneCallTest do
   # slot until its expiry.
   defp seed_unresolved!(ctx) do
     id = seed_call!(ctx, "default")
-    {:ok, _row} = Ledger.claim_dispatch(id, @t0, server: ctx.repo)
+    {:ok, _row} = Ledger.claim_dispatch(id, CarrierProfile.default(), @t0, server: ctx.repo)
     {:ok, _row} = Ledger.terminalize(id, "dispatch_unknown", %{ended_at: @t0}, server: ctx.repo)
     id
   end
 
-  defp seed_call!(ctx, owner_id) do
+  defp seed_call!(ctx, owner_id, profile \\ CarrierProfile.default()) do
     attrs = %{
       request_id: "main-seed-#{System.unique_integer([:positive])}",
       owner_id: owner_id,
@@ -821,10 +924,10 @@ defmodule FermixCore.Tools.PhoneCallTest do
       destination: "40017",
       mandate: %{"contact_name" => "Calloway Bistro"},
       mandate_hash: String.duplicate("c3", 32),
-      model: "gpt-live-1",
-      voice: "marin",
+      model: profile.model,
+      voice: Config.default_voice(profile),
       prompt_version: "phone-test-1",
-      carrier_profile: "telnyx_credential_v1"
+      carrier_profile: profile.id
     }
 
     {:ok, {:admitted, row}} = Ledger.admit(attrs, @t0, server: ctx.repo)

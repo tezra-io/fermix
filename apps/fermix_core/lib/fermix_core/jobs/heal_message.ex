@@ -43,6 +43,13 @@ defmodule FermixCore.Jobs.HealMessage do
   card's detail shows it exactly. The detail (`change_detail/1`) holds each
   changed field exactly, as it is and as it would become.
 
+  A message that a clean run overtook (the run closed the heal healed while
+  the message was on its way) is followed by one line of its own
+  (`recovered/4`), saying what that close proved: the job has since run
+  without an error, or with its tool working, the provider has since
+  answered, or the plugin has since worked, its tool working in a job's
+  run, and when.
+
   Pure: the facts in, the text out, every instant on the owner's clock
   (`FermixCore.Clock`, whose options `build/2` passes on). Words Fermix did not
   write (a job's name, the provider's or a tool's words, an error's own text,
@@ -70,6 +77,7 @@ defmodule FermixCore.Jobs.HealMessage do
                    "this history."
   @proposal_lead "Fermix would change:"
   @proposal_closing "Fermix has not made this change."
+  @proposal_ended "The change Fermix proposed is closed."
   @longer_task "a longer rewrite than fits here"
   @longer_value "a longer value than fits here"
   @spacing_only "a change of spacing or quote marks only"
@@ -116,12 +124,18 @@ defmodule FermixCore.Jobs.HealMessage do
   keys a send (the app timeline, iMessage's ledger) answers a repeated key
   by, so it names the message and not only the heal. A heal's first message,
   its card form and every retry of that send carry `job_heal:<id>`; its
-  verdict, and every retry of the verdict, `job_heal:<id>:verdict`. Never
-  `job:`, the prefix `Companion.OriginBackfill` reads as a run. The heal run's
-  text send and the card's spec (`Jobs.HealCard.spec/3`) both take it here.
+  verdict, and every retry of the verdict, `job_heal:<id>:verdict`; the line
+  that follows either when a clean run closed the heal while it was on its
+  way (`recovered/4`), keyed from the heal as the store holds it once that
+  run closed it healed, `job_heal:<id>:recovered`. Never `job:`, the prefix
+  `Companion.OriginBackfill` reads as a run. The heal run's text sends and
+  the card's spec (`Jobs.HealCard.spec/3`) all take it here.
   """
   @spec send_key(%{required(:id) => String.t(), required(:conclusion) => String.t()}) ::
           String.t()
+  def send_key(%{id: id, outcome: "healed"}) when is_binary(id),
+    do: "job_heal:" <> id <> ":recovered"
+
   def send_key(%{id: id, conclusion: "first"}) when is_binary(id), do: "job_heal:" <> id
 
   def send_key(%{id: id, conclusion: "verdict"}) when is_binary(id),
@@ -130,6 +144,76 @@ defmodule FermixCore.Jobs.HealMessage do
   @doc "The longest text `build/2` returns."
   @spec max_length() :: pos_integer()
   def max_length, do: @max_length
+
+  @doc """
+  The line that follows a heal's message when a clean run closed the heal
+  healed while the message was on its way (HEAL-2), so the owner was told of
+  a failure that is over. It states only what that close proved
+  (`Memory.Repo.JobHealsSql`, `proves?/2`), at `healed_at` (the heal's
+  `closed_at`, the clean run's end):
+    * a job's heal: the job has since run without an error, then when it
+      runs next, that it is paused or that it will not run again, as every
+      message says it (the heal run's own pause or raised limit can have
+      landed before its send, and a clean run that then closed the heal left
+      the job paused; a one-off that ran clean is over);
+    * a job's heal about a tool that never worked: the job has since run with
+      that tool working, then the same next-run line;
+    * a provider's heal: the provider has since answered, a job ran on it
+      without an error; no next-run line, as no one job is its subject;
+    * a plugin's heal: the plugin has since worked, its tool having worked
+      in a job's run; no next-run line either.
+  After a proposal's card (`card?`, which only a job's heal can have, the
+  only heal a look decides), that the change Fermix proposed is closed. No
+  id, no chat, nothing of where a job reports, and nothing of the failure or
+  the note: names quoted and cut as in every message, a tool named as every
+  message names one (`its tool "..."`), a provider by the name every message
+  gives it, and the instants on the owner's clock. A plugin's
+  heal, or a job's about a tool, whose tool could not be read has no line: no
+  run can prove it, so no clean run closes it healed.
+  """
+  @spec recovered(map(), DateTime.t(), boolean(), keyword()) :: String.t()
+  def recovered(%{subject_kind: kind} = facts, %DateTime{} = healed_at, card?, clock_opts)
+      when kind in ["job", "provider", "plugin"] and is_boolean(card?) and is_list(clock_opts) do
+    at = Clock.stated_instant(healed_at, clock_opts)
+
+    (recovered_lines(facts, at, clock_opts) ++ [if(card?, do: @proposal_ended)])
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
+
+  defp recovered_lines(%{subject_kind: "provider", subject_id: provider}, at, _opts),
+    do: [
+      "#{provider_label(provider)} has since answered: a job ran on it without an error, on #{at}."
+    ]
+
+  defp recovered_lines(
+         %{subject_kind: "plugin", subject_id: plugin, tool: %{"name" => _name}} = facts,
+         at,
+         _opts
+       ),
+       do: [
+         "The plugin #{quoted(plugin, @name_max)} has since worked: #{tool_phrase(facts)} " <>
+           "worked in a job's run, on #{at}."
+       ]
+
+  defp recovered_lines(
+         %{subject_kind: "job", failure_kind: @degraded, tool: %{"name" => _name}, job: job} =
+           facts,
+         at,
+         opts
+       ),
+       do: [
+         "Job #{quoted(job.name, @name_max)} has since run with #{tool_phrase(facts)} " <>
+           "working, on #{at}.",
+         next_run(job, opts)
+       ]
+
+  defp recovered_lines(%{subject_kind: "job", failure_kind: kind, job: job}, at, opts)
+       when kind != @degraded,
+       do: [
+         "Job #{quoted(job.name, @name_max)} has since run without an error, on #{at}.",
+         next_run(job, opts)
+       ]
 
   @doc """
   The short ask of a job's proposal on its first conclusion, line by line and
@@ -593,9 +677,10 @@ defmodule FermixCore.Jobs.HealMessage do
   defp plural(1, unit), do: "1 #{unit}"
   defp plural(n, unit), do: "#{n} #{unit}s"
 
+  # A job that is over is stored switched off too, so it is matched first.
+  defp next_run(%{state: "completed"}, _opts), do: "It will not run again."
   defp next_run(%{enabled?: false}, _opts), do: "It is paused."
   defp next_run(%{state: "paused"}, _opts), do: "It is paused."
-  defp next_run(%{state: "completed"}, _opts), do: "It will not run again."
 
   defp next_run(%{next_run_at: %DateTime{} = next}, opts),
     do: "It runs next on #{Clock.stated_instant(next, opts)}."

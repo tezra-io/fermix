@@ -10,11 +10,30 @@ defmodule FermixChannels.Mobile.SupervisorTest do
   alias FermixChannels.Mobile.Iroh.Helper
   alias FermixChannels.Mobile.Listener
   alias FermixChannels.Mobile.Management
+  alias FermixChannels.Mobile.MdnsAdvertiser
+  alias FermixChannels.Mobile.PushResume
   alias FermixChannels.Mobile.RequestCoordinator
   alias FermixChannels.Mobile.Supervisor, as: MobileSupervisor
+  alias FermixChannels.Test.PhonesServed
   alias FermixCore.Home.Candidate
   alias FermixCore.Setup.SecretWriter
   alias FermixTestSupport.SafeRm
+
+  # Stands in for one of the rail's connections: what it is cast, the test hears.
+  defmodule CastProbe do
+    use GenServer, restart: :temporary
+
+    def start_link(test), do: GenServer.start_link(__MODULE__, test)
+
+    @impl true
+    def init(test), do: {:ok, test}
+
+    @impl true
+    def handle_cast(message, test) do
+      send(test, {:cast, message})
+      {:noreply, test}
+    end
+  end
 
   test "orders durable state and pairing before the TLS listener" do
     instance_names = names()
@@ -52,11 +71,44 @@ defmodule FermixChannels.Mobile.SupervisorTest do
     assert Enum.find_index(ids, &(&1 == FermixChannels.Mobile.Discovery)) <
              Enum.find_index(ids, &(&1 == Listener))
 
+    # NOTIFY_ON_ACKNOWLEDGEMENT §3.4: the push tasks' own supervisor after the
+    # registry, then the start-up check right after it, so it runs again
+    # exactly when they do, and both before any turn runs or carrier takes a
+    # phone.
+    tasks = Enum.find_index(ids, &(&1 == instance_names.push_tasks))
+    assert is_integer(tasks)
+    assert Enum.find_index(ids, &(&1 == FermixChannels.Mobile.DeviceRegistry)) < tasks
+    assert Enum.at(ids, tasks + 1) == PushResume
+    assert tasks + 1 < Enum.find_index(ids, &(&1 == instance_names.request_coordinator))
+
     # The media store and the link previews are the timeline's, shared with
     # the Mac: the channels application runs them, whether or not a phone is
-    # paired, so this subtree starts neither.
+    # paired, so this subtree starts neither. Its one task supervisor is the
+    # push tasks' own.
     refute Enum.any?(ids, &match?({FermixChannels.Mobile.MediaStore, _instance}, &1))
-    refute Enum.any?(children, &match?(%{start: {Task.Supervisor, _function, _args}}, &1))
+
+    assert [instance_names.push_tasks] ==
+             for(%{start: {Task.Supervisor, _function, _args}, id: id} <- children, do: id)
+  end
+
+  test "the start-up check reads the phones' own switch and launches into the push tasks" do
+    instance_names = names()
+    phones = fn -> false end
+    children = init_children(names: instance_names, switches: %{phones: phones})
+
+    %{start: {PushResume, :start_link, [resume]}} = Enum.find(children, &(&1.id == PushResume))
+    assert resume[:serving] == phones
+
+    tasks = start_supervised!({Task.Supervisor, name: instance_names.push_tasks})
+    test_pid = self()
+
+    assert {:ok, _pid} =
+             resume[:push_launcher].(fn ->
+               send(test_pid, {:ran_under, Process.get(:"$ancestors")})
+             end)
+
+    assert_receive {:ran_under, ancestors}
+    assert Enum.any?(ancestors, &(&1 in [instance_names.push_tasks, tasks]))
   end
 
   # M51 §5.5: the candidates a phone is given are the addresses the listener
@@ -138,64 +190,57 @@ defmodule FermixChannels.Mobile.SupervisorTest do
     assert Listener.status(instance_names.listener) == :dormant
   end
 
-  # Live on/off (M51 §5.5, owner 2026-10-10): the subtree's spec stays with its
-  # parent for the whole boot and starts nothing while the switch is off, so
-  # turning the channel on or off is a child restart or termination that keeps
-  # the boot's epoch, and the daemon never restarts for it.
-  describe "the live switch" do
-    test "a subtree whose switch is off starts nothing and records no refusal" do
+  # Whom the transport serves decides what runs (`Mobile.Served`), live (M51
+  # §5.5, owner 2026-10-10): the subtree's spec stays with its parent for the
+  # whole boot and starts nothing while nobody is served, so an alignment is a
+  # child restart or termination that keeps the boot's epoch, and the daemon
+  # never restarts for it.
+  describe "aligning the subtree to whom it serves" do
+    test "a subtree that serves nobody starts nothing and records no refusal" do
       instance_names = names()
 
       assert :ignore =
-               MobileSupervisor.start_link(switch_opts(instance_names, fn -> false end))
+               MobileSupervisor.start_link(
+                 switch_opts(instance_names, %{anyone: fn -> false end})
+               )
 
       assert MobileSupervisor.refusal(instance_names.device_store) == :none
       refute Process.whereis(instance_names.request_coordinator)
     end
 
-    test "turning the channel on, off and on again keeps the boot's epoch" do
+    test "serving phones, nobody and phones again keeps the boot's epoch" do
       instance_names = names()
-      switch = start_supervised!({Agent, fn -> false end}, id: :switch)
-      parent = start_parent!(instance_names, fn -> Agent.get(switch, & &1) end)
+      served = served!(phones: false)
+      parent = start_parent!(instance_names, switches(served))
+
+      align = [
+        parent: parent,
+        switches: switches(served),
+        device_store: instance_names.device_store
+      ]
 
       assert [{MobileSupervisor, :undefined, :supervisor, _}] = Supervisor.which_children(parent)
+      assert {:ok, %{transport: false, rail: false}} = MobileSupervisor.align(align)
 
-      Agent.update(switch, fn _ -> true end)
-      assert {:ok, :started} = MobileSupervisor.switch(true, parent: parent)
+      serve(served, phones: true)
+      assert {:ok, %{transport: true, rail: false}} = MobileSupervisor.align(align)
       assert RequestCoordinator.epoch(instance_names.request_coordinator) == "live-switch-epoch"
-      assert {:ok, :started} = MobileSupervisor.switch(true, parent: parent)
+      assert {:ok, %{transport: true, rail: false}} = MobileSupervisor.align(align)
 
-      Agent.update(switch, fn _ -> false end)
-
-      assert {:ok, :stopped} =
-               MobileSupervisor.switch(false,
-                 parent: parent,
-                 device_store: instance_names.device_store
-               )
-
+      serve(served, phones: false)
+      assert {:ok, %{transport: false, rail: false}} = MobileSupervisor.align(align)
       refute Process.whereis(instance_names.request_coordinator)
+      assert {:ok, %{transport: false, rail: false}} = MobileSupervisor.align(align)
 
-      assert {:ok, :stopped} =
-               MobileSupervisor.switch(false,
-                 parent: parent,
-                 device_store: instance_names.device_store
-               )
-
-      Agent.update(switch, fn _ -> true end)
-      assert {:ok, :started} = MobileSupervisor.switch(true, parent: parent)
+      serve(served, phones: true)
+      assert {:ok, %{transport: true, rail: false}} = MobileSupervisor.align(align)
       assert RequestCoordinator.epoch(instance_names.request_coordinator) == "live-switch-epoch"
-    end
-
-    test "turning it on while the switch still reads off starts nothing" do
-      instance_names = names()
-      parent = start_parent!(instance_names, fn -> false end)
-
-      assert {:ok, :not_started} = MobileSupervisor.switch(true, parent: parent)
-      refute Process.whereis(instance_names.request_coordinator)
     end
 
     # Setup was not ready at boot, so no transport was registered at all.
-    test "turning it on with no subtree registered is refused as not ready" do
+    test "with no subtree registered, serving someone is refused as not ready" do
+      served = served!(phones: true)
+
       parent =
         start_supervised!(%{
           id: :empty_parent,
@@ -203,51 +248,161 @@ defmodule FermixChannels.Mobile.SupervisorTest do
           type: :supervisor
         })
 
-      assert {:error, :not_ready} = MobileSupervisor.switch(true, parent: parent)
-      assert {:ok, :stopped} = MobileSupervisor.switch(false, parent: parent)
+      align = [parent: parent, switches: switches(served)]
+      assert {:error, :not_ready} = MobileSupervisor.align(align)
+
+      serve(served, phones: false)
+      assert {:ok, %{transport: false, rail: false}} = MobileSupervisor.align(align)
     end
-  end
 
-  # Remote reach (M62 D4) is the phone subtree's last child, with a live switch
-  # of its own: off stops the rail and nothing else, on starts it again, and
-  # neither restarts the phone channel.
-  describe "the reach switch" do
-    test "turning reach off and on touches only the rail" do
+    # The bug this rule answers: a phone setting that stopped the rail under a
+    # home's computers, with no way back from any of them.
+    test "neither phone switch ends what a computer is served by" do
       instance_names = names()
-      reach = start_supervised!({Agent, fn -> true end}, id: :reach)
+      served = served!(phones: true, reach: true, computers: true)
+      parent = start_rail_parent!(instance_names, served)
+      align = [parent: parent, switches: switches(served)]
 
-      parent =
-        start_parent!(instance_names, fn -> true end,
-          iroh_switch: fn -> Agent.get(reach, & &1) end,
-          iroh_helper_opts: [binary_path: "/nonexistent/fermix-iroh"]
-        )
-
-      phone = child_pid(parent, MobileSupervisor)
+      subtree = child_pid(parent, MobileSupervisor)
+      rail = child_pid(subtree, Iroh)
       coordinator = Process.whereis(instance_names.request_coordinator)
-      assert is_pid(child_pid(phone, Iroh))
+      desktops = Process.whereis(instance_names.desktop)
+      assert Enum.all?([rail, coordinator, desktops, child_pid(subtree, Listener)], &is_pid/1)
+
+      # Reach from anywhere off: the rail stays, for the computer.
+      serve(served, reach: false)
+      assert {:ok, %{transport: true, rail: true}} = MobileSupervisor.align(align)
+      assert child_pid(subtree, Iroh) == rail
+      assert is_pid(child_pid(subtree, Listener))
+
+      # The phone channel off: its own carriers stop, and nothing else does.
+      serve(served, phones: false)
+      assert {:ok, %{transport: true, rail: true}} = MobileSupervisor.align(align)
+      assert child_pid(parent, MobileSupervisor) == subtree
+      assert child_pid(subtree, Iroh) == rail
+      assert child_pid(subtree, Listener) == :undefined
+      assert child_pid(subtree, MdnsAdvertiser) == :undefined
+      assert Process.whereis(instance_names.request_coordinator) == coordinator
+      assert Process.whereis(instance_names.desktop) == desktops
       refute Helper.status(instance_names.iroh_helper) == %{state: :off}
 
-      Agent.update(reach, fn _ -> false end)
-      assert {:ok, :stopped} = MobileSupervisor.switch_iroh(false, parent: phone)
-      assert child_pid(phone, Iroh) == :undefined
+      # Both back on: the phone's carriers start again under the same rail.
+      serve(served, phones: true, reach: true)
+      assert {:ok, %{transport: true, rail: true}} = MobileSupervisor.align(align)
+      assert is_pid(child_pid(subtree, Listener))
+      assert is_pid(child_pid(subtree, MdnsAdvertiser))
+      assert child_pid(subtree, Iroh) == rail
+    end
+
+    test "the rail runs only while it serves a phone from anywhere or a computer" do
+      instance_names = names()
+      served = served!(phones: true, reach: true)
+      parent = start_rail_parent!(instance_names, served)
+      align = [parent: parent, switches: switches(served)]
+
+      subtree = child_pid(parent, MobileSupervisor)
+      coordinator = Process.whereis(instance_names.request_coordinator)
+      assert is_pid(child_pid(subtree, Iroh))
+      refute Helper.status(instance_names.iroh_helper) == %{state: :off}
+
+      # No computer to serve: reach off stops the rail, and nothing else.
+      serve(served, reach: false)
+      assert {:ok, %{transport: true, rail: false}} = MobileSupervisor.align(align)
+      assert child_pid(subtree, Iroh) == :undefined
       assert Helper.status(instance_names.iroh_helper) == %{state: :off}
+      assert Process.whereis(instance_names.request_coordinator) == coordinator
 
-      # The switch still reads off, so a start comes back empty.
-      assert {:ok, :not_started} = MobileSupervisor.switch_iroh(true, parent: phone)
+      # A computer to serve starts it with reach still off.
+      serve(served, computers: true)
+      assert {:ok, %{transport: true, rail: true}} = MobileSupervisor.align(align)
+      rail = child_pid(subtree, Iroh)
+      assert is_pid(rail)
 
-      Agent.update(reach, fn _ -> true end)
-      assert {:ok, :started} = MobileSupervisor.switch_iroh(true, parent: phone)
-      assert is_pid(child_pid(phone, Iroh))
+      # The computer gone again: the rail goes with it.
+      serve(served, computers: false)
+      assert {:ok, %{transport: true, rail: false}} = MobileSupervisor.align(align)
+      assert child_pid(subtree, Iroh) == :undefined
+
+      serve(served, reach: true)
+      assert {:ok, %{transport: true, rail: true}} = MobileSupervisor.align(align)
       assert Process.whereis(instance_names.request_coordinator) == coordinator
     end
 
-    test "a rail whose switch is off starts nothing" do
-      assert :ignore = Iroh.start_link(switch: fn -> false end)
+    test "a computer alone starts the subtree, with no carrier of a phone's" do
+      instance_names = names()
+      served = served!(phones: false, computers: true)
+      parent = start_rail_parent!(instance_names, served)
+
+      subtree = child_pid(parent, MobileSupervisor)
+      assert is_pid(subtree)
+      assert is_pid(child_pid(subtree, Iroh))
+      assert child_pid(subtree, Listener) == :undefined
+      assert child_pid(subtree, MdnsAdvertiser) == :undefined
+
+      # The last computer removed: the subtree serves nobody, and stops.
+      serve(served, computers: false)
+
+      assert {:ok, %{transport: false, rail: false}} =
+               MobileSupervisor.align(parent: parent, switches: switches(served))
+
+      assert child_pid(parent, MobileSupervisor) == :undefined
     end
 
-    test "with no phone subtree running there is no rail to switch" do
-      assert {:error, :not_ready} = MobileSupervisor.switch_iroh(true, parent: :no_phone_here)
-      assert {:ok, :stopped} = MobileSupervisor.switch_iroh(false, parent: :no_phone_here)
+    test "a rail that stays up for a computer is told to end its phones, and only then" do
+      instance_names = names()
+      served = served!(phones: true, reach: true, computers: true)
+      parent = start_rail_parent!(instance_names, served)
+      align = [parent: parent, switches: switches(served)]
+
+      {:ok, _connection} =
+        DynamicSupervisor.start_child(
+          instance_names.bridge_connections,
+          {CastProbe, self()}
+        )
+
+      # Phones are served on the rail: nothing is ended.
+      assert {:ok, %{rail: true}} = MobileSupervisor.align(align)
+      refute_receive {:cast, _any}, 50
+
+      serve(served, reach: false)
+      assert {:ok, %{rail: true}} = MobileSupervisor.align(align)
+      assert_receive {:cast, :phones_not_served}
+    end
+
+    # What is sent, pushed or offered to a phone asks this, never whether the
+    # subtree runs: it runs for a computer too, and then serves no phone.
+    test "phones are served only while their switch is on and the subtree runs" do
+      running = fn MobileSupervisor -> self() end
+      stopped = fn MobileSupervisor -> nil end
+
+      # The test config pins the phone's switch off.
+      assert MobileSupervisor.running?(running)
+      refute MobileSupervisor.serving_phones?(running)
+
+      :ok = PhonesServed.switch_on!()
+      assert MobileSupervisor.serving_phones?(running)
+      refute MobileSupervisor.serving_phones?(stopped)
+    end
+
+    test "a carrier whose switch is off starts nothing" do
+      assert :ignore = Iroh.start_link(switch: fn -> false end)
+      assert :ignore = Listener.start_link(switch: fn -> false end)
+      assert :ignore = MdnsAdvertiser.start_link(switch: fn -> false end)
+    end
+
+    # The rail starts a process of the host's, so a subtree given no switch of
+    # the rail's, as most tests start one, still reads the running config,
+    # which the test config pins off.
+    test "a subtree given no rail switch starts no rail in a test" do
+      instance_names = names()
+
+      assert {:ok, subtree} =
+               MobileSupervisor.start_link(switch_opts(instance_names, %{anyone: fn -> true end}))
+
+      on_exit(fn -> if Process.alive?(subtree), do: Process.exit(subtree, :shutdown) end)
+
+      assert child_pid(subtree, Iroh) == :undefined
+      assert is_pid(child_pid(subtree, Listener))
     end
   end
 
@@ -281,6 +436,11 @@ defmodule FermixChannels.Mobile.SupervisorTest do
     assert Enum.find_index(ids, &(&1 == instance_names.push_dispatcher)) <
              Enum.find_index(ids, &(&1 == Listener))
 
+    # A row the start-up check resumes may be an iPhone's, sent through it.
+    tasks = Enum.find_index(ids, &(&1 == instance_names.push_tasks))
+    assert is_integer(tasks)
+    assert Enum.find_index(ids, &(&1 == instance_names.push_dispatcher)) < tasks
+
     # The sessions on either carrier tell a phone the services this daemon
     # has: APNs, and the relay's fcm, which every phone channel has (M99 §14).
     assert router_opts(children)[:push_services] == ["apns", "fcm"]
@@ -300,7 +460,7 @@ defmodule FermixChannels.Mobile.SupervisorTest do
   # A running subtree hands every session on either carrier the relay's fcm,
   # and its start writes nothing of push into the home: there is no key.
   test "a started channel tells every session fcm, and makes no key of the home's own" do
-    opts = switch_opts(names(), fn -> true end)
+    opts = switch_opts(names(), %{anyone: fn -> true end})
     root = Keyword.fetch!(opts, :root)
 
     assert {:ok, supervisor} = MobileSupervisor.start_link(opts)
@@ -406,7 +566,7 @@ defmodule FermixChannels.Mobile.SupervisorTest do
   test "a bad APNs key never takes the channels down: the subtree starts beside them" do
     instance_names = names()
     key = "-----BEGIN PRIVATE KEY-----\nnot a key\n-----END PRIVATE KEY-----"
-    opts = switch_opts(instance_names, fn -> true end) ++ [config: push_config(key)]
+    opts = switch_opts(instance_names, %{anyone: fn -> true end}) ++ [config: push_config(key)]
 
     siblings = [
       Supervisor.child_spec({Agent, fn -> :other_channel end}, id: :sibling_channel),
@@ -721,7 +881,7 @@ defmodule FermixChannels.Mobile.SupervisorTest do
   defp router_opts(children), do: child_opts(children, Listener)[:router_opts]
   defp iroh_session_opts(children), do: child_opts(children, Iroh)[:session_opts]
 
-  defp switch_opts(instance_names, switch) do
+  defp switch_opts(instance_names, switches) do
     root =
       Path.join(
         System.tmp_dir!(),
@@ -739,12 +899,44 @@ defmodule FermixChannels.Mobile.SupervisorTest do
       listener: [bind: {127, 0, 0, 1}, port: 0],
       memory_enabled?: fn -> true end,
       names: instance_names,
-      switch: switch
+      switches: switches
     ]
   end
 
-  defp start_parent!(instance_names, switch, extra \\ []) do
-    opts = switch_opts(instance_names, switch) ++ extra
+  # Whom a test's home serves, as `Mobile.Served` answers it: the two phone
+  # switches and whether the home has a computer, moved with `serve/2`.
+  defp served!(served) do
+    start_supervised!(
+      {Agent,
+       fn -> Map.merge(%{phones: false, reach: false, computers: false}, Map.new(served)) end},
+      id: :served
+    )
+  end
+
+  defp serve(served, changes), do: Agent.update(served, &Map.merge(&1, Map.new(changes)))
+
+  # `Mobile.Served.switches/0` over the test's answers.
+  defp switches(served) do
+    read = fn -> Agent.get(served, & &1) end
+
+    %{
+      anyone: fn -> read.().phones or read.().computers end,
+      phones: fn -> read.().phones end,
+      remote_phones: fn -> read.().phones and read.().reach end,
+      rail: fn -> (read.().phones and read.().reach) or read.().computers end
+    }
+  end
+
+  # A parent whose subtree has a rail to start: its helper is one this host
+  # does not have, so the rail runs and reports the helper missing.
+  defp start_rail_parent!(instance_names, served) do
+    start_parent!(instance_names, switches(served),
+      iroh_helper_opts: [binary_path: "/nonexistent/fermix-iroh"]
+    )
+  end
+
+  defp start_parent!(instance_names, switches, extra \\ []) do
+    opts = switch_opts(instance_names, switches) ++ extra
     child = Supervisor.child_spec({MobileSupervisor, opts}, [])
 
     start_supervised!(%{
@@ -767,6 +959,7 @@ defmodule FermixChannels.Mobile.SupervisorTest do
       listener: Module.concat(__MODULE__, "Listener#{suffix}"),
       mdns_advertiser: Module.concat(__MODULE__, "Mdns#{suffix}"),
       push_dispatcher: Module.concat(__MODULE__, "Push#{suffix}"),
+      push_tasks: Module.concat(__MODULE__, "PushTasks#{suffix}"),
       iroh_helper: Module.concat(__MODULE__, "IrohHelper#{suffix}"),
       bridge: Module.concat(__MODULE__, "Bridge#{suffix}"),
       bridge_connections: Module.concat(__MODULE__, "BridgeConnections#{suffix}"),

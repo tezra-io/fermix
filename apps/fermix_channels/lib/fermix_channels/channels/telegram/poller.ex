@@ -150,7 +150,10 @@ defmodule FermixChannels.Channels.Telegram.Poller do
 
   # The offset passes only the updates handed off or skipped as recorded, in
   # update_id order, so an update the store could not record, and every one
-  # after it, stays in Telegram for the next poll.
+  # after it, stays in Telegram for the next poll. The next call's offset is
+  # what acknowledges a batch to Telegram, and an update handed off here is
+  # delivered at most once (`FermixChannels.Gateway`, "Delivery is at most
+  # once").
   defp take_batch(%{bot: bot, updates: updates}, state, elapsed_ms) do
     case hand_off_updates(Enum.sort_by(updates, & &1["update_id"]), bot, state) do
       {:ok, taken} ->

@@ -73,6 +73,9 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
     def append(p, a, o), do: Timeline.append(p, a, o ++ @opts)
     def append_proactive(p, key, a, o), do: Timeline.append_proactive(p, key, a, o ++ @opts)
     def history_page(p, o), do: Timeline.history_page(p, o ++ @opts)
+
+    def advance_push_cursor(p, seq, o),
+      do: Timeline.advance_push_cursor(p, seq, o ++ @opts)
   end
 
   # Records what the session put on the Live wire and answers `session.close`
@@ -728,7 +731,9 @@ defmodule FermixChannels.Voice.LiveEndToEndTest do
     test "a daemon that dies while the task runs leaves its done row to the next boot" do
       Process.flag(:trap_exit, true)
       owner = :"voice_e2e_detached_#{System.unique_integer([:positive])}"
-      start_supervised!({Detached, name: owner, mobile_running?: fn -> false end}, id: owner)
+
+      start_supervised!({Detached, name: owner}, id: owner)
+
       :ok = QueueBoundBridge.bind_detached(owner)
 
       session = start_session(live_config(), record_repo: @timeline_repo, gist: gist("Parking."))

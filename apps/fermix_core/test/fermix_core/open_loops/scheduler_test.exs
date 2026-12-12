@@ -460,6 +460,63 @@ defmodule FermixCore.OpenLoops.SchedulerTest do
       assert %{state: "due", claimed_at: nil} = stored(ctx, row.id)
     end
 
+    test "the day is counted in the loop's own zone, so a loop made in another zone has its own",
+         ctx do
+      # 10:00 EDT on the 7th: a New York loop's check-in spends the day and is
+      # sent. In Tokyo that instant is 23:00 on the 7th.
+      spoken = spent!(ctx, ~U[2031-06-07 14:00:00Z])
+
+      {:ok, _row} =
+        Repo.finalize_open_loop_checkin(
+          spoken.id,
+          spoken.claimed_at,
+          %{
+            state: "asked",
+            touches: 1,
+            next_touch_at: ~U[2031-06-09 13:00:00Z],
+            last_touch_at: ~U[2031-06-07 14:00:00Z],
+            last_touch_rung: 2,
+            last_outcome: "spoke",
+            last_outcome_at: ~U[2031-06-07 14:00:00Z],
+            last_message: "An invented check-in.",
+            last_message_after_outside_content: false
+          },
+          server: ctx.repo
+        )
+
+      # 20:30 EDT, still the 7th in New York and inside its active hours: a
+      # second New York loop is held by the day already spent.
+      evening = ~U[2031-06-08 00:30:00Z]
+      home = due!(ctx)
+      capture(home)
+      scheduler = start_scheduler(ctx)
+
+      :ok = Scheduler.tick(scheduler, now: evening)
+
+      home_id = home.id
+
+      assert_receive {:telemetry, @skipped, _measurements,
+                      %{reason: "budget", open_loop_id: ^home_id}}
+
+      sync(scheduler)
+      refute_received {:checkin_started, _id, _pid, _args}
+
+      # The same instant is 09:30 on the 8th in Tokyo. A loop whose dates were
+      # resolved there counts from its own midnight (15:00Z on the 7th), after
+      # the spend, so its check-in starts: one owner can be sent two check-ins
+      # inside one New York day, each about a different loop. That is the rule
+      # as chosen, not an accident of where the day's start is read.
+      away = due!(ctx, %{timezone: "Asia/Tokyo"})
+
+      :ok = Scheduler.tick(scheduler, now: evening)
+
+      away_id = away.id
+      assert_receive {:checkin_started, ^away_id, _pid, args}
+      assert args.rung == 2
+      assert %{state: "due", claimed_at: nil} = stored(ctx, home.id)
+      assert %{claimed_at: %DateTime{}} = stored(ctx, away.id)
+    end
+
     test "outside active hours is a traced skip and waits for the next start", ctx do
       row = due!(ctx)
       capture(row)

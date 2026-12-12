@@ -2,13 +2,13 @@ defmodule FermixCore.Memory.ConversationWriteBenchmark do
   @moduledoc """
   Measures the synchronous `ConversationStore.add_message/4` return path.
 
-  Starts its own Task.Supervisor so the durable store actually enqueues async
-  SQLite writes — without that the durable path silently fails with a
-  `:noproc` from `FermixCore.TaskSupervisor` and the numbers reflect a
-  no-op, not real durable enqueue cost.
+  Starts its own history writer so the durable store actually enqueues async
+  SQLite writes: a store with a Repo hands every durable step to one, and does
+  not start without it.
   """
 
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
 
   @type stats :: %{
@@ -85,10 +85,11 @@ defmodule FermixCore.Memory.ConversationWriteBenchmark do
       repo: :"conversation_write_benchmark_repo_#{unique}",
       memory_store: :"conversation_write_benchmark_memory_#{unique}",
       durable_store: :"conversation_write_benchmark_durable_#{unique}",
-      durable_supervisor: :"conversation_write_benchmark_sup_#{unique}"
+      writer: :"conversation_write_benchmark_writer_#{unique}",
+      writer_tasks: :"conversation_write_benchmark_tasks_#{unique}"
     }
 
-    case Task.Supervisor.start_link(name: names.durable_supervisor) do
+    case HistoryWriter.start_link(name: names.writer, task_supervisor: names.writer_tasks) do
       {:ok, sup_pid} ->
         start_repo(names, sup_pid, database_path)
 
@@ -124,7 +125,7 @@ defmodule FermixCore.Memory.ConversationWriteBenchmark do
     case ConversationStore.start_link(
            name: names.durable_store,
            repo: names.repo,
-           durable_task_supervisor: names.durable_supervisor
+           writer: names.writer
          ) do
       {:ok, durable_pid} ->
         {:ok,

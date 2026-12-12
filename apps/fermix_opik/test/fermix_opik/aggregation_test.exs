@@ -369,7 +369,8 @@ defmodule FermixOpik.AggregationTest do
              placed: 2,
              offered: 1,
              not_found: 0,
-             not_looked_up: 0
+             not_looked_up: 0,
+             places_left: 1
            },
            %{
              component: "trips",
@@ -410,6 +411,7 @@ defmodule FermixOpik.AggregationTest do
                offered: 1,
                not_found: 0,
                not_looked_up: 0,
+               places_left: 1,
                duration_us: 4_000,
                made_via: "chat",
                outcome: "ok",
@@ -1218,7 +1220,7 @@ defmodule FermixOpik.AggregationTest do
            job_id: "job-9",
            decision: "propose",
            requested: "raise_limit",
-           refusal: "over_ceiling",
+           refusal: "past_ceiling",
            read_outside: true
          }}
       ])
@@ -1226,7 +1228,7 @@ defmodule FermixOpik.AggregationTest do
     assert [%{trace: trace}] = closed
     assert trace.name == "job_heal:decided"
 
-    assert %{decision: "propose", requested: "raise_limit", refusal: "over_ceiling"} =
+    assert %{decision: "propose", requested: "raise_limit", refusal: "past_ceiling"} =
              trace.metadata
 
     assert trace.metadata.read_outside == true

@@ -29,6 +29,7 @@ defmodule FermixChannels.Mobile.Iroh.EndToEndTest do
   import ExUnit.CaptureLog
 
   alias FermixChannels.Mobile.DeviceRegistry
+  alias FermixChannels.Mobile.DeviceStore.Device
   alias FermixChannels.Mobile.Identity
   alias FermixChannels.Mobile.Iroh
   alias FermixChannels.Mobile.Iroh.Carrier
@@ -36,6 +37,7 @@ defmodule FermixChannels.Mobile.Iroh.EndToEndTest do
   alias FermixChannels.Mobile.Iroh.Relays.Source
   alias FermixChannels.Mobile.Noise
   alias FermixChannels.Mobile.Protocol
+  alias FermixChannels.Mobile.Push
   alias FermixChannels.Mobile.Rail
   alias FermixTestSupport.PrimaryHome
   alias FermixTestSupport.SafeRm
@@ -113,6 +115,39 @@ defmodule FermixChannels.Mobile.Iroh.EndToEndTest do
     assert {:close, 1002, _reason} = read_frame(fourth)
     assert_peer_exits(fourth)
     assert %{state: :ready} = Helper.status(names.iroh_helper)
+  end
+
+  # NOTIFY_ON_ACKNOWLEDGEMENT test 25: a phone whose session over the real
+  # iroh path stops reading, and never closes, stays registered with nothing
+  # acknowledged, so the next reply is held and then pushed while that
+  # session is still registered (presence alone kept it from the phone). A
+  # row the same session acknowledged, through the same path, pushes nobody
+  # and holds nobody. The push service is the test's; the phone's session,
+  # its registry entry and the decision are real.
+  test "a phone that stops reading over iroh is pushed while its session is still registered",
+       ctx do
+    names = names()
+    registry = start_registry(names, ctx.revoked)
+    {endpoint_id, port} = start_rail(ctx, names, registry)
+
+    peer = open_peer(ctx, endpoint_id, port)
+    {noise, %{"t" => "hello_ack"}} = hello(peer, ctx)
+    # From here on the phone reads nothing, and never closes.
+
+    assert {:ok, %{status: :sent, sent: 1}} =
+             Push.notify("main", 5, "the reply", push_opts(registry))
+
+    assert_received {:waited, [{@device_id, session}]}
+    assert_received {:pushed, "fcm-phone", [{@device_id, ^session}]}
+
+    _noise = send_only(peer, "ack", %{"server_seq" => 6}, 2, noise)
+    await_acked(registry, 6)
+
+    held = Keyword.put(push_opts(registry), :wait, fn -> flunk("an acknowledged row held") end)
+    assert {:ok, %{status: :suppressed, reason: :acked}} = Push.notify("main", 6, "next", held)
+    refute_received {:pushed, _address, _connected}
+    assert [{@device_id, ^session}] = DeviceRegistry.connected(registry, "main")
+    close_peer(peer)
   end
 
   test "the rail: a desktop's session dialed through a dial-only helper", ctx do
@@ -346,6 +381,65 @@ defmodule FermixChannels.Mobile.Iroh.EndToEndTest do
     }
   end
 
+  # The push of test 25: the real registry's acknowledgements, the test's push
+  # service, and a wait that ends at once and says who was connected then.
+  defp push_opts(registry) do
+    test_pid = self()
+    {noise_pk, _private} = :crypto.generate_key(:ecdh, :x25519)
+    {p256dh, _private} = :crypto.generate_key(:ecdh, :prime256v1)
+
+    phone = %Device{
+      device_id: @device_id,
+      name: "Pixel",
+      model: "Pixel",
+      noise_pk: noise_pk,
+      push_token: "fcm-phone",
+      created_at: ~U[2026-12-11 00:00:00Z],
+      last_seen: nil,
+      apns_key_salt: :binary.copy(<<52>>, 32),
+      platform: "android",
+      push_service: "fcm",
+      push_p256dh: p256dh,
+      push_auth: :crypto.strong_rand_bytes(16)
+    }
+
+    [
+      config: [enabled: false],
+      acked_devices: fn profile -> {:ok, DeviceRegistry.acked(registry, profile)} end,
+      read_frontier: fn "main" -> {:ok, 0} end,
+      list_devices: fn -> {:ok, [phone]} end,
+      wait: fn _ms ->
+        send(test_pid, {:waited, DeviceRegistry.connected(registry, "main")})
+        :ok
+      end,
+      relay_send: fn subscription, _plaintext, _ttl_s, _opts ->
+        send(
+          test_pid,
+          {:pushed, subscription.address, DeviceRegistry.connected(registry, "main")}
+        )
+
+        :ok
+      end,
+      report_relay: fn _outcome -> :ok end,
+      update_device: fn _id, _attrs -> flunk("a registration was cleared") end
+    ]
+  end
+
+  # Bounded: 100 looks, 20 ms apart.
+  defp await_acked(registry, seq, tries \\ 100)
+  defp await_acked(_registry, seq, 0), do: flunk("the ack of #{seq} never reached the registry")
+
+  defp await_acked(registry, seq, tries) do
+    case DeviceRegistry.acked(registry, "main") do
+      [{@device_id, ^seq}] ->
+        :ok
+
+      _not_yet ->
+        Process.sleep(20)
+        await_acked(registry, seq, tries - 1)
+    end
+  end
+
   # -- the phone -----------------------------------------------------------------
 
   defp open_peer(ctx, endpoint_id, port) do
@@ -406,6 +500,20 @@ defmodule FermixChannels.Mobile.Iroh.EndToEndTest do
     {:ok, plaintext, noise} = Noise.decrypt(noise, response)
     <<size::unsigned-big-32, json::binary-size(size), _bytes::binary>> = plaintext
     {Jason.decode!(json), noise}
+  end
+
+  # A frame the phone sends and waits for no answer to, as an `ack`.
+  defp send_only(peer, type, payload, seq, noise) do
+    header =
+      payload
+      |> Map.merge(%{"v" => Protocol.protocol_version(), "t" => type, "seq" => seq})
+      |> Jason.encode!()
+
+    {:ok, ciphertext, noise} =
+      Noise.encrypt(noise, <<byte_size(header)::unsigned-big-32, header::binary>>)
+
+    write_frame(peer, Carrier.message(ciphertext))
+    noise
   end
 
   defp write_frame(peer, iodata) do

@@ -87,6 +87,23 @@ defmodule FermixChannels.Mobile.ManagementTest do
     assert {:ok, %{uri: uri}} = Management.begin_pairing(not_ready)
     query = uri |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
     refute Enum.any?(~w(iroh relays relays_rev), &Map.has_key?(query, &1))
+
+    # Reach from anywhere off: the rail may be up, ready, for the home's
+    # computers, and it is no route of a phone's. It is neither named nor
+    # waited for.
+    for_computers =
+      start_opts(
+        config: [enabled: true, iroh: false],
+        iroh_helper: :rail,
+        iroh_await_ready: fn :rail, _ms ->
+          flunk("a rail that serves no phone is not waited for")
+        end,
+        iroh_candidate: fn :rail -> flunk("a rail that serves no phone names no route") end
+      )
+
+    assert {:ok, %{uri: uri}} = Management.begin_pairing(for_computers)
+    query = uri |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+    refute Enum.any?(~w(iroh relays relays_rev), &Map.has_key?(query, &1))
   end
 
   # D1(e): a host with many bridges counted as LAN put every one in the QR
@@ -417,7 +434,8 @@ defmodule FermixChannels.Mobile.ManagementTest do
 
   # M106 §8, D9: on an Always On server the owner's Mac reaches the chat
   # through its computer's link, so a computer of the home makes the Mac chat
-  # an inbox: the phones' channel on, and a desktop row, connected or not.
+  # an inbox: a desktop row, connected or not, whatever the phone channel's
+  # switch says, since a computer's link is none of a phone's settings.
   # One answer for the daemon (the running store) and a tree-less CLI (the
   # file), from the same rows.
   describe "computer_linked?/1" do
@@ -442,11 +460,10 @@ defmodule FermixChannels.Mobile.ManagementTest do
       refute Management.computer_linked?(running.([phone]))
       refute Management.computer_linked?(running.([]))
 
-      refute Management.computer_linked?(
-               config: [enabled: false],
-               whereis: fn _name -> self() end,
-               list_devices: fn _store -> flunk("the channel is off: nothing is read") end
-             )
+      # The phone channel off: the computer is linked all the same.
+      off = &Keyword.put(running.(&1), :config, enabled: false)
+      assert Management.computer_linked?(off.([computer]))
+      refute Management.computer_linked?(off.([phone]))
     end
 
     test "the daemon's running store and a tree-less read of the file agree" do
@@ -887,14 +904,9 @@ defmodule FermixChannels.Mobile.ManagementTest do
     # The switch thrown while the boot held the subtree has nothing to start:
     # the answer says whether setup or a restart is what it waits for.
     test "turning the channel on while the boot held it names what it waits for" do
-      parent =
-        start_supervised!(%{
-          id: :held_phone_parent,
-          start: {Supervisor, :start_link, [[], [strategy: :one_for_one]]},
-          type: :supervisor
-        })
-
-      held = [parent: parent, held_at_boot: fn -> [MobileSupervisor] end]
+      # No subtree is registered: there is nothing to align.
+      not_ready = fn -> {:error, :not_ready} end
+      held = [align: not_ready, held_at_boot: fn -> [MobileSupervisor] end]
 
       assert {:error, :waiting_for_setup} =
                Management.apply_enabled(true, [setup_ready: fn -> false end] ++ held)
@@ -904,26 +916,28 @@ defmodule FermixChannels.Mobile.ManagementTest do
 
       assert {:error, :not_ready} =
                Management.apply_enabled(true,
-                 parent: parent,
+                 align: not_ready,
                  held_at_boot: fn -> [] end,
                  setup_ready: fn -> flunk("a boot that held nothing waits for no setup") end
                )
     end
 
-    # SEC-4: the switch reaches the app env at once but the subtree runs until
-    # the next boot. Gating on the switch refused revoke and hid every device
-    # while paired phones kept connecting; the running subtree is the gate.
-    test "a running channel whose switch was turned off keeps serving every verb" do
+    # A subtree that runs with the phone's switch off runs for the home's
+    # computers. SEC-4 still holds of it: the running subtree, never the
+    # switch, decides whether a device is listed and revoked, so none is
+    # hidden or kept while it could still connect. What the switch decides is
+    # the phone: none is paired while it is off.
+    test "a subtree that runs with the phone's switch off revokes, and pairs no phone" do
       running_but_off =
         start_opts(
           config: [enabled: false],
-          refusal: fn :store -> flunk("a running channel refused nothing") end
+          refusal: fn :store -> flunk("a running subtree refused nothing") end
         )
 
-      assert {:ok, %{session: %{state: :awaiting_scan}}} =
+      assert {:error, :mobile_disabled} =
                Management.pair_start(
-                 Keyword.put(running_but_off, :pair_session, fn :pair, "pair-session" ->
-                   {:ok, record(:awaiting_scan)}
+                 Keyword.put(running_but_off, :open_pair, fn :pair ->
+                   flunk("no pairing window opens while phones are not served")
                  end)
                )
 
@@ -965,13 +979,16 @@ defmodule FermixChannels.Mobile.ManagementTest do
       assert {:ok, %{device_id: "live-phone"}} = Management.devices_revoke("live-phone", opts)
       assert_receive {:socket_message, ^socket, {:mobile_revoked, "live-phone"}}
 
+      # The phone channel reads off and not started, though the subtree runs:
+      # what runs then serves the home's computers.
       assert {:ok, status} =
                Management.status(
                  serving_opts(config: [enabled: false], list_devices: fn :store -> {:ok, []} end)
                )
 
       refute status.enabled
-      assert status.started
+      refute status.started
+      assert status.remote == %{state: :off}
     end
 
     test "an identity step failure is named and its reason logged" do
@@ -1216,18 +1233,40 @@ defmodule FermixChannels.Mobile.ManagementTest do
 
       :ok = ComputerStore.record(root, desktop, %{engine_version: "0.31.0"})
 
+      test_pid = self()
+
       stopped =
         serving_opts(
           config: [enabled: false],
           root: root,
           whereis: fn MobileSupervisor -> nil end,
-          revoke_requests: fn _id -> :ok end
+          revoke_requests: fn _id -> :ok end,
+          served_changed: fn -> send(test_pid, :served_changed) && :ok end
         )
 
       assert {:ok, %{device_id: ^desktop}} = Management.devices_revoke(desktop, stopped)
       assert {:ok, [%{device_id: ^holder}]} = DeviceStore.list(root: root)
       assert {:ok, records} = ComputerStore.read_all(root)
       refute Map.has_key?(records, desktop)
+
+      # It may have been the last the transport served: the transport aligns.
+      assert_received :served_changed
+    end
+
+    test "a removed phone asks nothing of the transport" do
+      phone = "77777777-7777-4777-8777-777777777777"
+      root = stored_root([device_attrs(phone)])
+
+      stopped =
+        serving_opts(
+          config: [enabled: false],
+          root: root,
+          whereis: fn MobileSupervisor -> nil end,
+          revoke_requests: fn _id -> :ok end,
+          served_changed: fn -> flunk("a phone's removal moves nothing the transport serves") end
+        )
+
+      assert {:ok, %{device_id: ^phone}} = Management.devices_revoke(phone, stopped)
     end
 
     # The one computer that keeps the server's backup copies is named, and
@@ -1275,26 +1314,69 @@ defmodule FermixChannels.Mobile.ManagementTest do
     end
   end
 
-  # Reach from anywhere is live too (M62 D4), within a running phone subtree.
+  # Both switches are live (M51 §5.5, M62 D4): core calls these after it
+  # writes one, and each answers what the transport's alignment did for
+  # phones. The rail's own life is not theirs alone: it runs for the home's
+  # computers too (`Mobile.Served`).
   describe "apply_iroh/2" do
-    test "with no phone subtree running there is no rail to switch" do
-      assert {:error, :not_ready} = Management.apply_iroh(true, parent: :no_phone_here)
-      assert {:ok, :stopped} = Management.apply_iroh(false, parent: :no_phone_here)
+    test "answers what the alignment did for the phone's reach" do
+      aligned = fn alignment -> [align: fn -> alignment end] end
+
+      assert {:ok, :started} =
+               Management.apply_iroh(true, aligned.({:ok, %{transport: true, rail: true}}))
+
+      # Its start came back empty: the bridge socket could not be opened.
+      assert {:ok, :not_started} =
+               Management.apply_iroh(true, aligned.({:ok, %{transport: true, rail: false}}))
+
+      assert {:error, :not_ready} =
+               Management.apply_iroh(true, aligned.({:ok, %{transport: false, rail: false}}))
+
+      assert {:error, :not_ready} = Management.apply_iroh(true, aligned.({:error, :not_ready}))
+      assert {:error, :restarting} = Management.apply_iroh(true, aligned.({:error, :restarting}))
+    end
+
+    # Off is off for phones whether the rail stopped or stays up for the
+    # home's computers, and a subtree that is not running has none to stop.
+    test "off is answered stopped whatever the rail does for a computer" do
+      aligned = fn alignment -> [align: fn -> alignment end] end
+
+      for alignment <- [
+            {:ok, %{transport: true, rail: true}},
+            {:ok, %{transport: true, rail: false}},
+            {:ok, %{transport: false, rail: false}},
+            {:error, :not_ready}
+          ] do
+        assert {:ok, :stopped} = Management.apply_iroh(false, aligned.(alignment))
+      end
     end
   end
 
-  # The switch is live (M51 §5.5): core calls this after it writes the switch.
   describe "apply_enabled/2" do
-    test "answers what the subtree's switch did" do
-      parent =
-        start_supervised!(%{
-          id: :apply_enabled_parent,
-          start: {Supervisor, :start_link, [[], [strategy: :one_for_one]]},
-          type: :supervisor
-        })
+    test "answers what the alignment did for phones" do
+      aligned = fn alignment -> [align: fn -> alignment end] end
 
-      assert {:error, :not_ready} = Management.apply_enabled(true, parent: parent)
-      assert {:ok, :stopped} = Management.apply_enabled(false, parent: parent)
+      assert {:ok, :started} =
+               Management.apply_enabled(true, aligned.({:ok, %{transport: true, rail: false}}))
+
+      # The admission check refused the subtree and recorded why.
+      assert {:ok, :not_started} =
+               Management.apply_enabled(true, aligned.({:ok, %{transport: false, rail: false}}))
+
+      assert {:error, :restarting} =
+               Management.apply_enabled(true, aligned.({:error, :restarting}))
+    end
+
+    test "off is answered stopped whether the subtree stopped or serves a computer" do
+      aligned = fn alignment -> [align: fn -> alignment end] end
+
+      for alignment <- [
+            {:ok, %{transport: true, rail: true}},
+            {:ok, %{transport: false, rail: false}},
+            {:error, :not_ready}
+          ] do
+        assert {:ok, :stopped} = Management.apply_enabled(false, aligned.(alignment))
+      end
     end
   end
 
@@ -1354,6 +1436,21 @@ defmodule FermixChannels.Mobile.ManagementTest do
         )
 
       assert {:ok, %{started: true, remote: ^ready}} = Management.status(opts)
+    end
+
+    # `remote` is the phone's reach. With its switch off the rail may still
+    # run, for the home's computers, and the phone's reach reads off: the
+    # rail is not asked.
+    test "a rail that runs for a computer reads off while the phone's reach is off" do
+      opts =
+        serving_opts(
+          config: [enabled: true, iroh: false],
+          iroh_helper: :rail,
+          iroh_status: fn :rail -> flunk("the phone's reach is off: the rail is not asked") end,
+          list_devices: fn :store -> {:ok, []} end
+        )
+
+      assert {:ok, %{started: true, remote: %{state: :off}}} = Management.status(opts)
     end
 
     test "a refused surface or a subtree not started yet answers without a process call" do
@@ -1869,17 +1966,6 @@ defmodule FermixChannels.Mobile.ManagementTest do
       created_at: created_at,
       last_seen: nil,
       apns_key_salt: <<6::256>>
-    }
-  end
-
-  defp record(status) do
-    %{
-      session_id: "pair-session",
-      status: status,
-      remaining_ms: 120_000,
-      request: nil,
-      device_id: nil,
-      refusal: nil
     }
   end
 

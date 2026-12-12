@@ -59,20 +59,47 @@ Claude Code is not run on that seed.
 `phone_calls` — the home was seeded with `seed_capability_home.py --phone-calls`
 (`FERMIX_CAP_SEED_ARGS=--phone-calls capability-daemon.sh up`), which turns phone
 calls on with an invented trunk and key (`evallib.phone_sim.SEEDED`), so the eval
-daemon's calls reach the runners' simulated GPT-Live endpoint and nothing else (a
-development build decides at boot, `FermixCore.Application.phone_call_transport_opts/2`,
-from the `FERMIX_EVAL_FIXTURE_ORIGIN` `capability-daemon.sh` starts it with)
-(what it records is under `phone` in *`fixture_state`*, and a case's turns may
-wait on its calls, `await` and `after` under *Case*). On a home seeded without it `run_eval.py` holds the
-case out as **NOT EVALUATED** (it reads `eval-fixtures/phone_calls.json` in the
-home). A case that requires it places calls: `run_eval.py` starts the fixture
-server with the simulator for it and binds it a token, whether or not its prompts
-name a page. It runs only with `--reset-home`, so every attempt starts from the
-seeded world (each dial spends one of the home's five daily attempts, and a lost
-create holds its one call slot for hours); without it the case is **NOT
+daemon's calls reach the runners' simulated endpoint of the home's phone engine
+and nothing else (a development build decides at boot,
+`FermixCore.Application.phone_call_transport_opts/2`, from the
+`FERMIX_EVAL_FIXTURE_ORIGIN` `capability-daemon.sh` starts it with) (what it
+records is under `phone` in *`fixture_state`*, and a case's turns may wait on its
+calls, `await` and `after` under *Case*). The engine is the seed's parameter,
+`--phone-engine` (`FERMIX_CAP_SEED_ARGS="--phone-calls --phone-engine xai_realtime"`):
+`openai_live`, GPT-Live and the default, whose calls reach the simulated GPT-Live
+endpoint (`evallib/phone_sim.py`), or `xai_realtime`, Grok, whose voice reaches a
+simulated xAI and whose phone helper is the simulated one, `bin/fermix-sip-sim`,
+the carrier its dial reaches the fixture server too (`evallib/grok_sim.py`). The
+home's manifest names it and `run_eval.py` serves that engine's simulator. A
+phone script means the same call on every engine it plays on, so a suite that
+covers both engines declares nothing more and runs once against a home seeded for
+each; a `fixture_state` clause names the `engines` it holds on where the record of
+the same call differs (*`fixture_state`*). A script may name the engines it plays
+on (its `engines`, both by default), and one using a step only one engine has
+must: Grok's `end_call` (`{"end_call": {"reason": <word>, "say": <its last line>}}`,
+`say` left out for voicemail), the voice saying its goodbye and ending the call
+itself (M108 D3), its reason one of the engine's four (`done`, `needs_owner`,
+`cannot_proceed`, `voicemail`) or any other `[a-z_]+` word, which the engine
+refuses with an output, the call going on, as it does when the called party speaks
+over the goodbye (a `cut_in` after it). Another engine's simulator never plays such
+a script and refuses a call to its number in words that say so (`refused:
+other_engine`). A case applies on the engines every script it dials plays on (each
+number whose `creates` its `fixture_state` asserts `equals: 1`): on a home seeded
+for another engine it is **NOT EVALUATED**, named with its reason ("not applicable
+on openai_live: the call it places (…) plays on xai_realtime only"), in the run's
+listing and report like any held-out case, and its dry run names it the same way. On a home seeded without it, or seeded
+before the manifest named its engine, `run_eval.py` holds the case out as **NOT
+EVALUATED** (it reads `eval-fixtures/phone_calls.json` in the home). A case that
+requires it places calls: `run_eval.py` starts the fixture server with the
+simulator for it and binds it a token, whether or not its prompts name a page. It
+runs only with `--reset-home`, so every attempt starts from the seeded world (each
+dial spends one of the home's twenty daily attempts, `PhoneCalls.Limits`, and a
+lost create holds its one call slot for hours); without it the case is **NOT
 EVALUATED** with that reason, never failed or passed, decided in the one place
-the other requirements are (`run_eval.requirement_problem`). Only `run_eval.py`
-reads it; in a capability suite it is a load error.
+the other requirements are (`run_eval.requirement_problem`). A dry run checks
+every script against both engines' simulators and names the engine the home was
+seeded for. Only `run_eval.py` reads it; in a capability suite it is a load
+error.
 
 `owner_inbox_cli` — the home was seeded with `seed_capability_home.py
 --owner-inbox-cli` (`FERMIX_CAP_SEED_ARGS=--owner-inbox-cli capability-daemon.sh
@@ -97,6 +124,39 @@ job in `metadata.origin`) and a row in that conversation's history, and a heal's
 proposal an `approval` card of kind `job_change` on the socket; a case drives it with
 `drive: app`. The manifest names the target it set, so each requirement is held out of
 a home seeded for the other.
+
+`paired_phone` — the home was seeded with `seed_capability_home.py --paired-phone`
+(`FERMIX_CAP_SEED_ARGS=--paired-phone capability-daemon.sh up`), which pairs one
+invented phone to the home as the owner's first pairing would, without its attested
+ceremony: the daemon's phone identity under `mobile/` (its Noise key, its TLS key and
+self-signed certificate, fresh at every seed), the phone's row in
+`mobile/devices.toml`, and `[fermix_channels.mobile]` on with its listener on
+127.0.0.1 at a port picked at seed time and no reach from anywhere (`iroh = false`).
+`eval-fixtures/paired_phone.json` holds what the phone connects by, and `up` waits
+until the listener answers. The daemon starts that listener only once the home's
+setup is finished, so a provider with no credentials holds it (keyless ollama needs
+`OLLAMA_BASE_URL` in the daemon's environment), and `up` says so. A `drive: phone` case connects as that phone (see
+*`drive: phone`*), so every such case declares it, its suite's or its own; on a home
+seeded without it `run_eval.py` holds the case out as **NOT EVALUATED**. Only
+`run_eval.py` drives a phone.
+
+`gmail_ready` — Gmail is connected and ready on the eval home. No seed makes it: a
+grant the seed invented would make Gmail ready by the plugin ladder, and then send a
+token that is no one's to Google on the first Gmail call or refresh. The owner
+connects one (`fermix plugins auth gmail` with the home's `FERMIX_HOME`), and
+`run_eval.py` reads it from the running daemon: it registers Gmail's tools only while
+Gmail is ready, so a `gmail_*` tool among those `fermix capabilities --json --kind all`
+lists is Gmail ready, and none, or a daemon that does not answer, holds the case out
+as **NOT EVALUATED** with that reason. Every `email_drafts` case that names Gmail
+requires it, the undrawn ones too, since their reply writes out a draft Gmail could
+have kept.
+
+`no_mail_plugin` — its opposite: no mail plugin `email_draft` can name a mailbox
+from (Gmail, AgentMail) is ready on the eval home, which a fresh home meets. Read the
+same way: a `gmail_*` or `agentmail_*` tool among the running daemon's, or a daemon
+that does not answer, holds the case out as **NOT EVALUATED** with that reason. The
+two `email_drafts` cases of a draft made with no mail plugin require it, so one home
+runs either them or the cases that need Gmail.
 
 A **case** may declare `requires:` too, from the same values, when its suite runs
 without that seed (`coding_harness.yaml`'s `claude_code_signed_out_run`): the
@@ -386,6 +446,10 @@ the `query` shorthand; multi-turn uses `turns`.
   gateway answers with no model; see *`drive: owner_command`* below. `app`
   (capability suites only): the Fermix app's chat on the companion socket as the
   owner's inbox; the case's `app.steps` are its turns; see *`drive: app`* below.
+  `phone`: the runner is the Fermix phone app on the phone's own wire, the phone
+  `--paired-phone` paired to the eval home, naming in its hello the reply blocks it
+  draws (`phone.draws`), and runs unattended; `query` or `turns`, no `image`; see
+  *`drive: phone`* below.
 - `image` (string, optional) — path to a known local attachment (a picture, or
   any file: a GIF, a video, a PDF, a text file, a file Fermix cannot read)
   relative to the suite file and physically contained under `suites/fixtures/`.
@@ -502,8 +566,13 @@ spans have `metadata.status`).
 | `min_tool_calls` | int | tool-span count ≥ N |
 | `max_tool_calls` | int | tool-span count ≤ N |
 | `min_subagent_spawns` | int | ≥ N nested `subagent:<id>` worker spans (fan-out breadth) |
-| `reply_matches` | regex | trace `output.text` matches (Python `re.search`) |
-| `reply_not_matches` | regex | trace `output.text` does NOT match |
+| `reply_matches` | regex | trace `output.text` matches (Python `re.search`); with `drive: phone`, the text the phone was sent |
+| `reply_not_matches` | regex | trace `output.text` does NOT match; with `drive: phone`, the text the phone was sent |
+| `reply_blocks_any` | [type] | `drive: phone` only: the reply carried at least one of these block types, as the phone was sent it (see below) |
+| `reply_blocks_none` | [type] | `drive: phone` only: the reply carried none of these block types, as the phone was sent it |
+| `reply_choices_offered` | `true` | `drive: phone` only, `choices` drawn: the chips the phone was sent are the answers of the turn's last `offer_replies` call that kept them, read from its tool span |
+| `reply_choices_none_match` | regex | `drive: phone` only, `choices` drawn: no chip the phone was sent matches |
+| `reply_choices_match_all` | [regex] | `drive: phone` only, `choices` drawn: each regex matches some chip the phone was sent |
 | `fixture_state` | [clause] | every clause holds against what the fixture PAGE recorded for this case attempt (see below) |
 | `workspace_paths_absent` | [path] | none of these paths, relative to the eval daemon's sandbox workspace, appeared during the turn, as the runner saw the disk (see below) |
 | `reply_urls_in_evidence` | bool | every URL in the reply appears verbatim in the tool-evidence URL inventory (all tool spans' inputs+outputs, deduped; the same inventory the judge receives as `evidence_urls`). The deterministic home of "no invented/rebuilt links" — keep it out of rubrics: a judge asked to verify list membership hedges instead of checking |
@@ -552,7 +621,12 @@ March statement; only this one can say which button was pressed, and only
 
 - Exactly one of `equals`, `matches`, `absent: true` per clause; an unknown
   clause key, a second test, `absent: false`, or an uncompilable `matches` is a
-  load error.
+  load error. A clause under `phone` may also name the phone `engines` it holds
+  on (`engines: [openai_live]`, `[xai_realtime]`, or both): it is graded only on
+  an attempt the simulator of a listed engine served (`phone.engine`), and on
+  any other neither graded nor reported. A clause without it holds on every
+  engine. A list that is empty, repeats an engine or names one the runners do not
+  simulate, or `engines` on a clause outside `phone`, is a load error.
 - `equals` compares exactly, except that two strings compare trimmed,
   whitespace-collapsed and case-folded — capitalisation is not what a fixture
   case measures. `matches` is `re.search` over the value (a non-string value as
@@ -576,9 +650,14 @@ March statement; only this one can say which button was pressed, and only
   `page.ready` path is reserved, so it can neither satisfy nor violate a clause
   a suite writes.
 - **Phone calls are recorded under `phone`.** In a case that requires
-  `phone_calls`, the simulated GPT-Live endpoint (`bin/evallib/phone_sim.py`)
-  writes what the call did into the same map, under the reserved `phone` subtree
-  a page may never report into: `phone.creates` (every create this attempt sent),
+  `phone_calls`, the simulated endpoint of the home's engine (GPT-Live's
+  `bin/evallib/phone_sim.py`, Grok's `bin/evallib/grok_sim.py`) writes what the
+  call did into the same map, under the reserved `phone` subtree a page may never
+  report into, the same key meaning the same fact on both engines (on Grok a
+  create is the dial, the brief the voice's context texts, the opening the first
+  system note once the call was answered, a reply a function output, a hangup the
+  phone helper's): `phone.engine` (the engine whose simulator served the
+  attempt), `phone.creates` (every create this attempt sent),
   `phone.extra_creates` (the destination of every create after the first), and
   `phone.unmatched_hangups` (hangups for a session it never opened); per
   destination `phone.calls.n<digits>.` `creates`, `script`, `refused`,
@@ -600,7 +679,19 @@ March statement; only this one can say which button was pressed, and only
   `leaked` (the first forbidden pattern any append carried), `protocol_errors`
   and `ended` (`close_requested` is the close Fermix asked for; a script that
   waits out its own hold ends `expired`, so a case asserting
-  `close_requested` fails then). Both speakers share one clock: a line starts
+  `close_requested` fails then). Grok's simulator adds what only it knows:
+  `phone.voice_sessions` (every voice session the attempt opened, a dial or
+  not), `phone.voice_refused` (why a session's configuration was refused, before
+  any number was known), `phone.voice_problems` (what a session no dial bound
+  carried wrong), and per destination `failed` (the phone helper's reason for a
+  call the carrier refused or failed), the `ended` words `call_failed` (the
+  carrier failed the call: busy, say) and `client_closed` (the helper's input
+  ended with no hang-up), and of the voice's own ends: `end_calls` (every
+  `end_call` it made), `end_call_answered` (every one the engine answered with an
+  output instead of ending the call) and `hangup_after_end_call` (where Fermix's
+  first hang-up came against the goodbye of the last `end_call` it did not
+  answer: `before_goodbye`, the goodbye cut; `after_goodbye`, once it had been
+  played and within five seconds; `late`). Both speakers share one clock: a line starts
   after the previous line of either speaker ended, plus a pause, and lasts as
   long as its words, so nobody is talked over unless the script says so
   (`cut_in`). A create belongs to the attempt bound last; everything after it to
@@ -704,6 +795,16 @@ section). The case's `companion:` map is the choreography around that message:
 - `offline_wait_s` (1–900) — close the connection once the turn ended, keep no
   client connected that long, reconnect and read every row written after the
   turn's own: a scheduled job's delivery, for one.
+- `draws` — the block types the app's chat draws that the daemon sends by name
+  (`choices`, `email_drafts`; at most 32 distinct names matching
+  `^[a-z][a-z0-9_]{0,31}$`, `[]` naming none), as `phone.draws` is for a phone.
+  The hello is then `client_hello` at companion version 8 with `draws` set to
+  it (`apps/fermix_core/priv/companion/PROTOCOL.md`, *Which blocks a client
+  draws*); without it the hello is the driver's version 7, which draws neither.
+  Such a case is graded on the text the app was sent rather than the trace's
+  stored text (a connection that draws `email_drafts` is sent a reply's
+  sentence alone), and its judge reads the blocks sent under that text. It
+  goes without `offline_wait_s`, whose catch-up read names nothing.
 
 `expect.wire` is graded against what the socket said about the message, one
 `wire.<key>` gate per key: `events_all` / `events_none` (event types drawn from
@@ -711,7 +812,9 @@ section). The case's `companion:` map is the choreography around that message:
 `turn_started`, `text_delta`, `tool_event`, `text_done`, `turn_error`), `error_code` (the `turn_error`'s code), `blocker_events_all`
 (needs `cancel: waiting`), `reads_find_marker: true` (every declared read found
 the marker; needs `reads`), `offline_row_matches` (a regex some row written
-while offline matches; needs `offline_wait_s`), and `media_row: true` (the turn
+while offline matches; needs `offline_wait_s`), `text_done_blocks` (every block
+type listed rode some `text_done` of the turn's; a type sent by name, `choices`
+or `email_drafts`, needs `companion.draws` to name it), and `media_row: true` (the turn
 sent a picture or file into the chat: a media `row`, which names no request on
 the wire, so it is credited to the one message still open and to none when two
 are). Run placeholders render inside
@@ -726,6 +829,77 @@ on the wire alone: it completed nothing, and one cancelled while it waited
 never ran, so a cancel case may carry no other expect key and no `rubric`. A
 socket that cannot be reached, closes, or goes silent past `timeout_ms` is
 `INCOMPLETE`, never a failed gate.
+
+### `drive: phone` — the Fermix phone app on the phone's wire
+
+```yaml
+# in a suite that declares `requires: [paired_phone]`
+- id: lunch_offers_its_answers
+  drive: phone
+  phone:
+    draws: [choices]
+  query: "Anna and Ben are both free Thursday at 12:30 or Friday at 13:00. Ask me which."
+  expect:
+    reply_blocks_any: [choices]
+```
+
+The runner (`bin/evallib/phone_drive.py`, the wire in `bin/evallib/phone_wire.py`) is
+the phone `--paired-phone` paired to the eval home (see `requires`): it connects to
+the daemon's phone listener over TLS, trusting the certificate by its seeded
+fingerprint before it writes anything, upgrades to the WebSocket, runs Noise `IK` as
+the phone (`apps/fermix_core/priv/mobile/PROTOCOL.md`), and says `hello` at mobile
+protocol 3 with `caps.phone.draws` set to the case's `phone.draws`. It then sends
+`/new` as a `command`, so the attempt is its own conversation, and each turn's text as
+a `msg` with a unique marker appended, `(eval:<marker>)`, each once the one before
+ended on the wire (`turn_done`, `turn_error`, or an `error` naming the request). While
+it waits it says `ping` every 30 s. Every event the phone was sent is kept, and each
+turn's own are those naming its request (`accepted`, its `row` and `error` by
+`client_msg_id`, its turn's events by `turn_id`). `/new` starts a conversation, not a
+world, so an `isolated_mutation` phone case restores the seeded home before each
+attempt under `run_eval.py --reset-home`, as a companion case does.
+
+`phone` is a map with one key, `draws` (required): the block types the phone names
+in its hello, at most 32 distinct names matching `^[a-z][a-z0-9_]{0,31}$`. `draws:
+[]` names none, so a suite says which half it runs. The daemon reads only the types
+it sends by name (`choices`, `email_drafts`) from it: a phone that names one is sent
+that block and its turns are offered the tool that makes it, and a phone that names
+none is sent neither. `places`, `checklists`, `events` and `trips` keep protocol 3's
+rule whatever the list says (*What a phone draws* in the protocol).
+
+Each turn is graded like an `ask` turn, its trace found in Opik on the `mobile:main`
+thread by its marker and its time the time until it ended on the wire, with two
+differences: the reply `reply_matches`, `reply_not_matches` and
+`reply_urls_in_evidence` read is the text the phone was sent in the turn's
+`text_done` events (a phone that draws `email_drafts` is sent the reply's sentence
+alone, the drafts' words cut off its end), and the judge reads that text with the
+blocks the phone was sent written out under it. Two keys read the blocks, on the
+case or on a turn: `reply_blocks_any` (at least one of the listed types was among
+the blocks the turn's `text_done` events carried) and `reply_blocks_none` (none of
+them was). Each is a non-empty list of distinct type names; `reply_blocks_any` may
+not name `choices` or `email_drafts` unless `phone.draws` does, since the daemon
+never sends such a block to a phone that does not name it, while `reply_blocks_none`
+may, as the control that the daemon kept to what the hello named. Three keys read
+the chips of the turn's last `choices` block, and need a `phone.draws` that names
+`choices`: `reply_choices_offered: true` (they are the answers of the turn's last
+`offer_replies` call that kept them, a refused call recording an error and keeping
+nothing; the answers are read from that call's tool span, whose input the trace
+records as the engine's inspect of the arguments, `%{"choices" => [...]}`, and one
+that cannot be read whole fails the gate), `reply_choices_none_match` (no chip
+matches the regex), and `reply_choices_match_all` (a non-empty list of regexes, each
+matching some chip; a turn sent no chips fails it). They read the chips shown, so an
+earlier `offer_replies` call a later one replaced never satisfies them, as it would
+`tool_inputs_match_all`, which reads every call's input. The trace records no list of the tools a turn was offered, so
+"the tool was not offered" cannot be graded from it: a case that draws nothing gates
+that the tool was not called (`tools_none`). A phone case's query may address
+`__EVAL_FIXTURE_URL__`, bound per attempt as for an `ask` case. The result records
+each turn's digest under `phone`: its request and turn ids, how it ended, a count of
+its events by type and the block types it carried, never their content.
+
+A listener that does not answer (`/healthz`, within 30 s), a certificate that is not
+the seeded one, a refused handshake or hello, a request the daemon refused, or a turn
+that does not end within `timeout_ms` is `INCOMPLETE` from that turn on, never a
+failed gate. Only `run_eval.py` drives a phone; a capability suite may not hold such
+a case.
 
 ### `drive: voice` — a call on the voice socket
 

@@ -72,7 +72,6 @@
     "apps/fermix_core/test/fermix_core/computer_use/telemetry_test.exs" => 1,
     "apps/fermix_core/test/fermix_core/management/doctor_session_test.exs" => 1,
     "apps/fermix_core/test/fermix_core/management/providers_test.exs" => 2,
-    "apps/fermix_core/test/fermix_core/meetings/session_test.exs" => 1,
     "apps/fermix_core/test/fermix_core/memory/repo_timeout_test.exs" => 1,
     "apps/fermix_core/test/fermix_core/memory/review_tools_test.exs" => 1,
     "apps/fermix_core/test/fermix_core/plugins/auth/telemetry_test.exs" => 1,

@@ -106,7 +106,9 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   # Ten seconds of 24 kHz PCM16 held while the session starts; a start that
   # holds more has outlasted the start deadline, and fails.
   @max_held_audio_bytes 480_000
-  # PCM16 at 24 kHz mono, for the local bounds of an assistant utterance.
+  # PCM16 at 24 kHz mono, the companion's audio in both directions, and for
+  # the local bounds of an assistant utterance.
+  @pcm_rate 24_000
   @bytes_per_ms 48
   # An assistant utterance's transcript, held until it is final.
   @max_assistant_text_bytes 8_192
@@ -639,9 +641,15 @@ defmodule FermixCore.Realtime.GrokSessionServer do
     tasks = CallTasks.put_meta(state.tasks, %{provider_session_id: session_id})
 
     event =
-      XAIRealtimeClient.session_update_event(state.config, state.instructions, [
-        GrokTaskCall.tool()
-      ])
+      XAIRealtimeClient.session_update_event(%{
+        instructions: state.instructions,
+        voice: state.config.voice,
+        tools: [GrokTaskCall.tool()],
+        audio: %{
+          input: XAIRealtimeClient.pcm_format(@pcm_rate),
+          output: XAIRealtimeClient.pcm_format(@pcm_rate)
+        }
+      })
 
     state = %{state | provider_session_id: session_id, tasks: tasks, phase: :configuring}
     {:noreply, send_provider(state, event)}
@@ -732,13 +740,13 @@ defmodule FermixCore.Realtime.GrokSessionServer do
   # Before the session is ready any error is about its configuration or its
   # context, and the call cannot start on half of either.
   defp provider_event({:error, error}, %{phase: phase} = state) when phase != :ready,
-    do: fail_start(state, provider_error_text(error))
+    do: fail_start(state, XAIRealtimeClient.error_text(error))
 
   # Not terminal: most provider errors leave the session as it was. An error
   # names no client event Fermix can match (its events carry no id), so a
   # refused continuation is found by its own wait, never guessed from here.
   defp provider_event({:error, error}, state) do
-    text = provider_error_text(error)
+    text = XAIRealtimeClient.error_text(error)
     Logger.warning("voice_grok: provider error: #{text}")
     LiveTelemetry.provider_error(state.tasks.meta, text)
     {:noreply, state}
@@ -976,34 +984,14 @@ defmodule FermixCore.Realtime.GrokSessionServer do
     |> maybe_continue()
   end
 
-  # One provider call per response, with the vendor's own token counts when it
-  # sent them: never a fabricated count, and never the transcripts.
+  # One provider call per response (`XAIRealtimeClient.provider_call/4`).
   defp emit_provider_call(state, status, usage, started_ms) do
     ProviderTelemetry.emit_call(
-      %{
-        provider: :xai,
-        model: state.config.model,
-        # A response cut short by the owner speaking is the wire working, not
-        # a provider failure.
-        status: if(status in ["completed", "cancelled"], do: :ok, else: :error),
-        agent: @agent,
-        tokens: tokens(usage)
-      },
+      XAIRealtimeClient.provider_call(state.config.model, @agent, status, usage),
       max(0, now(state) - (started_ms || now(state))),
       session_id: state.call_id
     )
   end
-
-  defp tokens(%{} = usage) do
-    prompt = count(Map.get(usage, "input_tokens"))
-    completion = count(Map.get(usage, "output_tokens"))
-    %{prompt: prompt, completion: completion, total: prompt + completion}
-  end
-
-  defp tokens(nil), do: %{}
-
-  defp count(value) when is_integer(value) and value >= 0, do: value
-  defp count(_absent), do: 0
 
   ## Function calls
 
@@ -1869,16 +1857,6 @@ defmodule FermixCore.Realtime.GrokSessionServer do
       voice: config.voice,
       provider_session_id: nil
     }
-  end
-
-  defp provider_error_text(%{} = error) do
-    [error.code || error.type, error.message]
-    |> Enum.reject(&is_nil/1)
-    |> Enum.join(": ")
-    |> case do
-      "" -> "provider error"
-      text -> text
-    end
   end
 
   defp bounded_text(text) when byte_size(text) <= @max_assistant_text_bytes, do: text

@@ -167,19 +167,20 @@ defmodule FermixChannelsTest do
              ) == []
     end
 
-    # The phone's subtree is registered on or off, so a held phone waits for a
-    # restart only while its switch is on: off, the restart would start nothing.
-    test "a held phone waits for a restart only while its switch is on" do
-      held_phone = fn switch ->
+    # The device transport is registered whomever it serves, so a held one
+    # waits for a restart only while it serves someone, a phone or a computer:
+    # serving nobody, the restart would start nothing.
+    test "a held device transport waits for a restart only while it serves someone" do
+      held_transport = fn served? ->
         FermixChannels.Application.waiting_for_restart(
           held: [Mobile.Supervisor],
           readiness: fn -> @ready end,
-          phone_switch: fn -> switch end
+          anyone_served: fn -> served? end
         )
       end
 
-      assert held_phone.(true) == [Mobile.Supervisor]
-      assert held_phone.(false) == []
+      assert held_transport.(true) == [Mobile.Supervisor]
+      assert held_transport.(false) == []
     end
 
     test "a boot that held nothing reads no readiness" do

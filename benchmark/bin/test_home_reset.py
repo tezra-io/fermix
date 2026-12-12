@@ -94,6 +94,7 @@ with open(os.path.join(home, "fake-daemon.log"), "a") as log:
                           "path": os.environ.get("PATH", ""),
                           "fixture_origin": os.environ.get("FERMIX_EVAL_FIXTURE_ORIGIN"),
                           "openai_key_set": "OPENAI_API_KEY" in os.environ,
+                          "xai_key_set": "XAI_API_KEY" in os.environ,
                           "anthropic_key_set": "ANTHROPIC_API_KEY" in os.environ,
                           "probe": os.environ.get("EVAL_PROBE_ENV")}) + "\n")
 if os.environ.get("FAKE_DAEMON_WRITES", "1") == "1":
@@ -592,19 +593,25 @@ def test_up_puts_the_eval_bin_first_on_the_daemons_path_only_for_a_stub(
         _down(home, stray_daemons)
 
 
-@pytest.mark.parametrize("flag, keeps_key", [("--phone-calls", False), ("", True)])
-def test_a_phone_calls_home_starts_its_daemon_without_the_callers_openai_key(
-        scratch, fake_mix, stray_daemons, flag, keeps_key):
-    # M94: the phone engine reuses the openai provider's key, which the seed made
-    # an invented one; a real key in the caller's environment would overlay it at
-    # boot. Every other home keeps the caller's environment as it was.
+@pytest.mark.parametrize("flag, kept", [
+    ("--phone-calls", {"openai_key_set": False, "xai_key_set": True}),
+    ("--phone-calls --phone-engine xai_realtime", {"openai_key_set": True, "xai_key_set": False}),
+    ("", {"openai_key_set": True, "xai_key_set": True}),
+])
+def test_a_phone_calls_home_starts_its_daemon_without_the_callers_key_for_its_engine(
+        scratch, fake_mix, stray_daemons, flag, kept):
+    # M94, M108: the phone engine reuses its provider's key (openai's for GPT-Live,
+    # xai's for Grok), which the seed made an invented one; a real key in the
+    # caller's environment would overlay it at boot. The other engine's key, and
+    # every key of a home without phone calls, stays as the caller had it.
     home = scratch / "cap-eval"
     up = _script("up", home, FERMIX_CAP_SEED_ARGS=f"--provider ollama --model brindle-7b {flag}",
-                 OPENAI_API_KEY="sk-from-the-callers-shell-invented")
+                 OPENAI_API_KEY="sk-from-the-callers-shell-invented",
+                 XAI_API_KEY="xai-from-the-callers-shell-invented")
     try:
         assert up.returncode == 0, up.stderr
         [start] = _starts(home)
-        assert start["openai_key_set"] is keeps_key
+        assert {key: start[key] for key in kept} == kept
         port = json.loads((home / seed.FIXTURE_MANIFEST).read_text())["port"]
         assert start["fixture_origin"] == f"http://127.0.0.1:{port}"
     finally:

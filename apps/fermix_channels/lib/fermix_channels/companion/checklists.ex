@@ -49,12 +49,6 @@ defmodule FermixChannels.Companion.Checklists do
   def drawn_kind, do: :lists
 
   @impl true
-  def block_type, do: "checklists"
-
-  @impl true
-  def draws_key, do: :draws_lists
-
-  @impl true
   def draws_message, do: :list_channel_draws
 
   # --- the wire's shapes --------------------------------------------------------------

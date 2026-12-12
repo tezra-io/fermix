@@ -816,7 +816,7 @@ holds_only_boot_key "$enroll_home" ||
   fail "fermix home enroll left more than the boot's secret_key_base at $enroll_home: $(ls -A "$enroll_home")"
 [ -f "$enroll_code" ] || fail "fermix home enroll removed the code file it refused"
 
-# ── fermix status and the daemon's lock, run from this artifact ────────────
+# ── fermix status, fermix run and the daemon's lock, run from this artifact ─
 # Whether Fermix runs is read from its control socket and, when the socket
 # turns the connection away, from the lock a running daemon holds beside it
 # for its whole life (`daemon.sock.lock`, a SQLite file it keeps locked in
@@ -920,6 +920,91 @@ run_lock_status "$lock_held_home"
   fail "fermix status beside a stale socket whose lock another process holds must exit 1, got $lock_status"
 grep -Fq "fermix status: Fermix could not tell whether it is running: its control socket turned the connection away while Fermix holds its lock" "$lock_err" ||
   fail "fermix status beside a stale socket whose lock another process holds did not say it could not tell"
+
+# A second engine on a home another engine serves is refused before it
+# touches the home: the home's lock is the first thing a daemon's boot takes
+# (`FermixCore.Application.start_holding_home_lock/3`). The held home stands
+# for a running one, so it also holds what a running packaged engine made at
+# its boot, its `secret_key_base`, which a boot reads before the lock (the web
+# listener signs its cookies with it). `fermix run` there must exit non-zero,
+# name the engine that holds the home as its reason, and leave every file in
+# the home as it found it. It runs from a directory of its own, where a
+# refused boot's crash dump lands, in a session of its own that is ended
+# after 60 seconds at most (a binary from before the lock moved boots there
+# instead of being refused) and must hold no process once it exits.
+second_engine_cwd="$runtime_root/second-engine"
+second_engine_out="$runtime_root/second-engine.out"
+mkdir "$second_engine_cwd"
+head -c 48 /dev/urandom | base64 | tr -d '\n' > "$lock_held_home/secret_key_base"
+chmod 600 "$lock_held_home/secret_key_base"
+
+# Runs the command after $1 (directory) and $2 (its output, stdout and stderr
+# both) in a session of its own and prints how it ended: `exit <status>`,
+# `timeout` once it ran 60 seconds, or `lingered <status>` when it exited and
+# left a process in its session. Its session is ended on every path but a
+# clean exit.
+run_in_own_session() {
+  uv run --no-project python -c '
+import os, signal, subprocess, sys
+cwd, err_path, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+with open(err_path, "wb") as err:
+    child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL,
+                             stdout=err, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        status = child.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+        print("timeout")
+        sys.exit(0)
+try:
+    os.killpg(child.pid, signal.SIGKILL)
+except ProcessLookupError:
+    print(f"exit {status}")
+else:
+    print(f"lingered {status}")
+' "$@"
+}
+
+# Every entry under the home $1, one line each, sorted: its path, kind, mode,
+# size, modification time and, for a file, its SHA-256.
+home_state() {
+  uv run --no-project python -c '
+import hashlib, os, stat, sys
+root = sys.argv[1]
+for base, dirs, files in sorted(os.walk(root)):
+    dirs.sort()
+    for name in sorted(dirs + files):
+        path = os.path.join(base, name)
+        info = os.lstat(path)
+        digest = "-"
+        if stat.S_ISREG(info.st_mode):
+            with open(path, "rb") as stream:
+                digest = hashlib.sha256(stream.read()).hexdigest()
+        print(os.path.relpath(path, root), stat.filemode(info.st_mode), info.st_size, info.st_mtime_ns, digest)
+' "$1"
+}
+
+home_before="$(home_state "$lock_held_home")" || fail "cannot read the held home before the second engine (the reason is above)"
+second_engine="$(
+  run_in_own_session "$second_engine_cwd" "$second_engine_out" \
+    env -u FERMIX_OPIK_ENABLED HOME="$home" FERMIX_HOME="$lock_held_home" "$artifact" run
+)" || fail "cannot run fermix run in a session of its own (the reason is above)"
+printf '%s\n' "$(cat "$second_engine_out")"
+case "$second_engine" in
+  "exit 0") fail "fermix run on a home another engine holds must exit non-zero, got 0" ;;
+  "exit "*) ;;
+  timeout) fail "fermix run on a home another engine holds was still running after 60 seconds: it booted instead of being refused" ;;
+  "lingered "*) fail "fermix run on a home another engine holds exited (${second_engine#lingered }) and left a process running" ;;
+  *) fail "cannot tell how fermix run on a home another engine holds ended: $second_engine" ;;
+esac
+grep -Fq "another_daemon_running" "$second_engine_out" ||
+  fail "fermix run on a home another engine holds did not name the running engine as its reason ($second_engine)"
+kill -0 "$lock_holder_pid" 2>/dev/null ||
+  fail "the stand-in daemon stopped before the second engine was refused, so this stage would prove nothing"
+home_after="$(home_state "$lock_held_home")" || fail "cannot read the held home after the second engine (the reason is above)"
+[ "$home_after" = "$home_before" ] ||
+  fail "fermix run on a home another engine holds changed the home: $(diff <(printf '%s\n' "$home_before") <(printf '%s\n' "$home_after") || true)"
 
 kill "$lock_holder_pid"
 lock_holder_status=0

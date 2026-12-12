@@ -586,6 +586,15 @@ defmodule FermixCore.Capabilities.AccessGateSignInTest do
 
       assert spec.actions == @always_actions
 
+      # Where an app draws the answers as buttons it shows these lines in
+      # place of the text: the question, then one sentence on the third.
+      assert spec.lines == [
+               @job_prompt,
+               "Always allow, or /always, approves and stops this question."
+             ]
+
+      assert spec.lines == AccessGate.always_card_lines(@job_prompt)
+
       assert spec.text ==
                @job_prompt <>
                  "\n\n" <> AccessGate.approval_line(@token, context, :in_call, always: true)

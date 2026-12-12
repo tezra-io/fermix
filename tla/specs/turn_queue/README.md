@@ -44,7 +44,7 @@ the checks that show a property needs it):
   fires `{:failed, _}` (`queue.ex:920-928`).
 - `TurnsShareQueueFate`: turn tasks run under a `Task.Supervisor` that
   `QueueSupervisor` (`:one_for_all`) terminates before it restarts the Queue
-  (`queue_supervisor.ex:46-51`, `application.ex:232`).
+  (`queue_supervisor.ex:46-51`, `application.ex:244`).
 - `CrashClosesUserMessage`: a crashed turn's `:DOWN` writes the stopped marker
   before the next message starts (`queue.ex:879`, `:893-899`).
 - `StopSparesClaimedTurn`: a stop leaves a turn that has claimed its outcome
@@ -164,8 +164,8 @@ watch was added to the model).
 
 - The LLM and tools (one "loop" step), streaming drafts, and typing.
 - The access gate's parked confirmation. `run_message_loop` hands AgentLoop
-  the owner-inbox closure and the Live call id (`turn_runner.ex:673`,
-  `:676`). A parked call is a held tool result inside the one loop step, and
+  the owner-inbox closure and the Live call id (`turn_runner.ex:672`,
+  `:675`). A parked call is a held tool result inside the one loop step, and
   the owner's confirm later runs it on a task outside the Queue, not as a
   new turn.
 - The `terminal_error_owner?` branch, which only changes who sends the error
@@ -189,7 +189,7 @@ watch was added to the model).
 - What a turn does with its attachments before its loop (M67).
   `run_message_loop` composes their manifest into the user text that
   `persist_user_message` stores and, on the owner's chat turn, first saves
-  them to the workspace (`with_attachments`, `turn_runner.ex:487`). These are
+  them to the workspace (`with_attachments`, `turn_runner.ex:486`). These are
   file writes inside the turn's own steps, before its user message is
   persisted, and move no Queue state: a stop or crash during them is one at
   the turn's start, with nothing of the turn in history yet.
@@ -229,11 +229,11 @@ watch was added to the model).
 - A phone call's backend turn (M94). It has a conversation, and so a Queue
   lane, of its own (`{"phone_call", call_id, :root}`), which no other message
   keys into, and the Queue runs it as any turn. `run/5` hands it to
-  `PhoneCallTurn.run/2` before `run_message_loop` (`turn_runner.ex:106-118`),
+  `PhoneCallTurn.run/2` before `run_message_loop` (`turn_runner.ex:108-120`),
   so it persists no user message, and `commit/4` writes nothing for it
-  (`:199-206`; the owner's commit is `commit_turn/4`). That conversation's
+  (`:201-208`; the owner's commit is `commit_turn/4`). That conversation's
   history stays empty, a stop's or crash's marker finds no user message to
-  close (`conversation_store.ex:176`), and its Queue steps are the ones the
+  close (`conversation_store.ex:502`), and its Queue steps are the ones the
   spec models.
 
 ## Findings
@@ -261,7 +261,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
     while the new Queue's turn ran, and nobody could stop it.
 - **Fix:** `FermixChannels.Gateway.QueueSupervisor` (`queue_supervisor.ex`)
   runs `{Task.Supervisor, name: FermixChannels.Gateway.TurnTasks}` and the
-  Queue, in that order, `:one_for_all`; `application.ex:223` starts it in the
+  Queue, in that order, `:one_for_all`; `application.ex:244` starts it in the
   Queue's slot. `:task_supervisor` is a required Queue option
   (`queue.ex:199`), so no Queue runs turns under a supervisor that outlives
   it. When the Queue dies, the supervisor terminates the task supervisor, and
@@ -277,12 +277,12 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
 - **Check:** 10 (6 states).
 - **Counterexample:** the reply is delivered (`deliver_final`, `queue.ex:547`).
   `/stop` then arrives before `runner.commit` persists it (`:551` →
-  `turn_runner.ex:199`, `commit_turn/4` `:231`).
+  `turn_runner.ex:201`, `commit_turn/4` `:233`).
 - **Code:**
   - `stop_active_turn` kills the task and writes the stopped marker
     (`queue.ex:1101-1106`, `:1151-1164`).
   - The marker is written because the last stored message is still the
-    user's (`conversation_store.ex:176`).
+    user's (`conversation_store.ex:502`).
 - **Impact:** the user saw a full answer, but history says "stopped before I
   finished it". The next turn's model does not know it already answered.
 - **Why accepted:** a stop wins until the turn claims its outcome. That is
@@ -302,12 +302,13 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
 - **Counterexample:** the reply is delivered, then `/stop` arrives before the
   task claims its result.
 - **Code:** `commit/4` runs auto-compaction synchronously (`queue.ex:551` →
-  `turn_runner.ex:199`, `commit_turn/4` `:245`). The claim happens only after that returns
+  `turn_runner.ex:201`, `commit_turn/4` `:247`). The claim happens only after that returns
   (`finish_turn`, `queue.ex:519`), so the window also covers post-delivery
   auto-compaction: seconds to tens of seconds when it runs. The kill aborts
   that compaction (safely: `replace_history` is one call into the store, and
   its write to the database is one transaction) and skips
-  `record_context_tokens_peak`.
+  `carry_context_tokens/3`, so the next turn's preflight gate reads what
+  an earlier turn left.
 - **Impact:** the channel gets `{:cancelled}` after the full reply. ACP reports
   stop reason `cancelled` for an answered prompt; mobile marks the rendered
   turn failed.
@@ -452,7 +453,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
 - **Fix (ACP):**
   - `hand_off` (`peer.ex:597-605`) resolves the Queue's name to a pid with
     `GenServer.whereis`, as `Companion.Turns` does at its hand-off
-    (`turns.ex:322-327`), gives the prompt to that pid, and monitors it.
+    (`turns.ex:339-344`), gives the prompt to that pid, and monitors it.
     The monitor is on the process that holds the prompt, so it also covers a
     Queue that dies during the hand-off. No Queue registered: the prompt is
     refused at once (`{:queue_unavailable, name}`, the existing "could not be
@@ -637,7 +638,7 @@ before: a conversation is loaded before any write to it, and its writes land
 one at a time in call order, which is what `history` rests on. Compaction,
 clear and replace are still not modelled here. No claim, start, stop, result
 or answer the spec models changed, and the one line reference into
-`conversation_store.ex` (`:176`, `append_stopped_marker`) still points at
+`conversation_store.ex` (`:179`, `append_stopped_marker`) still points at
 the code. QUEUE-3's note on the compaction a stop aborts now says what is
 true of the database as well as of the cache.
 
@@ -671,5 +672,198 @@ order, and that turn is claimed, started, stopped, committed and answered
 as any other. No claim, start, stop, result or answer the spec models
 changed. The line reference into `turn_runner.ex` (`persist_user_message`,
 which had drifted before this change) points at the function again, and
-the one into `conversation_store.ex` (`:176`, `append_stopped_marker`)
+the one into `conversation_store.ex` (`:179`, `append_stopped_marker`)
 still points at the code.
+
+## Re-read for the conversation store's fixes (STORE-6, STORE-7, STORE-9, 2026-11-29)
+
+The fixes for `conversation_store`'s STORE-6, STORE-7 and STORE-9 staled the
+`conversation_store.ex` pin, pinned whole.
+- A history version names the start of the store that gave it out, so a
+  snapshot from before a restart of the store is refused after it.
+- A replace's durable step carries the compaction's checkpoint, which
+  `Repo.replace_messages/4` writes in the replace's own transaction; the
+  compactor writes nothing. The store keeps the conversation's latest
+  checkpoint beside its history and version, a snapshot hands it to a
+  compaction as its prior, and a cold load reads the stored one for a
+  history that begins with a summary or that the read cut at its bound.
+- A cold load, still of the newest 1,000 chat rows, puts a compaction's
+  summary ahead of the turns, and resolves the Repo once.
+- A replace's thread scope, messages, options and checkpoint are checked in
+  the caller.
+
+None of it touches what this spec models of the store. A turn's messages
+are persisted once, in the same step and order; a conversation is loaded
+before any write to it; its writes land one at a time in call order; and
+`append_stopped_marker`'s guard reads the newest message, which a read of
+the newest rows always holds and a load's reordering never moves (a summary
+goes ahead of the turns, not after them). Compaction, clear, replace and
+versions are still not modelled here. No claim, start, stop, result or
+answer the spec models changed. QUEUE-3's note that a stop aborts the
+post-delivery compaction safely now holds for its checkpoint too: a
+compaction ended before its replace writes nothing. The one line reference
+into `conversation_store.ex` (`append_stopped_marker`) moved with the code,
+to `:296`.
+
+## Re-read for the conversation store's durable half (STORE-1 to STORE-5)
+
+The fixes for `conversation_store`'s STORE-1 to STORE-5 staled the
+`conversation_store.ex` pin, pinned whole.
+- The queue of a conversation's durable steps moved out of the store into
+  `Memory.HistoryWriter`, which starts before the Repo and the store and
+  outlives both; the store hands it each write.
+- A cold load is a step in that queue, behind every write queued before it,
+  and the store makes no Repo call: a request for a conversation not in
+  memory waits, without holding the store, for its load, and every request
+  that comes for it meanwhile waits behind it in the order it came. A load
+  that fails fails each waiting caller, which exits with
+  `{:conversation_load_failed, reason}`, and the store stays up.
+- A write that fails for good drops its conversation from the store's
+  memory, so the next read loads what the rows hold.
+
+None of it touches what this spec models of the store. A turn's messages
+are persisted once, in the same step and order; a conversation is loaded
+before any write to it, and before any read of it, now as a step behind its
+earlier writes; its writes land one at a time in call order, from the
+writer instead of the store; and `append_stopped_marker`'s guard reads the
+newest message of the loaded history. The Queue's synchronous store calls
+(the stopped marker in its `:DOWN` handler and on its stop path) wait at
+most the store's 5 s call bound, as before: a marker for a conversation not
+in memory now waits for its load inside that bound, where the store's own
+load did before, and a call past it exits as before, which
+`mark_stopped_turn` logs. A failed write, a failed load and the forgetting
+are not modelled here, nor a store whose Repo is not running, which loads
+nothing and keeps its conversations in memory alone, as it did before the
+writer, nor a step that waits for a Repo that died to be started again. No claim, start, stop, result or answer the spec
+models changed. The line reference into `conversation_store.ex`
+(`append_stopped_marker`'s guard) moved with the code, to `serve/2` at
+`:506`.
+
+## Re-read for a boot that is not the daemon's (BOOT-3, 2026-12-03)
+
+BOOT-3's fix (`engine_boot`) staled the channels `application.ex`, pinned
+whole. `start/2` hands the plan core's answer to whether this boot is the
+daemon's (`FermixCore.Application.daemon_boot?/1`), and `boot_plan/4`
+starts the transports, the links to another computer, the enrollment
+window, the accessories watcher and `Voice.CallRowSweep`, and serves the
+companion and browser-host sockets, in a daemon boot alone; any other
+boot (a source run, `mix test`) starts the rest in the same order and
+holds no transport for setup. The application's private copy of the
+question is gone.
+
+`QueueSupervisor`, its `TurnTasks` and the Queue are still the first child,
+started in every boot under the same strategy, and in a daemon's boot the
+children and their order are as before. A boot that is not the daemon's
+starts no transport and no socket, so the only message that reaches its
+Queue from outside is a webhook's (`/webhook/whatsapp`, `/webhook/slack`),
+where a source run serves the web endpoint (`mix phx.server`), as before the
+fix. No claim, start, stop, result or answer the spec models changed.
+The `application.ex` citation moved with the code (`:244`).
+
+## Re-read for the whole load and the store's one hand-off (STORE-8)
+
+The fix for `conversation_store`'s STORE-8, and the change before it that
+closed the store's last moments after its Repo died, staled the
+`conversation_store.ex` pin, pinned whole.
+- A conversation's load reads every chat row it holds, where it read the
+  newest 1,000.
+- A store with a Repo hands every write, and the load a request needs, to
+  its writer whether the Repo runs at that moment or not; it no longer asks
+  the process registry (`repo_running?/1` is gone). Whether it has a Repo
+  at all the application decides as it builds the tree: none with memory
+  turned off or on a device.
+- Outside the store, a turn's compaction (the post-delivery one inside
+  `commit/4`) may now make several summary calls, a pass each, before it
+  returns.
+
+None of it touches what this spec models of the store: a turn's messages
+are persisted once, in the same step and order, a conversation is loaded
+before any write to it, and `append_stopped_marker`'s guard reads the newest
+message of the loaded history, which is now all of it. The post-delivery
+compaction is still no step here, so its passes add none: the claim still
+comes after `commit/4` returns, which now may take longer, and a stop that
+ends the turn's task during a pass ends the compaction with the passes
+before it committed, each a replace that writes nothing until it commits.
+No claim, start, stop, result or answer the spec models changed. The line
+reference into `conversation_store.ex` (`append_stopped_marker`'s guard)
+moved with the code, to `serve/2` at `:502`.
+
+## Re-read for the answers a phone draws under a reply (2026-12-04)
+
+`b8aedbf2` staled the `turn_runner.ex` pin, in `run_message_loop`, and
+`11302420` the `application.ex` pin, pinned whole.
+- `run_message_loop/5` puts one more key in the turn's context,
+  `draws_choices`, read from the metadata the mobile channel stamped on the
+  message from the phone's hello, and appends one more system line to the
+  prompt (`ChannelPresentation.choices_line/0`) on a turn that is offered
+  `offer_replies` (`OfferReplies.advertise?/1`). Both are pure: no call, no
+  write, no message. The user message is persisted, the run started and
+  the outcome committed in the same steps and order.
+- `application.ex`: the companion supervisor's `:approvals_durable` source
+  is now `Companion.Approvals.waiting_cards/1`, which reads the skill
+  proposals after a heal's, and its comment says so. No child is added,
+  dropped or moved, and `QueueSupervisor` is still the first child in every
+  boot.
+
+No claim, start, stop, result or answer the spec models changed. The
+`turn_runner.ex` citations moved with the code.
+
+## Re-read for an email draft a phone draws as a card (2026-12-04)
+
+`c74421c2`, `d12e1a83` and `9bf133b4` staled the `turn_runner.ex` pin, in
+`run_message_loop`.
+- `run_message_loop/5` puts two more keys in the turn's context:
+  `draws_email_drafts`, read from the metadata the mobile channel stamped
+  on the message from the phone's hello, and `mailboxes`, the mail plugins
+  ready as such a turn begins (`EmailDraft.ready_mailboxes/0`), read once
+  and on no other turn. Both are read before the loop and write nothing.
+- Its outcome then passes through `with_drafts/3`. On a turn stamped
+  `draws_email_drafts`, one call to the `ReplyBlocks` holder seals the
+  drafts the turn's `email_draft` calls kept (`ReplyBlocks.seal_drafts/2`),
+  and the reply's text becomes its sentence followed by the drafts' words;
+  a holder that cannot answer is logged, and the reply stands as its
+  sentence. The call runs in the turn's task after the loop and before
+  `run/5` returns, inside the one "loop" step: a stop or crash during it is
+  one during the loop, with no outcome returned. The Queue delivers, and
+  `commit/4` stores, the text `run/5` returns, as before.
+- At the turn's start, `drop_earlier_records/2` (not pinned) drops the
+  conversation's reply records with one `ReplyBlocks.drop/2` call where it
+  made one `take/2` call, so drafts an earlier turn never sealed go with
+  them. It is still one caught call before the user message is persisted.
+
+No claim, start, stop, result or answer the spec models changed. The
+`turn_runner.ex` citations moved with the code.
+
+## Re-read for the context tokens a turn carries (M111, 2026-12-06)
+
+`23b0fc4f5` staled the `turn_runner.ex` pin, in `commit_turn` and
+`run_message_loop`.
+- `commit_turn/4` ends with `carry_context_tokens/3` where it ended with
+  `record_context_tokens_peak/3`: one cast to `MainAgent`, after the
+  post-delivery compaction returns and before `commit/4` does. What it
+  carries changed: the turn's own measure, or 0 when the provider reported
+  none or the commit compacted, where a measure above 0 was sent and a 0
+  never. `MainAgent` now replaces the value it holds, where it kept the
+  larger. It is still a cast: it waits on nothing, and a `MainAgent` that
+  is gone does not fail the commit.
+- `run_message_loop/5` makes the same cast after the run, between
+  `run_normal` and `with_drafts/3`, when the run was refused for context
+  length, carrying the lead route's context window, and makes none
+  otherwise. It runs in the turn's task inside the one "loop" step: a stop
+  or crash before it leaves the value as it was, with no outcome returned.
+
+No claim, start, stop, result or answer the spec models changed. The value
+decides only whether the next turn's preflight compacts, which this spec
+does not model. The `turn_runner.ex` citations moved with the code, and
+QUEUE-3's code note names the function a kill now skips.
+
+## Re-read for the types an app names in its hello (2026-12-07)
+
+`2ad181c7d` staled the `turn_runner.ex` pin, in comments only: the ones in
+`run_message_loop/5`'s options to the loop, and above `with_drafts/3`,
+`sealed_drafts/2`, `draws_choices?/1`, `draws_email_drafts?/1` and
+`choices_note/1` (not pinned), now say the app session that carried the
+turn where they said the phone. No code changed, so no claim, start, stop,
+result or answer did. The `persist_user_message` citation moved down one
+line with the code, and QUEUE-8's fix note now names `Companion.Turns`' hand-off at the committed
+lines (it named an earlier layout, `turns.ex:322-327`).

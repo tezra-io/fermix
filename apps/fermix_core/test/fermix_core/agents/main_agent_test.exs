@@ -16,6 +16,7 @@ defmodule FermixCore.Agents.MainAgentTest do
   alias FermixCore.Prompt.BootstrapPaths
   alias FermixCore.Prompt.Defaults
   alias FermixCore.Providers.Error, as: ProviderError
+  alias FermixTestSupport.TelemetryCapture
 
   # -- Mock provider backed by named Agent for cross-process access --
 
@@ -1478,6 +1479,301 @@ defmodule FermixCore.Agents.MainAgentTest do
       refute runtime.content =~ "mcp_demo_tool"
     end
   end
+
+  # -- Context tokens carried to the next turn --
+
+  # The next turn's preflight compaction gate reads the conversation's context
+  # as its most recent turn left it. The sequences drive real turns through
+  # MainAgent and TurnRunner the way the gateway task does (`run_turn/2`).
+  describe "the context tokens a turn carries" do
+    setup do
+      memory_config = Application.get_env(:fermix_core, :memory, [])
+
+      # The in-loop compactor stays out of it: only the history compaction
+      # gates are under test. The top-level setup restores both settings.
+      Application.put_env(
+        :fermix_core,
+        :memory,
+        Keyword.put(memory_config, :compaction_enabled, false)
+      )
+
+      # 0.1 of the unknown mock model's 100,000-token window: the line is 10,000.
+      Application.put_env(:fermix_core, :compaction, enabled: true, threshold: 0.1)
+      :ok
+    end
+
+    test "a later, smaller measurement replaces a larger one, and a 0 carries none", %{
+      agent: agent
+    } do
+      chat_id = "carried_#{System.unique_integer([:positive])}"
+      msg = make_message("hello", chat_id: chat_id)
+      key = {"telegram", chat_id, :root}
+
+      :ok = MainAgent.record_context_tokens(agent, key, 210_000)
+      :ok = MainAgent.record_context_tokens(agent, key, 5_000)
+      assert carried_context_tokens(agent, msg) == 5_000
+
+      # A 0 is no measurement: the map keeps none for the conversation.
+      :ok = MainAgent.record_context_tokens(agent, key, 0)
+      refute Map.has_key?(:sys.get_state(agent).context_tokens, key)
+      assert carried_context_tokens(agent, msg) == 0
+    end
+
+    test "a turn whose commit compacted leaves the next turn's preflight no measurement", %{
+      agent: agent
+    } do
+      chat_id = "carried_compacted_#{System.unique_integer([:positive])}"
+      attach_compaction_decisions({"telegram", chat_id, :root})
+      long_content = String.duplicate("direct adapter turn ", 25_000)
+
+      MockProvider.set_responses([
+        mock_response("first reply", total_tokens: 50_000),
+        mock_response("first summary"),
+        mock_response("second reply")
+      ])
+
+      # Over the line on a history the compactor summarizes after delivery.
+      assert :compacted = run_turn(make_message(long_content, chat_id: chat_id), agent)
+      assert next_compaction_decision() == {:skipped, :no_prior_measurement}
+      assert next_compaction_decision() == :compacted
+
+      MockProvider.reset_calls()
+      assert :ok = run_turn(make_message("next question", chat_id: chat_id), agent)
+
+      # The 50,000 described the history before it was summarized: preflight
+      # has nothing to read, makes no summary call and sends no notice.
+      assert next_compaction_decision() == {:skipped, :no_prior_measurement}
+      assert next_compaction_decision() == {:skipped, :under_threshold}
+      assert length(MockProvider.get_calls()) == 1
+      refute_received {:reply, "Trimmed older conversation history" <> _rest}
+      assert_received {:reply, "second reply"}
+    end
+
+    test "a smaller turn after one over the line keeps preflight off a history large by estimate",
+         %{agent: agent} do
+      chat_id = "carried_disarmed_#{System.unique_integer([:positive])}"
+      attach_compaction_decisions({"telegram", chat_id, :root})
+      large_content = String.duplicate("direct adapter turn ", 25_000)
+
+      MockProvider.set_responses([
+        mock_response("first reply", total_tokens: 50_000),
+        mock_response("second reply", total_tokens: 5_000),
+        mock_response("third reply", total_tokens: 5_000)
+      ])
+
+      # Over the line by the provider's count, on a history too small to
+      # summarize: nothing is compacted, so the 50,000 is carried.
+      assert :ok = run_turn(make_message("first question", chat_id: chat_id), agent)
+      assert next_compaction_decision() == {:skipped, :no_prior_measurement}
+      assert next_compaction_decision() == {:skipped, :nothing_to_compact}
+
+      # Under the line by the provider's count, though its message is large by
+      # the byte estimate the compactor sizes the history with.
+      assert :ok = run_turn(make_message(large_content, chat_id: chat_id), agent)
+      assert next_compaction_decision() == {:skipped, :nothing_to_compact}
+      assert next_compaction_decision() == {:skipped, :under_threshold}
+
+      MockProvider.reset_calls()
+      third = run_turn(make_message("third question", chat_id: chat_id), agent)
+
+      # The most recent turn measured 5,000: preflight stays off, though the
+      # history is over the compactor's budget by estimate.
+      assert next_compaction_decision() == {:skipped, :under_threshold}
+      assert next_compaction_decision() == {:skipped, :under_threshold}
+      assert third == :ok
+      assert length(MockProvider.get_calls()) == 1
+      refute_received {:reply, "Trimmed older conversation history" <> _rest}
+      assert_received {:reply, "third reply"}
+    end
+
+    test "a turn refused for context length leaves the window, so the next turn compacts first",
+         %{agent: agent, conv_store: conv_store} do
+      chat_id = "carried_refused_#{System.unique_integer([:positive])}"
+      key = {"telegram", chat_id, :root}
+      attach_compaction_decisions(key)
+      long_content = refusable_content()
+
+      MockProvider.set_responses([
+        mock_response("first reply", total_tokens: 50_000),
+        mock_response("first summary"),
+        mock_response("second reply", total_tokens: 5_000),
+        {:error, :context_length_exceeded},
+        mock_response("fourth summary"),
+        mock_response("fourth reply")
+      ])
+
+      # Over the line, and its commit compacts: it carries no measurement.
+      assert :compacted = run_turn(make_message(long_content, chat_id: chat_id), agent)
+      assert next_compaction_decision() == {:skipped, :no_prior_measurement}
+      assert next_compaction_decision() == :compacted
+
+      # Under the line: it carries 5,000.
+      assert :ok = run_turn(make_message("second question", chat_id: chat_id), agent)
+      assert next_compaction_decision() == {:skipped, :no_prior_measurement}
+      assert next_compaction_decision() == {:skipped, :under_threshold}
+
+      # The provider refuses the long message, and nothing commits.
+      run_turn(make_message(long_content, chat_id: chat_id), agent)
+      assert next_compaction_decision() == {:skipped, :under_threshold}
+      assert_received {:reply, "This conversation has grown larger than" <> _rest}
+      close_failed_turn(key, conv_store)
+
+      MockProvider.reset_calls()
+      fourth = run_turn(make_message("fourth question", chat_id: chat_id), agent)
+
+      # The refusal measured the history over the route's window: preflight
+      # summarizes before the reply, and the turn is answered.
+      assert next_compaction_decision() == :compacted
+      assert next_compaction_decision() == {:skipped, :under_threshold}
+      assert provider_call_kinds() == [:summary, :reply]
+      assert fourth == :ok
+      assert_received {:reply, "Trimmed older conversation history" <> _rest}
+      assert_received {:reply, "fourth reply"}
+    end
+
+    test "a conversation's first refusal for context length recovers the same way", %{
+      agent: agent,
+      conv_store: conv_store
+    } do
+      chat_id = "carried_first_refusal_#{System.unique_integer([:positive])}"
+      key = {"telegram", chat_id, :root}
+      attach_compaction_decisions(key)
+      long_content = refusable_content()
+
+      MockProvider.set_responses([
+        {:error, :context_length_exceeded},
+        mock_response("first summary"),
+        mock_response("second reply")
+      ])
+
+      run_turn(make_message(long_content, chat_id: chat_id), agent)
+      assert next_compaction_decision() == {:skipped, :no_prior_measurement}
+      assert_received {:reply, "This conversation has grown larger than" <> _rest}
+      close_failed_turn(key, conv_store)
+
+      MockProvider.reset_calls()
+      second = run_turn(make_message("second question", chat_id: chat_id), agent)
+
+      assert next_compaction_decision() == :compacted
+      assert next_compaction_decision() == {:skipped, :under_threshold}
+      assert provider_call_kinds() == [:summary, :reply]
+      assert second == :ok
+      assert_received {:reply, "Trimmed older conversation history" <> _rest}
+      assert_received {:reply, "second reply"}
+    end
+
+    test "a chain that failed over and ended on that refusal recovers the same way", %{
+      agent: agent,
+      conv_store: conv_store
+    } do
+      chat_id = "carried_failed_over_#{System.unique_integer([:positive])}"
+      key = {"telegram", chat_id, :root}
+      attach_compaction_decisions(key)
+      long_content = refusable_content()
+
+      out_of_quota =
+        ProviderError.api(:openai, __MODULE__, 429, %{"error" => %{"message" => "Quota"}})
+
+      MockProvider.set_responses([
+        {:error,
+         {:all_routes_failed, [{:openai, out_of_quota}, {:xai, :context_length_exceeded}]}},
+        mock_response("first summary"),
+        mock_response("second reply")
+      ])
+
+      # The owner is told of the last route's refusal, the one carried.
+      run_turn(make_message(long_content, chat_id: chat_id), agent)
+      assert next_compaction_decision() == {:skipped, :no_prior_measurement}
+      assert_received {:reply, "All configured providers failed" <> told}
+      assert told =~ "This conversation has grown larger than"
+      close_failed_turn(key, conv_store)
+
+      MockProvider.reset_calls()
+      second = run_turn(make_message("second question", chat_id: chat_id), agent)
+
+      assert next_compaction_decision() == :compacted
+      assert next_compaction_decision() == {:skipped, :under_threshold}
+      assert provider_call_kinds() == [:summary, :reply]
+      assert second == :ok
+      assert_received {:reply, "Trimmed older conversation history" <> _rest}
+      assert_received {:reply, "second reply"}
+    end
+
+    test "a turn that fails any other way leaves the carried value as it was", %{agent: agent} do
+      chat_id = "carried_other_failure_#{System.unique_integer([:positive])}"
+      probe = make_message("probe", chat_id: chat_id)
+
+      unrelated =
+        ProviderError.api(:openai, __MODULE__, 400, %{"error" => %{"message" => "Bad request"}})
+
+      MockProvider.set_responses([
+        mock_response("first reply", total_tokens: 5_000),
+        # In-turn tool output that compacting the history would not shrink.
+        {:error, :context_overflow_after_compaction},
+        {:error, {:context_recovery_failed, :empty_summary}},
+        {:error, unrelated},
+        # A chain that failed over and ended on a refusal of another kind.
+        {:error, {:all_routes_failed, [{:openai, unrelated}, {:xai, unrelated}]}}
+      ])
+
+      assert :ok = run_turn(make_message("first question", chat_id: chat_id), agent)
+      assert carried_context_tokens(agent, probe) == 5_000
+
+      for content <- ["overflow", "recovery", "unrelated", "exhausted"] do
+        run_turn(make_message(content, chat_id: chat_id), agent)
+        assert {content, carried_context_tokens(agent, probe)} == {content, 5_000}
+      end
+
+      assert length(MockProvider.get_calls()) == 5
+    end
+  end
+
+  # A message the refusal tests have refused and then summarized: about 60,000
+  # tokens by the compactor's estimate, so over its 50,000 budget on the mock
+  # model's 100,000 window, and within that window and one summary call.
+  defp refusable_content, do: String.duplicate("direct adapter turn ", 12_000)
+
+  # What the gateway Queue does after a failed turn (`deliver_turn_error/2`):
+  # it closes the user message the turn persisted with an assistant marker.
+  defp close_failed_turn(conversation_key, conv_store) do
+    :marked =
+      ConversationStore.append_stopped_marker(
+        conversation_key,
+        "(The previous request was stopped before I finished it.)",
+        server: conv_store
+      )
+  end
+
+  # Which kind of call each provider call since the last reset was.
+  defp provider_call_kinds do
+    Enum.map(MockProvider.get_calls(), fn {messages, _opts} ->
+      if Enum.any?(messages, &(to_string(&1.content) =~ "Older messages:")),
+        do: :summary,
+        else: :reply
+    end)
+  end
+
+  defp carried_context_tokens(agent, msg) do
+    {:ok, turn_state, _cache_status} = MainAgent.checkout_turn_state(agent, msg)
+    turn_state.last_context_tokens
+  end
+
+  defp attach_compaction_decisions(conversation_key) do
+    TelemetryCapture.attach(
+      [[:fermix, :compaction, :auto], [:fermix, :compaction, :auto_skipped]],
+      conversation_key: conversation_key
+    )
+  end
+
+  # The conversation's next auto-compaction decision, preflight or after
+  # delivery, in the order its turns made them.
+  defp next_compaction_decision do
+    assert_receive {:telemetry, [:fermix, :compaction, kind], _measurements, metadata}
+    compaction_decision(kind, metadata)
+  end
+
+  defp compaction_decision(:auto, _metadata), do: :compacted
+  defp compaction_decision(:auto_skipped, %{reason: reason}), do: {:skipped, reason}
 
   # -- Telemetry --
 

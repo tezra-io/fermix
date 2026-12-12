@@ -133,6 +133,98 @@ defmodule FermixChannels.Mobile.DeviceRegistryTest do
     assert_receive {:socket_message, ^desktop, {:mobile_revoked, "desk"}}
   end
 
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.3: what a phone has acknowledged belongs to
+  # the connection that said so, and only that connection's process moves it.
+  describe "acknowledged rows" do
+    test "an entry's number moves only forwards, and only for the process that owns it", %{
+      registry: registry
+    } do
+      assert :ok = DeviceRegistry.attach(registry, "phone", self())
+      assert [{"phone", 0}] = DeviceRegistry.acked(registry, "main")
+
+      assert :ok = DeviceRegistry.ack(registry, "phone", 5)
+      assert [{"phone", 5}] = DeviceRegistry.acked(registry, "main")
+
+      assert :ok = DeviceRegistry.ack(registry, "phone", 3)
+      assert [{"phone", 5}] = DeviceRegistry.acked(registry, "main")
+
+      ack_from_another_process(registry, "phone", 9)
+      assert [{"phone", 5}] = DeviceRegistry.acked(registry, "main")
+
+      assert :ok = DeviceRegistry.ack(registry, "phone", 8)
+      assert [{"phone", 8}] = DeviceRegistry.acked(registry, "main")
+    end
+
+    test "a replaced connection starts again at 0, whatever its old process says after", %{
+      registry: registry
+    } do
+      old_socket = acking_process(registry)
+      assert :ok = DeviceRegistry.attach(registry, "phone", old_socket)
+      ack_as(old_socket, "phone", 5)
+      assert [{"phone", 5}] = DeviceRegistry.acked(registry, "main")
+
+      assert :ok = DeviceRegistry.attach(registry, "phone", self())
+      assert [{"phone", 0}] = DeviceRegistry.acked(registry, "main")
+
+      ack_as(old_socket, "phone", 9)
+      assert [{"phone", 0}] = DeviceRegistry.acked(registry, "main")
+    end
+
+    test "attaching again under another profile starts again at 0", %{registry: registry} do
+      assert :ok = DeviceRegistry.attach(registry, "phone", self())
+      assert :ok = DeviceRegistry.ack(registry, "phone", 5)
+      assert [{"phone", 5}] = DeviceRegistry.acked(registry, "main")
+
+      assert :ok = DeviceRegistry.attach(registry, "phone", self(), profile_id: "work")
+      assert [] = DeviceRegistry.acked(registry, "main")
+      assert [{"phone", 0}] = DeviceRegistry.acked(registry, "work")
+
+      assert :ok = DeviceRegistry.attach(registry, "phone", self(), profile_id: "work")
+      assert :ok = DeviceRegistry.ack(registry, "phone", 2)
+      assert :ok = DeviceRegistry.attach(registry, "phone", self(), profile_id: "work")
+      assert [{"phone", 2}] = DeviceRegistry.acked(registry, "work")
+    end
+
+    test "a detach and the process's end take the number with the entry", %{registry: registry} do
+      assert :ok = DeviceRegistry.attach(registry, "phone", self())
+      assert :ok = DeviceRegistry.ack(registry, "phone", 5)
+      assert :ok = DeviceRegistry.detach(registry, "phone", self())
+      assert [] = DeviceRegistry.acked(registry, "main")
+      assert :ok = DeviceRegistry.ack(registry, "phone", 6)
+      assert [] = DeviceRegistry.acked(registry, "main")
+
+      socket = acking_process(registry)
+      assert :ok = DeviceRegistry.attach(registry, "phone", socket)
+      ack_as(socket, "phone", 7)
+      assert [{"phone", 7}] = DeviceRegistry.acked(registry, "main")
+
+      Process.exit(socket, :kill)
+      assert_eventually(fn -> DeviceRegistry.acked(registry, "main") == [] end)
+    end
+
+    test "a desktop's connection is never listed as a phone's" do
+      registry =
+        start_supervised!(
+          {DeviceRegistry,
+           name: :"mobile_registry_#{System.unique_integer([:positive])}",
+           authorize_device: fn _store, device_id ->
+             kind = if device_id == "desk", do: :desktop, else: :phone
+             {:ok, %{device_id: device_id, kind: kind}}
+           end,
+           delete_device: fn _store, _device_id -> :ok end,
+           revoke_requests: fn _device_id -> :ok end},
+          id: :acked_kinds
+        )
+
+      desktop = acking_process(registry)
+      assert :ok = DeviceRegistry.attach(registry, "desk", desktop)
+      ack_as(desktop, "desk", 4)
+      assert :ok = DeviceRegistry.attach(registry, "phone", self())
+
+      assert [{"phone", 0}] = DeviceRegistry.acked(registry, "main")
+    end
+  end
+
   test "a broadcast to a registry that is not running reaches nobody and never fails" do
     assert :ok =
              DeviceRegistry.broadcast(:"absent_registry_#{System.unique_integer()}", "main", %{})
@@ -456,7 +548,45 @@ defmodule FermixChannels.Mobile.DeviceRegistryTest do
     end
   end
 
-  defp assert_eventually(fun, attempts \\ 50)
+  # Another process claims the phone's entry: its cast, then a call, so the
+  # cast is handled before this returns.
+  defp ack_from_another_process(registry, device_id, server_seq) do
+    fn ->
+      :ok = DeviceRegistry.ack(registry, device_id, server_seq)
+      DeviceRegistry.list(registry)
+    end
+    |> Task.async()
+    |> Task.await()
+  end
+
+  # A socket process that acknowledges when told, as a session does.
+  defp acking_process(registry) do
+    pid = spawn(fn -> acking_loop(registry) end)
+
+    on_exit(fn ->
+      if Process.alive?(pid), do: Process.exit(pid, :kill)
+    end)
+
+    pid
+  end
+
+  defp acking_loop(registry) do
+    receive do
+      {:ack, device_id, server_seq, from} ->
+        :ok = DeviceRegistry.ack(registry, device_id, server_seq)
+        _entries = DeviceRegistry.list(registry)
+        send(from, {:acked, self()})
+        acking_loop(registry)
+    end
+  end
+
+  defp ack_as(socket, device_id, server_seq) do
+    send(socket, {:ack, device_id, server_seq, self()})
+    assert_receive {:acked, ^socket}
+  end
+
+  # Bounded: 400 looks, 5 ms apart, the suite's 2 s arrival bound.
+  defp assert_eventually(fun, attempts \\ 400)
   defp assert_eventually(_fun, 0), do: flunk("condition did not become true")
 
   defp assert_eventually(fun, attempts) do

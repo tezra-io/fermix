@@ -172,13 +172,13 @@ defmodule FermixCore.Trace.RetentionTest do
     File.chmod!(stuck, 0o500)
     on_exit(fn -> File.chmod!(stuck, 0o700) end)
 
-    # The reason is the one the system gives (`:eexist` on macOS for the
-    # folder left non-empty); the path is the folder or a file in it.
-    assert %{removed: [~D[2026-09-02]], refused: [{path, reason}]} =
-             Retention.prune(base, @today, @limits)
+    # The day's file, which its read-only folder keeps: the entry that stayed.
+    assert Retention.prune(base, @today, @limits) ==
+             %{
+               removed: [~D[2026-09-02]],
+               refused: [{Path.join(stuck, "llm_call.jsonl"), :eacces}]
+             }
 
-    assert String.starts_with?(path, stuck)
-    assert is_atom(reason)
     assert days(base) == ["2026-09-01"]
   end
 
@@ -319,7 +319,10 @@ defmodule FermixCore.Trace.RetentionTest do
 
     test "a pass closes the files of earlier days before it removes them, and today's is written",
          %{base: base, clock: clock, name: name, opts: opts} do
-      start_supervised!({Trace, Keyword.put(opts, :timer_enabled, false)})
+      # A file opened through the file server, whose handle is a process, so
+      # its close is seen; Trace's own files are raw.
+      opts = Keyword.merge(opts, timer_enabled: false, open: &File.open(&1, [:append, :binary]))
+      start_supervised!({Trace, opts})
       Trace.record(:llm_call, "main", %{n: 1}, server: name)
       [{{~D[2026-10-01], :llm_call}, handle}] = Map.to_list(:sys.get_state(name).handles)
       ref = Process.monitor(handle)

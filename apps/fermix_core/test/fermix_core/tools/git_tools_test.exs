@@ -118,6 +118,27 @@ defmodule FermixCore.Tools.GitToolsTest do
     end
   end
 
+  # A refused argument is decided from the arguments alone, so it must cost no
+  # sandbox decision and start no git: the repository here is one the sandbox
+  # would deny, and the argument's refusal is what comes back.
+  test "a refused argument is refused before the repository is looked at", %{context: context} do
+    outside = "/fermix-absent-#{System.unique_integer([:positive])}"
+
+    for {tool, command, args, refusal} <- [
+          {GitWrite, "pull", ["--upload-pack=true", "file:///tmp/fermix_nonexistent_xyz"],
+           "escape sandbox containment"},
+          {GitRead, "log", ["--output=/tmp/leak"], "escape sandbox containment"},
+          {GitRead, "show", ["../outside"], "resolves outside the repo"},
+          {GitRead, "branch", ["new-branch"], "would create or retarget a branch"}
+        ] do
+      assert {:ok, result} =
+               tool.execute(%{"repo" => outside, "command" => command, "args" => args}, context)
+
+      assert result.success == false
+      assert result.error =~ refusal, "#{inspect(tool)}: #{result.error}"
+    end
+  end
+
   test "git_write pull refuses the ext:: transport even under a permissive host git config", %{
     dir: dir,
     context: context

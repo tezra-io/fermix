@@ -188,7 +188,7 @@ defmodule FermixChannels.PhoneCalls.EndToEndTest do
       do: Call.start_link(Map.merge(args, FermixTestSupport.PhoneCallFakes.scripted(:seams, %{})))
 
     def cancel(pid, why), do: Call.cancel(pid, why)
-    def prompt_version, do: "phone-e2e-1"
+    def prompt_version(_profile), do: "phone-e2e-1"
   end
 
   # The real channels-side continuation dispatcher and gateway, with the
@@ -398,7 +398,7 @@ defmodule FermixChannels.PhoneCalls.EndToEndTest do
     start_supervised!(
       {FermixCore.PhoneCalls.Supervisor,
        call_module: ShimCall,
-       hangup: fn session_id ->
+       hangup: fn %{provider_session_id: session_id} ->
          Fakes.notify({:manager_hangup, session_id})
          :ok
        end,
@@ -530,7 +530,7 @@ defmodule FermixChannels.PhoneCalls.EndToEndTest do
     [{worker, _value}] = Registry.lookup(CallControls.registry_name(), call.id)
     worker_ref = Process.monitor(worker)
 
-    send(worker, {:phone_sideband, sideband, :attached})
+    send(worker, {:phone_call_transport, sideband, :attached})
     event(worker, sideband, {:answered, %{session_id: @session, event_id: "evt_answered"}})
     assert_receive {:scheduled, {:phone_call_timer, :opening, _token} = opening, _ms}, @arrival
     send(worker, opening)
@@ -539,7 +539,7 @@ defmodule FermixChannels.PhoneCalls.EndToEndTest do
   end
 
   defp event(worker, sideband, event),
-    do: send(worker, {:phone_sideband, sideband, {:event, event}})
+    do: send(worker, {:phone_call_transport, sideband, {:event, event}})
 
   defp heard(call, speaker, text, start_ms, end_ms) do
     fragment = %{
@@ -795,7 +795,7 @@ defmodule FermixChannels.PhoneCalls.EndToEndTest do
        ctx do
     call = ctx |> start_call!() |> connect!()
     assert call.create_request.destination == @destination
-    assert call.create_request.trunk.caller_number == Fakes.caller()
+    assert call.create_request.caller_number == Fakes.caller()
 
     first_handle = menu!(call)
     {model, second_handle} = read_back!(call)

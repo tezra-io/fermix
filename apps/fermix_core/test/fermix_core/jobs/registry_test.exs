@@ -683,6 +683,16 @@ defmodule FermixCore.Jobs.RegistryTest do
       assert {:error, :not_found} = Registry.check_run_now("job_missing", repo: repo)
     end
 
+    # A caller that may ask again later (the Scheduler's recovered rerun) tells
+    # a refusal from a read the store could not answer.
+    test "run_now_refused? is true for the cue rule and a job gone, and for no store error" do
+      assert Registry.run_now_refused?("This job runs on cues.")
+      assert Registry.run_now_refused?(:not_found)
+      refute Registry.run_now_refused?(:repo_timeout)
+      refute Registry.run_now_refused?(:busy)
+      refute Registry.run_now_refused?({:sqlite_error, "database is locked"})
+    end
+
     test "the due scan and the next-wakeup lookup never see it", %{repo: repo} do
       _job = create_cue_job!(repo)
 

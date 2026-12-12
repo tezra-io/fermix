@@ -164,12 +164,19 @@ defmodule FermixChannels.Mobile.PushTest do
              )
   end
 
-  test "suppression decision is pure and prioritizes connected profile sockets" do
-    assert {:ok, :suppress_connected} = Push.delivery_decision(true, 0, 10)
-    assert {:ok, :suppress_read} = Push.delivery_decision(false, 10, 10)
-    assert {:ok, :suppress_read} = Push.delivery_decision(false, 11, 10)
-    assert {:ok, :deliver} = Push.delivery_decision(false, 9, 10)
-    assert {:error, {:invalid_server_seq, 0}} = Push.delivery_decision(false, 0, 0)
+  # NOTIFY_ON_ACKNOWLEDGEMENT §4: one pure decision for one phone, from the
+  # read frontier, the row, and what the phone's connection acknowledged.
+  test "one phone's decision is pure: read, acknowledged, held, or pushed" do
+    assert {:ok, :read} = Push.phone_decision(10, 10, :none)
+    assert {:ok, :read} = Push.phone_decision(11, 10, 3)
+    assert {:ok, :acked} = Push.phone_decision(9, 10, 10)
+    assert {:ok, :acked} = Push.phone_decision(9, 10, 11)
+    assert {:ok, :hold} = Push.phone_decision(9, 10, 9)
+    assert {:ok, :hold} = Push.phone_decision(0, 10, 0)
+    assert {:ok, :push} = Push.phone_decision(9, 10, :none)
+    assert {:error, {:invalid_server_seq, 0}} = Push.phone_decision(0, 0, :none)
+    assert {:error, {:invalid_connection, -1}} = Push.phone_decision(0, 1, -1)
+    assert {:error, {:invalid_connection, true}} = Push.phone_decision(0, 1, true)
   end
 
   test "sends exactly one notification per registered device when the profile is offline and unread" do
@@ -193,7 +200,7 @@ defmodule FermixChannels.Mobile.PushTest do
     assert {:ok, %{status: :sent, sent: 2}} =
              Push.notify("main", 44, "hello from Fermix",
                config: valid_config(),
-               connected_devices: fn "main" -> {:ok, []} end,
+               acked_devices: fn "main" -> {:ok, []} end,
                read_frontier: fn "main" -> {:ok, 43} end,
                list_devices: fn -> {:ok, devices} end,
                load_identity: fn -> {:ok, %{gateway_private_key: gateway_private}} end,
@@ -206,9 +213,9 @@ defmodule FermixChannels.Mobile.PushTest do
     assert Enum.all?(notifications, &(&1.topic == "io.tezra.fermix"))
   end
 
-  # Who is away is decided phone by phone, so the registered phones are listed;
+  # Each phone is decided on evidence, so the registered phones are listed;
   # nothing that sends is touched.
-  test "connected phones and already-read rows suppress dispatch before identity access" do
+  test "phones that acknowledged the row, and a row already read, push nobody before identity access" do
     {device_public, _device_private} = keypair(29)
     phone = device("device-a", device_public, :binary.copy(<<29>>, 32), "token-a")
     forbidden = fn -> flunk("suppressed delivery consulted a send-only dependency") end
@@ -220,14 +227,15 @@ defmodule FermixChannels.Mobile.PushTest do
       dispatcher: fn _, _ -> flunk("suppressed delivery dispatched") end
     ]
 
-    assert {:ok, %{status: :suppressed, reason: :connected, sent: 0}} =
+    assert {:ok, %{status: :suppressed, reason: :acked, sent: 0}} =
              Push.notify(
                "main",
                8,
                "preview",
                Keyword.merge(common,
-                 connected_devices: fn "main" -> {:ok, ["device-a"]} end,
-                 read_frontier: fn _ -> flunk("connected state must decide first") end
+                 acked_devices: fn "main" -> {:ok, [{"device-a", 8}]} end,
+                 read_frontier: fn "main" -> {:ok, 7} end,
+                 wait: fn _ms -> flunk("a phone that acknowledged the row was held") end
                )
              )
 
@@ -237,15 +245,16 @@ defmodule FermixChannels.Mobile.PushTest do
                8,
                "preview",
                Keyword.merge(common,
-                 connected_devices: fn "main" -> {:ok, []} end,
-                 read_frontier: fn "main" -> {:ok, 8} end
+                 acked_devices: fn "main" -> {:ok, [{"device-a", 0}]} end,
+                 read_frontier: fn "main" -> {:ok, 8} end,
+                 wait: fn _ms -> flunk("a row already read held a phone") end
                )
              )
   end
 
   # FEAT-2: an approval waits for a phone that is not connected; the push that
   # says so carries no content, the way an oversized preview already does.
-  test "an approval push is content-free and goes only to an away profile" do
+  test "an approval push holds its id and no content, and a connected phone is held for it" do
     {_gateway_public, gateway_private} = keypair(30)
     {device_public, device_private} = keypair(31)
     device = device("device-a", device_public, :binary.copy(<<32>>, 32), "token-a")
@@ -257,9 +266,9 @@ defmodule FermixChannels.Mobile.PushTest do
     end
 
     assert {:ok, %{status: :sent, sent: 1}} =
-             Push.notify_approval("main",
+             Push.notify_approval("main", "apr-1",
                config: valid_config(),
-               connected_devices: fn "main" -> {:ok, []} end,
+               acked_devices: fn "main" -> {:ok, []} end,
                read_frontier: fn _ -> flunk("an approval is no timeline row") end,
                list_devices: fn -> {:ok, [device]} end,
                load_identity: fn -> {:ok, %{gateway_private_key: gateway_private}} end,
@@ -272,28 +281,32 @@ defmodule FermixChannels.Mobile.PushTest do
     assert get_in(notification.payload, ["aps", "alert"]) ==
              %{"title" => "Fermix", "body" => "Approval needed"}
 
+    refute inspect(notification.payload["aps"]) =~ "apr-1"
+
     assert {:ok, key} =
              Push.derive_key(device_private, device_public(gateway_private), device.apns_key_salt)
 
-    assert %{"profile_id" => "main", "preview_text" => nil} =
+    assert %{"approval_id" => "apr-1", "profile_id" => "main", "preview_text" => nil} ==
              decrypt_preview(
                key,
                get_in(notification.payload, ["fx", "n"]),
                get_in(notification.payload, ["fx", "c"])
              )
 
-    assert {:ok, %{status: :suppressed, reason: :connected, sent: 0}} =
-             Push.notify_approval("main",
+    assert {:ok, %{status: :suppressed, reason: :answered, sent: 0}} =
+             Push.notify_approval("main", "apr-1",
                config: valid_config(),
-               connected_devices: fn "main" -> {:ok, ["device-a"]} end,
+               acked_devices: fn "main" -> {:ok, [{"device-a", 0}]} end,
                list_devices: fn -> {:ok, [device]} end,
-               load_identity: fn -> flunk("a connected phone loaded the identity") end
+               wait: fn _ms -> :ok end,
+               approval_waiting: fn "main", "apr-1" -> {:ok, :ended} end,
+               load_identity: fn -> flunk("an answered approval loaded the identity") end
              )
 
     assert {:ok, %{status: :disabled, sent: 0}} =
-             Push.notify_approval("main",
+             Push.notify_approval("main", "apr-1",
                config: [enabled: false],
-               connected_devices: fn _ -> {:ok, []} end,
+               acked_devices: fn _ -> {:ok, []} end,
                list_devices: fn -> {:ok, [device]} end,
                load_identity: fn -> flunk("an iPhone was sent with APNs off") end
              )
@@ -306,7 +319,7 @@ defmodule FermixChannels.Mobile.PushTest do
     iphone = device("device-a", device_public, :binary.copy(<<34>>, 32), "token-a")
 
     common = [
-      connected_devices: fn _ -> {:ok, []} end,
+      acked_devices: fn _ -> {:ok, []} end,
       read_frontier: fn _ -> {:ok, 0} end,
       list_devices: fn -> {:ok, [iphone]} end,
       load_identity: fn -> flunk("an invalid config loaded the identity") end,
@@ -339,8 +352,8 @@ defmodule FermixChannels.Mobile.PushTest do
     assert {:ok, %{status: :disabled, sent: 0}} =
              Push.notify("main", 1, "preview",
                config: [enabled: false],
-               connected_devices: fn _ -> {:ok, []} end,
-               read_frontier: fn _ -> flunk("disabled push checked read state") end,
+               acked_devices: fn _ -> {:ok, []} end,
+               read_frontier: fn _ -> {:ok, 0} end,
                list_devices: fn -> {:ok, [iphone]} end,
                load_identity: fn -> flunk("disabled push loaded identity") end,
                dispatcher: fn _, _ -> flunk("disabled push dispatched") end,
@@ -381,7 +394,7 @@ defmodule FermixChannels.Mobile.PushTest do
     assert {:error, {:push_failed, [%{device_id: "device-b", reason: :bad_device_token}]}} =
              Push.notify("main", 51, "private preview",
                config: valid_config(),
-               connected_devices: fn _ -> {:ok, []} end,
+               acked_devices: fn _ -> {:ok, []} end,
                read_frontier: fn _ -> {:ok, 50} end,
                list_devices: fn -> {:ok, devices} end,
                load_identity: fn -> {:ok, %{gateway_private_key: gateway_private}} end,
@@ -459,10 +472,10 @@ defmodule FermixChannels.Mobile.PushTest do
         device("device-#{index}", device_public, :binary.copy(<<index>>, 32), "token-#{index}")
       end
 
-    assert {:error, {:too_many_registered_devices, count, max}} =
+    assert {:error, {:push_undecided, {:too_many_registered_devices, count, max}}} =
              Push.notify("main", 1, "preview",
                config: valid_config(),
-               connected_devices: fn _ -> {:ok, []} end,
+               acked_devices: fn _ -> {:ok, []} end,
                read_frontier: fn _ -> {:ok, 0} end,
                list_devices: fn -> {:ok, devices} end,
                load_identity: fn -> {:ok, %{gateway_private_key: gateway_private}} end,
@@ -508,7 +521,7 @@ defmodule FermixChannels.Mobile.PushTest do
       with_log(fn ->
         Push.notify("main", 1, "preview",
           config: valid_config(),
-          connected_devices: fn _ -> {:ok, []} end,
+          acked_devices: fn _ -> {:ok, []} end,
           read_frontier: fn _ -> {:ok, 0} end,
           list_devices: fn -> raise KeyError, key: :registered_devices, term: %{} end,
           load_identity: fn -> flunk("a raising dependency continued the delivery") end,
@@ -516,7 +529,10 @@ defmodule FermixChannels.Mobile.PushTest do
         )
       end)
 
-    assert {:error, {:push_dependency_exception, :list_devices, KeyError, message}} = result
+    assert {:error,
+            {:push_undecided, {:push_dependency_exception, :list_devices, KeyError, message}}} =
+             result
+
     assert message =~ ":registered_devices"
 
     assert log =~ "mobile push dependency :list_devices raised"
@@ -595,9 +611,9 @@ defmodule FermixChannels.Mobile.PushTest do
 
       {result, log} =
         with_log(fn ->
-          Push.notify_approval("main",
+          Push.notify_approval("main", "apr-1",
             config: valid_config(),
-            connected_devices: fn "main" -> {:ok, []} end,
+            acked_devices: fn "main" -> {:ok, []} end,
             list_devices: fn -> {:ok, [ctx.android, ctx.iphone]} end,
             load_identity: fn -> {:ok, %{gateway_private_key: ctx.gateway_private}} end,
             dispatcher: apns
@@ -631,15 +647,26 @@ defmodule FermixChannels.Mobile.PushTest do
       }
     end
 
-    test "only the phones that are not connected are pushed, on both routes", ctx do
+    # NOTIFY_ON_ACKNOWLEDGEMENT §3.1 and tests 5, 6 and 9: a phone with no
+    # connection is pushed at once, one whose connection acknowledged the row
+    # is skipped, and one whose connection has not is held and pushed after
+    # the one wait, on both routes.
+    test "a phone with no connection is pushed at once, a held one after the wait", ctx do
       phones = [ctx.iphone, ctx.iphone_2, ctx.pixel, ctx.pixel_2]
 
-      assert {:ok, %{status: :sent, sent: 2}} =
+      assert {:ok, %{status: :sent, sent: 3}} =
                relay_notify(ctx, phones,
-                 connected_devices: fn "main" -> {:ok, ["iphone", "pixel"]} end
+                 acked_devices: fn "main" -> {:ok, [{"iphone", 52}, {"pixel", 51}]} end
                )
 
-      assert_receive {:apns, ["apns-iphone-2"]}
+      assert [
+               {:apns, ["apns-iphone-2"]},
+               {:relay, %{address: "fcm-pixel-2"}, _, 86_400, []},
+               :waited,
+               {:relay, %{address: "fcm-pixel"}, _, 86_400, []}
+             ] = mailbox()
+
+      relay_notify(ctx, [ctx.pixel_2], [])
       assert_receive {:relay, subscription, plaintext, 86_400, []}
 
       assert %{service: "fcm", address: "fcm-pixel-2", p256dh: p256dh, auth: auth} =
@@ -652,11 +679,236 @@ defmodule FermixChannels.Mobile.PushTest do
                "kind" => "message",
                "profile_id" => "main",
                "server_seq" => 52,
+               "approval_id" => nil,
                "preview_text" => "hi"
              }
 
       refute_received {:relay, _subscription, _plaintext, _ttl, _opts}
       refute_received {:apns, _tokens}
+    end
+
+    test "with every phone away nobody is held and the task never waits", ctx do
+      assert {:ok, %{status: :sent, sent: 2}} =
+               relay_notify(ctx, [ctx.iphone, ctx.pixel],
+                 wait: fn _ms -> flunk("a phone with no connection was held") end
+               )
+    end
+
+    # The one hold ends 5 s after the first decision: what the first step's
+    # send to the away phone took is not waited again, and a first step
+    # longer than the hold waits no more. The clock moves only in that send.
+    test "a held phone is decided again 5 s after the first decision", ctx do
+      test_pid = self()
+
+      for {send_took, left} <- [{1_250, 3_750}, {7_000, 0}] do
+        {:ok, clock} = Agent.start_link(fn -> 1_000 end)
+
+        assert {:ok, %{status: :sent, sent: 2}} =
+                 relay_notify(ctx, [ctx.pixel, ctx.pixel_2],
+                   acked_devices: fn _ -> {:ok, [{"pixel", 0}]} end,
+                   now_ms: fn -> Agent.get(clock, & &1) end,
+                   relay_send: fn subscription, _plaintext, _ttl_s, _opts ->
+                     Agent.update(clock, &(&1 + send_took))
+                     send(test_pid, {:pushed, subscription.address})
+                     :ok
+                   end,
+                   wait: fn ms ->
+                     send(test_pid, {:waited_ms, ms})
+                     :ok
+                   end
+                 )
+
+        assert_received {:pushed, "fcm-pixel-2"}
+        assert_received {:waited_ms, ^left}
+        assert_received {:pushed, "fcm-pixel"}
+        refute_received {:waited_ms, _ms}
+      end
+    end
+
+    test "a held phone whose connection acknowledged the row in the wait is skipped", ctx do
+      assert {:ok, %{status: :suppressed, reason: :acked, sent: 0}} =
+               relay_notify(ctx, [ctx.pixel],
+                 acked_devices: answers([{:ok, [{"pixel", 51}]}, {:ok, [{"pixel", 52}]}]),
+                 relay_send: fn _, _, _, _ -> flunk("an acknowledged row was pushed") end
+               )
+
+      assert [:waited] = mailbox()
+    end
+
+    # Test 14: an acknowledgement goes with its connection, and a new
+    # connection counts only with its own.
+    test "a connection that ends or is replaced in the wait does not stop the push", ctx do
+      for second <- [[], [{"pixel", 0}]] do
+        assert {:ok, %{status: :sent, sent: 1}} =
+                 relay_notify(ctx, [ctx.pixel],
+                   acked_devices: answers([{:ok, [{"pixel", 51}]}, {:ok, second}])
+                 )
+
+        assert [:waited, {:relay, %{address: "fcm-pixel"}, _, 86_400, []}] = mailbox()
+      end
+    end
+
+    # Test 9 (scenario 8): one phone held that acknowledges in the wait, one
+    # away: only the second is pushed, once.
+    test "a held phone that acknowledges in the wait is skipped, and the away one pushed once",
+         ctx do
+      assert {:ok, %{status: :sent, sent: 1}} =
+               relay_notify(ctx, [ctx.pixel, ctx.pixel_2],
+                 acked_devices: answers([{:ok, [{"pixel", 51}]}, {:ok, [{"pixel", 52}]}])
+               )
+
+      assert [{:relay, %{address: "fcm-pixel-2"}, _, 86_400, []}, :waited] = mailbox()
+    end
+
+    test "a row read in the wait is pushed to no held phone", ctx do
+      assert {:ok, %{status: :sent, sent: 1}} =
+               relay_notify(ctx, [ctx.pixel, ctx.pixel_2],
+                 acked_devices: fn _ -> {:ok, [{"pixel", 0}]} end,
+                 read_frontier: answers([{:ok, 51}, {:ok, 52}])
+               )
+
+      assert [{:relay, %{address: "fcm-pixel-2"}, _, 86_400, []}, :waited] = mailbox()
+    end
+
+    test "a phone pushed at once is not pushed again, though it connected in the wait", ctx do
+      assert {:ok, %{status: :sent, sent: 2}} =
+               relay_notify(ctx, [ctx.pixel, ctx.pixel_2],
+                 acked_devices:
+                   answers([{:ok, [{"pixel", 51}]}, {:ok, [{"pixel", 51}, {"pixel-2", 0}]}])
+               )
+
+      assert [
+               {:relay, %{address: "fcm-pixel-2"}, _, 86_400, []},
+               :waited,
+               {:relay, %{address: "fcm-pixel"}, _, 86_400, []}
+             ] = mailbox()
+    end
+
+    test "a read that fails decides nothing, and the answer says so", ctx do
+      assert {:error, {:push_undecided, :registry_down}} =
+               relay_notify(ctx, [ctx.pixel],
+                 acked_devices: fn _ -> {:error, :registry_down} end,
+                 relay_send: fn _, _, _, _ -> flunk("an undecided row was pushed") end
+               )
+
+      assert {:error, {:push_undecided, :repo_down}} =
+               relay_notify(ctx, [ctx.pixel, ctx.pixel_2],
+                 acked_devices: fn _ -> {:ok, [{"pixel", 0}]} end,
+                 read_frontier: answers([{:ok, 51}, {:error, :repo_down}])
+               )
+
+      assert [{:relay, %{address: "fcm-pixel-2"}, _, 86_400, []}, :waited] = mailbox()
+    end
+
+    # A frontier that is no number would read as later than every row in
+    # Erlang's term order, and push nobody: it decides nothing instead.
+    test "a read frontier that is no number decides nothing, and the answer says so", ctx do
+      for {answer, reason} <- [
+            {{:ok, nil}, {:invalid_read_frontier, nil}},
+            {{:ok, -1}, {:invalid_read_frontier, -1}},
+            {:not_a_reply, {:invalid_read_frontier_result, :not_a_reply}}
+          ] do
+        assert {:error, {:push_undecided, ^reason}} =
+                 relay_notify(ctx, [ctx.pixel],
+                   read_frontier: fn _ -> answer end,
+                   relay_send: fn _, _, _, _ -> flunk("an undecided row was pushed") end
+                 )
+      end
+    end
+
+    # Test 27: one line for each step that decides, and none of it private.
+    test "each step's line names the row and counts its phones, never a text or an address",
+         ctx do
+      previous = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: previous) end)
+
+      log =
+        capture_log(fn ->
+          Push.notify(
+            "main",
+            52,
+            "a private preview",
+            Keyword.merge(relay_opts(ctx, [ctx.iphone, ctx.pixel, ctx.pixel_2]),
+              acked_devices: fn _ -> {:ok, [{"pixel", 0}, {"pixel-2", 52}]} end
+            )
+          )
+        end)
+
+      assert log =~
+               "mobile push row 52, first step: pushed 1, held 1, acked 1, read 0, answered 0; " <>
+                 "sent, sent 1"
+
+      assert log =~
+               "mobile push row 52, second step: pushed 1, held 0, acked 0, read 0, answered 0; " <>
+                 "sent, sent 1"
+
+      for private <- ["a private preview", "fcm-pixel", "apns-iphone"] do
+        refute log =~ private
+      end
+
+      # A home that paired no phone says nothing of each reply.
+      refute capture_log(fn -> relay_notify(ctx, []) end) =~ "mobile push"
+    end
+
+    # NOTIFY_ON_ACKNOWLEDGEMENT §3.2 and tests 21 to 23.
+    test "an approval still waiting reaches every held phone after the wait, for what it has left",
+         ctx do
+      assert {:ok, %{status: :sent, sent: 2}} =
+               Push.notify_approval(
+                 "main",
+                 "apr-1",
+                 Keyword.merge(relay_opts(ctx, [ctx.pixel, ctx.pixel_2]),
+                   ttl_s: 300,
+                   acked_devices: fn _ -> {:ok, [{"pixel", 7}]} end,
+                   approval_waiting: fn "main", "apr-1" -> {:ok, {:waiting, 290}} end
+                 )
+               )
+
+      assert [
+               {:relay, %{address: "fcm-pixel-2"}, _, 300, []},
+               :waited,
+               {:relay, %{address: "fcm-pixel"}, _, 290, []}
+             ] = mailbox()
+    end
+
+    test "an approval answered or run out in the wait reaches no held phone", ctx do
+      for answer <- [{:ok, :ended}, {:ok, {:waiting, 0}}] do
+        assert {:ok, %{status: :suppressed, reason: :answered, sent: 0}} =
+                 Push.notify_approval(
+                   "main",
+                   "apr-1",
+                   Keyword.merge(relay_opts(ctx, [ctx.pixel]),
+                     acked_devices: fn _ -> {:ok, [{"pixel", 7}]} end,
+                     approval_waiting: fn _, _ -> answer end
+                   )
+                 )
+
+        assert [:waited] = mailbox()
+      end
+    end
+
+    test "a check that fails pushes the held phones for what was left, and says so", ctx do
+      approval = fn ttl_s ->
+        with_log(fn ->
+          Push.notify_approval(
+            "main",
+            "apr-1",
+            Keyword.merge(relay_opts(ctx, [ctx.pixel]),
+              ttl_s: ttl_s,
+              acked_devices: fn _ -> {:ok, [{"pixel", 0}]} end,
+              approval_waiting: fn _, _ -> {:error, :repo_timeout} end
+            )
+          )
+        end)
+      end
+
+      assert {{:ok, %{status: :sent, sent: 1}}, log} = approval.(60)
+      assert [:waited, {:relay, %{address: "fcm-pixel"}, _, 55, []}] = mailbox()
+      assert log =~ "could not tell whether approval apr-1 still waits (:repo_timeout)"
+
+      assert {{:ok, %{status: :suppressed, reason: :answered, sent: 0}}, _log} = approval.(5)
+      assert [:waited] = mailbox()
     end
 
     test "a subscribed phone is pushed with APNs off, and no iPhone is", ctx do
@@ -671,23 +923,29 @@ defmodule FermixChannels.Mobile.PushTest do
       refute_received {:relay, _subscription, _plaintext, _ttl, _opts}
     end
 
-    test "with APNs off and every subscribed phone connected, nothing is sent", ctx do
+    test "with APNs off and every subscribed phone having acknowledged it, nothing is sent",
+         ctx do
       silent = [
         config: [enabled: false],
-        connected_devices: fn _ -> {:ok, ["pixel"]} end,
-        read_frontier: fn _ -> flunk("disabled push read the frontier") end,
+        acked_devices: fn _ -> {:ok, [{"pixel", 52}]} end,
+        wait: fn _ms -> flunk("a phone that acknowledged the row was held") end,
         load_identity: fn -> flunk("an iPhone was sent with APNs off") end,
-        relay_send: fn _, _, _, _ -> flunk("a connected phone was pushed") end,
+        relay_send: fn _, _, _, _ -> flunk("a phone that acknowledged the row was pushed") end,
         report_relay: fn _outcome -> flunk("nothing was sent, so nothing was learned") end
       ]
 
       assert {:ok, %{status: :disabled, sent: 0}} =
                relay_notify(ctx, [ctx.iphone, ctx.pixel], silent)
 
-      assert {:ok, %{status: :disabled, sent: 0}} =
+      assert {:ok, %{status: :suppressed, reason: :answered, sent: 0}} =
                Push.notify_approval(
                  "main",
-                 Keyword.merge(silent, list_devices: fn -> {:ok, [ctx.iphone, ctx.pixel]} end)
+                 "apr-1",
+                 Keyword.merge(silent,
+                   list_devices: fn -> {:ok, [ctx.iphone, ctx.pixel]} end,
+                   wait: fn _ms -> :ok end,
+                   approval_waiting: fn "main", "apr-1" -> {:ok, :ended} end
+                 )
                )
     end
 
@@ -712,10 +970,11 @@ defmodule FermixChannels.Mobile.PushTest do
                )
     end
 
-    test "an approval carries no content", ctx do
+    test "an approval carries its id and no content", ctx do
       assert {:ok, %{status: :sent, sent: 1}} =
                Push.notify_approval(
                  "main",
+                 "apr-1",
                  Keyword.merge(relay_opts(ctx, [ctx.pixel]),
                    read_frontier: fn _ -> flunk("an approval is no timeline row") end
                  )
@@ -728,6 +987,7 @@ defmodule FermixChannels.Mobile.PushTest do
                "kind" => "approval",
                "profile_id" => "main",
                "server_seq" => nil,
+               "approval_id" => "apr-1",
                "preview_text" => nil
              }
     end
@@ -736,7 +996,7 @@ defmodule FermixChannels.Mobile.PushTest do
     # lives as long as the caller says the approval waits, at most a day.
     test "an approval's push lives its own wait, capped at a day; a row's lives a day", ctx do
       approval = fn opts ->
-        Push.notify_approval("main", Keyword.merge(relay_opts(ctx, [ctx.pixel]), opts))
+        Push.notify_approval("main", "apr-1", Keyword.merge(relay_opts(ctx, [ctx.pixel]), opts))
       end
 
       assert {:ok, %{status: :sent, sent: 1}} = approval.(ttl_s: 60)
@@ -749,7 +1009,7 @@ defmodule FermixChannels.Mobile.PushTest do
         assert {:error, {:invalid_ttl_s, ^invalid}} =
                  approval.(
                    ttl_s: invalid,
-                   connected_devices: fn _ -> flunk("an invalid ttl reached presence") end
+                   acked_devices: fn _ -> flunk("an invalid ttl reached a read") end
                  )
       end
 
@@ -791,10 +1051,10 @@ defmodule FermixChannels.Mobile.PushTest do
       assert {:ok, %{status: :no_registered_devices, sent: 0}} =
                relay_notify(ctx, [], config: Keyword.delete(valid_config(), :topic))
 
-      assert {:ok, %{status: :suppressed, reason: :connected, sent: 0}} =
+      assert {:ok, %{status: :suppressed, reason: :acked, sent: 0}} =
                relay_notify(ctx, [ctx.iphone],
                  config: Keyword.delete(valid_config(), :topic),
-                 connected_devices: fn _ -> {:ok, ["iphone"]} end
+                 acked_devices: fn _ -> {:ok, [{"iphone", 52}]} end
                )
     end
 
@@ -967,9 +1227,13 @@ defmodule FermixChannels.Mobile.PushTest do
 
     [
       config: valid_config(),
-      connected_devices: fn _ -> {:ok, []} end,
+      acked_devices: fn _ -> {:ok, []} end,
       read_frontier: fn _ -> {:ok, 51} end,
       list_devices: fn -> {:ok, devices} end,
+      wait: fn _ms ->
+        send(test_pid, :waited)
+        :ok
+      end,
       load_identity: fn -> {:ok, %{gateway_private_key: ctx.gateway_private}} end,
       dispatcher: fn notifications, _config ->
         send(test_pid, {:apns, Enum.map(notifications, & &1.device_token)})
@@ -985,6 +1249,26 @@ defmodule FermixChannels.Mobile.PushTest do
       end,
       update_device: fn _id, _attrs -> flunk("a registration was cleared") end
     ]
+  end
+
+  # The pushes and the waits the test has been told of, in order.
+  defp mailbox(received \\ []) do
+    receive do
+      :waited -> mailbox([:waited | received])
+      {:apns, _tokens} = apns -> mailbox([apns | received])
+      {:relay, _subscription, _plaintext, _ttl, _opts} = relay -> mailbox([relay | received])
+    after
+      0 -> Enum.reverse(received)
+    end
+  end
+
+  # A read that answers each of `answers` in turn, one per step.
+  defp answers(answers) do
+    {:ok, agent} = Agent.start_link(fn -> answers end)
+
+    fn _profile ->
+      Agent.get_and_update(agent, fn [answer | rest] -> {answer, rest} end)
+    end
   end
 
   defp subscribed(id, noise_pk, salt) do
@@ -1007,7 +1291,7 @@ defmodule FermixChannels.Mobile.PushTest do
       Keyword.merge(
         [
           config: valid_config(),
-          connected_devices: fn _ -> {:ok, []} end,
+          acked_devices: fn _ -> {:ok, []} end,
           read_frontier: fn _ -> {:ok, 51} end,
           list_devices: fn -> {:ok, devices} end,
           load_identity: fn -> {:ok, %{gateway_private_key: ctx.gateway_private}} end
@@ -1020,7 +1304,7 @@ defmodule FermixChannels.Mobile.PushTest do
   defp notify_with_dispatcher(device, gateway_private, dispatcher) do
     Push.notify("main", 52, "private preview",
       config: valid_config(),
-      connected_devices: fn _ -> {:ok, []} end,
+      acked_devices: fn _ -> {:ok, []} end,
       read_frontier: fn _ -> {:ok, 51} end,
       list_devices: fn -> {:ok, [device]} end,
       load_identity: fn -> {:ok, %{gateway_private_key: gateway_private}} end,

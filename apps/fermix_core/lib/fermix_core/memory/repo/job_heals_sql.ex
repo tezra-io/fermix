@@ -118,6 +118,9 @@ defmodule FermixCore.Memory.Repo.JobHealsSql do
   # A heal waiting this long on the owner closes as expired.
   @waiting_days 7
   @expire_limit 50
+  # The most concluded reruns one recovery pass reads; the rest wait for the
+  # next pass.
+  @unasked_limit 50
   @failure_text_max 1_000
   @failure_words_max 500
   @delivery_error_max 500
@@ -545,6 +548,11 @@ defmodule FermixCore.Memory.Repo.JobHealsSql do
 
   def handle(conn, {:expire_waiting, %DateTime{} = now}),
     do: CuesSql.with_immediate_transaction(conn, fn -> expire_waiting(conn, now) end)
+
+  # The heals whose rerun was concluded and stamped and whose outcome is not
+  # recorded: a heal run's moment between its concluding write and that
+  # record, or a run that ended inside it (`Jobs.Scheduler`'s recovery).
+  def handle(conn, :unasked_reruns), do: unasked_reruns(conn)
 
   # The proposal's card bound to the chat its answer must come from, once,
   # under the heal run's lease (M106 §5.7, D5): `card` is a freshly minted
@@ -1290,6 +1298,18 @@ defmodule FermixCore.Memory.Repo.JobHealsSql do
          :ok <- expire_rows(conn, heals, now) do
       {:ok, heals}
     end
+  end
+
+  defp unasked_reruns(conn) do
+    sql = """
+    #{@select}
+    WHERE state = 'watching' AND decision = 'rerun' AND conclusion = 'first'
+      AND rerun_at IS NOT NULL AND rerun_outcome IS NULL
+    ORDER BY rerun_at, id
+    LIMIT #{@unasked_limit}
+    """
+
+    with {:ok, rows} <- CuesSql.query_all(conn, sql, []), do: {:ok, Enum.map(rows, &heal_row/1)}
   end
 
   defp expire_rows(_conn, [], _now), do: :ok

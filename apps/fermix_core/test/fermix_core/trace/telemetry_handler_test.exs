@@ -496,6 +496,7 @@ defmodule FermixCore.Trace.TelemetryHandlerTest do
         offered: 1,
         not_found: 0,
         not_looked_up: 0,
+        places_left: 1,
         outcome: :refused,
         made_via: "chat",
         error_code: "title_taken",
@@ -555,6 +556,7 @@ defmodule FermixCore.Trace.TelemetryHandlerTest do
     assert read["agent"] == "trips" and read["scope"] == "days" and read["trips"] == 1
     assert read["session_id"] == "main-trips-1"
     assert edit["ops"] == 3 and edit["placed"] == 1 and edit["backend"] == "apple_maps"
+    assert edit["places_left"] == 1
     assert edit["outcome"] == "refused" and edit["error_code"] == "title_taken"
     assert edit["stop_reason"] == "deadline" and Map.has_key?(edit, "stop_code")
 

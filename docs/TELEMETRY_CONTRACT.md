@@ -352,6 +352,28 @@ and the event's own keys (`level`, `trigger`, `results`, `bytes_before`,
 an ordinary provider call carrying `agent: "tool_result_digest"` and needs nothing
 here.
 
+## Conversation compaction
+
+A turn's compaction of its conversation (before the main call and after the
+reply, `TurnRunner`) and `/compact` (`Commands.Compact`) each run in passes
+(`Memory.Compactor`): one summary call a pass, repeated while a committed pass
+says more remains, up to `Compactor.max_passes/0`. Each committed pass emits
+one point event, `[:fermix, :compaction, :auto]` for a turn's and
+`[:fermix, :compaction, :forced]` for `/compact`'s (measurements
+`%{before_tokens, after_tokens, duration_us}`: that pass's history by the byte
+estimate before and after it, and its summary call's time with retries and
+failover; metadata `conversation_key`, `pass` (1 for a request's first),
+`max_passes`, `more?` (whether it left older turns for a next pass, with
+what it kept still over the budget), and for `:auto`
+the summarizing route's `provider` and `model`). A turn's compaction that
+does not run, or a pass of it that commits nothing, emits
+`[:fermix, :compaction, :auto_skipped]` (measurements `%{count: 1}`; metadata
+`conversation_key` and `reason`: below the threshold, in backoff, no earlier
+measure, nothing to compact, a stale read, a snapshot that could not be read,
+or the summary call's failure), and that ends the request: passes committed
+before it stay. These events carry no `session_id` and reach neither the
+JSONL trace nor `fermix_opik`.
+
 ## Plugin distribution ops
 
 Plugin `install`/`uninstall`/`gc` emit `[:fermix, :plugin, :dist]`
@@ -954,10 +976,10 @@ emitted only through `Jobs.Telemetry.heal/2` and `heal_settled/3`, with a
 | `answered` | `Jobs.HealAnswer`, `decision: "propose"`, `answer` (`apply` or `leave`), `applied`, `platform` | the owner's answer to a waiting proposal, on its card (`Jobs.HealCard`, from the chat the card went to, by token, tap or bare command), was recorded: `applied` true when the change was written with the heal's move to watching, false for a leave or for an apply to a job no longer the version the change was drawn for; `platform` is the kind of surface it came from (the first part of the heal's `decided_from`, such as `telegram` or `cli`, or `companion` for an answer typed in the Fermix app, on the Mac chat or a paired phone alike, M106 §8), never a chat or a user |
 | `closed` | `Jobs.HealAnswer`, `outcome: "skipped"` or `"superseded"` | the answer just recorded closed the heal: a leave, or an apply to a job that moved on |
 | `decided` | `Jobs.HealRun` | its diagnosis's decision, as code carries it out, was recorded |
-| `delivered` | `Jobs.HealRun` | the one message was sent and marked; its `platform` is the inbox's, `companion` for the Fermix app, where a proposal's message is a row and its card an approval card beside it (M106 §8) |
-| `delivery_failed` | `Jobs.HealRun`, `dead_letter` true or false | a send failed, or no inbox |
+| `delivered` | `Jobs.HealRun` | the one message was sent and marked; its `platform` is the inbox's, `companion` for the Fermix app, where a proposal's message is a row and its card an approval card beside it (M106 §8). With `outcome: "healed"`, the line that follows a message a clean run overtook (HEAL-2): the message (in the app, its row at least) went out, the run then could not conclude it (its mark was refused, for a lost lease or by the store, or in the app its card was stopped after its row and the lease then found lost), and the heal was found closed `healed` by a clean run, so one line saying what that run proved was sent, once, to the inbox the heal holds, under `job_heal:<id>:recovered`: for a job's heal that the job has since run without an error, or with its tool working; for a provider's that the provider has since answered; for a plugin's that it has since worked, its tool having worked in a job's run. Its `conclusion` is that of the message it follows, and its log line names it as the line after a clean run |
+| `delivery_failed` | `Jobs.HealRun`, or `Jobs.Scheduler` through `HealRun.count_ended_run/3` at a heal run's abnormal end (a raise, an exit, a kill), `dead_letter` true or false | a send failed, the run ended before its send (a step that returned an error, counted by the run; or an abnormal end, counted by the Scheduler under the lease that run held: each with `attempts`, a dead letter at the cap or a day on), or no inbox; an end before the send whose lease was lost (refused by a write, or found by the read before a send: a heal a clean run closed, which then sends nothing), whose card's send was concluded or whose job was removed counts nothing and carries no `attempts`. With `outcome: "healed"` (`dead_letter` false, no `attempts`), the line a `delivered` with that outcome would be could not be sent: it has one attempt, and nothing sends it again |
 | `closed` | `Jobs.HealRun`, `outcome: "still_failing"` | the verdict's message was sent or dead-lettered |
-| `rerun` | `Jobs.HealRun`, `rerun_outcome`, with `run_id` the run started or `error` | the rerun's one run was asked for: `started`, `running` (a run already held the job), `refused` (no run will come: the Scheduler answered that the job cannot run now, no Scheduler was there to ask, or the check before the ask stopped it, its `error` then `{:not_asked, _}`; the heal waits on the owner) or `unanswered` (a run may still come: the call ran out of time, the Scheduler stopped while it held it, or its reply could not tell, such as a store timeout under the claim; the heal keeps watching) |
+| `rerun` | `Jobs.HealRun`, or `Jobs.Scheduler` through `HealRun.settle_rerun/3` for a concluded rerun whose heal run ended before recording what came of it (the Scheduler asks, or records the run of the job created since the heal's `rerun_at` as `started`), `rerun_outcome`, with `run_id` the run started or `error` | the rerun's one run was asked for: `started`, `running` (a run already held the job), `refused` (no run will come: the Scheduler answered that the job cannot run now, no Scheduler was there to ask, or the check before the ask stopped it, its `error` then `{:not_asked, _}`; the heal waits on the owner) or `unanswered` (a run may still come: the call ran out of time, the Scheduler stopped while it held it, or its reply could not tell, such as a store timeout under the claim; the heal keeps watching) |
 
 Every event carries `heal_id` and `agent` (`"scheduled:<job_id>"`, or
 `"job_heal"` for a provider's or a plugin's heal with no run behind the event), and whichever
@@ -1007,8 +1029,9 @@ attempt (a warning each in `Jobs.HealRun`). A failure has two lines in one
 case only, which say different things: quiet retries used up, the run's line,
 then the heal's `opened`, `joined` or `verdict`. The lines the callers keep
 are theirs, not these: a refused or redirected decision's carries its
-`refusal_detail`, and a dead letter's, a message never sent's and a rerun
-refused or unanswered's quote the error, each of which can hold a provider's
+`refusal_detail`, and a dead letter's, a message never sent's, a line after
+a clean run never sent's and a rerun refused or unanswered's quote the
+error, each of which can hold a provider's
 or a chat app's words; only the lines `Jobs.Telemetry` writes hold ids and
 Fermix's vocabulary alone. Every value is said as one token, checked where it
 is said: letters, digits and `_ . : @ + / -`, any other byte as `?`, at most
@@ -1098,9 +1121,11 @@ terminal row is written. `run_complete` closes an `ended` call, whatever its
 outcome; `run_error` closes a `failed`, `dispatch_unknown` or
 `closure_unconfirmed` one, with `error` = the failure word (else the status).
 Shared metadata: `agent: "phone_call:<id>"`, `call_id`, `origin_kind`
-(`chat | voice`), `model`, `carrier_profile`, `authorization`
-(`direct | confirmed`) and the row's `status`; the closers add `outcome`,
-`usage_state`, `failure_reason` and the vendor's own words (`vendor_message`, cut to
+(`chat | voice`), `model`, `carrier_profile` (which names the engine:
+`telnyx_credential_v1` GPT-Live, `telnyx_credential_grok_v1` Grok),
+`authorization` (`direct | confirmed`) and the row's `status`; the closers add
+`outcome`, `usage_state`, `failure_reason` and the vendor's own words, or on
+Grok the carrier's when it refused the call (`vendor_message`, cut to
 `PhoneCalls.Limits.max_record_text_bytes/0`, 500 bytes, every digit run that
 reads as a phone number replaced by `[number]`), and measure `duration_ms`,
 `voice_seconds`, `core_turns`, `dtmf_keys`, `cleanup_attempts` (`run_error`
@@ -1110,16 +1135,19 @@ and the `error` read from it, which can follow the engine's failure word with
 the vendor's own (a create whose answer is unknown, a refused hang-up); the
 ledger row and the owner's report keep those words whole. The
 destination, the mandate and transcripts never reach these events, and no
-vendor word carries either credential: one scrub in `OpenAILive` (the
-function the sideband holds is `scrubber/1`) replaces the API key and the
-trunk password in the create's and the hang-up's answers and in every message
-the sideband hands the worker during the call (an error event, a carrier
-failure, a `session.closed` reason, a close frame, an event of an unknown
-type, raw or not), before any of it becomes a call's words: each as stored,
-trimmed, as printed, as JSON escapes it, percent-encoded and in base64, in a
-charlist as in a string, and the key as OpenAI quotes it back masked. A vendor
-message that refuses the key is withheld whole for the engine's own sentence
-(`OpenAILive.key_refusal/2`). `Trace.TelemetryHandler`
+vendor or carrier word carries either credential: everything a call's
+transport hands the worker passes one scrub over the call's API key and trunk
+password before any of it becomes a call's words (`PhoneCalls.SecretScrub`:
+each as stored, trimmed, as printed, as JSON escapes it, percent-encoded and in
+base64, in a charlist as in a string). On GPT-Live the sideband holds it as
+`OpenAILive.scrubber/1`, which adds the key as OpenAI quotes it back masked,
+over the create's and the hang-up's answers and every message the sideband
+hands the worker during the call (an error event, a carrier failure, a
+`session.closed` reason, a close frame, an event of an unknown type, raw or
+not); a vendor message that refuses the key is withheld whole for the engine's
+own sentence (`OpenAILive.key_refusal/2`). On Grok the bridge holds it
+(`Grok.Session`), over the create's answer and every payload it sends the
+worker, the carrier's words among them. `Trace.TelemetryHandler`
 registers all three; `FermixOpik` binds them (`kind: :phone_call`,
 `infer_kind("phone_call_" <> _)`) as a root of its own, the meeting shape:
 `parent_session` is correlation metadata, never a parent, because the
@@ -1134,7 +1162,13 @@ a turn emits no `[:fermix, :agent, :message]`, which would close the trace as
 a turn's end. The outcome extraction's provider call, and its one retry
 after a transient provider failure, each
 (`Providers.Telemetry.emit_call/3`, through the adapter) carry the same
-session with `agent: "phone_call_outcome"`. The feature's three tools,
+session with `agent: "phone_call_outcome"`. On a Grok call, each response
+the voice finishes is one provider call of its own (`Grok.Session`,
+`XAIRealtimeClient.provider_call/4` through `Providers.Telemetry.emit_call/3`),
+`provider: :xai`, `agent: "phone_call_voice"`, on the call's `session_id`
+with the requesting turn's `parent_session` as correlation: the call's
+root is open from `run_start`, so the span nests under it, and it carries
+the vendor's own token counts and no content. The feature's three tools,
 `phone_call`, `phone_call_press_keys` and `phone_call_end`, each emit exactly
 one `[:fermix, :tool, :exec]` per model call under the tool's own name, held
 and refused calls included (`Tools.Telemetry.exec/5`): `phone_call` on the
@@ -1741,7 +1775,15 @@ transaction), `trips` (the trips it touched), `ops`, and what the call's place
 lookups did: `lookups` (the lookups that reached the place search, so not one
 the Brave pacer refused or a stopped call left unsent), `placed`, `offered`,
 `not_found`, `not_looked_up` (all 0 for a device's edit, which carries a whole
-place), and what the call's towns did (`Trips.Towns`: the town each near in
+place), `places_left` (the stops whose place the call gave, in any form, that
+its transaction left as they were because the stop's place or the words it
+waits for had changed since the call read the trip: a place the lookups
+placed, words that would have waited for the trip placer, words that placed
+nothing and would have ended the stop's wait, and a place given empty to
+clear it, each counted once; a device, the trip placer or another turn wrote
+in between, and what it wrote stands; `placed` and the other lookup counts
+still count what the lookups came to; 0 for a device's edit and the
+placer's write), and what the call's towns did (`Trips.Towns`: the town each near in
 force names, geocoded after the lookups): `towns` (the geocodes that reached
 the place search), `towns_found` and `towns_not_found` (a near the search
 found no town by). Metadata on both:

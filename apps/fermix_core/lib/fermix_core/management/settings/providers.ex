@@ -12,6 +12,7 @@ defmodule FermixCore.Management.Settings.Providers do
   alias FermixCore.Management.Settings.Row
   alias FermixCore.Management.Settings.Source
   alias FermixCore.Providers.Descriptor
+  alias FermixCore.Providers.ListedModels
   alias FermixCore.Providers.ModelCatalog
   alias FermixCore.Providers.PrimaryConfig
   alias FermixCore.Providers.ReasoningEffort
@@ -162,9 +163,11 @@ defmodule FermixCore.Management.Settings.Providers do
 
   # An empty option list is the truthful answer for a provider whose models are
   # discovered rather than shipped (OpenAI Codex). The client asks
-  # `providers.models.list` for those; it never invents a catalog.
+  # `providers.models.list` for those; it never invents a catalog. A
+  # vendor-listed provider offers the vendor's own list once it is read
+  # (`ListedModels`), and its shipped list until then.
   defp model_options(id) do
-    Enum.map(ModelCatalog.models_for(id), &Row.option(&1.id, &1.label))
+    Enum.map(ListedModels.offered(id), &Row.option(&1.id, &1.label))
   end
 
   defp effort_options(id) do

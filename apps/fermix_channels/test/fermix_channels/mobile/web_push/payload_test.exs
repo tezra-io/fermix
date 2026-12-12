@@ -8,7 +8,13 @@ defmodule FermixChannels.Mobile.WebPush.PayloadTest do
 
   defp message(preview, overrides \\ %{}) do
     Map.merge(
-      %{kind: :message, profile_id: "main", server_seq: 42, preview_text: preview},
+      %{
+        kind: :message,
+        profile_id: "main",
+        server_seq: 42,
+        approval_id: nil,
+        preview_text: preview
+      },
       overrides
     )
   end
@@ -35,7 +41,7 @@ defmodule FermixChannels.Mobile.WebPush.PayloadTest do
       assert {:ok, json} = Payload.encode(message("Dinner at Orvane is booked for 19:30."))
 
       assert json ==
-               ~s({"v":1,"kind":"message","profile_id":"main","server_seq":42,) <>
+               ~s({"v":1,"kind":"message","profile_id":"main","server_seq":42,"approval_id":null,) <>
                  ~s("preview_text":"Dinner at Orvane is booked for 19:30."})
     end
 
@@ -43,16 +49,24 @@ defmodule FermixChannels.Mobile.WebPush.PayloadTest do
       assert {:ok, json} = Payload.encode(message(nil, %{server_seq: nil}))
 
       assert json ==
-               ~s({"v":1,"kind":"message","profile_id":"main","server_seq":null,"preview_text":null})
+               ~s({"v":1,"kind":"message","profile_id":"main","server_seq":null,) <>
+                 ~s("approval_id":null,"preview_text":null})
     end
 
-    test "an approval carries no preview and no row number" do
-      approval = %{kind: :approval, profile_id: "work", server_seq: nil, preview_text: nil}
+    test "an approval names itself, and carries no preview and no row number" do
+      approval = %{
+        kind: :approval,
+        profile_id: "work",
+        server_seq: nil,
+        approval_id: "sandbox-q7Rk2",
+        preview_text: nil
+      }
 
       assert {:ok, json} = Payload.encode(approval)
 
       assert json ==
-               ~s({"v":1,"kind":"approval","profile_id":"work","server_seq":null,"preview_text":null})
+               ~s({"v":1,"kind":"approval","profile_id":"work","server_seq":null,) <>
+                 ~s("approval_id":"sandbox-q7Rk2","preview_text":null})
 
       assert {:error, :approval_with_content} =
                Payload.encode(%{approval | preview_text: "rm -rf build"})
@@ -108,6 +122,7 @@ defmodule FermixChannels.Mobile.WebPush.PayloadTest do
         kind: :message,
         profile_id: :binary.copy(<<1>>, 128),
         server_seq: 18_446_744_073_709_551_615,
+        approval_id: nil,
         preview_text: String.duplicate("🙂", 100_000)
       }
 
@@ -135,6 +150,42 @@ defmodule FermixChannels.Mobile.WebPush.PayloadTest do
         assert {:error, {:invalid_field, :server_seq}} =
                  Payload.encode(message("x", %{server_seq: seq}))
       end
+    end
+
+    test "an approval with no id, a message naming one, or an id that is no short text is refused" do
+      approval = %{
+        kind: :approval,
+        profile_id: "main",
+        server_seq: nil,
+        approval_id: nil,
+        preview_text: nil
+      }
+
+      assert {:error, {:invalid_field, :approval_id}} = Payload.encode(approval)
+
+      assert {:error, {:invalid_field, :approval_id}} =
+               Payload.encode(message("x", %{approval_id: "sandbox-q7Rk2"}))
+
+      for id <- ["", :binary.copy("a", 256), <<0xFF>>, :apr] do
+        assert {:error, {:invalid_field, :approval_id}} =
+                 Payload.encode(%{approval | approval_id: id})
+      end
+
+      assert {:ok, _json} = Payload.encode(%{approval | approval_id: :binary.copy("a", 255)})
+    end
+
+    # An approval has no preview to cut: one whose profile and id are at their
+    # limits and written as escapes cannot fit, and is refused, never raised.
+    test "an approval that cannot fit one record is refused" do
+      approval = %{
+        kind: :approval,
+        profile_id: :binary.copy(<<1>>, 128),
+        server_seq: nil,
+        approval_id: :binary.copy(<<1>>, 255),
+        preview_text: nil
+      }
+
+      assert {:error, :too_large} = Payload.encode(approval)
     end
 
     test "a preview that is not UTF-8 text is refused" do

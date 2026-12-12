@@ -63,8 +63,28 @@ defmodule FermixCore.Attachments.KindTest do
     end
 
     test "UTF-8 with no NUL is text when nothing else names it" do
-      assert Kind.classify(%{file_name: "notes.md"}, "# Notes\nDELTA 55 — parking") ==
+      assert Kind.classify(%{file_name: "notes.txt"}, "# Notes\nDELTA 55 — parking") ==
                {:text, "text/plain"}
+
+      assert Kind.classify(%{}, "# Notes\nDELTA 55 — parking") == {:text, "text/plain"}
+    end
+
+    test "such text named as Markdown is Markdown" do
+      notes = "# Notes\nDELTA 55 — parking"
+
+      assert Kind.classify(%{file_name: "notes.md"}, notes) == {:text, "text/markdown"}
+      assert Kind.classify(%{file_name: "Harvest.MARKDOWN"}, notes) == {:text, "text/markdown"}
+      assert Kind.classify(%{file_name: "notes.md.txt"}, notes) == {:text, "text/plain"}
+    end
+
+    test "the name names no type: a declared mime stands, and bytes that are no text stay so" do
+      notes = "# Notes\nDELTA 55 — parking"
+
+      assert Kind.classify(%{file_name: "notes.md", mime_type: "text/plain"}, notes) ==
+               {:text, "text/plain"}
+
+      assert Kind.classify(%{file_name: "notes.md"}, <<0, 1, 2, 255>>) ==
+               {:unknown, "application/octet-stream"}
     end
 
     test "a long file cut inside a multi-byte character at the inline cap is still text" do

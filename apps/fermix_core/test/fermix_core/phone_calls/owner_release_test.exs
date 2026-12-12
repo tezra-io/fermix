@@ -7,8 +7,22 @@ defmodule FermixCore.PhoneCalls.OwnerReleaseTest do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Memory.Repo
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Ledger
+  alias FermixCore.PhoneCalls.Limits
+  alias FermixCore.PhoneCalls.Manager
   alias FermixTestSupport.PhoneCallStores
+
+  # The call manager's worker module, which a release never starts.
+  defmodule NoCall do
+    def prompt_version(_profile), do: "phone-1"
+    def cancel(_pid, _why), do: :ok
+  end
+
+  # Where the report of a call the manager settles at boot goes: nowhere here.
+  defmodule QuietDispatcher do
+    def dispatch(_notice), do: :ok
+  end
 
   # Every name, number and id here is invented.
   @t0 ~U[2031-03-04 15:00:00.000000Z]
@@ -53,10 +67,41 @@ defmodule FermixCore.PhoneCalls.OwnerReleaseTest do
   # A call that dialed and whose end OpenAI never confirmed.
   defp unconfirmed!(opts) do
     {:ok, {:admitted, row}} = Ledger.admit(attrs(), @t0, opts)
-    {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, opts)
+    {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, opts)
     {:ok, _row} = Ledger.record_session(row.id, "sess_invented_7", at(1), opts)
     {:ok, row} = Ledger.terminalize(row.id, "closure_unconfirmed", %{ended_at: at(60)}, opts)
     row
+  end
+
+  # A call the manager can say: admitted on the profile it calls with.
+  defp placed!(opts) do
+    attrs = %{attrs() | carrier_profile: CarrierProfile.default().id}
+    {:ok, {:admitted, row}} = Ledger.admit(attrs, @t0, opts)
+    {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, opts)
+    row
+  end
+
+  # The call manager over the test's own store, its clock at `now`. Its boot
+  # settles every row no worker owns, as after a restart.
+  defp start_manager!(ctx, now) do
+    name = :"phone_owner_release_manager_#{System.unique_integer([:positive])}"
+    handoff = :"#{name}_handoff"
+    start_supervised!({Task.Supervisor, name: handoff})
+
+    start_supervised!(
+      {Manager,
+       name: name,
+       call_module: NoCall,
+       hangup: fn _row -> :ok end,
+       repo: ctx.repo,
+       handoff_supervisor: handoff,
+       continuation_dispatcher: QuietDispatcher,
+       now_fn: fn -> now end,
+       timer_enabled: false},
+      id: name
+    )
+
+    name
   end
 
   defp sql!(db_path, statements) do
@@ -129,6 +174,75 @@ defmodule FermixCore.PhoneCalls.OwnerReleaseTest do
     test "takes no other reason" do
       assert_raise FunctionClauseError, fn ->
         Ledger.release_slot("pc_0a1b2c3d4e5f", :model_said_so, @t0, [])
+      end
+    end
+  end
+
+  # A create may still be placed until the dispatch claim plus
+  # `Limits.max_create_wait_ms/0`, the latest a session can start: a release
+  # before then could free the slot while the first call is placed after all.
+  describe "the owner's release waits out the create" do
+    test "a dial whose answer was lost is released only once the create's wait has passed",
+         ctx do
+      row = placed!(ctx.opts)
+      {:ok, _row} = Ledger.terminalize(row.id, "dispatch_unknown", %{ended_at: at(1)}, ctx.opts)
+      manager = start_manager!(ctx, at(1))
+      opens_at = DateTime.add(@t0, Limits.max_create_wait_ms(), :millisecond)
+
+      for early <- [at(10), DateTime.add(opens_at, -1, :millisecond)] do
+        assert {:error, {:not_yet, ^opens_at}} =
+                 Manager.confirm_ended(row.id, "default", early, manager)
+      end
+
+      assert {:ok, %{slot_released_at: nil}} = Ledger.get(row.id, ctx.opts)
+
+      assert {:ok, %{slot_release_reason: "owner_confirmed", slot_released_at: ^opens_at}} =
+               Manager.confirm_ended(row.id, "default", opens_at, manager)
+    end
+
+    # A claim that landed with no create made, settled at boot: the rule reads
+    # the claim's time, never whether a create went out, so this row too is
+    # released once the same wait has passed.
+    test "a claim the boot settled, with no create made, is released once the same wait passed",
+         ctx do
+      row = placed!(ctx.opts)
+      manager = start_manager!(ctx, at(30))
+      opens_at = DateTime.add(@t0, Limits.max_create_wait_ms(), :millisecond)
+
+      assert {:error, {:not_yet, ^opens_at}} =
+               Manager.confirm_ended(row.id, "default", at(60), manager)
+
+      assert {:ok, %{status: "dispatch_unknown", provider_session_id: nil}} =
+               Ledger.get(row.id, ctx.opts)
+
+      later = DateTime.add(opens_at, 1, :second)
+
+      assert {:ok, %{slot_release_reason: "owner_confirmed", slot_released_at: ^later}} =
+               Manager.confirm_ended(row.id, "default", later, manager)
+    end
+  end
+
+  # Only a call whose placement is unknown can still be placed. One the
+  # provider gave a session was placed: nothing of it waits on a create, so
+  # the owner's word is taken at once, whether or not the store kept the
+  # session's id.
+  describe "the owner's release of a call that was placed" do
+    for {kept?, said} <- [{true, "recorded"}, {false, "refused by the store"}] do
+      test "its end unconfirmed and its session id #{said}: released at once", ctx do
+        row = placed!(ctx.opts)
+
+        if unquote(kept?),
+          do: {:ok, _row} = Ledger.record_session(row.id, "sess_placed_1", @t0, ctx.opts)
+
+        {:ok, ended} =
+          Ledger.terminalize(row.id, "closure_unconfirmed", %{ended_at: at(1)}, ctx.opts)
+
+        assert is_binary(ended.provider_session_id) == unquote(kept?)
+        manager = start_manager!(ctx, at(1))
+        confirmed_at = at(10)
+
+        assert {:ok, %{slot_release_reason: "owner_confirmed", slot_released_at: ^confirmed_at}} =
+                 Manager.confirm_ended(row.id, "default", confirmed_at, manager)
       end
     end
   end

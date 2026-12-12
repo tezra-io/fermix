@@ -125,10 +125,12 @@ defmodule FermixCore.TestSafetyTest do
       file <> "rm!(",
       file <> "rm_rf(",
       file <> "rm_rf!(",
-      "&" <> file <> "rm/1",
-      "&" <> file <> "rm!/1",
-      "&" <> file <> "rm_rf/1",
-      "&" <> file <> "rm_rf!/1"
+      # A capture, of File's or of a module whose name ends in File
+      # (`&RawFile.rm_rf/1`), with no `&` in the prefix so both match.
+      file <> "rm/1",
+      file <> "rm!/1",
+      file <> "rm_rf/1",
+      file <> "rm_rf!/1"
     ]
   end
 end

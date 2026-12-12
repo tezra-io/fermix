@@ -11,9 +11,11 @@ defmodule FermixChannels.DispatcherTest do
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.OwnerInboxApproval
   alias FermixCore.Memory.ConversationStore
+  alias FermixCore.Memory.HistoryWriter
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Scope
   alias FermixCore.Resource.Registry
+  alias FermixTestSupport.ConversationDrain
 
   defmodule CapturingAgent do
     def handle_message(message, test_pid) do
@@ -607,8 +609,14 @@ defmodule FermixChannels.DispatcherTest do
     db_path = Path.join(System.tmp_dir!(), "fermix-dispatcher-compact-#{unique}.db")
     repo = :"dispatcher_compact_repo_#{unique}"
     store = :"dispatcher_compact_store_#{unique}"
+    tasks = :"dispatcher_compact_tasks_#{unique}"
     start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
-    start_supervised!({ConversationStore, name: store, repo: nil})
+    writer = :"dispatcher_compact_writer_#{unique}"
+    start_supervised!({HistoryWriter, name: writer, task_supervisor: tasks})
+
+    # The checkpoint commits with the store's durable replace, so the store
+    # writes to the repo the command's memory context names.
+    start_supervised!({ConversationStore, name: store, repo: repo, writer: writer})
 
     on_exit(fn ->
       Application.put_env(:fermix_channels, :telegram, previous_telegram)
@@ -653,6 +661,21 @@ defmodule FermixChannels.DispatcherTest do
              )
 
     assert_receive {:reply_sent, ^chat_id, "Compacted: " <> _rest, []}
+    ConversationDrain.await(store, key)
+
+    # The command's checkpoint commits with its replace: the row and its
+    # revision, under the memory context's agent and owner.
+    checkpoints = %{
+      agent_id: "main",
+      channel: "telegram",
+      chat_id: chat_id,
+      thread_scope: :root,
+      kind: "checkpoint_summary"
+    }
+
+    assert {:ok, [checkpoint]} = Repo.get_messages(checkpoints, server: repo, limit: 10)
+    assert checkpoint.content == "manual dispatcher summary"
+    assert checkpoint.owner_id == "default"
 
     scope_id = Scope.conversation_scope_id("telegram", chat_id, :root)
     assert {:ok, [revision]} = Registry.list_revisions("main", "checkpoint", scope_id, repo: repo)

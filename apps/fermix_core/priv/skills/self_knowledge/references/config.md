@@ -13,7 +13,7 @@
 | Integrations | plugins, MCP servers, plugin sign-in clients |
 | Cues | **Run cues**, **Let watchers act**, **Screen**, sources and mandates (see the `cues` reference) |
 | Voice, Meetings | the voice companion; the notetaker |
-| Phone calls | the calls Fermix places, apart from voice: **Phone calls**, **Status**, the Telnyx caller number and connection, **OpenAI key**; an app shows the pane once its release carries it (see the `phone_calls` reference) |
+| Phone calls | the calls Fermix places, apart from voice: **Phone calls**, **Status**, **Calls with** (GPT-Live or Grok), **Voice**, the Telnyx caller number and connection, and the chosen engine's key (the OpenAI key, or the SpaceXAI key for Grok); an app shows the pane once its release carries it (see the `phone_calls` reference) |
 | Computer | **Computer use** (**Work inside one window**), **Computer history** (**Apps**, **Summarize with**) |
 | Coding agents | **This Mac** (this computer's own: **Allow coding agents to run on this Mac**; **This computer** off a Mac; after a move, the server's, under its name: **Allow coding agents to run on this server**), **Preferred tool** |
 | Search | **Web search** backend and its key (the Brave key also powers place search) |
@@ -64,6 +64,7 @@ Reads and changes the same sections the Mac panes show, through the running serv
 | `[fermix_core.harness]` | `enabled`, `default_vendor`, `cloud_enabled`; its `approved`, `codex_home` and `claude_config_dir` are this computer's, in `machine.toml` |
 | `[fermix_core.skill_curation]` | `enabled` |
 | `[fermix_core.open_loops]` | `enabled` (on by default; `false` turns them off; see the `open_loops` reference); nothing else |
+| `[fermix_core.phone_calls]` | `enabled` (off by default), `engine` (`openai_live`, GPT-Live, the default, or `xai_realtime`, Grok), `voice` (one of that engine's), `caller_number`, `sip_username`, `sip_password` (the secret `phone_calls_sip_password`); the API key is the chosen engine's provider's; nothing else (see the `phone_calls` reference) |
 | `[fermix_core.jobs\|memory\|realtime\|plugins]` | per-feature settings |
 | `[fermix_core.oauth.<provider>]` | plugin sign-in clients (`google`, `github`, `notion`, `x`, `slack`, `tesla`): `client_id`, `client_secret` (keychain) |
 | `[fermix_core.plugin_secrets]` | api_key plugin tokens, keyed by plugin name (keychain) |

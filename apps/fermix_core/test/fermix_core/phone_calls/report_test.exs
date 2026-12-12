@@ -10,6 +10,7 @@ defmodule FermixCore.PhoneCalls.ReportTest do
   alias FermixCore.Memory.Repo.PhoneCallsSql
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.Call.Ending
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Outcome
   alias FermixCore.PhoneCalls.Outcome.Claim
   alias FermixCore.PhoneCalls.Readiness
@@ -19,6 +20,8 @@ defmodule FermixCore.PhoneCalls.ReportTest do
   @t0 ~U[2031-03-04 15:00:00.000000Z]
   @expires ~U[2031-03-04 17:03:00.000000Z]
   @lib Path.expand("../../../lib/fermix_core", __DIR__)
+  @gpt_live CarrierProfile.fetch!("telnyx_credential_v1")
+  @grok CarrierProfile.fetch!("telnyx_credential_grok_v1")
   @not_checked_commit "Not checked: Whether anything agreed is on the brief's list of things " <>
                         "not to agree to is Fermix's reading of the call, not checked against " <>
                         "the words."
@@ -41,7 +44,8 @@ defmodule FermixCore.PhoneCalls.ReportTest do
         slot_expires_at: @expires,
         ended_at: DateTime.add(@t0, 200, :second),
         core_turns: 0,
-        cleanup_attempts: 0
+        cleanup_attempts: 0,
+        carrier_profile: "telnyx_credential_v1"
       },
       overrides
     )
@@ -1028,23 +1032,34 @@ defmodule FermixCore.PhoneCalls.ReportTest do
       assert words -- Report.reasons() == []
 
       for word <- words,
-          do: refute(Report.reason_sentence(word) == "The call stopped before it finished.", word)
+          do:
+            refute(
+              Report.reason_sentence(@gpt_live, word) == "The call stopped before it finished.",
+              word
+            )
+    end
+
+    test "a busy line and a declined call each say so, as plainly as nobody answering" do
+      assert Report.reason_sentence(@gpt_live, "line_busy") == "The line was busy."
+      assert Report.reason_sentence(@gpt_live, "call_declined") == "The call was declined."
+      assert Report.reason_sentence(@gpt_live, "no_answer") == "Nobody answered."
     end
 
     test "a word with no sentence of its own is said without a claim about it" do
-      assert Report.reason_sentence("flux_capacitor: overheated") ==
+      assert Report.reason_sentence(@gpt_live, "flux_capacitor: overheated") ==
                "The call stopped before it finished."
 
-      refute Report.reason_sentence("flux_capacitor") =~ "flux"
-      assert is_nil(Report.reason_sentence(nil))
+      refute Report.reason_sentence(@gpt_live, "flux_capacitor") =~ "flux"
+      assert is_nil(Report.reason_sentence(@gpt_live, nil))
     end
 
     test "every part of a reason is said once, and its detail never" do
-      assert Report.reason_sentence("cannot_proceed; engine_stopped; hangup HTTP 500") ==
+      assert Report.reason_sentence(@gpt_live, "cannot_proceed; engine_stopped; hangup HTTP 500") ==
                "The assistant could not go on with the call, so it ended it. Fermix was " <>
                  "stopping, so it ended the call. Fermix's request to end the call failed."
 
-      refute Report.reason_sentence("create_not_sent: econnrefused 10.0.0.1") =~ "econnrefused"
+      refute Report.reason_sentence(@gpt_live, "create_not_sent: econnrefused 10.0.0.1") =~
+               "econnrefused"
     end
   end
 
@@ -1105,6 +1120,430 @@ defmodule FermixCore.PhoneCalls.ReportTest do
 
       assert Report.status_view(unknown, @expires).uncertainty ==
                "OpenAI's own limit on a call has passed, so its call slot is free."
+    end
+  end
+
+  # A Grok call (M108 §08) is said by its own facts: nothing is placed until
+  # Fermix dials, Telnyx answers Fermix directly and acknowledges its
+  # hang-up, Fermix times the voice, and Telnyx's own limit on a call with no
+  # sound frees the slot. Each golden reads beside its GPT-Live twin above.
+  describe "a Grok call" do
+    @grok_id "telnyx_credential_grok_v1"
+    # Grok's slot: 90 s for the dial's answer, then 3 and 10 minutes.
+    @grok_expires DateTime.add(@t0, 870, :second)
+
+    defp grok_row(overrides),
+      do: row(Map.merge(%{carrier_profile: @grok_id, slot_expires_at: @grok_expires}, overrides))
+
+    test "a confirmed outcome reads as on GPT-Live, its voice time Fermix's own timing" do
+      text = Report.text(%{stated_row() | carrier_profile: @grok_id})
+
+      assert text ==
+               String.replace(
+                 Report.text(stated_row()),
+                 "Voice time: 1 minute 14 seconds, confirmed by OpenAI.",
+                 "Voice time: 1 minute 14 seconds, timed by Fermix."
+               )
+
+      assert text =~ "\nVoice time: 1 minute 14 seconds, timed by Fermix.\n"
+      refute text =~ "OpenAI"
+    end
+
+    test "an end Telnyx never acknowledged: Fermix hung up, the slot held minutes" do
+      call =
+        grok_row(%{
+          status: "closure_unconfirmed",
+          cleanup_attempts: 1,
+          failure_reason: "cancelled_by_owner",
+          vendor_message: "Conversation item\nnot found.",
+          evidence: [%{"speaker" => "recipient", "text" => "Let me check the book, one moment."}]
+        })
+
+      assert Report.text(call) ==
+               lines([
+                 "Phone call to Marrow & Sage (a business), +13125550123",
+                 "Fermix hung up the call, and Telnyx never acknowledged it, so its " <>
+                   "termination is unconfirmed.",
+                 "Outcome: Fermix could not tell what was agreed, if anything.",
+                 "What was said:",
+                 ~s(- The recipient: "Let me check the book, one moment."),
+                 "Fermix holds the call slot until the call is confirmed ended from the " <>
+                   "Telnyx portal, or until Telnyx's own limit on a call with no sound " <>
+                   "passes, 15 minutes after the dial.",
+                 "Voice time is unknown: the call's end was never confirmed.",
+                 "Carrier charges: Telnyx bills the minutes to the account the call went " <>
+                   "through, and Fermix does not know them.",
+                 "Backend work: no backend turns.",
+                 "Why it stopped: The call was stopped at the owner's request.",
+                 ~s(SpaceXAI said: "Conversation item not found.")
+               ])
+
+      assert Report.notice(call) =~
+               provider("SpaceXAI said: Conversation item not found.")
+
+      assert Report.view(%{call | cleanup_attempts: 0}).headline ==
+               "Fermix lost hold of the call before it hung up, and its termination is " <>
+                 "unconfirmed."
+    end
+
+    test "a placement unknown is a call request Telnyx never answered" do
+      call =
+        grok_row(%{
+          status: "dispatch_unknown",
+          failure_reason: "create_unknown: bridge_timeout",
+          voice_seconds: nil
+        })
+
+      assert Report.text(call) ==
+               lines([
+                 "Phone call to Marrow & Sage (a business), +13125550123",
+                 "Whether the call was placed is unknown, because Telnyx never answered " <>
+                   "Fermix's call request. Fermix never dials it again.",
+                 "Outcome: Fermix could not tell what was agreed, if anything.",
+                 "Fermix holds the call slot until the call is confirmed ended from the " <>
+                   "Telnyx portal, or until Telnyx's own limit on a call with no sound " <>
+                   "passes, 15 minutes after the dial.",
+                 "Voice time is unknown.",
+                 "Carrier charges: if the call was placed, Telnyx bills its minutes to the " <>
+                   "account it went through.",
+                 "Backend work: no backend turns.",
+                 "Why it stopped: Telnyx never answered Fermix's call request."
+               ])
+
+      assert Report.status_view(call, DateTime.add(@grok_expires, -1, :second)).holds_call_slot
+
+      assert Report.status_view(call, @grok_expires).uncertainty ==
+               "Telnyx's own limit on a call with no sound has passed, so its call slot is free."
+    end
+
+    test "SpaceXAI refusing the voice dials nothing, in SpaceXAI's own words" do
+      call =
+        grok_row(%{
+          status: "failed",
+          failure_reason: "create_rejected",
+          vendor_message: "Incorrect API key provided",
+          usage_state: "voice_duration_confirmed",
+          voice_seconds: 0
+        })
+
+      assert Report.text(call) ==
+               lines([
+                 "Phone call to Marrow & Sage (a business), +13125550123",
+                 "Nothing was dialed.",
+                 "Why it stopped: SpaceXAI refused to start the call's voice, so nothing was " <>
+                   "dialed.",
+                 ~s(SpaceXAI said: "Incorrect API key provided")
+               ])
+
+      assert Report.view(call).placed == :no
+      assert Report.notice(call) =~ provider("SpaceXAI said: Incorrect API key provided")
+    end
+
+    test "a call Fermix could not start dials nothing either" do
+      call = grok_row(%{status: "failed", failure_reason: "create_not_sent: helper_missing"})
+
+      assert Report.view(call).placed == :no
+
+      assert Report.view(call).why_stopped ==
+               "Fermix could not start the call, so nothing was dialed."
+    end
+
+    test "a call Telnyx refused says so, in Telnyx's own words with its code" do
+      call =
+        grok_row(%{
+          status: "failed",
+          failure_reason: "call_failed",
+          vendor_message: "403 Caller Origination Number is Invalid",
+          usage_state: "voice_duration_confirmed",
+          voice_seconds: 2
+        })
+
+      assert Report.text(call) ==
+               lines([
+                 "Phone call to Marrow & Sage (a business), +13125550123",
+                 "The call failed.",
+                 "Outcome: Fermix could not tell what was agreed, if anything.",
+                 "Voice time: 2 seconds, timed by Fermix.",
+                 "Carrier charges: Telnyx bills the minutes to the account the call went " <>
+                   "through, and Fermix does not know them.",
+                 "Backend work: no backend turns.",
+                 "Why it stopped: Telnyx did not connect the call.",
+                 ~s(Telnyx said: "403 Caller Origination Number is Invalid")
+               ])
+    end
+
+    # The failures Fermix found itself, with no answer in Telnyx's words
+    # (`Grok.Carrier`): each its own sentence, nothing quoted, the end
+    # unconfirmed since Telnyx never said the call is gone, and the outcome's
+    # "Nobody answered." left to why it stopped, which says it more exactly.
+    test "a call whose audio Telnyx answered with could not be carried says so, quoting nothing" do
+      call =
+        grok_row(%{
+          status: "closure_unconfirmed",
+          cleanup_attempts: 1,
+          failure_reason: "audio_not_agreed",
+          outcome_facts: %{"reason" => "not_answered"}
+        })
+
+      assert Report.text(call) ==
+               lines([
+                 "Phone call to Marrow & Sage (a business), +13125550123",
+                 "Fermix hung up the call, and Telnyx never acknowledged it, so its " <>
+                   "termination is unconfirmed.",
+                 "Outcome: The call was answered, but its audio could not be carried, so " <>
+                   "nothing was agreed.",
+                 "Fermix holds the call slot until the call is confirmed ended from the " <>
+                   "Telnyx portal, or until Telnyx's own limit on a call with no sound " <>
+                   "passes, 15 minutes after the dial.",
+                 "Voice time is unknown: the call's end was never confirmed.",
+                 "Carrier charges: Telnyx bills the minutes to the account the call went " <>
+                   "through, and Fermix does not know them.",
+                 "Backend work: no backend turns.",
+                 "Why it stopped: Telnyx answered the call request with audio Fermix cannot " <>
+                   "carry, so Fermix hung up at once; the connection's audio settings at " <>
+                   "Telnyx and what Fermix can carry did not agree."
+               ])
+    end
+
+    # A call Telnyx answered and Fermix hung up on at once was answered: its
+    # label and outcome say what happened instead of "Nobody answered", and a
+    # call Telnyx never answered still reached nobody.
+    test "an answered call whose audio could not be carried is not one nobody answered" do
+      for word <- ~w(encryption_not_agreed audio_not_agreed) do
+        call =
+          grok_row(%{
+            status: "closure_unconfirmed",
+            cleanup_attempts: 1,
+            failure_reason: word,
+            outcome_facts: %{"reason" => "not_answered"}
+          })
+
+        view = Report.view(call)
+        assert view.label == "Audio not carried", word
+
+        assert view.outcome_sentence ==
+                 "The call was answered, but its audio could not be carried, so nothing was " <>
+                   "agreed."
+
+        assert is_nil(view.outcome_reason)
+        assert Report.notice(call) =~ "Outcome: unknown. The call was answered, but its audio"
+      end
+
+      for word <- ~w(carrier_unanswered carrier_connection_lost) do
+        view =
+          Report.view(
+            grok_row(%{
+              status: "closure_unconfirmed",
+              cleanup_attempts: 1,
+              failure_reason: word,
+              outcome_facts: %{"reason" => "not_answered"}
+            })
+          )
+
+        assert {view.label, view.outcome_sentence} ==
+                 {"Nobody answered", "Nobody was reached, so nothing was agreed."}
+      end
+
+      assert "Audio not carried" in Report.sentences()
+
+      assert "The call was answered, but its audio could not be carried, so nothing was agreed." in Report.sentences()
+    end
+
+    test "each failure Fermix found itself has a sentence of its own, and nothing quoted" do
+      for {word, why} <- [
+            {"carrier_unanswered",
+             "Telnyx never answered the call request, so Fermix gave up on it; whether the " <>
+               "phone rang is unknown."},
+            {"carrier_connection_lost",
+             "Fermix's connection to Telnyx dropped before Telnyx answered the call request; " <>
+               "whether the phone rang is unknown."},
+            {"encryption_not_agreed",
+             "Telnyx answered the call request, but it and Fermix could not agree on " <>
+               "encrypting the call's audio, so Fermix hung up at once; the connection's " <>
+               "encryption setting at Telnyx and what Fermix requires did not agree."},
+            {"audio_not_agreed",
+             "Telnyx answered the call request with audio Fermix cannot carry, so Fermix hung " <>
+               "up at once; the connection's audio settings at Telnyx and what Fermix can " <>
+               "carry did not agree."}
+          ] do
+        call =
+          grok_row(%{
+            status: "closure_unconfirmed",
+            cleanup_attempts: 1,
+            failure_reason: word,
+            outcome_facts: %{"reason" => "not_answered"}
+          })
+
+        text = Report.text(call)
+        assert Report.reason_sentence(@grok, word) == why
+        assert text =~ "\nWhy it stopped: " <> why
+        refute text =~ "Nobody answered."
+        refute text =~ ~s(said: ")
+        assert why in Report.sentences()
+      end
+    end
+
+    # Two leads on a Grok row, by its failure word: the carrier's own words
+    # where it refused the call, SpaceXAI's for everything else kept.
+    test "the words kept from outside are Telnyx's where it refused the call, else SpaceXAI's" do
+      for {word, lead} <- [
+            {"call_failed", "Telnyx said: "},
+            {"create_rejected", "SpaceXAI said: "},
+            {"cancelled_by_owner", "SpaceXAI said: "},
+            {"audio_not_agreed", "SpaceXAI said: "}
+          ] do
+        call = grok_row(%{status: "failed", failure_reason: word, vendor_message: "Invented."})
+        assert Report.text(call) =~ ~s(\n#{lead}"Invented.")
+        assert Report.notice(call) =~ provider(lead <> "Invented.")
+      end
+    end
+
+    # The one rule that leaves the outcome's reason out where why the call
+    # stopped already says it (f508c5d17), extended: a busy line and a
+    # declined call each say how nobody answered, so "Nobody answered." is
+    # not said beside them.
+    for {word, why} <- [line_busy: "The line was busy.", call_declined: "The call was declined."] do
+      @busy {Atom.to_string(word), why}
+      test "a #{word} call says how it went unanswered once", %{} do
+        {word, why} = @busy
+
+        call =
+          grok_row(%{
+            failure_reason: word,
+            outcome_facts: %{"reason" => "not_answered"},
+            usage_state: "voice_duration_confirmed",
+            voice_seconds: 3
+          })
+
+        assert Report.text(call) ==
+                 lines([
+                   "Phone call to Marrow & Sage (a business), +13125550123",
+                   "The call ended.",
+                   "Outcome: Nobody was reached, so nothing was agreed.",
+                   "Voice time: 3 seconds, timed by Fermix.",
+                   "Carrier charges: Telnyx bills the minutes to the account the call went " <>
+                     "through, and Fermix does not know them.",
+                   "Backend work: no backend turns.",
+                   "Why it stopped: " <> why
+                 ])
+
+        refute Report.notice(call) =~ "Nobody answered."
+        assert is_nil(Report.status_view(call, @t0).outcome_reason)
+        assert Report.view(call).label == "Nobody answered"
+      end
+    end
+
+    test "a stop says what Fermix does on a call it carries itself" do
+      assert Report.stop_sentence(
+               :stopping,
+               grok_row(%{status: "active", provider_session_id: "grok_invented_session_4"})
+             ) ==
+               "Fermix is hanging up the call. It reads stopping until its end is known, and " <>
+                 "its report follows. Stopping a call does not undo anything agreed on it."
+
+      assert Report.stop_sentence(:stopping, grok_row(%{status: "dispatching"})) ==
+               "The call is still being placed, so Fermix hangs up as soon as Telnyx answers " <>
+                 "the call request. It reads stopping until its end is known, and its report " <>
+                 "follows."
+
+      assert Report.stop_sentence(:stopping, grok_row(%{status: "admitted"})) ==
+               Report.stop_sentence(:stopping, row(%{status: "admitted"}))
+    end
+
+    test "a refusal for an unresolved call names Grok's bound as its way out" do
+      held = DateTime.add(@grok_expires, -60, :second)
+
+      ways =
+        "It holds the call slot until it is confirmed ended, in the recovery view or with " <>
+          "the settings command, or until Telnyx's own limit on a call with no sound passes."
+
+      assert Report.stop_refusal(grok_row(%{status: "dispatch_unknown"}), held) ==
+               "Fermix already stopped its part of that call, and whether it was placed is " <>
+                 "unknown, because Telnyx never answered Fermix's call request. " <> ways
+
+      assert Report.stop_refusal(grok_row(%{status: "closure_unconfirmed"}), held) ==
+               "Fermix already stopped its part of that call, and its termination is " <>
+                 "unconfirmed. " <> ways
+
+      assert Report.stop_refusal(grok_row(%{status: "closure_unconfirmed"}), @grok_expires) ==
+               "That call has already ended."
+    end
+
+    # Each word whose facts are the engine's, on GPT-Live and on Grok.
+    test "every engine word reads true on each engine" do
+      twins = %{
+        "call_failed" =>
+          {"OpenAI reported that the call failed.", "Telnyx did not connect the call."},
+        "provider_session_expired" =>
+          {"OpenAI ended the call at its own limit on a call.",
+           "The phone helper ended the call at its own limit on a call."},
+        "attach_failed" =>
+          {"Fermix could not connect to the call after OpenAI placed it.",
+           "Fermix could not connect to the call after placing it."},
+        "attach_timeout" =>
+          {"Fermix could not connect to the call in time after OpenAI placed it.",
+           "Fermix could not connect to the call in time after placing it."},
+        "create_rejected" =>
+          {"OpenAI refused to place the call.",
+           "SpaceXAI refused to start the call's voice, so nothing was dialed."},
+        "create_not_sent" =>
+          {"Fermix could not send the call to OpenAI.",
+           "Fermix could not start the call, so nothing was dialed."},
+        "create_unknown" =>
+          {"OpenAI never said whether it placed the call.",
+           "Telnyx never answered Fermix's call request."}
+      }
+
+      for {word, {gpt_live, grok}} <- twins do
+        assert Report.reason_sentence(@gpt_live, word) == gpt_live, word
+        assert Report.reason_sentence(@grok, word) == grok, word
+      end
+
+      assert Report.slot_limit(@gpt_live) == "OpenAI's own limit on a call"
+      assert Report.slot_limit(@grok) == "Telnyx's own limit on a call with no sound"
+      assert Report.slot_limit(grok_row(%{})) == Report.slot_limit(@grok)
+    end
+
+    # GPT-Live's closes for content, for a lost connection and for no reason
+    # are OpenAI's own: Grok never writes them, so a Grok row that held one
+    # would claim nothing about it rather than name OpenAI.
+    test "a word only GPT-Live writes claims nothing on a Grok row" do
+      for word <- ~w(provider_connection_lost provider_closed_for_content provider_closed) do
+        assert Report.reason_sentence(@grok, word) == "The call stopped before it finished."
+        assert Report.reason_sentence(@gpt_live, word) =~ "OpenAI"
+      end
+    end
+
+    test "every Grok sentence is among the words the copy gate walks" do
+      for call <- [
+            grok_row(%{status: "closure_unconfirmed", cleanup_attempts: 1}),
+            grok_row(%{status: "closure_unconfirmed"}),
+            grok_row(%{status: "dispatch_unknown"}),
+            grok_row(%{usage_state: "voice_duration_confirmed", voice_seconds: 154})
+          ] do
+        view = Report.view(call)
+
+        for said <- [view.headline, view.slot, view.usage.voice],
+            not is_nil(said),
+            do: assert(said in Report.sentences(), said)
+      end
+
+      assert Report.view(grok_row(%{status: "dispatch_unknown"}), @grok_expires).slot in Report.sentences()
+    end
+  end
+
+  describe "a row's profile" do
+    # Every ledger row names its profile (`PhoneCallsSql`: NOT NULL), so one
+    # that names none is a defect, said loudly rather than in another
+    # engine's words; so is one this engine does not certify.
+    test "a row that names none, or an unknown one, cannot be said" do
+      assert_raise ArgumentError, ~r/names no carrier profile/, fn ->
+        Report.text(Map.delete(row(%{}), :carrier_profile))
+      end
+
+      assert_raise ArgumentError, ~r/"telnyx_invented_v9"/, fn ->
+        Report.view(row(%{carrier_profile: "telnyx_invented_v9"}))
+      end
     end
   end
 

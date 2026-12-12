@@ -15,6 +15,16 @@ defmodule FermixChannels.Test.HomeMove do
 
   import ExUnit.Callbacks, only: [start_supervised!: 2]
 
+  @doc """
+  The device transport a test's enrollment window is given: one that is
+  served already and aligns nothing, in place of the running daemon's
+  (`Mobile.Served`), which a test's window must never reach.
+  """
+  @spec served() :: keyword()
+  def served do
+    [serve: fn -> {:ok, %{transport: true, rail: true}} end, served_changed: fn -> :ok end]
+  end
+
   alias Exqlite.Sqlite3
   alias FermixChannels.Desktop.Peer
   alias FermixChannels.Desktop.Supervisor, as: DesktopSupervisor
@@ -157,7 +167,11 @@ defmodule FermixChannels.Test.HomeMove do
          device_store: store,
          clock: fn -> Agent.get(clock, & &1) end,
          host_name: fn -> {:ok, Keyword.get(opts, :name, "studio-mac")} end
-       ] ++ Keyword.take(opts, [:schedule, :status_changed])},
+       ] ++
+         Keyword.merge(
+           served(),
+           Keyword.take(opts, [:schedule, :status_changed, :serve, :served_changed])
+         )},
       id: {:enrollment, suffix}
     )
 

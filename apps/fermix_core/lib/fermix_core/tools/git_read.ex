@@ -116,10 +116,11 @@ defmodule FermixCore.Tools.GitRead do
     with {:ok, command} <- Support.required_string(args, "command"),
          :ok <- validate_command(command),
          repo = Map.get(args, "repo", File.cwd!()),
-         {:ok, resolved_repo} <- Sandbox.read_path(repo, :git_read, context),
          git_args = Support.optional_string_list(args, "args"),
+         :ok <- GitCommand.validate(command, git_args),
          :ok <- validate_args(git_args),
          :ok <- validate_branch_mode(command, git_args),
+         {:ok, resolved_repo} <- Sandbox.read_path(repo, :git_read, context),
          {:ok, output} <- GitCommand.run(resolved_repo, command, git_args, context) do
       {:ok, Tool.success(output)}
     else

@@ -32,6 +32,7 @@ defmodule FermixChannels.Mobile.Protocol do
   alias FermixChannels.Mobile.PushRelay
   alias FermixChannels.Mobile.WebPush.Encryption
   alias FermixCore.Companion.Protocol, as: ChatProtocol
+  alias FermixCore.ReplyBlocks
   alias FermixCore.Text
 
   @protocol_version 3
@@ -248,6 +249,20 @@ defmodule FermixChannels.Mobile.Protocol do
       {:ok, Map.put(envelope, :bytes, bytes)}
     end
   end
+
+  @doc """
+  The block type names a phone's `hello` payload, decoded by
+  `decode_client_frame/2`, says it draws (`caps.phone.draws`), read by the
+  one rule both wires read such a list by
+  (`FermixCore.ReplyBlocks.hello_draws/1`): its first
+  `FermixCore.ReplyBlocks.max_hello_draws/0` entries, each skipped that is
+  not a string of a block type's form, in order. A hello
+  that names none reads as `[]`. Which of them this engine sends by name is
+  `FermixCore.ReplyBlocks.named_types/1`.
+  """
+  @spec phone_draws(map()) :: [String.t()]
+  def phone_draws(hello) when is_map(hello),
+    do: ReplyBlocks.hello_draws(get_in(hello, ["caps", "phone", "draws"]))
 
   # -- the initiator's side (M75 `Mobile.Rail`): the same rules, from the
   # other end of the wire.
@@ -754,21 +769,35 @@ defmodule FermixChannels.Mobile.Protocol do
   # that it applies the rule that a management setting's id names its
   # machine. Absent from a phone's hello and from an older desktop's; present,
   # objects down to a boolean flag, so the session reads it with nothing left
-  # to check. A later desktop may name more, which is ignored.
+  # to check. A later desktop may name more, which is ignored. A phone names
+  # the block types it draws that are sent by name (`caps.phone.draws`).
   defp optional_hello_caps(%{"caps" => %{} = caps}) do
-    case Map.get(caps, "computer", %{}) do
-      %{} = computer ->
-        if is_boolean(Map.get(computer, "machine_settings", false)),
-          do: :ok,
-          else: {:error, {:invalid_field, "caps.computer"}}
-
-      _other ->
-        {:error, {:invalid_field, "caps.computer"}}
+    with :ok <- computer_hello_caps(Map.get(caps, "computer", %{})) do
+      phone_hello_caps(Map.get(caps, "phone", %{}))
     end
   end
 
   defp optional_hello_caps(%{"caps" => _other}), do: {:error, {:invalid_field, "caps"}}
   defp optional_hello_caps(_payload), do: :ok
+
+  defp computer_hello_caps(%{} = computer) do
+    if is_boolean(Map.get(computer, "machine_settings", false)),
+      do: :ok,
+      else: {:error, {:invalid_field, "caps.computer"}}
+  end
+
+  defp computer_hello_caps(_computer), do: {:error, {:invalid_field, "caps.computer"}}
+
+  # An object whose `draws`, when present, is a list. What the engine reads of
+  # it is `phone_draws/1`, so a later phone that names more, or a name of a
+  # form this engine does not expect, keeps its chat. Any other key is ignored.
+  defp phone_hello_caps(%{} = phone) do
+    if is_list(Map.get(phone, "draws", [])),
+      do: :ok,
+      else: {:error, {:invalid_field, "caps.phone"}}
+  end
+
+  defp phone_hello_caps(_phone), do: {:error, {:invalid_field, "caps.phone"}}
 
   # The system a computer runs (M97 §3.2), named by a desktop's hello; absent
   # from a phone's and from an engine older than the computer record.

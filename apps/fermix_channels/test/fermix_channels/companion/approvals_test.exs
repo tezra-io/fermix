@@ -10,6 +10,7 @@ defmodule FermixChannels.Companion.ApprovalsTest do
 
   alias FermixChannels.Companion.Approvals
   alias FermixChannels.Companion.Output
+  alias FermixCore.SkillCuration.AppCard
 
   setup do
     test_pid = self()
@@ -169,6 +170,45 @@ defmodule FermixChannels.Companion.ApprovalsTest do
     assert Approvals.pending(server, "main", :mobile) == []
   end
 
+  # A clean run can close a heal while its card is on its way to the app:
+  # the end the settle announces then reaches the apps before the card does.
+  # Nothing of a heal's card is kept here, so the late card still goes out,
+  # and nothing takes it back until its end is announced again, which the
+  # heal run does once the card's send has returned (`Jobs.HealRun`).
+  test "a heal's card offered after its end was announced goes out, until it is ended again",
+       %{server: server} do
+    heal_id = "jhl_0a1b2c3d4e5f6a7b"
+    card = job_change_card(heal_id)
+    ended = Output.approval_resolved(:job_change, heal_id, :expired)
+    assert ended["approval_id"] == card["approval_id"]
+
+    assert :ok = Approvals.resolve(server, "main", ended, :all)
+    assert_received {:announced, "main", ^ended, :all}
+
+    assert :ok = Approvals.offer(server, "main", card)
+    assert_received {:announced, "main", ^card, :all}
+    refute_received {:announced, "main", %{"t" => "approval_resolved"}, _audience}
+    refute_received {:scheduled, _message, _delay_ms}
+
+    assert :ok = Approvals.resolve(server, "main", ended, :all)
+    assert_received {:announced, "main", ^ended, :all}
+  end
+
+  test "a skill proposal's card is offered to both transports and never kept", %{server: server} do
+    card = skill_card("TOK12345")
+
+    assert :ok = Approvals.offer(server, "main", card)
+    assert_received {:announced, "main", ^card, :all}
+    refute_received {:scheduled, _message, _delay_ms}
+    assert Approvals.pending(server, "main", :companion) == []
+  end
+
+  test "a card of a kind its record does not offer again is not offered", %{server: server} do
+    assert_raise FunctionClauseError, fn ->
+      Approvals.offer(server, "main", card("TOKEN"))
+    end
+  end
+
   test "after a hello a heal's cards are read again, after the cards in memory", %{
     clock: clock
   } do
@@ -200,7 +240,77 @@ defmodule FermixChannels.Companion.ApprovalsTest do
                    [Map.put(kept, "ttl_s", 60) | offered]
         end)
 
-      assert log =~ "heal card"
+      assert log =~ "waiting card"
+    end
+  end
+
+  # NOTIFY_ON_ACKNOWLEDGEMENT §3.2: a phone held for an approval is pushed
+  # 5 s later if the card still waits for a phone. Every kind pushed today is
+  # found, with what it has left, and a check that cannot read the records
+  # says so instead of answering "none".
+  describe "whether one card still waits for a phone" do
+    test "a phone turn's card and an inbox card wait, with what they have left", %{
+      server: server,
+      clock: clock
+    } do
+      phone_turn = card("PHONE")
+      inbox = card("INBOX")
+      assert :ok = Approvals.announce(server, "main", phone_turn, :mobile)
+      assert :ok = Approvals.announce(server, "main", inbox, :all)
+      Agent.update(clock, &(&1 + 5_000))
+
+      assert {:ok, {:waiting, 55}} =
+               Approvals.waiting(server, "main", phone_turn["approval_id"])
+
+      assert {:ok, {:waiting, 55}} = Approvals.waiting(server, "main", inbox["approval_id"])
+      assert {:ok, :ended} = Approvals.waiting(server, "work", inbox["approval_id"])
+    end
+
+    test "a heal's card waits while its record offers it", %{clock: clock} do
+      heal = job_change_card("jhl_0a1b2c3d4e5f6a7b")
+      server = store(clock, fn "main" -> {:ok, [heal]} end)
+
+      assert {:ok, {:waiting, 604_800}} =
+               Approvals.waiting(server, "main", heal["approval_id"])
+    end
+
+    test "a card answered, expired, or the Mac's alone does not wait for a phone", %{
+      server: server,
+      clock: clock
+    } do
+      answered = card("ANSWERED")
+      expired = card("EXPIRED")
+      macs = card("MAC")
+
+      assert :ok = Approvals.announce(server, "main", answered, :mobile)
+      assert :ok = Approvals.announce(server, "main", macs, :companion)
+
+      resolved = %{
+        "t" => "approval_resolved",
+        "approval_id" => answered["approval_id"],
+        "outcome" => "approved"
+      }
+
+      assert :ok = Approvals.resolve(server, "main", resolved, :mobile)
+      assert {:ok, :ended} = Approvals.waiting(server, "main", answered["approval_id"])
+      assert {:ok, :ended} = Approvals.waiting(server, "main", macs["approval_id"])
+
+      assert :ok = Approvals.announce(server, "main", expired, :mobile)
+      Agent.update(clock, &(&1 + 60_000))
+      assert {:ok, :ended} = Approvals.waiting(server, "main", expired["approval_id"])
+    end
+
+    test "a record source that fails is the answer, not none", %{clock: clock} do
+      kept = card("TOKEN")
+
+      for {answer, expected} <- [
+            {{:error, :repo_timeout}, {:error, :repo_timeout}},
+            {:not_a_reply, {:error, {:invalid_waiting_cards, :not_a_reply}}}
+          ] do
+        server = store(clock, fn "main" -> answer end)
+        assert :ok = Approvals.announce(server, "main", kept, :mobile)
+        assert ^expected = Approvals.waiting(server, "main", kept["approval_id"])
+      end
     end
   end
 
@@ -215,6 +325,12 @@ defmodule FermixChannels.Companion.ApprovalsTest do
   end
 
   defp card(token), do: Output.approval(%{kind: :sandbox, text: "Allow?", token: token})
+
+  defp skill_card(token) do
+    "Skill proposal: tide_tables\nWhy: asked often."
+    |> AppCard.spec(token)
+    |> Output.approval()
+  end
 
   defp job_change_card(heal_id) do
     Output.approval(%{

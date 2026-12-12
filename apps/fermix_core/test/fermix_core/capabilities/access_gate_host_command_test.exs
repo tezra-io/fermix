@@ -308,10 +308,11 @@ defmodule FermixCore.Capabilities.AccessGateHostCommandTest do
 
     # The gate reads [] as "the full surface", so a job with no allowlist would
     # run every host command ungated: a tainted Linux turn cannot launder a
-    # command through one.
+    # command through one. (Where the owner can be asked, they are:
+    # `access_gate_every_tool_job_test.exs`.)
     test "a tainted turn may not set up a job with no allowlist", ctx do
       assert {:error, text} = AccessGate.check_job_tools([], tainted(ctx, @linux))
-      assert text =~ "Name the tools the job needs"
+      assert text =~ "with allowed_tools naming the tools the job's task needs"
       assert :ok = AccessGate.check_job_tools(["web_search"], tainted(ctx, @linux))
       assert :ok = AccessGate.check_job_tools([], chat(ctx, @linux))
       assert :ok = AccessGate.check_job_tools([], tainted(ctx, @darwin))
@@ -336,7 +337,8 @@ defmodule FermixCore.Capabilities.AccessGateHostCommandTest do
         assert {:error, text} = AccessGate.check_job_tools(names, tainted(ctx, @linux)),
                inspect(names)
 
-        assert text =~ "Name the tools the job needs"
+        assert text =~ "the job start a skill or set up, change or start other jobs"
+        assert text =~ List.last(names) <> " in allowed_tools lets the job"
         assert :ok = AccessGate.check_job_tools(names, chat(ctx, @linux))
         assert :ok = AccessGate.check_job_tools(names, tainted(ctx, @darwin))
       end
@@ -352,7 +354,12 @@ defmodule FermixCore.Capabilities.AccessGateHostCommandTest do
         assert {:error, text} = AccessGate.check_job_tools(names, tainted(ctx, @linux)),
                inspect(names)
 
-        assert text =~ "Name the tools the job needs"
+        assert text =~ "the job start a skill or set up, change or start other jobs"
+
+        assert text =~
+                 "Call schedule_job again without " <>
+                   if(length(names) == 1, do: "it", else: "them")
+
         assert :ok = AccessGate.check_job_tools(names, chat(ctx, @linux))
         assert :ok = AccessGate.check_job_tools(names, tainted(ctx, @darwin))
       end

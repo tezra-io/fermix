@@ -557,9 +557,8 @@ defmodule FermixChannels.Channels.DiscordTest do
       assert received == allowed + 1
     end
 
-    # Proof the fetch runs through the streaming collector: Req only advertises
-    # `accept-encoding` when `into:` is nil, and a buffered body is gunzipped by
-    # Req's `decompress_body` step before any cap can see it.
+    # A fetch that never asks for a compressed body leaves nothing to inflate.
+    # (The cap test above proves it streams.)
     test "never advertises accept-encoding, so there is no decompression amplifier" do
       Req.Test.stub(:discord, fn conn ->
         assert Plug.Conn.get_req_header(conn, "accept-encoding") == []

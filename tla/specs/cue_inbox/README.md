@@ -822,3 +822,59 @@ still last, and `maybe_cues_supervisor/1` is as it was. The boot reset and
 the orphan reclaim this spec models are the one engine's: a second daemon is
 refused before any child starts, which `engine_boot` checks. No step,
 variable or check changed; the spec cites no `application.ex` line.
+
+## Re-read for Auto Heal's recovered rerun and counted ends (HEAL-1, HEAL-3, 2026-11-29)
+
+The fixes of `job_heal`'s HEAL-1 and HEAL-3 staled `handle_info` in the
+`scheduler.ex` pin. Its reconcile-tick clause now calls
+`recover_rerun_asks/2` after `start_heal_run/2` and before
+`admit_cue_runs/2`. A heal run's own DOWN clause first counts an abnormal
+end of that run on `job_heals`, under the lease it held
+(`count_heal_run_end/4`), then calls `start_heal_run/2` as before, then the
+same recovery. The recovery reads `job_heals` and the job's latest run, and
+for a heal whose concluded rerun no heal run recorded it may claim a manual
+run of that job (`manual_run/3`), only while the run ceiling has a free
+slot (`at_capacity?/1`, the due scan's own test). This spec does not model
+that run, as it models no cron or manual run. On the reconcile tick it is
+claimed before admission, as the due scan's cron runs are, so it can only
+leave admission fewer free slots: the cue share is still a bound on cue
+runners, and `free_cue_slots/1`, the monitors of cue runs and every
+delivery are as they were. The count writes no delivery, no run row and no
+monitor counted here. The run DOWN clauses, `init` and the reconcile pass
+of runs are unchanged. No step, variable or check changed; the comment on
+the run's DOWN names the recovered run. The spec's `scheduler.ex` citations
+were not moved: they already name an earlier layout of the file
+(`@max_active_runs` is cited at `:79`; it was at `:91` before this change).
+
+## Re-read for a heal message a clean run overtook (HEAL-2, 2026-12-02)
+
+The fix of `job_heal`'s HEAL-2 staled `init` in the `scheduler.ex` pin: one
+comment inside it, on the `heal_card_opts` test seam, now also names the
+Scheduler's heal runs, which `start_claimed_heal/2` (not pinned here) hands
+the seam to. `init/1`'s code is unchanged, as are every other pinned
+function, admission, the cue share, the monitors of cue runs and every
+delivery. No step, variable, check or citation changed.
+
+## Re-read for the conversation store's one Repo decision (2026-12-04)
+
+The change that has the application decide, as it builds the tree, whether
+the conversation store has a Repo staled the `application.ex` pin:
+`supervision_children/3` passes the role on to `every_boot_children/3`,
+which builds the store's child for it (no Repo where the role's tree starts
+none). No child is added, dropped or moved, `daemon_children/2` and
+`maybe_cues_supervisor/1` are as they were, and the tree is still
+`:rest_for_one`. No step, variable or check changed. The spec cites no
+`application.ex` line.
+
+## Re-read for the vendors' own model lists (2026-12-06)
+
+The core tree gained `Providers.ListedModels` (`dbf5bc40d`), a process
+between the snapshot scheduler and the cue tree that keeps, in memory, the
+model lists OpenAI, Anthropic and xAI publish, for the pickers. It staled
+the `application.ex` pin. It reads and writes no delivery, watcher, run or
+proposal row, and no row of any other kind. The cue tree is still the
+tree's last child. A crash of the new child restarts the cue tree alone, as
+a crash of the snapshot scheduler already did, which the model takes as
+`FiltersRestart`; `Jobs.Scheduler`, before it, is untouched, and
+`maybe_cues_supervisor` is as it was. Nothing the spec models changed; it
+cites no `application.ex` line.

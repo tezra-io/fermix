@@ -21,7 +21,8 @@ defmodule FermixTestSupport.FakeBrowserHostConnection do
 
   @doc "Starts a fake connection. `responses` maps a request `type` to its `responder`."
   @spec start_link(%{String.t() => responder()}) :: GenServer.on_start()
-  def start_link(responses \\ %{}) when is_map(responses), do: GenServer.start(__MODULE__, responses)
+  def start_link(responses \\ %{}) when is_map(responses),
+    do: GenServer.start(__MODULE__, responses)
 
   @doc "Sets (or replaces) the answer for one request `type`."
   @spec respond(pid(), String.t(), responder()) :: :ok

@@ -1,6 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
+# dependencies = ["cryptography>=42"]
 # ///
 """Seed a disposable capability-eval FERMIX_HOME so `make capability` can run.
 
@@ -101,25 +102,33 @@ the manifest (one seeded before it existed) gets neither.
 `--phone-calls` (M94) turns phone calls on for the phone_call suite
 (suites/phone_call.yaml): `[fermix_core.phone_calls]` enabled with an invented
 caller number in the fiction-only 555-01xx range and an invented trunk username,
-the trunk password and the OpenAI Platform key the phone engine reuses (the
-`openai` provider's slot) as invented values in the home's own file store
-(`secrets/PHONE_CALLS_SIP_PASSWORD`, `secrets/OPENAI_API_KEY`, the names
+the trunk password and the phone engine's key as invented values in the home's
+own file store (`secrets/PHONE_CALLS_SIP_PASSWORD` and the key's secret, the names
 `SecretWriter.File` reads; the config holds `@file`), and a manifest,
-`eval-fixtures/phone_calls.json`, that says so. Every value is
-`evallib.phone_sim.SEEDED`, the one the runners' simulated GPT-Live endpoint
-checks each create against. Turning the section on is the one setup decision a
-call needs; the owner's confirmation of a call that outside content asked for
-(the access gate) is not pre-granted, because two scenarios are about it. The
-daemon reaches the simulator, never OpenAI or a carrier: a development build
-decides at boot where its calls go (`FermixCore.Application.phone_call_transport_opts/2`)
-and sends them to `FERMIX_EVAL_FIXTURE_ORIGIN` when this home's
-`eval-fixtures/fixture_server.json` honours it, refusing every call when it is set
-and not honoured. `capability-daemon.sh` sets the variable from that manifest each
-time it starts the daemon, which is only after this seed has written it, and drops
-an `OPENAI_API_KEY` the caller's environment carries for such a home, so the
-invented key is the one in use. Refused with a scored `openai` provider or the
-`openai_live` voice engine, which need that real key. A seed without it removes
-what a previous phone seed wrote, and the suite is held out as NOT EVALUATED.
+`eval-fixtures/phone_calls.json`, that says so and names the engine.
+`--phone-engine` picks the engine (`PHONE_KEY_PROVIDERS`): `openai_live`
+(GPT-Live, the product's default, so its section names none), whose key is the
+OpenAI Platform key in the `openai` provider's slot (`OPENAI_API_KEY`), or
+`xai_realtime` (Grok, `engine = "xai_realtime"`, the voice left at the engine's
+default), whose key is the SpaceXAI key in the `xai` provider's slot
+(`XAI_API_KEY`). Every value is `evallib.phone_sim.SEEDED`, the one the
+runners' simulated endpoint of that engine checks each call against. Turning the
+section on (and, for Grok, choosing the engine) is the setup a call needs; the
+owner's confirmation of a call that outside content asked for (the access gate)
+is not pre-granted, because two scenarios are about it. The daemon reaches the
+simulator, never OpenAI, xAI or a carrier: a development build decides at boot
+where its calls go (`FermixCore.Application.phone_call_transport_opts/2`) and sends
+them to `FERMIX_EVAL_FIXTURE_ORIGIN` when this home's
+`eval-fixtures/fixture_server.json` honours it, a Grok call's phone helper being
+the simulated one in its own checkout, refusing every call when it is set and not
+honoured. `capability-daemon.sh` sets the variable from that manifest each time it
+starts the daemon, which is only after this seed has written it, and drops the
+engine's key variable (the manifest's `api_key_env`) from the caller's environment
+for such a home, so the invented key is the one in use. Refused with a scored
+provider whose slot the phone engine's key fills (`openai` for GPT-Live, `xai` for
+Grok), or a voice engine that reads that same slot, which need the real key. A
+seed without it removes what a previous phone seed wrote, and the suite is held
+out as NOT EVALUATED.
 
 `--coding-signed-out` (M98 D10) gives coding_harness's signed-out case a Claude
 Code that fails every run as signed out: a stub `claude` in `<home>/eval-bin`
@@ -149,6 +158,23 @@ history, and a heal's proposal an `approval` card on the socket, which `drive: a
 reads and answers as the app does. The two flags are exclusive (one inbox); the
 manifest names the target, and a case that `requires: [owner_inbox_app]` is held
 out of a home seeded without it.
+
+`--paired-phone` pairs one phone to the home for the `drive: phone` suites, as the
+owner's first pairing would and without its attested ceremony: the daemon's phone
+identity (`Mobile.Identity`: its Noise key and its P-256 TLS key and self-signed
+certificate under `mobile/`, fresh at every seed), the phone's row in the
+paired-device store (`mobile/devices.toml`, beside the --computers rows when both
+are asked), and `[fermix_channels.mobile]` on with its listener on 127.0.0.1 at a
+port picked at seed time and no reach from anywhere (`iroh = false`). The manifest,
+`eval-fixtures/paired_phone.json`, holds what the phone connects by: the address,
+the certificate's fingerprint, the daemon's Noise public key, and the phone's id and
+private key, all invented (`evallib/phone_drive.py`). `capability-daemon.sh up`
+waits for the listener to answer, which the daemon starts only once the home's setup
+is finished: a provider with no credentials holds it (keyless ollama needs a base
+URL, `OLLAMA_BASE_URL` in the daemon's environment). Off by default; a seed without it removes what a
+previous one wrote, so the listener stays dormant as on a home never paired, and a
+case that `requires: [paired_phone]` is held out. Identity files or a devices file
+no manifest of this seed accounts for are refused, never replaced.
 """
 
 from __future__ import annotations
@@ -168,8 +194,8 @@ import tomllib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from evallib import owner_inbox, safe_rm  # noqa: E402
-from evallib.fixture_server import FIXTURE_MANIFEST  # noqa: E402
+from evallib import owner_inbox, phone_drive, safe_rm  # noqa: E402
+from evallib.fixture_server import FIXTURE_MANIFEST, PHONE_MANIFEST  # noqa: E402
 from evallib.phone_sim import SEEDED as PHONE_SEEDED  # noqa: E402
 
 DEV_HOME = os.path.expanduser("~/.fermix-dev")
@@ -403,12 +429,36 @@ COMPUTERS = (
                 {"id": "places", "state": "unavailable",
                  "sentence": "Looking places up in Apple Maps needs the Fermix app on a Mac."}]},
 )
+# A paired phone, with --paired-phone: the daemon's phone identity as its first
+# pairing would make it (`Mobile.Identity`: the Noise key, the TLS key and its
+# certificate, each 0600 in the 0700 `mobile/`), and the phone's row in the
+# paired-device store (`DeviceStore`: a lowercase uuid, name and model 1..255 bytes,
+# its Noise key and push salt 32 bytes each, no platform or attestation fact, which
+# only an attested pairing proves). Invented and fixed, but the keys, which are fresh.
+PAIRED_PHONE_MANIFEST = phone_drive.MANIFEST
+IDENTITY_FILES = tuple(os.path.join("mobile", name)
+                       for name in ("gateway_key", "tls.key", "tls.crt"))
+PAIRED_PHONE = {"device_id": "3c9b7e21-5f4a-4d8e-b6c2-0a1e9d7f4b38", "name": "Eval phone",
+                "model": "Fermix eval phone", "created_at": "2026-12-01T09:00:00Z"}
+PHONE_LISTENER_HOST = "127.0.0.1"
+# The certificate's life, as `Mobile.Identity` makes it.
+TLS_VALIDITY_DAYS = 3_650
 # Phone calls (M94), with --phone-calls: the manifest the runners read, and the
 # two secrets in the home's file store, by the names `SecretWriter.File` reads
 # (the registry's environment name), with the invented values the simulator checks.
-PHONE_CALLS_MANIFEST = os.path.join("eval-fixtures", "phone_calls.json")
-PHONE_SECRETS = {"PHONE_CALLS_SIP_PASSWORD": PHONE_SEEDED["sip_password"],
-                 "OPENAI_API_KEY": PHONE_SEEDED["openai_api_key"]}
+PHONE_CALLS_MANIFEST = PHONE_MANIFEST
+PHONE_PASSWORD_SECRET = "PHONE_CALLS_SIP_PASSWORD"
+# Each phone engine's key is a provider's api_key slot (`PhoneCalls.CarrierProfile`'s
+# `api_key_provider`): the voice engine of the same name reads the same slot.
+PHONE_KEY_PROVIDERS = {"openai_live": "openai", "xai_realtime": "xai"}
+DEFAULT_PHONE_ENGINE = "openai_live"
+# What each engine's calls reach in the runners: the simulators, and on Grok the
+# helper the engine spawns in place of fermix-sip.
+PHONE_SIMULATED_BY = {
+    "openai_live": {"simulator": "benchmark/bin/evallib/phone_sim.py"},
+    "xai_realtime": {"simulator": "benchmark/bin/evallib/grok_sim.py",
+                     "helper": "benchmark/bin/fermix-sip-sim"},
+}
 _ENV_KEY_PROVIDERS = {
     "openai": "OPENAI_API_KEY",
     "anthropic": "ANTHROPIC_API_KEY",
@@ -455,8 +505,9 @@ def dev_provider(dev: dict, pid: str) -> tuple[str, dict, str | None]:
 def render_config(
     home: str, pid: str, blk: dict, profile: str | None,
     explicit: bool = False, voice: str | None = None, cues: dict | None = None,
-    computers: bool = False, voice_conversation: str = "chat", phone_calls: bool = False,
+    computers: bool = False, voice_conversation: str = "chat", phone_engine: str | None = None,
     owner_inbox_cli: bool = False, owner_inbox_app: bool = False,
+    paired_phone_port: int | None = None,
 ) -> str:
     uses_key = "api_key" in blk
     if explicit:
@@ -544,8 +595,15 @@ def render_config(
     # outside content is asked before it sets up a job that signs in to websites:
     # nobody answers a question during an eval run, so an unseeded home would
     # refuse the set-up as unanswered and score the job's own work 0.
+    # `every_tool_jobs = "refuse"` answers the other question such a turn is
+    # asked, about a job that names no tools (it runs every tool, a command
+    # Fermix cannot sandbox among them). It is not a pre-grant: no setting lets
+    # that job through. Nobody is asked, and the call is refused at once, a new
+    # job told to name its tools, where an unseeded home would wait out the same
+    # 60 unanswered seconds first; a new job bound to a skill whose own tool
+    # list passes is not refused, since schedule_job gives it that list instead.
     lines += ["[fermix_core.jobs]", 'default_delivery_mode = "channel"',
-              "confirm_sign_in_jobs = false", ""]
+              "confirm_sign_in_jobs = false", 'every_tool_jobs = "refuse"', ""]
     # With --owner-inbox-cli the target is the local chat instead: a local channel
     # is the owner's own at rung one, and its adapter sends with no credentials, so
     # a message to the owner's inbox lands (`evallib.owner_inbox`).
@@ -574,47 +632,71 @@ def render_config(
         # Places are looked up on the studio Mac, as a server's are (D13): a Mac
         # dev daemon carries the Apple helper and would search Apple Maps itself.
         lines += ["[fermix_core.tools.place_search]", 'backend = "computer"', ""]
-    if phone_calls:
-        lines += phone_call_lines()
+    if phone_engine is not None:
+        lines += phone_call_lines(phone_engine)
+    if paired_phone_port is not None:
+        lines += paired_phone_lines(paired_phone_port)
     return "\n".join(lines)
 
 
-def phone_call_lines() -> list[str]:
-    """Phone calls on, for the phone_call suite: the switch and the invented trunk,
-    its password and the phone engine's OpenAI key in the home's file store
-    (`write_phone_fixtures` writes them). The `openai` provider block holds only
-    that key; the scored provider stays this home's primary."""
-    return ["# Phone calls (M94) for the phone_call suite. Every value is invented; the",
-            "# daemon's calls reach the runners' simulated GPT-Live endpoint and nothing else.",
-            "[fermix_core.phone_calls]", "enabled = true",
+def phone_key_env(engine: str) -> str:
+    """The secret (and daemon environment variable) the phone engine's key is."""
+    return _ENV_KEY_PROVIDERS[PHONE_KEY_PROVIDERS[engine]]
+
+
+def phone_secrets(engine: str) -> dict[str, str]:
+    """The two invented secrets a phone seed on `engine` stores, by name: the
+    trunk's password and the engine's key."""
+    provider = PHONE_KEY_PROVIDERS[engine]
+    return {PHONE_PASSWORD_SECRET: PHONE_SEEDED["sip_password"],
+            phone_key_env(engine): PHONE_SEEDED[f"{provider}_api_key"]}
+
+
+def phone_call_lines(engine: str) -> list[str]:
+    """Phone calls on, for the phone_call suite: the switch, the engine when it is
+    not the product's default, and the invented trunk, its password and the
+    engine's key in the home's file store (`write_phone_fixtures` writes them).
+    The key's provider block holds only that key; the scored provider stays this
+    home's primary."""
+    if engine not in PHONE_KEY_PROVIDERS:
+        raise ValueError(f"phone engine must be one of {sorted(PHONE_KEY_PROVIDERS)}, "
+                         f"got {engine!r}")
+    chosen = [] if engine == DEFAULT_PHONE_ENGINE else [f"engine = {json.dumps(engine)}"]
+    return [f"# Phone calls (M94) for the phone_call suite, on {engine}. Every value is",
+            "# invented; the daemon's calls reach the runners' simulated endpoint and nothing else.",
+            "[fermix_core.phone_calls]", "enabled = true", *chosen,
             f"caller_number = {json.dumps(PHONE_SEEDED['caller_number'])}",
             f"sip_username = {json.dumps(PHONE_SEEDED['sip_username'])}",
             'sip_password = "@file"', "",
-            "[fermix_core.providers.openai]", 'api_key = "@file"', ""]
+            f"[fermix_core.providers.{PHONE_KEY_PROVIDERS[engine]}]", 'api_key = "@file"', ""]
 
 
-def write_phone_fixtures(home: str) -> dict:
+def write_phone_fixtures(home: str, engine: str) -> dict:
     """The two secrets (directory 0700, files 0600, the store's own modes) and the
-    manifest that says this seed wrote them. Rewritten whole on every seed."""
+    manifest that says this seed wrote them, on which engine. Rewritten whole on
+    every seed: what an earlier phone seed wrote goes first."""
+    clear_phone_fixtures(home)
     directory = os.path.join(home, "secrets")
     make_private_dir(directory)
-    for name, value in PHONE_SECRETS.items():
+    secrets_ = phone_secrets(engine)
+    for name, value in secrets_.items():
         write_private(os.path.join(directory, name), value)
-    manifest = {"caller_number": PHONE_SEEDED["caller_number"],
+    manifest = {"engine": engine, "api_key_env": phone_key_env(engine),
+                "caller_number": PHONE_SEEDED["caller_number"],
                 "sip_username": PHONE_SEEDED["sip_username"],
-                "secrets": sorted(PHONE_SECRETS),
-                "simulator": "benchmark/bin/evallib/phone_sim.py"}
+                "secrets": sorted(secrets_), **PHONE_SIMULATED_BY[engine]}
     write_private(os.path.join(home, PHONE_CALLS_MANIFEST), json.dumps(manifest, indent=2))
     return manifest
 
 
 def clear_phone_fixtures(home: str) -> None:
-    """A seed without --phone-calls: remove what a previous phone seed wrote (its
-    manifest says so), so the suite is held out and no stored key lingers."""
+    """Remove what a previous phone seed wrote (its manifest says so), so a seed
+    without --phone-calls holds the suite out and no stored key lingers: every
+    secret a phone seed on any engine stores."""
     if not os.path.isfile(os.path.join(home, PHONE_CALLS_MANIFEST)):
         return
-    for name in [*(os.path.join("secrets", secret) for secret in PHONE_SECRETS),
-                 PHONE_CALLS_MANIFEST]:
+    names = sorted({name for engine in PHONE_KEY_PROVIDERS for name in phone_secrets(engine)})
+    for name in [*(os.path.join("secrets", secret) for secret in names), PHONE_CALLS_MANIFEST]:
         path = os.path.join(home, name)
         if os.path.isfile(path):
             os.remove(safe_rm.check(path, home, min_below=1))
@@ -642,16 +724,20 @@ def clear_owner_inbox_manifest(home: str) -> None:
         os.remove(safe_rm.check(path, home, min_below=1))
 
 
-def phone_calls_error(pid: str, voice_engine: str | None) -> str | None:
+def phone_calls_error(pid: str, voice_engine: str | None, phone_engine: str) -> str | None:
     """Why this seed cannot turn phone calls on, or None. The phone engine reuses
-    the `openai` provider's key, which the seed makes an invented one; a scored
-    `openai` provider or the GPT-Live voice engine needs the real one."""
-    if pid == "openai":
-        return ("--phone-calls stores an invented OpenAI key for the phone engine, which "
-                "the scored openai provider would use too; score another provider")
-    if voice_engine == "openai_live":
-        return ("--phone-calls stores an invented OpenAI key, which the openai_live voice "
-                "engine would use too; seed voice and phone calls in separate homes")
+    its provider's key slot (`openai` for GPT-Live, `xai` for Grok), which the seed
+    makes an invented key; a scored provider of that slot, or the voice engine that
+    reads it, needs the real one."""
+    provider = PHONE_KEY_PROVIDERS[phone_engine]
+    if pid == provider:
+        return (f"--phone-calls on {phone_engine} stores an invented {provider} key for the "
+                f"phone engine, which the scored {provider} provider would use too; score "
+                "another provider")
+    if voice_engine is not None and PHONE_KEY_PROVIDERS.get(voice_engine) == provider:
+        return (f"--phone-calls on {phone_engine} stores an invented {provider} key, which the "
+                f"{voice_engine} voice engine would use too; seed voice and phone calls in "
+                "separate homes")
     return None
 
 
@@ -771,24 +857,26 @@ def free_door_port() -> int:
 FIXTURE_PORT_PROBES = 8
 
 
-def free_fixture_port(door_port: int | None) -> int:
-    """A port nothing listens on now and that is not this home's door, for the
-    runners' fixture server (`FIXTURE_MANIFEST`). Something taking it before a run
+def free_fixture_port(*taken: int | None) -> int:
+    """A port nothing listens on now and that is none of this home's others (its
+    door's, its phone listener's), for the runners' fixture server
+    (`FIXTURE_MANIFEST`) or the phone listener. Something taking it before a run
     starts fails that run's fixture server loudly, naming the port."""
     for _probe in range(FIXTURE_PORT_PROBES):
         port = free_door_port()
-        if port != door_port:
+        if port not in taken:
             return port
-    die(f"no free fixture port other than the door's {door_port} "
+    die(f"no free fixture port other than {[port for port in taken if port]} "
         f"in {FIXTURE_PORT_PROBES} probes")
 
 
-def write_fixture_manifest(home: str, door_port: int | None, phone_calls: bool = False) -> int:
+def write_fixture_manifest(home: str, door_port: int | None, phone_calls: bool = False,
+                           phone_port: int | None = None) -> int:
     """Record this seed's fixture port, rewritten on every seed: the port both runners
     bind and the origin capability-daemon.sh hands the daemon's web_fetch. With
-    --phone-calls it also records that the same origin is the simulated GPT-Live
+    --phone-calls it also records that the same origin is the simulated phone
     endpoint the daemon's calls go to."""
-    port = free_fixture_port(door_port)
+    port = free_fixture_port(door_port, phone_port)
     manifest = {"port": port, **({"phone_calls": True} if phone_calls else {})}
     write_private(os.path.join(home, FIXTURE_MANIFEST), json.dumps(manifest) + "\n")
     return port
@@ -907,11 +995,14 @@ def computer_noise_pk(device_id: str) -> str:
     return base64.b64encode(digest).decode("ascii")
 
 
-def render_devices() -> str:
-    """`mobile/devices.toml` with one desktop row per computer in `COMPUTERS`."""
-    lines = ["# Managed by benchmark/bin/seed_capability_home.py --computers: the",
-             "# computers linked to this home, all away (no session).", ""]
-    for computer in COMPUTERS:
+def render_devices(computers: bool = True, phone: dict | None = None) -> str:
+    """`mobile/devices.toml` with one desktop row per computer in `COMPUTERS`
+    (--computers), and the paired phone's row (--paired-phone, its manifest)."""
+    lines = []
+    if computers:
+        lines += ["# Managed by benchmark/bin/seed_capability_home.py --computers: the",
+                  "# computers linked to this home, all away (no session).", ""]
+    for computer in COMPUTERS if computers else ():
         lines += ["[[devices]]"]
         lines += [f"{key} = {json.dumps(computer[key])}"
                   for key in ("device_id", "name", "model")]
@@ -921,7 +1012,31 @@ def render_devices() -> str:
                   f"platform = {json.dumps(computer['platform'])}",
                   f"last_seen = {json.dumps(computer['last_seen'])}",
                   f"backups = {json.dumps(computer['backups'])}", ""]
+    if phone is not None:
+        lines += ["# Managed by benchmark/bin/seed_capability_home.py --paired-phone: the",
+                  "# phone `drive: phone` connects as.", "", "[[devices]]"]
+        lines += [f"{key} = {json.dumps(PAIRED_PHONE[key])}"
+                  for key in ("device_id", "name", "model")]
+        lines += [f"noise_pk = {json.dumps(phone['phone_public_key'])}",
+                  f"created_at = {json.dumps(PAIRED_PHONE['created_at'])}",
+                  'kind = "phone"',
+                  f"apns_key_salt = {json.dumps(phone['apns_key_salt'])}", ""]
     return "\n".join(lines)
+
+
+def write_devices(home: str, computers: bool = True, phone: dict | None = None) -> None:
+    """The devices file with the rows this seed links (`render_devices`), directory
+    0700 and file 0600, the modes `DeviceStore` refuses anything but. Rewritten whole
+    on every seed. One no manifest of this seed accounts for is refused, never
+    overwritten: an eval home pairs nothing, so it is someone else's."""
+    devices = os.path.join(home, DEVICES_FILE)
+    accounted = any(os.path.isfile(os.path.join(home, manifest))
+                    for manifest in (COMPUTERS_MANIFEST, PAIRED_PHONE_MANIFEST))
+    if os.path.exists(devices) and not accounted:
+        die(f"refusing to replace {devices}: this seed did not write it (no "
+            f"{COMPUTERS_MANIFEST} or {PAIRED_PHONE_MANIFEST}); remove it or seed a fresh home")
+    make_private_dir(os.path.dirname(devices))
+    write_private(devices, render_devices(computers, phone))
 
 
 def computer_record(computer: dict) -> dict:
@@ -943,19 +1058,12 @@ def make_private_dir(path: str) -> None:
     os.chmod(path, 0o700)
 
 
-def write_computer_fixtures(home: str) -> dict:
-    """The three computers (`COMPUTERS`): the devices file (directory 0700, file
-    0600, the modes `DeviceStore` refuses anything but), one record each under
+def write_computer_fixtures(home: str, phone: dict | None = None) -> dict:
+    """The three computers (`COMPUTERS`): the devices file (`write_devices`, with the
+    paired phone's row too when `phone` is its manifest), one record each under
     `device/computers/` (0700 / 0600), and the manifest that says this seed
-    wrote them. Rewritten whole on every seed. A devices file the manifest does
-    not account for is refused, never overwritten: an eval home pairs nothing,
-    so it is someone else's."""
-    devices = os.path.join(home, DEVICES_FILE)
-    if os.path.exists(devices) and not os.path.isfile(os.path.join(home, COMPUTERS_MANIFEST)):
-        die(f"refusing to replace {devices}: this seed did not write it (no "
-            f"{COMPUTERS_MANIFEST}); remove it or seed a fresh home")
-    make_private_dir(os.path.dirname(devices))
-    write_private(devices, render_devices())
+    wrote them. Rewritten whole on every seed."""
+    write_devices(home, computers=True, phone=phone)
     make_private_dir(os.path.join(home, os.path.dirname(COMPUTER_RECORDS_DIR)))
     make_private_dir(os.path.join(home, COMPUTER_RECORDS_DIR))
     for computer in COMPUTERS:
@@ -979,6 +1087,104 @@ def clear_computer_fixtures(home: str) -> None:
     for path in [history, *computer_paths(home)]:
         if os.path.isfile(path):
             os.remove(safe_rm.check(path, home, min_below=1))
+
+
+def tls_identity() -> tuple[bytes, bytes, str]:
+    """A fresh P-256 key and its self-signed certificate, PEM each, as
+    `Mobile.Identity` makes them (CN "Fermix Mobile", a server's, ten years), and
+    the certificate's SHA-256 fingerprint, which a phone trusts it by."""
+    from datetime import datetime, timedelta, timezone
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Fermix Mobile")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=TLS_VALIDITY_DAYS))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),
+                           critical=False)
+            .sign(key, hashes.SHA256()))
+    key_pem = key.private_bytes(serialization.Encoding.PEM,
+                                serialization.PrivateFormat.TraditionalOpenSSL,
+                                serialization.NoEncryption())
+    der = cert.public_bytes(serialization.Encoding.DER)
+    return key_pem, cert.public_bytes(serialization.Encoding.PEM), hashlib.sha256(der).hexdigest()
+
+
+def x25519_pair() -> tuple[bytes, bytes]:
+    """A fresh X25519 key: (private, public), 32 raw bytes each."""
+    from cryptography.hazmat.primitives.asymmetric import x25519
+
+    key = x25519.X25519PrivateKey.generate()
+    return key.private_bytes_raw(), key.public_key().public_bytes_raw()
+
+
+def write_private_bytes(path: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    os.chmod(path, 0o600)
+
+
+def write_paired_phone(home: str, port: int) -> dict:
+    """The paired phone (`PAIRED_PHONE`): the daemon's phone identity
+    (`IDENTITY_FILES`, fresh keys) and the manifest `drive: phone` connects by,
+    which `write_devices` reads the phone's row from. Rewritten whole on every seed.
+    Identity files, or a devices file, that no manifest of this seed accounts for
+    are refused, never replaced: an eval home pairs nothing, so they are someone
+    else's."""
+    ours = os.path.isfile(os.path.join(home, PAIRED_PHONE_MANIFEST))
+    devices_ours = ours or os.path.isfile(os.path.join(home, COMPUTERS_MANIFEST))
+    foreign = [rel for rel in IDENTITY_FILES if os.path.lexists(os.path.join(home, rel))]
+    if os.path.exists(os.path.join(home, DEVICES_FILE)) and not devices_ours:
+        foreign.append(DEVICES_FILE)
+    if foreign and not ours:
+        die(f"refusing to replace {foreign} in {home}: this seed did not write them (no "
+            f"{PAIRED_PHONE_MANIFEST}); remove them or seed a fresh home")
+    gateway_private, gateway_public = x25519_pair()
+    phone_private, phone_public = x25519_pair()
+    tls_key, tls_cert, fingerprint = tls_identity()
+    make_private_dir(os.path.join(home, "mobile"))
+    for rel, data in zip(IDENTITY_FILES, (gateway_private, tls_key, tls_cert)):
+        write_private_bytes(os.path.join(home, rel), data)
+    encoded = {name: base64.b64encode(raw).decode("ascii") for name, raw in (
+        ("gateway_public_key", gateway_public), ("phone_private_key", phone_private),
+        ("phone_public_key", phone_public), ("apns_key_salt", secrets.token_bytes(32)))}
+    manifest = {"host": PHONE_LISTENER_HOST, "port": port, "tls_fingerprint": fingerprint,
+                "device_id": PAIRED_PHONE["device_id"], **encoded}
+    write_private(os.path.join(home, PAIRED_PHONE_MANIFEST), json.dumps(manifest, indent=2) + "\n")
+    return manifest
+
+
+def clear_paired_phone(home: str) -> None:
+    """A seed without --paired-phone: remove what a previous one wrote (its manifest
+    says so), the identity, so the listener stays dormant as on a home never paired,
+    and the phone's row with the devices file, which a --computers seed rewrites or
+    removes itself when its own manifest is there. A home without the manifest is
+    left as it is."""
+    manifest = os.path.join(home, PAIRED_PHONE_MANIFEST)
+    if not os.path.isfile(manifest):
+        return
+    paths = [os.path.join(home, rel) for rel in IDENTITY_FILES]
+    if not os.path.isfile(os.path.join(home, COMPUTERS_MANIFEST)):
+        paths.append(os.path.join(home, DEVICES_FILE))
+    for path in [*paths, manifest]:
+        if os.path.isfile(path):
+            os.remove(safe_rm.check(path, home, min_below=1))
+
+
+def paired_phone_lines(port: int) -> list[str]:
+    """The phone channel on, its listener on loopback at the seed's port, and no
+    reach from anywhere, so the paired phone reaches it from this computer only."""
+    return ["[fermix_channels.mobile]", "enabled = true", "iroh = false",
+            f'bind = "{PHONE_LISTENER_HOST}"', f"port = {port}", ""]
 
 
 def voice_lines(engine: str, conversation: str = "chat") -> list[str]:
@@ -1316,8 +1522,14 @@ def parse_args() -> argparse.Namespace:
                              "cellar Linux), all away, for the computers suite; off by default")
     parser.add_argument("--phone-calls", dest="phone_calls", action="store_true",
                         help="turn phone calls on with an invented trunk, for the phone_call "
-                             "suite: calls reach the runners' simulated GPT-Live endpoint; "
-                             "off by default")
+                             "suite: calls reach the runners' simulated endpoint of the phone "
+                             "engine; off by default")
+    parser.add_argument("--phone-engine", dest="phone_engine", choices=sorted(PHONE_KEY_PROVIDERS),
+                        help=f"with --phone-calls: the engine calls run on (default "
+                             f"{DEFAULT_PHONE_ENGINE}; "
+                             + ", ".join(f"{engine} uses the {provider} key slot"
+                                         for engine, provider in sorted(PHONE_KEY_PROVIDERS.items()))
+                             + ")")
     parser.add_argument("--coding-signed-out", dest="coding_signed_out", action="store_true",
                         help="put a stub claude first on the daemon's PATH that fails every "
                              "run as signed out, for coding_harness's signed-out case; off "
@@ -1338,6 +1550,10 @@ def parse_args() -> argparse.Namespace:
                              "target), so a message to the owner is a row in the app's "
                              "timeline and a heal's proposal an approval card there; off "
                              "by default, and not with --owner-inbox-cli")
+    parser.add_argument("--paired-phone", dest="paired_phone", action="store_true",
+                        help="pair one invented phone to the home and serve its phone "
+                             "listener on loopback, for the drive: phone suites; off by "
+                             "default")
     parser.add_argument("--extra-config", dest="extra_config",
                         help="TOML fragment appended to the rendered config (one "
                              "configuration ARM's difference); refused when it "
@@ -1383,6 +1599,9 @@ def main() -> None:
         die("the owner has one inbox: --owner-inbox-cli or --owner-inbox-app, not both")
     if args.voice_conversation and not args.voice:
         die("--voice-conversation needs --voice")
+    if args.phone_engine and not args.phone_calls:
+        die("--phone-engine needs --phone-calls")
+    phone_engine = (args.phone_engine or DEFAULT_PHONE_ENGINE) if args.phone_calls else None
     voice_conversation = args.voice_conversation or "chat"
     voice_engine = (args.voice_engine or DEFAULT_VOICE_ENGINE) if args.voice else None
     allowed_roots = tuple(
@@ -1401,8 +1620,8 @@ def main() -> None:
             pid, blk, profile = dev_provider(dev, args.dev_provider)
         else:
             pid, blk, profile = primary_provider(dev)
-    if args.phone_calls:
-        phone_error = phone_calls_error(pid, voice_engine)
+    if phone_engine is not None:
+        phone_error = phone_calls_error(pid, voice_engine, phone_engine)
         if phone_error:
             die(phone_error)
 
@@ -1421,29 +1640,37 @@ def main() -> None:
         write_cue_fixtures(home, cues)
     else:
         clear_cue_fixtures(home)
+    door_port = cues["door_port"] if cues else None
+    phone = (write_paired_phone(home, free_fixture_port(door_port)) if args.paired_phone
+             else None)
+    if phone is None:
+        clear_paired_phone(home)
     if args.computers:
-        write_computer_fixtures(home)
+        write_computer_fixtures(home, phone)
     else:
         clear_computer_fixtures(home)
+    if phone is not None and not args.computers:
+        write_devices(home, computers=False, phone=phone)
     if args.coding_signed_out:
         write_signed_out_claude(home)
     else:
         clear_signed_out_claude(home)
-    if args.phone_calls:
-        write_phone_fixtures(home)
+    if phone_engine is not None:
+        write_phone_fixtures(home, phone_engine)
     else:
         clear_phone_fixtures(home)
     if args.owner_inbox_cli or args.owner_inbox_app:
         write_owner_inbox_manifest(home, app=args.owner_inbox_app)
     else:
         clear_owner_inbox_manifest(home)
-    fixture_port = write_fixture_manifest(home, cues["door_port"] if cues else None,
-                                          phone_calls=args.phone_calls)
+    fixture_port = write_fixture_manifest(home, door_port, phone_calls=args.phone_calls,
+                                          phone_port=phone["port"] if phone else None)
     config = render_config(home, pid, blk, profile, explicit=bool(args.provider),
                            voice=voice_engine, cues=cues, computers=args.computers,
                            voice_conversation=voice_conversation,
-                           phone_calls=args.phone_calls, owner_inbox_cli=args.owner_inbox_cli,
-                           owner_inbox_app=args.owner_inbox_app)
+                           phone_engine=phone_engine, owner_inbox_cli=args.owner_inbox_cli,
+                           owner_inbox_app=args.owner_inbox_app,
+                           paired_phone_port=phone["port"] if phone else None)
     if args.extra_config:
         config += read_extra_config(config, args.extra_config)
     with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as fh:
@@ -1477,10 +1704,11 @@ def main() -> None:
     if args.coding_signed_out:
         print(f"coding signed out: {CLAUDE_STUB} fails every Claude Code run as signed out; "
               "capability-daemon.sh puts it first on the daemon's PATH")
-    if args.phone_calls:
-        print(f"phone calls: on, from {PHONE_SEEDED['caller_number']} through an invented "
-              f"trunk; the daemon's calls reach the simulated endpoint on 127.0.0.1:"
-              f"{fixture_port} only")
+    if phone_engine is not None:
+        print(f"phone calls: on {phone_engine}, from {PHONE_SEEDED['caller_number']} through an "
+              f"invented trunk; the daemon's calls reach the simulated endpoint on 127.0.0.1:"
+              f"{fixture_port} only, its key ({phone_key_env(phone_engine)}) the seed's invented "
+              "one")
     if args.owner_inbox_cli:
         print("owner inbox: the local cli chat (the default delivery target); a message to "
               "the owner is printed by the daemon and recorded where it was sent from")
@@ -1488,6 +1716,10 @@ def main() -> None:
         print("owner inbox: the Fermix app's chat (companion, main; the default delivery "
               "target); a message to the owner is a row in its timeline and a heal's "
               "proposal an approval card on the companion socket")
+    if phone is not None:
+        print(f"paired phone: {PAIRED_PHONE['name']} ({PAIRED_PHONE['device_id']}) paired; "
+              f"the phone listener on {PHONE_LISTENER_HOST}:{phone['port']}, which drive: "
+              "phone connects to as that phone")
 
 
 if __name__ == "__main__":

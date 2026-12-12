@@ -102,7 +102,10 @@ defmodule FermixCore.Home.Role do
        "(the bridge, device-only)"},
     {FermixChannels.Channels.Acp.Supervisor, "runs an ACP client's prompts as turns"},
     {FermixChannels.Mobile.Supervisor,
-     "admits phone turns through the identity bundle, which moved with the primary"},
+     "admits the home's phones and computers through the identity bundle, which moved with " <>
+       "the primary"},
+    {FermixChannels.Mobile.Served,
+     "brings that transport to whom the home serves; a device starts none to bring"},
     {FermixChannels.Accessories.Supervisor,
      "watches this computer's accessory ports and runs their calls; an accessory needs a " <>
        "local Mac primary, and a device runs no realtime session"},

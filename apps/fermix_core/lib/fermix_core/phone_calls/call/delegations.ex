@@ -8,8 +8,9 @@ defmodule FermixCore.PhoneCalls.Call.Delegations do
   A delegation id is taken once: the same id again is a duplicate whether it
   is running, waiting, finished or was refused, so one request never runs two
   turns, and an answer is current only while its delegation's record runs.
-  GPT-Live delegations are never revised (decision D3), so a record is its id
-  and its turn's handle.
+  A phone call's delegations are never revised (decision D3; on Grok each
+  `ask_fermix` call is a delegation of its own, under its call id), so a
+  record is its id and its turn's handle.
 
   Each started turn gets its own handle, minted by the worker. A control a
   turn presents is accepted only for a running record's handle; a handle of a
@@ -26,9 +27,10 @@ defmodule FermixCore.PhoneCalls.Call.Delegations do
   the same, but its record is not. LiveDelegation fixes one running and one
   waiting slot in its own code, where a phone call's slots are
   `PhoneCalls.Limits`'; it requires every delegation to carry an offset,
-  where a phone call's delegation event may carry none (`OpenAILive.Events`
-  never fills one in); it revises a delegation in place for Grok's re-asked
-  tasks, which GPT-Live has no event for; and it holds no handle, which is
+  where a phone call's delegation event may carry none (neither
+  `OpenAILive.Events` nor `Grok.Voice` fills one in); it revises a delegation
+  in place for a Grok voice call's re-asked tasks, which neither phone-call
+  engine has an event for; and it holds no handle, which is
   what fences a phone call's in-call controls. Reusing it would mean
   inventing offsets and keeping the handles beside it, a second state for one
   slot.

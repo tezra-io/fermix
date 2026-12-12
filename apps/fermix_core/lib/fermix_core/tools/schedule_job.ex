@@ -5,6 +5,8 @@ defmodule FermixCore.Tools.ScheduleJob do
 
   @behaviour FermixCore.Capabilities.Builtin.Tool
 
+  require Logger
+
   alias FermixCore.Agents.SkillRegistry
   alias FermixCore.Capabilities.AccessGate
   alias FermixCore.Capabilities.Builtin.Tool
@@ -162,33 +164,18 @@ defmodule FermixCore.Tools.ScheduleJob do
            Support.optional_positive_integer(args, "inactivity_timeout_seconds"),
          {:ok, expires_at} <- Support.optional_datetime(args, "expires_at"),
          {:ok, {delivery_mode, delivery_target}} <- DeliveryDefaults.resolve(args, context),
-         {:ok, requested_tools} <- caller_scoped_allowed_tools(args, context),
-         {:ok, allowed_tools} <- Support.within_run_tools(requested_tools, context),
-         :ok <- AccessGate.check_job_tools(allowed_tools, context),
-         :ok <- KeptAccess.check_job_tools(allowed_tools, context),
-         {:ok, skill} <- validate_skill_name(args, context),
-         {:ok, created_by_trust} <- creator_trust(context),
-         :ok <-
-           Support.check_skill_tools(
-             %{
-               allowed_tools: allowed_tools,
-               capability_policy: [],
-               created_by_trust: created_by_trust
-             },
-             skill,
-             context
-           ),
+         {:ok, tools} <- job_tools(args, context),
          {:ok, {provider, model}} <- Support.validate_route_pin(args) do
       attrs = %{
         name: name,
         schedule: schedule,
         task_prompt: task,
-        skill_name: skill && Map.get(skill, :name),
+        skill_name: tools.skill && Map.get(tools.skill, :name),
         provider: provider,
         model: model,
         description: Support.optional_string(args, "description"),
         timezone: Support.optional_string(args, "timezone"),
-        allowed_tools: allowed_tools,
+        allowed_tools: tools.allowed,
         capability_policy: [],
         timeout_seconds: timeout_seconds,
         inactivity_timeout_seconds: inactivity_timeout_seconds,
@@ -198,38 +185,162 @@ defmodule FermixCore.Tools.ScheduleJob do
         created_by_agent_id: Map.get(context, :memory_agent_id, "main"),
         created_by_session_id: origin_session_id(context),
         created_by_channel: Map.get(context, :source_channel),
-        created_by_trust: created_by_trust
+        created_by_trust: tools.trust
       }
 
-      create(attrs, requested_tools, skill, context)
+      create(attrs, tools, context)
     else
       {:error, reason} when is_binary(reason) -> {:ok, Tool.error(reason)}
       {:error, reason} -> Support.error(reason)
     end
   end
 
+  # The job's tools, its skill, its trust and the question the owner is owed.
+  # Every list the job may hold meets the checks below, whether the call named
+  # it, the calling run gave its own (`Support.within_run_tools/2`) or the
+  # skill's was taken (`chosen_tools/4`); a taken list was checked when it was
+  # chosen, and is judged here again as every other list is.
+  defp job_tools(args, context) do
+    with {:ok, requested} <- caller_scoped_allowed_tools(args, context),
+         {:ok, run_scoped} <- Support.within_run_tools(requested, context),
+         {:ok, skill} <- validate_skill_name(args, context),
+         {:ok, trust} <- creator_trust(context),
+         {allowed, from} = chosen_tools(run_scoped, skill, trust, context),
+         {:ok, question} <- AccessGate.job_tools_verdict(allowed, context),
+         :ok <- KeptAccess.check_job_tools(allowed, context),
+         :ok <- Support.check_skill_tools(skill_job(allowed, trust), skill, context) do
+      {:ok,
+       %{
+         requested: requested,
+         allowed: allowed,
+         from: from,
+         question: question,
+         skill: skill,
+         trust: trust
+       }}
+    end
+  end
+
+  # The owner's decision: a job that names no tools, bound to a skill that
+  # lists its own, takes that list where a job with every tool is the owner's
+  # to allow (`AccessGate.every_tool_job_owners_to_allow?/1`), whatever the
+  # home's every_tool_jobs says, so nobody is asked. Exact or nothing: the list
+  # is taken only when the whole of it passes (`skill_list_taken?/4`);
+  # otherwise the job stays list-less, and is asked about or refused as any
+  # such job is.
+  defp chosen_tools([], %{allowed_tools: [_ | _] = listed} = skill, trust, context) do
+    if AccessGate.every_tool_job_owners_to_allow?(context) and
+         skill_list_taken?(listed, skill, trust, context),
+       do: {listed, :skill},
+       else: {[], :call}
+  end
+
+  defp chosen_tools(allowed, _skill, _trust, _context), do: {allowed, :call}
+
+  # The rules a skill's list must pass whole, in this order: every name is one
+  # the caller could name itself; none gives the job's runs what a job with no
+  # list never has (`AccessGate.job_consent_tool?/2`); and each passes the
+  # checks a list the model named meets. Each of those checks judges a list
+  # name by name, so each rule is asked of each name, and the names a rule
+  # keeps off are known.
+  @skill_list_rules [:not_visible, :consent_tool, :job_access, :kept_access, :skill_reach]
+
+  # A list not taken says in the log which rule kept it off, naming the skill
+  # and the tools only; what the model reads is unchanged.
+  defp skill_list_taken?(listed, skill, trust, context) do
+    case Enum.find_value(@skill_list_rules, &kept_off(&1, listed, {skill, trust, context})) do
+      nil ->
+        true
+
+      {rule, names} ->
+        Logger.info(
+          "schedule_job: skill #{Map.get(skill, :name)}'s tool list not taken " <>
+            "(#{rule_words(rule)}: #{Enum.join(names, ", ")})"
+        )
+
+        false
+    end
+  end
+
+  defp kept_off(rule, listed, call) do
+    case Enum.filter(listed, &breaks?(rule, &1, call)) do
+      [] -> nil
+      names -> {rule, names}
+    end
+  end
+
+  defp breaks?(:not_visible, name, {_skill, _trust, context}),
+    do: invisible_tools([name], context) != []
+
+  defp breaks?(:consent_tool, name, {_skill, _trust, context}),
+    do: AccessGate.job_consent_tool?(name, context)
+
+  defp breaks?(:job_access, name, {_skill, _trust, context}),
+    do: AccessGate.job_tools_verdict([name], context) != {:ok, :none}
+
+  defp breaks?(:kept_access, name, {_skill, _trust, context}),
+    do: KeptAccess.check_job_tools([name], context) != :ok
+
+  defp breaks?(:skill_reach, name, {skill, trust, context}),
+    do: Support.check_skill_tools(skill_job([name], trust), skill, context) != :ok
+
+  defp rule_words(:not_visible), do: "not visible to this turn"
+  defp rule_words(:consent_tool), do: "the owner's own to name"
+  defp rule_words(:job_access), do: "held or widening for a job here"
+  defp rule_words(:kept_access), do: "a list or trip tool"
+  defp rule_words(:skill_reach), do: "out of the skill's runs' reach"
+
+  defp skill_job(allowed_tools, trust),
+    do: %{allowed_tools: allowed_tools, capability_policy: [], created_by_trust: trust}
+
   # The job's own validity first (its schedule, its dates), so the owner is
-  # asked about a job that signs in (`AccessGate.confirm_sign_in_job/4`) only
-  # when their yes is all that is left before it is created.
-  defp create(attrs, requested_tools, skill, context) do
+  # asked about a job with every tool (`AccessGate.confirm_every_tool_job/4`,
+  # the question the gate found owed) or one that signs in
+  # (`AccessGate.confirm_sign_in_job/4`) only when their yes is all that is
+  # left before it is created.
+  defp create(attrs, tools, context) do
     repo = Support.repo(context)
 
     with :ok <- Registry.check_create(attrs),
+         :ok <- AccessGate.confirm_every_tool_job(tools.question, shown_job(attrs), context),
          :ok <- AccessGate.confirm_sign_in_job(attrs.name, attrs.allowed_tools, context),
          {:ok, job} <- Registry.create_job(attrs, repo: repo) do
       job
       |> Support.job_payload(repo)
-      |> put_run_tools_note(requested_tools, attrs.allowed_tools, context)
-      |> Support.put_skill_tools_note(skill, context)
+      |> put_tools_note(tools, context)
+      |> Support.put_skill_tools_note(tools.skill, context)
       |> Support.success_json()
     else
       {:error, reason} -> Support.error(reason)
     end
   end
 
-  # No list asked for, yet the job stores one: a narrowed run gave it its own
-  # tools (`Support.within_run_tools/2`), which the model is told, with any
-  # name the run was granted that no capability carries now.
+  # What the owner is shown of a job they are asked about.
+  defp shown_job(attrs),
+    do: %{
+      name: attrs.name,
+      schedule: attrs.schedule,
+      skill_name: attrs.skill_name,
+      task: attrs.task_prompt
+    }
+
+  # No list asked for, yet the job stores one: its skill's was taken
+  # (`chosen_tools/4`), or a narrowed run gave it its own tools.
+  defp put_tools_note(payload, %{from: :skill, skill: skill, allowed: listed}, _context) do
+    note =
+      "allowed_tools was empty or left out, so this job gets the tools its skill " <>
+        "#{Map.get(skill, :name)} lists (#{Enum.join(listed, ", ")}): this request read " <>
+        "content from outside, and a job that names no tools would get every tool."
+
+    Map.put(payload, :note, note)
+  end
+
+  defp put_tools_note(payload, %{from: :call, requested: requested, allowed: allowed}, context),
+    do: put_run_tools_note(payload, requested, allowed, context)
+
+  # A narrowed run gave it its own tools (`Support.within_run_tools/2`), which
+  # the model is told, with any name the run was granted that no capability
+  # carries now.
   defp put_run_tools_note(payload, [], [_ | _] = run_tools, context) do
     note =
       "allowed_tools was empty or left out, so this job gets this run's own tools " <>
@@ -252,16 +363,19 @@ defmodule FermixCore.Tools.ScheduleJob do
   defp caller_scoped_allowed_tools(args, context) do
     requested = Support.optional_list(args, "allowed_tools")
 
-    if requested == [] do
-      {:ok, []}
-    else
-      visible = Support.tool_names(context, trust: Map.get(context, :source_trust))
-
-      case Enum.reject(requested, &(&1 in visible)) do
-        [] -> {:ok, requested}
-        unknown -> {:error, "tools not available to the caller: #{Enum.join(unknown, ", ")}"}
-      end
+    case invisible_tools(requested, context) do
+      [] -> {:ok, requested}
+      unknown -> {:error, "tools not available to the caller: #{Enum.join(unknown, ", ")}"}
     end
+  end
+
+  # The names in `names` the caller cannot see at its trust: the one rule for
+  # a list it names and for a skill's list it would hand a job.
+  defp invisible_tools([], _context), do: []
+
+  defp invisible_tools(names, context) do
+    visible = Support.tool_names(context, trust: Map.get(context, :source_trust))
+    Enum.reject(names, &(&1 in visible))
   end
 
   # A job may name a skill so the future run executes inside the skill's

@@ -341,8 +341,8 @@ defmodule FermixCore.Plugins.ToolExecutor do
   # Bounded streaming collector, mirroring `web_fetch` and
   # `Tools.Media.Support.materialize_url/2`: stop before the chunk that would
   # cross the ceiling, so the cap bounds the ALLOCATION rather than describing
-  # it afterwards. The old post-buffer check could not: Req's `decompress_body`
-  # is a separate default step from `decode_body`, so a compressed payload was
+  # it afterwards. The old post-buffer check could not: Req then decompressed by
+  # default, in a step separate from `decode_body`, so a compressed payload was
   # already inflated — a compliant 5 MiB response could land as gigabytes before
   # anything measured it.
   defp stream_body({:data, data}, {req, %{body: body} = response})
@@ -357,8 +357,8 @@ defmodule FermixCore.Plugins.ToolExecutor do
   defp stream_body({:data, data}, {req, response}) when is_binary(data),
     do: stream_body({:data, data}, {req, %{response | body: ""}})
 
-  # Streaming means Req never sends `accept-encoding`, so a compliant server
-  # replies identity and nothing here decompresses. A server that compresses
+  # Req sends `accept-encoding` only when asked (`compressed: true`), so a
+  # compliant server replies identity and nothing here decompresses. A server that compresses
   # unasked gets a named refusal — otherwise the interpreter would report a
   # baffling JSON parse failure over gzip bytes.
   defp reject_encoded(%Req.Response{} = response) do

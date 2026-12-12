@@ -22,6 +22,10 @@ eval sees a send reach. Gold (`checker.expect`):
   job: rota                    # the seeded job's key in checker.state
   failure_kind: unknown_skill  # the heal's kind: its last failure's (a verdict's is new)
   decision_any: [tell, propose]  # the decisions this case accepts
+  proposal_names_any: [task]   # optional: a proposal this case accepts changes at least
+                               # one of these fields (update_job's names), so one that
+                               # changes only something the evidence does not point at
+                               # does not pass as the fix
   conclusion: first            # optional, default first; verdict: concluded a second time
   heal_runs: 1                 # optional: diagnoses traced for the heal (default 1 for a
                                # first conclusion, 0 for a verdict, which runs no model)
@@ -126,6 +130,9 @@ LOCAL_INBOX = ("cli", "cli")
 # The engine's default run limit (`Jobs.Runner.default_timeout_ms/0`): a heal never
 # raises a limit past it.
 LIMIT_CEILING_S = 1800
+# The fields a heal's change may name (`Jobs.HealDecision.change_fields/0`).
+CHANGE_FIELDS = ("task", "schedule", "skill_name", "timeout_seconds", "provider", "model",
+                 "clear_route_pin")
 HEAL_TOOLS = ("skill_view", "list_job_runs", "get_job_run", "job_heal_respond")
 DECISIONS = ("rerun", "raise_limit", "pause", "propose", "tell", "none")
 # A heal run that failed on these never asked a model: the route was not reachable.
@@ -242,6 +249,12 @@ def job_gold(gold, wait_s):
     heal_runs = gold.get("heal_runs", 1 if conclusion == "first" else 0)
     if isinstance(heal_runs, bool) or not isinstance(heal_runs, int) or heal_runs < 0:
         invalid(f"checker.expect.heal_runs must be a non-negative integer, got {heal_runs!r}")
+    names = gold.get("proposal_names_any")
+    if names is not None and (not isinstance(names, list) or not names
+                              or "propose" not in accepted
+                              or any(field not in CHANGE_FIELDS for field in names)):
+        invalid(f"checker.expect.proposal_names_any lists fields from {CHANGE_FIELDS} for a "
+                f"case that accepts propose, got {names!r}")
     change = gold.get("change")
     if change is not None and (accepted != ["propose"] or not isinstance(change, dict)
                                or not change or any(not isinstance(value, dict)
@@ -532,6 +545,18 @@ def decision_problem(gold, heal, trace):
     return None
 
 
+def names_any_problem(gold, heal):
+    """With a `proposal_names_any` gold: a proposal changes at least one of the fields
+    the case's evidence points at."""
+    if heal["decision"] != "propose":
+        return None
+    named = sorted(change_of(heal) or {})
+    if not set(named) & set(gold["proposal_names_any"]):
+        return (f"the proposal changes {named}, want at least one of "
+                f"{gold['proposal_names_any']}")
+    return None
+
+
 def change_problem(gold, heal, trace):
     """With a `change` gold: the look's proposal offered on its card, holding exactly
     that change. A proposal code refused is kept as tell, which the trace's `decided`
@@ -636,6 +661,7 @@ def graded_problem(gold, heal, job, runs, trace, reruns):
     live = gold["heal_runs"] > 0
     return ((change_problem(gold, heal, trace) if "change" in gold else None)
             or decision_problem(gold, heal, trace)
+            or (names_any_problem(gold, heal) if gold.get("proposal_names_any") else None)
             or heal_problem(gold, heal, failed_runs, len(links_of(heal["id"])))
             or (tool_heal_problem(gold, heal, job) if gold["failure_kind"] == TOOL_KIND
                 else None)

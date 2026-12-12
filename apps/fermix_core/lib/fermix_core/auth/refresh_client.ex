@@ -8,12 +8,14 @@ defmodule FermixCore.Auth.RefreshClient do
 
   **Time bound.** A refresh runs under its profile's lock
   (`FermixCore.Auth.Store.with_profile_lock/3`), which another refresher breaks
-  once its mtime is 120 s old by the wall clock, so a live refresh must finish
+  once its mtime is 135 s old by the wall clock, so a live refresh must finish
   sooner (a sleep or clock step mid-refresh can still make it look stale). Each
   request sets its own bounds instead of Mint's 30 s connect default: pool 5 s,
-  connect 10 s, receive 15 s, and no Req retry (`request_bounds/0`). Three 30 s
-  attempts, the 350 ms and 700 ms sleeps and two 8 s store-lock waits come to
-  about 107 s (`worst_case_ms/0`, held below the threshold by a test). The
+  connect 10 s, receive 15 s, and no Req retry (`request_bounds/0`); a request
+  whose answer timed out then spends up to 5 s closing its connection. Three
+  35 s attempts (`attempt_ms/0`), the 350 ms and 700 ms sleeps and two 8 s
+  store-lock waits come to about 122 s (`worst_case_ms/0`, held below the
+  threshold by a test). The
   receive wait bounds each socket read; a token response is one small body. It
   stays at Req's 15 s default: a shorter wait would abandon slow successes, and
   an abandoned success loses a rotation. A sign-in's requests under the same
@@ -46,6 +48,10 @@ defmodule FermixCore.Auth.RefreshClient do
   @pool_timeout_ms 5_000
   @connect_timeout_ms 10_000
   @receive_timeout_ms 15_000
+  # Finch closes a connection whose answer timed out before it returns the
+  # error, and closing TLS waits up to 5 s for the peer to close its side
+  # (OTP ssl's `close/1`).
+  @tls_close_wait_ms 5_000
   # The shared pools' idle bound (`FermixCore.Application`).
   @pool_max_idle_ms 15_000
 
@@ -63,10 +69,17 @@ defmodule FermixCore.Auth.RefreshClient do
   @doc false
   @spec worst_case_ms() :: pos_integer()
   def worst_case_ms do
-    attempt_ms = @pool_timeout_ms + @connect_timeout_ms + @receive_timeout_ms
     sleeps_ms = Enum.sum(for attempt <- 1..(@max_attempts - 1), do: @retry_base_ms * attempt)
-    @max_attempts * attempt_ms + sleeps_ms
+    @max_attempts * attempt_ms() + sleeps_ms
   end
+
+  # The longest one request under `request_bounds/0` can take: each bound at
+  # its full length, then the close of a connection whose answer timed out.
+  # Public for the other sections under the profile lock and their tests.
+  @doc false
+  @spec attempt_ms() :: pos_integer()
+  def attempt_ms,
+    do: @pool_timeout_ms + @connect_timeout_ms + @receive_timeout_ms + @tls_close_wait_ms
 
   @type tokens :: %{
           access_token: String.t(),
@@ -174,7 +187,7 @@ defmodule FermixCore.Auth.RefreshClient do
   @doc """
   The bounds every request made under a profile lock sets: pool 5 s, connect
   10 s, receive 15 s, and no Req retry, so each request is one attempt of at
-  most 30 s. Req retries a GET on a transient failure up to three more times
+  most 35 s with the close of a timed-out connection (`attempt_ms/0`). Req retries a GET on a transient failure up to three more times
   and honours a `Retry-After` of any length, which no lock's stale threshold
   could bound. A refresh does its own bounded retries. The pool the connect
   options start is stopped after 15 s idle (see "Idle connections").

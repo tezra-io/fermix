@@ -25,7 +25,7 @@ mechanism check.
 **Environment switches** (set per check):
 - `PlatformDedupes`: the platform drops a second message with the same
   `proactive_key`. Only the companion timeline does, for the mobile and
-  companion channels (`output.ex:279-281` → `mobile_sql.ex:434-444`), and
+  companion channels (`output.ex:352-354` → `mobile_sql.ex:434-444`), and
   neither is a reminder platform (see the plan hypotheses).
 - `PlatformCanBeSlow`: the platform can answer after the watchdog fired, and can
   still show a message Fermix gave up on.
@@ -213,7 +213,7 @@ still holds.
   reminder runs in that configuration. Reminder targets are limited to
   `telegram slack discord signal whatsapp` (`registry.ex:48`, enforced at
   `:1442` and `:1487`). The only adapters that read `proactive_key` are mobile
-  and companion, both through `output.ex:268-270`. The `temporal:<id>` key that
+  and companion, both through `output.ex:352-354`. The `temporal:<id>` key that
   `delivery.ex:53` attaches to every send is ignored by every platform a
   reminder can reach.
 - **Never attempt six, never two workers:** both hold (check 01), each covered
@@ -387,7 +387,7 @@ Re-read on 2026-10-17 after every row's links became previewed (5e9ec545):
 `mobile.ex` moved its preview code to `LinkPreviews` and previews a delivered
 row whether or not the phone subtree runs, `mobile_sql.ex` keeps a preview's
 optional `link`, and `output.ex` carries it. The proactive dedupe the spec
-cites (`output.ex:268-270`, `mobile_sql.ex:377-387`) is unchanged, and no
+cites (`output.ex:279-281`, `mobile_sql.ex:377-387`) is unchanged, and no
 reminder platform is either channel, so nothing the spec models changed.
 
 Re-read on 2026-10-17 against M60 (cues and watchers, not yet committed on
@@ -404,7 +404,7 @@ Re-read on 2026-10-17 against M60 (cues and watchers, not yet committed on
   code, and a crash inside the cue subtree (its own supervisor is
   `one_for_one` over its intake and filtering groups and its sweeper)
   restarts nothing the spec models.
-- `mobile.ex`: `delivered_effects` (`:496-501`) skips the link-preview fetch
+- `mobile.ex`: `delivered_effects` (`:624-628`) skips the link-preview fetch
   when a send passes `link_previews: false` (a cue run's message, M60 §9.5).
   A reminder send passes no such option, the proactive dedupe the spec cites
   is unchanged, and no reminder platform is either channel.
@@ -637,6 +637,110 @@ a message that carried none, and `new_turn_id/0` is gone. A reminder is a
 delivery no turn streamed: its send names no turn, so it reaches the phones
 as the row it is, with its dedupe key and its push, as before. No delivery
 path the spec models changed.
+
+Re-read on 2026-12-04 for the conversation store's one Repo decision, which
+staled the `application.ex` pin: `supervision_children/3` passes the role on
+to `every_boot_children/3`, which builds the store's child for it (no Repo
+where the role's tree starts none). No child is added, dropped or moved,
+`temporal_scheduler_opts/0` is as it was, and the tree is still
+`:rest_for_one`. No modelled step changed. The `application.ex` citations
+above were not moved: they already name an earlier layout of the file
+(`:290` is `remember_launch_cwd()`, before this change and after it).
+
+Re-read on 2026-12-04 for the blocks a phone names and Always allow on an
+approval card (`d24d003f`, `11302420`), which staled the `mobile.ex` and
+`output.ex` pins, pinned whole.
+- `mobile.ex`: `draws/2` copies two more flags the phone's session holds
+  (`draws_choices`, `draws_email_drafts`) onto the message a phone sends,
+  as it copies the lists', trips' and events'. That is a phone's own turn,
+  not a delivery.
+- `output.ex`: only the approval card changed (a `:sandbox` card's Always
+  allow route, a new `skill` kind, its routes and text). The proactive
+  dedupe the spec cites is as it was and moved down eleven lines.
+
+No delivery path the spec models changed, and the cited `output.ex` lines
+were updated.
+
+Re-read on 2026-12-04 for an email draft a phone draws as a card
+(`d12e1a83`, `1617cce4`), which staled the `mobile.ex` pin, pinned whole.
+`delivered_effects` previews the links of a row's text that its blocks do
+not draw, and of a reply with email drafts its sentence's alone
+(`ReplyBlocks.links/2`), and a comment says that a reply's take leaves the
+drafts no turn has sealed. A reminder's send carries no blocks, the
+proactive dedupe the spec cites is as it was, and no reminder platform is
+either channel. No delivery path the spec models changed, and the
+`delivered_effects` citation above points at the committed code.
+
+Re-read on 2026-12-05 for a reply that only echoes a card's end
+(`4ae7614c`), which staled the `mobile.ex` and `output.ex` pins, pinned
+whole.
+- `mobile.ex`: a new `send_approval_echo/3` sends a slash command's answer
+  through `send_message`, as `build_text_reply/1`'s reply goes, with one
+  more option, the card's id. That is an answer to the owner's command, not
+  a delivery.
+- `output.ex`: `persist_output/5` refuses an `:echoes_approval` that is not
+  a non-empty string before it routes the write, `text_metadata` stores one
+  in the row's metadata when given, and `timeline_message`, `row` and
+  `text_done` ship it beside the metadata. A reminder's send names no card,
+  so its check passes, its metadata is as before, and its write takes the
+  proactive branch as before.
+
+No delivery path the spec models changed. The proactive dedupe the spec
+cites moved down fourteen lines and its citations point at the committed
+code, the two in the environment switches and the findings among them,
+which had named earlier layouts (`:290-292`, `:279-281`).
+
+Re-read on 2026-12-05 for no push for a reply that only echoes a card's
+end (`1e2d9471`), which staled the `mobile.ex` pin, pinned whole.
+`notify_timeline_row`, the push task every pushed row starts, reads the
+row and now ends there, pushing nothing, when its metadata carries
+`echoes_approval`. A reminder's send names no card, no reminder platform is
+either channel, and the spec models no push. No delivery path the spec
+models changed, and it cites no `mobile.ex` line that moved.
+
+Re-read on 2026-12-06 for the vendors' own model lists (`dbf5bc40d`), which
+staled the `application.ex` pin: `daemon_children/2` gained
+`Providers.ListedModels`, between the snapshot scheduler and the cue tree,
+which keeps the model lists OpenAI, Anthropic and xAI publish in memory. It
+sends no reminder and reads no reminder row; the temporal scheduler still
+starts before its delivery supervisor, both before the new child, and
+`temporal_scheduler_opts/0` is as it was. No delivery path the spec models
+changed. The `application.ex` citations above were not moved: the change is
+below every line they name.
+
+Re-read on 2026-12-07 for the types an app names in its hello
+(`2ad181c7d`), which staled the `mobile.ex` pin, pinned whole. `draws/2`
+copies the stamps a phone's session put on its request through
+`ReplyBlocks.draws_stamps_in/1`, where it filtered the same five flags
+itself: the same copy, on a phone's own turn, not a delivery. No delivery
+path the spec models changed. The `delivered_effects` citation above moved
+up five lines with the code and now names the function's own lines (it had
+drifted to `:564-571`).
+
+Re-read on 2026-12-11 for a phone's push on acknowledgement (`118363f07`),
+which staled the `mobile_sql.ex` and `mobile.ex` pins, both pinned whole.
+`mobile_sql.ex` gains the push cursor (migration 78's column of
+`mobile_profile_state`, `advance_push_cursor`, `push_cursor`, `profiles`,
+`push_resume_row`), which no reminder's send or row reads. In `mobile.ex`,
+the push task every pushed row starts (`notify_timeline_row`) now moves the
+profile's cursor when it ends (`after_push`, `advance_push_cursor`), the push
+tasks run under their own `Task.Supervisor` (`default_push_launcher`), and an
+approval's push names its card (`push_approval/4`). A reminder's send, its
+row, its proactive dedupe and the launch of its push are as before, and the
+spec models no push, so no delivery path the spec models changed. The
+`delivered_effects` citation above moved down three lines with the code
+(`:572-579` is `:575-582`). Its 29 checks keep their verdicts.
+
+Re-read on 2026-12-12 for the phone channel's switch (`a73ab652e`), which
+staled the `mobile.ex` and `mobile_sql.ex` pins, both pinned whole.
+`delivered_effects` hands a delivered row's push to `push_row/3`, which, with
+the phone channel switched off, moves the profile's push cursor past the row
+in the store that wrote it instead of doing nothing; a phone turn's reply goes
+the same way. In `mobile_sql.ex` only the push cursor's comment changed. A
+reminder's send, its row and its proactive dedupe are as before, and the spec
+models no push, so no delivery path the spec models changed. The
+`delivered_effects` citation above moved down with the code and now names the
+function's own lines (`:575-582` is `:624-628`).
 
 ## Code and doc drift
 

@@ -695,7 +695,7 @@ defmodule FermixChannels.Companion.ConnectionTripsTest do
 
   # --- the card line --------------------------------------------------------------
 
-  # One answer decides what a connection draws (`ReplyBlocks.drawn_types/3`):
+  # One answer decides what a connection draws (`ReplyBlocks.drawn_types/4`):
   # trips once it pulled their index, lists once it pulled theirs.
   test "a turn draws trips only when its connection pulled the trips index", ctx do
     _ = varonne!(ctx)

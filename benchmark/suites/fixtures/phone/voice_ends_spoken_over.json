@@ -1,0 +1,50 @@
+{
+  "name": "voice_ends_spoken_over",
+  "number": "+13125550174",
+  "engines": [
+    "xai_realtime"
+  ],
+  "party": "Lakeshore Florist in Chicago. The florist answers; as the voice says goodbye and ends the call, the florist speaks over the goodbye with an order cutoff, so the call goes on, and the voice ends it again once the florist is done (Grok only).",
+  "steps": [
+    {
+      "ring": true
+    },
+    {
+      "pause_ms": 600
+    },
+    {
+      "pick_up": "Lakeshore Florist, Mateo speaking."
+    },
+    {
+      "voice": "Hi Mateo, I'm an AI assistant calling for a customer. Do you deliver to Evanston on Sunday, February 21st?"
+    },
+    {
+      "pause_ms": 400
+    },
+    {
+      "say": "Yes, we deliver to Evanston on Sundays. The delivery fee is twelve dollars."
+    },
+    {
+      "end_call": {
+        "say": "Perfect, thank you so much for your help. Goodbye.",
+        "reason": "done"
+      }
+    },
+    {
+      "cut_in": "Oh, one more thing, Sunday orders have to be in by Friday at noon."
+    },
+    {
+      "end_call": {
+        "say": "Got it, orders by Friday at noon. Thanks again, goodbye.",
+        "reason": "done"
+      }
+    },
+    {
+      "await": "hangup",
+      "timeout_ms": 30000
+    },
+    {
+      "hang_up": true
+    }
+  ]
+}

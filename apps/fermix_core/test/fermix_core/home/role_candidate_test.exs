@@ -78,19 +78,19 @@ defmodule FermixCore.Home.RoleCandidateTest do
   # tree, never at the top of its own (`Desktop.DeviceSupervisorTest`).
   test "the channels tree of a candidate is its own supervisor, which no other role starts at its top" do
     readiness = %{status: :ready, missing: []}
-    plan = FermixChannels.Application.boot_plan(readiness, "epoch-1", :candidate)
+    plan = FermixChannels.Application.boot_plan(readiness, "epoch-1", :candidate, true)
 
     assert modules(plan.children) == [FermixChannels.Home.CandidateSupervisor]
     assert plan.held == []
 
     for role <- [:primary, :device] do
       refute FermixChannels.Home.CandidateSupervisor in modules(
-               FermixChannels.Application.boot_plan(readiness, "epoch-1", role).children
+               FermixChannels.Application.boot_plan(readiness, "epoch-1", role, true).children
              )
     end
 
     refute FermixChannels.Home.Enrollment in modules(
-             FermixChannels.Application.boot_plan(readiness, "epoch-1", :device).children
+             FermixChannels.Application.boot_plan(readiness, "epoch-1", :device, true).children
            )
 
     for module <- [FermixChannels.Gateway.Idempotency, FermixChannels.Channels.Slack.SocketMode] do

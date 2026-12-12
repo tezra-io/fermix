@@ -32,7 +32,10 @@ defmodule FermixCore.Trips.Waiting do
   alone or with its day; the trip removed, which ends all of its waits. A time, a length, a
   note, a fixed mark or a move ends none: the placer reads the stop's day as
   the trip then stands. A restored row comes back without its wait, which
-  ended when it was removed.
+  ended when it was removed. A model's edit the store left because its stop
+  no longer held, in place or wait, what the call read before its lookups
+  (`Trips.Placing.leave_changed/4`, the result's `places_left`) ends no wait
+  and saves none, whatever else it gives.
 
   **What a later lookup is** (`requests/3`): each waiting stop's words on its
   day as the trip stands now, anchored as a call's lookups are
@@ -148,7 +151,8 @@ defmodule FermixCore.Trips.Waiting do
   @doc """
   The waits `call` saves once the store applied it (`result`, `Trips.Ops`'s):
   each `asked` by an op whose stop is live after the call, by its row
-  (`Trips.Placing.placements/3`); none when the call removed the trip.
+  (`Trips.Placing.placements/3`), and that the store did not leave
+  (`places_left`); none when the call removed the trip.
   """
   @spec saved(map(), map(), [asked()]) :: [
           %{row_id: String.t(), words: String.t(), reason: reason()}
@@ -160,7 +164,9 @@ defmodule FermixCore.Trips.Waiting do
     by_ref = Map.new(asked, &{&1.ref, &1})
     outcomes = Enum.map(asked, &{&1.ref, {:none, &1.reason}})
 
-    for %{row: row, ref: ref} <- Placing.placements(call, result, outcomes) do
+    # A stop the store left comes back `{:none, :place_changed}`, which heals by nothing.
+    for %{row: row, ref: ref, outcome: {:none, why}} <- Placing.placements(call, result, outcomes),
+        heals?(why) do
       %{words: words, reason: reason} = Map.fetch!(by_ref, ref)
       %{row_id: row.id, words: words, reason: reason}
     end
@@ -168,9 +174,10 @@ defmodule FermixCore.Trips.Waiting do
 
   @doc """
   The rows whose wait `call` ends (the moduledoc), from the live rows the
-  store loaded (`before`), what it applied (`result`) and the ops that gave
-  place words or a link as the call was given (`given`, `given/1`): `:all`
-  when the call removed the trip.
+  store loaded (`before`), what it applied (`result`, with the ops it left as
+  `places_left`, which end none) and the ops that gave place words or a link
+  as the call was given (`given`, `given/1`): `:all` when the call removed
+  the trip.
   """
   @spec cleared(map(), [map()], map(), [pos_integer()]) :: :all | [String.t()]
   def cleared(_call, before, %{trip: %{removed_at: %DateTime{}}}, given)
@@ -182,9 +189,11 @@ defmodule FermixCore.Trips.Waiting do
     live = MapSet.new(rows, & &1.id)
     gone = for %{kind: :stop, id: id} <- before, not MapSet.member?(live, id), do: id
     known = before ++ rows ++ Map.get(result, :removed_rows, [])
+    left = Map.get(result, :places_left, [])
 
     named =
       for {op, index} <- Enum.with_index(ops, 1),
+          index not in left,
           named?(op, index in given),
           id <- ids_of(op.n, known),
           do: id

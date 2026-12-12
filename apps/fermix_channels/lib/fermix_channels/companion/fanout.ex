@@ -38,7 +38,7 @@ defmodule FermixChannels.Companion.Fanout do
 
   @companion_row_fields ~w(
     t profile_id server_seq role text ts client_msg_id kind metadata media_refs link_previews
-    blocks
+    blocks echoes_approval
   )
 
   @doc """

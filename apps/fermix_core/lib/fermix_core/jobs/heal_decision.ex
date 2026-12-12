@@ -265,7 +265,7 @@ defmodule FermixCore.Jobs.HealDecision do
   defp expired?(_job, _now), do: false
 
   defp raise_limit(asked, job, checks, plan) do
-    ceiling = div(Runner.default_timeout_ms(), 1_000)
+    ceiling = default_limit()
     current = job.timeout_seconds || ceiling
 
     cond do
@@ -286,6 +286,10 @@ defmodule FermixCore.Jobs.HealDecision do
         }
     end
   end
+
+  # The engine's default run limit in seconds: what a job with no limit of its
+  # own runs at, and the most a heal raises a limit to alone.
+  defp default_limit, do: div(Runner.default_timeout_ms(), 1_000)
 
   # A raise Fermix may not make alone becomes a proposal, said so in the trace.
   defp past_ceiling(%{decision: "propose"} = plan), do: %{plan | refusal: "past_ceiling"}
@@ -372,6 +376,10 @@ defmodule FermixCore.Jobs.HealDecision do
   defp current("clear_route_pin", _job), do: nil
 
   defp unchanged?({"clear_route_pin", %{"from" => from}}), do: is_nil(from)
+
+  # A job with no limit of its own runs at the engine's, so naming that limit
+  # gives it no more time: no change, as `raise_limit` reads it (`not_upward`).
+  defp unchanged?({"timeout_seconds", %{"from" => nil, "to" => to}}), do: to == default_limit()
   defp unchanged?({_field, %{"from" => from, "to" => to}}), do: from == to
 
   # A job a watcher wakes or a mandate names changes only on the owner's

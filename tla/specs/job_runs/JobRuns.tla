@@ -113,7 +113,7 @@
 (* timeout changes nothing modelled and a crash is SchedulerCrash; and a   *)
 (* heal run is no run for the admission ceiling or the cue share, which    *)
 (* count runs by the run id each publishes (active_run_count,              *)
-(* scheduler.ex:717-721).                                                  *)
+(* scheduler.ex:736-740).                                                  *)
 (* The access gate is not modelled either. A run's access-sensitive tool   *)
 (* call that its job row does not name is refused inside the one loop      *)
 (* step, since a scheduled run never parks a call for the owner            *)
@@ -132,7 +132,7 @@
 (* find the job's due time older than the freshness window, as after a     *)
 (* daemon that was down across it, and then skips the run: it moves        *)
 (* next_run_at to the next future occurrence and claims nothing this tick  *)
-(* (skip_stale_job, scheduler.ex:738-750). The move is one guarded UPDATE  *)
+(* (skip_stale_job, scheduler.ex:766-778). The move is one guarded UPDATE  *)
 (* of that column with no read before it                                   *)
 (* (Repo.advance_stale_scheduled_job/4, with StaleSkipGuarded), so the     *)
 (* scan's read and the write are two steps of the Scheduler (Scan,         *)
@@ -249,14 +249,14 @@
 (*   idle -HandleExit-> arm (a runner's normal exit; "idle" without        *)
 (*   RearmsOnDown)                                                          *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex @ e92cfe390e17
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner.ex @ 6759692b63dd
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/scheduler.ex @ 7be4fdb063c3
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner.ex @ 5c46aad2b594
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/runner_supervisor.ex @ 6a21dfe6cfad
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/delivery.ex @ b1dd0422b409
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/registry.ex @ f42f27975a5f
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/registry.ex @ 856fceca51e4
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/channel_send.ex @ 9b06289e25ae
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#call,request_message,deadline_after,deadline_passed?,call_or_timeout_error,request_name,periodic_opts,claim_due_job,claim_job_now,claim_due_job_tx,claim_in_tx,claim_job_now_tx,transact_claim,fetch_claimable_due_job,finish_job_claim,rollback_job_claim,upsert_scheduled_job_row,upsert_job_run_row,ensure_no_active_job_run,fetch_claimable_job,settle_job_run,settle_job_run_tx,settle_job_run_in_tx,ensure_job_run_active,release_settled_job,finish_job_settle,rollback_job_settle,unsettled_job_runs,fetch_unsettled_job_runs,@unsettled_job_runs_sql,update_scheduled_job_fields,update_scheduled_job_fields_row,scheduled_job_field_assignments!,scheduled_job_field_assignment!,@owner_text_fields,due_scheduled_jobs,fetch_due_scheduled_jobs,next_scheduled_job,fetch_next_scheduled_job,upsert_job_run,upsert_scheduled_job,get_job_run,get_scheduled_job,upsert_memory,claim_retry_job,claim_retry_job_tx,fetch_claimable_retry_job,then_in_claim,scheduled_job_with_retry,@earliest_wakeup_sql @ bb2d114865d9
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,supervision_children,daemon_children,jobs_scheduler_opts @ 1f97ceee174c
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,supervision_children,daemon_children,jobs_scheduler_opts @ 8c8395cb618d
 \* SOURCE: apps/fermix_core/lib/fermix_core/timeouts.ex#expired,repo_call,@repo_call_ms @ 05d3e6ea2142
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/cue_admission.ex @ b98563b66ad5
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#claim_cue_run,claim_cue_run_tx,claim_cue_run_in_tx,claim_delivery,settle_cue_run,settle_cue_run_tx,settle_cue_run_in_tx,ensure_not_cue_run,active_run_trigger,release_cue_job @ 895445d8ff8b
@@ -274,7 +274,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_answer.ex#apply_change,leave,waiting,answerable,write @ bf4282c66847
 \* SOURCE: apps/fermix_core/lib/fermix_core/agent_loop.ex#run,run_tool_call,gate_tool,trace_unexecuted @ fb2d6fbb7f69
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/failure.ex#provider_failure? @ e1cc6a876455
-\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_run.ex @ 00d796041b7b
+\* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_run.ex @ 4c22f570b686
 \* SOURCE: apps/fermix_core/lib/fermix_core/jobs/heal_diagnosis.ex#@allowed_tools,supervise_loop,await_loop,report_loop,release_loop,kill_loop @ 4c906da777a9
 EXTENDS Naturals, FiniteSets
 
@@ -321,18 +321,18 @@ CONSTANTS
                               \* the due, manual and follow-up claims alike (claim_in_tx, repo.ex:7798)
     RetriesOnlyUnsent,        \* a send is retried only when it never reached the platform (channel_send.ex:140-143, :194-202);
                               \* the mechanism for platforms that do not dedupe on the run's proactive_key
-    ReconcilesRuns,           \* init and every 60 s reap orphaned runs, adopt live runners (scheduler.ex:266, :302-315, :548-626)
+    ReconcilesRuns,           \* init and every 60 s reap orphaned runs, adopt live runners (scheduler.ex:284, :320-334, :567-645)
     CrashFailsPendingDelivery,\* a dead runner's pending delivery is marked failed, whatever the run's
-                              \* status (scheduler.ex:1135-1137, :1171-1184)
+                              \* status (scheduler.ex:1163-1165, :1199-1212)
     DeliveryWatchdog,         \* the runner stops waiting for a send after delivery_timeout_ms (channel_send.ex:219-241)
     AtomicSettle,             \* a run's final row and its job's release are one transaction, for the
                               \* runner and the reaper alike (repo.ex:2563-2566, :7015-7031, :7091-7138)
     ReconcilesPending,        \* the reconcile pass also reads runs whose delivery is still pending
-                              \* (unsettled_job_runs, repo.ex:2602-2655, scheduler.ex:560)
+                              \* (unsettled_job_runs, repo.ex:2602-2655, scheduler.ex:579)
     RefusalBacksOff,          \* a due claim refused as :already_running is backpressure: the re-arm
-                              \* floors at the 5 s backoff (scheduler.ex:827-830, :1420-1433)
+                              \* floors at the 5 s backoff (scheduler.ex:855-858, :1610-1623)
     OwnerWritesColumns,       \* pause, resume and update_job write only the columns they own
-                              \* (registry.ex:333-376; repo.ex:2506-2509, :7286-7293, :8260-8298)
+                              \* (registry.ex:344-387; repo.ex:2506-2509, :7286-7293, :8260-8298)
     LoopDiesWithRunner,       \* a runner's AgentLoop is linked to it, so a restart that kills
                               \* the runner kills its loop too (runner.ex:1467-1471)
     TicksAdmit,               \* the due and reconcile ticks run cue admission after their due
@@ -345,7 +345,7 @@ CONSTANTS
                               \* the reconcile pass finishes
     RearmsOnDown,             \* every runner's DOWN, a normal exit or a crash, re-arms the due
                               \* timer for the earliest wakeup, a retry's included
-                              \* (handle_info({:DOWN, ...}), scheduler.ex:339-367)
+                              \* (handle_info({:DOWN, ...}), scheduler.ex:358-386)
     StampsToolStart,          \* a run's first tool start is on its row before the tool runs: the
                               \* loop calls the runner's gate ahead of each call (gate_tool,
                               \* agent_loop.ex:1396-1457; put_tool_start_store, runner.ex
@@ -378,11 +378,11 @@ CONSTANTS
                               \* nothing (:643-646)
     \* The Scheduler's own write of a job.
     DueCanGoStale,            \* a due scan may find the job's due time older than the freshness
-                              \* window (stale?, scheduler.ex:723-736: the daemon was down across
-                              \* it), and then skips the run (skip_stale_job, :738-750); FALSE:
+                              \* window (stale?, scheduler.ex:742-755: the daemon was down across
+                              \* it), and then skips the run (skip_stale_job, :766-778); FALSE:
                               \* every due time is fresh. Every check before 77 sets it FALSE
     StaleSkipGuarded          \* the stale skip's write is ONE guarded UPDATE of next_run_at, with
-                              \* no read before it (advance_stale_job, scheduler.ex:760-782;
+                              \* no read before it (advance_stale_job, scheduler.ex:788-810;
                               \* Repo.advance_stale_scheduled_job/4, repo.ex:2786-2794, :9330-9341,
                               \* :9377-9383): the job written only while still enabled,
                               \* "scheduled" and due at the instant the scan read; FALSE: the
@@ -398,7 +398,7 @@ VARIABLES
     nextRun,     \* scheduled_jobs.next_run_at, as a fire-time index
     runStatus,   \* runStatus[r]: job_runs.status ("absent" = no row for this id yet)
     delivery,    \* delivery[r]: job_runs.delivery_status; "unset" is the "none" the claim
-                 \* writes before a result exists (scheduler.ex:972), kept apart from the
+                 \* writes before a result exists (scheduler.ex:1000), kept apart from the
                  \* final "none" of delivery_mode "none" (modelled as "skipped")
     waiting,     \* the task's passed deliveries a claim may take (cue_deliveries rows in
                  \* state passed, as a count; always 0 for a cron job)
@@ -452,7 +452,7 @@ VARIABLES
                  \* number of requests)
     admit,       \* this callback runs cue admission once its due scan and re-arm end
     runsKnown,   \* its last reconcile scan succeeded, so its monitors hold every live
-                 \* runner (runs_known?, scheduler.ex:247-249, :563, :571); only cue
+                 \* runner (runs_known?, scheduler.ex:265-267, :582, :590); only cue
                  \* admission reads it, so without cues it is kept TRUE
     fQ,          \* the starting triggers its follow-up scan read and has yet to claim
     fClaimed,    \* the follow-up runs it claimed in this pass and has yet to start
@@ -614,7 +614,7 @@ Reusable(r) ==
        /\ r /= sRun
 FreeIds == {r \in Runs : Reusable(r)}
 
-\* The job_runs row the claim inserts (run_attrs, scheduler.ex:964-976),
+\* The job_runs row the claim inserts (run_attrs, scheduler.ex:992-1004),
 \* and a clean slate for the per-run process and platform variables.
 NewRun(r) ==
     /\ runStatus' = [runStatus EXCEPT ![r] = "queued"]
@@ -713,9 +713,9 @@ Tick ==
 
 \* Ingest (a none watcher) or a filter call (a pass) commits a passed delivery
 \* for the task and wakes the Scheduler: Cues.wake_scheduler/0 ->
-\* Scheduler.cue_wake/1 (scheduler.ex:166-169), whose handle_cast(:cue_wake)
+\* Scheduler.cue_wake/1 (scheduler.ex:184-187), whose handle_cast(:cue_wake)
 \* sends one :cue_admit unless one is already pending (request_admission,
-\* :290-292, :375-380); the cast and that send are folded into one flag. For a
+\* :308-310, :394-399); the cast and that send are folded into one flag. For a
 \* cron job the delivery is another task's and only the wake is modelled.
 \* For a follow-up the step is a trigger written starting with its wake: an
 \* item passing an always-allowed follow-up's watcher (CuesFollowUpSql.on_pass,
@@ -741,10 +741,10 @@ OwnerQuiet == <<runStatus, delivery, waiting, starting, tool, runnerVars, helper
                 activeSnap, reapQ, sSnap, cuePending, admit, runsKnown, fQ, fClaimed,
                 exits, sBy>>
 
-\* Registry.pause_job (registry.ex:128-130 -> update_job_fields :336-346):
+\* Registry.pause_job (registry.ex:139-141 -> update_job_fields :347-357):
 \* Repo.update_scheduled_job_fields writes enabled = false and state =
 \* "paused" in place (repo.ex:2506-2509, :7286-7293), then the :job_changed cast
-\* (registry.ex:813-818). The owner is told "paused". Nothing is read first.
+\* (registry.ex:824-829). The owner is told "paused". Nothing is read first.
 \* The write and the deletion of the job's retry are one BEGIN IMMEDIATE
 \* (update_scheduled_job_fields_row, repo.ex:8820-8834), and so for resume
 \* and update_job below (OwnerLeavesRetry). Since M106 S4 the same
@@ -794,14 +794,14 @@ PauseWrite ==
     /\ OwnerSince("pause")
     /\ UNCHANGED <<OwnerQuiet, movesLeft, editsLeft, manualLeft, HealQuiet, defVer>>
 
-\* Registry.resume_job (registry.ex:132-144): get the row, then write enabled =
+\* Registry.resume_job (registry.ex:143-155): get the row, then write enabled =
 \* true, state = "scheduled" and next_run_at = the next future occurrence
-\* (update_job_fields, :336-346), whatever state the job is in (nothing checks
+\* (update_job_fields, :347-357), whatever state the job is in (nothing checks
 \* that it is paused), then the :job_changed cast. The read is folded into the
 \* write: every modelled column the write sets comes from the patch, none from
 \* the read, with or without OwnerWritesColumns. A resume of a job a watcher
 \* runs, a cue task or a follow-up, arms no next run (next_run_at_for_resume,
-\* registry.ex:455-457).
+\* registry.ex:466-468).
 Resume ==
     /\ oPc = "idle" /\ movesLeft > 0
     /\ jobEnabled' = TRUE
@@ -814,7 +814,7 @@ Resume ==
     /\ OwnerSince("resume")
     /\ UNCHANGED <<OwnerQuiet, oPc, oSnap, editsLeft, manualLeft, HealQuiet, defVer>>
 
-\* Registry.update_job (registry.ex:147-155 -> prepare_update :228-234):
+\* Registry.update_job (registry.ex:158-166 -> prepare_update :239-245):
 \* Repo.get_scheduled_job, whose row the edit is computed from
 \* (normalize_update_attrs) ... A heal run's raised limit is no longer this
 \* edit: it is HealWrite below. The owner's answer to a stored proposal, a
@@ -832,7 +832,7 @@ UpdateRead ==
     /\ UNCHANGED <<OwnerQuiet, jobVars, retryAt, changed, intent, movesLeft, manualLeft,
                    healVars>>
 
-\* ... then apply_job_update (registry.ex:350-376). With OwnerWritesColumns,
+\* ... then apply_job_update (registry.ex:361-387). With OwnerWritesColumns,
 \* Repo.update_scheduled_job_fields writes only the edited columns, never
 \* state, enabled or last_* (repo.ex:7286-7293; the owner field list,
 \* :8096-8134): the modelled edit writes no modelled column. Without it, the
@@ -841,7 +841,7 @@ UpdateRead ==
 \* The write and the clearing of a follow-up's Always allow the edit
 \* made stale run in one BEGIN IMMEDIATE (update_scheduled_job_fields_row,
 \* repo.ex:8162-8173; cue_watchers columns, not modelled), still one Repo
-\* call. A follow-up's own edit (update_follow_up_job, registry.ex:246-255)
+\* call. A follow-up's own edit (update_follow_up_job, registry.ex:257-266)
 \* takes the same path and may also write its tools and timeout
 \* (repo.ex:9162-9167), which no step here reads. The edit moves the job's
 \* definition (defVer) wherever a step reads it: a heal's version, or the
@@ -862,11 +862,11 @@ UpdateWrite ==
     /\ UNCHANGED <<OwnerQuiet, intent, movesLeft, editsLeft, manualLeft, HealQuiet>>
 
 \* A heal run's move (M106 5.6, with HealMoves > 0). Jobs.HealRun reads the
-\* job once, before its diagnosis (diagnose, heal_run.ex:254-263), and code
+\* job once, before its diagnosis (diagnose, heal_run.ex:322-331), and code
 \* resolves the decision against that read (HealDecision.resolve): a pause
 \* only for a job enabled and scheduled or running (decide(:pause),
-\* heal_decision.ex:222-226), a raised limit any time (:228). The plan
-\* carries the job's version as read (job_version, :135-141: the
+\* heal_decision.ex:235-239), a raised limit any time (:241-246). The plan
+\* carries the job's version as read (job_version, :137-143: the
 \* definition and enabled, never what a run writes). Up to two minutes of
 \* diagnosis then pass, in which anything else may happen. The step folds
 \* in the Scheduler's claim just before the read (take_lease,
@@ -883,8 +883,8 @@ HealRead ==
     /\ UNCHANGED <<OwnerQuiet, jobVars, retryAt, changed, oPc, oSnap, intent, movesLeft,
                    editsLeft, manualLeft, defVer, overwrote, undidResume>>
 
-\* ... then the move: Registry.heal_write (registry.ex:188-196) prepares the
-\* fields as an owner's pause or edit (heal_move_fields, :201-207) and
+\* ... then the move: Registry.heal_write (registry.ex:199-207) prepares the
+\* fields as an owner's pause or edit (heal_move_fields, :212-218) and
 \* Repo.heal_job_write writes them in ONE BEGIN IMMEDIATE (heal_job_write_tx,
 \* repo.ex:9030-9064): the heal still diagnosing under the run's lease
 \* (JobHealsSql.claimant), the job read, and, with HealMoveGuarded, the job
@@ -926,7 +926,7 @@ HealWrite ==
 \* reapReturn "idle", refused FALSE, sRun 0 and empty reconcile locals.
 Quiet == <<jobVars, rowVars, runnerVars, helperVars, ownerVars, envVars>>
 
-\* handle_info(:due_tick) (scheduler.ex:295-298): the timer armed at 0 ms or
+\* handle_info(:due_tick) (scheduler.ex:313-316): the timer armed at 0 ms or
 \* at the backoff, or the one armed for next_run_at once that time has come.
 \* A backoff timer fires whether or not the job is due: firing early is free,
 \* the scan finds nothing due and re-arms.
@@ -939,7 +939,7 @@ DueTimerFires ==
     /\ UNCHANGED <<Quiet, reapReturn, monitors, downs, changed, refused, sRun,
                    activeSnap, reapQ, sSnap, cuePending, runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* handle_info(:reconcile_tick) (scheduler.ex:302-315), armed every 60 s:
+\* handle_info(:reconcile_tick) (scheduler.ex:320-334), armed every 60 s:
 \* reconcile, then the same due scan and re-arm as a due tick.
 ReconcileFires ==
     /\ sPc = "idle"
@@ -949,8 +949,8 @@ ReconcileFires ==
     /\ UNCHANGED <<Quiet, monitors, downs, changed, dueTimer, refused, sRun,
                    activeSnap, reapQ, sSnap, cuePending, runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* handle_cast(:job_changed) (scheduler.ex:286-288): re-arm the due timer and,
-\* with cues on, request one admission pass (maybe_request_admission, :371-373).
+\* handle_cast(:job_changed) (scheduler.ex:304-306): re-arm the due timer and,
+\* with cues on, request one admission pass (maybe_request_admission, :390-392).
 JobChanged ==
     /\ sPc = "idle"
     /\ changed
@@ -960,7 +960,7 @@ JobChanged ==
     /\ UNCHANGED <<Quiet, reapReturn, monitors, downs, dueTimer, refused, sRun,
                    activeSnap, reapQ, sSnap, admit, runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* handle_info(:cue_admit) (scheduler.ex:319-323): the one pass a burst of
+\* handle_info(:cue_admit) (scheduler.ex:338-342): the one pass a burst of
 \* requests coalesced into: the due scan and re-arm first, so a cron run takes
 \* a freed slot before a cue run, then admission (admit).
 CueAdmit ==
@@ -972,8 +972,8 @@ CueAdmit ==
     /\ UNCHANGED <<Quiet, reapReturn, monitors, downs, changed, dueTimer, refused, sRun,
                    activeSnap, reapQ, sSnap, runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* handle_info({:DOWN, ...}) with an abnormal reason (scheduler.ex:357-365):
-\* forget the monitor, then mark_run_crashed -> mark_run_failed (:1017-1019, :1025-1043),
+\* handle_info({:DOWN, ...}) with an abnormal reason (scheduler.ex:376-384):
+\* forget the monitor, then mark_run_crashed -> mark_run_failed (:1045-1047, :1053-1071),
 \* then (M106 5.3) re-arm the due timer (schedule_due_timer, the lookup Arm
 \* makes: the settle may have set the job a retry), start a heal run (not
 \* modelled), and with cues on request one admission pass
@@ -991,14 +991,20 @@ HandleDown(r) ==
     /\ UNCHANGED <<Quiet, changed, dueTimer, refused, activeSnap, reapQ, sSnap,
                    admit, runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* handle_info({:DOWN, ...}) with a :normal reason (scheduler.ex:348-355): forget
+\* handle_info({:DOWN, ...}) with a :normal reason (scheduler.ex:367-374): forget
 \* the monitor, re-arm the due timer (the runner's settle may have set the job
 \* a retry), start a heal run (not modelled), and with cues on request one
 \* admission pass. Without RearmsOnDown the monitor and the request alone.
-\* A heal run's own DOWN (:325-337, matched first) starts the next heal run
-\* and touches nothing modelled; the heal run's one move on the job re-arms
-\* the timer on its own (the :job_changed cast, :286-288, or run now's
-\* handle_call, :280-283), sent to whichever Scheduler holds the name (see
+\* A heal run's own DOWN (:344-356, matched first) counts an abnormal end as
+\* an attempt on job_heals (count_heal_run_end/4, since HEAL-3's fix), starts
+\* the next heal run and, since HEAL-1's fix, may ask for a heal's concluded
+\* rerun whose outcome no heal run recorded (recover_rerun_asks/2, as the
+\* reconcile tick does too): the Scheduler's own manual_run, the claim
+\* ManualRun makes, made only within the run freshness window from the
+\* heal's stamp and while the run ceiling has a free slot; it touches
+\* nothing else modelled. The heal run's one move on the job re-arms
+\* the timer on its own (the :job_changed cast, :304-306, or run now's
+\* handle_call, :298-301), sent to whichever Scheduler holds the name (see
 \* ManualRun). A cast sent while a restarting Scheduler's name is not yet
 \* registered is lost, but the write it announces came first, so the new
 \* Scheduler's init reads it when it arms its timer.
@@ -1011,13 +1017,13 @@ HandleExit(r) ==
     /\ UNCHANGED <<Quiet, reapReturn, monitors, downs, changed, dueTimer, refused, sRun,
                    activeSnap, reapQ, sSnap, admit, runsKnown, fQ, fClaimed, sBy>>
 
-\* handle_call({:run_now, ...}) -> manual_run (scheduler.ex:280-283, :838-878).
+\* handle_call({:run_now, ...}) -> manual_run (scheduler.ex:298-301, :866-906).
 \* Its Repo.get_scheduled_job lookup is folded into Repo.claim_job_now: the
 \* claim transaction re-checks enabled, "scheduled" and (the race-stop) no
 \* queued/running run (repo.ex:6880-6884, :6914-6932, :6959-6998), so the
 \* fold only drops harmless outcomes (an error reply either way). A manual
 \* claim leaves a recurring job's next_run_at alone (manual_claim_patch,
-\* scheduler.ex:866, :953-960), and deletes the job's retry in its transaction
+\* scheduler.ex:894, :981-988), and deletes the job's retry in its transaction
 \* (claim_job_now_tx, repo.ex:8303-8312; OwnerLeavesRetry). With every modelled run id in use, the
 \* request is out of the model's bounds and is refused. A Repo call that
 \* times out is ManualRunTimeout. A cue task never gets here: run_job_now
@@ -1025,18 +1031,23 @@ HandleExit(r) ==
 \* run_job_now.ex:71, registry.ex:110-114), and a job's kind never changes.
 \* A follow-up does: check_run_now refuses only the cue kind, since a run of
 \* a follow-up is not the run of one item (registry.ex:104-115).
-\* A heal run's rerun (M106 5.5, heal_run.ex:597-635) takes the same path,
+\* A heal run's rerun (M106 5.5, heal_run.ex:920-985) takes the same path,
 \* check_run_now then Scheduler.run_now, once its message is out. Its call
 \* waits behind whatever callback runs and is served here: the Scheduler
 \* never waits on a heal run (its init/1 does no work, and its heal id is
 \* read from its process dictionary), so the call cannot deadlock, and one
 \* that times out (5 s, as the owner's) is still served later. It names the
-\* Scheduler by its registered name (state.name, scheduler.ex:196, :1304;
+\* Scheduler by its registered name (state.name, scheduler.ex:214, :1367;
 \* JOB-10's fix), so a heal run that outlived a Scheduler-only restart
 \* reaches the Scheduler running then; only while that name is unregistered
 \* does the call exit :noproc and start nothing, a request never made. What
 \* came of the call (started, running, refused, unanswered) is written on
-\* job_heals only.
+\* job_heals only. A rerun whose heal run ended before that record is asked
+\* for by the Scheduler itself (HEAL-1's fix: recover_rerun_asks/2, on the
+\* heal run's DOWN and every reconcile tick), the same check and claim from
+\* inside that callback, unless a run of the job was created since the
+\* heal's stamp, which it records instead: one more run now, as each heal
+\* run's ask is.
 ManualRun ==
     /\ sPc = "idle"
     /\ ~CueTask /\ manualLeft > 0
@@ -1061,8 +1072,8 @@ ManualRun ==
 (* The Scheduler: steps inside a callback, one Repo call each *)
 
 \* Take the next orphan to reap, or go to reapReturn: init goes on to the
-\* re-arm (scheduler.ex:266-268), the 60 s tick to the due scan (:307-309),
-\* a DOWN callback to the re-arm (:361-363; without RearmsOnDown it ends).
+\* re-arm (scheduler.ex:284-286), the 60 s tick to the due scan (:325-327),
+\* a DOWN callback to the re-arm (:380-382; without RearmsOnDown it ends).
 NextReap(q) ==
     IF q /= {}
     THEN /\ sRun' = Min(q) /\ reapQ' = q \ {Min(q)} /\ sPc' = "r_mark"
@@ -1073,9 +1084,9 @@ NextReap(q) ==
 \* After one run is reaped. A DOWN callback has no queue, so it ends.
 AfterReap == NextReap(reapQ)
 
-\* reconcile_active_runs: Repo.unsettled_job_runs (scheduler.ex:560), the
+\* reconcile_active_runs: Repo.unsettled_job_runs (scheduler.ex:579), the
 \* queued/running rows and the rows whose delivery is pending (Scanned). The
-\* scan succeeded, so the run set is known again (runs_known?, :563). A scan
+\* scan succeeded, so the run set is known again (runs_known?, :582). A scan
 \* that times out is ReconcileRowsTimeout.
 ReconcileRows ==
     /\ sPc = "r_rows"
@@ -1086,8 +1097,8 @@ ReconcileRows ==
                    reapQ, sSnap, cuePending, admit, fQ, fClaimed, exits, sBy>>
 
 \* live_runner_pids: DynamicSupervisor.which_children + the run id each
-\* runner published in its init (scheduler.ex:562, :612-626; runner.ex:194).
-\* Live runs are adopted: monitored if not already (adopt_live_run, scheduler.ex:587-595;
+\* runner published in its init (scheduler.ex:581, :631-645; runner.ex:194).
+\* Live runs are adopted: monitored if not already (adopt_live_run, scheduler.ex:606-614;
 \* the monitor call is folded in: monitoring a pid that just died delivers
 \* DOWN at once, the same outcome as reaping it). A runner past its settle and
 \* still sending is live and adopted too. The rest are orphans.
@@ -1101,21 +1112,21 @@ ReconcileLive ==
                    runsKnown, fQ, fClaimed, exits, sBy>>
 
 \* The reaper's write for run r, as it lands (mark_run_error, scheduler.ex
-\* :1073-1139). A queued/running run is settled "error": with AtomicSettle
+\* :1101-1167). A queued/running run is settled "error": with AtomicSettle
 \* through Repo.settle_job_run, which releases the job in the same write
-\* (:1112-1133); without, an upsert of the run row alone. A run whose delivery
-\* is still pending, whatever its status, gets delivery "failed" (:1135-1137,
-\* :1171-1184). Any other row is left alone.
+\* (:1140-1161); without, an upsert of the run row alone. A run whose delivery
+\* is still pending, whatever its status, gets delivery "failed" (:1163-1165,
+\* :1199-1212). Any other row is left alone.
 \* A cue task's queued/running run settles through CueAdmission.settle/3 ->
-\* Repo.settle_cue_run (mark_run_error's cue clause, scheduler.ex:1086-1104): the
+\* Repo.settle_cue_run (mark_run_error's cue clause, scheduler.ex:1114-1132): the
 \* same row and release in one transaction, plus its delivery, put back or
 \* ended (Retries). An exhausted one gets its final failure report from a task
-\* the reaper starts after the write (report_cue_failure, :1049-1069) when
+\* the reaper starts after the write (report_cue_failure, :1077-1097) when
 \* `reports`: not when the Scheduler died waiting on the write. The task
 \* first marks the delivery pending (ReportMark), or, without
 \* ReportMarksPending, sends at once. A follow-up's run (trigger "watcher")
 \* takes the cron clause: the cue clause matches trigger "cue" alone.
-\* The cron clause's settle (:scheduler, scheduler.ex:1106-1133) decides the
+\* The cron clause's settle (:scheduler, scheduler.ex:1134-1161) decides the
 \* job's retry in its transaction (ReapRetries: from the row, so an unstamped
 \* tool start counts as none) and gives a failure no retry takes to a heal,
 \* told by its kind's sentence (Failure.sentence/1): nothing is sent either
@@ -1146,12 +1157,12 @@ SplitReapFollows(r) ==
     /\ \/ runStatus[r] \in {"queued", "running"}
        \/ CrashFailsPendingDelivery /\ delivery[r] = "pending"
 
-\* mark_run_failed -> mark_run_error (scheduler.ex:1025-1043, :1073-1139):
+\* mark_run_failed -> mark_run_error (scheduler.ex:1053-1071, :1101-1167):
 \* Repo.get_job_run, then the write above. The two calls are one step: once
 \* its runner is dead
 \* only the Scheduler writes this row, and a runner's timed-out write landed
 \* before the get, which was queued after it. For the same reason the
-\* settle's :run_not_active branch (:1125-1128) is unreachable here. One other
+\* settle's :run_not_active branch (:1153-1156) is unreachable here. One other
 \* writer remains: a cue run's report task, whose pending row a reconcile
 \* pass reaps like any orphan's (the task is no runner). Its result write
 \* can land between the get and the write, which then records "failed" over
@@ -1159,7 +1170,7 @@ SplitReapFollows(r) ==
 \* FailedMeansNotDelivered (JOB-6, checked with cues off) tells "failed" over
 \* a sent report from "sent". A write that times out is this step too: it
 \* lands late, before the Scheduler's next Repo call, and its error branch
-\* only logs and skips the memory-source mirror (:1101-1102, :1130-1131), which
+\* only logs and skips the memory-source mirror (:1129-1130, :1158-1159), which
 \* is not modelled. A get that times out is ReapLookupTimeout. Without
 \* AtomicSettle the code before the fix then wrote the job row (r_read).
 ReapRun ==
@@ -1194,15 +1205,15 @@ ReapWriteJob ==
                    monitors, downs, changed, dueTimer, refused, activeSnap, cuePending, admit,
                    runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* run_due_jobs: Repo.due_scheduled_jobs (scheduler.ex:638-649): enabled,
+\* run_due_jobs: Repo.due_scheduled_jobs (scheduler.ex:657-668): enabled,
 \* state "scheduled", and due by next_run_at <= now or (M106 5.3) by a retry
 \* whose time has passed (fetch_due_scheduled_jobs, repo.ex:8238-8262).
-\* claim_and_start (scheduler.ex:667-678) claims it by its next run when that
+\* claim_and_start (scheduler.ex:686-697) claims it by its next run when that
 \* is due, the due run also being the retry, and by its retry otherwise; the
 \* row it read decides which (sBy). With DueCanGoStale the due time it read
-\* may be older than the freshness window (stale?, scheduler.ex:723-736),
+\* may be older than the freshness window (stale?, scheduler.ex:742-755),
 \* which claim_and_start checks before any claim: the run is skipped this
-\* tick (skip_stale_job, :738-750), and the row as read goes to the stale
+\* tick (skip_stale_job, :766-778), and the row as read goes to the stale
 \* skip's write (sSnap). A scan that times out is ScanTimeout.
 Scan ==
     /\ sPc = "scan"
@@ -1220,16 +1231,16 @@ Scan ==
                    activeSnap, reapQ, cuePending, admit, runsKnown, fQ, fClaimed, exits>>
 
 \* claim_and_start_due_job -> claim_patched_job -> Repo.claim_due_job
-\* (scheduler.ex:784-807): one BEGIN IMMEDIATE transaction (repo.ex:6872-6876,
+\* (scheduler.ex:812-835): one BEGIN IMMEDIATE transaction (repo.ex:6872-6876,
 \* :6914-6957) that re-checks the job is due, refuses while a run is
 \* queued/running (the race-stop), then sets state "running" with
-\* next_run_at advanced (claim_job_patch, scheduler.ex:943-951) and inserts
+\* next_run_at advanced (claim_job_patch, scheduler.ex:971-979) and inserts
 \* the run "queued". :already_running returns {:busy, state} (start_claimed,
-\* :827-830), :not_due {:ok, state} (:831). With every modelled run
+\* :855-858), :not_due {:ok, state} (:859). With every modelled run
 \* id in use the claim is out of the model's bounds and behaves like :not_due.
 \* A claim that times out is ClaimTimeout.
 \* The claim by a retry (M106 5.3) is Repo.claim_retry_job
-\* (claim_and_start_retry, scheduler.ex:809-818; claim_retry_job_tx,
+\* (claim_and_start_retry, scheduler.ex:837-846; claim_retry_job_tx,
 \* repo.ex:8314-8323): the same transaction with the retry for its gate (the
 \* job read while enabled, "scheduled" and holding a retry due by now,
 \* fetch_claimable_retry_job, :8334-8356), the same race-stop
@@ -1237,7 +1248,7 @@ Scan ==
 \* is. The due claim clears the retry's time with its count kept
 \* (claim_due_job_tx, :8293-8301), the retry claim the same: either way no
 \* pending retry is left. Its refusals are the due claim's (start_claimed,
-\* scheduler.ex:824-836): :already_running is the backoff, :not_due a clean
+\* scheduler.ex:852-864): :already_running is the backoff, :not_due a clean
 \* drain.
 Claim ==
     /\ sPc = "claim"
@@ -1261,7 +1272,7 @@ Claim ==
                    activeSnap, reapQ, sSnap, cuePending, admit, runsKnown,
                    fQ, fClaimed, exits>>
 
-\* start_or_mark_failed (scheduler.ex:927-937): RunnerSupervisor.start_run
+\* start_or_mark_failed (scheduler.ex:955-965): RunnerSupervisor.start_run
 \* runs Runner.init synchronously (runner_supervisor.ex:20-23), which
 \* publishes the run id (runner.ex:194); then Process.monitor. No Repo call.
 Start ==
@@ -1335,27 +1346,27 @@ StaleWrite ==
                    downs, changed, dueTimer, refused, sRun, activeSnap, reapQ, cuePending,
                    admit, runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* admit_cue_runs (scheduler.ex:382-391) first offers the follow-ups' new
-\* cards (offer_follow_ups, :402-409: a Repo call that claims waiting cards
+\* admit_cue_runs (scheduler.ex:401-410) first offers the follow-ups' new
+\* cards (offer_follow_ups, :421-428: a Repo call that claims waiting cards
 \* and hands each to a task, which no step here reads), then admits follow-up
-\* runs (admit_follow_up_runs, :411-426), then cue runs (admit_cue_task_runs,
-\* :393-400). For a job with no follow-up the follow-up scan finds none of
+\* runs (admit_follow_up_runs, :430-445), then cue runs (admit_cue_task_runs,
+\* :412-419). For a job with no follow-up the follow-up scan finds none of
 \* its triggers and a timeout of it changes nothing modelled, so a callback
 \* that admits goes straight to the cue runs' candidate scan.
 AdmitFrom == IF FollowUp THEN "f_scan" ELSE "c_scan"
 
 \* schedule_due_timer -> next_due_timer: Repo.next_scheduled_job (scheduler.ex
-\* :1360-1388, repo.ex:6843-6870). A tick whose claim was refused re-arms no
-\* sooner than the 5 s backoff (outcome :busy, due_delay_ms, scheduler.ex:1420-1433) with
+\* :1550-1578, repo.ex:6843-6870). A tick whose claim was refused re-arms no
+\* sooner than the 5 s backoff (outcome :busy, due_delay_ms, scheduler.ex:1610-1623) with
 \* RefusalBacksOff; without it the refusal counted as a clean drain. After a
 \* clean tick an enabled "scheduled" job is armed at its next_run_at, which is
 \* 0 ms when it is already due; no such job arms nothing. A lookup that times
 \* out is ArmTimeout. A job a watcher runs is never armed: the lookup never
 \* returns it. A callback that admits goes on to admission (admit_cue_runs,
-\* after run_due_and_rearm, scheduler.ex:276-323, :382-391): AdmitFrom. The
+\* after run_due_and_rearm, scheduler.ex:294-342, :401-410): AdmitFrom. The
 \* lookup also returns a job with a pending retry, armed for the earliest of
 \* its next run, expiry and retry (fetch_next_scheduled_job, repo.ex
-\* :8264-8285; next_wakeup_at, scheduler.ex:1401-1407): a retry is due at
+\* :8264-8285; next_wakeup_at, scheduler.ex:1591-1597): a retry is due at
 \* once here, so 0 ms.
 Arm ==
     /\ sPc = "arm"
@@ -1369,7 +1380,7 @@ Arm ==
     /\ UNCHANGED <<Quiet, monitors, downs, changed, sRun, activeSnap, reapQ, sSnap,
                    cuePending, admit, runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* admit_follow_up_runs: the free cue slots (free_cue_slots, :434-440), then
+\* admit_follow_up_runs: the free cue slots (free_cue_slots, :453-459), then
 \* CueAdmission.claim_follow_ups (cue_admission.ex:197-214): one Repo call
 \* for the oldest starting triggers, at most ten ({:starting_triggers, 10},
 \* cues_follow_up_sql.ex:261-263). While the last reconcile scan failed the
@@ -1440,8 +1451,8 @@ FollowUpClaim ==
     /\ UNCHANGED <<ownerVars, envVars, reapReturn, monitors, downs, changed, dueTimer,
                    refused, sRun, activeSnap, reapQ, sSnap, cuePending, admit, runsKnown, exits, sBy>>
 
-\* start_follow_up_run -> start_or_mark_failed (scheduler.ex:483-484,
-\* :927-937), as Start, for each run the pass claimed, after every trigger
+\* start_follow_up_run -> start_or_mark_failed (scheduler.ex:502-503,
+\* :955-965), as Start, for each run the pass claimed, after every trigger
 \* the scan read. Then the cue runs' admission.
 FollowUpStart ==
     /\ sPc = "f_start"
@@ -1454,9 +1465,9 @@ FollowUpStart ==
                    envVars, reapReturn, downs, changed, dueTimer, refused, sRun,
                    activeSnap, reapQ, sSnap, cuePending, admit, runsKnown, fQ, exits, sBy>>
 
-\* admit_cue_task_runs (scheduler.ex:393-400): the free cue slots, counted
+\* admit_cue_task_runs (scheduler.ex:412-419): the free cue slots, counted
 \* again from the monitors that now hold the follow-up runs it started
-\* (free_cue_slots, :434-440; CueAdmission.free_slots, cue_admission.ex:82-89), then
+\* (free_cue_slots, :453-459; CueAdmission.free_slots, cue_admission.ex:82-89), then
 \* CueAdmission.claim: one Repo call for the candidates
 \* ({:admission_candidates, ...}, cues_runs_sql.ex:221-233). While the last
 \* reconcile scan failed the slots are 0 (no cue run starts until a scan
@@ -1498,7 +1509,7 @@ CueClaim ==
                    changed, dueTimer, refused, activeSnap, reapQ, sSnap, cuePending, admit,
                    runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* start_cue_run -> start_or_mark_failed (scheduler.ex:546, :927-937), as
+\* start_cue_run -> start_or_mark_failed (scheduler.ex:565, :955-965), as
 \* Start. The pass ends here: admission runs after the re-arm.
 CueStart ==
     /\ sPc = "c_start"
@@ -1519,7 +1530,7 @@ SchedStep ==
 (* The Scheduler: a Repo call that times out *)
 
 \* Every Repo call the Scheduler's process makes passes Repo.periodic_opts
-\* (scheduler.ex:200-203; repo.ex:1252-1254): a call the Repo does not answer
+\* (scheduler.ex:218-221; repo.ex:1252-1254): a call the Repo does not answer
 \* within 5 s returns {:error, :repo_timeout} (repo.ex:4455-4463) and the
 \* Scheduler takes that call site's error branch, its monitors and timers
 \* intact. The request is not cancelled: it lands later, before the
@@ -1549,11 +1560,11 @@ ReconcileRowsTimeout ==
     /\ UNCHANGED <<TimeoutQuiet, monitors, downs, changed, dueTimer, refused, activeSnap,
                    sSnap, cuePending, admit, fQ, fClaimed, exits, sBy>>
 
-\* mark_run_failed: Repo.get_job_run times out (scheduler.ex:1036-1039), so the
+\* mark_run_failed: Repo.get_job_run times out (scheduler.ex:1064-1067), so the
 \* run is not marked and its row keeps its status. After a DOWN the monitor
 \* is already gone: a queued/running row holds the job, with no runner and
 \* no monitor, until the next reconcile pass reaps it with the generic
-\* "reaped: no live runner" text (:81-85, :601-604). In a reconcile pass
+\* "reaped: no live runner" text (:99-103, :620-623). In a reconcile pass
 \* the orphan waits for the next pass.
 ReapLookupTimeout ==
     /\ sPc = "r_mark"
@@ -1562,10 +1573,10 @@ ReapLookupTimeout ==
     /\ UNCHANGED <<TimeoutQuiet, monitors, downs, changed, dueTimer, refused, activeSnap,
                    sSnap, cuePending, admit, runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* run_due_jobs: Repo.due_scheduled_jobs times out (scheduler.ex:645-647).
+\* run_due_jobs: Repo.due_scheduled_jobs times out (scheduler.ex:664-666).
 \* The tick's outcome is :error, so the re-arm floors at the 5 s backoff
-\* (:1360-1397, :1420-1433). That re-arm is folded in: whatever its own lookup
-\* returns, or if it times out too (:1382-1386), the model arms "backoff",
+\* (:1550-1587, :1610-1623). That re-arm is folded in: whatever its own lookup
+\* returns, or if it times out too (:1572-1576), the model arms "backoff",
 \* which fires whether or not the job is due. Nothing is written. A callback
 \* that admits still goes on to admission after any of the three timeouts.
 ScanTimeout ==
@@ -1577,14 +1588,14 @@ ScanTimeout ==
                    activeSnap, reapQ, sSnap, cuePending, admit, runsKnown, fQ, fClaimed, exits, sBy>>
 
 \* claim_patched_job: Repo.claim_due_job times out (start_claimed's error
-\* branch, scheduler.ex:833-836).
+\* branch, scheduler.ex:861-864).
 \* A claim the Repo had started still runs, as Claim would run it (one it
 \* reaches past the deadline is turned away unrun, skip_when_late, and
 \* writes nothing: what ScanTimeout leaves), but the Scheduler starts no
 \* runner and monitors nothing: a claim
 \* that lands leaves a queued run with no runner, which holds its job until
 \* the next reconcile pass reaps it ("... or a memory store that answered too
-\* late", scheduler.ex:81-85). The tick's outcome is :error: the re-arm is
+\* late", scheduler.ex:99-103). The tick's outcome is :error: the re-arm is
 \* folded in as in ScanTimeout.
 ClaimTimeout ==
     /\ sPc = "claim"
@@ -1606,7 +1617,7 @@ ClaimTimeout ==
                    monitors, downs, changed, refused, sRun, activeSnap, reapQ, sSnap,
                    waiting, starting, cueSupply, cuePending, admit, runsKnown, fQ, fClaimed, exits>>
 
-\* next_due_timer: Repo.next_scheduled_job times out (scheduler.ex:1382-1386):
+\* next_due_timer: Repo.next_scheduled_job times out (scheduler.ex:1572-1576):
 \* the timer is armed at the backoff whatever the row says.
 ArmTimeout ==
     /\ sPc = "arm"
@@ -1619,7 +1630,7 @@ ArmTimeout ==
                    cuePending, admit, runsKnown, fQ, fClaimed, exits, sBy>>
 
 \* advance_stale_job: Repo.advance_stale_scheduled_job times out
-\* (scheduler.ex:778-780): it lands late, as StaleSkip would run it, and the
+\* (scheduler.ex:806-808): it lands late, as StaleSkip would run it, and the
 \* tick's outcome is :error, so the re-arm is folded in as in ScanTimeout.
 \* Without StaleSkipGuarded, the code before the fix: a get that timed out
 \* wrote nothing, and an upsert that timed out lands late as StaleWrite
@@ -1638,12 +1649,12 @@ StaleSkipTimeout ==
                    sinceRead, hMark, reapReturn, monitors, downs, changed, refused, sRun,
                    activeSnap, reapQ, cuePending, admit, runsKnown, fQ, fClaimed, exits, sBy>>
 
-\* handle_call({:run_now, ...}) whose lookup (scheduler.ex:843-845) or
-\* Repo.claim_job_now (:871-877) times out. A claim the Repo had started
+\* handle_call({:run_now, ...}) whose lookup (scheduler.ex:871-873) or
+\* Repo.claim_job_now (:899-905) times out. A claim the Repo had started
 \* still lands when ManualRun's would, with no runner started; one it turned
 \* away unrun past the deadline (skip_when_late) is the first branch. Either way the
 \* owner is told {:error, :repo_timeout} and the due timer is re-armed, as
-\* after any "run now" (:282).
+\* after any "run now" (:300).
 ManualRunTimeout ==
     /\ sPc = "idle"
     /\ ~CueTask /\ manualLeft > 0
@@ -2072,7 +2083,7 @@ Watchdog(r) ==
 (* The final failure report of a cue run the Scheduler exhausted *)
 
 \* A task under the shared TaskSupervisor, started by the reaper and linked to
-\* no Scheduler (report_cue_failure, scheduler.ex:1049-1069), runs
+\* no Scheduler (report_cue_failure, scheduler.ex:1077-1097), runs
 \* CueRun.report_final_failure (cue_run.ex:372-384). The run was settled with
 \* the delivery_status its claim wrote ("unset" here). Its first write
 \* (mark_attempted, :386-391, after the context and call reads, which write
@@ -2116,15 +2127,15 @@ ReportWrite(r) ==
 -----------------------------------------------------------------------------
 (* Crashes and restarts *)
 
-\* The Scheduler (re)starts: init reconciles, then arms (scheduler.ex:189-273).
+\* The Scheduler (re)starts: init reconciles, then arms (scheduler.ex:207-291).
 \* Its monitors, timers and mailbox are gone.
 \* A pending :cue_admit dies with the old process, and init asks for none:
-\* maybe_request_admission (scheduler.ex:270, :371-373) asks only while the cue
+\* maybe_request_admission (scheduler.ex:288, :390-392) asks only while the cue
 \* tree runs (Cues.running?/0), and that tree starts after the Scheduler under
 \* :rest_for_one (application.ex:609, :290), so it is never up while the
 \* Scheduler inits. The first admission after a restart is a tick's, a wake's,
 \* a run's end's or a job change's. The run set starts unknown (runs_known?
-\* false, scheduler.ex:249) until init's reconcile scan succeeds; without
+\* false, scheduler.ex:267) until init's reconcile scan succeeds; without
 \* ReconcilesRuns there is no scan, and the empty monitors are taken as the
 \* run set, as tla/specs/cue_inbox does.
 SchedRestart ==
@@ -2327,7 +2338,7 @@ Spec == Init /\ [][Next]_vars /\ Fairness
 -----------------------------------------------------------------------------
 (* PROPERTIES *)
 
-\* scheduler.ex:849-853: "a job mid-run carries state 'running' (the claim
+\* scheduler.ex:877-881: "a job mid-run carries state 'running' (the claim
 \* sets it atomically) ... The in-transaction `ensure_no_active_job_run`
 \* guard (shared with the due path) remains the atomic race-stop
 \* underneath." Read as: at most one run of the job is active, counting a
@@ -2377,10 +2388,10 @@ ResumeNeverOverwritten == intent = "resumed" => jobEnabled
 \* HealNeverOverwritesEdit's.
 EditNeverOverwritten == [][defVer' >= defVer]_vars
 
-\* scheduler.ex:60-64: a due tick that cannot drain its work, including "a
+\* scheduler.ex:78-82: a due tick that cannot drain its work, including "a
 \* due job whose previous run is still active", re-arms no sooner than the
 \* backoff, "so a persistently past-due-but-unclaimable job can never spin
-\* the scheduler at 0ms"; :1420-1423 says it again. Read as an action rule: the
+\* the scheduler at 0ms"; :1610-1613 says it again. Read as an action rule: the
 \* Arm step that ends a callback whose claim was refused as :already_running
 \* never arms the 0 ms timer. (Arm and ArmTimeout, which arms the backoff,
 \* are the only steps from "arm" to "idle", or to the candidate scan in a
@@ -2442,7 +2453,7 @@ HealNeverOverwritesEdit == ~overwrote
 \* every owner write leaves is (JOB-12's fix, MarksOwnerWrites).
 HealPauseNeverUndoesResume == ~undidResume
 
-\* scheduler.ex:339-342: "A run's end can have set its job a retry (M106 5.3),
+\* scheduler.ex:358-361: "A run's end can have set its job a retry (M106 5.3),
 \* from its runner's settle or the crash settle here, so the due timer is
 \* armed again for the earliest wakeup". Read as: once no runner is left and
 \* the Scheduler, idle, has handled every DOWN, a pending retry of a claimable

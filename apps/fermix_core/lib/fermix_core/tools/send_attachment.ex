@@ -1,10 +1,17 @@
 defmodule FermixCore.Tools.SendAttachment do
   @moduledoc """
   Send a local file through the active channel reply port.
+
+  The file goes under the type the model named, or else the one its name and
+  leading bytes give by the rules an inbound file is named by
+  (`Attachments.Kind`); a file they do not identify goes with no type named,
+  and each channel says what it says of one.
   """
 
   @behaviour FermixCore.Capabilities.Builtin.Tool
 
+  alias FermixCore.Attachments
+  alias FermixCore.Attachments.Kind
   alias FermixCore.Capabilities.Builtin.Tool
   alias FermixCore.Computers.Capabilities.Files
   alias FermixCore.Computers.Computer
@@ -143,6 +150,7 @@ defmodule FermixCore.Tools.SendAttachment do
   defp do_execute(args, context) do
     with {:ok, reply_fn} <- reply_fn(context),
          {:ok, part} <- attachment(args, context),
+         {:ok, part} <- typed(part),
          :ok <- deliver(reply_fn, part) do
       {:ok, part.filename}
     end
@@ -177,6 +185,7 @@ defmodule FermixCore.Tools.SendAttachment do
        )
        when is_binary(outcome.part_bytes) do
     with {:ok, part} <- received_part(read, outcome.part_bytes, computer, context),
+         {:ok, part} <- typed(part),
          :ok <- deliver(reply_fn, part) do
       Tool.success("Sent attachment from #{computer.name}: #{part.filename}")
     else
@@ -280,6 +289,37 @@ defmodule FermixCore.Tools.SendAttachment do
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
+
+  # The type a file goes under, named where every file this tool sends passes,
+  # whether this machine read it or a computer of the home sent its bytes
+  # (whose answer names only a type the model named, whatever its version). A
+  # type the model named stands, even where the bytes say otherwise.
+  defp typed(%{mime_type: _named} = part), do: {:ok, part}
+
+  defp typed(%{path: path, filename: filename} = part) do
+    with {:ok, bytes} <- leading_bytes(path) do
+      case Kind.classify(%{file_name: filename}, bytes) do
+        {:unknown, _octet_stream} -> {:ok, part}
+        {_kind, mime} -> {:ok, Map.put(part, :mime_type, mime)}
+      end
+    end
+  end
+
+  # What `Kind` reads to name a file: every signature it knows sits in the
+  # first bytes, and text is judged by the bytes an inbound file is inlined up
+  # to, with one byte more to tell whether the file runs past them.
+  defp leading_bytes(path) do
+    count = Attachments.max_text_inline_bytes() + 1
+
+    case File.open(path, [:read, :binary, :raw], &:file.read(&1, count)) do
+      {:ok, {:ok, bytes}} -> {:ok, bytes}
+      {:ok, :eof} -> {:ok, ""}
+      {:ok, {:error, reason}} -> {:error, unreadable(reason)}
+      {:error, reason} -> {:error, unreadable(reason)}
+    end
+  end
+
+  defp unreadable(reason), do: "Failed to read attachment: #{:file.format_error(reason)}"
 
   defp deliver(reply_fn, part) do
     case reply_fn.({:media, part}) do

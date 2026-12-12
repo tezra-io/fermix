@@ -11,8 +11,8 @@ description: >
   eval driver's companion version 7, a connection that does not draw events,
   is sent no events block and whose turns are told nothing new. The drawn
   half does not run here: the companion driver (`bin/evallib/companion.py`)
-  speaks version 7 alone and takes no version per case, and no driver speaks
-  the mobile wire. Every ask case removes what it stored; a companion case is
+  speaks version 7 unless a case names what it draws (`companion.draws`), and
+  no case here does. Every ask case removes what it stored; a companion case is
   one turn by the driver's contract, so it stores a date months out, after any
   run window. GATES: a reply that states a date may write it in any form
   (December 11, 11 Dec, 2026-12-11), so the floor is the day's number, which

@@ -3,6 +3,7 @@ defmodule FermixCore.TimeoutsTest do
 
   import ExUnit.CaptureLog
 
+  alias FermixCore.Agents.AgentServer
   alias FermixCore.Timeouts
   alias FermixCore.Transcription.Outbox
 
@@ -162,6 +163,13 @@ defmodule FermixCore.TimeoutsTest do
       # Every Repo caller already waited this long before the budget had a name;
       # changing it changes how long every caller waits, not only the opt-ins.
       assert Timeouts.repo_call() == 5_000
+    end
+
+    test "a history step waits for the Repo's return twice as long as any child after it may take to stop" do
+      # The Repo is back once every child after it has stopped, and none is
+      # given longer to stop than an agent.
+      assert Timeouts.repo_return() == 60_000
+      assert Timeouts.repo_return() >= 2 * AgentServer.child_spec(session_id: "s").shutdown
     end
   end
 

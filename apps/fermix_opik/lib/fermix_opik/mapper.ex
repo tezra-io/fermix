@@ -721,7 +721,10 @@ defmodule FermixOpik.Mapper do
   @doc """
   Build a point span from a `[:fermix, :trip, :read | :edit]` event — one
   read or one edit of the owner's trips (M89), lasting the store's
-  transaction, with what the edit's place lookups did and what stopped them
+  transaction, with what the edit's place lookups did (`places_left` the
+  stops whose place the call gave, looked up, to wait or cleared, that the
+  store left as they were, their place or wait having changed since the call
+  read the trip) and what stopped them
   (`stop_reason`, and `stop_code`, the place search's own code), and what its
   towns did (M89: `towns`, `towns_found`, `towns_not_found` and
   `towns_stop_reason`). Counts,
@@ -754,6 +757,7 @@ defmodule FermixOpik.Mapper do
           :offered,
           :not_found,
           :not_looked_up,
+          :places_left,
           :towns,
           :towns_found,
           :towns_not_found,

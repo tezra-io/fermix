@@ -1734,6 +1734,41 @@ defmodule Fermix.CLI.Doctor.ChecksTest do
       assert result.detail =~ "not a known model for any provider"
     end
 
+    # The pickers offer a vendor's own list, and a newer version of a shipped
+    # model runs on that model's facts (`ModelCatalog.entry_for/2`), so the
+    # row passes what Fermix has facts for, the same with or without a daemon.
+    test "ok for a newer version of a shipped model, with or without a provider" do
+      Application.put_env(:fermix_core, :routing,
+        subagent_provider: "openai",
+        subagent_model: "gpt-6-sol",
+        meeting_model: "claude-sonnet-5",
+        filter_provider: "xai",
+        filter_model: "grok-4.8"
+      )
+
+      result = Checks.routing_overrides()
+      assert result.status == :ok
+      assert result.detail =~ "subagent: provider=openai, model=gpt-6-sol"
+      assert result.detail =~ "meeting: model=claude-sonnet-5"
+    end
+
+    test "fails on a model the provider has no facts for, even beside a shipped family" do
+      Application.put_env(:fermix_core, :routing,
+        subagent_provider: "openai",
+        subagent_model: "gpt-6.2-sol-healthcare"
+      )
+
+      result = Checks.routing_overrides()
+      assert result.status == :fail
+      assert result.detail =~ "subagent_model"
+      assert result.detail =~ "is not a model offered by provider :openai"
+
+      Application.put_env(:fermix_core, :routing, cron_model: "gpt-5.2")
+      result = Checks.routing_overrides()
+      assert result.status == :fail
+      assert result.detail =~ "not a known model for any provider"
+    end
+
     test "fails when an explicit provider does not offer the pinned model" do
       Application.put_env(:fermix_core, :routing,
         cron_provider: "openai",

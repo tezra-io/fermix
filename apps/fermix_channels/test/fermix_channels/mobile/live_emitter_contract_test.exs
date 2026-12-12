@@ -51,6 +51,8 @@ defmodule FermixChannels.Mobile.LiveEmitterContractTest do
       do: Timeline.attach_link_preview(p, seq, preview, o ++ @opts)
 
     def advance_read_frontier(p, seq, o), do: Timeline.advance_read_frontier(p, seq, o ++ @opts)
+
+    def advance_push_cursor(p, seq, o), do: Timeline.advance_push_cursor(p, seq, o ++ @opts)
   end
 
   # A claim the request path makes: answered as the durable store would.

@@ -22,7 +22,12 @@ defmodule FermixCore.Trips.Registry do
     * **the places** — a model's `place`, words or a link, resolved before the
       store is asked (`Trips.Placing`, `Trips.Lookup`), the lookups' records
       joining the conversation first, so a link the answer offers resolves
-      even when the store refuses the call;
+      even when the store refuses the call; the call hands the store what
+      each stop whose place it writes held when it read the trip, its place
+      and its wait, and the store writes that place, as a record, a wait or
+      a clear, only onto a stop that still holds it
+      (`Trips.Placing.leave_changed/4`), so a place or a wait changed while
+      the call worked stands and the answer names its stop;
     * **the answers** — a read rendered as text (`Trips.Render`), an edit's
       line with what each place came to and the fixed stops whose date moved,
       the shared form a device's Share hands on, and one sentence for every
@@ -86,6 +91,7 @@ defmodule FermixCore.Trips.Registry do
     offered: 0,
     not_found: 0,
     not_looked_up: 0,
+    places_left: 0,
     backend: nil,
     rate_limited: false,
     stop_reason: nil,
@@ -203,9 +209,9 @@ defmodule FermixCore.Trips.Registry do
   end
 
   defp do_read({ref, run, form}, context, opts) do
-    with {:ok, %{trip: trip, rows: rows} = read} <- store(context, opts, {:read_trip, ref}),
+    with {:ok, %{trip: trip, rows: rows, waits: waits}} <- store(context, opts, {:read_trip, ref}),
          :ok <- within_days(rows, run) do
-      {shape, text} = Render.read(trip, rows, run, form, Map.get(read, :waiting, MapSet.new()))
+      {shape, text} = Render.read(trip, rows, run, form, MapSet.new(Map.keys(waits)))
       touched = [%{trip_id: trip.id, title: trip.title, rows: []}]
       {{:ok, %{text: text, touched: touched}}, %{scope: read_scope(shape, run, form), trips: 1}}
     else
@@ -251,6 +257,9 @@ defmodule FermixCore.Trips.Registry do
   trip's line, what each place came to and what placed them, and what each
   near asked was found as (`Trips.Render.answer/4`), and
   `touched` names the trip with the live rows the call added or changed.
+  A stop's place, resolved, left to wait or cleared, is written only onto a
+  stop that still holds the place and wait the call read; one changed
+  meanwhile stands, and the answer names its stop.
   """
   @spec edit(map(), map(), keyword()) :: {:ok, answer()} | {:error, term()}
   def edit(params, context, opts \\ [])
@@ -279,32 +288,39 @@ defmodule FermixCore.Trips.Registry do
 
   # The ops that gave a place by words or a link, read before any lookup
   # turns one that placed nothing into keeping the place it had: each ends
-  # its stop's wait in the store (`Trips.Waiting.given/1`). The call's place
-  # search is resolved once: its lookups search it, its towns are geocoded
-  # on it, and its event names it.
+  # its stop's wait in the store (`Trips.Waiting.given/1`). What the call
+  # read of each stop whose place it writes goes to the store with it, every
+  # call of the model's (`places_read`, empty when it writes none): a
+  # device's edit carries none. The call's place search is resolved once:
+  # its lookups search it, its towns are geocoded on it, and its event names
+  # it.
   defp edit_call(call, context, opts) do
     edit = context |> edit_context(opts) |> Map.put(:places_given, Waiting.given(call))
     search = call_backend(context)
 
     case lookup_path(call, edit, search, {context, opts}) do
-      {:ok, nil} -> {commit(call, edit, {context, opts}, @no_placings), @no_lookups}
-      {:ok, planned} -> looked_up(call, planned, edit, search, {context, opts})
-      {:error, reason} -> {{:error, reason}, @no_lookups}
+      {:ok, planned, read} ->
+        looked_up(call, planned, Map.put(edit, :places_read, read), search, {context, opts})
+
+      {:error, reason} ->
+        {{:error, reason}, @no_lookups}
     end
   end
 
   # A call looks up when it gives a place, or when the home's place search
   # names towns and the call, run over its trip as it stands (which refuses
   # it before anything is sent), changes the trip and leaves a near in force
-  # with no town yet (`Trips.Towns`). Otherwise its trip is not read for it:
-  # a home on Brave never reads a trip for a town.
+  # with no town yet (`Trips.Towns`). A call that clears a stop's place
+  # reads its trip too, for what the store compares, and looks nothing up.
+  # Otherwise its trip is not read for it: a home on Brave never reads a trip
+  # for a town.
   defp lookup_path(call, edit, {_backend, geocoder, _name}, ctx) do
     places? = Placing.needed?(call)
     towns? = match?({:ok, _geocode}, geocoder) and towns_possible?(call)
 
-    if places? or towns?,
+    if places? or towns? or Placing.clears?(call),
       do: planned(call, edit, {places?, towns?}, ctx),
-      else: {:ok, nil}
+      else: {:ok, nil, %{}}
   end
 
   # A trip a call makes has no near but the ones its own ops set.
@@ -315,8 +331,12 @@ defmodule FermixCore.Trips.Registry do
     with {:ok, loaded} <- load(call, context, opts),
          {:ok, requests, anchors, changed?} <- Placing.requests(loaded, call, edit) do
       towns = asked_towns(towns?, anchors, loaded, call)
+      read = Placing.places_read(call, loaded)
       plan = %{requests: requests, anchors: anchors, towns: towns}
-      if places? or (changed? and elem(towns, 0) != []), do: {:ok, plan}, else: {:ok, nil}
+
+      if places? or (changed? and elem(towns, 0) != []),
+        do: {:ok, plan, read},
+        else: {:ok, nil, read}
     end
   end
 
@@ -325,12 +345,20 @@ defmodule FermixCore.Trips.Registry do
   defp asked_towns(true, anchors, loaded, call),
     do: Towns.asked(anchors, loaded.towns, Towns.set_by(call))
 
+  # A call with nothing to look up is committed as it is.
+  defp looked_up(call, nil, edit, _search, ctx),
+    do: committed(commit(call, edit, ctx, @no_placings), @no_lookups)
+
   defp looked_up(call, planned, edit, search, ctx) do
     case look_up(call, planned, search, ctx) do
-      {:ok, placed, placings, looked} -> {commit(placed, edit, ctx, placings), looked}
+      {:ok, placed, placings, looked} -> committed(commit(placed, edit, ctx, placings), looked)
       {:error, reason, looked} -> {{:error, reason}, looked}
     end
   end
+
+  # The call's event counts the stops the store left as changed.
+  defp committed({:ok, answer, left}, looked), do: {{:ok, answer}, %{looked | places_left: left}}
+  defp committed({:error, reason}, looked), do: {{:error, reason}, looked}
 
   # The lookups, whose records join the conversation before the store is
   # asked, the stops they leave waiting, and the towns.
@@ -350,12 +378,13 @@ defmodule FermixCore.Trips.Registry do
 
   defp load(%{ops: [%{op: :create} | _rest]}, context, opts) do
     with {:ok, trips} <- store(context, opts, :index),
-         do: {:ok, %{trips: trips, rows: [], towns: %{}}}
+         do: {:ok, %{trips: trips, rows: [], towns: %{}, waits: %{}}}
   end
 
   defp load(%{trip: ref}, context, opts) do
-    with {:ok, %{trip: trip, rows: rows, towns: towns}} <- store(context, opts, {:read_trip, ref}),
-         do: {:ok, %{trips: [trip], rows: rows, towns: towns}}
+    with {:ok, %{trip: trip, rows: rows, towns: towns, waits: waits}} <-
+           store(context, opts, {:read_trip, ref}),
+         do: {:ok, %{trips: [trip], rows: rows, towns: towns, waits: waits}}
   end
 
   # The towns are geocoded in the time the lookups leave of the call's one
@@ -401,7 +430,9 @@ defmodule FermixCore.Trips.Registry do
 
   # `placings`: what each place came to, what searched each one a lookup
   # placed, the stops left waiting and the towns found, which the store keeps
-  # with the call.
+  # with the call. Answers with how many stops the store left as they were
+  # because their place or wait had changed since the call read the trip:
+  # the stops the answer names so, each once however many ops gave its place.
   defp commit(call, edit, {context, opts}, {outcomes, placed_by, waits, towns}) do
     kept = Map.merge(edit, %{waits: waits, towns: Towns.kept(towns.towns)})
 
@@ -410,7 +441,8 @@ defmodule FermixCore.Trips.Registry do
       :ok = tell_placer(waits, opts)
       :ok = tell_town_placer(towns.towns, opts)
       placements = Placing.placements(call, applied, outcomes)
-      {:ok, edit_answer(applied, placements, placed_by, towns.towns)}
+      answer = edit_answer(applied, placements, placed_by, towns.towns)
+      {:ok, answer, Enum.count(placements, &match?(%{outcome: {:none, :place_changed}}, &1))}
     end
   end
 
@@ -435,6 +467,7 @@ defmodule FermixCore.Trips.Registry do
 
   # What the call's lookups came to, for its event: each place given counted
   # once, by its outcome, and what stopped them, with the place search's code.
+  # How many stops the store left is counted once it answered (`committed/2`).
   defp looked(call, outcomes, found) do
     counts = Enum.frequencies_by(outcomes, fn {_index, outcome} -> bucket(outcome) end)
 
@@ -446,6 +479,7 @@ defmodule FermixCore.Trips.Registry do
       offered: Map.get(counts, :offered, 0),
       not_found: Map.get(counts, :not_found, 0),
       not_looked_up: Map.get(counts, :not_looked_up, 0),
+      places_left: 0,
       backend: if(Placing.words?(call) or found.towns.sent != [], do: found.backend),
       rate_limited: Enum.any?(outcomes, &match?({_index, {:none, :rate_limited}}, &1)),
       towns_stop_reason: found.towns.stop_reason

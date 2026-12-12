@@ -12,7 +12,8 @@ defmodule FermixCore.Management.PhoneCalls do
     * **readiness**: whether the setup a call needs is complete, each missing
       requirement named in the owner's words (`PhoneCalls.Readiness`, read as
       if switched on, so a home with phone calls off still says what it
-      lacks before it is turned on);
+      lacks before it is turned on, and judged with the wiring the call
+      manager hands its calls, `PhoneCalls.Manager.transport_opts/1`);
     * **the call**: the owner's call holding the one-call slot, in progress or
       uncertain (`PhoneCalls.Ledger.outstanding/2`).
 
@@ -25,23 +26,29 @@ defmodule FermixCore.Management.PhoneCalls do
   The methods, all scoped to the home's owner (`Memory.Config.owner_id/0`):
 
     * `phone_calls.status`: the three facts, the summary and the engine that
-      calls (GPT-Live, a fact of the engine and not a setting);
+      calls (the certified profile of the section's engine,
+      `PhoneCalls.Config.profile/1`);
     * `phone_calls.list`: the owner's recent calls, newest first, each with
-      its state, outcome, uncertainty and its three costs labelled apart;
+      its state, outcome, uncertainty, its three costs labelled apart and
+      the engine it was admitted on (its row's profile);
     * `phone_calls.stop`: the owner's stop of a call, through
       `PhoneCalls.Manager.cancel/3`, the path the `phone_call` tool's cancel
       takes;
     * `phone_calls.recovery.get`: every unresolved call (whether it was
       placed is unknown, or its end is unconfirmed) with what is known of it:
       when it was attempted, the destination the brief permitted, the
-      provider's and the carrier's ids where they are really known, when the
-      slot is released, and what the owner can do at Telnyx meanwhile;
+      session's and the carrier's ids where they are really known, the
+      engine it ran on, when the slot is released, and what the owner can do
+      at Telnyx meanwhile;
     * `phone_calls.recovery.confirm`: the owner's word that such a call has
-      ended, which they checked in their Telnyx portal (`confirm_ended/2`).
+      ended, which they checked in their Telnyx portal (`confirm_ended/2`),
+      taken for one whose placement is unknown once it can no longer be placed.
 
   How a call is said is `PhoneCalls.Report`'s: every call view is drawn from
   `PhoneCalls.Report.view/2`, so the apps, the setup page and the settings CLI
-  say a call in the words its report says it. Only the owner's confirmation
+  say a call in the words its report says it, by its own row's engine; a
+  sentence here that restates a call's bound takes it from there too
+  (`PhoneCalls.Report.slot_limit/1`). Only the owner's confirmation
   releases a slot from here, with its own reason; no tool reaches it. A
   destination number appears only in the recovery view, where the owner needs
   it to find the call at the carrier, and no response carries a credential.
@@ -80,7 +87,7 @@ defmodule FermixCore.Management.PhoneCalls do
   @methods ~w(phone_calls.status phone_calls.list phone_calls.stop phone_calls.recovery.get
                phone_calls.recovery.confirm)
   @call_id_params ~w(call_id)
-  @engine %{"name" => "GPT-Live", "carrier" => "Telnyx"}
+  @carrier "Telnyx"
 
   @summary_states ~w(disabled needs_setup ready calling stopping placement_unknown
                       termination_unconfirmed)
@@ -115,8 +122,6 @@ defmodule FermixCore.Management.PhoneCalls do
                                    "nothing was dialed."
   @live_stopped_sentence "The call in progress was asked to end. It reads stopping until its " <>
                            "end is known."
-  @unresolved_sentence "An earlier call's termination is unconfirmed, so a new call waits " <>
-                         "until you confirm it ended or OpenAI's own limit on a call passes."
   @confirmed_sentence "Fermix marked the call ended on your word, so a new call may be " <>
                         "placed. The outcome already recorded is unchanged."
   @in_progress_sentence "That call is still in progress, so only stopping it ends it."
@@ -183,7 +188,7 @@ defmodule FermixCore.Management.PhoneCalls do
          "readiness" => readiness_view(facts.readiness),
          "call" => facts.call && call_view(facts.call, facts.now),
          "summary" => summary_view(facts),
-         "engine" => engine_view()
+         "engine" => engine_view(Config.profile(facts.config))
        }}
     end
   end
@@ -197,9 +202,9 @@ defmodule FermixCore.Management.PhoneCalls do
     with {:ok, facts} <- facts(opts), do: {:ok, summary_view(facts)}
   end
 
-  @doc "The engine that calls, as a row shows it: its name and the model it runs."
-  @spec engine_label() :: String.t()
-  def engine_label, do: "#{@engine["name"]} · #{CarrierProfile.model()}"
+  @doc "The engine that calls on `profile`, as a row shows it: its name and the model it runs."
+  @spec engine_label(CarrierProfile.t()) :: String.t()
+  def engine_label(%CarrierProfile{} = profile), do: "#{profile.engine_name} · #{profile.model}"
 
   defp facts(opts) do
     config = Keyword.get_lazy(opts, :config, &Config.get/0)
@@ -211,11 +216,14 @@ defmodule FermixCore.Management.PhoneCalls do
   end
 
   # Read as if switched on, so a home with phone calls off still names what it
-  # lacks. Enablement is the other fact, never folded into this one.
+  # lacks. Enablement is the other fact, never folded into this one. Judged
+  # with the wiring the call manager hands its calls, so it says what
+  # admission and the call will find.
   defp setup(%Config{} = config, opts) do
     opts
     |> Keyword.get(:readiness, [])
     |> Keyword.put(:config, %{config | enabled: true})
+    |> Keyword.put_new_lazy(:transport_opts, fn -> Manager.transport_opts(manager(opts)) end)
     |> Readiness.current()
   end
 
@@ -279,7 +287,8 @@ defmodule FermixCore.Management.PhoneCalls do
     Enum.join(Enum.reject([view.headline, view.slot], &is_nil/1), " ")
   end
 
-  defp engine_view, do: Map.put(@engine, "model", CarrierProfile.model())
+  defp engine_view(profile),
+    do: %{"name" => profile.engine_name, "model" => profile.model, "carrier" => @carrier}
 
   # -- the calls -------------------------------------------------------------------
 
@@ -319,9 +328,14 @@ defmodule FermixCore.Management.PhoneCalls do
       "vendor_message" => view.provider_words,
       "report" => view.report,
       "created_at" => iso(view.created_at),
-      "ended_at" => iso(view.ended_at)
+      "ended_at" => iso(view.ended_at),
+      "engine_name" => engine_name(row)
     }
   end
+
+  # The engine the call was admitted on, by its row's own profile: a change of
+  # the section's engine since then moves none of its calls.
+  defp engine_name(%{carrier_profile: id}), do: CarrierProfile.fetch!(id).engine_name
 
   # The three costs apart (M94 §10), each `nil` for a call never placed.
   defp usage_view(usage) do
@@ -344,18 +358,20 @@ defmodule FermixCore.Management.PhoneCalls do
   """
   @spec recovery(keyword()) :: {:ok, map()} | {:error, error()}
   def recovery(opts \\ []) when is_list(opts) do
+    now = now(opts)
+
+    with {:ok, rows} <- unresolved(now, opts),
+         do: {:ok, %{"calls" => Enum.map(rows, &recovery_view(&1, now))}}
+  end
+
+  # The owner's unresolved calls at `now` (`PhoneCalls.Ledger.unresolved/2`).
+  defp unresolved(now, opts) do
     owner = owner_id(opts)
 
-    case Ledger.unresolved(now(opts), ledger_opts(opts)) do
-      {:ok, rows} ->
-        {:ok,
-         %{"calls" => for(row <- rows, row.owner_id == owner, do: recovery_view(row, now(opts)))}}
-
-      {:error, :disabled} ->
-        memory_off()
-
-      {:error, reason} ->
-        unreadable(reason)
+    case Ledger.unresolved(now, ledger_opts(opts)) do
+      {:ok, rows} -> {:ok, Enum.filter(rows, &(&1.owner_id == owner))}
+      {:error, :disabled} -> memory_off()
+      {:error, reason} -> unreadable(reason)
     end
   end
 
@@ -373,7 +389,8 @@ defmodule FermixCore.Management.PhoneCalls do
       "slot_release_at" => iso(row.slot_expires_at),
       "sentence" => view.headline,
       "release" => view.slot,
-      "containment" => @containment
+      "containment" => @containment,
+      "engine_name" => engine_name(row)
     }
   end
 
@@ -384,9 +401,13 @@ defmodule FermixCore.Management.PhoneCalls do
   reason `owner_confirmed` at `now`, the manager's published slot fact is
   read again, and the outcome already recorded is unchanged. Only a call whose termination
   is unconfirmed and that still holds the slot: never one in progress, never
-  one already over. If the owner is wrong, a second call can be placed while
-  the first is still up, and the carrier's one-channel limit bounds it. An
-  owner's action alone: no tool reaches it.
+  one already over, and never one whose placement is unknown while it could
+  still be placed (its dispatch claim plus
+  `PhoneCalls.Limits.max_create_wait_ms/0`), which is refused as
+  `unavailable` with the sentence saying from when it is taken
+  (`PhoneCalls.Report.release_not_yet/1`). If the owner is wrong, a second
+  call can be placed while the first is still up, and the carrier's
+  one-channel limit bounds it. An owner's action alone: no tool reaches it.
   """
   @spec confirm_ended(String.t(), keyword()) :: {:ok, map()} | {:error, error()}
   def confirm_ended(call_id, opts \\ []) when is_binary(call_id) and is_list(opts) do
@@ -416,6 +437,9 @@ defmodule FermixCore.Management.PhoneCalls do
 
   defp confirm_refused(_call_id, {:not_releasable, _status}),
     do: {:error, {:unavailable, @capability, @nothing_to_confirm_sentence}}
+
+  defp confirm_refused(_call_id, {:not_yet, opens_at}),
+    do: {:error, {:unavailable, @capability, Report.release_not_yet(opens_at)}}
 
   defp confirm_refused(_call_id, :disabled), do: memory_off()
 
@@ -533,13 +557,20 @@ defmodule FermixCore.Management.PhoneCalls do
     )
   end
 
-  # Turning phone calls on is no evidence that an earlier call ended.
+  # Turning phone calls on is no evidence that an earlier call ended: the
+  # call holding the slot says until when, by its own bound.
   defp unresolved_sentences(opts) do
-    case recovery(opts) do
-      {:ok, %{"calls" => []}} -> []
-      {:ok, %{"calls" => [_ | _]}} -> [@unresolved_sentence]
+    case unresolved(now(opts), opts) do
+      {:ok, []} -> []
+      {:ok, [row | _rest]} -> [unresolved_sentence(row)]
       {:error, {:unavailable, @capability, sentence}} -> [sentence]
     end
+  end
+
+  # `subject` is the unresolved call's row, or a profile (`sentences/0`).
+  defp unresolved_sentence(subject) do
+    "An earlier call's termination is unconfirmed, so a new call waits until you confirm it " <>
+      "ended or #{Report.slot_limit(subject)} passes."
   end
 
   # -- credentials -------------------------------------------------------------------
@@ -610,13 +641,13 @@ defmodule FermixCore.Management.PhoneCalls do
         @unreadable_sentence,
         @undispatched_stopped_sentence,
         @live_stopped_sentence,
-        @unresolved_sentence,
         @confirmed_sentence,
         @in_progress_sentence,
         @nothing_to_confirm_sentence,
         @not_recorded_sentence,
         @confirm_not_running_sentence
       ] ++
+      Enum.map(CarrierProfile.all(), &unresolved_sentence/1) ++
       @containment ++
       Report.sentences() ++
       CallHold.sentences() ++
@@ -629,8 +660,10 @@ defmodule FermixCore.Management.PhoneCalls do
   # The call manager, where it runs. One that exits under the call is said, and
   # logged by the exit's codes (`Call.Printable.reason/1`): a crash's frames
   # carry their arguments.
+  defp manager(opts), do: Keyword.get(opts, :manager, Manager)
+
   defp manager_call(opts, fun) do
-    server = Keyword.get(opts, :manager, Manager)
+    server = manager(opts)
 
     case GenServer.whereis(server) do
       nil -> :not_running

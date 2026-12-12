@@ -8,68 +8,72 @@ defmodule FermixCore.PhoneCalls.Prompt do
 
   Three inputs stay separate, as §7 asks:
 
-    * the reusable telephone behaviour, `instructions` of the create request.
-      It follows the vendor's prompt structure (*Prompting GPT-Live*): the
-      role and speaking style, then the `Backchannel policy`,
-      `Interruption policy` and `Delegation policy` headings, the last with its
-      `Backend tools`, `Generate <|SpawnThinking|> when` and
-      `Do not generate <|SpawnThinking|> when` labels and the two closing lines
-      verbatim. The only per-call part is the literal capability list, built
-      from `capabilities/1`, so it can never name more than the call's backend
-      may do. A grant is a validated tool name, so brief text never reaches
-      the instructions at all.
-    * the validated per-call objective, facts and limits, a `developer`
-      message in `input` (`BriefText.block/2`), where the vendor puts context
-      the session needs from the start; with the call's opening (below).
+    * the reusable telephone behaviour, `instructions` of the create request:
+      the role and speaking style, then the `Backchannel policy`,
+      `Interruption policy` and `Delegation policy` headings. How the last
+      tells the voice to hand work to Fermix is the call's prompt policy
+      (`CarrierProfile`'s `prompt_policy`); everything else is the same on
+      every engine. `gpt-live.1` follows GPT-Live's prompt structure
+      (*Prompting GPT-Live*): its `Backend tools`,
+      `Generate <|SpawnThinking|> when` and
+      `Do not generate <|SpawnThinking|> when` labels and the two closing
+      lines verbatim. `grok.1` names the two functions a Grok call registers
+      (`PhoneCalls.Grok.Voice`): `ask_fermix` in the cases GPT-Live's marker
+      hands work to Fermix, and `end_call`, with which the voice ends the
+      call itself, so the end of the call is never work for Fermix there.
+      Their descriptions, which the voice reads beside the instructions,
+      and every output the voice is answered with when one of them does not
+      run (`function_outputs/1`) are the policy's words too. It carries no
+      model control token. The only per-call part is the
+      literal capability list, built from `capabilities/1`, so it can never
+      name more than the call's backend may do. A grant is a validated tool
+      name, so brief text never reaches the instructions at all.
+    * the validated per-call objective, facts and limits
+      (`BriefText.block/2`), the first of the `context` texts the session
+      knows from its start (GPT-Live's transport sends each as a `developer`
+      message in `input`, `OpenAILive.Transport`); with the call's opening
+      (below).
     * the full procedures and permissions for the backend, `backend_context/2`.
 
   The opening is two texts, because their contracts differ: how the call
-  opens, a second `developer` message in `input`, and the opening to say
-  (`opening` in `render/2`'s result), which the worker appends once through
-  `session.commentary.append`, the vendor's "say this" event, only when the
-  call was answered and nobody spoke. The `input` message is there from the
-  session's start, while the phone still rings, and holds for every way a
-  call opens (the recipient speaking first, a menu, a recording), so it says
-  how to open once someone is on the line. The commentary is said,
-  paraphrased, the moment it is appended, so it holds only what to say then,
-  with no condition, wait or status in it: a procedure handed to that event
-  is spoken as one. Between them they are the call's one opening: who the
-  voice is and whom it calls for (on the owner's own phone, that it is their
-  own assistant) are said there and nowhere else in the instructions, what
-  the call is about is the first question or request itself, never a
-  description before it, and whatever the brief says about how to greet or
-  close is not performed on top of them.
+  opens, the second `context` text, and the opening to say (`opening` in
+  `render/3`'s result), which the worker sends once through its transport's
+  `send_commentary/3`, the voice's "say this", only when the call was
+  answered and nobody spoke. The context is there from the session's start,
+  while the phone still rings, and holds for every way a call opens (the
+  recipient speaking first, a menu, a recording), so it says how to open
+  once someone is on the line. The commentary is said, paraphrased, the
+  moment it is sent, so it holds only what to say then, with no condition,
+  wait or status in it: a procedure handed to it is spoken as one. Between
+  them they are the call's one opening: who the voice is and whom it calls
+  for (on the owner's own phone, that it is their own assistant) are said
+  there and nowhere else in the instructions, what the call is about is the
+  first question or request itself, never a description before it, and
+  whatever the brief says about how to greet or close is not performed on top
+  of them.
 
-  `version/0` names the template, the brief schema and the provider policy
-  together, with a digest of what a fixed reference brief renders to, to a
-  business and to the owner's own phone, and of the outcome extraction's
-  prompt, so any change to these words gives a new version. A call's row
-  stores it.
+  `version/1` names the template, the brief schema and the call's prompt
+  policy together, with a digest of what a fixed reference brief renders to,
+  to a business and to the owner's own phone, of the outcome extraction's
+  prompt and of the policy's function descriptions and outputs, so any change
+  to these words gives a new version. A call's row stores it.
   """
 
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.BriefText
+  alias FermixCore.PhoneCalls.CallControls
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Limits
   alias FermixCore.PhoneCalls.Outcome.Extraction
   alias FermixCore.PhoneCalls.Transcript
 
-  # The template and the provider policy (GPT-Live client delegation); the
-  # brief's schema is `Brief.schema/0`'s.
+  # The template; the brief's schema is `Brief.schema/0`'s, the prompt policy
+  # the call's profile's (`gpt-live.1`: GPT-Live client delegation; `grok.1`:
+  # Grok's two functions).
   @template "phone.1"
-  @policy "gpt-live.1"
 
   # Fixed for v1: every call can press keys and hang up (M94 §7, §8).
   @controls [:keypad, :end_call]
-
-  # Sizes derived from the vendor's own field limits, so they stay beside the
-  # code that speaks to it (`PhoneCalls.Limits`' rule for a property of a
-  # vendor's interface): OpenAI's create reference caps `instructions` at
-  # 16,384 tokens and `input` at 8,192 by default. The engine has no
-  # tokenizer, so the bounds are bytes: 4 bytes a token, taken at half for the
-  # instructions (`Realtime.LivePrompt`'s rule) and at three quarters for
-  # `input`, which a maximal brief needs.
-  @vendor_instructions_max_bytes 32_768
-  @vendor_input_max_bytes 24_576
 
   @identity """
   You are an AI assistant making a phone call on behalf of the person you work for. These \
@@ -142,10 +146,82 @@ defmodule FermixCore.PhoneCalls.Prompt do
     end_call: "- End call: hang up once the call is over."
   }
 
-  @delegation_close """
+  @gpt_live_close """
   Generate <|SpawnThinking|> before giving an answer that depends on backend work.
   Do not guess the result while waiting.
   """
+
+  # When the voice hands work to Fermix, whatever the engine.
+  @menu_work "- An automated menu asks for a key press."
+  @offer_work "- You are unsure whether an offer fits the brief's times, alternatives and limits."
+  @correction_work "- A correction changes work you already asked for."
+  # GPT-Live's voice cannot hang up, so the end of the call is Fermix's work.
+  @gpt_live_call_over "- The call is over: you have said goodbye, reached voicemail, or the " <>
+                        "person ended the conversation."
+
+  @grok_functions """
+  You have two functions: ask_fermix hands work to Fermix, the system behind this call, in the \
+  cases below, and end_call ends the call, which you do yourself.
+  """
+
+  @grok_call_over "- The call is over: end it yourself with end_call."
+
+  @grok_ask """
+  ask_fermix takes no arguments: Fermix reads the conversation itself. When you call it with a \
+  person on the line, say in the same reply one short line that you are checking. Do not guess \
+  the result while waiting: Fermix's answer comes back as the function's result.
+  """
+
+  @grok_end_reasons [
+    "- done: the task is finished, whatever its outcome.",
+    "- needs_owner: the owner must follow up on something the brief does not settle.",
+    "- cannot_proceed: the person declined, or the task cannot go on."
+  ]
+
+  @grok_end """
+  When voicemail or an answering machine answers, call end_call at once with the reason \
+  voicemail. Say nothing after you call end_call.
+  """
+
+  # What the voice reads of each of `grok.1`'s functions, beside the
+  # instructions: words it runs on, so they are this policy's.
+  @grok_function_words %{
+    ask_fermix:
+      "Hand work to Fermix, the system behind this call: a key press an automated menu " <>
+        "asks for, whether an offer fits the brief, a lookup with the owner's tools, or a " <>
+        "correction to work already asked for. Fermix reads the conversation itself, so " <>
+        "this takes no arguments; its answer comes back as this function's result.",
+    end_call:
+      "End this phone call once the conversation is over and you have said goodbye, or at " <>
+        "once when voicemail or an answering machine answers. Say nothing after it.",
+    end_call_reason:
+      "Why the call ends: done (the task is finished, whatever its outcome), " <>
+        "needs_owner (the owner must follow up on something the brief does not " <>
+        "settle), cannot_proceed (the person declined, or the task cannot go on) or " <>
+        "voicemail."
+  }
+
+  # What the voice is answered with when one of `grok.1`'s functions does
+  # not run: a call it can recover from, said back in the function's output.
+  @grok_function_outputs %{
+    unknown_function:
+      "There is no such function on this call: use ask_fermix to hand work to Fermix, or " <>
+        "end_call to end the call.",
+    ask_fermix_arguments: "ask_fermix takes no arguments: call it again with none.",
+    end_call_reason:
+      "end_call takes one reason: " <>
+        Enum.map_join(CallControls.finish_reasons(), ", ", &Atom.to_string/1) <>
+        ". Call it again with one of them.",
+    call_goes_on:
+      "The person spoke over your goodbye, so the call goes on: listen to them, and call " <>
+        "end_call again only once the conversation is over.",
+    interrupted:
+      "The person spoke before this could run, so it did not: listen to them, and call it " <>
+        "again if it is still needed.",
+    too_many_calls:
+      "Too many functions were called at once, so this one did not run: call it again on " <>
+        "its own if it is still needed."
+  }
 
   @backend_role """
   You are the backend of a phone call that Fermix is making for the owner. A voice model is \
@@ -210,71 +286,107 @@ defmodule FermixCore.PhoneCalls.Prompt do
   }
 
   @type capability :: :keypad | :end_call | {:tool, String.t()}
-  @type input_item :: %{String.t() => term()}
+  @type function_words :: %{
+          ask_fermix: String.t(),
+          end_call: String.t(),
+          end_call_reason: String.t()
+        }
+  @type function_outputs :: %{
+          unknown_function: String.t(),
+          ask_fermix_arguments: String.t(),
+          end_call_reason: String.t(),
+          call_goes_on: String.t(),
+          interrupted: String.t(),
+          too_many_calls: String.t()
+        }
+  @type part :: :instructions | :input
   @type rendered :: %{
           instructions: String.t(),
-          input: [input_item(), ...],
+          context: [String.t(), ...],
           opening: String.t(),
           version: String.t()
         }
 
   @doc """
-  What the create request needs for `brief`: the telephone `instructions`,
-  the `input` (the brief, then how the call opens, each one `developer`
-  message), the `opening` to say, for the one `session.commentary.append`
-  sent to an answered line nobody spoke on, and the `version`.
-  `opts[:now]`, a `DateTime`, dates the brief's "Today" line.
+  What the create request needs for `brief` on a call of `profile`: the
+  telephone `instructions`, the `context` (the brief, then how the call
+  opens), the `opening` to say, sent once to an answered line nobody spoke
+  on, and the `version`. `opts[:now]`, a `DateTime`, dates the brief's
+  "Today" line.
 
-  Refused, never cut, when either part passes its byte bound: the mandate is
-  sent whole or not at all.
+  Refused, never cut, when either part passes its byte bound (`bounds/1`:
+  `:input` is the context's): the mandate is sent whole or not at all. The
+  refusal names the part, its size and the bound it passed.
   """
-  @spec render(Brief.t(), keyword()) ::
-          {:ok, rendered()} | {:error, {:prompt_too_large, :instructions | :input, pos_integer()}}
-  def render(%Brief{} = brief, opts) when is_list(opts) do
-    instructions = instructions(brief)
+  @spec render(Brief.t(), CarrierProfile.t(), keyword()) ::
+          {:ok, rendered()}
+          | {:error, {:prompt_too_large, part(), pos_integer(), pos_integer()}}
+  def render(%Brief{} = brief, %CarrierProfile{prompt_policy: policy} = profile, opts)
+      when is_list(opts) do
+    instructions = instructions(brief, policy)
     brief_text = BriefText.block(brief, fetch_now!(opts))
     how_it_opens = how_it_opens(brief)
+    bounds = bounds(profile)
 
-    with :ok <- within(:instructions, byte_size(instructions), @vendor_instructions_max_bytes),
-         :ok <-
-           within(
-             :input,
-             byte_size(brief_text) + byte_size(how_it_opens),
-             @vendor_input_max_bytes
-           ) do
+    with :ok <- within(:instructions, byte_size(instructions), bounds.instructions),
+         :ok <- within(:input, byte_size(brief_text) + byte_size(how_it_opens), bounds.input) do
       {:ok,
        %{
          instructions: instructions,
-         input: [developer(brief_text), developer(how_it_opens)],
+         context: [brief_text, how_it_opens],
          opening: opening(brief),
-         version: version()
+         version: version(profile)
        }}
     end
   end
 
   @doc """
-  The version of these words: the template, the brief's schema
-  (`Brief.schema/0`) and the provider policy, and a digest of the reference
-  brief's voice prompt and backend context and of the outcome extraction's
-  prompt. Raises when the reference brief no longer reads back under the
-  brief's schema.
+  The version of these words on a call of `profile`: the template, the
+  brief's schema (`Brief.schema/0`) and the profile's prompt policy, and a
+  digest of the reference brief's voice prompt and backend context and of
+  the outcome extraction's prompt. Raises when the reference brief no longer
+  reads back under the brief's schema.
   """
-  @spec version() :: String.t()
-  def version do
+  @spec version(CarrierProfile.t()) :: String.t()
+  def version(%CarrierProfile{prompt_policy: policy}) do
     {:ok, brief} = Brief.from_map(Map.put(@reference_brief, "schema", Brief.schema()))
 
     # Both kinds of destination, since the brief and the openings differ by it.
     voice =
       Enum.map_join([brief, %{brief | destination_kind: :owner}], fn reference ->
-        instructions(reference) <>
+        instructions(reference, policy) <>
           BriefText.block(reference, @reference_now) <>
           how_it_opens(reference) <> opening(reference)
       end)
 
-    words = voice <> backend_context(brief, now: @reference_now) <> Extraction.prompt()
+    words =
+      voice <>
+        backend_context(brief, now: @reference_now) <>
+        Extraction.prompt() <>
+        policy_function_words(policy)
+
     digest = :sha256 |> :crypto.hash(words) |> Base.encode16(case: :lower) |> binary_part(0, 12)
-    "#{@template}+brief.#{Brief.schema()}+#{@policy}+#{digest}"
+    "#{@template}+brief.#{Brief.schema()}+#{policy}+#{digest}"
   end
+
+  @doc """
+  The descriptions of the functions the `grok.1` policy registers with the
+  voice (`PhoneCalls.Grok.Voice`): `ask_fermix`'s, `end_call`'s and that of
+  its one parameter, `reason`. GPT-Live's policy registers no function.
+  """
+  @spec functions(String.t()) :: function_words()
+  def functions("grok.1"), do: @grok_function_words
+
+  @doc """
+  What the `grok.1` policy answers a function call with when it does not run
+  (`PhoneCalls.Grok.Voice`, `Grok.Conversation`): a function the call has
+  not (`unknown_function`), `ask_fermix` with arguments, `end_call` with no
+  reason of the call's, an `end_call` the called party spoke over
+  (`call_goes_on`), a call of a reply they interrupted (`interrupted`) and
+  one past a reply's bound on calls (`too_many_calls`).
+  """
+  @spec function_outputs(String.t()) :: function_outputs()
+  def function_outputs("grok.1"), do: @grok_function_outputs
 
   @doc """
   What this call's backend may do: the call controls, then each tool the
@@ -312,39 +424,89 @@ defmodule FermixCore.PhoneCalls.Prompt do
   def render_window(entries) when is_list(entries),
     do: Transcript.window(entries, Limits.max_backend_window_bytes())
 
-  @doc "The byte bounds on the instructions and on `input`."
-  @spec bounds() :: %{instructions: pos_integer(), input: pos_integer()}
-  def bounds, do: %{instructions: @vendor_instructions_max_bytes, input: @vendor_input_max_bytes}
+  @doc """
+  The byte bounds on the instructions and on the context (`:input`) of a
+  call of `profile`: its prompt policy's.
+  """
+  @spec bounds(CarrierProfile.t()) :: %{instructions: pos_integer(), input: pos_integer()}
+  def bounds(%CarrierProfile{prompt_policy: policy}), do: policy_bounds(policy)
 
   # -- the voice prompt ---------------------------------------------------------
 
-  defp instructions(brief) do
+  defp instructions(brief, policy) do
     Enum.join(
       [
         String.trim(@identity),
         String.trim(@procedure),
         @backchannel,
         @interruption,
-        delegation(brief)
+        delegation(brief, policy)
       ],
       "\n\n"
     )
   end
 
-  defp delegation(brief) do
+  # How the voice hands work to Fermix, in its prompt policy's own words.
+  defp delegation(brief, "gpt-live.1") do
     capabilities = capabilities(brief)
     tools = for {:tool, name} <- capabilities, do: name
 
     Enum.join(
       [
         "Delegation policy:\nBackend tools:\n" <> capability_lines(capabilities, tools),
-        "Generate <|SpawnThinking|> when:\n" <> spawn_when(tools),
-        "Do not generate <|SpawnThinking|> when:\n" <> spawn_not_when(tools),
-        String.trim(@delegation_close)
+        "Generate <|SpawnThinking|> when:\n" <> lines(spawn_when(tools)),
+        "Do not generate <|SpawnThinking|> when:\n" <> lines(no_backend_work(tools)),
+        String.trim(@gpt_live_close)
       ],
       "\n\n"
     )
   end
+
+  defp delegation(brief, "grok.1") do
+    capabilities = capabilities(brief)
+    tools = for {:tool, name} <- capabilities, do: name
+
+    Enum.join(
+      [
+        "Delegation policy:\nWhat the call can do:\n" <> capability_lines(capabilities, tools),
+        String.trim(@grok_functions),
+        "Call ask_fermix when:\n" <> lines(backend_work(tools)),
+        "Do not call ask_fermix when:\n" <> lines(no_backend_work(tools) ++ [@grok_call_over]),
+        String.trim(@grok_ask),
+        "Call end_call once the conversation is over and you have said goodbye, with the " <>
+          "reason it ends:\n" <> lines(@grok_end_reasons),
+        String.trim(@grok_end)
+      ],
+      "\n\n"
+    )
+  end
+
+  # The function words `version/1` digests, in a fixed order: none for a
+  # policy that registers none, so GPT-Live's version reads as it always has.
+  defp policy_function_words("gpt-live.1"), do: ""
+
+  defp policy_function_words("grok.1" = policy) do
+    words = functions(policy)
+    outputs = function_outputs(policy)
+
+    Enum.join(
+      [words.ask_fermix, words.end_call, words.end_call_reason] ++
+        Enum.map(Enum.sort(Map.keys(outputs)), &Map.fetch!(outputs, &1))
+    )
+  end
+
+  # Sizes derived from the vendor's own field limits, so they stay beside the
+  # policy that speaks to it (`PhoneCalls.Limits`' rule for a property of a
+  # vendor's interface). `gpt-live.1`: OpenAI's create reference caps
+  # `instructions` at 16,384 tokens and `input` at 8,192 by default. The
+  # engine has no tokenizer, so the bounds are bytes: 4 bytes a token, taken
+  # at half for the instructions (`Realtime.LivePrompt`'s rule) and at three
+  # quarters for `input`, which a maximal brief needs. `grok.1`: xAI publishes
+  # no limit on instructions or context, so these are Fermix's own bound for
+  # this policy, not a vendor's, and the same two numbers, which a maximal
+  # brief fits.
+  defp policy_bounds("gpt-live.1"), do: %{instructions: 32_768, input: 24_576}
+  defp policy_bounds("grok.1"), do: %{instructions: 32_768, input: 24_576}
 
   defp capability_lines(capabilities, tools) do
     controls = for control <- capabilities, is_atom(control), do: @capability_lines[control]
@@ -359,18 +521,11 @@ defmodule FermixCore.PhoneCalls.Prompt do
         "needs that the brief does not give."
     ]
 
-  defp spawn_when(tools) do
-    Enum.join(
-      [
-        "- An automated menu asks for a key press.",
-        "- The call is over: you have said goodbye, reached voicemail, or the person ended " <>
-          "the conversation.",
-        "- You are unsure whether an offer fits the brief's times, alternatives and limits."
-      ] ++
-        lookup_when(tools) ++ ["- A correction changes work you already asked for."],
-      "\n"
-    )
-  end
+  # When the voice hands work to Fermix: the same cases on every engine.
+  defp backend_work(tools),
+    do: [@menu_work, @offer_work] ++ lookup_when(tools) ++ [@correction_work]
+
+  defp spawn_when(tools), do: List.insert_at(backend_work(tools), 1, @gpt_live_call_over)
 
   defp lookup_when([]), do: []
 
@@ -379,22 +534,22 @@ defmodule FermixCore.PhoneCalls.Prompt do
       "- The person asks for something the brief does not give that the owner's tools can look up."
     ]
 
-  defp spawn_not_when(tools) do
-    Enum.join(
-      [
-        "- You can answer from the brief or the conversation.",
-        "- You need a short clarification.",
-        "- The person needs a fact or a decision the brief does not give" <>
-          lookup_not_when(tools) <> ": say the owner will follow up."
-      ],
-      "\n"
-    )
+  # When the voice answers without Fermix: the same cases on every engine.
+  defp no_backend_work(tools) do
+    [
+      "- You can answer from the brief or the conversation.",
+      "- You need a short clarification.",
+      "- The person needs a fact or a decision the brief does not give" <>
+        lookup_not_when(tools) <> ": say the owner will follow up."
+    ]
   end
 
   defp lookup_not_when([]), do: ""
   defp lookup_not_when(_tools), do: " and the owner's tools cannot look up"
 
-  # How the call opens, in `input` from the start: for every way it opens,
+  defp lines(lines), do: Enum.join(lines, "\n")
+
+  # How the call opens, in the context from the start: for every way it opens,
   # and only once someone is on the line.
   defp how_it_opens(brief) do
     "How the call opens: once someone is on the line, open in the brief's opening language " <>
@@ -405,7 +560,7 @@ defmodule FermixCore.PhoneCalls.Prompt do
       "Then listen. If an automated menu or a recording answers, listen to it before you speak."
   end
 
-  # What to say now, appended only to an answered line nobody has spoken on.
+  # What to say now, sent only to an answered line nobody has spoken on.
   defp opening(brief) do
     "Greet the person on the line in the brief's opening language (#{brief.opening_language}), " <>
       "say in a few words that you are #{who_calls(brief)}, and go straight to the first " <>
@@ -416,13 +571,6 @@ defmodule FermixCore.PhoneCalls.Prompt do
   # brief names, or, on the owner's own phone, the owner's own.
   defp who_calls(%Brief{destination_kind: :owner}), do: "their AI assistant"
   defp who_calls(_brief), do: "an AI assistant and whom you are calling for"
-
-  defp developer(text),
-    do: %{
-      "type" => "message",
-      "role" => "developer",
-      "content" => [%{"type" => "input_text", "text" => text}]
-    }
 
   # -- the backend context ------------------------------------------------------
 
@@ -436,7 +584,7 @@ defmodule FermixCore.PhoneCalls.Prompt do
   # -- bounds and options ---------------------------------------------------------
 
   defp within(_part, bytes, max) when bytes <= max, do: :ok
-  defp within(part, bytes, _max), do: {:error, {:prompt_too_large, part, bytes}}
+  defp within(part, bytes, max), do: {:error, {:prompt_too_large, part, bytes, max}}
 
   defp fetch_now!(opts) do
     case Keyword.fetch(opts, :now) do

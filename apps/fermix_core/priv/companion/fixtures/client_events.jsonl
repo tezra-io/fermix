@@ -63,3 +63,4 @@
 {"type":"trip_edit","client_msg_id":"mac-77","profile_id":"main","trip_id":"tr_9t3k6w0p5h","op":{"op":"dates","starts_on":""}}
 {"type":"trip_edit","client_msg_id":"mac-78","profile_id":"main","trip_id":"tr_9t3k6w0p5h","op":{"op":"remove_trip"}}
 {"type":"trip_share","client_msg_id":"mac-79","profile_id":"main","trip_id":"tr_4q8m2x7v1d"}
+{"type":"client_hello","protocol_version":8,"draws":["choices","email_drafts"]}

@@ -384,7 +384,18 @@ defmodule FermixChannels.Harness.ContinuationDispatcherTest do
   # A finished phone call's notice, as core builds it for the chat the call
   # was asked from.
   defp call_notice(target) do
-    row = Map.merge(%{id: "pc_1", status: "ended", origin_kind: "chat", thread: nil}, target)
+    row =
+      Map.merge(
+        %{
+          id: "pc_1",
+          status: "ended",
+          carrier_profile: "telnyx_credential_v1",
+          origin_kind: "chat",
+          thread: nil
+        },
+        target
+      )
+
     {:ok, notice} = PhoneCallContinuation.notice(row)
     notice
   end

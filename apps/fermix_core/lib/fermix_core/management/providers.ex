@@ -21,7 +21,7 @@ defmodule FermixCore.Management.Providers do
   alias FermixCore.Management.Jobs
   alias FermixCore.Management.Settings
   alias FermixCore.Providers.Descriptor
-  alias FermixCore.Providers.ModelCatalog
+  alias FermixCore.Providers.ListedModels
   alias FermixCore.Providers.ModelListing
   alias FermixCore.Providers.Selection
   alias FermixCore.Providers.Telemetry, as: ProviderTelemetry
@@ -231,7 +231,7 @@ defmodule FermixCore.Management.Providers do
 
   defp catalog_entries(provider) do
     provider
-    |> ModelCatalog.models_for()
+    |> ListedModels.offered()
     |> Enum.map(&%{"id" => &1.id, "label" => &1.label})
   end
 

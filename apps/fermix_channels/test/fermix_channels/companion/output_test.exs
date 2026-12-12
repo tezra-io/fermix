@@ -3,6 +3,7 @@ defmodule FermixChannels.Companion.OutputTest do
 
   alias FermixChannels.Companion.Output
   alias FermixCore.Companion.Protocol
+  alias FermixCore.SkillCuration.AppCard
 
   # M106 §8, D12: a heal's proposal is the approval card every app draws: its
   # lines are its text, its detail apart, its routes the heal's id, its
@@ -41,6 +42,105 @@ defmodule FermixChannels.Companion.OutputTest do
 
     # It lives as long as it says: one with no lifetime is no card.
     assert_raise CaseClauseError, fn -> Output.approval(Map.delete(spec, :ttl_s)) end
+  end
+
+  # A skill proposal in the Fermix app (M106 §8; `SkillCuration.AppCard`): the
+  # card every app draws, of kind `skill`, its routes the commands a chat's
+  # buttons synthesize, its text a question that names the skill, and the
+  # proposal its detail.
+  test "a skill proposal is an approval card routed by the skills command" do
+    summary = "Skill proposal: invoice_chase (new skill)\nWhy: You ask for this every Monday."
+    spec = AppCard.spec(summary, "TOK12345")
+
+    card = Output.approval(spec)
+
+    assert card == %{
+             "t" => "approval",
+             "approval_id" => Output.approval_id(:skill, "TOK12345"),
+             "kind" => "skill",
+             "text" => "Add the skill invoice_chase?",
+             "detail" => "Why: You ask for this every Monday.",
+             "token" => "TOK12345",
+             "ttl_s" => 15 * 86_400,
+             "approve_command" => "/skills approve TOK12345",
+             "deny_command" => "/skills deny TOK12345"
+           }
+
+    assert :ok = Protocol.validate_server_payload("approval", Map.delete(card, "t"))
+
+    assert Output.approval_resolved(:skill, "TOK12345", :denied) == %{
+             "t" => "approval_resolved",
+             "approval_id" => card["approval_id"],
+             "outcome" => "denied"
+           }
+
+    # It lives as long as it says: one with no lifetime is no card.
+    assert_raise CaseClauseError, fn -> Output.approval(Map.delete(spec, :ttl_s)) end
+  end
+
+  # A question that offers Always allow (a job that signs in, M84) carries its
+  # third answer as a route of its own, so an app draws it as a button, and
+  # shows its lines, the question and one sentence on the third answer, never
+  # the chat's line on how to type an answer.
+  test "a question that offers Always allow carries its route and shows its lines" do
+    spec = %{
+      kind: :sandbox,
+      text:
+        ~s(Let the new job "tides" sign in?\n\nApprove with `/confirm TOK12345` ) <>
+          "(expires in 60s). `/always TOK12345` approves and stops this question.",
+      lines: [
+        ~s(Let the new job "tides" sign in?),
+        "Always allow, or /always, approves and stops this question."
+      ],
+      token: "TOK12345",
+      actions: %{confirm: "Approve", deny: "Deny", always_allow: "Always allow"}
+    }
+
+    card = Output.approval(spec)
+
+    assert card["always_command"] == "/always TOK12345"
+    assert card["approve_command"] == "/confirm TOK12345"
+    assert card["deny_command"] == "/deny TOK12345"
+
+    assert card["text"] ==
+             ~s(Let the new job "tides" sign in?\n\n) <>
+               "Always allow, or /always, approves and stops this question."
+
+    assert card["ttl_s"] == 60
+    assert :ok = Protocol.validate_server_payload("approval", Map.delete(card, "t"))
+  end
+
+  test "a card that offers no Always allow carries no third route" do
+    card =
+      Output.approval(%{kind: :sandbox, text: "Allow access? /confirm TOKEN", token: "TOKEN"})
+
+    refute Map.has_key?(card, "always_command")
+    assert card["text"] == "Allow access?"
+
+    # Its words are the two answers' alone: they name no third route.
+    two = %{confirm: "Approve", deny: "Deny"}
+    spec = %{kind: :sandbox, text: "Allow access?", token: "TOKEN", actions: two}
+    refute Map.has_key?(Output.approval(spec), "always_command")
+  end
+
+  test "a third route is a route as the other two are, or the card is refused" do
+    card =
+      %{kind: :sandbox, text: "Allow?", token: "TOKEN"}
+      |> Output.approval()
+      |> Map.delete("t")
+
+    assert :ok = Protocol.validate_server_payload("approval", card)
+
+    for bad <- ["", 7, String.duplicate("a", 1_025)] do
+      assert {:error, {:invalid_field, "always_command"}} =
+               Protocol.validate_server_payload("approval", Map.put(card, "always_command", bad))
+    end
+
+    assert :ok =
+             Protocol.validate_server_payload(
+               "approval",
+               Map.put(card, "always_command", "/always TOKEN")
+             )
   end
 
   # An event header is capped, so the text a failure or a tool's result
@@ -233,6 +333,67 @@ defmodule FermixChannels.Companion.OutputTest do
     for origin <- [%{"kind" => "reminder", "name" => "x"}, %{"kind" => "job", "name" => ""}] do
       assert {:error, {:invalid_field, _field}} =
                Output.persist_text(AppendStore, "main", "hi", %{origin: origin})
+    end
+
+    refute_received {:append, "main", _attrs}
+  end
+
+  # An answer that only repeats how an approval card ended names that card:
+  # the row stores its `approval_id` with its metadata, and its history
+  # message, its `row` and its `text_done` carry it as `echoes_approval`,
+  # beside the metadata, never inside it.
+  test "a reply that only echoes a card's end names the card on its row, history and text_done" do
+    approval_id = Output.approval_id(:sandbox, "TOK12345")
+    attrs = %{turn_id: "turn-phone-1", echoes_approval: approval_id}
+
+    assert {:ok, {:created, stored}} = Output.persist_text(AppendStore, "main", "Denied.", attrs)
+
+    assert_received {:append, "main",
+                     %{
+                       metadata: %{"turn_id" => "turn-phone-1", "echoes_approval" => ^approval_id}
+                     }}
+
+    row = row_at(stored)
+    assert {:ok, message} = Output.timeline_message(row)
+    assert message["echoes_approval"] == approval_id
+    assert message["metadata"] == %{"turn_id" => "turn-phone-1"}
+
+    event = Output.row("main", row)
+    assert %{"echoes_approval" => ^approval_id, "metadata" => %{"turn_id" => _turn}} = event
+    refute Map.has_key?(event["metadata"], "echoes_approval")
+    assert :ok = Protocol.validate_server_payload("row", Map.delete(event, "t"))
+
+    done = Output.text_done("turn-phone-1", row, "Denied.")
+    assert done["echoes_approval"] == approval_id
+    assert :ok = Protocol.validate_server_payload("text_done", Map.delete(done, "t"))
+
+    # Metadata that held only the echo is no metadata.
+    {:ok, {:created, bare}} =
+      Output.persist_text(AppendStore, "main", "Denied.", %{echoes_approval: approval_id})
+
+    assert {:ok, %{"echoes_approval" => ^approval_id} = bare_message} =
+             Output.timeline_message(row_at(bare))
+
+    refute Map.has_key?(bare_message, "metadata")
+  end
+
+  # FEAT-4 again: a row that echoes no card has no such key, never a null.
+  test "a reply that echoes no card carries no echoes_approval key" do
+    {:ok, {:created, stored}} =
+      Output.persist_text(AppendStore, "main", "Sandbox updated.", %{turn_id: "turn-phone-1"})
+
+    row = row_at(stored)
+    {:ok, message} = Output.timeline_message(row)
+
+    for event <- [message, Output.row("main", row), Output.text_done("turn-1", row, "Hello")] do
+      refute Map.has_key?(event, "echoes_approval")
+    end
+  end
+
+  test "an echo that names no card writes nothing" do
+    for bad <- ["", :sandbox, 7] do
+      assert {:error, {:invalid_field, "echoes_approval"}} =
+               Output.persist_text(AppendStore, "main", "Denied.", %{echoes_approval: bad})
     end
 
     refute_received {:append, "main", _attrs}

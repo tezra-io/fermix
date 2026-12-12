@@ -67,7 +67,8 @@ defmodule FermixCore.Providers.ModelCatalogTest do
     # The plan route serves the public API's models, so a listed slug takes the
     # openai catalog's facts; a slug neither knows takes the unknown-model window.
     test "an openai_codex slug takes the openai catalog's facts" do
-      for model <- ~w(gpt-6-astra gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol gpt-6.1-terra gpt-6-luna) do
+      for model <-
+            ~w(gpt-6-astra gpt-6.3-astra gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol gpt-6.1-terra gpt-6-luna) do
         assert ModelCatalog.context_window_for(:openai_codex, model) == 1_050_000
       end
 
@@ -88,7 +89,8 @@ defmodule FermixCore.Providers.ModelCatalogTest do
     # A ChatGPT plan has usage limits, not the API's 272k repricing, so a GPT-6
     # conversation on Codex compacts at 500k; the direct API keeps its calibration.
     test "a GPT-6 conversation on openai_codex compacts at 500k" do
-      for model <- ~w(gpt-6-astra gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol gpt-6.1-terra gpt-6-luna),
+      for model <-
+            ~w(gpt-6-astra gpt-6.3-astra gpt-6.2-astra gpt-6.2-sol gpt-6.1-sol gpt-6.1-terra gpt-6-luna),
           threshold <- [0.85, 0.95, 1.0] do
         assert ModelCatalog.compact_at_tokens_for(:openai_codex, model, threshold) == 500_000
         assert ModelCatalog.context_budget_for(:openai_codex, model) == 500_000
@@ -110,9 +112,10 @@ defmodule FermixCore.Providers.ModelCatalogTest do
       assert ModelCatalog.default_model_for(:xai) == "grok-4.7"
     end
 
-    test "GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Sol, GPT-6.1 Terra and GPT-6 Luna follow Astra on OpenAI, and GPT-6 Sol is gone" do
+    test "GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.2 Sol, GPT-6.1 Sol, GPT-6.1 Terra and GPT-6 Luna follow Astra on OpenAI, and GPT-6 Sol is gone" do
       assert [
                "gpt-6-astra",
+               "gpt-6.3-astra",
                "gpt-6.2-astra",
                "gpt-6.2-sol",
                "gpt-6.1-sol",
@@ -194,6 +197,7 @@ defmodule FermixCore.Providers.ModelCatalogTest do
       # 1,050,000 window: 0.85 * 320_000 = 272_000, exactly the input-token
       # boundary above which OpenAI reprices the full request at 2x/1.5x.
       assert ModelCatalog.context_window_for(:openai, "gpt-6-astra") == 320_000
+      assert ModelCatalog.context_window_for(:openai, "gpt-6.3-astra") == 320_000
       assert ModelCatalog.context_window_for(:openai, "gpt-6.2-astra") == 320_000
       assert ModelCatalog.context_window_for(:openai, "gpt-6.2-sol") == 320_000
       assert ModelCatalog.context_window_for(:openai, "gpt-6.1-sol") == 320_000
@@ -275,13 +279,13 @@ defmodule FermixCore.Providers.ModelCatalogTest do
                           anthropic/claude-fable-5
                           anthropic/claude-opus-5.5 anthropic/claude-opus-4.8)
 
-    test "a 1M Claude model compacts at 200k whatever the threshold" do
+    test "a 1M Claude model compacts at 400k whatever the threshold" do
       for model <- @claude_1m, threshold <- [0.5, 0.7, 0.85, 0.95, 1.0] do
-        assert ModelCatalog.compact_at_tokens_for(:anthropic, model, threshold) == 200_000
+        assert ModelCatalog.compact_at_tokens_for(:anthropic, model, threshold) == 400_000
       end
 
       for model <- @openrouter_claude do
-        assert ModelCatalog.compact_at_tokens_for(:openrouter, model, 0.85) == 200_000
+        assert ModelCatalog.compact_at_tokens_for(:openrouter, model, 0.85) == 400_000
       end
     end
 
@@ -304,8 +308,8 @@ defmodule FermixCore.Providers.ModelCatalogTest do
 
     test "the context budget is the window, or the ceiling when lower" do
       for model <- @claude_1m do
-        assert ModelCatalog.compaction_ceiling_for(:anthropic, model) == 200_000
-        assert ModelCatalog.context_budget_for(:anthropic, model) == 200_000
+        assert ModelCatalog.compaction_ceiling_for(:anthropic, model) == 400_000
+        assert ModelCatalog.context_budget_for(:anthropic, model) == 400_000
       end
 
       assert ModelCatalog.context_budget_for(:anthropic, "claude-haiku-4-5") == 200_000
@@ -404,6 +408,7 @@ defmodule FermixCore.Providers.ModelCatalogTest do
       assert ModelCatalog.model_effort_ceiling(:openai, "gpt-5.4") == :xhigh
       assert ModelCatalog.model_effort_ceiling(:openai, "gpt-5.4-mini") == :xhigh
       assert ModelCatalog.model_effort_ceiling(:openai, "gpt-6-astra") == nil
+      assert ModelCatalog.model_effort_ceiling(:openai, "gpt-6.3-astra") == nil
       assert ModelCatalog.model_effort_ceiling(:openai, "gpt-6.2-astra") == nil
       assert ModelCatalog.model_effort_ceiling(:openai, "gpt-6.2-sol") == nil
       assert ModelCatalog.model_effort_ceiling(:openai, "gpt-6.1-sol") == nil
@@ -411,6 +416,7 @@ defmodule FermixCore.Providers.ModelCatalogTest do
       assert ModelCatalog.model_effort_ceiling(:openai, "gpt-5.6-sol") == nil
       # OpenAI Codex serves the public API's models: their caps are openai's.
       assert ModelCatalog.model_effort_ceiling(:openai_codex, "gpt-5.5") == :xhigh
+      assert ModelCatalog.model_effort_ceiling(:openai_codex, "gpt-6.3-astra") == nil
       assert ModelCatalog.model_effort_ceiling(:openai_codex, "gpt-6.2-astra") == nil
       assert ModelCatalog.model_effort_ceiling(:openai_codex, "gpt-6.2-sol") == nil
       assert ModelCatalog.model_effort_ceiling(:openai_codex, "gpt-6.1-sol") == nil
@@ -581,6 +587,7 @@ defmodule FermixCore.Providers.ModelCatalogTest do
                "anthropic/claude-opus-5.5",
                "anthropic/claude-opus-4.8",
                "openai/gpt-6-astra",
+               "openai/gpt-6.3-astra",
                "openai/gpt-6.2-astra",
                "openai/gpt-6.2-sol",
                "openai/gpt-6.1-sol",
@@ -646,7 +653,7 @@ defmodule FermixCore.Providers.ModelCatalogTest do
       by_id = Map.new(ModelCatalog.models_for(:vercel), &{&1.id, &1})
 
       for {id, entry} <- by_id, String.starts_with?(id, "anthropic/") do
-        assert {entry.context_window, entry.compaction_ceiling} == {1_000_000, 200_000}, id
+        assert {entry.context_window, entry.compaction_ceiling} == {1_000_000, 400_000}, id
       end
 
       for {id, entry} <- by_id, String.starts_with?(id, "openai/gpt-6") do
@@ -719,4 +726,112 @@ defmodule FermixCore.Providers.ModelCatalogTest do
       refute_receive {:telemetry, [:fermix, :model_catalog, :unknown_model], _, _}
     end
   end
+
+  # A model a vendor lists that the catalog does not ship takes the facts of
+  # its nearest shipped sibling: the same family (the id without its version
+  # tokens), the highest version not above its own; none when every one is
+  # newer.
+  describe "entry_for/2" do
+    test "a shipped id is its own entry" do
+      for provider <- [:openai, :anthropic, :xai], entry <- ModelCatalog.models_for(provider) do
+        assert ModelCatalog.entry_for(provider, entry.id) == entry
+      end
+    end
+
+    test "a newer id takes the newest shipped sibling not above it, renamed and not fast" do
+      sibling = shipped(:anthropic, "claude-opus-5-5")
+
+      assert ModelCatalog.entry_for(:anthropic, "claude-opus-5-6") == %{
+               sibling
+               | id: "claude-opus-5-6",
+                 label: "claude-opus-5-6",
+                 fast?: false
+             }
+
+      assert sibling.fast?
+    end
+
+    test "a version between two shipped siblings takes the lower one" do
+      assert ModelCatalog.entry_for(:anthropic, "claude-sonnet-5").max_output_tokens ==
+               shipped(:anthropic, "claude-sonnet-4-6").max_output_tokens
+
+      assert ModelCatalog.entry_for(:openai, "gpt-6-sol").context_window ==
+               shipped(:openai, "gpt-5.6-sol").context_window
+
+      assert ModelCatalog.entry_for(:openai, "gpt-6.4-astra").openai_codex_window ==
+               shipped(:openai, "gpt-6.3-astra").openai_codex_window
+    end
+
+    # One of our ids or a newer version of one: an older id would take a newer
+    # model's window, which overstates it.
+    test "an id older than every shipped sibling has no entry, as an unknown id" do
+      for {provider, id} <- [
+            anthropic: "claude-opus-4-7",
+            anthropic: "claude-opus-4-6",
+            anthropic: "claude-opus-4-5",
+            openai: "gpt-5.2",
+            xai: "grok-4",
+            openai: "gpt",
+            xai: "grok"
+          ] do
+        assert ModelCatalog.entry_for(provider, id) == nil, id
+
+        assert ModelCatalog.context_window_for(provider, id, unknown_model_telemetry: false) ==
+                 100_000,
+               id
+      end
+    end
+
+    test "the family keeps every token but the version ones" do
+      reasoning = ModelCatalog.entry_for(:xai, "grok-4.21-0410-reasoning")
+      assert reasoning.reasoning_effort? == false
+      assert reasoning.context_window == shipped(:xai, "grok-4.20-0309-reasoning").context_window
+
+      assert ModelCatalog.entry_for(:xai, "grok-4.8").max_reasoning_effort ==
+               shipped(:xai, "grok-4.7").max_reasoning_effort
+
+      assert ModelCatalog.entry_for(:openai, "gpt-5.7-mini").max_reasoning_effort == :xhigh
+    end
+
+    test "an id with no shipped family has no entry" do
+      for id <- ~w(gpt-6.2-sol-healthcare gpt-image-2.6-flare gpt-realtime-2.1 gpt-5.5-pro
+                   chat-latest gpt-live-1.1) do
+        assert ModelCatalog.entry_for(:openai, id) == nil, id
+      end
+
+      assert ModelCatalog.entry_for(:xai, "grok-4.20-multi-agent-0309") == nil
+      assert ModelCatalog.entry_for(:anthropic, "claude-custom") == nil
+    end
+
+    test "a dated snapshot never takes a sibling's facts" do
+      assert ModelCatalog.entry_for(:openai, "gpt-5.5-2026-04-23") == nil
+      assert ModelCatalog.entry_for(:anthropic, "claude-haiku-4-5-20251001") == nil
+      assert ModelCatalog.entry_for(:anthropic, "claude-opus-4-5-20251101") == nil
+    end
+
+    test "a sibling comes from the same provider only" do
+      assert ModelCatalog.entry_for(:xai, "gpt-6.3-astra") == nil
+      assert ModelCatalog.entry_for(:mock, "gpt-6.3-astra") == nil
+    end
+
+    test "openai_codex reads the openai sibling under its own window" do
+      derived = ModelCatalog.entry_for(:openai_codex, "gpt-6.3-astra")
+      assert derived.id == "gpt-6.3-astra"
+      assert derived.context_window == 1_050_000
+      assert ModelCatalog.compact_at_tokens_for(:openai_codex, "gpt-6.3-astra", 0.85) == 500_000
+    end
+
+    test "the per-model facts read the sibling; the lists and known models stay shipped" do
+      assert ModelCatalog.context_window_for(:anthropic, "claude-opus-5-6") == 1_000_000
+      assert ModelCatalog.compaction_ceiling_for(:anthropic, "claude-opus-5-6") == 400_000
+      assert ModelCatalog.max_output_tokens_for(:anthropic, "claude-opus-5-6") == 128_000
+      refute ModelCatalog.fast?(:anthropic, "claude-opus-5-6")
+
+      refute ModelCatalog.known_model?(:anthropic, "claude-opus-5-6")
+      assert ModelCatalog.provider_for_model("claude-opus-5-6") == nil
+      refute Enum.any?(ModelCatalog.models_for(:anthropic), &(&1.id == "claude-opus-5-6"))
+    end
+  end
+
+  defp shipped(provider, id), do: Enum.find(ModelCatalog.models_for(provider), &(&1.id == id))
 end

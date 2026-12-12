@@ -20,7 +20,8 @@ defmodule FermixChannels.Voice.CallRowSweep do
   A task that outlives its call (M56 §4.6) ends into the chat after its call
   closed, owned by `Voice.Detached`; a daemon that died while it ran leaves
   it `detached` in its closed record, with no owner. The same pass writes its
-  done row, the restart's sentence, and fails it
+  done row, the restart's sentence, which pushes the phones as any task's end
+  does (`Companion.write_call_row/3`), and fails it
   (`CallRecord.sweep_detached/3`): the row first, keyed, so a pass cut short
   writes it again rather than twice.
 

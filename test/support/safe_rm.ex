@@ -5,7 +5,20 @@ defmodule FermixTestSupport.SafeRm do
   These helpers are intentionally stricter than File.rm*/1. They only delete
   paths that resolve under a Fermix-marked test path and reject ambiguous or
   high-risk locations.
+
+  Nearly every test runs them, so they do their file work in the caller's
+  process (`FermixCore.RawFile`, `File` with its `[:raw]` option), not in the
+  VM's one file server, which every other test's file calls queue behind
+  (`FermixTestSupport.FileServerCalls`). Only `System.tmp_dir!/0`'s look at
+  the temp folder, and `Path.expand/1`'s at the current folder for a relative
+  path, still ask it. A marker is looked for from the path up, so the nearest
+  one ends the search.
   """
+
+  alias FermixCore.RawFile
+
+  # The most folders a path walk goes up, as the marker search always has.
+  @max_depth 64
 
   @spec make_tmp_dir!(String.t()) :: String.t()
   def make_tmp_dir!(prefix) when is_binary(prefix) and prefix != "" do
@@ -24,7 +37,6 @@ defmodule FermixTestSupport.SafeRm do
       |> Path.join(safe_prefix(prefix) <> "-#{suffix}")
       |> Path.expand()
 
-    File.mkdir_p!(dir)
     mark!(dir)
     dir
   end
@@ -32,14 +44,15 @@ defmodule FermixTestSupport.SafeRm do
   @spec mark!(String.t()) :: :ok
   def mark!(path) when is_binary(path) do
     dir = Path.expand(path)
-    File.mkdir_p!(dir)
-    File.write!(Path.join(dir, marker_name()), "")
+    :ok = ok!(RawFile.mkdir_p(dir), "make directory (with -p)", dir)
+    marker = Path.join(dir, marker_name())
+    ok!(:file.write_file(marker, "", [:raw]), "write to file", marker)
   end
 
   @spec rm(String.t()) :: :ok | {:error, term()}
   def rm(path) do
     with {:ok, checked} <- checked_path(path),
-         result when result in [:ok, {:error, :enoent}] <- File.rm(checked) do
+         result when result in [:ok, {:error, :enoent}] <- RawFile.rm(checked) do
       :ok
     else
       {:error, reason} -> {:error, reason}
@@ -56,12 +69,11 @@ defmodule FermixTestSupport.SafeRm do
 
   @spec rm_rf(String.t()) :: :ok | {:error, term()}
   def rm_rf(path) do
-    with {:ok, checked} <- checked_path(path),
-         {:ok, _removed} <- File.rm_rf(checked) do
-      :ok
-    else
-      {:error, reason, failed_path} -> {:error, {reason, failed_path}}
-      {:error, reason} -> {:error, reason}
+    with {:ok, checked} <- checked_path(path) do
+      case RawFile.rm_rf(checked) do
+        :ok -> :ok
+        {:error, reason, stayed} -> {:error, {reason, stayed}}
+      end
     end
   end
 
@@ -88,7 +100,7 @@ defmodule FermixTestSupport.SafeRm do
   defp checked_path(_path), do: {:error, :invalid_path}
 
   defp resolve_for_check(path) do
-    if File.exists?(path) do
+    if exists?(path) do
       realpath(path)
     else
       resolve_missing(path)
@@ -134,7 +146,7 @@ defmodule FermixTestSupport.SafeRm do
   defp marker_in_ancestors?(path) do
     path
     |> ancestors()
-    |> Enum.any?(&File.exists?(Path.join(&1, marker_name())))
+    |> Enum.any?(&exists?(Path.join(&1, marker_name())))
   end
 
   defp fermix_tmp_path?(path) do
@@ -145,20 +157,21 @@ defmodule FermixTestSupport.SafeRm do
     end
   end
 
+  # The path and each folder above it, nearest first.
   defp ancestors(path) do
     path
     |> Path.expand()
-    |> do_ancestors([], 64)
+    |> do_ancestors([], @max_depth)
   end
 
-  defp do_ancestors(_path, acc, 0), do: acc
+  defp do_ancestors(_path, acc, 0), do: Enum.reverse(acc)
 
   defp do_ancestors(path, acc, remaining) do
     parent = Path.dirname(path)
     acc = [path | acc]
 
     if parent == path do
-      acc
+      Enum.reverse(acc)
     else
       do_ancestors(parent, acc, remaining - 1)
     end
@@ -199,13 +212,20 @@ defmodule FermixTestSupport.SafeRm do
   defp realpath(path) do
     path
     |> String.to_charlist()
-    |> :file.read_link_all()
+    |> :prim_file.read_link_all()
     |> case do
       {:ok, chars} -> {:ok, chars |> List.to_string() |> Path.expand()}
       {:error, :einval} -> {:ok, Path.expand(path)}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp exists?(path), do: File.exists?(path, [:raw])
+
+  defp ok!(:ok, _action, _path), do: :ok
+
+  defp ok!({:error, reason}, action, path),
+    do: raise(File.Error, reason: reason, action: action, path: path)
 
   defp inside_or_equal?(path, root), do: path == root or String.starts_with?(path, root <> "/")
   defp fermix_component?(part), do: String.starts_with?(part, "fermix")

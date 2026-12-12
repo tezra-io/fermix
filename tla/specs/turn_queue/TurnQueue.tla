@@ -12,7 +12,7 @@
 (*  - the LLM and tools (one "loop" step), streaming drafts, typing;       *)
 (*  - the access gate's parked confirmation: run_message_loop hands        *)
 (*    AgentLoop the owner-inbox closure and the Live call id               *)
-(*    (turn_runner.ex:673, :677); a parked call is a held tool result      *)
+(*    (turn_runner.ex:672, :676); a parked call is a held tool result      *)
 (*    inside the one loop step, and the owner's confirm later runs it on   *)
 (*    a task outside the Queue, not as a new turn;                         *)
 (*  - what a turn tells its channel's stream (a hand-off's word, before   *)
@@ -21,7 +21,7 @@
 (*  - a turn's attachments (M67): run_message_loop composes their          *)
 (*    manifest into the user text persist_user_message stores and, on      *)
 (*    the owner's chat turn, first saves them to the workspace             *)
-(*    (turn_runner.ex:506): file writes while the task is at "start",      *)
+(*    (turn_runner.ex:505): file writes while the task is at "start",      *)
 (*    no Queue state, and nothing in history until PersistUser;            *)
 (*  - the empty-completion path (queue.ex:541-544, :724-733): it delivers *)
 (*    a canned retry and commits nothing, leaving the user message        *)
@@ -56,12 +56,12 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/stopper.ex @ 3f42aedf7399
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/typing.ex#with_indicator,stop_typing_loop @ 4e91ea3d2f7d
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/draft_stream.ex#start_link @ c185d3d497b1
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex @ 32450a336777
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex @ a23a096fc569
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/acp/peer.ex#@moduledoc,handle_info,start_prompt,hand_off,watch_queue,ingest,handle_ingest,apply_turn_result,cancel_turn,cancel_prompt_request,stop_turn,settle_queue_down,close_turn,demonitor_queue,apply_if_open @ 37fc57942bd1
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/acp/session.ex#start_turn,clear_turn,turn_open?,put_queue_ref,queue_ref,queue @ ad21422f117f
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#ingest,do_deliver_to_agent @ a988106fa5ca
-\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#run,run_message_loop,persist_user_message,commit,commit_turn @ 7b53d5a3feb1
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/conversation_store.ex @ f79d64a2dd23
+\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#run,run_message_loop,persist_user_message,commit,commit_turn @ 61e4c29368fb
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/conversation_store.ex @ edab344519da
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
@@ -89,7 +89,7 @@ CONSTANTS
     CrashFiresOutcome,  \* a crashed turn's held closure fires {:failed, _} (queue.ex:920-928)
     TurnsShareQueueFate,    \* turn tasks run under a Task.Supervisor that QueueSupervisor
                             \* (:one_for_all) terminates before it restarts the Queue
-                            \* (queue_supervisor.ex:46-51, application.ex:232)
+                            \* (queue_supervisor.ex:46-51, application.ex:244)
     CrashClosesUserMessage, \* a crashed turn's DOWN writes the stopped marker before the
                             \* next message starts (queue.ex:879, :893-899)
     StopSparesClaimedTurn,  \* a stop leaves a turn that claimed its outcome running
@@ -182,8 +182,9 @@ Range(s) == {s[i] : i \in 1..Len(s)}
 InHistory(e) == e \in Range(history)
 LastKind == IF history = <<>> THEN "none" ELSE history[Len(history)][1]
 
-\* ConversationStore handle_call({:append_stopped_marker, ...})
-\* (conversation_store.ex:176): appends only when the last message is the user's.
+\* ConversationStore serve/2 for append_stopped_marker
+\* (conversation_store.ex:502-510), on the conversation in memory or once its
+\* load has answered: appends only when the last message is the user's.
 AppendMarker(h) ==
     IF h /= <<>> /\ h[Len(h)][1] = "user"
     THEN Append(h, <<"marker", h[Len(h)][2]>>)
@@ -389,7 +390,7 @@ CheckoutFail(m) ==
     /\ Show(m, "error")
     /\ QueueUnchanged /\ UNCHANGED <<holding, outcomes, history>>
 
-\* TurnRunner persist_user_message (turn_runner.ex:1554), before AgentLoop.
+\* TurnRunner persist_user_message (turn_runner.ex:1623), before AgentLoop.
 PersistUser(m) ==
     /\ pc[m] = "start"
     /\ MoveTo(m, "loop")
@@ -419,8 +420,8 @@ MarkDelivered(m) ==
     /\ UNCHANGED <<unsent, pending, active, held, claimed, restarting, dropped, holding,
                    outcomes, shown, history>>
 
-\* runner.commit/4 (queue.ex:551 -> turn_runner.ex:199, commit_turn/4
-\* :208-257): persist the reply, then synchronous auto-compaction; the
+\* runner.commit/4 (queue.ex:551 -> turn_runner.ex:201, commit_turn/4
+\* :210-256): persist the reply, then synchronous auto-compaction; the
 \* claim comes only after it returns.
 \* The compaction replaces only the history it read (a message written
 \* meanwhile drops it; the next reply's check compacts again), which is
@@ -613,7 +614,7 @@ OnlyNamedTurnCancelled ==
 SingleFlight == Cardinality({m \in Msgs : pc[m] \in Alive}) <= 1
 
 \* TurnRunner.commit assumes the conversation is single-flight
-\* (commit_turn/4, turn_runner.ex:215-217). Read as: no turn commits its
+\* (commit_turn/4, turn_runner.ex:217-219). Read as: no turn commits its
 \* reply while another turn of the same conversation is starting or running
 \* its loop.
 NoOrphanCommitBesideNewTurn ==

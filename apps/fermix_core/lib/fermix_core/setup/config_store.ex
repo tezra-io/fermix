@@ -3460,6 +3460,10 @@ defmodule FermixCore.Setup.ConfigStore do
       :confirm_sign_in_jobs,
       normalize_boolean(lookup(config, "confirm_sign_in_jobs", :confirm_sign_in_jobs))
     )
+    |> put_if_present(
+      :every_tool_jobs,
+      normalize_string(lookup(config, "every_tool_jobs", :every_tool_jobs))
+    )
   end
 
   defp normalize_routing(nil), do: []

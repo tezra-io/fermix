@@ -12,6 +12,7 @@ defmodule FermixChannels.Voice.DetachedTest do
 
   alias FermixChannels.Channels.Companion
   alias FermixChannels.Channels.Voice
+  alias FermixChannels.Test.PhonesServed
   alias FermixChannels.Voice.Detached
   alias FermixCore.Companion.Timeline
   alias FermixCore.Memory.Repo
@@ -29,6 +30,9 @@ defmodule FermixChannels.Voice.DetachedTest do
 
     def append_proactive(p, key, a, o), do: Timeline.append_proactive(p, key, a, o ++ @opts)
     def history_page(p, o), do: Timeline.history_page(p, o ++ @opts)
+
+    def advance_push_cursor(p, seq, o),
+      do: Timeline.advance_push_cursor(p, seq, o ++ @opts)
   end
 
   # Answers a stop of one turn as the test says, and tells the test it was
@@ -102,7 +106,8 @@ defmodule FermixChannels.Voice.DetachedTest do
   end
 
   test "a reply lands once as the done row, pushed, recorded and stopped", ctx do
-    detached = start_detached(mobile_running?: fn -> true end)
+    :ok = PhonesServed.start!()
+    detached = start_detached()
     attach_stop_handler(ctx.call_id)
     {:ok, forward} = Detached.adopt(detached, task(ctx))
     assert_receive {:companion_event, %{"t" => "row"}}
@@ -133,8 +138,13 @@ defmodule FermixChannels.Voice.DetachedTest do
     refute_receive {:companion_event, _row}, 100
   end
 
-  test "no push is scheduled while the phone channel does not run", ctx do
-    detached = start_detached(mobile_running?: fn -> false end)
+  # Its writer decides the push as a delivery's: with the phone channel
+  # switched off the cursor passes over the row, so the start-up check never
+  # takes it up.
+  test "a done row written while the phone channel is switched off is pushed to nobody, ever",
+       ctx do
+    :ok = PhonesServed.switch_off!()
+    detached = start_detached()
     {:ok, forward} = Detached.adopt(detached, task(ctx))
     :ok = forward.({:result, {:error, "The calendar could not be reached."}})
 
@@ -142,7 +152,10 @@ defmodule FermixChannels.Voice.DetachedTest do
                     %{"t" => "row", "text" => "The calendar could not be reached."} = row}
 
     assert row["metadata"]["call"]["state"] == "failed"
-    refute_receive :push_launched, 100
+    seq = row["server_seq"]
+    assert {:ok, ^seq} = Timeline.push_cursor("main", repo: @repo)
+    assert {:ok, nil} = Timeline.push_resume_row("main", repo: @repo)
+    refute_received :push_launched
   end
 
   # The record is the session's until it exits: its settle closes the record
@@ -230,7 +243,7 @@ defmodule FermixChannels.Voice.DetachedTest do
 
   defp start_detached(opts \\ []) do
     name = :"voice_detached_#{unique()}"
-    defaults = [name: name, mobile_running?: fn -> false end]
+    defaults = [name: name]
     start_supervised!({Detached, Keyword.merge(defaults, opts)}, id: name)
   end
 

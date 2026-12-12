@@ -15,6 +15,11 @@ defmodule FermixCore.Net.EgressTest do
   # A request's arrival at a loopback listener this test owns, on a loaded runner.
   @arrival_ms 10_000
 
+  # The read bound of a request the stand-in server never answers.
+  @held_ms 100
+  @late_answer "HTTP/1.1 504 Gateway Timeout\r\ncontent-length: 0\r\n\r\n"
+  @ok_answer "HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok"
+
   describe "normalize/1" do
     test "an absent or empty section is no proxy" do
       assert Egress.normalize(nil) == []
@@ -604,8 +609,10 @@ defmodule FermixCore.Net.EgressTest do
       |> Req.request()
     end
 
+    # The shape a refused tunnel reaches Egress in, as the real-proxy case
+    # below shows.
     defp tunnel_error(detail),
-      do: %Mint.HTTPError{module: Mint.TunnelProxy, reason: {:proxy, detail}}
+      do: %Req.HTTPError{protocol: :http1, reason: {:proxy, detail}}
 
     defp proxied_failure(exception) do
       import ExUnit.CaptureLog, only: [with_log: 1]
@@ -768,6 +775,52 @@ defmodule FermixCore.Net.EgressTest do
       Task.await(task)
     end
 
+    # The tunnel's refusal as the HTTP stack really returns it, which a
+    # hand-built error cannot show: its shape changed under Egress once already
+    # (Finch 0.22 wraps Mint's errors, and Req converts the wrapper).
+    test "a CONNECT the proxy answers 407 is :proxy_auth_required", context do
+      import ExUnit.CaptureLog, only: [with_log: 1]
+
+      parent = self()
+
+      task =
+        Task.async(fn ->
+          {:ok, socket} = :gen_tcp.accept(context.listener, @arrival_ms)
+
+          try do
+            {:ok, request} = :gen_tcp.recv(socket, 0, @arrival_ms)
+            send(parent, {:proxy_saw, request})
+
+            :ok =
+              :gen_tcp.send(
+                socket,
+                "HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n"
+              )
+          after
+            :gen_tcp.close(socket)
+          end
+        end)
+
+      # Egress splits the connect budget into the proxy dial and the CONNECT
+      # wait; the default 5 s leaves the wait 2 s, which a loaded runner can
+      # outlast. This budget gives each phase longer than the arrival bound.
+      request =
+        Req.new(
+          url: "https://unresolvable.invalid/resource",
+          retry: false,
+          connect_options: [timeout: 5 * @arrival_ms]
+        )
+        |> Egress.attach(:direct, context.egress)
+
+      {result, log} = with_log(fn -> Req.request(request) end)
+
+      assert result == {:error, %Req.TransportError{reason: :proxy_auth_required}}
+      assert log =~ "407"
+      assert_receive {:proxy_saw, seen}
+      assert seen =~ "CONNECT unresolvable.invalid:443 HTTP/1.1"
+      Task.await(task, @arrival_ms)
+    end
+
     # Port 1 on loopback: nothing listens there and no test can bind it, so the
     # refusal does not depend on a just-closed port staying closed.
     test "a dead proxy fails the request; it does not fall back to a direct dial" do
@@ -780,6 +833,111 @@ defmodule FermixCore.Net.EgressTest do
       {result, _log} = with_log(fn -> Req.request(request) end)
 
       assert result == {:error, %Req.TransportError{reason: :proxy_unreachable}}
+    end
+  end
+
+  # Telegram answered a timed-out long poll a minute late, on the connection the
+  # next poll had reused, and the poller crashed on an answer to a request it no
+  # longer had: Finch 0.21 pooled a connection whose request was still in
+  # flight. A connection whose request timed out carries no later request.
+  #
+  # A direct hop, as the Telegram poller's: its pool holds one connection per
+  # host, so the later request is offered the held one. The shared pool runs
+  # several per host and may hand the later request a new connection instead.
+  describe "a request that outlived its receive timeout" do
+    setup do
+      {:ok, listener} =
+        :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true, ip: {127, 0, 0, 1}])
+
+      on_exit(fn -> :gen_tcp.close(listener) end)
+      {:ok, {_address, port}} = :inet.sockname(listener)
+
+      %{listener: listener, url: "http://127.0.0.1:#{port}/"}
+    end
+
+    test "hands its late answer to no later request", context do
+      server = late_answer_server(context.listener)
+      request = Req.new(url: context.url, retry: false) |> Egress.attach(:direct, @direct)
+
+      # The server never answers the first request on its own, so this bound
+      # always expires: it sets how long the test waits, and decides nothing.
+      assert {:error, %Req.TransportError{reason: :timeout}} =
+               Req.request(request, receive_timeout: @held_ms)
+
+      later = Task.async(fn -> Req.request(request) end)
+
+      # On a reused connection the later request queues behind the held one:
+      # the late answer goes out then, ahead of the later request's own.
+      receive do
+        {:queued_behind_held, ^server} -> send(server, :answer_late)
+        {:new_connection, ^server} -> :ok
+      after
+        @arrival_ms -> flunk("the later request never reached the server")
+      end
+
+      assert {:ok, %{status: 200, body: "ok"}} = Task.await(later, @arrival_ms)
+    end
+  end
+
+  # Holds the first request unanswered. The next request comes either on a
+  # new connection, answered at once, or behind the held request on the same
+  # one, answered only after the late answer to the held request.
+  defp late_answer_server(listener) do
+    parent = self()
+
+    spawn_link(fn ->
+      {:ok, held} = :gen_tcp.accept(listener, @arrival_ms)
+      {:ok, rest} = read_head(held, "", 8)
+
+      case next_on_held(held, rest) do
+        :queued ->
+          send(parent, {:queued_behind_held, self()})
+          receive_word(:answer_late)
+          :ok = :gen_tcp.send(held, @late_answer <> @ok_answer)
+
+        :closed ->
+          {:ok, fresh} = :gen_tcp.accept(listener, @arrival_ms)
+          {:ok, _rest} = read_head(fresh, "", 8)
+          send(parent, {:new_connection, self()})
+          :ok = :gen_tcp.send(fresh, @ok_answer)
+      end
+
+      receive_word(:never)
+    end)
+  end
+
+  defp next_on_held(_held, rest) when rest != "", do: :queued
+
+  defp next_on_held(held, "") do
+    :ok = :inet.setopts(held, active: :once)
+
+    receive do
+      {:tcp, ^held, _next} -> :queued
+      {:tcp_closed, ^held} -> :closed
+    after
+      @arrival_ms -> exit(:no_second_request)
+    end
+  end
+
+  # Reads up to the end of one request head and returns what follows it.
+  defp read_head(_socket, _acc, 0), do: {:error, :head_too_long}
+
+  defp read_head(socket, acc, reads_left) do
+    {:ok, data} = :gen_tcp.recv(socket, 0, @arrival_ms)
+
+    case String.split(acc <> data, "\r\n\r\n", parts: 2) do
+      [_head, rest] -> {:ok, rest}
+      [partial] -> read_head(socket, partial, reads_left - 1)
+    end
+  end
+
+  # The server outlives its answer until the test ends, so its sockets stay
+  # open while the client reads.
+  defp receive_word(word) do
+    receive do
+      ^word -> :ok
+    after
+      @arrival_ms -> :ok
     end
   end
 

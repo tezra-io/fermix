@@ -1,0 +1,1 @@
+{"op":"dial","server":{"host":"sip.telnyx.com","port":5061},"stun":{"host":"stun.telnyx.com","port":3478},"destination":"+12125550100","caller_number":"+14155550100","username":"owner-connection","password":"invented-connection-password","max_call_ms":660000}

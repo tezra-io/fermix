@@ -223,9 +223,9 @@ Setup and troubleshooting are in the [installation guide](https://fermix.ai/docs
 
 ### Phone calls
 
-Off by default. Asked in your chat, the Fermix app or by voice, Fermix can phone a business, or your own phone, for a concrete task (asking whether a table is free, booking one) and report what was said and agreed. GPT-Live speaks on the call from your own Telnyx number; calls are outbound only. Only a business or your own phone in the 50 US states or DC is called, one call at a time and at most twenty attempts in any 24 hours, and a request made after Fermix read something someone else wrote waits for your confirmation in your chat.
+Off by default. Asked in your chat, the Fermix app or by voice, Fermix can phone a business, or your own phone, for a concrete task (asking whether a table is free, booking one) and report what was said and agreed. The voice on the call is GPT-Live (the default) or Grok, your choice, from your own Telnyx number; calls are outbound only. Only a business or your own phone in the 50 US states or DC is called, one call at a time and at most twenty attempts in any 24 hours, and a request made after Fermix read something someone else wrote waits for your confirmation in your chat.
 
-It needs a Telnyx number with a credential connection (its username and password) and an OpenAI API key; a ChatGPT or SpaceXAI sign-in does not place a call. Configure it under `[fermix_core.phone_calls]` from browser setup's **Phone calls** tab or `fermix settings` (section `phone_calls`; the connection password is the secret `phone_calls_sip_password`). Only the computer the home runs on places calls.
+It needs a Telnyx number with a credential connection (its username and password) and the chosen engine's API key: an OpenAI API key for GPT-Live, a SpaceXAI API key for Grok; a ChatGPT or SpaceXAI sign-in does not place a call. On Grok, Fermix itself is the telephone: a phone helper, `fermix-sip`, places the call and carries its audio, which Fermix passes to and from Grok, so the call's audio goes through the computer the home runs on and its network. No released build carries the helper yet, so Grok reads Needs setup until one does, and no real call has been placed on it. Configure it under `[fermix_core.phone_calls]` (`engine` is `openai_live` or `xai_realtime`) from browser setup's **Phone calls** tab or `fermix settings` (section `phone_calls`; the connection password is the secret `phone_calls_sip_password`). Only the computer the home runs on places calls.
 
 ### Channels
 
@@ -507,7 +507,7 @@ The Mac app's development loop lives in its own repository (`scripts/dev_e2e.sh 
 
 ### Latency benchmarks
 
-The deterministic benchmark harness uses a mock provider and `Req.Test` channel stubs, so it does not call real LLMs or external channel networks. The default run covers the shared dispatcher → `MainAgent` → `AgentLoop` path; adapter, E2E, idempotency, and soak scenarios are available explicitly by name.
+The deterministic benchmark harness uses a mock provider and `Req.Test` channel stubs, so it does not call real LLMs or external channel networks. The default run covers the shared dispatcher → `MainAgent` → `AgentLoop` path, and two `durable_*` scenarios that run it on the real SQLite store and time each turn from its receipt to its accepted reply, to its committed outcome, and to both of its chat rows being stored; adapter, E2E, idempotency, and soak scenarios are available explicitly by name.
 
 ```bash
 mix fermix.bench --list
@@ -518,7 +518,9 @@ mix fermix.bench.soak --output=bench/soak.json
 mix fermix.bench.diff bench/baseline.json bench/current.json
 ```
 
-Relative benchmark paths are resolved from the umbrella root, so the commands above write to the repo-level `bench/` directory even when invoked from a child directory. Use `--compare=bench/baseline.json` with `mix fermix.bench` when you want the run to print the median (p50) delta table after writing `bench/current.json`, and `--runs N` for a report that is the median of N back-to-back runs. Each run makes a home of its own and removes it when it ends, so `FERMIX_HOME` is never read, and a turn that does not end with its scenario's reply fails the run.
+Relative benchmark paths are resolved from the umbrella root, so the commands above write to the repo-level `bench/` directory even when invoked from a child directory. Use `--compare=bench/baseline.json` with `mix fermix.bench` when you want the run to print the median (p50) delta table after writing `bench/current.json`, and `--runs N` for a report that is the median of N back-to-back runs. Each run makes a home of its own and removes it when it ends, so `FERMIX_HOME` is never read. A turn that does not end as its scenario defines (its reply accepted by the channel, its outcome, its tool calls, its stored rows) fails the run, and so does a report that cannot be written.
+
+The comparison judges the median of each stage a turn records once. A stage too small or too coarsely timed to judge is printed as `unresolved`, never as passing, and the summary line says how many rows were judged, unresolved, informational and new. The contention, throughput and `durable_*` scenarios are informational: their rows are printed and never judged, the durable ones because each chat row is synced to disk and a capture follows the disk (on unchanged code a whole scenario can read two to three times slower). Read the durable clocks across several captures rather than from one. Capture both reports on an otherwise idle machine: with a build running alongside, the medians of unchanged code double and the comparison fails. It exits non-zero on a regression, on a stage or scenario the candidate lost, and when it judged nothing. Reports are version 2 and an earlier report is refused, so a baseline captured before that needs capturing again.
 
 ## Resource history CLI
 

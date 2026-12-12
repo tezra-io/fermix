@@ -69,6 +69,15 @@ pairing link's `iroh`, `relays` and `relays_rev` (see *Pairing link*) and an
 events*). Neither appears until the daemon's endpoint is ready, so a route a
 phone holds always worked once.
 
+The same endpoint carries the home's computers, which have no other route, so
+it may run while remote reach is off for phones: the phone channel itself off,
+or its `iroh` switch. A phone is then told of no route here, and one that
+dials a route it holds from before is refused once its handshake names it: a
+paired phone's `IK`, and a pairing's first message, are closed `1008`
+(`phones not served`), with nothing sent and no failed pairing counted. A
+phone already connected when the owner turns either switch off is closed the
+same way. A computer's session is served throughout.
+
 The phone dials the route's `node_id` with ALPN `fermix/mobile/1`, through the
 route's relays, and opens one bidirectional stream per session. iroh's TLS 1.3
 handshake proves the daemon holds the key behind `node_id`; the session inside
@@ -515,11 +524,14 @@ oldest is served exactly as before `min_protocol_v` existed.
 **Protocol 3: a row may carry any number of block types.** On protocol 3 a
 `text_done`, a `row` and a history message may carry any number of block
 types under `blocks`, one block of each, and a phone skips a type it does not
-know. Protocol 3 brings two, `events` and `trips` (see *Timeline shapes*). A session at
-protocol 2 is sent only `places` and `checklists` blocks, wherever a row
-reaches it (its `text_done`, its `row`, a `history_page` message), since a
-protocol 2 phone app refuses a row with more than two blocks; and its turns
-are written for a phone that draws no events. A session at protocol 3 has its
+know. Protocol 3 brings two, `events` and `trips` (see *Timeline shapes*), so
+a phone that names no type is sent at most four; a type added after protocol
+3 is sent only to a phone at protocol 3 that named it (see *What a phone
+draws*). A session at protocol 2 is sent only `places` and `checklists`
+blocks, wherever a row reaches it (its `text_done`, its `row`, a
+`history_page` message), since a protocol 2 phone app refuses a row with
+more than two blocks; and its turns are written for a phone that draws no
+events. A session at protocol 3 has its
 turns told that their events are drawn under the reply. Beside this and push
 through the relay, below, nothing changes: every protocol 2 event, field and
 rule holds unchanged on protocol 3.
@@ -562,6 +574,42 @@ Rollout order is daemon first (add N+1 while retaining N), then app. Rollback is
 the reverse. The app must never ship a required version before a released daemon
 accepts it.
 
+### What a phone draws
+
+Protocol 3 is the phone's wire, and a block type added after it moves no
+version: a phone names the types it draws in its `hello`, as
+`caps.phone.draws`, and such a type is sent only to a session whose hello
+named it. The two such types, `choices` and `email_drafts`, are in
+*Timeline shapes*.
+
+```json
+{"v":3,"t":"hello","seq":1,"device_id":"device-1","app_version":"0.2.0","last_server_seq":0,"protocol_v":3,"caps":{"phone":{"draws":["choices","email_drafts"]}}}
+```
+
+- `caps.phone.draws` holds at most 32 names, each matching
+  `^[a-z][a-z0-9_]{0,31}$`, as a phone sends it. The daemon reads more than
+  that, so a later phone that names more still gets its chat: it reads the
+  first 32 entries and skips an entry it cannot read (one that is not a
+  string of that form). Only a `caps.phone` that is not an object, or a
+  `draws` that is not a list, refuses the hello `invalid_field`
+  (`caps.phone`), as a malformed `caps.computer` does. Any other key of
+  `caps.phone` is ignored.
+- The daemon reads the names it sends by name, `choices` and
+  `email_drafts`, and ignores every other name: one it does not know, and
+  `places`, `checklists`, `events` and `trips`, which keep protocol 3's
+  version rule whatever the list says.
+- What the hello named holds for the session. Only such a session at
+  protocol 3 is sent the type, on a `text_done`, a `row` and a
+  `history_page` message alike, and only a turn on it is offered a tool that
+  makes the block. Every other session, a phone's that named none and one
+  at protocol 2 among them, is sent neither type. A Fermix app's companion
+  connection names its own, by the same rule (`priv/companion/PROTOCOL.md`,
+  *Which blocks a client draws*).
+- Nothing is echoed: `hello_ack` says nothing of it. A daemon older than the
+  list ignores the key, as it ignores any key of `caps` it does not know,
+  and sends neither type, so a phone names its types to any daemon and draws
+  what it is sent. A desktop's session reads none of it.
+
 ### Primary epoch
 
 `hello_ack` and `pair_approved` carry `primary_epoch`, a positive integer: how
@@ -592,7 +640,7 @@ served.
 
 | `t` | Required payload | Rules |
 |---|---|---|
-| `hello` | `device_id`, `app_version`, `last_server_seq`, `protocol_v`; `min_protocol_v?`, `relay_list_rev?`, `primary_epoch?`, `platform?` | first paired-session event; `protocol_v` is the newest version the client speaks and `min_protocol_v` the oldest, at most `protocol_v`, absent when it speaks `protocol_v` alone (see *Envelope, ordering, and version negotiation*); `relay_list_rev` is the revision of the relay list the phone holds (see *Remote reach*), 16 lowercase hex digits; `primary_epoch` is the highest primary epoch the phone has seen, absent when it has seen none (see *Primary epoch*); `platform` is a desktop's alone, the system its computer runs, and a phone never sends it (see *A computer's own record*) |
+| `hello` | `device_id`, `app_version`, `last_server_seq`, `protocol_v`; `min_protocol_v?`, `relay_list_rev?`, `primary_epoch?`, `platform?`, `caps?` | first paired-session event; `protocol_v` is the newest version the client speaks and `min_protocol_v` the oldest, at most `protocol_v`, absent when it speaks `protocol_v` alone (see *Envelope, ordering, and version negotiation*); `relay_list_rev` is the revision of the relay list the phone holds (see *Remote reach*), 16 lowercase hex digits; `primary_epoch` is the highest primary epoch the phone has seen, absent when it has seen none (see *Primary epoch*); `platform` is a desktop's alone, the system its computer runs, and a phone never sends it (see *A computer's own record*); `caps` is what the client says of itself beyond its version: a phone's `caps.phone.draws`, the block types it draws that are sent by name (see *What a phone draws*), a desktop's `caps.computer` (see *A computer's own record*) |
 | `msg` | `client_msg_id`, `profile_id`, `text`, `attach_ids[]` | text or at least one attachment is required |
 | `attach_begin` | `attach_id`, `kind`, `mime`, `size_bytes`, `sha256`; `name?`, `poster_of?` | SHA-256 is announced before transfer so the host can deduplicate. `kind` is one of `image`, `animation`, `video`, `audio`, `voice`, `document`, `file`; the daemon names the kind from the bytes itself and reads `kind` as a hint. `voice` is a recording the owner made in the app: the daemon treats it as the owner's own words, while `audio` (an audio file attached or forwarded) is treated as content someone else could have written. The row's `media_refs` and every media event name a `voice` upload `audio`. A daemon older than `voice` reads it as no hint and handles the recording as an audio file, so a phone sends `voice` without checking the daemon's version. A still sent with `poster_of` set to a video's `attach_id` is that video's poster frame, not an attachment of its own |
 | `attach_chunk` | `attach_id`, `index` + raw bytes | contiguous zero-based indexes; raw bytes ≤60 KiB |
@@ -604,7 +652,7 @@ served.
 | `push_register` | `apns_token`, `environment` | environment is `development` or `production`; it replaces a subscription the phone held (see *Push notifications*) |
 | `push_unregister` | — | clears this phone's token or subscription: its notifications cannot show, so no push may come. A phone sends it only to a daemon whose `caps` carries `push[]`, which came with it: an older daemon answers it `unsupported` and closes, as it does any unknown event |
 | `push_subscribe` | `service`, `address`, `p256dh`, `auth` | protocol 3 only: the phone's subscription through Fermix's push relay, which replaces an APNs token it held (see *Android, through Fermix's push relay*). `service` is `fcm`, the only one; `address` is the phone's address at Google, its Firebase Installation ID, 1 to 256 letters, digits, `_` and `-`; `p256dh` is the phone's P-256 public key, 65 bytes whose first is `0x04` and a point on the curve, and `auth` its 16-byte secret, each in base64url without padding. A field outside its shape is a malformed frame |
-| `ack` | `server_seq` | cumulative socket-delivery cursor |
+| `ack` | `server_seq` | cumulative cursor of the rows this connection has announced (drawn in an open chat, or notified), never only received; a row at or below it pushes this phone nothing (see *Push notifications*) |
 | `read_state` | `profile_id`, `read_up_to_seq` | monotonic read frontier |
 | `request_status` | `client_msg_ids[]` | 1 to 32 ids of requests this phone sent; see *Requests after a reconnect* |
 | `pair_request` | `device_name`, `model`, `app_version`, `platform`, `attestation{kind, cert_lengths[]}` + raw bytes | first event inside an IKpsk2 pairing session; each text field is ≤128 bytes of valid UTF-8 and must contain no C0/C1/DEL control characters; the raw bytes are the attestation chain (see *Attestation*) |
@@ -647,15 +695,15 @@ A client must not upload chunks after `present`.
 | `turn_started` | `profile_id`, `turn_id`, `in_reply_to` | begins streamed draft |
 | `text_delta` | `turn_id`, `text`; `replace?` | streamed delta; `replace: true` makes `text` the whole bubble |
 | `tool_event` | `turn_id`, `tool`, `phase`; `detail?` | phase is `start` or `stop`; detail ≤512 bytes |
-| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, `truncated?` | seals one bubble of a turn: its canonical text at its row, and `ts`, the time that row stores as its `row` and history message carry it (absent from an older daemon) |
+| `text_done` | `turn_id`, `server_seq`, `text`; `ts?`, `blocks[]?`, `echoes_approval?`, `truncated?` | seals one bubble of a turn: its canonical text at its row (to a phone that draws `email_drafts`, a row with drafts as its sentence alone; see *Timeline shapes*), and `ts`, the time that row stores as its `row` and history message carry it (absent from an older daemon); `echoes_approval` is the row's, on an answer that only repeats how an approval card ended (see *Approvals*) |
 | `turn_done` | `turn_id` | a completed turn's ending, once, after its last `text_done` |
 | `media_begin` | `ref`, `server_seq`, `kind`, `mime`, `size_bytes`, `sha256`; `filename?`, `caption?` | starts outbound media |
 | `media_chunk` | `ref`, `index` + raw bytes | contiguous zero-based indexes; raw bytes ≤60 KiB |
 | `media_end` | `ref`, `sha256` | completes outbound media |
 | `turn_error` | `turn_id`, `code`, `message` | terminal turn failure; message ≤512 bytes; `code` `uncertain_after_restart` ends a request the daemon will not run again after a restart (see *Delivery and failure behavior*) |
-| `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `kind?`, `client_msg_id?`, `in_reply_to?`, `metadata?`, `link_previews[]?`, `blocks[]?`, `truncated?` | a timeline row this client did not stream |
+| `row` | `profile_id`, `server_seq`, `role`, `text`, `ts`, `media_refs[]`; `kind?`, `client_msg_id?`, `in_reply_to?`, `metadata?`, `link_previews[]?`, `blocks[]?`, `echoes_approval?`, `truncated?` | a timeline row this client did not stream |
 | `reaction` | `in_reply_to`, `emoji` | reacts to a client message id |
-| `approval` | `approval_id`, `kind`, `text`, `token`, `ttl_s`, `approve_command`, `deny_command`; `detail?` | command routes are nonempty and at most 1,024 characters; token is submitted but never rendered |
+| `approval` | `approval_id`, `kind`, `text`, `token`, `ttl_s`, `approve_command`, `deny_command`; `detail?`, `always_command?` | command routes are nonempty and at most 1,024 characters; token is submitted but never rendered; `always_command` is sent only on a card that offers Always allow (see *Approvals*) |
 | `approval_resolved` | `approval_id`, `outcome` | approved, denied, or expired |
 | `link_preview` | `in_reply_to`, `url`, `site`, `title`; `link?`, `description?`, `image_ref?`, `icon_ref?` | host-resolved preview of the row at `in_reply_to` |
 | `read_state` | `profile_id`, `read_up_to_seq` | the frontier, after any client moved it |
@@ -716,8 +764,10 @@ it.
 A `history_page` message is the exported timeline shape and nothing else:
 `server_seq`, `role`, `content`, `ts` (RFC 3339, UTC), `media_refs[]`, plus
 optional `kind` (`text` or `media`), `client_msg_id`, `in_reply_to`,
-`metadata`, `link_previews[]`, `blocks[]` and `truncated`. Internal storage
-columns are never shipped, and `metadata` never holds a null.
+`metadata`, `link_previews[]`, `blocks[]`, `echoes_approval` (the
+`approval_id` of the card an answer only repeats the end of, never inside
+`metadata`; see *Approvals*) and `truncated`. Internal storage columns are
+never shipped, and `metadata` never holds a null.
 
 A `media_refs[]` entry carries `ref`, `kind`, `mime`, and `size_bytes`, plus
 optional `sha256`, `filename`, and `caption`.
@@ -740,7 +790,10 @@ does not know. Which types a session is sent is its protocol's: at protocol
 of types, one block of each, `events` and `trips` among them. A snapshot of
 tool records (`places`, `events`) is drawn from the protocol that brought it;
 a kept kind (`checklists`, and from protocol 3 `trips`) by a phone whose list
-channel pulled its index.
+channel pulled its index. A type sent by name (`choices`, `email_drafts`) is
+sent to, and drawn by, a phone at protocol 3 whose hello named it, and a
+companion connection on version 8 or later whose hello named it, and no
+other session (see *What a phone draws*).
 
 An `events` block is the companion socket's, field for field: every event
 the turn's event tools returned, one to eight, each `{event_id, title, kind,
@@ -754,6 +807,99 @@ trips the turn's trip tools read or changed, one to four, each `{trip_id,
 title, rows[]}`, the ids of the days and stops the turn added or changed,
 none for a trip it only read. Ids and the title, never a stop's words: a
 phone draws a trip as it stands now, once its channel pulled the trips index.
+
+A `choices` block is sent by name: the two or three short
+answers the reply's question offers, in the order the reply gives them.
+
+```json
+{"type":"choices","choices":["Book Thursday","Friday instead","Not now"]}
+```
+
+A chip is plain words and carries nothing else: a phone draws each as a
+chip, and a tap sends exactly those words as the owner's ordinary `msg`, so a
+tap adds nothing to the wire. The reply's text names the options itself; the
+block only adds. A reply whose sentence is empty or blank carries no
+`choices` block: its text, less any drafts' words (see *A row's text differs
+by reader*), so a reply that is its email drafts alone carries none. Each
+chip:
+
+- is 1 to 32 characters (code points) and at most 128 bytes;
+- has no leading or trailing space;
+- holds no character the owner cannot see (below) but U+0020, the ordinary
+  space;
+- holds no `://` and no `www.`, in any case, and none of
+  `` * _ ` ~ [ ] < > | # ``;
+- does not start with `/`;
+- is not the words of an approval card's answer, `Approve`, `Deny` or
+  `Always allow`, in any case (see *Approvals*), so a question a page or a
+  message shaped can never look like a card;
+- equals no other chip of its block, ignoring case.
+
+**A character the owner cannot see**, which no chip and no address (below)
+holds, is one of general category Cc, Cf, Co or Z (a control character, a
+format character such as a direction mark or a zero-width joiner, a
+private-use code point, and every space and separator), or, whatever its
+category, one of U+034F, U+115F–U+1160, U+17B4–U+17B5, U+180B–U+180F,
+U+2065, U+2800, U+3164, U+FE00–U+FE0F, U+FFA0, U+FFF0–U+FFF8 and
+U+E0000–U+E0FFF, which draw nothing or a blank. A variation selector is
+one, so a chip of an emoji drawn with one (U+2764 U+FE0F) is refused where
+a plain one (U+1F44D) passes. A code point Unicode has not assigned is not
+one by that alone: which those are changes with each checker's Unicode
+tables, and a phone's own check gives the daemon's answer.
+
+An `email_drafts` block is sent by name: the email drafts the
+turn made, one to three, in the order it made them,
+`{"type":"email_drafts","drafts":[draft, …]}`. A draft:
+
+```json
+{"draft_id":"dr_0a1b2c3d4e","from":{"plugin":"gmail","name":"Gmail","address":"me@example.com"},"to":["anna@example.com"],"cc":["bob@example.com"],"bcc":["carol@example.com"],"subject":"Lunch on Thursday","body":"Hi Anna,\n…","text":"…"}
+```
+
+| Field | What |
+|---|---|
+| `draft_id` | The engine's id for the draft: `dr_` and 10 of `0-9a-z`. |
+| `from?` | The mailbox the mail would leave from, written by the engine; the key is absent when the draft was made with no mail plugin connected, which names no mailbox to send it from. `plugin` is the mail plugin's id, an open set (`gmail`, `agentmail`, later others), matching `^[a-z][a-z0-9_]{0,63}$`; `name` its display name, for the card's head line, 1 to 64 bytes on one line: no control character and no line or paragraph separator; both are never the model's. `address?` is the mailbox's address, absent when there is none: Gmail's signed-in address, or for AgentMail the inbox the draft names, when that inbox is a bare address. The engine does not check that an AgentMail inbox is the owner's when it drafts; AgentMail refuses to send from an inbox that is not. |
+| `to?` | 1 to 20 addresses; the key is absent while the draft names no recipient yet. |
+| `cc?`, `bcc?` | 1 to 20 addresses each; the key is absent when there are none. |
+| `subject` | 1 to 250 bytes on one line: no control character and no line or paragraph separator. |
+| `body` | Plain text, 1 byte to 16 KiB: line breaks (`\n`) and tabs allowed, no other control character. |
+| `text` | The engine's words for the draft: exactly what every reader that does not draw the card reads at the end of the row's text, and what a card whose fields a phone cannot read is drawn from; Copy on a card takes the body, or these words where the card is drawn from them. Plain text, 1 byte to 32 KiB (32,768 bytes): line breaks and tabs allowed, no other control character. Its form is not part of this contract, and a phone never parses it. |
+
+An address is bare, `local@domain`: one `@`, no display name, none of
+`< > , ; "`, no character the owner cannot see (above; a space among them),
+at most 254 bytes.
+
+**A draft has what it has.** A mailbox is needed only to send a mail and a
+recipient only once it is known, so a draft made with no mail plugin
+connected has no `from`, and one that names no recipient yet has no `to`;
+each is an absent key, never `null` or an empty list, and a phone draws what
+a draft has. Such a draft rides only the `email_drafts` block, which is sent
+only to a session whose hello named `email_drafts`, so no phone older than
+the block is ever sent one, with or without `from` and `to`. A phone that
+reads a draft's fields whole, as the phone app built before either could be
+absent does, draws such a draft from its `text` under the word "Email", and
+refuses nothing: the row, its sentence and its other blocks stand.
+
+```json
+{"draft_id":"dr_3y4z5a6b7c","subject":"Broken heater","body":"Hello,\n…","text":"Email draft, not sent\n\n- Subject: Broken heater\n\n…"}
+```
+
+**A row's text differs by reader.** A row with an `email_drafts` block is
+stored with the reply's sentence, then each draft's `text` in block order,
+joined by a blank line (`"\n\n"`); a row whose sentence is empty is stored
+with the drafts' words alone. A session sent `email_drafts` is sent that text
+with the drafts' words cut off its end, the sentence alone, as `text_done`'s
+`text`, `row`'s `text` and a history message's `content`. The sentence may
+be empty, and a phone then draws the card alone. Every other reader, a phone
+or a companion connection that named no `email_drafts` among them, is sent
+the whole text and no `email_drafts` block, so it reads the drafts in words.
+The cut is by
+the block's own `text` values: the text is cut to `""` when it is the drafts'
+words joined, and to the part before `"\n\n"` and those words when it ends
+with them. A row whose text does not end with them is one the daemon never
+writes; were one stored, every session would be sent it whole and without
+its `email_drafts` block. A row's link previews come from its sentence
+alone.
 
 A `row` is the same message with `text` in place of `content`, plus
 `profile_id`. It is the companion socket's `row` event, which on that wire
@@ -897,14 +1043,23 @@ that already ended changes nothing.
 
 When the owner's approval is needed, the daemon sends `approval`: for a tool
 a turn is waiting on, or for something Fermix asks the owner in the app with
-no turn (below). Its `kind` is `sandbox`, `soul` or `job_change`; a client
-draws a kind it does not know as it draws any other card. The client answers
-by sending one of the routes as a `command`: drop the leading `/`, the first
-word is `name` and the rest is `args`. `/confirm TOKEN` is
+no turn (below). Its `kind` is `sandbox`, `soul`, `job_change` or `skill`; a
+client draws a kind it does not know as it draws any other card. The client
+answers by sending one of the routes as a `command`: drop the leading `/`, the
+first word is `name` and the rest is `args`. `/confirm TOKEN` is
 `command{name:"confirm", args:"TOKEN"}`, and `/soul apply TOKEN` is
 `command{name:"soul", args:"apply TOKEN"}`. The token is submitted, never
 rendered.
 
+- A card that offers a third answer, Always allow, carries its route as
+  `always_command`, a route as the other two are: `/always TOKEN` is
+  `command{name:"always", args:"TOKEN"}`. A card without the field offers
+  Approve and Deny alone. Always allow approves the card, which ends as
+  `approved`, and stops Fermix asking that question again. One question
+  offers it: whether a job that signs in to websites may be set up or pointed
+  elsewhere by a turn that read outside content. The field needs no version
+  and no capability: a client that does not read it shows Approve and Deny,
+  and the card's `text` ends by naming `/always`, which the owner can type.
 - A card a turn raised belongs to the transport whose turn raised it, the
   only one its token resolves from: a phone's turn's card goes to phones only,
   and a Mac's to the Mac only. Its re-send, expiry and resolution go to that
@@ -912,17 +1067,20 @@ rendered.
 - A card Fermix asks in the app with no turn, while the app is the owner's
   inbox (a paired phone makes it so), goes to the phones and the Mac alike, is
   answered from either, and its re-send and resolution go to both: an access
-  confirmation that had no chat of its own, and a change a heal proposes for
-  a scheduled job (`kind` `job_change`, whose `text` is the job and each
-  changed field, and whose `detail` holds every changed field whole).
+  confirmation that had no chat of its own, a change a heal proposes for a
+  scheduled job (`kind` `job_change`, whose `text` is the job and each
+  changed field, and whose `detail` holds every changed field whole), and a
+  skill proposal (`kind` `skill`, whose `text` is a question that names the
+  skill and whose `detail` holds the proposal).
 - `approval_resolved{approval_id, outcome}` withdraws it: `approved` or
   `denied` when the owner answered, `expired` when its `ttl_s` ran out or it
   can no longer be answered.
 - Right after `hello_ack`, in the same push, the daemon sends again every card
   of the profile still waiting that a phone's turn raised or that was asked in
-  the app, oldest first, a `job_change` card after the rest, each with `ttl_s`
-  set to the seconds it has left, rounded up. A client keys cards by
-  `approval_id`, so a card it already shows is replaced, not doubled.
+  the app, oldest first, the `job_change` cards after the rest and the `skill`
+  cards after those, each with `ttl_s` set to the seconds it has left, rounded
+  up (a `skill` card's is below). A client keys cards by `approval_id`, so a
+  card it already shows is replaced, not doubled.
 - When `hello_ack` arrives, a client drops every card it shows and keeps only
   the ones the daemon sends after it. `approval_resolved` goes only to the
   connections open when a card is answered or expires, so a card that ended
@@ -936,13 +1094,76 @@ rendered.
   longer applies, the job ran cleanly, or the job was removed). Its `token`
   and its routes name the proposal, and `/confirm` or `/deny` with it is
   answered from the app and nowhere else.
+- A `skill` card is kept in the home's record too, with its proposal, whose
+  message is a row of the timeline, one line that names the skill. The card
+  is sent again after every `hello_ack` while the proposal waits and is bound
+  to the app, after a restart too. A proposal waits until a later curation
+  cycle supersedes it, a moment its record does not hold, so the card's
+  `ttl_s` is no deadline: every offer carries 1,296,000 (fifteen days, one
+  cycle), and `approval_resolved` ends the card. It ends `approved` or
+  `denied` when the owner answered from the app, `expired` when a cycle
+  expired the proposal, and `expired` too after an answer the daemon did not
+  take (curation switched off, a proposal answered already or moved to
+  another chat), which the daemon's reply explains; such a card comes again
+  with the next `hello_ack` while its proposal still waits there. An
+  approval the daemon took and could not carry out (an archive refused
+  because a job uses the skill, or one that failed) ends `expired` as well,
+  never `approved`, and the reply says why. Its routes are
+  `/skills approve TOKEN` and `/skills deny TOKEN`.
 - Every other card lives in the daemon's memory, as its token does: a restart
   forgets it without resolving it, so a client also drops a card when its own
   `ttl_s` runs out. The daemon keeps at most 64 of these; past that a card
   still goes out live but is not sent again, so a reconnect drops it.
 - A card a phone's turn raises, and one asked in the app, also sends each
-  registered phone that is not connected then a push with no content, which
-  lives as long as the card does (see *Push notifications*).
+  registered phone a push with no content but the card's `approval_id`, in
+  the two steps of a row's push (see *Push notifications*): a phone with no
+  connection at once, and one with a connection 5 s later if the card still
+  waits, since a phone cannot acknowledge a card; a phone shows nothing for
+  the push of a card it already announced. The push lives as long as the
+  card does. A `skill` card sends none: its row's push is the proposal's one
+  notification.
+- An answer, typed or tapped, whose reply only repeats how its card ended is
+  written and sent as every reply is, and names the card: its `text_done`, its
+  `row` and its `history_page` message carry `echoes_approval`: the card's
+  `approval_id`, as its `approval` event carried it, never its token, and the
+  `approval_id` its `approval_resolved` carried. These replies say nothing
+  beyond the card's end: `Denied.` and `Approved.` for a question waiting in
+  its call, `Approved. Fermix will not ask this again.` for Always allow, `Not
+  sent: the command was not approved.` for a command held for the owner, and
+  the line a denied sandbox or SOUL.md change gets. A reply that says more
+  than the card's end (what a confirmed command did, what a change made, why
+  an answer failed or found nothing waiting) carries none, and no other row
+  does. No phone is pushed for a row that carries it (see *Push
+  notifications*): the owner gave the answer, and a phone gets the row when
+  it next connects.
+- The answer ends the card before it replies. Every connection the daemon
+  sends the card's `approval_resolved` to receives that end before the row or
+  `text_done` that echoes the card, so a client that is sent the end never
+  draws the row and then takes it away. On a phone that order rests on the
+  daemon being one node: the answer's resolution (`Approvals.resolve`) is a
+  call that returns only after it has cast the end to the registry that
+  relays events to the phones (`DeviceRegistry`), and the reply's
+  `text_done` or `row` is cast to that registry after the call returns, from
+  another process, so the registry relays the end first, and the phone's
+  session sends the two on one lane in the order it was handed them. A reply
+  whose card's end the daemon could not announce names no card.
+- A client may hide a row whose `echoes_approval` names a card it holds ended,
+  with one exception: a card that carried `always_command` and ended
+  `approved` through an answer this client did not send. That client draws the
+  row, because the reply may be the only place it learns the question is
+  switched off: an Always allow and a plain approval both end such a card
+  `approved`, and only the reply, `Approved. Fermix will not ask this again.`,
+  tells them apart. A client that sent the answer itself knows which one it
+  sent, and may hide the row. A client that hides such a row hides it whenever
+  that becomes true, whichever of the two it got first: a row it holds before
+  the card's end shows only until the end arrives. The hidden row is still the
+  row at its `server_seq` and moves the client's cursor as every row does. A
+  client that hides it also leaves it out of everything it derives from rows:
+  the chat list's last line, the unread count and a notification's words. A
+  client that does not hold the card ended (it dropped the card at
+  `hello_ack`, or never had it) draws the row, and no client refuses one.
+  `echoes_approval` needs no version and no capability: a phone that does not
+  read it draws the row, as before.
 
 ## Attachments
 
@@ -1024,10 +1245,34 @@ row's history carries it in `link_previews[]`.
 ## Push notifications
 
 Push is the one payload that leaves the socket, so it carries its own
-end-to-end encryption. Each phone is decided on its own: a row the daemon
-writes into the chat pushes every phone with a registration that is not
-connected for the profile at that moment, whichever others are, and a row the
-profile has already read pushes nobody. A phone has one registration, the
+end-to-end encryption. Each phone is decided on its own, by what its
+connection acknowledged, in two steps. A row the daemon writes into the chat
+pushes at once every phone with a registration and no connection for the
+profile. A phone whose connection acknowledged the row (`ack`) is not pushed;
+one whose connection has not is held and decided once more 5 s after the
+first decision, and pushed then unless its connection acknowledged the row in
+the meantime, so a phone whose app froze or was killed while its connection
+stayed up is still told. A phone pushed in the first step is not decided
+again, and a connection that ends takes its acknowledgements with it. A row
+the profile has already read pushes nobody, in either step. A phone
+acknowledges a row only once it has announced it (drawn it in an open chat,
+or posted its notification), never on receipt alone: an `ack` sent on receipt
+would silence the push of a row an app frozen in the background never showed.
+A push the daemon was stopped before making, between the row and its push or
+inside the hold, is made when it starts again, for the profile's newest unread
+row above the last one pushed, while that row is less than a day old; a phone
+pushed before the stop may be pushed that row again, so a phone announces each
+row once. A row written while the phone channel is switched off is pushed to
+nobody, then or later: switching the channel on again pushes nothing for it,
+and a phone gets the row when it next connects. A waiting approval is pushed
+in the same two steps (see *Approvals*), and since a phone cannot acknowledge
+a card, a connected phone that shows it is pushed it too: an approval push
+names its card by `approval_id`, so the phone can show nothing for a card it
+already announced (an iPhone's extension cannot withdraw the alert; see
+*APNs*). A row that carries `echoes_approval`,
+a reply that only repeats how an approval card ended (see *Approvals*),
+pushes nobody either: the owner gave that answer, and a phone gets the row
+when it next connects. A phone has one registration, the
 last of `push_register` and `push_subscribe` it sent, and is pushed by that
 route alone: an iPhone (an `ios` phone, or one paired before pairing recorded
 a platform, which was an iPhone) through APNs with its token, and an Android
@@ -1078,10 +1323,13 @@ bytes; when the encrypted preview would exceed that, the daemon sends
 `preview_text: null` with a title-only alert rather than truncating content, so
 the extension must accept a null preview.
 
-An approval waiting for the owner sends each registered iPhone that is not
-connected a notification with no content at all: the alert is
+An approval waiting for the owner sends each registered iPhone it pushes (see
+*Approvals*) a notification with no content: the alert is
 `{"title": "Fermix", "body": "Approval needed"}` and the encrypted object is
-`{"preview_text": null, "profile_id": …}`. With APNs push off, no iPhone is
+`{"approval_id": …, "preview_text": null, "profile_id": …}`, naming the card
+and nothing else. The extension cannot withdraw an alert without Apple's
+notification-filtering entitlement, so an iPhone whose app is not in the
+foreground shows it even for a card the app already announced. With APNs push off, no iPhone is
 pushed.
 
 `push_vectors.json` pins one complete example — both static keypairs, the salt,
@@ -1114,7 +1362,7 @@ next connection. A `push_subscribe` to a session whose `hello_ack` named no
 `fcm` is refused `push_unavailable`, and the session stays open.
 `push_unregister` clears the subscription, as it clears an APNs token.
 
-**The request.** One per phone that is not connected, from the daemon to the
+**The request.** One per phone pushed, from the daemon to the
 relay: `POST https://push.fermix.ai/v1/push` with `Content-Type:
 application/json` and the body
 
@@ -1154,17 +1402,20 @@ nothing. The plaintext, before its padding, is compact JSON with its keys in
 this order:
 
 ```json
-{"v":1,"kind":"message","profile_id":"main","server_seq":42,"preview_text":"…"}
+{"v":1,"kind":"message","profile_id":"main","server_seq":42,"approval_id":null,"preview_text":"…"}
 ```
 
-`kind` is `message`, a row the daemon wrote into the chat, or `approval`, one
-that waits for the owner, whose `server_seq` and `preview_text` are `null`: no
-row number and no text. A preview too long for the record is cut at a
-character and ends with "…". The phone tries the message against the key and
-secret of each Fermix it has notifications on for, shows nothing for a message
-none of them opens or a row it already notified, and otherwise posts the
-notification itself, "New message" when that Fermix's previews are off. It
-opens no connection to Fermix first, and a tap never approves anything.
+`kind` is `message`, a row the daemon wrote into the chat, whose `approval_id`
+is `null`, or `approval`, a card that waits for the owner, named by its
+`approval_id` (the one its `approval` event carries), whose `server_seq` and
+`preview_text` are `null`: no row number and no text. A preview too long for
+the record is cut at a character and ends with "…". The phone tries the
+message against the key and secret of each Fermix it has notifications on
+for, shows nothing for a message none of them opens, a row it already
+notified, or an approval it already announced (drew its card in an open chat,
+or posted its notification), and otherwise posts the notification itself,
+"New message" when that Fermix's previews are off. It opens no connection to
+Fermix first, and a tap never approves anything.
 
 `webpush_vectors.json` pins the standard's own example and one Fermix message
 with the phone's private key, so an app can open it. An app must reproduce it
@@ -2118,7 +2369,7 @@ the device has since replaced.
 | `1000` | a phone's one-hour session lifetime ran out (`Noise session lifetime reached`; a desktop's session has none), the daemon is shutting down, an enrollment was accepted, a computer's join was approved (`joined`), or a phone's session went silent mid-call: no call frame for 1.5 s while the phone holds the call's audio (`call link silent`) | reconnect with a new handshake (a desktop at once, showing no outage, once in a row: then with the backoff); a candidate does not |
 | `1002` | a protocol error (`mobile protocol error`, `invalid mobile prelude`, `unsupported mobile protocol version`, `stale primary`), no inbound frame for 150 s, or a malformed WebSocket frame | reconnect; after `unsupported_protocol_version`, update first; after `stale_primary`, tell the owner and keep the highest epoch it has seen |
 | `1003` | a text message | send binary messages |
-| `1008` | the handshake deadline (`mobile handshake deadline`); on the remote route, also a stream still in its handshake closed to make room for a newer one | reconnect |
+| `1008` | the handshake deadline (`mobile handshake deadline`); on the remote route, also a stream still in its handshake closed to make room for a newer one, and a phone where remote reach is off for phones (`phones not served`, see *Remote reach*) | reconnect |
 | `1009` | a message over 65,535 bytes (`mobile frame too large`) | never send one |
 | `1011` | the daemon's socket failed, or the primary's side of a desktop's session, or of a phone's list channel, failed or did not start (`desktop peer failed`) | reconnect |
 | `4001` | `connection replaced`: a newer connection of the same phone, or a pairing request from the same phone key | do not reconnect this connection; the newer one is live |

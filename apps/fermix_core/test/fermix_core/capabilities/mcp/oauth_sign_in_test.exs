@@ -611,7 +611,7 @@ defmodule FermixCore.Capabilities.MCP.OAuthSignInTest do
 
   defp configure!(ctx, url, extra \\ "") do
     write_config!(ctx, url, extra)
-    start_supervised!({McpSupervisor, [name: @supervisor, servers: []] ++ @opts})
+    start_supervised!({McpSupervisor, [name: @supervisor, serve?: true, servers: []] ++ @opts})
     {:ok, _summary} = Restarter.reload()
   end
 

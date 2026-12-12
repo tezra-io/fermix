@@ -288,6 +288,12 @@
           "minimum": 1,
           "maximum": 18446744073709551615,
           "description": "The highest primary epoch this client has seen (M75); absent when it has seen none. A daemon at a lower epoch refuses the hello with stale_primary."
+        },
+        "draws": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+          "description": "The block types sent by name that this client draws (PROTOCOL.md, Which blocks a client draws): choices and email_drafts. Additive and optional on every version, so it needs no version bump; a connection on version 8 or later is sent each one it names, and no other connection. The daemon reads the first 32 entries and skips an entry that is not a string of this form, so a later client that names more keeps its chat; only a draws that is not a list refuses the hello invalid_field (draws). A daemon older than the field ignores it and sends neither type; a client that names none, or sends no draws, is sent the whole text. Not echoed in server_hello."
         }
       }
     },
@@ -601,7 +607,7 @@
     },
     "text_done": {
       "type": "object",
-      "description": "A reply's canonical text at its timeline row, sent once the turn has completed; it replaces the turn's draft. ts is the time the row stores, RFC 3339 in UTC, exactly as the row's row event and history message carry it; this daemon always sends it and an older daemon leaves it out. blocks, present only when the reply has one, are the row's, as a history page carries them (PROTOCOL.md, Blocks under a reply).",
+      "description": "A reply's canonical text at its timeline row, sent once the turn has completed; it replaces the turn's draft. ts is the time the row stores, RFC 3339 in UTC, exactly as the row's row event and history message carry it; this daemon always sends it and an older daemon leaves it out. blocks, present only when the reply has one, are the row's, as a history page carries them (PROTOCOL.md, Blocks under a reply), and so is echoes_approval, present only on an answer that only repeats how an approval card ended (PROTOCOL.md, Approvals).",
       "required": ["type", "turn_id", "server_seq", "text"],
       "properties": {
         "type": { "const": "text_done" },
@@ -612,9 +618,10 @@
         "blocks": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 4,
+          "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
-        }
+        },
+        "echoes_approval": { "type": "string", "minLength": 1 }
       }
     },
     "turn_error": {
@@ -640,7 +647,7 @@
     },
     "row": {
       "type": "object",
-      "description": "A timeline row this socket did not stream (the sender's own message, a slash command's answer, a scheduled delivery, a message from a phone, the reply to a phone's turn, a Live call's row), announced to every connection watching the profile as it is written. client_msg_id is on a user's row, for the sender to match its outbox. kind, metadata, media_refs, link_previews and blocks are the history message's, as a history_page carries them; a Live call's row carries metadata.call (PROTOCOL.md, A Live call's rows), and a message a scheduled job's or a cue's run sent carries metadata.origin (PROTOCOL.md, Where a message came from).",
+      "description": "A timeline row this socket did not stream (the sender's own message, a slash command's answer, a scheduled delivery, a message from a phone, the reply to a phone's turn, a Live call's row), announced to every connection watching the profile as it is written. client_msg_id is on a user's row, for the sender to match its outbox. kind, metadata, media_refs, link_previews and blocks are the history message's, as a history_page carries them; a Live call's row carries metadata.call (PROTOCOL.md, A Live call's rows), a message a scheduled job's or a cue's run sent carries metadata.origin (PROTOCOL.md, Where a message came from), and an answer that only repeats how an approval card ended carries echoes_approval, that card's approval_id (PROTOCOL.md, Approvals).",
       "required": ["type", "profile_id", "server_seq", "role", "text", "ts", "media_refs"],
       "properties": {
         "type": { "const": "row" },
@@ -662,9 +669,10 @@
         "blocks": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 4,
+          "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
-        }
+        },
+        "echoes_approval": { "type": "string", "minLength": 1 }
       }
     },
     "row_updated": {
@@ -680,7 +688,7 @@
     },
     "approval": {
       "type": "object",
-      "description": "An owner-approval card, raised by a turn on this socket, or asked in the Fermix app with no turn (an access confirmation, or a change a heal proposes for a job, kind job_change). The token is submitted but never rendered; the routes are sent back as commands. Sent again after server_hello, with ttl_s the seconds it has left, while it waits.",
+      "description": "An owner-approval card, raised by a turn on this socket, or asked in the Fermix app with no turn (an access confirmation, a change a heal proposes for a job, kind job_change, or a skill proposal, kind skill). The token is submitted but never rendered; the routes are sent back as commands, always_command among them only on a card that offers Always allow. Sent again after server_hello, with ttl_s the seconds it has left, while it waits.",
       "required": [
         "type",
         "approval_id",
@@ -700,7 +708,8 @@
         "token": { "type": "string", "minLength": 1 },
         "ttl_s": { "type": "integer", "minimum": 1 },
         "approve_command": { "type": "string", "minLength": 1, "maxLength": 1024 },
-        "deny_command": { "type": "string", "minLength": 1, "maxLength": 1024 }
+        "deny_command": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "always_command": { "type": "string", "minLength": 1, "maxLength": 1024 }
       }
     },
     "approval_resolved": {
@@ -1031,16 +1040,19 @@
         "blocks": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 4,
+          "maxItems": 6,
           "items": { "$ref": "#/$defs/replyBlock" }
-        }
+        },
+        "echoes_approval": { "type": "string", "minLength": 1 }
       }
     },
     "replyBlock": {
       "type": "object",
-      "description": "Records a reply carries beside its text, drawn under it (the companion PROTOCOL.md, Blocks under a reply). type says what the block holds, at most one block of each type, and a client skips a type it does not know; the types are places, checklists, events and trips. A type rides from the protocol version that brought it (events and trips: companion 8, mobile 3), and a session on an older version is sent only the types its version carries.",
+      "description": "Records a reply carries beside its text, drawn under it (the companion PROTOCOL.md, Blocks under a reply). type says what the block holds, at most one block of each type, and a client skips a type it does not know; the types are places, checklists, events, trips, choices and email_drafts. A type rides from the protocol version that brought it (events and trips: companion 8, mobile 3), and a session on an older version is sent only the types its version carries. choices and email_drafts are sent by name instead (x-sent-when-named): only to a session whose hello named them, a connection on companion 8 or later by client_hello.draws or a phone session at mobile 3 by caps.phone.draws.",
       "required": ["type"],
-      "properties": { "type": { "enum": ["places", "checklists", "events", "trips"] } },
+      "properties": {
+        "type": { "enum": ["places", "checklists", "events", "trips", "choices", "email_drafts"] }
+      },
       "allOf": [
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "places" } } },
@@ -1057,6 +1069,14 @@
         {
           "if": { "required": ["type"], "properties": { "type": { "const": "trips" } } },
           "then": { "$ref": "#/$defs/tripsBlock" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "choices" } } },
+          "then": { "$ref": "#/$defs/choicesBlock" }
+        },
+        {
+          "if": { "required": ["type"], "properties": { "type": { "const": "email_drafts" } } },
+          "then": { "$ref": "#/$defs/emailDraftsBlock" }
         }
       ]
     },
@@ -1117,6 +1137,71 @@
           "items": { "$ref": "#/$defs/tripRef" }
         }
       }
+    },
+    "choicesBlock": {
+      "type": "object",
+      "description": "Sent by name: only to a session whose hello named choices, a connection on companion 8 or later by client_hello.draws or a phone session at protocol 3 by caps.phone.draws, never to any other session (the companion PROTOCOL.md, Which blocks a client draws; the mobile PROTOCOL.md, What a phone draws). Two or three short answers the reply's question offers, in the order the reply gives them, which an app draws as chips and, when the owner picks one, sends exactly as the owner's own msg; a chip carries nothing but its words. Each is 1 to 32 characters and at most 128 bytes, with no space at either end and no character the owner cannot see (the mobile PROTOCOL.md, Timeline shapes: one of general category Cc, Cf, Co or Z, U+0020 aside, or by name U+034F, U+115F-U+1160, U+17B4-U+17B5, U+180B-U+180F, U+2065, U+2800, U+3164, U+FE00-U+FE0F, U+FFA0, U+FFF0-U+FFF8 and U+E0000-U+E0FFF), no :// and no www. in any case, none of * _ ` ~ [ ] < > | #, and not starting with /. The engine also refuses two equal ignoring case, and a chip whose words are an approval card's answer, Approve, Deny or Always allow, in any case, which this schema cannot say. The reply's text names the options itself.",
+      "x-sent-when-named": {"companion": "client_hello.draws", "mobile": "hello.caps.phone.draws"},
+      "required": ["type", "choices"],
+      "properties": {
+        "type": { "const": "choices" },
+        "choices": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 3,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "x-max-bytes": 128,
+            "pattern": "^(?!.*://)(?!.*[Ww][Ww][Ww]\\.)[^/\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF*_`~\\[\\]<>|#](?:(?:[^\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF*_`~\\[\\]<>|#]| )*[^\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF*_`~\\[\\]<>|#])?$"
+          }
+        }
+      }
+    },
+    "emailDraftsBlock": {
+      "type": "object",
+      "description": "Sent by name: only to a session whose hello named email_drafts, a connection on companion 8 or later by client_hello.draws or a phone session at protocol 3 by caps.phone.draws, never to any other session (the companion PROTOCOL.md, Which blocks a client draws; the mobile PROTOCOL.md, What a phone draws). The email drafts the reply's turn made, one to three, in the order it made them. A row with this block is stored with the reply's sentence, then each draft's text, joined by a blank line (the drafts' text alone when the sentence is empty). A session sent this block is sent the sentence alone as the row's text (text_done.text, row.text, a history message's content), which may be empty; every other session is sent the whole text and no such block.",
+      "x-sent-when-named": {"companion": "client_hello.draws", "mobile": "hello.caps.phone.draws"},
+      "required": ["type", "drafts"],
+      "properties": {
+        "type": { "const": "email_drafts" },
+        "drafts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": { "$ref": "#/$defs/emailDraft" }
+        }
+      }
+    },
+    "emailDraft": {
+      "type": "object",
+      "description": "One email draft as the engine keeps it. draft_id is the engine's. from is the mailbox the mail would leave from, written by the engine: plugin the mail plugin's id, an open set (gmail, agentmail, later others), and name its display name, one line of 1 to 64 bytes, both never the model's, and address its address when there is one: Gmail's signed-in address, or for AgentMail the inbox the draft names when that inbox is a bare address, which the engine does not check is the owner's when it drafts (AgentMail refuses to send from an inbox that is not). from is absent when the draft was made with no mail plugin connected, which names no mailbox to send it from. to holds 1 to 20 addresses; to is absent while the draft names no recipient yet. cc and bcc hold 1 to 20 each, absent when there are none. An absent field is an absent key, never null or an empty list, and a client draws what a draft has. subject is one line; body is plain text, line breaks (\\n) and tabs allowed. text is the engine's words for the draft, plain text of at most 32,768 bytes, line breaks and tabs allowed: exactly what a reader that draws no card reads at the end of the row's text, and what a card whose fields a client cannot read is drawn from; Copy on a card takes the body, or these words where the card is drawn from them. Its form is not part of this contract, and a client never parses it. A draft is sent only to a session whose hello named email_drafts, so no app older than the block is ever sent one, with or without from and to; an app that reads a draft's fields whole, as the phone app built before either could be absent does, draws such a draft from its text under the word \"Email\" and refuses nothing.",
+      "required": ["draft_id", "subject", "body", "text"],
+      "properties": {
+        "draft_id": { "type": "string", "pattern": "^dr_[0-9a-z]{10}$" },
+        "from": {
+          "type": "object",
+          "required": ["plugin", "name"],
+          "properties": {
+            "plugin": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+            "name": { "type": "string", "minLength": 1, "x-max-bytes": 64, "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]+$" },
+            "address": { "$ref": "#/$defs/emailAddress" }
+          }
+        },
+        "to": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/emailAddress" } },
+        "cc": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/emailAddress" } },
+        "bcc": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "$ref": "#/$defs/emailAddress" } },
+        "subject": { "type": "string", "minLength": 1, "x-max-bytes": 250, "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]+$" },
+        "body": { "type": "string", "minLength": 1, "x-max-bytes": 16384, "pattern": "^[^\\x00-\\x08\\x0B-\\x1F\\x7F-\\x9F]+$" },
+        "text": { "type": "string", "minLength": 1, "x-max-bytes": 32768, "pattern": "^[^\\x00-\\x08\\x0B-\\x1F\\x7F-\\x9F]+$" }
+      }
+    },
+    "emailAddress": {
+      "type": "string",
+      "description": "A bare address, local@domain: no display name, none of < > , ; \" and no character the owner cannot see (the mobile PROTOCOL.md, Timeline shapes: one of general category Cc, Cf, Co or Z, a space among them, or by name U+034F, U+115F-U+1160, U+17B4-U+17B5, U+180B-U+180F, U+2065, U+2800, U+3164, U+FE00-U+FE0F, U+FFA0, U+FFF0-U+FFF8 and U+E0000-U+E0FFF), at most 254 bytes.",
+      "x-max-bytes": 254,
+      "pattern": "^[^@<>,;\"\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]+@[^@<>,;\"\\p{Cc}\\p{Cf}\\p{Co}\\p{Z}\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2065\u2800\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]+$"
     },
     "tripRef": {
       "type": "object",

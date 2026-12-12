@@ -13,8 +13,8 @@ defmodule FermixCore.PhoneCalls.CallControls do
   request never reaches it.
   """
 
+  alias FermixCore.PhoneCalls.Call.Keypad
   alias FermixCore.PhoneCalls.Limits
-  alias FermixCore.PhoneCalls.OpenAILive.Controls
 
   @registry FermixCore.PhoneCalls.CallRegistry
   @finish_reasons [:done, :needs_owner, :cannot_proceed, :voicemail]
@@ -29,6 +29,14 @@ defmodule FermixCore.PhoneCalls.CallControls do
   @doc "The production call registry each worker registers its call id in."
   @spec registry_name() :: atom()
   def registry_name, do: @registry
+
+  @doc """
+  The reasons a call ends on, whoever ends it: a backend turn through
+  `finish/5`, or the voice itself on an engine that lets it
+  (`PhoneCalls.CallTransport`'s `finish` event).
+  """
+  @spec finish_reasons() :: [finish_reason(), ...]
+  def finish_reasons, do: @finish_reasons
 
   @doc """
   Presses `keys` on the call, for its running backend turn (`handle`). One
@@ -86,7 +94,7 @@ defmodule FermixCore.PhoneCalls.CallControls do
 
   defp valid_keys(keys) do
     cond do
-      not Controls.dtmf_keys?(keys) -> {:error, :invalid_key}
+      not Keypad.dtmf_keys?(keys) -> {:error, :invalid_key}
       String.length(keys) > Limits.max_dtmf_keys() -> {:error, :too_many_keys}
       true -> :ok
     end

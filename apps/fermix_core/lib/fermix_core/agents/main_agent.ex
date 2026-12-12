@@ -121,10 +121,13 @@ defmodule FermixCore.Agents.MainAgent do
   end
 
   @doc """
-  Record the peak provider-reported `context_tokens` for a conversation so the
-  next turn's preflight auto-compaction gate reads the real measure (consistent
-  with the post-delivery gate). Best-effort cast, written off the reply path by
-  `TurnRunner.commit/4` — mirrors `clear_auto_compaction_failure`.
+  Record the provider-reported `context_tokens` a conversation's most recent
+  turn left, replacing any earlier value, so the next turn's preflight
+  auto-compaction gate reads the real measure (consistent with the
+  post-delivery gate). A 0 is no measurement. Best-effort cast, written by
+  `TurnRunner`, which decides the value: at a turn's commit, off the reply
+  path, or when the provider refuses the turn for context length — mirrors
+  `clear_auto_compaction_failure`.
   """
   @spec record_context_tokens(GenServer.server(), ConversationKey.t(), non_neg_integer()) :: :ok
   def record_context_tokens(server, conversation_key, tokens)
@@ -342,12 +345,18 @@ defmodule FermixCore.Agents.MainAgent do
     {:noreply, update_in(state.compaction_failures, &Map.delete(&1, conversation_key))}
   end
 
+  # A 0 is no measurement, which an absent key already reads as: the map keeps
+  # only real measurements.
+  def handle_cast({:record_context_tokens, conversation_key, 0}, state) do
+    {:noreply, update_in(state.context_tokens, &Map.delete(&1, conversation_key))}
+  end
+
   def handle_cast({:record_context_tokens, conversation_key, tokens}, state)
-      when is_integer(tokens) and tokens >= 0 do
+      when is_integer(tokens) and tokens > 0 do
     {:noreply,
      update_in(state.context_tokens, fn tracked ->
        tracked
-       |> Map.update(conversation_key, tokens, &max(&1, tokens))
+       |> Map.put(conversation_key, tokens)
        |> prune_context_tokens()
      end)}
   end
@@ -549,10 +558,10 @@ defmodule FermixCore.Agents.MainAgent do
     |> Map.new()
   end
 
-  # Bounds the peak context_tokens map the same way as compaction_failures
+  # Bounds the carried context_tokens map the same way as compaction_failures
   # (reusing @max_auto_compaction_failures) so it can't grow unbounded. Keeps
-  # the heaviest conversations — the ones most likely to need preflight
-  # compaction next turn.
+  # the conversations whose latest turn measured heaviest — the ones most
+  # likely to need preflight compaction next turn.
   defp prune_context_tokens(tracked)
        when map_size(tracked) <= @max_auto_compaction_failures do
     tracked

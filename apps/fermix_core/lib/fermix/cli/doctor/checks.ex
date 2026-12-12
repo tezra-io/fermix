@@ -54,6 +54,7 @@ defmodule Fermix.CLI.Doctor.Checks do
   alias FermixCore.Plugins.Status, as: PluginStatus
   alias FermixCore.Prompt.TemplateReconciler
   alias FermixCore.Providers.Descriptor, as: ProviderDescriptor
+  alias FermixCore.Providers.ListedModels
   alias FermixCore.Providers.ModelCatalog
   alias FermixCore.Providers.RoutingOverrides
   alias FermixCore.Providers.Selection
@@ -1671,6 +1672,39 @@ defmodule Fermix.CLI.Doctor.Checks do
     else
       _not_stopped -> nil
     end
+  end
+
+  @doc """
+  Which model list `provider`'s picker shows (a vendor-listed provider,
+  `ModelListing.vendor_listed?/1`), as the running engine's
+  `Providers.ListedModels` publishes it: its own list, how many models and when
+  it was read, with the sentence of a read that failed since; or the built-in
+  list and why (a provider on a sign-in says so). Informational. No row where
+  no list process runs (a tree-less CLI), nor for a provider that is not set
+  up (`Selection.configured?/1`). `:listed_models` (the process's name) and
+  `:configured?` (`Selection.configured?/1`'s shape) are the tests' seams.
+  """
+  @spec model_list(atom(), keyword()) :: result() | nil
+  def model_list(provider, opts \\ []) when is_atom(provider) and is_list(opts) do
+    status = ListedModels.status(provider, Keyword.get(opts, :listed_models, ListedModels))
+    configured? = Keyword.get(opts, :configured?, &Selection.configured?/1)
+
+    if status != :not_running and configured?.(provider),
+      do: model_list_row(ProviderDescriptor.fetch!(provider).label, status)
+  end
+
+  defp model_list_row(label, {:built_in, why}),
+    do: ok("#{label} models", "the built-in list: #{why}")
+
+  defp model_list_row(label, {:listed, listed}),
+    do: ok("#{label} models", listed_words(label, listed))
+
+  defp listed_words(label, %{count: count, read_at: read_at, failure: failure}) do
+    read =
+      "#{label}'s own list: #{count} #{if count == 1, do: "model", else: "models"}, read " <>
+        Calendar.strftime(read_at, "%Y-%m-%d %H:%M UTC")
+
+    if failure, do: read <> "; the last read failed: #{failure}", else: read
   end
 
   defp path_words("direct"), do: " directly"
@@ -4199,8 +4233,10 @@ defmodule Fermix.CLI.Doctor.Checks do
   # free-form, so a typo or a model removed from the catalog (or left pointing at
   # the wrong provider after a primary switch — design §9) passes parsing and
   # then fails at the next job/subagent spawn. Catch it here at the operator's
-  # desk: an explicit provider must actually offer the model; an inferred one
-  # must resolve to some catalog provider.
+  # desk: an explicit provider must have facts for the model, an inferred one
+  # some catalog provider must. Facts are `ModelCatalog.entry_for/2`'s (a
+  # shipped id, or a newer version of one, as the vendor-listed pickers offer),
+  # never a running engine's list, so the row says the same with or without one.
   defp validate_routing_models(entries) do
     Enum.reduce_while(entries, :ok, fn {label, override}, :ok ->
       case validate_routing_model(override) do
@@ -4215,7 +4251,7 @@ defmodule Fermix.CLI.Doctor.Checks do
   defp validate_routing_model(%{provider: provider, model: model})
        when is_atom(provider) and not is_nil(provider) and is_binary(model) do
     cond do
-      ModelCatalog.known_model?(provider, model) ->
+      ModelCatalog.entry_for(provider, model) != nil ->
         :ok
 
       # A provider that ships no catalog (OpenAI Codex lists the signed-in
@@ -4229,7 +4265,7 @@ defmodule Fermix.CLI.Doctor.Checks do
   end
 
   defp validate_routing_model(%{provider: nil, model: model}) when is_binary(model) do
-    if ModelCatalog.provider_for_model(model) do
+    if Enum.any?(ModelCatalog.providers(), &ModelCatalog.entry_for(&1, model)) do
       :ok
     else
       {:error,

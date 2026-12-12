@@ -13,6 +13,11 @@ defmodule FermixChannels.Mobile.Listener do
   says why through `status/1`, retries from one second doubling to a minute,
   and gives up after a day until the next boot. A Bandit that dies while
   serving is retried the same way.
+
+  A phone's carrier alone, never a computer's: `start_link/1` starts nothing
+  while its `:switch` reads off (`Mobile.Served.starts?/1`), so the child
+  stays registered and an alignment starts it when phones are served again
+  (`Mobile.Supervisor.align/1`).
   """
 
   use GenServer
@@ -21,6 +26,7 @@ defmodule FermixChannels.Mobile.Listener do
 
   alias FermixChannels.Mobile.Identity
   alias FermixChannels.Mobile.Router
+  alias FermixChannels.Mobile.Served
   alias FermixChannels.Mobile.TlsTransport
 
   @default_bind {0, 0, 0, 0}
@@ -57,10 +63,10 @@ defmodule FermixChannels.Mobile.Listener do
           | {:listening, {:inet.ip_address(), :inet.port_number()}}
           | {:unavailable, failure()}
 
-  @spec start_link(keyword()) :: GenServer.on_start()
+  @spec start_link(keyword()) :: GenServer.on_start() | :ignore
   def start_link(opts \\ []) when is_list(opts) do
     name = Keyword.get(opts, :name, __MODULE__)
-    GenServer.start_link(__MODULE__, opts, name: name)
+    if Served.starts?(opts), do: GenServer.start_link(__MODULE__, opts, name: name), else: :ignore
   end
 
   @doc "Starts Bandit once with identity material created by the pairing owner."

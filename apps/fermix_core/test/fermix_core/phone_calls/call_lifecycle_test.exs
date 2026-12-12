@@ -8,12 +8,17 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
   import ExUnit.CaptureLog
 
   alias FermixCore.Application, as: CoreApplication
+  alias FermixCore.Management.PhoneCalls, as: PhoneCallFacts
   alias FermixCore.Memory.Repo
   alias FermixCore.PhoneCalls.Brief
   alias FermixCore.PhoneCalls.Call
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Manager
   alias FermixCore.PhoneCalls.Outcome
+  alias FermixCore.PhoneCalls.PhoneLeg
+  alias FermixCore.PhoneCalls.Prompt
+  alias FermixCore.PhoneCalls.Readiness
   alias FermixTestSupport.PhoneCallFakes, as: Fakes
   alias FermixTestSupport.TelemetryCapture
 
@@ -31,7 +36,20 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       do: Call.start_link(Map.merge(args, PhoneCallFakes.scripted(:seams, %{})))
 
     def cancel(pid, why), do: Call.cancel(pid, why)
-    def prompt_version, do: "phone-test-1"
+    def prompt_version(_profile), do: "phone-test-1"
+  end
+
+  # The real worker with its telephone instructions' own version, so the row
+  # the Manager admits is stamped as production stamps it.
+  defmodule EngineShim do
+    alias FermixCore.PhoneCalls.Call
+    alias FermixTestSupport.PhoneCallFakes
+
+    def start_link(args),
+      do: Call.start_link(Map.merge(args, PhoneCallFakes.scripted(:seams, %{})))
+
+    def cancel(pid, why), do: Call.cancel(pid, why)
+    def prompt_version(profile), do: Call.prompt_version(profile)
   end
 
   # A finished call's report goes here, never into a gateway.
@@ -96,7 +114,7 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       Keyword.merge(
         [
           call_module: ShimCall,
-          hangup: fn session_id ->
+          hangup: fn %{provider_session_id: session_id} ->
             send(test, {:manager_hangup, session_id})
             :ok
           end,
@@ -168,11 +186,12 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
     )
 
     assert_receive {:attach, sideband, @session, _api_key}
-    send(call.worker, {:phone_sideband, sideband, :attached})
+    send(call.worker, {:phone_call_transport, sideband, :attached})
 
     send(
       call.worker,
-      {:phone_sideband, sideband, {:event, {:answered, %{session_id: @session, event_id: nil}}}}
+      {:phone_call_transport, sideband,
+       {:event, {:answered, %{session_id: @session, event_id: nil}}}}
     )
 
     # Nobody speaks within the opening's wait: the opening goes once.
@@ -240,7 +259,11 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       call = names |> start_call!() |> live!()
 
       closed = %{reason: "remote_hangup", seconds: 95.0, event_id: nil}
-      send(call.worker, {:phone_sideband, call.sideband, {:event, {:session_closed, closed}}})
+
+      send(
+        call.worker,
+        {:phone_call_transport, call.sideband, {:event, {:session_closed, closed}}}
+      )
 
       meta = closer!()
       assert meta.status == "ended"
@@ -297,7 +320,12 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       call = names |> start_call!() |> live!()
 
       closed = %{reason: "remote_hangup", seconds: 30, event_id: nil}
-      send(call.worker, {:phone_sideband, call.sideband, {:event, {:session_closed, closed}}})
+
+      send(
+        call.worker,
+        {:phone_call_transport, call.sideband, {:event, {:session_closed, closed}}}
+      )
+
       assert_receive {:extract, _entries, _facts, _opts}
       row = row!(repo, call.id)
       assert %DateTime{} = row.closed_at
@@ -311,10 +339,9 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       refute_received {:create, _task, _request}
     end
 
-    test "one hangup for the session across the worker and the Manager", ctx do
+    test "the worker's hang-up and the Manager's after it are counted on one row", ctx do
       repo = repo!(ctx, true)
       names = subtree!(ctx, repo)
-      manager = GenServer.whereis(names.manager)
       call = names |> start_call!() |> live!()
       quiet!(ctx, call)
 
@@ -322,12 +349,13 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
       assert_receive {:hangup, _task, @session}
       assert_receive {:scheduled, {:phone_call_timer, :drain, _token}, _ms}
 
-      # The worker hung up, then is lost before it reports.
+      # The worker hung up, then is lost before it reports: nothing proves the
+      # call over, so the Manager hangs up too, counted after the worker's.
       capture_log(fn -> kill!(call, names) end)
 
       assert closer!().status == "closure_unconfirmed"
-      no_cleanup_asked!(manager)
-      assert row!(repo, call.id).cleanup_attempts == 1
+      assert_receive {:manager_hangup, @session}
+      assert row!(repo, call.id).cleanup_attempts == 2
       refute_received {:hangup, _task, _session}
     end
 
@@ -373,7 +401,150 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
     end
   end
 
+  # M108 §09: the section's engine chooses the profile admission stamps on the
+  # row, through the real Manager and worker over the fake transport, and a
+  # section that is not set up for its engine is refused in Readiness's words.
+  describe "the engine the section names" do
+    # What the test host cannot settle: this engine the primary, durable
+    # memory, the backend, the trunk password and the routes. The section's
+    # API key is read from the providers each test sets.
+    @host [
+      primary?: true,
+      durable_memory?: true,
+      call_backend?: true,
+      sip_password?: true,
+      route?: true
+    ]
+    @no_helper "/nonexistent/fermix-invented/fermix-sip"
+
+    setup do
+      providers = Application.fetch_env(:fermix_core, :providers)
+
+      on_exit(fn ->
+        case providers do
+          {:ok, value} -> Application.put_env(:fermix_core, :providers, value)
+          :error -> Application.delete_env(:fermix_core, :providers)
+        end
+      end)
+
+      :ok
+    end
+
+    defp section_subtree!(ctx, repo, section, host) do
+      readiness = fn -> Readiness.current([config: section.()] ++ host) end
+      subtree!(ctx, repo, call_module: EngineShim, config: section, readiness: readiness)
+    end
+
+    for {engine, voice, profile_id, provider} <- [
+          {"openai_live", "marin", "telnyx_credential_v1", :openai},
+          {"xai_realtime", "eve", "telnyx_credential_grok_v1", :xai}
+        ] do
+      @engine {engine, voice, profile_id, provider}
+      test "a #{engine} section admits a row of its own profile and dials it once", ctx do
+        {engine, voice, profile_id, provider} = @engine
+        profile = CarrierProfile.fetch!(profile_id)
+        Application.put_env(:fermix_core, :providers, [{provider, [api_key: "sk-invented-e2e"]}])
+        section = fn -> %{Fakes.config() | engine: engine, voice: voice} end
+        repo = repo!(ctx, true)
+        names = section_subtree!(ctx, repo, section, @host ++ [phone_helper?: true])
+
+        request = request()
+        TelemetryCapture.attach(@closers, parent_session: request.parent_session)
+        assert {:ok, %{call_id: id, reused: false}} = Manager.start_call(request, names.manager)
+        assert_receive {:create, task, create}
+
+        row = row!(repo, id)
+        assert {row.carrier_profile, row.model, row.voice} == {profile_id, profile.model, voice}
+        assert row.prompt_version == Prompt.version(profile)
+        assert {create.model, create.voice} == {profile.model, voice}
+
+        Fakes.answer(task, {:error, {:not_sent, :econnrefused}})
+        assert closer!().status == "failed"
+        refute_received {:create, _task, _request}
+      end
+    end
+
+    test "a Grok section not set up refuses in Readiness's words and dials nothing", ctx do
+      # An OpenAI key, which never places a Grok call, and no phone helper.
+      Application.put_env(:fermix_core, :providers, openai: [api_key: "sk-invented-e2e"])
+      section = fn -> %{Fakes.config() | engine: "xai_realtime", voice: "eve"} end
+      host = @host ++ [transport_opts: [sip_helper_path: @no_helper]]
+      repo = repo!(ctx, true)
+      names = section_subtree!(ctx, repo, section, host)
+      reasons = [:xai_api_key_missing, :phone_helper_missing]
+
+      assert Manager.start_call(request(), names.manager) == {:error, {:needs_setup, reasons}}
+
+      assert {:ok, %{"state" => "needs_setup", "sentence" => sentence}} =
+               PhoneCallFacts.summary(config: section.(), repo: repo, now: @t0, readiness: host)
+
+      assert sentence == Enum.map_join(reasons, " ", &Readiness.sentence/1)
+      assert sentence =~ "SpaceXAI API key"
+      assert sentence =~ "phone helper"
+      refute_received {:create, _task, _request}
+    end
+  end
+
   describe "booting the subtree" do
+    # The first boot of a fresh home ("Gates and the world they inspect"):
+    # every reader judges the wiring the composition root handed the subtree,
+    # the Manager's admission and the settings status alike, so an install
+    # whose wiring names a helper that is there reads no helper missing, and
+    # one whose wiring names a helper that is not there reads it missing. The
+    # test build's own wiring names none, which is the release's default
+    # path: a build carries no helper there until one is installed, as a
+    # checkout that places real calls has, so there the readers are held to
+    # the file.
+    @tag :tmp_dir
+    test "a fresh home's first boot judges the subtree's own wiring, every reader alike", ctx do
+      helper = Path.join(ctx.tmp_dir, "fermix-sip")
+      File.write!(helper, "#!/bin/sh\n")
+      absent = Path.join(ctx.tmp_dir, "no-fermix-sip")
+      installed? = File.regular?(PhoneLeg.default_binary_path())
+
+      Application.put_env(:fermix_core, :phone_calls,
+        enabled: true,
+        engine: "xai_realtime",
+        caller_number: Fakes.caller(),
+        sip_username: "fermixtrunk01"
+      )
+
+      for {wiring, missing?} <- [
+            {[sip_helper_path: helper], false},
+            {[sip_helper_path: absent], true},
+            {CoreApplication.phone_calls_opts()[:call_args].transport_opts, not installed?}
+          ] do
+        unique = System.unique_integer([:positive])
+        boot = %{ctx | unique: unique, db_path: ctx.db_path <> "-#{unique}"}
+        repo = repo!(boot, true)
+
+        opts =
+          CoreApplication.phone_calls_opts()
+          |> Keyword.merge(
+            names: names(boot),
+            repo: repo,
+            reconcile: true,
+            call_args: %{transport_opts: wiring, delegate: nil}
+          )
+
+        start_supervised!({FermixCore.PhoneCalls.Supervisor, opts}, id: {:boot, unique})
+        manager = names(boot).manager
+        assert Manager.transport_opts(manager) == wiring
+
+        assert {:error, {:needs_setup, admitted}} = Manager.start_call(request(), manager)
+
+        assert {:ok, %{"readiness" => %{"missing" => listed}}} =
+                 PhoneCallFacts.status(manager: manager, repo: repo, now: @t0)
+
+        status = Enum.map(listed, &String.to_existing_atom(&1["requirement"]))
+        assert :phone_helper_missing in admitted == missing?, inspect(wiring)
+        assert :phone_helper_missing in status == missing?, inspect(wiring)
+        assert {:ok, []} = Ledger.list_recent("default", server: repo)
+        # One subtree at a time: its Grok bridges' tree runs under fixed names.
+        :ok = stop_supervised({:boot, unique})
+      end
+    end
+
     test "the production options name the worker and a one-attempt hangup", _ctx do
       opts = CoreApplication.phone_calls_opts()
       assert Keyword.fetch!(opts, :call_module) == Call
@@ -386,7 +557,9 @@ defmodule FermixCore.PhoneCalls.CallLifecycleTest do
                delegate: nil
              }
 
-      assert {:error, {:not_sent, :test_build}} = Keyword.fetch!(opts, :hangup).(@session)
+      # Handed a row, it hangs up through the row's own profile's transport.
+      row = %{carrier_profile: "telnyx_credential_v1", provider_session_id: @session}
+      assert {:error, {:not_sent, :test_build}} = Keyword.fetch!(opts, :hangup).(row)
     end
 
     test "a fresh home with phone calls off and no rows: it boots and refuses a start", ctx do

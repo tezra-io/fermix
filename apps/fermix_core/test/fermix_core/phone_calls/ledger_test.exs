@@ -5,6 +5,7 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Memory.Repo
+  alias FermixCore.PhoneCalls.CarrierProfile
   alias FermixCore.PhoneCalls.Ledger
   alias FermixCore.PhoneCalls.Limits
   alias FermixTestSupport.PhoneCallStores
@@ -59,7 +60,7 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
   # longer holds the slot.
   defp dialed_and_ended!(ctx, now) do
     row = admit!(ctx, %{}, now)
-    {:ok, _row} = Ledger.claim_dispatch(row.id, now, ctx.opts)
+    {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), now, ctx.opts)
     {:ok, _row} = Ledger.record_session(row.id, "sess_#{row.id}", now, ctx.opts)
     {:ok, ended} = Ledger.terminalize(row.id, "ended", %{ended_at: now}, ctx.opts)
     ended
@@ -68,7 +69,7 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
   # A call the provider gave a session, still live, so it holds the slot.
   defp dialed!(ctx) do
     row = admit!(ctx)
-    {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+    {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
     {:ok, row} = Ledger.record_session(row.id, "sess_#{row.id}", @t0, ctx.opts)
     row
   end
@@ -136,7 +137,7 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
   # provider refused it, or it provably never left).
   defp refused_create!(ctx, now) do
     row = admit!(ctx, %{}, now)
-    {:ok, _row} = Ledger.claim_dispatch(row.id, now, ctx.opts)
+    {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), now, ctx.opts)
 
     {:ok, failed} =
       Ledger.terminalize(row.id, "failed", %{ended_at: now, failure_reason: "rejected"}, ctx.opts)
@@ -272,7 +273,10 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
 
       unknown_at = at(cap * 60)
       unknown = admit!(ctx, %{}, unknown_at)
-      {:ok, _row} = Ledger.claim_dispatch(unknown.id, unknown_at, ctx.opts)
+
+      {:ok, _row} =
+        Ledger.claim_dispatch(unknown.id, CarrierProfile.default(), unknown_at, ctx.opts)
+
       ended_at = DateTime.add(unknown_at, 1, :second)
 
       {:ok, _row} =
@@ -282,13 +286,21 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
       late =
         DateTime.add(
           ended_at,
-          Limits.provider_lifetime_bound_ms() + Limits.max_create_wait_ms(),
+          Limits.provider_lifetime_bound_ms(CarrierProfile.default()) +
+            Limits.max_create_wait_ms(),
           :millisecond
         )
 
       for n <- 1..2 do
         row = admit!(ctx, %{}, DateTime.add(late, n, :second))
-        {:ok, _row} = Ledger.claim_dispatch(row.id, DateTime.add(late, n, :second), ctx.opts)
+
+        {:ok, _row} =
+          Ledger.claim_dispatch(
+            row.id,
+            CarrierProfile.default(),
+            DateTime.add(late, n, :second),
+            ctx.opts
+          )
 
         {:ok, _row} =
           Ledger.record_session(row.id, "sess_f#{n}", DateTime.add(late, n, :second), ctx.opts)
@@ -304,6 +316,39 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
 
       assert {:error, {:daily_attempts_exhausted, ^cap}} =
                Ledger.admit(attrs(), DateTime.add(late, 10, :second), ctx.opts)
+    end
+
+    test "a dialed call whose session id the store never kept counts", ctx do
+      cap = Limits.max_attempts_per_day()
+      for n <- 1..(cap - 1), do: dialed_and_ended!(ctx, at(n * 60))
+
+      claimed_at = at(cap * 60)
+      row = admit!(ctx, %{}, claimed_at)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), claimed_at, ctx.opts)
+
+      # The provider answered the create with a session, the store refused its
+      # id, and the call ended the only way such a call can.
+      {:ok, unconfirmed} =
+        Ledger.terminalize(
+          row.id,
+          "closure_unconfirmed",
+          %{ended_at: DateTime.add(claimed_at, 1, :second)},
+          ctx.opts
+        )
+
+      assert is_nil(unconfirmed.provider_session_id)
+
+      # Its slot freed on the owner's word, so only the day's count can refuse.
+      {:ok, _row} =
+        Ledger.release_slot(
+          row.id,
+          :owner_confirmed,
+          DateTime.add(claimed_at, 2, :second),
+          ctx.opts
+        )
+
+      assert {:error, {:daily_attempts_exhausted, ^cap}} =
+               Ledger.admit(attrs(), DateTime.add(claimed_at, 10, :second), ctx.opts)
     end
 
     test "the attempt past the limit in a rolling window is refused and writes nothing", ctx do
@@ -352,20 +397,28 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
   describe "an uncertain call's slot" do
     test "the slot outlasts the latest moment the session could have started", ctx do
       row = admit!(ctx)
-      {:ok, claimed} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+      {:ok, claimed} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
 
-      bound = Limits.max_create_wait_ms() + Limits.provider_lifetime_bound_ms()
+      bound =
+        Limits.max_create_wait_ms() + Limits.provider_lifetime_bound_ms(CarrierProfile.default())
+
       assert claimed.slot_expires_at == DateTime.add(@t0, bound, :millisecond)
     end
 
     test "a dispatch_unknown call holds the slot until the provider's bound has passed", ctx do
       row = admit!(ctx)
-      {:ok, claimed} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+      {:ok, claimed} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
 
       {:ok, unknown} =
         Ledger.terminalize(row.id, "dispatch_unknown", %{ended_at: at(30)}, ctx.opts)
 
-      bound_s = div(Limits.max_create_wait_ms() + Limits.provider_lifetime_bound_ms(), 1_000)
+      bound_s =
+        div(
+          Limits.max_create_wait_ms() +
+            Limits.provider_lifetime_bound_ms(CarrierProfile.default()),
+          1_000
+        )
+
       assert claimed.slot_expires_at == at(bound_s)
       assert unknown.outcome == "unknown"
       assert unknown.usage_state == "incomplete"
@@ -381,7 +434,7 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
 
     test "the owner's word releases a closure_unconfirmed call's slot, outcome kept", ctx do
       row = admit!(ctx)
-      {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
       {:ok, _row} = Ledger.record_session(row.id, "sess_invented_1", at(1), ctx.opts)
 
       {:ok, _row} =
@@ -418,14 +471,20 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
 
     test "unresolved lists the uncertain rows still holding the slot", ctx do
       row = admit!(ctx)
-      {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
       {:ok, _row} = Ledger.terminalize(row.id, "dispatch_unknown", %{ended_at: at(1)}, ctx.opts)
 
       assert {:ok, [%{id: id}]} = Ledger.unresolved(at(2), ctx.opts)
       assert id == row.id
       assert {:ok, [%{id: ^id}]} = Ledger.outstanding(at(2), ctx.opts)
 
-      bound_s = div(Limits.max_create_wait_ms() + Limits.provider_lifetime_bound_ms(), 1_000)
+      bound_s =
+        div(
+          Limits.max_create_wait_ms() +
+            Limits.provider_lifetime_bound_ms(CarrierProfile.default()),
+          1_000
+        )
+
       assert {:ok, []} = Ledger.unresolved(at(bound_s), ctx.opts)
     end
   end
@@ -433,7 +492,9 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
   describe "the dispatch claim" do
     test "moves admitted to dispatching with its absolute deadlines, once", ctx do
       row = admit!(ctx)
-      assert {:ok, claimed} = Ledger.claim_dispatch(row.id, at(2), ctx.opts)
+
+      assert {:ok, claimed} =
+               Ledger.claim_dispatch(row.id, CarrierProfile.default(), at(2), ctx.opts)
 
       assert claimed.status == "dispatching"
       assert claimed.dispatch_claimed_at == at(2)
@@ -445,13 +506,13 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
       assert is_nil(claimed.ringing_deadline_at)
 
       assert {:error, {:not_admitted, "dispatching"}} =
-               Ledger.claim_dispatch(row.id, at(3), ctx.opts)
+               Ledger.claim_dispatch(row.id, CarrierProfile.default(), at(3), ctx.opts)
     end
 
     # A create that took 60 s still rings for the whole ring window.
     test "the ring window starts when the session is recorded, not at the claim", ctx do
       row = admit!(ctx)
-      {:ok, _row} = Ledger.claim_dispatch(row.id, at(2), ctx.opts)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), at(2), ctx.opts)
       assert {:ok, session} = Ledger.record_session(row.id, "sess_ring_1", at(62), ctx.opts)
 
       assert session.ringing_deadline_at ==
@@ -468,12 +529,13 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
       assert failed.failure_reason == "disabled"
       assert failed.voice_seconds == 0
 
-      assert {:error, {:not_admitted, "failed"}} = Ledger.claim_dispatch(row.id, at(2), ctx.opts)
+      assert {:error, {:not_admitted, "failed"}} =
+               Ledger.claim_dispatch(row.id, CarrierProfile.default(), at(2), ctx.opts)
     end
 
     test "a claimed row is never failed as undispatched", ctx do
       row = admit!(ctx)
-      {:ok, _row} = Ledger.claim_dispatch(row.id, at(1), ctx.opts)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), at(1), ctx.opts)
 
       assert {:error, {:dispatched, "dispatching"}} =
                Ledger.fail_undispatched(row.id, "disabled", at(2), ctx.opts)
@@ -485,14 +547,15 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
     end
 
     test "an unknown id is not found", ctx do
-      assert {:error, :not_found} = Ledger.claim_dispatch("pc_000000000000", @t0, ctx.opts)
+      assert {:error, :not_found} =
+               Ledger.claim_dispatch("pc_000000000000", CarrierProfile.default(), @t0, ctx.opts)
     end
   end
 
   describe "the worker's forward steps" do
     setup ctx do
       row = admit!(ctx)
-      {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
       %{id: row.id}
     end
 
@@ -507,6 +570,43 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
 
       assert {:error, :session_mismatch} =
                Ledger.record_session(ctx.id, "sess_other", at(3), ctx.opts)
+    end
+
+    # The carrier's own id, when the transport knows it: written with the
+    # session id, once, exactly as the carrier gave it.
+    test "the carrier's call id is recorded in the same step, once, as given", ctx do
+      carrier = "v3:Invented-Call-Id_0094@sip.example"
+      opts = Keyword.put(ctx.opts, :carrier_call_id, carrier)
+
+      assert {:ok, row} = Ledger.record_session(ctx.id, "sess_invented_8", at(1), opts)
+      assert {row.status, row.provider_session_id} == {"connecting", "sess_invented_8"}
+      assert row.carrier_call_id == carrier
+      assert {:ok, ^row} = Ledger.get(ctx.id, ctx.opts)
+
+      assert {:ok, ^row} = Ledger.record_session(ctx.id, "sess_invented_8", at(2), opts)
+
+      for other <- [ctx.opts, Keyword.put(ctx.opts, :carrier_call_id, "another-call-id")] do
+        assert {:error, :session_mismatch} =
+                 Ledger.record_session(ctx.id, "sess_invented_8", at(3), other)
+      end
+    end
+
+    test "a carrier call id no surface could show as it is is refused, and nothing written",
+         ctx do
+      too_long = String.duplicate("c", Limits.max_carrier_call_id_bytes() + 1)
+
+      for bad <- [too_long, "", "with space", "line\nbreak", "café", 42] do
+        opts = Keyword.put(ctx.opts, :carrier_call_id, bad)
+
+        assert {:error, {:invalid, :carrier_call_id, ^bad}} =
+                 Ledger.record_session(ctx.id, "sess_invented_9", at(1), opts)
+      end
+
+      longest = String.duplicate("c", Limits.max_carrier_call_id_bytes())
+      opts = Keyword.put(ctx.opts, :carrier_call_id, longest)
+
+      assert {:ok, %{carrier_call_id: ^longest}} =
+               Ledger.record_session(ctx.id, "sess_invented_9", at(1), opts)
     end
 
     test "steps go forward only; ringing is optional and a late one changes nothing", ctx do
@@ -565,7 +665,7 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
   describe "a recorded closure" do
     setup ctx do
       row = admit!(ctx)
-      {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
       %{id: row.id}
     end
 
@@ -617,7 +717,10 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
       opts = [server: store, timeout: 20]
 
       assert {:error, :timeout} = Ledger.get("pc_000000000000", opts)
-      assert {:error, :timeout} = Ledger.claim_dispatch("pc_000000000000", @t0, opts)
+
+      assert {:error, :timeout} =
+               Ledger.claim_dispatch("pc_000000000000", CarrierProfile.default(), @t0, opts)
+
       assert {:error, :timeout} = Ledger.admit(attrs(), @t0, opts)
       assert {:error, :timeout} = Ledger.prune(@t0, opts)
       assert Process.alive?(self())
@@ -627,7 +730,7 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
   describe "the terminal write" do
     setup ctx do
       row = admit!(ctx)
-      {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
       {:ok, _row} = Ledger.record_session(row.id, "sess_invented_6", at(1), ctx.opts)
       %{id: row.id}
     end
@@ -772,7 +875,7 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
   describe "reports" do
     test "a terminal row's pending report is due once its lease ends", ctx do
       row = admit!(ctx)
-      {:ok, _row} = Ledger.claim_dispatch(row.id, @t0, ctx.opts)
+      {:ok, _row} = Ledger.claim_dispatch(row.id, CarrierProfile.default(), @t0, ctx.opts)
 
       {:ok, _row} =
         Ledger.terminalize(
@@ -795,6 +898,31 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
 
       assert written.report_status == "written"
       assert {:ok, []} = Ledger.pending_reports(at(200), 10, ctx.opts)
+    end
+
+    test "a terminal write that leases the report counts the hand-off's attempt with it", ctx do
+      leased = dialed!(ctx)
+
+      assert {:ok, %{delivery_attempts: 1}} =
+               Ledger.terminalize(
+                 leased.id,
+                 "ended",
+                 %{ended_at: at(5), next_delivery_at: at(125)},
+                 ctx.opts
+               )
+
+      undialed = admit!(ctx, %{}, at(6))
+
+      assert {:ok, %{delivery_attempts: 1}} =
+               Ledger.fail_undispatched(
+                 undialed.id,
+                 "cancelled_by_owner",
+                 at(7),
+                 ctx.opts ++ [next_delivery_at: at(127)]
+               )
+
+      # No lease, no hand-off: nothing is counted.
+      assert %{delivery_attempts: 0} = dialed_and_ended!(ctx, at(8))
     end
 
     test "a live row has no report to mark", ctx do
@@ -827,7 +955,7 @@ defmodule FermixCore.PhoneCalls.LedgerTest do
   describe "retention" do
     test "deletes terminal rows past the audit period and clears excerpts past theirs", ctx do
       old = admit!(ctx, %{}, @t0)
-      {:ok, _row} = Ledger.claim_dispatch(old.id, @t0, ctx.opts)
+      {:ok, _row} = Ledger.claim_dispatch(old.id, CarrierProfile.default(), @t0, ctx.opts)
 
       evidence = [%{speaker: "recipient", text: "We are fully booked tonight."}]
 
