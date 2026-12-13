@@ -23,6 +23,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   checkout installs the helper with `mix fermix.sip_helper`. No real call has
   been placed on Grok yet.
 
+### Fixed
+
+- **A place search on Apple Maps reports why it really ended.** When an Apple
+  Maps search was stopped because its answer was too large or took too long,
+  and its helper exited at that same moment, Fermix reported that the Apple
+  Maps helper could not be started. It now reports the search's own outcome.
+- **Fermix's memory database is closed before its store reports it has
+  stopped.** The store was stopped without closing its database, which was
+  then closed, and its write-ahead log folded in, a moment later. It is now
+  closed first, so nothing is written to the database file after the store
+  has stopped, and a close that fails is logged.
+
 ## [0.22.0] - 2026-12-12
 
 ### Security
