@@ -3725,15 +3725,16 @@ defmodule FermixCore.Memory.Repo do
   end
 
   @doc """
-  Spends the owner's daily rung 2 budget for a check-in about to send: stamps
+  Spends from the owner's rung 2 budget for a check-in about to send: stamps
   `last_rung2_at` and `updated_at` with `now`, a compare-and-set on `(id, state
   = 'due', claimed_at)` with the claim the run holds, refused `:budget_spent`
-  when any loop of the owner's already carries a stamp since `since`, the
-  owner's local day start (`OpenLoops.ActiveHours.day_start/2`). The check
-  and the stamp are one transaction on the single writer, so two runs can
-  never both spend one day. `revision` and the claim stay, since no answer or
-  outcome moved. `:closed_meanwhile` means the owner settled the loop during
-  the run, or its claim was swept, and the run must not send.
+  unless the budget has room for the loop now
+  (`OpenLoops.Lifecycle.budget_opens/4`, counted since `since`, the owner's
+  local day start, `OpenLoops.ActiveHours.day_start/2`). The check and the
+  stamp are one transaction on the single writer, so two runs can never spend
+  past the budget. `revision` and the claim stay, since no answer or outcome
+  moved. `:closed_meanwhile` means the owner settled the loop during the run,
+  or its claim was swept, and the run must not send.
   """
   @spec spend_open_loop_budget(
           String.t(),
@@ -3751,12 +3752,7 @@ defmodule FermixCore.Memory.Repo do
         opts \\ []
       )
       when is_binary(id) do
-    claim = OpenLoopsSql.stamp!(claimed_at)
-
-    request =
-      {:spend_open_loop_budget, id, claim, OpenLoopsSql.stamp!(since), OpenLoopsSql.stamp!(now)}
-
-    call(request, opts)
+    call({:spend_open_loop_budget, id, OpenLoopsSql.stamp!(claimed_at), since, now}, opts)
   end
 
   @doc "The boot sweep: clears every check-in claim, returning the ids it cleared."
@@ -3768,7 +3764,7 @@ defmodule FermixCore.Memory.Repo do
   @doc """
   The earliest moment after `now` at which a live, unclaimed loop can next
   move (`OpenLoops.Lifecycle.next_wake/2`), or nil. Waiting for the owner's
-  active hours or the next day's budget is the scheduler's own.
+  active hours or the owner's budget is the scheduler's own.
   """
   @spec next_open_loop_touch_at(DateTime.t(), keyword()) ::
           {:ok, DateTime.t() | nil} | {:error, term()}
@@ -3789,15 +3785,16 @@ defmodule FermixCore.Memory.Repo do
   end
 
   @doc """
-  Whether the owner's daily rung 2 budget was spent since `since`
-  (`spend_open_loop_budget/5`), on any of the owner's loops, closed and expired
-  ones included.
+  The owner's rung 2 budget as spent (`spend_open_loop_budget/5`): how many of
+  the owner's loops, closed and expired ones included, had a check-in since
+  `since`, and when the latest of any day was
+  (`OpenLoops.Lifecycle.budget_opens/4` reads it).
   """
-  @spec open_loop_budget_spent_since(String.t(), DateTime.t(), keyword()) ::
-          {:ok, boolean()} | {:error, term()}
-  def open_loop_budget_spent_since(owner_id, %DateTime{} = since, opts \\ [])
+  @spec open_loop_budget(String.t(), DateTime.t(), keyword()) ::
+          {:ok, FermixCore.OpenLoops.Lifecycle.budget()} | {:error, term()}
+  def open_loop_budget(owner_id, %DateTime{} = since, opts \\ [])
       when is_binary(owner_id) do
-    call({:open_loop_budget_spent_since, owner_id, OpenLoopsSql.stamp!(since)}, opts)
+    call({:open_loop_budget, owner_id, OpenLoopsSql.stamp!(since)}, opts)
   end
 
   @doc """
@@ -4467,9 +4464,8 @@ defmodule FermixCore.Memory.Repo do
     {:reply, reply, state}
   end
 
-  def handle_call({:open_loop_budget_spent_since, owner_id, since}, _from, state) do
-    reply = with_connection(state, &OpenLoopsSql.budget_spent_since(&1, owner_id, since))
-    {:reply, reply, state}
+  def handle_call({:open_loop_budget, owner_id, since}, _from, state) do
+    {:reply, with_connection(state, &OpenLoopsSql.budget(&1, owner_id, since)), state}
   end
 
   def handle_call({:owner_message_hours, agent_id, owner_id, since}, _from, state) do

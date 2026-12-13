@@ -13,14 +13,17 @@ defmodule FermixCore.OpenLoops.Scheduler do
       re-query the earliest moment a live loop can next change
       (`Repo.next_open_loop_touch_at/2`), together with the waits this
       scheduler holds itself (the next active-hours start for a loop waiting
-      on the owner's hours or the day's budget), and arm exactly one timer,
-      clamped to 24 hours. The delay sits in state beside the reference
+      on the owner's hours or the next day's budget, the end of the gap for
+      one waiting out the time between two check-ins), and arm exactly one
+      timer, clamped to 24 hours. The delay sits in state beside the reference
       (`due_delay_ms`). A capped timer only re-queries; it can never send early.
     * a **due tick**: the due scan moves arrived loops to due, to their
       hand-back, or to expiry (each expiry traced `settled` by `scheduler`);
       then every due loop is weighed for rung 2 in the order that wins the
-      day's budget: dated loops first, the nearest date first, then loops
-      waited on, the oldest anchor first. An ineligible loop is silence while its
+      owner's budget (`Lifecycle.budget_opens/4`: two check-ins a day, three
+      hours apart, each about a different loop): dated loops first, the
+      nearest date first, then loops waited on, the oldest anchor first. An
+      ineligible loop is silence while its
       rung 1 window is open, it is imminent, or it is kept for conversation,
       which never gets a check-in, and a traced skip (`active_hours`,
       `budget`) otherwise, once per loop, reason and local day. An eligible
@@ -28,10 +31,10 @@ defmodule FermixCore.OpenLoops.Scheduler do
       `CheckInSupervisor` and monitored. Capacity is read from the supervisor
       before claiming; a full or absent supervisor is a traced `max_children`
       skip, and a claim that could not start a run is released at once. One
-      owner has at most one run in flight, so two loops can never both speak
-      inside one day's budget; a loop held back that way is weighed again on
-      the next pass. A run that dies still holding its claim re-arms its loop
-      as an `error` (§11) and has its trace closed here.
+      owner has at most one run in flight, so two runs never weigh the same
+      budget at once; a loop held back that way is weighed again on the next
+      pass. A run that dies still holding its claim re-arms its loop as an
+      `error` (§11) and has its trace closed here.
     * a **60-second reconciliation**: the same pass again, so an hours window
       opening or a day's budget rolling over is never missed by more than a
       minute whatever the timer chose.
@@ -228,7 +231,7 @@ defmodule FermixCore.OpenLoops.Scheduler do
     end)
   end
 
-  # The order that wins the day's one unprompted message (§18): a dated loop
+  # The order that wins the day's unprompted messages (§18): a dated loop
   # before a loop waited on, since a deadline loses its value after its date
   # while "how did it go" keeps a day; dated loops nearest date first, loops
   # waited on oldest anchor first.
@@ -257,7 +260,7 @@ defmodule FermixCore.OpenLoops.Scheduler do
   defp weigh_rank(_dated), do: 0
 
   # A loop whose owner already has a run in flight waits for that run: its
-  # settlement re-arms the timer, and two runs can never share a day's budget.
+  # settlement re-arms the timer, and two runs never weigh one budget at once.
   defp weigh(row, pass) do
     pass = %{pass | seen: MapSet.put(pass.seen, row.id)}
 
@@ -268,22 +271,31 @@ defmodule FermixCore.OpenLoops.Scheduler do
 
   defp weigh_owner_free(row, pass) do
     with {:ok, hours, pass} <- hours_for(row, pass),
-         {:ok, spent?, pass} <- budget_for(row, pass) do
-      decide(row, Lifecycle.rung2_eligible?(row, pass.now, hours, spent?), hours, pass)
+         {:ok, opens, pass} <- budget_for(row, pass) do
+      eligible = Lifecycle.rung2_eligible?(row, pass.now, hours, opens != :now)
+      decide(row, eligible, {hours, opens}, pass)
     else
       {:error, reason, pass} ->
         fault(pass, "scan", row.id, "Open-loop #{row.id} rung 2 check failed", reason)
     end
   end
 
-  defp decide(row, true, hours, pass), do: claim(row, hours, with_capacity(pass))
+  defp decide(row, true, {hours, _opens}, pass), do: claim(row, hours, with_capacity(pass))
 
   # Silence, not a skip: the rung 1 window is still open, or the loop is
   # imminent or kept for conversation and only ever raised in conversation.
   # `next_wake` covers each.
-  defp decide(_row, {:skip, reason}, _hours, pass) when reason not in @traced_skips, do: pass
+  defp decide(_row, {:skip, reason}, _held, pass) when reason not in @traced_skips, do: pass
 
-  defp decide(row, {:skip, reason}, hours, pass) do
+  # A loop waiting out the time between two check-ins is weighed again when
+  # that gap ends.
+  defp decide(row, {:skip, :budget}, {_hours, {:at, gap_end}}, pass) do
+    pass |> trace_skip(row, :budget) |> add_wait(gap_end)
+  end
+
+  # Outside the owner's hours, or the day's check-ins used: the next
+  # active-hours start, which a used day holds to tomorrow.
+  defp decide(row, {:skip, reason}, {hours, _opens}, pass) do
     pass
     |> trace_skip(row, reason)
     |> add_wait(ActiveHours.next_start(hours, pass.now, row.timezone))
@@ -305,21 +317,27 @@ defmodule FermixCore.OpenLoops.Scheduler do
     end
   end
 
-  # The budget is one rung 2 spend per owner (a check-in spends it just before
-  # its send) since the start of the owner's local day, in the loop's own zone.
+  # When the owner's budget has room for this loop (`Lifecycle.budget_opens/4`).
+  # The budget is the owner's rung 2 spends (a check-in spends just before its
+  # send), counted since the start of the local day in the loop's own zone.
   defp budget_for(row, pass) do
     since = ActiveHours.day_start(pass.now, row.timezone)
-    key = {row.owner_id, since}
 
+    with {:ok, budget, pass} <- budget_since({row.owner_id, since}, pass) do
+      {:ok, Lifecycle.budget_opens(row, budget, since, pass.now), pass}
+    end
+  end
+
+  defp budget_since(key, pass) do
     case Map.fetch(pass.budgets, key) do
-      {:ok, spent?} -> {:ok, spent?, pass}
+      {:ok, budget} -> {:ok, budget, pass}
       :error -> read_budget(key, pass)
     end
   end
 
   defp read_budget({owner_id, since} = key, pass) do
-    case Repo.open_loop_budget_spent_since(owner_id, since, pass.state.repo_opts) do
-      {:ok, spent?} -> {:ok, spent?, put_in(pass.budgets[key], spent?)}
+    case Repo.open_loop_budget(owner_id, since, pass.state.repo_opts) do
+      {:ok, budget} -> {:ok, budget, put_in(pass.budgets[key], budget)}
       {:error, reason} -> {:error, {:budget, reason}, pass}
     end
   end

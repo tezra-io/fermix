@@ -46,6 +46,7 @@ defmodule FermixCore.OpenLoops.Lifecycle do
   @live ~w(open due asked)
   @max_touches Defaults.max_touches()
   @after_max_touches Defaults.after_max_touches()
+  @checkins_per_day Defaults.checkins_per_day()
   @reaches Defaults.reaches()
   @closing_answers %{"done" => "done", "stop" => "stop", "drop" => "dropped"}
   @quiet_outcomes ~w(silent empty)
@@ -65,6 +66,16 @@ defmodule FermixCore.OpenLoops.Lifecycle do
           | {:lapse, DateTime.t(), DateTime.t()}
           | {:skip_to_handback, DateTime.t()}
           | :expire
+
+  @typedoc """
+  The owner's unprompted check-ins as the store holds them
+  (`Memory.Repo.open_loop_budget/3`): how many of their loops had one since
+  the local day began, and the latest of any day.
+  """
+  @type budget :: %{spent: non_neg_integer(), latest: DateTime.t() | nil}
+
+  @typedoc "When the owner's budget has room for a loop's check-in (`budget_opens/4`)."
+  @type budget_opening :: :now | {:at, DateTime.t()} | :next_day
 
   @typedoc """
   An answer's argument, resolved by the caller: `plan_at` with `plan`,
@@ -274,23 +285,64 @@ defmodule FermixCore.OpenLoops.Lifecycle do
 
   @doc """
   Whether a due loop may have its unprompted check-in now (§18 rung 2 claim),
-  given whether the owner's day's budget is already spent. An imminent loop
-  and a loop kept for conversation never have one. Claimability and the
-  supervisor's capacity are the caller's.
+  given whether the owner's budget holds it back (`budget_opens/4` says
+  anything but `:now`). An imminent loop and a loop kept for conversation
+  never have one. Claimability and the supervisor's capacity are the caller's.
   """
   @spec rung2_eligible?(loop(), DateTime.t(), hours(), boolean()) ::
           true
           | {:skip, :window_open | :imminent | :conversation | :active_hours | :budget}
-  def rung2_eligible?(%{state: "due"} = loop, %DateTime{} = now, hours, budget_spent?)
-      when is_boolean(budget_spent?) do
+  def rung2_eligible?(%{state: "due"} = loop, %DateTime{} = now, hours, budget_held?)
+      when is_boolean(budget_held?) do
     cond do
       loop.horizon_class == "imminent" -> {:skip, :imminent}
       loop.reach == "conversation" -> {:skip, :conversation}
       DateTime.compare(now, loop.rung1_until) == :lt -> {:skip, :window_open}
       not ActiveHours.inside?(hours, now, loop.timezone) -> {:skip, :active_hours}
-      budget_spent? -> {:skip, :budget}
+      budget_held? -> {:skip, :budget}
       true -> true
     end
+  end
+
+  @doc """
+  When the owner's budget has room for this loop's unprompted check-in (§06
+  caps), given the owner's `budget` counted since `day_start`, the start of
+  the local day in the loop's zone:
+
+    * `:next_day` when `Defaults.checkins_per_day/0` of the owner's loops had
+      one since `day_start`, or this loop did: a loop has at most one a day,
+      whatever time the owner then named for it;
+    * `{:at, instant}` while the latest check-in to the owner, of any day and
+      about any loop, is less than `Defaults.checkin_gap_ms/0` old: the
+      instant that gap ends;
+    * `:now` otherwise.
+
+  The scheduler reads it before a claim, and the single writer reads it again
+  inside the spend's own transaction (`Memory.Repo.spend_open_loop_budget/5`).
+  """
+  @spec budget_opens(loop(), budget(), DateTime.t(), DateTime.t()) :: budget_opening()
+  def budget_opens(
+        %{last_rung2_at: own} = _loop,
+        %{spent: spent, latest: latest},
+        %DateTime{} = day_start,
+        %DateTime{} = now
+      )
+      when is_integer(spent) and spent >= 0 do
+    cond do
+      spent >= @checkins_per_day -> :next_day
+      since?(own, day_start) -> :next_day
+      true -> gap_end(latest, now)
+    end
+  end
+
+  defp since?(nil, _day_start), do: false
+  defp since?(%DateTime{} = at, day_start), do: DateTime.compare(at, day_start) != :lt
+
+  defp gap_end(nil, _now), do: :now
+
+  defp gap_end(%DateTime{} = latest, now) do
+    opens = later(latest, Defaults.checkin_gap_ms())
+    if DateTime.compare(opens, now) == :gt, do: {:at, opens}, else: :now
   end
 
   # --- the touch ledger --------------------------------------------------------
@@ -705,7 +757,7 @@ defmodule FermixCore.OpenLoops.Lifecycle do
   due loop wakes when its rung 1 window closes (`rung1_until`), and again when
   its pending touch lapses: the date passing for a before-the-date slot, the
   day of grace ending for a hand-back, an `after` touch's longest wait ending.
-  Waiting for active hours or the next day's budget is the caller's, which
+  Waiting for active hours or the owner's budget is the caller's, which
   holds the owner's hours. A claimed or terminal loop has none.
   """
   @spec next_wake(loop(), DateTime.t()) :: DateTime.t() | nil

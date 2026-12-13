@@ -4,8 +4,8 @@ title: "Capability — open-loop check-in run (memory.db ground truth)"
 description: >
   The MILESTONE_78 check-in run, which no turn can start: rung 2 is an isolated run
   the daemon's own OpenLoops.Scheduler begins when a loop is due, its rung 1 window
-  has closed, the owner is inside active hours and the day's one unprompted
-  check-in is unspent. Each task's `checker.state` seeds one such loop through
+  has closed, the owner is inside active hours and their budget of unprompted
+  check-ins has room. Each task's `checker.state` seeds one such loop through
   bin/seed_state.exs (an `open_loops` entry: the intention, the days since it was
   said and until it matters, the touches spent, the previous message, the hours
   since its slot came due, and for one task a memory fact), delivered to the eval

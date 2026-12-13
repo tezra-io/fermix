@@ -554,12 +554,14 @@ defmodule FermixCore.OpenLoops.CheckInTest do
       assert ConversationStore.get_history(key, server: ctx.store) == []
     end
 
-    test "a day another of the owner's loops already spent is refused at the spend", ctx do
+    test "a spend the owner's budget has no room for is refused", ctx do
       start_channel(ctx, [:ok])
       loop = claimed_loop!(ctx)
       other = claimed_loop!(ctx, %{intention: "Book the Marlow Street boiler inspection"})
       day_start = ActiveHours.day_start(@now, @tz)
 
+      # Another loop's check-in spent from the budget this instant, so the three
+      # hours between two check-ins have not passed.
       {:ok, _other} =
         Repo.spend_open_loop_budget(other.id, other.claimed_at, day_start, @now, server: ctx.repo)
 
@@ -570,8 +572,9 @@ defmodule FermixCore.OpenLoops.CheckInTest do
           run!(ctx, loop, script([respond(%{decision: "speak", message: @message})]))
         end)
 
-      # The layer above (one run per owner) should have held this run back; the
-      # single writer refuses anyway, and the run is a fault, never a message.
+      # The layer above (the scheduler weighs the budget and holds one run per
+      # owner) should have held this run back; the single writer refuses anyway,
+      # and the run is a fault, never a message.
       assert {:error, _measurements, %{status: "error", error: error}} = bookend()
       assert error =~ "budget_spent"
       assert calls(ctx) == []
@@ -587,7 +590,7 @@ defmodule FermixCore.OpenLoops.CheckInTest do
              } =
                row
 
-      # Re-armed at the next active-hours start, which the spent day holds to tomorrow.
+      # Re-armed at the next active-hours start, 09:00 EDT on the 8th.
       assert DateTime.compare(row.next_touch_at, ~U[2031-06-08 13:00:00Z]) == :eq
       assert %{last_rung2_at: spent_at} = stored(ctx, other)
       assert DateTime.compare(spent_at, @now) == :eq

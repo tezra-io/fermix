@@ -1471,9 +1471,9 @@ gains each loop's `anchor_kind`, `reach` and `rung1_until`, `open_loop_replies` 
 
 The reset closes each live loop with the reason `dropped`, clears the rung 2
 budget it spent (`last_rung2_at`), and deletes every `open_loop_reactions` row, so
-one task's seeded replies never reach the next. Closing alone is not enough: one rung 2 check-in a day is
-the product's rule across every loop of the owner, closed ones included, so the
-first trial's check-in would spend the budget for every later trial that day, and
+one task's seeded replies never reach the next. Closing alone is not enough: the product's
+rule is two rung 2 check-ins a day, three hours apart, across every loop of the owner, closed
+ones included, so one trial's check-in would hold the budget against the trials after it, and
 each would be a skip, not a measurement. The daemon's `OpenLoops.Scheduler` picks a
 seeded row up on its next reconcile, within a minute, and the run itself is bounded
 at 120 s: give the checker a `timeout_ms` of at least 150000 and its poll budget

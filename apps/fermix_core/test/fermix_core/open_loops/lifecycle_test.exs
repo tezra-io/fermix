@@ -273,7 +273,7 @@ defmodule FermixCore.OpenLoops.LifecycleTest do
                {:skip, :active_hours}
     end
 
-    test "rung 2 waits a day once the day's budget is spent", %{due: due} do
+    test "rung 2 waits while the owner's budget holds the loop back", %{due: due} do
       assert Lifecycle.rung2_eligible?(due, ~U[2031-06-07 17:00:00Z], @hours, true) ==
                {:skip, :budget}
     end
@@ -281,6 +281,71 @@ defmodule FermixCore.OpenLoops.LifecycleTest do
     test "a due loop past its window, in active hours, inside the budget is eligible",
          %{due: due} do
       assert Lifecycle.rung2_eligible?(due, ~U[2031-06-07 16:00:00Z], @hours, false) == true
+    end
+  end
+
+  describe "budget_opens/4: the owner's unprompted check-ins" do
+    # Saturday 2031-06-07 in New York: the local day began at 04:00Z.
+    @day_start ~U[2031-06-07 04:00:00Z]
+
+    setup do
+      %{due: medium(%{state: "due", last_rung2_at: nil})}
+    end
+
+    test "an owner sent nothing has room now", %{due: due} do
+      assert Lifecycle.budget_opens(
+               due,
+               %{spent: 0, latest: nil},
+               @day_start,
+               ~U[2031-06-07 17:00:00Z]
+             ) == :now
+    end
+
+    test "a second loop has room three hours after the day's first check-in", %{due: due} do
+      budget = %{spent: 1, latest: ~U[2031-06-07 14:00:00Z]}
+
+      assert Lifecycle.budget_opens(due, budget, @day_start, ~U[2031-06-07 16:59:59Z]) ==
+               {:at, ~U[2031-06-07 17:00:00Z]}
+
+      assert Lifecycle.budget_opens(due, budget, @day_start, ~U[2031-06-07 17:00:00Z]) == :now
+      assert Lifecycle.budget_opens(due, budget, @day_start, ~U[2031-06-07 22:00:00Z]) == :now
+    end
+
+    test "the three hours run from the latest check-in of any day", %{due: due} do
+      # Sent at 23:30 EDT on the 6th; the 7th has had none of its own.
+      budget = %{spent: 0, latest: ~U[2031-06-07 03:30:00Z]}
+
+      assert Lifecycle.budget_opens(due, budget, @day_start, ~U[2031-06-07 05:00:00Z]) ==
+               {:at, ~U[2031-06-07 06:30:00Z]}
+
+      assert Lifecycle.budget_opens(due, budget, @day_start, ~U[2031-06-07 06:30:00Z]) == :now
+    end
+
+    test "two check-ins are the day's most, whatever time has passed", %{due: due} do
+      budget = %{spent: 2, latest: ~U[2031-06-07 17:00:00Z]}
+
+      assert Lifecycle.budget_opens(due, budget, @day_start, ~U[2031-06-07 23:00:00Z]) ==
+               :next_day
+    end
+
+    test "a loop that had its check-in today waits for the next day", %{due: due} do
+      # The day's one check-in so far was this loop's own; the owner then named
+      # a time later the same day, so it is due again with room for another loop.
+      own = %{due | last_rung2_at: ~U[2031-06-07 14:00:00Z]}
+      budget = %{spent: 1, latest: ~U[2031-06-07 14:00:00Z]}
+
+      assert Lifecycle.budget_opens(own, budget, @day_start, ~U[2031-06-07 22:00:00Z]) ==
+               :next_day
+
+      # Its check-in of the day before does not hold it today.
+      yesterday = %{due | last_rung2_at: ~U[2031-06-06 14:00:00Z]}
+
+      assert Lifecycle.budget_opens(
+               yesterday,
+               %{spent: 0, latest: ~U[2031-06-06 14:00:00Z]},
+               @day_start,
+               ~U[2031-06-07 14:00:00Z]
+             ) == :now
     end
   end
 

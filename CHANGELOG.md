@@ -23,6 +23,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   checkout installs the helper with `mix fermix.sip_helper`. No real call has
   been placed on Grok yet.
 
+### Changed
+
+- **Fermix may send two open-loop check-ins a day, not one.** A check-in is
+  the short message Fermix sends on its own when something it is following
+  for you has come due and you have not been in touch. One a day was the
+  most, across everything it follows, so a second loop that came due the same
+  day waited for tomorrow. Now a second check-in can follow the first, at
+  least three hours later and about a different loop. The same loop is still
+  never raised by message twice in a day, a third check-in waits for the
+  next day, and none arrives outside your active hours.
+
 ### Fixed
 
 - **A place search on Apple Maps reports why it really ended.** When an Apple

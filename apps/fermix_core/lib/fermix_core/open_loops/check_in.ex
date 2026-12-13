@@ -42,9 +42,11 @@ defmodule FermixCore.OpenLoops.CheckIn do
   Outcomes, each written through `Repo.finalize_open_loop_checkin/4`, a
   compare-and-set on the claim this run holds:
 
-    * `spoke`: the owner's daily budget is spent on this run's claim
-      (`Repo.spend_open_loop_budget/5`, which refuses a day another loop of
-      the owner's already spent), then one `ChannelSend` attempt to the
+    * `spoke`: the owner's budget is spent on this run's claim
+      (`Repo.spend_open_loop_budget/5`, which refuses unless the budget has
+      room for the loop, `Lifecycle.budget_opens/4`: two check-ins a day,
+      three hours apart, each about a different loop), then one
+      `ChannelSend` attempt to the
       snapshotted target; on a confirmed send the message is written to that
       conversation's history and THEN the touch ledger advances, so a history
       row without a ledger advance is the visible sign of a crash between the
@@ -60,11 +62,11 @@ defmodule FermixCore.OpenLoops.CheckIn do
     * `empty`: no decision at all, the absence of a protocol marker rather
       than a decision, traced as the anomaly it is; the slot advances;
     * `delivery_failed`: the one send failed; the touches stay, the loop
-      re-arms, and the day's budget stays spent;
+      re-arms, and the spend still counts;
     * `timeout` / `error`: the watchdog or a loop failure with no decision,
-      or a spend refused because the owner's day was already spent (a fault of
-      the scheduler above, which holds one run per owner); the loop re-arms
-      (§11).
+      or a spend refused because the owner's budget had no room (a fault of
+      the scheduler above, which weighs the budget before the claim and holds
+      one run per owner); the loop re-arms (§11).
 
   A finalising write that finds the claim gone means the owner settled the
   loop meanwhile: the run traces `skipped closed_meanwhile` and sends nothing.
@@ -430,17 +432,18 @@ defmodule FermixCore.OpenLoops.CheckIn do
     end
   end
 
-  # The owner's one unprompted check-in a day is spent BEFORE the send, on the
+  # The owner's budget of unprompted check-ins is spent BEFORE the send, on the
   # claim this run holds, so a message that got out is always counted: a send
   # that then fails, a crash before the outcome is written, or an answer that
-  # lands during the send all leave the day spent. That is the safe direction:
-  # a lost message costs the owner a quiet day, never a second message.
+  # lands during the send all leave it spent. That is the safe direction: a
+  # lost message costs the owner one of the day's check-ins, never an extra
+  # message.
   #
-  # The single writer refuses a day already spent by another loop of the
-  # owner's. The scheduler's one run per owner should have held this run back,
-  # so that refusal is a fault: nothing is sent, the run closes as an error and
-  # the loop re-arms at the next active-hours start, which the spent day holds
-  # to tomorrow.
+  # The single writer refuses a spend the budget has no room for (the day's
+  # check-ins used, this loop's among them, or the last one too recent). The
+  # scheduler weighed the same budget before the claim and holds one run per
+  # owner, so that refusal is a fault: nothing is sent, the run closes as an
+  # error and the loop re-arms at the next active-hours start.
   defp spend_then_deliver(state, text, started) do
     case spend_budget(state) do
       :ok -> deliver(state, text, started)
