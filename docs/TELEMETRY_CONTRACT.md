@@ -363,8 +363,8 @@ one point event, `[:fermix, :compaction, :auto]` for a turn's and
 `%{before_tokens, after_tokens, duration_us}`: that pass's history by the byte
 estimate before and after it, and its summary call's time with retries and
 failover; metadata `conversation_key`, `pass` (1 for a request's first),
-`max_passes`, `more?` (whether it left older turns for a next pass, with
-what it kept still over the budget), and for `:auto`
+`max_passes`, `more?` (whether it left older turns its summary call could
+not take for a next pass), and for `:auto`
 the summarizing route's `provider` and `model`). A turn's compaction that
 does not run, or a pass of it that commits nothing, emits
 `[:fermix, :compaction, :auto_skipped]` (measurements `%{count: 1}`; metadata

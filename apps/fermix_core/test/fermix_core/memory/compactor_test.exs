@@ -426,11 +426,12 @@ defmodule FermixCore.Memory.CompactorTest do
     assert Compactor.estimate_tokens(result.messages) > @pass_budget
   end
 
-  # More remains only while a next compaction has something to summarize. One
-  # that leaves an older turn its call could not take, with what it keeps
-  # already within its budget, says no more remains: the next compaction of
-  # that history does nothing, and makes no call.
-  test "a compaction whose remainder is within its budget says no more remains" do
+  # More remains while a compaction left turns its call could not take,
+  # whatever the size of what it keeps: the summary is what a compacted
+  # conversation carries of its past, so those turns are a next pass's to
+  # summarize. A new request leaves a history within its budget as it is; a
+  # forced one, as a pass that continues a request is, summarizes them.
+  test "a compaction whose call left turns says more remains, and a forced one summarizes them" do
     [_first, second, third, latest] = history = notes(3)
 
     assert {:ok, result} = compact_notes(history)
@@ -440,10 +441,127 @@ defmodule FermixCore.Memory.CompactorTest do
     refute prompt =~ third.content
     assert [_summary, ^third, ^latest] = result.messages
     assert Compactor.estimate_tokens(result.messages) <= @pass_budget
-    assert result.more? == false
+    assert result.more? == true
 
     assert {:ok, %{compacted?: false}} = compact_notes(result.messages)
     refute_received {:recording_adapter_chat, _messages, _capabilities, _opts}
+
+    prior = %{summary: @recorded_summary, tainted?: false}
+
+    assert {:ok, %{compacted?: true, more?: false, messages: [_summary, ^latest]}} =
+             compact_notes(result.messages, [summary: "the second summary"],
+               force: true,
+               prior: prior
+             )
+
+    continued = recorded_prompt()
+    assert continued =~ "Prior checkpoint summary:\n#{@recorded_summary}"
+    assert continued =~ rendered(third)
+  end
+
+  test "a force that is not true or false is refused" do
+    assert_raise ArgumentError, ~r/force must be true or false/, fn ->
+      compact_notes(notes(3), [], force: :yes)
+    end
+  end
+
+  # The tail a compaction keeps word for word is `keep_tokens/0` on every
+  # model: a budget whose half is larger keeps no more. Each exchange below is
+  # a little over 2,000 tokens, so three fit and the fourth does not.
+  test "a compaction keeps the newest exchanges within keep_tokens, whatever its budget" do
+    history = exchanges(25, 4_000)
+
+    assert {:ok, %{messages: [summary | kept]} = result} =
+             Compactor.compact(history,
+               enabled: true,
+               token_budget: 40_000,
+               adapter: RecordingAdapter,
+               route: {@recorded_route_key, [model: "mock-model", test_pid: self()]},
+               context: context()
+             )
+
+    assert kept == Enum.take(history, -6)
+    assert hd(kept).role == "user"
+    assert Compactor.estimate_tokens(kept) <= Compactor.keep_tokens()
+    assert Compactor.estimate_tokens(Enum.take(history, -8)) > Compactor.keep_tokens()
+    assert summary.content =~ @recorded_summary
+    assert result.checkpoint.revision.provenance["messages_summarized"] == 44
+    assert result.more? == false
+  end
+
+  # An exchange is kept whole or summarized whole. Here the newest reply fits
+  # the tail and the message it answers does not fit with it: the reply is
+  # summarized with its question, never kept as an answer to nothing.
+  test "a reply is never kept without the message it answers" do
+    at = ~U[2026-03-02 09:00:00Z]
+
+    history = [
+      %{role: "user", content: sized("An older question.", 3_200), timestamp: at},
+      %{role: "assistant", content: sized("An older reply.", 1_200), timestamp: minutes(at, 1)},
+      %{role: "user", content: sized("Which ferry is it?", 2_800), timestamp: minutes(at, 2)},
+      %{role: "assistant", content: sized("The 07:40 one.", 2_000), timestamp: minutes(at, 3)},
+      %{role: "user", content: "And the pier?", timestamp: minutes(at, 4)}
+    ]
+
+    [_older_question, _older_reply, question, reply, latest] = history
+
+    assert {:ok, %{messages: [_summary, ^latest], more?: false}} = compact_notes(history)
+
+    prompt = recorded_prompt()
+    assert prompt =~ rendered(question)
+    assert prompt =~ rendered(reply)
+  end
+
+  # The newest exchange holds the message being answered, so it is kept whole
+  # though it is larger than the tail, and nothing older is kept beside it.
+  test "the newest exchange is kept whole though it is larger than the tail" do
+    older = exchanges(18, 4_000)
+    at = ~U[2026-03-03 09:00:00Z]
+
+    newest = [
+      %{role: "user", content: sized("A long pasted report.", 40_000), timestamp: at},
+      %{role: "assistant", content: sized("Read.", 4_000), timestamp: minutes(at, 1)}
+    ]
+
+    assert Compactor.estimate_tokens(newest) > Compactor.keep_tokens()
+
+    assert {:ok, %{messages: [_summary | kept], more?: false}} =
+             Compactor.compact(older ++ newest,
+               enabled: true,
+               token_budget: 40_000,
+               adapter: RecordingAdapter,
+               route: {@recorded_route_key, [model: "mock-model", test_pid: self()]},
+               context: context()
+             )
+
+    assert kept == newest
+  end
+
+  # One summary call takes whole exchanges: the short question below would fit
+  # the call after the two notes, and its reply would not, so both are left
+  # for the next pass and the summary does not end on an unanswered question.
+  test "a summary call does not end between a message and its reply" do
+    [first, second, latest] = notes(2)
+
+    question = %{
+      role: "user",
+      content: sized("Is the ferry running?", 800),
+      timestamp: ~U[2026-03-02 10:00:00Z]
+    }
+
+    reply = %{
+      role: "assistant",
+      content: note_content(4),
+      timestamp: ~U[2026-03-02 10:01:00Z]
+    }
+
+    assert {:ok, result} = compact_notes([first, second, question, reply, latest])
+
+    prompt = recorded_prompt()
+    assert prompt =~ rendered(second)
+    refute prompt =~ question.content
+    assert [_summary, ^question, ^reply, ^latest] = result.messages
+    assert result.more? == true
   end
 
   # What a compaction does not summarize it keeps: a summary longer than it
@@ -1266,15 +1384,36 @@ defmodule FermixCore.Memory.CompactorTest do
   defp note_content(n),
     do: "Harbour note #{n}: " <> String.duplicate("the tide turns at the pier. ", 171)
 
-  defp compact_notes(history, adapter_opts \\ []) do
-    Compactor.compact(history,
-      enabled: true,
-      token_budget: @pass_budget,
-      adapter: RecordingAdapter,
-      route: {@recorded_route_key, [model: "mock-model", test_pid: self()] ++ adapter_opts},
-      context: context()
+  defp compact_notes(history, adapter_opts \\ [], opts \\ []) do
+    Compactor.compact(
+      history,
+      [
+        enabled: true,
+        token_budget: @pass_budget,
+        adapter: RecordingAdapter,
+        route: {@recorded_route_key, [model: "mock-model", test_pid: self()] ++ adapter_opts},
+        context: context()
+      ] ++ opts
     )
   end
+
+  # `count` exchanges, a minute apart: a user message and its reply, each of
+  # `bytes` bytes.
+  defp exchanges(count, bytes) do
+    Enum.flat_map(1..count, fn n ->
+      at = minutes(~U[2026-03-02 09:00:00Z], n * 2)
+
+      [
+        %{role: "user", content: sized("Question #{n}.", bytes), timestamp: at},
+        %{role: "assistant", content: sized("Reply #{n}.", bytes), timestamp: minutes(at, 1)}
+      ]
+    end)
+  end
+
+  # `lead`, padded to `bytes` bytes.
+  defp sized(lead, bytes), do: String.pad_trailing(lead <> " ", bytes, "tide ")
+
+  defp minutes(at, count), do: DateTime.add(at, count * 60, :second)
 
   # A message as a summary prompt shows it.
   defp rendered(message) do

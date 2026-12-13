@@ -1961,10 +1961,12 @@ defmodule FermixCore.Agents.TurnRunner do
     }
   end
 
-  # One compaction request runs passes (`Compactor`): each an ordinary
-  # compaction of a snapshot of its own, made on the checkpoint the pass
-  # before it committed, repeated while a committed pass says more remains,
-  # up to `Compactor.max_passes/0`. A pass refused as stale, or whose summary
+  # One compaction request runs passes (`Compactor`): each a compaction of a
+  # snapshot of its own, made on the checkpoint the pass before it committed,
+  # repeated while a committed pass says more remains, up to
+  # `Compactor.max_passes/0`. The first leaves a history within its budget as
+  # it is; each after it is forced, since the turns the pass before left for
+  # it may be within the budget. A pass refused as stale, or whose summary
   # fails, ends the request: what the passes before it committed stays, and
   # the next request continues from there. `:compacted` once a pass
   # committed, `:ok` when none did.
@@ -1985,7 +1987,8 @@ defmodule FermixCore.Agents.TurnRunner do
     if pass > Compactor.max_passes() do
       Logger.warning(
         "auto-compaction of #{inspect(conversation_key)} stopped after " <>
-          "#{Compactor.max_passes()} passes with more to compact; the next one continues"
+          "#{Compactor.max_passes()} passes with turns left unsummarized; a later " <>
+          "compaction takes them"
       )
     else
       _next = compact_new_snapshot(conversation_key, run, pass)
@@ -2016,8 +2019,7 @@ defmodule FermixCore.Agents.TurnRunner do
     attempt =
       compaction_attempt(
         %{snapshot | messages: history},
-        adapter,
-        config,
+        %{adapter: adapter, config: config, force?: pass > 1},
         conversation_key,
         state
       )
@@ -2057,7 +2059,12 @@ defmodule FermixCore.Agents.TurnRunner do
 
   # The snapshot's history and its latest checkpoint, the prior the summary
   # is made on: a compaction reads nothing else.
-  defp compaction_attempt(snapshot, adapter, config, conversation_key, state) do
+  defp compaction_attempt(
+         snapshot,
+         %{adapter: adapter, config: config} = pass,
+         conversation_key,
+         state
+       ) do
     fn {route_key, adapter_opts} ->
       # Route opts may carry a pre-bound :adapter (the same seam as
       # AgentLoop.bind_route); it is never re-resolved via for_route.
@@ -2066,6 +2073,7 @@ defmodule FermixCore.Agents.TurnRunner do
       result =
         Compactor.compact(snapshot.messages,
           enabled: true,
+          force: pass.force?,
           token_budget:
             trunc(0.5 * ModelCatalog.context_budget_for(route_key.provider, route_key.model)),
           route: {route_key, compaction_adapter_opts(adapter_opts, config)},

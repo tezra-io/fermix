@@ -570,8 +570,8 @@ defmodule FermixChannels.Gateway.CommandsTest do
 
   # A backlog larger than one summary call takes is compacted in passes, each
   # on the summary the one before wrote, and the reply says how many. With a
-  # 100,000-token window one call takes nine of the notes below and a
-  # compaction keeps the newest three.
+  # 100,000-token window one call takes four exchanges, eight of the notes
+  # below, and a compaction keeps the newest exchange, here the last note.
   describe "a /compact of a backlog larger than one summary call takes" do
     setup do
       Req.Test.set_req_test_to_shared()
@@ -614,13 +614,13 @@ defmodule FermixChannels.Gateway.CommandsTest do
     end
 
     test "compacts it in passes, each on the one before, and says how many", ctx do
-      add_notes(ctx, 1..39)
+      add_notes(ctx, 1..33)
 
       assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
 
       bodies = for n <- 1..4, do: assert_received({:summary_body, ^n, body}) && body
       refute_received {:summary_body, 5, _body}
-      assert Enum.map(bodies, &notes_in/1) == [1..9, 10..18, 19..27, 28..36]
+      assert Enum.map(bodies, &notes_in/1) == [1..8, 9..16, 17..24, 25..32]
 
       for {body, n} <- Enum.with_index(tl(bodies), 1) do
         assert Enum.any?(
@@ -636,7 +636,7 @@ defmodule FermixChannels.Gateway.CommandsTest do
     end
 
     test "stops at its bound, says more remains, and the next /compact continues", ctx do
-      add_notes(ctx, 1..48)
+      add_notes(ctx, 1..41)
 
       assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
 
@@ -650,23 +650,23 @@ defmodule FermixChannels.Gateway.CommandsTest do
       assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
 
       assert_received {:summary_body, 5, fifth}
-      assert notes_in(fifth) == 37..45
+      assert notes_in(fifth) == 33..40
       assert_received {:compact_reply, second}
       assert second =~ ~r/\ACompacted: [\d,]+ -> [\d,]+ tokens\.\z/
       assert forced_passes() == [{1, false}]
     end
 
-    # The fourth pass leaves one older note with the newest three, which fit
-    # the budget together: nothing is left for another /compact to do, and
-    # the reply does not send the owner back for one.
+    # The fourth pass leaves one older exchange with the newest note, which
+    # fit the budget together: another /compact would leave them as they are,
+    # so the reply does not send the owner back for one.
     test "at its bound with what is left within the budget, does not say more remains", ctx do
-      add_notes(ctx, 1..40)
+      add_notes(ctx, 1..35)
 
       assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
 
       assert_received {:compact_reply, first}
       assert first =~ ~r/\ACompacted in 4 passes: [\d,]+ -> [\d,]+ tokens\.\z/
-      assert forced_passes() == [{1, true}, {2, true}, {3, true}, {4, false}]
+      assert forced_passes() == [{1, true}, {2, true}, {3, true}, {4, true}]
 
       assert :ok = Compact.execute(message("/compact"), reply_fn(self()), ctx.context)
 

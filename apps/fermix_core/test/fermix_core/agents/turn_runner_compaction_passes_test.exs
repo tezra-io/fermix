@@ -5,11 +5,13 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
   checkpoint the pass before it committed, and the turn repeats it while a
   committed pass says more remains, up to `Compactor.max_passes/0`. A pass
   refused as stale, or whose summary call fails, ends the repeating; what the
-  passes before it committed stays, and the next request continues.
+  passes before it committed stays, and a later request continues.
 
   The route is `mock-model`, whose window is 100,000 tokens: a compaction
-  aims at 50,000, keeps the newest turns within 25,000, and one summary call
-  takes a prompt of up to 75,000, here nine of the 7,500-token notes below.
+  runs on a history over 50,000, keeps the newest exchanges within
+  `Compactor.keep_tokens/0` (here the newest note and the reply to it), and
+  one summary call takes a prompt of up to 75,000, here four exchanges: eight
+  of the 7,500-token notes below.
   """
 
   # Sets the global `:compaction` app env, so no other test may run beside it.
@@ -187,16 +189,16 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
   end
 
   test "a backlog four times what one summary call takes is compacted in four passes", ctx do
-    add_notes(ctx, 1..39)
+    add_notes(ctx, 1..33)
 
     assert :compacted = commit(ctx, "assistant reply")
 
     calls = summary_calls(4)
-    assert Enum.map(calls, &notes_in/1) == [1..9, 10..18, 19..27, 28..36]
+    assert Enum.map(calls, &notes_in/1) == [1..8, 9..16, 17..24, 25..32]
     assert_each_on_the_one_before(calls)
     refute_received {:summary_call, 5, _text}
 
-    expected = ["Summary 4"] ++ note_contents(37..39) ++ ["assistant reply"]
+    expected = ["Summary 4"] ++ note_contents(33..33) ++ ["assistant reply"]
     assert summaries_last(history(ctx)) == expected
     ConversationDrain.await(ctx.store, ctx.key)
     assert summaries_last(durable_contents(ctx)) == expected
@@ -207,16 +209,16 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
 
   test "at its bound a request stops with the history smaller and saved, and the next continues",
        ctx do
-    add_notes(ctx, 1..48)
+    add_notes(ctx, 1..41)
 
     log = capture_log(fn -> assert :compacted = commit(ctx, "assistant reply") end)
 
     first = summary_calls(4)
-    assert Enum.map(first, &notes_in/1) == [1..9, 10..18, 19..27, 28..36]
+    assert Enum.map(first, &notes_in/1) == [1..8, 9..16, 17..24, 25..32]
     assert passes_said() == [{1, true}, {2, true}, {3, true}, {4, true}]
-    assert log =~ "stopped after #{Compactor.max_passes()} passes with more to compact"
+    assert log =~ "stopped after #{Compactor.max_passes()} passes with turns left unsummarized"
 
-    left = ["Summary 4"] ++ note_contents(37..48) ++ ["assistant reply"]
+    left = ["Summary 4"] ++ note_contents(33..41) ++ ["assistant reply"]
     ConversationDrain.await(ctx.store, ctx.key)
     assert summaries_last(durable_contents(ctx)) == left
     assert latest_checkpoint(ctx) == "Summary 4"
@@ -224,29 +226,53 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
     assert :compacted = commit(ctx, "second reply")
 
     [fifth] = summary_calls(1, 5)
-    assert notes_in(fifth) == 37..45
+    assert notes_in(fifth) == 33..40
     assert fifth =~ "Prior checkpoint summary:\nSummary 4"
     assert passes_said() == [{1, false}]
 
     assert summaries_last(history(ctx)) ==
-             ["Summary 5"] ++ note_contents(46..48) ++ ["assistant reply", "second reply"]
+             ["Summary 5"] ++ note_contents(41..41) ++ ["assistant reply", "second reply"]
   end
 
-  # The fourth pass leaves one older note with the newest three and the
-  # reply, which fit the budget together: the request ends with nothing more
-  # to compact, and does not say it stopped short.
-  test "a fourth pass that leaves what fits the budget ends the request with no more to do",
+  # The fourth pass leaves one older exchange with the newest note and the
+  # reply, which fit the budget together. The request says turns were left;
+  # the next one finds a history within its budget and leaves it as it is,
+  # until the conversation is over the budget again.
+  test "turns a request's last pass leaves within the budget stay until it is over it again",
        ctx do
-    add_notes(ctx, 1..40)
+    add_notes(ctx, 1..35)
 
     log = capture_log(fn -> assert :compacted = commit(ctx, "assistant reply") end)
 
-    assert Enum.map(summary_calls(4), &notes_in/1) == [1..9, 10..18, 19..27, 28..36]
-    assert passes_said() == [{1, true}, {2, true}, {3, true}, {4, false}]
-    refute log =~ "with more to compact"
+    assert Enum.map(summary_calls(4), &notes_in/1) == [1..8, 9..16, 17..24, 25..32]
+    assert passes_said() == [{1, true}, {2, true}, {3, true}, {4, true}]
+    assert log =~ "with turns left unsummarized"
+
+    left = ["Summary 4"] ++ note_contents(33..35) ++ ["assistant reply"]
+    assert summaries_last(history(ctx)) == left
+
+    assert :ok = commit(ctx, "second reply")
+
+    refute_received {:summary_call, 5, _text}
+    assert passes_said() == []
+    assert summaries_last(history(ctx)) == left ++ ["second reply"]
+  end
+
+  # A pass after the first is forced: what the first left for it is within
+  # the budget here, and it is summarized all the same, so one request ends
+  # with the summary and the newest exchange.
+  test "a second pass summarizes what the first left, though it fits the budget", ctx do
+    add_notes(ctx, 1..13)
+
+    assert :compacted = commit(ctx, "assistant reply")
+
+    calls = summary_calls(2)
+    assert Enum.map(calls, &notes_in/1) == [1..8, 9..12]
+    assert_each_on_the_one_before(calls)
+    assert passes_said() == [{1, true}, {2, false}]
 
     assert summaries_last(history(ctx)) ==
-             ["Summary 4"] ++ note_contents(37..40) ++ ["assistant reply"]
+             ["Summary 2"] ++ note_contents(13..13) ++ ["assistant reply"]
   end
 
   test "a /new between two passes ends the request, and the conversation stays cleared", ctx do
@@ -279,7 +305,7 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
     capture_log(fn -> assert :compacted = commit(ctx, "assistant reply", fail_from: 3) end)
 
     assert [first, second, third] = summary_calls(3)
-    assert Enum.map([first, second, third], &notes_in/1) == [1..9, 10..18, 19..27]
+    assert Enum.map([first, second, third], &notes_in/1) == [1..8, 9..16, 17..24]
     assert passes_said() == [{1, true}, {2, true}]
 
     assert_receive {:telemetry, [:fermix, :compaction, :auto_skipped], _,
@@ -287,7 +313,7 @@ defmodule FermixCore.Agents.TurnRunnerCompactionPassesTest do
 
     assert_receive {:compaction_failure_recorded, key} when key == ctx.key
 
-    kept = ["Summary 2"] ++ note_contents(19..39) ++ ["assistant reply"]
+    kept = ["Summary 2"] ++ note_contents(17..39) ++ ["assistant reply"]
     assert summaries_last(history(ctx)) == kept
     ConversationDrain.await(ctx.store, ctx.key)
     assert summaries_last(durable_contents(ctx)) == kept

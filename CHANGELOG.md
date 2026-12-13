@@ -25,6 +25,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **A compacted conversation is its summary and the last few exchanges.**
+  When a long conversation is compacted, Fermix summarizes the older part
+  and keeps the newest part word for word. The part it kept had grown with
+  the models' windows, to as much as 100,000 to 125,000 tokens, so most of
+  a compacted conversation was still the old conversation. It now keeps
+  about 8,000 tokens of the newest exchanges on every model, and the summary
+  carries everything older. It keeps or summarizes an exchange whole (your
+  message and the replies to it), so a reply is never kept without the
+  message it answers, and the newest exchange is kept even when it is larger
+  than that. When the older part is more than one summary request can take,
+  the same compaction goes on to summarize the rest, where it used to stop
+  once the conversation fit. When compaction starts is unchanged.
 - **Fermix may send two open-loop check-ins a day, not one.** A check-in is
   the short message Fermix sends on its own when something it is following
   for you has come due and you have not been in touch. One a day was the
