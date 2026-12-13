@@ -27,18 +27,38 @@ defmodule FermixCore.PhoneCalls.GrokVoiceWireContractTest do
       assert json(Voice.session_update(instructions, voice)) == event
     end
 
-    test "the context, the commentary and the audio are the events the bridge builds" do
+    # The eval stand-in reads the brief between these two headings
+    # (`benchmark/bin/evallib/grok_sim.py`): the exemplar's instructions are
+    # shaped as `Prompt` places a Grok call's brief (`PromptTest` holds that).
+    test "the session's instructions end with the brief and how the call opens, each under its heading" do
+      instructions = @wire["session"]["instructions"]
+      assert [_behaviour, sections] = String.split(instructions, "\n\n## Call brief\n\n")
+
+      assert [_brief, "How the call opens: " <> _rest] =
+               String.split(sections, "\n\n## How the call opens\n\n")
+    end
+
+    test "the commentary, the opening and the audio are the events the bridge builds" do
       client = @wire["client_events"]
 
-      %{"item_id" => id, "text" => text, "event" => context} = client["context"]
-      assert json(Voice.context_event(id, text)) == context
+      %{"item_id" => id, "delegation_id" => delegation, "text" => text, "event" => event} =
+        client["commentary_for_a_delegation"]
 
-      for name <- ["commentary_for_a_delegation", "commentary_for_the_call"] do
-        %{"item_id" => id, "delegation_id" => delegation, "text" => text, "event" => event} =
-          client[name]
+      assert json(Voice.commentary_event(id, delegation, text)) == event
 
-        assert json(Voice.commentary_event(id, delegation, text)) == event, name
-      end
+      %{
+        "continuation" => continuation,
+        "instructions" => instructions,
+        "opening" => opening,
+        "event" => event
+      } = client["response.create for the opening"]
+
+      assert instructions == @wire["session"]["instructions"]
+      assert json(Voice.opening_event(continuation, instructions, opening)) == event
+
+      # No message item: the bridge sends none (xAI documents no `system` item).
+      for {name, %{"event" => event}} <- client,
+          do: refute(get_in(event, ["item", "type"]) == "message", name)
 
       %{"frame" => frame, "event" => append} = client["input_audio_buffer.append"]
       assert json(XAIRealtimeClient.encoded_audio_append_event(frame)) == append

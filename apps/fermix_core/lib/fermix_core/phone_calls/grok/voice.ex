@@ -27,12 +27,16 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
 
   ## What the worker says
 
-  Each text the session knows from its start is a `system` message, since
-  xAI has no `developer` role (`context_event/2`). The worker's
-  `send_commentary/3` is, for a delegation, that function call's output,
-  the text itself, and with no delegation a `system` note
-  (`commentary_event/3`). Whether and when a `response.create` follows is
-  `Realtime.GrokTurn`'s decision, never this module's.
+  xAI documents a session's instructions and a response's own, and no
+  `system` conversation item, so nothing the voice must know rides in one
+  and no message item is ever sent: the call's brief and how it opens end
+  the session's instructions (`PhoneCalls.Prompt`'s `grok.1` policy). The
+  worker's `send_commentary/3` is, for a delegation, that function call's
+  output, the text itself (`commentary_event/3`); with no delegation it is
+  the call's opening, said in the response asked for next, whose
+  instructions are the session's followed by it (`opening_event/3`), as
+  Talk to Fermix's greeting is said. Whether and when a `response.create`
+  goes is `Realtime.GrokTurn`'s decision, never this module's.
 
   ## What the voice says
 
@@ -106,21 +110,30 @@ defmodule FermixCore.PhoneCalls.Grok.Voice do
     })
   end
 
-  @doc "One text the session knows from its start, as a `system` message under `item_id`."
-  @spec context_event(String.t(), String.t()) :: map()
-  def context_event(item_id, text) when is_binary(item_id) and is_binary(text),
-    do: XAIRealtimeClient.context_item_event(item_id, "system", text)
-
   @doc """
-  What the worker's `send_commentary/3` sends the voice, under `item_id`:
-  for a delegation (its function call's `call_id`), that call's output, the
-  text itself; for `nil`, something for the whole call, a `system` note.
+  What the worker's `send_commentary/3` sends the voice for a delegation,
+  under `item_id`: that function call's (`call_id`) output, the text itself.
   """
-  @spec commentary_event(String.t(), String.t() | nil, String.t()) :: map()
-  def commentary_event(item_id, nil, text) when is_binary(text), do: context_event(item_id, text)
-
+  @spec commentary_event(String.t(), String.t(), String.t()) :: map()
   def commentary_event(item_id, call_id, text) when is_binary(call_id) and is_binary(text),
     do: XAIRealtimeClient.function_output_event(item_id, call_id, text)
+
+  @doc """
+  The response that says the call's opening, the worker's `send_commentary/3`
+  with no delegation, asked for as `continuation_id`: its instructions are the
+  session's (`instructions`) followed by `opening`. xAI's per-response
+  instructions stand in for the session's for that one response, so they
+  carry the whole prompt, the call's brief with it.
+  """
+  @spec opening_event(String.t(), String.t(), String.t()) :: map()
+  def opening_event(continuation_id, instructions, opening)
+      when is_binary(instructions) and instructions != "" and is_binary(opening) and
+             opening != "",
+      do:
+        XAIRealtimeClient.response_create_event(
+          continuation_id,
+          instructions <> "\n\n" <> opening
+        )
 
   @doc """
   What one of the voice's function calls (`XAIRealtimeClient`'s

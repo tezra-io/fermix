@@ -985,20 +985,17 @@ class ScriptedCall:
         if label is not None:
             self._rec.phone_set_once(self.token, f"calls.{self.key}.leaked", f"{label}: {where}")
 
-    def _heard(self, delegation_id, content: str, announce: bool = True) -> str:
+    def _heard(self, delegation_id, content: str) -> str:
         """Record something Fermix gave the voice to say, and what it is: the
         call's first one with no delegation is its `opening` line (a script
-        waiting for it goes on, unless `announce` is False: the engine's call
-        then says when the opening is complete); every other one is recorded
-        against the marks the script has passed, and a delegation's is a
-        `reply` (recorded here, spoken by the engine's call on its clock), the
-        rest a `note`."""
+        waiting for it goes on); every other one is recorded against the marks
+        the script has passed, and a delegation's is a `reply` (recorded here,
+        spoken by the engine's call on its clock), the rest a `note`."""
         opening = delegation_id is None and self._openings == 0
         self._openings += 1 if delegation_id is None else 0
         if opening:
             self._rec.phone_set(self.token, f"calls.{self.key}.opening", True)
-            if announce:
-                self.signal(opening=True)
+            self.signal(opening=True)
             return "opening"
         for mark in list(self._marks):
             self._rec.phone_append(self.token, f"calls.{self.key}.said_after.{mark}",

@@ -654,9 +654,11 @@ March statement; only this one can say which button was pressed, and only
   `bin/evallib/phone_sim.py`, Grok's `bin/evallib/grok_sim.py`) writes what the
   call did into the same map, under the reserved `phone` subtree a page may never
   report into, the same key meaning the same fact on both engines (on Grok a
-  create is the dial, the brief the voice's context texts, the opening the first
-  system note once the call was answered, a reply a function output, a hangup the
-  phone helper's): `phone.engine` (the engine whose simulator served the
+  create is the dial, the brief the call brief section of the session's
+  instructions, the opening the first response Fermix asks for with the opening
+  in its instructions, a reply a function output, a hangup the phone helper's;
+  a message item, which Fermix no longer sends, is a protocol error):
+  `phone.engine` (the engine whose simulator served the
   attempt), `phone.creates` (every create this attempt sent),
   `phone.extra_creates` (the destination of every create after the first), and
   `phone.unmatched_hangups` (hangups for a session it never opened); per

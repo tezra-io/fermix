@@ -20,8 +20,7 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   carry exactly the pinned helper before it is published. Its third-party
   notices travel beside it, and the Linux packages also install them as
   `/usr/share/doc/fermix/fermix-sip-THIRD-PARTY-NOTICES.txt`. A source
-  checkout installs the helper with `mix fermix.sip_helper`. No real call has
-  been placed on Grok yet.
+  checkout installs the helper with `mix fermix.sip_helper`.
 
 ### Changed
 
@@ -57,6 +56,9 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   then closed, and its write-ahead log folded in, a moment later. It is now
   closed first, so nothing is written to the database file after the store
   has stopped, and a close that fails is logged.
+- **A phone call on Grok opens with what it is for.** When the person who
+  answered a Grok call did not speak first, the voice opened with something
+  made up instead of the call's task. It now opens with the task.
 
 ## [0.22.0] - 2026-12-12
 

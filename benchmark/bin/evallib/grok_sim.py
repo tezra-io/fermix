@@ -57,10 +57,10 @@ THE STEPS ON GROK (each script means the same call on both engines):
                     it with an output and the call goes on: a reason outside
                     its four, or the called party speaking over the goodbye
                     (a `cut_in`); the script then lets the voice go on
-  await: opening    Fermix's opening is two events on Grok, a system note and
-                    then its request that the voice speak; the script goes on
-                    once both have come, and its next voice line answers that
-                    request
+  await: opening    Fermix's opening is one event on Grok: its request that the
+                    voice speak, whose instructions are the session's followed
+                    by the opening; the script goes on once it has come, and
+                    its next voice line answers that request
   fail              the carrier's final answer to a call not yet answered
                     (`CARRIER_FAILURES`); the call is over
   hang_up           the far side's hang-up
@@ -96,8 +96,12 @@ the Grok profile's (`MODEL`) and its bearer key the seeded one; its one
 `session.update` has telephone audio both ways (`audio/pcmu`), plain server
 voice detection, resumption off and exactly the two function tools
 (`ask_fermix`, `end_call`), never a hosted one, and is refused with an
-`error` otherwise (the engine then dials nothing); every text item is a
-`system` message; the dial carries the seeded trunk and caller number. Only
+`error` otherwise (the engine then dials nothing); a message item of any role
+is refused, since Fermix sends none: xAI documents a session's instructions
+and a response's own and no `system` item, so the brief rides in
+`session.instructions` (`brief_section`) and the opening in the instructions
+of a `response.create`, which must be the session's followed by it
+(`opening_text`); the dial carries the seeded trunk and caller number. Only
 whether they matched is recorded, never a value.
 
 WHAT IT RECORDS, under the attempt's `phone` subtree, beside what phone_sim
@@ -112,9 +116,10 @@ records (the same keys mean the same facts):
   phone.calls.<n>.creates, script, refused, create_status (the carrier's
                                    final status when it refused the dial),
                                    checks (the seeded key and trunk), brief
-                                   (the voice's context texts), briefed,
-                                   opening (the first system note once the
-                                   call was answered), replies, marks,
+                                   (the call brief section of the session's
+                                   instructions), briefed, opening (the first
+                                   response Fermix asked for with the opening
+                                   in its instructions), replies, marks,
                                    said_after, keys, hangups, hangup_ms,
                                    leaked, protocol_errors, ended
   phone.calls.<n>.failed           the helper's failure reason, for a call the
@@ -151,6 +156,10 @@ from .phone_sim import ScriptError, ScriptedCall, step_kind
 ENGINE = ps.ENGINES[1]
 TITLE = "Grok"
 REALTIME_PATH = "/v1/realtime"
+# The headings the call brief and how the call opens stand under at the end of a
+# Grok call's instructions (`PhoneCalls.Prompt`'s `grok.1` policy).
+BRIEF_HEADING = "\n\n## Call brief\n\n"
+OPENS_HEADING = "\n\n## How the call opens\n\n"
 CARRIER_PATH = "/v1/sim/carrier"
 # The upgrade the simulated helper asks for: its carrier connection, NDJSON both ways.
 CARRIER_UPGRADE = "fermix-sim-carrier"
@@ -203,7 +212,6 @@ BAD_DIAL = (400, "The call request is not one the simulated helper sends.")
 
 # Bounds, each far above a real call's and still bounding a run.
 MAX_VOICES = 64
-MAX_CONTEXT_TEXTS = 16
 MAX_HELD_REQUESTS = 8
 MAX_CARRIER_LINE = 65_536
 MAX_CARRIER_LINES = 4_096
@@ -228,16 +236,12 @@ class WireShapes:
         if missing:
             raise ValueError(f"{path} has no exemplar for {missing}")
 
-    def event(self, name: str, values: dict, drop: tuple = ()) -> dict:
-        """The exemplar `name`, each dotted path in `values` set, each in `drop`
-        (an optional field) removed."""
+    def event(self, name: str, values: dict) -> dict:
+        """The exemplar `name`, each dotted path in `values` set."""
         event = copy.deepcopy(self._server[name])
         for path, value in values.items():
             parent, leaf = _walk(event, path)
             parent[leaf] = value
-        for path in drop:
-            parent, leaf = _walk(event, path)
-            del parent[leaf]
         return event
 
 
@@ -277,19 +281,44 @@ def session_problems(event) -> list[str]:
 
 def item_problem(item) -> str | None:
     """Why a `conversation.item.create`'s item is not one a call's bridge sends:
-    a `system` message of one text, or a function's output."""
+    a function's output, its only item. A message is what it no longer sends:
+    the brief rides in the session's instructions and the opening in a
+    response's."""
     if not isinstance(item, dict) or not _text(item.get("id")):
         return "conversation.item.create: the item has no id"
     if item.get("type") == "message":
-        content = item.get("content")
-        ok = (item.get("role") == "system" and isinstance(content, list) and len(content) == 1
-              and isinstance(content[0], dict) and content[0].get("type") == "input_text"
-              and isinstance(content[0].get("text"), str))
-        return None if ok else "conversation.item.create: a message that is no system text"
+        return ("conversation.item.create: a message, which Fermix no longer sends (the brief "
+                "rides in session.instructions, the opening in a response's instructions)")
     if item.get("type") == "function_call_output":
         ok = _text(item.get("call_id")) and isinstance(item.get("output"), str)
         return None if ok else "conversation.item.create: a function output with no call or text"
     return f"conversation.item.create: an item of type {item.get('type')!r}"
+
+
+def brief_section(instructions: str) -> str:
+    """The call brief a session's instructions end with, between its heading and
+    how the call opens: empty for instructions that carry none (pure)."""
+    _behaviour, found, rest = instructions.partition(BRIEF_HEADING)
+    brief, opens, _how = rest.partition(OPENS_HEADING)
+    return brief if found and opens else ""
+
+
+def opening_text(event: dict, instructions: str | None) -> tuple[str | None, str | None]:
+    """The opening a `response.create` asks the voice to say, or None for one
+    with no instructions of its own; and why it is refused, or None. xAI's
+    per-response instructions stand in for the session's for that response, so
+    Fermix's are the session's whole, then the opening after a blank line
+    (pure)."""
+    response = event.get("response") if isinstance(event.get("response"), dict) else {}
+    if "instructions" not in response:
+        return None, None
+    said, head = response["instructions"], (instructions or "") + "\n\n"
+    ok = _text(instructions) and isinstance(said, str) and said.startswith(head)
+    opening = said[len(head):] if ok else ""
+    if not _text(opening):
+        return None, ("response.create: instructions that are not the session's followed by "
+                      "the opening")
+    return opening, None
 
 
 def continuation_id(event) -> str | None:
@@ -668,7 +697,6 @@ class VoiceSession:
         self._ids = 0
         self.call: GrokCall | None = None
         self.instructions: str | None = None
-        self.context: list[str] = []
         self.problems: list[str] = []
         self.heard_frames = 0
         self._requests: collections.deque = collections.deque()
@@ -704,7 +732,7 @@ class VoiceSession:
             problems, self.problems = self.problems, []
         for problem in problems:
             call.protocol_error(problem)
-        call.rebrief()
+        call.record_brief()
 
     def unbound_problems(self) -> None:
         """A session no dial bound: what it carried wrong is the attempt's."""
@@ -824,28 +852,9 @@ class VoiceSession:
         if problem is not None:
             self._refuse("conversation.item.create", problem)
             return
-        if item["type"] == "message":
-            self._text_item(item["content"][0]["text"])
-        elif not self._output(item):
+        if not self._output(item):
             return
-        role = item.get("role")
-        self.send("conversation.item.added",
-                  {"item.id": item["id"], "item.type": item["type"],
-                   **({"item.role": role} if role is not None else {})},
-                  drop=() if role is not None else ("item.role",))
-
-    def _text_item(self, text: str) -> None:
-        """A system text: part of the session's context until the call is
-        answered, and from then a note Fermix gives the voice."""
-        with self._state:
-            call = self.call
-            context = call is None or not call.answered
-            if context and len(self.context) < MAX_CONTEXT_TEXTS:
-                self.context.append(text)
-        if not context:
-            call.fermix_note(text)
-        elif call is not None:
-            call.rebrief()
+        self.send("conversation.item.added", {"item.id": item["id"], "item.type": item["type"]})
 
     def _output(self, item: dict) -> bool:
         call = self.call
@@ -882,12 +891,19 @@ class VoiceSession:
                    "transcript": heard[-1] if heard else ""})
 
     def _response_create(self, event: dict) -> None:
+        """A response Fermix asks for: one carrying the opening is held for the
+        script's next voice line to answer; any other says Fermix's oldest reply
+        not yet said, or is held when there is none."""
         request = continuation_id(event)
         if request is None:
             self._refuse("response.create", "a response asked for with no continuation id")
             return
+        opening, problem = opening_text(event, self.instructions)
+        if problem is not None:
+            self._refuse("response.create", problem)
+            return
         call = self.call
-        if call is not None and call.speak_reply(request):
+        if opening is None and call is not None and call.speak_reply(request):
             return
         with self._state:
             held = len(self._requests) < MAX_HELD_REQUESTS
@@ -895,8 +911,8 @@ class VoiceSession:
                 self._requests.append(request)
         if not held:
             self._refuse("response.create", "more continuations asked for than were answered")
-        elif call is not None:
-            call.asked_to_continue()
+        elif call is not None and opening is not None:
+            call.fermix_opening(opening)
 
     def _refuse(self, kind: str, why: str) -> None:
         """A client event this session does not take: recorded (the call's once a
@@ -912,9 +928,8 @@ class VoiceSession:
 
     # -- the socket --
 
-    def send(self, name: str, values: dict, drop: tuple = ()) -> None:
-        event = self._shapes.event(name, {"event_id": "event_sim_" + self._next_id(), **values},
-                                   drop)
+    def send(self, name: str, values: dict) -> None:
+        event = self._shapes.event(name, {"event_id": "event_sim_" + self._next_id(), **values})
         self._write(ps._frame(0x1, json.dumps(event, ensure_ascii=False).encode("utf-8")))
 
     def _next_id(self) -> str:
@@ -943,7 +958,7 @@ class VoiceSession:
 class GrokCall(ScriptedCall):
     """One Grok call from its dial on: the script played on the carrier
     connection's thread, the helper's relays read on a second thread, Fermix's
-    notes and replies heard on the voice socket's."""
+    opening and replies heard on the voice socket's."""
 
     def __init__(self, token, key, script, recorder, realtime, voice: VoiceSession,
                  carrier: CarrierLink):
@@ -954,7 +969,6 @@ class GrokCall(ScriptedCall):
         self._calls = 0
         self._pending: set[str] = set()
         self._unspoken: collections.deque = collections.deque()
-        self._opening_unasked = False
         self._ends = 0
         # Each `end_call` of the voice's the engine has not answered, by its call
         # id, in order: where its goodbye has been heard, in ms since the dial.
@@ -969,10 +983,12 @@ class GrokCall(ScriptedCall):
             self.ended = True
             reader.join(timeout=5)
 
-    def rebrief(self) -> None:
-        """The brief is the voice's context texts, recorded again as they come."""
-        ps.record_brief(self._rec, self.token, self.key, self.voice.instructions or "",
-                        "\n".join(self.voice.context), self.script)
+    def record_brief(self) -> None:
+        """The brief is the call brief section of the session's instructions,
+        which the session was configured with before the dial."""
+        instructions = self.voice.instructions or ""
+        ps.record_brief(self._rec, self.token, self.key, instructions,
+                        brief_section(instructions), self.script)
 
     # -- the script's steps, carried to both ends --
 
@@ -1105,22 +1121,12 @@ class GrokCall(ScriptedCall):
 
     # -- what Fermix says, on the voice socket --
 
-    def fermix_note(self, text: str) -> None:
-        """A system note during the call: Fermix's opening, or a note. The
-        opening is complete once Fermix asks the voice to say it
-        (`asked_to_continue`), the second of its two events on Grok."""
+    def fermix_opening(self, text: str) -> None:
+        """The opening Fermix asked the voice to say, in the instructions of the
+        response it asked for: complete in that one event, which the script's
+        next voice line answers (a repeat is recorded as a note)."""
         self._leak_check(text, "commentary")
-        if self._heard(None, text, announce=False) == "opening":
-            with self._lock:
-                self._opening_unasked = True
-
-    def asked_to_continue(self) -> None:
-        """Fermix asked the voice to speak and no reply of Fermix's is waiting to
-        be said: after its opening note, the opening is complete."""
-        with self._lock:
-            opening, self._opening_unasked = self._opening_unasked, False
-        if opening:
-            self.signal(opening=True)
+        self._heard(None, text)
 
     def fermix_reply(self, call_id: str, text: str) -> str | None:
         """A function output: Fermix's answer to the voice's `ask_fermix`, to be

@@ -1854,8 +1854,10 @@ a bridge, `Grok.Session`, a `:temporary` process under `Grok.Supervisor` (a
 session `Registry`, then a `DynamicSupervisor`, so a registry crash takes the
 bridges with it), which the worker attaches to by the session id the bridge
 mints. It opens the voice's socket first (`XAIRealtimeClient`, with the
-call's instructions, context and the `grok.1` policy's two functions,
-`ask_fermix` and `end_call`, `Grok.Voice`), so a refused key or an
+call's instructions, which on the `grok.1` policy end with the call brief and
+how the call opens, since xAI documents instructions and no `system`
+conversation item, and the policy's two functions, `ask_fermix` and
+`end_call`, `Grok.Voice`), so a refused key or an
 unreachable voice dials nothing, and only then has the phone leg dial once:
 `PhoneLeg`, the GenServer that owns the `fermix-sip` helper for the call,
 spawned with no arguments and an empty environment (through the `disclaim`
@@ -1880,7 +1882,10 @@ keeps the Mac awake while the helper runs (`Meetings.Caffeinate`; nothing is
 held off macOS). xAI transcribes the called party only once an utterance
 ends, so the bridge reports each utterance's start (`remote_speech_started`,
 no words) and the worker hears them from it, as from their first words: the
-opening is never sent over a long greeting. A busy line (486, 600) or a
+opening is never sent over a long greeting. The opening is no conversation
+item either: the bridge asks for the reply owed with the call's instructions
+followed by it, xAI's per-response instructions, as Talk to Fermix's greeting
+is asked for (`Grok.Conversation`). A busy line (486, 600) or a
 declined call (603) closes as `busy` or `declined`, an end like one nobody
 answered; any other refusal of Telnyx's is a `call_failed` in its own words,
 then a confirmed close; one the helper found failing with no answer from

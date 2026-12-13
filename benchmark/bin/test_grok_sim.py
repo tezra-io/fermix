@@ -80,9 +80,8 @@ def _shape(value):
 
 # The fields a sent event may carry other than as its exemplar shows them: a
 # response's metadata is null for the voice's own response and an object for one
-# Fermix asked for, and a function output's acknowledgement has no role.
-_OPTIONAL = {("response.created", "response.metadata"), ("response.done", "response.metadata"),
-             ("conversation.item.added", "item.role")}
+# Fermix asked for.
+_OPTIONAL = {("response.created", "response.metadata"), ("response.done", "response.metadata")}
 
 
 def held_to_its_exemplar(event: dict) -> None:
@@ -167,21 +166,30 @@ class VoiceClient:
     def _read(self) -> None:
         reader = self.sock.makefile("rb")
         for _frame in range(200_000):
-            head = reader.read(2)
-            if len(head) < 2:
-                break
-            size = head[1] & 0x7F
-            if size == 126:
-                size = struct.unpack(">H", reader.read(2))[0]
-            elif size == 127:
-                size = struct.unpack(">Q", reader.read(8))[0]
-            payload = reader.read(size)
-            if head[0] & 0x0F == 0x8:
+            try:
+                head, payload = self._frame(reader)
+            except ConnectionResetError:
+                break  # the server reset the socket: its end, as a close is
+            if len(head) < 2 or head[0] & 0x0F == 0x8:
                 break
             event = json.loads(payload)
             held_to_its_exemplar(event)
             self.events.put(event)
         self.events.put(None)
+
+    @staticmethod
+    def _frame(reader) -> tuple[bytes, bytes]:
+        """One frame's two head bytes and its payload; a head short of two bytes
+        is the stream's end."""
+        head = reader.read(2)
+        if len(head) < 2:
+            return head, b""
+        size = head[1] & 0x7F
+        if size == 126:
+            size = struct.unpack(">H", reader.read(2))[0]
+        elif size == 127:
+            size = struct.unpack(">Q", reader.read(8))[0]
+        return head, reader.read(size)
 
     def close(self) -> None:
         """The socket's end, both ways: its reader's file holds it open otherwise."""
@@ -192,22 +200,20 @@ class VoiceClient:
         self.sock.close()
 
 
-def configure(voice: VoiceClient, session: dict | None = None, context=(BRIEF,)) -> None:
+def configure(voice: VoiceClient, session: dict | None = None) -> None:
     """What the bridge does once the voice's socket is open: the session's one
-    configuration (the wire fixture's), then the texts the session knows from
-    its start, each a system message."""
+    configuration (the wire fixture's, whose instructions end with the call's
+    brief and how it opens), and nothing more: it sends no message item."""
     voice.until("session.created")
     voice.send(session or WIRE["session"]["event"])
     voice.until("session.updated")
-    for index, text in enumerate(context):
-        voice.send(_text_item(f"fx_ctx_{index}", text))
-        voice.until("conversation.item.added")
 
 
-def _text_item(item_id: str, text: str) -> dict:
-    event = json.loads(json.dumps(CLIENT["context"]["event"]))
-    event["item"]["id"], event["item"]["content"][0]["text"] = item_id, text
-    return event
+def _message(item_id: str, role: str, text: str) -> dict:
+    """A message item, which a call's bridge never sends."""
+    return {"type": "conversation.item.create",
+            "item": {"id": item_id, "type": "message", "role": role,
+                     "content": [{"type": "input_text", "text": text}]}}
 
 
 def _output(item_id: str, call_id: str, text: str) -> dict:
@@ -219,6 +225,15 @@ def _output(item_id: str, call_id: str, text: str) -> dict:
 def _continue(request: str) -> dict:
     event = json.loads(json.dumps(CLIENT["response.create"]["event"]))
     event["response"]["metadata"]["fermix_continuation"] = request
+    return event
+
+
+def _opening(request: str, text: str) -> dict:
+    """The response Fermix asks for to say its opening `text`: the session's
+    instructions, then the opening."""
+    event = json.loads(json.dumps(CLIENT["response.create for the opening"]["event"]))
+    event["response"]["metadata"]["fermix_continuation"] = request
+    event["response"]["instructions"] = WIRE["session"]["instructions"] + "\n\n" + text
     return event
 
 
@@ -420,17 +435,17 @@ class MiniBridge:
         else:
             self.helper.send({"op": "hangup"})
 
-    def _ask_to_continue(self) -> None:
+    def _ask_to_continue(self, opening: str | None = None) -> None:
         self._requests += 1
-        self.voice.send(_continue(f"c{self._requests}"))
+        request = f"c{self._requests}"
+        self.voice.send(_continue(request) if opening is None else _opening(request, opening))
 
     def _opening(self) -> None:
         if self.answered_at is None or self.opened or self.spoke:
             return
         if time.monotonic() - self.answered_at >= OPENING_WAIT_S:
             self.opened = True
-            self.voice.send(_text_item("fx_opening", OPENING))
-            self._ask_to_continue()
+            self._ask_to_continue(OPENING)
 
 
 def _answers(script: ps.Script) -> list[str]:
@@ -526,6 +541,26 @@ def test_the_fixtures_own_session_is_taken_and_every_departure_refused(server):
     assert "creates" not in phone
 
 
+def test_the_brief_is_read_from_the_sessions_instructions_between_its_headings():
+    instructions = WIRE["session"]["instructions"]
+    assert gs.brief_section(instructions) == BRIEF
+    assert gs.brief_section("You are an AI assistant making a phone call.") == ""
+    assert gs.brief_section(instructions.split(gs.OPENS_HEADING)[0]) == ""
+
+
+def test_the_opening_is_a_response_whose_instructions_are_the_sessions_then_the_opening():
+    session = WIRE["session"]["instructions"]
+    assert gs.opening_text(_opening("c1", OPENING), session) == (OPENING, None)
+    assert gs.opening_text(_continue("c1"), session) == (None, None)
+    # A response's instructions stand in for the session's: an opening alone
+    # would leave the voice without its brief, and an empty one says nothing.
+    alone = _continue("c1")
+    alone["response"]["instructions"] = OPENING
+    for event in (alone, _opening("c1", " ")):
+        opening, problem = gs.opening_text(event, session)
+        assert opening is None and "the session's followed by the opening" in problem
+
+
 def test_a_socket_for_another_model_is_refused_at_its_upgrade(server):
     voice = VoiceClient(server.port, model="grok-3-voice-invented")
     voice.close()
@@ -537,9 +572,7 @@ def test_a_session_no_dial_binds_leaves_what_it_carried_wrong_with_the_attempt(s
     voice = VoiceClient(server.port)
     try:
         configure(voice)
-        user = _text_item("fx_user", "Hello?")
-        user["item"]["role"] = "user"
-        voice.send(user)
+        voice.send(_message("fx_user", "user", "Hello?"))
         assert voice.until("error")["error"]["code"] == "invalid_event"
         voice.send({"type": "session.start", "session": {}})
         voice.until("error")
@@ -621,6 +654,7 @@ def test_a_call_answered_silent_gets_fermixs_opening_and_its_voice_answers_the_r
     bridge = _play(server, "owner_phone")
     call = _call(server)["calls"]["n16465550175"]
     assert call["opening"] is True and bridge.opened
+    assert "protocol_errors" not in call
     # The script's voice line is the response Fermix asked for with its opening.
     created = [e["response"]["metadata"] for e in bridge.voice_events
                if e["type"] == "response.created"]
@@ -744,6 +778,25 @@ def test_a_function_output_for_no_call_the_voice_waits_on_is_refused(server):
         helper.close()
         voice.close()
     assert _call(server)["calls"]["n15125550193"]["protocol_errors"] == ["conversation.item.create"]
+
+
+def test_a_system_message_is_refused_as_something_fermix_no_longer_sends(server):
+    """The defect a stand-in that took them kept hidden: a brief or an opening
+    sent as a `system` item, which Grok does not read before anyone speaks."""
+    voice = VoiceClient(server.port)
+    configure(voice)
+    helper = PhoneHelper(server.port, "+15125550193")
+    try:
+        voice.until("input_audio_buffer.speech_started")
+        voice.send(_message("fx_brief", "system", BRIEF))
+        assert "no longer sends" in voice.until("error")["error"]["message"]
+        helper.send({"op": "hangup"})
+    finally:
+        helper.close()
+        voice.close()
+    call = _call(server)["calls"]["n15125550193"]
+    assert call["protocol_errors"] == ["conversation.item.create"]
+    assert call["brief"] == BRIEF
 
 
 def test_a_barge_in_is_cut_where_the_listener_stopped_hearing(server):

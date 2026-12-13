@@ -19,9 +19,10 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
        its leg's port, and with it any call, closed as it ends.
     2. `:opening`, the voice first. The socket opens asynchronously; on its
        `session_created` the session's configuration goes
-       (`Grok.Voice.session_update/2`), on `session_updated` each text the
-       session knows from its start (`Grok.Voice.context_event/2`). The
-       whole is bounded by `Limits.voice_session_open_ms/0`. A socket that
+       (`Grok.Voice.session_update/2`, whose instructions end with the
+       call's brief and how it opens: nothing is a conversation item), and
+       its `session_updated` is the dial's turn. The whole is bounded by
+       `Limits.voice_session_open_ms/0`. A socket that
        never opened (`Grok.Voice.connect_failure/1`), a vendor `error`, a
        turn detection other than server VAD or the bound passing answers
        the create `{:rejected, status, vendor}` (`status` `nil` for an
@@ -146,6 +147,7 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
     :connected_ms,
     :carrier_call_id,
     :cause,
+    :conversation,
     phase: :idle,
     dialed?: false,
     answered?: false,
@@ -153,8 +155,7 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
     held: 0,
     keys: %{},
     next_key: 1,
-    responses: %{},
-    conversation: Conversation.new()
+    responses: %{}
   ]
 
   # --- public API ---------------------------------------------------------------
@@ -181,7 +182,10 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
   def press(session, key) when is_pid(session) and is_binary(key),
     do: GenServer.call(session, {:press, key}, Limits.bridge_control_wait_ms())
 
-  @doc "Has the voice say `text`: for `nil` to the whole call, else as a delegation's answer."
+  @doc """
+  Has the voice say `text`: as a delegation's answer, or for `nil` as the
+  call's opening, in the reply asked for next (`Grok.Conversation`).
+  """
   @spec commentary(pid(), String.t() | nil, String.t()) ::
           {:ok, String.t()} | {:error, {:not_sent | :unknown, term()}}
   def commentary(session, delegation_id, text) when is_pid(session) and is_binary(text) do
@@ -342,19 +346,13 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
 
   defp opening(%{connected_ms: at} = state, {:session_updated, %{turn_detection: detection}})
        when is_integer(at) and detection in [nil, "server_vad"],
-       do: state |> send_context() |> dial()
+       do: dial(state)
 
   defp opening(%{connected_ms: at} = state, {:session_updated, _other}) when is_integer(at),
     do: unplaced(state, {:not_sent, :turn_detection_refused})
 
   defp opening(state, {:error, error}), do: unplaced(state, {:rejected, nil, vendor(error)})
   defp opening(state, _not_yet), do: state
-
-  defp send_context(state) do
-    Enum.reduce(state.request.context, state, fn text, acc ->
-      send_voice(acc, Voice.context_event(XAIRealtimeClient.new_item_id(), text))
-    end)
-  end
 
   defp vendor(error), do: Map.take(error, [:message, :code, :type])
 
@@ -574,14 +572,15 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
 
   defp press_key(state, _key), do: {{:error, {:not_sent, :ended}}, state}
 
-  # The text is sent first; whether that send went out is the answer.
+  # A delegation's output is sent first, and the opening's reply first when it
+  # is due now; whether that send went out is the answer. An opening owed for
+  # later is taken: its reply is asked for once due (`Grok.Conversation`).
   defp say(%{socket: socket} = state, delegation_id, text) when is_pid(socket) do
     item_id = XAIRealtimeClient.new_item_id()
 
     case Conversation.commentary(state.conversation, delegation_id, text, item_id) do
-      {:ok, [{:send, said} | effects], conversation} ->
-        state = %{state | conversation: conversation}
-        sent(voice_send(state, said), item_id, Enum.reduce(effects, state, &effect(&2, &1)))
+      {:ok, effects, conversation} ->
+        said(%{state | conversation: conversation}, effects, item_id)
 
       {:error, reason} ->
         {{:error, {:not_sent, reason}}, state}
@@ -589,6 +588,11 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
   end
 
   defp say(state, _delegation_id, _text), do: {{:error, {:not_sent, :voice_down}}, state}
+
+  defp said(state, [], item_id), do: {{:ok, item_id}, state}
+
+  defp said(state, [{:send, first} | effects], item_id),
+    do: sent(voice_send(state, first), item_id, Enum.reduce(effects, state, &effect(&2, &1)))
 
   defp sent(:ok, item_id, state), do: {{:ok, item_id}, state}
   defp sent({:error, reason}, _item_id, state), do: {{:error, {:unknown, reason}}, state}
@@ -717,7 +721,8 @@ defmodule FermixCore.PhoneCalls.Grok.Session do
       scrub: SecretScrub.scrubber([request.api_key, request.sip_password]),
       monotonic: Keyword.get(opts, :monotonic, &monotonic_ms/0),
       timers: Timers.new(schedule),
-      caller_ref: Process.monitor(caller)
+      caller_ref: Process.monitor(caller),
+      conversation: Conversation.new(Map.fetch!(request, :instructions))
     }
   end
 

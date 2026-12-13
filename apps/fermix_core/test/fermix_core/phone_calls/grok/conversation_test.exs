@@ -13,6 +13,10 @@ defmodule FermixCore.PhoneCalls.Grok.ConversationTest do
   alias FermixCore.PhoneCalls.Grok.Utterances
   alias FermixCore.PhoneCalls.Limits
 
+  @instructions "You are an AI assistant making a phone call.\n\n## Call brief\n\nInvented."
+
+  defp new, do: Conversation.new(@instructions)
+
   defp call(response, id, name \\ "ask_fermix"),
     do: %{response_id: response, item_id: "item_#{id}", call_id: id, name: name, arguments: "{}"}
 
@@ -41,7 +45,7 @@ defmodule FermixCore.PhoneCalls.Grok.ConversationTest do
     defp started(effects), do: for({:report, {:remote_speech_started, _}} = e <- effects, do: e)
 
     test "is reported once per utterance, once the call is answered" do
-      answered = Conversation.call_answered(Conversation.new())
+      answered = Conversation.call_answered(new())
 
       {effects, conversation} =
         run(answered, [{:speech_started, "item_u1"}, {:speech_started, "item_u1"}])
@@ -59,12 +63,12 @@ defmodule FermixCore.PhoneCalls.Grok.ConversationTest do
     end
 
     test "never before the call is answered" do
-      {effects, _conversation} = run(Conversation.new(), [{:speech_started, "item_u1"}])
+      {effects, _conversation} = run(new(), [{:speech_started, "item_u1"}])
       assert started(effects) == []
     end
 
     test "never for the voice's own audio" do
-      answered = Conversation.call_answered(Conversation.new())
+      answered = Conversation.call_answered(new())
 
       {effects, _conversation} =
         run(answered, [
@@ -86,7 +90,7 @@ defmodule FermixCore.PhoneCalls.Grok.ConversationTest do
         {:function_call, call("resp_#{div(n - 1, 8)}", "call_#{n}")}
       end
 
-    {effects, conversation} = run(Conversation.new(), events)
+    {effects, conversation} = run(new(), events)
     refute {:end, "voice_overrun"} in effects
     assert length(for({:report, {:delegation, _d}} <- effects, do: 1)) == 1_024
 
@@ -98,7 +102,7 @@ defmodule FermixCore.PhoneCalls.Grok.ConversationTest do
 
   test "a ninth call in one response is answered as too many, never run" do
     events = for n <- 1..9, do: {:function_call, call("resp_1", "call_#{n}")}
-    {effects, _conversation} = run(Conversation.new(), events)
+    {effects, _conversation} = run(new(), events)
 
     assert length(for({:report, {:delegation, _d}} <- effects, do: 1)) == 8
     assert [%{item: %{call_id: "call_9"}}] = sends(effects, "conversation.item.create")
@@ -106,7 +110,7 @@ defmodule FermixCore.PhoneCalls.Grok.ConversationTest do
 
   test "a repeated call is no second delegation" do
     {effects, _conversation} =
-      run(Conversation.new(), [
+      run(new(), [
         {:function_call, call("resp_1", "c1")},
         {:function_call, call("resp_1", "c1")}
       ])
@@ -116,7 +120,7 @@ defmodule FermixCore.PhoneCalls.Grok.ConversationTest do
 
   test "the voice's own reply after speech ends the grace; with none, the continuation waits it out" do
     {_effects, conversation} =
-      run(Conversation.new(), [
+      run(new(), [
         {:function_call, call("resp_1", "c1")},
         {:response_done, "resp_1", "completed", nil}
       ])
@@ -134,6 +138,63 @@ defmodule FermixCore.PhoneCalls.Grok.ConversationTest do
 
     {effects, _conversation} = ticks(conversation, grace)
     assert [_asked] = sends(effects, "response.create")
+  end
+
+  # The call's opening, Talk to Fermix's greeting's way (`GrokTurn.owe/1`): no
+  # item, and the reply owed says it under the session's instructions
+  # followed by it, xAI's per-response instructions.
+  describe "the opening" do
+    @said @instructions <> "\n\nGreet them."
+
+    # Each response asked for, as its `response` field.
+    defp asked(effects),
+      do: for(%{response: response} <- sends(effects, "response.create"), do: response)
+
+    test "is no item: the one reply asked for carries the session's instructions, then it" do
+      {:ok, effects, _conversation} =
+        Conversation.commentary(Conversation.call_answered(new()), nil, "Greet them.", "fx_1")
+
+      assert sends(effects, "conversation.item.create") == []
+      assert [%{instructions: @said, metadata: %{"fermix_continuation" => _id}}] = asked(effects)
+    end
+
+    test "a reply not started is asked again with the same instructions, then given up" do
+      {:ok, _effects, conversation} = Conversation.commentary(new(), nil, "Greet them.", "fx_1")
+      wait = div(Limits.continuation_wait_ms(), 20)
+
+      {effects, conversation} = ticks(conversation, wait)
+      assert [%{instructions: @said}] = asked(effects)
+
+      {effects, _conversation} = ticks(conversation, wait)
+      assert asked(effects) == []
+      assert {:warn, :continuation_not_started} in effects
+    end
+
+    # The called party speaking when it is sent: their speech starts the
+    # voice's own reply, which answers what was owed, and no later
+    # continuation carries the opening.
+    test "waits out the called party, whose own reply then answers it" do
+      {_effects, conversation} = run(Conversation.call_answered(new()), [{:speech_started, "u1"}])
+
+      {:ok, effects, conversation} =
+        Conversation.commentary(conversation, nil, "Greet them.", "fx_1")
+
+      assert effects == []
+
+      {effects, conversation} =
+        run(conversation, [
+          {:speech_stopped, "u1"},
+          {:response_created, "resp_own", nil},
+          {:function_call, call("resp_own", "c1")},
+          {:response_done, "resp_own", "completed", nil}
+        ])
+
+      assert asked(effects) == []
+
+      {:ok, effects, _conversation} = Conversation.commentary(conversation, "c1", "Yes.", "fx_2")
+      assert [response] = asked(effects)
+      refute Map.has_key?(response, :instructions)
+    end
   end
 
   describe "the order hold" do

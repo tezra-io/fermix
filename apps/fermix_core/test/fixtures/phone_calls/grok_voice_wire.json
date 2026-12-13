@@ -1,12 +1,12 @@
 {
-  "about": "The xAI realtime wire shapes a Grok phone call's voice bridge sends and reads (PhoneCalls.Grok.Voice, over Realtime.XAIRealtimeClient), taken from xAI's realtime WebSocket schema and its speech-to-speech guide as published on 28 November 2026 and unverified on a live call. Read by apps/fermix_core/test/fermix_core/phone_calls/grok_voice_wire_contract_test.exs, which builds every client event and decodes and maps every server event. Two readings of the documentation are taken here: a function tool is the flat form (type, name, description, parameters) every working example and the existing Grok code use, where the schema also describes a nested `function` object; and audio travels base64 inside JSON, the documented default. Every key, id, number and word is invented.",
+  "about": "The xAI realtime wire shapes a Grok phone call's voice bridge sends and reads (PhoneCalls.Grok.Voice, over Realtime.XAIRealtimeClient), taken from xAI's realtime WebSocket schema and its speech-to-speech guide as published on 28 November 2026 and unverified on a live call. Read by apps/fermix_core/test/fermix_core/phone_calls/grok_voice_wire_contract_test.exs, which builds every client event and decodes and maps every server event. Two readings of the documentation are taken here: a function tool is the flat form (type, name, description, parameters) every working example and the existing Grok code use, where the schema also describes a nested `function` object; audio travels base64 inside JSON, the documented default; and xAI documents a session's instructions and a response's own (`response.instructions`, which stands in for the session's for that one response) and no `system` conversation item, so the call's brief and how it opens end the session's instructions, under the two headings PhoneCalls.Prompt's grok.1 policy writes, and its opening is the instructions of the response that says it, after the session's own: the bridge sends no message item. Every key, id, number and word is invented.",
   "session": {
-    "instructions": "You are an AI assistant making a phone call.",
+    "instructions": "You are an AI assistant making a phone call.\n\n## Call brief\n\nCall brief. Objective: \"Ask whether a table for two is free at seven.\"\n\n## How the call opens\n\nHow the call opens: answer them.",
     "voice": "eve",
     "event": {
       "type": "session.update",
       "session": {
-        "instructions": "You are an AI assistant making a phone call.",
+        "instructions": "You are an AI assistant making a phone call.\n\n## Call brief\n\nCall brief. Objective: \"Ask whether a table for two is free at seven.\"\n\n## How the call opens\n\nHow the call opens: answer them.",
         "voice": "eve",
         "turn_detection": {"type": "server_vad"},
         "reasoning": {"effort": "high"},
@@ -44,19 +44,6 @@
     }
   },
   "client_events": {
-    "context": {
-      "item_id": "fx_wire_1",
-      "text": "Call brief. Objective: \"Ask whether a table for two is free at seven.\"",
-      "event": {
-        "type": "conversation.item.create",
-        "item": {
-          "id": "fx_wire_1",
-          "type": "message",
-          "role": "system",
-          "content": [{"type": "input_text", "text": "Call brief. Objective: \"Ask whether a table for two is free at seven.\""}]
-        }
-      }
-    },
     "commentary_for_a_delegation": {
       "item_id": "fx_wire_2",
       "delegation_id": "call_wire_7",
@@ -64,20 +51,6 @@
       "event": {
         "type": "conversation.item.create",
         "item": {"id": "fx_wire_2", "type": "function_call_output", "call_id": "call_wire_7", "output": "The 7:30 table is free."}
-      }
-    },
-    "commentary_for_the_call": {
-      "item_id": "fx_wire_3",
-      "delegation_id": null,
-      "text": "Greet the person on the line.",
-      "event": {
-        "type": "conversation.item.create",
-        "item": {
-          "id": "fx_wire_3",
-          "type": "message",
-          "role": "system",
-          "content": [{"type": "input_text", "text": "Greet the person on the line."}]
-        }
       }
     },
     "input_audio_buffer.append": {
@@ -96,6 +69,18 @@
     "response.create": {
       "continuation": "c1",
       "event": {"type": "response.create", "response": {"metadata": {"fermix_continuation": "c1"}}}
+    },
+    "response.create for the opening": {
+      "continuation": "c2",
+      "instructions": "You are an AI assistant making a phone call.\n\n## Call brief\n\nCall brief. Objective: \"Ask whether a table for two is free at seven.\"\n\n## How the call opens\n\nHow the call opens: answer them.",
+      "opening": "Greet the person on the line.",
+      "event": {
+        "type": "response.create",
+        "response": {
+          "metadata": {"fermix_continuation": "c2"},
+          "instructions": "You are an AI assistant making a phone call.\n\n## Call brief\n\nCall brief. Objective: \"Ask whether a table for two is free at seven.\"\n\n## How the call opens\n\nHow the call opens: answer them.\n\nGreet the person on the line."
+        }
+      }
     }
   },
   "server_events": {
@@ -122,7 +107,7 @@
     "conversation.item.added": {
       "decoded": "item_added",
       "seam": null,
-      "event": {"event_id": "event_wire_5", "type": "conversation.item.added", "item": {"id": "fx_wire_1", "type": "message", "role": "system"}}
+      "event": {"event_id": "event_wire_5", "type": "conversation.item.added", "item": {"id": "fx_wire_2", "type": "function_call_output"}}
     },
     "conversation.item.input_audio_transcription.completed": {
       "decoded": "user_transcript",

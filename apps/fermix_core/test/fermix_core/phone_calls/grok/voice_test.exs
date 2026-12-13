@@ -61,6 +61,39 @@ defmodule FermixCore.PhoneCalls.Grok.VoiceTest do
     end
   end
 
+  # xAI documents no `system` conversation item: the worker's words are a
+  # function's output or a response's own instructions, never a message.
+  describe "what the worker says" do
+    test "a delegation's answer is its call's output" do
+      assert Voice.commentary_event("fx_1", "call_1", "Yes.") ==
+               %{
+                 type: "conversation.item.create",
+                 item: %{
+                   id: "fx_1",
+                   type: "function_call_output",
+                   call_id: "call_1",
+                   output: "Yes."
+                 }
+               }
+
+      assert_raise FunctionClauseError, fn -> Voice.commentary_event("fx_1", nil, "Yes.") end
+    end
+
+    test "the opening is a response whose instructions are the session's, then the opening" do
+      assert Voice.opening_event("c1", "Be brief.", "Greet them.") ==
+               %{
+                 type: "response.create",
+                 response: %{
+                   metadata: %{"fermix_continuation" => "c1"},
+                   instructions: "Be brief.\n\nGreet them."
+                 }
+               }
+
+      assert_raise FunctionClauseError, fn -> Voice.opening_event("c1", "", "Greet them.") end
+      assert_raise FunctionClauseError, fn -> Voice.opening_event("c1", "Be brief.", "") end
+    end
+  end
+
   describe "function_call/1" do
     test "each of the call's reasons ends it; ask_fermix is a delegation under the call's id" do
       for reason <- CallControls.finish_reasons() do

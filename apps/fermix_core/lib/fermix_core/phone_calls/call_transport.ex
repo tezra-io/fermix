@@ -206,7 +206,8 @@ defmodule FermixCore.PhoneCalls.CallTransport do
   Everything one create needs, explicit: the key it authenticates with, the
   model and voice the row was admitted with, the telephone instructions, the
   texts the session knows from its start (`PhoneCalls.Prompt`'s `context`:
-  the brief, then how the call opens), the number dialed and the owner's
+  on GPT-Live the brief, then how the call opens; none on Grok, whose
+  instructions end with both), the number dialed and the owner's
   connection it is dialed through, and the call's telemetry identifiers
   (`session_id`, and `parent_session`, the turn that asked for the call), for
   a transport whose engine calls a model provider itself and reports each

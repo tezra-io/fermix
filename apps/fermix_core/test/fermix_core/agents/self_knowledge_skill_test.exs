@@ -623,7 +623,7 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     assert reference =~ "`mix fermix.sip_helper`"
     refute reference =~ "no released build carries"
     refute body =~ "no released build carries yet"
-    assert reference =~ "No real call has been placed on Grok yet."
+    refute reference =~ "No real call has been placed on Grok yet."
 
     finish =
       Enum.map_join(PhoneCallControls.finish_reasons(), ", ", fn reason ->
