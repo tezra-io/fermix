@@ -12,7 +12,7 @@ reach, through every party that can move it:
 - a check-in run (`OpenLoops.CheckIn`): the model's decision (speak, silent,
   later or close; a later takes a failed run's retry path, so it is that
   touch's one retry, `after_outcome/4`'s `@retry_outcomes`), the re-read of its
-  claim (`still_claimed/1`), the spend of the owner's day on that claim
+  claim (`still_claimed/1`), the spend from the owner's budget on that claim
   (`spend_then_deliver/3` → `Repo.spend_open_loop_budget/5`), one `ChannelSend`
   attempt, the history row (`ConversationStore.add_message/4`), and the
   compare-and-set finalising write (`Repo.finalize_open_loop_checkin/4`);
@@ -69,11 +69,14 @@ is on a later local day, as every touch after a raise, a silence, a later or a
 failed run is. The rung 1 window is one boolean on a due row
 (`rung1_until > now`), and `untilSet` is the column (`rung1_until IS NOT
 NULL`). An `after` touch lapses `LapseDays` midnights after it came due (14 days
-in the code, measured from `next_touch_at`). The daily budget is what the claim
-reads: the row's `last_rung2_at` is today (`rung2Today`, which `Spend` sets and
-`NewDay` resets), the column `budget_spent_since/3` reads. With
-`SpendBeforeSend` off it is the budget before the fix: the loop's last touch was
-a rung 2 touch today (`lastRung = 2 /\ touchedToday`).
+in the code, measured from `next_touch_at`). The budget is what the claim reads
+for one loop: the row's `last_rung2_at` is today (`rung2Today`, which `Spend`
+sets and `NewDay` resets), and `Lifecycle.budget_opens/4` gives such a loop no
+room until the next day. The rest of that rule is the owner's across loops (two
+check-ins a day, three hours apart, read from `budget/3`'s count and latest
+stamp) and never binds one loop. With `SpendBeforeSend` off it is the budget
+before the fix: the loop's last touch was a rung 2 touch today
+(`lastRung = 2 /\ touchedToday`).
 
 **Bounds.** Two check-in child slots (`CheckInSupervisor`'s `max_children`), one
 crash, two midnights to the date, two midnights to an `after` touch's lapse.
@@ -102,17 +105,17 @@ check):
 |---|---|---|
 | `SingleClaimant` | The claim's `WHERE state = 'due' AND claimed_at IS NULL` (`open_loops_sql.ex:876-889`) and the scheduler's skip of an owner with a run in flight (`scheduler.ex:261-267`). Redundant layers; one switch turns off both. | Two runs hold the loop. |
 | `FinalizeIsCAS` | The finalising write's `WHERE id = ? AND state = 'due' AND claimed_at = ?` (`open_loops_sql.ex:792-804`). | The run writes whatever the row became. |
-| `ChecksBeforeSend` | `CheckIn.still_claimed/1` before the send, and the budget spend's `WHERE id = ? AND state = 'due' AND claimed_at = ?` (`open_loops_sql.ex:818-834`). Redundant layers; one switch turns off both. | The run sends without re-reading, and the spend writes whatever the row became. |
+| `ChecksBeforeSend` | `CheckIn.still_claimed/1` before the send, and the budget spend's `WHERE id = ? AND state = 'due' AND claimed_at = ?` (`open_loops_sql.ex:861-878`). Redundant layers; one switch turns off both. | The run sends without re-reading, and the spend writes whatever the row became. |
 | `WhereLiveGuard` | Every settle's `WHERE state IN ('open','due','asked')` (`open_loops_sql.ex:769-779`). | A settle reaches a closed or expired row. |
 | `SettleClearsClaim` | `claimed_at = NULL` in every settle and finalize (`write_settle/5`, `:859-873`), backed by the `CHECK (claimed_at IS NULL OR state = 'due')`. | A settle leaves the claim. |
-| `BudgetRead` | The claim reads `budget_spent_since/3` (`:1160-1173`) through `Scheduler.budget_for/2` (`scheduler.ex:310-325`). | No budget. |
-| `SpendBeforeSend` | The run spends the owner's day before its one send (`CheckIn.spend_then_deliver/3`; `Repo.spend_open_loop_budget/5`, `open_loops_sql.ex:818-834`), stamping `last_rung2_at`, the one column the budget reads and no touch writes. The same transaction refuses the stamp (`budget_spent`) when any row of the owner's already carries one since the local day began; with one loop modelled that branch is never taken. | The budget is the loop's last recorded touch, as before the fix. |
+| `BudgetRead` | The claim reads `budget/3` (`:1209-1221`) through `Scheduler.budget_for/2` (`scheduler.ex:323-343`) into `Lifecycle.budget_opens/4` (`lifecycle.ex:324-346`): a loop that had its check-in since the local day began has no room until the next day. | No budget. |
+| `SpendBeforeSend` | The run spends from the owner's budget before its one send (`CheckIn.spend_then_deliver/3`; `Repo.spend_open_loop_budget/5`, `open_loops_sql.ex:861-878`), stamping `last_rung2_at`, the one column the budget reads and no touch writes. The same transaction refuses the stamp (`budget_spent`) unless `Lifecycle.budget_opens/4` gives the loop room (`budget_open/4`, `:896-903`); the claim read the same rule, so with one loop modelled that branch is never taken. | The budget is the loop's last recorded touch, as before the fix. |
 | `TouchCap` | A dated table ends at the hand-back, whose touch arms the answer day (`Lifecycle.after_touch/4`, `following_touch/4`, `Defaults.slots/1`); the spent phase counts touches against the table (`Lifecycle.phase/1`); `asked` is refused at three; the `CHECK touches BETWEEN 0 AND 3`. One switch for all. | The hand-back re-arms itself. |
 | `AfterCap` | An `after` loop is spent once its two touches are used (`phase/1`, `lifecycle.ex:732-734`; `Defaults.after_max_touches/0`), so a raise is refused, its arrival expires it, and a plan or a new `ask_after` is refused `:touches_spent` (`touch_left/1`, `:457-460`). | A not yet after the second touch arms a third. |
 | `AskedNeedsDue` | A raise is recorded only on a due row; on any other `asked` is refused `:not_due` (`asked/3`, `lifecycle.ex:510-518`). | The main agent records a raise on an open row before its touch. |
 | `NextTouchLaterDay` | The touch after a touch is the first slot on a later local day than the touch (`following_touch/4` → `next_later_day_slot/5`, `lifecycle.ex:318-345`). | A conversation loop raised on its next slot's day, before that slot's time, is armed again that day (OL-3). |
 | `SlotGate` | A row becomes due only once its pending touch has arrived: `scan_candidates/3`'s `next_touch_at <= now` (`open_loops_sql.ex:938-952`) and `due_decision/2`'s `:not_yet` for a future one (`lifecycle.ex:175`). | The scan marks a row due early. |
-| `ConversationGate` | A loop kept for conversation never gets a check-in (`rung2_eligible?/4`, `lifecycle.ex:285`), has no hand-back (`Defaults.slots/2`, `defaults.ex:257-259`; `arrived/3` expires where the hand-back would be), and its rung 1 window runs slot to slot (`rung1_until/2`, `conversation_close/1`, `:225-243`). | It is treated as a loop raised by message. |
+| `ConversationGate` | A loop kept for conversation never gets a check-in (`rung2_eligible?/4`, `lifecycle.ex:299`), has no hand-back (`Defaults.slots/2`, `defaults.ex:257-259`; `arrived/3` expires where the hand-back would be), and its rung 1 window runs slot to slot (`rung1_until/2`, `conversation_close/1`, `:225-243`). | It is treated as a loop raised by message. |
 | `WindowCleared` | Every write that moves a row out of due clears `rung1_until`: `normalize_changes/1`'s `window_cleared/1` (`open_loops_sql.ex:573-576`) and the scan's own `rung1_until = NULL` (`apply_decision/4`, `:997-1023`), backed by the `CHECK ((state = 'due') = (rung1_until IS NOT NULL))`. | A raise or settle leaves the window on a row no longer due. |
 | `WindowLapses` | A conversation loop's window that closes unraised takes the quiet path into the next slot's window (`become_due/2`, `window_lapsed?/2`, `next_window/1`, `lifecycle.ex:202-223`; `apply_decision/4` `{:lapse, …}`, `open_loops_sql.ex:984-995`). | The window only closes, and the loop sits due until its date. |
 | `BootSweep` | `Scheduler.boot_sweep/1` (`scheduler.ex:189-204`). | Nothing runs at boot. |
@@ -154,8 +157,10 @@ check):
     §11). This rests on `WindowLapses` (check 27: the first window closes, the
     loop sits due and hidden from the due note until its date).
 - Checks 10 to 13: the owner receives at most one unprompted check-in a day
-  (M78 §6 Caps, D6), across both timings, with plans for later the same day and
-  failed sends, through each path that once broke it: a crash between the send
+  about a loop (M78 §6 Caps and D6 as the owner's decision of 12 December 2026
+  left them: two a day across loops, one for any one loop), across both
+  timings, with plans for later the same day and failed sends, through each
+  path that once broke it: a crash between the send
   and its ledger write (10, 11,117 states), an answer landing during the send
   (11, 30,550), a send the platform showed but answered as failed (12, 10,338),
   and a rung 1 raise after the day's rung 2 (13, 8,515). Each rests on
@@ -285,14 +290,21 @@ it was committed; check 31 reproduces it with the fix switched off.
 ## Not modelled
 
 - **Several loops.** The budget and the owner-busy skip are the owner's across
-  loops; OL-2's realistic path needs two. Across loops two layers keep two
-  runs from both sending on one day: the scheduler's owner-busy skip, and the
-  spend's own refusal of a day any row of the owner's already stamped
-  (`budget_spent`, read and written in one transaction on the single writer;
-  the run then closes as an `error` and re-arms, and nothing is sent). The
-  one-loop model exercises neither. Nor does it weigh loops against each other:
+  loops; OL-2's realistic path needs two. Across loops the budget is two
+  check-ins a local day, at least three hours apart, each about a different
+  loop (`Lifecycle.budget_opens/4`, `Defaults.checkins_per_day/0`,
+  `Defaults.checkin_gap_ms/0`; the owner's decision of 12 December 2026, one a
+  day before it), and two layers hold it: the scheduler, which weighs the
+  budget before each claim and skips an owner with a run in flight, and the
+  spend's own refusal of a loop the same rule gives no room (`budget_spent`,
+  read and written in one transaction on the single writer; the run then closes
+  as an `error` and re-arms, and nothing is sent). The one-loop model holds the
+  part of the rule one loop can reach, its own one check-in a day, and
+  exercises neither the count of two nor the three hours, which ExUnit holds
+  (`lifecycle_test.exs`, `scheduler_test.exs`, `repo_open_loops_test.exs`). Nor
+  does it weigh loops against each other:
   the claim pass takes dated loops first, nearest date first, then loops waited
-  on, oldest anchor first (`weigh_due/3`, `scheduler.ex:235-257`), since a
+  on, oldest anchor first (`weigh_due/3`, `scheduler.ex:238-257`), since a
   deadline loses its value after its date while "how did it go" keeps a day.
 - **Classes short and imminent.** Short is two slots of the same table; imminent
   is rung 1 only and expires at its date. A moved date re-derives the class; the

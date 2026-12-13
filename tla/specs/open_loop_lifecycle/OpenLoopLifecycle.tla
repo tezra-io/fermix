@@ -29,13 +29,15 @@
 (* (`planned`). An after loop's phase is read off its touches and state,   *)
 (* as Lifecycle.phase/1 reads it; `slot` stays 0.                          *)
 (*                                                                         *)
-(* Not modelled: several loops (the budget is the owner's across loops;    *)
-(* OL-2 in the README walks the two-loop path), classes short and imminent *)
-(* (a moved date re-derives the class; the spec keeps the medium and long  *)
-(* table), message wording, the active-hours derivation, a provider failure*)
-(* inside the run (the same failed-outcome path as a failed send), the due *)
-(* note's text, the follow-up record (open_loop_reactions, its own table), *)
-(* the 20-loop cap, a re-note (kind_conflict and existing are single-call  *)
+(* Not modelled: several loops (the budget is the owner's across loops: two*)
+(* check-ins a day, three hours apart, each about a different loop, so one *)
+(* loop has at most one a day, which is the part this spec holds; OL-2 in  *)
+(* the README walks the two-loop path), classes short and imminent (a moved*)
+(* date re-derives the class; the spec keeps the medium and long table),   *)
+(* message wording, the active-hours derivation, a provider failure inside *)
+(* the run (the same failed-outcome path as a failed send), the due note's *)
+(* text, the follow-up record (open_loop_reactions, its own table), the    *)
+(* 20-loop cap, a re-note (kind_conflict and existing are single-call      *)
 (* rules), and a telemetry or history write that errors. Only SQLite rows  *)
 (* survive a crash.                                                        *)
 (*                                                                         *)
@@ -44,11 +46,11 @@
 (* one side effect at the platform. Every path:line below names the M83    *)
 (* working tree it was written against, re-read at the next re-pin.       *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/open_loops/lifecycle.ex @ e96a5c0797fa
-\* SOURCE: apps/fermix_core/lib/fermix_core/open_loops/defaults.ex @ ad8d423dde0f
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/open_loops_sql.ex @ f903626d13d5
-\* SOURCE: apps/fermix_core/lib/fermix_core/open_loops/scheduler.ex @ 0ad85e0f020e
-\* SOURCE: apps/fermix_core/lib/fermix_core/open_loops/check_in.ex @ 0fe98841d017
+\* SOURCE: apps/fermix_core/lib/fermix_core/open_loops/lifecycle.ex @ a6398a72b8a2
+\* SOURCE: apps/fermix_core/lib/fermix_core/open_loops/defaults.ex @ f50cdf60b25c
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/open_loops_sql.ex @ d3a18130e3b7
+\* SOURCE: apps/fermix_core/lib/fermix_core/open_loops/scheduler.ex @ 01e903f5163c
+\* SOURCE: apps/fermix_core/lib/fermix_core/open_loops/check_in.ex @ a8a5d015c572
 \* SOURCE: apps/fermix_core/lib/fermix_core/open_loops/registry.ex#update,answer_args,plan_at,plan_day,optional_ask_after,resolve_ask_after,after_instant @ b0c445aad545
 EXTENDS Naturals, FiniteSets
 
@@ -87,19 +89,22 @@ CONSTANTS
                          \* closed_meanwhile when its claim no longer stands
                          \* (CheckIn.still_claimed/1), and the budget spend is a
                          \* compare-and-set on the same claim (spend_budget/5,
-                         \* open_loops_sql.ex:818-834); redundant layers, one switch
+                         \* open_loops_sql.ex:861-878); redundant layers, one switch
     WhereLiveGuard,      \* every settle carries WHERE state IN ('open','due','asked')
                          \* (settle/4, :769-779), so a terminal row is unreachable
     SettleClearsClaim,   \* every settle and finalize sets claimed_at = NULL
                          \* (write_settle/5, :859-873), backed by the CHECK
                          \* claimed_at IS NULL OR state = 'due' (:333)
-    BudgetRead,          \* a claim needs the owner's day unspent:
-                         \* budget_spent_since/3 (:1160-1173) read by
-                         \* Scheduler.budget_for/2 (scheduler.ex:310-325) into
-                         \* Lifecycle.rung2_eligible?/4 (lifecycle.ex:281-291)
-    SpendBeforeSend,     \* the run spends the owner's day before its one send:
-                         \* CheckIn.spend_then_deliver/3 -> Repo.spend_open_loop_budget/5
-                         \* (spend_budget/5, open_loops_sql.ex:818-834) stamps
+    BudgetRead,          \* a claim needs room in the owner's budget, which for
+                         \* one loop is no check-in of its own since the local
+                         \* day began: budget/3 (:1209-1221) read by
+                         \* Scheduler.budget_for/2 (scheduler.ex:323-343) into
+                         \* Lifecycle.budget_opens/4 (lifecycle.ex:324-346),
+                         \* whose answer rung2_eligible?/4 (:295-305) takes
+    SpendBeforeSend,     \* the run spends from the owner's budget before its one
+                         \* send: CheckIn.spend_then_deliver/3 ->
+                         \* Repo.spend_open_loop_budget/5
+                         \* (spend_budget/5, open_loops_sql.ex:861-878) stamps
                          \* last_rung2_at, the column the budget reads, which no
                          \* touch writes; off, the budget is the loop's last
                          \* recorded touch, as it was before the fix (OL-1, OL-2)
@@ -127,7 +132,7 @@ CONSTANTS
                          \* (open_loops_sql.ex:938-952) and due_decision/2's
                          \* :not_yet for a future next_touch_at (lifecycle.ex:175)
     ConversationGate,    \* a loop kept for conversation never gets a check-in
-                         \* (rung2_eligible?/4 :285) and has no hand-back
+                         \* (rung2_eligible?/4 :299) and has no hand-back
                          \* (Defaults.slots/2, defaults.ex:257-259; arrived/3
                          \* :189, :196 expire where the hand-back would be), and its
                          \* rung 1 window runs slot to slot (rung1_until/2 :225-231,
@@ -228,11 +233,16 @@ datePassed == daysLeft = 0
 \* The pending touch is a before-the-date one: slot 0 or 1, or a plan (never later
 \* than the date, Lifecycle.plan_bound/3, lifecycle.ex:481-485).
 BeforeDate == slot <= 1 \/ planned
-\* The day's budget as the claim reads it. With the spend, last_rung2_at is
-\* since the local day began (budget_spent_since/3 reads MAX(last_rung2_at) >=
-\* the day's start over every row of the owner). Without it, the loop's last
-\* touch was a rung 2 touch today: the columns the budget read before the fix
-\* (last_touch_rung = 2 AND last_touch_at >= the day's start).
+\* The owner's budget as the claim reads it for this one loop. With the spend,
+\* the loop's last_rung2_at is since the local day began, and
+\* Lifecycle.budget_opens/4 gives such a loop no room until the next day. The
+\* rest of that rule is the owner's across loops and never binds one loop:
+\* budget/3 counts the owner's rows stamped since the day's start (two are a
+\* day's most, and one loop is one row) and keeps the latest stamp, from which
+\* two check-ins are three hours apart (one loop's own are a night apart).
+\* Without the spend, the loop's last touch was a rung 2 touch today: the
+\* columns the budget read before the fix (last_touch_rung = 2 AND
+\* last_touch_at >= the day's start).
 BudgetSpent ==
     /\ BudgetRead
     /\ IF SpendBeforeSend THEN rung2Today ELSE lastRung = 2 /\ touchedToday
@@ -423,11 +433,11 @@ ConvLapse ==
                    rung2Today, cls, reach, holder, clockVars, run, lost, sched, faults,
                    obsVars>>
 
-\* The same pass, Scheduler.weigh_due/3 (scheduler.ex:235-257): skip an owner
+\* The same pass, Scheduler.weigh_due/3 (scheduler.ex:238-257): skip an owner
 \* with a run in flight, read the hours and the budget,
 \* Lifecycle.rung2_eligible?/4 (conversation, window closed, active hours,
-\* budget; lifecycle.ex:281-291), then Repo.claim_open_loop_checkin/3
-\* (open_loops_sql.ex:876-889) and a CheckInSupervisor child. CHOOSE takes one
+\* budget; lifecycle.ex:295-305), then Repo.claim_open_loop_checkin/3
+\* (open_loops_sql.ex:922-934) and a CheckInSupervisor child. CHOOSE takes one
 \* free child slot, always the same one for the same state: slots are
 \* interchangeable.
 Claim ==
@@ -475,13 +485,14 @@ Check(r) ==
     /\ UNCHANGED <<rowVars, holder, clockVars, lost, sched, faults, obsVars>>
 
 \* CheckIn.spend_then_deliver/3 -> Repo.spend_open_loop_budget/5 (spend_budget/5,
-\* open_loops_sql.ex:818-834): the owner's day is spent before the send, a
+\* open_loops_sql.ex:861-878): the owner's budget is spent before the send, a
 \* compare-and-set on the claim the run holds that stamps last_rung2_at, refused
-\* (budget_spent) in the same transaction when any row of the owner's already
-\* carries today's stamp; with one loop that refusal is never reached. A claim
-\* that no longer stands is closed_meanwhile: nothing spent, nothing sent. A
-\* send that then fails, a crash, or an answer during the send leaves the day
-\* spent. Without the spend the run goes from its re-read straight to the send.
+\* (budget_spent) in the same transaction unless Lifecycle.budget_opens/4 gives
+\* the loop room (budget_open/4, :896-903); the claim read the same rule, so
+\* with one loop that refusal is never reached. A claim that no longer stands
+\* is closed_meanwhile: nothing spent, nothing sent. A send that then fails, a
+\* crash, or an answer during the send leaves the loop's day spent. Without the
+\* spend the run goes from its re-read straight to the send.
 Spend(r) ==
     /\ SpendBeforeSend
     /\ run[r] = "checked"
@@ -925,8 +936,10 @@ AfterTouchBound == After => touches <= 2
 \* loop"; §18: "a closed or expired row is unreachable by any write path".
 TerminalNeverReopens == wasTerminal => state \in Terminal
 
-\* M78 §6 Caps: "Unprompted check-ins per day, all loops | 1"; D6 "1 unprompted
-\* a day". Read as: the owner receives at most one rung 2 message a local day.
+\* M78 §6 Caps and D6, as the owner's decision of 12 December 2026 left them:
+\* two unprompted check-ins a day across loops, three hours apart, and one a
+\* day for any one loop. This spec has one loop, so it reads: the owner
+\* receives at most one rung 2 message about the loop a local day.
 OneUnpromptedPerDay == sentToday <= 1
 
 \* M78 §18: zero rows from the finalising compare-and-set means "the owner
