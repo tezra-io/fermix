@@ -6,24 +6,26 @@
 """Hermetic tests for pin_iroh_helper.
 
 No network, no cosign, no helper: the release is a dict of fake assets built
-here from minimal ELF and Mach-O headers, every download goes through a fake
-`fetch` and every subprocess through a fake `runner`. Run with:
+by pinned_helper_fakes from minimal ELF and Mach-O headers, every download goes
+through a fake `fetch` and every subprocess through a fake `runner`. Run with:
   uv run scripts/release/test_pin_iroh_helper.py
 """
 
 import contextlib
-import hashlib
 import io
 import json
-import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import pin_iroh_helper as pin  # noqa: E402
+import pinned_helper as shared  # noqa: E402
+import pinned_helper_fakes as fakes  # noqa: E402
+from pinned_helper_fakes import elf, fat_macho, macho, sha, with_cosign, without_cosign  # noqa: E402
 
 TAG = "v0.1.0"
 IDENTITY = "https://github.com/tezra-io/fermix-iroh/.github/workflows/release.yml@refs/tags/v0.1.0"
@@ -35,114 +37,14 @@ NOTICES_TEXT = "MIT License\n\nCopyright (c) 2026 Tezra.io\n\n—— third-party
 LINUX_HOST = ("Linux", "x86_64")
 CHECKED_IN_PIN = Path(__file__).resolve().parents[2] / "apps/fermix_core/priv/iroh_helper/PIN.json"
 
-PT_LOAD = 1
-
-
-def elf(machine=pin.EM_X86_64, *, interp=False, elf_class=2):
-    """A minimal ELF: header, a PT_LOAD, and (when asked) a PT_INTERP after it."""
-
-    types = [PT_LOAD, pin.PT_INTERP] if interp else [PT_LOAD]
-    ident = b"\x7fELF" + bytes([elf_class, 1, 1]) + bytes(9)
-    header = struct.pack("<16sHHIQQQIHHHHHH", ident, 3, machine, 1, 0, 64, 0, 0, 64, 56, len(types), 0, 0, 0)
-    tables = b"".join(struct.pack("<IIQQQQQQ", kind, 5, 0, 0, 0, 0, 0, 0) for kind in types)
-    return header + tables + f"static helper for machine {machine}".encode()
-
-
-def macho(cpu=pin.CPU_TYPE_ARM64, magic=pin.MH_MAGIC_64):
-    return struct.pack("<IiiIIIII", magic, cpu, 0, 2, 0, 0, 0, 0) + f"thin helper for {cpu:#x}".encode()
-
-
-def fat_macho():
-    return struct.pack(">II", 0xCAFEBABE, 2) + bytes(40)
+# The release and the runner as fermix-iroh's: `FakeRelease()` is v0.1.0 with
+# the notices, `FakeRunner()` a helper that says this hello and version line.
+FakeRelease = partial(fakes.FakeRelease, pin.HELPER, TAG, notices=NOTICES_TEXT)
+FakeRunner = partial(fakes.FakeRunner, hello=HELLO, version=VERSION_LINE)
 
 
 def good_binaries():
-    return {
-        "fermix-iroh-macos-aarch64": macho(pin.CPU_TYPE_ARM64),
-        "fermix-iroh-macos-x86_64": macho(pin.CPU_TYPE_X86_64),
-        "fermix-iroh-linux-aarch64": elf(pin.EM_AARCH64),
-        "fermix-iroh-linux-x86_64": elf(pin.EM_X86_64),
-    }
-
-
-def sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-class FakeRelease:
-    """The release's files by URL, with each sidecar and SHA256SUMS written honestly
-    unless a test overrides one. `notices=None` is a release without them."""
-
-    def __init__(self, binaries=None, *, notices=NOTICES_TEXT, sidecars=None, sums=None):
-        self.binaries = binaries or good_binaries()
-        self.notices = notices
-        self.sidecars = sidecars or {}
-        self.sums = sums or {}
-        self.fetched = []
-
-    def files(self):
-        files, lines = {}, []
-        assets = {**self.binaries, **({} if self.notices is None else {NOTICES: self.notices})}
-        for asset, data in sorted(assets.items()):
-            digest = self.sidecars.get(asset, sha(data))
-            files[asset] = data
-            files[f"{asset}.sha256"] = f"{digest}  {asset}\n".encode()
-            files[f"{asset}.sig"] = b"signature"
-            files[f"{asset}.pem"] = b"certificate"
-            lines.append(f"{self.sums.get(asset, sha(data))}  {asset}")
-        files["SHA256SUMS"] = ("\n".join(lines) + "\n").encode()
-        return files
-
-    def fetch(self, url):
-        self.fetched.append(url)
-        prefix = f"https://github.com/tezra-io/fermix-iroh/releases/download/{TAG}/"
-        name = url.removeprefix(prefix)
-        files = self.files()
-        if not url.startswith(prefix) or name not in files:
-            raise pin.PinError(f"{url} answered HTTP 404")
-        return files[name]
-
-
-class FakeRunner:
-    """cosign answers `cosign_exit` (for `cosign_refuses` alone, when it names an
-    asset); the helper prints `hello` and exits `helper_exit`, and under
-    `--version` prints `version` and exits `version_exit`."""
-
-    def __init__(
-        self, *, cosign_exit=0, cosign_refuses=None, hello=HELLO, helper_exit=0, version=VERSION_LINE, version_exit=0
-    ):
-        self.cosign_exit = cosign_exit
-        self.cosign_refuses = cosign_refuses
-        self.hello = hello
-        self.helper_exit = helper_exit
-        self.version = version
-        self.version_exit = version_exit
-        self.cosign_calls = []
-        self.helper_calls = []
-        self.paths_seen = []
-
-    def __call__(self, command, **kwargs):
-        if command[0] == "/fake/bin/cosign":
-            self.cosign_calls.append(command)
-            self.paths_seen.append(Path(command[-1]))
-            refused = self.cosign_refuses in (None, Path(command[-1]).name)
-            exit_code = self.cosign_exit if refused else 0
-            stderr = "" if exit_code == 0 else "error: none of the expected identities matched"
-            return subprocess.CompletedProcess(command, exit_code, "", stderr)
-        self.helper_calls.append((command, kwargs))
-        self.paths_seen.append(Path(command[0]))
-        if command[1:] == ["--version"]:
-            stderr = b"" if self.version_exit == 0 else b"error: unexpected argument"
-            return subprocess.CompletedProcess(command, self.version_exit, self.version, stderr)
-        return subprocess.CompletedProcess(command, self.helper_exit, self.hello, b"")
-
-
-def with_cosign(name):
-    return "/fake/bin/cosign" if name == "cosign" else None
-
-
-def without_cosign(_name):
-    return None
+    return fakes.good_binaries(pin.HELPER)
 
 
 def expected_pin_text(binaries=None, notices=NOTICES_TEXT):
@@ -185,73 +87,73 @@ def expected_pin_text(binaries=None, notices=NOTICES_TEXT):
 
 class PureHelpersTest(unittest.TestCase):
     def test_a_tag_is_vmajor_minor_patch_and_nothing_else(self):
-        self.assertEqual(pin.version_of("v0.1.0"), "0.1.0")
+        self.assertEqual(shared.version_of("v0.1.0"), "0.1.0")
         for tag in ("0.1.0", "v0.1", "v0.1.0-rc1", "", None):
-            with self.subTest(tag=tag), self.assertRaisesRegex(pin.PinError, "is not a release tag"):
-                pin.version_of(tag)
+            with self.subTest(tag=tag), self.assertRaisesRegex(shared.PinError, "is not a release tag"):
+                shared.version_of(tag)
 
     def test_the_identity_is_the_tags_release_workflow(self):
-        self.assertEqual(pin.certificate_identity(TAG), IDENTITY)
+        self.assertEqual(pin.HELPER.certificate_identity(TAG), IDENTITY)
 
     def test_sha256sums_refuses_a_malformed_or_duplicate_line(self):
         digest = "a" * 64
-        self.assertEqual(pin.parse_sha256sums(f"{digest}  one\n{digest}  two\n"), {"one": digest, "two": digest})
-        with self.assertRaisesRegex(pin.PinError, "line 1 is not"):
-            pin.parse_sha256sums("not-a-digest  one\n")
-        with self.assertRaisesRegex(pin.PinError, "names one twice"):
-            pin.parse_sha256sums(f"{digest}  one\n{digest}  one\n")
+        self.assertEqual(shared.parse_sha256sums(f"{digest}  one\n{digest}  two\n"), {"one": digest, "two": digest})
+        with self.assertRaisesRegex(shared.PinError, "line 1 is not"):
+            shared.parse_sha256sums("not-a-digest  one\n")
+        with self.assertRaisesRegex(shared.PinError, "names one twice"):
+            shared.parse_sha256sums(f"{digest}  one\n{digest}  one\n")
 
     def test_a_sidecar_must_name_its_own_asset(self):
         digest = "b" * 64
-        self.assertEqual(pin.parse_sidecar(f"{digest}  fermix-iroh-linux-x86_64\n", "fermix-iroh-linux-x86_64"), digest)
-        with self.assertRaisesRegex(pin.PinError, "is not one"):
-            pin.parse_sidecar(f"{digest}  fermix-iroh-linux-aarch64\n", "fermix-iroh-linux-x86_64")
+        self.assertEqual(shared.parse_sidecar(f"{digest}  fermix-iroh-linux-x86_64\n", "fermix-iroh-linux-x86_64"), digest)
+        with self.assertRaisesRegex(shared.PinError, "is not one"):
+            shared.parse_sidecar(f"{digest}  fermix-iroh-linux-aarch64\n", "fermix-iroh-linux-x86_64")
 
     def test_a_static_elf_for_the_target_machine_passes(self):
-        pin.check_elf("helper", elf(pin.EM_AARCH64), pin.EM_AARCH64)
+        shared.check_elf("helper", elf(shared.EM_AARCH64), shared.EM_AARCH64)
 
     def test_an_elf_with_pt_interp_is_refused(self):
-        with self.assertRaisesRegex(pin.PinError, "PT_INTERP program header, so it is dynamically linked"):
-            pin.check_elf("helper", elf(pin.EM_X86_64, interp=True), pin.EM_X86_64)
+        with self.assertRaisesRegex(shared.PinError, "PT_INTERP program header, so it is dynamically linked"):
+            shared.check_elf("helper", elf(shared.EM_X86_64, interp=True), shared.EM_X86_64)
 
     def test_an_elf_for_another_machine_is_refused(self):
-        with self.assertRaisesRegex(pin.PinError, "machine 183, and its target needs machine 62"):
-            pin.check_elf("helper", elf(pin.EM_AARCH64), pin.EM_X86_64)
+        with self.assertRaisesRegex(shared.PinError, "machine 183, and its target needs machine 62"):
+            shared.check_elf("helper", elf(shared.EM_AARCH64), shared.EM_X86_64)
 
     def test_a_32_bit_or_non_elf_file_is_refused(self):
-        with self.assertRaisesRegex(pin.PinError, "not a 64-bit little-endian ELF"):
-            pin.check_elf("helper", elf(elf_class=1), pin.EM_X86_64)
-        with self.assertRaisesRegex(pin.PinError, "is not an ELF file"):
-            pin.check_elf("helper", macho(), pin.EM_X86_64)
+        with self.assertRaisesRegex(shared.PinError, "not a 64-bit little-endian ELF"):
+            shared.check_elf("helper", elf(elf_class=1), shared.EM_X86_64)
+        with self.assertRaisesRegex(shared.PinError, "is not an ELF file"):
+            shared.check_elf("helper", macho(), shared.EM_X86_64)
 
     def test_an_elf_whose_program_headers_run_past_the_file_is_refused(self):
-        with self.assertRaisesRegex(pin.PinError, "truncated"):
-            pin.check_elf("helper", elf()[:70], pin.EM_X86_64)
+        with self.assertRaisesRegex(shared.PinError, "truncated"):
+            shared.check_elf("helper", elf()[:70], shared.EM_X86_64)
 
     def test_a_thin_mach_o_for_the_target_cpu_passes(self):
-        pin.check_macho("helper", macho(pin.CPU_TYPE_X86_64), pin.CPU_TYPE_X86_64)
+        shared.check_macho("helper", macho(shared.CPU_TYPE_X86_64), shared.CPU_TYPE_X86_64)
 
     def test_a_fat_mach_o_is_refused(self):
-        with self.assertRaisesRegex(pin.PinError, "fat \\(universal\\) Mach-O"):
-            pin.check_macho("helper", fat_macho(), pin.CPU_TYPE_ARM64)
+        with self.assertRaisesRegex(shared.PinError, "fat \\(universal\\) Mach-O"):
+            shared.check_macho("helper", fat_macho(), shared.CPU_TYPE_ARM64)
 
     def test_a_mach_o_for_another_cpu_or_a_32_bit_one_is_refused(self):
-        with self.assertRaisesRegex(pin.PinError, "CPU 0x01000007, and its target needs 0x0100000c"):
-            pin.check_macho("helper", macho(pin.CPU_TYPE_X86_64), pin.CPU_TYPE_ARM64)
-        with self.assertRaisesRegex(pin.PinError, "32-bit Mach-O"):
-            pin.check_macho("helper", macho(magic=pin.MH_MAGIC), pin.CPU_TYPE_ARM64)
-        with self.assertRaisesRegex(pin.PinError, "not a Mach-O file"):
-            pin.check_macho("helper", elf(), pin.CPU_TYPE_ARM64)
+        with self.assertRaisesRegex(shared.PinError, "CPU 0x01000007, and its target needs 0x0100000c"):
+            shared.check_macho("helper", macho(shared.CPU_TYPE_X86_64), shared.CPU_TYPE_ARM64)
+        with self.assertRaisesRegex(shared.PinError, "32-bit Mach-O"):
+            shared.check_macho("helper", macho(magic=shared.MH_MAGIC), shared.CPU_TYPE_ARM64)
+        with self.assertRaisesRegex(shared.PinError, "not a Mach-O file"):
+            shared.check_macho("helper", elf(), shared.CPU_TYPE_ARM64)
 
     def test_hello_gives_the_three_versions(self):
         self.assertEqual(
-            pin.parse_hello("helper", HELLO + b'{"event":"log"}\n', "0.1.0"),
+            pin.HELPER.parse_hello("helper", HELLO + b'{"event":"log"}\n', "0.1.0"),
             {"protocol_version": 1, "helper_version": "0.1.0", "iroh_version": "1.3.0"},
         )
 
     def test_hello_refuses_a_helper_version_that_is_not_the_tag(self):
-        with self.assertRaisesRegex(pin.PinError, "helper_version '0.0.9', and the tag is v0.1.0"):
-            pin.parse_hello("helper", HELLO.replace(b"0.1.0", b"0.0.9"), "0.1.0")
+        with self.assertRaisesRegex(shared.PinError, "helper_version '0.0.9', and the tag is v0.1.0"):
+            pin.HELPER.parse_hello("helper", HELLO.replace(b"0.1.0", b"0.0.9"), "0.1.0")
 
     def test_hello_refuses_anything_that_is_not_a_hello(self):
         for stdout, reason in (
@@ -260,19 +162,19 @@ class PureHelpersTest(unittest.TestCase):
             (HELLO.replace(b'"protocol_version":1', b'"protocol_version":true'), "not an integer"),
             (HELLO.replace(b'"iroh_version":"1.3.0"', b'"iroh_version":""'), "not a version"),
         ):
-            with self.subTest(reason=reason), self.assertRaisesRegex(pin.PinError, reason):
-                pin.parse_hello("helper", stdout, "0.1.0")
+            with self.subTest(reason=reason), self.assertRaisesRegex(shared.PinError, reason):
+                pin.HELPER.parse_hello("helper", stdout, "0.1.0")
 
     def test_an_unreleased_host_is_refused(self):
-        self.assertEqual(pin.host_target("Darwin", "arm64"), "macos_aarch64")
-        with self.assertRaisesRegex(pin.PinError, "this host is FreeBSD amd64"):
-            pin.host_target("FreeBSD", "amd64")
+        self.assertEqual(shared.host_target("Darwin", "arm64"), "macos_aarch64")
+        with self.assertRaisesRegex(shared.PinError, "this host is FreeBSD amd64"):
+            shared.host_target("FreeBSD", "amd64")
 
     def test_differences_name_every_changed_missing_and_extra_field(self):
         expected = {"tag": "v0.1.0", "targets": {"a": {"sha256": "1"}, "b": {"sha256": "2"}}}
         actual = {"tag": "v0.2.0", "targets": {"a": {"sha256": "1"}}, "extra": True}
         self.assertEqual(
-            pin.pin_differences(expected, actual),
+            shared.pin_differences(expected, actual),
             [
                 "tag: the pin has 'v0.2.0', the release gives 'v0.1.0'",
                 "targets.b.sha256: missing from the pin",
@@ -346,7 +248,7 @@ class MakePinTest(PinTestCase):
         for kwargs in (hello_kwargs, version_kwargs):
             self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(kwargs["env"], {})
-            self.assertEqual(kwargs["timeout"], pin.HELLO_TIMEOUT_SECONDS)
+            self.assertEqual(kwargs["timeout"], shared.HELLO_TIMEOUT_SECONDS)
 
     def test_downloads_live_in_a_temporary_directory_removed_on_success_and_on_failure(self):
         for runner in (FakeRunner(), FakeRunner(hello=HELLO.replace(b"0.1.0", b"0.0.9"))):
@@ -407,7 +309,7 @@ class MakePinTest(PinTestCase):
         self.assertEqual(release.fetched, [])
 
     def test_refuses_a_dynamically_linked_linux_helper(self):
-        binaries = {**good_binaries(), "fermix-iroh-linux-x86_64": elf(pin.EM_X86_64, interp=True)}
+        binaries = {**good_binaries(), "fermix-iroh-linux-x86_64": elf(shared.EM_X86_64, interp=True)}
         self.assert_refused(self.make(FakeRelease(binaries)), "fermix-iroh-linux-x86_64 has a PT_INTERP")
 
     def test_refuses_a_fat_macos_helper(self):
@@ -416,8 +318,8 @@ class MakePinTest(PinTestCase):
 
     def test_refuses_a_helper_built_for_another_cpu(self):
         for asset, data, message in (
-            ("fermix-iroh-macos-aarch64", macho(pin.CPU_TYPE_X86_64), "is a Mach-O for CPU 0x01000007"),
-            ("fermix-iroh-linux-aarch64", elf(pin.EM_X86_64), "is an ELF for machine 62"),
+            ("fermix-iroh-macos-aarch64", macho(shared.CPU_TYPE_X86_64), "is a Mach-O for CPU 0x01000007"),
+            ("fermix-iroh-linux-aarch64", elf(shared.EM_X86_64), "is an ELF for machine 62"),
         ):
             with self.subTest(asset=asset):
                 self.stderr = io.StringIO()
@@ -545,7 +447,7 @@ class CheckPinTest(PinTestCase):
         ):
             with self.subTest(order=name):
                 self.write_pin(json.dumps(reordered, indent=2) + "\n")
-                self.assertEqual(pin.pin_differences(written, reordered), [])
+                self.assertEqual(shared.pin_differences(written, reordered), [])
                 self.assertEqual(self.check(), 1)
                 self.assertIn("is not in the form this script writes", self.stderr.getvalue())
 
@@ -571,16 +473,15 @@ class CheckedInPinTest(unittest.TestCase):
     def test_the_checked_in_pin_is_in_the_form_the_script_writes(self):
         text = CHECKED_IN_PIN.read_text(encoding="utf-8")
         checked_in = json.loads(text)
-        self.assertEqual(text, pin.render_pin(checked_in))
-        self.assertEqual(list(checked_in["targets"]), list(pin.TARGETS))
-        rebuilt = pin.build_pin(
+        self.assertEqual(text, shared.render_pin(checked_in))
+        self.assertEqual(list(checked_in["targets"]), list(pin.HELPER.targets))
+        rebuilt = pin.HELPER.build_pin(
             checked_in["tag"],
-            checked_in["protocol_version"],
-            checked_in["iroh_version"],
+            {"protocol_version": checked_in["protocol_version"], "iroh_version": checked_in["iroh_version"]},
             {target: entry["sha256"] for target, entry in checked_in["targets"].items()},
             checked_in.get("notices", {}).get("sha256"),
         )
-        self.assertEqual(pin.pin_differences(rebuilt, checked_in), [])
+        self.assertEqual(shared.pin_differences(rebuilt, checked_in), [])
 
 
 if __name__ == "__main__":

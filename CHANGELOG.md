@@ -6,6 +6,23 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Every build now carries the phone helper a call on Grok needs.** 0.22.0
+  made **Calls with** a choice between GPT-Live and Grok, but no build carried
+  `fermix-sip`, the phone helper a Grok call is placed through, so choosing
+  Grok made the Phone calls status read Needs setup, naming the helper. The
+  Homebrew and standalone binaries, the Linux packages and the engine the Mac
+  app bundles now each carry it, so the status no longer names it; the Mac app
+  has it once an app release bundles this engine. The helper is a release of
+  its own (`tezra-io/fermix-sip`), pinned by checksum: its signatures are
+  checked before a Fermix release is built, and every build is checked to
+  carry exactly the pinned helper before it is published. Its third-party
+  notices travel beside it, and the Linux packages also install them as
+  `/usr/share/doc/fermix/fermix-sip-THIRD-PARTY-NOTICES.txt`. A source
+  checkout installs the helper with `mix fermix.sip_helper`. No real call has
+  been placed on Grok yet.
+
 ## [0.22.0] - 2026-12-12
 
 ### Security

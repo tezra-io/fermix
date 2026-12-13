@@ -4,6 +4,7 @@ defmodule Mix.Tasks.Fermix.IrohHelperTest do
 
   alias FermixTestSupport.SafeRm
   alias Mix.Tasks.Fermix.IrohHelper, as: IrohHelperTask
+  alias Mix.Tasks.Fermix.PinnedHelper, as: PinnedHelperTask
 
   @bytes "fake fermix-iroh for macos_aarch64\n"
   @release "https://github.com/tezra-io/fermix-iroh/releases/download/v0.1.0/"
@@ -89,7 +90,7 @@ defmodule Mix.Tasks.Fermix.IrohHelperTest do
     ]
 
     for {os_type, architecture, expected} <- cases do
-      assert IrohHelperTask.host_target(os_type, architecture) == expected,
+      assert PinnedHelperTask.host_target(os_type, architecture) == expected,
              "#{inspect(os_type)} #{architecture}"
     end
   end

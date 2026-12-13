@@ -17,28 +17,42 @@ reviewer approves once per release, and that approval publishes the verified dra
 `HOMEBREW_TAP_TOKEN` and is limited to `v*` tags, so the tap moves without a second
 approval and the token reaches no other ref.
 
-**The bundled `fermix-iroh` helper.** Every release tree carries the helper that
-`apps/fermix_core/priv/iroh_helper/PIN.json` pins, with the helper's third-party
-notices beside it (`iroh_helper/THIRD-PARTY-NOTICES.txt`, one file for all four
-targets); the Linux packages also install them as
-`/usr/share/doc/fermix/fermix-iroh-THIRD-PARTY-NOTICES.txt`, which their copyright
-file names. `preflight` re-verifies the pin, notices included, against its GitHub
-release with cosign (`pin_iroh_helper.py --check`), so a tag also fails when
-`github.com/tezra-io/fermix-iroh` cannot be reached. Moving to a new helper release
-goes in this order:
+**The bundled pinned helpers.** Every release tree carries two helpers, each the
+build its pin names, with the helper's third-party notices beside it
+(`<key>_helper/THIRD-PARTY-NOTICES.txt`, one file for all four targets): the
+`fermix-iroh` helper Reach from anywhere runs, pinned by
+`apps/fermix_core/priv/iroh_helper/PIN.json`, and the `fermix-sip` phone helper a
+Grok phone call runs, pinned by `apps/fermix_core/priv/sip_helper/PIN.json`. One
+mechanism places both (`Release.PinnedHelper`, which `Release.IrohHelper` and
+`Release.SipHelper` name a helper to; `scripts/release/pinned_helper.py` behind both
+pin scripts), and every release verifier holds a tree to both. The Linux packages
+also install the notices as `/usr/share/doc/fermix/fermix-iroh-THIRD-PARTY-NOTICES.txt`
+and `/usr/share/doc/fermix/fermix-sip-THIRD-PARTY-NOTICES.txt`, which their
+copyright file names. `preflight` re-verifies each pin, notices included, against
+its GitHub release with cosign (`pin_iroh_helper.py --check`,
+`pin_sip_helper.py --check`), so a tag also fails when `github.com/tezra-io/fermix-iroh`
+or `github.com/tezra-io/fermix-sip` cannot be reached. Moving either helper to a new
+release goes in this order:
 
-1. The fermix-iroh release is tagged and published, its bare binaries and its
-   `fermix-iroh-THIRD-PARTY-NOTICES.txt` each with a `.sha256`, `.sig` and `.pem`.
-2. `uv run scripts/release/pin_iroh_helper.py --tag vX.Y.Z` rewrites the pin (it needs
-   `cosign` on `PATH` and refuses a release without the notices); never edit the pin
-   by hand. The fermix_channels test that holds the pin's `protocol_version` and
-   `iroh_version` to the engine's then has to pass, and a dispatched
-   `linux-packages.yml` run installs and verifies a package carrying the new helper
-   and its notices. The pin reaches `main` like any other change.
+1. The helper's release is tagged and published, its bare binaries and its
+   `<helper>-THIRD-PARTY-NOTICES.txt` each with a `.sha256`, `.sig` and `.pem`.
+2. `uv run scripts/release/pin_iroh_helper.py --tag vX.Y.Z`, or
+   `pin_sip_helper.py --tag vX.Y.Z` for the phone helper, rewrites that pin (it needs
+   `cosign` on `PATH`, runs this host's build for its `hello` and its `--version`
+   line, and refuses a release without the notices); never edit a pin by hand. The
+   engine test that holds the pin to the engine then has to pass: for fermix-iroh the
+   fermix_channels test that holds its `protocol_version` and `iroh_version` to the
+   engine's (`mobile/iroh/helper_pin_test.exs`), for fermix-sip the fermix_core test
+   that holds its `protocol_version` to `PhoneLeg.Protocol`'s
+   (`phone_calls/phone_leg/helper_pin_test.exs`). A dispatched `linux-packages.yml`
+   run then installs and verifies a package carrying the new helper and its notices.
+   The pin reaches `main` like any other change.
 3. The engine release is tagged.
 
-The Mac app picks the helper up at its next engine pin bump, after its own signing
-change for the helper has landed.
+A source checkout installs this host's pinned helpers with `mix fermix.iroh_helper`
+and `mix fermix.sip_helper`. The Mac app picks a helper up at its next engine pin
+bump: it signs every Mach-O inside its engine tree by one rule, so a helper the
+engine newly carries needs no signing change there.
 
 ## Released contracts
 

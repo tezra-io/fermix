@@ -1889,9 +1889,13 @@ encryption not agreed) is a `call_failed` naming which, quoting nothing, its
 end unconfirmed; a key the helper could not send keeps no words, so the only
 other outside words a Grok call keeps are SpaceXAI's. Every payload the
 bridge sends the worker passes the call's scrub (`PhoneCalls.SecretScrub`)
-over the key and the password. No build carries the helper yet
-(`PhoneLeg.default_binary_path/0`), so `Grok.Transport.phone_helper?/1` is
-false and readiness names it.
+over the key and the password. Every release build carries the pinned helper
+at `PhoneLeg.default_binary_path/0`, with its third-party notices beside it:
+`Release.SipHelper` places the build `priv/sip_helper/PIN.json` names (the
+same `Release.PinnedHelper` mechanism, pin script and release verifiers as
+the `fermix-iroh` helper), and a source checkout installs it with
+`mix fermix.sip_helper`. Where there is none, `Grok.Transport.phone_helper?/1`
+is false and readiness names it.
 
 Where a build's calls go is decided once, at the composition root
 (`FermixCore.Application.phone_call_transport_opts/2`, one keyword handed to
@@ -2071,7 +2075,7 @@ renderer of the Always On summary like the apps and the setup page: it collects 
 step needs (masked secrets or flags, never argv), sends one `home.act`, and follows the
 step with `home.status {after, wait_ms}`, bounded at 45 minutes and reconnecting for 90 s
 across a move's restart; it never sequences calls itself. Mix tasks: `fermix.dev`, `fermix.setup`,
-`fermix.resource.*`, `fermix.cues.*`, `fermix.iroh_helper`, `fermix.memory_write_latency`, and the eval tasks in core; `fermix.bench*` in channels;
+`fermix.resource.*`, `fermix.cues.*`, `fermix.iroh_helper`, `fermix.sip_helper`, `fermix.memory_write_latency`, and the eval tasks in core; `fermix.bench*` in channels;
 `opik.ping` and `opik.replay` in opik. `Release.AppEngineManifest` records the
 version, source commit, tree digest, and protocol ranges that the macOS app
 verifies.

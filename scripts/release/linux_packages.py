@@ -21,10 +21,11 @@ Three facts this script refuses to assume:
   exact version and verified against a pinned sha256 before either is used or
   shipped.
 * **The notices are the notices that were pinned.** The third-party notices of
-  the fermix-iroh helper inside the wrapper are downloaded from the release
-  `apps/fermix_core/priv/iroh_helper/PIN.json` names and verified against the
-  sha256 it pins, the bytes the release build put beside the helper, before
-  they are installed as /usr/share/doc/fermix/fermix-iroh-THIRD-PARTY-NOTICES.txt.
+  each pinned helper inside the wrapper (fermix-iroh, fermix-sip) are
+  downloaded from the release its `apps/fermix_core/priv/<key>_helper/PIN.json`
+  names and verified against the sha256 it pins, the bytes the release build
+  put beside the helper, before they are installed as
+  /usr/share/doc/fermix/<helper>-THIRD-PARTY-NOTICES.txt.
 
 Every download goes through `opener` and every subprocess through `runner`, so
 the whole flow is reachable from a test with no network and no nFPM.
@@ -91,11 +92,19 @@ COSIGN_RELEASES = {
 }
 COSIGN_URL = "https://github.com/sigstore/cosign/releases/download/v{version}/{asset}"
 
-# The pin scripts/release/pin_iroh_helper.py writes, in the source tree.
+# The pins scripts/release/pin_iroh_helper.py and pin_sip_helper.py write, in
+# the source tree, and where each helper's notices are installed.
 IROH_PIN = "apps/fermix_core/priv/iroh_helper/PIN.json"
-IROH_PIN_SCHEMA_VERSION = 2
-IROH_RELEASE_URL = "https://github.com/{repository}/releases/download/{tag}/{asset}"
 IROH_NOTICES = "usr/share/doc/fermix/fermix-iroh-THIRD-PARTY-NOTICES.txt"
+SIP_PIN = "apps/fermix_core/priv/sip_helper/PIN.json"
+SIP_NOTICES = "usr/share/doc/fermix/fermix-sip-THIRD-PARTY-NOTICES.txt"
+# helper -> (its pin, the script that writes it, its installed notices)
+PINNED_HELPERS = {
+    "fermix-iroh": (IROH_PIN, "pin_iroh_helper.py", IROH_NOTICES),
+    "fermix-sip": (SIP_PIN, "pin_sip_helper.py", SIP_NOTICES),
+}
+HELPER_PIN_SCHEMA_VERSION = 2
+HELPER_RELEASE_URL = "https://github.com/{repository}/releases/download/{tag}/{asset}"
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 LOADER_PATTERN = re.compile(r"^libc-musl-([0-9a-f]{64})\.so$")
@@ -120,6 +129,7 @@ STAGED_MODES = {
     "usr/share/doc/fermix/copyright": 0o644,
     "usr/share/doc/fermix/changelog.Debian.gz": 0o644,
     IROH_NOTICES: 0o644,
+    SIP_NOTICES: 0o644,
 }
 
 
@@ -276,28 +286,29 @@ def _bullets(body: list[str]) -> list[str]:
     return bullets
 
 
-def iroh_notices(pin_text: str) -> tuple[str, str]:
-    """The URL and sha256 of the fermix-iroh notices a pin names."""
+def helper_notices(helper: str, pin_text: str) -> tuple[str, str]:
+    """The URL and sha256 of the notices the pinned `helper`'s pin names."""
 
+    pin_path, pin_script, _installed = PINNED_HELPERS[helper]
     try:
         pin = json.loads(pin_text)
     except ValueError as error:
-        raise BuildError(f"{IROH_PIN} is not JSON: {error}") from None
-    if not isinstance(pin, dict) or pin.get("schema_version") != IROH_PIN_SCHEMA_VERSION:
+        raise BuildError(f"{pin_path} is not JSON: {error}") from None
+    if not isinstance(pin, dict) or pin.get("schema_version") != HELPER_PIN_SCHEMA_VERSION:
         raise BuildError(
-            f"{IROH_PIN} is not schema_version {IROH_PIN_SCHEMA_VERSION}, so it names no notices; "
-            "re-pin with scripts/release/pin_iroh_helper.py"
+            f"{pin_path} is not schema_version {HELPER_PIN_SCHEMA_VERSION}, so it names no notices; "
+            f"re-pin with scripts/release/{pin_script}"
         )
 
     notices = pin.get("notices") if isinstance(pin.get("notices"), dict) else {}
     repository, tag = pin.get("repository"), pin.get("tag")
     asset, sha256 = notices.get("asset"), notices.get("sha256")
     if not all(isinstance(value, str) and value for value in (repository, tag, asset)) or "/" in asset:
-        raise BuildError(f"{IROH_PIN} must name the repository, the tag and the notices asset")
+        raise BuildError(f"{pin_path} must name the repository, the tag and the notices asset")
     if not isinstance(sha256, str) or not SHA256_PATTERN.fullmatch(sha256):
-        raise BuildError(f"{IROH_PIN} has no sha256 for the notices")
+        raise BuildError(f"{pin_path} has no sha256 for the notices")
 
-    return IROH_RELEASE_URL.format(repository=repository, tag=tag, asset=asset), sha256
+    return HELPER_RELEASE_URL.format(repository=repository, tag=tag, asset=asset), sha256
 
 
 def loader_in(directory: Path) -> tuple[Path, str]:
@@ -391,12 +402,12 @@ def resolve_cosign(target: str, cache: Path, opener) -> Path:
     return cosign
 
 
-def resolve_iroh_notices(source_root: Path, cache: Path, opener) -> Path:
-    pin = source_root / IROH_PIN
+def resolve_helper_notices(helper: str, source_root: Path, cache: Path, opener) -> Path:
+    pin = source_root / PINNED_HELPERS[helper][0]
     if not pin.is_file():
-        raise BuildError(f"{pin} is missing, so the fermix-iroh notices cannot be staged")
-    url, sha256 = iroh_notices(pin.read_text(encoding="utf-8"))
-    return download_verified(url, sha256, cache / f"fermix-iroh-notices-{sha256}.txt", opener)
+        raise BuildError(f"{pin} is missing, so the {helper} notices cannot be staged")
+    url, sha256 = helper_notices(helper, pin.read_text(encoding="utf-8"))
+    return download_verified(url, sha256, cache / f"{helper}-notices-{sha256}.txt", opener)
 
 
 # ── the staging tree ────────────────────────────────────────────────────────
@@ -409,16 +420,18 @@ def stage(
     wrapper: Path,
     loader: Path,
     cosign: Path,
-    notices: Path,
+    notices: dict[str, Path],
     manifest: dict,
     changelog: str,
 ) -> None:
+    """Stage the tree; `notices` is {installed path: the verified notices file} per pinned helper."""
+
     packaging = source_root / "packaging/linux"
 
     copies = {
         "usr/bin/fermix": wrapper,
         "usr/lib/fermix/cosign": cosign,
-        IROH_NOTICES: notices,
+        **notices,
         "usr/lib/systemd/user/fermix.service": packaging / "systemd/fermix.service",
         "usr/share/bash-completion/completions/fermix": packaging / "completions/fermix.bash",
         "usr/share/zsh/site-functions/_fermix": packaging / "completions/_fermix",
@@ -570,7 +583,10 @@ def run_build(arguments, *, opener, runner) -> list[Path]:
 
     nfpm = resolve_nfpm(arguments.host_machine, cache, opener, runner)
     cosign = resolve_cosign(target, cache, opener)
-    notices = resolve_iroh_notices(source_root, cache, opener)
+    notices = {
+        installed: resolve_helper_notices(helper, source_root, cache, opener)
+        for helper, (_pin, _script, installed) in PINNED_HELPERS.items()
+    }
 
     work = Path(tempfile.mkdtemp(prefix=f"fermix-linux-package-{target}-"))
     try:

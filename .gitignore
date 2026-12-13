@@ -35,7 +35,8 @@
 /apps/fermix_core/priv/iroh_helper/THIRD-PARTY-NOTICES.txt
 
 # The pinned fermix-sip helper and its third-party notices: release builds
-# place them
+# place them, a checkout installs them with `mix fermix.sip_helper` (PIN.json
+# beside them is tracked)
 /apps/fermix_core/priv/sip_helper/bin/
 /apps/fermix_core/priv/sip_helper/THIRD-PARTY-NOTICES.txt
 

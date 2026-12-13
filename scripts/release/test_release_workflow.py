@@ -151,19 +151,21 @@ class ReleaseWorkflowTest(unittest.TestCase):
             with self.subTest(job=job):
                 self.assertIn("needs: preflight\n", self._job(job))
 
-    # The build jobs compare the helper's and its notices' digests with the pin
+    # The build jobs compare each helper's and its notices' digests with its pin
     # and nothing more, so preflight, which every build needs, is where their
-    # signatures are checked.
-    def test_preflight_verifies_the_pinned_iroh_helper_against_its_signatures(self):
+    # signatures are checked: fermix-iroh's and the fermix-sip phone helper's.
+    def test_preflight_verifies_each_pinned_helper_against_its_signatures(self):
         preflight = self._job("preflight")
         installer = re.search(r"uses: sigstore/cosign-installer@[0-9a-f]{40} # v\S+\n", self._job("sign-candidate"))
         self.assertIsNotNone(installer, "sign-candidate installs no pinned cosign")
         self.assertIn(installer.group(0), preflight)
         self.assertIn("- uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2\n", preflight)
-        check = "        run: uv run scripts/release/pin_iroh_helper.py --check\n"
-        self.assertIn(check, preflight)
-        self.assertLess(preflight.index(installer.group(0)), preflight.index(check))
-        self.assertLess(preflight.index("astral-sh/setup-uv@"), preflight.index(check))
+        for script in ("pin_iroh_helper.py", "pin_sip_helper.py"):
+            with self.subTest(script=script):
+                check = f"        run: uv run scripts/release/{script} --check\n"
+                self.assertEqual(preflight.count(check), 1)
+                self.assertLess(preflight.index(installer.group(0)), preflight.index(check))
+                self.assertLess(preflight.index("astral-sh/setup-uv@"), preflight.index(check))
         self.assertNotIn("continue-on-error", preflight)
 
     def test_only_publishing_waits_on_the_release_environment(self):
@@ -338,15 +340,19 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertNotIn("cosign", self.linux_packages)
         self.assertNotIn("softprops/action-gh-release", self.linux_packages)
 
-    # The package build places the pinned iroh helper, so a pin bump, a
-    # change to the step that places it or to the verifier builds the
-    # packages, and the x86_64 deb is installed and verified before any tag.
+    # The package build places the pinned helpers, so a pin bump, a change to
+    # the steps that place them (each helper's and the one mechanism they
+    # share) or to the verifier builds the packages, and the x86_64 deb is
+    # installed and verified before any tag.
     def test_a_helper_pin_change_builds_and_verifies_the_packages(self):
         paths = re.search(r"\n  pull_request:\n    paths:\n((?:      - \S+\n)+)", self.linux_packages)
         self.assertIsNotNone(paths, "linux-packages.yml has no pull_request paths filter")
         for path in (
             "apps/fermix_core/priv/iroh_helper/PIN.json",
             "apps/fermix_core/lib/fermix_core/release/iroh_helper.ex",
+            "apps/fermix_core/priv/sip_helper/PIN.json",
+            "apps/fermix_core/lib/fermix_core/release/sip_helper.ex",
+            "apps/fermix_core/lib/fermix_core/release/pinned_helper.ex",
             "scripts/release/verify_linux_package.sh",
         ):
             with self.subTest(path=path):

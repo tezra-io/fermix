@@ -19,17 +19,19 @@ fail() {
 }
 
 usage() {
-  printf 'usage: %s <package> <deb|rpm> <version> [<iroh-helper-pin>]\n' "$0" >&2
+  printf 'usage: %s <package> <deb|rpm> <version> [<iroh-helper-pin> [<sip-helper-pin>]]\n' "$0" >&2
   exit 2
 }
 
-[ "$#" -eq 3 ] || [ "$#" -eq 4 ] || usage
+[ "$#" -ge 3 ] && [ "$#" -le 5 ] || usage
 
 package="$1"
 kind="$2"
 version="$3"
-# The helper the package must carry is the one this checkout pins.
-iroh_pin="${4:-$(cd "$(dirname "$0")/../.." && pwd -P)/apps/fermix_core/priv/iroh_helper/PIN.json}"
+# The helpers the package must carry are the ones this checkout pins.
+checkout_priv="$(cd "$(dirname "$0")/../.." && pwd -P)/apps/fermix_core/priv"
+iroh_pin="${4:-$checkout_priv/iroh_helper/PIN.json}"
+sip_pin="${5:-$checkout_priv/sip_helper/PIN.json}"
 
 [ -f "$package" ] || fail "package not found: $package"
 [ -n "$version" ] || fail "expected version must not be empty"
@@ -80,81 +82,108 @@ print(cursor if isinstance(cursor, str) else json.dumps(cursor))
 ' "$1" "$2"
 }
 
-# The pinned fermix-iroh build for this target: its digest, the exact
-# `--version` line it prints and the digest of its notices. Read before
-# anything is installed.
-[ -f "$iroh_pin" ] || fail "iroh helper pin not found: $iroh_pin"
-iroh_pin_json="$(cat "$iroh_pin")"
-[ "$(json_field "$iroh_pin_json" schema_version)" = 2 ] ||
-  fail "the iroh helper pin $iroh_pin is not schema_version 2"
-iroh_sha256="$(json_field "$iroh_pin_json" "targets.$target.sha256")"
-printf '%s\n' "$iroh_sha256" | grep -Eqx '[0-9a-f]{64}' ||
-  fail "the iroh helper pin $iroh_pin has no sha256 for $target"
-iroh_notices_sha256="$(json_field "$iroh_pin_json" notices.sha256)"
-printf '%s\n' "$iroh_notices_sha256" | grep -Eqx '[0-9a-f]{64}' ||
-  fail "the iroh helper pin $iroh_pin has no sha256 for the notices"
-iroh_helper_version="$(json_field "$iroh_pin_json" version)"
-iroh_iroh_version="$(json_field "$iroh_pin_json" iroh_version)"
-[ -n "$iroh_helper_version" ] && [ -n "$iroh_iroh_version" ] ||
-  fail "the iroh helper pin $iroh_pin must name version and iroh_version"
-iroh_version_line="fermix-iroh $iroh_helper_version (iroh $iroh_iroh_version)"
+# What the helper check expects of one pinned helper for this target, read
+# from its pin before anything is installed, as the six lines the check takes:
+# the helper's name, its priv directory, its digest, the exact `--version`
+# line it prints, the digest of its notices, and the copyright file's line for
+# the one component in it under the MPL 2.0. Its arguments are the helper's
+# name, the short name its refusals call it by, its pin, its `--version` line
+# with the pin fields it names in braces (`fermix-sip {version}`) and that
+# copyright line.
+pinned_helper_expected() {
+  local name="$1" label="$2" pin="$3" version_line="$4" license_line="$5"
+  local pin_json sha256 notices_sha256 field value named="" missing=""
+  [ -f "$pin" ] || fail "$label helper pin not found: $pin"
+  pin_json="$(cat "$pin")"
+  [ "$(json_field "$pin_json" schema_version)" = 2 ] ||
+    fail "the $label helper pin $pin is not schema_version 2"
+  sha256="$(json_field "$pin_json" "targets.$target.sha256")"
+  printf '%s\n' "$sha256" | grep -Eqx '[0-9a-f]{64}' ||
+    fail "the $label helper pin $pin has no sha256 for $target"
+  notices_sha256="$(json_field "$pin_json" notices.sha256)"
+  printf '%s\n' "$notices_sha256" | grep -Eqx '[0-9a-f]{64}' ||
+    fail "the $label helper pin $pin has no sha256 for the notices"
+  for field in $(printf '%s\n' "$version_line" | grep -o '{[a-z_]*}' | tr -d '{}'); do
+    named="${named:+$named and }$field"
+    value="$(json_field "$pin_json" "$field")"
+    [ -n "$value" ] || missing=yes
+    version_line="${version_line//"{$field}"/$value}"
+  done
+  [ -z "$missing" ] || fail "the $label helper pin $pin must name $named"
+  printf '%s\n' "$name" "${label}_helper" "$sha256" "$version_line" "$notices_sha256" "$license_line"
+}
 
-# The helper check both families run on the installed package: on the runner
-# for a deb, and inside the container for an rpm, where only coreutils can be
-# relied on, so it is POSIX sh with sha256sum. The Burrito wrapper names the
-# directory it unpacked its payload into, so the helper is looked for exactly
-# where the `fermix --version` before it put it. The digest is checked before
-# the helper runs, so no unpinned bytes are executed. The helper's third-party
-# notices are checked twice, beside it in the payload and as the package's own
-# document, and the copyright file must name the helper, its licence, that
-# document and the one crate in it under the MPL 2.0.
+iroh_expected="$(pinned_helper_expected fermix-iroh iroh "$iroh_pin" 'fermix-iroh {version} (iroh {iroh_version})' \
+  "One crate in the helper, attohttpc, is under the Mozilla Public License 2.0.")" ||
+  fail "the iroh helper pin cannot be used (the reason is above)"
+sip_expected="$(pinned_helper_expected fermix-sip sip "$sip_pin" 'fermix-sip {version}' \
+  "One module in the helper, diago, is under the Mozilla Public License 2.0.")" ||
+  fail "the sip helper pin cannot be used (the reason is above)"
+
+# The helper check both families run on the installed package, once per pinned
+# helper: on the runner for a deb, and inside the container for an rpm, where
+# only coreutils can be relied on, so it is POSIX sh with sha256sum. Its one
+# argument is the six lines `pinned_helper_expected` printed. The Burrito
+# wrapper names the directory it unpacked its payload into, so the helper is
+# looked for exactly where the `fermix --version` before it put it. The digest
+# is checked before the helper runs, so no unpinned bytes are executed. The
+# helper's third-party notices are checked twice, beside it in the payload and
+# as the package's own document, and the copyright file must name the helper,
+# its licence, that document and the one component in it under the MPL 2.0.
+# scripts/release/test_verify_linux_package.py runs this check against fake
+# payloads.
 # shellcheck disable=SC2016
-iroh_helper_check='
+pinned_helper_check='
 set -eu
 fail() { printf "error: %s\n" "$1" >&2; exit 1; }
-expected_sha256="$1"
-expected_version="$2"
-expected_notices_sha256="$3"
-doc_notices=/usr/share/doc/fermix/fermix-iroh-THIRD-PARTY-NOTICES.txt
-copyright=/usr/share/doc/fermix/copyright
+field() { printf "%s\n" "$1" | sed -n "$2p"; }
+name="$(field "$1" 1)"
+dir="$(field "$1" 2)"
+expected_sha256="$(field "$1" 3)"
+expected_version="$(field "$1" 4)"
+expected_notices_sha256="$(field "$1" 5)"
+license_line="$(field "$1" 6)"
+doc=/usr/share/doc/fermix
+doc_notices="$doc/$name-THIRD-PARTY-NOTICES.txt"
+copyright="$doc/copyright"
 check_notices() {
-  [ -f "$1" ] && [ ! -L "$1" ] || fail "the fermix-iroh third-party notices are not a regular file at $1"
-  mode="$(stat -c %a "$1")" || fail "cannot read the mode of the fermix-iroh notices at $1"
-  [ "$mode" = 644 ] || fail "the fermix-iroh notices at $1 must be mode 0644, found $mode"
+  [ -f "$1" ] && [ ! -L "$1" ] || fail "the $name third-party notices are not a regular file at $1"
+  mode="$(stat -c %a "$1")" || fail "cannot read the mode of the $name notices at $1"
+  [ "$mode" = 644 ] || fail "the $name notices at $1 must be mode 0644, found $mode"
   actual="$(sha256sum "$1" | cut -d " " -f 1)"
   [ "$actual" = "$expected_notices_sha256" ] ||
-    fail "the fermix-iroh notices at $1 are not the pinned ones: expected sha256 $expected_notices_sha256, found $actual"
+    fail "the $name notices at $1 are not the pinned ones: expected sha256 $expected_notices_sha256, found $actual"
 }
 payload="$(fermix maintenance directory)" ||
   fail "fermix maintenance directory did not name the unpacked payload"
 [ -d "$payload" ] || fail "the unpacked payload directory does not exist: $payload"
 count=0
 helper=""
-for candidate in "$payload"/lib/fermix_core-*/priv/iroh_helper/bin/fermix-iroh; do
+for candidate in "$payload"/lib/fermix_core-*/priv/"$dir"/bin/"$name"; do
   [ -e "$candidate" ] || continue
   count=$((count + 1))
   helper="$candidate"
 done
 [ "$count" -eq 1 ] ||
-  fail "the unpacked payload must carry exactly one fermix-iroh helper (lib/fermix_core-*/priv/iroh_helper/bin/fermix-iroh under $payload), found $count"
+  fail "the unpacked payload must carry exactly one $name helper (lib/fermix_core-*/priv/$dir/bin/$name under $payload), found $count"
 [ -f "$helper" ] && [ -x "$helper" ] ||
-  fail "the bundled fermix-iroh helper is not an executable file: $helper"
+  fail "the bundled $name helper is not an executable file: $helper"
 actual_sha256="$(sha256sum "$helper" | cut -d " " -f 1)"
 [ "$actual_sha256" = "$expected_sha256" ] ||
-  fail "the bundled fermix-iroh helper is not the pinned build: expected sha256 $expected_sha256, found $actual_sha256"
+  fail "the bundled $name helper is not the pinned build: expected sha256 $expected_sha256, found $actual_sha256"
 actual_version="$("$helper" --version < /dev/null)" ||
-  fail "the bundled fermix-iroh helper --version failed: $helper"
+  fail "the bundled $name helper --version failed: $helper"
 [ "$actual_version" = "$expected_version" ] ||
-  fail "the bundled fermix-iroh helper --version must print exactly \"$expected_version\", got \"$actual_version\""
-printf "fermix-iroh helper: %s (%s)\n" "$helper" "$actual_version"
-check_notices "${helper%/bin/fermix-iroh}/THIRD-PARTY-NOTICES.txt"
+  fail "the bundled $name helper --version must print exactly \"$expected_version\", got \"$actual_version\""
+printf "%s helper: %s (%s)\n" "$name" "$helper" "$actual_version"
+check_notices "${helper%/bin/"$name"}/THIRD-PARTY-NOTICES.txt"
 check_notices "$doc_notices"
-for line in "/usr/bin/fermix also contains the fermix-iroh helper" \
-  "Copyright (c) 2026 Tezra.io, MIT License." "$doc_notices" \
-  "One crate in the helper, attohttpc, is under the Mozilla Public License 2.0."; do
-  grep -Fq -- "$line" "$copyright" || fail "$copyright does not name the fermix-iroh helper and its notices: no line has \"$line\""
+for line in "/usr/bin/fermix also contains the $name helper" \
+  "Copyright (c) 2026 Tezra.io, MIT License." "/usr/share/doc/fermix/$name-THIRD-PARTY-NOTICES.txt" \
+  "$license_line"; do
+  grep -Fq -- "$line" "$copyright" || fail "$copyright does not name the $name helper and its notices: no line has \"$line\""
 done
-printf "fermix-iroh notices: %s\n" "$doc_notices"
+printf "%s notices: %s\n" "$name" "$doc_notices"
 '
 
 # The Landlock shim every command a turn runs goes through on Linux: without
@@ -197,20 +226,20 @@ if [ "$kind" = rpm ]; then
 
   # A plain container has no user service manager, so `service status` must be
   # the structured refusal. Its own words are the assertion. The helper check
-  # and what it expects go in by environment; its report goes to stderr so the
-  # last stdout line stays the status envelope.
+  # and what it expects of each helper go in by environment; its report goes to
+  # stderr so the last stdout line stays the status envelope.
   status_output="$(
     docker run --rm -v "$package":/pkg.rpm:ro \
-      -e IROH_HELPER_CHECK="$iroh_helper_check" \
-      -e IROH_SHA256="$iroh_sha256" \
-      -e IROH_VERSION_LINE="$iroh_version_line" \
-      -e IROH_NOTICES_SHA256="$iroh_notices_sha256" \
+      -e PINNED_HELPER_CHECK="$pinned_helper_check" \
+      -e IROH_EXPECTED="$iroh_expected" \
+      -e SIP_EXPECTED="$sip_expected" \
       -e LANDLOCK_SHIM_CHECK="$landlock_shim_check" \
       fedora:41 sh -c '
       set -eu
       dnf install -y /pkg.rpm >/dev/null 2>&1
       fermix --version
-      sh -c "$IROH_HELPER_CHECK" iroh-helper-check "$IROH_SHA256" "$IROH_VERSION_LINE" "$IROH_NOTICES_SHA256" >&2
+      sh -c "$PINNED_HELPER_CHECK" pinned-helper-check "$IROH_EXPECTED" >&2
+      sh -c "$PINNED_HELPER_CHECK" pinned-helper-check "$SIP_EXPECTED" >&2
       sh -c "$LANDLOCK_SHIM_CHECK" landlock-shim-check >&2
       # The rpm family gets its own refusal, on a host whose package database
       # really does own /usr/bin/fermix.
@@ -273,10 +302,12 @@ if [ "$closed_status" -ne 1 ] || [ "$closed_refused" -ne 1 ]; then
 fi
 printf 'closed working directory: %s\n' "$closed_output"
 
-# The run above unpacked the payload; the pinned helper must be in it, with its
-# notices beside it and installed as the package's own document.
-sh -c "$iroh_helper_check" iroh-helper-check "$iroh_sha256" "$iroh_version_line" "$iroh_notices_sha256" ||
+# The run above unpacked the payload; each pinned helper must be in it, with
+# its notices beside it and installed as the package's own document.
+sh -c "$pinned_helper_check" pinned-helper-check "$iroh_expected" ||
   fail "the deb does not carry the pinned fermix-iroh helper and its notices for $target (the reason is above)"
+sh -c "$pinned_helper_check" pinned-helper-check "$sip_expected" ||
+  fail "the deb does not carry the pinned fermix-sip helper and its notices for $target (the reason is above)"
 sh -c "$landlock_shim_check" landlock-shim-check ||
   fail "the deb does not carry a Landlock shim that runs for $target (the reason is above)"
 

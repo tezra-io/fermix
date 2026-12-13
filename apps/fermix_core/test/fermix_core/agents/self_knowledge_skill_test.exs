@@ -619,7 +619,10 @@ defmodule FermixCore.Agents.SelfKnowledgeSkillTest do
     for host <- hosts, do: assert(reference =~ "`#{host}`")
 
     assert :phone_helper_missing in PhoneCallReadiness.reasons()
-    assert reference =~ "the phone helper (Grok only; no released build carries it yet"
+    assert reference =~ "the phone helper (Grok only: every release build carries it"
+    assert reference =~ "`mix fermix.sip_helper`"
+    refute reference =~ "no released build carries"
+    refute body =~ "no released build carries yet"
     assert reference =~ "No real call has been placed on Grok yet."
 
     finish =

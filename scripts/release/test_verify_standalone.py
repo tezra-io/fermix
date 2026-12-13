@@ -13,13 +13,42 @@ import subprocess
 import tempfile
 import time
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("verify_standalone.sh")
 VERSION = "0.9.0"
 IROH_VERSION_LINE = "fermix-iroh 0.1.0 (iroh 1.3.0)"
 IROH_TEAM_ID = "ABCDE12345"
+SIP_VERSION_LINE = "fermix-sip 0.4.2"
+SIP_TEAM_ID = "FGHIJ67890"
 TARGETS = ("linux_aarch64", "linux_x86_64", "macos_aarch64", "macos_x86_64")
+
+
+@dataclass
+class HelperFixture:
+    """One pinned helper the stub unpacks: where it lies, the pin a run writes
+    for it, and the source files whose bytes that pin names (or, for
+    `other_bytes`, does not)."""
+
+    key: str
+    version_line: str
+    other_version_line: str
+    team_id: str
+    pin_fields: dict
+    pin: Path
+    source: Path
+    notices_source: Path
+    pinned_digest: str | None = None
+    pinned_notices_digest: str | None = None
+
+    @property
+    def name(self):
+        return f"fermix-{self.key}"
+
+    @property
+    def dir(self):
+        return f"{self.key}_helper"
 
 
 class VerifyStandaloneTest(unittest.TestCase):
@@ -28,11 +57,29 @@ class VerifyStandaloneTest(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.artifact = self.base / "fermix_macos_aarch64"
         self.pin = self.base / "PIN.json"
-        self.helper_source = self.base / "helper-payload" / "fermix-iroh"
-        self.notices_source = self.base / "helper-payload" / "THIRD-PARTY-NOTICES.txt"
+        self.helpers = {
+            "iroh": HelperFixture(
+                "iroh",
+                IROH_VERSION_LINE,
+                "fermix-iroh 0.1.0 (iroh 1.2.0)",
+                IROH_TEAM_ID,
+                {"tag": "v0.1.0", "version": "0.1.0", "iroh_version": "1.3.0"},
+                self.pin,
+                self.base / "helper-payload" / "fermix-iroh",
+                self.base / "helper-payload" / "THIRD-PARTY-NOTICES.txt",
+            ),
+            "sip": HelperFixture(
+                "sip",
+                SIP_VERSION_LINE,
+                "fermix-sip 0.4.2 (sip 1.0.0)",
+                SIP_TEAM_ID,
+                {"tag": "v0.4.2", "version": "0.4.2"},
+                self.base / "SIP_PIN.json",
+                self.base / "sip-payload" / "fermix-sip",
+                self.base / "sip-payload" / "THIRD-PARTY-NOTICES.txt",
+            ),
+        }
         self.empty_payload = self.base / "empty-payload"
-        self.pinned_digest = None
-        self.pinned_notices_digest = None
         self.codesign_bin = self.base / "codesign-bin"
         self.codesign_log = self.base / "codesign.log"
 
@@ -945,22 +992,38 @@ class VerifyStandaloneTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fermix home export must exit 0 in the throwaway world, got 2", result.stderr)
 
-    # Every run passes its own pin, written for the target it verifies, and puts
-    # a stand-in `codesign` first on PATH: the macOS rows must not depend on the
-    # host's signing tools, and a Linux host has none.
+    # Every run passes its own pins, written for the target it verifies, and
+    # puts a stand-in `codesign` first on PATH: the macOS rows must not depend on
+    # the host's signing tools, and a Linux host has none. `pin_entry` and
+    # `pin_changes` are fermix-iroh's pin's, `sip_pin_entry` and
+    # `sip_pin_changes` fermix-sip's; `codesign` applies to `codesign_helper`.
     #
     # The stub resolves its payload directory the way Burrito does, so the
     # host's own data-directory overrides are dropped: one would move the
     # stub's unpack out of the throwaway world and onto the host. A test that
     # needs one passes it in `extra_env`.
-    def _run(self, target, artifact=None, cwd=None, codesign="team", pin_entry=True, pin_changes=None, extra_env=None):
-        self._write_pin(target, pin_entry, pin_changes)
-        self._write_codesign(codesign)
+    def _run(
+        self,
+        target,
+        artifact=None,
+        cwd=None,
+        codesign="team",
+        pin_entry=True,
+        pin_changes=None,
+        extra_env=None,
+        sip_pin_entry=True,
+        sip_pin_changes=None,
+        codesign_helper="iroh",
+    ):
+        self._write_pin(self.helpers["iroh"], target, pin_entry, pin_changes)
+        self._write_pin(self.helpers["sip"], target, sip_pin_entry, sip_pin_changes)
+        self._write_codesign(codesign, codesign_helper)
         environment = {
             name: value for name, value in os.environ.items() if name not in ("XDG_DATA_HOME", "FERMIX_INSTALL_DIR")
         }
+        pins = [str(self.helpers["iroh"].pin), str(self.helpers["sip"].pin)]
         return subprocess.run(
-            [str(SCRIPT), artifact or str(self.artifact), target, VERSION, str(self.pin)],
+            [str(SCRIPT), artifact or str(self.artifact), target, VERSION, *pins],
             cwd=cwd,
             env={**environment, "PATH": f"{self.codesign_bin}:{os.environ['PATH']}", **(extra_env or {})},
             text=True,
@@ -988,7 +1051,8 @@ class VerifyStandaloneTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f"({IROH_VERSION_LINE})", result.stdout)
         calls = self.codesign_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual([call.split(" /", 1)[0] for call in calls], ["--verify --strict", "-dv"])
+        iroh_calls = [call.split(" /", 1)[0] for call in calls if call.endswith("/bin/fermix-iroh")]
+        self.assertEqual(iroh_calls, ["--verify --strict", "-dv"])
 
     # The stage runs before migrate-to-app, which ends the script on Linux, and
     # a Linux tree carries no signature to check.
@@ -1127,8 +1191,8 @@ class VerifyStandaloneTest(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not the pinned macos_aarch64 build", result.stderr)
-        self.assertIn(f"expected sha256 {self.pinned_digest}", result.stderr)
-        self.assertIn(f"found {self._sha256(self.helper_source)}", result.stderr)
+        self.assertIn(f"expected sha256 {self.helpers['iroh'].pinned_digest}", result.stderr)
+        self.assertIn(f"found {self._sha256(self.helpers['iroh'].source)}", result.stderr)
 
     def test_rejects_a_linux_helper_whose_digest_is_not_the_pinned_one(self):
         self.artifact = self.base / "fermix_linux_x86_64"
@@ -1317,8 +1381,8 @@ class VerifyStandaloneTest(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("the fermix-iroh notices are not the pinned ones", result.stderr)
-        self.assertIn(f"expected sha256 {self.pinned_notices_digest}", result.stderr)
-        self.assertIn(f"found {self._sha256(self.notices_source)}", result.stderr)
+        self.assertIn(f"expected sha256 {self.helpers['iroh'].pinned_notices_digest}", result.stderr)
+        self.assertIn(f"found {self._sha256(self.helpers['iroh'].notices_source)}", result.stderr)
 
     def test_rejects_notices_that_are_not_mode_0644(self):
         self._write_artifact(create_disclaim=True, iroh_notices="executable")
@@ -1328,27 +1392,158 @@ class VerifyStandaloneTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("the fermix-iroh notices must be mode 0644, found 0755", result.stderr)
 
-    # The pin as `pin_iroh_helper.py` writes it: one digest per target, the
+    # ── the bundled fermix-sip phone helper stage ─────────────────────────
+    # The same per-helper stage as fermix-iroh's, run after it, held to the
+    # phone helper's own pin, path, version line and team.
+
+    def test_checks_the_pinned_signed_sip_helper_and_its_notices_after_the_iroh_one(self):
+        self._write_artifact(create_disclaim=True)
+
+        result = self._run("macos_aarch64")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(
+            result.stdout,
+            r"fermix-sip helper: .+/fermix_core-0\.9\.0/priv/sip_helper/bin/fermix-sip \(fermix-sip 0\.4\.2\)\n"
+            r"fermix-sip notices: .+/fermix_core-0\.9\.0/priv/sip_helper/THIRD-PARTY-NOTICES\.txt\n",
+        )
+        self.assertLess(result.stdout.index("fermix-iroh notices:"), result.stdout.index("fermix-sip helper:"))
+        calls = self.codesign_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            [(call.split(" /", 1)[0], call.rsplit("/", 1)[1]) for call in calls],
+            [
+                ("--verify --strict", "fermix-iroh"),
+                ("-dv", "fermix-iroh"),
+                ("--verify --strict", "fermix-sip"),
+                ("-dv", "fermix-sip"),
+            ],
+        )
+
+    def test_linux_artifact_checks_the_sip_helper_without_codesign(self):
+        self.artifact = self.base / "fermix_linux_x86_64"
+        self._write_artifact(create_disclaim=False, migrate="refused:not_macos")
+
+        result = self._run("linux_x86_64")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"({SIP_VERSION_LINE})", result.stdout)
+        self.assertIn("fermix-sip notices: ", result.stdout)
+        self.assertFalse(self.codesign_log.exists())
+
+    def test_rejects_a_sip_helper_that_is_not_the_pinned_runnable_build(self):
+        for behaviour, messages in (
+            ("missing", ["must carry exactly one fermix-sip helper (lib/fermix_core-*/priv/sip_helper/bin/fermix-sip", "found 0: none"]),
+            ("two", ["must carry exactly one fermix-sip helper", "found 2:", "fermix_core-0.8.0"]),
+            ("not_executable", ["the bundled fermix-sip helper is not executable"]),
+            ("other_bytes", ["the bundled fermix-sip helper is not the pinned macos_aarch64 build", "(from "]),
+            ("other_version", [f"fermix-sip helper --version must print exactly '{SIP_VERSION_LINE}'", "got 'fermix-sip 0.4.2 (sip 1.0.0)'"]),
+            ("version_fails", ["the bundled fermix-sip helper --version failed"]),
+        ):
+            with self.subTest(behaviour=behaviour):
+                self._write_artifact(create_disclaim=True, sip_helper=behaviour)
+
+                result = self._run("macos_aarch64")
+
+                self.assertNotEqual(result.returncode, 0)
+                for message in messages:
+                    self.assertIn(message, result.stderr)
+                if behaviour == "other_bytes":
+                    self.assertIn(f"expected sha256 {self.helpers['sip'].pinned_digest}", result.stderr)
+
+    def test_rejects_a_macos_sip_helper_unsigned_or_signed_by_another_team(self):
+        for behaviour, message in (
+            ("unsigned", "the bundled fermix-sip helper does not pass codesign --verify --strict"),
+            ("other_team", f"the bundled fermix-sip helper must be signed by team {SIP_TEAM_ID}, found ZYXWV98765"),
+        ):
+            with self.subTest(behaviour=behaviour):
+                self._write_artifact(create_disclaim=True)
+
+                result = self._run("macos_aarch64", codesign=behaviour, codesign_helper="sip")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_rejects_sip_notices_that_are_not_the_pinned_regular_file(self):
+        for notices, message in (
+            ("missing", "must carry the fermix-sip third-party notices as a regular file beside the helper"),
+            ("symlink", "must carry the fermix-sip third-party notices as a regular file beside the helper"),
+            ("executable", "the fermix-sip notices must be mode 0644, found 0755"),
+            ("other_bytes", "the fermix-sip notices are not the pinned ones"),
+        ):
+            with self.subTest(notices=notices):
+                self._write_artifact(create_disclaim=True, sip_notices=notices)
+
+                result = self._run("macos_aarch64")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+
+    def test_rejects_a_sip_pin_it_cannot_use_before_running_the_artifact(self):
+        for options, message in (
+            ({"sip_pin_entry": False}, "has no sha256 for macos_aarch64"),
+            ({"sip_pin_changes": {"notices": None}}, "has no sha256 for the notices"),
+            ({"sip_pin_changes": {"schema_version": 1}}, "is not schema_version 2"),
+            ({"sip_pin_changes": {"version": None}}, "must name version and macos_team_id"),
+        ):
+            with self.subTest(options=options, message=message):
+                marker = self.base / "ran"
+                marker.unlink(missing_ok=True)
+                self._write_artifact(create_disclaim=True, marker=marker)
+
+                result = self._run("macos_aarch64", **options)
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertIn("the sip helper pin cannot be used", result.stderr)
+                self.assertFalse(marker.exists())
+
+    def test_rejects_a_missing_sip_pin_before_running_the_artifact(self):
+        marker = self.base / "ran"
+        self._write_artifact(create_disclaim=True, marker=marker)
+        self._write_pin(self.helpers["iroh"], "macos_aarch64")
+
+        result = subprocess.run(
+            [
+                str(SCRIPT),
+                str(self.artifact),
+                "macos_aarch64",
+                VERSION,
+                str(self.helpers["iroh"].pin),
+                str(self.base / "absent-sip.json"),
+            ],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"sip helper pin not found: {self.base / 'absent-sip.json'}", result.stderr)
+        self.assertFalse(marker.exists())
+
+    # A helper's pin as its pin script writes it: one digest per target, the
     # target under test holding this tree's helper and every other target a
     # different build's.
-    def _write_pin(self, target, pin_entry=True, pin_changes=None):
+    def _write_pin(self, helper, target, pin_entry=True, pin_changes=None):
         digests = {name: hashlib.sha256(f"another build for {name}".encode()).hexdigest() for name in TARGETS}
-        if self.pinned_digest is not None:
-            digests[self._artifact_target()] = self.pinned_digest
+        if helper.pinned_digest is not None:
+            digests[self._artifact_target()] = helper.pinned_digest
         if not pin_entry:
             del digests[target]
         pin = {
             "schema_version": 2,
-            "repository": "tezra-io/fermix-iroh",
-            "tag": "v0.1.0",
-            "version": "0.1.0",
+            "repository": f"tezra-io/{helper.name}",
+            "tag": helper.pin_fields["tag"],
+            "version": helper.pin_fields["version"],
             "protocol_version": 1,
-            "iroh_version": "1.3.0",
-            "certificate_identity": "https://github.com/tezra-io/fermix-iroh/.github/workflows/release.yml@refs/tags/v0.1.0",
+            **{key: value for key, value in helper.pin_fields.items() if key not in ("tag", "version")},
+            "certificate_identity": (
+                f"https://github.com/tezra-io/{helper.name}/.github/workflows/release.yml"
+                f"@refs/tags/{helper.pin_fields['tag']}"
+            ),
             "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
-            "macos_team_id": IROH_TEAM_ID,
-            "notices": {"asset": "fermix-iroh-THIRD-PARTY-NOTICES.txt", "sha256": self.pinned_notices_digest},
-            "targets": {name: {"asset": f"fermix-iroh-{name}", "sha256": digests[name]} for name in digests},
+            "macos_team_id": helper.team_id,
+            "notices": {"asset": f"{helper.name}-THIRD-PARTY-NOTICES.txt", "sha256": helper.pinned_notices_digest},
+            "targets": {name: {"asset": f"{helper.name}-{name}", "sha256": digests[name]} for name in digests},
         }
         # A change to None drops the key, as a pin from before it would.
         for key, value in (pin_changes or {}).items():
@@ -1356,36 +1551,38 @@ class VerifyStandaloneTest(unittest.TestCase):
                 del pin[key]
             else:
                 pin[key] = value
-        self.pin.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
+        helper.pin.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
 
     def _artifact_target(self):
         return self.artifact.name.removeprefix("fermix_")
 
-    # A stand-in for the two codesign calls the stage makes, on the helper it
+    # A stand-in for the two codesign calls the stage makes on each helper it
     # found, and nothing else: any other argv exits 64, so a codesign call added
-    # later cannot pass this gate unanswered. Every call is recorded.
-    def _write_codesign(self, behaviour):
-        verify = {
-            "team": "    exit 0\n",
-            "other_team": "    exit 0\n",
-            "unsigned": "    printf '%s: code object is not signed at all\\n' \"$3\" >&2\n    exit 1\n",
-        }[behaviour]
-        team = "ZYXWV98765" if behaviour == "other_team" else IROH_TEAM_ID
+    # later cannot pass this gate unanswered. Each helper is signed by its pin's
+    # team; `behaviour` applies to the helper `helper` names alone. Every call
+    # is recorded.
+    def _write_codesign(self, behaviour, helper="iroh"):
+        cases = "".join(
+            self._codesign_case(fixture, behaviour if key == helper else "team")
+            for key, fixture in self.helpers.items()
+        )
         self.codesign_bin.mkdir(exist_ok=True)
         script = self.codesign_bin / "codesign"
         script.write_text(
             "#!/bin/sh\n"
             f"printf '%s\\n' \"$*\" >> '{self.codesign_log}'\n"
             'case "$*" in\n'
-            "  *' '*/fermix_core-*/priv/iroh_helper/bin/fermix-iroh) ;;\n"
+            f"{cases}"
             "  *) printf 'stand-in codesign: unexpected path: %s\\n' \"$*\" >&2 ; exit 64 ;;\n"
             "esac\n"
             'if [ "$#" -eq 3 ] && [ "$1" = "--verify" ] && [ "$2" = "--strict" ]; then\n'
-            f"{verify}"
+            '    [ "$unsigned" = no ] && exit 0\n'
+            "    printf '%s: code object is not signed at all\\n' \"$3\" >&2\n"
+            "    exit 1\n"
             "fi\n"
             'if [ "$#" -eq 2 ] && [ "$1" = "-dv" ]; then\n'
-            "  printf 'Executable=%s\\nIdentifier=fermix-iroh\\n' \"$2\" >&2\n"
-            f"  printf 'TeamIdentifier={team}\\n' >&2\n"
+            "  printf 'Executable=%s\\nIdentifier=%s\\n' \"$2\" \"$identifier\" >&2\n"
+            "  printf 'TeamIdentifier=%s\\n' \"$team\" >&2\n"
             "  exit 0\n"
             "fi\n"
             "printf 'stand-in codesign: unexpected invocation: codesign %s\\n' \"$*\" >&2\n"
@@ -1393,6 +1590,15 @@ class VerifyStandaloneTest(unittest.TestCase):
             encoding="utf-8",
         )
         script.chmod(0o755)
+
+    @staticmethod
+    def _codesign_case(helper, behaviour):
+        team = "ZYXWV98765" if behaviour == "other_team" else helper.team_id
+        unsigned = "yes" if behaviour == "unsigned" else "no"
+        return (
+            f"  *' '*/fermix_core-*/priv/{helper.dir}/bin/{helper.name}) "
+            f"identifier={helper.name} team={team} unsigned={unsigned} ;;\n"
+        )
 
     @staticmethod
     def _sha256(path):
@@ -1419,6 +1625,8 @@ class VerifyStandaloneTest(unittest.TestCase):
         run="refuses",
         iroh_helper="pinned",
         iroh_notices="pinned",
+        sip_helper="pinned",
+        sip_notices="pinned",
         maintenance="answers",
         landlock_shim="answers",
         closed_cwd="refuses",
@@ -1426,7 +1634,9 @@ class VerifyStandaloneTest(unittest.TestCase):
     ):
         setup = self._disclaim_setup(create_disclaim, disclaim_executable, disclaim_exit, version)
         setup += self._serial_helper_setup(create_disclaim, serial_helper, version)
-        helper_setup = self._iroh_helper_setup(iroh_helper, iroh_notices, version)
+        helper_setup = 'mkdir -p "$payload/lib"\n'
+        helper_setup += self._helper_setup(self.helpers["iroh"], iroh_helper, iroh_notices, version)
+        helper_setup += self._helper_setup(self.helpers["sip"], sip_helper, sip_notices, version)
         helper_setup += self._landlock_shim_setup(landlock_shim, version)
         marker_line = "" if marker is None else f"touch '{marker}'\n"
         self.empty_payload.mkdir(exist_ok=True)
@@ -2205,53 +2415,50 @@ SERIAL
             return argv + f"  printf '%s\\n' '{self.base / 'no-such-payload'}'\n  exit 0\n"
         raise ValueError(f"unknown maintenance behaviour: {maintenance}")
 
-    # ── the fermix-iroh helper stub ───────────────────────────────────────
+    # ── the pinned helper stubs ───────────────────────────────────────────
     # Every run of the stub unpacks its payload where the wrapper names it, and
-    # the helper and its notices into that payload from source files whose
-    # bytes the pin names (or, for `other_bytes`, does not). A release without
-    # the helper still unpacks its payload.
-    def _iroh_helper_setup(self, behaviour, notices, version):
-        version_line = "fermix-iroh 0.1.0 (iroh 1.2.0)" if behaviour == "other_version" else IROH_VERSION_LINE
+    # each helper and its notices into that payload from source files whose
+    # bytes the helper's pin names (or, for `other_bytes`, does not). A release
+    # without a helper still unpacks its payload.
+    def _helper_setup(self, helper, behaviour, notices, version):
+        version_line = helper.other_version_line if behaviour == "other_version" else helper.version_line
         answer = "exit 70" if behaviour == "version_fails" else f"printf '%s\\n' '{version_line}'"
-        self.helper_source.parent.mkdir(exist_ok=True)
-        self.helper_source.write_text(
-            f'#!/bin/sh\n[ "$*" = "--version" ] || exit 64\n{answer}\n', encoding="utf-8"
-        )
-        self.pinned_digest = (
-            hashlib.sha256(b"another fermix-iroh build").hexdigest()
+        helper.source.parent.mkdir(exist_ok=True)
+        helper.source.write_text(f'#!/bin/sh\n[ "$*" = "--version" ] || exit 64\n{answer}\n', encoding="utf-8")
+        helper.pinned_digest = (
+            hashlib.sha256(f"another {helper.name} build".encode()).hexdigest()
             if behaviour == "other_bytes"
-            else self._sha256(self.helper_source)
+            else self._sha256(helper.source)
         )
-        self.notices_source.write_text("MIT License\n\nCopyright (c) 2026 Tezra.io\n", encoding="utf-8")
-        self.pinned_notices_digest = (
-            hashlib.sha256(b"other notices").hexdigest()
-            if notices == "other_bytes"
-            else self._sha256(self.notices_source)
+        helper.notices_source.write_text(f"MIT License\n\nnotices for {helper.name}\n", encoding="utf-8")
+        helper.pinned_notices_digest = (
+            hashlib.sha256(b"other notices").hexdigest() if notices == "other_bytes" else self._sha256(helper.notices_source)
         )
-        lines = ['mkdir -p "$payload/lib"']
         if behaviour == "missing":
-            return "\n".join(lines) + "\n"
+            return ""
 
         app_versions = [version, "0.8.0"] if behaviour == "two" else [version]
         mode = "-x" if behaviour == "not_executable" else "+x"
+        lines = []
         for app_version in app_versions:
             lines += [
-                f'iroh="$payload/lib/fermix_core-{app_version}/priv/iroh_helper/bin"',
-                'mkdir -p "$iroh"',
-                f"cp '{self.helper_source}' \"$iroh/fermix-iroh\"",
-                f'chmod {mode} "$iroh/fermix-iroh"',
-                *self._iroh_notices_lines(notices),
+                f'bin="$payload/lib/fermix_core-{app_version}/priv/{helper.dir}/bin"',
+                'mkdir -p "$bin"',
+                f"cp '{helper.source}' \"$bin/{helper.name}\"",
+                f'chmod {mode} "$bin/{helper.name}"',
+                *self._notices_lines(helper, notices),
             ]
         return "\n".join(lines) + "\n"
 
-    def _iroh_notices_lines(self, notices):
-        target = '"$iroh/../THIRD-PARTY-NOTICES.txt"'
+    @staticmethod
+    def _notices_lines(helper, notices):
+        target = '"$bin/../THIRD-PARTY-NOTICES.txt"'
         if notices == "missing":
             return []
         if notices == "symlink":
-            return [f"ln -sf '{self.notices_source}' {target}"]
+            return [f"ln -sf '{helper.notices_source}' {target}"]
         mode = "0755" if notices == "executable" else "0644"
-        return [f"cp '{self.notices_source}' {target}", f"chmod {mode} {target}"]
+        return [f"cp '{helper.notices_source}' {target}", f"chmod {mode} {target}"]
 
     # ── the Landlock shim stub (Linux targets) ────────────────────────────
     # Where the NIF build puts it in the unpacked payload. The stub answers

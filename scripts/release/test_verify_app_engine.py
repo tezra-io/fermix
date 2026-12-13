@@ -41,6 +41,10 @@ IROH_HELPER = "lib/fermix_core-0.9.0/priv/iroh_helper/bin/fermix-iroh"
 IROH_NOTICES = "lib/fermix_core-0.9.0/priv/iroh_helper/THIRD-PARTY-NOTICES.txt"
 IROH_VERSION_LINE = "fermix-iroh 0.1.0 (iroh 1.3.0)"
 IROH_TEAM_ID = "ABCDE12345"
+SIP_HELPER = "lib/fermix_core-0.9.0/priv/sip_helper/bin/fermix-sip"
+SIP_NOTICES = "lib/fermix_core-0.9.0/priv/sip_helper/THIRD-PARTY-NOTICES.txt"
+SIP_VERSION_LINE = "fermix-sip 0.4.2"
+SIP_TEAM_ID = "FGHIJ67890"
 
 
 class VerifyAppEngineTest(unittest.TestCase):
@@ -50,12 +54,14 @@ class VerifyAppEngineTest(unittest.TestCase):
         self.release = self.base / "release"
         self.out = self.base / "out"
         self.pin = self.base / "PIN.json"
+        self.sip_pin = self.base / "SIP_PIN.json"
         self.codesign_bin = self.base / "codesign-bin"
         self.codesign_log = self.base / "codesign.log"
         self.release.mkdir()
         self._write_fake_release()
         self._write_manifest()
         self._write_pin()
+        self._write_sip_pin()
         # The macOS signature checks must not depend on the host's signing
         # tools, and the Linux host these tests run on in CI has none.
         self._write_codesign("team")
@@ -90,6 +96,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                 VERSION,
                 "native",
                 iroh_pin=self.pin,
+                sip_pin=self.sip_pin,
                 temp_parent=self.base,
                 timeouts=self.timeouts,
             )
@@ -109,6 +116,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                 VERSION,
                 "native",
                 iroh_pin=self.pin,
+                sip_pin=self.sip_pin,
                 temp_parent=self.base,
                 timeouts=self.timeouts,
             )
@@ -128,6 +136,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -144,6 +153,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                 VERSION,
                 "native",
                 iroh_pin=self.pin,
+                sip_pin=self.sip_pin,
                 temp_parent=self.base,
                 timeouts=self.timeouts,
             )
@@ -163,6 +173,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -184,6 +195,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -205,6 +217,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -221,6 +234,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                 VERSION,
                 "native",
                 iroh_pin=self.pin,
+                sip_pin=self.sip_pin,
                 temp_parent=self.base,
                 timeouts=self.timeouts,
             )
@@ -228,7 +242,8 @@ class VerifyAppEngineTest(unittest.TestCase):
         self.assertEqual(result["iroh_helper"], IROH_HELPER)
         self.assertEqual(result["iroh_notices"], IROH_NOTICES)
         calls = self.codesign_log.read_text(encoding="utf-8").splitlines()
-        self.assertEqual([call.split(" /", 1)[0] for call in calls], ["--verify --strict", "-dv"])
+        iroh_calls = [call.split(" /", 1)[0] for call in calls if call.endswith("/bin/fermix-iroh")]
+        self.assertEqual(iroh_calls, ["--verify --strict", "-dv"])
 
     def test_rejects_an_engine_without_the_iroh_helper_before_launching(self):
         (self.release / IROH_HELPER).unlink()
@@ -358,6 +373,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                             VERSION,
                             "native",
                             iroh_pin=self.pin,
+                            sip_pin=self.sip_pin,
                             temp_parent=self.base,
                             timeouts=self.timeouts,
                         )
@@ -375,6 +391,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -390,6 +407,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.base / "absent.json",
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -399,11 +417,11 @@ class VerifyAppEngineTest(unittest.TestCase):
     def test_runs_the_iroh_helper_version_through_the_command_prefix(self):
         release_root = verify.extract_archive(self.archive, self.base / "prefix-extract")
         manifest = verify._validated_manifest(release_root, TARGET, VERSION, None)
-        pinned = verify._iroh_pin(self.pin, TARGET)
+        pinned = verify._helper_pin(verify.IROH, self.pin, TARGET)
         prefix = [shutil.which("env")]
 
         with mock.patch.object(verify.subprocess, "run", wraps=verify.subprocess.run) as run:
-            verify._verify_iroh_helper(release_root, manifest, prefix, pinned, self.timeouts)
+            verify._verify_pinned_helper(verify.IROH, release_root, manifest, prefix, pinned, self.timeouts)
 
         commands = [call.args[0] for call in run.call_args_list]
         self.assertIn([*prefix, str(release_root / IROH_HELPER), "--version"], commands)
@@ -415,6 +433,156 @@ class VerifyAppEngineTest(unittest.TestCase):
             Path(arguments.iroh_pin),
             Path(__file__).resolve().parents[2] / "apps/fermix_core/priv/iroh_helper/PIN.json",
         )
+
+    def test_cli_defaults_the_sip_pin_to_this_checkout(self):
+        arguments = verify._arguments(["a.tar.gz", TARGET, VERSION, SOURCE_COMMIT, "native"])
+
+        self.assertEqual(
+            Path(arguments.sip_pin),
+            Path(__file__).resolve().parents[2] / "apps/fermix_core/priv/sip_helper/PIN.json",
+        )
+
+    # ── the bundled fermix-sip phone helper and its notices ──────────────
+    # The same per-helper check as fermix-iroh's, held to its own pin, path,
+    # version line and team.
+
+    def test_reports_the_pinned_signed_sip_helper_it_checked_after_the_iroh_one(self):
+        with self._darwin_host("arm64"):
+            result = verify.verify_app_engine(
+                self.archive,
+                TARGET,
+                VERSION,
+                "native",
+                iroh_pin=self.pin,
+                sip_pin=self.sip_pin,
+                temp_parent=self.base,
+                timeouts=self.timeouts,
+            )
+
+        self.assertEqual(result["sip_helper"], SIP_HELPER)
+        self.assertEqual(result["sip_notices"], SIP_NOTICES)
+        calls = self.codesign_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            [(call.split(" /", 1)[0], call.rsplit("/", 1)[1]) for call in calls],
+            [
+                ("--verify --strict", "fermix-iroh"),
+                ("-dv", "fermix-iroh"),
+                ("--verify --strict", "fermix-sip"),
+                ("-dv", "fermix-sip"),
+            ],
+        )
+
+    def test_rejects_an_engine_without_exactly_one_sip_helper_before_launching(self):
+        self._write_iroh_helper(SIP_VERSION_LINE, relative="lib/fermix_core-0.8.0/priv/sip_helper/bin/fermix-sip")
+        self._verify_before_launch(self._repackage("two-sip"), r"exactly one fermix-sip helper .* found 2")
+
+        shutil.rmtree(self.release / "lib/fermix_core-0.8.0")
+        (self.release / SIP_HELPER).unlink()
+        self._verify_before_launch(self._repackage("no-sip"), r"exactly one fermix-sip helper .* found 0")
+
+    def test_rejects_a_sip_helper_the_manifest_does_not_inventory(self):
+        self._write_iroh_helper(SIP_VERSION_LINE, mode=0o644, relative=SIP_HELPER)
+
+        self._verify_before_launch(
+            self._repackage("unlisted-sip"), f"the engine manifest does not inventory {SIP_HELPER}"
+        )
+
+    def test_rejects_a_listed_pinned_sip_helper_that_is_not_executable(self):
+        self._write_mach_o_iroh_helper(mode=0o644, relative=SIP_HELPER)
+        self._write_sip_pin()
+
+        self._verify_before_launch(
+            self._repackage("not-executable-sip"), f"the fermix-sip helper {SIP_HELPER} is not executable"
+        )
+
+    def test_rejects_a_sip_helper_whose_digest_is_not_the_pinned_one(self):
+        self._write_sip_pin(sha256="f" * 64)
+        actual = self._sha256(self.release / SIP_HELPER)
+
+        self._verify_before_launch(
+            self.archive,
+            f"{SIP_HELPER} is not the pinned fermix-sip build for {TARGET}: "
+            f"expected sha256 {'f' * 64}, found {actual}",
+        )
+
+    def test_rejects_a_sip_helper_whose_version_is_not_exactly_the_pinned_line(self):
+        self._write_iroh_helper("fermix-sip 0.4.2 (sip 1.0.0)", relative=SIP_HELPER)
+        self._write_sip_pin()
+
+        self._verify_before_launch(
+            self._repackage("old-sip"),
+            rf"the fermix-sip helper --version must print exactly '{re.escape(SIP_VERSION_LINE)}', "
+            r"got \(exit 0\): fermix-sip 0\.4\.2 \(sip 1\.0\.0\)",
+        )
+
+    def test_rejects_a_sip_helper_unsigned_or_signed_by_another_team(self):
+        for behaviour, message in (
+            ("unsigned", rf"{SIP_HELPER} does not pass codesign --verify --strict \(exit 1\): .*not signed at all"),
+            ("other_team", f"{SIP_HELPER} must be signed by team {SIP_TEAM_ID}, found ZYXWV98765"),
+        ):
+            with self.subTest(behaviour=behaviour):
+                self._write_codesign(behaviour, helper="sip")
+
+                self._verify_before_launch(self.archive, message)
+
+    def test_rejects_sip_notices_that_are_missing_private_or_not_the_pinned_ones(self):
+        self._write_sip_pin(notices_sha256="f" * 64)
+        actual = self._sha256(self.release / SIP_NOTICES)
+        self._verify_before_launch(
+            self.archive,
+            f"{SIP_NOTICES} is not the pinned fermix-sip notices: expected sha256 {'f' * 64}, found {actual}",
+        )
+
+        self._write_sip_pin()
+        (self.release / SIP_NOTICES).chmod(0o600)
+        self._verify_before_launch(
+            self._repackage("private-sip-notices"),
+            f"the fermix-sip notices {SIP_NOTICES} must be mode 0644, found 0600",
+        )
+
+        (self.release / SIP_NOTICES).unlink()
+        self._verify_before_launch(
+            self._repackage("no-sip-notices"),
+            f"must carry the fermix-sip third-party notices as a regular file at {SIP_NOTICES}",
+        )
+
+    def test_rejects_a_sip_pin_it_cannot_use_before_extracting(self):
+        for changes, targets, message in (
+            ({"notices": None}, None, "the fermix-sip pin .* has no sha256 for the notices"),
+            ({"schema_version": 1}, None, "the fermix-sip pin .* is not schema_version 2"),
+            ({"version": None}, None, "the fermix-sip pin .* must name version and macos_team_id"),
+            (None, {"macos_x86_64": {"asset": "fermix-sip-macos-x86_64", "sha256": "e" * 64}}, f"has no sha256 for {TARGET}"),
+        ):
+            with self.subTest(message=message):
+                self._write_sip_pin(targets=targets, changes=changes)
+
+                with self._darwin_host("arm64"), mock.patch.object(verify, "extract_archive") as extract:
+                    with self.assertRaisesRegex(verify.VerificationError, message):
+                        verify.verify_app_engine(
+                            self.archive,
+                            TARGET,
+                            VERSION,
+                            "native",
+                            iroh_pin=self.pin,
+                            sip_pin=self.sip_pin,
+                            temp_parent=self.base,
+                            timeouts=self.timeouts,
+                        )
+
+                extract.assert_not_called()
+
+        with self._darwin_host("arm64"):
+            with self.assertRaisesRegex(verify.VerificationError, "cannot read the fermix-sip pin"):
+                verify.verify_app_engine(
+                    self.archive,
+                    TARGET,
+                    VERSION,
+                    "native",
+                    iroh_pin=self.pin,
+                    sip_pin=self.base / "absent-sip.json",
+                    temp_parent=self.base,
+                    timeouts=self.timeouts,
+                )
 
     def test_archive_validation_does_not_eagerly_load_every_member(self):
         with mock.patch.object(
@@ -509,6 +677,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     "0.9.1",
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -527,6 +696,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     "native",
                     expected_source_commit="b" * 40,
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -551,6 +721,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                         VERSION,
                         "native",
                         iroh_pin=self.pin,
+                        sip_pin=self.sip_pin,
                         temp_parent=self.base,
                         timeouts=self.timeouts,
                     )
@@ -581,6 +752,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "rosetta",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -596,6 +768,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -613,6 +786,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -641,6 +815,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=short,
                 )
@@ -669,6 +844,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=short,
                 )
@@ -698,6 +874,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=short,
                 )
@@ -730,6 +907,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=short,
                 )
@@ -759,6 +937,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=short,
                 )
@@ -790,6 +969,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                         VERSION,
                         "native",
                         iroh_pin=self.pin,
+                        sip_pin=self.sip_pin,
                         temp_parent=self.base,
                         timeouts=self.timeouts,
                     )
@@ -846,6 +1026,10 @@ class VerifyAppEngineTest(unittest.TestCase):
         notices = self.release / IROH_NOTICES
         notices.write_text("MIT License\n\nCopyright (c) 2026 Tezra.io\n", encoding="utf-8")
         notices.chmod(0o644)
+        self._write_iroh_helper(SIP_VERSION_LINE, relative=SIP_HELPER)
+        sip_notices = self.release / SIP_NOTICES
+        sip_notices.write_text("THIRD-PARTY NOTICES\n\ninvented phone helper notices\n", encoding="utf-8")
+        sip_notices.chmod(0o644)
 
     # A script standing in for the Mach-O helper the native build makes.
     def _write_helper(self, contents):
@@ -861,7 +1045,8 @@ class VerifyAppEngineTest(unittest.TestCase):
         helper.write_text(contents, encoding="utf-8")
         helper.chmod(0o755)
 
-    # A script standing in for the pinned, team-signed fermix-iroh build.
+    # A script standing in for a pinned, team-signed helper build: fermix-iroh
+    # unless a test names the fermix-sip path.
     def _write_iroh_helper(self, version_line, mode=0o755, relative=IROH_HELPER):
         helper = self.release / relative
         helper.parent.mkdir(parents=True, exist_ok=True)
@@ -873,10 +1058,10 @@ class VerifyAppEngineTest(unittest.TestCase):
 
     # The real build's shape: a thin arm64 Mach-O header, which the manifest
     # inventories as `mach_o` whatever the file's mode.
-    def _write_mach_o_iroh_helper(self, mode):
-        helper = self.release / IROH_HELPER
+    def _write_mach_o_iroh_helper(self, mode, relative=IROH_HELPER):
+        helper = self.release / relative
         header = struct.pack("<IiiIIIII", 0xFEEDFACF, 0x0100000C, 0, 2, 0, 0, 0, 0)
-        helper.write_bytes(header + b"thin fermix-iroh stand-in")
+        helper.write_bytes(header + f"thin {helper.name} stand-in".encode())
         helper.chmod(mode)
 
     # The pin as `pin_iroh_helper.py` writes it, with this tree's helper as the
@@ -915,30 +1100,64 @@ class VerifyAppEngineTest(unittest.TestCase):
                 pin[key] = value
         self.pin.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
 
-    # A stand-in for the two codesign calls the check makes, on the helper and
-    # nothing else: any other argv exits 64. Every call is recorded.
-    def _write_codesign(self, behaviour):
-        verify = {
-            "team": "  exit 0\n",
-            "other_team": "  exit 0\n",
-            "unsigned": "  printf '%s: code object is not signed at all\\n' \"$3\" >&2\n  exit 1\n",
-        }[behaviour]
-        team = "ZYXWV98765" if behaviour == "other_team" else IROH_TEAM_ID
+    # The pin as `pin_sip_helper.py` writes it, with this tree's phone helper
+    # and its notices unless a test names other digests; as `_write_pin`, a
+    # change to None drops the key.
+    def _write_sip_pin(self, sha256=None, targets=None, notices_sha256=None, changes=None):
+        digest = sha256 or self._sha256(self.release / SIP_HELPER)
+        pin = {
+            "schema_version": 2,
+            "repository": "tezra-io/fermix-sip",
+            "tag": "v0.4.2",
+            "version": "0.4.2",
+            "protocol_version": 1,
+            "certificate_identity": (
+                "https://github.com/tezra-io/fermix-sip/.github/workflows/release.yml@refs/tags/v0.4.2"
+            ),
+            "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+            "macos_team_id": SIP_TEAM_ID,
+            "notices": {
+                "asset": "fermix-sip-THIRD-PARTY-NOTICES.txt",
+                "sha256": notices_sha256 or self._sha256(self.release / SIP_NOTICES),
+            },
+            "targets": targets
+            or {
+                "macos_aarch64": {"asset": "fermix-sip-macos-aarch64", "sha256": digest},
+                "macos_x86_64": {"asset": "fermix-sip-macos-x86_64", "sha256": "e" * 64},
+                "linux_aarch64": {"asset": "fermix-sip-linux-aarch64", "sha256": "c" * 64},
+                "linux_x86_64": {"asset": "fermix-sip-linux-x86_64", "sha256": "d" * 64},
+            },
+        }
+        for key, value in (changes or {}).items():
+            if value is None:
+                del pin[key]
+            else:
+                pin[key] = value
+        self.sip_pin.write_text(json.dumps(pin, indent=2) + "\n", encoding="utf-8")
+
+    # A stand-in for the two codesign calls the check makes on each helper,
+    # and nothing else: any other argv exits 64. Each helper is signed by its
+    # pin's team; `behaviour` applies to the helper `helper` names alone. Every
+    # call is recorded.
+    def _write_codesign(self, behaviour, helper="iroh"):
         self.codesign_bin.mkdir(exist_ok=True)
         script = self.codesign_bin / "codesign"
         script.write_text(
             "#!/bin/sh\n"
             f"printf '%s\\n' \"$*\" >> '{self.codesign_log}'\n"
             'case "$*" in\n'
-            "  *' '*/fermix_core-*/priv/iroh_helper/bin/fermix-iroh) ;;\n"
+            f"{self._codesign_case('iroh', behaviour if helper == 'iroh' else 'team')}"
+            f"{self._codesign_case('sip', behaviour if helper == 'sip' else 'team')}"
             "  *) printf 'stand-in codesign: unexpected path: %s\\n' \"$*\" >&2 ; exit 64 ;;\n"
             "esac\n"
             'if [ "$#" -eq 3 ] && [ "$1" = "--verify" ] && [ "$2" = "--strict" ]; then\n'
-            f"{verify}"
+            '  [ "$unsigned" = no ] && exit 0\n'
+            "  printf '%s: code object is not signed at all\\n' \"$3\" >&2\n"
+            "  exit 1\n"
             "fi\n"
             'if [ "$#" -eq 2 ] && [ "$1" = "-dv" ]; then\n'
-            "  printf 'Executable=%s\\nIdentifier=fermix-iroh\\n' \"$2\" >&2\n"
-            f"  printf 'TeamIdentifier={team}\\n' >&2\n"
+            "  printf 'Executable=%s\\nIdentifier=%s\\n' \"$2\" \"$identifier\" >&2\n"
+            "  printf 'TeamIdentifier=%s\\n' \"$team\" >&2\n"
             "  exit 0\n"
             "fi\n"
             "printf 'stand-in codesign: unexpected invocation: codesign %s\\n' \"$*\" >&2\n"
@@ -946,6 +1165,16 @@ class VerifyAppEngineTest(unittest.TestCase):
             encoding="utf-8",
         )
         script.chmod(0o755)
+
+    @staticmethod
+    def _codesign_case(key, behaviour):
+        name = f"fermix-{key}"
+        team = "ZYXWV98765" if behaviour == "other_team" else {"iroh": IROH_TEAM_ID, "sip": SIP_TEAM_ID}[key]
+        unsigned = "yes" if behaviour == "unsigned" else "no"
+        return (
+            f"  *' '*/fermix_core-*/priv/{key}_helper/bin/{name}) "
+            f"identifier={name} team={team} unsigned={unsigned} ;;\n"
+        )
 
     def _repackage(self, name):
         self._write_manifest()
@@ -960,6 +1189,7 @@ class VerifyAppEngineTest(unittest.TestCase):
                     VERSION,
                     "native",
                     iroh_pin=self.pin,
+                    sip_pin=self.sip_pin,
                     temp_parent=self.base,
                     timeouts=self.timeouts,
                 )
@@ -995,11 +1225,12 @@ class VerifyAppEngineTest(unittest.TestCase):
         # Every executable helper under fermix_core's priv, and a Mach-O one
         # whatever its mode, as the release manifest inventories them; a
         # non-executable script is not inventoried.
-        for iroh in sorted(self.release.glob(verify.IROH_HELPER_GLOB)):
-            relative = iroh.relative_to(self.release).as_posix()
-            if package._is_mach_o(iroh):
+        pinned = [*self.release.glob(verify.IROH.glob), *self.release.glob(verify.SIP.glob)]
+        for helper in sorted(pinned):
+            relative = helper.relative_to(self.release).as_posix()
+            if package._is_mach_o(helper):
                 helper_entries.append(self._mach_o_entry(relative))
-            elif iroh.stat().st_mode & 0o111:
+            elif helper.stat().st_mode & 0o111:
                 helper_entries.append(self._script_entry(relative))
         helper_entries.sort(key=lambda entry: entry["path"])
         manifest = {

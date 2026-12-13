@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "repository": "tezra-io/fermix-sip",
+  "tag": "v0.1.0",
+  "version": "0.1.0",
+  "protocol_version": 1,
+  "certificate_identity": "https://github.com/tezra-io/fermix-sip/.github/workflows/release.yml@refs/tags/v0.1.0",
+  "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+  "macos_team_id": "54A57TH9BJ",
+  "notices": {
+    "asset": "fermix-sip-THIRD-PARTY-NOTICES.txt",
+    "sha256": "2494c1542ea5934e699e07babe7856f58885caf23881745fca173f9f2c0b6477"
+  },
+  "targets": {
+    "macos_aarch64": {
+      "asset": "fermix-sip-macos-aarch64",
+      "sha256": "6e5d74aa19de5891275e63de061a801b82ae2c55142bc670234a79eb5b80f514"
+    },
+    "macos_x86_64": {
+      "asset": "fermix-sip-macos-x86_64",
+      "sha256": "ac766465370fa339fa8725cc3b6eef14b2dc8edf105d390287bf93a415cef347"
+    },
+    "linux_aarch64": {
+      "asset": "fermix-sip-linux-aarch64",
+      "sha256": "e1b14b2fa9493ea79f403d57b1664e6f23aaa9adc48b6d7afd82a1406215a7f7"
+    },
+    "linux_x86_64": {
+      "asset": "fermix-sip-linux-x86_64",
+      "sha256": "d8d21503f7e2a7d7c97852cb565ae9faf8f50cb5020a22daf657c5d00b8b3e17"
+    }
+  }
+}

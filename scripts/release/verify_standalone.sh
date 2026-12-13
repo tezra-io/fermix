@@ -9,18 +9,20 @@ fail() {
 }
 
 usage() {
-  printf 'usage: %s <artifact> <target> <version> [<iroh-helper-pin>]\n' "$0" >&2
+  printf 'usage: %s <artifact> <target> <version> [<iroh-helper-pin> [<sip-helper-pin>]]\n' "$0" >&2
   exit 2
 }
 
-[ "$#" -eq 3 ] || [ "$#" -eq 4 ] || usage
+[ "$#" -ge 3 ] && [ "$#" -le 5 ] || usage
 
 artifact="$1"
 target="$2"
 version="$3"
-# The helper the artifact must carry is the one this checkout pins; a test
-# passes a pin that matches its fake tree.
-iroh_pin="${4:-$(cd "$(dirname "$0")/../.." && pwd -P)/apps/fermix_core/priv/iroh_helper/PIN.json}"
+# The helpers the artifact must carry are the ones this checkout pins; a test
+# passes pins that match its fake tree.
+checkout_priv="$(cd "$(dirname "$0")/../.." && pwd -P)/apps/fermix_core/priv"
+iroh_pin="${4:-$checkout_priv/iroh_helper/PIN.json}"
+sip_pin="${5:-$checkout_priv/sip_helper/PIN.json}"
 
 case "$target" in
   linux_x86_64|linux_aarch64|macos_aarch64|macos_x86_64) ;;
@@ -34,39 +36,43 @@ esac
 # directory, so the artifact is anchored to its directory before it is run.
 artifact="$(cd "$(dirname "$artifact")" && pwd)/$(basename "$artifact")"
 
-# One reader for the helper pin: the digest pinned for this target, the exact
+# One reader for a helper's pin: the digest pinned for this target, the exact
 # `--version` line, the macOS Team ID and the notices' digest, one per line. A
-# pin missing any of them is refused here, before the artifact runs.
-iroh_pin_fields() {
+# pin missing any of them is refused here, before the artifact runs. Its
+# arguments are the pin, the target, the short name its refusals call the
+# helper by, and the helper's `--version` line with the pin fields it names in
+# braces (`fermix-sip {version}`).
+helper_pin_fields() {
   uv run --no-project python -c '
-import json, re, sys
-path, target = sys.argv[1], sys.argv[2]
+import json, re, string, sys
+path, target, label, version_line = sys.argv[1:5]
 try:
     with open(path, encoding="utf-8") as stream:
         pin = json.load(stream)
 except (OSError, ValueError) as error:
-    sys.exit(f"cannot read the iroh helper pin {path}: {error}")
+    sys.exit(f"cannot read the {label} helper pin {path}: {error}")
 if not isinstance(pin, dict) or pin.get("schema_version") != 2:
-    sys.exit(f"the iroh helper pin {path} is not schema_version 2")
+    sys.exit(f"the {label} helper pin {path} is not schema_version 2")
 def digest(entry):
     sha256 = entry.get("sha256") if isinstance(entry, dict) else None
     return sha256 if isinstance(sha256, str) and re.fullmatch(r"[0-9a-f]{64}", sha256) else None
 targets = pin.get("targets")
 sha256 = digest(targets.get(target) if isinstance(targets, dict) else None)
 if sha256 is None:
-    sys.exit(f"the iroh helper pin {path} has no sha256 for {target}")
+    sys.exit(f"the {label} helper pin {path} has no sha256 for {target}")
 notices_sha256 = digest(pin.get("notices"))
 if notices_sha256 is None:
-    sys.exit(f"the iroh helper pin {path} has no sha256 for the notices")
-fields = [pin.get(key) for key in ("version", "iroh_version", "macos_team_id")]
-if not all(isinstance(value, str) and value for value in fields):
-    sys.exit(f"the iroh helper pin {path} must name version, iroh_version and macos_team_id")
-version, iroh_version, team_id = fields
+    sys.exit(f"the {label} helper pin {path} has no sha256 for the notices")
+keys = [field for _, field, _, _ in string.Formatter().parse(version_line) if field] + ["macos_team_id"]
+fields = {key: pin.get(key) for key in keys}
+if not all(isinstance(value, str) and value for value in fields.values()):
+    named = ", ".join(keys[:-1]) + " and " + keys[-1]
+    sys.exit(f"the {label} helper pin {path} must name {named}")
 print(sha256)
-print(f"fermix-iroh {version} (iroh {iroh_version})")
-print(team_id)
+print(version_line.format(**fields))
+print(fields["macos_team_id"])
 print(notices_sha256)
-' "$1" "$2"
+' "$1" "$2" "$3" "$4"
 }
 
 sha256_of() {
@@ -85,11 +91,11 @@ print(f"{stat.S_IMODE(os.stat(sys.argv[1]).st_mode):04o}")
 }
 
 [ -f "$iroh_pin" ] || fail "iroh helper pin not found: $iroh_pin"
-iroh_fields="$(iroh_pin_fields "$iroh_pin" "$target")" || fail "the iroh helper pin cannot be used (the reason is above)"
-iroh_sha256="$(printf '%s\n' "$iroh_fields" | sed -n 1p)"
-iroh_version_line="$(printf '%s\n' "$iroh_fields" | sed -n 2p)"
-iroh_team_id="$(printf '%s\n' "$iroh_fields" | sed -n 3p)"
-iroh_notices_sha256="$(printf '%s\n' "$iroh_fields" | sed -n 4p)"
+iroh_fields="$(helper_pin_fields "$iroh_pin" "$target" iroh 'fermix-iroh {version} (iroh {iroh_version})')" ||
+  fail "the iroh helper pin cannot be used (the reason is above)"
+[ -f "$sip_pin" ] || fail "sip helper pin not found: $sip_pin"
+sip_fields="$(helper_pin_fields "$sip_pin" "$target" sip 'fermix-sip {version}')" ||
+  fail "the sip helper pin cannot be used (the reason is above)"
 
 runtime_parent="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 [ -d "$runtime_parent" ] || fail "standalone verification temporary directory does not exist"
@@ -148,73 +154,88 @@ if [ "$closed_status" -ne 1 ] || [ "$closed_refused" -ne 1 ]; then
 fi
 printf 'closed working directory: %s\n' "$closed_output"
 
-# ── the bundled fermix-iroh helper ──────────────────────────────────────────
-# Reach from anywhere runs this helper, and a release without it reports the
-# switch as unavailable on every install. The Burrito step puts the pinned
-# helper into each target's tree before packing, so this stage reads the
-# payload the run above unpacked: exactly one helper, executable, the bytes the
-# pin names for this target, and the pinned `--version`; on macOS also a strict
-# signature by the pinned team. Where that payload lies is the wrapper's to
-# say, not a layout under $home (on Linux Burrito honours `XDG_DATA_HOME`), so
-# the wrapper is asked with the same environment the run above had. With
+# ── the bundled pinned helpers ──────────────────────────────────────────────
+# Reach from anywhere runs fermix-iroh and a Grok phone call runs fermix-sip,
+# and a release without one reports its feature as unavailable on every
+# install. The Burrito steps put each pinned helper into each target's tree
+# before packing, so this stage reads the payload the run above unpacked, once
+# per helper: exactly one helper, executable, the bytes its pin names for this
+# target, and the pinned `--version`; on macOS also a strict signature by the
+# pinned team. Where that payload lies is the wrapper's to say, not a layout
+# under $home (on Linux Burrito honours `XDG_DATA_HOME`), so the wrapper is
+# asked with the same environment the run above had. With
 # `FERMIX_INSTALL_DIR` set the wrapper prints its own notices on stdout ahead
 # of the directory, and that answer is refused below rather than parsed. The
-# digest is checked before the helper runs, so no unpinned bytes are executed.
+# digest is checked before a helper runs, so no unpinned bytes are executed.
 # It runs before the migrate-to-app stage because that stage ends the script on
 # a Linux target.
 payload="$(HOME="$home" FERMIX_HOME="$fermix_home" "$artifact" maintenance directory)" ||
   fail "$artifact maintenance directory did not name the unpacked payload"
 [ -d "$payload" ] || fail "the unpacked payload directory does not exist: $payload"
 
-iroh_helper=""
-iroh_helper_count=0
-iroh_helper_paths=""
-for candidate in "$payload"/lib/fermix_core-*/priv/iroh_helper/bin/fermix-iroh; do
-  [ -e "$candidate" ] || continue
-  iroh_helper="$candidate"
-  iroh_helper_count=$((iroh_helper_count + 1))
-  iroh_helper_paths="$iroh_helper_paths $candidate"
-done
+# One pinned helper in the payload, and its notices beside it. Its arguments
+# are the helper's name, its priv directory, its pin, and the four lines
+# helper_pin_fields read from that pin.
+verify_pinned_helper() {
+  local name="$1" dir="$2" pin="$3" fields="$4"
+  local pinned_sha256 version_line team_id notices_sha256
+  pinned_sha256="$(printf '%s\n' "$fields" | sed -n 1p)"
+  version_line="$(printf '%s\n' "$fields" | sed -n 2p)"
+  team_id="$(printf '%s\n' "$fields" | sed -n 3p)"
+  notices_sha256="$(printf '%s\n' "$fields" | sed -n 4p)"
 
-[ "$iroh_helper_count" -eq 1 ] ||
-  fail "the unpacked release must carry exactly one fermix-iroh helper (lib/fermix_core-*/priv/iroh_helper/bin/fermix-iroh under $payload), found $iroh_helper_count:${iroh_helper_paths:- none}"
-[ -x "$iroh_helper" ] || fail "the bundled fermix-iroh helper is not executable: $iroh_helper"
+  local helper="" helper_count=0 helper_paths="" candidate
+  for candidate in "$payload"/lib/fermix_core-*/priv/"$dir"/bin/"$name"; do
+    [ -e "$candidate" ] || continue
+    helper="$candidate"
+    helper_count=$((helper_count + 1))
+    helper_paths="$helper_paths $candidate"
+  done
 
-iroh_helper_sha256="$(sha256_of "$iroh_helper")" || fail "cannot hash the bundled fermix-iroh helper: $iroh_helper"
-[ "$iroh_helper_sha256" = "$iroh_sha256" ] ||
-  fail "the bundled fermix-iroh helper is not the pinned $target build: expected sha256 $iroh_sha256 (from $iroh_pin), found $iroh_helper_sha256"
+  [ "$helper_count" -eq 1 ] ||
+    fail "the unpacked release must carry exactly one $name helper (lib/fermix_core-*/priv/$dir/bin/$name under $payload), found $helper_count:${helper_paths:- none}"
+  [ -x "$helper" ] || fail "the bundled $name helper is not executable: $helper"
 
-iroh_helper_version="$("$iroh_helper" --version < /dev/null)" ||
-  fail "the bundled fermix-iroh helper --version failed: $iroh_helper"
-[ "$iroh_helper_version" = "$iroh_version_line" ] ||
-  fail "the bundled fermix-iroh helper --version must print exactly '$iroh_version_line', got '$iroh_helper_version'"
+  local helper_sha256 helper_version signature signed_team
+  helper_sha256="$(sha256_of "$helper")" || fail "cannot hash the bundled $name helper: $helper"
+  [ "$helper_sha256" = "$pinned_sha256" ] ||
+    fail "the bundled $name helper is not the pinned $target build: expected sha256 $pinned_sha256 (from $pin), found $helper_sha256"
 
-case "$target" in
-  macos_aarch64|macos_x86_64)
-    iroh_signature="$(codesign --verify --strict "$iroh_helper" 2>&1)" ||
-      fail "the bundled fermix-iroh helper does not pass codesign --verify --strict: $iroh_signature"
-    iroh_signature="$(codesign -dv "$iroh_helper" 2>&1)" ||
-      fail "codesign cannot display the bundled fermix-iroh helper's signature: $iroh_signature"
-    iroh_signed_team="$(printf '%s\n' "$iroh_signature" | sed -n 's/^TeamIdentifier=//p')"
-    [ "$iroh_signed_team" = "$iroh_team_id" ] ||
-      fail "the bundled fermix-iroh helper must be signed by team $iroh_team_id, found ${iroh_signed_team:-no TeamIdentifier}"
-    ;;
-esac
-printf 'fermix-iroh helper: %s (%s)\n' "$iroh_helper" "$iroh_helper_version"
+  helper_version="$("$helper" --version < /dev/null)" ||
+    fail "the bundled $name helper --version failed: $helper"
+  [ "$helper_version" = "$version_line" ] ||
+    fail "the bundled $name helper --version must print exactly '$version_line', got '$helper_version'"
 
-# The licences of what is compiled into the helper ask for their notices to
-# travel with it, so the payload carries them beside it: one regular file,
-# mode 0644, the bytes the pin names.
-iroh_notices="${iroh_helper%/bin/fermix-iroh}/THIRD-PARTY-NOTICES.txt"
-[ ! -L "$iroh_notices" ] && [ -f "$iroh_notices" ] ||
-  fail "the unpacked release must carry the fermix-iroh third-party notices as a regular file beside the helper: $iroh_notices"
-iroh_notices_mode="$(mode_of "$iroh_notices")" || fail "cannot read the mode of the fermix-iroh notices: $iroh_notices"
-[ "$iroh_notices_mode" = 0644 ] ||
-  fail "the fermix-iroh notices must be mode 0644, found $iroh_notices_mode: $iroh_notices"
-iroh_notices_actual="$(sha256_of "$iroh_notices")" || fail "cannot hash the fermix-iroh notices: $iroh_notices"
-[ "$iroh_notices_actual" = "$iroh_notices_sha256" ] ||
-  fail "the fermix-iroh notices are not the pinned ones: expected sha256 $iroh_notices_sha256 (from $iroh_pin), found $iroh_notices_actual"
-printf 'fermix-iroh notices: %s\n' "$iroh_notices"
+  case "$target" in
+    macos_aarch64|macos_x86_64)
+      signature="$(codesign --verify --strict "$helper" 2>&1)" ||
+        fail "the bundled $name helper does not pass codesign --verify --strict: $signature"
+      signature="$(codesign -dv "$helper" 2>&1)" ||
+        fail "codesign cannot display the bundled $name helper's signature: $signature"
+      signed_team="$(printf '%s\n' "$signature" | sed -n 's/^TeamIdentifier=//p')"
+      [ "$signed_team" = "$team_id" ] ||
+        fail "the bundled $name helper must be signed by team $team_id, found ${signed_team:-no TeamIdentifier}"
+      ;;
+  esac
+  printf '%s helper: %s (%s)\n' "$name" "$helper" "$helper_version"
+
+  # The licences of what is compiled into the helper ask for their notices to
+  # travel with it, so the payload carries them beside it: one regular file,
+  # mode 0644, the bytes the pin names.
+  local notices="${helper%/bin/"$name"}/THIRD-PARTY-NOTICES.txt" notices_mode notices_actual
+  [ ! -L "$notices" ] && [ -f "$notices" ] ||
+    fail "the unpacked release must carry the $name third-party notices as a regular file beside the helper: $notices"
+  notices_mode="$(mode_of "$notices")" || fail "cannot read the mode of the $name notices: $notices"
+  [ "$notices_mode" = 0644 ] ||
+    fail "the $name notices must be mode 0644, found $notices_mode: $notices"
+  notices_actual="$(sha256_of "$notices")" || fail "cannot hash the $name notices: $notices"
+  [ "$notices_actual" = "$notices_sha256" ] ||
+    fail "the $name notices are not the pinned ones: expected sha256 $notices_sha256 (from $pin), found $notices_actual"
+  printf '%s notices: %s\n' "$name" "$notices"
+}
+
+verify_pinned_helper fermix-iroh iroh_helper "$iroh_pin" "$iroh_fields"
+verify_pinned_helper fermix-sip sip_helper "$sip_pin" "$sip_fields"
 
 # ── the bundled Landlock shim (Linux) ───────────────────────────────────────
 # On Linux every command a turn runs goes through `fermix_landlock`, and a

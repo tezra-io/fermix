@@ -46,6 +46,9 @@ SOURCE_COMMIT = "a" * 40
 NOTICES_URL = (
     "https://github.com/tezra-io/fermix-iroh/releases/download/v0.1.1/fermix-iroh-THIRD-PARTY-NOTICES.txt"
 )
+SIP_NOTICES_URL = (
+    "https://github.com/tezra-io/fermix-sip/releases/download/v0.4.2/fermix-sip-THIRD-PARTY-NOTICES.txt"
+)
 
 
 def iroh_pin(notices_sha256: str, **changes) -> str:
@@ -56,6 +59,18 @@ def iroh_pin(notices_sha256: str, **changes) -> str:
         "repository": "tezra-io/fermix-iroh",
         "tag": "v0.1.1",
         "notices": {"asset": "fermix-iroh-THIRD-PARTY-NOTICES.txt", "sha256": notices_sha256},
+    }
+    return json.dumps({**pin, **changes}, indent=2) + "\n"
+
+
+def sip_pin(notices_sha256: str, **changes) -> str:
+    """A pin as pin_sip_helper.py writes it, cut to what the package build reads."""
+
+    pin = {
+        "schema_version": 2,
+        "repository": "tezra-io/fermix-sip",
+        "tag": "v0.4.2",
+        "notices": {"asset": "fermix-sip-THIRD-PARTY-NOTICES.txt", "sha256": notices_sha256},
     }
     return json.dumps({**pin, **changes}, indent=2) + "\n"
 
@@ -172,7 +187,22 @@ class PureHelpersTest(unittest.TestCase):
         self.assertTrue(rendered.startswith(f"fermix ({newest}) stable; urgency=medium"))
 
     def test_the_iroh_pin_names_the_notices_url_and_digest(self):
-        self.assertEqual(packages.iroh_notices(iroh_pin("b" * 64)), (NOTICES_URL, "b" * 64))
+        self.assertEqual(packages.helper_notices("fermix-iroh", iroh_pin("b" * 64)), (NOTICES_URL, "b" * 64))
+
+    def test_the_sip_pin_names_the_notices_url_and_digest(self):
+        self.assertEqual(packages.helper_notices("fermix-sip", sip_pin("b" * 64)), (SIP_NOTICES_URL, "b" * 64))
+
+    def test_the_sip_pin_must_name_the_notices_and_names_its_own_pin_script(self):
+        for text, message in (
+            (sip_pin("b" * 64, schema_version=1), "is not schema_version 2, so it names no notices; "
+             "re-pin with scripts/release/pin_sip_helper.py"),
+            (sip_pin("b" * 64, notices=None), "must name the repository, the tag and the notices asset"),
+            (sip_pin("B" * 64), "has no sha256 for the notices"),
+        ):
+            with self.subTest(message=message), self.assertRaises(packages.BuildError) as refusal:
+                packages.helper_notices("fermix-sip", text)
+
+            self.assertEqual(str(refusal.exception), f"{packages.SIP_PIN} {message}")
 
     # A pin from before the notices names none, so the package cannot carry them.
     def test_the_iroh_pin_must_name_the_notices(self):
@@ -184,7 +214,7 @@ class PureHelpersTest(unittest.TestCase):
             ("{", "is not JSON"),
         ):
             with self.subTest(message=message), self.assertRaisesRegex(packages.BuildError, message):
-                packages.iroh_notices(text)
+                packages.helper_notices("fermix-iroh", text)
 
     def test_gzip_bytes_is_deterministic(self):
         first = packages.gzip_bytes(b"the man page")
@@ -305,8 +335,11 @@ class BuildTest(unittest.TestCase):
         self.cosign_payload = b"the pinned cosign"
         self.notices_payload = "MIT License\n\nthe helper's third-party notices\n".encode()
         self.served_notices = self.notices_payload
+        self.sip_notices_payload = "MIT License\n\nthe phone helper's third-party notices\n".encode()
+        self.served_sip_notices = self.sip_notices_payload
         self.downloads = []
         self._write_iroh_pin(digest_of(self.notices_payload))
+        self._write_sip_pin(digest_of(self.sip_notices_payload))
 
         # The pins are data, and the verifier that reads them is what is under
         # test: the fixtures get their own digests so `download_verified` still
@@ -371,6 +404,11 @@ class BuildTest(unittest.TestCase):
         pin.parent.mkdir(parents=True, exist_ok=True)
         pin.write_text(iroh_pin(notices_sha256, **changes), encoding="utf-8")
 
+    def _write_sip_pin(self, notices_sha256, **changes):
+        pin = self.source / packages.SIP_PIN
+        pin.parent.mkdir(parents=True, exist_ok=True)
+        pin.write_text(sip_pin(notices_sha256, **changes), encoding="utf-8")
+
     def _opener(self, url):
         self.downloads.append(url)
         if "nfpm" in url:
@@ -379,6 +417,8 @@ class BuildTest(unittest.TestCase):
             return FakeResponse(self.cosign_payload)
         if url == NOTICES_URL:
             return FakeResponse(self.served_notices)
+        if url == SIP_NOTICES_URL:
+            return FakeResponse(self.served_sip_notices)
         raise AssertionError(f"unexpected download: {url}")
 
     def _runner(self, argv, **_options):
@@ -456,6 +496,7 @@ class BuildTest(unittest.TestCase):
         self.assertIn("maintainer: Tezra <hello@fermix.ai>", config)
         self.assertIn(f"runtime-payload/libc-musl-{self.loader_digest}.so", config)
         self.assertIn("dst: /usr/share/doc/fermix/fermix-iroh-THIRD-PARTY-NOTICES.txt", config)
+        self.assertIn("dst: /usr/share/doc/fermix/fermix-sip-THIRD-PARTY-NOTICES.txt", config)
         self.assertIn("postinstall: ", config)
         self.assertNotIn("{{", config)
 
@@ -473,6 +514,7 @@ class BuildTest(unittest.TestCase):
         self.assertEqual((self.staged / "usr/bin/fermix").read_bytes(), b"the burrito wrapper")
         self.assertEqual((self.staged / "usr/lib/fermix/cosign").read_bytes(), self.cosign_payload)
         self.assertEqual((self.staged / packages.IROH_NOTICES).read_bytes(), self.notices_payload)
+        self.assertEqual((self.staged / packages.SIP_NOTICES).read_bytes(), self.sip_notices_payload)
 
     # The notices are the bytes the source tree's pin names, from the release
     # it names, the same bytes the release build put beside the helper.
@@ -513,6 +555,42 @@ class BuildTest(unittest.TestCase):
 
         self.assertIn(f"{pin} is missing, so the fermix-iroh notices cannot be staged", stderr.getvalue())
         self.assertNotIn(NOTICES_URL, self.downloads)
+        self.assertIsNone(self.staged)
+
+    # The phone helper's notices come from its own pin and release, exactly as
+    # fermix-iroh's do, and the same refusals hold for them.
+    def test_the_staged_sip_notices_are_the_pinned_ones_from_the_sip_release(self):
+        self.assertEqual(self._build(), 0)
+
+        self.assertIn(SIP_NOTICES_URL, self.downloads)
+        self.assertEqual((self.staged / packages.SIP_NOTICES).read_bytes(), self.sip_notices_payload)
+        self.assertEqual(stat.S_IMODE((self.staged / packages.SIP_NOTICES).stat().st_mode), 0o644)
+
+    def test_refuses_sip_notices_whose_bytes_are_not_the_pinned_digest(self):
+        self.served_sip_notices = b"some other phone helper notices"
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(self._build(), 1)
+
+        self.assertIn(f"{SIP_NOTICES_URL} has digest {digest_of(self.served_sip_notices)}", stderr.getvalue())
+        self.assertIsNone(self.staged)
+
+    def test_refuses_a_sip_pin_that_names_no_notices_or_is_missing_before_anything_is_staged(self):
+        self._write_sip_pin(digest_of(self.sip_notices_payload), schema_version=1)
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(self._build(), 1)
+        self.assertIn(f"{packages.SIP_PIN} is not schema_version 2", stderr.getvalue())
+
+        pin = self.source.resolve() / packages.SIP_PIN
+        pin.unlink()
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(self._build(), 1)
+        self.assertIn(f"{pin} is missing, so the fermix-sip notices cannot be staged", stderr.getvalue())
+
+        self.assertNotIn(SIP_NOTICES_URL, self.downloads)
         self.assertIsNone(self.staged)
 
     def test_the_staged_manifest_reports_the_installed_identity(self):

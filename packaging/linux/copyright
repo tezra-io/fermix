@@ -60,6 +60,21 @@ Comment:
  published on crates.io, at the version and sha256 the notices name.
  Upstream: https://github.com/sbstp/attohttpc
  .
+ /usr/bin/fermix also contains the fermix-sip helper, which places the phone
+ calls Fermix makes itself.
+ Copyright (c) 2026 Tezra.io, MIT License.
+ Upstream: https://github.com/tezra-io/fermix-sip
+ The helper is a static Go executable. The Go standard library and runtime
+ and the Go modules compiled into it are each under their own licence, and
+ the notices that name them with their licence texts are installed as
+ /usr/share/doc/fermix/fermix-sip-THIRD-PARTY-NOTICES.txt
+ .
+ One module in the helper, diago, is under the Mozilla Public License 2.0.
+ The helper carries it unmodified. Its Source Code Form is the module source
+ as the Go module proxy serves it, at the version and checksum the notices
+ name.
+ Upstream: https://github.com/emiago/diago
+ .
  /usr/lib/fermix/runtime-payload/libc-musl-<digest>.so is the musl libc
  dynamic loader the bundled ERTS was linked against, MIT License. The package
  configuration step copies it to /var/lib/fermix/runtimes/<digest>/libc-musl.so

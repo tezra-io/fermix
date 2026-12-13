@@ -51,12 +51,11 @@ MAPS_HELPER_CHECK = "fermix-maps: ok"
 SERIAL_HELPER_GLOB = "lib/fermix_nif-*/priv/fermix_serial"
 SERIAL_HELPER_USAGE = "fermix_serial: usage:"
 SERIAL_HELPER_USAGE_EXIT = 64
-# Reach from anywhere runs this helper (M62); the release step puts the pinned
-# build into the engine tree before the manifest inventories it, and its
-# third-party notices beside its bin/.
-IROH_HELPER_GLOB = "lib/fermix_core-*/priv/iroh_helper/bin/fermix-iroh"
-IROH_NOTICES_NAME = "THIRD-PARTY-NOTICES.txt"
-DEFAULT_IROH_PIN = Path(__file__).resolve().parents[2] / "apps/fermix_core/priv/iroh_helper/PIN.json"
+# The pinned helpers: the release step puts each pinned build into the engine
+# tree before the manifest inventories it, and its third-party notices beside
+# its bin/.
+PINNED_HELPER_NOTICES_NAME = "THIRD-PARTY-NOTICES.txt"
+CHECKOUT_PRIV = Path(__file__).resolve().parents[2] / "apps/fermix_core/priv"
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 VERSION_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(?:[+-][0-9A-Za-z.-]+)?$")
 SOURCE_COMMIT_PATTERN = re.compile(r"^[0-9A-Fa-f]{40}$")
@@ -67,8 +66,35 @@ class VerificationError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class IrohPin:
-    """The fermix-iroh build one target's engine must carry, as PIN.json names it."""
+class PinnedHelper:
+    """One helper the engine carries from a pin: its name, its key (its priv
+    directory is `<key>_helper`, and the result names it `<key>_helper` and
+    `<key>_notices`), and the exact `--version` line its pin gives, formatted
+    with the pin's `version` and the further pin fields it names."""
+
+    name: str
+    key: str
+    version_line: str
+    version_fields: tuple[str, ...]
+
+    @property
+    def glob(self):
+        return f"lib/fermix_core-*/priv/{self.key}_helper/bin/{self.name}"
+
+    @property
+    def default_pin(self):
+        return CHECKOUT_PRIV / f"{self.key}_helper/PIN.json"
+
+
+# Reach from anywhere runs fermix-iroh (M62); a Grok phone call runs fermix-sip
+# (M108).
+IROH = PinnedHelper("fermix-iroh", "iroh", "fermix-iroh {version} (iroh {iroh_version})", ("iroh_version",))
+SIP = PinnedHelper("fermix-sip", "sip", "fermix-sip {version}", ())
+
+
+@dataclass(frozen=True)
+class HelperPin:
+    """The build of one helper one target's engine must carry, as its PIN.json names it."""
 
     sha256: str
     version_line: str
@@ -121,6 +147,7 @@ def verify_app_engine(
     mode,
     *,
     iroh_pin,
+    sip_pin,
     expected_source_commit=None,
     temp_parent=None,
     timeouts=DEFAULT_TIMEOUTS,
@@ -129,7 +156,7 @@ def verify_app_engine(
     _validate_inputs(
         archive_path, target, version, mode, expected_source_commit, timeouts
     )
-    pinned_iroh = _iroh_pin(iroh_pin, target)
+    pinned_helpers = [(IROH, _helper_pin(IROH, iroh_pin, target)), (SIP, _helper_pin(SIP, sip_pin, target))]
     command_prefix = _command_prefix(target, mode)
     parent = _temporary_parent(temp_parent)
 
@@ -147,7 +174,7 @@ def verify_app_engine(
             Path(temporary),
             Path(runtime_temporary),
             expected_source_commit,
-            pinned_iroh,
+            pinned_helpers,
             timeouts,
         )
 
@@ -161,7 +188,7 @@ def _verify_in_directories(
     scratch,
     runtime_root,
     expected_source_commit,
-    pinned_iroh,
+    pinned_helpers,
     timeouts,
 ):
     release_root = extract_archive(archive_path, scratch / "archive")
@@ -170,10 +197,7 @@ def _verify_in_directories(
     )
     maps_helper = _verify_maps_helper(release_root, manifest, command_prefix, timeouts)
     serial_helper = _verify_serial_helper(release_root, manifest, command_prefix, timeouts)
-    iroh_helper = _verify_iroh_helper(
-        release_root, manifest, command_prefix, pinned_iroh, timeouts
-    )
-    iroh_notices = _verify_iroh_notices(release_root, iroh_helper, pinned_iroh)
+    helpers = _verify_pinned_helpers(release_root, manifest, command_prefix, pinned_helpers, timeouts)
     fermix_home, environment = _runtime_environment(runtime_root, scratch)
     executable = release_root / "bin/fermix_app_engine"
     start_command = [*command_prefix, str(executable), "start"]
@@ -195,8 +219,7 @@ def _verify_in_directories(
             **result,
             "maps_helper": maps_helper,
             "serial_helper": serial_helper,
-            "iroh_helper": iroh_helper,
-            "iroh_notices": iroh_notices,
+            **helpers,
         }
     except VerificationError:
         raise
@@ -275,26 +298,36 @@ def _verify_serial_helper(release_root, manifest, command_prefix, timeouts):
     return relative
 
 
-def _verify_iroh_helper(release_root, manifest, command_prefix, pinned, timeouts):
-    """The packaged engine carries one inventoried, pinned, team-signed fermix-iroh."""
-    helpers = sorted(release_root.glob(IROH_HELPER_GLOB))
+def _verify_pinned_helpers(release_root, manifest, command_prefix, pinned_helpers, timeouts):
+    """Each pinned helper and its notices, in order: {`<key>_helper`: path, `<key>_notices`: path}."""
+    checked = {}
+    for helper, pinned in pinned_helpers:
+        relative = _verify_pinned_helper(helper, release_root, manifest, command_prefix, pinned, timeouts)
+        checked[f"{helper.key}_helper"] = relative
+        checked[f"{helper.key}_notices"] = _verify_pinned_notices(helper, release_root, relative, pinned)
+    return checked
+
+
+def _verify_pinned_helper(helper, release_root, manifest, command_prefix, pinned, timeouts):
+    """The packaged engine carries one inventoried, pinned, team-signed build of `helper`."""
+    helpers = sorted(release_root.glob(helper.glob))
     if len(helpers) != 1:
         raise VerificationError(
-            f"the app engine must carry exactly one fermix-iroh helper ({IROH_HELPER_GLOB}), "
+            f"the app engine must carry exactly one {helper.name} helper ({helper.glob}), "
             f"found {len(helpers)}"
         )
 
-    helper = helpers[0]
-    relative = helper.relative_to(release_root).as_posix()
+    executable = helpers[0]
+    relative = executable.relative_to(release_root).as_posix()
     listed = {entry["path"] for entry in manifest["inventory"]["entries"]}
     if relative not in listed:
         raise VerificationError(f"the engine manifest does not inventory {relative}")
 
     # The digest first, so no bytes the pin does not name are executed.
-    digest = hashlib.sha256(helper.read_bytes()).hexdigest()
+    digest = hashlib.sha256(executable.read_bytes()).hexdigest()
     if digest != pinned.sha256:
         raise VerificationError(
-            f"{relative} is not the pinned fermix-iroh build for "
+            f"{relative} is not the pinned {helper.name} build for "
             f"{manifest['identity']['artifact_target']}: "
             f"expected sha256 {pinned.sha256}, found {digest}"
         )
@@ -302,60 +335,60 @@ def _verify_iroh_helper(release_root, manifest, command_prefix, pinned, timeouts
     # The manifest inventories a Mach-O whatever its mode, so a listed, pinned
     # helper can still have lost its executable bit; named here, not left to
     # surface as a failed exec.
-    if not os.access(helper, os.X_OK):
-        mode = stat.S_IMODE(helper.stat().st_mode)
+    if not os.access(executable, os.X_OK):
+        mode = stat.S_IMODE(executable.stat().st_mode)
         raise VerificationError(
-            f"the fermix-iroh helper {relative} is not executable (mode {mode:04o})"
+            f"the {helper.name} helper {relative} is not executable (mode {mode:04o})"
         )
 
     completed = _run_helper_command(
-        [*command_prefix, str(helper), "--version"], "the fermix-iroh helper", timeouts
+        [*command_prefix, str(executable), "--version"], f"the {helper.name} helper", timeouts
     )
     output = completed.stdout.strip()
     if completed.returncode != 0 or output != pinned.version_line:
         words = output or completed.stderr.strip() or "no output"
         raise VerificationError(
-            f"the fermix-iroh helper --version must print exactly '{pinned.version_line}', "
+            f"the {helper.name} helper --version must print exactly '{pinned.version_line}', "
             f"got (exit {completed.returncode}): {words}"
         )
 
-    _verify_iroh_signature(helper, relative, pinned.team_id, timeouts)
+    _verify_helper_signature(helper, executable, relative, pinned.team_id, timeouts)
     return relative
 
 
-def _verify_iroh_notices(release_root, helper, pinned):
+def _verify_pinned_notices(helper, release_root, relative_helper, pinned):
     """The helper's third-party notices beside its bin/: one regular 0644 file, the pinned bytes.
 
     The manifest's inventory lists executables only and never names them; its
     tree digest, which `_validated_manifest` checks first, is what covers them.
     """
-    relative = (PurePosixPath(helper).parent.parent / IROH_NOTICES_NAME).as_posix()
+    relative = (PurePosixPath(relative_helper).parent.parent / PINNED_HELPER_NOTICES_NAME).as_posix()
     notices = release_root / relative
     if notices.is_symlink() or not notices.is_file():
         raise VerificationError(
-            f"the app engine must carry the fermix-iroh third-party notices as a regular file at {relative}"
+            f"the app engine must carry the {helper.name} third-party notices as a regular file at {relative}"
         )
 
     mode = stat.S_IMODE(notices.stat().st_mode)
     if mode != 0o644:
-        raise VerificationError(f"the fermix-iroh notices {relative} must be mode 0644, found {mode:04o}")
+        raise VerificationError(f"the {helper.name} notices {relative} must be mode 0644, found {mode:04o}")
 
     digest = hashlib.sha256(notices.read_bytes()).hexdigest()
     if digest != pinned.notices_sha256:
         raise VerificationError(
-            f"{relative} is not the pinned fermix-iroh notices: "
+            f"{relative} is not the pinned {helper.name} notices: "
             f"expected sha256 {pinned.notices_sha256}, found {digest}"
         )
     return relative
 
 
-def _verify_iroh_signature(helper, relative, team_id, timeouts):
+def _verify_helper_signature(helper, executable, relative, team_id, timeouts):
     codesign = shutil.which("codesign")
     if codesign is None:
-        raise VerificationError("fermix-iroh signature verification requires the macOS codesign command")
+        raise VerificationError(f"{helper.name} signature verification requires the macOS codesign command")
 
     verified = _run_helper_command(
-        [codesign, "--verify", "--strict", str(helper)], "codesign", timeouts
+        [codesign, "--verify", "--strict", str(executable)], "codesign", timeouts
     )
     if verified.returncode != 0:
         words = verified.stderr.strip() or verified.stdout.strip() or "no output"
@@ -364,7 +397,7 @@ def _verify_iroh_signature(helper, relative, team_id, timeouts):
         )
 
     # `codesign -dv` writes its signature details to stderr.
-    details = _run_helper_command([codesign, "-dv", str(helper)], "codesign", timeouts)
+    details = _run_helper_command([codesign, "-dv", str(executable)], "codesign", timeouts)
     teams = [
         line.removeprefix("TeamIdentifier=")
         for line in details.stderr.splitlines()
@@ -391,33 +424,36 @@ def _run_helper_command(command, name, timeouts):
         raise VerificationError(f"{name} could not run: {error}") from error
 
 
-def _iroh_pin(path, target):
-    """The fermix-iroh build PIN.json names for this target, or a refusal naming the gap."""
+def _helper_pin(helper, path, target):
+    """The build of `helper` its PIN.json names for this target, or a refusal naming the gap."""
     try:
         pin = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
-        raise VerificationError(f"cannot read the fermix-iroh pin {path}: {error}") from error
+        raise VerificationError(f"cannot read the {helper.name} pin {path}: {error}") from error
     if not isinstance(pin, dict) or pin.get("schema_version") != 2:
-        raise VerificationError(f"the fermix-iroh pin {path} is not schema_version 2")
+        raise VerificationError(f"the {helper.name} pin {path} is not schema_version 2")
 
     targets = pin.get("targets")
     entry = targets.get(target) if isinstance(targets, dict) else None
     sha256 = entry.get("sha256") if isinstance(entry, dict) else None
     if not isinstance(sha256, str) or not SHA256_PATTERN.fullmatch(sha256):
-        raise VerificationError(f"the fermix-iroh pin {path} has no sha256 for {target}")
+        raise VerificationError(f"the {helper.name} pin {path} has no sha256 for {target}")
 
     notices = pin.get("notices")
     notices_sha256 = notices.get("sha256") if isinstance(notices, dict) else None
     if not isinstance(notices_sha256, str) or not SHA256_PATTERN.fullmatch(notices_sha256):
-        raise VerificationError(f"the fermix-iroh pin {path} has no sha256 for the notices")
+        raise VerificationError(f"the {helper.name} pin {path} has no sha256 for the notices")
 
-    fields = [pin.get(key) for key in ("version", "iroh_version", "macos_team_id")]
-    if not all(isinstance(value, str) and value for value in fields):
-        raise VerificationError(
-            f"the fermix-iroh pin {path} must name version, iroh_version and macos_team_id"
-        )
-    version, iroh_version, team_id = fields
-    return IrohPin(sha256, f"fermix-iroh {version} (iroh {iroh_version})", team_id, notices_sha256)
+    keys = ("version", *helper.version_fields, "macos_team_id")
+    fields = {key: pin.get(key) for key in keys}
+    if not all(isinstance(value, str) and value for value in fields.values()):
+        raise VerificationError(f"the {helper.name} pin {path} must name {_names(keys)}")
+    version_line = helper.version_line.format(**fields)
+    return HelperPin(sha256, version_line, fields["macos_team_id"], notices_sha256)
+
+
+def _names(words):
+    return ", ".join(words[:-1]) + " and " + words[-1]
 
 
 def _start_engine(command, release_root, environment, log_path):
@@ -996,11 +1032,12 @@ def _arguments(argv):
     parser.add_argument("version")
     parser.add_argument("source_commit")
     parser.add_argument("mode", choices=("native", "rosetta"))
-    parser.add_argument(
-        "--iroh-pin",
-        default=str(DEFAULT_IROH_PIN),
-        help="the fermix-iroh PIN.json the engine's helper must match (default: this checkout's)",
-    )
+    for helper in (IROH, SIP):
+        parser.add_argument(
+            f"--{helper.key}-pin",
+            default=str(helper.default_pin),
+            help=f"the {helper.name} PIN.json the engine's helper must match (default: this checkout's)",
+        )
     return parser.parse_args(argv)
 
 
@@ -1013,6 +1050,7 @@ def main(argv=None):
             args.version,
             args.mode,
             iroh_pin=args.iroh_pin,
+            sip_pin=args.sip_pin,
             expected_source_commit=args.source_commit,
         )
     except VerificationError as error:
