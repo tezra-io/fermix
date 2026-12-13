@@ -4,7 +4,7 @@ defmodule Fermix.MixProject do
   def project do
     [
       apps_path: "apps",
-      version: "0.22.0",
+      version: "0.22.1",
       start_permanent: Mix.env() == :prod,
       # The dev daemon recompiles edited sources inside its running VM
       # (`code_reloader`). With consolidated protocols on that VM's path, a
@@ -94,11 +94,18 @@ defmodule Fermix.MixProject do
           # Each target packs beam-machine's newest native runtime under the
           # build machine's newer Erlang code (FermixCore.Release.NativeRuntime)
           # and puts that runtime's native libraries where the release loads
-          # them. Each then places its pinned fermix-iroh helper in its own
-          # work_dir, after the NIF recompile and before packing (M62 stage 5).
+          # them. Each then places its pinned fermix-iroh helper (M62 stage 5)
+          # and its pinned fermix-sip phone helper (M108) in its own work_dir,
+          # after the NIF recompile and before packing.
           extra_steps: [
             fetch: [pre: [FermixCore.Release.NativeRuntime]],
-            patch: [post: [FermixCore.Release.NativeLibraries, FermixCore.Release.IrohHelper]]
+            patch: [
+              post: [
+                FermixCore.Release.NativeLibraries,
+                FermixCore.Release.IrohHelper,
+                FermixCore.Release.SipHelper
+              ]
+            ]
           ]
         ]
       ],
@@ -109,7 +116,7 @@ defmodule Fermix.MixProject do
           &__MODULE__.validate_app_engine/1,
           &__MODULE__.build_app_engine_assets/1,
           :assemble,
-          &__MODULE__.place_app_engine_iroh_helper/1,
+          &__MODULE__.place_app_engine_helpers/1,
           &__MODULE__.write_app_engine_manifest/1
         ]
       ],
@@ -120,8 +127,8 @@ defmodule Fermix.MixProject do
       # standalone install and a packaged one at the same version never touch
       # each other's extracted tree. The musl steps move the musl loader off
       # `/tmp` and onto the root-owned address the package materialises; the
-      # pinned fermix-iroh helper is placed before the interpreter rewrite, so
-      # the payload it scans is the one that ships.
+      # pinned fermix-iroh and fermix-sip helpers are placed before the
+      # interpreter rewrite, so the payload it scans is the one that ships.
       fermix_linux_package: [
         applications: applications,
         include_executables_for: [:unix],
@@ -149,6 +156,7 @@ defmodule Fermix.MixProject do
               post: [
                 FermixCore.Release.NativeLibraries,
                 FermixCore.Release.IrohHelper,
+                FermixCore.Release.SipHelper,
                 FermixCore.Release.PackagedInterpreter
               ]
             ]
@@ -217,12 +225,15 @@ defmodule Fermix.MixProject do
     end
   end
 
-  # After `:assemble` and before the manifest, so the inventory lists the
-  # helper and checks its architecture (M62 stage 5).
+  # After `:assemble` and before the manifest, so the inventory lists both
+  # pinned helpers and checks their architecture: fermix-iroh (M62 stage 5)
+  # and the fermix-sip phone helper (M108).
   @doc false
-  @spec place_app_engine_iroh_helper(Mix.Release.t()) :: Mix.Release.t()
-  def place_app_engine_iroh_helper(release) do
-    FermixCore.Release.IrohHelper.place_in_release(release)
+  @spec place_app_engine_helpers(Mix.Release.t()) :: Mix.Release.t()
+  def place_app_engine_helpers(release) do
+    release
+    |> FermixCore.Release.IrohHelper.place_in_release()
+    |> FermixCore.Release.SipHelper.place_in_release()
   end
 
   @doc false

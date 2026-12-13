@@ -23,6 +23,9 @@ on:
       - scripts/release/linux_packages.py
       - apps/fermix_core/priv/iroh_helper/PIN.json
       - apps/fermix_core/lib/fermix_core/release/iroh_helper.ex
+      - apps/fermix_core/priv/sip_helper/PIN.json
+      - apps/fermix_core/lib/fermix_core/release/sip_helper.ex
+      - apps/fermix_core/lib/fermix_core/release/pinned_helper.ex
       - scripts/release/verify_linux_package.sh
       - mix.exs
       - .github/workflows/linux-packages.yml
@@ -96,8 +99,9 @@ jobs:
 
       # The deb is installed and run here as the release's deb-linux-x64 row
       # runs it, on the same runner, so the release build steps (the pinned
-      # iroh helper among them) and the Linux verifier are proven before any
-      # tag. It follows the upload, so a package that fails can be inspected.
+      # iroh and sip helpers among them) and the Linux verifier are proven
+      # before any tag. It follows the upload, so a package that fails can be
+      # inspected.
       - name: Install and run the deb
         if: matrix.target == 'linux_x86_64'
         run: |

@@ -4,6 +4,11 @@ defmodule FermixCore.Management.JobsTest do
   alias FermixCore.Management.Jobs
   alias FermixCore.Plugins.Dist.Lock
 
+  # A crashed run's ending arrives after its task's crash report, the job
+  # server's `:DOWN` and its own report, and the ending's task start: four
+  # hops that each wait their turn on a busy runner.
+  @crash_ended_ms 10_000
+
   setup context do
     tasks = :"jobs_tasks_#{:erlang.phash2(context.test)}"
     start_supervised!({Task.Supervisor, name: tasks}, id: tasks)
@@ -495,7 +500,7 @@ defmodule FermixCore.Management.JobsTest do
         assert {:ok, started} =
                  Jobs.start(:home_restore, opts(server, name: name, run: run, ending: ending))
 
-        assert_receive {:ended, :crashed}
+        assert_receive {:ended, :crashed}, @crash_ended_ms
         assert {:ok, %{"status" => "failed"}} = eventually_terminal(server, started["job_id"])
       end
     end

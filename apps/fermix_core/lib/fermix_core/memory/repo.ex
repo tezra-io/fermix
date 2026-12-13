@@ -4240,8 +4240,14 @@ defmodule FermixCore.Memory.Repo do
     call(:journal_mode, opts)
   end
 
+  # The Repo traps exits so that its supervisor's stop runs `terminate/2`,
+  # which closes the database before the stop is reported. Left to the
+  # connection's destructor, the close (and its WAL checkpoint) would come
+  # after the Repo was reported stopped, into whatever file is at the path by
+  # then. It links to nothing but its parent.
   @impl true
   def init(opts) do
+    Process.flag(:trap_exit, true)
     enabled = Config.enabled?(opts)
     database_path = Config.database_path(opts)
     carry = history_carry(opts)
@@ -4261,10 +4267,13 @@ defmodule FermixCore.Memory.Repo do
   @impl true
   def terminate(_reason, %{conn: nil}), do: :ok
 
-  def terminate(_reason, %{conn: conn}) do
+  def terminate(_reason, %{conn: conn, database_path: database_path}) do
     case Sqlite3.close(conn) do
-      :ok -> :ok
-      {:error, _reason} -> :ok
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error("memory store #{database_path} did not close: #{inspect(reason)}")
     end
   end
 
