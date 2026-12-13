@@ -122,18 +122,19 @@ The modules it describes:
   of the conversation, whatever its kind) and `replace_messages/4` (one
   `BEGIN IMMEDIATE` over the conversation's chat rows, with the
   compaction's checkpoint row and its resource revision).
-- `Memory.Compactor`: `split_for_compaction/2`, which keeps the newest turns
-  that fit and leaves everything older to be summarized;
-  `split_for_summary_call/3`, which gives the one summary call the oldest of
-  those that fit and keeps the rest, so what a compaction keeps is a suffix,
-  and while that is still over its budget its result says more remains
-  (`more?`, `more?/3`); `create_summary/3`, on the prior its caller hands
+- `Memory.Compactor`: `split_for_compaction/2`, which keeps the newest whole
+  exchanges that fit a small tail (`keep_tokens/0`) and leaves everything
+  older to be summarized; `split_for_summary_call/3`, which gives the one
+  summary call the oldest exchanges of those that fit and keeps the rest, so
+  what a compaction keeps is a suffix, and while its call left turns its
+  result says more remains (`more?`); `create_summary/3`, on the prior its
+  caller hands
   it; and `checkpoint_for/6`, which makes the checkpoint as data and writes
   nothing.
 - The callers: `Agents.TurnRunner` (`persist_user_message/4`; `commit/4` and
   `commit_turn/4`, which `Gateway.Queue`'s `deliver_response/3` calls in the
   turn's task after the reply is delivered; the preflight and post-delivery
-  auto-compactions, `compaction_attempt/5` and
+  auto-compactions, `compaction_attempt/4` and
   `commit_compacted_history/5`, run in passes by `compaction_passes/4`,
   `next_compaction_pass/3` and `compact_new_snapshot/3`), and
   `Commands.Compact` (its passes in `compaction_passes/3` and `next_pass/3`)
@@ -235,7 +236,7 @@ queues `/new` behind the turn marks this spec STALE.
 | `VersionNamesStore` | mechanism | a version names the start of the store that gave it out: `init/1` draws an identity no earlier start had (`:297`), a version is that identity with the conversation's count and an absent entry reads as this start's zero (`history_version/2`, `:840`), and `stale_history?/3` compares the whole value (`:835-837`); `FALSE` compares the count alone, the code before ae40ad04e |
 | `CheckpointInReplace` | mechanism | a compaction's checkpoint commits in the replace's one transaction: `Compactor.checkpoint_for/6` (`compactor.ex:411-423`) makes it as data, the replace carries it (`history_operation_context/5`, `conversation_store.ex:920-932`), and `Repo.replace_messages/4` writes it after the rows (`insert_message_checkpoint/2`); `FALSE` has the compactor insert it into the Repo before the replace, the code before ae40ad04e |
 | `PriorFromSnapshot` | mechanism | a compaction's prior is the latest checkpoint the store keeps: set to what an accepted replace carries, none included (`accept_checkpoint/3`, `:817-820`), dropped by a clear (`:520`), read by the cold load for a history that begins with a summary (`load_checkpoint/3`, `:784-790`), and handed out in the snapshot (`snapshot/3`, `:556-562`); the compactor takes it as `prior:` (`prior_for_route/2`, `compactor.ex:381-397`); `FALSE` has the compactor read the newest checkpoint row from the Repo itself, as the code before ae40ad04e did |
-| `KeepsSuffix` | mechanism | a compaction keeps the newest turns that fit and summarizes the first that does not with everything older (`split_for_compaction/2`, `compactor.ex:316-330`), and of those its one summary call takes the oldest and the rest are kept (`split_for_summary_call/3`, `:189-208`), so what it keeps is a suffix, a pass that leaves more included; `FALSE` keeps an older turn that fits after one that did not, the code before ae40ad04e |
+| `KeepsSuffix` | mechanism | a compaction keeps the newest exchanges that fit its tail and summarizes everything older (`split_for_compaction/2`, `compactor.ex:356-375`), and of those its one summary call takes the oldest and the rest are kept (`split_for_summary_call/3`, `:216-226`), so what it keeps is a suffix, a pass that leaves more included; `FALSE` keeps an older turn that fits after one that did not, the code before ae40ad04e |
 | `LoadOrdersSummaries` | mechanism | a cold load puts the summaries ahead of the turns, everything else in its order (`summaries_first/1`, `conversation_store.ex:1020-1023`); `FALSE` returns the rows in stamp order, the code before ae40ad04e |
 | `CheckpointNeedsSummary` | mechanism | a cold load takes the newest checkpoint row as the conversation's only for a history that begins with a summary (`load_checkpoint/3`, `:784-790`): one that holds none is not a compacted history, and no row is read for it; `FALSE` takes the newest row whatever the history holds, as the compactor's own read did before ae40ad04e |
 | `ReadsWhole` | mechanism | a cold load reads every chat row of the conversation (`load_messages_from_repo/2`, `:999-1011`, with `limit: :infinity`; `Repo` `fetch_messages/3` and `fetch_limit/1`); `FALSE` reads only the newest, as the read of the newest 1,000 did before STORE-8's fix: here the newest row alone, fewer than a conversation of two holds |
@@ -1162,7 +1163,7 @@ was queued is lost with the cache that held it.
      `commit/4` in the turn's task. `commit_turn/4` adds the reply
      (`turn_runner.ex:233`), then runs `maybe_auto_compact/4` →
      `compact_when_over_threshold/4` → `conversation_history/2` for the
-     snapshot. `run_auto_compaction/5` → `compaction_attempt/5` →
+     snapshot. `run_auto_compaction/5` → `compaction_attempt/4` →
      `Compactor.compact/2` → `create_summary/3` (`compactor.ex:110-119`) then
      calls the provider.
   2. `/new` runs at ingress, not through the conversation's turn queue:
@@ -1363,10 +1364,13 @@ was queued is lost with the cache that held it.
   the history begins with a summary (`load_checkpoint/3`, `:784-790`). The
   other half is in `Memory.Compactor`: one summary call's prompt is held to
   one and a half budgets (`split_for_summary_call/3`,
-  `compactor.ex:189-208`), and a compaction whose older part is more than
-  that summarizes the oldest part that fits, keeps the rest and, while what
-  it keeps is still over its budget, says more remains; its callers run it
-  again on a new snapshot, up to `Compactor.max_passes/0`. The store's message bound (`max_messages`, an
+  `compactor.ex:216-226`), and a compaction whose older part is more than
+  that summarizes the oldest exchanges that fit, keeps the rest and says
+  more remains; its callers run it again on a new snapshot, forced, since
+  what was left may be within the budget, up to `Compactor.max_passes/0`.
+  Since 13 December 2026 a compaction keeps only the newest exchanges within
+  `Compactor.keep_tokens/0` (about 8,000 tokens on every model, where it kept
+  half its budget), so the summary carries everything older. The store's message bound (`max_messages`, an
   operator setting) keeps its meaning: an integer one caches the newest of
   what the load read, as it cached the newest of what it read before, and
   its replace still deletes the rows outside it (see "Not modelled").

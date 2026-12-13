@@ -80,20 +80,22 @@
 (*    conversation), replace_messages/4 (one BEGIN IMMEDIATE over the chat *)
 (*    rows, with the compaction's checkpoint row and revision).            *)
 (*  - Memory.Compactor (compactor.ex): split_for_compaction/2 (the newest  *)
-(*    turns that fit are kept, everything older is to be summarized),      *)
-(*    split_for_summary_call/3 (one summary call takes the oldest of that  *)
-(*    which fits, and the rest is kept, so what a compaction keeps is a    *)
-(*    suffix, and while that is still over its budget its result says more *)
-(*    remains, more?/3), create_summary/3 on the prior its caller hands    *)
-(*    it, and checkpoint_for/6, which makes the checkpoint as data.        *)
+(*    whole exchanges that fit a small tail are kept, everything older is  *)
+(*    to be summarized), split_for_summary_call/3 (one summary call takes  *)
+(*    the oldest exchanges of that which fit, and the rest is kept, so what*)
+(*    a compaction keeps is a suffix, and while its call left turns its    *)
+(*    result says more remains, `more?`), create_summary/3 on the prior its*)
+(*    caller hands it, and checkpoint_for/6, which makes the checkpoint as *)
+(*    data.                                                                *)
 (*  - The callers: TurnRunner (persist_user_message/4, commit/4 and        *)
 (*    commit_turn/4, which the Queue's deliver_response calls after the    *)
 (*    reply is delivered; the auto-compactions and                         *)
 (*    commit_compacted_history/5), the `/compact` and `/new` commands,     *)
 (*    which the gateway dispatches at ingress, beside the conversation's   *)
 (*    running turn. A compaction that says more remains is run again, a   *)
-(*    pass on a new snapshot, up to Compactor.max_passes/0 for one         *)
-(*    request: here each pass is one compaction, one after another.        *)
+(*    pass on a new snapshot, forced since what was left for it may be     *)
+(*    within the budget, up to Compactor.max_passes/0 for one request:     *)
+(*    here each pass is one compaction, one after another.                 *)
 (*  - FermixCore.Application: start_tree/0 (`:rest_for_one`) and           *)
 (*    every_boot_children/3, where the writer comes right after            *)
 (*    FermixCore.TaskSupervisor and before Repo, and Repo before           *)
@@ -135,7 +137,8 @@
 (*  - a replace that carries no checkpoint (a compaction with checkpoint   *)
 (*    persistence off, or one on a cached summary): every compaction here  *)
 (*    carries its own, so its replace sets the store's checkpoint to it;   *)
-(*  - token sizes: which turns a compaction keeps is chosen freely, a      *)
+(*  - token sizes and where an exchange ends (a compaction keeps and      *)
+(*    summarizes whole exchanges): which turns it keeps is chosen freely, a*)
 (*    suffix with KeepsSuffix and any set holding the newest turn without  *)
 (*    it, so a pass that keeps more than fits, the older turns its one     *)
 (*    summary call could not take, is one of those choices; and the       *)
@@ -176,16 +179,16 @@
 
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/conversation_store.ex @ edab344519da
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/history_writer.ex @ 2687df2fcb76
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/compactor.ex @ 797efd684f3b
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/compactor.ex @ b0d375656fe2
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#enabled?,insert_message,get_messages,delete_messages,replace_messages,call,with_connection,insert_message_row,fetch_messages,fetch_limit,delete_message_rows,replace_message_rows_tx,execute_message_insert,message_fetch_where_clause,normalize_message_fetch_selector,required_message_selector,optional_message_fetch_filters,replace_message_rows_in_tx,normalize_message_checkpoint,insert_message_checkpoint,insert_message_rows,delete_message_rows_of_kind,finish_message_replace,rollback_message_replace,commit_resource_revision_in_tx,normalize_message_attrs,timestamp_string @ 31a8dc126494
 \* SOURCE: apps/fermix_core/lib/fermix_core/timeouts.ex#@repo_call_ms,repo_call,@repo_return_ms,repo_return @ 75c498dd54de
 \* SOURCE: apps/fermix_core/lib/fermix_core/providers/failover.ex#run_chain @ affc47d871d6
-\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#commit,commit_turn,run_message_loop,persist_user_message,maybe_preflight_auto_compact,preflight_auto_compact_now,preflight_compact_if_over_threshold,compact_preflight_history,maybe_auto_compact,maybe_auto_compact_now,compact_when_over_threshold,conversation_history,run_auto_compaction,compaction_passes,next_compaction_pass,compact_new_snapshot,compaction_pass,compaction_attempt,compaction_context,commit_compacted_history,compacted_history_committed @ 02cbe5ec60ce
+\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#commit,commit_turn,run_message_loop,persist_user_message,maybe_preflight_auto_compact,preflight_auto_compact_now,preflight_compact_if_over_threshold,compact_preflight_history,maybe_auto_compact,maybe_auto_compact_now,compact_when_over_threshold,conversation_history,run_auto_compaction,compaction_passes,next_compaction_pass,compact_new_snapshot,compaction_pass,compaction_attempt,compaction_context,commit_compacted_history,compacted_history_committed @ 5a0b5bcedc6f
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_tree,every_boot_children,conversation_store_child,starts_repo? @ d450d55a6b55
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#run_commands_or_deliver,run_commands @ f1c1639cf348
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands.ex#dispatch,do_dispatch,run_command @ c645009dca95
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex#deliver_response @ cc24f971f854
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/compact.ex#execute,snapshot,compaction_passes,next_pass,compaction_pass,run_compaction,handle_result,compaction_context @ 9e61da2d1fe7
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/compact.ex#execute,snapshot,compaction_passes,next_pass,compaction_pass,run_compaction,handle_result,compaction_context @ f85bac3bf46a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/new.ex @ 5c024380ad69
 
 EXTENDS Naturals, Sequences, FiniteSets
@@ -315,11 +318,11 @@ CONSTANTS
                       \* the snapshot (:556-562); FALSE has the compactor read
                       \* the newest checkpoint row from the Repo itself, as
                       \* the code before STORE-7's fix did
-    KeepsSuffix,      \* a compaction keeps the newest turns that fit and
-                      \* summarizes the first that does not with everything
-                      \* older (split_for_compaction/2, compactor.ex:316-330),
+    KeepsSuffix,      \* a compaction keeps the newest exchanges that fit
+                      \* its tail and summarizes everything older
+                      \* (split_for_compaction/2, compactor.ex:356-375),
                       \* and of those its one summary call takes the oldest
-                      \* (split_for_summary_call/3, :189-208), so what it
+                      \* (split_for_summary_call/3, :216-226), so what it
                       \* keeps is a suffix; FALSE keeps any older turn that
                       \* fits after one that did not, the code before
                       \* STORE-9's fix
@@ -670,12 +673,14 @@ ServeClear ==
 \* -> commit_turn/4 -> maybe_auto_compact/4 -> compact_when_over_threshold/4
 \* -> conversation_history/2, :1931-1953), which the Queue runs in the
 \* turn's task after delivering the reply (deliver_response/3), and
-\* `/compact` (snapshot/1, compact.ex:59-63); and each pass after a
-\* request's first (TurnRunner compact_new_snapshot/3, :1926-1931;
-\* Commands.Compact next_pass/3, compact.ex:82-86). The compactor drops a
-\* summary from the history it is given (compact_over_budget/3,
-\* compactor.ex:97-127); with fewer than two turns there is nothing older
-\* than the newest to summarize (:103-104), and the compaction ends.
+\* `/compact` (snapshot/1, compact.ex:61-65); and each pass after a
+\* request's first (TurnRunner compact_new_snapshot/3, :2002-2007;
+\* Commands.Compact next_pass/3, compact.ex:83-91). The compactor drops a
+\* summary from the history it is given (compact_older/3,
+\* compactor.ex:129-159); with fewer than two turns there is nothing older
+\* than the newest to summarize (:135-136), and the compaction ends. The
+\* code keeps whole exchanges, so the suffixes it can keep are among the
+\* ones the model chooses from.
 ServeSnapshot(isC, c, k, mis) ==
     /\ cached' = isC /\ cache' = c /\ storeCkpt' = k /\ misordered' = mis
     /\ snap' = c /\ snapPrior' = k /\ snapV' = version /\ snapN' = appended /\ snapGen' = gen
@@ -832,15 +837,15 @@ Snapshot ==
                    sumStamp, covers, unreadErased, oldReplaceErased, replaceLanded, ckptErased,
                    coldWrite, stallEnded, forgot>>
 
-\* The compaction's summary, one pass of a request: compaction_attempt/5
-\* -> Compactor.compact/2 -> split_for_compaction/2 (compactor.ex:316-330)
-\* keeps the newest turns that fit; create_summary/3 (:165-183) takes the
-\* oldest of the rest one summary call can take and keeps the others
-\* (split_for_summary_call/3, :189-208), so what it keeps is still a
-\* suffix, calls the provider on the prior the snapshot handed over
-\* (prior_for_route/2, :381-397), and checkpoint_for/6 (:411-423) makes
+\* The compaction's summary, one pass of a request: compaction_attempt/4
+\* -> Compactor.compact/2 -> split_for_compaction/2 (compactor.ex:356-375)
+\* keeps the newest exchanges that fit its tail; create_summary/3
+\* (:190-208) takes the oldest of the rest one summary call can take and
+\* keeps the others (split_for_summary_call/3, :216-226), so what it keeps
+\* is still a suffix, calls the provider on the prior the snapshot handed
+\* over (prior_for_route/2, :453-469), and checkpoint_for/6 (:483-497) makes
 \* the checkpoint as data. The summary takes the stamp of the last turn it
-\* summarizes (put_checkpoint_timestamp/2, :360-363) and covers what it
+\* summarizes (put_checkpoint_timestamp/2, :432-435) and covers what it
 \* summarized and what its prior covered.
 \* Without PriorFromSnapshot, as before STORE-7's fix, the compactor reads
 \* its prior itself, the newest checkpoint row (latest_checkpoint/1, one
@@ -1274,7 +1279,7 @@ ClearLeavesNoCheckpoint == Quiet => \A c \in ckpts : CkptCovers(c) \cap preClear
 
 \* "the kept turns are a suffix of the history, each newer than every turn
 \* the summary covers" (split_for_compaction/2's comment, compactor.ex:
-\* 312-315): once the writes have drained, the rows in created_at order
+\* 349-355): once the writes have drained, the rows in created_at order
 \* begin with the summary, so a reload by stamp puts it first.
 SummaryLeadsRows ==
     Quiet => \A s \in rows \cap Summaries, t \in rows \cap Turns : StampOf(s) < StampOf(t)
