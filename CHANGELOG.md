@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.22.1] - 2026-12-12
+
 ### Added
 
 - **Every build now carries the phone helper a call on Grok needs.** 0.22.0
