@@ -126,7 +126,7 @@ def test_both_run_id_shapes_read_and_name_their_start():
 def test_a_run_and_its_invocation_are_named_in_the_one_run_id_shape(tmp_path):
     invocation = "20261211T155900Z5c0ffee1"
     with rr.create(str(tmp_path), RUN_ID, _plan(1), clock=_clock,
-                   invocation_id=invocation) as record:
+                   invocation_id=invocation, component="public") as record:
         assert record.run_id == RUN_ID
     saved = json.loads(Path(tmp_path, RUN_ID, rr.RUN_JSON).read_text())
     assert saved["invocation_id"] == invocation
@@ -135,7 +135,7 @@ def test_a_run_and_its_invocation_are_named_in_the_one_run_id_shape(tmp_path):
             rr.create(str(tmp_path), bad, _plan(1), clock=_clock)
         with pytest.raises(ValueError, match="invocation id"):
             rr.create(str(tmp_path), "20261211T160000Z0000bb01", _plan(1), clock=_clock,
-                      invocation_id=bad)
+                      invocation_id=bad, component="public")
 
 
 def test_a_new_run_must_carry_the_suffix(tmp_path):
@@ -498,6 +498,376 @@ def test_only_a_verified_arm_is_exported(tmp_path):
         rr.export_arm(view, str(out))
     with pytest.raises(ValueError, match="not a verified pair"):
         rr.export_arm(rr.read(run_dir), str(out))
+
+
+# --- the invocation: every run's parent (M116 §04) ------------------------------------
+
+_COMMAND = "capability-daemon.sh run"
+
+
+def _reserve(root: Path, components=(("public", True), ("private", True)), opted_out=None,
+             purpose="release") -> str:
+    return rr.reserve_invocation(str(root), purpose=purpose, command=_COMMAND,
+                                 components=list(components), opted_out=opted_out or {},
+                                 clock=_clock)
+
+
+def _invocation(root: Path, invocation_id: str) -> dict:
+    path = Path(rr.invocation_dir(str(root), invocation_id), rr.INVOCATION_JSON)
+    return json.loads(path.read_text())
+
+
+def _component(record: dict, name: str) -> dict:
+    [entry] = [c for c in record["components"] if c["id"] == name]
+    return entry
+
+
+def _gate(code):
+    return None if code is None else {"passed": code == 0, "reasons": []}
+
+
+def _child(root: Path, invocation_id: str, component: str, outcome) -> None:
+    """The component's runner, as the real one behaves: it writes the run reserved for
+    it, then exits. 0 and 5 finish a run with that verdict, 4 ends an invalid one, 2 and
+    3 refuse before the run opens, any other code dies with a trial in flight."""
+    run_id = rr.start_component(str(root), invocation_id, component, clock=_clock)
+    code = outcome
+    if code not in (2, 3):
+        with rr.create(str(root), run_id, _plan(1), clock=_clock, invocation_id=invocation_id,
+                       component=component) as record:
+            record.start()
+            if code not in (0, 4, 5):
+                record.trial_started(TASKS[0], 0)
+            else:
+                _run_trials(record, trials=1)
+                _end_run(record, code)
+    rr.end_component(str(root), invocation_id, component, code, clock=_clock)
+
+
+def _end_run(record, code: int) -> None:
+    if code == 4:
+        record.finish(rr.INVALID, meta={}, score=None, problems=["no trace for one trial"],
+                      verdict={"exit": 4, "release_gate": None}, identity=_SAME,
+                      reason={"kind": "invalid_measurement", "detail": "no trace"},
+                      arm_name=rr.INVALID_ARM, arm=_arm())
+    else:
+        record.finish(rr.FINISHED, meta={}, score=None, problems=[], verdict=_verdict(code),
+                      identity=_SAME, arm_name=rr.ARM, arm=_arm())
+
+
+def _close(root: Path, invocation_id: str, down_exit=0, stopped_at=None, status=0) -> int:
+    return rr.close_invocation(str(root), invocation_id, stopped_at=stopped_at, status=status,
+                               down_exit=down_exit, clock=_clock)
+
+
+def test_an_invocation_is_reserved_with_a_run_id_per_component_before_any_setup(tmp_path):
+    invocation_id = _reserve(tmp_path)
+    record = _invocation(tmp_path, invocation_id)
+    assert session_ids.is_new_run_id(invocation_id) and record["invocation_id"] == invocation_id
+    assert (record["schema_version"], record["purpose"], record["command"]) == (
+        rr.SCHEMA_VERSION, "release", _COMMAND)
+    assert record["started_utc"] == "2026-12-11T16:00:05.000Z"
+    assert [(c["id"], c["required"], c["state"]) for c in record["components"]] == [
+        ("public", True, rr.PLANNED), ("private", True, rr.PLANNED)]
+    run_ids = [c["run_id"] for c in record["components"]]
+    assert all(session_ids.is_new_run_id(r) for r in run_ids)
+    assert len({invocation_id, *run_ids}) == 3
+    assert (record["state"], record["exit"], record["release_verdict"], record["teardown"],
+            record["label"]) == (rr.RUNNING, None, None, None, None)
+    view = rr.read_invocation(rr.invocation_dir(str(tmp_path), invocation_id))
+    assert view.state == rr.UNFINISHED and view.runs == {} and view.problems == []
+
+
+def test_an_opt_out_is_recorded_before_setup_and_labels_what_the_verdict_covers(tmp_path):
+    invocation_id = _reserve(tmp_path, components=[("public", True)],
+                             opted_out={"private": "CAPABILITY_PRIVATE=0"})
+    record = _invocation(tmp_path, invocation_id)
+    private = _component(record, "private")
+    assert (private["state"], private["required"], private["run_id"]) == (
+        rr.OPTED_OUT, False, None)
+    assert private["reason"] == {"kind": "opted_out", "detail": "CAPABILITY_PRIVATE=0"}
+    assert record["label"] == "public-only"
+    _child(tmp_path, invocation_id, "public", 0)
+    assert _close(tmp_path, invocation_id) == 0
+    record = _invocation(tmp_path, invocation_id)
+    assert (record["state"], record["release_verdict"], record["label"]) == (
+        rr.COMPLETE, "pass", "public-only")
+    with pytest.raises(ValueError, match="opted_out"):
+        rr.start_component(str(tmp_path), _reserve(tmp_path, [("public", True)],
+                                                   {"private": "no access"}),
+                           "private", clock=_clock)
+
+
+def test_reserved_ids_that_collide_are_refused_and_nothing_is_reserved(tmp_path, monkeypatch):
+    monkeypatch.setattr(rr.secrets, "token_hex", lambda _n: "0badc0de")
+    with pytest.raises(rr.RunRecordError, match="collide"):
+        _reserve(tmp_path)
+    suffixes = iter(["00000001", "00000002"])
+    monkeypatch.setattr(rr.secrets, "token_hex", lambda _n: next(suffixes))
+    taken = tmp_path / "20261211T160005Z00000002"        # a run that already exists
+    taken.mkdir()
+    with pytest.raises(rr.RunRecordError, match="taken"):
+        _reserve(tmp_path, components=[("public", True)])
+    assert not (tmp_path / rr.INVOCATIONS).exists() or not os.listdir(tmp_path / rr.INVOCATIONS)
+
+
+@pytest.mark.parametrize("purpose, components, opted_out", [
+    ("Release", [("public", True)], {}),
+    ("release", [], {}),
+    ("release", [("public", True), ("public", True)], {}),
+    ("release", [("Public!", True)], {}),
+    ("release", [("public", True)], {"public": "both requested and opted out"}),
+    ("release", [("public", False)], {}),
+    ("release", [("public", True)], {"private": ""}),
+])
+def test_a_request_the_record_cannot_hold_is_refused(tmp_path, purpose, components, opted_out):
+    with pytest.raises(ValueError):
+        _reserve(tmp_path, components, opted_out, purpose)
+    assert not (tmp_path / rr.INVOCATIONS).exists()
+
+
+def test_components_and_the_invocation_move_only_forward(tmp_path):
+    invocation_id = _reserve(tmp_path)
+    root = str(tmp_path)
+    with pytest.raises(ValueError, match="planned"):
+        rr.end_component(root, invocation_id, "public", 0, clock=_clock)
+    rr.start_component(root, invocation_id, "public", clock=_clock)
+    with pytest.raises(ValueError, match="running"):
+        rr.start_component(root, invocation_id, "public", clock=_clock)
+    with pytest.raises(ValueError, match="no component"):
+        rr.start_component(root, invocation_id, "judged", clock=_clock)
+    _close(tmp_path, invocation_id)
+    for step in (lambda: rr.start_component(root, invocation_id, "private", clock=_clock),
+                 lambda: _close(tmp_path, invocation_id)):
+        with pytest.raises(ValueError, match="closed"):
+            step()
+
+
+def test_a_component_ends_as_its_own_run_says_never_by_its_exit_code_alone(tmp_path):
+    names = ("alder", "birch", "cedar", "dogwood", "elm", "fir", "gorse", "holly")
+    invocation_id = _reserve(tmp_path, components=[(n, True) for n in names])
+    root = str(tmp_path)
+    _child(tmp_path, invocation_id, "alder", 0)
+    _child(tmp_path, invocation_id, "birch", 5)
+    _child(tmp_path, invocation_id, "cedar", 4)
+    _child(tmp_path, invocation_id, "dogwood", 2)
+    _child(tmp_path, invocation_id, "elm", 137)
+    # A runner that says 0 with no run of its own, and one whose exit and run disagree.
+    rr.start_component(root, invocation_id, "fir", clock=_clock)
+    rr.end_component(root, invocation_id, "fir", 0, clock=_clock)
+    run_id = rr.start_component(root, invocation_id, "gorse", clock=_clock)
+    with rr.create(root, run_id, _plan(1), clock=_clock, invocation_id=invocation_id,
+                   component="gorse") as record:
+        record.start()
+        _run_trials(record, trials=1)
+        _end_run(record, 5)
+    rr.end_component(root, invocation_id, "gorse", 0, clock=_clock)
+    # A finished run whose record was changed after it verified.
+    run_id = rr.start_component(root, invocation_id, "holly", clock=_clock)
+    with rr.create(root, run_id, _plan(1), clock=_clock, invocation_id=invocation_id,
+                   component="holly") as record:
+        record.start()
+        _run_trials(record, trials=1)
+        _end_run(record, 0)
+    Path(root, run_id, rr.ARM).write_bytes(b"{}")
+    rr.end_component(root, invocation_id, "holly", 0, clock=_clock)
+    record = _invocation(tmp_path, invocation_id)
+    got = {c["id"]: (c["state"], c["exit"], c["gate"], (c["reason"] or {}).get("kind"))
+           for c in record["components"]}
+    assert got == {
+        "alder": (rr.FINISHED, 0, "pass", None),
+        "birch": (rr.FINISHED, 5, "red", None),
+        "cedar": (rr.INVALID, 4, None, "invalid_measurement"),
+        "dogwood": (rr.REFUSED, 2, None, "runner_refused"),
+        "elm": (rr.INTERRUPTED, 137, None, "runner_died"),
+        "fir": (rr.INTERRUPTED, 0, None, "no_run"),
+        "gorse": (rr.INVALID, 0, None, "exit_disagrees"),
+        "holly": (rr.INVALID, 0, None, "record_unverified"),
+    }
+
+
+def _ended(root: str, invocation_id: str, ending, recorded, runner_exit: int) -> dict:
+    """A component whose run ends as `ending` (a terminal run state; "unfinished": a
+    trial in flight; None: no run at all) with `recorded` as its verdict exit, and whose
+    runner then exits `runner_exit`. Returns the component as the record ends it."""
+    run_id = rr.start_component(root, invocation_id, "public", clock=_clock)
+    if ending is not None:
+        with rr.create(root, run_id, _plan(1), clock=_clock, invocation_id=invocation_id,
+                       component="public") as record:
+            _end_as(record, ending, recorded)
+    return rr.end_component(root, invocation_id, "public", runner_exit, clock=_clock)
+
+
+def _end_as(record, ending, recorded) -> None:
+    """End a run the way the runner ends one in that state, recording `recorded`."""
+    if ending == rr.REFUSED:                      # a setup refusal before any trial
+        record.refuse({"kind": "fixture_server", "detail": "port 18043 is taken"}, recorded)
+        return
+    record.start()
+    if ending == "unfinished":
+        record.trial_started(TASKS[0], 0)
+        return
+    if ending == rr.INTERRUPTED:
+        kind = {None: "exception", 3: "state_seed"}.get(recorded, "usage_limit")
+        record.interrupt({"kind": kind, "detail": "stopped at the first trial"}, recorded)
+        return
+    _run_trials(record, trials=1)
+    if ending == rr.INVALID:
+        kind = "no_route" if recorded == 3 else "invalid_measurement"
+        record.finish(rr.INVALID, meta={}, score=None, problems=[kind],
+                      verdict={"exit": recorded, "release_gate": None}, identity=_SAME,
+                      reason={"kind": kind, "detail": kind})
+        return
+    record.finish(rr.FINISHED, meta={}, score=None, problems=[], verdict=_verdict(recorded),
+                  identity=_SAME, arm_name=rr.ARM, arm=_arm())
+
+
+# (how the run ended, the exit it recorded, the runner's exit) → (the component's state,
+# the code it gives its parent, why). A component keeps the code its run and runner
+# agree on when the runner documents that code for how it ended; anything else is 4.
+@pytest.mark.parametrize("ending, recorded, runner_exit, want_state, want_code, want_kind", [
+    (rr.FINISHED, 0, 0, rr.FINISHED, 0, None),
+    (rr.FINISHED, 5, 5, rr.FINISHED, 5, None),
+    (rr.FINISHED, 0, 5, rr.INVALID, 4, "exit_disagrees"),
+    (rr.FINISHED, 3, 3, rr.FINISHED, 4, None),            # no code of a finished run
+    (rr.INVALID, 4, 4, rr.INVALID, 4, "invalid_measurement"),
+    (rr.INVALID, 3, 3, rr.INVALID, 3, "no_route"),
+    (rr.INTERRUPTED, 3, 3, rr.INTERRUPTED, 3, "state_seed"),
+    (rr.INTERRUPTED, 4, 4, rr.INTERRUPTED, 4, "usage_limit"),
+    (rr.INTERRUPTED, 3, 4, rr.INVALID, 4, "exit_disagrees"),
+    (rr.INTERRUPTED, None, 1, rr.INTERRUPTED, 4, "exception"),     # recorded no exit
+    (rr.INTERRUPTED, None, 3, rr.INTERRUPTED, 4, "exception"),
+    (rr.REFUSED, 3, 3, rr.REFUSED, 3, "fixture_server"),
+    (rr.REFUSED, 3, 2, rr.INVALID, 4, "exit_disagrees"),
+    (None, None, 2, rr.REFUSED, 2, "runner_refused"),
+    (None, None, 3, rr.REFUSED, 3, "runner_refused"),
+    (None, None, 0, rr.INTERRUPTED, 4, "no_run"),
+    ("unfinished", None, 137, rr.INTERRUPTED, 4, "runner_died"),
+])
+def test_a_component_gives_the_code_its_run_and_runner_agree_on_and_4_without_one(
+        tmp_path, ending, recorded, runner_exit, want_state, want_code, want_kind):
+    invocation_id = _reserve(tmp_path, components=[("public", True)])
+    entry = _ended(str(tmp_path), invocation_id, ending, recorded, runner_exit)
+    assert (entry["state"], entry["exit"], (entry["reason"] or {}).get("kind")) == (
+        want_state, runner_exit, want_kind)                 # the runner's exit, as given
+    assert _close(tmp_path, invocation_id) == want_code
+    record = _invocation(tmp_path, invocation_id)
+    assert record["exit"] == want_code
+    assert record["state"] == (rr.COMPLETE if want_code in (0, 5) else rr.INCOMPLETE)
+
+
+@pytest.mark.parametrize("outcomes, want_exit, want_state, want_verdict", [
+    ((0, 0), 0, rr.COMPLETE, "pass"),
+    ((0, 5), 5, rr.COMPLETE, "red"),
+    ((5, 4), 4, rr.INCOMPLETE, None),
+    ((3, 5), 3, rr.INCOMPLETE, None),
+    ((0, 2), 2, rr.INCOMPLETE, None),
+    ((0, 1), 4, rr.INCOMPLETE, None),          # died: no terminal result of its own
+    ((0, 137), 4, rr.INCOMPLETE, None),
+])
+def test_close_concludes_once_with_the_capability_exit_precedence(
+        tmp_path, outcomes, want_exit, want_state, want_verdict):
+    invocation_id = _reserve(tmp_path)
+    for name, outcome in zip(("public", "private"), outcomes):
+        _child(tmp_path, invocation_id, name, outcome)
+    assert _close(tmp_path, invocation_id) == want_exit
+    record = _invocation(tmp_path, invocation_id)
+    assert (record["exit"], record["state"], record["release_verdict"]) == (
+        want_exit, want_state, want_verdict)
+    assert record["teardown"] == {"state": "finished", "exit": 0}
+    assert [c["exit"] for c in record["components"]] == list(outcomes)   # the originals
+
+
+@pytest.mark.parametrize("outcomes, want_exit, want_verdict", [
+    ((0, 0), 3, "pass"), ((0, 5), 5, "red")])
+def test_a_failed_teardown_keeps_the_result_beside_it_and_is_never_a_complete_success(
+        tmp_path, outcomes, want_exit, want_verdict):
+    invocation_id = _reserve(tmp_path)
+    for name, outcome in zip(("public", "private"), outcomes):
+        _child(tmp_path, invocation_id, name, outcome)
+    assert _close(tmp_path, invocation_id, down_exit=3) == want_exit
+    record = _invocation(tmp_path, invocation_id)
+    assert record["teardown"] == {"state": "failed", "exit": 3}
+    assert (record["state"], record["release_verdict"]) == (rr.INCOMPLETE, want_verdict)
+    assert [(c["state"], c["exit"]) for c in record["components"]] == [
+        (rr.FINISHED, outcomes[0]), (rr.FINISHED, outcomes[1])]
+
+
+def test_close_ends_what_never_started_at_the_stage_the_invocation_stopped_in(tmp_path):
+    invocation_id = _reserve(tmp_path)
+    assert _close(tmp_path, invocation_id, down_exit=None, stopped_at="private_sync",
+                  status=3) == 3
+    record = _invocation(tmp_path, invocation_id)
+    assert record["stopped_at"] == {"stage": "private_sync", "status": 3}
+    assert record["teardown"] == {"state": "not_acquired", "exit": None}
+    for entry in record["components"]:
+        assert (entry["state"], entry["exit"], entry["reason"]["kind"]) == (
+            rr.REFUSED, 3, "private_sync")
+        assert "sync" in entry["reason"]["detail"]
+    # A component the wrapper started and never saw end, and one it never reached.
+    invocation_id = _reserve(tmp_path)
+    rr.start_component(str(tmp_path), invocation_id, "public", clock=_clock)
+    assert _close(tmp_path, invocation_id, status=143) == 4
+    record = _invocation(tmp_path, invocation_id)
+    assert [(c["state"], c["exit"], c["reason"]["kind"]) for c in record["components"]] == [
+        (rr.INTERRUPTED, None, "wrapper_ended"), (rr.REFUSED, None, "not_started")]
+    assert (record["state"], record["release_verdict"]) == (rr.INCOMPLETE, None)
+
+
+def test_an_open_invocation_reads_unfinished_whatever_its_runs_say(tmp_path):
+    invocation_id = _reserve(tmp_path)
+    _child(tmp_path, invocation_id, "public", 0)
+    _child(tmp_path, invocation_id, "private", 0)
+    view = rr.read_invocation(rr.invocation_dir(str(tmp_path), invocation_id))
+    assert view.state == rr.UNFINISHED and view.problems == []
+    assert {name: run.state for name, run in view.runs.items()} == {
+        "public": rr.FINISHED, "private": rr.FINISHED}
+    assert view.record["exit"] is None and view.record["release_verdict"] is None
+
+
+def test_the_reader_checks_each_components_run_against_what_the_record_claims(tmp_path):
+    invocation_id = _reserve(tmp_path)
+    _child(tmp_path, invocation_id, "public", 0)
+    _child(tmp_path, invocation_id, "private", 5)
+    _close(tmp_path, invocation_id)
+    directory = rr.invocation_dir(str(tmp_path), invocation_id)
+    view = rr.read_invocation(directory)
+    assert (view.state, view.problems) == (rr.COMPLETE, [])
+    assert view.runs["private"].verified
+    private_run = _component(view.record, "private")["run_id"]
+    Path(tmp_path, private_run, rr.ARM).write_bytes(b"{}")
+    view = rr.read_invocation(directory)
+    assert view.state == rr.INVALID
+    assert any("private" in problem for problem in view.problems)
+
+
+def test_a_runner_takes_only_the_place_reserved_and_started_for_it(tmp_path):
+    root = str(tmp_path)
+    nobody = "20261211T160005Z0000ff01"
+    assert "no record" in rr.placement_problem(root, nobody, "public", nobody)
+    invocation_id = _reserve(tmp_path)
+    run_id = _component(_invocation(tmp_path, invocation_id), "public")["run_id"]
+    assert "not running" in rr.placement_problem(root, invocation_id, "public", run_id)
+    rr.start_component(root, invocation_id, "public", clock=_clock)
+    assert rr.placement_problem(root, invocation_id, "public", run_id) is None
+    assert "no component" in rr.placement_problem(root, invocation_id, "judged", run_id)
+    assert "reserved" in rr.placement_problem(root, invocation_id, "public", nobody)
+    rr.end_component(root, invocation_id, "public", 3, clock=_clock)
+    assert "not running" in rr.placement_problem(root, invocation_id, "public", run_id)
+
+
+def test_a_run_names_its_invocation_and_its_component(tmp_path):
+    invocation = "20261211T155900Z5c0ffee1"
+    with rr.create(str(tmp_path), RUN_ID, _plan(1), clock=_clock, invocation_id=invocation,
+                   component="private"):
+        pass
+    saved = json.loads(Path(tmp_path, RUN_ID, rr.RUN_JSON).read_text())
+    assert (saved["invocation_id"], saved["component"]) == (invocation, "private")
+    for invocation_id, component in ((None, "private"), (invocation, None),
+                                     (invocation, "Private!")):
+        with pytest.raises(ValueError, match="component"):
+            rr.create(str(tmp_path), "20261211T160000Z0000cc01", _plan(1), clock=_clock,
+                      invocation_id=invocation_id, component=component)
 
 
 if __name__ == "__main__":

@@ -285,8 +285,21 @@ def _judged_sweep(tmp_path, monkeypatch, judged: set) -> tuple[int, str, dict]:
         opik=SimpleNamespace(base_url="http://127.0.0.1:9/api", project="cap-test",
                              api_key=None, workspace=None, ui_base="http://127.0.0.1:9"))
     args = rc.build_args(["--trials", "2", "--judge", "--no-opik"])
-    code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True)
+    code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True,
+                     place=_place(cfg))
     return code, os.path.join(cfg.report_dir, "capability"), calls
+
+
+def _place(cfg, component="public") -> "rc._Place":
+    """A place in a real invocation, as a wrapper hands one to the runner: reserved
+    under the run's own reports directory and started."""
+    capability = os.path.join(cfg.report_dir, "capability")
+    clock = lambda: datetime(2026, 12, 11, 16, tzinfo=timezone.utc)   # noqa: E731
+    invocation_id = rc.run_record.reserve_invocation(
+        capability, purpose="release", command="capability-daemon.sh run",
+        components=[(component, True)], opted_out={}, clock=clock)
+    run_id = rc.run_record.start_component(capability, invocation_id, component, clock=clock)
+    return rc._Place(invocation_id=invocation_id, component=component, run_id=run_id)
 
 
 def _string_values(value) -> list:
@@ -325,8 +338,7 @@ def test_a_judged_sweep_whose_judge_answers_throughout_publishes_its_results(
     code, capability, calls = _judged_sweep(tmp_path, monkeypatch, every)
     assert calls == {"tide_walk": 2, "ferry_note": 2}
     assert code in (0, 5)                      # valid and recorded; the gate is separate
-    [run_id] = [name for name in os.listdir(capability)
-                if os.path.isdir(os.path.join(capability, name))]
+    [run_id] = [name for name in os.listdir(capability) if session_ids.is_run_id(name)]
     with open(os.path.join(capability, run_id, "results.json"), encoding="utf-8") as fh:
         results = json.load(fh)
     assert results["valid"] is True
@@ -363,7 +375,8 @@ def _sweep_world(tmp_path, monkeypatch, suite_text=_JUDGED, scores=None, **cfg_e
 def _swept(cfg, cases, *flags) -> tuple[int, "rc.run_record.RunView"]:
     """Run the sweep over `cases`, two trials each, judged; then read its one run."""
     args = rc.build_args(["--trials", "2", "--judge", *flags])
-    code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True)
+    code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True,
+                     place=_place(cfg))
     capability = os.path.join(cfg.report_dir, "capability")
     [run_id] = [name for name in os.listdir(capability) if session_ids.is_run_id(name)]
     return code, rc.run_record.read(os.path.join(capability, run_id))
@@ -392,13 +405,12 @@ def _stopped_and_kept(view, kind, code, finished=((_TIDE, 0), (_TIDE, 1))):
     assert view.record["identity_at_end"] is None    # an interrupt reads nothing again
 
 
-@pytest.mark.parametrize("kind, code", [("usage_limit", 4), ("auth_invalidated", 4),
-                                        ("pricing_contract", 4), ("state_seed", 3)])
-def test_every_abort_leaves_a_durable_record_of_the_trials_that_finished(
-        tmp_path, monkeypatch, capsys, kind, code):
-    # tide_walk's two trials finish; ferry_note's first trial stops the sweep.
-    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+_ABORTS = [("usage_limit", 4), ("auth_invalidated", 4), ("pricing_contract", 4),
+           ("state_seed", 3)]
 
+
+def _stopped_at_ferry(monkeypatch, kind) -> None:
+    """tide_walk's two trials finish; ferry_note's first trial stops the sweep."""
     def capture(_cfg, _opik, _session, query, *_rest):
         if "ferry" in query and kind != "state_seed":
             raise _stop(kind)
@@ -411,11 +423,37 @@ def test_every_abort_leaves_a_durable_record_of_the_trials_that_finished(
     if kind == "state_seed":                     # ferry_note starts from a seeded home
         monkeypatch.setattr(rc, "_restores_home", lambda case: case.id == "ferry_note")
         monkeypatch.setattr(rc, "_restore_home", restore)
+
+
+@pytest.mark.parametrize("kind, code", _ABORTS)
+def test_every_abort_leaves_a_durable_record_of_the_trials_that_finished(
+        tmp_path, monkeypatch, capsys, kind, code):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    _stopped_at_ferry(monkeypatch, kind)
     exit_code, view = _swept(cfg, cases, "--no-opik")
     assert exit_code == code
     _stopped_and_kept(view, kind, code)
     assert not os.path.exists(rc.leaderboard.store_path(cfg.report_dir))
     assert f"interrupted ({kind}); 2 finished trial(s)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind, code", _ABORTS)
+def test_a_direct_run_exits_with_its_runs_own_code_however_the_sweep_stopped(
+        tmp_path, monkeypatch, kind, code):
+    # Through main and the real _placed: the invocation of its own changes no exit code.
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    _stopped_at_ferry(monkeypatch, kind)
+    monkeypatch.setattr(rc.cfgmod, "load", lambda *_a, **_k: cfg)
+    monkeypatch.setattr(rc, "_measure", lambda c, a, lb, place: rc._sweep(
+        c, a, lb, cases, True, place=place))
+    assert rc.main(["--trials", "2", "--judge", "--no-opik"]) == code
+    capability = os.path.join(cfg.report_dir, "capability")
+    [invocation_id] = os.listdir(os.path.join(capability, rc.run_record.INVOCATIONS))
+    record = rc.run_record.read_invocation(
+        rc.run_record.invocation_dir(capability, invocation_id)).record
+    [public] = record["components"]
+    assert (public["state"], public["exit"], record["exit"]) == (
+        rc.run_record.INTERRUPTED, code, code)
 
 
 def test_a_usage_limit_that_outlasts_its_backoff_mid_sweep_is_recorded_with_its_waits(
@@ -610,7 +648,8 @@ def test_the_plan_is_sealed_with_the_runs_identity_before_any_turn(tmp_path, mon
 
     def capture(*_a):
         if not sealed:
-            [run_id] = [name for name in os.listdir(os.path.join(cfg.report_dir, "capability"))]
+            [run_id] = [name for name in os.listdir(os.path.join(cfg.report_dir, "capability"))
+                        if session_ids.is_run_id(name)]
             sealed.append(rc.run_record.read(
                 os.path.join(cfg.report_dir, "capability", run_id)).record)
         return _captured(reply="Start at 07:40.", spans=[_llm()])
@@ -714,6 +753,162 @@ def test_an_invalid_run_records_its_identity_at_finalization_too(tmp_path):
     assert view.record["identity_at_end"] == {"repo": _FIXED_REVISION,
                                               "tasks_hash": run.tasks_hash,
                                               "differs": [], "error": None}
+
+
+# --- a run's place in its invocation (M116 §04) -------------------------------------
+
+_INVOCATION = "20261211T160000Z2ab31c48"
+_RESERVED = "20261211T160000Za20f3ec1"
+_PLACED = ["--invocation-id", _INVOCATION, "--component", "public", "--run-id", _RESERVED]
+
+
+@pytest.mark.parametrize("flags, says", [
+    (["--invocation-id", _INVOCATION], "go together"),
+    (["--invocation-id", _INVOCATION, "--component", "public"], "go together"),
+    (["--invocation-id", "20261211T160000Z-2ab31c48", "--component", "public",
+      "--run-id", _RESERVED], "invocation id"),
+    (["--invocation-id", _INVOCATION, "--component", "public",
+      "--run-id", "20261211T160000Z"], "run id"),
+    (["--invocation-id", _INVOCATION, "--component", "../public",
+      "--run-id", _RESERVED], "component"),
+    ([*_PLACED, "--estimate"], "planning"),
+    ([*_PLACED, "--check"], "planning"),
+    ([*_PLACED, "--rank-only"], "planning"),
+])
+def test_the_invocation_flags_are_refused_unless_whole_well_formed_and_measuring(
+        flags, says, capsys):
+    assert rc.main(flags) == 2              # refused before the config is even read
+    assert says in capsys.readouterr().err
+
+
+def _main_cfg(tmp_path, monkeypatch):
+    """main()'s config, the test's own: every report it writes lands under tmp_path."""
+    cfg = SimpleNamespace(
+        report_dir=str(tmp_path / "reports"),
+        judge=SimpleNamespace(backend="anthropic", model="judge-model", enabled=False),
+        opik=SimpleNamespace(ui_base="http://127.0.0.1:9"))
+    monkeypatch.setattr(rc.cfgmod, "load", lambda *_a, **_k: cfg)
+    return cfg
+
+
+def _invocations(cfg) -> list[str]:
+    directory = os.path.join(cfg.report_dir, "capability", rc.run_record.INVOCATIONS)
+    return sorted(os.listdir(directory)) if os.path.isdir(directory) else []
+
+
+def test_planning_commands_stay_read_only_and_create_no_invocation(tmp_path, monkeypatch):
+    cfg = _main_cfg(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_check", lambda *_a: 0)
+    assert rc.main(["--candidates", "--suite", "cap_job_auto_heal", "--trials", "3",
+                    "--estimate"]) == 0
+    assert rc.main(["--check"]) == 0
+    os.makedirs(os.path.join(cfg.report_dir, "capability"))     # a reports tree, to render
+    assert rc.main(["--rank-only"]) == 0
+    assert _invocations(cfg) == []
+
+
+def test_a_runner_refuses_a_place_its_invocation_did_not_give_it(tmp_path, monkeypatch,
+                                                                 capsys):
+    cfg = _main_cfg(tmp_path, monkeypatch)
+    measured = []
+    monkeypatch.setattr(rc, "_measure", lambda *a: measured.append(a) or 0)
+    assert rc.main(_PLACED) == 2
+    assert "no record" in capsys.readouterr().err and measured == []
+    place = _place(cfg)
+    wrong = ["--invocation-id", place.invocation_id, "--component", "public",
+             "--run-id", _RESERVED]
+    assert rc.main(wrong) == 2
+    assert "reserved" in capsys.readouterr().err and measured == []
+    right = ["--invocation-id", place.invocation_id, "--component", "public",
+             "--run-id", place.run_id]
+    assert rc.main(right) == 0
+    [(_cfg, _args, _lb, handed)] = measured
+    assert handed == place
+    assert _invocations(cfg) == [place.invocation_id]          # it made none of its own
+
+
+def test_the_reserved_run_id_is_the_directory_the_run_writes(tmp_path, monkeypatch):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
+        reply="Start at 07:40.", spans=[_llm()]))
+    place = _place(cfg, "private")
+    args = rc.build_args(["--trials", "2", "--judge", "--no-opik"])
+    rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True, place=place)
+    capability = os.path.join(cfg.report_dir, "capability")
+    assert [n for n in os.listdir(capability) if session_ids.is_run_id(n)] == [place.run_id]
+    record = rc.run_record.read(os.path.join(capability, place.run_id)).record
+    assert (record["invocation_id"], record["component"]) == (place.invocation_id, "private")
+
+
+def _measured_as(code, *, writes_run=True):
+    """A stand-in for _measure: the run the real one would leave at its place, then
+    its exit code."""
+    def measure(_cfg, _args, _lb, place):
+        if writes_run:
+            capability = os.path.join(_cfg.report_dir, "capability")
+            clock = lambda: datetime(2026, 12, 11, 16, 5, tzinfo=timezone.utc)  # noqa: E731
+            plan = {"tasks": [{"task_id": "cap_tide/low_water"}], "trials": 1}
+            with rc.run_record.create(capability, place.run_id, plan, clock=clock,
+                                      invocation_id=place.invocation_id,
+                                      component=place.component) as record:
+                record.start()
+                record.trial_started("cap_tide/low_water", 0)
+                record.trial_terminal("cap_tide/low_water", 0, rc.aggregate.score_trial(
+                    "cap_tide/low_water", task_success=1.0, safety_ok=None, cost=0.0,
+                    duration_ms=1.0, tokens=1, tool_calls=0, status="ok", trace_id="tr-0"),
+                    ["openai/m/high"])
+                record.finish(rc.run_record.FINISHED, meta={}, score=None, problems=[],
+                              verdict={"exit": code, "release_gate": {"passed": code == 0}},
+                              identity={"repo": None, "tasks_hash": None, "differs": [],
+                                        "error": None},
+                              arm_name=rc.run_record.ARM, arm={"valid": True})
+        return code
+    return measure
+
+
+@pytest.mark.parametrize("flags, component", [([], "public"), (["--private"], "private")])
+def test_a_direct_run_is_the_one_component_of_an_invocation_of_its_own(
+        tmp_path, monkeypatch, flags, component):
+    cfg = _main_cfg(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_measure", _measured_as(5))
+    assert rc.main(["--trials", "1", *flags]) == 5
+    [invocation_id] = _invocations(cfg)
+    view = rc.run_record.read_invocation(rc.run_record.invocation_dir(
+        os.path.join(cfg.report_dir, "capability"), invocation_id))
+    record = view.record
+    assert (record["purpose"], record["state"], record["exit"], record["release_verdict"]) == (
+        "direct", rc.run_record.COMPLETE, 5, "red")
+    assert record["command"].startswith("run_capability.py --trials 1")
+    assert [(c["id"], c["required"], c["state"], c["exit"]) for c in record["components"]] == [
+        (component, True, rc.run_record.FINISHED, 5)]
+    assert record["teardown"] == {"state": "not_acquired", "exit": None}
+    assert view.runs[component].verified
+
+
+def test_a_direct_run_refused_before_its_run_opened_is_recorded_with_its_code(
+        tmp_path, monkeypatch):
+    cfg = _main_cfg(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_measure", _measured_as(3, writes_run=False))
+    assert rc.main(["--trials", "1"]) == 3
+    [invocation_id] = _invocations(cfg)
+    record = rc.run_record.read_invocation(rc.run_record.invocation_dir(
+        os.path.join(cfg.report_dir, "capability"), invocation_id)).record
+    [public] = record["components"]
+    assert (public["state"], public["exit"], public["reason"]["kind"]) == (
+        rc.run_record.REFUSED, 3, "runner_refused")
+    assert (record["state"], record["exit"], record["release_verdict"]) == (
+        rc.run_record.INCOMPLETE, 3, None)
+
+
+def test_a_direct_run_whose_own_record_failed_leaves_its_invocation_unfinished(
+        tmp_path, monkeypatch):
+    cfg = _main_cfg(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_measure", _measured_as(1, writes_run=False))
+    assert rc.main(["--trials", "1"]) == 1
+    [invocation_id] = _invocations(cfg)
+    view = rc.run_record.read_invocation(rc.run_record.invocation_dir(
+        os.path.join(cfg.report_dir, "capability"), invocation_id))
+    assert view.state == rc.run_record.UNFINISHED and view.record["exit"] is None
 
 
 def test_a_suffixed_run_id_keeps_every_shipped_session_id_bounded_and_distinct():
@@ -2717,7 +2912,8 @@ def test_confirmations_are_an_execution_concern_not_a_planning_one():
 # --- argument validation ----------------------------------------------------
 
 def _args(**overrides):
-    base = dict(trials=5, k=None, threshold=1.0, results_out=None)
+    base = dict(trials=5, k=None, threshold=1.0, results_out=None, estimate=False,
+                check=False, rank_only=False, invocation_id=None, component=None, run_id=None)
     base.update(overrides)
     return SimpleNamespace(**base)
 

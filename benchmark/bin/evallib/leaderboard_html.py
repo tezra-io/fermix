@@ -707,7 +707,7 @@ def _commit_cell(commit: dict | None) -> str:
 def write(report_dir: str, store: dict, repo_dir: str, now: datetime,
           ref: str = HISTORY_REF) -> str:
     """Render reports/capability/leaderboard.html from every run on disk."""
-    capability_dir = os.path.join(report_dir, "capability")
+    capability_dir = run_record.capability_dir(report_dir)
     runs = load_runs(capability_dir, store)
     attach_commits(runs, GitHistory.from_repo(repo_dir, ref))
     path = os.path.join(capability_dir, HTML_NAME)

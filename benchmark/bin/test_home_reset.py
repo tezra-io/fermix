@@ -1580,19 +1580,57 @@ def test_snapshot_is_no_verb_of_the_script(scratch):
     assert not (home / state.SNAPSHOT_DIR).exists()
 
 
+# tier.sh, standing in for a sweep that ends red: a finished run with the verdict exit 5
+# at the place its invocation handed it, then a daemon that answers the home. Its
+# inline metadata is joined here, so this file still carries only its own block.
+RED_TIER = "\n".join(["#!/usr/bin/env -S uv run --quiet --script", "# /// script",
+                      '# requires-python = ">=3.11"', "# ///", ""]) + """\
+import os, pathlib, sys
+from datetime import datetime, timezone
+sys.path.insert(0, {bin!r})
+from evallib import aggregate, run_record
+argv = sys.argv[1:]
+inv, comp, run_id = (argv[argv.index(flag) + 1]
+                     for flag in ("--invocation-id", "--component", "--run-id"))
+task = "cap_kestrel/one"
+with run_record.create({capability!r}, run_id, {{"tasks": [{{"task_id": task}}], "trials": 1}},
+                       clock=lambda: datetime.now(timezone.utc), invocation_id=inv,
+                       component=comp) as record:
+    record.start()
+    record.trial_started(task, 0)
+    record.trial_terminal(task, 0, aggregate.score_trial(
+        task, task_success=0.0, safety_ok=None, cost=0.0, duration_ms=1.0, tokens=1,
+        tool_calls=0, status="ok", trace_id="tr-0"), ["openai/m/high"])
+    record.finish(run_record.FINISHED, meta={{}}, score=None, problems=[],
+                  verdict={{"exit": 5, "release_gate": {{"passed": False}}}},
+                  identity={{"repo": None, "tasks_hash": None, "differs": [],
+                             "error": "a stand-in"}},
+                  arm_name=run_record.ARM, arm={{"valid": True}})
+pathlib.Path(os.environ["FERMIX_CAP_HOME"], "answering").touch()
+sys.exit(5)
+"""
+
+
 def test_run_keeps_the_runners_exit_code_whatever_its_teardown_says(tmp_path, fake_mix):
     # `down` is `run`'s EXIT trap and can return 3 (a daemon it did not start still
     # answers); under `set -e` that replaced the runner's code (runner 5, script 3).
+    # The invocation's record keeps both: the run's red verdict, the failed teardown.
     bench = tmp_path / "benchmark"
     stubs = bench / "bin"
     stubs.mkdir(parents=True)
     shutil.copy(DAEMON_SCRIPT, stubs / "capability-daemon.sh")
     home = tmp_path / "run-eval"
     home.mkdir()
+    capability = tmp_path / "capability"
     sibling = {
-        # The seeder, the snapshot helper and the private-suite sync: all succeed.
+        # The seeder, the snapshot and owner-lock helper and the private-suite sync: all
+        # succeed.
         "seed_capability_home.py": "#!/bin/sh\nexit 0\n",
-        "eval_home_state.py": "#!/bin/sh\nexit 0\n",
+        "eval_home_state.py": "#!/bin/sh\n[ \"$1\" != lockfile ] || echo \"$2/owner.lock\"\n"
+                              "exit 0\n",
+        # The invocation's record: the real one, under the test's own directory.
+        "invocation_record.py": f"#!/bin/sh\nexec \"{HERE}/invocation_record.py\" "
+                                f"--capability-dir \"{capability}\" \"$@\"\n",
         # The keeper: `up`'s first ask finds nothing running, every other one answers;
         # `serve` records its pid and lives until `down` stops it; `answering` names the
         # daemon that answers the home once the tier made one, as `down` asks it.
@@ -1605,7 +1643,7 @@ def test_run_keeps_the_runners_exit_code_whatever_its_teardown_says(tmp_path, fa
                                  "exec sleep 300\n",
         # The tier: the runner's own verdict, 5, and a daemon that then answers the home,
         # which `down` leaves alone and says so with exit 3.
-        "tier.sh": "#!/bin/sh\ntouch \"$FERMIX_CAP_HOME/answering\"\nexit 5\n",
+        "tier.sh": RED_TIER.format(bin=HERE, capability=str(capability)),
     }
     for name, body in sibling.items():
         (stubs / name).write_text(body)
@@ -1619,6 +1657,11 @@ def test_run_keeps_the_runners_exit_code_whatever_its_teardown_says(tmp_path, fa
     assert not keeper.exists() or not _alive(int(keeper.read_text()))
     assert "did not start still answers" in done.stderr
     assert done.returncode == 5, done.stderr
+    [invocation_id] = os.listdir(capability / rc.run_record.INVOCATIONS)
+    record = rc.run_record.read_invocation(
+        str(capability / rc.run_record.INVOCATIONS / invocation_id)).record
+    assert (record["exit"], record["teardown"], record["release_verdict"]) == (
+        5, {"state": "failed", "exit": 3}, "red")
 
 
 def test_reset_refuses_a_home_that_is_not_an_eval_home_before_stopping_it(

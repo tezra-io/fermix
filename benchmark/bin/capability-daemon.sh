@@ -23,7 +23,52 @@
 #                                  world (run_eval.py --reset-home calls it before each one,
 #                                  and run_capability.py before each `checker.state` trial)
 #   capability-daemon.sh check     ask whether a reset would be carried out; changes nothing
-#   capability-daemon.sh run       up, run the capability tier, down; preserve its exit code
+#   capability-daemon.sh run       the release command: sync the private suites, up, the
+#                                  preflight, the public sweep, the private sweep, then down
+#                                  for what it started, as one recorded invocation (below)
+#
+# `up`, `down` and `run` each own the home while they act: a lock on <home>/owner.lock,
+# held on this shell's descriptor 9 and released when the shell exits on any path
+# (eval_home_state.py). A second one for the same home is refused (exit 3) before it
+# reads or changes anything there, so two never seed, snapshot, start or stop one home
+# at once. The keeper `up` leaves running never holds it; `reset` and `check` (the
+# runners call `reset` mid-sweep) only ask that keeper and take no lock.
+#
+# `run` owns an invocation (evallib/run_record.py), recorded through
+# bin/invocation_record.py at <reports>/capability/invocations/<id>/invocation.json.
+# Before any setup it reserves the invocation, a run id for each requested component
+# (public, then private; both required) and CAPABILITY_PRIVATE=0 as the private
+# component's opt-out, which labels the verdict public-only. It records each
+# component's start and end, with the runner's original exit code beside what that
+# run's own record says, and hands each runner its place through tier.sh. Its EXIT
+# trap stops only what this invocation started (a daemon found already up, or a home
+# `up` refused, is another owner's and keeps running), then closes the record on every
+# path the shell still runs: what never started is refused at the stage the
+# invocation stopped in (home_owner, private_sync, daemon_up, preflight), with that
+# stage's status; the teardown result is kept beside the results. `run` exits with
+# the code the record concludes, so the two always say the same thing. Each required
+# component gives its own code, the exit its run recorded and its runner exited with,
+# where the runner documents that code for the way it ended: 0 or 5 finished, 3 or 4
+# interrupted or invalid, 2 or 3 refused (a stage before any sweep that failed gives 3,
+# or 2 when it refused). A component without one gives 4: a runner that died or could
+# not write its record, a run that does not verify or recorded no exit, a runner exit
+# that disagrees with its run, one still running when the invocation ended. The parent
+# takes the first of 4, 3, 2, 5 among them, else 0:
+#   4 a required component invalid, interrupted on an abort, or without a code of its own
+#   3 preconditions: a stage before any sweep failed (sync, up, preflight, another
+#     owner), a runner's own exit 3 (unmet preconditions, no route, a seeded state it
+#     could not restore), or a teardown that failed after a green run
+#   2 a runner refused its selection, arguments or judge
+#   5 every required component measured, a release gate red
+#   0 every required component measured, every gate green (a soft axis has none),
+#     the teardown clean
+# A teardown that fails keeps any other code, and the invocation is then never
+# complete. The release verdict (pass | red) is what was measured, given only when
+# every required component finished on 0 or 5 with a gate, a failed teardown beside
+# it. A run whose record could not be written exits 1.
+# An interrupt, hangup or TERM ends `run` through the same close, once the command it
+# was waiting on has ended. A SIGKILL runs no trap: the invocation stays open and
+# reads as unfinished.
 #
 # Only the keeper `up` started (bin/eval_daemon_keeper.py) ever starts, stops or restores
 # the daemon after `up`: it holds the daemon's environment, as this script built it, in
@@ -61,11 +106,27 @@ KEEPER="$BIN_DIR/eval_daemon_keeper.py"
 LOGFILE="$HOME_DIR/daemon.log"
 READY_TIMEOUT="${READY_TIMEOUT:-90}"
 REFUSED=3
+# `run`'s own: its invocation's id once reserved, the stage it is in until its sweeps
+# start, and whether this invocation started the daemon (only then does it stop it).
+INVOCATION_ID=""
+STAGE=""
+ACQUIRED=0
 
 FIXTURE_MANIFEST="$HOME_DIR/eval-fixtures/fixture_server.json"
 PHONE_MANIFEST="$HOME_DIR/eval-fixtures/paired_phone.json"
 
 log() { printf '\033[36m[cap-daemon]\033[0m %s\n' "$*" >&2; }
+
+# Every step of `run`'s invocation record, through its one writer: no JSON here.
+record() { "$BIN_DIR/invocation_record.py" "$@"; }
+
+# Take the home's owner lock on descriptor 9 for the rest of this shell (above).
+own_home() {
+  local lock
+  lock="$("$BIN_DIR/eval_home_state.py" lockfile "$HOME_DIR")" || return "$REFUSED"
+  exec 9>>"$lock"
+  "$BIN_DIR/eval_home_state.py" own "$HOME_DIR" 9 || return "$REFUSED"
+}
 
 seed() {
   log "seeding disposable home $HOME_DIR"
@@ -85,7 +146,7 @@ up() {
     || found=$?
   case "$found" in
     0) log "daemon already up (keeper pid $(cat "$KEEPER_PIDFILE"))"; return 0 ;;
-    4) ;;
+    4) ACQUIRED=1 ;;
     *) log "nothing was seeded or started (the reason and what to do are above)"
        return "$REFUSED" ;;
   esac
@@ -227,10 +288,11 @@ start_keeper() {
   # The keeper gets the daemon's environment on stdin, exactly as `env` builds it here
   # (`env -0`, through a pipe, then the EVAL_KEEPER_ENV_END entry it refuses a hand-over
   # without), and starts the daemon with that alone: never with its own, to which its
-  # interpreter adds (uv run's venv, CPython's locale coercion).
+  # interpreter adds (uv run's venv, CPython's locale coercion). It outlives this shell,
+  # so it never inherits the home's owner lock (descriptor 9).
   ( cd "$REPO_ROOT" && { env "${daemon_env[@]}" env -0; printf 'EVAL_KEEPER_ENV_END=1\0'; } \
       | exec "$KEEPER" serve "$HOME_DIR" --cwd "$REPO_ROOT" --ready-timeout "$READY_TIMEOUT" \
-          -- mix fermix.dev --no-web --no-realtime ) >>"$LOGFILE" 2>&1 &
+          -- mix fermix.dev --no-web --no-realtime ) >>"$LOGFILE" 2>&1 9>&- &
   local launcher=$!
   disown %% 2>/dev/null || true   # survive this shell exiting (up leaves it running)
   log "waiting for the daemon to answer its control socket (up to ${READY_TIMEOUT}s)"
@@ -300,19 +362,67 @@ reset() {
 
 check() { ask_keeper check; }
 
-# The EXIT trap of `run`: a teardown that fails (a daemon this script did not start
-# still answering, exit 3) is said, and never replaces the runner's exit code.
+# The EXIT trap of `run`, on every path its shell still runs: stop only what this
+# invocation started, then close its record with the stage it stopped in, the shell's
+# status there and the teardown's result, and exit with the code the record concludes.
 teardown() {
-  down || log "down exited $? (its reason above); the run's own exit code stands"
+  local status=$? down_exit="" code
+  trap - EXIT
+  trap '' HUP INT TERM       # the close is bounded and runs to its end
+  if [ "$ACQUIRED" = 1 ]; then
+    down_exit=0
+    down || down_exit=$?
+    if [ "$down_exit" != 0 ]; then
+      log "down exited $down_exit (its reason above): the teardown failed, so this run is not a complete success"
+    fi
+  else
+    log "this invocation started no daemon, so it stops none"
+  fi
+  if [ -z "$INVOCATION_ID" ]; then
+    log "no invocation was reserved (its record could not be written, above): nothing was started"
+    exit 1
+  fi
+  code="$(record close "$INVOCATION_ID" ${STAGE:+--stopped-at "$STAGE"} --status "$status" \
+    ${down_exit:+--down-exit "$down_exit"})" || exit 1
+  exit "$code"
+}
+
+# One component's sweep: started in the record, run through tier.sh at the run id
+# reserved for it, and ended with the runner's original exit code.
+sweep() {
+  local component="$1" tier="$2" run_id code=0
+  run_id="$(record start "$INVOCATION_ID" "$component")"
+  log "running the $component sweep against the disposable daemon (run $run_id)"
+  ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
+      CONFIRM_DAEMON_ISOLATED=1 CONFIRM_ISOLATED_ENV=1 CONFIRM_COST=1 \
+      "$BIN_DIR/tier.sh" "$tier" --invocation-id "$INVOCATION_ID" --component "$component" \
+        --run-id "$run_id" ) || code=$?
+  log "$component runner exited with code $code (0=green, 1=its record failed, 2=selection, 3=preconditions, 4=invalid, 5=release gate red; any other: it died)"
+  record end "$INVOCATION_ID" "$component" "$code"
 }
 
 run() {
   trap teardown EXIT
+  # A signal ends the shell through `exit`, so the trap above closes the record and the
+  # shell exits with its code, never as killed by the signal.
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   # The private holdout (config private_suites.dir) joins every local run: synced
   # before seeding so its skills are in the home, scored after the public sweep as its
-  # own :private row. CAPABILITY_PRIVATE=0 leaves it out (e.g. no access to its repo).
+  # own :private row. CAPABILITY_PRIVATE=0 leaves it out (e.g. no access to its repo),
+  # recorded as the private component's opt-out.
+  local -a components=(--component public --component private)
+  if [ "${CAPABILITY_PRIVATE:-1}" = "0" ]; then
+    components=(--component public --opt-out "private=CAPABILITY_PRIVATE=0")
+  fi
+  INVOCATION_ID="$(record reserve --purpose release --command "capability-daemon.sh run" \
+    "${components[@]}")"
+  STAGE=home_owner
+  own_home
   local private_dir=""
   if [ "${CAPABILITY_PRIVATE:-1}" != "0" ]; then
+    STAGE=private_sync
     log "syncing the private suites (CAPABILITY_PRIVATE=0 leaves them out)"
     if ! private_dir="$(cd "$BENCH" && uv run bin/private_suites.py sync)"; then
       log "private suite sync failed (reason above); nothing was started"
@@ -321,7 +431,9 @@ run() {
     private_dir="${private_dir##*$'\n'}"     # the dir is the last line
     FERMIX_CAP_SEED_ARGS="${FERMIX_CAP_SEED_ARGS:-} --private-dir $private_dir"
   fi
+  STAGE=daemon_up
   up
+  STAGE=preflight
   log "verifying preconditions (Opik + daemon)"
   local result=0
   ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
@@ -330,34 +442,17 @@ run() {
     log "capability preflight exited with code $result"
     return "$result"
   fi
-  log "running the full capability sweep against the disposable daemon"
-  ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
-      CONFIRM_DAEMON_ISOLATED=1 CONFIRM_ISOLATED_ENV=1 CONFIRM_COST=1 \
-      "$BIN_DIR/tier.sh" capability ) || result=$?
-  log "capability runner exited with code $result (0=green, 2=selection, 3=preconditions, 4=invalid, 5=release gate red)"
+  STAGE=""
+  sweep public capability
   if [ -n "$private_dir" ]; then
     log "running the private suites from $private_dir"
-    local private_result=0
-    ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
-        CONFIRM_DAEMON_ISOLATED=1 CONFIRM_ISOLATED_ENV=1 CONFIRM_COST=1 \
-        "$BIN_DIR/tier.sh" capability-private ) || private_result=$?
-    log "private runner exited with code $private_result"
-    # The run's code is the worse of the two: invalid, preconditions, selection,
-    # then a red gate, so a broken private measurement is never hidden by a public one.
-    local code
-    for code in 4 3 2 5; do
-      if [ "$result" = "$code" ] || [ "$private_result" = "$code" ]; then
-        result="$code"
-        break
-      fi
-    done
+    sweep private capability-private
   fi
-  return "$result"
 }
 
 case "${1:-run}" in
-  up)       up ;;
-  down)     trap - EXIT; down ;;
+  up)       own_home; up ;;
+  down)     trap - EXIT; own_home; down ;;
   reset)    reset ;;
   check)    check ;;
   run)      run ;;

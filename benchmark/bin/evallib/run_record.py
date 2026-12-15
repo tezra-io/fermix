@@ -1,4 +1,5 @@
-"""A capability run's own record: the one writer and the one reader of a run directory.
+"""A capability run's own record and its invocation's: the one writer and the one reader
+of a run directory, and of the invocation every run belongs to.
 
 A sweep leaves a durable, verifiable answer at every point, so a run that is aborted,
 interrupted or killed still says what it planned, which trials finished and where it
@@ -19,7 +20,14 @@ stopped (M116 §04). Ordinary files under `<reports>/capability/<run_id>/`, no s
                 digest and journal digest. Never both.
 
 A run directory is named by its run id, whose shape session_ids defines for every
-runner. A new run is always given the suffixed shape; both shapes are read.
+runner. A new run is always given the suffixed shape; both shapes are read. Its run.json
+names the invocation it belongs to and its component there.
+
+An invocation is one command and the work it requested
+(`<reports>/capability/invocations/<invocation_id>/invocation.json`, see below), owned
+by the program that started it: the release wrapper, or a direct run of the runner for
+its own one component. The wrapper's shell records each step through
+bin/invocation_record.py.
 
 One process writes a run. A record that cannot reach storage raises RunRecordError
 and the writer accepts nothing more: the caller stops, says so on stderr and infers
@@ -38,6 +46,8 @@ import hashlib
 import json
 import math
 import os
+import re
+import secrets
 import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -243,18 +253,26 @@ def _exit(code: int | None) -> int | None:
 # --- the writer --------------------------------------------------------------------
 
 def create(capability_dir: str, run_id: str, plan: dict, *,
-           clock: Callable[[], datetime], invocation_id: str | None = None) -> "RunWriter":
+           clock: Callable[[], datetime], invocation_id: str | None = None,
+           component: str | None = None) -> "RunWriter":
     """Create a run's directory exclusively and seal its plan in run.json (`planned`),
-    before the run's first model call. A taken id is refused, never reused."""
+    before the run's first model call. A taken id is refused, never reused. A run that
+    belongs to an invocation names it and its component there, both or neither."""
     if not session_ids.is_new_run_id(run_id):
         raise ValueError(f"a new run id is <UTC second>Z<8 hex>, got {run_id!r}")
     if invocation_id is not None and not session_ids.is_new_run_id(invocation_id):
         raise ValueError(f"an invocation id is <UTC second>Z<8 hex>, got {invocation_id!r}")
+    if (invocation_id is None) != (component is None) or (
+            component is not None and not is_name(component)):
+        raise ValueError(f"a run names its invocation and its component together, and a "
+                         f"component is a short lowercase name: got {invocation_id!r}, "
+                         f"{component!r}")
     _check_plan(plan)
     run_dir = os.path.join(capability_dir, run_id)
     now = _stamp(clock())
     record = {"schema_version": SCHEMA_VERSION, "invocation_id": invocation_id,
-              "run_id": run_id, "state": PLANNED, "created_utc": now, "updated_utc": now,
+              "component": component, "run_id": run_id, "state": PLANNED,
+              "created_utc": now, "updated_utc": now,
               "plan": plan, "plan_digest": plan_digest(plan), "reason": None,
               "journal": None, "arm": None, "trials": None, "meta": None, "score": None,
               "problems": [], "verdict": None, "identity_at_end": None}
@@ -725,3 +743,434 @@ def export_arm(view: RunView, destination: str) -> None:
         _replace_bytes(destination, data)
     except OSError as exc:
         raise RunRecordError(f"cannot write {destination}: {exc}") from exc
+
+
+# --- the invocation: one command, the work it requested, and how it ended ---------
+#
+# <capability_dir>/invocations/<invocation_id>/invocation.json, written only by the
+# program that owns the invocation (M116 §04): the release wrapper's shell through
+# bin/invocation_record.py, or run_capability.py for the one component of a direct run.
+# Each component's run id is reserved here before the component starts and handed to
+# its runner, which owns that run directory: the parent finds every child by name,
+# never by scanning for the newest directory. Every step replaces the file whole.
+
+CAPABILITY = "capability"
+INVOCATIONS = "invocations"
+INVOCATION_JSON = "invocation.json"
+OPTED_OUT = "opted_out"
+COMPLETE, INCOMPLETE = "complete", "incomplete"
+TEARDOWN_FINISHED, TEARDOWN_FAILED, NOT_ACQUIRED = "finished", "failed", "not_acquired"
+# A component: planned → running → finished | interrupted | invalid, or refused when its
+# runner refused before any trial; planned → refused when the invocation stopped before
+# it started. An explicit exclusion is opted_out from its reservation on.
+_COMPONENT_NEXT = {PLANNED: (RUNNING, REFUSED),
+                   RUNNING: (FINISHED, INTERRUPTED, INVALID, REFUSED)}
+_COMPONENT_STATES = (PLANNED, RUNNING, *TERMINAL_STATES, OPTED_OUT)
+_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+# The runner's own refusals before it opens its run, as its exit codes document them.
+_RUNNER_REFUSALS = {2: "a refused selection, argument or judge", 3: "unmet preconditions"}
+# The exit codes the runner documents for each way a component ends (run_capability.py):
+# a component keeps the code its run and its runner agree on only when it is one of these.
+_OWN_CODES = {FINISHED: (0, 5), INVALID: (3, 4), INTERRUPTED: (3, 4), REFUSED: (2, 3)}
+# Why a component never started, by the stage its invocation stopped in.
+_STAGES = {
+    "home_owner": "another owner holds the eval home, so nothing was started",
+    "private_sync": "the private suite sync failed, so nothing was started",
+    "daemon_up": "the eval daemon was not started for this invocation: `up` failed or "
+                 "refused the home",
+    "preflight": "the preflight (`run_capability.py --check`: the eval home's isolation "
+                 "settings, Opik and the daemon reachable, and the judge only when "
+                 "config.yaml enables it) failed before any sweep",
+    "not_started": "the invocation ended before this component started",
+}
+
+
+def is_name(value) -> bool:
+    """A component, purpose or stage name: a short lowercase path segment."""
+    return isinstance(value, str) and _NAME.fullmatch(value) is not None
+
+
+def capability_dir(report_dir: str) -> str:
+    """Where every capability record lives under the reports directory config.yaml
+    names: the runs, by run id, and their invocations. The one definition."""
+    return os.path.join(report_dir, CAPABILITY)
+
+
+def invocation_dir(capability_dir: str, invocation_id: str) -> str:
+    if not session_ids.is_new_run_id(invocation_id):
+        raise ValueError(f"an invocation id is <UTC second>Z<8 hex>, got {invocation_id!r}")
+    return os.path.join(capability_dir, INVOCATIONS, invocation_id)
+
+
+def reserve_invocation(capability_dir: str, *, purpose: str, command: str,
+                       components: list[tuple[str, bool]], opted_out: dict[str, str],
+                       clock: Callable[[], datetime]) -> str:
+    """Create an invocation's directory exclusively and record what it requested, in
+    order, with a distinct run id reserved for each component and every explicit
+    opt-out, before any setup. Returns the invocation's id."""
+    _check_request(purpose, command, components, opted_out)
+    now = _as_utc(clock())
+    invocation_id = session_ids.new_run_id(now, secrets.token_hex(4))
+    run_ids = [session_ids.new_run_id(now, secrets.token_hex(4)) for _ in components]
+    _check_free(capability_dir, invocation_id, run_ids)
+    record = _requested(invocation_id, purpose, command, components, opted_out, run_ids,
+                        _stamp(now))
+    directory = invocation_dir(capability_dir, invocation_id)
+    try:
+        os.makedirs(os.path.dirname(directory), exist_ok=True)
+        os.mkdir(directory)
+    except FileExistsError as exc:
+        raise RunRecordError(f"invocation directory {directory} already exists: an "
+                             "invocation id is never reused") from exc
+    except OSError as exc:
+        raise RunRecordError(f"cannot create invocation directory {directory}: {exc}") from exc
+    _store(directory, record)
+    return invocation_id
+
+
+def _check_request(purpose, command, components, opted_out) -> None:
+    names = [name for name, _required in components]
+    if not is_name(purpose):
+        raise ValueError(f"a purpose is a short lowercase name, got {purpose!r}")
+    if not isinstance(command, str) or not command.strip():
+        raise ValueError(f"an invocation names the command that started it, got {command!r}")
+    if not names or not all(is_name(name) for name in [*names, *opted_out]):
+        raise ValueError(f"components are short lowercase names: {names}, {list(opted_out)}")
+    if len(set(names)) != len(names) or set(names) & set(opted_out):
+        raise ValueError(f"a component is requested once, or opted out: {names}, "
+                         f"{list(opted_out)}")
+    if not all(isinstance(required, bool) for _name, required in components) or not any(
+            required for _name, required in components):
+        raise ValueError(f"an invocation requires at least one component: {components}")
+    if not all(isinstance(why, str) and why.strip() for why in opted_out.values()):
+        raise ValueError(f"an opt-out names why it was taken: {opted_out}")
+
+
+def _check_free(capability_dir: str, invocation_id: str, run_ids: list[str]) -> None:
+    """Reserved ids differ from each other and from every run on disk. A collision is
+    refused, never resolved by drawing again."""
+    if len({invocation_id, *run_ids}) != len(run_ids) + 1:
+        raise RunRecordError(f"reserved ids collide ({invocation_id}, {run_ids}): nothing "
+                             "was reserved; run the command again")
+    taken = [run_id for run_id in run_ids
+             if os.path.exists(os.path.join(capability_dir, run_id))]
+    if taken:
+        raise RunRecordError(f"reserved run id(s) {taken} are taken by runs on disk: "
+                             "nothing was reserved; run the command again")
+
+
+def _requested(invocation_id, purpose, command, components, opted_out, run_ids,
+               now: str) -> dict:
+    entries = [_entry(name, required, run_id, PLANNED, None)
+               for (name, required), run_id in zip(components, run_ids)]
+    entries += [_entry(name, False, None, OPTED_OUT, {"kind": "opted_out", "detail": why})
+                for name, why in opted_out.items()]
+    # What the verdict covers when something requested was left out: "public-only".
+    label = "-".join(name for name, _required in components) + "-only" if opted_out else None
+    return {"schema_version": SCHEMA_VERSION, "invocation_id": invocation_id,
+            "purpose": purpose, "command": command, "started_utc": now, "updated_utc": now,
+            "components": entries, "label": label, "state": RUNNING, "stopped_at": None,
+            "teardown": None, "exit": None, "release_verdict": None}
+
+
+def _entry(name: str, required: bool, run_id: str | None, state: str, reason) -> dict:
+    """`exit` is the runner's exit code as given; `own_code` the code of its own, the one
+    its run recorded and its runner exited with (None: it has none)."""
+    return {"id": name, "required": required, "run_id": run_id, "state": state,
+            "exit": None, "own_code": None, "gate": None, "reason": reason}
+
+
+def _store(directory: str, record: dict) -> None:
+    try:
+        _replace_bytes(os.path.join(directory, INVOCATION_JSON), _pretty(record))
+        _fsync_dir(os.path.dirname(directory))
+    except OSError as exc:
+        raise RunRecordError(f"cannot write {INVOCATION_JSON} in {directory}: {exc}") from exc
+
+
+def _load(capability_dir: str, invocation_id: str) -> tuple[str, dict]:
+    """The open invocation, for its owner's next step. One missing, unreadable or
+    already closed is refused: a step is never applied to a guess."""
+    directory = invocation_dir(capability_dir, invocation_id)
+    try:
+        raw = _read_bytes(os.path.join(directory, INVOCATION_JSON))
+    except OSError as exc:
+        raise RunRecordError(f"cannot read invocation {invocation_id}: {exc}") from exc
+    if raw is None:
+        raise ValueError(f"invocation {invocation_id} has no record at {directory}")
+    record, problems = _parse_invocation(raw, invocation_id)
+    if problems:
+        raise ValueError(f"invocation {invocation_id}'s record cannot be used: "
+                         f"{'; '.join(problems)}")
+    if record["state"] != RUNNING:
+        raise ValueError(f"invocation {invocation_id} is closed ({record['state']}): its "
+                         "record takes no more steps")
+    return directory, record
+
+
+def _parse_invocation(raw: bytes, invocation_id: str) -> tuple[dict | None, list[str]]:
+    try:
+        record = json.loads(raw)
+    except ValueError as exc:
+        return None, [f"{INVOCATION_JSON} is not JSON: {exc}"]
+    if not isinstance(record, dict) or record.get("schema_version") != SCHEMA_VERSION:
+        return None, [f"{INVOCATION_JSON} is not a schema {SCHEMA_VERSION} invocation record"]
+    if record.get("state") not in (RUNNING, COMPLETE, INCOMPLETE):
+        return None, [f"{INVOCATION_JSON} records an unknown state {record.get('state')!r}"]
+    components = record.get("components")
+    if not isinstance(components, list) or not all(
+            isinstance(c, dict) and is_name(c.get("id")) and c.get("state") in _COMPONENT_STATES
+            for c in components):
+        return None, [f"{INVOCATION_JSON} carries no usable components"]
+    if record.get("invocation_id") != invocation_id:
+        return record, [f"{INVOCATION_JSON} names invocation {record.get('invocation_id')!r} "
+                        f"in directory {invocation_id!r}"]
+    return record, []
+
+
+def _component_entry(record: dict, component: str) -> dict:
+    found = [entry for entry in record["components"] if entry["id"] == component]
+    if not found:
+        raise ValueError(f"invocation {record['invocation_id']} requested no component "
+                         f"{component!r}")
+    return found[0]
+
+
+def _move(entry: dict, state: str) -> None:
+    if state not in _COMPONENT_NEXT.get(entry["state"], ()):
+        raise ValueError(f"component {entry['id']} cannot go from {entry['state']} to {state}")
+    entry["state"] = state
+
+
+def _save(directory: str, record: dict, clock: Callable[[], datetime]) -> None:
+    record["updated_utc"] = _stamp(clock())
+    _store(directory, record)
+
+
+def _why(kind: str, detail: str) -> dict:
+    return {"kind": kind, "detail": detail[:_DETAIL_LIMIT]}
+
+
+def start_component(capability_dir: str, invocation_id: str, component: str, *,
+                    clock: Callable[[], datetime]) -> str:
+    """planned → running, just before the component's runner is started with the run id
+    reserved for it. Returns that run id."""
+    directory, record = _load(capability_dir, invocation_id)
+    entry = _component_entry(record, component)
+    _move(entry, RUNNING)
+    _save(directory, record, clock)
+    return entry["run_id"]
+
+
+def end_component(capability_dir: str, invocation_id: str, component: str, exit_code: int,
+                  *, clock: Callable[[], datetime]) -> dict:
+    """running → what the component's own run says, beside its runner's original exit
+    code, kept as given. Finished only for a verified finished run whose verdict is
+    that code: a runner with no terminal result of its own is never finished."""
+    directory, record = _load(capability_dir, invocation_id)
+    entry = _component_entry(record, component)
+    if entry["state"] != RUNNING:
+        raise ValueError(f"component {component} is {entry['state']}, not running: only a "
+                         "started component ends")
+    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
+        raise ValueError(f"a runner's exit code is an int, got {exit_code!r}")
+    state, own_code, gate, reason = _outcome(capability_dir, entry["run_id"], exit_code)
+    _move(entry, state)
+    entry.update(exit=exit_code, own_code=own_code, gate=gate, reason=reason)
+    _save(directory, record, clock)
+    return entry
+
+
+def _outcome(capability_dir: str, run_id: str, exit_code: int) -> tuple[
+        str, int | None, str | None, dict | None]:
+    """(state, own code, gate, reason) of a component, from its own run and its runner's
+    exit. The own code is the exit its terminal run recorded when the runner exited with
+    it; a run that recorded none (an exception, an interrupt) leaves it None."""
+    run_dir = os.path.join(capability_dir, run_id)
+    if not os.path.isdir(run_dir):
+        return _without_run(run_id, exit_code)
+    view = read(run_dir)
+    if view.problems:
+        return INVALID, None, None, _why("record_unverified", "; ".join(view.problems))
+    if view.state == UNFINISHED:
+        return INTERRUPTED, None, None, _why("runner_died", (
+            f"the runner exited {exit_code} with run {run_id} still {view.recorded_state}, "
+            f"{_last_record(view.position)}"))
+    verdict = view.record.get("verdict") or {}
+    recorded = verdict.get("exit")
+    if recorded is not None and recorded != exit_code:
+        return INVALID, None, None, _why("exit_disagrees", (
+            f"the runner exited {exit_code} but run {run_id} ended {view.state} with the "
+            f"verdict exit {recorded}"))
+    gate = None if view.state != FINISHED or verdict.get("release_gate") is None else (
+        "red" if recorded == 5 else "pass")
+    return view.state, recorded, gate, view.record.get("reason")
+
+
+def _without_run(run_id: str, exit_code: int) -> tuple[str, int | None, None, dict]:
+    """A runner that never created its run: a refusal before it opened it (2 or 3), or
+    no result of its own."""
+    if exit_code in _RUNNER_REFUSALS:
+        return REFUSED, exit_code, None, _why("runner_refused", (
+            f"the runner exited {exit_code} ({_RUNNER_REFUSALS[exit_code]}) before it "
+            f"opened run {run_id}; its stderr says which"))
+    return INTERRUPTED, None, None, _why("no_run", (
+        f"the runner exited {exit_code} and never created run {run_id}: there is no "
+        "result of its own"))
+
+
+def _last_record(position: dict | None) -> str:
+    if position is None:
+        return "before its first trial record"
+    return (f"its last durable record {position['event']} of {position['task_id']} trial "
+            f"{position['trial']} at {position['utc']}")
+
+
+def close_invocation(capability_dir: str, invocation_id: str, *, stopped_at: str | None,
+                     status: int | None, down_exit: int | None,
+                     clock: Callable[[], datetime]) -> int:
+    """Close the parent, on every path its owner still acts on. A component never
+    started is refused at the stage the invocation stopped in, with that stage's exit
+    `status`; one started and never seen to end is interrupted; the teardown is kept
+    beside the results (`down_exit` None: this invocation acquired nothing to stop);
+    then the state, release verdict and exit are concluded once, from the record alone.
+    Returns that exit, which the owner exits with."""
+    if stopped_at is not None and not is_name(stopped_at):
+        raise ValueError(f"a stage is a short lowercase name, got {stopped_at!r}")
+    status, down_exit = _exit(status), _exit(down_exit)
+    directory, record = _load(capability_dir, invocation_id)
+    for entry in record["components"]:
+        _settle(entry, stopped_at, status)
+    record["stopped_at"] = None if stopped_at is None else {"stage": stopped_at,
+                                                            "status": status}
+    record["teardown"] = {"state": NOT_ACQUIRED if down_exit is None else (
+        TEARDOWN_FINISHED if down_exit == 0 else TEARDOWN_FAILED), "exit": down_exit}
+    state, code, verdict = _conclude(record["components"], record["teardown"])
+    record.update(state=state, exit=code, release_verdict=verdict)
+    _save(directory, record, clock)
+    return code
+
+
+def _settle(entry: dict, stopped_at: str | None, status: int | None) -> None:
+    """A component the invocation's end found still planned or running."""
+    if entry["state"] == PLANNED:
+        stage = stopped_at or "not_started"
+        _move(entry, REFUSED)
+        # A stage before any sweep that failed is a precondition (3) unless it refused (2).
+        own_code = (status if status in (2, 3) else 3) if stopped_at else None
+        detail = _STAGES.get(stage) or (f"the invocation stopped at {stage} before this "
+                                        "component started")
+        entry.update(exit=status if stopped_at else None, own_code=own_code,
+                     reason=_why(stage, detail))
+    elif entry["state"] == RUNNING:
+        _move(entry, INTERRUPTED)
+        entry["reason"] = _why("wrapper_ended", "the invocation ended before this "
+                               "component's runner did: no end was recorded for it")
+
+
+def _conclude(components: list[dict], teardown: dict) -> tuple[str, int, str | None]:
+    """(state, exit, release verdict), from the record alone. Each required component
+    gives its own code (_component_code); the exit takes the first of 4, 3, 2, 5 among
+    them, else 0, and a failed teardown makes a 0 a 3 while keeping any other code. The
+    verdict is what was measured, given only when every required component finished on
+    0 or 5 with a gate; the state is complete only then, and only with a teardown that
+    did not fail."""
+    required = [entry for entry in components if entry["required"]]
+    codes = {_component_code(entry) for entry in required}
+    code = next((c for c in (4, 3, 2, 5) if c in codes), 0)
+    failed = teardown["state"] == TEARDOWN_FAILED
+    if failed and code == 0:
+        code = 3
+    measured = all(entry["state"] == FINISHED and _component_code(entry) in (0, 5)
+                   for entry in required)
+    gates = [entry["gate"] for entry in required]
+    verdict = None if not measured or None in gates else ("red" if "red" in gates else "pass")
+    return (COMPLETE if measured and not failed else INCOMPLETE), code, verdict
+
+
+def _component_code(entry: dict) -> int:
+    """What one required component gives its parent: its own code, when the runner
+    documents that code for the way it ended (_OWN_CODES); anything else, a component
+    without a terminal result of its own, is 4."""
+    own = entry["own_code"]
+    return own if own in _OWN_CODES.get(entry["state"], ()) else 4
+
+
+def placement_problem(capability_dir: str, invocation_id: str, component: str,
+                      run_id: str) -> str | None:
+    """Why a runner may not take this place in an invocation, or None: the invocation
+    exists, requested the component, reserved this run id for it and started it."""
+    directory = invocation_dir(capability_dir, invocation_id)
+    raw = _read_bytes(os.path.join(directory, INVOCATION_JSON))
+    if raw is None:
+        return f"invocation {invocation_id} has no record at {directory}"
+    record, problems = _parse_invocation(raw, invocation_id)
+    if problems:
+        return f"invocation {invocation_id}'s record cannot be read: {'; '.join(problems)}"
+    found = [entry for entry in record["components"] if entry["id"] == component]
+    if not found:
+        return f"invocation {invocation_id} requested no component {component!r}"
+    if found[0]["run_id"] != run_id:
+        return (f"invocation {invocation_id} reserved run {found[0]['run_id']} for "
+                f"{component}, not {run_id}")
+    if found[0]["state"] != RUNNING or record["state"] != RUNNING:
+        return (f"component {component} of invocation {invocation_id} is "
+                f"{found[0]['state']}, not running: its owner starts it before handing it "
+                "over")
+    return None
+
+
+@dataclass
+class InvocationView:
+    """What one invocation directory durably says. `state` is the reader's answer: the
+    end its owner recorded (complete | incomplete) when the record and its components'
+    runs agree, `unfinished` while it is open, `invalid` when it cannot be trusted
+    (`problems` says why). `runs` holds each component's run, read through `read`."""
+    invocation_dir: str
+    invocation_id: str
+    state: str
+    record: dict | None
+    runs: dict = field(default_factory=dict)
+    problems: list[str] = field(default_factory=list)
+
+
+def read_invocation(directory: str) -> InvocationView:
+    """Read one invocation and each of its components' runs. Never infers completion
+    and never issues an exit code: an open record reads unfinished whatever its runs
+    say, and only a closed one carries the exit its owner concluded."""
+    if not os.path.isdir(directory):
+        raise FileNotFoundError(f"no invocation directory at {directory}")
+    invocation_id = os.path.basename(os.path.normpath(directory))
+    raw = _read_bytes(os.path.join(directory, INVOCATION_JSON))
+    if raw is None:
+        # Created, then stopped before its request was written: it says nothing.
+        return InvocationView(directory, invocation_id, UNFINISHED, None)
+    record, problems = _parse_invocation(raw, invocation_id)
+    if record is None:
+        return InvocationView(directory, invocation_id, INVALID, None, problems=problems)
+    capability_dir = os.path.dirname(os.path.dirname(os.path.abspath(directory)))
+    runs = {entry["id"]: read(os.path.join(capability_dir, entry["run_id"]))
+            for entry in record["components"]
+            if session_ids.is_run_id(entry.get("run_id"))
+            and os.path.isdir(os.path.join(capability_dir, entry["run_id"]))}
+    problems += _claim_problems(record, runs)
+    state = INVALID if problems else (
+        record["state"] if record["state"] in (COMPLETE, INCOMPLETE) else UNFINISHED)
+    return InvocationView(directory, invocation_id, state, record, runs, problems)
+
+
+def _claim_problems(record: dict, runs: dict) -> list[str]:
+    """What the record says of a component that its own run does not bear out."""
+    problems = []
+    for entry in record["components"]:
+        run = runs.get(entry["id"])
+        place = None if run is None or run.record is None else (
+            run.record.get("invocation_id"), run.record.get("component"))
+        if place is not None and place != (record["invocation_id"], entry["id"]):
+            problems.append(f"component {entry['id']}'s run {run.run_id} names another place "
+                            f"{place}")
+        if entry["state"] == FINISHED and (run is None or not run.verified
+                                           or run.state != FINISHED):
+            problems.append(f"component {entry['id']} is recorded finished but its run "
+                            f"{entry['run_id']} reads {'nothing' if run is None else run.state}")
+    return problems

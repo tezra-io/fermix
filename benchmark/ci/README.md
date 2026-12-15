@@ -39,9 +39,15 @@ that finished), because there is no completed set of outcomes to score. `5` mean
 the measurement was valid and recorded and the predeclared release gate is RED.
 `0` is valid plus a green gate, or a valid soft-only run, which has no gate; `2`
 and `3` are a refused selection and unmet preconditions respectively. `1` means
-the run's own record (`run.json`, `trials.jsonl`) could not be written (full or
-failing storage): the sweep stops where it stands, nothing after the last durable
-record is driven or scored, the run reads as unfinished, and there is no verdict.
+the run's own record (`run.json`, `trials.jsonl`) or its invocation's could not be
+written (full or failing storage): the sweep stops where it stands, nothing after
+the last durable record is driven or scored, the run and its invocation read as
+unfinished, and there is no verdict. Each tier step is a direct run of the runner:
+the one component of an invocation of its own,
+`benchmark/reports/capability/invocations/<id>/invocation.json`, which the runner
+closes with its own exit code and exits with unchanged (exit 1 leaves it open),
+uploaded with the reports. The box never runs
+`capability-daemon.sh run`, whose invocation holds both sweeps (`benchmark/README.md`).
 
 **Read exit 5's reason before treating it as a candidate regression.** Only a
 `pass@1` / `pass^k` reason, or an observed safety violation, in the run report is
@@ -141,6 +147,9 @@ and recorded"* about a sweep that never happened.
 4. Daemon lifecycle via `benchmark/bin/capability-daemon.sh up/down`
    (`mix fermix.dev --no-web --no-realtime`; channels stay ON — CLI turns
    route through the channels Gateway queue; none are configured, so none poll).
+   `up`, `down` and `run` each own the home while they act: a lock on
+   `<home>/owner.lock`, released when the shell exits on any path. A second one for
+   the same home is refused (exit 3) before it reads or changes anything there.
 5. Tier-specific harness invocation, then reports + daemon log uploaded as the
    run artifact (30-day retention). Trace links inside reports point at the
    hosted Comet workspace, so they stay live after the box dies.

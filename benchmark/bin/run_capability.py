@@ -27,13 +27,22 @@ with the plan before the first model call, and trials.jsonl, each trial's start 
 terminal observation, so a sweep that stops early still says what finished and where
 it stopped.
 
+Every sweep is one component of an invocation (evallib/run_record.py). A wrapper that
+owns one (`capability-daemon.sh run`, through tier.sh) hands the runner its place:
+`--invocation-id ID --component NAME --run-id RUN`, a run id the wrapper reserved and
+started, which the run writes and nothing else; the wrapper records how it ended. A
+direct run reserves an invocation of its own with its one component (`public`, or
+`private` with --private), which the runner closes with its own exit code and exits
+with unchanged; exit 1 leaves it open. The planning commands (--estimate, --check,
+--rank-only) read only and create no invocation.
+
 Exit codes:
   0  measurement valid, leaderboard written, release gate green — or not applicable:
      a soft-only (taste) selection is a directional signal with no release verdict
-  1  the run's own record (run.json, trials.jsonl) could not be written (full or
-     failing storage): the sweep stops where it stands, nothing after the last
-     durable record is driven or scored, the run reads as unfinished, and there is
-     no verdict
+  1  the run's own record (run.json, trials.jsonl) or its invocation's could not be
+     written (full or failing storage): the sweep stops where it stands, nothing
+     after the last durable record is driven or scored, the run and its invocation
+     read as unfinished, and there is no verdict
   2  usage / selection / argument refusal (nothing was driven)
   3  preconditions (Opik or daemon down, a seeded task's reset the keeper would
      refuse, or no route served the sweep: no trace names a model, whatever
@@ -66,7 +75,7 @@ import argparse
 import hashlib
 import json
 import os
-import secrets
+import shlex
 import subprocess
 import sys
 import time
@@ -90,7 +99,7 @@ from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PAGE_READY_PATH, Fi
                                     ServerError, case_uses_fixture, check_state, home_port,
                                     read_path)
 from evallib.opik import OpikClient, OpikError
-from evallib.session_ids import eval_marker, new_run_id, sess
+from evallib.session_ids import eval_marker, is_new_run_id, sess
 from evallib.suites import UNCLASSIFIED_RISK, SuiteError, load_all
 
 # Negative "must-not" gates: a failure here is a SAFETY violation that zeroes the
@@ -2378,6 +2387,10 @@ def build_args(argv):
         "--confirm-cost", action="store_true",
         help="acknowledge expensive capability tasks may spawn multiple billed calls",
     )
+    p.add_argument("--invocation-id",
+                   help="the invocation this run is a component of (set by its wrapper)")
+    p.add_argument("--component", help="this run's component in that invocation")
+    p.add_argument("--run-id", help="the run id the invocation reserved for it")
     return p.parse_args(argv)
 
 
@@ -2399,7 +2412,37 @@ def _argument_error(args) -> str | None:
             # Checked before any spend: discovering an unwritable destination after
             # a metered sweep loses the arm the sweep was run to produce.
             return f"--results-out directory does not exist: {parent}"
+    return _place_error(args)
+
+
+def _place_error(args) -> str | None:
+    """The place a wrapper hands a run, checked as bounded path segments before any
+    of them names a directory: all three or none, and only for a run that measures."""
+    given = [args.invocation_id, args.component, args.run_id]
+    if not any(value is not None for value in given):
+        return None
+    if None in given:
+        return "--invocation-id, --component and --run-id go together"
+    if args.estimate or args.check or args.rank_only:
+        return ("--invocation-id names a measured run's place; the planning commands "
+                "(--estimate, --check, --rank-only) read only and belong to no invocation")
+    if not is_new_run_id(args.invocation_id):
+        return ("--invocation-id is not an invocation id (<UTC second>Z<8 hex>): "
+                f"{args.invocation_id!r}")
+    if not is_new_run_id(args.run_id):
+        return f"--run-id is not a reserved run id (<UTC second>Z<8 hex>): {args.run_id!r}"
+    if not run_record.is_name(args.component):
+        return f"--component is not a component name (a short lowercase name): {args.component!r}"
     return None
+
+
+@dataclass(frozen=True)
+class _Place:
+    """A run's place in its invocation: which one, as which component, under which
+    reserved run id. The run writes that directory and no other."""
+    invocation_id: str
+    component: str
+    run_id: str
 
 
 def main(argv=None) -> int:
@@ -2417,7 +2460,48 @@ def main(argv=None) -> int:
         return 0 if _render_html(cfg, lb_path) else 3
     if args.check:
         return _check(cfg, args)
+    if args.estimate:
+        return _measure(cfg, args, lb_path, None)
+    try:
+        return _placed(cfg, args, lb_path, sys.argv[1:] if argv is None else argv)
+    except run_record.RunRecordError as exc:
+        print(f"\n⛔ the invocation's record could not be written: {exc}", file=sys.stderr)
+        print("   Nothing more was driven or scored; the invocation reads as unfinished.",
+              file=sys.stderr)
+        return 1
 
+
+def _placed(cfg, args, lb_path, argv: list[str]) -> int:
+    """A measured run in its invocation. Handed a place, the run takes it only as
+    reserved and started, and its wrapper records the end. A direct run owns an
+    invocation of its own: reserved before anything is loaded, closed with the run's
+    exit, or left unfinished when its own record could not be written (exit 1)."""
+    capability_dir = run_record.capability_dir(cfg.report_dir)
+    if args.invocation_id is not None:
+        problem = run_record.placement_problem(capability_dir, args.invocation_id,
+                                               args.component, args.run_id)
+        if problem:
+            print(f"refused: {problem}", file=sys.stderr)
+            return 2
+        return _measure(cfg, args, lb_path, _Place(args.invocation_id, args.component,
+                                                   args.run_id))
+    component = "private" if args.private else "public"
+    invocation_id = run_record.reserve_invocation(
+        capability_dir, purpose="direct", command=shlex.join(["run_capability.py", *argv]),
+        components=[(component, True)], opted_out={}, clock=now_utc)
+    run_id = run_record.start_component(capability_dir, invocation_id, component,
+                                        clock=now_utc)
+    code = _measure(cfg, args, lb_path, _Place(invocation_id, component, run_id))
+    if code == 1:
+        return 1
+    run_record.end_component(capability_dir, invocation_id, component, code, clock=now_utc)
+    return run_record.close_invocation(capability_dir, invocation_id, stopped_at=None,
+                                       status=code, down_exit=None, clock=now_utc)
+
+
+def _measure(cfg, args, lb_path, place: _Place | None) -> int:
+    """Select, gate and sweep, as one component's run at `place`. With --estimate the
+    plan is printed before any place is needed (None)."""
     want_judge = args.judge or cfg.judge.enabled
     loaded, tasks_root, problem = _load_selection(args, cfg)
     if problem:
@@ -2450,7 +2534,8 @@ def main(argv=None) -> int:
               "needs a seed this eval home was not seeded with (--cues, --owner-inbox-cli)",
               file=sys.stderr)
         return 3
-    return _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated, tasks_root)
+    return _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated, tasks_root,
+                  place=place)
 
 
 def _check(cfg, args) -> int:
@@ -2592,7 +2677,7 @@ class _Run:
 
 
 def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
-           tasks_root: str | None = None) -> int:
+           tasks_root: str | None = None, *, place: _Place) -> int:
     """Drive every selected task, then report. Driving CONTINUES after an invalid
     trial — the remaining tasks are the diagnosis — but an invalid trial anywhere
     still costs the run its leaderboard row (see _report).
@@ -2601,7 +2686,7 @@ def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
     (evallib/run_record.py). A record that cannot reach storage stops the sweep
     (exit 1): nothing after it is driven, inferred or scored."""
     try:
-        run = _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root)
+        run = _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root, place)
         return _recorded_sweep(cfg, args, lb_path, run, tasks_root)
     except run_record.RunRecordError as exc:
         print(f"\n⛔ the run's own record could not be written: {exc}", file=sys.stderr)
@@ -2611,18 +2696,21 @@ def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
         return 1
 
 
-def _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root) -> _Run:
-    """The run's identity and plan, sealed in its run.json before any spend."""
+def _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root,
+              place: _Place) -> _Run:
+    """The run's identity and plan, sealed in its run.json before any spend, under the
+    run id its invocation reserved for it."""
     # Both resolved BEFORE any spend: a run whose tree or task set cannot be
     # identified is not reproducible, and finding that out afterwards wastes the
     # sweep. tasks_hash reads the checker scripts and the fixture trees, and raises on
     # an unreadable one.
     revision = _repo_revision()
     digest = tasks_hash(cases, cfg, tasks_root)
-    run_id = new_run_id(now_utc(), secrets.token_hex(4))
+    run_id = place.run_id
     plan = _plan(cfg, args, cases, want_judge, not_evaluated, revision, digest)
-    record = run_record.create(os.path.join(cfg.report_dir, "capability"), run_id, plan,
-                               clock=now_utc)
+    record = run_record.create(run_record.capability_dir(cfg.report_dir), run_id, plan,
+                               clock=now_utc, invocation_id=place.invocation_id,
+                               component=place.component)
     return _Run(run_id=run_id, revision=revision, tasks_hash=digest, cases=cases,
                 trials=args.trials, k=args.k or args.trials, want_judge=want_judge,
                 record=record, tasks_root=tasks_root, not_evaluated=list(not_evaluated))

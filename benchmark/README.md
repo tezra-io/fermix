@@ -236,7 +236,7 @@ one decided the outcome:
 | exit | meaning |
 |---|---|
 | `0` | measurement valid, leaderboard written, release gate green — or not applicable: a soft-only (taste) selection such as `cap_response_quality` is a directional signal with no release verdict, and prints *"release gate: not applicable — soft taste axis"* |
-| `1` | the run's own record (`run.json`, `trials.jsonl`) could not be written (full or failing storage): the sweep stops where it stands, nothing after the last durable record is driven or scored, the run reads as unfinished, and there is no verdict |
+| `1` | the run's own record (`run.json`, `trials.jsonl`) or its invocation's could not be written (full or failing storage): the sweep stops where it stands, nothing after the last durable record is driven or scored, the run and its invocation read as unfinished, and there is no verdict |
 | `2` | usage / selection / argument refusal — nothing was driven |
 | `3` | preconditions (Opik or daemon down, a seeded task's reset the keeper would refuse), or no route served the sweep: no trace names a model, whatever `--config-id` says. The one exception is a selection every task of which reaches no model by design (typed owner commands, app drives with no `say`): it is reported on the `no-model` row and exits by its trials. A run with an invalid trial is exit `4` first, whatever its traces name |
 | `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, more than one route, a usage limit, invalidated auth, or an unavailable judge. No leaderboard row. The first three kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score |
@@ -286,9 +286,11 @@ private_suites:
 - `make capability-auto` clones it into `dir` (or fast-forwards an existing clone),
   installs its `skills/` into the throwaway home, runs the public sweep, then scores the
   private suites as their own `:private` leaderboard row against the same daemon. The
-  run's exit code is the worse of the two (invalid, preconditions, selection, then a red
-  gate). `CAPABILITY_PRIVATE=0 make capability-auto` leaves the private suites out, for
-  a machine without access to that repo.
+  two sweeps are the two required components of the run's invocation (below): each
+  gives its own code, and the run takes the first of 4, 3, 2, 5 among them, else 0, so a
+  broken private measurement is never hidden by a public one. `CAPABILITY_PRIVATE=0 make capability-auto` leaves the private
+  suites out, for a machine without access to that repo: recorded as the private
+  component's opt-out, which labels the verdict public-only.
 - `make capability-private` scores only the private suites (judged) against an isolated
   daemon `capability-daemon.sh up` started: a private task that seeds state
   (`checker.state`) restarts that daemon from its snapshot before every trial, which only
@@ -385,15 +387,61 @@ Under the hood (`bin/capability-daemon.sh` + `bin/seed_capability_home.py`) it:
    else in the meantime (nothing yet, an `unavailable` while the engine boots, a probe
    that times out) is not ready yet; only `READY_TIMEOUT` ends the wait, and the keeper
    then stops the daemon it started and says so.
-4. **Runs the checker preflight and `bin/tier.sh capability` directly**, and on exit **stops the daemon**
-   (SIGTERM the keeper, which SIGTERMs the BEAM, SIGKILL fallback) and clears its socket;
-   a daemon the script did not start is left running, with its socket, and `down` says
-   so on exit 3 (under `run`, that is a line in the log, and the runner's code stands).
+4. **Runs the checker preflight, then `bin/tier.sh capability` and
+   `bin/tier.sh capability-private`**, each at the run id its invocation reserved, and on
+   exit **stops the daemon it started** (SIGTERM the keeper, which SIGTERMs the BEAM,
+   SIGKILL fallback) and clears its socket; a daemon the script did not start is left
+   running, with its socket, and `down` says so on exit 3.
 
-The lifecycle script preserves the preflight/runner exit code and prints it before
-teardown. GNU `make` still returns `2` when a recipe fails; automation that needs
-the distinct `3`/`4`/`5` statuses should invoke
-`benchmark/bin/capability-daemon.sh run` directly from the repo root.
+`up`, `down` and `run` each own the home while they act: a lock on `<home>/owner.lock`,
+held on the shell's descriptor 9 and released when the shell exits on any path
+(`bin/eval_home_state.py`). A second one for the same home is refused (exit 3) before it
+reads or changes anything there, so two never seed, snapshot, start or stop one home at
+once. The keeper `up` leaves running never holds it; `reset` and `check` (the runners
+call `reset` mid-sweep) only ask that keeper and take no lock.
+
+`run` owns an invocation (`bin/evallib/run_record.py`), recorded through
+`bin/invocation_record.py` at `reports/capability/invocations/<id>/invocation.json`.
+Before any setup it reserves the invocation, a run id for each requested component
+(public, then private; both required) and `CAPABILITY_PRIVATE=0` as the private
+component's opt-out, which labels the verdict public-only. It records each component's
+start and end, with the runner's original exit code beside what that run's own record
+says, and hands each runner its place through `tier.sh`. Its EXIT trap stops only what
+this invocation started (a daemon found already up, or a home `up` refused, is another
+owner's and keeps running), then closes the record on every path the shell still runs:
+what never started is refused at the stage the invocation stopped in (`home_owner`,
+`private_sync`, `daemon_up`, `preflight`), with that stage's status; the teardown result
+is kept beside the results. `run` exits with the code the record concludes, so the two
+always say the same thing. Each required component gives its own code, the exit its run
+recorded and its runner exited with, where the runner documents that code for the way it
+ended: 0 or 5 finished, 3 or 4 interrupted or invalid, 2 or 3 refused (a stage before any
+sweep that failed gives 3, or 2 when it refused). A component without one gives 4: a
+runner that died or could not write its record, a run that does not verify or recorded no
+exit, a runner exit that disagrees with its run, one still running when the invocation
+ended. The parent takes the first of 4, 3, 2, 5 among them, else 0:
+
+| exit | `capability-daemon.sh run` |
+|---|---|
+| `4` | a required component invalid, interrupted on an abort, or without a code of its own |
+| `3` | preconditions: a stage before any sweep failed (sync, up, preflight, another owner), a runner's own exit 3 (unmet preconditions, no route, a seeded state it could not restore), or a teardown that failed after a green run |
+| `2` | a runner refused its selection, arguments or judge |
+| `5` | every required component measured, a release gate red |
+| `0` | every required component measured, every gate green (a soft axis has none), the teardown clean |
+
+A teardown that fails keeps any other code, and the invocation is then never complete.
+The release verdict (`pass` | `red`) is what was measured, given only when every required
+component finished on 0 or 5 with a gate, a failed teardown beside it. A run whose record
+could not be written exits 1. An
+interrupt, hangup or TERM ends `run` through the same close, once the command it was
+waiting on has ended. A SIGKILL runs no trap: the invocation stays open and reads as
+unfinished. A direct run of the runner (`bin/tier.sh capability`, as eval-box runs it)
+is the one component of an invocation of its own, which the runner closes with its own
+exit code and exits with unchanged; exit 1 leaves it open. The planning commands
+(`--estimate`, `--check`, `--rank-only`) read only and create no invocation.
+
+GNU `make` still returns `2` when a recipe fails; automation that needs the distinct
+`3`/`4`/`5` statuses should invoke `benchmark/bin/capability-daemon.sh run` directly
+from the repo root.
 
 **Up** is a keeper that answers and a daemon that answers it: `up` then says *"daemon
 already up"* and exits 0. Anything else of an earlier `up` still running is refused on
