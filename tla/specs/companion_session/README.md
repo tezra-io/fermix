@@ -1283,3 +1283,14 @@ The spec's comment on the job's row names `Mobile.push_row/3`, and the
 citations moved with the code and name the same lines: `announce_written`
 is `:501-504` (it was `:492-495`, in the spec and in `AnnouncesEveryRow`
 above), and `write_call_row` `:409-430` (`:409-428`).
+
+## Re-read for what a turn hands its commit (2026-12-15)
+
+`1ce9c27e8` staled `turn_runner.ex#run_normal,tell_silent`, in `run_normal`
+alone: a run that answers returns, third, its peak context tokens together
+with the session it ran under (`ran_of/2`, `t:TurnRunner.ran/0`), where it
+returned the count. `tell_silent` is as it was and is called at the same
+point, before the outcome is returned.
+
+No step, variable or check changed: nothing here reads what a run returns
+beyond its reply.

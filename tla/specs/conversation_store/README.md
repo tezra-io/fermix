@@ -1074,7 +1074,7 @@ was queued is lost with the cache that held it.
      (`commit_turn/4` → `maybe_auto_compact/4` →
      `compact_when_over_threshold/4` → `conversation_history/2`), from the
      preflight one in `run_message_loop`, or from `/compact`
-     (`Commands.Compact.execute/3`, `compact.ex:35-36`). The summary call to
+     (`Commands.Compact.execute/3`, `compact.ex:36-37`). The summary call to
      the provider follows, taking seconds, then `persist_checkpoint/5`.
   3. The store dies. `init/1` starts `history_versions` empty (`:151`), and
      a conversation with no entry reads as version 0 (`:238`, `:497`). The
@@ -1161,7 +1161,7 @@ was queued is lost with the cache that held it.
 - **Code (before the fix, lines as at 2a8525917):**
   1. The Queue's `deliver_response/3` delivers the reply and calls
      `commit/4` in the turn's task. `commit_turn/4` adds the reply
-     (`turn_runner.ex:233`), then runs `maybe_auto_compact/4` →
+     (`turn_runner.ex:260`), then runs `maybe_auto_compact/4` →
      `compact_when_over_threshold/4` → `conversation_history/2` for the
      snapshot. `run_auto_compaction/5` → `compaction_attempt/4` →
      `Compactor.compact/2` → `create_summary/3` (`compactor.ex:110-119`) then
@@ -1201,8 +1201,8 @@ was queued is lost with the cache that held it.
   its revision with too), and `Compactor.compact/2` returns it as the
   result's `checkpoint`. Both callers hand it to `replace_history/3` with
   the snapshot's version (`commit_compacted_history/5`,
-  `turn_runner.ex:2105-2124`; `Commands.Compact.handle_result/2`,
-  `compact.ex:98-129`). A replace refused as stale writes nothing at all. An
+  `turn_runner.ex:2147-2166`; `Commands.Compact.handle_result/2`,
+  `compact.ex:99-130`). A replace refused as stale writes nothing at all. An
   accepted one queues one durable step that carries it
   (`history_operation_context/6`, `conversation_store.ex:787-797`;
   `safe_replace_messages/4`, `:927-931`), and `Repo.replace_messages/4`
@@ -1655,3 +1655,25 @@ turn where they said the phone. No code changed, so no step, variable or
 check did. The
 `turn_runner.ex` citations past `draws_email_drafts?/1`, whose comment grew
 a line, moved down one with the code.
+
+## Re-read for the session a compaction is told under (2026-12-15)
+
+`1ce9c27e8` staled three pins.
+- `turn_runner.ex`: the compaction functions, from
+  `maybe_preflight_auto_compact/3` and `maybe_auto_compact/4` down to
+  `compacted_history_committed/5`, take the compaction's subject where they
+  took the conversation key: the key, the turn's session and which of the
+  turn's two compactions it is (`Memory.CompactionTelemetry.subject/3`).
+  Every call into the store reads the key from it and is the call it was.
+  Each skip and each committed pass is told through `CompactionTelemetry`,
+  where these functions emitted the events themselves, at the same points
+  and with the same reasons. `commit/4` and `commit_turn/4` take what the
+  run answered (`t:TurnRunner.ran/0`) where they took its context tokens.
+- `queue.ex#deliver_response` hands that on to `commit/4`.
+- `commands/compact.ex#handle_result` tells a committed pass through
+  `CompactionTelemetry.forced/2`, after the same replace.
+
+No step, variable or check changed: a snapshot is read, summarized and
+replaced, with its version and its checkpoint, as before, and the spec
+models no telemetry. The `turn_runner.ex` and `compact.ex` citations moved
+with the code.

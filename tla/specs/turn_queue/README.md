@@ -164,7 +164,7 @@ watch was added to the model).
 
 - The LLM and tools (one "loop" step), streaming drafts, and typing.
 - The access gate's parked confirmation. `run_message_loop` hands AgentLoop
-  the owner-inbox closure and the Live call id (`turn_runner.ex:672`,
+  the owner-inbox closure and the Live call id (`turn_runner.ex:704`,
   `:675`). A parked call is a held tool result inside the one loop step, and
   the owner's confirm later runs it on a task outside the Queue, not as a
   new turn.
@@ -189,7 +189,7 @@ watch was added to the model).
 - What a turn does with its attachments before its loop (M67).
   `run_message_loop` composes their manifest into the user text that
   `persist_user_message` stores and, on the owner's chat turn, first saves
-  them to the workspace (`with_attachments`, `turn_runner.ex:486`). These are
+  them to the workspace (`with_attachments`, `turn_runner.ex:513`). These are
   file writes inside the turn's own steps, before its user message is
   persisted, and move no Queue state: a stop or crash during them is one at
   the turn's start, with nothing of the turn in history yet.
@@ -229,7 +229,7 @@ watch was added to the model).
 - A phone call's backend turn (M94). It has a conversation, and so a Queue
   lane, of its own (`{"phone_call", call_id, :root}`), which no other message
   keys into, and the Queue runs it as any turn. `run/5` hands it to
-  `PhoneCallTurn.run/2` before `run_message_loop` (`turn_runner.ex:108-120`),
+  `PhoneCallTurn.run/2` before `run_message_loop` (`turn_runner.ex:112-126`),
   so it persists no user message, and `commit/4` writes nothing for it
   (`:201-208`; the owner's commit is `commit_turn/4`). That conversation's
   history stays empty, a stop's or crash's marker finds no user message to
@@ -277,7 +277,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
 - **Check:** 10 (6 states).
 - **Counterexample:** the reply is delivered (`deliver_final`, `queue.ex:547`).
   `/stop` then arrives before `runner.commit` persists it (`:551` →
-  `turn_runner.ex:201`, `commit_turn/4` `:233`).
+  `turn_runner.ex:227`, `commit_turn/4` `:260`).
 - **Code:**
   - `stop_active_turn` kills the task and writes the stopped marker
     (`queue.ex:1101-1106`, `:1151-1164`).
@@ -302,7 +302,7 @@ counterexample, run `make -C tla check SPECS=turn_queue` and open
 - **Counterexample:** the reply is delivered, then `/stop` arrives before the
   task claims its result.
 - **Code:** `commit/4` runs auto-compaction synchronously (`queue.ex:551` →
-  `turn_runner.ex:201`, `commit_turn/4` `:247`). The claim happens only after that returns
+  `turn_runner.ex:227`, `commit_turn/4` `:274`). The claim happens only after that returns
   (`finish_turn`, `queue.ex:519`), so the window also covers post-delivery
   auto-compaction: seconds to tens of seconds when it runs. The kill aborts
   that compaction (safely: `replace_history` is one call into the store, and
@@ -867,3 +867,27 @@ turn where they said the phone. No code changed, so no claim, start, stop,
 result or answer did. The `persist_user_message` citation moved down one
 line with the code, and QUEUE-8's fix note now names `Companion.Turns`' hand-off at the committed
 lines (it named an earlier layout, `turns.ex:322-327`).
+
+## Re-read for what a turn hands its commit (2026-12-15)
+
+`1ce9c27e8` staled the `queue.ex` pin and the `turn_runner.ex` pin, in `run`,
+`run_message_loop`, `commit` and `commit_turn`.
+- `run/5` answers `{:ok, reply, ran}`, where its third was the run's peak
+  context tokens: `ran` is that count and the session the run's provider
+  calls ran under (`t:TurnRunner.ran/0`). A phone call's backend turn
+  answers the same shape under its call's session (`phone_call_ran/2`).
+- The Queue hands `ran` on where it handed the count: `run_and_deliver/1`
+  to `deliver_response/3`, and that to `commit/4` (`queue.ex:551`), the
+  same call at the same point, after the reply is delivered and before the
+  claim.
+- `commit/4` takes the map and matches its count and its session, and
+  `commit_turn/4` reads the count from it as before. `commit_turn/4` names
+  the post-delivery compaction's subject from it
+  (`Memory.CompactionTelemetry.subject/3`), and `run_message_loop/5` names
+  the preflight compaction's from the session it had already minted. A
+  subject is what a compaction's telemetry is told under: it adds no call,
+  no wait and no message.
+
+No claim, start, stop, result or answer the spec models changed. The
+`turn_runner.ex` citations moved with the code: `commit/4` is `:227` (it
+was `:201`) and `commit_turn/4` `:237-283` (`:210-256`).

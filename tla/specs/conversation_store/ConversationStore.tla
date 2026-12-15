@@ -183,12 +183,12 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#enabled?,insert_message,get_messages,delete_messages,replace_messages,call,with_connection,insert_message_row,fetch_messages,fetch_limit,delete_message_rows,replace_message_rows_tx,execute_message_insert,message_fetch_where_clause,normalize_message_fetch_selector,required_message_selector,optional_message_fetch_filters,replace_message_rows_in_tx,normalize_message_checkpoint,insert_message_checkpoint,insert_message_rows,delete_message_rows_of_kind,finish_message_replace,rollback_message_replace,commit_resource_revision_in_tx,normalize_message_attrs,timestamp_string @ 31a8dc126494
 \* SOURCE: apps/fermix_core/lib/fermix_core/timeouts.ex#@repo_call_ms,repo_call,@repo_return_ms,repo_return @ 75c498dd54de
 \* SOURCE: apps/fermix_core/lib/fermix_core/providers/failover.ex#run_chain @ affc47d871d6
-\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#commit,commit_turn,run_message_loop,persist_user_message,maybe_preflight_auto_compact,preflight_auto_compact_now,preflight_compact_if_over_threshold,compact_preflight_history,maybe_auto_compact,maybe_auto_compact_now,compact_when_over_threshold,conversation_history,run_auto_compaction,compaction_passes,next_compaction_pass,compact_new_snapshot,compaction_pass,compaction_attempt,compaction_context,commit_compacted_history,compacted_history_committed @ 5a0b5bcedc6f
+\* SOURCE: apps/fermix_core/lib/fermix_core/agents/turn_runner.ex#commit,commit_turn,run_message_loop,persist_user_message,maybe_preflight_auto_compact,preflight_auto_compact_now,preflight_compact_if_over_threshold,compact_preflight_history,maybe_auto_compact,maybe_auto_compact_now,compact_when_over_threshold,conversation_history,run_auto_compaction,compaction_passes,next_compaction_pass,compact_new_snapshot,compaction_pass,compaction_attempt,compaction_context,commit_compacted_history,compacted_history_committed @ f5aa0f23381a
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_tree,every_boot_children,conversation_store_child,starts_repo? @ d450d55a6b55
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway.ex#run_commands_or_deliver,run_commands @ f1c1639cf348
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands.ex#dispatch,do_dispatch,run_command @ c645009dca95
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex#deliver_response @ cc24f971f854
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/compact.ex#execute,snapshot,compaction_passes,next_pass,compaction_pass,run_compaction,handle_result,compaction_context @ f85bac3bf46a
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/queue.ex#deliver_response @ d601ff9ddca6
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/compact.ex#execute,snapshot,compaction_passes,next_pass,compaction_pass,run_compaction,handle_result,compaction_context @ fe64619afec6
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/gateway/commands/new.ex @ 5c024380ad69
 
 EXTENDS Naturals, Sequences, FiniteSets
@@ -633,7 +633,7 @@ Hand(op) ==
 \* insert to the writer (enqueue_persist_message/6, :860-872), and the
 \* version is bumped (:842-843). The caller has its :ok before the Repo
 \* sees the row. Callers: TurnRunner's persist_user_message/4
-\* (turn_runner.ex:1623-1638) and commit_turn/4 (:233), an open loop's
+\* (turn_runner.ex:1663-1678) and commit_turn/4 (:233), an open loop's
 \* check-in, a heal run's notice, the Queue's stopped marker.
 ServeAdd(c, k, mis) ==
     LET m == Msg(appended + 1) IN
@@ -668,14 +668,14 @@ ServeClear ==
 \* serve/2 for get_history_snapshot (conversation_store.ex:550-554;
 \* snapshot/3, :556-562): the history, its version (history_version/2,
 \* :840) and the latest checkpoint the store keeps, its prior. The readers:
-\* TurnRunner's preflight (run_message_loop, turn_runner.ex:565-570;
+\* TurnRunner's preflight (run_message_loop, turn_runner.ex:592-597;
 \* maybe_preflight_auto_compact/3) and post-delivery compaction (commit/4
 \* -> commit_turn/4 -> maybe_auto_compact/4 -> compact_when_over_threshold/4
 \* -> conversation_history/2, :1931-1953), which the Queue runs in the
 \* turn's task after delivering the reply (deliver_response/3), and
-\* `/compact` (snapshot/1, compact.ex:61-65); and each pass after a
+\* `/compact` (snapshot/1, compact.ex:62-66); and each pass after a
 \* request's first (TurnRunner compact_new_snapshot/3, :2002-2007;
-\* Commands.Compact next_pass/3, compact.ex:83-91). The compactor drops a
+\* Commands.Compact next_pass/3, compact.ex:84-92). The compactor drops a
 \* summary from the history it is given (compact_older/3,
 \* compactor.ex:129-159); with fewer than two turns there is nothing older
 \* than the newest to summarize (:135-136), and the compaction ends. The
@@ -690,8 +690,8 @@ ServeSnapshot(isC, c, k, mis) ==
 
 \* serve/2 for replace_history (conversation_store.ex:527-544), with the
 \* snapshot's version and the compaction's checkpoint
-\* (commit_compacted_history/5, turn_runner.ex:2105-2124;
-\* Commands.Compact.handle_result/2, compact.ex:139-157): refused as stale
+\* (commit_compacted_history/5, turn_runner.ex:2147-2166;
+\* Commands.Compact.handle_result/2, compact.ex:140-159): refused as stale
 \* when the version differs (stale_history?/3, :831-837), with nothing
 \* written, which ends a request's passes; otherwise the cache becomes the
 \* compacted history, the version is bumped, the store's checkpoint becomes
@@ -1247,7 +1247,7 @@ ClearShowsWhatLanded ==
 \* A replace that carries an old version erases no later append: no
 \* compaction drops, from the cache or from the rows, a turn appended
 \* after it read (commit_compacted_history/5: "a stale compaction is never
-\* committed", turn_runner.ex:2099-2104).
+\* committed", turn_runner.ex:2141-2146).
 ReplaceErasesNoLaterAppend == ~erased
 
 \* A replace an earlier store queued erases no turn a later store took:
@@ -1257,7 +1257,7 @@ ReplaceErasesNoLaterAppend == ~erased
 OldReplaceErasesNoNewAppend == ~oldReplaceErased
 
 \* "A compaction replaces exactly the history it read"
-\* (commit_compacted_history/5's comment, turn_runner.ex:2099): its write
+\* (commit_compacted_history/5's comment, turn_runner.ex:2141): its write
 \* deletes no row older than its snapshot that the snapshot did not hold.
 ReplaceDeletesOnlyWhatItRead == ~unreadErased
 
