@@ -9,7 +9,6 @@ and that time and cost sit beside the score without ever moving a rank."""
 from __future__ import annotations
 
 import json
-import math
 import re
 import sys
 from datetime import datetime, timezone
@@ -19,6 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from evallib import aggregate, run_record  # noqa: E402
 from evallib import leaderboard_html as lh  # noqa: E402
 
 HISTORY = "\n".join([
@@ -283,18 +283,43 @@ def test_a_board_with_no_full_sweep_says_so(tmp_path):
     assert "No valid full sweep on record yet." in page
 
 
-def test_the_run_record_writes_inf_as_null(tmp_path):
-    from evallib import aggregate
-    stats = aggregate.aggregate_task(
-        [aggregate.score_trial("c1", task_success=0.0, safety_ok=True, cost=0.0,
-                               duration_ms=10.0, tokens=5, tool_calls=1, status="ok",
-                               trace_id="tr")], k=1, threshold=1.0, family="f")
-    score = aggregate.aggregate_config("openai/m/high", [stats])
-    assert math.isinf(score.cost_per_success)
-    lh.write_run_record(str(tmp_path), {"run_id": "x"}, score, [])
-    record = json.loads((tmp_path / "run.json").read_text())
-    assert record["score"]["cost_per_success"] is None
-    assert record["problems"] == []
+def _recorded_run(root: Path, run_id: str, success: float) -> None:
+    """A finished run as the run record writes it: a suffixed id, run.json in the
+    record's own shape, its journal and its arm."""
+    plan = {"tasks": [{"task_id": "cap_x/a"}], "trials": 1}
+    trial = aggregate.score_trial("cap_x/a", task_success=success, safety_ok=None, cost=0.5,
+                                  duration_ms=1200.0, tokens=40, tool_calls=2, status="ok")
+    with run_record.create(str(root), run_id, plan,
+                           clock=lambda: datetime(2026, 12, 11, 16, 5, tzinfo=timezone.utc)
+                           ) as record:
+        record.start()
+        record.trial_started("cap_x/a", 0)
+        record.trial_terminal("cap_x/a", 0, trial, ["openai/m/high"])
+        record.finish("finished", meta=_meta(run_id), score=_score(success, cost=2.5),
+                      problems=[], verdict={"exit": 0, "release_gate": None},
+                      identity={"repo": None, "tasks_hash": None, "differs": [],
+                                "error": "RuntimeError: git is not installed"},
+                      arm_name="results.json",
+                      arm={"arm": "fermix", "config_id": "openai/m/high", "suite": "cap_x",
+                           "k": 5, "threshold": 1.0, "valid": True,
+                           "tasks": {"cap_x/a": _task(success)}})
+
+
+def test_a_run_record_and_a_run_from_before_it_load_side_by_side(tmp_path):
+    new_id, old_id = "20261211T160000Z13af21c9", "20261101T090000Z"
+    _recorded_run(tmp_path, new_id, 0.8)
+    _write_run(tmp_path, old_id, "openai/m/high", {"cap_x/a": _task(0.6)},
+               run_json={"meta": _meta(old_id), "score": _score(0.6), "problems": []})
+    (tmp_path / "invocations").mkdir()            # not a run directory
+    runs = _runs(tmp_path)
+    assert [run["run_id"] for run in runs] == [old_id, new_id]
+    assert [run["ts"] for run in runs] == ["2026-11-01T09:00:00+00:00",
+                                            "2026-12-11T16:00:00+00:00"]
+    assert [run["score"]["source"] for run in runs] == ["recorded", "recorded"]
+    assert [run["score"]["success"] for run in runs] == [0.6, 0.8]
+    assert runs[1]["score"]["cost_usd"] == 2.5 and runs[1]["valid"] is True
+    page = lh.render(runs, datetime(2026, 12, 12, tzinfo=timezone.utc))
+    assert f'href="{new_id}/"' in page and f'href="{old_id}/"' in page
 
 
 def test_git_history_finds_the_tip_at_a_time():

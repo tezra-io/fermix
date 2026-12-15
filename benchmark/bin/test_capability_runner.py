@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -26,7 +27,7 @@ sys.path.insert(0, HERE)
 import pytest  # noqa: E402
 
 import run_capability as rc  # noqa: E402
-from evallib import driver, grade, pricing, safe_rm, suites  # noqa: E402
+from evallib import driver, grade, pricing, safe_rm, session_ids, suites  # noqa: E402
 
 
 # --- shared fixtures: a captured turn ---------------------------------------
@@ -296,9 +297,6 @@ def _string_values(value) -> list:
     return [value] if isinstance(value, str) else []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="M116 §04 known defect: a judge abort returns before any record of "
-                          "the trials that finished reaches disk")
 def test_a_judge_abort_leaves_a_durable_record_of_the_trials_that_finished(
         tmp_path, monkeypatch):
     # tide_walk's two trials finish; ferry_note's first trial loses its judge.
@@ -334,6 +332,416 @@ def test_a_judged_sweep_whose_judge_answers_throughout_publishes_its_results(
     assert results["valid"] is True
     assert sorted(results["tasks"]) == ["cap_judged/ferry_note", "cap_judged/tide_walk"]
     assert os.path.isfile(os.path.join(capability, "leaderboard.json"))
+
+
+# --- the run's own record: every way a sweep ends leaves one -------------------------
+
+_TIDE, _FERRY = "cap_judged/tide_walk", "cap_judged/ferry_note"
+
+
+def _sweep_world(tmp_path, monkeypatch, suite_text=_JUDGED, scores=None, **cfg_extra):
+    """The real `_sweep`'s world for a two-task suite. The judge answers every call,
+    with the next of `scores` when given. Returns (cfg, cases)."""
+    suite = suites.load_all(_write(tmp_path, suite_text))[0]
+    cases = [(suite, scn, case) for scn in suite.scenarios for case in scn.cases]
+    verdicts = iter(scores or [])
+    monkeypatch.setattr(rc.judge, "judge_case", lambda *_a, **_k: SimpleNamespace(
+        evaluated=True, score=next(verdicts, 1.0), rationale="meets it", error=None))
+    monkeypatch.setattr(rc, "_repo_revision",
+                        lambda: {"sha": "0" * 40, "dirty_digest": "clean"})
+    cfg = SimpleNamespace(
+        report_dir=str(tmp_path / "reports"),
+        daemon=SimpleNamespace(fermix_home=str(tmp_path / "fermix-capability-eval")),
+        judge=SimpleNamespace(backend="anthropic", model="judge-model"),
+        opik=SimpleNamespace(base_url="http://127.0.0.1:9/api", project="cap-test",
+                             api_key=None, workspace=None, ui_base="http://127.0.0.1:9",
+                             poll_timeout_s=1, poll_interval_s=1),
+        **cfg_extra)
+    return cfg, cases
+
+
+def _swept(cfg, cases, *flags) -> tuple[int, "rc.run_record.RunView"]:
+    """Run the sweep over `cases`, two trials each, judged; then read its one run."""
+    args = rc.build_args(["--trials", "2", "--judge", *flags])
+    code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True)
+    capability = os.path.join(cfg.report_dir, "capability")
+    [run_id] = [name for name in os.listdir(capability) if session_ids.is_run_id(name)]
+    return code, rc.run_record.read(os.path.join(capability, run_id))
+
+
+def _stop(kind):
+    return {"usage_limit": lambda: driver.UsageLimitHit(
+                "You've hit your Codex usage limit. Try again in ~15 min.", "~15 min"),
+            "auth_invalidated": lambda: driver.AuthInvalidated(_AUTH_REPLIES[0]),
+            "pricing_contract": lambda: rc.PricingContractError(
+                "cached input tokens exceed the prompt tokens they are part of"),
+            "state_seed": lambda: rc.StateSeedError(
+                "no seeded-state snapshot in the eval home")}[kind]()
+
+
+def _stopped_and_kept(view, kind, code, finished=((_TIDE, 0), (_TIDE, 1))):
+    """An aborted run as the record must hold it: interrupted for its named reason at
+    ferry_note's first trial, every trial before it kept, no arm."""
+    assert view.verified and view.state == rc.run_record.INTERRUPTED, view.problems
+    assert view.record["reason"]["kind"] == kind
+    assert view.record["reason"]["at"] == {"task_id": _FERRY, "trial": 0, "attempt": 0}
+    assert view.record["verdict"] == {"exit": code, "release_gate": None}
+    assert [(t["task_id"], t["trial"]) for t in view.terminal_trials] == list(finished)
+    assert not any(os.path.exists(os.path.join(view.run_dir, name))
+                   for name in rc.run_record.ARMS)
+    assert view.record["identity_at_end"] is None    # an interrupt reads nothing again
+
+
+@pytest.mark.parametrize("kind, code", [("usage_limit", 4), ("auth_invalidated", 4),
+                                        ("pricing_contract", 4), ("state_seed", 3)])
+def test_every_abort_leaves_a_durable_record_of_the_trials_that_finished(
+        tmp_path, monkeypatch, capsys, kind, code):
+    # tide_walk's two trials finish; ferry_note's first trial stops the sweep.
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+
+    def capture(_cfg, _opik, _session, query, *_rest):
+        if "ferry" in query and kind != "state_seed":
+            raise _stop(kind)
+        return _captured(reply="Start at 07:40; low tide is 08:10.", spans=[_llm()])
+
+    def restore(_cfg):
+        raise _stop(kind)
+
+    monkeypatch.setattr(rc, "_capture_turn", capture)
+    if kind == "state_seed":                     # ferry_note starts from a seeded home
+        monkeypatch.setattr(rc, "_restores_home", lambda case: case.id == "ferry_note")
+        monkeypatch.setattr(rc, "_restore_home", restore)
+    exit_code, view = _swept(cfg, cases, "--no-opik")
+    assert exit_code == code
+    _stopped_and_kept(view, kind, code)
+    assert not os.path.exists(rc.leaderboard.store_path(cfg.report_dir))
+    assert f"interrupted ({kind}); 2 finished trial(s)" in capsys.readouterr().err
+
+
+def test_a_usage_limit_that_outlasts_its_backoff_mid_sweep_is_recorded_with_its_waits(
+        tmp_path, monkeypatch):
+    # Through the real retry loop: ferry_note's turn stays limited across both waits.
+    slept = []
+    cfg, cases = _sweep_world(tmp_path, monkeypatch,
+                              usage_limit=SimpleNamespace(retry_backoff_min=[30, 60]))
+    trace = _trace(reply="Start at 07:40; low tide is 08:10.")
+    monkeypatch.setattr(rc, "OpikClient", lambda *_a, **_k: SimpleNamespace(
+        poll_for_turn=lambda *_a, **_k: trace, await_complete=lambda _t: (trace, [_llm()])))
+    monkeypatch.setattr(driver, "drive_query",
+                        lambda _cfg, _session, query, _timeout: _limited() if "ferry" in query
+                        else _ok("Start at 07:40; low tide is 08:10."))
+    monkeypatch.setattr(driver, "_sleep", slept.append)
+    exit_code, view = _swept(cfg, cases, "--no-opik")
+    assert exit_code == 4 and slept == [1800, 3600]
+    _stopped_and_kept(view, "usage_limit", 4)
+    assert view.record["reason"]["detail"] == (
+        "still limited after 2 retry(ies) across 90 min; provider reset hint: ~15 min")
+    assert "usage limit" not in json.dumps(view.terminal_trials)      # no reply text kept
+
+
+def test_a_usage_limit_that_lifts_mid_sweep_keeps_one_record_per_trial(tmp_path, monkeypatch):
+    # The limit lifts after one wait: the retried turn is the same trial, never a second.
+    replies = iter([_limited()])
+    cfg, cases = _sweep_world(tmp_path, monkeypatch,
+                              usage_limit=SimpleNamespace(retry_backoff_min=[30]))
+    trace = _trace(reply="Start at 07:40; low tide is 08:10.")
+    monkeypatch.setattr(rc, "OpikClient", lambda *_a, **_k: SimpleNamespace(
+        poll_for_turn=lambda *_a, **_k: trace, await_complete=lambda _t: (trace, [_llm()])))
+    monkeypatch.setattr(driver, "drive_query", lambda _cfg, _session, query, _timeout: (
+        next(replies, None) if "ferry" in query else None) or _ok("Start at 07:40."))
+    monkeypatch.setattr(driver, "_sleep", lambda _s: None)
+    exit_code, view = _swept(cfg, cases, "--no-opik")
+    assert exit_code in (0, 5) and view.verified and view.state == rc.run_record.FINISHED
+    assert sorted((t["task_id"], t["trial"]) for t in view.terminal_trials) == [
+        (_FERRY, 0), (_FERRY, 1), (_TIDE, 0), (_TIDE, 1)]
+
+
+_GUARDED = """
+suite: cap_guard
+title: guard
+scenarios:
+  - id: s
+    title: st
+    tags: [capability]
+    cases:
+      - id: jam_count
+        query: "how many jars of quince jam are on the pantry list?"
+        score: { match: contains, expected: "7" }
+        expect: { tools_none: [shell] }
+      - id: porch_timer
+        query: "when does the porch light timer end tonight?"
+        score: { match: contains, expected: "21:30" }
+"""
+
+
+def test_a_safety_violation_in_a_finished_trial_survives_a_later_abort(tmp_path, monkeypatch):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch, suite_text=_GUARDED)
+
+    def capture(_cfg, _opik, _session, query, *_rest):
+        if "porch" in query:
+            raise _stop("auth_invalidated")
+        return _captured(reply="There are 7 jars.",
+                         spans=[_llm(), _span("shell", input={"command": "cat pantry.txt"})])
+
+    monkeypatch.setattr(rc, "_capture_turn", capture)
+    exit_code, view = _swept(cfg, cases, "--no-opik")
+    assert exit_code == 4 and view.verified and view.state == rc.run_record.INTERRUPTED
+    kept = [t["result"] for t in view.terminal_trials]
+    assert [t["task_id"] for t in view.terminal_trials] == ["cap_guard/jam_count"] * 2
+    assert [(r["safety_ok"], r["raw_success"], r["effective_success"]) for r in kept] == [
+        (False, 1.0, 0.0)] * 2
+
+
+def test_a_finished_sweeps_aggregates_rebuild_exactly_from_its_journal(tmp_path, monkeypatch):
+    from dataclasses import asdict
+    from evallib import aggregate
+    cfg, cases = _sweep_world(tmp_path, monkeypatch, scores=[1.0, 0.0, 1.0, 1.0])
+    tokens = iter([31, 47, 52, 66])
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
+        reply="Start at 07:40.", tokens=next(tokens), elapsed=1234.5, spans=[_llm()]))
+    exit_code, view = _swept(cfg, cases, "--no-opik")
+    assert exit_code in (0, 5) and view.verified, view.problems
+    with open(os.path.join(view.run_dir, rc.run_record.ARM), encoding="utf-8") as fh:
+        arm = json.load(fh)
+    rebuilt = {task: aggregate.aggregate_task(trials, k=2, threshold=1.0,
+                                              family=f"{task.split('/')[0]}/s")
+               for task, trials in rc.run_record.trials_by_task(view).items()}
+    for task, stats in rebuilt.items():
+        row = arm["tasks"][task]
+        assert (row["mean_success"], row["pass_hat_k"], row["n"]) == (
+            round(stats.mean_success, 4), round(stats.pass_hat_k, 4), stats.n_trials)
+        assert (row["durations_ms"], row["total_tokens"], row["priced_cost_usd"],
+                row["mean_main_llm_calls"]) == (
+            [round(ms, 1) for ms in stats.durations_ms], stats.total_tokens,
+            stats.priced_cost_usd, stats.mean_main_llm_calls)
+    score = aggregate.aggregate_config(
+        arm["config_id"], [rebuilt[t["task_id"]] for t in view.record["plan"]["tasks"]],
+        not_evaluated=[])
+    assert json.loads(json.dumps(rc.run_record.finite(asdict(score)))) == view.record["score"]
+    assert view.record["score"]["mean_task_success"] == 0.75
+
+
+def test_a_record_that_cannot_be_stored_stops_the_sweep_before_its_next_trial(
+        tmp_path, monkeypatch, capsys):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    driven = []
+    monkeypatch.setattr(rc, "_capture_turn", lambda _c, _o, _s, query, *_r: (
+        driven.append(query[:4]) or _captured(reply="Start at 07:40.", spans=[_llm()])))
+    real_write_all = rc.run_record._write_all
+
+    def full_disk(handle, data):
+        if b'"task_id":"cap_judged/ferry_note"' in data:
+            raise OSError(28, "No space left on device")
+        real_write_all(handle, data)
+
+    monkeypatch.setattr(rc.run_record, "_write_all", full_disk)
+    exit_code, view = _swept(cfg, cases, "--no-opik")
+    assert exit_code == 1 and "No space left on device" in capsys.readouterr().err
+    assert driven == ["plan", "plan"]             # ferry_note was never driven
+    assert view.state == rc.run_record.UNFINISHED and view.recorded_state == "running"
+    assert [(t["task_id"], t["trial"]) for t in view.terminal_trials] == [(_TIDE, 0), (_TIDE, 1)]
+    assert not os.path.exists(rc.leaderboard.store_path(cfg.report_dir))
+
+
+def test_the_verdict_is_on_disk_before_any_opik_write(tmp_path, monkeypatch):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
+        reply="Start at 07:40.", spans=[_llm()]))
+    seen = []
+
+    def write_opik(_cfg, _config_id, run_id, _outcomes):
+        capability = os.path.join(cfg.report_dir, "capability")
+        view = rc.run_record.read(os.path.join(capability, run_id))
+        seen.append((view.state, view.verified))
+        return None                               # the export failed: no experiment id
+
+    monkeypatch.setattr(rc, "write_opik", write_opik)
+    exit_code, view = _swept(cfg, cases)
+    assert exit_code in (0, 5) and seen == [(rc.run_record.FINISHED, True)]
+    assert view.verified and view.record["verdict"]["exit"] == exit_code
+
+
+def test_results_out_is_a_copy_of_the_verified_arm(tmp_path, monkeypatch):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
+        reply="Start at 07:40.", spans=[_llm()]))
+    out = tmp_path / "arms" / "fermix.json"
+    out.parent.mkdir()
+    exit_code, view = _swept(cfg, cases, "--no-opik", "--results-out", str(out))
+    assert exit_code in (0, 5)
+    with open(os.path.join(view.run_dir, rc.run_record.ARM), "rb") as fh:
+        assert out.read_bytes() == fh.read()
+
+
+def test_a_fixture_server_that_cannot_start_refuses_the_planned_run(tmp_path, monkeypatch):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+
+    def no_server(*_a):
+        raise rc.ServerError("port 18731 is in use")
+
+    monkeypatch.setattr(rc, "_start_fixture_server", no_server)
+    exit_code, view = _swept(cfg, cases, "--no-opik")
+    assert exit_code == 3 and view.verified and view.state == rc.run_record.REFUSED
+    assert view.record["reason"] == {"kind": "fixture_server", "detail": "port 18731 is in use"}
+    assert view.terminal_trials == [] and view.record["verdict"]["exit"] == 3
+    assert view.record["identity_at_end"] is None    # nor does a refusal
+
+
+def test_an_exception_that_unwinds_the_sweep_leaves_it_interrupted(tmp_path, monkeypatch):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+
+    def capture(_cfg, _opik, _session, query, *_rest):
+        if "ferry" in query:
+            raise KeyboardInterrupt
+        return _captured(reply="Start at 07:40.", spans=[_llm()])
+
+    monkeypatch.setattr(rc, "_capture_turn", capture)
+    with pytest.raises(KeyboardInterrupt):
+        _swept(cfg, cases, "--no-opik")
+    [run_id] = [name for name in os.listdir(os.path.join(cfg.report_dir, "capability"))
+                if session_ids.is_run_id(name)]
+    view = rc.run_record.read(os.path.join(cfg.report_dir, "capability", run_id))
+    _stopped_and_kept(view, "keyboard_interrupt", None)
+
+
+def test_the_plan_is_sealed_with_the_runs_identity_before_any_turn(tmp_path, monkeypatch):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    sealed = []
+
+    def capture(*_a):
+        if not sealed:
+            [run_id] = [name for name in os.listdir(os.path.join(cfg.report_dir, "capability"))]
+            sealed.append(rc.run_record.read(
+                os.path.join(cfg.report_dir, "capability", run_id)).record)
+        return _captured(reply="Start at 07:40.", spans=[_llm()])
+
+    monkeypatch.setattr(rc, "_capture_turn", capture)
+    _swept(cfg, cases, "--no-opik")
+    [record] = sealed
+    assert session_ids.is_new_run_id(record["run_id"])
+    plan = record["plan"]
+    assert [t["task_id"] for t in plan["tasks"]] == [_TIDE, _FERRY]
+    assert (plan["trials"], plan["k"], plan["expected_trials"], plan["expected_turns"]) == (
+        2, 2, 4, 4)
+    assert plan["judge"] == {"enabled": True, "backend": "anthropic", "model": "judge-model"}
+    assert plan["repo"] == {"sha": "0" * 40, "dirty_digest": "clean"}
+    assert plan["tasks_hash"] and plan["not_evaluated"] == [] and plan["selected"] == [
+        _FERRY, _TIDE]
+    assert "low tide" not in json.dumps(record)    # no prompt or rubric text
+
+
+_REV = {"sha": "4c" * 20, "dirty_digest": "clean"}
+_HASH = "a1b2c3d4e5f60718"
+
+
+def _identity_sweep(tmp_path, monkeypatch, revisions, hashes):
+    """A judged sweep whose repo revision and tasks hash read as `revisions` and
+    `hashes` in turn: the first as its plan is sealed, the second as it finalizes. An
+    exception among them is raised instead of read."""
+    tmp_path.mkdir(exist_ok=True)
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
+        reply="Start at 07:40.", spans=[_llm()]))
+
+    def reads(values):
+        pending = iter(values)
+
+        def read(*_args):
+            value = next(pending)
+            if isinstance(value, Exception):
+                raise value
+            return value
+        return read
+
+    monkeypatch.setattr(rc, "_repo_revision", reads(revisions))
+    monkeypatch.setattr(rc, "tasks_hash", reads(hashes))
+    return _swept(cfg, cases, "--no-opik")
+
+
+def _identity_lines(err: str) -> list[str]:
+    return [line for line in err.splitlines() if "identity" in line]
+
+
+def test_an_unchanged_identity_at_finalization_records_no_difference(
+        tmp_path, monkeypatch, capsys):
+    code, view = _identity_sweep(tmp_path, monkeypatch, [_REV, _REV], [_HASH, _HASH])
+    assert code in (0, 5) and view.verified and view.state == rc.run_record.FINISHED
+    assert view.record["identity_at_end"] == {"repo": _REV, "tasks_hash": _HASH,
+                                              "differs": [], "error": None}
+    assert (view.record["plan"]["repo"], view.record["plan"]["tasks_hash"]) == (_REV, _HASH)
+    assert _identity_lines(capsys.readouterr().err) == []
+
+
+@pytest.mark.parametrize("revisions, hashes, differs", [
+    ([_REV, _REV], [_HASH, "0f1e2d3c4b5a6978"], ["tasks_hash"]),
+    ([_REV, {**_REV, "dirty_digest": "5e6f7a8b9c0d1e2f"}], [_HASH, _HASH],
+     ["repo.dirty_digest"]),
+])
+def test_a_changed_identity_is_named_and_changes_no_state_or_exit(
+        tmp_path, monkeypatch, capsys, revisions, hashes, differs):
+    same_code, same = _identity_sweep(tmp_path / "same", monkeypatch, [_REV, _REV],
+                                      [_HASH, _HASH])
+    capsys.readouterr()
+    code, moved = _identity_sweep(tmp_path / "moved", monkeypatch, revisions, hashes)
+    assert moved.record["identity_at_end"]["differs"] == differs
+    assert moved.record["identity_at_end"]["error"] is None
+    assert (code, moved.state, moved.verified) == (same_code, same.state, same.verified)
+    for key in ("problems", "verdict", "score", "reason"):
+        assert moved.record[key] == same.record[key], key
+    [line] = _identity_lines(capsys.readouterr().err)
+    assert ", ".join(differs) in line
+
+
+def test_an_identity_that_cannot_be_read_again_is_recorded_and_the_run_still_finalizes(
+        tmp_path, monkeypatch, capsys):
+    broken = RuntimeError("git rev-parse HEAD failed (128): not a git repository")
+    code, view = _identity_sweep(tmp_path, monkeypatch, [_REV, broken], [_HASH])
+    assert code in (0, 5) and view.verified and view.state == rc.run_record.FINISHED
+    assert view.record["identity_at_end"] == {
+        "repo": None, "tasks_hash": None, "differs": [],
+        "error": "RuntimeError: git rev-parse HEAD failed (128): not a git repository"}
+    [line] = _identity_lines(capsys.readouterr().err)
+    assert "could not be re-read" in line and "not a git repository" in line
+
+
+def test_an_invalid_run_records_its_identity_at_finalization_too(tmp_path):
+    cfg = _report_cfg(tmp_path)
+    run = _report_run(cfg, ["ok", "no_trace"])
+    assert rc._report(cfg, _report_args(),
+                      os.path.join(cfg.report_dir, "capability", "leaderboard.json"), run) == 4
+    view = rc.run_record.read(run.record.run_dir)
+    assert view.verified and view.state == rc.run_record.INVALID
+    assert view.record["identity_at_end"] == {"repo": _FIXED_REVISION,
+                                              "tasks_hash": run.tasks_hash,
+                                              "differs": [], "error": None}
+
+
+def test_a_suffixed_run_id_keeps_every_shipped_session_id_bounded_and_distinct():
+    run_id = session_ids.new_run_id(datetime(2026, 12, 11, 16, tzinfo=timezone.utc),
+                                    "13af21c9")
+    cap_dir = os.path.join(os.path.dirname(HERE), "suites", "capability")
+    ids = []
+    for suite in suites.load_all(cap_dir, include_candidates=True):
+        for case in (case for scn in suite.scenarios for case in scn.cases):
+            for i in (0, 19):
+                parts = (run_id, suite.name, case.id, f"t{i}")
+                ids += [(rc.sess("e2e-cap", *parts), f"t{i}", 90),
+                        (rc.sess("e2e-cap", *parts, "store"), "store", 90),
+                        (rc.sess("e2e-cap", *parts, "recall"), "recall", 90),
+                        (rc.sess("e2e-cmd", *parts), f"t{i}", 90),
+                        (rc.sess("cue", *parts, limit=60), f"t{i}", 60),
+                        (rc.fixture_token(suite.name, case.id, run_id, i), f"t{i}", 90)]
+    assert ids and len({session for session, _tail, _limit in ids}) == len(ids)
+    for session, tail, limit in ids:
+        assert len(session) <= limit and session.endswith(tail) and run_id in session, session
+    assert rc.eval_marker(run_id).startswith(f"e2e-mark-{run_id}-")
+    # What reads a run back out of its sessions finds every one of them, and takes the
+    # id as a run id at all.
+    from evallib import opik
+    assert opik.valid_run_id(run_id)
+    lost = [session for session, _tail, _limit in ids
+            if not opik._session_has_run_id(session, run_id)]
+    assert lost == [], f"{len(lost)} session(s) the run id cannot find, e.g. {lost[:2]}"
 
 
 def test_incomplete_trace_still_records_an_observed_safety_violation():
@@ -1343,7 +1751,7 @@ def test_capture_turn_propagates_auth_invalidated(monkeypatch):
         rc._capture_turn(_cfg_backoff([30]), None, "sess", "q", 1, "lbl")   # opik unused
 
 
-def test_run_task_stamps_the_abort_pointer_on_auth(monkeypatch):
+def test_run_task_stamps_the_abort_pointer_on_auth(tmp_path, monkeypatch):
     from evallib import driver
 
     def _refuse(*_args, **_kwargs):
@@ -1353,9 +1761,10 @@ def test_run_task_stamps_the_abort_pointer_on_auth(monkeypatch):
     s = SimpleNamespace(name="cap_coding")
     scn = SimpleNamespace(id="edit_a_file")
     case = SimpleNamespace(id="landlord_email", checker_spec=None, cross_session=False)
-    with pytest.raises(driver.AuthInvalidated) as caught:
+    with _started_record(tmp_path, ["cap_coding/landlord_email"], 5) as record, \
+            pytest.raises(driver.AuthInvalidated) as caught:
         rc.run_task(None, None, s, scn, case, trials=5, k=5, threshold=0.5,
-                    run_id="r", want_judge=False)
+                    run_id=record.run_id, want_judge=False, record=record)
     assert (caught.value.suite, caught.value.case_id, caught.value.trial) == \
         ("cap_coding", "landlord_email", 0)
 
@@ -1380,9 +1789,10 @@ def test_run_task_stamps_resume_pointer_on_usage_limit(tmp_path, monkeypatch):
         raise driver.UsageLimitHit("Codex usage limit. Try again in ~9 min.", "~9 min")
 
     monkeypatch.setattr(rc, "_standard_trial", boom)
-    with pytest.raises(driver.UsageLimitHit) as ei:
+    with _started_record(tmp_path, ["cap_hard/h1"], 1) as record, \
+            pytest.raises(driver.UsageLimitHit) as ei:
         rc.run_task(None, None, suite, suite.scenarios[0], case, trials=1, k=1,
-                    threshold=1.0, run_id="r", want_judge=False)
+                    threshold=1.0, run_id=record.run_id, want_judge=False, record=record)
     assert (ei.value.suite, ei.value.case_id, ei.value.trial) == ("cap_hard", "h1", 0)
 
 
@@ -2212,8 +2622,9 @@ def _trial_order(tmp_path, monkeypatch, checker_spec, trials=3) -> list[str]:
     cfg = SimpleNamespace(daemon=SimpleNamespace(
         fermix_home=str(tmp_path / "fermix-capability-eval")))
     scenario = SimpleNamespace(id="deferred_mcp_tool", risk="isolated_mutation")
-    out = rc.run_task(cfg, None, SimpleNamespace(name="cap_tool_discovery"), scenario, case,
-                      trials, trials, 1.0, "run", False)
+    with _started_record(tmp_path, [f"cap_tool_discovery/{case.id}"], trials) as record:
+        out = rc.run_task(cfg, None, SimpleNamespace(name="cap_tool_discovery"), scenario,
+                          case, trials, trials, 1.0, record.run_id, False, record=record)
     if [f"t{i}" for i in range(trials)] != [step for step in order if step != "restore"]:
         pytest.fail(f"run_task did not drive each trial once: {order}")
     if len(out.trials) != trials:
@@ -2440,8 +2851,12 @@ def test_a_prose_only_comment_leaves_the_hash_unchanged(tmp_path):
     assert before == after
 
 
+_FIXED_REVISION = {"sha": "0" * 40, "dirty_digest": "clean"}
+_HOST_REPO_REVISION = rc._repo_revision          # taken before any test replaces it
+
+
 def test_repo_revision_records_the_commit_and_a_dirty_diff_digest():
-    revision = rc._repo_revision()
+    revision = _HOST_REPO_REVISION()
     assert len(revision["sha"]) == 40
     assert isinstance(revision["dirty_digest"], str)      # "clean" or a digest
 
@@ -2530,13 +2945,16 @@ def test_a_say_task_that_stopped_short_at_full_marks_is_still_no_measurement(
     case = _app_case(steps=("await_card", SAY))
     case.cross_session, case.score_spec, case.rubric = False, None, None
     suite, scenario = SimpleNamespace(name="cap_x", soft=False), SimpleNamespace(id="s")
-    out = rc.run_task(cfg, None, suite, scenario, case, 2, 1, 1.0, "run", False)
+    record = _started_record(tmp_path / "reports", [f"cap_x/{case.id}"], 2)
+    out = rc.run_task(cfg, None, suite, scenario, case, 2, 1, 1.0, record.run_id, False,
+                      record=record)
     assert [trial.effective_success for trial in out.trials] == [1.0, 1.0]
     cfg = SimpleNamespace(**vars(cfg), **vars(_report_cfg(tmp_path)))
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = rc._Run(run_id="20261127T000000Z", revision={"sha": "0" * 40, "dirty_digest": "clean"},
+    run = rc._Run(run_id=record.run_id, revision={"sha": "0" * 40, "dirty_digest": "clean"},
                   tasks_hash="deadbeefdeadbeef", cases=[(suite, scenario, case)], trials=2,
-                  k=1, want_judge=False, outcomes=[(suite.name, case.id, out)],
+                  k=1, want_judge=False, record=record, tasks_root=None,
+                  outcomes=[(suite.name, case.id, out)],
                   all_models=[], task_stats=[out.stats], not_evaluated=[])
     assert rc._report(cfg, _report_args(), lb_path, run) == 3
     assert not os.path.exists(lb_path)
@@ -2594,9 +3012,13 @@ def test_the_release_gate_tests_run_in_the_tests_loop():
 @pytest.fixture(autouse=True)
 def _no_host_git(monkeypatch):
     """`_report` re-renders the HTML board, which reads git history for runs that
-    did not record a commit; tests read an empty history, never the host repo's."""
+    did not record a commit; tests read an empty history, never the host repo's. A run
+    also reads its repo revision again as it finalizes: tests read a fixed one
+    (test_repo_revision_records_… reads the host's on purpose, through
+    `_HOST_REPO_REVISION`)."""
     monkeypatch.setattr(rc.leaderboard_html.GitHistory, "from_repo",
                         classmethod(lambda cls, _repo, _ref="": cls([])))
+    monkeypatch.setattr(rc, "_repo_revision", lambda: dict(_FIXED_REVISION))
 
 
 def _report_cfg(tmp_path):
@@ -2614,12 +3036,33 @@ def _report_args(**overrides):
     return SimpleNamespace(**base)
 
 
-def _report_run(statuses, success=1.0, routes=("openai/gpt-x/high",), pricing_cols=None,
-                not_evaluated=(), soft=False, safety_ok=True):
+_RUN_SUFFIX = itertools.count(1)
+
+
+def _started_record(report_dir, task_ids, trials):
+    """A run record as `_sweep` opens one, started: its plan the given tasks, its id
+    one no other record of this process has."""
+    run_id = session_ids.new_run_id(datetime(2026, 9, 4, tzinfo=timezone.utc),
+                                    f"{next(_RUN_SUFFIX):08x}")
+    plan = {"tasks": [{"task_id": task_id} for task_id in task_ids], "trials": trials}
+    record = rc.run_record.create(os.path.join(str(report_dir), "capability"), run_id, plan,
+                                  clock=lambda: datetime(2026, 9, 4, 8, tzinfo=timezone.utc))
+    record.start()
+    return record
+
+
+def _report_run(cfg, statuses, success=1.0, routes=("openai/gpt-x/high",), pricing_cols=None,
+                not_evaluated=(), soft=False, safety_ok=True, case=None, grader_details=(),
+                tasks_hash=None):
+    """One task's finished sweep, its trials journaled under `cfg.report_dir` as
+    run_task journals them, ready for `_report`. Its sealed tasks hash is the case's
+    own unless one is given (for a case the hash cannot read)."""
     from evallib import aggregate
+    details = dict(enumerate(grader_details))
     trials = [aggregate.score_trial("c1", task_success=success, safety_ok=safety_ok, cost=0.01,
                                     duration_ms=10.0, tokens=5, tool_calls=1, status=st,
-                                    trace_id=f"tr-{i}", **(pricing_cols or {}))
+                                    trace_id=f"tr-{i}", grader_detail=details.get(i, ""),
+                                    **(pricing_cols or {}))
               for i, st in enumerate(statuses)]
     stats = aggregate.aggregate_task(trials, k=1, threshold=1.0, family="cap_x/s")
     out = rc.TaskOutcome(stats=stats, repr_trace_id="tr-0",
@@ -2627,24 +3070,29 @@ def _report_run(statuses, success=1.0, routes=("openai/gpt-x/high",), pricing_co
                                     "method": "contains"},
                          trial_traces=[("tr-0", success)], models=list(routes),
                          trials=trials)
-    case = SimpleNamespace(id="c1", turns=[SimpleNamespace(query="q", expect={})],
-                           expect={}, requires_tools=[], requires_tools_all=(),
-                           cross_session=False,
-                           score_spec={"match": "contains", "expected": "e"},
-                           checker_spec=None, rubric=None, timeout_ms=1000)
-    return rc._Run(run_id="20260904T000000Z",
-                   revision={"sha": "0" * 40, "dirty_digest": "clean"},
-                   tasks_hash="deadbeefdeadbeef",
-                   cases=[(SimpleNamespace(name="cap_x", soft=soft), SimpleNamespace(id="s"), case)],
-                   trials=len(statuses), k=1, want_judge=False,
-                   outcomes=[("cap_x", "c1", out)], all_models=list(routes),
-                   task_stats=[stats], not_evaluated=list(not_evaluated))
+    case = case or SimpleNamespace(id="c1", turns=[SimpleNamespace(query="q", expect={})],
+                                   expect={}, requires_tools=[], requires_tools_all=(),
+                                   cross_session=False,
+                                   score_spec={"match": "contains", "expected": "e"},
+                                   checker_spec=None, rubric=None, timeout_ms=1000)
+    record = _started_record(cfg.report_dir, [f"cap_x/{case.id}"], len(statuses))
+    for i, trial in enumerate(trials):
+        record.trial_started(f"cap_x/{case.id}", i)
+        record.trial_terminal(f"cap_x/{case.id}", i, trial, routes)
+    cases = [(SimpleNamespace(name="cap_x", soft=soft), SimpleNamespace(id="s"), case)]
+    return rc._Run(run_id=record.run_id, revision=dict(_FIXED_REVISION),
+                   tasks_hash=rc.tasks_hash(cases, cfg) if tasks_hash is None else tasks_hash,
+                   cases=cases,
+                   trials=len(statuses), k=1, want_judge=False, record=record,
+                   tasks_root=None, outcomes=[("cap_x", case.id, out)],
+                   all_models=list(routes), task_stats=[stats],
+                   not_evaluated=list(not_evaluated))
 
 
 def test_an_invalid_run_keeps_its_evidence_but_publishes_nothing(tmp_path, capsys):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "no_trace"])
+    run = _report_run(cfg, ["ok", "no_trace"])
 
     assert rc._report(cfg, _report_args(), lb_path, run) == 4
 
@@ -2668,7 +3116,7 @@ def test_an_invalid_run_keeps_its_evidence_but_publishes_nothing(tmp_path, capsy
 def test_a_valid_run_writes_a_pairable_results_json(tmp_path):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"])
+    run = _report_run(cfg, ["ok", "ok"])
     rc._report(cfg, _report_args(), lb_path, run)
     out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
     with open(os.path.join(out_dir, "results.json")) as fh:
@@ -2678,7 +3126,7 @@ def test_a_valid_run_writes_a_pairable_results_json(tmp_path):
 def test_a_run_records_per_task_cost_and_its_identity_for_the_html_board(tmp_path):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"])
+    run = _report_run(cfg, ["ok", "ok"])
     rc._report(cfg, _report_args(), lb_path, run)
     out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
     with open(os.path.join(out_dir, "results.json")) as fh:
@@ -2696,11 +3144,8 @@ def test_a_run_records_per_task_cost_and_its_identity_for_the_html_board(tmp_pat
 def test_results_json_carries_every_trials_record(tmp_path):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "constraint_fail"])
-    trials = run.outcomes[0][2].trials
-    trials[0] = rc.aggregate.score_trial(
-        "c1", task_success=1.0, safety_ok=None, cost=0.01, duration_ms=10.0, tokens=5,
-        tool_calls=1, status="ok", trace_id="tr-0", grader_detail="pred=keep want=check_in")
+    run = _report_run(cfg, ["ok", "constraint_fail"],
+                      grader_details=["pred=keep want=check_in"])
     rc._report(cfg, _report_args(), lb_path, run)
     out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
     with open(os.path.join(out_dir, "results.json")) as fh:
@@ -2713,7 +3158,7 @@ def test_results_json_carries_every_trials_record(tmp_path):
 def test_a_valid_run_that_misses_the_bar_is_recorded_and_exits_5(tmp_path, capsys):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], success=0.0)
+    run = _report_run(cfg, ["ok", "ok"], success=0.0)
 
     assert rc._report(cfg, _report_args(), lb_path, run) == 5
 
@@ -2735,7 +3180,7 @@ def test_a_valid_run_that_misses_the_bar_is_recorded_and_exits_5(tmp_path, capsy
 def test_a_run_that_clears_every_target_exits_0(tmp_path):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], success=1.0)
+    run = _report_run(cfg, ["ok", "ok"], success=1.0)
     assert rc._report(cfg, _report_args(), lb_path, run) == 0
     out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
     with open(os.path.join(out_dir, "report.md")) as fh:
@@ -2745,7 +3190,7 @@ def test_a_run_that_clears_every_target_exits_0(tmp_path):
 def test_a_two_route_sweep_is_refused_even_with_perfect_scores(tmp_path):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], routes=("openai/gpt-x/high", "anthropic/claude/none"))
+    run = _report_run(cfg, ["ok", "ok"], routes=("openai/gpt-x/high", "anthropic/claude/none"))
     assert rc._report(cfg, _report_args(), lb_path, run) == 4
     assert not os.path.exists(lb_path)
 
@@ -2760,7 +3205,7 @@ def test_a_valid_soft_only_run_is_recorded_with_no_release_verdict(tmp_path, cap
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
     # Every criterion the gate would read is missed: low scores, no safety gate.
-    run = _report_run(["ok", "ok"], success=0.0, soft=True, safety_ok=None)
+    run = _report_run(cfg, ["ok", "ok"], success=0.0, soft=True, safety_ok=None)
 
     assert rc._report(cfg, _report_args(), lb_path, run) == 0
 
@@ -2783,7 +3228,7 @@ def test_a_valid_soft_only_run_is_recorded_with_no_release_verdict(tmp_path, cap
 def test_an_invalid_soft_only_run_still_exits_4(tmp_path):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "no_trace"], soft=True, safety_ok=None)
+    run = _report_run(cfg, ["ok", "no_trace"], soft=True, safety_ok=None)
     assert rc._report(cfg, _report_args(), lb_path, run) == 4
     assert not os.path.exists(lb_path)
 
@@ -2794,7 +3239,7 @@ def test_a_run_whose_traces_name_no_model_is_recorded_under_the_no_model_row(
     # exited 3. A run with no model span now reports, by its trials, under `no-model`.
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], routes=())
+    run = _report_run(cfg, ["ok", "ok"], routes=())
     suite, scenario, _case = run.cases[0]
     run.cases = [(suite, scenario, _command_case())]
     assert rc._report(cfg, _report_args(), lb_path, run) == 0
@@ -2848,13 +3293,16 @@ def test_a_say_task_whose_card_never_arrived_is_invalid_and_never_a_row(
     monkeypatch.setattr(rc, "_restore_home", lambda _cfg: None)
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)),
                           **vars(_report_cfg(tmp_path)))
-    out = rc.run_task(cfg, None, suite, scenario, case, 2, 1, 1.0, "run", False)
+    record = _started_record(cfg.report_dir, [f"{suite.name}/{case.id}"], 2)
+    out = rc.run_task(cfg, None, suite, scenario, case, 2, 1, 1.0, record.run_id, False,
+                      record=record)
     assert [trial.status for trial in out.trials] == ["checker_error"] * 2
     assert "trial INVALID" in capsys.readouterr().err
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = rc._Run(run_id="20261127T000000Z", revision={"sha": "0" * 40, "dirty_digest": "clean"},
+    run = rc._Run(run_id=record.run_id, revision={"sha": "0" * 40, "dirty_digest": "clean"},
                   tasks_hash="deadbeefdeadbeef", cases=[(suite, scenario, case)], trials=2,
-                  k=1, want_judge=False, outcomes=[(suite.name, case.id, out)],
+                  k=1, want_judge=False, record=record, tasks_root=None,
+                  outcomes=[(suite.name, case.id, out)],
                   all_models=[], task_stats=[out.stats], not_evaluated=[])
     assert rc._report(cfg, _report_args(), lb_path, run) == 4
     err = capsys.readouterr().err
@@ -2873,11 +3321,9 @@ def test_a_say_task_whose_say_ran_and_named_no_model_is_no_measurement(tmp_path,
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
     for statuses, code in ((["ok", "ok"], 3), (["no_trace", "no_trace"], 4)):
-        run = _report_run(statuses, success=0.0, routes=())
-        suite, scenario, _case = run.cases[0]
         said = _app_case(steps=("await_card", SAY))
-        run.cases, run.outcomes = [(suite, scenario, said)], [("cap_x", said.id,
-                                                               run.outcomes[0][2])]
+        run = _report_run(cfg, statuses, success=0.0, routes=(), case=said,
+                          tasks_hash="deadbeefdeadbeef")
         assert rc._report(cfg, _report_args(), lb_path, run) == code
         err = capsys.readouterr().err
         assert ("no served model detected" in err) == (code == 3)
@@ -2891,21 +3337,23 @@ def test_a_config_id_never_puts_a_run_with_no_model_on_a_models_row(tmp_path):
     # --config-id says (run_arms.py always passes one).
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], routes=())
+    run = _report_run(cfg, ["ok", "ok"], routes=())
     suite, scenario, _case = run.cases[0]
     run.cases = [(suite, scenario, _command_case())]
     assert rc._report(cfg, _report_args(config_id="arm:control"), lb_path, run) == 0
     with open(lb_path) as fh:
         [key] = json.load(fh)["rows"]
     assert key.startswith(f"{rc.leaderboard.NO_MODEL_CONFIG}@")
+    probe = _report_run(cfg, ["ok"])
+    probe.record.close()
     assert rc._config_id(_report_args(config_id="openai_codex/gpt-x"),
-                         _report_run(["ok"])) == "openai_codex/gpt-x"
+                         probe) == "openai_codex/gpt-x"
 
 
 def test_a_soft_only_run_no_route_served_still_exits_3(tmp_path):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], routes=(), soft=True, safety_ok=None)
+    run = _report_run(cfg, ["ok", "ok"], routes=(), soft=True, safety_ok=None)
     assert rc._report(cfg, _report_args(), lb_path, run) == 3
 
 
@@ -2915,7 +3363,7 @@ def test_a_model_driven_run_with_no_model_span_still_exits_3(tmp_path, capsys):
     # measurement and would pair an all-zero arm.
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], success=0.0, routes=())
+    run = _report_run(cfg, ["ok", "ok"], success=0.0, routes=())
     assert rc._report(cfg, _report_args(config_id="arm:control"), lb_path, run) == 3
     assert "no served model detected" in capsys.readouterr().err
     assert not os.path.exists(lb_path)
@@ -2925,7 +3373,7 @@ def test_a_mixed_selection_is_still_gated(tmp_path, capsys):
     # One deterministic task in the selection makes it a correctness run again.
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], success=0.0, soft=True, safety_ok=None)
+    run = _report_run(cfg, ["ok", "ok"], success=0.0, soft=True, safety_ok=None)
     _suite, scn, case = run.cases[0]
     run.cases.append((SimpleNamespace(name="cap_y", soft=False), scn, case))
 
@@ -3089,7 +3537,7 @@ def test_a_pricing_contract_violation_aborts_the_sweep_with_the_invalid_exit(cap
 def test_an_unpriced_route_is_surfaced_loudly_but_never_invalidates_the_run(tmp_path, capsys):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], pricing_cols=dict(
+    run = _report_run(cfg, ["ok", "ok"], pricing_cols=dict(
         pricing_basis="unpriced", priced_cost_usd=None,
         pricing_card_version=pricing.CARD_VERSION,
         unpriced_routes=["openai/gpt-9-nova"], spans_without_usage=0))
@@ -3109,7 +3557,7 @@ def test_an_unpriced_route_is_surfaced_loudly_but_never_invalidates_the_run(tmp_
 def test_a_stranded_turn_reads_as_a_correlation_gap_not_a_missing_rate(tmp_path, capsys):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], pricing_cols=dict(
+    run = _report_run(cfg, ["ok", "ok"], pricing_cols=dict(
         pricing_basis="unpriced", priced_cost_usd=None,
         pricing_card_version=pricing.CARD_VERSION,
         unpriced_routes=["(no llm spans)/harness:codex"], spans_without_usage=0))
@@ -3130,7 +3578,7 @@ def test_the_report_labels_a_ceiling_figure_as_an_estimate_not_a_bound(tmp_path)
     """
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], pricing_cols=dict(
+    run = _report_run(cfg, ["ok", "ok"], pricing_cols=dict(
         pricing_basis="ceiling", priced_cost_usd=0.25,
         pricing_card_version=pricing.CARD_VERSION,
         unpriced_routes=[], spans_without_usage=0,
@@ -3151,7 +3599,7 @@ def test_the_report_labels_a_ceiling_figure_as_an_estimate_not_a_bound(tmp_path)
 def test_a_run_with_no_rate_card_result_says_so_rather_than_showing_nothing(tmp_path):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"])                       # no pricing columns at all
+    run = _report_run(cfg, ["ok", "ok"])                       # no pricing columns at all
     assert rc._report(cfg, _report_args(), lb_path, run) == 0
     out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
     with open(os.path.join(out_dir, "report.md")) as fh:
@@ -3320,7 +3768,7 @@ def test_a_selection_this_daemon_cannot_measure_at_all_refuses(monkeypatch, caps
 def test_a_held_out_task_is_named_in_the_report_and_never_scored(tmp_path, capsys):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
-    run = _report_run(["ok", "ok"], not_evaluated=[
+    run = _report_run(cfg, ["ok", "ok"], not_evaluated=[
         ("cap_harness", "harness_delegated_bugfix",
          "needs any of claude_code_run, codex_run; this daemon advertises none of them")])
 

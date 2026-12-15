@@ -53,6 +53,7 @@ from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PHONE_ENGINES, PHON
 from evallib import phone_sim
 from evallib.opik import OpikClient, OpikError, parse_ts, text_of, valid_run_id
 from evallib.phone_sim import PHONE_SCRIPTS_DIR
+from evallib import session_ids
 from evallib.session_ids import eval_marker, sess
 from evallib.suites import (ALWAYS_STICKY_GATES, GMAIL_READY, NO_MAIL_PLUGIN, RISK_LEVELS,
                             STICKY_GATE_KEYS, SuiteError, load_all, platform_of)
@@ -109,7 +110,7 @@ def iso(dt: datetime) -> str:
 
 def new_run_id() -> str:
     """UTC-sortable run id with enough entropy for concurrent harness processes."""
-    return now_utc().strftime("%Y%m%dT%H%M%SZ") + secrets.token_hex(4)
+    return session_ids.new_run_id(now_utc(), secrets.token_hex(4))
 
 
 def _placeholders(run_id: str, trial: int, fixture_url: str | None = None) -> dict[str, str]:

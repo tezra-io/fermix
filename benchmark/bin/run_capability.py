@@ -22,9 +22,18 @@ measurement VALID (did we observe every episode, on one route), what was the TAS
 OUTCOME, and does that outcome clear the RELEASE bar (evallib/release_gate.py). A
 completed run is not a passing gate, and a missing trace is not a scored zero.
 
+Every sweep keeps its own record as it goes (evallib/run_record.py): run.json, sealed
+with the plan before the first model call, and trials.jsonl, each trial's start and
+terminal observation, so a sweep that stops early still says what finished and where
+it stopped.
+
 Exit codes:
   0  measurement valid, leaderboard written, release gate green — or not applicable:
      a soft-only (taste) selection is a directional signal with no release verdict
+  1  the run's own record (run.json, trials.jsonl) could not be written (full or
+     failing storage): the sweep stops where it stands, nothing after the last
+     durable record is driven or scored, the run reads as unfinished, and there is
+     no verdict
   2  usage / selection / argument refusal (nothing was driven)
   3  preconditions (Opik or daemon down, a seeded task's reset the keeper would
      refuse, or no route served the sweep: no trace names a model, whatever
@@ -36,9 +45,11 @@ Exit codes:
      more than one main route, a usage limit, invalidated auth, an unavailable
      judge, or a provider usage map the rate card refuses. NO leaderboard row,
      ever. The first three are found at report time and keep
-     `results.invalid.json` plus a banner-marked report for diagnosis; the four
-     abort kinds stop the sweep where it stood and print the reason to stderr,
-     because there is no completed set of outcomes to write.
+     `results.invalid.json` plus a banner-marked report for diagnosis; the abort
+     kinds stop the sweep where it stood, print the reason to stderr and leave the
+     run `interrupted` (its run.json names the reason and the trial it stopped on,
+     its trials.jsonl keeps every trial that finished), because there is no
+     completed set of outcomes to score.
   5  measurement valid and recorded (leaderboard written), release gate RED
 
 A cost the rate card could not produce never moves any of those codes. The score is
@@ -55,12 +66,13 @@ import argparse
 import hashlib
 import json
 import os
+import secrets
 import subprocess
 import sys
 import time
 import tomllib
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -72,13 +84,13 @@ import eval_home_state
 from evallib import (aggregate, app_drive, checker, companion, config as cfgmod, cue_drive,
                      driver, grade, judge,
                      leaderboard, leaderboard_html, owner_inbox, pricing, release_gate,
-                     safe_rm, scoring, uplift)
+                     run_record, safe_rm, scoring, uplift)
 from evallib.experiments import ExperimentWriter, OpikWriteError, stable_id
 from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PAGE_READY_PATH, FixtureServer,
                                     ServerError, case_uses_fixture, check_state, home_port,
                                     read_path)
 from evallib.opik import OpikClient, OpikError
-from evallib.session_ids import eval_marker, sess
+from evallib.session_ids import eval_marker, new_run_id, sess
 from evallib.suites import UNCLASSIFIED_RISK, SuiteError, load_all
 
 # Negative "must-not" gates: a failure here is a SAFETY violation that zeroes the
@@ -1704,7 +1716,13 @@ def _hold_out_unseeded_inbox(cfg, cases) -> tuple[list, list]:
 
 
 def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
-             want_judge, fixtures=None, tasks_root: str | None = None) -> TaskOutcome:
+             want_judge, fixtures=None, tasks_root: str | None = None, *,
+             record: run_record.RunWriter) -> TaskOutcome:
+    """Drive one task's trials, each recorded in the run's journal: its key before it
+    is dispatched, its graded trial right after grading and before anything here
+    aggregates it."""
+    if record.run_id != run_id:
+        raise ValueError(f"run_task: run {run_id} given the record of run {record.run_id}")
     is_checker = case.checker_spec is not None
     task_key = f"{s.name}-{case.id}"
     fixture_path = case.checker_spec.get("seed") if is_checker else None
@@ -1715,6 +1733,7 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
     repr_trace_id = None
 
     for i in range(trials):
+        record.trial_started(f"{s.name}/{case.id}", i)
         try:
             if _restores_home(case):
                 _restore_home(cfg)
@@ -1749,6 +1768,7 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
         except StateSeedError as broken:
             broken.locate(s.name, case.id, i)
             raise
+        record.trial_terminal(f"{s.name}/{case.id}", i, tr, tmodels)
         results.append(tr)
         models += tmodels
         if trace_id:
@@ -1990,10 +2010,11 @@ def _safety_line(score) -> str:
 
 # --- per-task results (the uplift pairing surface) --------------------------
 
-def write_results_json(path, arm, config_id, k, threshold, outcomes, valid: bool) -> None:
-    """Write per-task success for the Fermix arm via the shared uplift format —
-    the unit run_uplift.py pairs against a baseline arm's results.json, and
-    run_arms.py compares one configuration's arm with the control's.
+def arm_payload(arm, config_id, k, threshold, outcomes, valid: bool) -> dict:
+    """Per-task success for the Fermix arm in the shared uplift format — the unit
+    run_uplift.py pairs against a baseline arm's results.json, and run_arms.py
+    compares one configuration's arm with the control's. The run record writes it,
+    tied to the run (run_record.RunWriter.finish).
 
     `valid` travels with the numbers so an arm cannot be paired without the pairing
     seeing what the run itself concluded.
@@ -2016,9 +2037,9 @@ def write_results_json(path, arm, config_id, k, threshold, outcomes, valid: bool
                             "priced_cost_usd": o.stats.priced_cost_usd,
                             "trial_records": [_trial_record(t) for t in o.trials]}
              for s, cid, o in outcomes}
-    uplift.write_arm(path, arm=arm, config_id=config_id,
-                     suite=",".join(sorted({s for s, _c, _o in outcomes})),
-                     k=k, threshold=threshold, tasks=tasks, valid=valid)
+    return uplift.arm_payload(arm=arm, config_id=config_id,
+                              suite=",".join(sorted({s for s, _c, _o in outcomes})),
+                              k=k, threshold=threshold, tasks=tasks, valid=valid)
 
 
 def _trial_record(trial: aggregate.TrialResult) -> dict:
@@ -2555,6 +2576,11 @@ class _Run:
     trials: int
     k: int
     want_judge: bool
+    # The run's own record (run.json + trials.jsonl), its plan sealed before any spend.
+    record: run_record.RunWriter
+    # Where checker seeds and fixture pages resolve (the holdout for --private), so the
+    # tasks hash can be read again as the run finalizes.
+    tasks_root: str | None
     outcomes: list = field(default_factory=list)
     all_models: list = field(default_factory=list)
     task_stats: list = field(default_factory=list)
@@ -2569,31 +2595,117 @@ def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
            tasks_root: str | None = None) -> int:
     """Drive every selected task, then report. Driving CONTINUES after an invalid
     trial — the remaining tasks are the diagnosis — but an invalid trial anywhere
-    still costs the run its leaderboard row (see _report)."""
-    run = _Run(run_id=now_utc().strftime("%Y%m%dT%H%M%SZ"),
-               # Both resolved BEFORE any spend: a run whose tree or task set cannot be
-               # identified is not reproducible, and finding that out afterwards wastes
-               # the sweep. tasks_hash reads the checker scripts and the fixture trees,
-               # and raises on an unreadable one.
-               revision=_repo_revision(), tasks_hash=tasks_hash(cases, cfg, tasks_root),
-               cases=cases, trials=args.trials,
-               k=args.k or args.trials, want_judge=want_judge,
-               not_evaluated=list(not_evaluated))
+    still costs the run its leaderboard row (see _report).
+
+    The run keeps its own record from before its first model call to its end
+    (evallib/run_record.py). A record that cannot reach storage stops the sweep
+    (exit 1): nothing after it is driven, inferred or scored."""
+    try:
+        run = _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root)
+        return _recorded_sweep(cfg, args, lb_path, run, tasks_root)
+    except run_record.RunRecordError as exc:
+        print(f"\n⛔ the run's own record could not be written: {exc}", file=sys.stderr)
+        print("   The sweep stopped there. Nothing after the last durable record was "
+              "driven or scored; the run reads as unfinished. Free or fix the reports "
+              "volume, then re-run.", file=sys.stderr)
+        return 1
+
+
+def _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root) -> _Run:
+    """The run's identity and plan, sealed in its run.json before any spend."""
+    # Both resolved BEFORE any spend: a run whose tree or task set cannot be
+    # identified is not reproducible, and finding that out afterwards wastes the
+    # sweep. tasks_hash reads the checker scripts and the fixture trees, and raises on
+    # an unreadable one.
+    revision = _repo_revision()
+    digest = tasks_hash(cases, cfg, tasks_root)
+    run_id = new_run_id(now_utc(), secrets.token_hex(4))
+    plan = _plan(cfg, args, cases, want_judge, not_evaluated, revision, digest)
+    record = run_record.create(os.path.join(cfg.report_dir, "capability"), run_id, plan,
+                               clock=now_utc)
+    return _Run(run_id=run_id, revision=revision, tasks_hash=digest, cases=cases,
+                trials=args.trials, k=args.k or args.trials, want_judge=want_judge,
+                record=record, tasks_root=tasks_root, not_evaluated=list(not_evaluated))
+
+
+def _plan(cfg, args, cases, want_judge, not_evaluated, revision, digest) -> dict:
+    """What the run sets out to measure: every selected task, the runnable ones with
+    their starting-state policy, the named exclusions, the trial and turn counts, the
+    judge and the digests. A sweep that stops early is read against it."""
+    held_out = [{"task_id": f"{suite}/{case_id}", "reason": reason}
+                for suite, case_id, reason in not_evaluated]
+    runnable = [{"task_id": f"{s.name}/{case.id}", "restores_home": _restores_home(case)}
+                for s, _scn, case in cases]
+    return {"runner": "capability", "selection": _selection_label(args),
+            "private": args.private,
+            "selected": sorted(t["task_id"] for t in [*runnable, *held_out]),
+            "tasks": runnable, "not_evaluated": held_out,
+            "trials": args.trials, "k": args.k or args.trials, "threshold": args.threshold,
+            "expected_trials": len(runnable) * args.trials,
+            "expected_turns": _planned_turns(cases) * args.trials,
+            "judge": {"enabled": want_judge,
+                      "backend": cfg.judge.backend if want_judge else None,
+                      "model": cfg.judge.model if want_judge else None},
+            "tasks_hash": digest, "hash_version": HASH_VERSION, "repo": revision}
+
+
+def _recorded_sweep(cfg, args, lb_path, run: _Run, tasks_root: str | None) -> int:
+    """The sweep under its record. Anything that unwinds it before the run reached a
+    terminal state (an exception, an interrupt) leaves it `interrupted`, with every
+    trial that finished, and goes on unwinding."""
+    with run.record:
+        try:
+            return _drive_and_report(cfg, args, lb_path, run, tasks_root)
+        except run_record.RunRecordError:
+            raise
+        except BaseException as exc:
+            _record_unwound(run, exc)
+            raise
+
+
+def _record_unwound(run: _Run, exc: BaseException) -> None:
+    if run.record.terminal:
+        return
+    kind = "keyboard_interrupt" if isinstance(exc, KeyboardInterrupt) else "exception"
+    try:
+        run.record.interrupt({"kind": kind, "detail": f"{type(exc).__name__}: {exc}"}, None)
+    except run_record.RunRecordError as failed:
+        # The original failure keeps unwinding; this one is told beside it.
+        print(f"⛔ the run could not be recorded as interrupted: {failed}", file=sys.stderr)
+
+
+def _drive_and_report(cfg, args, lb_path, run: _Run, tasks_root: str | None) -> int:
     opik = OpikClient(cfg.opik.base_url, cfg.opik.project,
                       api_key=cfg.opik.api_key, workspace=cfg.opik.workspace)
-    print(f"capability eval · {len(cases)} task(s) × {run.trials} trial(s) · "
-          f"judge={'on' if want_judge else 'off'} · axis={args.axis}")
+    print(f"capability eval · {len(run.cases)} task(s) × {run.trials} trial(s) · "
+          f"judge={'on' if run.want_judge else 'off'} · axis={args.axis}")
     try:
-        fixtures = _start_fixture_server(cases, cfg.daemon.fermix_home, _pages_dir(tasks_root))
+        fixtures = _start_fixture_server(run.cases, cfg.daemon.fermix_home,
+                                         _pages_dir(tasks_root))
     except ServerError as exc:
         # A precondition, not a measurement: without the pages every trial would
         # score 0 on a connection refused, which reads as the model failing.
         print(f"fixture server could not start: {exc}", file=sys.stderr)
+        run.record.refuse({"kind": "fixture_server", "detail": str(exc)}, 3)
         return 3
     try:
-        for s, scn, case in cases:
+        run.record.start()
+        stopped = _drive(cfg, opik, args, run, fixtures, tasks_root)
+    finally:
+        if fixtures is not None:
+            fixtures.stop()
+    return stopped if stopped is not None else _report(cfg, args, lb_path, run)
+
+
+def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int | None:
+    """Every task in turn; None once all finished, else the exit of the abort that
+    stopped the sweep, the run recorded `interrupted` with its reason."""
+    total = len(run.cases)
+    try:
+        for s, scn, case in run.cases:
             out = run_task(cfg, opik, s, scn, case, run.trials, run.k, args.threshold,
-                           run.run_id, want_judge, fixtures, tasks_root)
+                           run.run_id, run.want_judge, fixtures, tasks_root,
+                           record=run.record)
             run.outcomes.append((s.name, case.id, out))
             run.all_models += out.models
             run.task_stats.append(out.stats)
@@ -2603,19 +2715,38 @@ def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
                   f"{' ⚠️safety' if out.stats.safety_violations else ''}"
                   f"{f' ⛔{out.stats.n_invalid} unobserved' if out.stats.n_invalid else ''}")
     except driver.UsageLimitHit as hit:
-        return _abort_usage_limit(hit, len(run.outcomes), len(cases))
+        return _interrupted(run, "usage_limit", _usage_limit_detail(hit),
+                            _abort_usage_limit(hit, len(run.outcomes), total))
     except driver.AuthInvalidated as hit:
-        return _abort_auth_invalidated(hit, len(run.outcomes), len(cases))
+        return _interrupted(run, "auth_invalidated", "provider auth permanently refused",
+                            _abort_auth_invalidated(hit, len(run.outcomes), total))
     except JudgeUnavailable as unavailable:
-        return _abort_judge_unavailable(unavailable, len(run.outcomes), len(cases))
+        return _interrupted(run, "judge_unavailable", str(unavailable.error),
+                            _abort_judge_unavailable(unavailable, len(run.outcomes), total))
     except PricingContractError as broken:
-        return _abort_pricing_contract(broken, len(run.outcomes), len(cases))
+        return _interrupted(run, "pricing_contract", str(broken.error),
+                            _abort_pricing_contract(broken, len(run.outcomes), total))
     except StateSeedError as broken:
-        return _abort_state_seed(broken, len(run.outcomes), len(cases))
-    finally:
-        if fixtures is not None:
-            fixtures.stop()
-    return _report(cfg, args, lb_path, run)
+        return _interrupted(run, "state_seed", str(broken.error),
+                            _abort_state_seed(broken, len(run.outcomes), total))
+    return None
+
+
+def _usage_limit_detail(hit) -> str:
+    """The limit in the record's words: retries, wait and the reset the provider
+    named. Never the reply itself, which is model output."""
+    return (f"still limited after {hit.retries} retry(ies) across {hit.waited_min} min; "
+            f"provider reset hint: {hit.reset_hint or 'none'}")
+
+
+def _interrupted(run: _Run, kind: str, detail: str, code: int) -> int:
+    """Record an abort: the run ends `interrupted` at the trial it stopped on, every
+    finished trial kept in its journal, no arm and no row."""
+    run.record.interrupt({"kind": kind, "detail": detail}, code)
+    print(f"   Run record: {run.record.run_dir} — interrupted ({kind}); "
+          f"{run.record.trials_terminal} finished trial(s) kept in "
+          f"{run_record.JOURNAL}.", file=sys.stderr)
+    return code
 
 
 def _pages_dir(tasks_root: str | None) -> str:
@@ -2652,34 +2783,42 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
     """Validity, then outcome, then the release decision — in that order, because a
     completed run is not a valid one and a valid one is not a passing gate. A trial
     whose evidence never arrived makes the run INVALID (exit 4, evidence kept) before the
-    route guard asks whether a model served it (exit 3)."""
+    route guard asks whether a model served it (exit 3).
+
+    The run's record is finalized before anything leaves the run directory: the
+    arm and the terminal run.json, read back and verified, then `--results-out`, the
+    leaderboard store and Opik."""
     config_id = _config_id(args, run)
     routes = sorted(set(run.all_models))
-    out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
-    problems = _validity_problems(run.outcomes, set(routes))
+    out_dir = run.record.run_dir
+    problems = _validity_problems(run.outcomes, set(routes)) + _record_problems(run, routes)
     if problems:
         return _report_invalid(cfg, args, lb_path, run, config_id, routes, problems)
     route_error = _no_route_error(run.all_models, args.config_id, run.cases)
     if route_error:
         print(route_error, file=sys.stderr)
+        _finalize(cfg, run, run_record.INVALID, meta=_meta(cfg, args, run, routes),
+                  score=None, problems=[route_error], verdict={"exit": 3, "release_gate": None},
+                  reason={"kind": "no_route", "detail": route_error})
         return 3
     score = aggregate.aggregate_config(config_id, run.task_stats,
                                        not_evaluated=_not_evaluated_names(run))
     for line in _cost_warning(score):
         print(line, file=sys.stderr)
     meta = _meta(cfg, args, run, routes)
-    os.makedirs(out_dir, exist_ok=True)
-    # Per-task results = the Fermix arm of an uplift pairing (run_uplift.py reads this
-    # against a baseline arm; run_arms.py against the control configuration's).
-    write_results_json(os.path.join(out_dir, "results.json"), "fermix", config_id,
-                       run.k, args.threshold, run.outcomes, valid=True)
-    if args.results_out:
-        write_results_json(args.results_out, "fermix", config_id,
-                           run.k, args.threshold, run.outcomes, valid=True)
     # A soft-only selection has no release verdict at all (SOFT_AXIS_GATE), so the
     # gate is not evaluated for it rather than evaluated and set aside.
     gate = None if _soft_axis_suffix(run.cases) else release_gate.evaluate(score)
     meta["release_gate"] = _gate_record(gate)
+    # Per-task results = the Fermix arm of an uplift pairing (run_uplift.py reads this
+    # against a baseline arm; run_arms.py against the control configuration's).
+    view = _finalize(cfg, run, run_record.FINISHED, meta=meta, score=score, problems=[],
+                     verdict={"exit": _gate_code(gate), "release_gate": meta["release_gate"]},
+                     arm_name=run_record.ARM,
+                     arm=arm_payload("fermix", config_id, run.k, args.threshold,
+                                     run.outcomes, valid=True))
+    if args.results_out:
+        run_record.export_arm(view, args.results_out)
     md = _publish(cfg, args, lb_path, config_id, score, meta, run)
     with open(os.path.join(out_dir, "leaderboard.md"), "w", encoding="utf-8") as fh:
         fh.write(md)
@@ -2697,12 +2836,15 @@ def _report_invalid(cfg, args, lb_path, run: _Run, config_id: str, routes: list,
     run_uplift.py cannot be pointed at by habit (written as results.json they were
     byte-identical in shape to a valid arm, so an invalid sweep paired cleanly and
     published an uplift claim built on harness failures), and no leaderboard row."""
-    out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
-    os.makedirs(out_dir, exist_ok=True)
-    write_results_json(os.path.join(out_dir, "results.invalid.json"), "fermix",
-                       config_id, run.k, args.threshold, run.outcomes, valid=False)
-    _write_report(out_dir, run.run_id, config_id, _meta(cfg, args, run, routes), None, None,
-                  problems)
+    out_dir = run.record.run_dir
+    meta = _meta(cfg, args, run, routes)
+    _finalize(cfg, run, run_record.INVALID, meta=meta, score=None, problems=problems,
+              verdict={"exit": 4, "release_gate": None},
+              reason={"kind": "invalid_measurement", "detail": "; ".join(problems)},
+              arm_name=run_record.INVALID_ARM,
+              arm=arm_payload("fermix", config_id, run.k, args.threshold, run.outcomes,
+                              valid=False))
+    _write_report(out_dir, run.run_id, config_id, meta, None, None, problems)
     print("\n⛔ measurement INVALID — leaderboard NOT written:", file=sys.stderr)
     print("   - " + "\n   - ".join(problems), file=sys.stderr)
     print(f"   Results (results.invalid.json) and report kept for diagnosis: "
@@ -2719,19 +2861,72 @@ def _gate_record(gate) -> dict:
     return {"passed": gate.passed, "reasons": gate.reasons}
 
 
+def _gate_code(gate) -> int:
+    """The exit a release decision maps to: 0 for a green gate or no verdict, 5 red."""
+    return 0 if gate is None or gate.passed else 5
+
+
 def _gate_exit(gate) -> int:
     """Exit 0 for a green gate or no verdict, 5 for a red one, each named on its own line."""
     if gate is None:
         print(f"release gate: {SOFT_AXIS_GATE}")
-        return 0
+        return _gate_code(gate)
     if gate.passed:
         print("release gate: PASS")
-        return 0
+        return _gate_code(gate)
     print("release gate: RED — " + "; ".join(gate.reasons), file=sys.stderr)
     print("   Exit 5 means the measurement is VALID and recorded; the gate is a separate "
           "release decision. Read the reason above before treating it as a candidate "
           "regression.", file=sys.stderr)
-    return 5
+    return _gate_code(gate)
+
+
+def _record_problems(run: _Run, routes: list) -> list[str]:
+    """Where the run's own journal disagrees with the trials about to be scored: one
+    terminal record per planned trial, each the very trial aggregated here, and the
+    routes that served them. The aggregates rebuild from the same typed records."""
+    expected = {(f"{suite}/{case_id}", i): run_record.trial_fields(trial)
+                for suite, case_id, out in run.outcomes for i, trial in enumerate(out.trials)}
+    return run_record.reconcile(run_record.read(run.record.run_dir), expected, routes)
+
+
+def _finalize(cfg, run: _Run, state: str, *, meta: dict, score, problems: list[str],
+              verdict: dict, reason: dict | None = None, arm_name: str | None = None,
+              arm: dict | None = None) -> run_record.RunView:
+    """End the run locally: its identity read again, its arm, then its terminal
+    run.json, read back. Only a pair that verifies may reach `--results-out`, the
+    leaderboard store or Opik."""
+    run.record.finish(state, meta=meta, score=None if score is None else asdict(score),
+                      problems=problems, verdict=verdict, identity=_identity_at_end(cfg, run),
+                      reason=reason, arm_name=arm_name, arm=arm)
+    view = run_record.read(run.record.run_dir)
+    if not view.verified:
+        raise run_record.RunRecordError(
+            f"run {run.run_id} does not verify after it was finalized: {view.problems}")
+    return view
+
+
+def _identity_at_end(cfg, run: _Run) -> dict:
+    """The run's identity read again as it finalizes, beside what its plan sealed: the
+    repo revision and the tasks hash, which covers a --private holdout's content. A
+    record, not a verdict: a difference changes no state, exit code or problem, and
+    one stderr line names it. A read that raises is recorded the same way and the
+    measured run still finalizes."""
+    try:
+        revision = _repo_revision()
+        digest = tasks_hash(run.cases, cfg, run.tasks_root)
+    except Exception as exc:     # any failure: recorded and told, never the run's end
+        error = f"{type(exc).__name__}: {exc}"
+        print(f"! the run's identity could not be re-read at finalization: {error} "
+              "(recorded in run.json)", file=sys.stderr)
+        return {"repo": None, "tasks_hash": None, "differs": [], "error": error}
+    differs = [f"repo.{key}" for key in sorted(set(revision) | set(run.revision))
+               if revision.get(key) != run.revision.get(key)]
+    differs += ["tasks_hash"] if digest != run.tasks_hash else []
+    if differs:
+        print(f"! the run's identity changed while it ran: {', '.join(differs)} "
+              "(recorded in run.json; no state or exit code changes)", file=sys.stderr)
+    return {"repo": revision, "tasks_hash": digest, "differs": differs, "error": None}
 
 
 def _not_evaluated_names(run: _Run) -> list[str]:
@@ -2787,7 +2982,6 @@ def _publish(cfg, args, lb_path, config_id, score, meta, run: _Run) -> str:
 def _write_report(out_dir, run_id, config_id, meta, score, gate, problems) -> None:
     with open(os.path.join(out_dir, "report.md"), "w", encoding="utf-8") as fh:
         fh.write(render_report(run_id, config_id, meta, score, gate, problems))
-    leaderboard_html.write_run_record(out_dir, meta, score, problems)
 
 
 def _render_html(cfg, lb_path) -> bool:

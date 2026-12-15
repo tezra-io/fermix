@@ -25,18 +25,16 @@ import bisect
 import hashlib
 import html
 import json
-import math
 import os
 import re
 import statistics
 import subprocess
-from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from datetime import datetime
 
-from . import aggregate
+from . import aggregate, run_record, session_ids
 from .leaderboard import CURRENT_HASH_VERSION, cohort_key
 
-RUN_DIR = re.compile(r"^\d{8}T\d{6}Z$")
 HTML_NAME = "leaderboard.html"
 # Runs that did not record a commit are placed on this ref's history.
 HISTORY_REF = "origin/dev"
@@ -69,7 +67,7 @@ def load_runs(capability_dir: str, store: dict) -> list[dict]:
     runs = []
     for name in sorted(os.listdir(capability_dir)):
         path = os.path.join(capability_dir, name)
-        if not (RUN_DIR.match(name) and os.path.isdir(path)):
+        if not (session_ids.is_run_id(name) and os.path.isdir(path)):
             continue
         try:
             run = _read_run(path, name, by_run.get(name))
@@ -87,7 +85,7 @@ def _read_run(path: str, run_id: str, store_row: dict | None) -> dict | None:
     results, valid = _results_file(path)
     if results is None:
         return None
-    recorded = _read_json(os.path.join(path, "run.json"))
+    recorded = run_record.summary(path)
     report = _parse_report(os.path.join(path, "report.md"))
     meta = (recorded or {}).get("meta") or (store_row or {}).get("meta") or report["meta"]
     score_row = (recorded or {}).get("score") or (store_row or {}).get("score")
@@ -229,7 +227,7 @@ def _mean(values: list[float]) -> float | None:
 
 
 def _run_time(run_id: str) -> datetime:
-    return datetime.strptime(run_id, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    return session_ids.run_started(run_id)
 
 
 # --- commits -----------------------------------------------------------------------
@@ -705,27 +703,6 @@ def _commit_cell(commit: dict | None) -> str:
 
 
 # --- I/O -----------------------------------------------------------------------------
-
-def write_run_record(out_dir: str, meta: dict, score, problems: list[str]) -> None:
-    """run.json: the one file this page reads for a run's identity and score. `score` is
-    the run's ConfigScore, or None for an invalid run, which has no score."""
-    record = {"meta": meta, "score": _finite(asdict(score)) if score is not None else None,
-              "problems": list(problems)}
-    with open(os.path.join(out_dir, "run.json"), "w", encoding="utf-8") as fh:
-        json.dump(record, fh, indent=2, allow_nan=False)
-
-
-def _finite(value):
-    """inf (`*_per_success` when nothing passed) has no JSON form: it is written as null,
-    the same way the leaderboard store writes it."""
-    if isinstance(value, float) and not math.isfinite(value):
-        return None
-    if isinstance(value, dict):
-        return {k: _finite(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_finite(v) for v in value]
-    return value
-
 
 def write(report_dir: str, store: dict, repo_dir: str, now: datetime,
           ref: str = HISTORY_REF) -> str:

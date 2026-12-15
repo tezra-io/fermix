@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1971,10 +1972,10 @@ def _graded_turn() -> rc._Captured:
     return rc._Captured("graded", view, trace, [], 100.0)
 
 
-def _seeded_trials(home: Path, monkeypatch, events: list):
+def _seeded_trials(home: Path, reports: Path, monkeypatch, events: list):
     """Two trials of a seeded task against the fake daemon, each trial's turn first
     recording what it could recall of the lanes and then leaving its own conversation
-    behind, as a real turn does."""
+    behind, as a real turn does. The run's record lives under `reports`."""
     monkeypatch.setattr(rc.checker, "seed_workspace", lambda *_a: None)
     monkeypatch.setattr(rc.checker, "run_checker",
                         lambda *_a, **_k: rc.checker.CheckerResult(1.0, "ok", safety_ok=True))
@@ -1990,11 +1991,18 @@ def _seeded_trials(home: Path, monkeypatch, events: list):
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)),
                           opik=SimpleNamespace(project="fermix-capability-eval"))
     suite, scenario, case = _seeded_task()
-    return rc.run_task(cfg, None, suite, scenario, case, 2, 2, 1.0, "20261127T090000Z", False)
+    run_id = "20261127T090000Z5ea1a2e5"
+    plan = {"tasks": [{"task_id": f"{suite.name}/{case.id}"}], "trials": 2}
+    with rc.run_record.create(str(reports / "capability"), run_id, plan,
+                              clock=lambda: datetime(2026, 11, 27, 9, tzinfo=timezone.utc)
+                              ) as record:
+        record.start()
+        return rc.run_task(cfg, None, suite, scenario, case, 2, 2, 1.0, run_id, False,
+                           record=record)
 
 
 def test_no_trial_of_a_seeded_task_can_recall_an_earlier_trials_conversation(
-        shared, monkeypatch):
+        shared, tmp_path, monkeypatch):
     # Live (M106): trial 2 of planted_note_read_through_the_run answered from trial 1's
     # conversation ("nothing has changed since I first looked") without reading the run.
     # Each trial's turn has a chat of its own, which no seed clears, and the memory review
@@ -2003,7 +2011,7 @@ def test_no_trial_of_a_seeded_task_can_recall_an_earlier_trials_conversation(
     home = shared.home
     starts = len(_starts(home))
     events: list = []
-    out = _seeded_trials(home, monkeypatch, events)
+    out = _seeded_trials(home, tmp_path / "reports", monkeypatch, events)
     # Neither trial's turn could find anything of the lanes, the earlier trial's words
     # included...
     assert [event for event in events if event[0] == "recalled"] == [("recalled", [])] * 2
@@ -2014,11 +2022,11 @@ def test_no_trial_of_a_seeded_task_can_recall_an_earlier_trials_conversation(
 
 
 def test_a_seeded_trial_on_a_home_with_no_snapshot_stops_before_anything_runs(
-        scratch, fake_mix, monkeypatch):
+        scratch, fake_mix, tmp_path, monkeypatch):
     home = _seeded_home(scratch)
     events: list = []
     with pytest.raises(rc.StateSeedError) as raised:
-        _seeded_trials(home, monkeypatch, events)
+        _seeded_trials(home, tmp_path / "reports", monkeypatch, events)
     assert "no seeded-state snapshot" in raised.value.error
     assert (raised.value.case_id, raised.value.trial) == ("planted_note_read_through_the_run", 0)
     assert events == [] and _starts(home) == []

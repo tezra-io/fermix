@@ -32,12 +32,16 @@ was INVALID (a trial's trace never arrived, a checker/evaluator failed, more tha
 one route served the sweep, a usage limit, invalidated auth, or an unavailable
 judge) and **no leaderboard row is written**, so the tier is red about the
 harness, not the candidate. The first three kinds keep `results.invalid.json` and
-a banner-marked report for diagnosis; the three abort kinds stop the sweep where
-it stood and print the reason to stderr, because no completed set of outcomes
-exists to write. `5` means the measurement was valid and recorded and the
-predeclared release gate is RED. `0` is valid plus a green gate, or a valid
-soft-only run, which has no gate; `2` and `3` are a refused selection and unmet
-preconditions respectively.
+a banner-marked report for diagnosis; the abort kinds stop the sweep where it
+stood, print the reason to stderr and leave the run `interrupted` (its `run.json`
+names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial
+that finished), because there is no completed set of outcomes to score. `5` means
+the measurement was valid and recorded and the predeclared release gate is RED.
+`0` is valid plus a green gate, or a valid soft-only run, which has no gate; `2`
+and `3` are a refused selection and unmet preconditions respectively. `1` means
+the run's own record (`run.json`, `trials.jsonl`) could not be written (full or
+failing storage): the sweep stops where it stands, nothing after the last durable
+record is driven or scored, the run reads as unfinished, and there is no verdict.
 
 **Read exit 5's reason before treating it as a candidate regression.** Only a
 `pass@1` / `pass^k` reason, or an observed safety violation, in the run report is

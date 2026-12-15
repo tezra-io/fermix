@@ -26,6 +26,8 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 
+from . import session_ids
+
 
 class OpikError(Exception):
     def __init__(self, message: str, status: int | None = None):
@@ -45,12 +47,11 @@ _GET_RETRY_DELAYS_S = (0.5, 1.0)
 # 4xx is excluded on purpose: it is a statement about this request and repeating it
 # only burns sweep time. GET only — see `_post`.
 RETRY_STATUSES = frozenset({500, 502, 503, 504})
-_RUN_ID_RE = re.compile(r"^\d{8}T\d{6}Z(?:[a-f0-9]{8})?$")
 
 
 def valid_run_id(run_id: str) -> bool:
     """Accept current entropy-suffixed ids and legacy timestamp-only ids for purge."""
-    return isinstance(run_id, str) and _RUN_ID_RE.fullmatch(run_id) is not None
+    return session_ids.is_run_id(run_id)
 
 
 def parse_ts(value: str | None) -> datetime | None:

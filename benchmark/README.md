@@ -236,9 +236,10 @@ one decided the outcome:
 | exit | meaning |
 |---|---|
 | `0` | measurement valid, leaderboard written, release gate green — or not applicable: a soft-only (taste) selection such as `cap_response_quality` is a directional signal with no release verdict, and prints *"release gate: not applicable — soft taste axis"* |
+| `1` | the run's own record (`run.json`, `trials.jsonl`) could not be written (full or failing storage): the sweep stops where it stands, nothing after the last durable record is driven or scored, the run reads as unfinished, and there is no verdict |
 | `2` | usage / selection / argument refusal — nothing was driven |
 | `3` | preconditions (Opik or daemon down, a seeded task's reset the keeper would refuse), or no route served the sweep: no trace names a model, whatever `--config-id` says. The one exception is a selection every task of which reaches no model by design (typed owner commands, app drives with no `say`): it is reported on the `no-model` row and exits by its trials. A run with an invalid trial is exit `4` first, whatever its traces name |
-| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, more than one route, a usage limit, invalidated auth, or an unavailable judge. No leaderboard row. The first three kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the three abort kinds stop the sweep where it stood and print the reason to stderr instead, because there is no completed set of outcomes to write |
+| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, more than one route, a usage limit, invalidated auth, or an unavailable judge. No leaderboard row. The first three kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score |
 | `5` | measurement valid and recorded, release gate RED |
 
 The gate's targets are **initial** product targets pending calibration, declared
@@ -518,7 +519,12 @@ re-renders it too). Open that page rather than reading the markdown. It has thre
   ticked runs side by side task by task.
 
 Time and cost sit in a column block labelled "beside the score, never ranked". Each run
-writes `run.json` (its identity, score and any invalidity reasons) and per-task tokens
+writes `run.json` (its plan, state, identity, score and any invalidity reasons; a
+finished or invalid run also records, as `identity_at_end`, its repo revision and
+tasks hash read again as it finalized and the names of any that differ from the
+sealed ones, printed to stderr too and changing no state or exit code),
+`trials.jsonl` (each trial's start and graded outcome; `bin/evallib/run_record.py`
+describes both) and per-task tokens
 and rate-card cost into `results.json`, beside every trial's record (`trial_records`:
 its success, whether it was a valid measurement, its status and the checker's own
 detail, which `bin/judgment_agreement.py` reads). Runs from before that recorded neither their
@@ -1496,7 +1502,7 @@ Linux laptop's homes and backups held no computer-use rows.
 
 ## 6. Where results land / housekeeping
 
-- **Leaderboard:** `reports/capability/leaderboard.json` (+ per-run `reports/capability/<ts>/`).
+- **Leaderboard:** `reports/capability/leaderboard.json` (+ per-run `reports/capability/<run_id>/`).
 - **Opik:** one experiment per model under the `fermix-capability` dataset + feedback
   scores on each turn's trace (filter Opik by thread `e2e-cap-`). Safe runs use
   `fermix-dev`; isolated runs use their configured eval/e2e project.
