@@ -338,6 +338,25 @@ def test_auto_run_scores_the_private_suites_and_keeps_the_worse_code(
     assert result.stdout.splitlines().count("cleaned") == 1
 
 
+# A private sweep that dies writes no terminal result: 1 is an uncaught Python exception,
+# 137 a SIGKILL. The runner's own codes are 0, 2, 3, 4 and 5.
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §04 known defect: a private sweep that dies leaves the release "
+                          "command green")
+@pytest.mark.parametrize("died", [1, 137])
+def test_auto_run_is_never_green_when_the_private_sweep_dies(tmp_path, stub_path, died):
+    result = _auto_run_with_private(tmp_path, stub_path, public=0, private=died)
+    if f"private runner exited with code {died}" not in result.stderr:
+        pytest.fail(f"the private sweep never ran: {result.stderr}")
+    assert result.returncode != 0, result.stderr
+
+
+def test_auto_run_stays_green_when_the_private_sweep_finishes_green(tmp_path, stub_path):
+    result = _auto_run_with_private(tmp_path, stub_path, public=0, private=0)
+    assert "private runner exited with code 0" in result.stderr
+    assert result.returncode == 0, result.stderr
+
+
 def test_a_failed_private_sync_starts_nothing(tmp_path, stub_path):
     result = _auto_run_with_private(tmp_path, stub_path, sync_ok=False)
     assert result.returncode == 3

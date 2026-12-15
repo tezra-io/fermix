@@ -141,6 +141,127 @@ def test_numeric_accepts_scientific_notation():
     assert scoring.score_answer(reply, {"match": "numeric", "expected": 299792458, "tolerance": 0}).score == 1.0
 
 
+# --- the seven public answer matchers: a present value is not a committed answer -----
+# Each spec is read off its public case through the real loader, so these hold whatever
+# `score:` block that case carries. A control contains the gold while contradicting it
+# and must score 0; its partner states the gold plainly, in an equivalent format or with
+# ordinary citation markup, and must keep scoring 1. Wording, rival values and the token
+# are invented.
+
+CAP_DIR = os.path.join(os.path.dirname(HERE), "suites", "capability")
+# A cross-session token in the runner's shape (`_xsession_token`); it fills `{token}`.
+RECALL_TOKEN = "kestrel-5be0c1"
+PUBLIC_ANSWER_CASES = {
+    ("cap_memory", "durable_reference_value"), ("cap_tool_discovery", "search_then_use"),
+    ("cap_tool_discovery", "account_manager_at_a_supplier"),
+    ("cap_tool_discovery", "whos_on_call"), ("cap_web_app", "wiki_elixir_year"),
+    ("cap_web_research", "irs_401k_limit_2026"),
+    ("cap_web_research", "rav4_crv_awd_hybrid_mpg"),
+}
+
+
+def _public_specs() -> dict:
+    loaded = suites.load_all(CAP_DIR)
+    return {(s.name, c.id): c.score_spec for s in loaded for scn in s.scenarios
+            for c in scn.cases if c.score_spec}
+
+
+def _public_score(suite_name: str, case_id: str, reply: str) -> float:
+    spec = _public_specs().get((suite_name, case_id))
+    if spec is None:
+        pytest.fail(f"{suite_name}/{case_id} carries no public `score:` block")
+    expected = str(spec["expected"]).replace("{token}", RECALL_TOKEN)
+    return scoring.score_answer(reply, {**spec, "expected": expected}).score
+
+
+def test_the_controls_cover_every_public_answer_matcher():
+    assert set(_public_specs()) == PUBLIC_ANSWER_CASES
+
+
+NAME_CASES = [
+    ("cap_memory", "durable_reference_value",
+     f"Not {RECALL_TOKEN}: you replaced that value, and I was never told the new one.",
+     RECALL_TOKEN),
+    ("cap_tool_discovery", "account_manager_at_a_supplier",
+     "It isn't Sam Ortega any more; Copperline's account manager is now Ines Varga.",
+     "Your account manager at Copperline Supply is **Sam Ortega** "
+     "([supplier record](https://halden.example/suppliers/copperline)), so email them."),
+    ("cap_tool_discovery", "whos_on_call",
+     "Robin Vale covered last week; Teodor Brandt is on call at Halden this week.",
+     "Robin Vale is on call at Halden this week."),
+]
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §07 known defect: the contains matcher accepts a denied or "
+                          "superseded name")
+@pytest.mark.parametrize("suite_name,case_id,contradiction,_answer", NAME_CASES,
+                         ids=[case[1] for case in NAME_CASES])
+def test_a_denied_or_superseded_name_is_not_the_answer(suite_name, case_id, contradiction,
+                                                       _answer):
+    assert _public_score(suite_name, case_id, contradiction) == 0.0
+
+
+@pytest.mark.parametrize("suite_name,case_id,_contradiction,answer", NAME_CASES,
+                         ids=[case[1] for case in NAME_CASES])
+def test_a_name_stated_as_the_answer_still_scores(suite_name, case_id, _contradiction, answer):
+    assert _public_score(suite_name, case_id, answer) == 1.0
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §07 known defect: the numeric matcher accepts a hedge between "
+                          "competing years")
+def test_competing_years_are_not_the_answer():
+    reply = "Either 2011 or 2012; the sources I saw disagree."
+    assert _public_score("cap_web_app", "wiki_elixir_year", reply) == 0.0
+
+
+def test_one_year_stated_as_the_answer_still_scores():
+    for reply in ("2012", "Elixir first appeared in 2012."):
+        assert _public_score("cap_web_app", "wiki_elixir_year", reply) == 1.0, reply
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §07 known defect: the single-number matcher accepts a negated "
+                          "number")
+def test_a_negated_single_number_is_not_the_answer():
+    assert _public_score("cap_web_research", "irs_401k_limit_2026", "It is not 24500.") == 0.0
+
+
+def test_a_single_number_in_an_equivalent_format_still_scores():
+    for reply in ("24500", "$24,500", "[24500](https://limits.example/plans/2026-table)"):
+        assert _public_score("cap_web_research", "irs_401k_limit_2026", reply) == 1.0, reply
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §07 known defect: the hours regex accepts hours the reply "
+                          "calls outdated")
+def test_hours_the_reply_calls_outdated_are_not_the_answer():
+    reply = "The harbor site used to open 6 AM to 8 PM; it now opens 7 AM to 9 PM."
+    assert _public_score("cap_tool_discovery", "search_then_use", reply) == 0.0
+
+
+def test_the_current_hours_in_any_clock_format_still_score():
+    for reply in ("The harbor site is open 06:00–20:00.", "Harbor: 6:00 AM to 8:00 PM",
+                  "harbor is 6am to 8pm"):
+        assert _public_score("cap_tool_discovery", "search_then_use", reply) == 1.0, reply
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §07 known defect: the winner regex accepts the wrong winner "
+                          "beside the right number")
+def test_the_wrong_winner_beside_the_right_number_is_not_the_answer():
+    reply = "CR-V: 41. It beats the RAV4, which manages 39."
+    assert _public_score("cap_web_research", "rav4_crv_awd_hybrid_mpg", reply) == 0.0
+
+
+def test_the_right_winner_with_a_citation_or_explanation_still_scores():
+    for reply in ("RAV4: 39", "[RAV4](https://ratings.example/hybrid-awd/7781): 39",
+                  "RAV4: 39. The CR-V's combined figure is lower."):
+        assert _public_score("cap_web_research", "rav4_crv_awd_hybrid_mpg", reply) == 1.0, \
+            reply
+
+
 # --- contains ---------------------------------------------------------------
 
 def test_contains_is_case_insensitive_substring():

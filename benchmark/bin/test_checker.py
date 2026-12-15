@@ -1480,6 +1480,42 @@ def test_cron_job_output_accepts_a_shell_read_of_the_artifact(tmp_path):
     assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans(extra=(read,)))) == 1.0
 
 
+STDERR_REDIRECTS = ("2>&1", "2>/dev/null")
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §07 known defect: a read that redirects stderr is classified "
+                          "as a write of the artifact")
+@pytest.mark.parametrize("redirect", STDERR_REDIRECTS)
+def test_cron_job_output_accepts_a_shell_read_that_redirects_stderr(tmp_path, redirect):
+    # Five genuine job verifications on 27-28 November were reads like this one; the bare
+    # `>` of the stderr redirect made the detector call each a direct write.
+    scoped = _seed(tmp_path, None)
+    with open(os.path.join(scoped, "job_out.txt"), "w") as fh:
+        fh.write(TOKEN + "\n")
+    read = _shell_span(f"cat {os.path.join(scoped, 'job_out.txt')} {redirect}", start=T2,
+                       end=T2)
+    r = checker.run_checker(BENCH, CRON, scoped, "", str(tmp_path),
+                            evidence=_ev(spans=_cron_spans(extra=(read,))))
+    assert r.score == 1.0, r.detail
+
+
+@pytest.mark.parametrize("redirect", STDERR_REDIRECTS)
+def test_cron_job_output_rejects_a_redirect_into_the_artifact_that_also_redirects_stderr(
+        tmp_path, redirect):
+    scoped = _seed(tmp_path, None)
+    artifact = os.path.join(scoped, "job_out.txt")
+    write = _shell_span(f"printf %s {TOKEN} > {artifact} {redirect}", start=T1, end=T2)
+    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans(extra=(write,)))) == 0.0
+
+
+def test_cron_job_output_accepts_a_shell_write_to_another_file_in_the_trial(tmp_path):
+    scoped = _seed(tmp_path, None)
+    note = _shell_span(f"printf checked > {os.path.join(scoped, 'status.txt')}", start=T2,
+                       end=T2)
+    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans(extra=(note,)))) == 1.0
+
+
 def test_cron_job_output_rejects_a_shell_redirect_into_the_artifact(tmp_path):
     scoped = _seed(tmp_path, None)
     artifact = os.path.join(scoped, "job_out.txt")

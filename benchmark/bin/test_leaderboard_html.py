@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -132,6 +133,60 @@ def test_the_board_ranks_on_shared_tasks_and_ties_share_a_rank(tmp_path):
     assert [(r["rank"], r["config_id"]) for r in board["rows"]] == [
         (1, "openai/alpha/high"), (1, "openai/zeta/high"), (3, "openai/weak/high")]
     assert board["saturated_tasks"] == ["cap_x/a"]
+
+
+def _default_view_rows(page: str, configs: list[str]) -> list[tuple[str, str]]:
+    """(config, row html) for each of `configs` in the page's default view (its first
+    section not rendered hidden), in the order that view's first table lists them. A
+    config missing from that table is a different page, not a wrong order: LookupError."""
+    found = re.search(r"<section id=\"[^\"]+\">(.*?)</section>", page, re.S)
+    if found is None or "<tbody>" not in found[1]:
+        raise LookupError("the page has no default view with a table")
+    body = found[1].split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+    rows = []
+    for row in re.findall(r"<tr>(.*?)</tr>", body, re.S):
+        named = [config for config in configs if config in row]
+        if len(named) == 1:
+            rows.append((named[0], row))
+    if sorted(config for config, _row in rows) != sorted(configs):
+        raise LookupError(f"the default view lists {[c for c, _r in rows]}, not {configs}")
+    return rows
+
+
+def _full_sweep(root: Path, run_id: str, config_id: str, tasks: dict) -> None:
+    success = sum(t["mean_success"] for t in tasks.values()) / len(tasks)
+    _write_run(root, run_id, config_id, tasks,
+               run_json={"meta": _meta(run_id), "score": _score(success), "problems": []})
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §16 known defect: the default view ranks on the tasks every "
+                          "configuration ran, so one that missed work elsewhere ties at 100%")
+def test_the_default_view_ranks_each_configuration_on_its_full_workload(tmp_path):
+    # Both pass the two shared tasks. alder missed one of its own, wren none, so the
+    # shared subset ties them at 100% and the name puts alder first. wren's run is the
+    # newer one, so a newest-first list cannot hide the tie either.
+    shared = {"cap_x/a": _task(1.0), "cap_x/b": _task(1.0)}
+    _full_sweep(tmp_path, "20261101T000000Z", "openai/alder/high",
+                {**shared, "cap_x/d": _task(1.0), "cap_x/f": _task(0.0)})
+    _full_sweep(tmp_path, "20261102T000000Z", "openai/wren/high",
+                {**shared, "cap_x/c": _task(1.0), "cap_x/e": _task(1.0)})
+    page = lh.render(_runs(tmp_path), datetime(2026, 11, 3, tzinfo=timezone.utc))
+    rows = dict(_default_view_rows(page, ["openai/wren/high", "openai/alder/high"]))
+    assert "75%" in rows["openai/alder/high"]
+    assert list(rows) == ["openai/wren/high", "openai/alder/high"]
+
+
+def test_the_default_view_ranks_configurations_that_ran_the_same_tasks_by_their_rate(
+        tmp_path):
+    _full_sweep(tmp_path, "20261101T000000Z", "openai/birch/high",
+                {"cap_x/a": _task(1.0), "cap_x/b": _task(0.0)})
+    _full_sweep(tmp_path, "20261102T000000Z", "openai/sable/high",
+                {"cap_x/a": _task(1.0), "cap_x/b": _task(1.0)})
+    page = lh.render(_runs(tmp_path), datetime(2026, 11, 3, tzinfo=timezone.utc))
+    rows = _default_view_rows(page, ["openai/sable/high", "openai/birch/high"])
+    assert [config for config, _row in rows] == ["openai/sable/high", "openai/birch/high"]
+    assert "100%" in rows[0][1] and "50%" in rows[1][1]
 
 
 def test_cost_and_time_never_move_a_rank(tmp_path):

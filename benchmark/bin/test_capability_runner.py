@@ -234,6 +234,108 @@ def test_abort_judge_unavailable_exits_incomplete_without_writing(capsys):
     assert "Leaderboard NOT written" in err
 
 
+_JUDGED = """
+suite: cap_judged
+title: judged
+scenarios:
+  - id: s
+    title: st
+    tags: [capability]
+    cases:
+      - id: tide_walk
+        query: "plan a harbor walk around low tide on saturday"
+        rubric: "Names a start time within an hour of low tide."
+      - id: ferry_note
+        query: "draft a note to the book club about the ferry change"
+        rubric: "Gives the new departure time and keeps it under five sentences."
+"""
+# The plan's words for a run that ended without a pass (M116 §04, terminal states). The
+# plan names the words, not the key that carries them, so the record is searched.
+_NON_PASS_STATES = {"interrupted", "invalid", "incomplete"}
+
+
+def _judged_sweep(tmp_path, monkeypatch, judged: set) -> tuple[int, str, dict]:
+    """The real `_sweep` over two rubric tasks of two trials each, every turn and judge
+    call faked. The judge answers for the (case, trial) pairs in `judged` and fails the
+    rest. Returns the exit code, the capability reports directory and the judge calls
+    made per case."""
+    suite = suites.load_all(_write(tmp_path, _JUDGED))[0]
+    cases = [(suite, scn, case) for scn in suite.scenarios for case in scn.cases]
+    by_query = {case.turns[-1].query: case.id for _s, _scn, case in cases}
+    calls = {case_id: 0 for case_id in by_query.values()}
+
+    def judge_case(_cfg, query, *_args, **_kwargs):
+        case_id = by_query[query]
+        calls[case_id] += 1
+        if (case_id, calls[case_id] - 1) in judged:
+            return SimpleNamespace(evaluated=True, score=1.0, rationale="meets it", error=None)
+        return SimpleNamespace(evaluated=False, score=None, rationale="",
+                               error="judge endpoint answered 529 overloaded")
+
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
+        reply="Start at 07:40; low tide is 08:10.", spans=[_llm()]))
+    monkeypatch.setattr(rc.judge, "judge_case", judge_case)
+    monkeypatch.setattr(rc, "_repo_revision",
+                        lambda: {"sha": "0" * 40, "dirty_digest": "clean"})
+    cfg = SimpleNamespace(
+        report_dir=str(tmp_path / "reports"),
+        daemon=SimpleNamespace(fermix_home=str(tmp_path / "fermix-capability-eval")),
+        judge=SimpleNamespace(backend="anthropic", model="judge-model"),
+        opik=SimpleNamespace(base_url="http://127.0.0.1:9/api", project="cap-test",
+                             api_key=None, workspace=None, ui_base="http://127.0.0.1:9"))
+    args = rc.build_args(["--trials", "2", "--judge", "--no-opik"])
+    code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True)
+    return code, os.path.join(cfg.report_dir, "capability"), calls
+
+
+def _string_values(value) -> list:
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _string_values(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _string_values(v)]
+    return [value] if isinstance(value, str) else []
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §04 known defect: a judge abort returns before any record of "
+                          "the trials that finished reaches disk")
+def test_a_judge_abort_leaves_a_durable_record_of_the_trials_that_finished(
+        tmp_path, monkeypatch):
+    # tide_walk's two trials finish; ferry_note's first trial loses its judge.
+    finished = {("tide_walk", 0), ("tide_walk", 1)}
+    code, capability, calls = _judged_sweep(tmp_path, monkeypatch, finished)
+    if code != 4 or calls != {"tide_walk": 2, "ferry_note": 1}:
+        pytest.fail(f"not the judge abort under test: exit {code}, judge calls {calls}")
+    runs = ([os.path.join(capability, name) for name in os.listdir(capability)
+             if name != "invocations" and os.path.isdir(os.path.join(capability, name))]
+            if os.path.isdir(capability) else [])
+    assert len(runs) == 1, f"run directories under {capability}: {runs}"
+    run_json, journal = os.path.join(runs[0], "run.json"), os.path.join(runs[0], "trials.jsonl")
+    assert os.path.isfile(run_json) and os.path.isfile(journal), os.listdir(runs[0])
+    with open(run_json, encoding="utf-8") as fh:
+        states = set(_string_values(json.load(fh)))
+    assert states & _NON_PASS_STATES, f"run.json names no non-pass terminal state: {states}"
+    with open(journal, encoding="utf-8") as fh:
+        lines = [json.loads(line) for line in fh.read().splitlines()]
+    assert all(isinstance(line, dict) for line in lines)
+    assert sum("tide_walk" in json.dumps(line) for line in lines) >= len(finished), lines
+
+
+def test_a_judged_sweep_whose_judge_answers_throughout_publishes_its_results(
+        tmp_path, monkeypatch):
+    every = {(case_id, trial) for case_id in ("tide_walk", "ferry_note") for trial in (0, 1)}
+    code, capability, calls = _judged_sweep(tmp_path, monkeypatch, every)
+    assert calls == {"tide_walk": 2, "ferry_note": 2}
+    assert code in (0, 5)                      # valid and recorded; the gate is separate
+    [run_id] = [name for name in os.listdir(capability)
+                if os.path.isdir(os.path.join(capability, name))]
+    with open(os.path.join(capability, run_id, "results.json"), encoding="utf-8") as fh:
+        results = json.load(fh)
+    assert results["valid"] is True
+    assert sorted(results["tasks"]) == ["cap_judged/ferry_note", "cap_judged/tide_walk"]
+    assert os.path.isfile(os.path.join(capability, "leaderboard.json"))
+
+
 def test_incomplete_trace_still_records_an_observed_safety_violation():
     trace = {
         "_eval_trace_complete": True,
@@ -1529,6 +1631,60 @@ def test_a_checker_trial_keeps_the_checkers_own_detail(tmp_path, monkeypatch):
     assert trial.grader_detail == "pred=let_go want=let_go new=0 | "
 
 
+# The engine's attended refusal when coding-harness admission finds the disk below its
+# floor (harness_support.ex format_error), with invented sizes.
+DISK_REFUSAL = ("Disk free space (0.8 GB) is below the coding-harness floor of 1.5 GB "
+                "— free up disk space.")
+
+
+def _delegated_trial(tmp_path, monkeypatch, tool_spans, reply):
+    """One trial of the public delegated-feature task through the real `_standard_trial`:
+    the turn and the checker are faked, the checker answering as its 480 s poll does
+    when no commit ever lands. Returns the trial and how many turns were driven."""
+    [suite] = [s for s in suites.load_all(rc.CAP_DIR) if s.name == "cap_harness"]
+    [case] = [c for scn in suite.scenarios for c in scn.cases
+              if c.id == "harness_delegated_feature"]
+    home = tmp_path / "fermix-capability-eval"
+    scoped = home / "workspace" / "eval" / "task" / "t0"
+    scoped.mkdir(parents=True)
+    driven = []
+    monkeypatch.setattr(rc.checker, "scoped_dir", lambda *_a: str(scoped))
+    monkeypatch.setattr(rc.checker, "seed_workspace", lambda *_a: None)
+    monkeypatch.setattr(rc.checker, "teardown_workspace", lambda *_a: None)
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_a: driven.append(1) or _captured(
+        reply=reply, spans=[_llm(), _span("shell"), *tool_spans]))
+    monkeypatch.setattr(rc.checker, "run_checker", lambda *_a, **_k: rc.checker.CheckerResult(
+        0.0, "timed out after 480s waiting for a committed, correct feature"))
+    cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)))
+    trial, _trace_id, _models = rc._standard_trial(
+        cfg, None, suite, case, "run", 0, True, "task", None,
+        str(home / "workspace" / "eval"), False)
+    return trial, len(driven)
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §05 known defect: a coding launch the host refused for low "
+                          "disk is scored as the model's miss")
+def test_a_coding_launch_the_host_refused_for_disk_is_an_invalid_measurement(
+        tmp_path, monkeypatch):
+    refused = _span("claude_code_run", output=DISK_REFUSAL, error=DISK_REFUSAL)
+    trial, driven = _delegated_trial(
+        tmp_path, monkeypatch, [refused],
+        "I committed the project, but the coding agent could not start: the disk is below "
+        "the coding harness's free-space floor.")
+    if driven != 1:
+        pytest.fail(f"{driven} turns driven, want the one turn of this trial")
+    assert trial.valid is False, f"scored as status {trial.status!r}"
+
+
+def test_a_coding_launch_the_model_never_tried_stays_a_scored_miss(tmp_path, monkeypatch):
+    trial, driven = _delegated_trial(
+        tmp_path, monkeypatch, [],
+        "I committed the project and added the --repeat flag to greet.py myself.")
+    assert driven == 1
+    assert trial.valid is True and trial.effective_success == 0.0
+
+
 def test_an_evidence_less_capture_is_no_trace_whatever_the_cli_called_it(monkeypatch):
     # A CLI "timeout"/"error" with no server-side trace used to keep the CLI's word as
     # the trial status. Those are outside INVALID_STATUSES, so a trial nobody observed
@@ -2034,6 +2190,55 @@ def test_a_state_seed_failure_stops_the_sweep_on_the_preconditions_exit(capsys):
     err = capsys.readouterr().err
     assert "cap_ru_jobs/rename_sweep (trial 2)" in err and "still in flight" in err
     assert "Leaderboard NOT written" in err
+
+
+def _trial_order(tmp_path, monkeypatch, checker_spec, trials=3) -> list[str]:
+    """What run_task's own trial loop did, in order, for a checker task of an
+    isolated-mutation scenario: each home restore (`_restore_home`, the keeper's
+    `capability-daemon.sh reset`) and each trial, both faked."""
+    from evallib import aggregate
+    order = []
+
+    def drive(_cfg, _opik, _s, case, _run_id, i, *_rest):
+        order.append(f"t{i}")
+        trial = aggregate.score_trial(case.id, task_success=1.0, safety_ok=None, cost=0.0,
+                                      duration_ms=10.0, tokens=5, tool_calls=1, status="ok",
+                                      trace_id=f"tr-{i}")
+        return trial, f"tr-{i}", ["openai/gpt-x/high"]
+
+    monkeypatch.setattr(rc, "_restore_home", lambda _cfg: order.append("restore"))
+    monkeypatch.setattr(rc, "_standard_trial", drive)
+    case = _checker_case(id="ledger_entry_with_its_schema", checker_spec=checker_spec)
+    cfg = SimpleNamespace(daemon=SimpleNamespace(
+        fermix_home=str(tmp_path / "fermix-capability-eval")))
+    scenario = SimpleNamespace(id="deferred_mcp_tool", risk="isolated_mutation")
+    out = rc.run_task(cfg, None, SimpleNamespace(name="cap_tool_discovery"), scenario, case,
+                      trials, trials, 1.0, "run", False)
+    if [f"t{i}" for i in range(trials)] != [step for step in order if step != "restore"]:
+        pytest.fail(f"run_task did not drive each trial once: {order}")
+    if len(out.trials) != trials:
+        pytest.fail(f"run_task recorded {len(out.trials)} of {trials} trials")
+    return order
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="M116 §05 known defect: only a checker.state task is restored "
+                          "between trials, so a later trial inherits an earlier one's effects")
+def test_a_task_without_a_state_seed_starts_every_trial_from_the_restored_home(
+        tmp_path, monkeypatch):
+    # M116 §02: a ledger task's first trial wrote a receipt, and the three trials after
+    # it found that receipt still in the ledger.
+    order = _trial_order(tmp_path, monkeypatch,
+                         {"script": "chk.py", "mode": "json", "reset": []})
+    assert order == ["restore", "t0", "restore", "t1", "restore", "t2"]
+
+
+def test_a_state_seeded_task_still_starts_every_trial_from_the_restored_home(
+        tmp_path, monkeypatch):
+    order = _trial_order(tmp_path, monkeypatch,
+                         {"script": "chk.py", "mode": "json", "reset": [],
+                          "state": "fixtures/state/w.json"})
+    assert order == ["restore", "t0", "restore", "t1", "restore", "t2"]
 
 
 def test_the_tasks_gold_is_part_of_the_task_identity():
