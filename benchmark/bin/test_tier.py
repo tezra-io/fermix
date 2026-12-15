@@ -409,11 +409,11 @@ def _uv_stub(tmp_path, *, sync_ok=True, check=0) -> None:
 
 def _script(*, up: str, down_exit: int, own: int) -> str:
     """The real run(), sweep() and EXIT trap, with startup and teardown stubbed: `up`
-    runs `up` (a fresh up acquires the home: ACQUIRED=1), `down` says it cleaned, and
+    runs `up` (a fresh up acquires the home: acquired=1), `down` says it cleaned, and
     own_home stands in for the home's owner lock (tested on its own, below). The record
     is the real one, under the test's own reports directory."""
     return ('set -euo pipefail\n'
-            'INVOCATION_ID=""\nSTAGE=""\nACQUIRED=0\n'
+            'invocation_id=""\nstage=""\nacquired=0\n'
             'log() { printf "%s\\n" "$*" >&2; }\n'
             f'up() {{ {up}; printf "up seed_args=%s\\n" "${{FERMIX_CAP_SEED_ARGS:-}}"; }}\n'
             f'down() {{ printf "cleaned\\n"; return {down_exit}; }}\n'
@@ -441,7 +441,7 @@ def _capability(tmp_path) -> Path:
 
 
 def _wrapper_run(tmp_path, stub_path, *, public=0, private=0, sync_ok=True, check=0,
-                 up="ACQUIRED=1", down_exit=0, own=0, opt_out=False):
+                 up="acquired=1", down_exit=0, own=0, opt_out=False):
     """The wrapper's run, to its end. Returns the finished process."""
     _uv_stub(tmp_path, sync_ok=sync_ok, check=check)
     env = _wrapper_env(tmp_path, stub_path, public=public, private=private, opt_out=opt_out)
@@ -630,7 +630,7 @@ def _hanging_wrapper(tmp_path, stub_path, out) -> subprocess.Popen:
     _uv_stub(tmp_path)
     env = _wrapper_env(tmp_path, stub_path, public="hang", private=0, opt_out=False)
     mark = tmp_path / "hanging"
-    proc = subprocess.Popen(["bash", "-c", _script(up="ACQUIRED=1", down_exit=0, own=0)],
+    proc = subprocess.Popen(["bash", "-c", _script(up="acquired=1", down_exit=0, own=0)],
                             env=env, stdout=out, stderr=subprocess.DEVNULL,
                             start_new_session=True)
     deadline = time.monotonic() + HANG_WAIT_S

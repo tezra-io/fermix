@@ -108,9 +108,12 @@ READY_TIMEOUT="${READY_TIMEOUT:-90}"
 REFUSED=3
 # `run`'s own: its invocation's id once reserved, the stage it is in until its sweeps
 # start, and whether this invocation started the daemon (only then does it stop it).
-INVOCATION_ID=""
-STAGE=""
-ACQUIRED=0
+# Lowercase, as no name above is: an assignment to a name the caller exported changes
+# what the daemon is started with, and systemd exports INVOCATION_ID to every process
+# of a service it starts (the Linux eval box's runner is one).
+invocation_id=""
+stage=""
+acquired=0
 
 FIXTURE_MANIFEST="$HOME_DIR/eval-fixtures/fixture_server.json"
 PHONE_MANIFEST="$HOME_DIR/eval-fixtures/paired_phone.json"
@@ -146,7 +149,7 @@ up() {
     || found=$?
   case "$found" in
     0) log "daemon already up (keeper pid $(cat "$KEEPER_PIDFILE"))"; return 0 ;;
-    4) ACQUIRED=1 ;;
+    4) acquired=1 ;;
     *) log "nothing was seeded or started (the reason and what to do are above)"
        return "$REFUSED" ;;
   esac
@@ -369,7 +372,7 @@ teardown() {
   local status=$? down_exit="" code
   trap - EXIT
   trap '' HUP INT TERM       # the close is bounded and runs to its end
-  if [ "$ACQUIRED" = 1 ]; then
+  if [ "$acquired" = 1 ]; then
     down_exit=0
     down || down_exit=$?
     if [ "$down_exit" != 0 ]; then
@@ -378,11 +381,11 @@ teardown() {
   else
     log "this invocation started no daemon, so it stops none"
   fi
-  if [ -z "$INVOCATION_ID" ]; then
+  if [ -z "$invocation_id" ]; then
     log "no invocation was reserved (its record could not be written, above): nothing was started"
     exit 1
   fi
-  code="$(record close "$INVOCATION_ID" ${STAGE:+--stopped-at "$STAGE"} --status "$status" \
+  code="$(record close "$invocation_id" ${stage:+--stopped-at "$stage"} --status "$status" \
     ${down_exit:+--down-exit "$down_exit"})" || exit 1
   exit "$code"
 }
@@ -391,14 +394,14 @@ teardown() {
 # reserved for it, and ended with the runner's original exit code.
 sweep() {
   local component="$1" tier="$2" run_id code=0
-  run_id="$(record start "$INVOCATION_ID" "$component")"
+  run_id="$(record start "$invocation_id" "$component")"
   log "running the $component sweep against the disposable daemon (run $run_id)"
   ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
       CONFIRM_DAEMON_ISOLATED=1 CONFIRM_ISOLATED_ENV=1 CONFIRM_COST=1 \
-      "$BIN_DIR/tier.sh" "$tier" --invocation-id "$INVOCATION_ID" --component "$component" \
+      "$BIN_DIR/tier.sh" "$tier" --invocation-id "$invocation_id" --component "$component" \
         --run-id "$run_id" ) || code=$?
   log "$component runner exited with code $code (0=green, 1=its record failed, 2=selection, 3=preconditions, 4=invalid, 5=release gate red; any other: it died)"
-  record end "$INVOCATION_ID" "$component" "$code"
+  record end "$invocation_id" "$component" "$code"
 }
 
 run() {
@@ -416,13 +419,13 @@ run() {
   if [ "${CAPABILITY_PRIVATE:-1}" = "0" ]; then
     components=(--component public --opt-out "private=CAPABILITY_PRIVATE=0")
   fi
-  INVOCATION_ID="$(record reserve --purpose release --command "capability-daemon.sh run" \
+  invocation_id="$(record reserve --purpose release --command "capability-daemon.sh run" \
     "${components[@]}")"
-  STAGE=home_owner
+  stage=home_owner
   own_home
   local private_dir=""
   if [ "${CAPABILITY_PRIVATE:-1}" != "0" ]; then
-    STAGE=private_sync
+    stage=private_sync
     log "syncing the private suites (CAPABILITY_PRIVATE=0 leaves them out)"
     if ! private_dir="$(cd "$BENCH" && uv run bin/private_suites.py sync)"; then
       log "private suite sync failed (reason above); nothing was started"
@@ -431,9 +434,9 @@ run() {
     private_dir="${private_dir##*$'\n'}"     # the dir is the last line
     FERMIX_CAP_SEED_ARGS="${FERMIX_CAP_SEED_ARGS:-} --private-dir $private_dir"
   fi
-  STAGE=daemon_up
+  stage=daemon_up
   up
-  STAGE=preflight
+  stage=preflight
   log "verifying preconditions (Opik + daemon)"
   local result=0
   ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
@@ -442,7 +445,7 @@ run() {
     log "capability preflight exited with code $result"
     return "$result"
   fi
-  STAGE=""
+  stage=""
   sweep public capability
   if [ -n "$private_dir" ]; then
     log "running the private suites from $private_dir"

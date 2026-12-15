@@ -332,6 +332,10 @@ EXPORTING = {"FERMIX_CAP_OPIK": "1", "FERMIX_CAP_PROJECT": PROJECT}
 # The caller's locale, which the shared home's `up` runs without (CPython then coerces
 # its own: the daemon must not inherit what the keeper's interpreter added).
 LOCALE = ("LANG", "LC_ALL", "LC_CTYPE")
+# What systemd exports to every process of a service it starts, the Linux eval box's
+# runner among them, so the shared home's `up` runs with one wherever the specs run: a
+# name the script uses for a variable of its own would reach the daemon changed.
+SERVICE = {"INVOCATION_ID": "5d1c0a7e94b34f2c8e6a3b9d0f1e2c47"}
 
 
 def _cfg(home: Path, project: str = PROJECT) -> SimpleNamespace:
@@ -667,7 +671,8 @@ class _SharedHome:
     def up(self, **extra) -> subprocess.CompletedProcess:
         given = {"PATH": f"{self.stubs}{os.pathsep}{os.environ['PATH']}",
                  "FAKE_DAEMON_WRITES": "0", "EVAL_PROBE_ENV": "from-up",
-                 "FERMIX_EVAL_FIXTURE_ORIGIN": "http://127.0.0.1:1", **EXPORTING, **extra}
+                 "FERMIX_EVAL_FIXTURE_ORIGIN": "http://127.0.0.1:1", **EXPORTING, **SERVICE,
+                 **extra}
         self.caller = _script_env(self.home, LOCALE, FERMIX_CAP_SEED_ARGS=EXPLICIT, **given)
         return _up(self.home, drop=LOCALE, **given)
 
