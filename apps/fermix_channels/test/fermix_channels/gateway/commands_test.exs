@@ -16,7 +16,11 @@ defmodule FermixChannels.Gateway.CommandsTest do
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Sandbox.PathPolicy
+  alias FermixCore.Trace
+  alias FermixCore.Trace.TelemetryHandler
   alias FermixTestSupport.ConversationDrain
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.TelemetryCapture
 
   # A slash command never reaches the agent; this records it if one ever does.
   defmodule NoTurnAgent do
@@ -416,6 +420,55 @@ defmodule FermixChannels.Gateway.CommandsTest do
       assert metadata.conversation_key == key
     end
 
+    # `/compact` runs outside any turn: its summary call carries no session,
+    # so each pass it commits is a sessionless row, as a plugin
+    # distribution op is.
+    test "a committed pass is a sessionless trace row, as its summary call is sessionless" do
+      Req.Test.set_req_test_to_shared()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        Req.Test.json(conn, summary_response_body("ferry timetable summary"))
+      end)
+
+      TelemetryCapture.attach([[:fermix, :provider, :call]], :emitter)
+      {dir, server} = start_trace()
+      store = :"compact_row_store_#{System.unique_integer([:positive])}"
+      start_supervised!({ConversationStore, name: store, repo: nil})
+      key = {"telegram", "chat-row-#{System.unique_integer([:positive])}", :root}
+
+      # About 60,000 tokens: over the 50,000 a 100,000 window compacts at,
+      # and within what one summary call takes.
+      ConversationStore.add_message(key, "user", String.duplicate("ferry ", 40_000),
+        server: store
+      )
+
+      ConversationStore.add_message(key, "assistant", "latest assistant", server: store)
+
+      assert :ok =
+               Compact.execute(message("/compact"), reply_fn(self()), %{
+                 conversation_key: key,
+                 conversation_store: store,
+                 route: route(),
+                 context_window: 100_000
+               })
+
+      assert_receive {:telemetry, [:fermix, :provider, :call], _measurements, call}
+      refute Map.has_key?(call, :session_id)
+      :sys.get_state(server)
+
+      assert [row] = compaction_rows(dir, key)
+      assert row["event"] == "conversation_compaction"
+      assert row["agent"] == "main"
+      assert row["trigger"] == "forced"
+      assert row["pass"] == 1
+      assert row["max_passes"] == Compactor.max_passes()
+      assert is_boolean(row["more?"])
+      assert row["before_tokens"] > row["after_tokens"]
+      assert {row["channel"], row["chat_id"]} == {"telegram", elem(key, 1)}
+      refute Map.has_key?(row, "session_id")
+      refute Map.has_key?(row, "phase")
+    end
+
     test "masks a history-tainted turn before it rides an ungranted-remote compaction chain" do
       # MILESTONE_32 §13.6: the forced command is the third compaction path
       # (after preflight and post-delivery auto-compaction) and must mask
@@ -692,6 +745,33 @@ defmodule FermixChannels.Gateway.CommandsTest do
 
     assert numbers == Enum.to_list(hd(numbers)..List.last(numbers))
     hd(numbers)..List.last(numbers)
+  end
+
+  # The real trace handler, writing to a trace directory of the test's own.
+  defp start_trace do
+    dir = SafeRm.make_tmp_dir!("compact_trace")
+    server = :"compact_trace_#{System.unique_integer([:positive])}"
+    prefix = "compact-trace-#{System.unique_integer([:positive])}"
+    start_supervised!({Trace, base_dir: dir, name: server})
+    TelemetryHandler.attach(trace_server: server, handler_prefix: prefix)
+
+    on_exit(fn ->
+      TelemetryHandler.detach(prefix)
+      SafeRm.rm_rf!(dir)
+    end)
+
+    {dir, server}
+  end
+
+  # The compaction rows of one conversation, in the order they were written.
+  defp compaction_rows(dir, key) do
+    [dir, "*", "agent_event.jsonl"]
+    |> Path.join()
+    |> Path.wildcard()
+    |> Enum.flat_map(&(&1 |> File.read!() |> String.split("\n", trim: true)))
+    |> Enum.map(&Jason.decode!/1)
+    |> Enum.filter(&(&1["conversation_key"] == inspect(key)))
+    |> Enum.filter(&String.starts_with?(&1["event"], "conversation_compaction"))
   end
 
   defp forced_passes, do: receive_forced_passes([])

@@ -855,6 +855,77 @@ defmodule FermixOpik.Mapper do
   end
 
   @doc """
+  Build a span from a committed pass of a conversation compaction
+  (`[:fermix, :compaction, :auto | :forced]`, `FermixCore.Memory.CompactionTelemetry`):
+  the `trigger` that ran it, the pass and the most one request makes, whether
+  more remains, the history's size by the byte estimate before and after, and
+  the summary call's time, which the span covers; for a turn's pass, the
+  `phase` that tells which of the turn's two compactions it belongs to
+  (`preflight` or `post_delivery`) and the summarizing route's provider and
+  model. The span names neither the conversation key nor its channel and chat:
+  `FermixOpik.Aggregation` gives it a trace of its own, and the key stays in
+  the JSONL row.
+  """
+  @spec conversation_compaction_span(map(), map(), keyword()) :: map()
+  def conversation_compaction_span(metadata, measurements, opts) do
+    ended = Keyword.fetch!(opts, :ended)
+    duration_us = Map.get(measurements, :duration_us, 0)
+    started = start_of(ended, div(duration_us, 1_000))
+
+    %{
+      id: new_id(started),
+      trace_id: Keyword.fetch!(opts, :trace_id),
+      project_name: Keyword.fetch!(opts, :project_name),
+      name: "conversation_compaction",
+      type: "general",
+      start_time: iso(started),
+      end_time: iso(ended),
+      metadata:
+        drop_nil(%{
+          phase: stringify(Map.get(metadata, :phase)),
+          trigger: stringify(Map.get(metadata, :trigger)),
+          pass: Map.get(metadata, :pass),
+          max_passes: Map.get(metadata, :max_passes),
+          more: Map.get(metadata, :more?),
+          before_tokens: Map.get(measurements, :before_tokens),
+          after_tokens: Map.get(measurements, :after_tokens),
+          duration_us: duration_us,
+          provider: stringify(Map.get(metadata, :provider)),
+          model: stringify(Map.get(metadata, :model))
+        })
+    }
+    |> drop_nil()
+  end
+
+  @doc """
+  Build a point span from a `[:fermix, :compaction, :auto_skipped]` event whose
+  pass was attempted and committed nothing or failed: the `phase` that tells
+  which of the turn's two compactions it belongs to, and its `reason`, an atom
+  of the turn's own or the provider's failure, each as a string.
+  """
+  @spec conversation_compaction_skipped_span(map(), map(), keyword()) :: map()
+  def conversation_compaction_skipped_span(metadata, _measurements, opts) do
+    ended = Keyword.fetch!(opts, :ended)
+    started = start_of(ended, 0)
+
+    %{
+      id: new_id(started),
+      trace_id: Keyword.fetch!(opts, :trace_id),
+      project_name: Keyword.fetch!(opts, :project_name),
+      name: "conversation_compaction_skipped",
+      type: "general",
+      start_time: iso(started),
+      end_time: iso(ended),
+      metadata:
+        drop_nil(%{
+          phase: stringify(Map.get(metadata, :phase)),
+          reason: stringify(Map.get(metadata, :reason))
+        })
+    }
+    |> drop_nil()
+  end
+
+  @doc """
   OpenAI-style integer usage map, or nil when no token counts are present.
 
   The emitters' `:cached`/`:cache_write` counts export as `cached_input_tokens`

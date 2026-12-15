@@ -45,6 +45,7 @@ defmodule FermixCore.Agents.TurnRunner do
   alias FermixCore.ComputerHistory.Taint
   alias FermixCore.Computers
   alias FermixCore.Memory.CompactionConfig
+  alias FermixCore.Memory.CompactionTelemetry
   alias FermixCore.Memory.Compactor
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Net.Egress
@@ -97,6 +98,9 @@ defmodule FermixCore.Agents.TurnRunner do
   `AgentLoop.activity_event()`s — tool start/finish, which the ACP surface
   renders as live tool cards (MILESTONE_29_ACP_AGENT_SURFACE.md §8.4). Also
   `nil` by default, so every existing caller threads nothing.
+
+  A turn that answers returns its reply and what `commit/4` is handed with it
+  (`t:ran/0`).
   """
   @spec run(
           map(),
@@ -104,7 +108,7 @@ defmodule FermixCore.Agents.TurnRunner do
           Reply.reply_fn(),
           AgentLoop.stream_callback() | nil,
           AgentLoop.activity_callback() | nil
-        ) :: {:ok, String.t(), non_neg_integer()} | {:error, term()}
+        ) :: {:ok, String.t(), ran()} | {:error, term()}
   def run(msg, turn_state, deliver, stream_callback \\ nil, activity_callback \\ nil)
       when is_function(deliver, 1) do
     # A phone call's backend turn (M94 §11) is chosen before anything of the
@@ -112,12 +116,21 @@ defmodule FermixCore.Agents.TurnRunner do
     # nothing below runs for it.
     case PhoneCallTurn.from_message(msg) do
       {:ok, phone_call} ->
-        PhoneCallTurn.run(phone_call, phone_call_runtime(turn_state, stream_callback))
+        phone_call
+        |> PhoneCallTurn.run(phone_call_runtime(turn_state, stream_callback))
+        |> phone_call_ran(phone_call)
 
       :none ->
         run_message_loop(msg, turn_state, deliver, stream_callback, activity_callback)
     end
   end
+
+  # A phone call's backend turn ran under the call's own session; its commit
+  # writes nothing and compacts nothing (`commit/4`).
+  defp phone_call_ran({:ok, reply, context_tokens}, %{session_id: session_id}),
+    do: {:ok, reply, %{context_tokens: context_tokens, session_id: session_id}}
+
+  defp phone_call_ran({:error, _reason} = error, _phone_call), do: error
 
   # What a phone call's backend turn runs with: the registry, this turn's
   # provider route, the stream callback it tells its reply through, and the
@@ -187,27 +200,41 @@ defmodule FermixCore.Agents.TurnRunner do
   defp chat_origin({:ok, _voice_call}), do: :voice
   defp chat_origin(:none), do: :interactive
 
+  @typedoc """
+  What a turn that answered hands `commit/4`, through the queue that delivers
+  its reply: the peak provider-reported prompt-token count of its run, and the
+  session its provider calls ran under (with the call it belongs to, on a Live
+  hand-off), which the compaction after the reply is told under.
+  """
+  @type ran :: %{
+          required(:context_tokens) => non_neg_integer(),
+          required(:session_id) => String.t(),
+          optional(:parent_session) => String.t()
+        }
+
   @doc """
   Commit a delivered turn: persist the assistant message, dispatch a background
   memory review, and run auto-compaction. The gateway calls this only after the
   reply was delivered. Auto-compaction is synchronous; running it here keeps it
   off the reply path.
 
-  `context_tokens` is the peak provider-reported prompt-token count from `run/3`.
-  Auto-compaction triggers on that real measure against the model's context
-  window, so the threshold behaves identically across providers and models.
+  `ran` is what `run/5` answered with the reply (`t:ran/0`). Auto-compaction
+  triggers on its `context_tokens`, the real measure, against the model's
+  context window, so the threshold behaves identically across providers and
+  models, and is told under its `session_id` (`Memory.CompactionTelemetry`).
   """
-  @spec commit(map(), map(), String.t(), non_neg_integer()) :: :ok | :compacted
-  def commit(msg, turn_state, response, context_tokens) do
+  @spec commit(map(), map(), String.t(), ran()) :: :ok | :compacted
+  def commit(msg, turn_state, response, %{context_tokens: tokens, session_id: session_id} = ran)
+      when is_integer(tokens) and is_binary(session_id) do
     # A phone call's backend turn keeps no history and starts no memory review
     # (M94 §11): nothing of the call is written.
     case PhoneCallTurn.from_message(msg) do
       {:ok, _phone_call} -> :ok
-      :none -> commit_turn(msg, turn_state, response, context_tokens)
+      :none -> commit_turn(msg, turn_state, response, ran)
     end
   end
 
-  defp commit_turn(msg, turn_state, response, context_tokens) do
+  defp commit_turn(msg, turn_state, response, %{context_tokens: context_tokens} = ran) do
     conversation_key = ConversationKey.from(msg)
 
     # Read the replayed conversation BEFORE persisting the reply: the stamp
@@ -245,7 +272,7 @@ defmodule FermixCore.Agents.TurnRunner do
 
     result =
       maybe_auto_compact(
-        conversation_key,
+        CompactionTelemetry.subject(conversation_key, :post_delivery, ran),
         turn_state,
         compaction_target(turn_state),
         context_tokens
@@ -572,7 +599,12 @@ defmodule FermixCore.Agents.TurnRunner do
     user_message = build_user_message(msg, parts)
 
     {history, preflight_compaction} =
-      maybe_preflight_auto_compact(conversation_key, state, history_snapshot)
+      conversation_key
+      |> CompactionTelemetry.subject(:preflight, %{
+        session_id: session_id,
+        parent_session: parent_session(voice_call)
+      })
+      |> maybe_preflight_auto_compact(state, history_snapshot)
 
     maybe_notify_preflight_compacted(preflight_compaction, deliver, voice_call)
     emit_history_telemetry(msg, conversation_key, history, history_duration_us)
@@ -818,10 +850,10 @@ defmodule FermixCore.Agents.TurnRunner do
   # sealed from (`ReplyBlocks.seal_drafts/2`), so the words and the block
   # cannot differ. A turn that made none, and every other turn, returns its
   # reply as the loop gave it. `:reply_blocks` is a test's own holder.
-  defp with_drafts({:ok, sentence, tokens}, state, %{draws_email_drafts: true} = context) do
+  defp with_drafts({:ok, sentence, ran}, state, %{draws_email_drafts: true} = context) do
     holder = Map.get(state, :reply_blocks, ReplyBlocks)
     drafts = sealed_drafts(holder, context.conversation_key)
-    {:ok, ReplyBlocks.stored_text(sentence, drafts), tokens}
+    {:ok, ReplyBlocks.stored_text(sentence, drafts), ran}
   end
 
   defp with_drafts(outcome, _state, _context), do: outcome
@@ -1319,7 +1351,7 @@ defmodule FermixCore.Agents.TurnRunner do
         if silent?, do: tell_silent(Keyword.get(loop_opts, :stream_callback))
         tell_outside_sources(context, Keyword.get(loop_opts, :stream_callback), result)
         :ok = record_open_loop_outside_content(context, result, opened_at)
-        {:ok, result.response, Map.get(result, :context_tokens, 0)}
+        {:ok, result.response, ran_of(context, result)}
 
       {:error, reason} ->
         Logger.error("Agent loop failed: #{inspect(reason)}")
@@ -1332,6 +1364,14 @@ defmodule FermixCore.Agents.TurnRunner do
 
         {:error, reason}
     end
+  end
+
+  # What the commit after the reply is handed (`t:ran/0`): the run's peak
+  # measure, and the turn's own session, never one minted again.
+  defp ran_of(context, result) do
+    context
+    |> Telemetry.correlation()
+    |> Map.put(:context_tokens, Map.get(result, :context_tokens, 0))
   end
 
   # A Live or Grok call's voice model hears every hand-off's reply, so what one
@@ -1778,19 +1818,21 @@ defmodule FermixCore.Agents.TurnRunner do
     Code.ensure_loaded?(mod) and function_exported?(mod, :chat, 3)
   end
 
-  defp maybe_preflight_auto_compact(conversation_key, state, %{messages: history} = snapshot) do
+  # `subject` is the conversation and the turn its compaction is told under
+  # (`CompactionTelemetry.subject/3`), from here down to each pass.
+  defp maybe_preflight_auto_compact(subject, state, %{messages: history} = snapshot) do
     config = Application.get_env(:fermix_core, :compaction, [])
 
     cond do
       not CompactionConfig.enabled?(config) ->
         {history, :ok}
 
-      auto_compaction_in_backoff?(conversation_key, state) ->
-        emit_auto_compaction_skipped(conversation_key, :failure_backoff)
+      auto_compaction_in_backoff?(subject.conversation_key, state) ->
+        CompactionTelemetry.auto_skipped(subject, :failure_backoff)
         {history, :ok}
 
       true ->
-        preflight_auto_compact_now(conversation_key, state, snapshot, config)
+        preflight_auto_compact_now(subject, state, snapshot, config)
     end
   end
 
@@ -1805,7 +1847,7 @@ defmodule FermixCore.Agents.TurnRunner do
   # refuses for context length commits nothing, but leaves the window, so the
   # next turn's check here compacts.
   defp preflight_auto_compact_now(
-         conversation_key,
+         subject,
          state,
          %{messages: history} = snapshot,
          config
@@ -1813,11 +1855,11 @@ defmodule FermixCore.Agents.TurnRunner do
     context_tokens = Map.get(state, :last_context_tokens, 0)
 
     if context_tokens <= 0 do
-      emit_auto_compaction_skipped(conversation_key, :no_prior_measurement)
+      CompactionTelemetry.auto_skipped(subject, :no_prior_measurement)
       {history, :ok}
     else
       preflight_compact_if_over_threshold(
-        conversation_key,
+        subject,
         state,
         snapshot,
         config,
@@ -1827,7 +1869,7 @@ defmodule FermixCore.Agents.TurnRunner do
   end
 
   defp preflight_compact_if_over_threshold(
-         conversation_key,
+         subject,
          state,
          %{messages: history} = snapshot,
          config,
@@ -1838,35 +1880,35 @@ defmodule FermixCore.Agents.TurnRunner do
 
     if context_tokens >=
          ModelCatalog.compact_at_tokens_for(lead_key.provider, lead_key.model, threshold) do
-      compact_preflight_history(conversation_key, snapshot, state, target, config)
+      compact_preflight_history(subject, snapshot, state, target, config)
     else
-      emit_auto_compaction_skipped(conversation_key, :under_threshold)
+      CompactionTelemetry.auto_skipped(subject, :under_threshold)
       {history, :ok}
     end
   end
 
   defp compact_preflight_history(
-         conversation_key,
+         subject,
          %{messages: history} = snapshot,
          state,
          target,
          config
        ) do
-    result = run_auto_compaction(conversation_key, snapshot, target, config, state)
+    result = run_auto_compaction(subject, snapshot, target, config, state)
 
     case result do
-      :compacted -> reload_compacted_history(conversation_key, state, history)
+      :compacted -> reload_compacted_history(subject, state, history)
       _other -> {history, :ok}
     end
   end
 
-  defp reload_compacted_history(conversation_key, state, fallback_history) do
-    case conversation_history(conversation_key, state) do
+  defp reload_compacted_history(subject, state, fallback_history) do
+    case conversation_history(subject.conversation_key, state) do
       {:ok, %{messages: history}} ->
         {history, :compacted}
 
       {:error, reason} ->
-        emit_auto_compaction_skipped(conversation_key, reason)
+        CompactionTelemetry.auto_skipped(subject, reason)
         {fallback_history, :ok}
     end
   end
@@ -1891,18 +1933,18 @@ defmodule FermixCore.Agents.TurnRunner do
 
   defp maybe_notify_preflight_compacted(_status, _deliver, _voice_call), do: :ok
 
-  defp maybe_auto_compact(conversation_key, state, compaction_target, context_tokens) do
+  defp maybe_auto_compact(subject, state, compaction_target, context_tokens) do
     config = Application.get_env(:fermix_core, :compaction, [])
 
     cond do
       not CompactionConfig.enabled?(config) ->
         :ok
 
-      auto_compaction_in_backoff?(conversation_key, state) ->
-        emit_auto_compaction_skipped(conversation_key, :failure_backoff)
+      auto_compaction_in_backoff?(subject.conversation_key, state) ->
+        CompactionTelemetry.auto_skipped(subject, :failure_backoff)
 
       true ->
-        maybe_auto_compact_now(conversation_key, state, compaction_target, config, context_tokens)
+        maybe_auto_compact_now(subject, state, compaction_target, config, context_tokens)
     end
   end
 
@@ -1916,23 +1958,23 @@ defmodule FermixCore.Agents.TurnRunner do
     :ok
   end
 
-  defp maybe_auto_compact_now(conversation_key, state, compaction_target, config, context_tokens) do
+  defp maybe_auto_compact_now(subject, state, compaction_target, config, context_tokens) do
     {_adapter, [{lead_key, _lead_opts} | _rest]} = compaction_target
     threshold = CompactionConfig.threshold(config)
 
     if context_tokens >=
          ModelCatalog.compact_at_tokens_for(lead_key.provider, lead_key.model, threshold) do
-      compact_when_over_threshold(conversation_key, state, compaction_target, config)
+      compact_when_over_threshold(subject, state, compaction_target, config)
     else
-      emit_auto_compaction_skipped(conversation_key, :under_threshold)
+      CompactionTelemetry.auto_skipped(subject, :under_threshold)
     end
   end
 
-  defp compact_when_over_threshold(conversation_key, state, target, config) do
-    with {:ok, snapshot} <- conversation_history(conversation_key, state) do
-      run_auto_compaction(conversation_key, snapshot, target, config, state)
+  defp compact_when_over_threshold(subject, state, target, config) do
+    with {:ok, snapshot} <- conversation_history(subject.conversation_key, state) do
+      run_auto_compaction(subject, snapshot, target, config, state)
     else
-      {:error, reason} -> emit_auto_compaction_skipped(conversation_key, reason)
+      {:error, reason} -> CompactionTelemetry.auto_skipped(subject, reason)
     end
   end
 
@@ -1970,12 +2012,12 @@ defmodule FermixCore.Agents.TurnRunner do
   # fails, ends the request: what the passes before it committed stays, and
   # the next request continues from there. `:compacted` once a pass
   # committed, `:ok` when none did.
-  defp run_auto_compaction(conversation_key, snapshot, target, config, state),
-    do: compaction_passes(conversation_key, snapshot, {target, config, state}, 1)
+  defp run_auto_compaction(subject, snapshot, target, config, state),
+    do: compaction_passes(subject, snapshot, {target, config, state}, 1)
 
-  defp compaction_passes(conversation_key, snapshot, run, pass) do
-    case compaction_pass(conversation_key, snapshot, run, pass) do
-      {:compacted, true} -> next_compaction_pass(conversation_key, run, pass + 1)
+  defp compaction_passes(subject, snapshot, run, pass) do
+    case compaction_pass(subject, snapshot, run, pass) do
+      {:compacted, true} -> next_compaction_pass(subject, run, pass + 1)
       {:compacted, false} -> :compacted
       :ok -> :ok
     end
@@ -1983,15 +2025,15 @@ defmodule FermixCore.Agents.TurnRunner do
 
   # At the bound the request stops with what its passes committed, as a
   # compaction that could not make the history fit goes on, and says so.
-  defp next_compaction_pass(conversation_key, run, pass) do
+  defp next_compaction_pass(subject, run, pass) do
     if pass > Compactor.max_passes() do
       Logger.warning(
-        "auto-compaction of #{inspect(conversation_key)} stopped after " <>
+        "auto-compaction of #{inspect(subject.conversation_key)} stopped after " <>
           "#{Compactor.max_passes()} passes with turns left unsummarized; a later " <>
           "compaction takes them"
       )
     else
-      _next = compact_new_snapshot(conversation_key, run, pass)
+      _next = compact_new_snapshot(subject, run, pass)
     end
 
     :compacted
@@ -1999,17 +2041,17 @@ defmodule FermixCore.Agents.TurnRunner do
 
   # The next pass reads a snapshot of its own, whose prior is the checkpoint
   # the pass before committed.
-  defp compact_new_snapshot(conversation_key, {_target, _config, state} = run, pass) do
-    case conversation_history(conversation_key, state) do
-      {:ok, snapshot} -> compaction_passes(conversation_key, snapshot, run, pass)
-      {:error, reason} -> emit_auto_compaction_skipped(conversation_key, reason)
+  defp compact_new_snapshot(subject, {_target, _config, state} = run, pass) do
+    case conversation_history(subject.conversation_key, state) do
+      {:ok, snapshot} -> compaction_passes(subject, snapshot, run, pass)
+      {:error, reason} -> CompactionTelemetry.auto_skipped(subject, reason)
     end
   end
 
   # Compaction failover runs through the same shared executor as the agent
   # loop's initial chat — no second retry loop. Compactor itself stays
   # single-route; the chain lives here, and runs for each pass.
-  defp compaction_pass(conversation_key, snapshot, {{adapter, routes}, config, state}, pass) do
+  defp compaction_pass(subject, snapshot, {{adapter, routes}, config, state}, pass) do
     # Strict taint (MILESTONE_32 §13.6): mask any activity-derived assistant turn
     # before it is summarized on an ungranted-remote compaction chain. Both the
     # preflight and post-delivery compaction paths funnel through here.
@@ -2020,7 +2062,7 @@ defmodule FermixCore.Agents.TurnRunner do
       compaction_attempt(
         %{snapshot | messages: history},
         %{adapter: adapter, config: config, force?: pass > 1},
-        conversation_key,
+        subject.conversation_key,
         state
       )
 
@@ -2034,7 +2076,7 @@ defmodule FermixCore.Agents.TurnRunner do
     case compaction_result do
       {:ok, {%{compacted?: true} = compacted, route_key}} ->
         commit_compacted_history(
-          conversation_key,
+          subject,
           state,
           %{
             messages: compacted.messages,
@@ -2048,12 +2090,12 @@ defmodule FermixCore.Agents.TurnRunner do
         )
 
       {:ok, {%{compacted?: false}, _route_key}} ->
-        emit_auto_compaction_skipped(conversation_key, :nothing_to_compact)
+        CompactionTelemetry.auto_skipped(subject, :nothing_to_compact)
 
       {:error, reason} ->
         Logger.error("auto-compaction failed: #{inspect(reason)}")
-        emit_auto_compaction_skipped(conversation_key, reason)
-        record_auto_compaction_failure(state, conversation_key)
+        CompactionTelemetry.auto_skipped(subject, reason)
+        record_auto_compaction_failure(state, subject.conversation_key)
     end
   end
 
@@ -2110,8 +2152,8 @@ defmodule FermixCore.Agents.TurnRunner do
   # It is dropped and said, with no retry and no failure backoff; the next
   # reply's check reads afresh and compacts again. A committed pass answers
   # whether more remains.
-  defp commit_compacted_history(conversation_key, state, compacted, route_key, timing) do
-    case ConversationStore.replace_history(conversation_key, compacted.messages,
+  defp commit_compacted_history(subject, state, compacted, route_key, timing) do
+    case ConversationStore.replace_history(subject.conversation_key, compacted.messages,
            server: state.conversation_store,
            agent_id: state.memory_agent_id,
            owner_id: state.memory_owner_id,
@@ -2119,42 +2161,40 @@ defmodule FermixCore.Agents.TurnRunner do
            checkpoint: compacted.checkpoint
          ) do
       :ok ->
-        compacted_history_committed(conversation_key, state, compacted, route_key, timing)
+        compacted_history_committed(subject, state, compacted, route_key, timing)
 
       {:error, :stale_history} ->
         Logger.warning(
-          "auto-compaction was not committed for #{inspect(conversation_key)}: the " <>
+          "auto-compaction was not committed for #{inspect(subject.conversation_key)}: the " <>
             "conversation changed while it ran; the next reply's check compacts it again"
         )
 
-        emit_auto_compaction_skipped(conversation_key, :stale_history)
+        CompactionTelemetry.auto_skipped(subject, :stale_history)
     end
   end
 
   # Each committed pass is said, with which pass of the request it was, the
   # most one request makes, and whether more remains after it.
-  defp compacted_history_committed(conversation_key, state, compacted, route_key, timing) do
+  defp compacted_history_committed(subject, state, compacted, route_key, timing) do
     {before_tokens, duration_us} = timing
-    after_tokens = Compactor.estimate_tokens(compacted.messages)
 
-    :telemetry.execute(
-      [:fermix, :compaction, :auto],
-      %{before_tokens: before_tokens, after_tokens: after_tokens, duration_us: duration_us},
+    CompactionTelemetry.auto(
+      subject,
       %{
-        conversation_key: conversation_key,
-        provider: route_key.provider,
-        model: route_key.model,
         pass: compacted.pass,
-        max_passes: Compactor.max_passes(),
-        more?: compacted.more?
-      }
+        more?: compacted.more?,
+        before_tokens: before_tokens,
+        after_tokens: Compactor.estimate_tokens(compacted.messages),
+        duration_us: duration_us
+      },
+      route_key
     )
 
     # Compaction is a context-refresh point: drop the cached runtime context
     # so the next turn rebuilds it (bootstrap + USER.md/MEMORY.md + tools),
     # picking up any memory the reviewer wrote during this conversation.
     invalidate_runtime_context(state)
-    clear_auto_compaction_failure(state, conversation_key)
+    clear_auto_compaction_failure(state, subject.conversation_key)
     {:compacted, compacted.more?}
   end
 
@@ -2267,16 +2307,6 @@ defmodule FermixCore.Agents.TurnRunner do
   end
 
   defp invalidate_runtime_context(_state), do: :ok
-
-  defp emit_auto_compaction_skipped(conversation_key, reason) do
-    :telemetry.execute(
-      [:fermix, :compaction, :auto_skipped],
-      %{count: 1},
-      %{conversation_key: conversation_key, reason: reason}
-    )
-
-    :ok
-  end
 
   # The prompt profile follows the turn's harness surface as well as its trust: a
   # turn whose coding run could not report back advertises no harness tool, so it

@@ -35,6 +35,14 @@ defmodule FermixOpik.Aggregation do
   # [:fermix, :mcp_client, :lifecycle] clause).
   @mcp_client_turn_phases [:security_block, :drift, :reconnect]
 
+  # The reasons a turn's conversation compaction gives for not running at all
+  # (`FermixCore.Memory.CompactionTelemetry`): under the threshold, in its
+  # failure backoff, or with no earlier measure to judge by. Nearly every turn
+  # gives one before its main call and one after its reply, so they stay
+  # JSONL rows and become no trace. Every other reason is a pass that was
+  # attempted and committed nothing or failed.
+  @compaction_never_due_reasons [:under_threshold, :failure_backoff, :no_prior_measurement]
+
   # The cue lifecycle's metadata allowlist, mirroring the emitter's
   # (`FermixCore.Cues.Telemetry`): ids and counts pass as they are, labels as
   # strings, `content` only exists when the operator turned capture on.
@@ -1028,6 +1036,23 @@ defmodule FermixOpik.Aggregation do
     add_child_span(state, meta, at, &Mapper.context_recovery_span(meta, meas, &1))
   end
 
+  # Conversation compaction ([:fermix, :compaction, :auto | :auto_skipped |
+  # :forced]), one rule: a skip whose reason says compaction was never due is
+  # nothing, and every other event is its own self-closing trace holding its
+  # one span (`compaction_trace/5`), whichever compaction it belongs to. A
+  # compaction is a run beside its turn, as the memory review is, never in it:
+  # a pass reports only when its summary call ends, so nesting one would let a
+  # slow summary call open the turn's trace early, or leave it idle past the
+  # sweep, which then ships a stub and drops the rest of the turn.
+  def apply_event(state, [:fermix, :compaction, :auto_skipped], _meas, %{reason: reason}, _at)
+      when reason in @compaction_never_due_reasons,
+      do: {state, []}
+
+  def apply_event(state, [:fermix, :compaction, kind] = event, meas, meta, at)
+      when kind in [:auto, :auto_skipped, :forced] do
+    {state, [compaction_trace(state, event, meas, meta, at)]}
+  end
+
   # Proactive reminder lifecycle ([:fermix, :reminder, :lifecycle]). A reminder
   # delivery is not an agent run — no provider call, no turn, and by design no
   # session_id (M30 §6.4) — so every phase is a point event that becomes its own
@@ -1655,6 +1680,43 @@ defmodule FermixOpik.Aggregation do
 
     %{trace: trace, spans: [span]}
   end
+
+  # A compaction pass's own self-closing trace holding its one span, built
+  # inline and never tracked in state, so it opens no session and touches no
+  # turn's trace. It sits in the conversation's thread, as the memory review's
+  # trace does, and names the turn it belongs to, when it has one.
+  defp compaction_trace(state, [:fermix, :compaction, kind], meas, meta, at) do
+    started = Mapper.start_of(at.at, div(Map.get(meas, :duration_us, 0), 1_000))
+    trace_id = Mapper.new_id(started)
+    opts = [trace_id: trace_id, project_name: state.project, ended: at.at]
+    span = compaction_span(kind, meta, meas, opts)
+
+    turn =
+      compact(%{
+        session_id: Map.get(meta, :session_id),
+        parent_session: Map.get(meta, :parent_session)
+      })
+
+    trace =
+      Mapper.drop_nil(%{
+        id: trace_id,
+        project_name: state.project,
+        name: "compaction:#{kind}",
+        thread_id: thread_id(meta),
+        start_time: span.start_time,
+        end_time: span.end_time,
+        metadata: Map.merge(span.metadata, turn),
+        tags: ["compaction"]
+      })
+
+    %{trace: trace, spans: [span]}
+  end
+
+  defp compaction_span(:auto_skipped, meta, meas, opts),
+    do: Mapper.conversation_compaction_skipped_span(meta, meas, opts)
+
+  defp compaction_span(committed, meta, meas, opts) when committed in [:auto, :forced],
+    do: Mapper.conversation_compaction_span(meta, meas, opts)
 
   defp add_child_span(state, meta, at, span_fun) do
     place_under(state, Map.get(meta, :session_id), meta, at, span_fun)

@@ -23,6 +23,7 @@ defmodule FermixCore.Trace.TelemetryHandler do
   alias FermixCore.Jobs.Telemetry, as: JobTelemetry
   alias FermixCore.Management.Telemetry, as: ManagementTelemetry
   alias FermixCore.Meetings.Telemetry, as: MeetingTelemetry
+  alias FermixCore.Memory.CompactionTelemetry
   alias FermixCore.OpenLoops.Telemetry, as: OpenLoopTelemetry
   alias FermixCore.PhoneCalls.Telemetry, as: PhoneCallTelemetry
   alias FermixCore.Plugins.Auth.Telemetry, as: PluginAuthTelemetry
@@ -283,6 +284,7 @@ defmodule FermixCore.Trace.TelemetryHandler do
     @core_events ++
       @realtime_events ++
       LifecycleTelemetry.trace_event_definitions() ++
+      CompactionTelemetry.trace_event_definitions() ++
       JobTelemetry.trace_event_definitions() ++
       MeetingTelemetry.trace_event_definitions() ++
       HarnessTelemetry.trace_event_definitions() ++

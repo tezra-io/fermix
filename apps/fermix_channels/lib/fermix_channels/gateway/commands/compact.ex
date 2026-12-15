@@ -7,6 +7,7 @@ defmodule FermixChannels.Gateway.Commands.Compact do
 
   alias FermixChannels.Gateway.Commands.Authorization
   alias FermixCore.ComputerHistory.Taint
+  alias FermixCore.Memory.CompactionTelemetry
   alias FermixCore.Memory.Compactor
   alias FermixCore.Memory.ConversationStore
   alias FermixCore.Providers.Failover
@@ -148,7 +149,8 @@ defmodule FermixChannels.Gateway.Commands.Compact do
   end
 
   # The checkpoint commits with the replace, so a stale one leaves none. A
-  # committed pass answers the size it left and whether more remains.
+  # committed pass is said (`CompactionTelemetry.forced/2`), and answers the
+  # size it left and whether more remains.
   defp handle_result({{:ok, %{compacted?: true} = compacted}, duration_us}, pass) do
     run = pass.run
 
@@ -161,7 +163,15 @@ defmodule FermixChannels.Gateway.Commands.Compact do
          ) do
       :ok ->
         after_tokens = Compactor.estimate_tokens(compacted.messages)
-        emit_forced_compaction(pass, after_tokens, duration_us, compacted.more?)
+
+        CompactionTelemetry.forced(run.conversation_key, %{
+          pass: pass.pass,
+          more?: compacted.more?,
+          before_tokens: pass.before_tokens,
+          after_tokens: after_tokens,
+          duration_us: duration_us
+        })
+
         {:committed, after_tokens, compacted.more?}
 
       {:error, :stale_history} ->
@@ -174,21 +184,6 @@ defmodule FermixChannels.Gateway.Commands.Compact do
   defp handle_result({{:error, reason}, _duration_us}, _pass) do
     Logger.error("forced compaction failed: #{inspect(reason)}")
     {:failed, reason}
-  end
-
-  # Each committed pass is said, with which pass of the request it was, the
-  # most one request makes, and whether more remains after it.
-  defp emit_forced_compaction(pass, after_tokens, duration_us, more?) do
-    :telemetry.execute(
-      [:fermix, :compaction, :forced],
-      %{before_tokens: pass.before_tokens, after_tokens: after_tokens, duration_us: duration_us},
-      %{
-        conversation_key: pass.run.conversation_key,
-        pass: pass.pass,
-        max_passes: Compactor.max_passes(),
-        more?: more?
-      }
-    )
   end
 
   # The one reply: as it always was for a request whose first pass did not

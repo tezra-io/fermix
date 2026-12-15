@@ -703,7 +703,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         compaction_failures: %{}
       }
 
-      assert :compacted = TurnRunner.commit(msg, turn_state, "assistant reply", 50_000)
+      assert :compacted = TurnRunner.commit(msg, turn_state, "assistant reply", ran(50_000))
 
       assert_receive {:compact_chat, :primary}, 5_000
       assert_receive {:summary_chat, _messages, _opts}, 5_000
@@ -766,7 +766,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         compaction_failures: %{}
       }
 
-      assert :compacted = TurnRunner.commit(msg, turn_state, "assistant reply", 50_000)
+      assert :compacted = TurnRunner.commit(msg, turn_state, "assistant reply", ran(50_000))
 
       assert_receive {:summary_chat, _messages, summary_opts}, 5_000
       assert Keyword.get(summary_opts, :reasoning_effort) == :medium
@@ -830,12 +830,12 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       }
 
       # Under the 10,000 line (0.1 of mock-model's 100,000 window).
-      assert :ok = TurnRunner.commit(msg, turn_state, "first reply", 5_000)
+      assert :ok = TurnRunner.commit(msg, turn_state, "first reply", ran(5_000))
       assert_receive {:context_tokens_recorded, ^conversation_key, 5_000}
 
       # No usage reported: the turn carries no measurement, and the 5,000 it
       # replaces no longer describes the history this turn left.
-      assert :ok = TurnRunner.commit(msg, turn_state, "second reply", 0)
+      assert :ok = TurnRunner.commit(msg, turn_state, "second reply", ran(0))
       assert_receive {:context_tokens_recorded, ^conversation_key, carried}
       assert carried == 0
       refute_received {:summary_chat, _messages, _opts}
@@ -895,7 +895,8 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         compaction_failures: %{}
       }
 
-      {{"telegram", chat_id, :root}, TurnRunner.commit(msg, turn_state, "assistant reply", 10)}
+      {{"telegram", chat_id, :root},
+       TurnRunner.commit(msg, turn_state, "assistant reply", ran(10))}
     end
   end
 
@@ -2948,7 +2949,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       before_turn = raise_in_chat!(repo, loop, DateTime.add(DateTime.utc_now(), -60), "sess_old")
 
       {msg, turn_state} = run_raise_turn(repo, reply: reply, raise_fn: raise_fn)
-      TurnRunner.commit(msg, turn_state, reply, 11)
+      TurnRunner.commit(msg, turn_state, reply, ran(11))
 
       assert_received {:mine, %{id: mine_id}}
       assert_received {:elsewhere, %{id: elsewhere_id}}
@@ -3051,7 +3052,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       forwarded = %{metadata: %{chat_type: "private", forwarded: true}}
 
       {msg, turn_state} = run_raise_turn(repo, [reply: reply, raise_fn: raise_fn], forwarded)
-      TurnRunner.commit(msg, turn_state, reply, 11)
+      TurnRunner.commit(msg, turn_state, reply, ran(11))
 
       rows = Map.new(reactions(repo), &{&1.id, &1})
       {mine, rows} = Map.pop!(rows, Enum.find(Map.keys(rows), &(&1 != before_turn.id)))
@@ -3082,7 +3083,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       {msg, turn_state} =
         run_raise_turn(repo, [reply: reply, raise_fn: raise_fn], %{}, activity_seen: true)
 
-      TurnRunner.commit(msg, turn_state, reply, 11)
+      TurnRunner.commit(msg, turn_state, reply, ran(11))
 
       history =
         ConversationStore.get_history(ConversationKey.from(msg),
@@ -3192,8 +3193,11 @@ defmodule FermixCore.Agents.TurnRunnerTest do
         compaction_failures: %{}
       )
 
-    TurnRunner.commit(msg, turn_state, "Did the Quillfeather draft go out?", 0)
+    TurnRunner.commit(msg, turn_state, "Did the Quillfeather draft go out?", ran(0))
   end
+
+  # What `run/5` hands its commit, for a test that commits a turn it did not run.
+  defp ran(context_tokens), do: %{context_tokens: context_tokens, session_id: "main-41"}
 
   defp reactions(repo) do
     {:ok, rows} = Repo.list_open_loop_reactions("default", server: repo)
@@ -4151,7 +4155,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
                  hand_off,
                  commit_state(store),
                  "Your calendar is clear.",
-                 0
+                 ran(0)
                )
 
       typed = %{
@@ -4341,7 +4345,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       {messages, _opts} = run_capture_turn(phone, store)
 
       assert Enum.any?(messages, &(&1.role == "user" and &1.content == typed))
-      assert :ok = TurnRunner.commit(phone, commit_state(store), "On Friday.", 0)
+      assert :ok = TurnRunner.commit(phone, commit_state(store), "On Friday.", ran(0))
 
       {messages, _opts} = run_capture_turn(mac_msg("and the deposit?"), store)
       contents = Enum.map(messages, & &1.content)
@@ -4356,7 +4360,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       store = start_voice_store()
       phone = phone_msg("here is the brief: https://example.com/brief")
       {_messages, _opts} = run_capture_turn(phone, store)
-      assert :ok = TurnRunner.commit(phone, commit_state(store), "Got it.", 0)
+      assert :ok = TurnRunner.commit(phone, commit_state(store), "Got it.", ran(0))
 
       {messages, _opts} = run_capture_turn(chat_hand_off("user: open the link I sent"), store)
 
@@ -4410,7 +4414,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       store = start_voice_store()
 
       for msg <- [phone_msg("I moved to Lisbon"), mac_msg("I prefer short answers")] do
-        TurnRunner.commit(msg, review_state(store), "Noted.", 0)
+        TurnRunner.commit(msg, review_state(store), "Noted.", ran(0))
         assert_received {:memory_review_dispatched, @chat_key}
       end
     end
@@ -4504,7 +4508,7 @@ defmodule FermixCore.Agents.TurnRunnerTest do
       voice_msg("what is on my calendar"),
       turn_state,
       "the calendar is clear",
-      10
+      ran(10)
     )
 
     case expectation do

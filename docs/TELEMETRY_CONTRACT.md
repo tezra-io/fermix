@@ -357,22 +357,87 @@ here.
 A turn's compaction of its conversation (before the main call and after the
 reply, `TurnRunner`) and `/compact` (`Commands.Compact`) each run in passes
 (`Memory.Compactor`): one summary call a pass, repeated while a committed pass
-says more remains, up to `Compactor.max_passes/0`. Each committed pass emits
-one point event, `[:fermix, :compaction, :auto]` for a turn's and
-`[:fermix, :compaction, :forced]` for `/compact`'s (measurements
+says more remains, up to `Compactor.max_passes/0`.
+`FermixCore.Memory.CompactionTelemetry` owns the three events they emit; never
+hand-roll them.
+
+Each committed pass emits one point event, `[:fermix, :compaction, :auto]` for
+a turn's and `[:fermix, :compaction, :forced]` for `/compact`'s (measurements
 `%{before_tokens, after_tokens, duration_us}`: that pass's history by the byte
 estimate before and after it, and its summary call's time with retries and
-failover; metadata `conversation_key`, `pass` (1 for a request's first),
-`max_passes`, `more?` (whether it left older turns its summary call could
-not take for a next pass), and for `:auto`
-the summarizing route's `provider` and `model`). A turn's compaction that
-does not run, or a pass of it that commits nothing, emits
+failover; metadata `agent` (`"main"`), `trigger` (`:auto` or `:forced`), `pass`
+(1 for a request's first), `max_passes`, `more?` (whether it left older turns
+its summary call could not take for a next pass), and for `:auto` the
+summarizing route's `provider` and `model`). A turn's compaction that does not
+run, or a pass of it that commits nothing, emits
 `[:fermix, :compaction, :auto_skipped]` (measurements `%{count: 1}`; metadata
-`conversation_key` and `reason`: below the threshold, in backoff, no earlier
-measure, nothing to compact, a stale read, a snapshot that could not be read,
-or the summary call's failure), and that ends the request: passes committed
-before it stay. These events carry no `session_id` and reach neither the
-JSONL trace nor `fermix_opik`.
+`agent` and `reason`: below the threshold `:under_threshold`, in backoff
+`:failure_backoff`, no earlier measure `:no_prior_measurement`, nothing to
+compact `:nothing_to_compact`, a stale read `:stale_history`, a snapshot that
+could not be read, or the summary call's failure as the provider gave it), and
+that ends the request: passes committed before it stay.
+
+Every event names its conversation: `conversation_key`, and the key's
+`channel` and `chat_id`, under the names the memory reviewer's events give
+them. A turn's `:auto` and `:auto_skipped` carry that turn's `session_id`, and
+its `parent_session` when it has one (a Live hand-off's call), so they
+correlate with the turn's provider calls. Before the main call the turn has its
+session in hand; for the compaction after the reply, `TurnRunner.run/5`
+returns it with the run's peak `context_tokens` (`t:TurnRunner.ran/0`) and the
+queue hands both to `commit/4`, so the commit neither mints a session nor reads
+one back. They also carry `phase`, which tells which of the turn's two
+compactions they belong to: `:preflight` for the one `run/5` makes before the
+main call, `:post_delivery` for the one `commit/4` makes after the reply was
+delivered; each of the two sites names its own to
+`CompactionTelemetry.subject/3`.
+`/compact` runs outside any turn, and its summary calls carry no session (their
+routes come from `Providers.Selection`), so `:forced` carries neither a session
+nor a phase, like a plugin distribution op.
+
+`Trace.TelemetryHandler` writes each as an `agent_event` row whose agent is
+`main`: `event: "conversation_compaction"` for a committed pass of either
+trigger, which `trigger` tells apart, and `"conversation_compaction_skipped"`
+for a skip. The row keeps `conversation_key`, as a string, beside `channel` and
+`chat_id`, and a turn's row its `phase`.
+
+`FermixOpik` renders a committed pass via `Mapper.conversation_compaction_span`
+as a `general` span named `conversation_compaction` spanning its summary call;
+the span metadata is `phase` (a turn's pass only), `trigger`, `pass`,
+`max_passes`, `more`, `before_tokens`, `after_tokens`, `duration_us`,
+`provider` and `model`, with atoms as strings. A skip whose pass was attempted
+and committed nothing or failed is a `general` span named
+`conversation_compaction_skipped` carrying its `phase` and `reason`
+(`Mapper.conversation_compaction_skipped_span`), so either span tells which of
+the turn's compactions it belongs to. **A compaction that was never due is
+nothing in Opik:** `:under_threshold`, `:failure_backoff` and
+`:no_prior_measurement` (`@compaction_never_due_reasons` in
+`FermixOpik.Aggregation`) come from nearly every ordinary turn, before its main
+call and after its reply, so they stay JSONL rows.
+
+**Every compaction is a trace of its own, beside its turn and never in it.**
+Every event but a never-due skip is its own self-closing trace holding its one
+span: `compaction:auto`, `compaction:auto_skipped` or `compaction:forced`.
+None nests under, opens or touches a turn's trace, whichever of the turn's
+compactions it belongs to; `phase` in the span and trace metadata tells a
+reader which. A compaction is a run beside its turn, as the memory review is:
+a pass reports only when its summary call ends, so nesting one would let a
+slow summary call open the turn's trace early (a main turn's trace opens at
+its first event) or leave it idle past the exporter's sweep, which then ships
+a stub and drops the rest of the turn.
+
+Each of these traces carries the tag `compaction`, trace metadata of its
+span's metadata plus the turn's `session_id` and `parent_session` when the
+event has them, and the thread `channel:chat_id` from the event: the
+conversation's Opik thread, where the memory reviewer's traces are too. For a
+turn in its own channel's conversation that is the thread of the turn's
+`agent:main` trace; the phone's turns (in the Mac's chat) and a Live
+hand-off's (in its chat's) run in another channel's conversation, and their
+compaction's thread is that conversation's. A compaction event opens no
+session, never reaches the closed-session tombstone and never counts toward
+`dropped_after_close`, however long after its turn it arrives. No span or
+trace carries `conversation_key` or any conversation content, and the thread
+id is the conversation's `channel:chat_id`, which its own turns' traces
+already carry, so it discloses nothing new.
 
 ## Plugin distribution ops
 
@@ -1216,12 +1281,13 @@ conversation key name the chat's too. The history read and the loop runtime
 carry `conversation_key` `{"companion","main",:root}` beside the message's
 `channel` `mobile`, and compaction's events carry that key; the queue's
 request events, the conversation store's `[:fermix, :memory,
-:message_persist]` and the memory review (its `session_id`, its
-`channel`/`chat_id` and the Opik `thread_id` they fill) take their `channel`
-from it and read `companion`. The turn's own events keep the message's
-channel (`[:fermix, :agent, :message]` and its Opik thread `mobile:main`, the
-queue's enqueue, the channel's message points), so a phone turn is still told
-apart there. Nothing new is emitted.
+:message_persist]`, compaction's events (their `channel`/`chat_id` and the
+Opik `thread_id` of a compaction's own trace) and the memory review (its
+`session_id`, its `channel`/`chat_id` and the Opik `thread_id` they fill) take
+their `channel` from it and read `companion`. The turn's own events keep the
+message's channel (`[:fermix, :agent, :message]` and its Opik thread
+`mobile:main`, the queue's enqueue, the channel's message points), so a phone
+turn is still told apart there. Nothing new is emitted.
 
 A message typed in the chat while a call in the chat is up is an ordinary
 chat turn (`main-*` session, M56 §4.4): it is told the call is up and may end

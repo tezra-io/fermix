@@ -753,6 +753,344 @@ defmodule FermixOpik.AggregationTest do
     end
   end
 
+  @auto_compaction [:fermix, :compaction, :auto]
+  @skipped_compaction [:fermix, :compaction, :auto_skipped]
+  @forced_compaction [:fermix, :compaction, :forced]
+
+  # The conversation every compaction event names (FermixCore.Memory.CompactionTelemetry).
+  @chat %{conversation_key: {"telegram", "40417", :root}, channel: "telegram", chat_id: "40417"}
+
+  # A turn's events as TurnRunner emits them, in the phase that ran them
+  # (`:preflight` or `:post_delivery`); `extra` changes the turn or its
+  # conversation.
+  defp auto_pass(phase, pass, more?, extra \\ %{}) do
+    {@auto_compaction, %{before_tokens: 61_250, after_tokens: 9_830, duration_us: 1_450_000},
+     %{
+       session_id: "main-7",
+       phase: phase,
+       agent: "main",
+       trigger: :auto,
+       provider: :anthropic,
+       model: "claude-sonnet-4-6",
+       pass: pass,
+       max_passes: 4,
+       more?: more?
+     }
+     |> Map.merge(@chat)
+     |> Map.merge(extra)}
+  end
+
+  defp skipped(phase, reason, extra \\ %{}) do
+    {@skipped_compaction, %{count: 1},
+     %{session_id: "main-7", phase: phase, agent: "main", reason: reason}
+     |> Map.merge(@chat)
+     |> Map.merge(extra)}
+  end
+
+  defp turn_call(extra \\ %{}),
+    do:
+      {[:fermix, :provider, :call], %{duration_ms: 900},
+       Map.merge(
+         %{provider: :anthropic, model: "claude-sonnet-4-6", status: :ok, session_id: "main-7"},
+         extra
+       )}
+
+  defp turn_closes(extra \\ %{}),
+    do:
+      {[:fermix, :agent, :message], %{iterations: 1, total_tokens: 30},
+       Map.merge(
+         %{
+           channel: :telegram,
+           chat_id: "40417",
+           sender: "u1",
+           session_id: "main-7",
+           agent: "main"
+         },
+         extra
+       )}
+
+  # The compaction spans of a trace.
+  defp compaction_spans(spans),
+    do: Enum.filter(spans, &String.starts_with?(&1.name, "conversation_compaction"))
+
+  # One event folded in at a moment the test chooses.
+  defp step(state, {event, meas, meta}, at),
+    do: Aggregation.apply_event(state, event, meas, meta, at)
+
+  describe "conversation compaction" do
+    test "the reporter subscribes to all three events" do
+      for event <- [@auto_compaction, @skipped_compaction, @forced_compaction] do
+        assert event in FermixOpik.Reporter.events()
+      end
+    end
+
+    test "a pass committed before the main call is its own trace beside the turn" do
+      {state, closed} = run([auto_pass(:preflight, 1, true), auto_pass(:preflight, 2, false)])
+
+      assert length(closed) == 2
+      assert state.sessions == %{}
+      assert state.traces == %{}
+
+      for {%{trace: trace, spans: spans}, pass} <- Enum.zip(closed, [1, 2]) do
+        assert [span] = spans
+        assert trace.name == "compaction:auto"
+        assert trace.thread_id == "telegram:40417"
+        assert trace.tags == ["compaction"]
+        assert trace.metadata == Map.put(span.metadata, :session_id, "main-7")
+        assert span.name == "conversation_compaction"
+        assert span.type == "general"
+        assert span.trace_id == trace.id
+        refute Map.has_key?(span, :parent_span_id)
+        assert span.metadata.phase == "preflight"
+        assert span.metadata.trigger == "auto"
+        assert span.metadata.pass == pass
+        assert span.metadata.before_tokens == 61_250
+        assert span.metadata.after_tokens == 9_830
+        assert span.metadata.provider == "anthropic"
+
+        for key <- [:conversation_key, :channel, :chat_id] do
+          refute Map.has_key?(span.metadata, key)
+        end
+      end
+
+      {_state, closed} = run([auto_pass(:preflight, 1, false), turn_call(), turn_closes()])
+      assert [%{trace: %{name: "compaction:auto"}}, %{trace: turn, spans: turn_spans}] = closed
+      assert turn.name == "agent:main"
+      assert turn.thread_id == "telegram:40417"
+      assert compaction_spans(turn_spans) == []
+    end
+
+    # A main turn has no start event: its trace opens at its first event and
+    # ships if it then sits idle past the TTL. A pass reports only when its
+    # summary call ends, so a slow one before the main call must not be what
+    # opens the turn's trace.
+    test "a slow compaction before the main call leaves the turn its whole trace" do
+      at = fn second ->
+        %{
+          at: DateTime.add(~U[2026-06-02 12:00:00.000Z], second, :second),
+          mono: second * 1_000_000
+        }
+      end
+
+      state = Aggregation.new(project: "fermix", ttl_ms: 120_000)
+      {state, from_pass} = step(state, auto_pass(:preflight, 1, false), at.(0))
+      {state, swept} = Aggregation.sweep(state, at.(200).mono)
+      {state, from_call} = step(state, turn_call(), at.(201))
+      {state, from_close} = step(state, turn_closes(), at.(202))
+
+      assert Enum.map(swept, & &1.trace.name) == []
+      assert state.dropped_after_close == 0
+      assert from_call == []
+      assert [%{trace: turn, spans: spans}] = from_close
+      assert turn.name == "agent:main"
+      assert turn.thread_id == "telegram:40417"
+      assert [_llm] = spans_of_type(spans, "llm")
+      assert compaction_spans(spans) == []
+      assert state.traces == %{}
+      assert [%{trace: %{name: "compaction:auto"}}] = from_pass
+    end
+
+    # The phone's turns run in the Mac's chat: a pass names that conversation,
+    # and the turn's trace keeps the thread its own message gives it.
+    test "a pass before the main call leaves the turn the thread of its own message" do
+      phone_turn = %{session_id: "main-9"}
+
+      companion_chat = %{
+        session_id: "main-9",
+        conversation_key: {"companion", "p-3", :root},
+        channel: "companion",
+        chat_id: "p-3"
+      }
+
+      {_state, closed} =
+        run([
+          auto_pass(:preflight, 1, false, companion_chat),
+          turn_call(phone_turn),
+          turn_closes(Map.merge(phone_turn, %{channel: "mobile", chat_id: "p-3"}))
+        ])
+
+      assert [_pass, %{trace: %{name: "agent:main", thread_id: "mobile:p-3"}}] = closed
+    end
+
+    test "a pass before the main call that committed nothing is its own trace with its reason" do
+      {state, closed} =
+        run([
+          skipped(:preflight, :nothing_to_compact),
+          skipped(:preflight, {:http_error, 529})
+        ])
+
+      assert [first, second] = closed
+
+      assert Enum.map([first, second], & &1.trace.metadata) == [
+               %{phase: "preflight", reason: "nothing_to_compact", session_id: "main-7"},
+               %{phase: "preflight", reason: "{:http_error, 529}", session_id: "main-7"}
+             ]
+
+      for %{trace: trace, spans: spans} <- [first, second] do
+        assert [%{name: "conversation_compaction_skipped"} = span] = spans
+        assert trace.name == "compaction:auto_skipped"
+        assert trace.thread_id == "telegram:40417"
+        assert span.trace_id == trace.id
+      end
+
+      assert state.sessions == %{}
+      assert state.traces == %{}
+    end
+
+    test "a compaction that was never due is no span and opens no trace" do
+      never_due = [:under_threshold, :failure_backoff, :no_prior_measurement]
+      skips = Enum.map(never_due, &skipped(:preflight, &1))
+
+      {state, closed} = run(skips)
+      assert closed == []
+      assert map_size(state.sessions) == 0
+      assert map_size(state.traces) == 0
+
+      {_state, closed} = run(skips ++ [turn_call(), turn_closes()])
+      assert [%{spans: spans}] = closed
+      refute Enum.any?(spans, &String.starts_with?(&1.name, "conversation_compaction"))
+    end
+
+    # The order a turn emits them in, from one process: its check before the
+    # main call, the main call, `agent.message` (inside `TurnRunner.run`, which
+    # ships the turn's trace before the queue delivers the reply), then the
+    # compaction `TurnRunner.commit` runs after the reply.
+    test "a pass committed after the reply is its own trace in the turn's thread" do
+      {state, closed} =
+        run([
+          skipped(:preflight, :no_prior_measurement),
+          turn_call(),
+          turn_closes(),
+          auto_pass(:post_delivery, 1, true),
+          auto_pass(:post_delivery, 2, false)
+        ])
+
+      assert [%{trace: turn, spans: turn_spans} | passes] = closed
+      assert turn.name == "agent:main"
+      assert turn.thread_id == "telegram:40417"
+      assert compaction_spans(turn_spans) == []
+      assert length(passes) == 2
+
+      for {closed_pass, pass} <- Enum.zip(passes, [1, 2]) do
+        assert %{trace: trace, spans: [span]} = closed_pass
+        assert trace.name == "compaction:auto"
+        assert trace.thread_id == turn.thread_id
+        assert trace.tags == ["compaction"]
+        assert trace.metadata == Map.put(span.metadata, :session_id, "main-7")
+        assert {trace.start_time, trace.end_time} == {span.start_time, span.end_time}
+        assert span.name == "conversation_compaction"
+        assert span.trace_id == trace.id
+        refute Map.has_key?(span, :parent_span_id)
+        assert span.metadata.phase == "post_delivery"
+        assert span.metadata.trigger == "auto"
+        assert span.metadata.pass == pass
+      end
+
+      refute inspect(passes) =~ ":root"
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
+      assert state.sessions == %{}
+    end
+
+    # A heavy compaction after the reply runs several passes, each a summary
+    # call with retries and failover, so a late one can reach the exporter
+    # after the turn's tombstone is pruned. It is its own trace all the same.
+    test "a pass after the reply is its own trace whatever the exporter holds of its turn" do
+      {state, closed} = run([auto_pass(:post_delivery, 3, false)])
+
+      assert [%{trace: trace, spans: [span]}] = closed
+      assert trace.name == "compaction:auto"
+      assert trace.thread_id == "telegram:40417"
+      assert trace.metadata == Map.put(span.metadata, :session_id, "main-7")
+      assert span.metadata.phase == "post_delivery"
+      assert span.metadata.pass == 3
+      assert state.sessions == %{}
+      assert state.traces == %{}
+      assert state.closed_sessions == %{}
+      assert state.dropped_after_close == 0
+    end
+
+    test "a pass after the reply that committed nothing is its own trace with its reason" do
+      {state, closed} =
+        run([turn_call(), turn_closes(), skipped(:post_delivery, {:http_error, 529})])
+
+      assert [%{trace: turn}, %{trace: trace, spans: [span]}] = closed
+      assert trace.name == "compaction:auto_skipped"
+      assert trace.thread_id == turn.thread_id
+      assert trace.tags == ["compaction"]
+
+      assert trace.metadata == %{
+               phase: "post_delivery",
+               reason: "{:http_error, 529}",
+               session_id: "main-7"
+             }
+
+      assert span.name == "conversation_compaction_skipped"
+      assert span.metadata == %{phase: "post_delivery", reason: "{:http_error, 529}"}
+      assert span.trace_id == trace.id
+      refute Map.has_key?(span, :parent_span_id)
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
+    end
+
+    test "a compaction after the reply that was never due is nothing" do
+      never_due = [:under_threshold, :failure_backoff, :no_prior_measurement]
+      skips = Enum.map(never_due, &skipped(:post_delivery, &1))
+
+      {state, closed} = run([turn_call(), turn_closes() | skips])
+
+      assert [%{trace: %{name: "agent:main"}}] = closed
+      assert state.dropped_after_close == 0
+      assert state.traces == %{}
+    end
+
+    test "a Live hand-off's pass after its reply names the call it belongs to" do
+      hand_off = %{session_id: "voice_delegation_3", parent_session: "voice_live:9"}
+
+      {state, closed} =
+        run([
+          turn_call(hand_off),
+          turn_closes(hand_off),
+          auto_pass(:post_delivery, 1, false, hand_off)
+        ])
+
+      assert [_turn, %{trace: trace, spans: [span]}] = closed
+      assert trace.name == "compaction:auto"
+      assert trace.metadata == Map.merge(span.metadata, hand_off)
+      assert state.dropped_after_close == 0
+    end
+
+    test "a /compact pass, which has no session, is its own self-closing trace" do
+      {state, closed} =
+        run([
+          {@forced_compaction, %{before_tokens: 80_000, after_tokens: 52_000, duration_us: 900},
+           Map.merge(@chat, %{
+             agent: "main",
+             trigger: :forced,
+             pass: 1,
+             max_passes: 4,
+             more?: true
+           })}
+        ])
+
+      assert [%{trace: trace, spans: [span]}] = closed
+      assert trace.name == "compaction:forced"
+      assert trace.thread_id == "telegram:40417"
+      assert trace.tags == ["compaction"]
+      assert span.trace_id == trace.id
+      assert span.name == "conversation_compaction"
+      refute Map.has_key?(span, :parent_span_id)
+      assert trace.metadata == span.metadata
+      assert span.metadata.trigger == "forced"
+      assert span.metadata.more == true
+      refute Map.has_key?(span.metadata, :phase)
+      refute inspect(span) =~ "40417"
+      refute inspect(trace) =~ ":root"
+      assert map_size(state.sessions) == 0
+      assert map_size(state.traces) == 0
+    end
+  end
+
   test "a main turn becomes one trace with nested llm and tool spans" do
     {_state, closed} =
       run([

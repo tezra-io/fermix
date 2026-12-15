@@ -511,7 +511,7 @@ defmodule FermixChannels.Gateway.Queue do
              turn.stream_callback,
              turn.activity_callback
            ) do
-        {:ok, response, context_tokens} -> deliver_response(turn, response, context_tokens)
+        {:ok, response, ran} -> deliver_response(turn, response, ran)
         {:error, reason} -> deliver_turn_error(turn, reason)
       end
 
@@ -522,7 +522,7 @@ defmodule FermixChannels.Gateway.Queue do
   defp deliver_response(
          %{runner: runner, core_msg: core_msg, turn_state: turn_state} = turn,
          response,
-         context_tokens
+         ran
        ) do
     cond do
       # A turn stopped by `/stop` mid-run must neither deliver nor commit.
@@ -548,7 +548,7 @@ defmodule FermixChannels.Gateway.Queue do
         mark_final_reply_delivered(turn)
 
         core_msg
-        |> runner.commit(turn_state, response, context_tokens)
+        |> runner.commit(turn_state, response, ran)
         |> maybe_notify_compacted(turn.deliver, VoiceCall.from_message(core_msg))
 
         {:completed}
