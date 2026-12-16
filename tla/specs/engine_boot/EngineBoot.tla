@@ -23,14 +23,16 @@
 (*  - FermixCore.Application: start_supervision_tree/0, which for a daemon *)
 (*    boot takes the lock first (start_holding_home_lock/3,                *)
 (*    take_home_lock/2) and only then runs start_tree/0: the role,         *)
-(*    prepare_home/2 and the ownership marker (maybe_daemon_socket/0,      *)
+(*    prepare_home/2 and the ownership marker (maybe_daemon_socket/1,      *)
 (*    EngineOwner.record/0), which write the home, and                     *)
 (*    supervision_children/3, whose order puts every rail before the       *)
 (*    control socket and which starts the rails in a daemon's boot alone   *)
 (*    (daemon_children/2: any other boot ends at MainAgent) and hands      *)
 (*    daemon? to the children before MainAgent that have work of the       *)
 (*    engine's own (every_boot_children/3, plugin_reinstall/1); stop/1,    *)
-(*    which lets go of the lock.                                           *)
+(*    which lets go of the lock. The role supplies a local writer store    *)
+(*    to the management lifecycle for restart decisions after boot.        *)
+(*    Preparing a restart never releases the lock or changes boot order.   *)
 (*  - FermixCore.Plugins.Dist.Installer: init/1, whose boot sweep          *)
 (*    (boot_sweep/2) deletes the plugin store's token files, a daemon's    *)
 (*    alone.                                                               *)
@@ -93,7 +95,7 @@
 (***************************************************************************)
 
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/supervisor.ex @ 1f9fcd0adf90
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ e7989bd29453
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 984a79911735
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,code_dispatch,call_row_sweep @ 442695dd7fa7
 \* SOURCE: apps/fermix_core/lib/fermix/cli/daemon/lock.ex @ c68d18c190c1
