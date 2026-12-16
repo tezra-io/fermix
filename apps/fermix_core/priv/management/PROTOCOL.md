@@ -1108,7 +1108,7 @@ daemon onto anything else.
 | `doctor.cancel` | `session_id` | The terminal session view. Cancelling a finished session is a no-op, not an error. |
 | `logs.query` | `limit`, `level`, `subsystem`, `search`, `direction`, `cursor` | A bounded page of redacted entries plus the opaque cursor for the next page in the same direction. |
 | `lifecycle.prepare` | none | `lease_id` and the relative `ttl_ms` of the single drain window. |
-| `lifecycle.prepare_restart` | none | The owner's own restart (`fermix restart`, the apps' restart to apply): the same window and answer as `lifecycle.prepare`, refused with `unavailable` {`capability`: `phone_calls`, `sentence`} while a phone call is positively in progress (its worker runs), since the restart would hang it up with no outcome read; the sentence says how to go on, and no window opens. A call record left not ended with no worker, or call records that cannot be read, do not refuse it: those are what a restart clears, and the engine's stop hangs up any live call first. An update, a move or a disable takes `lifecycle.prepare`, which no call holds. A daemon that does not publish it runs no phone calls, so a client asks it for `lifecycle.prepare`. Minimum version `2`. |
+| `lifecycle.prepare_restart` | Empty or the Code revision and optional decision described under *Coding agents in Code-aware apps* | The owner's own restart (`fermix restart`, the apps' restart to apply): the same window and answer as `lifecycle.prepare`, refused with `unavailable` {`capability`: `phone_calls`, `sentence`} while a phone call is positively in progress (its worker runs), since the restart would hang it up with no outcome read; the sentence says how to go on, and no window opens. A call record left not ended with no worker, or call records that cannot be read, do not refuse it: those are what a restart clears, and the engine's stop hangs up any live call first. An update, a move or a disable takes `lifecycle.prepare`, which no call holds. A daemon that does not publish it runs no phone calls, so a client asks it for `lifecycle.prepare`. Minimum version `2`. |
 | `lifecycle.commit` | `lease_id` | Runs the daemon's shutdown path and answers before the VM stops. |
 | `lifecycle.cancel` | `lease_id` | Releases the window with the daemon untouched. |
 | `diagnostics.build` | none | A bounded, field-allowlisted, scrubbed diagnostic object for user-selected export. |
@@ -2294,11 +2294,11 @@ Notes that the shapes alone do not carry:
 - A **prepared daemon auto-resumes.** The drain lease is finite: if the app
   crashes or the machine reboots between prepare and commit, the lease expires
   and the daemon keeps serving.
-- **`lifecycle.prepare` quiesces nothing.** It takes the single-flight window
-  and nothing else: in-flight agent turns and tool runs continue, and new work
-  is still accepted. `busy` means another lease is open, never "this daemon has
-  work in flight". A client that must not interrupt work has to establish that
-  itself before committing.
+- **`lifecycle.prepare` guards coding launches.** A lease blocks new local
+  launches by both Code and chat or scheduled jobs until cancellation,
+  expiry or shutdown. Active local writers or another hold return `busy`.
+  The updater waits for the safe point and prepares again. Ordinary
+  non-coding turns can continue during the window.
 - **`ttl_ms` is relative, deliberately.** The expiry timer runs on monotonic
   time, which is frozen across sleep and never stepped by NTP, so a wall-clock
   deadline would disagree with it. Clients start their own timer on receipt.
@@ -2995,6 +2995,26 @@ For a local coding operation the existing `restart_hold` object uses
 `computer_work` and a positive `wait_s` until the last writer settles.
 This is an interval before checking again. It never expires a coding turn.
 Independent terminals and work on other computers do not hold this engine.
+
+For a manual restart, `lifecycle.prepare_restart` with `coding_v: 1`
+returns a lease when safe. With local writers, `confirmation_required`
+includes `count` and `waiting` for the full set, the first 50 `runs`, an
+opaque `revision` and the available `choices`. Runs identify a source and
+state, plus the agent and task and turn handles when known. Display the
+impact and explain that a stopped command can leave partial edits.
+Dismissal cancels. Prefer `defer` where a service manager can restart
+the engine. Send one offered `choice` and the same `revision` on the
+same method. A changed set returns `busy` and needs a new decision.
+
+- `deferred` holds new launches until the last writer settles. Answers
+  and Stop keep working. A new preview shows the deferral. `cancel`
+  with its revision releases the hold. A new phone call at the safe
+  point aborts a deferred restart.
+- `now` returns an ordinary short lease. Only `lifecycle.commit` after a
+  final check interrupts work. Cancel or expiry lets launches resume.
+- Older callers with empty params receive `busy` while there are writers.
+
+See `fixtures/coding_restart.jsonl` for the exchange.
 
 On an explicit Check again, `coding_agents.check` accepts `coding_v: 1`
 with the selected `executor_id` and requested vendors. A stale target is

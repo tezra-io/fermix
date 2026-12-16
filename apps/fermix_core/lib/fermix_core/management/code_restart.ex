@@ -1,0 +1,128 @@
+defmodule FermixCore.Management.CodeRestart do
+  @moduledoc """
+  Manual and automatic restart admission. A short management lease holds
+  new launches. Only Commit may interrupt an existing writer. An owner
+  deferral instead waits for the writer transaction with no lease timer.
+  """
+  require Logger
+  alias FermixCore.Coding.Follow
+  alias FermixCore.Coding.Live
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Management.Lifecycle
+  alias FermixCore.Management.PhoneCalls
+
+  @spec new(keyword()) :: map()
+  def new(opts) when is_list(opts) do
+    %{
+      store: opts[:coding_store],
+      pending: nil,
+      phone_check: Keyword.get(opts, :phone_check, &PhoneCalls.check_restart/0),
+      can_restart?: opts[:can_restart?],
+      restart: Keyword.get(opts, :restart, &Lifecycle.restart_self/0),
+      interrupt: Keyword.get(opts, :interrupt, &interrupt/0)
+    }
+  end
+
+  @spec prepare(map(), :ordinary | :preview | {atom(), String.t()}) ::
+          {:lease, term()} | {:ok, map(), map()} | {:error, :busy}
+  def prepare(%{store: nil}, mode) when mode in [:ordinary, :preview], do: {:lease, nil}
+
+  def prepare(%{pending: %{revision: rev} = p} = c, {:cancel, rev}) do
+    with :ok <- cancel(c, p), do: {:ok, %{"status" => "cancelled"}, %{c | pending: nil}}
+  end
+
+  def prepare(%{pending: %{} = p} = c, :preview), do: {:ok, deferred(p), c}
+
+  def prepare(%{pending: nil, store: store} = c, mode) when not is_nil(store) do
+    case MachineStore.operation(:restart_snapshot, server: store) do
+      {:ok, view} -> decide(c, mode, view)
+      {:error, _reason} -> {:error, :busy}
+    end
+  end
+
+  def prepare(_, _), do: {:error, :busy}
+
+  defp decide(c, mode, %{count: 0} = view) when mode in [:ordinary, :preview],
+    do: hold(c, view, false)
+
+  defp decide(c, :preview, view) do
+    choices = if can_restart?(c), do: ["defer", "now", "cancel"], else: ["now", "cancel"]
+
+    {:ok, Map.merge(summary(view), %{"status" => "confirmation_required", "choices" => choices}),
+     c}
+  end
+
+  defp decide(c, {:cancel, r}, %{revision: r}), do: {:ok, %{"status" => "cancelled"}, c}
+  defp decide(c, {:now, r}, %{revision: r, count: n} = view) when n > 0, do: hold(c, view, true)
+
+  defp decide(c, {:defer, r}, %{revision: r, count: n} = view) when n > 0 do
+    if can_restart?(c) do
+      with :ok <- reserve(c, :defer, r), do: {:ok, deferred(view), %{c | pending: view}}
+    else
+      {:error, :busy}
+    end
+  end
+
+  defp decide(_, _, _), do: {:error, :busy}
+
+  defp summary(v),
+    do: %{"revision" => v.revision, "count" => v.count, "waiting" => v.waiting, "runs" => v.runs}
+
+  defp deferred(v), do: Map.put(summary(v), "status", "deferred")
+  defp can_restart?(%{can_restart?: nil}), do: Lifecycle.restarts_itself?()
+  defp can_restart?(c), do: c.can_restart?
+
+  defp hold(c, v, interrupt?) do
+    with :ok <- reserve(c, :hold, v.revision),
+         do: {:lease, %{revision: v.revision, interrupt?: interrupt?}}
+  end
+
+  @spec commit(map(), map() | nil) :: :ok | {:error, :busy}
+  def commit(_c, nil), do: :ok
+
+  def commit(c, %{interrupt?: true, revision: rev}) do
+    with :ok <- reserve(c, :now, rev), do: c.interrupt.()
+  end
+
+  def commit(c, %{revision: rev}), do: reserve(c, :hold, rev)
+
+  @spec cancel(map(), map() | nil) :: :ok | {:error, :busy}
+  def cancel(_, nil), do: :ok
+  def cancel(c, %{revision: rev}), do: reserve(c, :cancel, rev)
+
+  @spec drained(map(), String.t()) :: map()
+  def drained(%{pending: %{revision: rev}} = c, rev) do
+    with true <- can_restart?(c),
+         :ok <- c.phone_check.(),
+         :ok <- c.restart.() do
+      %{c | pending: nil}
+    else
+      _ ->
+        Logger.warning("The deferred coding restart is no longer safe")
+        release(c, c.pending)
+        %{c | pending: nil}
+    end
+  end
+
+  def drained(c, _stale), do: c
+
+  @spec release(map(), map() | nil) :: :ok
+  def release(c, held) when is_map(c) do
+    case cancel(c, held) do
+      :ok -> :ok
+      {:error, :busy} -> Logger.warning("The coding restart hold could not be released")
+    end
+  end
+
+  defp reserve(c, action, rev) do
+    case MachineStore.operation({:restart, action, rev, self()}, server: c.store) do
+      {:ok, _} -> :ok
+      {:error, _} -> {:error, :busy}
+    end
+  end
+
+  defp interrupt do
+    :ok = Live.revoke(FermixCore.Coding.Registry, :all)
+    Follow.reconcile()
+  end
+end

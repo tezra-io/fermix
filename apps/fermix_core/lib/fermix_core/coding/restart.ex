@@ -10,18 +10,54 @@ defmodule FermixCore.Coding.Restart do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
-  @type snapshot :: %{count: non_neg_integer(), revision: String.t()}
+  @type snapshot :: %{
+          count: non_neg_integer(),
+          waiting: non_neg_integer(),
+          revision: String.t(),
+          runs: [map()]
+        }
   @spec snapshot(term()) :: {:ok, snapshot()} | {:error, term()}
+  def snapshot(nil), do: snapshot_of([])
+
   def snapshot(conn) do
     sql = """
-    SELECT holder, generation, request_id FROM coding_reservations
-    WHERE source IN ('code','one_shot') AND state IN ('starting','running','waiting','stopping')
-    ORDER BY holder
+    SELECT g.holder,g.generation,g.request_id,g.source,g.state,r.task_id,r.turn_id,
+      COALESCE(t.vendor,one.vendor) FROM coding_reservations g
+      LEFT JOIN coding_requests r ON g.holder=r.holder AND g.generation=r.generation
+        AND g.request_id=r.request_id
+      LEFT JOIN coding_threads t ON t.thread_id=g.holder
+      LEFT JOIN coding_runs one ON one.run_id=g.holder
+    WHERE g.source IN ('code','one_shot') AND g.state IN ('starting','running','waiting','stopping')
+    ORDER BY g.holder
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, []) do
-      {:ok, %{count: length(rows), revision: Protocol.digest(%{writers: rows})}}
-    end
+    with {:ok, rows} <- DB.query_all(conn, sql, []), do: snapshot_of(rows)
+  end
+
+  defp snapshot_of(rows) do
+    runs =
+      for [_, _, _, source, status, task, turn, agent] <- Enum.take(rows, 50) do
+        Map.reject(
+          %{
+            "source" => source,
+            "state" => status,
+            "task_id" => task,
+            "turn_id" => turn,
+            "agent" => agent
+          },
+          fn {_, v} -> is_nil(v) end
+        )
+      end
+
+    waiting = Enum.count(rows, &(Enum.at(&1, 4) == "waiting"))
+
+    {:ok,
+     %{
+       count: length(rows),
+       waiting: waiting,
+       runs: runs,
+       revision: Protocol.digest(%{writers: rows})
+     }}
   end
 
   @spec active() :: non_neg_integer() | :unknown
@@ -35,19 +71,23 @@ defmodule FermixCore.Coding.Restart do
   end
 
   @doc false
-  @spec decide(map(), :defer | :now | :cancel, String.t(), pid()) :: {term(), map()}
+  @spec decide(map(), :hold | :defer | :now | :cancel, String.t(), pid()) :: {term(), map()}
   def decide(
         %{drain: %{revision: revision, listener: listener}} = state,
         :cancel,
         revision,
         listener
       ),
-      do: {{:ok, :cancelled}, Map.delete(state, :drain)}
+      do: {{:ok, :cancelled}, clear(state)}
 
   def decide(state, :cancel, _revision, _listener), do: {{:error, :writers_changed}, state}
 
+  def decide(%{drain: %{listener: owner}} = state, _choice, _revision, listener)
+      when owner != listener,
+      do: {{:error, :restart_pending}, state}
+
   def decide(state, choice, revision, listener)
-      when choice in [:defer, :now] and is_binary(revision) and is_pid(listener) do
+      when choice in [:defer, :hold, :now] and is_binary(revision) and is_pid(listener) do
     case snapshot(state.conn) do
       {:ok, %{revision: ^revision}} -> arm(state, choice, revision, listener)
       {:ok, _} -> {{:error, :writers_changed}, state}
@@ -63,18 +103,32 @@ defmodule FermixCore.Coding.Restart do
 
     case DB.execute(state.conn, sql, []) do
       :ok ->
-        {{:ok, :stopping},
-         Map.put(state, :drain, %{revision: revision, listener: listener, stage: :stopping})}
+        {{:ok, :stopping}, hold(state, revision, listener, :stopping)}
 
       {:error, reason} ->
         {{:error, reason}, state}
     end
   end
 
+  defp arm(state, :hold, revision, listener),
+    do: {{:ok, :held}, hold(state, revision, listener, :held)}
+
   defp arm(state, :defer, revision, listener) do
-    hold = %{revision: revision, listener: listener, stage: :deferred}
-    {{:ok, :deferred}, after_commit(Map.put(state, :drain, hold))}
+    {{:ok, :deferred}, after_commit(hold(state, revision, listener, :deferred))}
   end
+
+  defp hold(state, rev, listener, stage) do
+    watch = Process.monitor(listener)
+    drain = %{revision: rev, listener: listener, stage: stage, watch: watch}
+    Map.put(clear(state), :drain, drain)
+  end
+
+  defp clear(%{drain: %{watch: watch}} = state) do
+    Process.demonitor(watch, [:flush])
+    Map.delete(state, :drain)
+  end
+
+  defp clear(state), do: state
 
   @spec after_commit(map()) :: map()
   def after_commit(%{drain: %{stage: :deferred} = d} = state) do
@@ -95,6 +149,6 @@ defmodule FermixCore.Coding.Restart do
 
   defp notify_error(state, reason) do
     send(state.drain.listener, {:coding_restart_failed, reason})
-    Map.delete(state, :drain)
+    clear(state)
   end
 end

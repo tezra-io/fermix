@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Management.Lifecycle
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
@@ -134,6 +135,55 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
     refute File.exists?(Path.join(ctx.project, "starts"))
+  end
+
+  test "a manual restart waits for the last local writer and lets a second app answer", ctx do
+    parent = self()
+
+    server =
+      start_supervised!(
+        {Lifecycle,
+         name: nil,
+         coding_store: ctx.store,
+         can_restart?: true,
+         phone_check: fn -> :ok end,
+         restart: fn ->
+           send(parent, :safe_to_restart)
+           :ok
+         end}
+      )
+
+    {_, %{task_id: task, turn_id: turn}} = launch(ctx.phone)
+
+    assert {:ok,
+            %{
+              "revision" => r,
+              "count" => 1,
+              "waiting" => 1,
+              "runs" => [%{"agent" => "codex", "task_id" => ^task, "turn_id" => ^turn}]
+            }} =
+             Lifecycle.prepare_restart(:preview, server: server)
+
+    assert {:ok, %{"status" => "deferred"}} =
+             Lifecycle.prepare_restart({:defer, r}, server: server)
+
+    assert %{pending: [card], revision: rev} = detail(ctx.desktop, task)
+
+    answer =
+      request(ctx.desktop, "answer", %{
+        "task_id" => task,
+        "turn_id" => turn,
+        "expected_rev" => rev,
+        "decision_id" => card.decision_id,
+        "choice_id" => hd(card.choices).id,
+        "digest" => card.digest
+      })
+
+    refute_received :safe_to_restart
+    assert {:ok, %{accepted: true}} = Service.call(ctx.desktop, answer)
+    assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+    assert_receive :safe_to_restart
+    assert %{status: "completed", pending: []} = detail(ctx.desktop, task)
   end
 
   test "a dropped receipt recovers the same turn and a second app answers its only live request",

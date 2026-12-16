@@ -190,6 +190,26 @@ defmodule FermixCore.Harness.MachineStore do
   @impl true
   def handle_call(:status, _from, state), do: {:reply, state.status, state}
 
+  def handle_call({:sql, :operation, [:restart_snapshot]}, _from, %{status: :absent} = state),
+    do: {:reply, Restart.snapshot(nil), state}
+
+  def handle_call(
+        {:sql, :operation, [{:restart, choice, revision, pid}]},
+        _from,
+        %{status: status} = state
+      )
+      when status in [:open, :absent] do
+    {result, state} = Restart.decide(state, choice, revision, pid)
+    {:reply, result, state}
+  end
+
+  def handle_call(
+        {:sql, :operation, [:activate_store]},
+        _from,
+        %{status: :absent, drain: _} = state
+      ),
+      do: {:reply, {:error, :restart_pending}, state}
+
   def handle_call({:sql, :operation, [:activate_store]}, _from, %{status: :absent} = state) do
     opened = opened(state.path)
     {:reply, activation(opened.status), opened}
@@ -213,11 +233,6 @@ defmodule FermixCore.Harness.MachineStore do
         %{status: {:unavailable, _file, reason}} = state
       ),
       do: {:reply, {:error, {:store_unavailable, reason}}, state}
-
-  def handle_call({:sql, :operation, [{:restart, choice, rev, pid}]}, _from, state) do
-    {reply, state} = Restart.decide(state, choice, rev, pid)
-    {:reply, reply, state}
-  end
 
   def handle_call({:sql, :operation, [op]}, {pid, _}, state) do
     result =
@@ -256,6 +271,9 @@ defmodule FermixCore.Harness.MachineStore do
   defp observe(state, _, _, _), do: state
 
   @impl true
+  def handle_info({:DOWN, ref, :process, _, _}, %{drain: %{watch: ref}} = state),
+    do: {:noreply, Map.delete(state, :drain)}
+
   def handle_info({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)
       when is_map_key(observers, ref) do
     {{scope, r}, rest} = Map.pop(observers, ref)

@@ -52,7 +52,7 @@ defmodule FermixCore.Management.Router do
   # Operations whose contract is "no input at all". Every other method declares
   # its own parameter set, so an unexpected key is refused rather than ignored.
   @no_param_methods ~w(
-    hello overview.get setup.session.create lifecycle.prepare lifecycle.prepare_restart
+    hello overview.get setup.session.create lifecycle.prepare
     diagnostics.build setup.state.get
     settings.sections job.list plugins.list meetings.signin.start
     computer_use.grant.start computer_use.permissions.get mobile.status mobile.pair.start
@@ -203,9 +203,12 @@ defmodule FermixCore.Management.Router do
   # The owner's own restart (M94 §12): the same drain window, refused while a
   # phone call is in progress. An update, a move or a disable takes
   # `lifecycle.prepare`, which no call holds.
-  defp route_known("lifecycle.prepare_restart", %{}, opts) do
+  defp route_known("lifecycle.prepare_restart", params, opts) do
     phone_calls = opts |> operation_opts() |> Keyword.get(:phone_calls, [])
-    with :ok <- PhoneCalls.check_restart(phone_calls), do: lifecycle_prepare(opts)
+
+    with {:ok, mode} <- restart_input(params),
+         :ok <- restart_admitted(mode, phone_calls),
+         do: lifecycle_prepare(opts, mode)
   end
 
   defp route_known("lifecycle.commit", params, opts), do: lifecycle_release(:commit, params, opts)
@@ -1488,8 +1491,32 @@ defmodule FermixCore.Management.Router do
     end
   end
 
-  defp lifecycle_prepare(opts) do
-    case Lifecycle.prepare(lifecycle_opts(opts)) do
+  defp restart_input(params) when map_size(params) == 0, do: {:ok, :ordinary}
+  defp restart_input(%{"coding_v" => 1} = params) when map_size(params) == 1, do: {:ok, :preview}
+
+  defp restart_input(%{"coding_v" => 1, "choice" => choice, "revision" => rev} = params)
+       when map_size(params) == 3 and is_binary(rev) and byte_size(rev) == 43 and
+              choice in ~w(defer now cancel) do
+    {:ok, {Map.fetch!(%{"defer" => :defer, "now" => :now, "cancel" => :cancel}, choice), rev}}
+  end
+
+  defp restart_input(_), do: {:error, :invalid_params, %{"method" => "lifecycle.prepare_restart"}}
+
+  defp restart_admitted({:cancel, _}, _), do: :ok
+  defp restart_admitted(_, opts), do: PhoneCalls.check_restart(opts)
+
+  defp lifecycle_prepare(opts, mode \\ :ordinary) do
+    server = lifecycle_opts(opts)
+
+    result =
+      if mode == :ordinary,
+        do: Lifecycle.prepare(server),
+        else: Lifecycle.prepare_restart(mode, server)
+
+    case result do
+      {:ok, %{"status" => _} = reply} ->
+        {:ok, reply}
+
       {:ok, %{lease_id: lease_id, ttl_ms: ttl_ms}} ->
         {:ok, %{"lease_id" => lease_id, "ttl_ms" => ttl_ms}}
 
@@ -1514,6 +1541,9 @@ defmodule FermixCore.Management.Router do
     case result do
       {:ok, %{lease_id: id, status: status}} ->
         {:ok, %{"lease_id" => id, "status" => Atom.to_string(status)}}
+
+      {:error, :busy} ->
+        {:error, :busy, %{"operation" => "lifecycle"}}
 
       {:error, reason} when reason in [:lease_expired, :unknown_lease] ->
         {:error, reason, %{"lease_id" => lease_id}}

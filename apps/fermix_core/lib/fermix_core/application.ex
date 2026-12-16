@@ -627,7 +627,7 @@ defmodule FermixCore.Application do
       # home with phone calls off, or durable memory off, dials nothing.
       # Primary-only (`Home.Role`).
       {PhoneCallsSupervisor, phone_calls_opts()},
-      maybe_daemon_socket(),
+      maybe_daemon_socket(role),
       maybe_native_host(),
       maybe_realtime_supervisor(),
       maybe_computer_use_supervisor(role),
@@ -812,7 +812,7 @@ defmodule FermixCore.Application do
   # daemon. The socket starts late in the tree, but the lock beside it that a
   # client asks does not: a daemon boot took it before the first child started
   # (`start_holding_home_lock/3`), and this list is built only after that.
-  defp maybe_daemon_socket do
+  defp maybe_daemon_socket(role) do
     if Application.get_env(:fermix_core, :daemon_socket_enabled, false) do
       # The ownership marker is rewritten by the engine that is actually serving
       # this home, which is exactly the set of boots that can claim it: one that
@@ -821,7 +821,8 @@ defmodule FermixCore.Application do
       :ok = EngineOwner.record()
 
       [
-        ManagementLifecycle,
+        {ManagementLifecycle,
+         coding_store: if(role != :candidate, do: FermixCore.Harness.MachineStore)},
         ManagementDoctor,
         ManagementJobs,
         # Always On's steps (`home.act`), one at a time per engine, after the

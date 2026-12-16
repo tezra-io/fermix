@@ -1855,12 +1855,71 @@
       }
     },
     "lifecycle_prepare_restart_params": {
-      "type": "object",
-      "description": "The owner's own restart (fermix restart, the apps' restart to apply): the drain window lifecycle.prepare opens, refused with unavailable (capability phone_calls, and the sentence saying how to go on) while a phone call is positively in progress (its worker runs), since the restart would hang it up with no outcome read; unreadable call records do not refuse it. An update, a move or a disable takes lifecycle.prepare, which no call holds.",
-      "maxProperties": 0,
-      "additionalProperties": false
+      "description": "An owner restart rechecks phone calls and local coding writers. Coding-aware clients can ask, then confirm a specific set of writers.",
+      "oneOf": [
+        { "type": "object", "additionalProperties": false },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["coding_v"],
+          "properties": { "coding_v": { "const": 1 } }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["coding_v", "choice", "revision"],
+          "properties": {
+            "coding_v": { "const": 1 },
+            "choice": { "$ref": "#/$defs/restart_choice" },
+            "revision": { "$ref": "#/$defs/restart_revision" }
+          }
+        }
+      ]
     },
-    "lifecycle_prepare_restart_result": { "$ref": "#/$defs/lifecycle_prepare_result" },
+    "restart_choice": { "enum": ["defer", "now", "cancel"] },
+    "restart_revision": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+    "restart_run": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "state"],
+      "properties": {
+        "source": { "enum": ["code", "one_shot"] },
+        "state": { "enum": ["starting", "running", "waiting", "stopping"] },
+        "agent": { "type": "string", "minLength": 1 },
+        "task_id": { "type": "string", "minLength": 1 },
+        "turn_id": { "type": "string", "minLength": 1 }
+      }
+    },
+    "lifecycle_prepare_restart_result": {
+      "oneOf": [
+        { "$ref": "#/$defs/lifecycle_prepare_result" },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status"],
+          "properties": { "status": { "const": "cancelled" } }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "revision", "count", "waiting", "runs", "choices"],
+          "properties": {
+            "status": { "const": "confirmation_required" },
+            "revision": { "$ref": "#/$defs/restart_revision" },
+            "count": { "type": "integer", "minimum": 1 },
+            "waiting": { "type": "integer", "minimum": 0 },
+            "runs": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/restart_run" } },
+            "choices": { "type": "array", "minItems": 2, "maxItems": 3, "items": { "$ref": "#/$defs/restart_choice" } }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "revision", "count", "waiting", "runs"],
+          "properties": {
+            "status": { "const": "deferred" },
+            "revision": { "$ref": "#/$defs/restart_revision" },
+            "count": { "type": "integer", "minimum": 1 },
+            "waiting": { "type": "integer", "minimum": 0 },
+            "runs": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "$ref": "#/$defs/restart_run" } }
+          }
+        }
+      ]
+    },
     "lifecycle_commit_params": {
       "type": "object",
       "required": ["lease_id"],
