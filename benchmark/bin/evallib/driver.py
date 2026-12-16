@@ -23,17 +23,19 @@ _run = subprocess.run  # injection seam so tests exercise `advertised_tools` wit
 
 
 # A rate-limit / quota turn "succeeds" (status ok) but Fermix hands back a canned
-# message instead of doing the work — see `usage_limit_reply`/`provider_error_reply`
-# in fermix_core `agents/turn_runner.ex`. Scoring that reply counts Fermix's own
-# usage limit as a TASK failure, which is exactly the pollution we must avoid. These
-# anchors are Fermix's stable, purpose-built wordings (update here if they change).
+# message instead of doing the work — `provider_error_reply/1` in fermix_core
+# `agents/turn_runner.ex`, and for the ChatGPT plan the sentence of its own that
+# `chatgpt_plan_reply/1` puts first (`ChatGPTPlan.refusal_sentence/1`). Scoring that
+# reply counts Fermix's own usage limit as a TASK failure, which is exactly the
+# pollution we must avoid. None of these sentences names a reset time.
+# `test_both_runners_recognise_every_engine_limit_sentence` ASSEMBLES each sentence out
+# of the engine source and requires a match, so a reworded one fails there.
 _USAGE_LIMIT_RE = re.compile(
-    r"usage limit\b.*?\btry again in ~"     # OpenAI/Codex reply when the 429 body carried a reset time
-    r"|rate-limited this request"            # :rate_limit with no reset time
-    r"|quota or credits are exhausted",      # :quota with no reset time
-    re.IGNORECASE | re.DOTALL,
+    r"rate-limited this request"             # :rate_limit
+    r"|quota or credits are exhausted"       # :quota
+    r"|usage limit for Fermix is reached",   # the ChatGPT plan's :quota usage limit
+    re.IGNORECASE,
 )
-_RESET_HINT_RE = re.compile(r"try again in ~\s*(\d+)\s*min", re.IGNORECASE)
 
 # Fermix's auth-failure replies are likewise purpose-built stable wordings
 # (`auth_reply/1` in fermix_core `agents/turn_runner.ex`): OAuth reconnect,
@@ -71,21 +73,14 @@ def is_auth_invalidated_reply(text: str | None) -> bool:
     return bool(text) and _AUTH_INVALIDATED_RE.search(text) is not None
 
 
-def usage_limit_reset_hint(text: str | None) -> str | None:
-    """The provider's "~N min" reset window from a usage-limit reply, or None."""
-    m = _RESET_HINT_RE.search(text or "")
-    return f"~{m.group(1)} min" if m else None
-
-
 class UsageLimitHit(Exception):
     """A driven turn's reply was a Fermix usage-limit/rate-limit/quota message. The
     capability runner catches this to STOP the sweep at a known pointer instead of
     scoring the rest of the suite as failures and writing a polluted leaderboard row.
     `locate/3` stamps where it happened so the operator knows where to resume."""
 
-    def __init__(self, reply: str | None, reset_hint: str | None = None):
+    def __init__(self, reply: str | None):
         self.reply = reply or ""
-        self.reset_hint = reset_hint
         self.suite: str | None = None
         self.case_id: str | None = None
         self.trial: int | None = None
@@ -239,18 +234,16 @@ def drive_with_usage_retry(cfg, session: str, query: str, timeout_ms: int | None
         if not res.usage_limited:
             return res, used
         if attempt >= len(waits_s):
-            hit = UsageLimitHit(res.response, usage_limit_reset_hint(res.response))
+            hit = UsageLimitHit(res.response)
             hit.retries, hit.waited_min = attempt, sum(waits_s) // 60
             raise hit
-        _log_and_wait(label, attempt + 1, len(waits_s), waits_s[attempt], res)
+        _log_and_wait(label, attempt + 1, len(waits_s), waits_s[attempt])
         attempt += 1
 
 
-def _log_and_wait(label: str, n: int, total: int, wait_s: int, res: DriveResult) -> None:
-    hint = usage_limit_reset_hint(res.response)
-    hint_txt = f"; provider self-reports {hint}" if hint else ""
+def _log_and_wait(label: str, n: int, total: int, wait_s: int) -> None:
     resume = (datetime.now(timezone.utc) + timedelta(seconds=wait_s)).astimezone().strftime("%H:%M")
-    print(f"    ⏳ usage limit at {label}{hint_txt} — waiting {wait_s // 60} min "
+    print(f"    ⏳ usage limit at {label} — waiting {wait_s // 60} min "
           f"(retry {n}/{total}, ~{resume}) before retrying…", file=sys.stderr)
     _sleep(wait_s)
 

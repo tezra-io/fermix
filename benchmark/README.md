@@ -893,11 +893,14 @@ Notes:
   refuses a match. With the `openai` backend, point `EVAL_JUDGE_BASE_URL` at a
   separately operated endpoint if one is required.
 - **Usage-limit backoff, then fail-fast (exit 4).** If the daemon's model hits a
-  usage/rate/quota limit mid-sweep, Fermix returns a canned "try again" reply —
-  scoring it would count Fermix's own limit as a task failure. So the runner **waits
+  usage/rate/quota limit mid-sweep, Fermix returns a canned reply ("… rate-limited this
+  request", "… quota or credits are exhausted", or the ChatGPT plan's "… usage limit for
+  Fermix is reached"; `evallib/driver.py` holds the one pattern every runner reads, and a
+  test assembles each sentence out of the engine source) — scoring it would count
+  Fermix's own limit as a task failure. So the runner **waits
   and retries** the turn on an escalating backoff (`usage_limit.retry_backoff_min` in
   `config.yaml`, default `30 / 60 / 120 / 180` min — sized to ride out a multi-hour
-  subscription session-limit, whose "~N min" self-report is unreliable; each wait logs
+  subscription session-limit, since no limit reply names a reset time; each wait logs
   a `⏳` line with the retry clock time). Only when the **whole schedule is exhausted**
   does it stop at the pointer (`suite/case (trial)`), write **no** leaderboard row (a
   partial composite would overwrite the model's real score), and exit 4 — re-run once
