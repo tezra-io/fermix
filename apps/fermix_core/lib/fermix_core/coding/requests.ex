@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Requests do
   Only stable, non-content receipt fields are kept. An uncertain send can
   be inspected on the original machine. It is never dispatched a second time.
   """
+  alias FermixCore.Coding.Projects
   alias FermixCore.Coding.Protocol
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.KeptSql, as: DB
@@ -14,10 +15,10 @@ defmodule FermixCore.Coding.Requests do
   @spec once(map(), map(), function()) :: {:ok, map()} | {:error, term()}
   # The consent row is itself a unique claim. Reopening it returns current
   # account evidence and never reads an earlier device's check.
-  def once(_s, %{"type" => "coding_continue"}, run) when is_function(run, 0), do: run.()
+  def once(s, %{"type" => "coding_continue"}, run) when is_function(run, 1), do: run.(s)
 
   def once(s, %{"action_window" => _, "expected_rev" => _} = req, run)
-      when is_map(s) and is_function(run, 0) do
+      when is_map(s) and is_function(run, 1) do
     key = %{
       home: s.home,
       owner: s.owner,
@@ -26,17 +27,24 @@ defmodule FermixCore.Coding.Requests do
       id: req["request_id"],
       digest: Protocol.digest(req),
       operation: req["type"],
-      device: s.device
+      device: s.device,
+      binding_revision: s.binding_revision,
+      project: selection(req)
     }
 
     case home(s, {:claim, key}) do
-      {:ok, :new} -> complete(s, key, run.())
+      {:ok, {:new, grant}} -> complete(s, key, run.(Map.put(s, :project_grant, grant)))
       {:ok, {:existing, receipt}} -> {:ok, receipt}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  def once(s, req, run) when is_map(s) and is_map(req) and is_function(run, 0), do: run.()
+  def once(s, req, run) when is_map(s) and is_map(req) and is_function(run, 1), do: run.(s)
+
+  defp selection(%{"type" => op} = req) when op in ["coding_turn", "coding_update"],
+    do: Map.take(req, ~w(project_id project_revision folder_id))
+
+  defp selection(_), do: nil
 
   defp complete(s, k, {:ok, receipt} = outcome) do
     safe = Map.take(receipt, @safe ++ Enum.map(@safe, &Atom.to_string/1))
@@ -56,19 +64,7 @@ defmodule FermixCore.Coding.Requests do
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:claim, k}) do
-    sql = """
-    INSERT INTO coding_routes(home,owner,actor,request_id,executor_id,origin,digest,
-      destination,state,created_at) VALUES(?,?,?,?,?,?,?,?,'claimed',unixepoch())
-    ON CONFLICT(home,actor,request_id) DO NOTHING
-    """
-
-    args = [k.home, k.owner, k.actor, k.id, k.executor, k.operation, k.digest, k.device]
-
-    case DB.execute_changes(conn, sql, args) do
-      {:ok, 1} -> {:ok, :new}
-      {:ok, 0} -> previous(conn, k)
-      {:error, reason} -> {:error, reason}
-    end
+    DB.in_transaction(conn, fn -> claim(conn, k) end)
   end
 
   def execute(conn, {:finished, k, row}) do
@@ -93,6 +89,26 @@ defmodule FermixCore.Coding.Requests do
     """
 
     save(conn, sql, [state], k)
+  end
+
+  defp claim(conn, k) do
+    sql = """
+    INSERT INTO coding_routes(home,owner,actor,request_id,executor_id,origin,digest,
+      destination,state,created_at) VALUES(?,?,?,?,?,?,?,?,'claimed',unixepoch())
+    ON CONFLICT(home,actor,request_id) DO NOTHING
+    """
+
+    args = [k.home, k.owner, k.actor, k.id, k.executor, k.operation, k.digest, k.device]
+
+    case DB.execute_changes(conn, sql, args) do
+      {:ok, 1} -> authorize(conn, k)
+      {:ok, 0} -> previous(conn, k)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp authorize(conn, k) do
+    with {:ok, grant} <- Projects.check(conn, k), do: {:ok, {:new, grant}}
   end
 
   defp save(conn, sql, fields, k) do

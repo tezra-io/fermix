@@ -156,7 +156,8 @@ defmodule FermixCore.Coding.Inventory do
 
   defp update_thread(conn, row, thread) do
     sql = """
-    UPDATE coding_threads SET observed_at=?,holder=?,source_path=?,fingerprint=?,model=COALESCE(?,model)
+    UPDATE coding_threads SET observed_at=?,holder=CASE WHEN holder='managed' THEN holder ELSE ? END,
+      source_path=COALESCE(?,source_path),fingerprint=?,model=COALESCE(?,model)
       WHERE thread_id=?
     """
 
@@ -172,7 +173,7 @@ defmodule FermixCore.Coding.Inventory do
 
   defp update_task(conn, row, task, "primary") do
     sql = """
-    UPDATE coding_tasks SET title=COALESCE(?,title),revision=revision+1,
+    UPDATE coding_tasks SET title=CASE WHEN membership='manual' THEN title ELSE COALESCE(?,title) END,revision=revision+1,
       updated_at=MAX(updated_at,?),archived=CASE WHEN membership='discovered' THEN ? ELSE archived END
     WHERE task_id=?
     """

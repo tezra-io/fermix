@@ -188,6 +188,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     {scope, read, _} = paired(ctx)
 
     args = %{
+      "project_grant" => nil,
       "request" => read,
       "home" => scope.home,
       "actor" => scope.actor,
@@ -366,6 +367,69 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, %{"task_id" => id} = receipt} = Service.call(scope, send_op)
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     {scope, read, receipt, project}
+  end
+
+  @tag execution: true
+  test "the primary validates an explicit linked project, then the Mac checks the folder again",
+       ctx do
+    {scope, read, _} = paired(ctx)
+    File.mkdir_p!(Path.join(ctx.root, "sample"))
+    opts = %{"action_window" => scope.window, "expected_rev" => 0}
+    assert {:ok, %{"folders" => rows}} = Service.call(scope, %{read | "type" => "coding_folders"})
+    %{"folder_id" => folder, "revision" => rev} = Enum.find(rows, &(&1["name"] == "sample"))
+    base = read |> Map.merge(opts) |> Map.put("folder_id", folder)
+
+    grant =
+      Map.merge(base, %{"type" => "coding_grant", "expected_rev" => rev, "request_id" => "folder"})
+
+    assert {:ok, _} = Service.call(scope, grant)
+
+    create =
+      Map.merge(base, %{
+        "type" => "coding_project_create",
+        "label" => "Linked",
+        "request_id" => "project"
+      })
+
+    assert {:ok, %{project_id: id}} = Service.call(scope, create)
+
+    turn =
+      Map.merge(base, %{
+        "type" => "coding_turn",
+        "intent" => "start",
+        "request_id" => "project-send",
+        "project_id" => id,
+        "project_revision" => 1,
+        "agent" => "claude",
+        "account_id" => "local_binding",
+        "text" => "test"
+      })
+
+    assert {:ok, %{"project_id" => ^id, "task_id" => task}} = Service.call(scope, turn)
+
+    assert {:ok, %{"rows" => [%{"task_id" => ^task}]}} =
+             Service.call(scope, Map.put(read, "project_id", id))
+
+    assert {:ok, other, _} = Service.open(ctx.identity, ctx.opts)
+
+    assert {:ok, %{"project_id" => ^id}} =
+             Service.call(
+               other,
+               Map.merge(read, %{
+                 "type" => "coding_status",
+                 "original_request_id" => "project-send"
+               })
+             )
+
+    assert {:error, :continue_required} =
+             Service.call(scope, %{
+               read
+               | "type" => "coding_projects",
+                 "executor_id" => scope.local_id,
+                 "binding_revision" => scope.binding_revision
+             })
+
+    GenServer.cast(ctx.index, {:linked_access, false})
   end
 
   @tag execution: true

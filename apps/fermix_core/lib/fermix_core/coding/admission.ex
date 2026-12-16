@@ -238,7 +238,7 @@ defmodule FermixCore.Coding.Admission do
   defp remember(conn, claim) do
     sql = """
     INSERT INTO coding_requests(home,actor,request_id,digest,action,expected_rev,holder,task_id,
-      turn_id,generation,phase,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,'reserved',unixepoch())
+      turn_id,generation,project_id,phase,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'reserved',unixepoch())
     """
 
     DB.execute(conn, sql, [
@@ -251,7 +251,8 @@ defmodule FermixCore.Coding.Admission do
       claim.holder,
       claim[:task_id],
       claim[:turn_id],
-      claim.generation
+      claim.generation,
+      claim[:project_id]
     ])
   end
 

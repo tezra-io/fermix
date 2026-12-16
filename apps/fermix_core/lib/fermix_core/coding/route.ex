@@ -121,6 +121,7 @@ defmodule FermixCore.Coding.Route do
       "device" => s.device,
       "peer_id" => peer.device_id,
       "client" => Atom.to_string(s.client),
+      "project_grant" => s[:project_grant],
       "request" => req
     }
 

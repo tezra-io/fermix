@@ -48,6 +48,13 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_options"} = req), do: Options.describe(scope, req)
   def call(scope, %{"type" => "coding_permission"} = req), do: Options.save(scope, req)
 
+  def call(scope, %{"type" => "coding_destination", "folder_id" => id}),
+    do: destination(scope, id)
+
+  def call(scope, %{"type" => "coding_update", "task_id" => id} = req) do
+    with {:ok, _} <- task(scope, id), do: catalog(scope, {:update, scope, req})
+  end
+
   def call(scope, %{"type" => "coding_folders"} = request), do: Folders.page(scope, request)
 
   def call(scope, %{"type" => "coding_ungrant", "folder_id" => id, "expected_rev" => rev}) do
@@ -65,7 +72,7 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, current} <- catalog(scope, {:folder, scope, id}),
          {:ok, %{folder_id: ^id}} <- Folders.folder(current.cwd, scope, scope.opts),
          {:ok, :approved} <- catalog(scope, {:grant, scope, id, rev}) do
-      {:ok, %{approved: true, folder_id: id}}
+      destination(scope, id)
     else
       {:ok, _} -> {:error, :folder_changed}
       {:error, reason} -> {:error, reason}
@@ -137,6 +144,23 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, task} <- catalog(scope, {:open, scope, id}),
          :ok <- Folders.recheck(task, scope, scope.opts),
          do: {:ok, task}
+  end
+
+  defp destination(scope, id) do
+    with {:ok, %{approved: true} = r} <- catalog(scope, {:folder, scope, id}),
+         {:ok, %{folder_id: ^id} = physical} <- Folders.folder(r.cwd, scope, scope.opts) do
+      {:ok,
+       %{
+         approved: true,
+         folder_id: id,
+         folder_revision: r.revision,
+         project_id: physical.project_id,
+         name: Path.basename(physical.root)
+       }}
+    else
+      {:ok, _} -> {:error, :access_required}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp facts(scope, agents) do

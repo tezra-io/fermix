@@ -83,12 +83,12 @@ defmodule FermixCore.Coding.Turn do
 
   defp receipt(conn, home, actor, id) do
     sql = """
-    SELECT r.digest,r.task_id,r.holder,r.turn_id,r.generation,r.expected_rev
+    SELECT r.digest,r.task_id,r.holder,r.turn_id,r.generation,r.expected_rev,r.project_id
     FROM coding_requests r WHERE home=? AND actor=? AND request_id=? AND turn_id IS NOT NULL
     """
 
     case DB.query_all(conn, sql, [home, actor, id]) do
-      {:ok, [[digest, task, thread, turn, gen, rev]]} ->
+      {:ok, [[digest, task, thread, turn, gen, rev, project]]} ->
         {:ok,
          %{
            home: home,
@@ -99,6 +99,7 @@ defmodule FermixCore.Coding.Turn do
            thread_id: thread,
            turn_id: turn,
            generation: gen,
+           project_id: project,
            revision: rev + 1
          }}
 
@@ -158,7 +159,12 @@ defmodule FermixCore.Coding.Turn do
     VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?,?,unixepoch())
     """
 
-    membership = if c[:project_id], do: "explicit", else: "none"
+    membership =
+      cond do
+        is_nil(c[:project_id]) -> "none"
+        c[:inferred] -> "discovered"
+        true -> "explicit"
+      end
 
     params = [
       c.task_id,

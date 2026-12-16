@@ -73,6 +73,12 @@ defmodule FermixCore.Coding.Protocol do
     end
   end
 
+  defp validate_revision(%{"type" => "coding_project_create", "expected_rev" => n}) when n != 0,
+    do: {:error, :invalid_revision}
+
+  defp validate_revision(%{"type" => "coding_update", "project_id" => _, "ungrouped" => _}),
+    do: {:error, :invalid_field}
+
   defp validate_revision(%{"type" => "coding_login_begin", "expected_rev" => n}) when n != 0,
     do: {:error, :invalid_revision}
 
@@ -115,7 +121,16 @@ defmodule FermixCore.Coding.Protocol do
 
   defp valid?({"answers", _}), do: false
   defp valid?({"limit", n}), do: n in 1..50
-  defp valid?({"filter", value}), do: value in ~w(active attention)
+  defp valid?({key, value}) when key in ["pinned", "default"], do: is_boolean(value)
+  defp valid?({"ungrouped", value}), do: value == true
+
+  defp valid?({key, value}) when key in ["title", "label"] do
+    is_binary(value) and byte_size(value) in 1..128 and String.valid?(value) and
+      (key == "title" or String.length(value) <= 80) and String.trim(value) != "" and
+      not Regex.match?(~r/[\x00-\x1f\x7f]/, value)
+  end
+
+  defp valid?({"filter", value}), do: value in ~w(active attention ungrouped pinned)
   defp valid?({"clear", value}), do: is_boolean(value)
   defp valid?({"archived", value}), do: is_boolean(value)
 
@@ -131,7 +146,7 @@ defmodule FermixCore.Coding.Protocol do
 
   defp valid?({"expected_rev", n}), do: n in 0..9_007_199_254_740_991
 
-  defp valid?({k, n}) when k in ~w(binding_revision source_revision),
+  defp valid?({k, n}) when k in ~w(binding_revision source_revision project_revision),
     do: n in 1..9_007_199_254_740_991
 
   defp valid?({"agent", value}), do: value in ~w(codex claude)

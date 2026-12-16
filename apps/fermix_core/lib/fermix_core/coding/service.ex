@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Service do
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Projects
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Route
@@ -155,8 +156,13 @@ defmodule FermixCore.Coding.Service do
          {:ok, scope} <- Route.select(scope, request["executor_id"]),
          :ok <- target(scope, request),
          :ok <- authorized(scope, request["type"]) do
-      Requests.once(scope, request, fn -> route(scope, request) end)
+      Requests.once(scope, request, fn target -> route(target, request) end)
     end
+  end
+
+  defp route(scope, %{"type" => op} = req)
+       when op in ~w(coding_grant coding_projects coding_project_create coding_project_rename coding_project_attach coding_project_detach coding_project_remove) do
+    Projects.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
   end
 
   defp route(scope, %{"type" => "coding_inbox"} = req) do

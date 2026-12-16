@@ -402,6 +402,177 @@ defmodule FermixCore.Coding.ExecutionTest do
              |> Enum.map(&Jason.decode!/1)
   end
 
+  defp project(ctx) do
+    s = ctx.phone
+    {turn, grant} = draft(s)
+    assert {:ok, %{approved: true}} = Service.call(s, grant)
+
+    assert {:ok, %{projects: [%{project_id: automatic}]}} =
+             Service.call(s, request(s, "projects"))
+
+    create =
+      request(s, "project_create", %{
+        "expected_rev" => 0,
+        "label" => "Website",
+        "folder_id" => grant["folder_id"]
+      })
+
+    assert {:ok, %{project_id: project, revision: 1}} = Service.call(s, create)
+    refute automatic == project
+    assert {:ok, %{project_id: ^project, revision: 1}} = Service.call(s, create)
+    {Map.merge(turn, %{"project_id" => project, "project_revision" => 1}), project}
+  end
+
+  test "a project shortcut and a replay create one session with explicit membership before dispatch",
+       ctx do
+    {turn, project} = project(ctx)
+    assert {:ok, %{project_id: ^project, task_id: id} = receipt} = Service.call(ctx.phone, turn)
+    assert {:ok, ^receipt} = Service.call(ctx.phone, turn)
+    all = request(ctx.desktop, "list")
+    filtered = Map.put(all, "project_id", project)
+
+    assert {:ok, %{rows: [%{task_id: ^id, project_id: ^project}]}} =
+             Service.call(ctx.desktop, filtered)
+
+    assert {:ok, %{rows: [%{task_id: ^id, project_id: ^project}]}} =
+             Service.call(ctx.desktop, all)
+
+    assert {:ok, %{rows: []}} = Service.call(ctx.desktop, Map.put(all, "filter", "ungrouped"))
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+
+    stop =
+      request(ctx.desktop, "cancel", %{
+        "task_id" => id,
+        "turn_id" => receipt.turn_id,
+        "expected_rev" => detail(ctx.desktop, id).revision
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, stop)
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+
+    update =
+      request(ctx.desktop, "update", %{
+        "task_id" => id,
+        "expected_rev" => detail(ctx.desktop, id).revision,
+        "ungrouped" => true,
+        "title" => "Manual label",
+        "pinned" => true,
+        "archived" => true
+      })
+
+    assert {:ok, %{task_id: ^id}} = Service.call(ctx.desktop, update)
+    replay = request(ctx.phone, "status", %{"original_request_id" => turn["request_id"]})
+    assert {:ok, %{task_id: ^id, project_id: ^project}} = Service.call(ctx.phone, replay)
+    assert {:ok, %{rows: []}} = Service.call(ctx.desktop, filtered)
+
+    assert {:ok, %{rows: [%{project_id: nil, pinned: true, title: "Manual label"}]}} =
+             Service.call(
+               ctx.desktop,
+               Map.merge(all, %{"filter" => "ungrouped", "archived" => true})
+             )
+  end
+
+  test "All infers one repository project and preserves the explicit task label across discovery",
+       ctx do
+    s = ctx.phone
+    {start, receipt} = launch(s)
+    assert {:ok, %{projects: [%{project_id: id}]}} = Service.call(s, request(s, "projects"))
+    assert receipt.project_id == id
+    detail = detail(s, receipt.task_id)
+
+    stop =
+      request(s, "cancel", %{
+        "task_id" => receipt.task_id,
+        "turn_id" => receipt.turn_id,
+        "expected_rev" => detail.revision
+      })
+
+    assert {:ok, _} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    view = detail(s, receipt.task_id)
+
+    edit =
+      request(s, "update", %{
+        "task_id" => receipt.task_id,
+        "expected_rev" => view.revision,
+        "title" => "Mine"
+      })
+
+    assert {:ok, _} = Service.call(s, edit)
+    {:ok, all} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(all, &(&1.vendor == "codex"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    row =
+      Map.merge(folder, %{
+        native_id: "session-A",
+        agent: "codex",
+        source: "cli",
+        title: "Vendor",
+        holder: "idle",
+        updated_at: 31
+      })
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}},
+               server: ctx.store
+             )
+
+    assert %{title: "Mine", project_id: ^id} = detail(s, receipt.task_id)
+    assert receipt.task_id == detail.task_id
+    assert {:ok, %{task_id: task}} = Service.call(s, start)
+    assert task == receipt.task_id
+  end
+
+  test "a changed project blocks first Send and removal never creates an orphan", ctx do
+    s = ctx.phone
+    {turn, project} = project(ctx)
+
+    rename =
+      request(s, "project_rename", %{
+        "project_id" => project,
+        "expected_rev" => 1,
+        "label" => "Storefront"
+      })
+
+    assert {:ok, %{project_id: ^project, revision: 2}} = Service.call(s, rename)
+    assert {:error, {:stale_revision, 2}} = Service.call(s, turn)
+
+    assert {:ok, %{projects: projects}} =
+             Service.call(ctx.desktop, request(ctx.desktop, "projects"))
+
+    assert %{label: "Storefront"} = Enum.find(projects, &(&1.project_id == project))
+    remove = request(s, "project_remove", %{"project_id" => project, "expected_rev" => 2})
+    assert {:ok, _} = Service.call(s, remove)
+
+    assert {:error, :project_unavailable} =
+             Service.call(s, %{turn | "request_id" => "again", "project_revision" => 2})
+
+    assert {:ok, %{rows: []}} = Service.call(s, request(s, "list"))
+    refute File.exists?(Path.join(ctx.project, "starts"))
+  end
+
+  test "even a valid project revision never grants a different checkout", ctx do
+    s = ctx.phone
+    {turn, _} = project(ctx)
+    File.mkdir!(Path.join(Path.dirname(ctx.project), "other"))
+    {:ok, %{folders: folders}} = Service.call(s, request(s, "folders"))
+    other = Enum.find(folders, &(&1.name == "other"))
+
+    assert {:ok, _} =
+             Service.call(
+               s,
+               request(s, "grant", %{
+                 "folder_id" => other.folder_id,
+                 "expected_rev" => other.revision
+               })
+             )
+
+    assert {:error, :wrong_project} = Service.call(s, %{turn | "folder_id" => other.folder_id})
+    refute File.exists?(Path.join([Path.dirname(ctx.project), other.name, "starts"]))
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+  end
+
   test "Stop addresses a single turn, holds its root until cleanup, closes the decision and releases its slot",
        ctx do
     s = ctx.phone

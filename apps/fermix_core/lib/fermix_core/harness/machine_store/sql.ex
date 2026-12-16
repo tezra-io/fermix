@@ -16,7 +16,15 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Schema
 
-  @schema_version 6
+  @migrations [
+    {2, &Schema.device/0},
+    {3, &Schema.catalog/0},
+    {4, &Schema.link/0},
+    {5, &Schema.execution/0},
+    {6, &Schema.permissions/0},
+    {7, &Schema.project_receipts/0}
+  ]
+  @schema_version elem(List.last(@migrations), 0)
 
   @schema_sql """
   CREATE TABLE IF NOT EXISTS coding_agent_marks (
@@ -52,28 +60,20 @@ defmodule FermixCore.Harness.MachineStore.Sql do
          :ok <- Sqlite3.execute(conn, @schema_sql),
          :ok <- execute(conn, "INSERT OR IGNORE INTO schema_migrations VALUES (1)", []),
          {:ok, versions} <- query_all(conn, "SELECT version FROM schema_migrations", []),
-         :ok <- install_ledger(conn, versions),
-         :ok <- install_catalog(conn, versions),
-         :ok <- install_link(conn, versions),
-         :ok <- install_execution(conn, versions) do
-      if [6] in versions, do: :ok, else: install(conn, 6, Schema.permissions())
+         :ok <- advance(conn, versions) do
+      verify_identity(conn)
     end
   end
 
-  defp install_ledger(conn, versions) do
-    if [2] in versions, do: verify_identity(conn), else: install(conn, 2, Schema.device())
-  end
+  defp advance(conn, versions) do
+    pending = Enum.reject(@migrations, fn {v, _} -> [v] in versions end)
 
-  defp install_catalog(conn, versions) do
-    if [3] in versions, do: :ok, else: install(conn, 3, Schema.catalog())
-  end
-
-  defp install_link(conn, versions) do
-    if [4] in versions, do: :ok, else: install(conn, 4, Schema.link())
-  end
-
-  defp install_execution(conn, versions) do
-    if [5] in versions, do: :ok, else: install(conn, 5, Schema.execution())
+    Enum.reduce_while(pending, :ok, fn {v, ddl}, :ok ->
+      case install(conn, v, ddl.()) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp install(conn, version, schema) do

@@ -1825,3 +1825,19 @@ and `coding_login_cancel` in one action window. Only the status request
 returns a challenge. Keep it in volatile memory and cancel on revocation.
 When recovery is `host`, direct the owner to the named computer and
 the vendor CLI. Never ask for credentials in a draft or chat.
+
+### Projects
+
+Page `coding_projects` separately for each authorized executor. Merge rows
+by project ID inside the home. `coding_project_create` requires a name
+and an approved folder. Attach or detach additional destinations, select
+one as default, rename or remove a project at its current revision.
+Changing a name preserves its identity. Project membership grants no
+folder access.
+
+Pass the project ID and `project_revision` on first Send from the
+project. The home checks the destination and the executor checks the
+folder grant. The receipt preserves the project ID at creation.
+`coding_update` can change title, pin, archive or grouping on an idle
+task. Set `ungrouped` to true to clear its explicit assignment. Use
+the same task ID for filtered lists and All.

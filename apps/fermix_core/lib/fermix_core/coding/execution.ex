@@ -78,8 +78,13 @@ defmodule FermixCore.Coding.Execution do
     with {:ok, folder} <- catalog(s, {:folder, s, id}),
          true <- folder.approved,
          {:ok, %{folder_id: ^id} = confirmed} <- Folders.folder(folder.cwd, s, s.opts),
-         :ok <- same_destination(task, confirmed),
+         :ok <- same_destination(task, confirmed, folder, s),
          {:ok, profile} <- catalog(s, {:profile, s, task.agent, task.account_id}) do
+      task =
+        if is_nil(task.native_id) and is_nil(task.project_id),
+          do: Map.merge(task, %{project_id: confirmed.project_id, inferred: true}),
+          else: task
+
       fingerprint = VendorConfig.fingerprint([confirmed.root], folder.cwd)
 
       {:ok,
@@ -97,11 +102,26 @@ defmodule FermixCore.Coding.Execution do
     end
   end
 
-  defp same_destination(task, confirmed) do
-    cond do
-      task[:root] && task.root != confirmed.root -> {:error, :folder_changed}
-      task[:project_id] && task.project_id != confirmed.project_id -> {:error, :wrong_project}
-      true -> :ok
+  defp same_destination(%{root: root}, confirmed, _, _),
+    do: if(root == confirmed.root, do: :ok, else: {:error, :folder_changed})
+
+  defp same_destination(%{project_id: nil}, _, _, _), do: :ok
+
+  defp same_destination(task, _, folder, s) do
+    case s[:project_grant] do
+      %{
+        "project_id" => p,
+        "executor_id" => e,
+        "binding_revision" => b,
+        "folder_id" => id,
+        "folder_revision" => rev
+      }
+      when p == task.project_id and e == s.executor_id and b == s.binding_revision and
+             id == folder.folder_id and rev == folder.revision ->
+        :ok
+
+      _ ->
+        {:error, :wrong_project}
     end
   end
 
@@ -153,6 +173,7 @@ defmodule FermixCore.Coding.Execution do
           task_id: c.task_id,
           thread_id: c.holder,
           turn_id: c.turn_id,
+          project_id: c[:project_id],
           revision: c.expected_rev + 1
         }
 
@@ -191,7 +212,7 @@ defmodule FermixCore.Coding.Execution do
 
   defp published(s, r) do
     r
-    |> Map.take([:task_id, :thread_id, :turn_id, :revision])
+    |> Map.take([:task_id, :thread_id, :turn_id, :revision, :project_id])
     |> Map.put(:executor_id, s.executor_id)
   end
 

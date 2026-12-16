@@ -215,9 +215,50 @@ defmodule FermixCore.Coding.Catalog do
     end
   end
 
+  def execute(conn, {:update, s, req}) when is_map(req) do
+    sql = """
+    UPDATE coding_tasks SET title=COALESCE(?1,title),pinned=COALESCE(?2,pinned),
+      archived=COALESCE(?3,archived),membership=CASE WHEN ?4=1 OR ?1 IS NOT NULL OR ?3 IS NOT NULL THEN 'manual' ELSE membership END,
+      project_id=CASE WHEN ?4=1 THEN ?5 ELSE project_id END, revision=revision+1,
+      updated_at=unixepoch() WHERE home=?6 AND owner=?7 AND task_id=?8 AND revision=?9
+      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=?8 AND ended_at IS NULL)
+      RETURNING task_id,project_id,revision
+    """
+
+    update = if req["project_id"] || req["ungrouped"], do: 1, else: 0
+
+    args = [
+      req["title"],
+      flag(req["pinned"]),
+      flag(req["archived"]),
+      update,
+      req["project_id"],
+      s.home,
+      s.owner,
+      req["task_id"],
+      req["expected_rev"]
+    ]
+
+    if Enum.take(args, 3) == [nil, nil, nil] and update == 0,
+      do: {:error, :empty_update},
+      else: update_task(conn, sql, args)
+  end
+
   def execute(conn, {:list, s, query}) when is_map(query), do: Pages.page(conn, s, query)
   def execute(conn, {:open, s, id}) when is_binary(id), do: Pages.details(conn, s, id)
   def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
+
+  defp flag(nil), do: nil
+  defp flag(true), do: 1
+  defp flag(false), do: 0
+
+  defp update_task(conn, sql, args) do
+    case DB.query_all(conn, sql, args) do
+      {:ok, [[id, project, rev]]} -> {:ok, %{task_id: id, project_id: project, revision: rev}}
+      {:ok, []} -> {:error, :stale_or_active}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp folders(conn, s, records) do
     sql = """

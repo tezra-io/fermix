@@ -41,7 +41,7 @@ defmodule FermixCore.Coding.Pages do
     #{@tables}
     WHERE t.home=?1 AND t.owner=?2 AND (?3 IS NULL OR t.project_id=?3) AND t.archived=?4
       AND (?5 IS NULL OR instr(lower(t.title),lower(?5))>0)
-      AND (?6 IS NULL OR (?6='attention' AND v.status='needs_input') OR
+      AND (?6 IS NULL OR (?6='ungrouped' AND t.project_id IS NULL) OR (?6='pinned' AND t.pinned=1) OR (?6='attention' AND v.status='needs_input') OR
         (?6='active' AND (h.holder='external' OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
     ORDER BY CASE WHEN v.status='needs_input' THEN 0 ELSE 1 END,t.pinned DESC,t.updated_at DESC,t.task_id
     LIMIT ?7 OFFSET ?8

@@ -9,7 +9,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Sync
 
-  @fields ~w(home actor client device peer_id request)
+  @fields ~w(home actor client device peer_id project_grant request)
   @labels %{
     "read" => "read Code sessions",
     "change" => "update a Code session",

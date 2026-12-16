@@ -180,6 +180,16 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec project_receipts() :: String.t()
+  def project_receipts do
+    """
+    ALTER TABLE coding_requests ADD COLUMN project_id TEXT;
+    UPDATE coding_requests SET project_id=(
+      SELECT project_id FROM coding_tasks WHERE task_id=coding_requests.task_id
+    ) WHERE task_id IS NOT NULL;
+    """
+  end
+
   @home """
   CREATE TABLE IF NOT EXISTS coding_projects (
     home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,
