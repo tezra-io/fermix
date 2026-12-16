@@ -83,6 +83,7 @@ defmodule Fermix.CodingRollback do
     turn = claim(h, root)
     if stage == "upgrade", do: write(scope, turn, repo)
     true = Protocol.available?() == (stage != "rollback")
+    verify_switch(stage)
     {:ok, 0} = machine(store, {:turn, :recover})
     {:ok, 0} = Journal.flush(base, server: repo)
     {:ok, true} = Repo.coding({:device, scope}, server: repo)
@@ -96,15 +97,50 @@ defmodule Fermix.CodingRollback do
     {:ok, %{status: "completed", native_id: "native"}} =
       machine(store, {:catalog, {:open, scope, "task"}})
 
-    {:error, {:workspace_locked, _}} =
-      machine(
-        store,
-        {:reserve, %{turn | holder: "conflict", request_id: "other", digest: "different"}}
-      )
+    verify_guards(store, root, turn)
+    switch_after_verification(stage)
 
     IO.puts(
       "verified-#{stage} #{FermixCore.BuildInfo.identity().source_commit} #{scope.executor_id} #{id}"
     )
+  end
+
+  defp verify_guards(store, root, turn) do
+    {:ok, [%{"operation" => "turn", "state" => "pending", "baseline" => %{}}]} =
+      machine(store, {:config_review, {:pending, root}})
+
+    {:error, :vendor_config_changed} =
+      machine(store, {:reserve, %{turn | holder: "guard", request_id: "guard", digest: "guard"}})
+
+    {:error, {:workspace_locked, _}} =
+      machine(
+        store,
+        {:reserve,
+         %{
+           turn
+           | holder: "conflict",
+             roots: [root <> "-fenced"],
+             request_id: "other",
+             digest: "different"
+         }}
+      )
+  end
+
+  defp verify_switch(stage) do
+    {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
+
+    true =
+      FermixCore.Harness.Config.enabled?(config.fermix_core[:harness]) == (stage != "rollback")
+  end
+
+  # A drained host is taken out of service before changing the writer.
+  # Restore the operator setting only once the reader has passed every check.
+  defp switch_after_verification("forward"), do: :ok
+
+  defp switch_after_verification(stage) do
+    {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
+    enabled = stage == "rollback"
+    :ok = ConfigStore.save_snapshot(put_in(config, [:fermix_core, :harness, :enabled], enabled))
   end
 
   defp write(s, c, repo) do
@@ -122,8 +158,12 @@ defmodule Fermix.CodingRollback do
       machine(store, {:turn, {:transition, r, {:bound, "native", "model", "openai", %{}}}})
 
     {:ok, :reaped} = machine(store, {:reaped, "thread", "lease", "worker", 12_345})
-    {:ok, _} = machine(store, {:turn, {:settle, r, "completed", :release}})
+    File.write!(Path.join(c.cwd, ".mcp.json"), ~s({"mcpServers":{}}))
+    after_config = FermixCore.Harness.VendorConfig.fingerprint(c.roots, c.cwd)
+    finished = Map.put(r, :after_config, after_config)
+    {:ok, _} = machine(store, {:turn, {:settle, finished, "completed", :release}})
     {:ok, 1} = Journal.flush(s, server: repo)
+    File.mkdir!(c.cwd <> "-fenced")
 
     {:ok, {:new, _}} =
       machine(
@@ -133,6 +173,7 @@ defmodule Fermix.CodingRollback do
            c
            | holder: "unconfirmed",
              generation: "orphan",
+             roots: [c.cwd <> "-fenced"],
              request_id: "uncertain",
              digest: "unconfirmed"
          }}
@@ -150,7 +191,7 @@ defmodule Fermix.CodingRollback do
       roots: [root],
       cwd: root,
       folder_revision: 2,
-      vendor_config: %{},
+      vendor_config: %{root => %{}},
       profile: "profile",
       holder: "thread",
       generation: "lease",
