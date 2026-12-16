@@ -1781,6 +1781,11 @@ original `request_id`. Limit each stream to eight outstanding calls.
 The example exchange in `fixtures/coding_session.jsonl` uses fictitious
 identifiers. An app can receive changes between any two replies.
 
+A linked computer can reconnect before its current permissions arrive.
+On `executor_unavailable`, preserve the draft and any outstanding receipt.
+After the computer advertises Code again, check `coding_status` with the
+original request ID. Never resend a start or approval automatically.
+
 List and open rows identify the execution `folder_id` and `folder_revision`,
 task `revision`, `project_id`, `project_label` and `project_revision`,
 `agent`, `source`, `holder`, `status`, `observed_at`, `updated_at`,

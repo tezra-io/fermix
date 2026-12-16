@@ -409,6 +409,27 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
              Service.call(scope, Map.put(read, "executor_id", "ex_other"))
   end
 
+  test "a reconnected computer without current offers cannot receive an invocation", ctx do
+    {scope, read, _} = paired(ctx)
+    peer = TwoEngines.computer(ctx.e)
+    assert peer.connected
+    opts = Keyword.put(ctx.opts, :computers, fn -> {:ok, [%{peer | offers: []}]} end)
+    waiting = track_calls(%{scope | opts: opts})
+
+    assert {:error, :executor_unavailable} = Service.call(waiting, read)
+
+    assert {:ok, _, %{unavailable: [%{reason: :executor_unavailable}]}} =
+             Service.open(ctx.identity, opts)
+
+    refute_received {:sent_to_link, _, _}
+
+    assert {:ok, %{"rows" => []}} = Service.call(scope, read)
+    old = %{peer | offers: Enum.reject(peer.offers, &(&1.id == "coding"))}
+    assert old.offers != []
+    legacy = %{scope | opts: Keyword.put(ctx.opts, :computers, fn -> {:ok, [old]} end)}
+    assert {:error, :unsupported} = Service.call(legacy, read)
+  end
+
   test "the computer checks its own live grant even before an updated offer reaches the VM",
        ctx do
     {scope, read, _} = paired(ctx)
@@ -586,7 +607,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     inbox = %{read | "type" => "coding_inbox", "request_id" => "inbox"}
     assert {:ok, %{notices: [%{kind: "request"}]}} = Service.call(scope, inbox)
     :ok = TwoEngines.drop_session!(ctx.e)
-    :ok = TwoEngines.reconnect!(ctx.e)
+    :ok = reconnect_executor(ctx.e)
 
     lookup =
       Map.merge(read, %{
@@ -645,6 +666,15 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     {s, stop, lookup, %{read | "type" => "coding_inbox"}, project}
   end
 
+  # The authenticated connection is up before the primary has the
+  # execution computer's current permissions.
+  defp reconnect_executor(engines) do
+    :ok = TwoEngines.reconnect!(engines)
+    offers = TwoEngines.await_offers(engines)
+    assert Enum.any?(offers, &(&1.id == "coding" and &1.state == :on))
+    :ok
+  end
+
   defp unplug(ctx, s) do
     # The production Computers view keeps the last advertised offers on disk.
     peer = %{TwoEngines.computer(ctx.e) | connected: false}
@@ -680,7 +710,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:error, :executor_offline} =
              Service.call(offline, %{lookup | "original_request_id" => "send"})
 
-    :ok = TwoEngines.reconnect!(ctx.e)
+    :ok = reconnect_executor(ctx.e)
     assert {:ok, next, _} = Service.open(ctx.identity, ctx.opts)
     assert next.window != s.window
     watched = track_calls(next)
@@ -727,6 +757,47 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   end
 
   @tag execution: true
+  test "a fresh offer arriving before the old watch fails drains one pending Stop first", ctx do
+    {scope, stop, _, _, _} = stop_linked(ctx)
+    owner = self()
+    registry = :"code_reconnecting_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+
+    invoke = fn
+      _peer, _cap, "watch", _args, _actor, _opts ->
+        send(owner, {:pending_watch, self()})
+
+        receive do
+          :lost_connection -> {:error, :connection_lost}
+        after
+          15_000 -> flunk("the simulated connection never dropped")
+        end
+
+      peer, cap, op, args, actor, opts ->
+        send(owner, {:during_reconnect, op})
+        Computers.call(peer, cap, op, args, actor, opts)
+    end
+
+    opts = Keyword.merge(ctx.opts, name: nil, registry: registry, invoke: invoke)
+    follower = start_supervised!({Follow, opts})
+    assert_receive {:pending_watch, first}, 10_000
+    offline = unplug(ctx, scope)
+    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stop)
+    :ok = reconnect_executor(ctx.e)
+
+    # The new offer is visible before the old transport reports its loss.
+    for _ <- 1..3, do: :ok = Follow.reconcile(registry: registry)
+    assert map_size(:sys.get_state(follower).jobs) == 1
+    send(first, :lost_connection)
+    assert_receive {:during_reconnect, "cancel"}, 10_000
+    assert_receive {:pending_watch, second}, 10_000
+    refute first == second
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert map_size(:sys.get_state(follower).jobs) == 1
+    refute_received {:during_reconnect, _}
+  end
+
+  @tag execution: true
   test "a restarted VM sends the original phone's pending Stop before restoring the desktop watch",
        ctx do
     {phone, stop, _, _, _} = stop_linked(ctx)
@@ -756,7 +827,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       )
 
     assert {:ok, [%{device: "desktop"}]} = Repo.coding(:watch_bindings, server: repo)
-    :ok = TwoEngines.reconnect!(ctx.e)
+    :ok = reconnect_executor(ctx.e)
     observed = track_calls(desktop)
     registry = :"code_restarted_#{System.unique_integer([:positive])}"
     start_supervised!({Registry, keys: :duplicate, name: registry})
@@ -799,7 +870,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     offline = unplug(ctx, s)
     assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stop)
     assert {:ok, :revoked} = Repo.coding({:revoke_all, s.device}, server: s.repo)
-    :ok = TwoEngines.reconnect!(ctx.e)
+    :ok = reconnect_executor(ctx.e)
 
     consent =
       Map.merge(inbox, %{
@@ -822,7 +893,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     offline = unplug(ctx, s)
     stale = %{stop | "expected_rev" => stop["expected_rev"] - 1}
     assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stale)
-    :ok = TwoEngines.reconnect!(ctx.e)
+    :ok = reconnect_executor(ctx.e)
     assert {:ok, %{notices: [%{kind: "request"}]}} = Service.call(s, inbox)
     assert {:error, :previously_rejected} = Service.call(s, lookup)
     assert {:ok, _} = Service.call(s, %{stop | "request_id" => "verified_stop"})

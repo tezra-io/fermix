@@ -67,7 +67,7 @@ defmodule FermixCore.Coding.Follow do
   @impl true
   def terminate(_, s) do
     if s.timer, do: Process.cancel_timer(s.timer)
-    Enum.each(s.jobs, fn {_, {_, task}} -> Task.shutdown(task, :brutal_kill) end)
+    Enum.each(s.jobs, fn {_, job} -> Task.shutdown(job.task, :brutal_kill) end)
   end
 
   defp refresh(s) do
@@ -91,17 +91,18 @@ defmodule FermixCore.Coding.Follow do
   defp schedule(s), do: s
 
   defp subscribe(row, s) do
-    if Enum.any?(s.jobs, fn {_, {binding, _}} -> binding.executor_id == row.executor_id end) do
-      s
-    else
-      start(row, s)
+    # A new offer can arrive before the previous link reports its loss.
+    # Keep the latest binding and coalesce requests behind that one watch.
+    case Enum.find(s.jobs, fn {_, job} -> job.row.executor_id == row.executor_id end) do
+      nil -> start(row, s)
+      {ref, job} -> put_in(s.jobs[ref], %{job | row: row, pending: true})
     end
   end
 
   defp start(row, s) do
     opts = s.opts
     task = Task.async(fn -> follow(row, opts) end)
-    put_in(s.jobs[task.ref], {row, task})
+    put_in(s.jobs[task.ref], %{row: row, task: task, pending: false})
   end
 
   defp follow(row, opts) do
@@ -130,23 +131,19 @@ defmodule FermixCore.Coding.Follow do
   end
 
   defp finished(s, ref, result) do
-    {{row, _}, jobs} = Map.pop(s.jobs, ref)
-    s = %{s | jobs: jobs}
+    {job, jobs} = Map.pop(s.jobs, ref)
+    next = settled(%{s | jobs: jobs}, result)
+    if job.pending or result == :renew, do: start(job.row, next), else: next
+  end
 
-    case result do
-      :renew ->
-        start(row, s)
+  defp settled(s, result) when result in [:renew, :idle], do: s
 
-      :idle ->
-        s
+  defp settled(s, {:error, why})
+       when why in [:link_denied, :stale_binding, :not_authorized, :disabled, :executor_offline],
+       do: s
 
-      {:error, why}
-      when why in [:link_denied, :stale_binding, :not_authorized, :disabled, :executor_offline] ->
-        s
-
-      _ ->
-        Logger.warning("Code delivery is delayed on an execution computer")
-        schedule(s)
-    end
+  defp settled(s, _problem) do
+    Logger.warning("Code delivery is delayed on an execution computer")
+    schedule(s)
   end
 end

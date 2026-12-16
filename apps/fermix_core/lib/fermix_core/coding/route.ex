@@ -40,6 +40,10 @@ defmodule FermixCore.Coding.Route do
 
   defp advertised(%{standing: :settings_only}), do: {:error, :update_required}
 
+  # An authenticated session starts with no offers. A refused payload
+  # also clears them. Never reuse the previous session's permission.
+  defp advertised(%{connected: true, offers: []}), do: {:error, :executor_unavailable}
+
   defp advertised(computer) do
     case Enum.find(computer.offers, &(&1.id == "coding")) do
       %{state: :on, detail: info} -> parse(info)

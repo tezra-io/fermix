@@ -19,6 +19,14 @@ defmodule FermixCore.Coding.ProtocolTest do
     "text" => "Run the tests."
   }
 
+  test "an unavailable executor has actionable copy distinct from an offline computer" do
+    %{code: "executor_unavailable", message: message} =
+      Protocol.error("query", :executor_unavailable)
+
+    refute message == Protocol.error("query", :operation_failed).message
+    refute message == Protocol.error("query", :executor_offline).message
+  end
+
   test "owner stops, vendor failures and unconfirmed exits have distinct recovery advice" do
     messages =
       Enum.map(

@@ -120,6 +120,8 @@ defmodule FermixCore.Coding.Protocol do
       "All coding slots on this computer are in use. Wait for a turn to finish.",
     "restart_pending" => "A restart is pending. Finish current work or cancel the restart.",
     "executor_offline" => "This computer is offline. Keep the draft until it reconnects.",
+    "executor_unavailable" =>
+      "Code is unavailable on this computer. Keep the draft and check the original session after reconnecting.",
     "worker_unavailable" =>
       "The coding worker is unavailable on this computer. Check the engine installation.",
     "previously_rejected" =>

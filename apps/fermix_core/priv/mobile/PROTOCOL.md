@@ -2412,6 +2412,11 @@ permission. A `read` returns one page, `change` modifies session metadata,
 `answer`, `cancel` and `watch` act on that same executor. Dropping an
 invocation cannot cancel a turn. Provider credentials stay on the target.
 
+A reconnected computer offers nothing until the home receives its current
+permissions. On `executor_unavailable`, keep the draft and any pending
+receipt. Once the offer returns, check the original request by ID.
+Do not automatically repeat a start or answer.
+
 ### Code alerts
 
 On mobile 3, a phone supporting the Code inbox includes `notices_v = 1`
