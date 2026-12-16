@@ -201,7 +201,15 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, %{holder: "idle", revision: ^completed, model: "confirmed"}} = open.()
     other = %{entry | holder: "external", native_turn: "terminal-turn", updated_at: 103}
     assert {:ok, 1} = machine(ctx, {:catalog, {:delta, source, [other]}})
-    assert {:ok, %{holder: "external", revision: external}} = open.()
+    assert {:ok, %{holder: "external", revision: external} = state} = open.()
+
+    assert {:ok, %{turns: [managed, outside]}} =
+             machine(ctx, {:catalog, {:details, state, 0, 10}})
+
+    assert managed.source == "code" and managed.status == "completed"
+    assert outside.source == "cli" and outside.intent == "external"
+    assert outside.previous_ref == managed.turn_ref and is_binary(managed.turn_ref)
+    refute inspect([managed, outside]) =~ "owned-turn"
     assert external > completed
   end
 

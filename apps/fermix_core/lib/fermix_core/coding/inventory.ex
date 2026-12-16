@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.Inventory do
   alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Segments
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @spec merge(term(), map(), list()) :: {:ok, non_neg_integer()} | {:error, term()}
@@ -85,6 +86,7 @@ defmodule FermixCore.Coding.Inventory do
     with :ok <- folder(conn, s, row),
          :ok <- insert_task(conn, s, row, task, thread),
          :ok <- insert_thread(conn, s, row, task, thread, "primary"),
+         :ok <- Segments.observe(conn, task, thread, row),
          :ok <- attach_helpers(conn, s, row.native_id, task),
          :ok <- capture(conn, task, row) do
       {:ok, 1}
@@ -153,7 +155,8 @@ defmodule FermixCore.Coding.Inventory do
       {:ok, 0}
     else
       with {:ok, 0} <- own_observation(conn, row, thread),
-           :ok <- update_thread(conn, row, thread) do
+           :ok <- update_thread(conn, row, thread),
+           :ok <- Segments.observe(conn, task, thread, row) do
         update_task(conn, row, task, role)
       else
         {:ok, 1} -> {:ok, 0}
@@ -171,7 +174,7 @@ defmodule FermixCore.Coding.Inventory do
       observed_at=MAX(COALESCE(observed_at,0),?3)
     WHERE thread_id=?4 AND (holder='managed' OR
       (holder!='external' AND ?5!='external' AND ?6 IS NOT NULL AND
-       ?6=(SELECT native_turn FROM coding_turns WHERE task_id=coding_threads.task_id AND thread_id=?4 ORDER BY seq DESC LIMIT 1)))
+       ?6=(SELECT native_turn FROM coding_turns WHERE task_id=coding_threads.task_id AND thread_id=?4 AND intent!='external' ORDER BY seq DESC LIMIT 1)))
     """
 
     DB.execute_changes(conn, sql, [

@@ -264,7 +264,10 @@ defmodule FermixCore.Coding.Catalog do
     sql = """
     SELECT v.seq,v.turn_id,v.intent,h.role,h.vendor,v.status,v.requested_model,v.observed_model,
       v.started_at,v.ended_at,v.failure,v.usage, v.parent_turn,
-      CASE WHEN h.role='review' THEN h.thread_id END FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
+      CASE WHEN h.role='review' THEN h.thread_id END,
+      CASE WHEN v.intent='external' THEN v.actor ELSE 'code' END,v.cursor_start,
+      CASE WHEN v.native_turn IS NOT NULL THEN v.cursor_end END
+      FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
     WHERE v.task_id=? AND v.seq>? AND v.ended_at IS NOT NULL ORDER BY v.seq LIMIT ?
     """
 
@@ -284,7 +287,10 @@ defmodule FermixCore.Coding.Catalog do
               failure,
               usage,
               parent,
-              review
+              review,
+              source,
+              previous,
+              turn_ref
             ] <-
               rows do
           %{
@@ -301,7 +307,10 @@ defmodule FermixCore.Coding.Catalog do
             failure: failure,
             usage: counts(usage),
             source_turn_id: parent,
-            review_id: review
+            review_id: review,
+            source: source,
+            previous_ref: previous,
+            turn_ref: turn_ref
           }
         end
 

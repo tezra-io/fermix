@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.Pages do
     CASE WHEN vp.observed_model IS NOT NULL THEN 'confirmed'
          WHEN vp.ended_at IS NULL AND vp.turn_id IS NOT NULL THEN 'pending'
          WHEN vp.turn_id IS NULL AND h.model IS NOT NULL THEN 'confirmed' ELSE 'unknown' END,
-    (SELECT x.status FROM coding_turns x WHERE x.task_id=t.task_id AND x.ended_at IS NOT NULL
+    (SELECT x.status FROM coding_turns x WHERE x.task_id=t.task_id AND x.ended_at IS NOT NULL AND x.status!='observed'
      ORDER BY x.seq DESC LIMIT 1),
     (SELECT x.thread_id FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent='review_once'
      ORDER BY x.seq DESC LIMIT 1),
@@ -37,7 +37,7 @@ defmodule FermixCore.Coding.Pages do
   @select """
     SELECT t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.updated_at,t.pinned,t.archived,
       h.vendor,h.model,h.source,h.holder,CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
-      CASE WHEN s.coverage='missing' THEN 'unavailable' ELSE v.status END,#{@attributes}
+      CASE WHEN s.coverage='missing' THEN 'unavailable' WHEN v.status='observed' THEN h.holder ELSE v.status END,#{@attributes}
     #{@tables}
   """
 
@@ -312,7 +312,7 @@ defmodule FermixCore.Coding.Pages do
     sql = """
     SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.account_id,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
-      h.source_path,v.status,s.generation,h.effective,v.failure,v.observed_model,v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@attributes}
+      h.source_path,CASE WHEN v.status='observed' THEN h.holder ELSE v.status END,s.generation,h.effective,v.failure,v.observed_model,v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@attributes}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """

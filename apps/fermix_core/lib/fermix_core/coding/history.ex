@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.History do
   alias FermixCore.Coding.Items
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Reference
+  alias FermixCore.Coding.Segments
   alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.Watcher
   alias FermixCore.Harness.Vendors
@@ -89,7 +90,7 @@ defmodule FermixCore.Coding.History do
 
   defp text(_, _), do: nil
 
-  defp cursor(%{agent: "claude"}, nil), do: {:ok, 0}
+  defp cursor(%{agent: "claude"}, nil), do: {:ok, {0, nil}}
   defp cursor(%{agent: "codex"}, nil), do: {:ok, {nil, 0}}
 
   defp cursor(task, token) when is_binary(token) and byte_size(token) <= 1024 do
@@ -103,7 +104,12 @@ defmodule FermixCore.Coding.History do
   end
 
   defp cursor(_, _), do: {:error, :stale_page}
-  defp position("claude", n) when is_integer(n) and n >= 0, do: {:ok, n}
+  defp position("claude", n) when is_integer(n) and n >= 0, do: {:ok, {n, nil}}
+
+  defp position("claude", [n, group])
+       when is_integer(n) and n >= 0 and
+              (is_nil(group) or (is_binary(group) and byte_size(group) == 43)),
+       do: {:ok, {n, group}}
 
   defp position("codex", [cursor, n])
        when (is_binary(cursor) or is_nil(cursor)) and is_integer(n) and n >= 0,
@@ -171,10 +177,10 @@ defmodule FermixCore.Coding.History do
     end
   end
 
-  defp read_file(_fd, _, _, offset, size) when offset > size, do: {:error, :stale_page}
-  defp read_file(_fd, _, _, offset, size) when offset == size, do: {:ok, {[], nil}}
+  defp read_file(_fd, _, _, {offset, _}, size) when offset > size, do: {:error, :stale_page}
+  defp read_file(_fd, _, _, {offset, _}, size) when offset == size, do: {:ok, {[], nil}}
 
-  defp read_file(fd, task, client, offset, size) do
+  defp read_file(fd, task, client, {offset, group}, size) do
     with {:ok, data} <- :file.pread(fd, offset, min(size - offset, @window)) do
       complete = data |> :binary.split("\n", [:global]) |> Enum.drop(-1)
 
@@ -183,25 +189,42 @@ defmodule FermixCore.Coding.History do
           {{pos, line}, pos + byte_size(line) + 1}
         end)
 
-      native_page(records, task, client, after_line, size)
+      native_page(records, task, client, group, if(after_line < size, do: after_line))
     else
       _ -> {:error, :history_unavailable}
     end
   end
 
-  defp native_page([], _task, _client, _after, _size), do: {:error, :partial_history}
+  defp native_page([], _, _, _, _), do: {:error, :partial_history}
 
-  defp native_page(records, task, client, after_line, size) do
-    entries =
-      for {position, line} <- records,
-          {:ok, %{"sessionId" => id} = row} <- [Jason.decode(line)],
-          id == task.native_id,
-          projected = project(task, client, row, position),
-          projected != [],
-          do: {position, projected}
+  defp native_page(records, task, client, group, after_line) do
+    {entries, last} =
+      Enum.reduce(records, {[], group}, fn {position, line}, acc ->
+        case Jason.decode(line) do
+          {:ok, %{"sessionId" => id} = row} when id == task.native_id ->
+            native_entry(task, client, position, row, acc)
 
-    {:ok, {entries, if(after_line < size, do: after_line)}}
+          _ ->
+            acc
+        end
+      end)
+
+    {:ok, {Enum.reverse(entries), if(after_line, do: [after_line, last])}}
   end
+
+  defp native_entry(task, client, position, row, {entries, group}) do
+    current =
+      if Transcript.prompt?(row), do: Segments.reference(task.task_id, row["uuid"]), else: group
+
+    case project(task, client, row, position) do
+      [] -> {entries, current}
+      items -> {[{[position, current], attribute(items, client, current)} | entries], current}
+    end
+  end
+
+  defp attribute(items, _, nil), do: items
+  defp attribute(items, {:output, _, _}, _), do: items
+  defp attribute(items, _, ref), do: Enum.map(items, &Map.put(&1, :turn_ref, ref))
 
   defp read_codex(conn, task, client, cursor, skip) do
     params = %{
@@ -217,12 +240,12 @@ defmodule FermixCore.Coding.History do
          {:ok, %{"data" => turns} = page, _} when is_list(turns) <-
            CodexRPC.call(next, 3, "thread/turns/list", params) do
       entries =
-        for %{"items" => items} <- turns,
+        for %{"items" => items} = turn <- turns,
             is_list(items),
             item <- items,
             projected = project(task, client, item, [cursor, 0]),
             projected != [],
-            do: projected
+            do: attribute(projected, client, Segments.reference(task.task_id, turn["id"]))
 
       numbered =
         entries

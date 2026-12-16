@@ -6,8 +6,8 @@ defmodule FermixCore.Coding.NativeOutcomes do
   """
   alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Journal
-  alias FermixCore.Coding.Native
   alias FermixCore.Coding.Pages
+  alias FermixCore.Coding.Segments
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @pending """
@@ -86,14 +86,12 @@ defmodule FermixCore.Coding.NativeOutcomes do
   end
 
   defp record(conn, r, outcome) do
-    turn = r.turn_id || Native.id()
-
     sql = """
     UPDATE coding_threads SET checked_stamp=NULL,notify_turn=CASE WHEN ? THEN NULL ELSE notify_turn END,
       holder=CASE WHEN holder='external' THEN holder ELSE 'idle' END WHERE thread_id=?
     """
 
-    with :ok <- settle(conn, r, turn, outcome),
+    with {:ok, turn} <- settle(conn, r, outcome),
          :ok <- DB.execute(conn, sql, [if(r.turn_id, do: 0, else: 1), r.thread_id]),
          {:ok, rev} <- advance(conn, r.task_id),
          :ok <-
@@ -115,24 +113,31 @@ defmodule FermixCore.Coding.NativeOutcomes do
          do: {:ok, 1}
   end
 
-  defp settle(conn, %{turn_id: nil} = r, turn, status) do
+  defp settle(conn, %{turn_id: nil} = r, status) do
     sql = """
-    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,native_turn,status,outcome,
-      started_at,ended_at,last_activity)
-    SELECT ?,?,COALESCE(MAX(seq),0)+1,?,'external','external',?,?,?,unixepoch(),unixepoch(),unixepoch()
-    FROM coding_turns WHERE task_id=?
+    UPDATE coding_turns SET status=?,outcome=?,ended_at=unixepoch(),last_activity=unixepoch()
+    WHERE task_id=? AND thread_id=? AND native_turn=? AND intent='external' AND status='observed'
+    RETURNING turn_id
     """
 
-    DB.execute(conn, sql, [turn, r.task_id, r.thread_id, r.notify_turn, status, status, r.task_id])
+    with :ok <- Segments.observe(conn, r.task_id, r.thread_id, %{native_turn: r.notify_turn}),
+         {:ok, [[turn]]} <-
+           DB.query_all(conn, sql, [status, status, r.task_id, r.thread_id, r.notify_turn]) do
+      {:ok, turn}
+    else
+      {:ok, _} -> {:error, :unverified_turn}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
-  defp settle(conn, r, turn, status) do
+  defp settle(conn, r, status) do
     sql = """
     UPDATE coding_turns SET status=?,outcome=?,failure=NULL,last_activity=unixepoch()
     WHERE turn_id=? AND native_turn=? AND status='unknown'
     """
 
-    DB.execute(conn, sql, [status, status, turn, r.native_turn])
+    with :ok <- DB.execute(conn, sql, [status, status, r.turn_id, r.native_turn]),
+         do: {:ok, r.turn_id}
   end
 
   defp advance(conn, id) do

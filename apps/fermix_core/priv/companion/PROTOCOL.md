@@ -2001,9 +2001,18 @@ form. On a gap, use the current view and an explicit history page. Only
 the desktop receives public summaries or live usage. No raw reasoning
 content or signature is forwarded.
 
-`coding_details` returns up to 25 settled turns in increasing sequence
-after `after_seq`. It includes requested and observed models, outcome,
-timestamps and the last reported usage snapshot, where available.
+`coding_details` returns up to 25 settled turns and observed intervals
+in increasing sequence after `after_seq`. It includes the source,
+requested and observed models, outcome, timestamps and the last reported
+usage snapshot, where available. Group `coding_history` items with the
+matching opaque `turn_ref`. An entry can carry `previous_ref` for the
+previous boundary on that thread. Neither is an execution handle.
+An external entry marked `observed` records activity on the computer.
+Its times describe observation, and it conveys no result, usage or right
+to answer. A file-only interval has no known turn reference. Preserve
+observation order even if a vendor clock moves backward. A later verified
+outcome updates the matching entry. Keep gaps visible when history is
+missing.
 `scope` identifies a whole thread or a turn. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.
 

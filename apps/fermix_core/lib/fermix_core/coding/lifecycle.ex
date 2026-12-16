@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Lifecycle do
   """
   alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Journal
+  alias FermixCore.Coding.Segments
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @spec authority(term(), map()) :: :ok | {:error, term()}
@@ -66,14 +67,18 @@ defmodule FermixCore.Coding.Lifecycle do
     end
   end
 
-  def transition(conn, r, {:observed, turn, model}) when is_binary(turn) do
+  def transition(conn, r, {:observed, turn, model})
+      when is_binary(turn) and byte_size(turn) in 1..256 do
+    cursor = Segments.reference(r.task_id, turn)
+
     sql =
-      "UPDATE coding_turns SET native_turn=?,observed_model=COALESCE(?,observed_model),last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
+      "UPDATE coding_turns SET native_turn=?,cursor_end=?,observed_model=COALESCE(?,observed_model),last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
 
     thread =
       "UPDATE coding_threads SET model=COALESCE(?,model),observed_at=unixepoch() WHERE thread_id=? AND task_id=?"
 
-    with :ok <- one(conn, sql, [turn, model, r.turn_id], :wrong_turn),
+    with :ok <- one(conn, sql, [turn, cursor, model, r.turn_id], :wrong_turn),
+         :ok <- Segments.advance(conn, r.thread_id, cursor),
          :ok <- one(conn, thread, [model, r.thread_id, r.task_id], :binding_mismatch),
          do: {:ok, :observed}
   end

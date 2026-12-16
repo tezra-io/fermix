@@ -74,6 +74,30 @@ defmodule FermixCore.Coding.HistoryTest do
     assert {:error, :output_changed} = History.output(ctx.task, key, id, opts)
   end
 
+  test "Claude items keep opaque turn attribution across pages and changing speakers", ctx do
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Question"}},
+      %{type: "assistant", uuid: "reply-1", parentUuid: "user-1", message: %{content: "Answer"}},
+      %{type: "user", uuid: "user-2", parentUuid: "reply-1", message: %{content: "Follow-up"}}
+    ]
+
+    body =
+      Enum.map_join(rows, "", fn row -> Jason.encode!(Map.put(row, :sessionId, @id)) <> "\n" end)
+
+    File.write!(ctx.task.source_path, body)
+    opts = [claude_config_dir: ctx.root]
+
+    assert {:ok, %{items: [%{turn_ref: key}], next_cursor: cursor}} =
+             History.page(ctx.task, :phone, %{"limit" => 1}, opts)
+
+    assert {:ok, %{items: [%{turn_ref: ^key}, %{turn_ref: next}]}} =
+             History.page(ctx.task, :desktop, %{"cursor" => cursor}, opts)
+
+    refute key == next
+    refute inspect([key, next]) =~ "user-"
+    refute Base.url_decode64!(cursor, padding: false) =~ "user-1"
+  end
+
   test "Claude history pages do not forward thinking signatures, usage, hidden blocks or live handles",
        ctx do
     data = [

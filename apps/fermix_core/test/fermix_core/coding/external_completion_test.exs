@@ -22,6 +22,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
       folder_id: c.folder,
       root: physical.root,
       native_id: "terminal",
+      native_turn: "turn-native",
       source_path: path,
       project_id: c.project,
       updated_at: c.now,
@@ -40,6 +41,9 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
 
   test "finish notifications are specific to one confirmed external turn, never imported retrospectively",
        c do
+    assert {:ok, %{turns: [%{turn_id: key, status: "observed"}]}} =
+             Service.call(c.s, request(c.s, "details", %{"task_id" => c.task.task_id}))
+
     assert {:ok, %{armed: true, revision: rev}} = notify(c, c.task.revision, true)
 
     assert {:ok, %{notify_when_finished: true}} =
@@ -71,6 +75,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     assert {:ok, %{revision: latest, turns: [r]}} =
              Service.call(c.s, request(c.s, "details", %{"task_id" => n.task_id}))
 
+    assert r.turn_id == key and r.status == "completed"
     assert r.intent == "external" and r.turn_id == n.turn_id and latest > rev
     assert {:error, :no_live_external_turn} = notify(c, latest, true)
     assert {:ok, %{rows: [_]}} = Service.call(c.s, request(c.s, "list"))

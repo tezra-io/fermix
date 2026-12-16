@@ -45,6 +45,56 @@ defmodule FermixCore.Coding.CatalogTest do
     }
   end
 
+  test "terminal activity records boundaries once in observation order with no completion notice",
+       ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    row = Map.merge(entry(10, ctx), %{native_turn: "prompt-private-1", holder: "external"})
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
+    assert task.status == "external" and task.last_result == nil
+    refute task.active_turn_id
+    assert {:ok, %{turns: [first]}} = catalog(ctx, {:details, task, 0, 10})
+    assert first.intent == "external" and first.source == "cli" and first.status == "observed"
+    assert is_binary(first.turn_ref) and first.previous_ref == nil
+    refute inspect(first) =~ row.native_turn
+
+    next = %{row | native_turn: "prompt-private-2", source: "vscode", updated_at: 4}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [next]})
+    assert {:ok, 0} = catalog(ctx, {:delta, s, [next]})
+    assert {:ok, %{turns: [^first, second]}} = catalog(ctx, {:details, task, 0, 10})
+    assert second.seq == 2 and second.source == "ide"
+    assert second.turn_ref != first.turn_ref and second.previous_ref == first.turn_ref
+    assert {:ok, []} = MachineStore.operation({:journal, {:pending, s.home}}, server: ctx.store)
+    assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+  end
+
+  test "file-only observations coalesce without claiming a known native turn or writer", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    row = Map.merge(entry(12, ctx), %{stamp: "123:80:10", source_path: "rollout"})
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
+    assert {:ok, %{turns: [initial]}} = catalog(ctx, {:details, task, 0, 10})
+
+    more = %{row | stamp: "123:103:11", updated_at: 13}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [more]})
+    assert {:ok, %{turns: [current]}} = catalog(ctx, {:details, task, 0, 10})
+    assert current.turn_id == initial.turn_id
+    assert current.turn_ref == nil and current.status == "observed"
+
+    assert {:ok, %{status: "unknown", holder: "unknown", last_result: nil}} =
+             catalog(ctx, {:open, s, task.task_id})
+
+    refute inspect(current) =~ "123:103"
+    proof = Map.put(more, :native_turn, "verified-now")
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [proof]})
+    assert {:ok, %{turns: [verified]}} = catalog(ctx, {:details, task, 0, 10})
+    assert verified.turn_id == initial.turn_id and is_binary(verified.turn_ref)
+  end
+
   test "a profile change while fetching a page cannot publish or advance that page", ctx do
     s = ctx.source
     assert {:ok, :active} = catalog(ctx, {:activate, s})
