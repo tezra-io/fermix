@@ -36,10 +36,11 @@ defmodule FermixCore.Coding.Pages do
   defp rows(conn, scope, query, offset, limit) do
     sql = """
     SELECT t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.updated_at,t.pinned,t.archived,
-      h.vendor,h.model,h.source,h.holder,r.approved,r.revision,v.status,
+      h.vendor,h.model,h.source,h.holder,CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
+      r.revision,CASE WHEN s.coverage='missing' THEN 'unavailable' ELSE v.status END,
       (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary')
     #{@tables}
-    WHERE t.home=?1 AND t.owner=?2 AND (?3 IS NULL OR t.project_id=?3) AND t.archived=?4
+    WHERE t.home=?1 AND t.owner=?2 AND s.coverage!='checking' AND (?3 IS NULL OR t.project_id=?3) AND t.archived=?4
       AND (?5 IS NULL OR instr(lower(t.title),lower(?5))>0)
       AND (?6 IS NULL OR (?6='ungrouped' AND t.project_id IS NULL) OR (?6='pinned' AND t.pinned=1) OR (?6='attention' AND v.status='needs_input') OR
         (?6='active' AND (h.holder='external' OR v.status IN ('reserved','dispatching','running','needs_input','stopping'))))
@@ -103,7 +104,7 @@ defmodule FermixCore.Coding.Pages do
   @spec details(term(), map(), String.t()) :: {:ok, map()} | {:error, term()}
   def details(conn, scope, id) when is_map(scope) and is_binary(id) do
     sql = """
-    SELECT r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
+    SELECT CASE WHEN s.coverage IN ('checking','missing') THEN 0 ELSE r.approved END,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.account_id,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
       h.source_path,v.status,s.generation,h.effective,v.failure,v.observed_model,v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn
     #{@tables}

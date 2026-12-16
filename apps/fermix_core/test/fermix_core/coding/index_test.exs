@@ -50,6 +50,7 @@ defmodule FermixCore.Coding.IndexTest do
            store: store,
            watch: watch,
            report: report,
+           profile_mark: fn _ -> :fixture end,
            scan: scan,
            source_opts: opts,
            enabled?: fn -> true end

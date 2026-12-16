@@ -13,6 +13,38 @@ defmodule FermixCore.Coding.Host do
 
   @agents ~w(codex claude)
 
+  @doc "A passive hint only. Credential contents never enter the observer or its database."
+  @spec mark(map()) :: tuple()
+  def mark(%{vendor: v, dir: dir}) when v in @agents and is_binary(dir) do
+    opts = if v == "codex", do: [codex_home: dir], else: [claude_config_dir: Path.dirname(dir)]
+
+    program =
+      case Vendors.binary(v, opts) do
+        {:ok, exe} -> stamp(exe)
+        {:error, why} -> why
+      end
+
+    {program, stamp(Vendors.sign_in_file(v, opts)), profile_mark(v, dir)}
+  end
+
+  defp profile_mark("codex", _), do: :file
+
+  defp profile_mark("claude", dir) do
+    profile = Path.dirname(dir)
+
+    {stamp(Path.join(profile, ".claude.json")),
+     stamp(Path.join(Path.dirname(profile), ".claude.json"))}
+  end
+
+  defp stamp(nil), do: :absent
+
+  defp stamp(file) do
+    case File.stat(file, time: :posix) do
+      {:ok, s} -> {s.inode, s.mtime, s.ctime, s.size}
+      {:error, why} -> why
+    end
+  end
+
   @spec check(String.t(), keyword()) :: map()
   def check(vendor, opts \\ []) when vendor in @agents and is_list(opts) do
     result =

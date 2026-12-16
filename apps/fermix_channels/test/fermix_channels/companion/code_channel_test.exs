@@ -47,6 +47,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
          store: store,
          watch: fn _ -> {:ok, []} end,
          enabled?: fn -> true end,
+         profile_mark: fn _ -> :fixture end,
          scan: scan}
       )
 

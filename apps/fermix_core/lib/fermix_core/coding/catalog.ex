@@ -48,8 +48,9 @@ defmodule FermixCore.Coding.Catalog do
     INSERT INTO coding_sources(home,owner,vendor,account_id,generation,coverage)
     VALUES(?,?,?,?,?,'indexing')
     ON CONFLICT(home,owner,vendor,account_id) DO UPDATE SET
-      generation=excluded.generation,coverage='indexing',cursor=NULL
-    WHERE generation!=excluded.generation
+      generation=excluded.generation,coverage='indexing',
+      cursor=CASE WHEN generation=excluded.generation THEN cursor END
+    WHERE generation!=excluded.generation OR coverage IN ('checking','missing')
     """
 
     DB.in_transaction(conn, fn ->
@@ -65,6 +66,20 @@ defmodule FermixCore.Coding.Catalog do
     end)
   end
 
+  def execute(conn, {:pause, s, state}) when state in [:checking, :missing] do
+    sql = "UPDATE coding_sources SET coverage=? WHERE #{@generation}"
+
+    DB.in_transaction(conn, fn ->
+      with {:ok, 1} <- DB.execute_changes(conn, sql, [Atom.to_string(state) | binding_key(s)]),
+           :ok <- DB.execute(conn, "UPDATE coding_index SET revision=revision+1", []) do
+        {:ok, :paused}
+      else
+        {:ok, _} -> {:error, :not_authorized}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
   def execute(conn, {:revoke, s}) when is_map(s) do
     with :ok <-
            DB.execute(conn, "DELETE FROM coding_sources WHERE #{@generation}", binding_key(s)),
@@ -72,7 +87,8 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   def execute(conn, {:progress, s}) when is_map(s) do
-    sql = "SELECT cursor,coverage,observed_at FROM coding_sources WHERE #{@generation}"
+    sql =
+      "SELECT cursor,coverage,observed_at FROM coding_sources WHERE #{@generation} AND coverage NOT IN ('missing','checking')"
 
     case DB.query_all(conn, sql, binding_key(s)) do
       {:ok, [[cursor, status, at]]} ->
@@ -180,12 +196,16 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   def execute(conn, {:profile, s, agent, account}) when is_binary(agent) and is_binary(account) do
-    case DB.query_all(conn, "SELECT generation FROM coding_sources WHERE #{@source}", [
-           s.home,
-           s.owner,
-           agent,
-           account
-         ]) do
+    case DB.query_all(
+           conn,
+           "SELECT generation FROM coding_sources WHERE #{@source} AND coverage NOT IN ('checking','missing')",
+           [
+             s.home,
+             s.owner,
+             agent,
+             account
+           ]
+         ) do
       {:ok, [[revision]]} -> {:ok, revision}
       {:ok, []} -> {:error, :account_changed}
       {:error, reason} -> {:error, reason}
@@ -376,7 +396,8 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   defp update_source(conn, s, sets, args) do
-    sql = "UPDATE coding_sources SET #{sets} WHERE #{@generation}"
+    sql =
+      "UPDATE coding_sources SET #{sets} WHERE #{@generation} AND coverage NOT IN ('checking','missing')"
 
     case DB.execute_changes(conn, sql, args ++ binding_key(s)) do
       {:ok, 1} -> {:ok, :updated}

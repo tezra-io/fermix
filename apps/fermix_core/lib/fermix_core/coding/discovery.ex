@@ -3,10 +3,18 @@ defmodule FermixCore.Coding.Discovery do
 
   alias FermixCore.Harness.MachineStore
 
-  @spec batch(map(), GenServer.server(), function()) :: {:ok, map()} | {:error, term()}
-  def batch(source, store, fetch) when is_map(source) and is_function(fetch, 1) do
+  @spec batch(map(), GenServer.server(), function(), function()) ::
+          {:ok, map()} | {:error, term()}
+  def batch(source, store, fetch, current \\ fn -> true end)
+      when is_map(source) and is_function(fetch, 1) and is_function(current, 0) do
     with {:ok, %{cursor: cursor}} <- catalog(store, {:progress, source}) do
-      scan(%{source: source, store: store, fetch: fetch}, cursor, MapSet.new(), 0, 5)
+      scan(
+        %{source: source, store: store, fetch: fetch, current: current},
+        cursor,
+        MapSet.new(),
+        0,
+        5
+      )
     end
   end
 
@@ -32,7 +40,8 @@ defmodule FermixCore.Coding.Discovery do
         true -> :indexing
       end
 
-    with {:ok, n} <- catalog(job.store, {:page, job.source, rows, next, coverage}) do
+    with true <- job.current.() or {:error, :profile_changed},
+         {:ok, n} <- catalog(job.store, {:page, job.source, rows, next, coverage}) do
       if is_nil(next),
         do: {:ok, %{changed: changed + n, cursor: nil, coverage: coverage}},
         else:

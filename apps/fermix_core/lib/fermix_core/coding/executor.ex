@@ -254,7 +254,7 @@ defmodule FermixCore.Coding.Executor do
   defp activate_profile(scope, info, all) do
     key = {scope.home, scope.owner, info.vendor}
 
-    case Index.suspend(key, Keyword.get(scope.opts, :index, Index)) do
+    case Index.suspend(key, info.state, Keyword.get(scope.opts, :index, Index)) do
       :ok -> {:cont, {:ok, [info | all]}}
       {:error, reason} -> {:halt, {:error, reason}}
     end

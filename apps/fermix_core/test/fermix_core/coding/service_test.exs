@@ -37,6 +37,7 @@ defmodule FermixCore.Coding.ServiceTest do
         {Index,
          name: nil,
          store: machine,
+         profile_mark: fn _ -> :fixture end,
          scan: scan,
          enabled?: fn -> true end,
          watch: fn _ -> {:ok, []} end}

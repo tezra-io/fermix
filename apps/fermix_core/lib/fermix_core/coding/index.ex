@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Index do
 
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Follow
+  alias FermixCore.Coding.Host
   alias FermixCore.Coding.Link
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Recovery
@@ -41,11 +42,11 @@ defmodule FermixCore.Coding.Index do
   def revoke(source, server \\ __MODULE__) when is_map(source),
     do: GenServer.call(server, {:revoke, source})
 
-  @spec suspend({String.t(), String.t(), String.t()}, GenServer.server()) ::
+  @spec suspend({String.t(), String.t(), String.t()}, atom(), GenServer.server()) ::
           :ok | {:error, term()}
-  def suspend({h, o, vendor} = key, server)
+  def suspend({h, o, vendor} = key, reason, server)
       when is_binary(h) and is_binary(o) and vendor in ["codex", "claude"],
-      do: GenServer.call(server, {:suspend, key})
+      do: GenServer.call(server, {:suspend, key, reason})
 
   @spec status(GenServer.server()) :: map()
   def status(server \\ __MODULE__), do: GenServer.call(server, :status)
@@ -74,6 +75,8 @@ defmodule FermixCore.Coding.Index do
       registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry),
       watch: Keyword.get(opts, :watch, &Watcher.open/1),
       scan: Keyword.get(opts, :scan, &Sources.scan/3),
+      check: Keyword.get(opts, :check, &Host.check/2),
+      mark: Keyword.get(opts, :profile_mark, &Host.mark/1),
       task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
       report: Keyword.get(opts, :report, fn source, result -> announce(source, result, opts) end),
       opts: Keyword.get(opts, :source_opts, [])
@@ -91,7 +94,7 @@ defmodule FermixCore.Coding.Index do
             do: Enum.filter(sources, &Link.eligible?(&1, state.store)),
             else: sources
 
-        {:noreply, Enum.reduce(eligible, state, &observe(&2, Watcher.source(&1)))}
+        {:noreply, Enum.reduce(eligible, state, &verify(&2, source(&1, state.opts)))}
 
       false ->
         {:noreply, state}
@@ -112,7 +115,7 @@ defmodule FermixCore.Coding.Index do
   end
 
   def handle_call({:activate, s}, _from, state) do
-    source = Watcher.source(s)
+    source = source(s, state.opts)
 
     case state.enabled?.() && catalog(state, {:activate, source}) do
       false -> {:reply, {:error, :disabled}, state}
@@ -121,10 +124,16 @@ defmodule FermixCore.Coding.Index do
     end
   end
 
-  def handle_call({:suspend, k}, _from, state) do
+  def handle_call({:suspend, k, reason}, _from, state) do
     case state.sources[k] do
-      nil -> {:reply, :ok, state}
-      item -> handle_call({:revoke, item.source}, nil, state)
+      nil ->
+        {:reply, :ok, state}
+
+      item ->
+        case suspend_profile(state, item.source, reason) do
+          {:ok, _} -> {:reply, :ok, detach(state, k)}
+          {:error, why} -> {:reply, {:error, why}, state}
+        end
     end
   end
 
@@ -230,11 +239,84 @@ defmodule FermixCore.Coding.Index do
 
   defp key(s), do: {s.home, s.owner, s.vendor}
 
+  defp source(%{dir: _} = s, _opts), do: s
+
+  defp source(s, opts) do
+    case {s.vendor, opts[:codex_home], opts[:claude_config_dir]} do
+      {"codex", dir, _} when is_binary(dir) -> Map.put(s, :dir, dir)
+      {"claude", _, dir} when is_binary(dir) -> Map.put(s, :dir, Path.join(dir, "projects"))
+      _ -> Watcher.source(s)
+    end
+  end
+
+  # Pause the old generation before any file watch or scan. The CLI status
+  # call runs off the observer, which can still revoke it or serve a request.
+  defp verify(state, s) do
+    case catalog(state, {:pause, s, :checking}) do
+      {:ok, :paused} ->
+        check_profile(state, s)
+
+      {:error, why} ->
+        state.report.(s, {:error, why})
+        state
+    end
+  end
+
+  defp check_profile(state, s) do
+    check = state.check
+    opts = Keyword.put(state.opts, :expected_account, s.account_id)
+    task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> check.(s.vendor, opts) end)
+    k = key(s)
+
+    item = %{
+      source: s,
+      ports: [],
+      watching: :checking,
+      active: task,
+      timer: nil,
+      pending: nil,
+      cursor: nil,
+      status: :checking,
+      mark: state.mark.(s)
+    }
+
+    state = put_in(state.tasks[task.ref], k)
+    put_in(state.sources[k], item)
+  end
+
+  defp checked(state, s, %{ready: true, account_id: id}) when id == s.account_id do
+    with true <- state.enabled?.(),
+         {:ok, :active} <- catalog(state, {:activate, s}) do
+      observe(state, s)
+    else
+      false -> state
+      {:error, why} -> reject(state, s, why)
+    end
+  end
+
+  defp checked(state, s, %{ready: true}), do: reject(state, s, :account_changed)
+  defp checked(state, s, %{state: reason}), do: reject(state, s, reason)
+  defp checked(state, s, _), do: reject(state, s, :unverified)
+
+  defp reject(state, s, reason) do
+    result =
+      case suspend_profile(state, s, reason) do
+        {:ok, _} -> {:error, reason}
+        {:error, why} -> {:error, why}
+      end
+
+    state.report.(s, result)
+    state
+  end
+
+  defp suspend_profile(state, s, :missing), do: catalog(state, {:pause, s, :missing})
+  defp suspend_profile(state, s, _), do: catalog(state, {:revoke, s})
+
   defp ensure_watch(state, source) do
     k = key(source)
 
     case state.sources[k] do
-      %{source: ^source} -> queue(state, k, :full)
+      %{source: ^source, watching: w} when w != :checking -> queue(state, k, :full)
       _ -> observe(detach(state, k), source)
     end
   end
@@ -250,6 +332,7 @@ defmodule FermixCore.Coding.Index do
 
     item = %{
       source: s,
+      mark: state.mark.(s),
       ports: ports,
       watching: watching,
       active: nil,
@@ -299,11 +382,20 @@ defmodule FermixCore.Coding.Index do
   defp schedule(state, k, item), do: put_in(state.sources[k], item)
 
   defp launch(state, k, item) do
-    if state.enabled?.(), do: start_job(state, k, item), else: detach(state, k)
+    cond do
+      not state.enabled?.() -> detach(state, k)
+      state.mark.(item.source) != item.mark -> verify(detach(state, k), item.source)
+      true -> start_job(state, k, item)
+    end
   end
 
   defp start_job(state, k, item) do
-    %{store: store, opts: opts, scan: scan} = state
+    %{store: store, opts: opts, scan: scan, mark: mark, enabled?: enabled} = state
+
+    opts =
+      Keyword.put(opts, :profile_current?, fn ->
+        enabled.() and mark.(item.source) == item.mark
+      end)
 
     task =
       Task.Supervisor.async_nolink(state.task_supervisor, fn ->
@@ -323,9 +415,21 @@ defmodule FermixCore.Coding.Index do
   defp completed(state, ref, result) do
     {k, tasks} = Map.pop(state.tasks, ref)
     item = state.sources[k]
-    updated = progress(%{item | active: nil}, result)
-    state.report.(item.source, result)
-    schedule(%{state | tasks: tasks}, k, updated)
+    state = %{state | tasks: tasks}
+    item = %{item | active: nil}
+    state = put_in(state.sources[k], item)
+
+    cond do
+      item.watching == :checking ->
+        checked(detach(state, k), item.source, result)
+
+      item.mark != state.mark.(item.source) ->
+        verify(detach(state, k), item.source)
+
+      true ->
+        state.report.(item.source, result)
+        schedule(state, k, progress(item, result))
+    end
   end
 
   defp progress(item, {:ok, data}) do

@@ -19,13 +19,18 @@ defmodule FermixCore.Coding.Sources do
     with {:ok, exe} <- Vendors.binary("codex", opts),
          {:ok, conn} <- CodexRPC.open(exe, opts) do
       try do
-        Discovery.batch(source, store, fn cursor ->
-          params = codex_params(cursor)
-          id = System.unique_integer([:positive, :monotonic]) + 1
+        Discovery.batch(
+          source,
+          store,
+          fn cursor ->
+            params = codex_params(cursor)
+            id = System.unique_integer([:positive, :monotonic]) + 1
 
-          with {:ok, result, _} <- CodexRPC.call(conn, id, "thread/list", params),
-               do: codex_page(source, params, result, opts)
-        end)
+            with {:ok, result, _} <- CodexRPC.call(conn, id, "thread/list", params),
+                 do: codex_page(source, params, result, opts)
+          end,
+          current(opts)
+        )
       after
         CodexRPC.close(conn)
       end
@@ -37,11 +42,14 @@ defmodule FermixCore.Coding.Sources do
          {:ok, spec} <- Native.setup("claude", binary, ["agents", "--json", "--all"], opts),
          {:ok, %{exit: 0, stdout: data, truncated?: false}} <- Native.run(spec, opts),
          {:ok, list} when is_list(list) <- Jason.decode(data) do
-      Discovery.batch(source, store, &claude_page(source, &1, list, opts))
+      Discovery.batch(source, store, &claude_page(source, &1, list, opts), current(opts))
     else
       _ -> {:error, :agent_list_unavailable}
     end
   end
+
+  @spec current(keyword()) :: (-> boolean())
+  def current(opts) when is_list(opts), do: Keyword.get(opts, :profile_current?, fn -> true end)
 
   @spec codex_params(nil | map()) :: map()
   def codex_params(nil), do: codex_params(%{"archived" => false})

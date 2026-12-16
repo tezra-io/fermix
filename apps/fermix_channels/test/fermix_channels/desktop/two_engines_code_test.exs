@@ -239,6 +239,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
        linked?: true,
        registry: driver[:registry],
        store: store,
+       profile_mark: fn _ -> :fixture end,
        scan: scan,
        watch: fn _ -> {:ok, []} end,
        enabled?: fn -> true end}

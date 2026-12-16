@@ -78,7 +78,8 @@ defmodule FermixCore.Coding.Repair do
     rows = for {:ok, row} <- results, do: row
     coverage = if length(results) == length(rows), do: :complete, else: :incomplete
 
-    with {:ok, n} <- catalog(store, {:delta, source, rows}),
+    with true <- Sources.current(opts).() or {:error, :profile_changed},
+         {:ok, n} <- catalog(store, {:delta, source, rows}),
          :ok <- coverage(store, source, coverage) do
       {:ok, %{changed: n, reads: length(files), after_file: cursor, coverage: coverage}}
     end
@@ -86,6 +87,7 @@ defmodule FermixCore.Coding.Repair do
 
   defp refresh(%{vendor: "codex"} = source, store, opts, files, cursor) do
     with {:ok, result} <- Sources.scan(source, store, opts),
+         true <- Sources.current(opts).() or {:error, :profile_changed},
          {:ok, :marked} <- catalog(store, {:mark_files, source, files}) do
       {:ok, Map.merge(result, %{reads: length(files), after_file: cursor})}
     end

@@ -32,6 +32,7 @@ defmodule FermixTestSupport.CodeBriefs do
          repo: repo,
          enabled?: fn -> true end,
          watch: fn _ -> {:ok, []} end,
+         profile_mark: fn _ -> :fixture end,
          scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end}
       )
 

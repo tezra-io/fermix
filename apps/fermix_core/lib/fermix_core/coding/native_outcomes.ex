@@ -17,7 +17,7 @@ defmodule FermixCore.Coding.NativeOutcomes do
     JOIN coding_project_roots r ON r.folder_id=t.folder_id AND r.owner=t.owner AND r.home=t.home
     JOIN coding_sources s ON s.vendor=h.vendor AND s.account_id=h.account_id AND s.home=t.home AND s.owner=t.owner
     LEFT JOIN coding_turns v ON v.thread_id=h.thread_id AND v.status='unknown' AND v.native_turn IS NOT NULL
-    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.account_id=? AND s.generation=? AND r.approved=1
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.account_id=? AND s.generation=? AND r.approved=1 AND s.coverage NOT IN ('checking','missing')
       AND h.native_id IS NOT NULL AND h.source_path IS NOT NULL AND h.holder!='managed'
       AND (v.turn_id IS NOT NULL OR h.notify_turn IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id)

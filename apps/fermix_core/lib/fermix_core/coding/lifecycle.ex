@@ -13,7 +13,7 @@ defmodule FermixCore.Coding.Lifecycle do
     sql = """
     SELECT r.approved,r.revision,r.root,s.generation
     FROM coding_project_roots r JOIN coding_sources s ON r.home=s.home AND r.owner=s.owner
-    WHERE r.home=? AND r.owner=? AND r.folder_id=? AND s.vendor=? AND s.account_id=?
+    WHERE r.home=? AND r.owner=? AND r.folder_id=? AND s.vendor=? AND s.account_id=? AND s.coverage NOT IN ('checking','missing')
     """
 
     case DB.query_all(conn, sql, [c.home, c.owner, c.folder_id, c.agent, c.account_id]) do

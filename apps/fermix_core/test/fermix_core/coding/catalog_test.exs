@@ -45,6 +45,22 @@ defmodule FermixCore.Coding.CatalogTest do
     }
   end
 
+  test "a profile change while fetching a page cannot publish or advance that page", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    control = :atomics.new(1, [])
+    current = fn -> :atomics.get(control, 1) == 0 end
+
+    fetch = fn nil ->
+      :atomics.put(control, 1, 1)
+      {:ok, [entry(99, ctx)], nil}
+    end
+
+    assert {:error, :profile_changed} = Discovery.batch(s, ctx.store, fetch, current)
+    assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
+    assert {:ok, %{cursor: nil}} = catalog(ctx, {:progress, s})
+  end
+
   test "new account is gated, duplicate discovery is a no-op, no title or root grants content",
        ctx do
     s = ctx.source

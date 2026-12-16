@@ -42,6 +42,7 @@ defmodule FermixCore.Coding.ExecutionTest do
          repo: repo,
          registry: runtime[:registry],
          watch: fn _ -> {:ok, []} end,
+         profile_mark: fn _ -> :fixture end,
          scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end,
          enabled?: fn -> true end}
       )
