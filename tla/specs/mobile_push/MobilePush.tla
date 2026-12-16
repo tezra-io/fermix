@@ -22,6 +22,8 @@
 (*  - the faults: an app frozen with its socket open, a dispatcher call    *)
 (*    that fails or whose answer is lost, and a daemon crash.              *)
 (*                                                                         *)
+(* A private project answer contributes a marker to this chat model.      *)
+(* Other phones receive that marker, with the same sequence.              *)
 (* The SOURCE pins name the code that implements the design, since the two *)
 (* steps landed. Every mechanism switch is TRUE for the design; where the  *)
 (* code before them (a451ecb8a) was that mechanism switched off, the       *)
@@ -80,7 +82,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send,deliver,classify,classify_answer,settle,next_step,@max_attempts,@budget_ms,@retried_words @ dc7ab6d9d630
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/mobile.ex#schedule_push,push_row,phones_served,pass_over_push,launch_push,default_push_launcher,notify_timeline_row,after_push,advance_push_cursor,push_notify,maybe_push_delivered,deliver_persisted_text,delivered_text,deliver_persisted_media,delivered_effects,build_turn_result,push_request_reply,broadcast,emit,emit_after_commit @ 9ab7f38f788b
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/event_router.ex#after_settle,end_phone_turn,schedule_settled_push @ 90059bc4f79c
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ 7383fe2ce87f
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/device_registry.ex @ d596513b0499
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/session.ex#dispatch_event,terminate,idle_timeout_ms,@idle_grace_ms @ e3adedbed724
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/router.ex#socket_options @ c961dba4f2d3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/iroh/bridge_connection.ex#handle_info,arm_idle,stop_session,finish,terminate @ a04ac00c19ea
