@@ -7,6 +7,9 @@ defmodule FermixCore.Coding.Pages do
   # selected on the primary thread or let a nested review replace its owner.
   @attributes """
     r.revision,h.observed_at,vp.requested_model,COALESCE(vp.observed_model,h.model),
+    CASE WHEN vp.observed_model IS NOT NULL THEN 'confirmed'
+         WHEN vp.ended_at IS NULL AND vp.turn_id IS NOT NULL THEN 'pending'
+         WHEN vp.turn_id IS NULL AND h.model IS NOT NULL THEN 'confirmed' ELSE 'unknown' END,
     (SELECT x.status FROM coding_turns x WHERE x.task_id=t.task_id AND x.ended_at IS NOT NULL
      ORDER BY x.seq DESC LIMIT 1),
     (SELECT x.thread_id FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent='review_once'
@@ -15,7 +18,7 @@ defmodule FermixCore.Coding.Pages do
     CASE WHEN v.ended_at IS NULL THEN a.vendor END, h.native_id IS NOT NULL,
     (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary')
   """
-  @attribute_keys ~w(folder_revision observed_at selected_model effective_model last_result review_id
+  @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
     active_turn_id active_agent resumable children)a
 
   @tables """

@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Options do
   """
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Host
+  alias FermixCore.Coding.Permissions
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Provider
   alias FermixCore.Coding.ReviewPolicy
@@ -16,8 +17,39 @@ defmodule FermixCore.Coding.Options do
   def describe(s, req) when is_map(s) and is_map(req) do
     with {:ok, task} <- target(s, req),
          {:ok, info} <- look(s, task) do
-      {:ok, info.view}
+      page(info.view, req["cursor"])
     end
+  end
+
+  @doc "Continue after an offered, policy-bound model handle. A different inventory invalidates the page."
+  @spec page(map(), String.t() | nil) :: {:ok, map()} | {:error, atom()}
+  def page(%{models: models} = view, cursor) when is_list(models) do
+    with {:ok, rest} <- start(models, cursor) do
+      size = byte_size(Jason.encode!(%{view | models: []}))
+      {rows, _} = Enum.reduce_while(Enum.take(rest, 50), {[], size}, &budget/2)
+      finish_page(view, rest, rows)
+    end
+  end
+
+  defp start(models, nil), do: {:ok, models}
+
+  defp start(models, cursor) do
+    case Enum.drop_while(models, &(&1.id != cursor)) do
+      [_ | remaining] -> {:ok, remaining}
+      [] -> {:error, :stale_page}
+    end
+  end
+
+  defp budget(model, {prior, bytes} = state) do
+    total = bytes + byte_size(Jason.encode!(model)) + 1
+    if total > 56_000, do: {:halt, state}, else: {:cont, {[model | prior], total}}
+  end
+
+  defp finish_page(_, [_ | _], []), do: {:error, :model_limit}
+
+  defp finish_page(view, rest, rows) do
+    next = if length(rest) > length(rows), do: hd(rows).id
+    {:ok, Map.merge(view, %{models: Enum.reverse(rows), next_cursor: next})}
   end
 
   @spec reviewer(map(), map(), map()) :: {:ok, map()} | {:error, term()}
@@ -52,7 +84,8 @@ defmodule FermixCore.Coding.Options do
   @spec review_program(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def review_program(s, info, req) when is_map(s) and is_map(info) and is_map(req) do
     with :ok <- fresh(info.view, req),
-         {:ok, model, effort} <- selection(info, req) do
+         {:ok, model, effort} <- selection(info, req),
+         :ok <- eligible(info.host, info.policy.permissions, model) do
       fields = %{
         permissions: info.policy.permissions,
         model: model,
@@ -81,7 +114,8 @@ defmodule FermixCore.Coding.Options do
     with {:ok, info} <- look(s, t),
          :ok <- fresh(info.view, req),
          {:ok, p} <- permission(info.view, req["permission_id"]),
-         {:ok, model, effort} <- selection(info, req) do
+         {:ok, model, effort} <- selection(info, req),
+         :ok <- eligible(info.host, p, model) do
       selected = %{
         permissions: p,
         model: model,
@@ -102,7 +136,14 @@ defmodule FermixCore.Coding.Options do
     if view.policy_revision == req["policy_revision"], do: :ok, else: {:error, :stale_options}
   end
 
-  defp permission(%{selected: p}, nil) when is_map(p), do: {:ok, p}
+  defp eligible(host, choice, model) do
+    if Permissions.eligible?(host, choice, model),
+      do: :ok,
+      else: {:error, :permission_unavailable}
+  end
+
+  defp permission(%{selected_permission_id: id, selected: p}, nil) when is_binary(id),
+    do: {:ok, p}
 
   defp permission(view, id) when is_binary(id) do
     case Enum.find(view.permissions, &(&1.id == id)) do
@@ -194,6 +235,8 @@ defmodule FermixCore.Coding.Options do
         version: host.version,
         binary: host.binary,
         config: host.config,
+        requirements: host[:requirements],
+        models: host.models,
         review: get_in(t, [:review_policy, :digest]),
         preference: rev,
         session: t.native_id,
@@ -201,67 +244,46 @@ defmodule FermixCore.Coding.Options do
         fingerprint: VendorConfig.fingerprint([t.root], t.cwd)
       })
 
-    permissions = choices(t.agent, host) |> Enum.map(&option(key, &1))
     {source, selected} = selected(t, pref)
+    settings = Permissions.describe(t, host, key, source, selected)
     models = Map.new(host.models, &model(key, &1))
 
     ordered =
       for row <- host.models do
         {id, entry} = model(key, row)
-        entry |> Map.delete(:model) |> Map.put(:id, id)
+
+        permissions =
+          for choice <- settings.permissions,
+              Permissions.eligible?(host, choice.values, row.model),
+              do: choice.id
+
+        entry |> Map.delete(:model) |> Map.merge(%{id: id, permission_ids: permissions})
       end
 
-    view = %{
-      policy_revision: key,
-      version: host.version,
-      preference_revision: rev,
-      permissions: permissions,
-      selected: selected,
-      source: source,
-      models: ordered,
-      effective: t[:effective],
-      effective_model: t[:model]
-    }
+    binding =
+      Map.take(t, [:account_id, :folder_id, :folder_revision, :agent, :task_id, :revision])
+
+    view =
+      Map.merge(settings, %{
+        binding:
+          Map.merge(binding, %{executor_id: s.executor_id, binding_revision: s.binding_revision}),
+        policy_revision: key,
+        version: host.version,
+        preference_revision: rev,
+        models: ordered,
+        effective_model: t[:model]
+      })
 
     %{view: view, host: host, models: models, preserve: t[:model]}
   end
 
   defp selected(%{native_id: native} = t, _) when is_binary(native) do
     values = Map.take(t[:effective] || %{}, ~w(approval reviewer sandbox mode))
-    {"session", values}
+    {"session", if(map_size(values) > 0, do: values)}
   end
 
   defp selected(_, pref) when map_size(pref) == 0, do: {"host", %{}}
   defp selected(_, pref), do: {"preference", pref}
-
-  defp choices("codex", host) do
-    reviewers =
-      if host.config["approvals_reviewer"] == "auto_review",
-        do: ["user", "auto_review"],
-        else: ["user"]
-
-    allowed =
-      for sandbox <- ["read-only", "workspace-write"], reviewer <- reviewers do
-        %{"sandbox" => sandbox, "reviewer" => reviewer, "approval" => "on-request"}
-      end
-
-    [%{} | allowed]
-  end
-
-  defp choices("claude", host) do
-    modes = if host.auto, do: ~w(manual acceptEdits auto plan), else: ~w(manual acceptEdits plan)
-    [%{} | Enum.map(modes, &%{"mode" => &1})]
-  end
-
-  defp choices(_, _), do: []
-
-  defp option(key, values) do
-    %{
-      id: Protocol.digest(%{key: key, permission: values}),
-      values: values,
-      source: if(map_size(values) == 0, do: "host", else: "native")
-    }
-  end
 
   defp model(key, row) do
     id = Protocol.digest(%{revision: key, model: row.model})

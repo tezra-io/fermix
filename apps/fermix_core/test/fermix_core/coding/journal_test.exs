@@ -105,6 +105,35 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, []} = inbox.()
   end
 
+  test "requested and confirmed models stay separate and resume keeps the last real model", ctx do
+    claim = Map.put(ctx.claim, :model, "alias")
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, claim}})
+
+    assert {:ok, %{selected_model: "alias", effective_model: nil, model_state: "pending"}} =
+             machine(ctx, {:catalog, {:open, claim, claim.task_id}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+
+    assert {:ok, :running} =
+             machine(ctx, {:turn, {:transition, r, {:bound, "native", nil, nil, %{}}}})
+
+    assert {:ok, :observed} =
+             machine(ctx, {:turn, {:transition, r, {:observed, "native-turn", "resolved-model"}}})
+
+    assert {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+    assert {:ok, _} = machine(ctx, {:turn, {:settle, r, "completed", :release}})
+
+    assert {:ok,
+            %{
+              selected_model: "alias",
+              effective_model: "resolved-model",
+              model_state: "confirmed",
+              model: "resolved-model"
+            }} =
+             machine(ctx, {:catalog, {:open, claim, claim.task_id}})
+  end
+
   test "a real worker dispatches only after a durable receipt, then a dropped ack cannot repeat delivery",
        ctx do
     assert {:ok, {:new, receipt}} = machine(ctx, {:turn, {:begin, ctx.claim}})

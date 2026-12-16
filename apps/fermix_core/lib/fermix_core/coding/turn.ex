@@ -216,8 +216,8 @@ defmodule FermixCore.Coding.Turn do
       c.agent,
       c.account_id,
       role,
-      c[:model],
-      c[:mode],
+      nil,
+      nil,
       c[:source_turn_id]
     ])
   end

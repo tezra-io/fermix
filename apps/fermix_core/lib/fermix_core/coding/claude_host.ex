@@ -97,6 +97,7 @@ defmodule FermixCore.Coding.ClaudeHost do
 
     %{
       model: m["value"],
+      auto: m["supportsAutoMode"] == true,
       resolved: m["resolvedModel"],
       label: m["displayName"],
       efforts: efforts,

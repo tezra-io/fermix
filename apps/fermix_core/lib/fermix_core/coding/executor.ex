@@ -153,6 +153,7 @@ defmodule FermixCore.Coding.Executor do
           :folder_revision,
           :project_id,
           :selected_model,
+          :model_state,
           :effective_model,
           :review_id,
           :active_turn_id,

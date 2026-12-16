@@ -61,6 +61,9 @@ defmodule FermixCore.Coding.Provider do
   defp codex_info(conn, task) do
     with {:ok, %{"config" => config}, conn} <-
            CodexRPC.call(conn, 2, "config/read", %{cwd: task.cwd, includeLayers: false}),
+         {:ok, %{"requirements" => requirements}, conn}
+         when is_nil(requirements) or is_map(requirements) <-
+           CodexRPC.call(conn, 3, "configRequirements/read", %{}),
          {:ok, models} <- models(conn, nil, 5, []),
          :ok <- session(conn, task) do
       values =
@@ -69,7 +72,14 @@ defmodule FermixCore.Coding.Provider do
           ~w(approval_policy approvals_reviewer sandbox_mode model_provider model model_reasoning_effort sandbox_workspace_write)
         )
 
-      {:ok, %{models: models, default_model: config["model"], config: values}}
+      policy =
+        Map.take(
+          requirements || %{},
+          ~w(allowedApprovalPolicies allowedSandboxModes allowedPermissionProfiles autoReview)
+        )
+
+      {:ok,
+       %{models: models, default_model: config["model"], config: values, requirements: policy}}
     else
       {:error, reason} -> {:error, reason}
       _ -> {:error, :unverified_cli}

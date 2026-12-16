@@ -70,7 +70,12 @@ defmodule FermixCore.Coding.Lifecycle do
     sql =
       "UPDATE coding_turns SET native_turn=?,observed_model=COALESCE(?,observed_model),last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
 
-    with :ok <- one(conn, sql, [turn, model, r.turn_id], :wrong_turn), do: {:ok, :observed}
+    thread =
+      "UPDATE coding_threads SET model=COALESCE(?,model),observed_at=unixepoch() WHERE thread_id=? AND task_id=?"
+
+    with :ok <- one(conn, sql, [turn, model, r.turn_id], :wrong_turn),
+         :ok <- one(conn, thread, [model, r.thread_id, r.task_id], :binding_mismatch),
+         do: {:ok, :observed}
   end
 
   def transition(conn, r, {:question, id, digest, worker})

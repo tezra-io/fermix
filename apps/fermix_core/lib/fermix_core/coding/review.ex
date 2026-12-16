@@ -14,9 +14,13 @@ defmodule FermixCore.Coding.Review do
   @spec call(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def call(s, t, %{"type" => "coding_review_options"} = req) do
     with {:ok, info} <- Options.reviewer(s, t, req) do
-      {:ok,
-       Map.take(info.view, [:policy_revision, :models, :version])
-       |> Map.put(:permissions, info.policy.permissions)}
+      models = Enum.map(info.view.models, &Map.delete(&1, :permission_ids))
+
+      options =
+        Map.take(info.view, [:policy_revision, :version, :binding])
+        |> Map.merge(%{permissions: info.policy.permissions, models: models})
+
+      Options.page(options, req["cursor"])
     end
   end
 

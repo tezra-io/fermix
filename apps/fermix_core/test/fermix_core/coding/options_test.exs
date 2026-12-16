@@ -134,6 +134,185 @@ defmodule FermixCore.Coding.OptionsTest do
              Options.prepare(Map.put(ctx.task, :revision, 3), req, ctx.scope)
   end
 
+  test "managed access and approvals restrict valid bundles and expose only safe fields", ctx do
+    config = %{
+      "sandbox_mode" => "read-only",
+      "approval_policy" => "on-request",
+      "approvals_reviewer" => "user",
+      "sandbox_workspace_write" => %{"network_access" => false},
+      "ignored" => "unpublished"
+    }
+
+    policy = %{
+      "allowedApprovalPolicies" => ["on-request"],
+      "allowedSandboxModes" => ["read-only"]
+    }
+
+    current = adjusted(ctx.scope, %{config: config, requirements: policy})
+    assert {:ok, v} = Options.describe(current, ctx.req)
+    assert v.binding.folder_id == ctx.req["folder_id"] and v.binding.account_id == "acct"
+    assert v.host["sandbox"] == "read-only"
+    assert v.effective == nil
+    refute inspect(v) =~ "unpublished"
+    assert Enum.map(v.permission_fields, & &1.id) == ~w(sandbox approval reviewer network)
+    restricted = hd(v.permission_fields)
+    assert restricted.label == "Access" and not restricted.editable
+    assert restricted.reason == "managed_policy"
+    assert restricted.reported == "read-only"
+    assert restricted.effective == nil
+    refute Enum.any?(v.permissions, &(&1.values["sandbox"] == "workspace-write"))
+    assert Enum.all?(v.permissions, &is_binary(&1.label))
+    assert hd(v.permissions).label == "Use host settings"
+
+    locked =
+      adjusted(ctx.scope, %{
+        config: config,
+        requirements: %{policy | "allowedApprovalPolicies" => ["never"]}
+      })
+
+    assert {:ok, blocked} = Options.describe(locked, ctx.req)
+    assert blocked.permissions == []
+    assert blocked.policy_revision != v.policy_revision
+
+    assert {:error, :permission_required} =
+             Options.prepare(ctx.task, %{"policy_revision" => blocked.policy_revision}, locked)
+  end
+
+  test "a broader host default cannot silently apply and a saved override must still be offered",
+       ctx do
+    cfg = %{"sandbox_mode" => "danger-full-access", "approval_policy" => "never"}
+    s = adjusted(ctx.scope, %{config: cfg})
+    assert {:ok, v} = Options.describe(s, ctx.req)
+    assert v.host["sandbox"] == "danger-full-access"
+    refute Enum.any?(v.permissions, &(&1.values == %{}))
+
+    assert {:error, :permission_required} =
+             Options.prepare(ctx.task, %{"policy_revision" => v.policy_revision}, s)
+
+    choice = Enum.find(v.permissions, &(&1.values["sandbox"] == "workspace-write"))
+
+    save =
+      Map.merge(ctx.req, %{
+        "policy_revision" => v.policy_revision,
+        "permission_id" => choice.id,
+        "expected_rev" => 0
+      })
+
+    assert {:ok, _} = Options.save(s, save)
+    current = adjusted(ctx.scope, %{requirements: %{"allowedSandboxModes" => ["read-only"]}})
+    assert {:ok, preview} = Options.describe(current, ctx.req)
+
+    assert preview.selected["sandbox"] == "workspace-write" and
+             preview.selected_permission_id == nil
+
+    assert {:error, :permission_required} =
+             Options.prepare(ctx.task, %{"policy_revision" => preview.policy_revision}, current)
+  end
+
+  test "Claude Auto must be supported by the chosen model and cannot be inferred from another one",
+       ctx do
+    {:ok, host} = agent(%{agent: "claude"}, [])
+    [m] = host.models
+    other = m |> Map.merge(%{model: "limited", label: "Limited", default: false, auto: false})
+    s = adjusted(ctx.scope, %{models: [Map.put(m, :auto, true), other]})
+    req = %{ctx.req | "agent" => "claude"}
+    assert {:ok, view} = Options.describe(s, req)
+
+    assert [
+             %{id: "mode", reported: "manual"},
+             %{id: "bash_sandbox", editable: false, reported: nil}
+           ] =
+             view.permission_fields
+
+    auto = Enum.find(view.permissions, &(&1.values["mode"] == "auto"))
+    model = List.last(view.models)
+    refute auto.id in model.permission_ids
+
+    send = %{
+      "policy_revision" => view.policy_revision,
+      "permission_id" => auto.id,
+      "model_id" => model.id
+    }
+
+    assert {:error, :permission_unavailable} =
+             Options.prepare(%{ctx.task | agent: "claude"}, send, s)
+  end
+
+  defp adjusted(scope, fields) do
+    inspect_agent = fn task, opts ->
+      {:ok, host} = agent(task, opts)
+      {:ok, Map.merge(host, fields)}
+    end
+
+    %{scope | opts: Keyword.put(scope.opts, :inspect_agent, inspect_agent)}
+  end
+
+  test "a large native model catalog pages by revision, even across non-ASCII names", ctx do
+    rows =
+      for n <- 1..120,
+          do: %{
+            model: "model-#{n}",
+            label: String.duplicate("🌐", 120),
+            default: n == 1,
+            efforts: ~w(low medium high xhigh)
+          }
+
+    target = adjusted(ctx.scope, %{models: rows})
+    first = ctx.req
+    assert {:ok, %{next_cursor: after_first} = one} = Options.describe(target, first)
+    assert is_binary(after_first)
+    assert byte_size(Jason.encode!(one)) < 60_000
+
+    assert {:error, :stale_page} =
+             Options.describe(ctx.scope, Map.put(first, "cursor", after_first))
+
+    {keys, nil} =
+      Enum.reduce_while(1..12, {[], nil}, fn _, {ids, cursor} ->
+        assert {:ok, v} = Options.describe(target, Map.put(first, "cursor", cursor))
+        assert v.policy_revision == one.policy_revision
+        assert byte_size(Jason.encode!(v)) < 60_000
+
+        {if(v.next_cursor, do: :cont, else: :halt),
+         {ids ++ Enum.map(v.models, & &1.id), v.next_cursor}}
+      end)
+
+    assert length(Enum.uniq(keys)) == 120
+
+    send =
+      Map.merge(first, %{"model_id" => List.last(keys), "policy_revision" => one.policy_revision})
+
+    assert {:ok, %{model: "model-120"}} = Options.prepare(ctx.task, send, target)
+  end
+
+  test "an unknown native session policy requires a deliberate choice", ctx do
+    catalog = fn op -> MachineStore.operation({:catalog, op}, server: ctx.scope.store) end
+    source = Map.merge(ctx.scope, %{vendor: "codex", account_id: "acct", generation: "profile"})
+
+    observed =
+      Map.merge(ctx.task, %{native_id: "foreign", source: "cli", holder: "idle", updated_at: 10})
+
+    assert {:ok, :active} = catalog.({:activate, source})
+    assert {:ok, 1} = catalog.({:page, source, [observed], nil, :complete})
+    assert {:ok, %{rows: [row]}} = catalog.({:list, source, %{}})
+    assert {:ok, t} = catalog.({:open, source, row.task_id})
+    req = Map.put(ctx.req, "task_id", row.task_id)
+
+    assert {:ok, %{source: "session", selected_permission_id: nil} = view} =
+             Options.describe(ctx.scope, req)
+
+    attrs = %{"policy_revision" => view.policy_revision}
+    assert {:error, :permission_required} = Options.prepare(t, attrs, ctx.scope)
+
+    assert {:ok, plan} =
+             Options.prepare(
+               t,
+               Map.put(attrs, "permission_id", hd(view.permissions).id),
+               ctx.scope
+             )
+
+    assert plan.driver == "codex"
+  end
+
   test "a saved permission is a local account preference and never a CLI configuration edit",
        ctx do
     assert {:ok, view} = Options.describe(ctx.scope, ctx.req)

@@ -1866,6 +1866,27 @@ A stale option or a different account requires a fresh preview. Saving
 An existing session keeps its effective policy. A question that permits
 multiple selections accepts an array of unique option IDs.
 
+The `binding` in `coding_options` includes computer and binding revision,
+agent and account, folder and grant revision and, on resume, task and
+revision. Show a single Permissions control. Each `permission_fields`
+entry supplies `id`, `label`, `applicability`, `editable`, `reason`,
+`choices`, `reported` (host), `requested` and `effective` (verified
+session). Unknown values are null. Show the Bash sandbox and network
+state as reports only. Each choice names the `permission_ids` of complete
+compatible combinations. Intersect them with the selected model's
+`permission_ids`. Send one offered combination, never field text or flags.
+The host checks managed requirements and the active model again at Send.
+A null `selected_permission_id` requires a deliberate choice. This can
+happen when the earlier session policy is unavailable or a restriction
+invalidated an existing preference. Never assume a terminal's mode from
+the default for new drafts.
+
+`coding_options` and `coding_review_options` accept the last page's
+`next_cursor` as `cursor`. A changed policy or model list invalidates it.
+A review returns a fixed read-only policy. On a task, `model_state` is
+`pending`, `confirmed` or `unknown`. A selected alias and a resolved model
+can differ. Only the provider's observed model establishes confirmation.
+
 An explicit `coding_check` reports the qualified version and, when
 known, a workspace or masked account label. `unsupported_cli` requires
 a compatible CLI on that computer. If the CLI switched accounts,

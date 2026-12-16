@@ -1293,6 +1293,9 @@
         },
         "task_id": {
           "$ref": "#/$defs/id"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
         }
       },
       "required": [
@@ -2374,6 +2377,9 @@
         },
         "account_id": {
           "$ref": "#/$defs/id"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
         }
       },
       "required": [
