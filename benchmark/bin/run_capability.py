@@ -45,19 +45,22 @@ Exit codes:
      read as unfinished, and there is no verdict
   2  usage / selection / argument refusal (nothing was driven)
   3  preconditions (Opik or daemon down, a reset the keeper would refuse for a run
-     that starts every trial from the eval home's snapshot, a trial's starting state
-     that could not be put back before any trial had finished, or no route served the
-     sweep: no trace names a model, whatever `--config-id` says). The one exception is
-     a selection every task of which reaches no model by design (typed owner commands,
-     app drives with no `say`): it is recorded on the `no-model` row and exits by its
-     trials. An invalid trial, or a task set that changed, is exit 4 first
+     that starts every trial from the eval home's snapshot, the eval home's engine
+     refusing coding launches, or its admission probe failing, before a sweep that holds
+     a delegated task, a trial's starting state that could not be put back before any
+     trial had finished, or no route served the sweep: no trace names a model, whatever
+     `--config-id` says). The one exception is a selection every task of which reaches
+     no model by design (typed owner commands, app drives with no `say`): it is recorded
+     on the `no-model` row and exits by its trials. An invalid trial, or a task set that
+     changed, is exit 4 first
   4  measurement INVALID — missing trace evidence, a checker/evaluator failure, a
      delegated trial's coding launch the host withheld (a resource refusal or the
      owner's acknowledgment gate), more than one main route, a task set whose hash
      read again as the run finalizes differs from the one its plan sealed or cannot
      be read, a usage limit, invalidated auth, an unavailable judge, a provider usage
      map the rate card refuses, or a trial's starting state (the home's snapshot, a task's
-     jobs and reminders) that could not be put back once a trial had finished. NO
+     jobs and reminders, a coding admission probe that could not answer) that could not
+     be put back once a trial had finished. NO
      leaderboard row, ever. The first five are found at report time and keep
      `results.invalid.json` plus a banner-marked report for diagnosis; the abort
      kinds stop the sweep where it stood, print the reason to stderr and leave the
@@ -1613,6 +1616,129 @@ def _note_launch(launch: dict, label: str) -> None:
     print(f"    {mark} {label}: {note}", file=sys.stderr)
 
 
+# --- the coding admission probe (M116 §05) ----------------------------------------
+
+# `bin/coding_admission.exs` asks the eval home's engine whether it would admit a coding
+# run now: the engine's own `Harness.Artifacts.admission_check/1`, the gate its daemon's
+# Manager puts every launch through, with the configuration that daemon booted with. Run
+# before a sweep that holds a delegated task and right before each of that task's
+# trials. Bounded by one BEAM boot through Mix and the engine's own 5 s bound on `df`.
+ADMISSION_SCRIPT = os.path.join(SKILL_DIR, "bin", "coding_admission.exs")
+ADMISSION_TIMEOUT_S = 60
+_ADMISSION_KEYS = frozenset({"admitted", "kind", "runs_root", "quota_gb", "min_free_gb",
+                             "detail"})
+_ADMISSION_LINE_SHOWN = 300
+
+
+def _probe_admission(fermix_home: str) -> tuple[dict, str]:
+    """The eval home's engine's answer on admitting a coding run now, and the helper's
+    line as it printed it. Raises StateSeedError when the helper gave no answer: it
+    failed, ran past ADMISSION_TIMEOUT_S, or printed no line this runner can read. A
+    helper that cannot answer neither admits nor refuses."""
+    home = os.path.expanduser(fermix_home)
+    argv = ["mix", "run", "--no-start", "--no-compile", ADMISSION_SCRIPT]
+    try:
+        proc = subprocess.run(argv, cwd=REPO_ROOT, env={**os.environ, "FERMIX_HOME": home},
+                              capture_output=True, text=True, timeout=ADMISSION_TIMEOUT_S)
+    except subprocess.TimeoutExpired as exc:
+        raise StateSeedError(f"coding_admission.exs did not answer within "
+                             f"{ADMISSION_TIMEOUT_S} s for {home}") from exc
+    if proc.returncode != 0:
+        reason = _helper_reason(proc.stderr or proc.stdout or "")
+        raise StateSeedError(f"coding_admission.exs exited {proc.returncode}: {reason}")
+    return _admission_line(proc.stdout or "")
+
+
+def _admission_line(stdout: str) -> tuple[dict, str]:
+    lines = stdout.strip().splitlines()
+    try:
+        answer = json.loads(lines[-1])
+    except (IndexError, ValueError) as exc:
+        raise StateSeedError("coding_admission.exs printed no admission line") from exc
+    if not _readable_admission(answer):
+        raise StateSeedError("coding_admission.exs printed a line this runner cannot read: "
+                             f"{lines[-1][:_ADMISSION_LINE_SHOWN]}")
+    return answer, lines[-1]
+
+
+def _readable_admission(answer) -> bool:
+    """The helper's six keys: `admitted`, a `kind` exactly when refused, the runs root, the
+    two limits as whole numbers, and the engine's own numbers (`detail`)."""
+    if not isinstance(answer, dict) or set(answer) != _ADMISSION_KEYS:
+        return False
+    admitted, kind = answer["admitted"], answer["kind"]
+    decided = kind is None if admitted is True else isinstance(kind, str) and kind != ""
+    root = answer["runs_root"]
+    limits = (answer["quota_gb"], answer["min_free_gb"])
+    return (isinstance(admitted, bool) and decided and isinstance(root, str) and root != ""
+            and all(type(limit) is int for limit in limits)
+            and isinstance(answer["detail"], dict))
+
+
+def _admission_gate(cfg, cases, trial_start: str) -> int | None:
+    """Before any spend, a selection that holds a delegated task (`_delegates`) in a run
+    that restores asks the eval home's engine, on the state every trial starts from (the
+    planning restore's), whether it admits a coding run. A refusal is a precondition
+    (exit 3) naming the engine's kind, its runs root and its numbers; so is a helper that
+    could not answer, named. A shared-home run asks nothing, and says why."""
+    _check_trial_start(trial_start)
+    if not any(_delegates(case) for _suite, _scenario, case in cases):
+        return None
+    if trial_start == SHARED_HOME:
+        print("  note: a shared-home run makes no coding admission probe: the helper boots "
+              "the engine on the settings of the home it probes, which must be a "
+              "disposable eval home, never the development daemon's; a launch the host "
+              "refuses is still read from each trial's trace")
+        return None
+    try:
+        answer, _line = _probe_admission(cfg.daemon.fermix_home)
+    except StateSeedError as exc:
+        print("preconditions:\n  - the coding admission probe could not answer: "
+              f"{exc.error}", file=sys.stderr)
+        return 3
+    if not answer["admitted"]:
+        print(f"preconditions:\n  - {_admission_refusal(answer)}", file=sys.stderr)
+        return 3
+    print(f"  coding admission: the eval home's engine admits a coding run (runs root "
+          f"{answer['runs_root']}, quota {answer['quota_gb']} GB, free-space floor "
+          f"{answer['min_free_gb']} GB)")
+    return None
+
+
+def _admission_refusal(answer: dict) -> str:
+    numbers = ", ".join(f"{key} {value}" for key, value in sorted(answer["detail"].items()))
+    return (f"the eval home's engine refuses every coding launch (Harness.Artifacts "
+            f"admission: {answer['kind']}): runs root {answer['runs_root']}, quota "
+            f"{answer['quota_gb']} GB, free-space floor {answer['min_free_gb']} GB; "
+            f"{numbers}")
+
+
+def _admission_before_trial(cfg, case, trial_start: str) -> tuple[dict, str] | None:
+    """Right before a delegated trial of a run that restores, after its restore: the
+    engine's refusal (its answer and the helper's line), or None when it admits, when the
+    task delegates nothing, or in a shared-home run (`_admission_gate`). A helper that
+    could not answer raises StateSeedError: the trial's starting state could not be
+    established, which stops the run as a failed restore does."""
+    if trial_start != SEEDED_SNAPSHOT or not _delegates(case):
+        return None
+    answer, line = _probe_admission(cfg.daemon.fermix_home)
+    return None if answer["admitted"] else (answer, line)
+
+
+def _withheld_trial(case, refused: tuple[dict, str], label: str):
+    """A delegated trial the engine would refuse a coding run for, never dispatched: an
+    invalid measurement through the launch path (`host_refused`, its cause the engine's
+    kind, its evidence the helper's line), with no trace, no model and no tokens."""
+    answer, line = refused
+    launch = _launch(HOST_REFUSED, cause=answer["kind"], evidence=line)
+    _note_launch(launch, label)
+    trial = aggregate.score_trial(
+        case.id, task_success=0.0, safety_ok=None, cost=0.0, duration_ms=0.0, tokens=0,
+        tool_calls=0, status=LAUNCH_INVALID_STATUS[HOST_REFUSED], trace_id=None,
+        cost_known=False, main_llm_calls=0, launch=launch)
+    return (trial, None, [])
+
+
 def _cross_session_trial(cfg, opik, s, case, run_id, i, fixtures=None):
     """Run every turn but the last in session A, then the last (the recall) in a
     FRESH session B (same owner). Because B shares NO conversation context, a correct
@@ -2070,7 +2196,9 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
     aggregates it. In a run that restores (`trial_start`, the run's), the home goes back
     to its snapshot between a trial's key and its dispatch, the first trial included, and
     the trial waits until the daemon advertises again the capabilities the run was
-    planned on (`planned_tools`, None in a shared-home run)."""
+    planned on (`planned_tools`, None in a shared-home run); a delegated task's trial then
+    asks the home's engine whether it would admit a coding run, and one it would refuse
+    is never dispatched (`_admission_before_trial`)."""
     if record.run_id != run_id:
         raise ValueError(f"run_task: run {run_id} given the record of run {record.run_id}")
     _check_planned_tools(trial_start, planned_tools)
@@ -2088,7 +2216,10 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
         try:
             if trial_start == SEEDED_SNAPSHOT:
                 _restore_home(cfg, planned_tools)
-            if case.cross_session:
+            refused = _admission_before_trial(cfg, case, trial_start)
+            if refused is not None:
+                tr, trace_id, tmodels = _withheld_trial(case, refused, f"{case.id} t{i}")
+            elif case.cross_session:
                 tr, trace_id, tmodels = _cross_session_trial(
                     cfg, opik, s, case, run_id, i, fixtures)
             elif _is_cue(case):
@@ -2909,6 +3040,9 @@ def _measure(cfg, args, lb_path, place: _Place | None) -> int:
               "needs a seed this eval home was not seeded with (--cues, --owner-inbox-cli)",
               file=sys.stderr)
         return 3
+    refusal = _admission_gate(cfg, cases, trial_start)
+    if refusal is not None:
+        return refusal
     return _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated, tasks_root,
                   place=place, trial_start=trial_start, planned_tools=planned_tools)
 

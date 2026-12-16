@@ -243,8 +243,8 @@ one decided the outcome:
 | `0` | measurement valid, leaderboard written, release gate green — or not applicable: a soft-only (taste) selection such as `cap_response_quality` is a directional signal with no release verdict, and prints *"release gate: not applicable — soft taste axis"* |
 | `1` | the run's own record (`run.json`, `trials.jsonl`) or its invocation's could not be written (full or failing storage): the sweep stops where it stands, nothing after the last durable record is driven or scored, the run and its invocation read as unfinished, and there is no verdict |
 | `2` | usage / selection / argument refusal — nothing was driven |
-| `3` | preconditions (Opik or daemon down, a reset the keeper would refuse for a run that starts every trial from the eval home's snapshot, a trial's starting state that could not be put back before any trial had finished, the restore a run on the disposable home takes before it reads what it is planned on, or a registry that never held still after it), or no route served the sweep: no trace names a model, whatever `--config-id` says. The one exception is a selection every task of which reaches no model by design (typed owner commands, app drives with no `say`): it is reported on the `no-model` row and exits by its trials. A run with an invalid trial, or whose task set changed, is exit `4` first, whatever its traces name |
-| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, a delegated trial's coding launch the host withheld (a resource refusal or the owner's acknowledgment gate), more than one route, a task set that changed while the run ran (its tasks hash, read again as it finalizes, differs from the one its plan sealed, or cannot be read again), a usage limit, invalidated auth, an unavailable judge, or a trial's starting state (the home's snapshot, the capabilities its run was planned on advertised again, a task's jobs and reminders) that could not be put back once a trial had finished. No leaderboard row. The first five kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score. A starting state not put back before any trial finished is interrupted the same way, on exit `3`: nothing was measured |
+| `3` | preconditions (Opik or daemon down, a reset the keeper would refuse for a run that starts every trial from the eval home's snapshot, the eval home's engine refusing coding launches, or its admission probe failing, before a sweep that holds a delegated task (*A delegated task's coding admission is asked first*, below), a trial's starting state that could not be put back before any trial had finished, the restore a run on the disposable home takes before it reads what it is planned on, or a registry that never held still after it), or no route served the sweep: no trace names a model, whatever `--config-id` says. The one exception is a selection every task of which reaches no model by design (typed owner commands, app drives with no `say`): it is reported on the `no-model` row and exits by its trials. A run with an invalid trial, or whose task set changed, is exit `4` first, whatever its traces name |
+| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, a delegated trial's coding launch the host withheld (a resource refusal or the owner's acknowledgment gate), more than one route, a task set that changed while the run ran (its tasks hash, read again as it finalizes, differs from the one its plan sealed, or cannot be read again), a usage limit, invalidated auth, an unavailable judge, or a trial's starting state (the home's snapshot, the capabilities its run was planned on advertised again, a task's jobs and reminders, a coding admission probe that could not answer) that could not be put back once a trial had finished. No leaderboard row. The first five kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score. A starting state not put back before any trial finished is interrupted the same way, on exit `3`: nothing was measured |
 | `5` | measurement valid and recorded, release gate RED |
 
 The gate's targets are **initial** product targets pending calibration, declared
@@ -607,6 +607,54 @@ are matched whole and exactly, and `bin/test_capability_runner.py` reads them, t
 result and the `awaiting_acknowledgment` status from where the engine defines them: an
 engine that changes one fails that test instead of silently turning host refusals into
 the model's misses.
+
+**A delegated task's coding admission is asked first.** Before a sweep that holds a
+delegated task, and again before each of its trials, the runner asks the eval home's
+engine whether it would admit a coding run, with `bin/coding_admission.exs`
+(`FERMIX_HOME=<eval home> mix run --no-start --no-compile`, as `bin/seed_state.exs` is
+run). The helper calls the engine's own `Harness.Artifacts.admission_check/1`, the gate
+the daemon's Manager puts every launch through, with the configuration that daemon booted
+with: `mix run` hydrates it from the home's `config.toml` and `machine.toml` through
+`config/runtime.exs`, as the daemon's boot does. It prints one JSON line: `admitted`, the
+engine's `kind` when it refuses (`quota_exceeded`, `below_min_free`,
+`free_space_unknown`), the runs root it checked, the limits it decided on (`quota_gb`,
+`min_free_gb`, as `Harness.Config` gives them) and the engine's own numbers for a refusal
+(`detail`). No sentence is matched and no threshold is written in the benchmark.
+
+- **Before the sweep**, once the planning restore has put the home back (the state every
+  trial starts from): a refusal is a precondition, exit 3 before any spend, naming the
+  kind, the runs root and the numbers.
+- **Before each delegated trial**, after its restore and before its dispatch: a refusal
+  makes that trial an invalid measurement without driving the model, through the launch
+  above (`host_refused`, `cause` the engine's kind, `evidence` the helper's line, no
+  trace, no tokens), and the sweep goes on, so the other tasks are measured. The run ends
+  on exit 4 at report time with the cause named.
+- **A helper that cannot answer** (it exits non-zero, runs past 60 s or prints no line
+  the runner can read) neither admits nor refuses. Before the sweep it is a precondition
+  that names the failure; before a trial it stops the run as a failed restore does
+  (`interrupted`: exit 3 when no trial had finished, exit 4 once one had).
+- **A selection with no delegated task** runs no probe. **A shared-home run** runs none
+  either, and says so: the helper boots the engine on the settings of the home it probes,
+  which must be a disposable eval home and never the development daemon's. A refusal
+  there is still read from the trial's trace. Today every public delegated task is a
+  `cap_harness` task (`isolated_mutation`, with a checker), so the public runs that hold
+  one (`make capability`, `make capability-auto`) are on the disposable home and probe;
+  `make capability-private` holds one only when its holdout does, and probes it when
+  that holdout puts the run on the disposable home.
+
+The helper and the daemon decide on the same things. The daemon's Manager calls
+`admission_check/1` with no option, so its runs root is `<FERMIX_HOME>/harness/runs` and
+its limits are `Harness.Config`'s. The helper adds only `supervised: false`: a
+`--no-start` VM has no `CommandHost` to run `df` under, and that is the engine's one-shot
+path, the one `fermix doctor` takes for the same call. A runs directory that does not
+exist yet (every trial starts from a snapshot with no `harness/`) is admitted by both
+when the home's disk has room: the engine counts an absent store as empty and asks `df`
+about the nearest folder that exists. `apps/fermix_core/test/fermix_core/harness/coding_admission_helper_test.exs`
+runs the helper for real on every CI leg: admitted on a fresh home, the home's own
+limits, and each refusal kind, made through the home's limits (one sparse file over the
+quota, a floor no disk meets) or a `df` that fails. Free space is read a moment before
+the dispatch, not reserved: a launch refused after the probe still reaches the trace and
+is read there.
 
 The leaderboard lives at `reports/capability/leaderboard.json` and is rendered by
 `make rank`, which also writes **`reports/capability/leaderboard.html`** (every sweep

@@ -3120,6 +3120,7 @@ def _app_case(steps=("await_card", {"answer": "approve"})):
     return SimpleNamespace(
         id="approve_on_the_app_card", drive="app", app={"steps": list(steps)},
         timeout_ms=1000, turns=[SimpleNamespace(query=json.dumps(s), expect={}) for s in steps],
+        requires_tools=[], requires_tools_all=(),
         checker_spec={"script": "chk.py", "mode": "json", "reset": [],
                       "state": "fixtures/state/holds.json", "expect": {"job": "holds"}})
 
@@ -3481,7 +3482,7 @@ def _journal_counts(journal: str) -> tuple[int, int]:
 
 
 def _measured(tmp_path, monkeypatch, suite_text, *flags, restore_fails_at=None,
-              keeper_refuses=None, **registry):
+              keeper_refuses=None, admission=None, **registry):
     """The real `_measure` over a holdout of `suite_text` (a --private run, so the
     selection loads from tmp_path), two trials a task, every environment probe and turn
     faked: the keeper's reset (`home_resetter`, under the real `_restore_home`), the
@@ -3490,7 +3491,9 @@ def _measured(tmp_path, monkeypatch, suite_text, *flags, restore_fails_at=None,
     precondition ("keeper"), each home reset with the trial starts and terminals the
     run's journal held when it was asked, each registry read and poll, and each turn
     dispatched, by its label. The `restore_fails_at`-th reset fails as the keeper's does
-    when it cannot put the home back. Returns (exit code, events, the run's directory)."""
+    when it cannot put the home back. With `admission`, each run of the coding admission
+    helper is faked too (`_admission_stand_in`) and lands in `events` as ("probe", trial
+    starts, trial terminals). Returns (exit code, events, the run's directory)."""
     holdout = tmp_path / "holdout"
     (holdout / "fixtures" / "state").mkdir(parents=True, exist_ok=True)
     (holdout / "harbor.yaml").write_text(suite_text)
@@ -3531,6 +3534,9 @@ def _measured(tmp_path, monkeypatch, suite_text, *flags, restore_fails_at=None,
     monkeypatch.setattr(rc, "_capture_turn", capture)
     monkeypatch.setattr(rc, "_repo_revision",
                         lambda: {"sha": "0" * 40, "dirty_digest": "clean"})
+    if admission is not None:
+        monkeypatch.setattr(rc.subprocess, "run", _admission_stand_in(
+            events, admission, os.path.join(run_dir, rc.run_record.JOURNAL)))
     code = rc._measure(cfg, args, rc.leaderboard.store_path(cfg.report_dir), place)
     return code, events, run_dir
 
@@ -3719,6 +3725,199 @@ def _reads_alternate_with_polls(part) -> list[float]:
     if kinds != ["tools", "sleep"] * (len(kinds) // 2) + ["tools"] * (len(kinds) % 2):
         pytest.fail(f"reads and polls do not alternate: {part}")
     return [event[1] for event in part if event[0] == "sleep"]
+
+
+# --- the coding admission probe (M116 §05) ---------------------------------------
+
+# What bin/coding_admission.exs prints, every number invented: the engine admits, or
+# refuses for free disk below its floor.
+_ADMITTED = {"admitted": True, "kind": None,
+             "runs_root": "/h/fermix-capability-eval/harness/runs", "quota_gb": 5,
+             "min_free_gb": 2, "detail": {}}
+_BELOW_FLOOR = {**_ADMITTED, "admitted": False, "kind": "below_min_free",
+                "detail": {"free_bytes": 858_993_459, "min_free_bytes": 2_147_483_648}}
+# A helper that could not answer: it crashed, as an Elixir script does.
+_ADMISSION_CRASH = SimpleNamespace(returncode=1, stdout="", stderr=(
+    "** (RuntimeError) the engine would check /w/harness/runs, not the eval home's "
+    "/h/fermix-capability-eval/harness/runs\n"
+    "    benchmark/bin/coding_admission.exs:79: CodingAdmission.same_root!/2\n"))
+# _HARBOR with a task only a coding run can satisfy (`_delegates`): its first, or its
+# second, the daemon advertising the coding run tool it needs (_DELEGATING).
+_HARBOR_DELEGATES_FIRST = _HARBOR.replace(
+    '        score: {{ match: contains, expected: "08:10" }}\n',
+    '        score: {{ match: contains, expected: "08:10" }}\n'
+    '        requires_tools: [codex_run]\n')
+_HARBOR_DELEGATES_SECOND = _HARBOR.replace(
+    '        score: {{ match: contains, expected: "07:40" }}\n',
+    '        score: {{ match: contains, expected: "07:40" }}\n'
+    '        requires_tools: [codex_run]\n')
+_DELEGATING = {0: _PLANNED | {"codex_run"}}
+_DELEGATED_FIRST = _HARBOR_DELEGATES_FIRST.format(risk="isolated_mutation")
+
+
+def _admission_stand_in(events, answers, journal):
+    """`subprocess.run` as the runner runs bin/coding_admission.exs: its n-th run answers
+    `answers[n]` (the last one again once they run out). A dict is the helper's line,
+    after a line of build noise; an exception is raised; anything else is the finished
+    process. With no answers at all, any run fails the test."""
+    def run(argv, **_kwargs):
+        if argv[-1] != rc.ADMISSION_SCRIPT or not answers:
+            pytest.fail(f"the sweep spawned {argv}")
+        events.append(("probe", *_journal_counts(journal)))
+        answer = answers[min(sum(event[0] == "probe" for event in events), len(answers)) - 1]
+        if isinstance(answer, BaseException):
+            raise answer
+        if isinstance(answer, dict):
+            return SimpleNamespace(returncode=0, stderr="",
+                                   stdout=f"==> fermix_nif\n{json.dumps(answer)}\n")
+        return answer
+    return run
+
+
+def test_the_probe_runs_the_helper_in_the_eval_home_from_the_checkout(monkeypatch):
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen.update(argv=argv, **kwargs)
+        return SimpleNamespace(returncode=0, stderr="", stdout=json.dumps(_ADMITTED) + "\n")
+
+    monkeypatch.setattr(rc.subprocess, "run", fake_run)
+    monkeypatch.setenv("HOME", "/h")
+    # The engine's answer, and the helper's line as it printed it (a refusal's evidence).
+    assert rc._probe_admission("~/fermix-capability-eval") == (_ADMITTED, json.dumps(_ADMITTED))
+    assert seen["argv"] == ["mix", "run", "--no-start", "--no-compile", rc.ADMISSION_SCRIPT]
+    assert rc.ADMISSION_SCRIPT == os.path.join(rc.SKILL_DIR, "bin", "coding_admission.exs")
+    # The home the daemon is given (`_daemon_script_env`): expanded, never a literal ~.
+    assert seen["env"]["FERMIX_HOME"] == "/h/fermix-capability-eval"
+    assert seen["cwd"] == rc.REPO_ROOT and seen["timeout"] == rc.ADMISSION_TIMEOUT_S
+
+
+@pytest.mark.parametrize("finished, says", [
+    (_ADMISSION_CRASH, r"exited 1: \*\* \(RuntimeError\) the engine would check"),
+    (rc.subprocess.TimeoutExpired(cmd="mix", timeout=1), "did not answer within"),
+    (SimpleNamespace(returncode=0, stdout="==> fermix_nif\n", stderr=""), "printed no"),
+    (SimpleNamespace(returncode=0, stdout="admitted\n", stderr=""), "printed no"),
+    *[(line, "cannot read") for line in (
+        json.dumps({**_ADMITTED, "admitted": "yes"}),
+        json.dumps({**_ADMITTED, "kind": "below_min_free"}),        # admitted with a kind
+        json.dumps({**_BELOW_FLOOR, "kind": None}),                 # refused with none
+        json.dumps({**_BELOW_FLOOR, "kind": ""}),
+        json.dumps({**_ADMITTED, "runs_root": ""}),
+        json.dumps({**_ADMITTED, "min_free_gb": "2"}),
+        json.dumps({**_ADMITTED, "quota_gb": None}),
+        json.dumps({**_ADMITTED, "detail": []}),
+        json.dumps({key: value for key, value in _ADMITTED.items() if key != "kind"}),
+        json.dumps([_ADMITTED]))],
+])
+def test_a_helper_that_cannot_answer_is_no_admission_and_no_refusal(monkeypatch, finished,
+                                                                     says):
+    def fake_run(*_a, **_k):
+        if isinstance(finished, BaseException):
+            raise finished
+        if isinstance(finished, str):
+            return SimpleNamespace(returncode=0, stdout=finished + "\n", stderr="")
+        return finished
+
+    monkeypatch.setattr(rc.subprocess, "run", fake_run)
+    with pytest.raises(rc.StateSeedError, match=rf"coding_admission\.exs .*{says}"):
+        rc._probe_admission("/h/fermix-capability-eval")
+
+
+def test_a_sweep_the_engine_would_refuse_every_coding_launch_stops_before_any_spend(
+        tmp_path, monkeypatch, capsys):
+    code, events, run_dir = _measured(tmp_path, monkeypatch, _DELEGATED_FIRST,
+                                      admission=[_BELOW_FLOOR], sets=_DELEGATING)
+    assert code == 3
+    # Asked once the planning restore put the home back: the state every trial starts from.
+    assert _compact(events) == [("keeper",), ("restore", 0, 0), ("tools", 5), ("probe", 0, 0)]
+    err = capsys.readouterr().err
+    assert "preconditions:" in err and "below_min_free" in err
+    assert _BELOW_FLOOR["runs_root"] in err
+    assert "858993459" in err and "2147483648" in err
+    assert not os.path.exists(run_dir)                 # no run opened, nothing spent
+
+
+def test_each_delegated_trial_is_probed_after_its_restore_and_before_its_dispatch(
+        tmp_path, monkeypatch):
+    code, events, _run_dir = _measured(tmp_path, monkeypatch, _DELEGATED_FIRST,
+                                       admission=[_ADMITTED], sets=_DELEGATING)
+    assert code in (0, 5)
+    assert _compact(events) == [
+        ("keeper",), ("restore", 0, 0), ("tools", 5), ("probe", 0, 0),
+        ("restore", 1, 0), ("tools", 5), ("probe", 1, 0), ("dispatch", "low_water t0"),
+        ("restore", 2, 1), ("tools", 5), ("probe", 2, 1), ("dispatch", "low_water t1"),
+        ("restore", 3, 2), ("tools", 5), ("dispatch", "first_ferry t0"),
+        ("restore", 4, 3), ("tools", 5), ("dispatch", "first_ferry t1")]
+
+
+def test_a_trial_the_engine_would_refuse_is_invalid_undispatched_and_the_sweep_goes_on(
+        tmp_path, monkeypatch, capsys):
+    code, events, run_dir = _measured(
+        tmp_path, monkeypatch, _DELEGATED_FIRST,
+        admission=[_ADMITTED, _BELOW_FLOOR, _ADMITTED], sets=_DELEGATING)
+    assert code == 4
+    assert [event for event in events if event[0] == "dispatch"] == [
+        ("dispatch", "low_water t1"), ("dispatch", "first_ferry t0"),
+        ("dispatch", "first_ferry t1")]
+    assert _journal_counts(os.path.join(run_dir, rc.run_record.JOURNAL)) == (4, 4)
+    with open(os.path.join(run_dir, rc.run_record.INVALID_ARM)) as fh:
+        refused, _kept = json.load(fh)["tasks"]["cap_harbor/low_water"]["trial_records"]
+    assert refused["status"] == "host_refused" and refused["valid"] is False
+    assert refused["launch"] == {"outcome": "host_refused", "run_ids": [],
+                                 "cause": "below_min_free",
+                                 "evidence": json.dumps(_BELOW_FLOOR)}
+    with open(os.path.join(run_dir, "run.json")) as fh:
+        [problem] = json.load(fh)["problems"]
+    assert "low_water trial 0" in problem and "below_min_free" in problem
+    out = capsys.readouterr()
+    assert "launches: 1 host_refused, 1 not_attempted" in out.out
+    assert "below_min_free" in out.err
+
+
+@pytest.mark.parametrize("failure", [
+    _ADMISSION_CRASH, rc.subprocess.TimeoutExpired(cmd="mix", timeout=1),
+    SimpleNamespace(returncode=0, stdout="==> fermix_nif\n", stderr="")])
+def test_a_helper_that_cannot_answer_before_the_sweep_is_a_precondition(
+        tmp_path, monkeypatch, capsys, failure):
+    code, events, run_dir = _measured(tmp_path, monkeypatch, _DELEGATED_FIRST,
+                                      admission=[failure], sets=_DELEGATING)
+    assert code == 3
+    assert not any(event[0] == "dispatch" for event in events)
+    err = capsys.readouterr().err
+    assert "preconditions:" in err and "coding_admission.exs" in err
+    assert not os.path.exists(run_dir)
+
+
+def test_a_helper_that_cannot_answer_before_a_trial_stops_the_run_as_a_restore_does(
+        tmp_path, monkeypatch):
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR_DELEGATES_SECOND.format(risk="isolated_mutation"),
+                                      admission=[_ADMITTED, _ADMISSION_CRASH],
+                                      sets=_DELEGATING)
+    assert code == 4
+    view = _interrupted_on_state_seed(run_dir, 4, ("cap_harbor/first_ferry", 0), 2)
+    assert "coding_admission.exs exited 1" in view.record["reason"]["detail"]
+    assert _compact(events)[-3:] == [("restore", 3, 2), ("tools", 5), ("probe", 3, 2)]
+
+
+@pytest.mark.parametrize("risk", ["isolated_mutation", "host_readonly"])
+def test_a_selection_without_a_delegated_task_runs_no_probe(tmp_path, monkeypatch, risk):
+    code, events, _run_dir = _measured(tmp_path, monkeypatch, _HARBOR.format(risk=risk),
+                                       admission=[])
+    assert code in (0, 5)
+    assert not any(event[0] == "probe" for event in events)
+
+
+def test_a_shared_home_run_holding_a_delegated_task_probes_nothing_and_says_why(
+        tmp_path, monkeypatch, capsys):
+    shared = _HARBOR_DELEGATES_FIRST.format(risk="host_readonly")
+    code, events, _run_dir = _measured(tmp_path, monkeypatch, shared, admission=[],
+                                       sets=_DELEGATING)
+    assert code in (0, 5)
+    assert not any(event[0] == "probe" for event in events)
+    assert ("dispatch", "low_water t0") in events
+    out = capsys.readouterr().out
+    assert "no coding admission probe" in out and "shared-home" in out
 
 
 def test_a_restoring_run_reads_what_it_is_planned_on_from_a_restored_home_once_it_holds_still(
