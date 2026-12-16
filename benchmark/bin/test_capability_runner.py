@@ -286,7 +286,7 @@ def _judged_sweep(tmp_path, monkeypatch, judged: set) -> tuple[int, str, dict]:
                              api_key=None, workspace=None, ui_base="http://127.0.0.1:9"))
     args = rc.build_args(["--trials", "2", "--judge", "--no-opik"])
     code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True,
-                     place=_place(cfg))
+                     place=_place(cfg), trial_start="shared_home")
     return code, os.path.join(cfg.report_dir, "capability"), calls
 
 
@@ -372,11 +372,14 @@ def _sweep_world(tmp_path, monkeypatch, suite_text=_JUDGED, scores=None, **cfg_e
     return cfg, cases
 
 
-def _swept(cfg, cases, *flags) -> tuple[int, "rc.run_record.RunView"]:
-    """Run the sweep over `cases`, two trials each, judged; then read its one run."""
+def _swept(cfg, cases, *flags, trial_start="shared_home",
+           planned_tools=None) -> tuple[int, "rc.run_record.RunView"]:
+    """Run the sweep over `cases`, two trials each, judged, every trial starting as
+    `trial_start` says (a restoring run on the capabilities `planned_tools` names); then
+    read its one run."""
     args = rc.build_args(["--trials", "2", "--judge", *flags])
     code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True,
-                     place=_place(cfg))
+                     place=_place(cfg), trial_start=trial_start, planned_tools=planned_tools)
     capability = os.path.join(cfg.report_dir, "capability")
     [run_id] = [name for name in os.listdir(capability) if session_ids.is_run_id(name)]
     return code, rc.run_record.read(os.path.join(capability, run_id))
@@ -405,32 +408,42 @@ def _stopped_and_kept(view, kind, code, finished=((_TIDE, 0), (_TIDE, 1))):
     assert view.record["identity_at_end"] is None    # an interrupt reads nothing again
 
 
+# A starting state that cannot be put back once a trial has finished stops a run whose
+# measurement had begun: invalid, as every other abort here (before one: exit 3, below).
 _ABORTS = [("usage_limit", 4), ("auth_invalidated", 4), ("pricing_contract", 4),
-           ("state_seed", 3)]
+           ("state_seed", 4)]
 
 
-def _stopped_at_ferry(monkeypatch, kind) -> None:
-    """tide_walk's two trials finish; ferry_note's first trial stops the sweep."""
+def _stopped_at_ferry(monkeypatch, kind) -> tuple[str, frozenset | None]:
+    """tide_walk's two trials finish; ferry_note's first trial stops the sweep. Returns
+    how the sweep's trials start and the capabilities it was planned on: a state_seed
+    stop is its third restore's, so that sweep restores before every trial."""
     def capture(_cfg, _opik, _session, query, *_rest):
         if "ferry" in query and kind != "state_seed":
             raise _stop(kind)
         return _captured(reply="Start at 07:40; low tide is 08:10.", spans=[_llm()])
 
-    def restore(_cfg):
-        raise _stop(kind)
+    restores = []
+
+    def restore(_cfg, _planned_tools):
+        restores.append(_cfg)
+        if len(restores) == 3:                   # ferry_note's first trial
+            raise _stop(kind)
 
     monkeypatch.setattr(rc, "_capture_turn", capture)
-    if kind == "state_seed":                     # ferry_note starts from a seeded home
-        monkeypatch.setattr(rc, "_restores_home", lambda case: case.id == "ferry_note")
-        monkeypatch.setattr(rc, "_restore_home", restore)
+    if kind != "state_seed":
+        return "shared_home", None
+    monkeypatch.setattr(rc, "_restore_home", restore)
+    return "seeded_snapshot", _PLANNED
 
 
 @pytest.mark.parametrize("kind, code", _ABORTS)
 def test_every_abort_leaves_a_durable_record_of_the_trials_that_finished(
         tmp_path, monkeypatch, capsys, kind, code):
     cfg, cases = _sweep_world(tmp_path, monkeypatch)
-    _stopped_at_ferry(monkeypatch, kind)
-    exit_code, view = _swept(cfg, cases, "--no-opik")
+    trial_start, planned = _stopped_at_ferry(monkeypatch, kind)
+    exit_code, view = _swept(cfg, cases, "--no-opik", trial_start=trial_start,
+                             planned_tools=planned)
     assert exit_code == code
     _stopped_and_kept(view, kind, code)
     assert not os.path.exists(rc.leaderboard.store_path(cfg.report_dir))
@@ -442,10 +455,11 @@ def test_a_direct_run_exits_with_its_runs_own_code_however_the_sweep_stopped(
         tmp_path, monkeypatch, kind, code):
     # Through main and the real _placed: the invocation of its own changes no exit code.
     cfg, cases = _sweep_world(tmp_path, monkeypatch)
-    _stopped_at_ferry(monkeypatch, kind)
+    trial_start, planned = _stopped_at_ferry(monkeypatch, kind)
     monkeypatch.setattr(rc.cfgmod, "load", lambda *_a, **_k: cfg)
     monkeypatch.setattr(rc, "_measure", lambda c, a, lb, place: rc._sweep(
-        c, a, lb, cases, True, place=place))
+        c, a, lb, cases, True, place=place, trial_start=trial_start,
+        planned_tools=planned))
     assert rc.main(["--trials", "2", "--judge", "--no-opik"]) == code
     capability = os.path.join(cfg.report_dir, "capability")
     [invocation_id] = os.listdir(os.path.join(capability, rc.run_record.INVOCATIONS))
@@ -910,7 +924,8 @@ def test_the_reserved_run_id_is_the_directory_the_run_writes(tmp_path, monkeypat
         reply="Start at 07:40.", spans=[_llm()]))
     place = _place(cfg, "private")
     args = rc.build_args(["--trials", "2", "--judge", "--no-opik"])
-    rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True, place=place)
+    rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True, place=place,
+              trial_start="shared_home")
     capability = os.path.join(cfg.report_dir, "capability")
     assert [n for n in os.listdir(capability) if session_ids.is_run_id(n)] == [place.run_id]
     record = rc.run_record.read(os.path.join(capability, place.run_id)).record
@@ -2037,7 +2052,8 @@ def test_run_task_stamps_the_abort_pointer_on_auth(tmp_path, monkeypatch):
     with _started_record(tmp_path, ["cap_coding/landlord_email"], 5) as record, \
             pytest.raises(driver.AuthInvalidated) as caught:
         rc.run_task(None, None, s, scn, case, trials=5, k=5, threshold=0.5,
-                    run_id=record.run_id, want_judge=False, record=record)
+                    run_id=record.run_id, want_judge=False, record=record,
+                    trial_start="shared_home")
     assert (caught.value.suite, caught.value.case_id, caught.value.trial) == \
         ("cap_coding", "landlord_email", 0)
 
@@ -2065,7 +2081,8 @@ def test_run_task_stamps_resume_pointer_on_usage_limit(tmp_path, monkeypatch):
     with _started_record(tmp_path, ["cap_hard/h1"], 1) as record, \
             pytest.raises(driver.UsageLimitHit) as ei:
         rc.run_task(None, None, suite, suite.scenarios[0], case, trials=1, k=1,
-                    threshold=1.0, run_id=record.run_id, want_judge=False, record=record)
+                    threshold=1.0, run_id=record.run_id, want_judge=False, record=record,
+                    trial_start="shared_home")
     assert (ei.value.suite, ei.value.case_id, ei.value.trial) == ("cap_hard", "h1", 0)
 
 
@@ -2829,11 +2846,12 @@ def test_planned_turns_prices_no_typed_owner_command():
     assert rc._planned_turns(cases) == 1
 
 
-def test_a_seeded_selection_asks_whether_a_reset_would_be_carried_out_before_anything_runs(
+def test_a_restoring_run_asks_whether_a_reset_would_be_carried_out_before_anything_runs(
         monkeypatch, capsys):
-    # Every trial of a `checker.state` task starts from the snapshot; a reset the keeper
-    # would refuse (bin/test_home_reset.py proves each refusal against the stub daemon) is
-    # refused before the first task, not at the first seeded trial mid-sweep.
+    # Every trial of a run on the disposable home starts from the snapshot, a task that
+    # seeds nothing included; a reset the keeper would refuse (bin/test_home_reset.py
+    # proves each refusal against the stub daemon) is refused before the first task, not
+    # at the first restore. A shared-home run asks nothing.
     monkeypatch.setattr(rc, "preconditions", lambda *_a, **_k: [])
     verdicts, asked = ["capability-daemon.sh check exited 3: no daemon started by up", None], []
     monkeypatch.setattr(rc, "reset_precondition_error",
@@ -2842,37 +2860,43 @@ def test_a_seeded_selection_asks_whether_a_reset_would_be_carried_out_before_any
     args = SimpleNamespace(confirm_isolated_env=True, confirm_cost=False,
                            confirm_daemon_isolated=True)
     scenario = SimpleNamespace(risk="isolated_mutation", confirm_cost=False)
-    seeded = [(SimpleNamespace(name="cap_x"), scenario, _command_case())]
-    assert rc._execution_gate(cfg, args, seeded) == 3
-    assert "no daemon started by up" in capsys.readouterr().err
-    assert rc._execution_gate(cfg, args, seeded) is None
     unseeded = [(SimpleNamespace(name="cap_x"), scenario, _plan_case(1))]
     unseeded[0][2].checker_spec = None
-    assert rc._execution_gate(cfg, args, unseeded) is None
-    assert len(asked) == 2                     # a selection with no seeded task asks nothing
+    assert rc._execution_gate(cfg, args, unseeded, rc._trial_start(unseeded)) == 3
+    assert "no daemon started by up" in capsys.readouterr().err
+    assert rc._execution_gate(cfg, args, unseeded, rc._trial_start(unseeded)) is None
+    shared = [(SimpleNamespace(name="cap_x"),
+               SimpleNamespace(risk="host_readonly", confirm_cost=False), _plan_case(1))]
+    shared[0][2].checker_spec = None
+    assert rc._execution_gate(cfg, args, shared, rc._trial_start(shared)) is None
+    assert len(asked) == 2                     # a shared-home run asks nothing
 
 
-def test_the_estimate_counts_the_trials_that_start_from_the_snapshot(capsys):
-    assert rc.main(["--candidates", "--suite", "cap_job_auto_heal", "--trials", "3",
-                    "--estimate"]) == 0
-    loaded = suites.load_all(rc.CAP_DIR, include_candidates=True)
-    [suite] = [s for s in loaded if s.name == "cap_job_auto_heal"]
-    seeded = sum(1 for scn in suite.scenarios for case in scn.cases
-                 if case.checker_spec and case.checker_spec.get("state"))
-    assert seeded > 0
+def test_the_estimate_counts_a_reset_before_every_trial_of_a_run_on_the_disposable_home(
+        capsys):
+    # The ledger suite of M116 §02: it mutates the home, and no task of it seeds state.
+    assert rc.main(["--suite", "cap_tool_discovery", "--trials", "3", "--estimate"]) == 0
+    selected, _skipped = rc.capability_cases(suites.load_all(rc.CAP_DIR),
+                                             ["cap_tool_discovery"], None, None, False)
+    assert selected and not any((case.checker_spec or {}).get("state")
+                                for _s, _scn, case in selected)
     out = capsys.readouterr().out
-    assert f"home reset: {seeded * 3} trial(s)" in out
+    # One before the run reads what it is planned on, then one before every trial.
+    assert f"trial start: seeded_snapshot · home resets: {len(selected) * 3 + 1}" in out
     # Its time range counts turns at dev-daemon rates; it says the restarts are not in it.
     assert "not in the time range above" in out
 
 
-def test_a_state_seed_failure_stops_the_sweep_on_the_preconditions_exit(capsys):
+@pytest.mark.parametrize("finished, code, says", [
+    (0, 3, "No trial had finished"), (2, 4, "2 trial(s) had finished")])
+def test_a_starting_state_not_put_back_is_a_refusal_before_a_trial_finished_and_invalid_after(
+        capsys, finished, code, says):
     broken = rc.StateSeedError("a job run is still in flight")
     broken.locate("cap_ru_jobs", "rename_sweep", 2)
-    assert rc._abort_state_seed(broken, done=3, total=10) == 3
+    assert rc._abort_state_seed(broken, done=0, total=10, trials_terminal=finished) == code
     err = capsys.readouterr().err
     assert "cap_ru_jobs/rename_sweep (trial 2)" in err and "still in flight" in err
-    assert "Leaderboard NOT written" in err
+    assert says in err and "Leaderboard NOT written" in err
 
 
 def _trial_order(tmp_path, monkeypatch, checker_spec, trials=3) -> list[str]:
@@ -2889,15 +2913,21 @@ def _trial_order(tmp_path, monkeypatch, checker_spec, trials=3) -> list[str]:
                                       trace_id=f"tr-{i}")
         return trial, f"tr-{i}", ["openai/gpt-x/high"]
 
-    monkeypatch.setattr(rc, "_restore_home", lambda _cfg: order.append("restore"))
+    monkeypatch.setattr(rc, "_restore_home", lambda _cfg, _tools: order.append("restore"))
     monkeypatch.setattr(rc, "_standard_trial", drive)
     case = _checker_case(id="ledger_entry_with_its_schema", checker_spec=checker_spec)
     cfg = SimpleNamespace(daemon=SimpleNamespace(
         fermix_home=str(tmp_path / "fermix-capability-eval")))
     scenario = SimpleNamespace(id="deferred_mcp_tool", risk="isolated_mutation")
+    suite = SimpleNamespace(name="cap_tool_discovery")
+    # How the run's trials start, as its selection decides it (one task: this one), and
+    # the capabilities a restoring run was planned on.
+    trial_start = rc._trial_start([(suite, scenario, case)])
+    planned = _PLANNED if trial_start == "seeded_snapshot" else None
     with _started_record(tmp_path, [f"cap_tool_discovery/{case.id}"], trials) as record:
-        out = rc.run_task(cfg, None, SimpleNamespace(name="cap_tool_discovery"), scenario,
-                          case, trials, trials, 1.0, record.run_id, False, record=record)
+        out = rc.run_task(cfg, None, suite, scenario, case, trials, trials, 1.0,
+                          record.run_id, False, record=record, trial_start=trial_start,
+                          planned_tools=planned)
     if [f"t{i}" for i in range(trials)] != [step for step in order if step != "restore"]:
         pytest.fail(f"run_task did not drive each trial once: {order}")
     if len(out.trials) != trials:
@@ -2905,9 +2935,6 @@ def _trial_order(tmp_path, monkeypatch, checker_spec, trials=3) -> list[str]:
     return order
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="M116 §05 known defect: only a checker.state task is restored "
-                          "between trials, so a later trial inherits an earlier one's effects")
 def test_a_task_without_a_state_seed_starts_every_trial_from_the_restored_home(
         tmp_path, monkeypatch):
     # M116 §02: a ledger task's first trial wrote a receipt, and the three trials after
@@ -2925,13 +2952,597 @@ def test_a_state_seeded_task_still_starts_every_trial_from_the_restored_home(
     assert order == ["restore", "t0", "restore", "t1", "restore", "t2"]
 
 
+# --- how a run's trials start: each from the snapshot on the disposable home (M116 D2) --
+
+_HARBOR = """
+suite: cap_harbor
+title: harbor
+risk: {risk}
+scenarios:
+  - id: tides
+    title: tides
+    tags: [capability]
+    cases:
+      - id: low_water
+        query: "When is low water at Tern Cove on Saturday 2031-05-17?"
+        score: {{ match: contains, expected: "08:10" }}
+      - id: first_ferry
+        query: "When does the first Tern Cove ferry leave on Saturday 2031-05-17?"
+        score: {{ match: contains, expected: "07:40" }}
+"""
+# _HARBOR's tasks hash as a host_readonly selection (a shared-home run, as the read-only
+# tiers are), sealed by the runner before a run on the disposable home started every
+# trial from the snapshot: a shared-home run's identity, and its cohort, did not move.
+_HARBOR_SHARED_HASH = "422659d16c916cab"
+
+_TIDE_STATE = """
+suite: cap_tide_jobs
+title: tide jobs
+risk: isolated_mutation
+scenarios:
+  - id: alerts
+    title: alerts
+    tags: [capability]
+    cases:
+      - id: tide_alert
+        query: "Move my Tern Cove low-water alert to 07:55."
+        checker:
+          script: chk.py
+          mode: json
+          reset: []
+          state: fixtures/state/tide_alert.json
+"""
+# _HARBOR with one task that declares a tool it must reach (`requires_tools`).
+_HARBOR_DECLARED = _HARBOR.replace(
+    '        score: {{ match: contains, expected: "08:10" }}\n',
+    '        score: {{ match: contains, expected: "08:10" }}\n'
+    '        requires_tools: [mcp_halden_ops_shipment_status]\n')
+
+# What a stand-in eval daemon advertises once settled, and what it advertises right
+# after a restart: its MCP server's tools register a moment after the daemon answers.
+_PLANNED = frozenset({"shell", "file_read", "mcp_halden_ops_shipment_status",
+                      "mcp_halden_ops_team_on_call"})
+_EARLY = frozenset({"shell", "file_read"})
+
+
+class _Registry:
+    """A stand-in daemon's capability registry across restores, and the runner's clock
+    (its `time`), which moves only when the runner sleeps. Once settled after its n-th
+    restore it advertises the `sets` entry for the latest restore at or before n (0:
+    before any restore; none: _PLANNED). Right after the n-th restore it answers _EARLY
+    to its next `lags[n]` reads (none listed: no read; NEVER: every read). From the
+    `flap_at`-th restore on it never holds still: its answers alternate between _EARLY
+    and its settled set. From the `unreadable_at`-th restore on every read fails as
+    `fermix capabilities` does on a daemon that cannot answer. Each read and each sleep
+    lands in `events`, in order: ("tools", how many it advertised), ("sleep", seconds)."""
+    NEVER = float("inf")
+
+    def __init__(self, events: list, lags=None, sets=None, flap_at=None, unreadable_at=None):
+        self.events, self.lags, self.sets = events, dict(lags or {}), dict(sets or {})
+        self.flap_at, self.unreadable_at = flap_at, unreadable_at
+        self.restores, self.behind, self.reads, self.now = 0, 0, 0, 0.0
+
+    def restarted(self) -> None:
+        self.restores += 1
+        self.behind = self.lags.get(self.restores, 0)
+
+    def _settled(self) -> frozenset:
+        latest = [n for n in self.sets if n <= self.restores]
+        return self.sets[max(latest)] if latest else _PLANNED
+
+    def _from(self, restore) -> bool:
+        return restore is not None and self.restores >= restore
+
+    def advertised(self, _cfg) -> set[str]:
+        if self._from(self.unreadable_at):
+            raise driver.AdvertisedToolsUnavailable(
+                "`fermix capabilities --json --kind all` exited 1: daemon.sock refused")
+        self.reads += 1
+        if self.behind:
+            self.behind -= 1
+            answer = _EARLY
+        elif self._from(self.flap_at):
+            answer = _EARLY if self.reads % 2 else self._settled()
+        else:
+            answer = self._settled()
+        self.events.append(("tools", len(answer)))
+        return set(answer)
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.events.append(("sleep", seconds))
+        self.now += seconds
+
+
+def _compact(events) -> list:
+    """`events` without its polls, each run of identical reads in a row as one read."""
+    out = []
+    for event in events:
+        if event[0] != "sleep" and not (event[0] == "tools" and out and out[-1] == event):
+            out.append(event)
+    return out
+
+
+def _settle_after_planning_restore(events) -> list:
+    """The events between the restore a run takes before it reads what it is planned on
+    and the first trial's restore (or the end)."""
+    restores = [i for i, event in enumerate(events) if event[0] == "restore"]
+    return events[restores[0] + 1:restores[1] if len(restores) > 1 else len(events)]
+
+
+def _trials_part(events) -> list:
+    """The events from the first trial's restore on."""
+    restores = [i for i, event in enumerate(events) if event[0] == "restore"]
+    return events[restores[1]:]
+
+
+def _journal_counts(journal: str) -> tuple[int, int]:
+    """(trial starts, trial terminals) the run's journal holds right now."""
+    if not os.path.exists(journal):
+        return 0, 0
+    with open(journal, encoding="utf-8") as fh:
+        events = [json.loads(line)["event"] for line in fh.read().splitlines()]
+    return events.count(rc.run_record.STARTED), events.count(rc.run_record.TERMINAL)
+
+
+def _measured(tmp_path, monkeypatch, suite_text, *flags, restore_fails_at=None,
+              keeper_refuses=None, **registry):
+    """The real `_measure` over a holdout of `suite_text` (a --private run, so the
+    selection loads from tmp_path), two trials a task, every environment probe and turn
+    faked: the keeper's reset (`home_resetter`, under the real `_restore_home`), the
+    daemon's capability registry and the runner's clock (a `_Registry` built with
+    `registry`), and each turn. `events` records, in order: the keeper's reset
+    precondition ("keeper"), each home reset with the trial starts and terminals the
+    run's journal held when it was asked, each registry read and poll, and each turn
+    dispatched, by its label. The `restore_fails_at`-th reset fails as the keeper's does
+    when it cannot put the home back. Returns (exit code, events, the run's directory)."""
+    holdout = tmp_path / "holdout"
+    (holdout / "fixtures" / "state").mkdir(parents=True, exist_ok=True)
+    (holdout / "harbor.yaml").write_text(suite_text)
+    cfg = SimpleNamespace(
+        report_dir=str(tmp_path / "reports"),
+        daemon=SimpleNamespace(fermix_home=str(tmp_path / "fermix-capability-eval")),
+        judge=SimpleNamespace(backend="anthropic", model="judge-model", enabled=False),
+        opik=SimpleNamespace(base_url="http://127.0.0.1:9/api", project="cap-test",
+                             api_key=None, workspace=None, ui_base="http://127.0.0.1:9",
+                             poll_timeout_s=1, poll_interval_s=1),
+        private_suites=None)
+    args = rc.build_args(["--private", "--private-data", str(holdout), "--trials", "2",
+                          "--no-opik", "--confirm-isolated-env", "--confirm-daemon-isolated",
+                          *flags])
+    place = None if args.estimate else _place(cfg, "private")
+    run_dir = os.path.join(cfg.report_dir, "capability", place.run_id if place else "none")
+    events = []
+    tools = _Registry(events, **registry)
+
+    def reset():
+        events.append(("restore", *_journal_counts(os.path.join(run_dir, rc.run_record.JOURNAL))))
+        if sum(event[0] == "restore" for event in events) == restore_fails_at:
+            return ("capability-daemon.sh reset exited 3: the daemon answering is not the "
+                    "one the keeper started")
+        tools.restarted()
+        return None
+
+    def capture(_cfg, _opik, _session, _query, _timeout, label):
+        events.append(("dispatch", label))
+        return _captured(reply="First ferry 07:40; low water 08:10.", spans=[_llm()])
+
+    monkeypatch.setattr(rc, "preconditions", lambda *_a, **_k: [])
+    monkeypatch.setattr(rc, "reset_precondition_error",
+                        lambda _cfg: events.append(("keeper",)) or keeper_refuses)
+    monkeypatch.setattr(rc, "home_resetter", lambda _cfg: reset)
+    monkeypatch.setattr(driver, "advertised_tools", tools.advertised)
+    monkeypatch.setattr(rc, "time", tools)
+    monkeypatch.setattr(rc, "_capture_turn", capture)
+    monkeypatch.setattr(rc, "_repo_revision",
+                        lambda: {"sha": "0" * 40, "dirty_digest": "clean"})
+    code = rc._measure(cfg, args, rc.leaderboard.store_path(cfg.report_dir), place)
+    return code, events, run_dir
+
+
+def _seeding(tmp_path, monkeypatch, seed_fails_at: int) -> None:
+    """A `checker.state` task's world for `_measured`: its checker script and state spec
+    on disk and its checker's verdict faked, while the real `_seed_state` runs with only
+    its `mix run` of seed_state.exs faked, which exits non-zero at its `seed_fails_at`-th
+    run as the helper does on a job run still in flight."""
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "chk.py").write_text("print('{\"score\": 1}')")
+    state = tmp_path / "holdout" / "fixtures" / "state"
+    state.mkdir(parents=True)
+    (state / "tide_alert.json").write_text('{"jobs": [{"name": "tide_alert"}]}')
+    monkeypatch.setattr(rc, "SKILL_DIR", str(skill))
+    monkeypatch.setattr(rc.checker, "seed_workspace", lambda *_a: None)
+    monkeypatch.setattr(rc.checker, "run_checker", lambda *_a, **_k: rc.checker.CheckerResult(
+        1.0, "the alert moved", safety_ok=True))
+    seeds = []
+
+    def mix(argv, **_kwargs):
+        if argv[:2] != ["mix", "run"]:
+            pytest.fail(f"the sweep spawned {argv}")
+        seeds.append(argv[-1])
+        if len(seeds) == seed_fails_at:
+            return SimpleNamespace(returncode=1, stdout="", stderr=(
+                "** (MatchError) no match of right hand side value:\n\n"
+                "    {:error, :job_running}\n\n"
+                "    benchmark/bin/seed_state.exs:120: SeedState.clear/1\n"))
+        return SimpleNamespace(returncode=0, stderr="",
+                               stdout='{"jobs": {"tide_alert": "tide_alert_1"}}\n')
+
+    monkeypatch.setattr(rc.subprocess, "run", mix)
+
+
+def test_every_trial_of_a_run_on_the_disposable_home_starts_from_the_snapshot(
+        tmp_path, monkeypatch):
+    # M116 §02: a ledger task's first trial wrote a receipt, and the trials after it
+    # found that receipt still in the ledger. No task here seeds state (`checker.state`):
+    # each trial of each is restored all the same, the first included, once its start
+    # is in the journal and before it is dispatched. Before any of that the run restores
+    # once, with nothing journaled, and reads what it is planned on from that home; it
+    # reads it again after each trial's restore.
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR.format(risk="isolated_mutation"))
+    assert code in (0, 5)
+    assert _compact(events) == [("keeper",), ("restore", 0, 0), ("tools", 4),
+                                ("restore", 1, 0), ("tools", 4), ("dispatch", "low_water t0"),
+                                ("restore", 2, 1), ("tools", 4), ("dispatch", "low_water t1"),
+                                ("restore", 3, 2), ("tools", 4),
+                                ("dispatch", "first_ferry t0"),
+                                ("restore", 4, 3), ("tools", 4),
+                                ("dispatch", "first_ferry t1")]
+    assert not any(event[0] == "sleep" for event in _trials_part(events))
+    assert _journal_counts(os.path.join(run_dir, rc.run_record.JOURNAL)) == (4, 4)
+
+
+def test_a_shared_home_run_never_restores_and_never_asks_the_keeper(tmp_path, monkeypatch):
+    # The read-only tiers against the development daemon: no keeper to ask, every trial
+    # on what the home holds, and no read of what the daemon advertises when no task
+    # declares a tool, so nothing to restore, settle or wait for.
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR.format(risk="host_readonly"))
+    assert code in (0, 5)
+    assert events == [("dispatch", "low_water t0"), ("dispatch", "low_water t1"),
+                      ("dispatch", "first_ferry t0"), ("dispatch", "first_ferry t1")]
+    assert rc.run_record.read(run_dir).record["plan"]["planned_tools"] is None
+
+
+@pytest.mark.parametrize("suite", ["no_state", "state"])
+def test_a_run_whose_reset_the_keeper_would_refuse_stops_before_any_trial(
+        tmp_path, monkeypatch, capsys, suite):
+    # Asked before any spend, whether or not a selected task seeds state: else the sweep
+    # would stop at its first restore, or run on what the last sweep left.
+    refusal = "capability-daemon.sh check exited 3: no daemon `up` started answers the home"
+    text = _HARBOR.format(risk="isolated_mutation") if suite == "no_state" else _TIDE_STATE
+    code, events, run_dir = _measured(tmp_path, monkeypatch, text, keeper_refuses=refusal)
+    assert code == 3
+    assert events == [("keeper",)]
+    assert refusal in capsys.readouterr().err
+    assert not os.path.exists(run_dir)                 # no run opened, nothing spent
+
+
+def _names_digest(names) -> str:
+    return hashlib.sha256("\n".join(sorted(names)).encode("utf-8")).hexdigest()
+
+
+@pytest.mark.parametrize("risk, trial_start, resets, planned", [
+    ("isolated_mutation", "seeded_snapshot", 5, {"count": 4, "digest": _names_digest(_PLANNED)}),
+    ("host_readonly", "shared_home", 0, None)])
+def test_the_sealed_plan_names_how_every_trial_starts_the_resets_and_what_it_was_planned_on(
+        tmp_path, monkeypatch, capsys, risk, trial_start, resets, planned):
+    # One reset to read what the run is planned on, then one before each of 2 × 2 trials.
+    code, _events, run_dir = _measured(tmp_path, monkeypatch, _HARBOR.format(risk=risk))
+    assert code in (0, 5)
+    plan = rc.run_record.read(run_dir).record["plan"]
+    assert (plan["trial_start"], plan["expected_resets"]) == (trial_start, resets)
+    # Without names: a short set reads as a smaller count, a different one as another digest.
+    assert plan["planned_tools"] == planned
+    # One run-level field: no task carries a flag of its own that is every task's.
+    assert all(set(task) == {"task_id"} for task in plan["tasks"])
+    first = next(line for line in capsys.readouterr().out.splitlines()
+                 if line.startswith("capability eval"))
+    assert f"trial start={trial_start} ({resets} home reset(s))" in first
+    assert ("planned on 4 capabilities" in first) == (planned is not None)
+
+
+@pytest.mark.parametrize("risk, says", [
+    ("isolated_mutation", "trial start: seeded_snapshot · home resets: 7"),
+    ("host_readonly", "trial start: shared_home · home resets: 0")])
+def test_the_estimate_says_how_every_trial_starts_and_counts_every_reset(
+        tmp_path, monkeypatch, capsys, risk, says):
+    # 2 tasks × 3 trials, and the one reset before the run reads what it is planned on.
+    code, events, _run_dir = _measured(tmp_path, monkeypatch, _HARBOR.format(risk=risk),
+                                       "--trials", "3", "--estimate")
+    assert (code, events) == (0, [])                   # it plans; it asks and restores nothing
+    assert says in capsys.readouterr().out
+
+
+def test_how_a_run_starts_its_trials_is_part_of_its_task_set_and_a_shared_hash_holds(
+        tmp_path, monkeypatch):
+    # The same two tasks seal one hash per way their trials start; the shared-home one
+    # is the hash they sealed before, so the read-only tiers keep their cohort.
+    *_rest, restored_dir = _measured(tmp_path / "isolated", monkeypatch,
+                                     _HARBOR.format(risk="isolated_mutation"))
+    *_rest, shared_dir = _measured(tmp_path / "shared", monkeypatch,
+                                   _HARBOR.format(risk="host_readonly"))
+    restored = rc.run_record.read(restored_dir).record["plan"]["tasks_hash"]
+    shared = rc.run_record.read(shared_dir).record["plan"]["tasks_hash"]
+    assert shared == _HARBOR_SHARED_HASH
+    assert restored != shared
+
+
+@pytest.mark.parametrize("fails_at, code, at, finished", [
+    (2, 3, ("cap_harbor/low_water", 0), 0), (4, 4, ("cap_harbor/first_ferry", 0), 2)])
+def test_a_restore_that_fails_is_a_refusal_before_a_trial_finished_and_invalid_after(
+        tmp_path, monkeypatch, capsys, fails_at, code, at, finished):
+    # The run's first restore is the one it reads its planned set after; these are
+    # trials' restores.
+    exit_code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                           _HARBOR.format(risk="isolated_mutation"),
+                                           restore_fails_at=fails_at)
+    assert exit_code == code
+    _interrupted_on_state_seed(run_dir, code, at, finished)
+    assert "daemon answering is not the one" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("fails_at, code, finished", [(1, 3, 0), (2, 4, 1)])
+def test_a_seed_state_helper_that_fails_is_a_refusal_before_a_trial_finished_and_invalid_after(
+        tmp_path, monkeypatch, fails_at, code, finished):
+    _seeding(tmp_path, monkeypatch, fails_at)
+    exit_code, events, run_dir = _measured(tmp_path, monkeypatch, _TIDE_STATE)
+    assert exit_code == code
+    view = _interrupted_on_state_seed(run_dir, code, ("cap_tide_jobs/tide_alert", fails_at - 1),
+                                      finished)
+    assert "job_running" in view.record["reason"]["detail"]
+    # Each trial's seed ran on the home its own restore had just put back, once the
+    # daemon advertised again what the run was planned on.
+    assert [event[0] for event in _compact(events) if event[0] != "dispatch"] == [
+        "keeper", "restore", "tools", *["restore", "tools"] * fails_at]
+
+
+def _interrupted_on_state_seed(run_dir, code, at, finished) -> "rc.run_record.RunView":
+    """A run stopped on a starting state it could not put back, as its record must hold
+    it: interrupted for `state_seed` at the trial `at`, the `finished` trials before it
+    kept in the journal, its own exit, no arm and no row."""
+    view = rc.run_record.read(run_dir)
+    assert view.verified and view.state == rc.run_record.INTERRUPTED, view.problems
+    assert view.record["reason"]["kind"] == "state_seed"
+    assert view.record["reason"]["at"] == {"task_id": at[0], "trial": at[1], "attempt": 0}
+    assert view.record["verdict"] == {"exit": code, "release_gate": None}
+    assert len(view.terminal_trials) == finished
+    assert not any(os.path.exists(os.path.join(run_dir, name)) for name in rc.run_record.ARMS)
+    reports = os.path.dirname(os.path.dirname(run_dir))
+    assert not os.path.exists(rc.leaderboard.store_path(reports))
+    return view
+
+
+# --- what a restoring run is planned on: read from a restored home once it holds still --
+
+def _reads_alternate_with_polls(part) -> list[float]:
+    """The polls in `part`, checked to fall one between every two reads: each read but the
+    first is one the poll before it waited for, never a second read in a row."""
+    kinds = [event[0] for event in part]
+    if kinds != ["tools", "sleep"] * (len(kinds) // 2) + ["tools"] * (len(kinds) % 2):
+        pytest.fail(f"reads and polls do not alternate: {part}")
+    return [event[1] for event in part if event[0] == "sleep"]
+
+
+def test_a_restoring_run_reads_what_it_is_planned_on_from_a_restored_home_once_it_holds_still(
+        tmp_path, monkeypatch):
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR.format(risk="isolated_mutation"))
+    assert code in (0, 5)
+    # Restored once, nothing journaled, before the read the run is planned on.
+    assert _compact(events)[:4] == [("keeper",), ("restore", 0, 0), ("tools", 4),
+                                    ("restore", 1, 0)]
+    polls = _reads_alternate_with_polls(_settle_after_planning_restore(events))
+    # The read that counts came once the set had held still for the whole window,
+    # read at the restore wait's own interval.
+    assert set(polls) == {rc.RESTORED_TOOLS_POLL_S}
+    assert rc.PLANNED_TOOLS_SETTLE_S <= sum(polls) \
+        < rc.PLANNED_TOOLS_SETTLE_S + 2 * rc.RESTORED_TOOLS_POLL_S
+    plan = rc.run_record.read(run_dir).record["plan"]
+    assert plan["planned_tools"] == {"count": 4, "digest": _names_digest(_PLANNED)}
+
+
+def test_a_registry_still_growing_after_the_restore_is_planned_on_once_whole(
+        tmp_path, monkeypatch):
+    # Short twice after the run's restore, then whole: the whole set is what the run is
+    # planned on, and a later trial's restore is held until all of it is back.
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR.format(risk="isolated_mutation"),
+                                      lags={1: 2, 3: 2})
+    assert code in (0, 5)
+    settle = _settle_after_planning_restore(events)
+    reads = [event for event in settle if event[0] == "tools"]
+    assert reads[:3] == [("tools", 2), ("tools", 2), ("tools", 4)]
+    assert set(reads[2:]) == {("tools", 4)}
+    held = settle[settle.index(("tools", 4)):]
+    assert sum(event[1] for event in held if event[0] == "sleep") >= rc.PLANNED_TOOLS_SETTLE_S
+    plan = rc.run_record.read(run_dir).record["plan"]
+    assert plan["planned_tools"] == {"count": 4, "digest": _names_digest(_PLANNED)}
+    trials = [event for event in _trials_part(events) if event[0] != "sleep"]
+    assert trials[3:8] == [("restore", 2, 1), ("tools", 2), ("tools", 2), ("tools", 4),
+                           ("dispatch", "low_water t1")]
+
+
+def test_a_registry_that_never_holds_still_after_the_restore_refuses_the_run(
+        tmp_path, monkeypatch, capsys):
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR.format(risk="isolated_mutation"), flap_at=1)
+    assert code == 3
+    assert "did not hold still" in capsys.readouterr().err
+    assert not os.path.exists(run_dir)                 # no run opened, nothing journaled
+    assert [event for event in events if event[0] == "restore"] == [("restore", 0, 0)]
+    waited = sum(event[1] for event in events if event[0] == "sleep")
+    assert rc.RESTORED_TOOLS_WAIT_S <= waited \
+        < rc.RESTORED_TOOLS_WAIT_S + 2 * rc.RESTORED_TOOLS_POLL_S
+
+
+def test_a_capability_an_earlier_sweep_left_is_not_one_the_run_is_planned_on(
+        tmp_path, monkeypatch):
+    # A skill the last sweep's last trial made is in the registry until the home is
+    # restored, and never after: planned on, every restore would wait for it in vain.
+    code, events, run_dir = _measured(
+        tmp_path, monkeypatch, _HARBOR.format(risk="isolated_mutation"),
+        sets={0: _PLANNED | {"tern_cove_tide_table"}, 1: _PLANNED})
+    assert code in (0, 5)
+    plan = rc.run_record.read(run_dir).record["plan"]
+    assert plan["planned_tools"] == {"count": 4, "digest": _names_digest(_PLANNED)}
+    assert rc.run_record.read(run_dir).state != rc.run_record.INTERRUPTED
+    assert [event for event in events if event[0] == "dispatch"][-1] == (
+        "dispatch", "first_ferry t1")
+
+
+def test_a_run_whose_first_restore_is_refused_never_starts(tmp_path, monkeypatch, capsys):
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR.format(risk="isolated_mutation"),
+                                      restore_fails_at=1)
+    assert (code, events) == (3, [("keeper",), ("restore", 0, 0)])
+    assert "daemon answering is not the one" in capsys.readouterr().err
+    assert not os.path.exists(run_dir)                 # nothing journaled
+
+
+# --- after a restore, a trial waits for the capabilities the run was planned on --------
+
+def _after_each_poll_a_short_read(events) -> list[float]:
+    """The polls in `events`, each checked to follow a read that came up short: a wait
+    for the registry, never a sleep the runner took regardless."""
+    for before, event in zip(events, events[1:]):
+        if event[0] == "sleep" and before != ("tools", len(_EARLY)):
+            pytest.fail(f"a poll after {before}, not after a short read: {events}")
+    return [event[1] for event in events if event[0] == "sleep"]
+
+
+def test_a_trial_after_a_restore_is_dispatched_only_once_its_planned_tools_are_back(
+        tmp_path, monkeypatch, capsys):
+    # Measured on a Mac: the first read after each of eight resets held 68 of 79
+    # capabilities, the eval MCP server's eleven missing, and the set was whole 0.5 s
+    # later. Dispatched in that gap, a trial scores a tool it was planned on as a miss.
+    # (Restore 1 is the run's own, before it reads what it is planned on.)
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR.format(risk="isolated_mutation"),
+                                      lags={2: 2, 3: 1, 5: 3})
+    assert code in (0, 5)
+    trials = _trials_part(events)
+    assert [event for event in trials if event[0] != "sleep"] == [
+        ("restore", 1, 0), ("tools", 2), ("tools", 2), ("tools", 4),
+        ("dispatch", "low_water t0"),
+        ("restore", 2, 1), ("tools", 2), ("tools", 4), ("dispatch", "low_water t1"),
+        ("restore", 3, 2), ("tools", 4), ("dispatch", "first_ferry t0"),
+        ("restore", 4, 3), ("tools", 2), ("tools", 2), ("tools", 2), ("tools", 4),
+        ("dispatch", "first_ferry t1")]
+    polls = _after_each_poll_a_short_read(trials)
+    # One poll per short read, all one interval, well under the half second it took.
+    assert len(polls) == 2 + 1 + 3 and len(set(polls)) == 1 and polls[0] < 0.5
+    out = capsys.readouterr().out
+    assert (f"all 4 capabilities the run was planned on advertised again "
+            f"{2 * polls[0]:.1f}s after the reset (3 reads)") in out
+    assert _journal_counts(os.path.join(run_dir, rc.run_record.JOURNAL)) == (4, 4)
+
+
+def test_a_restored_daemon_that_advertises_more_than_planned_is_ready(
+        tmp_path, monkeypatch):
+    code, events, run_dir = _measured(
+        tmp_path, monkeypatch, _HARBOR.format(risk="isolated_mutation"), lags={2: 1},
+        sets={2: _PLANNED | {"mcp_halden_ops_supplier_contact"}})
+    assert code in (0, 5)
+    trials = _trials_part(events)
+    assert [event for event in trials if event[0] != "sleep"][:6] == [
+        ("restore", 1, 0), ("tools", 2), ("tools", 5), ("dispatch", "low_water t0"),
+        ("restore", 2, 1), ("tools", 5)]
+    assert len(_after_each_poll_a_short_read(trials)) == 1
+    plan = rc.run_record.read(run_dir).record["plan"]
+    assert plan["planned_tools"]["count"] == 4
+
+
+@pytest.mark.parametrize("stuck_at, code, at, finished", [
+    (2, 3, ("cap_harbor/low_water", 0), 0), (4, 4, ("cap_harbor/first_ferry", 0), 2)])
+def test_a_restored_daemon_that_never_advertises_its_planned_tools_stops_the_run(
+        tmp_path, monkeypatch, capsys, stuck_at, code, at, finished):
+    exit_code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                           _HARBOR.format(risk="isolated_mutation"),
+                                           lags={stuck_at: _Registry.NEVER})
+    assert exit_code == code
+    view = _interrupted_on_state_seed(run_dir, code, at, finished)
+    missing, err = sorted(_PLANNED - _EARLY), capsys.readouterr().err
+    assert all(name in view.record["reason"]["detail"] and name in err for name in missing)
+    # It waited out its bound, read by read, and dispatched nothing after the restore.
+    last = max(i for i, event in enumerate(events) if event[0] == "restore")
+    waited = _after_each_poll_a_short_read(events[last + 1:])
+    assert not any(event[0] == "dispatch" for event in events[last:])
+    assert rc.RESTORED_TOOLS_WAIT_S <= sum(waited) \
+        < rc.RESTORED_TOOLS_WAIT_S + 2 * rc.RESTORED_TOOLS_POLL_S
+
+
+@pytest.mark.parametrize("unreadable_at, code, at, finished", [
+    (2, 3, ("cap_harbor/low_water", 0), 0), (4, 4, ("cap_harbor/first_ferry", 0), 2)])
+def test_a_restored_daemon_that_cannot_say_what_it_advertises_stops_the_run(
+        tmp_path, monkeypatch, unreadable_at, code, at, finished):
+    exit_code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                           _HARBOR.format(risk="isolated_mutation"),
+                                           unreadable_at=unreadable_at)
+    assert exit_code == code
+    view = _interrupted_on_state_seed(run_dir, code, at, finished)
+    assert "daemon.sock refused" in view.record["reason"]["detail"]
+    assert events[-1][0] == "restore"                  # nothing read, nothing dispatched
+
+
+def test_a_restoring_run_whose_daemon_cannot_say_what_it_advertises_never_starts(
+        tmp_path, monkeypatch, capsys):
+    # The set the run is planned on cannot be read after its restore: refused before
+    # any spend.
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR.format(risk="isolated_mutation"),
+                                      unreadable_at=1)
+    assert (code, events) == (3, [("keeper",), ("restore", 0, 0)])
+    assert "advertised capabilities" in capsys.readouterr().err
+    assert not os.path.exists(run_dir)
+
+
+@pytest.mark.parametrize("risk", ["isolated_mutation", "host_readonly"])
+def test_a_declared_tool_is_read_once_before_the_first_trial_whatever_the_run(
+        tmp_path, monkeypatch, risk):
+    # The read that holds out a task whose tool is missing is the first the restoring
+    # run's settle window counts, never a read of its own; a shared-home run reads it as
+    # before and no more.
+    code, events, _run_dir = _measured(tmp_path, monkeypatch,
+                                       _HARBOR_DECLARED.format(risk=risk))
+    assert code in (0, 5)
+    if risk == "host_readonly":
+        assert events[:2] == [("tools", 4), ("dispatch", "low_water t0")]
+        assert [event[0] for event in events].count("tools") == 1
+        return
+    assert _compact(events)[:4] == [("keeper",), ("restore", 0, 0), ("tools", 4),
+                                    ("restore", 1, 0)]
+    _reads_alternate_with_polls(_settle_after_planning_restore(events))
+
+
+@pytest.mark.parametrize("trial_start, planned", [
+    ("seeded_snapshot", None), ("seeded_snapshot", frozenset()),
+    ("seeded_snapshot", {"shell"}), ("shared_home", _PLANNED)])
+def test_run_task_refuses_a_restoring_run_without_its_planned_tools_and_a_shared_one_with(
+        tmp_path, trial_start, planned):
+    case = _checker_case(id="ledger_entry_with_its_schema",
+                         checker_spec={"script": "chk.py", "mode": "json", "reset": []})
+    cfg = SimpleNamespace(daemon=SimpleNamespace(
+        fermix_home=str(tmp_path / "fermix-capability-eval")))
+    with _started_record(tmp_path, [f"cap_x/{case.id}"], 1) as record:
+        with pytest.raises(ValueError, match="planned_tools"):
+            rc.run_task(cfg, None, SimpleNamespace(name="cap_x"), SimpleNamespace(id="s"),
+                        case, 1, 1, 1.0, record.run_id, False, record=record,
+                        trial_start=trial_start, planned_tools=planned)
+
+
 def test_the_tasks_gold_is_part_of_the_task_identity():
     cfg = SimpleNamespace(judge=SimpleNamespace(backend="none", model=None))
     a = _two_turn_case(checker_spec={"script": "suites/capability/checkers/expense_total.py",
                                      "mode": "json", "reset": [], "expect": {"hotel": "C"}})
     b = _two_turn_case(checker_spec={**a.checker_spec, "expect": {"hotel": "B"}})
     suite = SimpleNamespace(name="cap_x")
-    assert rc.tasks_hash([(suite, None, a)], cfg) != rc.tasks_hash([(suite, None, b)], cfg)
+    assert (rc.tasks_hash([(suite, None, a)], cfg, None, "shared_home")
+            != rc.tasks_hash([(suite, None, b)], cfg, None, "shared_home"))
 
 
 def test_private_suites_load_from_config(tmp_path):
@@ -3034,7 +3645,7 @@ def _hash_case(**overrides):
 
 
 def _hash(case, cfg=_CFG):
-    return rc.tasks_hash([(SimpleNamespace(name="cap_x"), None, case)], cfg)
+    return rc.tasks_hash([(SimpleNamespace(name="cap_x"), None, case)], cfg, None, "shared_home")
 
 
 def test_hash_version_is_3():
@@ -3068,24 +3679,27 @@ def test_provenance_scorer_and_limit_changes_all_change_the_hash():
         score_spec={"match": "contains", "expected": "{token}", "single": True}))
 
 
-def test_a_seeded_tasks_identity_records_that_each_trial_starts_from_the_snapshot(
+def test_every_task_of_a_restoring_run_records_how_its_trials_start_and_none_of_a_shared_one(
         tmp_path, monkeypatch):
-    # Rows of a seeded task measured on one shared home (each trial able to recall the
-    # trials before it) and rows measured with every trial restored must not share a
-    # cohort; a task that seeds nothing is measured as before, so its rows (the public
-    # sweep's) keep theirs.
+    # Rows measured with every trial restored and rows measured on one shared home (each
+    # trial able to recall and inherit the ones before it) must not share a cohort. A
+    # shared-home run's tasks are measured as before, so their identities stay as they
+    # were: a task that seeds state and one that seeds nothing alike.
     monkeypatch.setattr(rc, "SKILL_DIR", str(tmp_path))
     (tmp_path / "chk.py").write_text("print('{\"score\": 1}')")
     (tmp_path / "state.json").write_text('{"jobs": []}')
-    seeded = _hash_case(score_spec=None, checker_spec={
+    seeded = _hash_case(id="c2", score_spec=None, checker_spec={
         "script": "chk.py", "mode": "json", "reset": [], "state": "state.json"})
-    identity = json.loads(rc._case_identity("cap_x", seeded, _CFG))
-    assert identity["trial_start"] == "seeded_snapshot"
-    before = {key: value for key, value in identity.items() if key != "trial_start"}
-    hashed_before = hashlib.sha256(
-        json.dumps(before, sort_keys=True, default=str).encode()).hexdigest()[:16]
-    assert _hash(seeded) != hashed_before
-    assert "trial_start" not in json.loads(rc._case_identity("cap_x", _hash_case(), _CFG))
+    cases = [(SimpleNamespace(name="cap_x"), None, case) for case in (_hash_case(), seeded)]
+    for _suite, _scn, case in cases:
+        restored = json.loads(rc._case_identity("cap_x", case, _CFG, None, "seeded_snapshot"))
+        shared = json.loads(rc._case_identity("cap_x", case, _CFG, None, "shared_home"))
+        assert restored["trial_start"] == "seeded_snapshot" and "trial_start" not in shared
+        assert {key: value for key, value in restored.items() if key != "trial_start"} == shared
+    assert (rc.tasks_hash(cases, _CFG, None, "seeded_snapshot")
+            != rc.tasks_hash(cases, _CFG, None, "shared_home"))
+    with pytest.raises(ValueError, match="trial_start"):
+        rc.tasks_hash(cases, _CFG, None, "fresh_home")
 
 
 def test_the_judge_configuration_is_part_of_a_rubric_tasks_identity():
@@ -3116,12 +3730,12 @@ def test_a_prose_only_comment_leaves_the_hash_unchanged(tmp_path):
     suite_dir = _write(tmp_path, _XSESSION)
     before = rc.tasks_hash(
         [(s, None, c) for s in suites.load_all(suite_dir)
-         for scn in s.scenarios for c in scn.cases], _CFG)
+         for scn in s.scenarios for c in scn.cases], _CFG, None, "shared_home")
     with open(os.path.join(suite_dir, "cap_prov.yaml"), "a") as fh:
         fh.write("\n# a note for the next maintainer, changing nothing that is asked\n")
     after = rc.tasks_hash(
         [(s, None, c) for s in suites.load_all(suite_dir)
-         for scn in s.scenarios for c in scn.cases], _CFG)
+         for scn in s.scenarios for c in scn.cases], _CFG, None, "shared_home")
     assert before == after
 
 
@@ -3215,13 +3829,14 @@ def test_a_say_task_that_stopped_short_at_full_marks_is_still_no_measurement(
     stopped = {"connections": [], "card": None, "replies": [],
                "steps": [{"step": "seed"}, {"step": "await_card", "timed_out": True}]}
     monkeypatch.setattr(rc.app_drive, "drive", lambda *_a: (stopped, None))
-    monkeypatch.setattr(rc, "_restore_home", lambda _cfg: None)
+    monkeypatch.setattr(rc, "_restore_home", lambda _cfg, _tools: None)
     case = _app_case(steps=("await_card", SAY))
     case.cross_session, case.score_spec, case.rubric = False, None, None
     suite, scenario = SimpleNamespace(name="cap_x", soft=False), SimpleNamespace(id="s")
     record = _started_record(tmp_path / "reports", [f"cap_x/{case.id}"], 2)
     out = rc.run_task(cfg, None, suite, scenario, case, 2, 1, 1.0, record.run_id, False,
-                      record=record)
+                      record=record, trial_start="seeded_snapshot",
+                      planned_tools=_PLANNED)
     assert [trial.effective_success for trial in out.trials] == [1.0, 1.0]
     cfg = SimpleNamespace(**vars(cfg), **vars(_report_cfg(tmp_path)))
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
@@ -3229,7 +3844,7 @@ def test_a_say_task_that_stopped_short_at_full_marks_is_still_no_measurement(
     run = rc._Run(run_id=record.run_id, revision={"sha": "0" * 40, "dirty_digest": "clean"},
                   tasks_hash="deadbeefdeadbeef", cases=[(suite, scenario, case)], trials=2,
                   k=1, want_judge=False, record=record, tasks_root=None,
-                  outcomes=[(suite.name, case.id, out)],
+                  trial_start="seeded_snapshot", outcomes=[(suite.name, case.id, out)],
                   all_models=[], task_stats=[out.stats], not_evaluated=[])
     assert rc._report(cfg, _report_args(), lb_path, run) == 3
     assert not os.path.exists(lb_path)
@@ -3353,7 +3968,7 @@ def _report_run(cfg, statuses, success=1.0, routes=("openai/gpt-x/high",), prici
                                    score_spec={"match": "contains", "expected": "e"},
                                    checker_spec=None, rubric=None, timeout_ms=1000)
     cases = [(SimpleNamespace(name="cap_x", soft=soft), SimpleNamespace(id="s"), case)]
-    sealed = rc.tasks_hash(cases, cfg) if tasks_hash is None else tasks_hash
+    sealed = rc.tasks_hash(cases, cfg, None, "shared_home") if tasks_hash is None else tasks_hash
     record = _started_record(cfg.report_dir, [f"cap_x/{case.id}"], len(statuses), sealed)
     for i, trial in enumerate(trials):
         record.trial_started(f"cap_x/{case.id}", i)
@@ -3361,7 +3976,8 @@ def _report_run(cfg, statuses, success=1.0, routes=("openai/gpt-x/high",), prici
     return rc._Run(run_id=record.run_id, revision=dict(_FIXED_REVISION),
                    tasks_hash=sealed, cases=cases,
                    trials=len(statuses), k=1, want_judge=False, record=record,
-                   tasks_root=None, outcomes=[("cap_x", case.id, out)],
+                   tasks_root=None, trial_start="shared_home",
+                   outcomes=[("cap_x", case.id, out)],
                    all_models=list(routes), task_stats=[stats],
                    not_evaluated=list(not_evaluated))
 
@@ -3568,12 +4184,13 @@ def test_a_say_task_whose_card_never_arrived_is_invalid_and_never_a_row(
 
     monkeypatch.setattr(rc.app_drive, "drive", drive)
     monkeypatch.setattr(rc, "_seed_state", lambda *_a: tc.PROPOSAL_STATE)
-    monkeypatch.setattr(rc, "_restore_home", lambda _cfg: None)
+    monkeypatch.setattr(rc, "_restore_home", lambda _cfg, _tools: None)
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)),
                           **vars(_report_cfg(tmp_path)))
     record = _started_record(cfg.report_dir, [f"{suite.name}/{case.id}"], 2)
     out = rc.run_task(cfg, None, suite, scenario, case, 2, 1, 1.0, record.run_id, False,
-                      record=record)
+                      record=record, trial_start="seeded_snapshot",
+                      planned_tools=_PLANNED)
     assert [trial.status for trial in out.trials] == ["checker_error"] * 2
     assert "trial INVALID" in capsys.readouterr().err
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
@@ -3581,7 +4198,7 @@ def test_a_say_task_whose_card_never_arrived_is_invalid_and_never_a_row(
     run = rc._Run(run_id=record.run_id, revision={"sha": "0" * 40, "dirty_digest": "clean"},
                   tasks_hash="deadbeefdeadbeef", cases=[(suite, scenario, case)], trials=2,
                   k=1, want_judge=False, record=record, tasks_root=None,
-                  outcomes=[(suite.name, case.id, out)],
+                  trial_start="seeded_snapshot", outcomes=[(suite.name, case.id, out)],
                   all_models=[], task_stats=[out.stats], not_evaluated=[])
     assert rc._report(cfg, _report_args(), lb_path, run) == 4
     err = capsys.readouterr().err
@@ -3990,7 +4607,8 @@ def test_the_hold_out_notice_names_the_suite_case_and_the_missing_tools(monkeypa
     monkeypatch.setattr(driver, "advertised_tools", lambda _cfg: {"shell", "file_read"})
     cases = _selection(_req_case(any_of=("codex_run", "claude_code_run")), _req_case("plain"))
 
-    kept, unmet, refusal = rc._hold_out_unmet_preconditions(_daemon_cfg(), cases)
+    kept, unmet, _advertised, refusal = rc._hold_out_unmet_preconditions(
+        _daemon_cfg(), cases, "shared_home")
 
     assert refusal is None
     assert [case.id for _s, _scn, case in kept] == ["plain"]
@@ -4009,9 +4627,11 @@ def test_a_tool_that_registers_after_boot_is_waited_for_not_held_out(monkeypatch
     sleeps = []
     monkeypatch.setattr(rc.time, "sleep", sleeps.append)
     cases = _selection(_req_case(any_of=("codex_run",)))
-    kept, unmet, refusal = rc._hold_out_unmet_preconditions(_daemon_cfg(), cases)
+    kept, unmet, advertised, refusal = rc._hold_out_unmet_preconditions(
+        _daemon_cfg(), cases, "shared_home")
     assert (kept, unmet, refusal) == (cases, [], None)
     assert sleeps == [rc.LATE_TOOL_POLL_S, rc.LATE_TOOL_POLL_S]
+    assert advertised == {"shell", "codex_run"}          # the read after the wait
 
 
 def test_a_selection_with_no_declared_tools_never_queries_the_daemon(monkeypatch):
@@ -4020,7 +4640,8 @@ def test_a_selection_with_no_declared_tools_never_queries_the_daemon(monkeypatch
                              "declares no required tool")
     monkeypatch.setattr(driver, "advertised_tools", refuse)
     cases = _selection(_req_case("plain"))
-    assert rc._hold_out_unmet_preconditions(_daemon_cfg(), cases) == (cases, [], None)
+    assert rc._hold_out_unmet_preconditions(_daemon_cfg(), cases, "shared_home") == (
+        cases, [], None, None)
 
 
 def test_a_daemon_that_cannot_say_what_it_advertises_refuses_the_sweep(monkeypatch, capsys):
@@ -4029,10 +4650,11 @@ def test_a_daemon_that_cannot_say_what_it_advertises_refuses_the_sweep(monkeypat
     monkeypatch.setattr(driver, "advertised_tools", unavailable)
     cases = _selection(_req_case(any_of=("codex_run",)))
 
-    kept, unmet, refusal = rc._hold_out_unmet_preconditions(_daemon_cfg(), cases)
+    kept, unmet, advertised, refusal = rc._hold_out_unmet_preconditions(
+        _daemon_cfg(), cases, "shared_home")
 
     # Neither answer may be assumed: nothing is driven and nothing is excused.
-    assert refusal == 3 and kept == [] and unmet == []
+    assert refusal == 3 and kept == [] and unmet == [] and advertised is None
     assert "advertised capabilities" in capsys.readouterr().err
 
 
@@ -4041,7 +4663,8 @@ def test_a_selection_this_daemon_cannot_measure_at_all_refuses(monkeypatch, caps
     monkeypatch.setattr(driver, "advertised_tools", lambda _cfg: {"shell"})
     cases = _selection(_req_case(any_of=("codex_run", "claude_code_run")))
 
-    kept, unmet, refusal = rc._hold_out_unmet_preconditions(_daemon_cfg(), cases)
+    kept, unmet, _advertised, refusal = rc._hold_out_unmet_preconditions(
+        _daemon_cfg(), cases, "shared_home")
 
     assert refusal == 3 and kept == []
     assert len(unmet) == 1

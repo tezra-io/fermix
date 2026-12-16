@@ -30,8 +30,9 @@ each nightly lookup counts as an access. A skipped night files no issue. If the
 separates the measurement job from the quality gate: `4` means the measurement
 was INVALID (a trial's trace never arrived, a checker/evaluator failed, more than
 one route served the sweep, the task set changed while the run ran or could not be
-read again as it finalized, a usage limit, invalidated auth, or an unavailable
-judge) and **no leaderboard row is written**, so the tier is red about the
+read again as it finalized, a usage limit, invalidated auth, an unavailable judge,
+or a trial's starting state that could not be put back once a trial had finished)
+and **no leaderboard row is written**, so the tier is red about the
 harness, not the candidate. The first four kinds keep `results.invalid.json` and
 a banner-marked report for diagnosis; the abort kinds stop the sweep where it
 stood, print the reason to stderr and leave the run `interrupted` (its `run.json`
@@ -39,7 +40,10 @@ names the reason and the trial it stopped on, its `trials.jsonl` keeps every tri
 that finished), because there is no completed set of outcomes to score. `5` means
 the measurement was valid and recorded and the predeclared release gate is RED.
 `0` is valid plus a green gate, or a valid soft-only run, which has no gate; `2`
-and `3` are a refused selection and unmet preconditions respectively. `1` means
+and `3` are a refused selection and unmet preconditions respectively (among them a
+reset the keeper would refuse, asked before any spend by a run that starts every
+trial from the eval home's snapshot, as the deterministic sweep does, and a starting
+state not put back before any trial had finished). `1` means
 the run's own record (`run.json`, `trials.jsonl`) or its invocation's could not be
 written (full or failing storage): the sweep stops where it stands, nothing after
 the last durable record is driven or scored, the run and its invocation read as

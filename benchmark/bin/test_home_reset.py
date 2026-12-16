@@ -2039,6 +2039,10 @@ def _seeded_trials(home: Path, reports: Path, monkeypatch, events: list):
         return _graded_turn()
 
     monkeypatch.setattr(rc, "_capture_turn", turn)
+    # The fake daemon models no capability registry: after each restore it advertises
+    # what the run was planned on.
+    planned = frozenset({"shell", "file_read"})
+    monkeypatch.setattr(rc.driver, "advertised_tools", lambda _cfg: set(planned))
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)),
                           opik=SimpleNamespace(project="fermix-capability-eval"))
     suite, scenario, case = _seeded_task()
@@ -2049,7 +2053,8 @@ def _seeded_trials(home: Path, reports: Path, monkeypatch, events: list):
                               ) as record:
         record.start()
         return rc.run_task(cfg, None, suite, scenario, case, 2, 2, 1.0, run_id, False,
-                           record=record)
+                           record=record, trial_start="seeded_snapshot",
+                           planned_tools=planned)
 
 
 def test_no_trial_of_a_seeded_task_can_recall_an_earlier_trials_conversation(

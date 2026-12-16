@@ -1269,10 +1269,14 @@ scheduled job, cancels every active reminder, closes every live open loop, then
 creates the spec's through `Jobs.Registry`, the scheduler's claim/settle calls (for
 past runs), `Temporal.Registry` and, for open loops, `Memory.Repo` directly.
 
-Before that seed, every trial of such a task first puts the whole eval home back to
-the snapshot `capability-daemon.sh up` took (`capability-daemon.sh reset`: stop the
-daemon, restore memory.db, `memory/` and the rest of the seeded state, start it again,
-one restart per trial). Every trial asks about the same seeded world, the same jobs
+Before that seed the whole eval home goes back to the snapshot `capability-daemon.sh
+up` took (`capability-daemon.sh reset`: stop the daemon, restore memory.db, `memory/`
+and the rest of the seeded state, start it again, one restart per trial), as it does
+before every trial of every task of a run on the disposable home, the first included:
+a run whose selection needs that home (an `isolated_mutation` scenario or a checker
+task) restores before every trial whether or not a task seeds state, and a run that
+does not (the read-only tiers against the development daemon) never restores. Every
+trial of a seeded task asks about the same seeded world, the same jobs
 under the same names, and its turn runs in a chat of its own that no seed clears: what
 an earlier trial's turn said there (its history and the search index over it, the
 memory review's notes on it, the USER.md and MEMORY.md they render, which the daemon
@@ -1282,12 +1286,14 @@ carries a reset out, restarting the daemon with `up`'s environment; it refuses o
 replacing nothing, when no keeper runs for the home (a daemon started by hand), when a
 daemon it did not start answers the home, when the snapshot was taken again since its
 `up`, or when the run reads another Opik project than the daemon exports to. A
-selection with such a task asks it the same (`capability-daemon.sh check`) and is
-refused on exit 3 before anything runs; a restore that fails mid-sweep stops the sweep
-on exit 3 as a failed seed does. A daemon that exited by itself between two trials is
+run that restores asks it the same (`capability-daemon.sh check`) and is refused on
+exit 3 before anything runs; a restore that fails mid-sweep stops the sweep as a failed
+seed does, `interrupted`: on exit 3 when no trial had finished, on exit 4 once one had.
+A daemon that exited by itself between two trials is
 started again by the next reset, which names it, with its exit code, on the console and
-in `daemon.log`. Such a task's identity records how its trials start
-(`trial_start`), so its rows measured before this sit in a cohort of their own. The
+in `daemon.log`. Every task of a run that restores records how its trials start
+(`trial_start: seeded_snapshot`), so its rows measured before this sit in a cohort of
+their own; a task of a run that does not carries no key. The
 behavioral runner's `state:` does the
 same with `--reset-home`, and holds a `state:` case out as NOT EVALUATED without it.
 The spec:

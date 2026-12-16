@@ -21,7 +21,9 @@
 #                                  `up` took and start the daemon again with `up`'s
 #                                  environment, so the next attempt starts from the seeded
 #                                  world (run_eval.py --reset-home calls it before each one,
-#                                  and run_capability.py before each `checker.state` trial)
+#                                  and run_capability.py once before a run on the disposable
+#                                  home reads what it is planned on, then before every trial
+#                                  of it, the first included)
 #   capability-daemon.sh check     ask whether a reset would be carried out; changes nothing
 #   capability-daemon.sh run       the release command: sync the private suites, up, the
 #                                  preflight, the public sweep, the private sweep, then down
@@ -62,10 +64,13 @@
 # not write its record, a run that does not verify or recorded no exit, a runner exit
 # that disagrees with its run, one still running when the invocation ended. The parent
 # takes the first of 4, 3, 2, 5 among them, else 0:
-#   4 a required component invalid, interrupted on an abort, or without a code of its own
+#   4 a required component invalid, interrupted on an abort (a trial's seeded state it
+#     could not restore once a trial had finished among them), or without a code of
+#     its own
 #   3 preconditions: a stage before any sweep failed (sync, up, preflight, another
-#     owner), a runner's own exit 3 (unmet preconditions, no route, a seeded state it
-#     could not restore), or a teardown that failed after a green run
+#     owner), a runner's own exit 3 (unmet preconditions, no route, a trial's seeded
+#     state it could not restore before any trial had finished), or a teardown that
+#     failed after a green run
 #   2 a runner refused its selection, arguments or judge
 #   5 every required component measured, a release gate red
 #   0 every required component measured, every gate green (a soft axis has none),
