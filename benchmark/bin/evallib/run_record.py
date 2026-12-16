@@ -232,8 +232,8 @@ _IDENTITY_KEYS = {"repo", "tasks_hash", "differs", "error"}
 def _identity(identity: dict) -> dict:
     """The identity a run read again as it finalized, beside the one its plan sealed:
     what it read (None where the read failed), the names of what differs (empty when
-    nothing does) and the error that stopped the read, if one did. A record, not a
-    verdict: nothing here changes the run's state or exit."""
+    nothing does) and the errors that stopped a read, if any did. The repo revision is
+    a record only; the task set decides whether the run may finish (finish)."""
     if not (isinstance(identity, dict) and set(identity) == _IDENTITY_KEYS
             and isinstance(identity["differs"], list)
             and all(isinstance(name, str) for name in identity["differs"])
@@ -374,13 +374,20 @@ class RunWriter:
                arm_name: str | None = None, arm: dict | None = None) -> None:
         """running → finished | invalid, once every planned trial is terminal: seal the
         journal, write the arm tied to this run, then replace run.json with the
-        terminal state, both checksums and the identity read again at the end."""
+        terminal state, both checksums and the identity read again at the end. A run
+        finishes only with the task set its plan sealed, read again unchanged: one that
+        changed or could not be read again is an invalid run."""
         self._require_next(state)
         if state not in (FINISHED, INVALID) or arm_name not in _ARM_FOR[state]:
             raise ValueError(f"a {state} run cannot carry the arm {arm_name!r}")
         if (arm is None) != (arm_name is None):
             raise ValueError("an arm needs both its name and its payload")
         identity = _identity(identity)
+        sealed = self._record["plan"].get("tasks_hash")
+        if state == FINISHED and (identity["tasks_hash"] is None
+                                  or identity["tasks_hash"] != sealed):
+            raise ValueError(f"run {self.run_id} cannot finish: its task set read again is "
+                             f"{identity['tasks_hash']!r}, not the {sealed!r} its plan sealed")
         reason = None if reason is None else _reason(reason)
         missing = _planned_keys(self._record["plan"]) - self._terminal
         if self._open is not None or missing:

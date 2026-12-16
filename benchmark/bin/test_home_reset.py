@@ -1601,7 +1601,8 @@ if argv[0] == "--check":
 inv, comp, run_id = (argv[argv.index(flag) + 1]
                      for flag in ("--invocation-id", "--component", "--run-id"))
 task = "cap_kestrel/one"
-with run_record.create({capability!r}, run_id, {{"tasks": [{{"task_id": task}}], "trials": 1}},
+plan = {{"tasks": [{{"task_id": task}}], "trials": 1, "tasks_hash": "5eed" * 4}}
+with run_record.create({capability!r}, run_id, plan,
                        clock=lambda: datetime.now(timezone.utc), invocation_id=inv,
                        component=comp) as record:
     record.start()
@@ -1611,8 +1612,8 @@ with run_record.create({capability!r}, run_id, {{"tasks": [{{"task_id": task}}],
         tool_calls=0, status="ok", trace_id="tr-0"), ["openai/m/high"])
     record.finish(run_record.FINISHED, meta={{}}, score=None, problems=[],
                   verdict={{"exit": 5, "release_gate": {{"passed": False}}}},
-                  identity={{"repo": None, "tasks_hash": None, "differs": [],
-                             "error": "a stand-in"}},
+                  identity={{"repo": None, "tasks_hash": plan["tasks_hash"], "differs": [],
+                             "error": "repo: a stand-in"}},
                   arm_name=run_record.ARM, arm={{"valid": True}})
 pathlib.Path(os.environ["FERMIX_CAP_HOME"], "answering").touch()
 sys.exit(5)

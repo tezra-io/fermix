@@ -48,12 +48,13 @@ Exit codes:
      refuse, or no route served the sweep: no trace names a model, whatever
      `--config-id` says). The one exception is a selection every task of which reaches
      no model by design (typed owner commands, app drives with no `say`): it is
-     recorded on the `no-model` row and exits by its trials. An invalid trial is exit
-     4 first
+     recorded on the `no-model` row and exits by its trials. An invalid trial, or a
+     task set that changed, is exit 4 first
   4  measurement INVALID — missing trace evidence, a checker/evaluator failure,
-     more than one main route, a usage limit, invalidated auth, an unavailable
-     judge, or a provider usage map the rate card refuses. NO leaderboard row,
-     ever. The first three are found at report time and keep
+     more than one main route, a task set whose hash read again as the run finalizes
+     differs from the one its plan sealed or cannot be read, a usage limit,
+     invalidated auth, an unavailable judge, or a provider usage map the rate card
+     refuses. NO leaderboard row, ever. The first four are found at report time and keep
      `results.invalid.json` plus a banner-marked report for diagnosis; the abort
      kinds stop the sweep where it stood, print the reason to stderr and leave the
      run `interrupted` (its run.json names the reason and the trial it stopped on,
@@ -2870,8 +2871,9 @@ def _start_fixture_server(cases, home: str,
 def _report(cfg, args, lb_path, run: _Run) -> int:
     """Validity, then outcome, then the release decision — in that order, because a
     completed run is not a valid one and a valid one is not a passing gate. A trial
-    whose evidence never arrived makes the run INVALID (exit 4, evidence kept) before the
-    route guard asks whether a model served it (exit 3).
+    whose evidence never arrived, or a task set that changed while the run ran or cannot
+    be read again, makes the run INVALID (exit 4, evidence kept) before the route guard
+    asks whether a model served it (exit 3).
 
     The run's record is finalized before anything leaves the run directory: the
     arm and the terminal run.json, read back and verified, then `--results-out`, the
@@ -2879,15 +2881,17 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
     config_id = _config_id(args, run)
     routes = sorted(set(run.all_models))
     out_dir = run.record.run_dir
-    problems = _validity_problems(run.outcomes, set(routes)) + _record_problems(run, routes)
+    identity = _identity_at_end(cfg, run)       # the one reading: judged and recorded
+    problems = (_validity_problems(run.outcomes, set(routes)) + _record_problems(run, routes)
+                + _task_set_problems(run, identity))
     if problems:
-        return _report_invalid(cfg, args, lb_path, run, config_id, routes, problems)
+        return _report_invalid(cfg, args, lb_path, run, config_id, routes, problems, identity)
     route_error = _no_route_error(run.all_models, args.config_id, run.cases)
     if route_error:
         print(route_error, file=sys.stderr)
-        _finalize(cfg, run, run_record.INVALID, meta=_meta(cfg, args, run, routes),
-                  score=None, problems=[route_error], verdict={"exit": 3, "release_gate": None},
-                  reason={"kind": "no_route", "detail": route_error})
+        _finalize(run, run_record.INVALID, meta=_meta(cfg, args, run, routes), score=None,
+                  problems=[route_error], verdict={"exit": 3, "release_gate": None},
+                  identity=identity, reason={"kind": "no_route", "detail": route_error})
         return 3
     score = aggregate.aggregate_config(config_id, run.task_stats,
                                        not_evaluated=_not_evaluated_names(run))
@@ -2900,9 +2904,9 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
     meta["release_gate"] = _gate_record(gate)
     # Per-task results = the Fermix arm of an uplift pairing (run_uplift.py reads this
     # against a baseline arm; run_arms.py against the control configuration's).
-    view = _finalize(cfg, run, run_record.FINISHED, meta=meta, score=score, problems=[],
+    view = _finalize(run, run_record.FINISHED, meta=meta, score=score, problems=[],
                      verdict={"exit": _gate_code(gate), "release_gate": meta["release_gate"]},
-                     arm_name=run_record.ARM,
+                     identity=identity, arm_name=run_record.ARM,
                      arm=arm_payload("fermix", config_id, run.k, args.threshold,
                                      run.outcomes, valid=True))
     if args.results_out:
@@ -2919,15 +2923,15 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
 
 
 def _report_invalid(cfg, args, lb_path, run: _Run, config_id: str, routes: list,
-                    problems: list[str]) -> int:
+                    problems: list[str], identity: dict) -> int:
     """An INVALID run: per-task results are kept for DIAGNOSIS, under a name
     run_uplift.py cannot be pointed at by habit (written as results.json they were
     byte-identical in shape to a valid arm, so an invalid sweep paired cleanly and
     published an uplift claim built on harness failures), and no leaderboard row."""
     out_dir = run.record.run_dir
     meta = _meta(cfg, args, run, routes)
-    _finalize(cfg, run, run_record.INVALID, meta=meta, score=None, problems=problems,
-              verdict={"exit": 4, "release_gate": None},
+    _finalize(run, run_record.INVALID, meta=meta, score=None, problems=problems,
+              verdict={"exit": 4, "release_gate": None}, identity=identity,
               reason={"kind": "invalid_measurement", "detail": "; ".join(problems)},
               arm_name=run_record.INVALID_ARM,
               arm=arm_payload("fermix", config_id, run.k, args.threshold, run.outcomes,
@@ -2978,14 +2982,14 @@ def _record_problems(run: _Run, routes: list) -> list[str]:
     return run_record.reconcile(run_record.read(run.record.run_dir), expected, routes)
 
 
-def _finalize(cfg, run: _Run, state: str, *, meta: dict, score, problems: list[str],
-              verdict: dict, reason: dict | None = None, arm_name: str | None = None,
-              arm: dict | None = None) -> run_record.RunView:
-    """End the run locally: its identity read again, its arm, then its terminal
-    run.json, read back. Only a pair that verifies may reach `--results-out`, the
-    leaderboard store or Opik."""
+def _finalize(run: _Run, state: str, *, meta: dict, score, problems: list[str],
+              verdict: dict, identity: dict, reason: dict | None = None,
+              arm_name: str | None = None, arm: dict | None = None) -> run_record.RunView:
+    """End the run locally: its arm, then its terminal run.json with the identity it
+    read again (_identity_at_end), read back. Only a pair that verifies may reach
+    `--results-out`, the leaderboard store or Opik."""
     run.record.finish(state, meta=meta, score=None if score is None else asdict(score),
-                      problems=problems, verdict=verdict, identity=_identity_at_end(cfg, run),
+                      problems=problems, verdict=verdict, identity=identity,
                       reason=reason, arm_name=arm_name, arm=arm)
     view = run_record.read(run.record.run_dir)
     if not view.verified:
@@ -2995,26 +2999,51 @@ def _finalize(cfg, run: _Run, state: str, *, meta: dict, score, problems: list[s
 
 
 def _identity_at_end(cfg, run: _Run) -> dict:
-    """The run's identity read again as it finalizes, beside what its plan sealed: the
-    repo revision and the tasks hash, which covers a --private holdout's content. A
-    record, not a verdict: a difference changes no state, exit code or problem, and
-    one stderr line names it. A read that raises is recorded the same way and the
-    measured run still finalizes."""
+    """The run's identity read again, once, as it finalizes, beside what its plan
+    sealed: the repo revision and the tasks hash, which covers a --private holdout's
+    content, each read on its own, a read that raises recorded as its error. This one
+    reading is both the run's `identity_at_end` and what its validity is judged on: a
+    task set that changed or could not be read again makes the run invalid
+    (_task_set_problems), while a changed or unreadable revision is only recorded, with
+    one stderr line, and changes no state or exit code."""
+    revision, repo_error = _read_again(_repo_revision)
+    digest, tasks_error = _read_again(lambda: tasks_hash(run.cases, cfg, run.tasks_root))
+    differs = [] if revision is None else [
+        f"repo.{key}" for key in sorted(set(revision) | set(run.revision))
+        if revision.get(key) != run.revision.get(key)]
+    if repo_error or differs:
+        told = (f"could not be re-read at finalization: {repo_error}" if repo_error
+                else f"changed while it ran: {', '.join(differs)}")
+        print(f"! the run's repo revision {told} (recorded in run.json's identity_at_end; "
+              "no state or exit code changes)", file=sys.stderr)
+    differs += ["tasks_hash"] if digest is not None and digest != run.tasks_hash else []
+    errors = [f"{part}: {error}" for part, error in (("repo", repo_error),
+                                                     ("tasks_hash", tasks_error)) if error]
+    return {"repo": revision, "tasks_hash": digest, "differs": differs,
+            "error": "; ".join(errors) or None}
+
+
+def _read_again(read) -> tuple:
+    """(what `read` returned, None), or (None, its error) when it raised."""
     try:
-        revision = _repo_revision()
-        digest = tasks_hash(run.cases, cfg, run.tasks_root)
-    except Exception as exc:     # any failure: recorded and told, never the run's end
-        error = f"{type(exc).__name__}: {exc}"
-        print(f"! the run's identity could not be re-read at finalization: {error} "
-              "(recorded in run.json)", file=sys.stderr)
-        return {"repo": None, "tasks_hash": None, "differs": [], "error": error}
-    differs = [f"repo.{key}" for key in sorted(set(revision) | set(run.revision))
-               if revision.get(key) != run.revision.get(key)]
-    differs += ["tasks_hash"] if digest != run.tasks_hash else []
-    if differs:
-        print(f"! the run's identity changed while it ran: {', '.join(differs)} "
-              "(recorded in run.json; no state or exit code changes)", file=sys.stderr)
-    return {"repo": revision, "tasks_hash": digest, "differs": differs, "error": None}
+        return read(), None
+    except Exception as exc:     # any failure: recorded, and its caller decides
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _task_set_problems(run: _Run, identity: dict) -> list[str]:
+    """The task set as the run's one reading at finalization found it: one that differs
+    from what its plan sealed, or that could not be read again, cannot show that the
+    run measured the tasks it planned."""
+    again = identity["tasks_hash"]
+    if again is None:
+        return [f"the task set could not be read again as the run finalized "
+                f"({identity['error']}), so it cannot show it measured the task set its "
+                f"plan sealed ({run.tasks_hash})"]
+    if again != run.tasks_hash:
+        return [f"the task set changed while the run ran: its tasks hash read again as it "
+                f"finalized is {again}, not the {run.tasks_hash} its plan sealed"]
+    return []
 
 
 def _not_evaluated_names(run: _Run) -> list[str]:

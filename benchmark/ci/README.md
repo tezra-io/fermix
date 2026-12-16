@@ -29,9 +29,10 @@ each nightly lookup counts as an access. A skipped night files no issue. If the
 **Read the T2a exit code before blaming the model.** `run_capability.py`
 separates the measurement job from the quality gate: `4` means the measurement
 was INVALID (a trial's trace never arrived, a checker/evaluator failed, more than
-one route served the sweep, a usage limit, invalidated auth, or an unavailable
+one route served the sweep, the task set changed while the run ran or could not be
+read again as it finalized, a usage limit, invalidated auth, or an unavailable
 judge) and **no leaderboard row is written**, so the tier is red about the
-harness, not the candidate. The first three kinds keep `results.invalid.json` and
+harness, not the candidate. The first four kinds keep `results.invalid.json` and
 a banner-marked report for diagnosis; the abort kinds stop the sweep where it
 stood, print the reason to stderr and leave the run `interrupted` (its `run.json`
 names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial

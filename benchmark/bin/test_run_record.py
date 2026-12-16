@@ -43,7 +43,8 @@ def _clock():
 
 def _plan(trials=2):
     return {"runner": "capability", "tasks": [{"task_id": t, "restores_home": False}
-                                              for t in TASKS], "trials": trials}
+                                              for t in TASKS], "trials": trials,
+            "tasks_hash": _SAME["tasks_hash"]}
 
 
 def _trial(task_id, success=1.0, grader_detail=""):
@@ -208,9 +209,11 @@ def test_a_finished_run_ties_its_arm_and_verifies(tmp_path):
 
 def test_the_identity_read_at_the_end_is_recorded_as_given_and_checked_before_any_write(
         tmp_path):
-    moved = {**_SAME, "tasks_hash": "0f1e2d3c4b5a6978", "differs": ["tasks_hash"]}
-    failed = {"repo": None, "tasks_hash": None, "differs": [],
-              "error": "OSError: " + "fixture page unreadable " * 40}
+    # A changed or unreadable repo revision is a record: the run still finishes.
+    moved = {**_SAME, "repo": {"sha": "5d" * 20, "dirty_digest": "clean"},
+             "differs": ["repo.sha"]}
+    failed = {**_SAME, "repo": None,
+              "error": "repo: RuntimeError: " + "git is not installed " * 40}
     for run_id, identity in (("20261211T160000Z0000aa01", moved),
                              ("20261211T160000Z0000aa02", failed)):
         with _create(tmp_path, run_id) as record:
@@ -225,9 +228,42 @@ def test_the_identity_read_at_the_end_is_recorded_as_given_and_checked_before_an
         view = rr.read(record.run_dir)
         assert view.verified and view.state == rr.FINISHED      # a record, not a verdict
         kept = view.record["identity_at_end"]
-        assert kept["differs"] == identity["differs"]
+        assert (kept["repo"], kept["differs"]) == (identity["repo"], identity["differs"])
         assert kept["error"] == (None if identity["error"] is None
                                  else identity["error"][:500])
+
+
+@pytest.mark.parametrize("identity", [
+    {**_SAME, "tasks_hash": "0f1e2d3c4b5a6978", "differs": ["tasks_hash"]},     # changed
+    {**_SAME, "tasks_hash": "0f1e2d3c4b5a6978"},          # changed, whatever `differs` says
+    {**_SAME, "tasks_hash": None, "error": "tasks_hash: OSError: fixture page unreadable"},
+])
+def test_a_run_never_finishes_with_a_task_set_other_than_the_one_its_plan_sealed(
+        tmp_path, identity):
+    with _create(tmp_path) as record:
+        record.start()
+        _run_trials(record)
+        with pytest.raises(ValueError, match="task set"):
+            record.finish(rr.FINISHED, meta={}, score=None, problems=[], verdict=_verdict(),
+                          identity=identity, arm_name=rr.ARM, arm=_arm())
+        assert record.state == rr.RUNNING                        # nothing was written
+        # The same reading is an invalid run's record, kept as given.
+        record.finish(rr.INVALID, meta={}, score=None, problems=["the task set changed"],
+                      verdict={"exit": 4, "release_gate": None}, identity=identity,
+                      reason={"kind": "invalid_measurement", "detail": "the task set changed"})
+    view = rr.read(record.run_dir)
+    assert view.verified and view.state == rr.INVALID
+    assert view.record["identity_at_end"]["tasks_hash"] == identity["tasks_hash"]
+
+
+def test_a_run_whose_plan_sealed_no_task_set_cannot_finish(tmp_path):
+    plan = {name: value for name, value in _plan().items() if name != "tasks_hash"}
+    with rr.create(str(tmp_path), RUN_ID, plan, clock=_clock) as record:
+        record.start()
+        _run_trials(record)
+        with pytest.raises(ValueError, match="task set"):
+            record.finish(rr.FINISHED, meta={}, score=None, problems=[], verdict=_verdict(),
+                          identity=_SAME, arm_name=rr.ARM, arm=_arm())
 
 
 def test_a_run_cannot_finish_with_a_planned_trial_missing(tmp_path):

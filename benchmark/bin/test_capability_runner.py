@@ -711,36 +711,113 @@ def test_an_unchanged_identity_at_finalization_records_no_difference(
     assert _identity_lines(capsys.readouterr().err) == []
 
 
-@pytest.mark.parametrize("revisions, hashes, differs", [
-    ([_REV, _REV], [_HASH, "0f1e2d3c4b5a6978"], ["tasks_hash"]),
-    ([_REV, {**_REV, "dirty_digest": "5e6f7a8b9c0d1e2f"}], [_HASH, _HASH],
-     ["repo.dirty_digest"]),
-])
-def test_a_changed_identity_is_named_and_changes_no_state_or_exit(
-        tmp_path, monkeypatch, capsys, revisions, hashes, differs):
+def test_a_changed_repo_revision_is_named_and_changes_no_state_or_exit(
+        tmp_path, monkeypatch, capsys):
     same_code, same = _identity_sweep(tmp_path / "same", monkeypatch, [_REV, _REV],
                                       [_HASH, _HASH])
     capsys.readouterr()
-    code, moved = _identity_sweep(tmp_path / "moved", monkeypatch, revisions, hashes)
-    assert moved.record["identity_at_end"]["differs"] == differs
+    code, moved = _identity_sweep(tmp_path / "moved", monkeypatch,
+                                  [_REV, {**_REV, "dirty_digest": "5e6f7a8b9c0d1e2f"}],
+                                  [_HASH, _HASH])
+    assert moved.record["identity_at_end"]["differs"] == ["repo.dirty_digest"]
     assert moved.record["identity_at_end"]["error"] is None
     assert (code, moved.state, moved.verified) == (same_code, same.state, same.verified)
     for key in ("problems", "verdict", "score", "reason"):
         assert moved.record[key] == same.record[key], key
     [line] = _identity_lines(capsys.readouterr().err)
-    assert ", ".join(differs) in line
+    assert "repo.dirty_digest" in line
 
 
-def test_an_identity_that_cannot_be_read_again_is_recorded_and_the_run_still_finalizes(
+def test_a_repo_revision_that_cannot_be_read_again_is_recorded_and_the_run_still_finishes(
         tmp_path, monkeypatch, capsys):
     broken = RuntimeError("git rev-parse HEAD failed (128): not a git repository")
-    code, view = _identity_sweep(tmp_path, monkeypatch, [_REV, broken], [_HASH])
+    code, view = _identity_sweep(tmp_path, monkeypatch, [_REV, broken], [_HASH, _HASH])
     assert code in (0, 5) and view.verified and view.state == rc.run_record.FINISHED
+    # The task set is read again on its own, whatever the revision's read did.
     assert view.record["identity_at_end"] == {
-        "repo": None, "tasks_hash": None, "differs": [],
-        "error": "RuntimeError: git rev-parse HEAD failed (128): not a git repository"}
+        "repo": None, "tasks_hash": _HASH, "differs": [],
+        "error": "repo: RuntimeError: git rev-parse HEAD failed (128): not a git repository"}
     [line] = _identity_lines(capsys.readouterr().err)
     assert "could not be re-read" in line and "not a git repository" in line
+
+
+def _fixture_in_every_identity(tmp_path, monkeypatch):
+    """A fixture file the real tasks_hash covers for every selected task (its content is
+    each task's fixture digest). Returns its path."""
+    fixture = tmp_path / "tide-table.csv"
+    fixture.write_text("low water,08:10\n")
+    monkeypatch.setattr(rc, "_fixture_digest", lambda _case, _root=None: hashlib.sha256(
+        fixture.read_bytes()).hexdigest()[:16])
+    return fixture
+
+
+def _edited_at_ferry(monkeypatch, fixture) -> None:
+    """The fixture is edited while ferry_note's first trial runs: mid-run."""
+    captured = rc._capture_turn
+
+    def capture(cfg, opik, session, query, *rest):
+        if "ferry" in query:
+            fixture.write_text("low water,08:40\n")
+        return captured(cfg, opik, session, query, *rest)
+    monkeypatch.setattr(rc, "_capture_turn", capture)
+
+
+def _fixture_sweep(tmp_path, monkeypatch, *, edited: bool):
+    """A judged sweep whose every task's identity covers one fixture file, edited during
+    ferry_note's first trial when `edited`. Returns (cfg, exit code, its run)."""
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    fixture = _fixture_in_every_identity(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_a: _captured(
+        reply="Start at 07:40.", spans=[_llm()]))
+    if edited:
+        _edited_at_ferry(monkeypatch, fixture)
+    return (cfg, *_swept(cfg, cases, "--no-opik"))
+
+
+def test_a_task_set_unchanged_through_the_run_lets_it_finish(tmp_path, monkeypatch):
+    _cfg, code, view = _fixture_sweep(tmp_path, monkeypatch, edited=False)
+    assert view.verified and view.state == rc.run_record.FINISHED, view.problems
+    assert view.record["identity_at_end"]["differs"] == []
+    assert code == view.record["verdict"]["exit"] and code in (0, 5)
+
+
+def test_a_task_set_that_changed_while_the_run_ran_makes_the_run_invalid(
+        tmp_path, monkeypatch):
+    cfg, code, view = _fixture_sweep(tmp_path, monkeypatch, edited=True)
+    sealed, again = view.record["plan"]["tasks_hash"], view.record["identity_at_end"]
+    assert view.verified, view.problems
+    assert (code, view.state) == (4, rc.run_record.INVALID)
+    assert (again["differs"], again["error"]) == (["tasks_hash"], None)
+    [problem] = view.record["problems"]
+    assert problem.startswith("the task set changed while the run ran")
+    assert again["tasks_hash"] in problem and sealed in problem
+    assert view.record["reason"]["kind"] == "invalid_measurement"
+    assert view.record["arm"]["file"] == rc.run_record.INVALID_ARM
+    assert not os.path.exists(rc.leaderboard.store_path(cfg.report_dir))
+
+
+def test_a_task_set_that_cannot_be_read_again_makes_the_run_invalid(
+        tmp_path, monkeypatch):
+    unreadable = OSError("fixture page unreadable")
+    code, view = _identity_sweep(tmp_path, monkeypatch, [_REV, _REV], [_HASH, unreadable])
+    assert (code, view.state, view.verified) == (4, rc.run_record.INVALID, True)
+    assert view.record["identity_at_end"] == {
+        "repo": _REV, "tasks_hash": None, "differs": [],
+        "error": "tasks_hash: OSError: fixture page unreadable"}
+    [problem] = view.record["problems"]
+    assert problem.startswith("the task set could not be read again")
+    assert "fixture page unreadable" in problem and _HASH in problem
+    assert view.record["arm"]["file"] == rc.run_record.INVALID_ARM
+
+
+def test_an_interrupted_run_whose_task_set_changed_stays_interrupted(tmp_path, monkeypatch):
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    fixture = _fixture_in_every_identity(tmp_path, monkeypatch)
+    _stopped_at_ferry(monkeypatch, "usage_limit")
+    _edited_at_ferry(monkeypatch, fixture)
+    code, view = _swept(cfg, cases, "--no-opik")
+    assert code == 4 and fixture.read_text() == "low water,08:40\n"
+    _stopped_and_kept(view, "usage_limit", 4)       # its own reason, nothing read again
 
 
 def test_an_invalid_run_records_its_identity_at_finalization_too(tmp_path):
@@ -847,7 +924,8 @@ def _measured_as(code, *, writes_run=True):
         if writes_run:
             capability = os.path.join(_cfg.report_dir, "capability")
             clock = lambda: datetime(2026, 12, 11, 16, 5, tzinfo=timezone.utc)  # noqa: E731
-            plan = {"tasks": [{"task_id": "cap_tide/low_water"}], "trials": 1}
+            plan = {"tasks": [{"task_id": "cap_tide/low_water"}], "trials": 1,
+                    "tasks_hash": _HASH}
             with rc.run_record.create(capability, place.run_id, plan, clock=clock,
                                       invocation_id=place.invocation_id,
                                       component=place.component) as record:
@@ -859,7 +937,7 @@ def _measured_as(code, *, writes_run=True):
                     ["openai/m/high"])
                 record.finish(rc.run_record.FINISHED, meta={}, score=None, problems=[],
                               verdict={"exit": code, "release_gate": {"passed": code == 0}},
-                              identity={"repo": None, "tasks_hash": None, "differs": [],
+                              identity={"repo": _REV, "tasks_hash": _HASH, "differs": [],
                                         "error": None},
                               arm_name=rc.run_record.ARM, arm={"valid": True})
         return code
@@ -3147,6 +3225,7 @@ def test_a_say_task_that_stopped_short_at_full_marks_is_still_no_measurement(
     assert [trial.effective_success for trial in out.trials] == [1.0, 1.0]
     cfg = SimpleNamespace(**vars(cfg), **vars(_report_cfg(tmp_path)))
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
+    monkeypatch.setattr(rc, "tasks_hash", lambda *_a: "deadbeefdeadbeef")   # read again
     run = rc._Run(run_id=record.run_id, revision={"sha": "0" * 40, "dirty_digest": "clean"},
                   tasks_hash="deadbeefdeadbeef", cases=[(suite, scenario, case)], trials=2,
                   k=1, want_judge=False, record=record, tasks_root=None,
@@ -3235,12 +3314,13 @@ def _report_args(**overrides):
 _RUN_SUFFIX = itertools.count(1)
 
 
-def _started_record(report_dir, task_ids, trials):
-    """A run record as `_sweep` opens one, started: its plan the given tasks, its id
-    one no other record of this process has."""
+def _started_record(report_dir, task_ids, trials, tasks_hash=None):
+    """A run record as `_sweep` opens one, started: its plan the given tasks and the
+    tasks hash it seals, its id one no other record of this process has."""
     run_id = session_ids.new_run_id(datetime(2026, 9, 4, tzinfo=timezone.utc),
                                     f"{next(_RUN_SUFFIX):08x}")
-    plan = {"tasks": [{"task_id": task_id} for task_id in task_ids], "trials": trials}
+    plan = {"tasks": [{"task_id": task_id} for task_id in task_ids], "trials": trials,
+            "tasks_hash": tasks_hash}
     record = rc.run_record.create(os.path.join(str(report_dir), "capability"), run_id, plan,
                                   clock=lambda: datetime(2026, 9, 4, 8, tzinfo=timezone.utc))
     record.start()
@@ -3252,7 +3332,8 @@ def _report_run(cfg, statuses, success=1.0, routes=("openai/gpt-x/high",), prici
                 tasks_hash=None):
     """One task's finished sweep, its trials journaled under `cfg.report_dir` as
     run_task journals them, ready for `_report`. Its sealed tasks hash is the case's
-    own unless one is given (for a case the hash cannot read)."""
+    own unless one is given (for a case the hash cannot read: its test then has
+    tasks_hash read that one again as the run finalizes)."""
     from evallib import aggregate
     details = dict(enumerate(grader_details))
     trials = [aggregate.score_trial("c1", task_success=success, safety_ok=safety_ok, cost=0.01,
@@ -3271,14 +3352,14 @@ def _report_run(cfg, statuses, success=1.0, routes=("openai/gpt-x/high",), prici
                                    cross_session=False,
                                    score_spec={"match": "contains", "expected": "e"},
                                    checker_spec=None, rubric=None, timeout_ms=1000)
-    record = _started_record(cfg.report_dir, [f"cap_x/{case.id}"], len(statuses))
+    cases = [(SimpleNamespace(name="cap_x", soft=soft), SimpleNamespace(id="s"), case)]
+    sealed = rc.tasks_hash(cases, cfg) if tasks_hash is None else tasks_hash
+    record = _started_record(cfg.report_dir, [f"cap_x/{case.id}"], len(statuses), sealed)
     for i, trial in enumerate(trials):
         record.trial_started(f"cap_x/{case.id}", i)
         record.trial_terminal(f"cap_x/{case.id}", i, trial, routes)
-    cases = [(SimpleNamespace(name="cap_x", soft=soft), SimpleNamespace(id="s"), case)]
     return rc._Run(run_id=record.run_id, revision=dict(_FIXED_REVISION),
-                   tasks_hash=rc.tasks_hash(cases, cfg) if tasks_hash is None else tasks_hash,
-                   cases=cases,
+                   tasks_hash=sealed, cases=cases,
                    trials=len(statuses), k=1, want_judge=False, record=record,
                    tasks_root=None, outcomes=[("cap_x", case.id, out)],
                    all_models=list(routes), task_stats=[stats],
@@ -3430,7 +3511,7 @@ def test_an_invalid_soft_only_run_still_exits_4(tmp_path):
 
 
 def test_a_run_whose_traces_name_no_model_is_recorded_under_the_no_model_row(
-        tmp_path, capsys):
+        tmp_path, monkeypatch, capsys):
     # Live (M106 S6): a selection that reaches no model by design passed every trial and
     # exited 3. A run with no model span now reports, by its trials, under `no-model`.
     cfg = _report_cfg(tmp_path)
@@ -3438,6 +3519,7 @@ def test_a_run_whose_traces_name_no_model_is_recorded_under_the_no_model_row(
     run = _report_run(cfg, ["ok", "ok"], routes=())
     suite, scenario, _case = run.cases[0]
     run.cases = [(suite, scenario, _command_case())]
+    monkeypatch.setattr(rc, "tasks_hash", lambda *_a: run.tasks_hash)   # the set it sealed
     assert rc._report(cfg, _report_args(), lb_path, run) == 0
     assert "no served model" not in capsys.readouterr().err
     out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
@@ -3495,6 +3577,7 @@ def test_a_say_task_whose_card_never_arrived_is_invalid_and_never_a_row(
     assert [trial.status for trial in out.trials] == ["checker_error"] * 2
     assert "trial INVALID" in capsys.readouterr().err
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
+    monkeypatch.setattr(rc, "tasks_hash", lambda *_a: "deadbeefdeadbeef")   # read again
     run = rc._Run(run_id=record.run_id, revision={"sha": "0" * 40, "dirty_digest": "clean"},
                   tasks_hash="deadbeefdeadbeef", cases=[(suite, scenario, case)], trials=2,
                   k=1, want_judge=False, record=record, tasks_root=None,
@@ -3510,12 +3593,14 @@ def test_a_say_task_whose_card_never_arrived_is_invalid_and_never_a_row(
     assert not os.path.exists(os.path.join(out_dir, "results.json"))
 
 
-def test_a_say_task_whose_say_ran_and_named_no_model_is_no_measurement(tmp_path, capsys):
+def test_a_say_task_whose_say_ran_and_named_no_model_is_no_measurement(
+        tmp_path, monkeypatch, capsys):
     # Its `say` was sent and its trials are valid, yet no trace names a model: not a
     # measurement, as at HEAD. Had a trial's trace never arrived, the trial is invalid,
     # and an invalid run is exit 4 with its evidence kept, before the route guard runs.
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
+    monkeypatch.setattr(rc, "tasks_hash", lambda *_a: "deadbeefdeadbeef")   # read again
     for statuses, code in ((["ok", "ok"], 3), (["no_trace", "no_trace"], 4)):
         said = _app_case(steps=("await_card", SAY))
         run = _report_run(cfg, statuses, success=0.0, routes=(), case=said,
@@ -3528,7 +3613,7 @@ def test_a_say_task_whose_say_ran_and_named_no_model_is_no_measurement(tmp_path,
     assert not os.path.exists(lb_path)
 
 
-def test_a_config_id_never_puts_a_run_with_no_model_on_a_models_row(tmp_path):
+def test_a_config_id_never_puts_a_run_with_no_model_on_a_models_row(tmp_path, monkeypatch):
     # A selection that reaches no model by design is the no-model row whatever
     # --config-id says (run_arms.py always passes one).
     cfg = _report_cfg(tmp_path)
@@ -3536,6 +3621,7 @@ def test_a_config_id_never_puts_a_run_with_no_model_on_a_models_row(tmp_path):
     run = _report_run(cfg, ["ok", "ok"], routes=())
     suite, scenario, _case = run.cases[0]
     run.cases = [(suite, scenario, _command_case())]
+    monkeypatch.setattr(rc, "tasks_hash", lambda *_a: run.tasks_hash)   # the set it sealed
     assert rc._report(cfg, _report_args(config_id="arm:control"), lb_path, run) == 0
     with open(lb_path) as fh:
         [key] = json.load(fh)["rows"]
@@ -3565,13 +3651,14 @@ def test_a_model_driven_run_with_no_model_span_still_exits_3(tmp_path, capsys):
     assert not os.path.exists(lb_path)
 
 
-def test_a_mixed_selection_is_still_gated(tmp_path, capsys):
+def test_a_mixed_selection_is_still_gated(tmp_path, monkeypatch, capsys):
     # One deterministic task in the selection makes it a correctness run again.
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
     run = _report_run(cfg, ["ok", "ok"], success=0.0, soft=True, safety_ok=None)
     _suite, scn, case = run.cases[0]
     run.cases.append((SimpleNamespace(name="cap_y", soft=False), scn, case))
+    monkeypatch.setattr(rc, "tasks_hash", lambda *_a: run.tasks_hash)   # the set it sealed
 
     assert rc._report(cfg, _report_args(), lb_path, run) == 5
 

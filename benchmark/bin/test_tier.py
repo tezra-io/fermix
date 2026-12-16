@@ -449,8 +449,10 @@ outcome = os.environ["FAKE_" + component.upper()]
 if outcome in ("2", "3"):
     sys.exit(int(outcome))
 task = "cap_" + component + "/one"
+tasks_hash = "5eed" * 4
 record = run_record.create(os.environ["STAND_IN_CAPABILITY"], place["--run-id"],
-                           {"tasks": [{"task_id": task}], "trials": 1},
+                           {"tasks": [{"task_id": task}], "trials": 1,
+                            "tasks_hash": tasks_hash},
                            clock=lambda: datetime.now(timezone.utc),
                            invocation_id=place["--invocation-id"], component=component)
 record.start()
@@ -470,7 +472,8 @@ record.trial_terminal(task, 0, aggregate.score_trial(
     task, task_success=1.0, safety_ok=None, cost=0.0, duration_ms=1.0, tokens=1,
     tool_calls=0, status="ok", trace_id="tr-0"), ["openai/m/high"])
 code = int(outcome)
-identity = {"repo": None, "tasks_hash": None, "differs": [], "error": "a stand-in"}
+identity = {"repo": None, "tasks_hash": tasks_hash, "differs": [],
+            "error": "repo: a stand-in"}
 if code == 4:
     record.finish(run_record.INVALID, meta={}, score=None, problems=["no trace"],
                   verdict={"exit": 4, "release_gate": None}, identity=identity,

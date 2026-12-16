@@ -222,7 +222,10 @@ one decided the outcome:
    not run (missing script, boundary error, timeout, spawn failure, unparseable
    output) is `checker_error`, also invalid: an evaluator failure is never a model
    failure. More than one main route across the sweep means the row's `config_id`
-   names something that did not run the whole set. Any of these writes
+   names something that did not run the whole set. A task set whose hash, read
+   again as the run finalizes, differs from the one its plan sealed (a checker or a
+   fixture edited mid-run), or cannot be read again, means the run cannot show it
+   measured what it planned. Any of these writes
    `results.invalid.json` plus a report banner-marked `MEASUREMENT INVALID`, and
    **no leaderboard row**. The name differs from a valid run's `results.json` on
    purpose: the payload is otherwise identical in shape, so `run_uplift.py` would
@@ -238,8 +241,8 @@ one decided the outcome:
 | `0` | measurement valid, leaderboard written, release gate green — or not applicable: a soft-only (taste) selection such as `cap_response_quality` is a directional signal with no release verdict, and prints *"release gate: not applicable — soft taste axis"* |
 | `1` | the run's own record (`run.json`, `trials.jsonl`) or its invocation's could not be written (full or failing storage): the sweep stops where it stands, nothing after the last durable record is driven or scored, the run and its invocation read as unfinished, and there is no verdict |
 | `2` | usage / selection / argument refusal — nothing was driven |
-| `3` | preconditions (Opik or daemon down, a seeded task's reset the keeper would refuse), or no route served the sweep: no trace names a model, whatever `--config-id` says. The one exception is a selection every task of which reaches no model by design (typed owner commands, app drives with no `say`): it is reported on the `no-model` row and exits by its trials. A run with an invalid trial is exit `4` first, whatever its traces name |
-| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, more than one route, a usage limit, invalidated auth, or an unavailable judge. No leaderboard row. The first three kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score |
+| `3` | preconditions (Opik or daemon down, a seeded task's reset the keeper would refuse), or no route served the sweep: no trace names a model, whatever `--config-id` says. The one exception is a selection every task of which reaches no model by design (typed owner commands, app drives with no `say`): it is reported on the `no-model` row and exits by its trials. A run with an invalid trial, or whose task set changed, is exit `4` first, whatever its traces name |
+| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, more than one route, a task set that changed while the run ran (its tasks hash, read again as it finalizes, differs from the one its plan sealed, or cannot be read again), a usage limit, invalidated auth, or an unavailable judge. No leaderboard row. The first four kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score |
 | `5` | measurement valid and recorded, release gate RED |
 
 The gate's targets are **initial** product targets pending calibration, declared
@@ -577,7 +580,9 @@ Time and cost sit in a column block labelled "beside the score, never ranked". E
 writes `run.json` (its plan, state, identity, score and any invalidity reasons; a
 finished or invalid run also records, as `identity_at_end`, its repo revision and
 tasks hash read again as it finalized and the names of any that differ from the
-sealed ones, printed to stderr too and changing no state or exit code),
+sealed ones: a changed or unreadable revision is printed to stderr too and changes no
+state or exit code, while a task set that changed or cannot be read again makes the
+run invalid, exit 4),
 `trials.jsonl` (each trial's start and graded outcome; `bin/evallib/run_record.py`
 describes both) and per-task tokens
 and rate-card cost into `results.json`, beside every trial's record (`trial_records`:

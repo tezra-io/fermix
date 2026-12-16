@@ -286,7 +286,7 @@ def test_a_board_with_no_full_sweep_says_so(tmp_path):
 def _recorded_run(root: Path, run_id: str, success: float) -> None:
     """A finished run as the run record writes it: a suffixed id, run.json in the
     record's own shape, its journal and its arm."""
-    plan = {"tasks": [{"task_id": "cap_x/a"}], "trials": 1}
+    plan = {"tasks": [{"task_id": "cap_x/a"}], "trials": 1, "tasks_hash": "feedfacefeedface"}
     trial = aggregate.score_trial("cap_x/a", task_success=success, safety_ok=None, cost=0.5,
                                   duration_ms=1200.0, tokens=40, tool_calls=2, status="ok")
     with run_record.create(str(root), run_id, plan,
@@ -297,8 +297,8 @@ def _recorded_run(root: Path, run_id: str, success: float) -> None:
         record.trial_terminal("cap_x/a", 0, trial, ["openai/m/high"])
         record.finish("finished", meta=_meta(run_id), score=_score(success, cost=2.5),
                       problems=[], verdict={"exit": 0, "release_gate": None},
-                      identity={"repo": None, "tasks_hash": None, "differs": [],
-                                "error": "RuntimeError: git is not installed"},
+                      identity={"repo": None, "tasks_hash": "feedfacefeedface",
+                                "differs": [], "error": "repo: RuntimeError: git is not installed"},
                       arm_name="results.json",
                       arm={"arm": "fermix", "config_id": "openai/m/high", "suite": "cap_x",
                            "k": 5, "threshold": 1.0, "valid": True,
