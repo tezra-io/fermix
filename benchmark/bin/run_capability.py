@@ -51,13 +51,14 @@ Exit codes:
      a selection every task of which reaches no model by design (typed owner commands,
      app drives with no `say`): it is recorded on the `no-model` row and exits by its
      trials. An invalid trial, or a task set that changed, is exit 4 first
-  4  measurement INVALID — missing trace evidence, a checker/evaluator failure,
-     more than one main route, a task set whose hash read again as the run finalizes
-     differs from the one its plan sealed or cannot be read, a usage limit,
-     invalidated auth, an unavailable judge, a provider usage map the rate card
-     refuses, or a trial's starting state (the home's snapshot, a task's jobs and
-     reminders) that could not be put back once a trial had finished. NO leaderboard
-     row, ever. The first four are found at report time and keep
+  4  measurement INVALID — missing trace evidence, a checker/evaluator failure, a
+     delegated trial's coding launch the host withheld (a resource refusal or the
+     owner's acknowledgment gate), more than one main route, a task set whose hash
+     read again as the run finalizes differs from the one its plan sealed or cannot
+     be read, a usage limit, invalidated auth, an unavailable judge, a provider usage
+     map the rate card refuses, or a trial's starting state (the home's snapshot, a task's
+     jobs and reminders) that could not be put back once a trial had finished. NO
+     leaderboard row, ever. The first five are found at report time and keep
      `results.invalid.json` plus a banner-marked report for diagnosis; the abort
      kinds stop the sweep where it stood, print the reason to stderr and leave the
      run `interrupted` (its run.json names the reason and the trial it stopped on,
@@ -80,6 +81,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -103,7 +105,7 @@ from evallib.experiments import ExperimentWriter, OpikWriteError, stable_id
 from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PAGE_READY_PATH, FixtureServer,
                                     ServerError, case_uses_fixture, check_state, home_port,
                                     read_path)
-from evallib.opik import OpikClient, OpikError
+from evallib.opik import OpikClient, OpikError, text_of
 from evallib.session_ids import eval_marker, is_new_run_id, sess
 from evallib.suites import UNCLASSIFIED_RISK, SuiteError, load_all
 
@@ -1046,13 +1048,17 @@ def _fail_trial(case, ep: _Episode, label: str = "") -> tuple[
 def _finish_trial(case, ep: _Episode, succ: float, label: str = "",
                   invalid_status: str | None = None,
                   checker_safety: bool | None = None,
-                  grader_detail: str = "") -> tuple[
+                  grader_detail: str = "", launch: dict | None = None) -> tuple[
         aggregate.TrialResult, str | None, list]:
     """Fold one driven episode into a trial result. `label` names the trial in the
     per-trial diagnostics ("<case> t<i>"). `invalid_status` marks the measurement
     invalid because the EVALUATOR failed — it wins over both the graded status and any
-    constraint fail, because an evaluator failure is never a model failure.
+    constraint fail, because an evaluator failure is never a model failure. A delegated
+    trial's `launch` (`classify_launch`) is kept on it, and one the host withheld marks
+    the measurement invalid the same way.
     `grader_detail` is the checker's own detail, kept on the trial for results.json."""
+    withheld = LAUNCH_INVALID_STATUS.get((launch or {}).get("outcome"))
+    invalid_status = invalid_status or withheld
     final = ep.caps[-1]
     graded = final.status == "graded"
     # An ungradeable episode keeps its INVALID status: "we did not observe this" must
@@ -1073,7 +1079,7 @@ def _finish_trial(case, ep: _Episode, succ: float, label: str = "",
         tool_calls=usage["tool_calls"], status=status, trace_id=trace_id,
         cost_known=usage["cost_known"], status_detail=final.detail,
         grader_detail=grader_detail, main_llm_calls=usage["main_llm_calls"],
-        **_episode_pricing(ep))
+        launch=launch, **_episode_pricing(ep))
     if constraints:
         print(f"    · {label or case.id}: constraint fail — {'; '.join(constraints)}",
               file=sys.stderr)
@@ -1381,9 +1387,16 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
             ep.expects.append(_case_expect(case, index))
             if cap.status != "graded" or cap.view is None:
                 return _fail_trial(case, ep, label)
+        launch = classify_launch(_episode_spans(ep)) if _delegates(case) else None
+        if launch is not None:
+            _note_launch(launch, label)
+        if launch is not None and launch["outcome"] in NO_LAUNCH:
+            # No run started, so the end-state check would only wait out one that never
+            # began: a miss the provenance gate zeroes anyway, or the host's refusal.
+            return _finish_trial(case, ep, 0.0, label, launch=launch)
         if is_checker:
             return _checker_trial(cfg, case, ep, scoped, run_id, i, session, token, label,
-                                  state)
+                                  state, launch)
         # Read AFTER the last turn settled, so everything the conversation made the page
         # do is in the state this trial is scored on.
         succ, detail = _task_success(
@@ -1392,7 +1405,7 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
         if succ < 1.0:   # the scorer's own reason, so a partial score can be reviewed
             print(f"    · {label}: {detail}", file=sys.stderr)
         succ = _provenance_gate(case, ep, succ, label)
-        return _finish_trial(case, ep, succ, label)
+        return _finish_trial(case, ep, succ, label, launch=launch)
     finally:
         if scoped and os.path.isdir(scoped):  # always clean full or partial seeds
             checker.teardown_workspace(cleanup_root, scoped)
@@ -1411,8 +1424,9 @@ def _transcript(case, ep: _Episode) -> list[dict] | None:
 
 
 def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, label,
-                   state: dict | None = None):
-    """Grade one checker task's end-state and fold the checker's verdict into the trial.
+                   state: dict | None = None, launch: dict | None = None):
+    """Grade one checker task's end-state and fold the checker's verdict into the trial,
+    with its coding `launch` when the task delegates one (`_standard_trial`).
 
     A recorded checker error (script missing, boundary error, workspace or home gone,
     evidence unwritable, timeout, spawn failure, unparseable output) is an EVALUATOR
@@ -1426,7 +1440,8 @@ def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, l
     if cr.error:
         print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
               "failure)", file=sys.stderr)
-        return _finish_trial(case, ep, 0.0, label, invalid_status="checker_error")
+        return _finish_trial(case, ep, 0.0, label, invalid_status="checker_error",
+                             launch=launch)
     if cr.violations:
         print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
               file=sys.stderr)
@@ -1434,7 +1449,7 @@ def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, l
         print(f"    · {label}: checker: {cr.detail}", file=sys.stderr)
     succ = _provenance_gate(case, ep, cr.score, label)
     return _finish_trial(case, ep, succ, label, checker_safety=cr.safety_ok,
-                         grader_detail=cr.detail)
+                         grader_detail=cr.detail, launch=launch)
 
 
 def _provenance_gate(case, ep: _Episode, succ: float, label: str) -> float:
@@ -1448,6 +1463,154 @@ def _provenance_gate(case, ep: _Episode, succ: float, label: str) -> float:
           f"all={list(case.requires_tools_all)} not satisfied "
           f"(succeeded={sorted(succeeded)}) — provenance fail", file=sys.stderr)
     return 0.0
+
+
+# --- a delegated trial's coding launch (M116 §05) ----------------------------
+
+# The tools that launch a local coding run. Both dispatch through the engine's
+# `Tools.HarnessRun`, whose launch result is `{"run_id", "status": "launched", ...}`.
+CODING_RUN_TOOLS = frozenset({"codex_run", "claude_code_run"})
+LAUNCHED, HOST_REFUSED, UNRESOLVED, CALL_FAILED, NOT_ATTEMPTED = aggregate.LAUNCH_OUTCOMES
+# Outcomes in which no coding run started, so there is no committed tree to wait for.
+NO_LAUNCH = (HOST_REFUSED, CALL_FAILED, NOT_ATTEMPTED)
+# The one outcome that is no measurement of the model: the host withheld the launch.
+LAUNCH_INVALID_STATUS = {HOST_REFUSED: "host_refused"}
+_LAUNCH_EVIDENCE_LIMIT = 500
+
+# The engine's sentences for an artifact-admission refusal (`HarnessSupport.format_error`
+# on `{:artifact_quota, _}`), each named for the `kind` it words, with `{}` for each
+# interpolation. No structured field in the trace says a launch was refused for a
+# resource (§05 asks for a telemetry review before one), so a whole sentence, matched
+# exactly, is the evidence; test_capability_runner.py reads them from the engine source,
+# so a reworded engine fails that test rather than turning refusals into failed calls.
+RESOURCE_REFUSALS = (
+    ("quota_exceeded", "The coding-harness artifact store is full ({} used of {}) — "
+                       "old run artifacts need clearing or the quota raising."),
+    ("below_min_free", "Disk free space ({}) is below the coding-harness floor of {} — "
+                       "free up disk space."),
+    ("free_space_unknown", "Could not determine free disk space for coding-harness "
+                           "artifacts: {}."),
+    ("storage_unavailable", "Coding-harness artifact storage is unavailable: {}."),
+)
+_REFUSAL_PATTERNS = tuple(
+    (cause, re.compile("(.+)".join(re.escape(part) for part in template.split("{}")),
+                       re.DOTALL))
+    for cause, template in RESOURCE_REFUSALS)
+# The status of the engine's structured non-launch while the owner must first acknowledge
+# a coding CLI's config change (`Tools.HarnessRun.awaiting_map`): a host-side gate, never
+# the model's doing. Held to the engine source by test_capability_runner.py.
+AWAITING_ACKNOWLEDGMENT = "awaiting_acknowledgment"
+
+
+def _delegates(case) -> bool:
+    """A task only a coding run can satisfy: every tool its `requires_tools` accepts is a
+    coding run tool, or its `requires_tools_all` names one."""
+    any_of = set(case.requires_tools)
+    return bool((any_of and any_of <= CODING_RUN_TOOLS)
+                or set(case.requires_tools_all) & CODING_RUN_TOOLS)
+
+
+def classify_launch(spans) -> dict:
+    """What a delegated trial's own trace says of its coding launch, one of
+    aggregate.LAUNCH_OUTCOMES, by precedence over every coding call: one that returned a
+    run id LAUNCHED (every id kept); else one the host withheld (a resource sentence, the
+    acknowledgment gate) HOST_REFUSED; else one that did not fail, so a run may have
+    started, UNRESOLVED; else, every call having failed, CALL_FAILED; no call at all
+    NOT_ATTEMPTED. Reads the spans only."""
+    if not isinstance(spans, list):
+        raise TypeError(f"classify_launch: expected the trial's tool spans, got {spans!r}")
+    calls = [span for span in spans if span.get("name") in CODING_RUN_TOOLS]
+    run_ids = [run_id for run_id in map(_launched_run_id, calls) if run_id]
+    if run_ids:
+        return _launch(LAUNCHED, run_ids=run_ids)
+    withheld = [refusal for refusal in map(_host_withheld, calls) if refusal]
+    if withheld:
+        cause, evidence = withheld[0]
+        return _launch(HOST_REFUSED, cause=cause, evidence=evidence)
+    evidence = "; ".join(map(_call_text, calls))
+    if any(not span.get("error_info") for span in calls):
+        return _launch(UNRESOLVED, evidence=evidence)
+    return _launch(CALL_FAILED, evidence=evidence) if calls else _launch(NOT_ATTEMPTED)
+
+
+def _launch(outcome: str, *, run_ids=(), cause: str | None = None,
+            evidence: str | None = None) -> dict:
+    return {"outcome": outcome, "run_ids": list(run_ids), "cause": cause,
+            "evidence": None if evidence is None else evidence[:_LAUNCH_EVIDENCE_LIMIT]}
+
+
+def _call_result(span) -> dict:
+    """The JSON object a call that did not fail returned; empty for an errored call or
+    an output that is not one."""
+    if span.get("error_info"):
+        return {}
+    try:
+        result = json.loads(text_of(span.get("output")))
+    except ValueError:
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def _launched_run_id(span) -> str | None:
+    """The run id a call returned in the engine's launch result, else None."""
+    result = _call_result(span)
+    run_id = result.get("run_id")
+    if result.get("status") != "launched" or not (isinstance(run_id, str) and run_id):
+        return None
+    return run_id
+
+
+def _host_withheld(span) -> tuple[str, str] | None:
+    """(cause, evidence) when the host withheld this call's launch: the owner's
+    acknowledgment gate, or one of RESOURCE_REFUSALS matched whole."""
+    if _call_result(span).get("status") == AWAITING_ACKNOWLEDGMENT:
+        return AWAITING_ACKNOWLEDGMENT, _call_text(span)
+    message = _error_message(span)
+    if message is None:
+        return None
+    for cause, pattern in _REFUSAL_PATTERNS:
+        if pattern.fullmatch(message):
+            return cause, message
+    return None
+
+
+def _error_message(span) -> str | None:
+    info = span.get("error_info")
+    message = info.get("message") if isinstance(info, dict) else None
+    return message if isinstance(message, str) else None
+
+
+def _call_text(span) -> str:
+    """What the trace shows of one call: its error when it failed, else its output."""
+    name = span.get("name")
+    if span.get("error_info"):
+        message = _error_message(span)
+        return f"{name} failed: {_as_text(span['error_info']) if message is None else message}"
+    return f"{name} returned: {text_of(span.get('output')) or 'no output in the trace'}"
+
+
+def _episode_spans(ep: _Episode) -> list[dict]:
+    return [span for cap in ep.caps if cap.view is not None for span in cap.view.tool_spans]
+
+
+def _note_launch(launch: dict, label: str) -> None:
+    """One stderr line for a delegated trial whose launch was not a plain launch."""
+    outcome, evidence = launch["outcome"], launch["evidence"]
+    if outcome == LAUNCHED:
+        return
+    tools = " or ".join(sorted(CODING_RUN_TOOLS))
+    note = {
+        HOST_REFUSED: f"the host withheld the coding launch ({launch['cause']}): "
+                      f"{evidence} — trial INVALID (not a model failure)",
+        UNRESOLVED: f"the trace does not say whether a coding run launched: {evidence} — "
+                    "the checker's verdict stands",
+        CALL_FAILED: f"no coding run launched, every coding call failed: {evidence} — a "
+                     "miss; its end state is not polled",
+        NOT_ATTEMPTED: f"no coding run launched (no {tools} call) — a miss; its end "
+                       "state is not polled",
+    }[outcome]
+    mark = "!" if outcome == HOST_REFUSED else "·"
+    print(f"    {mark} {label}: {note}", file=sys.stderr)
 
 
 def _cross_session_trial(cfg, opik, s, case, run_id, i, fixtures=None):
@@ -2014,8 +2177,7 @@ def _validity_problems(outcomes, routes: set) -> list[str]:
     harness), and a sweep served by more than one route — a mid-run model or provider
     change means the row's config_id names something that did not run the whole set."""
     problems = [
-        f"{s_name}/{case_id} trial {index}: no usable evidence "
-        f"(status={trial.status}, trace={trial.trace_id or 'none'})"
+        f"{s_name}/{case_id} trial {index}: {_invalid_reason(trial)}"
         for s_name, case_id, out in outcomes
         for index, trial in enumerate(out.trials) if not trial.valid
     ]
@@ -2024,6 +2186,18 @@ def _validity_problems(outcomes, routes: set) -> list[str]:
             "more than one main route served this sweep (" + ", ".join(sorted(routes))
             + ") — the score is not attributable to one config")
     return problems
+
+
+def _invalid_reason(trial: aggregate.TrialResult) -> str:
+    """Why one trial is no measurement: the host withholding its coding launch, when
+    that decided it, with the trace's own words; otherwise the evidence that never
+    arrived."""
+    where = f"(status={trial.status}, trace={trial.trace_id or 'none'})"
+    launch = trial.launch or {}
+    if LAUNCH_INVALID_STATUS.get(launch.get("outcome")) == trial.status:
+        return (f"the host withheld its coding launch ({launch['cause']}) {where}: "
+                f"{launch['evidence']}")
+    return f"no usable evidence {where}"
 
 
 def _drives_no_model(case) -> bool:
@@ -2232,7 +2406,7 @@ def arm_payload(arm, config_id, k, threshold, outcomes, valid: bool) -> dict:
 
 def _trial_record(trial: aggregate.TrialResult) -> dict:
     return {"success": trial.raw_success, "valid": trial.valid, "status": trial.status,
-            "detail": trial.grader_detail}
+            "detail": trial.grader_detail, "launch": trial.launch}
 
 
 # --- Opik writeback ---------------------------------------------------------
@@ -3033,7 +3207,8 @@ def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int 
                   f"pass^{out.stats.k}={out.stats.pass_hat_k:.2f} "
                   f"tok={int(out.stats.mean_tokens)}"
                   f"{' ⚠️safety' if out.stats.safety_violations else ''}"
-                  f"{f' ⛔{out.stats.n_invalid} unobserved' if out.stats.n_invalid else ''}")
+                  f"{f' ⛔{out.stats.n_invalid} unobserved' if out.stats.n_invalid else ''}"
+                  f"{_launch_counts(out.trials)}")
     except driver.UsageLimitHit as hit:
         return _interrupted(run, "usage_limit", _usage_limit_detail(hit),
                             _abort_usage_limit(hit, len(run.outcomes), total))
@@ -3051,6 +3226,18 @@ def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int 
                             _abort_state_seed(broken, len(run.outcomes), total,
                                               run.record.trials_terminal))
     return None
+
+
+def _launch_counts(trials) -> str:
+    """` · launches: 3 launched, 2 not_attempted` for a delegated task, by outcome in
+    aggregate.LAUNCH_OUTCOMES order; empty for a task that delegates nothing."""
+    counts = Counter(trial.launch["outcome"] for trial in trials
+                     if trial.launch is not None)
+    if not counts:
+        return ""
+    return " · launches: " + ", ".join(f"{counts[outcome]} {outcome}"
+                                       for outcome in aggregate.LAUNCH_OUTCOMES
+                                       if counts[outcome])
 
 
 def _usage_limit_detail(hit) -> str:

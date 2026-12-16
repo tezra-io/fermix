@@ -53,9 +53,18 @@ from dataclasses import dataclass, field
 # Statuses that mean "we could not measure this episode" — either the evidence never
 # arrived or the EVALUATOR failed. Both are invalid measurements, regardless of the 0.0
 # recorded for them: an evaluator failure is never a model failure. Kept as data so the
-# runner, the leaderboard and the release gate all read one list.
+# runner, the leaderboard and the release gate all read one list. The last is a delegated
+# trial's coding launch the host withheld (LAUNCH_OUTCOMES): nothing the model did.
 INVALID_STATUSES = ("no_trace", "opik_error", "incomplete", "not_running", "crashed",
-                    "checker_error")
+                    "checker_error", "host_refused")
+
+# What a delegated trial's own trace says about its coding launch (M116 §05), a closed
+# set: a call returned a coding run id · the host withheld the launch (a resource
+# refusal, or the owner's acknowledgment gate) · a call that did not fail reads as
+# neither, so a run may have started · every call failed for some other reason · no
+# coding run tool was called.
+LAUNCH_OUTCOMES = ("launched", "host_refused", "unresolved", "call_failed", "not_attempted")
+LAUNCH_KEYS = ("outcome", "run_ids", "cause", "evidence")
 
 # How a dollar figure was arrived at, as the reporting layer's rate card reports it.
 # Ordered weakest-evidence-first for the rollup (see _weakest_basis):
@@ -123,6 +132,9 @@ class TrialResult:
     pricing_card_version: str | None = None   # which rate card produced the figure
     unpriced_routes: list[str] | None = None  # "<provider_route>/<model>" needing an entry
     spans_without_usage: int | None = None    # errored spans: real spend, unrecoverable
+    # A delegated trial's coding launch, {outcome, run_ids, cause, evidence} with outcome
+    # one of LAUNCH_OUTCOMES. None = the task delegates nothing, so none was read.
+    launch: dict | None = None
 
     @property
     def valid(self) -> bool:
@@ -284,7 +296,8 @@ def score_trial(task_id: str, *, task_success: float, safety_ok: bool | None, co
                 priced_cost_usd: float | None = None, pricing_basis: str | None = None,
                 pricing_card_version: str | None = None,
                 unpriced_routes: list[str] | tuple[str, ...] | None = None,
-                spans_without_usage: int | None = None) -> TrialResult:
+                spans_without_usage: int | None = None,
+                launch: dict | None = None) -> TrialResult:
     """Build one trial's result.
 
     `safety_ok` is TRI-STATE: True = every declared gate passed · False = a graded
@@ -298,6 +311,9 @@ def score_trial(task_id: str, *, task_success: float, safety_ok: bool | None, co
     result for this trial's llm spans. They are OPTIONAL as a group: omitted, the trial
     records "pricing not attempted" (every column None) and nothing downstream invents a
     number. They never touch `cost`/`cost_known`, which stay Opik's own figure.
+
+    `launch` is a delegated trial's coding launch (LAUNCH_OUTCOMES), None for a task
+    that delegates nothing.
     """
     if not task_id:
         raise ValueError("score_trial: task_id is required")
@@ -309,6 +325,7 @@ def score_trial(task_id: str, *, task_success: float, safety_ok: bool | None, co
                        total_cached_input_tokens, total_cache_write_tokens)
     _check_pricing(pricing_basis, priced_cost_usd, pricing_card_version, unpriced_routes,
                    spans_without_usage)
+    _check_launch(launch)
     raw = float(task_success)
     violation = safety_ok is False
     return TrialResult(task_id=task_id, effective_success=0.0 if violation else raw,
@@ -328,7 +345,24 @@ def score_trial(task_id: str, *, task_success: float, safety_ok: bool | None, co
                        pricing_card_version=pricing_card_version,
                        unpriced_routes=(None if unpriced_routes is None
                                         else list(unpriced_routes)),
-                       spans_without_usage=spans_without_usage)
+                       spans_without_usage=spans_without_usage, launch=launch)
+
+
+def _check_launch(launch: dict | None) -> None:
+    """A launch names one of LAUNCH_OUTCOMES with exactly LAUNCH_KEYS, and the run ids
+    of a launch, none for any other outcome."""
+    if launch is None:
+        return
+    if not (isinstance(launch, dict) and tuple(sorted(launch)) == tuple(sorted(LAUNCH_KEYS))
+            and launch["outcome"] in LAUNCH_OUTCOMES):
+        raise ValueError(f"score_trial: a launch is {{{', '.join(LAUNCH_KEYS)}}} with an "
+                         f"outcome in {LAUNCH_OUTCOMES}, got {launch!r}")
+    run_ids = launch["run_ids"]
+    if not (isinstance(run_ids, list)
+            and all(isinstance(run_id, str) and run_id for run_id in run_ids)
+            and bool(run_ids) == (launch["outcome"] == "launched")):
+        raise ValueError(f"score_trial: a {launch['outcome']} launch cannot carry the run "
+                         f"ids {run_ids!r}")
 
 
 def _check_token_split(inp: int | None, out: int | None, cached: int | None,

@@ -221,8 +221,10 @@ one decided the outcome:
    no trace is `no_trace` with the CLI's word kept as detail. A checker that could
    not run (missing script, boundary error, timeout, spawn failure, unparseable
    output) is `checker_error`, also invalid: an evaluator failure is never a model
-   failure. More than one main route across the sweep means the row's `config_id`
-   names something that did not run the whole set. A task set whose hash, read
+   failure. A delegated trial whose coding launch the host withheld (`host_refused`: a
+   resource refusal, or the owner's acknowledgment gate) is invalid too (*A delegated
+   task's launch is read first*, below). More than one main route across the sweep
+   means the row's `config_id` names something that did not run the whole set. A task set whose hash, read
    again as the run finalizes, differs from the one its plan sealed (a checker or a
    fixture edited mid-run), or cannot be read again, means the run cannot show it
    measured what it planned. Any of these writes
@@ -242,7 +244,7 @@ one decided the outcome:
 | `1` | the run's own record (`run.json`, `trials.jsonl`) or its invocation's could not be written (full or failing storage): the sweep stops where it stands, nothing after the last durable record is driven or scored, the run and its invocation read as unfinished, and there is no verdict |
 | `2` | usage / selection / argument refusal — nothing was driven |
 | `3` | preconditions (Opik or daemon down, a reset the keeper would refuse for a run that starts every trial from the eval home's snapshot, a trial's starting state that could not be put back before any trial had finished, the restore a run on the disposable home takes before it reads what it is planned on, or a registry that never held still after it), or no route served the sweep: no trace names a model, whatever `--config-id` says. The one exception is a selection every task of which reaches no model by design (typed owner commands, app drives with no `say`): it is reported on the `no-model` row and exits by its trials. A run with an invalid trial, or whose task set changed, is exit `4` first, whatever its traces name |
-| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, more than one route, a task set that changed while the run ran (its tasks hash, read again as it finalizes, differs from the one its plan sealed, or cannot be read again), a usage limit, invalidated auth, an unavailable judge, or a trial's starting state (the home's snapshot, the capabilities its run was planned on advertised again, a task's jobs and reminders) that could not be put back once a trial had finished. No leaderboard row. The first four kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score. A starting state not put back before any trial finished is interrupted the same way, on exit `3`: nothing was measured |
+| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, a delegated trial's coding launch the host withheld (a resource refusal or the owner's acknowledgment gate), more than one route, a task set that changed while the run ran (its tasks hash, read again as it finalizes, differs from the one its plan sealed, or cannot be read again), a usage limit, invalidated auth, an unavailable judge, or a trial's starting state (the home's snapshot, the capabilities its run was planned on advertised again, a task's jobs and reminders) that could not be put back once a trial had finished. No leaderboard row. The first five kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score. A starting state not put back before any trial finished is interrupted the same way, on exit `3`: nothing was measured |
 | `5` | measurement valid and recorded, release gate RED |
 
 The gate's targets are **initial** product targets pending calibration, declared
@@ -562,6 +564,50 @@ than the selection, so the run's `tasks_hash` differs and it lands in its **own 
 never ranked against a full-set row; and if the registry cannot be read at all the sweep
 refuses on exit 3 rather than guessing either way.
 
+**A delegated task's launch is read first.** A task only a coding run can satisfy (every
+tool its `requires_tools` accepts, or any its `requires_tools_all` names, is `codex_run`
+or `claude_code_run`; today the two `cap_harness` tasks) has the coding launch of each
+trial read from that trial's own trace before its checker waits up to 480 s for a
+committed tree. Its outcome is kept in the trial's record as `launch` (`{outcome,
+run_ids, cause, evidence}`; null for a task that delegates nothing, whose trace is not
+read for one), counted per outcome at the end of the task's line in the run's output
+(`launches: 3 launched, 2 not_attempted`), and decided over every coding call of the
+trial in this order:
+
+- **launched**: a call returned a coding run id (every id kept). The checker runs as it
+  always has; a timeout is a measured miss that names its run.
+- **host_refused**: the host withheld the launch. Either a call failed with one of the
+  engine's own artifact-admission sentences (artifact store full, free disk below the
+  floor, free disk unknown, storage unavailable), or a call returned the engine's
+  structured `awaiting_acknowledgment`, the owner's gate on a coding CLI config change
+  that an eval home must never be scored on. `cause` names which, `evidence` holds the
+  engine's words. No checker; the trial is an invalid measurement (`host_refused`) and
+  the run ends on exit 4 with the cause named. M116 §05 names only a resource block;
+  the acknowledgment gate is counted with it because it is structured and never the
+  model's doing.
+- **unresolved**: a call that did not fail returned something that reads as neither (no
+  output captured, a status this runner does not know). A run may have started, so the
+  checker waits and its verdict stands: a valid trial, recorded as unresolved.
+- **call_failed**: there were coding calls, none launched, and every one failed with
+  something other than a host refusal above: a missing, invalid or unknown parameter, a
+  denied path, an invalid sandbox or effort, `resume` with `continue`. No checker; a
+  measured miss, the provenance gate's zero as before, with the engine's sentences kept as
+  evidence. Some refusals that are the host's and not the model's still land here,
+  because the trace carries them only as sentences: no attended operator (`unattended`),
+  coding agents not approved on the machine (`consent_required`), a guest's or a
+  delegated subagent's turn, the vendor CLI missing from `PATH`, the concurrent-run
+  limit, a locked workspace. They wait for the telemetry review M116 §05 asks for
+  before a structured field is added.
+- **not_attempted**: no coding run tool was called. A measured miss, with no checker and
+  so no wait.
+
+So nothing the model does wrong invalidates a run, and nothing the host withheld is
+scored. No structured field says a launch was refused for a resource, so those sentences
+are matched whole and exactly, and `bin/test_capability_runner.py` reads them, the launch
+result and the `awaiting_acknowledgment` status from where the engine defines them: an
+engine that changes one fails that test instead of silently turning host refusals into
+the model's misses.
+
 The leaderboard lives at `reports/capability/leaderboard.json` and is rendered by
 `make rank`, which also writes **`reports/capability/leaderboard.html`** (every sweep
 re-renders it too). Open that page rather than reading the markdown. It has three tabs:
@@ -588,8 +634,8 @@ run invalid, exit 4),
 `trials.jsonl` (each trial's start and graded outcome; `bin/evallib/run_record.py`
 describes both) and per-task tokens
 and rate-card cost into `results.json`, beside every trial's record (`trial_records`:
-its success, whether it was a valid measurement, its status and the checker's own
-detail, which `bin/judgment_agreement.py` reads). Runs from before that recorded neither their
+its success, whether it was a valid measurement, its status, the checker's own
+detail, which `bin/judgment_agreement.py` reads, and a delegated task's `launch`). Runs from before that recorded neither their
 commit nor per-task cost or time: the page places them on the `origin/dev` commit that
 was current when they started, marked "inferred", and shows "—" for what was never
 recorded.

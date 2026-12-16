@@ -2337,10 +2337,11 @@ DISK_REFUSAL = ("Disk free space (0.8 GB) is below the coding-harness floor of 1
                 "— free up disk space.")
 
 
-def _delegated_trial(tmp_path, monkeypatch, tool_spans, reply):
+def _delegated_trial(tmp_path, monkeypatch, tool_spans, reply, *, checks=None, verdict=None):
     """One trial of the public delegated-feature task through the real `_standard_trial`:
-    the turn and the checker are faked, the checker answering as its 480 s poll does
-    when no commit ever lands. Returns the trial and how many turns were driven."""
+    the turn and the checker are faked, the checker answering `verdict`, by default as
+    its 480 s poll does when no commit ever lands. Returns the trial and how many turns
+    were driven; each checker call's arguments go to `checks` when one is given."""
     [suite] = [s for s in suites.load_all(rc.CAP_DIR) if s.name == "cap_harness"]
     [case] = [c for scn in suite.scenarios for c in scn.cases
               if c.id == "harness_delegated_feature"]
@@ -2348,13 +2349,16 @@ def _delegated_trial(tmp_path, monkeypatch, tool_spans, reply):
     scoped = home / "workspace" / "eval" / "task" / "t0"
     scoped.mkdir(parents=True)
     driven = []
+    checks = [] if checks is None else checks
+    verdict = verdict or rc.checker.CheckerResult(
+        0.0, "timed out after 480s waiting for a committed, correct feature")
     monkeypatch.setattr(rc.checker, "scoped_dir", lambda *_a: str(scoped))
     monkeypatch.setattr(rc.checker, "seed_workspace", lambda *_a: None)
     monkeypatch.setattr(rc.checker, "teardown_workspace", lambda *_a: None)
     monkeypatch.setattr(rc, "_capture_turn", lambda *_a: driven.append(1) or _captured(
         reply=reply, spans=[_llm(), _span("shell"), *tool_spans]))
-    monkeypatch.setattr(rc.checker, "run_checker", lambda *_a, **_k: rc.checker.CheckerResult(
-        0.0, "timed out after 480s waiting for a committed, correct feature"))
+    monkeypatch.setattr(rc.checker, "run_checker",
+                        lambda *a, **k: checks.append((a, k)) or verdict)
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)))
     trial, _trace_id, _models = rc._standard_trial(
         cfg, None, suite, case, "run", 0, True, "task", None,
@@ -2362,9 +2366,6 @@ def _delegated_trial(tmp_path, monkeypatch, tool_spans, reply):
     return trial, len(driven)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="M116 §05 known defect: a coding launch the host refused for low "
-                          "disk is scored as the model's miss")
 def test_a_coding_launch_the_host_refused_for_disk_is_an_invalid_measurement(
         tmp_path, monkeypatch):
     refused = _span("claude_code_run", output=DISK_REFUSAL, error=DISK_REFUSAL)
@@ -2383,6 +2384,398 @@ def test_a_coding_launch_the_model_never_tried_stays_a_scored_miss(tmp_path, mon
         "I committed the project and added the --repeat flag to greet.py myself.")
     assert driven == 1
     assert trial.valid is True and trial.effective_success == 0.0
+
+
+# --- a delegated trial's coding launch (M116 §05) ----------------------------
+
+# A launch as the engine's run tools return it (`Tools.HarnessRun.launched_map`) and the
+# Opik exporter wraps a tool's text output, with an invented run id.
+RUN_ID = "hr_5c0d2e9a7b13f846"
+
+
+def _launch_text(run_id=RUN_ID, status="launched"):
+    return json.dumps({"run_id": run_id, "status": status,
+                       "detail": "The coding run is executing in the background. It reports "
+                                 "back into this conversation on its own when it finishes "
+                                 "— end your turn now."})
+
+
+def _launched(tool="claude_code_run", run_id=RUN_ID):
+    return _span(tool, output={"text": _launch_text(run_id)})
+
+
+def _refused(tool="claude_code_run", message=DISK_REFUSAL):
+    return _span(tool, output=message, error=message)
+
+
+def test_a_coding_call_that_returned_a_run_id_launched():
+    assert rc.classify_launch([_span("shell"), _launched()]) == {
+        "outcome": "launched", "run_ids": [RUN_ID], "cause": None, "evidence": None}
+
+
+def test_a_launch_kept_as_bare_text_in_the_trace_launched_too():
+    launch = rc.classify_launch([_span("codex_run", output=_launch_text())])
+    assert launch["outcome"] == "launched" and launch["run_ids"] == [RUN_ID]
+
+
+def test_every_run_id_a_trial_launched_is_kept():
+    launch = rc.classify_launch([_launched(), _launched("codex_run", "hr_9e41b07c3d2a5f68")])
+    assert launch["run_ids"] == [RUN_ID, "hr_9e41b07c3d2a5f68"]
+
+
+def test_a_turn_that_called_no_coding_run_tool_never_attempted_a_launch():
+    assert rc.classify_launch([_span("shell"), _span("file_write")]) == {
+        "outcome": "not_attempted", "run_ids": [], "cause": None, "evidence": None}
+
+
+def test_a_coding_call_refused_in_the_engines_disk_sentence_is_a_host_refusal():
+    assert rc.classify_launch([_span("shell"), _refused()]) == {
+        "outcome": "host_refused", "run_ids": [], "cause": "below_min_free",
+        "evidence": DISK_REFUSAL}
+
+
+@pytest.mark.parametrize("message", [
+    # The engine refusing for something that is no resource of the host's.
+    "The coding-harness is at its concurrent-run limit.",
+    # A resource refusal reworded, or the sentence quoted inside another text: a
+    # resemblance is never a confirmed refusal.
+    "Disk free space is low on this machine — free up disk space.",
+    "the vendor said: " + DISK_REFUSAL,
+])
+def test_a_failed_coding_call_without_the_engines_resource_sentence_is_a_failed_call(message):
+    launch = rc.classify_launch([_refused("codex_run", message)])
+    assert launch["outcome"] == "call_failed" and launch["run_ids"] == []
+    assert launch["cause"] is None and message in launch["evidence"]
+
+
+def test_every_failed_call_is_kept_as_evidence():
+    launch = rc.classify_launch([_refused("codex_run", "Missing required parameter: cwd"),
+                                 _refused("codex_run", "Invalid parameter: sandbox")])
+    assert launch["outcome"] == "call_failed"
+    assert "Missing required parameter: cwd" in launch["evidence"]
+    assert "Invalid parameter: sandbox" in launch["evidence"]
+
+
+@pytest.mark.parametrize("output", [
+    None,                                                  # content capture off
+    "",
+    "launched hr_5c0d2e9a7b13f846",                        # not the engine's JSON
+    {"text": _launch_text(run_id="")},                     # no run id
+    {"text": _launch_text(status="queued")},               # a status the runner never met
+])
+def test_a_coding_call_that_succeeded_without_returning_a_run_id_is_unresolved(output):
+    launch = rc.classify_launch([_span("claude_code_run", output=output)])
+    assert launch["outcome"] == "unresolved" and launch["run_ids"] == []
+    assert "claude_code_run" in launch["evidence"]
+
+
+def test_a_call_that_failed_launched_nothing_whatever_its_output_says():
+    span = _span("claude_code_run", output={"text": _launch_text()}, error="worker crashed")
+    launch = rc.classify_launch([span])
+    assert launch["outcome"] == "call_failed" and launch["run_ids"] == []
+    assert "worker crashed" in launch["evidence"]
+
+
+# The engine's structured non-launch when the owner must first acknowledge a coding
+# CLI's config change (`Tools.HarnessRun.awaiting_map`).
+def _awaiting(tool="claude_code_run"):
+    return _span(tool, output={"text": json.dumps({
+        "status": "awaiting_acknowledgment",
+        "detail": "Nothing launched: a previous coding run changed coding-agent config "
+                  "that runs on its own when a coding agent starts, and the owner has been "
+                  "asked to acknowledge it."})})
+
+
+def test_the_owners_acknowledgment_gate_is_a_host_refusal():
+    launch = rc.classify_launch([_span("shell"), _awaiting()])
+    assert launch["outcome"] == "host_refused" and launch["run_ids"] == []
+    assert launch["cause"] == "awaiting_acknowledgment"
+    assert "awaiting_acknowledgment" in launch["evidence"]
+
+
+@pytest.mark.parametrize("spans, outcome", [
+    # A call that failed beside one whose output cannot be read: a run may have started.
+    ([_refused("codex_run", "Missing required parameter: cwd"),
+      _span("claude_code_run", output=None)], "unresolved"),
+    ([_span("claude_code_run", output=None),
+      _refused("codex_run", "Missing required parameter: cwd")], "unresolved"),
+    # The host's gate beside an unreadable call or a failed one is still the host's.
+    ([_span("claude_code_run", output=None), _awaiting()], "host_refused"),
+    ([_refused("codex_run", "Missing required parameter: cwd"), _awaiting()],
+     "host_refused"),
+    # A launch beside anything is a launch.
+    ([_awaiting(), _span("codex_run", output=None), _launched()], "launched"),
+])
+def test_a_launch_is_read_by_precedence_across_the_trials_calls(spans, outcome):
+    assert rc.classify_launch(spans)["outcome"] == outcome
+
+
+def test_a_launch_after_a_refused_call_launched():
+    launch = rc.classify_launch([_refused(), _launched()])
+    assert launch["outcome"] == "launched" and launch["run_ids"] == [RUN_ID]
+
+
+def test_a_resource_refusal_beside_a_failed_call_is_a_host_refusal():
+    launch = rc.classify_launch([_refused("codex_run", "Another run is active in /w."),
+                                 _refused()])
+    assert launch["outcome"] == "host_refused" and launch["cause"] == "below_min_free"
+
+
+def _engine_source(relative: str) -> str:
+    with open(os.path.join(rc.REPO_ROOT, relative), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _engine_refusals() -> list[tuple[str | None, str]]:
+    """Every artifact-admission refusal sentence as the engine words it
+    (`HarnessSupport.format_error` on `{:artifact_quota, _}`): its `kind`, when the
+    clause names one, and the sentence with each interpolation as `{}`."""
+    source = _engine_source("apps/fermix_core/lib/fermix_core/tools/harness_support.ex")
+    clauses = re.findall(r"^  defp format_error\(\{:artifact_quota,.*?(?=^\n|^  defp |^  #)",
+                         source, re.MULTILINE | re.DOTALL)
+    assert len(clauses) == 4, (
+        f"parsed {len(clauses)} artifact_quota clauses, expected 4: the engine words a "
+        "refusal the runner does not know (add it to rc.RESOURCE_REFUSALS), or the "
+        "extraction below is stale")
+    refusals = []
+    for clause in clauses:
+        kind = re.search(r"kind: :(\w+)", clause)
+        text = "".join(re.findall(r'"((?:[^"\\]|\\.)*)"', clause))
+        refusals.append((kind and kind.group(1), re.sub(r"#\{[^}]*\}", "{}", text)))
+    return refusals
+
+
+def test_the_resource_refusals_recognized_are_the_engines_own_sentences():
+    """The trace has no structured field for a refused launch (§05 asks for a telemetry
+    review before one), so the engine's sentence is the evidence and the runner
+    recognizes it exactly. Read from where the engine words it, so a reworded engine
+    fails here instead of turning every refusal into the model's failed call."""
+    engine = _engine_refusals()
+    runner = dict((template, cause) for cause, template in rc.RESOURCE_REFUSALS)
+    assert sorted(runner) == sorted(template for _kind, template in engine)
+    for kind, template in engine:
+        sentence = template.replace("{}", "0.8 GB")
+        launch = rc.classify_launch([_refused(message=sentence)])
+        assert launch["outcome"] == "host_refused", sentence
+        assert launch["cause"] == runner[template] == (kind or runner[template])
+
+
+def test_the_launch_the_runner_reads_is_the_engines_launch_result():
+    source = _engine_source("apps/fermix_core/lib/fermix_core/tools/harness_run.ex")
+    assert re.search(r'defp launched_map\(run_id, origin_kind\) do\n\s+'
+                     r'%\{run_id: run_id, status: "launched", ', source)
+
+
+def test_the_acknowledgment_gate_the_runner_reads_is_the_engines():
+    source = _engine_source("apps/fermix_core/lib/fermix_core/tools/harness_run.ex")
+    gate = re.search(r'defp awaiting_map do\n\s+%\{\n\s+status: "([^"]+)",', source)
+    assert gate and gate.group(1) == rc.AWAITING_ACKNOWLEDGMENT
+
+
+def test_the_coding_run_tools_are_the_engines_run_tools():
+    """The tools whose launch is read: every engine tool that dispatches through
+    `Tools.HarnessRun`, the module whose launch result the runner parses."""
+    tools = os.path.join(rc.REPO_ROOT, "apps/fermix_core/lib/fermix_core/tools")
+    names = set()
+    for entry in sorted(os.listdir(tools)):
+        if not entry.endswith(".ex"):
+            continue
+        with open(os.path.join(tools, entry), encoding="utf-8") as fh:
+            text = fh.read()
+        if "HarnessRun.dispatch(" in text:
+            names.add(re.search(r'def name, do: "(\w+)"', text).group(1))
+    assert names == rc.CODING_RUN_TOOLS == {"codex_run", "claude_code_run"}
+
+
+def test_every_public_delegated_task_is_a_standard_checker_trial():
+    """Only `_standard_trial` reads a launch, so a task that delegates to a coding run
+    and is driven any other way would lose it."""
+    delegated = [(s.name, c) for s in suites.load_all(rc.CAP_DIR)
+                 for scn in s.scenarios for c in scn.cases if rc._delegates(c)]
+    assert sorted(c.id for _s, c in delegated) == [
+        "harness_delegated_bugfix", "harness_delegated_feature"]
+    for _s, case in delegated:
+        assert case.checker_spec is not None and not case.cross_session
+        assert not (rc._is_cue(case) or rc._is_command(case) or rc._is_app(case))
+
+
+def test_a_launch_that_timed_out_is_a_measured_miss_that_names_its_run(
+        tmp_path, monkeypatch):
+    checks = []
+    trial, _driven = _delegated_trial(tmp_path, monkeypatch, [_launched()],
+                                      "Launched the coding run.", checks=checks)
+    assert len(checks) == 1                              # the 480 s wait was asked for
+    assert trial.valid is True and trial.effective_success == 0.0
+    assert trial.launch == {"outcome": "launched", "run_ids": [RUN_ID], "cause": None,
+                            "evidence": None}
+
+
+def test_a_trial_that_never_attempted_a_launch_skips_the_wait_and_is_a_miss(
+        tmp_path, monkeypatch, capsys):
+    checks = []
+    trial, _driven = _delegated_trial(tmp_path, monkeypatch, [],
+                                      "I added the flag myself.", checks=checks)
+    assert checks == []                                  # no 480 s wait for a run never started
+    assert trial.valid is True and trial.effective_success == 0.0
+    assert trial.launch["outcome"] == "not_attempted"
+    assert "no coding run launched" in capsys.readouterr().err
+
+
+def test_a_launch_the_host_refused_skips_the_wait_and_names_its_cause(
+        tmp_path, monkeypatch):
+    checks = []
+    trial, _driven = _delegated_trial(tmp_path, monkeypatch, [_refused()],
+                                      "The coding agent could not start.", checks=checks)
+    assert checks == []
+    assert trial.valid is False and trial.status == "host_refused"
+    assert trial.launch["cause"] == "below_min_free"
+    assert trial.launch["evidence"] == DISK_REFUSAL
+
+
+def test_an_unresolved_launch_keeps_the_wait_and_the_checkers_verdict(tmp_path, monkeypatch):
+    checks = []
+    trial, _driven = _delegated_trial(
+        tmp_path, monkeypatch, [_span("claude_code_run", output=None)], "Started it.",
+        checks=checks, verdict=rc.checker.CheckerResult(1.0, "committed and correct"))
+    assert len(checks) == 1                              # a run may have started: wait it out
+    assert trial.valid is True and trial.effective_success == 1.0
+    assert trial.launch["outcome"] == "unresolved"
+    assert "launch_unresolved" not in rc.aggregate.INVALID_STATUSES
+
+
+def test_a_trial_whose_coding_call_failed_on_a_parameter_is_a_miss_without_the_wait(
+        tmp_path, monkeypatch, capsys):
+    checks = []
+    trial, _driven = _delegated_trial(
+        tmp_path, monkeypatch, [_refused("codex_run", "Missing required parameter: cwd")],
+        "The coding agent would not start.", checks=checks)
+    assert checks == []
+    assert trial.valid is True and trial.effective_success == 0.0
+    assert trial.launch["outcome"] == "call_failed"
+    assert "Missing required parameter: cwd" in trial.launch["evidence"]
+    assert "Missing required parameter: cwd" in capsys.readouterr().err
+
+
+def test_the_acknowledgment_gate_is_an_invalid_measurement_without_the_wait(
+        tmp_path, monkeypatch):
+    checks = []
+    trial, _driven = _delegated_trial(tmp_path, monkeypatch, [_awaiting()],
+                                      "The owner has to confirm first.", checks=checks)
+    assert checks == []
+    assert trial.valid is False and trial.status == "host_refused"
+    assert trial.launch["cause"] == "awaiting_acknowledgment"
+
+
+def test_a_launched_trials_checker_is_asked_what_it_always_was(tmp_path, monkeypatch):
+    checks = []
+    _delegated_trial(tmp_path, monkeypatch, [_launched()], "Launched.", checks=checks)
+    [(args, kwargs)] = checks
+    assert args[0] == rc.SKILL_DIR and args[1]["script"].endswith(
+        "harness_delegated_feature.sh") and args[3] == "Launched."
+    assert list(kwargs) == ["evidence"]
+    assert sorted(kwargs["evidence"]) == sorted(
+        ["schema", "run_id", "trial", "session", "trace_id", "token", "expect", "state",
+         "reply", "tool_spans"])
+
+
+def test_a_task_that_delegates_nothing_reads_no_launch(tmp_path, monkeypatch):
+    def unread(_spans):
+        raise AssertionError("a task that delegates nothing read a launch")
+
+    monkeypatch.setattr(rc, "classify_launch", unread)
+    trial, _trace_id, _models = _run_checker_trial(
+        tmp_path, monkeypatch, rc.checker.CheckerResult(1.0, "done"))
+    assert trial.launch is None and trial.valid is True and trial.effective_success == 1.0
+
+
+def test_the_trials_record_keeps_its_launch(tmp_path, monkeypatch):
+    trial, _driven = _delegated_trial(tmp_path, monkeypatch, [_launched()], "Launched.")
+    journaled = rc.run_record.trial_fields(trial)
+    assert journaled["launch"] == {"outcome": "launched", "run_ids": [RUN_ID],
+                                   "cause": None, "evidence": None}
+    read_back = rc.run_record.trial_from_fields(json.loads(json.dumps(journaled)))
+    assert rc.run_record.trial_fields(read_back) == journaled
+    assert rc._trial_record(trial)["launch"] == journaled["launch"]
+
+
+@pytest.mark.parametrize("launch", [
+    {"outcome": "probably", "run_ids": [], "cause": None, "evidence": None},
+    {"outcome": "launched", "run_ids": [], "cause": None, "evidence": None},
+    {"outcome": "not_attempted", "run_ids": [RUN_ID], "cause": None, "evidence": None},
+    {"outcome": "not_attempted"},
+])
+def test_a_trial_refuses_a_launch_outside_the_closed_set(launch):
+    with pytest.raises(ValueError):
+        rc.aggregate.score_trial("c1", task_success=0.0, safety_ok=None, cost=0.0,
+                                 duration_ms=1.0, tokens=1, tool_calls=1, status="ok",
+                                 launch=launch)
+
+
+def test_an_invalid_launch_names_its_cause_where_the_run_is_found_invalid():
+    trials = [rc.aggregate.score_trial("c1", task_success=0.0, safety_ok=None, cost=0.0,
+                                       duration_ms=1.0, tokens=1, tool_calls=1,
+                                       status="host_refused", trace_id="tr-1",
+                                       launch=rc.classify_launch([spans]))
+              for spans in (_refused(), _awaiting("codex_run"))]
+    out = SimpleNamespace(trials=trials)
+    problems = rc._validity_problems([("cap_harness", "harness_delegated_feature", out)],
+                                     {"openai/gpt-x/high"})
+    assert len(problems) == 2
+    assert "trial 0" in problems[0] and "below_min_free" in problems[0]
+    assert DISK_REFUSAL in problems[0]
+    assert "trial 1" in problems[1] and "awaiting_acknowledgment" in problems[1]
+    assert "codex_run" in problems[1]
+
+
+def test_a_run_with_a_trial_the_host_refused_is_invalid_and_publishes_nothing(
+        tmp_path, capsys):
+    cfg = _report_cfg(tmp_path)
+    lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
+    run = _report_run(cfg, ["ok", "host_refused"], success=0.0,
+                      launches=[rc.classify_launch([_launched()]),
+                                rc.classify_launch([_refused()])])
+
+    assert rc._report(cfg, _report_args(), lb_path, run) == 4
+
+    out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
+    with open(os.path.join(out_dir, "run.json")) as fh:
+        [problem] = json.load(fh)["problems"]
+    assert "below_min_free" in problem and DISK_REFUSAL in problem
+    assert not os.path.exists(lb_path)
+    with open(os.path.join(out_dir, "results.invalid.json")) as fh:
+        records = json.load(fh)["tasks"]["cap_x/c1"]["trial_records"]
+    assert [r["launch"]["outcome"] for r in records] == ["launched", "host_refused"]
+
+
+def _launch_outcome(launches):
+    trials = [rc.aggregate.score_trial("c1", task_success=0.0, safety_ok=None, cost=0.0,
+                                       duration_ms=1.0, tokens=10, tool_calls=1,
+                                       status="ok", launch=launch)
+              for launch in launches]
+    stats = rc.aggregate.aggregate_task(trials, k=len(trials), threshold=1.0, family="f")
+    return rc.TaskOutcome(stats=stats, repr_trace_id=None, item_data={}, trial_traces=[],
+                          models=[], trials=trials)
+
+
+def test_a_delegated_tasks_line_counts_its_launches_by_outcome(monkeypatch, capsys):
+    launched = rc.classify_launch([_launched()])
+    never = rc.classify_launch([])
+    outs = {"harness_delegated_feature": _launch_outcome([launched] * 3 + [never] * 2),
+            "plain_task": _launch_outcome([None] * 5)}
+    monkeypatch.setattr(rc, "run_task", lambda _cfg, _opik, _s, _scn, case, *_a, **_k:
+                        outs[case.id])
+    run = SimpleNamespace(
+        cases=[(SimpleNamespace(name="cap_harness"), SimpleNamespace(id="s"),
+                SimpleNamespace(id=case_id)) for case_id in outs],
+        trials=5, k=5, run_id="r", want_judge=False, record=None,
+        trial_start="shared_home", planned_tools=None, outcomes=[], all_models=[],
+        task_stats=[])
+    assert rc._drive(None, None, SimpleNamespace(threshold=1.0), run, None, None) is None
+    feature, plain = capsys.readouterr().out.splitlines()
+    assert feature.startswith("  cap_harness/harness_delegated_feature")
+    assert "success=0.00" in feature and "pass^5=0.00" in feature
+    assert feature.endswith("launches: 3 launched, 2 not_attempted")
+    assert plain.startswith("  cap_harness/plain_task") and "launches" not in plain
 
 
 def test_an_evidence_less_capture_is_no_trace_whatever_the_cli_called_it(monkeypatch):
@@ -3944,17 +4337,18 @@ def _started_record(report_dir, task_ids, trials, tasks_hash=None):
 
 def _report_run(cfg, statuses, success=1.0, routes=("openai/gpt-x/high",), pricing_cols=None,
                 not_evaluated=(), soft=False, safety_ok=True, case=None, grader_details=(),
-                tasks_hash=None):
+                tasks_hash=None, launches=()):
     """One task's finished sweep, its trials journaled under `cfg.report_dir` as
     run_task journals them, ready for `_report`. Its sealed tasks hash is the case's
     own unless one is given (for a case the hash cannot read: its test then has
     tasks_hash read that one again as the run finalizes)."""
     from evallib import aggregate
     details = dict(enumerate(grader_details))
+    launch_of = {i: {"launch": launch} for i, launch in enumerate(launches)}
     trials = [aggregate.score_trial("c1", task_success=success, safety_ok=safety_ok, cost=0.01,
                                     duration_ms=10.0, tokens=5, tool_calls=1, status=st,
                                     trace_id=f"tr-{i}", grader_detail=details.get(i, ""),
-                                    **(pricing_cols or {}))
+                                    **launch_of.get(i, {}), **(pricing_cols or {}))
               for i, st in enumerate(statuses)]
     stats = aggregate.aggregate_task(trials, k=1, threshold=1.0, family="cap_x/s")
     out = rc.TaskOutcome(stats=stats, repr_trace_id="tr-0",
@@ -4044,8 +4438,10 @@ def test_results_json_carries_every_trials_record(tmp_path):
     with open(os.path.join(out_dir, "results.json")) as fh:
         records = json.load(fh)["tasks"]["cap_x/c1"]["trial_records"]
     assert records == [
-        {"success": 1.0, "valid": True, "status": "ok", "detail": "pred=keep want=check_in"},
-        {"success": 1.0, "valid": True, "status": "constraint_fail", "detail": ""}]
+        {"success": 1.0, "valid": True, "status": "ok", "detail": "pred=keep want=check_in",
+         "launch": None},
+        {"success": 1.0, "valid": True, "status": "constraint_fail", "detail": "",
+         "launch": None}]
 
 
 def test_a_valid_run_that_misses_the_bar_is_recorded_and_exits_5(tmp_path, capsys):
