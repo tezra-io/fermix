@@ -2376,3 +2376,13 @@ the device has since replaced.
 | `4003` | `device revoked`, `device unknown` (an `IK` handshake from a key no row holds), `pairing <reason>` after `pair_denied`, `authenticated device mismatch` (the `hello` named another device), `enrollment <reason>` after a refused enrollment, `join <reason>` after `join_denied`, or `move <code>` after a refused move step | do not reconnect with this identity until it pairs again; a candidate, a joining computer or a move's source reads the `error` or the `join_denied` before it |
 
 A connection past its memory bound is dropped with no close frame.
+
+## First-party Code channel
+
+Code uses an explicitly negotiated companion scope. The mobile outer
+protocol stays at 2–3, with Code available only at 3 and companion 8.
+The existing unscoped phone channel remains restricted to Lists and Trips.
+Both ends must opt in to `caps.coding.version = 1` before opening Code.
+A session that did not negotiate it receives no Code frames. Enrollment,
+joining and move messages retain their released versions. The capability
+remains unpublished until the engine can serve it.

@@ -1,0 +1,536 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Fermix Code requests",
+  "x-coding-version": 1,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$"
+    },
+    "rev": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?![\\s\\S]*\\x00)[\\s\\S]*\\S[\\s\\S]*$",
+      "x-max-bytes": 49152
+    },
+    "agent": {
+      "enum": [
+        "codex",
+        "claude"
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_turn"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "const": 0
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "intent": {
+          "const": "start"
+        },
+        "agent": {
+          "$ref": "#/$defs/agent"
+        },
+        "account_id": {
+          "$ref": "#/$defs/id"
+        },
+        "folder_id": {
+          "$ref": "#/$defs/id"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "project_id": {
+          "$ref": "#/$defs/id"
+        },
+        "model_id": {
+          "$ref": "#/$defs/id"
+        },
+        "effort_id": {
+          "$ref": "#/$defs/id"
+        },
+        "permission_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "intent",
+        "agent",
+        "account_id",
+        "folder_id",
+        "text"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_turn"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "const": 0
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "intent": {
+          "const": "build"
+        },
+        "agent": {
+          "$ref": "#/$defs/agent"
+        },
+        "account_id": {
+          "$ref": "#/$defs/id"
+        },
+        "folder_id": {
+          "$ref": "#/$defs/id"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "project_id": {
+          "$ref": "#/$defs/id"
+        },
+        "spec_id": {
+          "$ref": "#/$defs/id"
+        },
+        "spec_digest": {
+          "$ref": "#/$defs/id"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "model_id": {
+          "$ref": "#/$defs/id"
+        },
+        "effort_id": {
+          "$ref": "#/$defs/id"
+        },
+        "permission_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "intent",
+        "agent",
+        "account_id",
+        "folder_id",
+        "text",
+        "project_id",
+        "spec_id",
+        "spec_digest",
+        "source_revision"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_turn"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "intent": {
+          "const": "continue"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "model_id": {
+          "$ref": "#/$defs/id"
+        },
+        "effort_id": {
+          "$ref": "#/$defs/id"
+        },
+        "permission_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "intent",
+        "task_id",
+        "text"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_turn"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "intent": {
+          "const": "review_once"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "reviewer_id": {
+          "$ref": "#/$defs/id"
+        },
+        "source_turn_id": {
+          "$ref": "#/$defs/id"
+        },
+        "preview_id": {
+          "$ref": "#/$defs/id"
+        },
+        "preview_digest": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "intent",
+        "task_id",
+        "text",
+        "reviewer_id",
+        "source_turn_id",
+        "preview_id",
+        "preview_digest"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_status"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "original_request_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "original_request_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_list"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "cursor": {
+          "$ref": "#/$defs/id"
+        },
+        "limit": {
+          "$ref": "#/$defs/limit"
+        },
+        "project_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_open"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "cursor": {
+          "$ref": "#/$defs/id"
+        },
+        "limit": {
+          "$ref": "#/$defs/limit"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "task_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_close"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "task_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_cancel"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "task_id",
+        "turn_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_steer"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/id"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "task_id",
+        "turn_id",
+        "text"
+      ]
+    }
+  ]
+}

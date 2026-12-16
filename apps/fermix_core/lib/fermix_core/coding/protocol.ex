@@ -1,0 +1,93 @@
+defmodule FermixCore.Coding.Protocol do
+  @moduledoc """
+  The first-party Code scope shared by phone, desktop and linked computers.
+  The authenticated channel supplies identity and role. A request describes
+  only what the owner asked to do on one advertised execution computer.
+
+  The Code version is negotiated separately. Neither an old companion hello
+  nor the mobile hello-less paths (join, enrollment, move) opt into Code.
+  """
+
+  @version 1
+  @id ~r/\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\z/
+  @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+  @external_resource @schema
+  @commands @schema
+            |> File.read!()
+            |> Jason.decode!()
+            |> Map.fetch!("oneOf")
+            |> Map.new(fn %{"properties" => fields, "required" => required} ->
+              key = {fields["type"]["const"], get_in(fields, ["intent", "const"])}
+              {key, {required, Map.keys(fields) -- required}}
+            end)
+
+  @spec version() :: pos_integer()
+  def version, do: @version
+
+  @spec offered?(map(), :mobile | :companion, non_neg_integer()) :: boolean()
+  def offered?(%{"coding" => %{"version" => @version}}, transport, version)
+      when is_integer(version) and transport in [:mobile, :companion],
+      do: (transport == :mobile and version >= 3) or (transport == :companion and version >= 8)
+
+  def offered?(_caps, _transport, _version), do: false
+
+  @doc "Check the closed vocabulary before looking up any handle or touching a store."
+  @spec validate(term()) :: :ok | {:error, atom()}
+  def validate(%{"coding_v" => @version, "type" => type} = request) do
+    case Map.fetch(@commands, {type, request["intent"]}) do
+      :error -> {:error, :unknown_operation}
+      {:ok, {required, optional}} -> validate_fields(request, required, optional)
+    end
+  end
+
+  def validate(_request), do: {:error, :unsupported_coding_version}
+
+  @doc "Only the digest crosses into the ledger. Map order and the transport invocation ID play no role."
+  @spec digest(map()) :: String.t()
+  def digest(request) when is_map(request) do
+    :sha256
+    |> :crypto.hash(:erlang.term_to_binary(request, [:deterministic]))
+    |> Base.url_encode64(padding: false)
+  end
+
+  defp validate_fields(request, required, optional) do
+    keys = Map.keys(request)
+
+    cond do
+      required -- keys != [] ->
+        {:error, :missing_field}
+
+      keys -- (required ++ optional) != [] ->
+        {:error, :unknown_field}
+
+      not Enum.all?(request, &valid?/1) ->
+        {:error, :invalid_field}
+
+      request["intent"] in ~w(start build) and request["expected_rev"] != 0 ->
+        {:error, :invalid_revision}
+
+      Map.has_key?(request, "task_id") and request["expected_rev"] == 0 ->
+        {:error, :invalid_revision}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp valid?({"coding_v", @version}), do: true
+  defp valid?({"limit", n}), do: n in 1..100
+  defp valid?({"expected_rev", n}), do: n in 0..9_007_199_254_740_991
+
+  defp valid?({k, n}) when k in ~w(binding_revision source_revision),
+    do: n in 1..9_007_199_254_740_991
+
+  defp valid?({"agent", value}), do: value in ~w(codex claude)
+
+  defp valid?({"text", value}) do
+    is_binary(value) and byte_size(value) in 1..49_152 and String.valid?(value) and
+      not String.contains?(value, <<0>>) and String.trim(value) != ""
+  end
+
+  defp valid?({_key, value}),
+    do: is_binary(value) and byte_size(value) <= 128 and Regex.match?(@id, value)
+end

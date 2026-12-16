@@ -12,7 +12,7 @@ defmodule FermixTestSupport.WireSchema do
   """
 
   @inert_keywords ~w($schema $id $defs title description contentMediaType)
-  @checked_elsewhere ~w(if then contentSchema)
+  @checked_elsewhere ~w(if then contentSchema additionalProperties)
 
   @doc """
   The problems `value` has against `schema`, resolving `$ref`s in `root`.
@@ -22,8 +22,19 @@ defmodule FermixTestSupport.WireSchema do
   def errors(value, schema, root) when is_map(schema) and is_map(root) do
     conditional_errors(schema, value, root) ++
       content_errors(schema, value, root) ++
+      extra_fields(schema, value) ++
       Enum.flat_map(Map.drop(schema, @checked_elsewhere), &keyword_errors(&1, value, root))
   end
+
+  defp extra_fields(%{"additionalProperties" => false} = schema, value) when is_map(value) do
+    allowed = Map.keys(Map.get(schema, "properties", %{}))
+    Enum.map(Map.keys(value) -- allowed, &"unexpected #{&1}")
+  end
+
+  defp extra_fields(%{"additionalProperties" => extra}, _value) when not is_boolean(extra),
+    do: raise(ArgumentError, "unsupported additionalProperties schema")
+
+  defp extra_fields(_schema, _value), do: []
 
   @doc "A `$ref` to one of the root's `$defs`."
   @spec ref(String.t()) :: map()

@@ -1739,3 +1739,18 @@ companion -> daemon:  proposal_answer { client_msg_id: "mac-10", profile_id: "ma
 daemon -> companion:  accepted { client_msg_id: "mac-10", duplicate: false }
 daemon -> companion:  proposal_resolved { profile_id: "main", proposal_id: "cpr_…", state: "confirmed", result_status: "ok", sentence: "Confirmed. github_create_issue ran.", result_text: "{\"number\":42}" }
 ```
+
+## First-party Code scope
+
+Both apps use the same companion 8 scope and Code revision 1, negotiated
+separately from the chat and list vocabularies. The engine withholds this
+capability until it can serve it. See `coding.schema.json` and
+`fixtures/coding_requests.jsonl`. Each request names one advertised
+execution computer and binding revision. The connection supplies the owner,
+profile, origin and device identity. Apps send opaque folder and account
+handles. They cannot select an arbitrary path or vendor command.
+
+A new task uses revision zero. Continuing a task keeps its original
+provider. Retrying an identical request retrieves the recorded receipt.
+Reuse with different input is a conflict. On an uncertain reply the app
+queries the original ID. Closing the scope detaches the reader.

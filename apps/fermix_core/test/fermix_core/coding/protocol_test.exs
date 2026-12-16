@@ -1,0 +1,108 @@
+defmodule FermixCore.Coding.ProtocolTest do
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Protocol
+
+  @start %{
+    "type" => "coding_turn",
+    "coding_v" => 1,
+    "intent" => "start",
+    "executor_id" => "studio_02",
+    "binding_revision" => 4,
+    "request_id" => "request_15",
+    "action_window" => "w8",
+    "expected_rev" => 0,
+    "agent" => "codex",
+    "account_id" => "a7",
+    "folder_id" => "checkout",
+    "project_id" => "t21",
+    "text" => "Run the tests."
+  }
+
+  test "every advertised operation has a validated example and a closed schema" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("coding.schema.json") |> File.read!() |> Jason.decode!()
+
+    examples =
+      dir
+      |> Path.join("fixtures/coding_requests.jsonl")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+
+    assert length(examples) == length(schema["oneOf"])
+
+    for line <- examples do
+      request = Jason.decode!(line)
+      assert [] == FermixTestSupport.WireSchema.errors(request, schema, schema)
+
+      refute [] ==
+               FermixTestSupport.WireSchema.errors(
+                 Map.put(request, "actor", "guest"),
+                 schema,
+                 schema
+               )
+
+      assert :ok = Protocol.validate(request)
+      assert {:error, :unknown_field} = Protocol.validate(Map.put(request, "actor", "guest"))
+    end
+  end
+
+  test "one explicit Code scope, never inferred from a chat or list channel" do
+    caps = %{"coding" => %{"version" => 1}}
+    assert Protocol.offered?(caps, :mobile, 3)
+    assert Protocol.offered?(caps, :companion, 8)
+    refute Protocol.offered?(%{}, :companion, 8)
+    refute Protocol.offered?(caps, :companion, 7)
+    refute Protocol.offered?(caps, :mobile, 2)
+    refute Protocol.offered?(%{"coding" => %{"version" => 2}}, :mobile, 3)
+  end
+
+  test "validate the same operation on local and linked routes with stable replay identity" do
+    assert :ok = Protocol.validate(@start)
+    assert Protocol.digest(@start) == Protocol.digest(Jason.decode!(Jason.encode!(@start)))
+
+    for {field, value} <- [
+          {"text", "Other prompt"},
+          {"executor_id", "new_mac"},
+          {"project_id", "t20"}
+        ] do
+      refute Protocol.digest(@start) == Protocol.digest(Map.put(@start, field, value))
+    end
+  end
+
+  test "reject forged authorities, paths, vendor arguments and malformed operations at entry" do
+    for key <- ~w(actor role origin owner home epoch cwd approvalPolicy shell argv task_id token) do
+      assert {:error, _} = Protocol.validate(Map.put(@start, key, "claimed"))
+    end
+
+    for field <-
+          ~w(coding_v executor_id binding_revision agent account_id folder_id request_id action_window expected_rev text intent) do
+      assert {:error, _} = Protocol.validate(Map.delete(@start, field))
+    end
+
+    for {field, value} <- [
+          {"type", "msg"},
+          {"intent", "fork"},
+          {"text", " "},
+          {"coding_v", 2},
+          {"agent", "unknown"},
+          {"text", String.duplicate("x", 65536)},
+          {"expected_rev", -1},
+          {"folder_id", "/tmp"}
+        ] do
+      assert {:error, _} = Protocol.validate(Map.put(@start, field, value))
+    end
+  end
+
+  test "a continuation carries an exact task, no provider or folder choice" do
+    turn =
+      @start
+      |> Map.drop(~w(agent account_id folder_id project_id))
+      |> Map.merge(%{"intent" => "continue", "task_id" => "t77", "expected_rev" => 4})
+
+    assert :ok = Protocol.validate(turn)
+    assert {:error, _} = Protocol.validate(Map.put(turn, "agent", "claude"))
+    assert {:error, _} = Protocol.validate(Map.delete(turn, "task_id"))
+    assert {:error, _} = Protocol.validate(Map.put(turn, "expected_rev", 0))
+  end
+end
