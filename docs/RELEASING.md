@@ -58,7 +58,7 @@ engine newly carries needs no signing change there.
 
 An app that has not updated keeps working against every later engine that still
 serves it. `test/released_contracts/<tag>/` holds each such release's wire
-contracts (the management, Realtime and mobile schemas and golden fixtures, byte for
+contracts (the management, Realtime, companion and mobile schemas and golden fixtures, byte for
 byte as the tag published them under `apps/fermix_core/priv/`), and
 `FermixCore.ReleasedContractsTest` and `FermixChannels.Mobile.ReleasedContractsTest`
 hold the engine to them on every run: a released app's version is inside the
