@@ -1,7 +1,9 @@
 defmodule FermixCore.Coding.AlertTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Alert
+  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Service
+  alias FermixCore.Harness.MachineStore
   import FermixTestSupport.CodeNotices
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
@@ -99,11 +101,24 @@ defmodule FermixCore.Coding.AlertTest do
 
   test "unavailable alert transport leaves an unread decision, with an explicit delivery reason",
        %{p: p} do
-    publish(p, 1, kind: "login", subject: "login.codex")
+    deadline = %{
+      home: p.home,
+      owner: p.owner,
+      vendor: "codex",
+      account_id: "account",
+      generation: "profile",
+      expires_at: 200,
+      checked_at: 100
+    }
+
+    assert {:ok, :active} =
+             MachineStore.operation({:catalog, {:activate, deadline}}, server: p.store)
+
+    assert {:ok, 1} = Journal.flush(p, server: p.repo)
 
     opts =
       Keyword.merge(p.opts,
-        check: fn "codex", _ -> %{ready: false, state: :expired} end,
+        check: fn _, _ -> flunk("alert delivery must not launch the CLI") end,
         push: fn _ -> :disabled end
       )
 

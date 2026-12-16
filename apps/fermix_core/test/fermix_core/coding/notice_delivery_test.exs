@@ -145,6 +145,16 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
     assert d.revision == 3
   end
 
+  test "a delayed sign-in check cannot withdraw the next incident on the same account", %{p: p} do
+    publish(p, 1, kind: "login", subject: "login.codex")
+    assert {:ok, [old]} = delivery(p, {:claim, 1, 1})
+    publish(p, 2, kind: "login", subject: "login.codex")
+    assert {:ok, :withdrawn} = delivery(p, {:withdraw_exact, p, old})
+    assert {:ok, [current]} = delivery(p, {:claim, 2, 1})
+    refute current.notice_id == old.notice_id
+    assert current.kind == "login"
+  end
+
   test "checking a verified profile withdraws an expired sign-in without changing a result", %{
     p: p
   } do

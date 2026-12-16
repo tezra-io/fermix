@@ -173,6 +173,114 @@ defmodule FermixCore.Coding.ServiceTest do
              Service.call(s, request(s, "coding_check", %{"agent" => "codex"}))
   end
 
+  test "a different CLI login cannot replace an accepted account without an explicit rebind",
+       ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, %{account_id: "account"}}
+
+    user = fn login ->
+      check = fn v, _ -> %{vendor: v, ready: true, state: :ready, account_id: login} end
+      %{scope | opts: Keyword.put(scope.opts, :check, check)}
+    end
+
+    changed = user.("new")
+    check = request(scope, "coding_check", %{"agent" => "codex"})
+
+    assert {:ok,
+            %{ready: false, state: :account_changed, account_id: "new", account_revision: rev}} =
+             Service.call(changed, check)
+
+    assert {:ok, %{rows: []}} = Service.call(changed, request(changed, "coding_list"))
+    refute_received {:discovery, %{account_id: "new"}}
+
+    confirm =
+      request(scope, "coding_rebind", %{
+        "agent" => "codex",
+        "account_id" => "new",
+        "expected_rev" => rev,
+        "action_window" => hello.action_window
+      })
+
+    assert {:error, :account_changed} =
+             Service.call(user.("changed_again"), Map.put(confirm, "request_id", "swapped"))
+
+    assert {:error, {:stale_revision, ^rev}} =
+             Service.call(
+               changed,
+               Map.merge(confirm, %{"request_id" => "wrong_revision", "expected_rev" => rev + 1})
+             )
+
+    refute_received {:discovery, %{account_id: "changed_again"}}
+    assert {:ok, %{accepted: true, revision: new}} = Service.call(changed, confirm)
+    assert new > rev
+    assert_receive {:discovery, %{account_id: "new"}}
+    assert {:ok, %{accepted: true, revision: ^new}} = Service.call(changed, confirm)
+
+    assert {:ok, %{ready: false, state: :account_changed, account_revision: ^new}} =
+             Service.call(scope, check)
+  end
+
+  test "a confirmed sign-out is withdrawn only on a verified check", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, %{account_id: "account"}}
+
+    assert {:ok, %{state: :signed_out}} =
+             Service.call(
+               %{
+                 scope
+                 | opts:
+                     Keyword.put(scope.opts, :check, fn v, _ ->
+                       %{vendor: v, ready: false, state: :signed_out}
+                     end)
+               },
+               request(scope, "coding_check", %{"agent" => "codex"})
+             )
+
+    assert {:ok, %{notices: [%{subject: "login.codex"}]}} =
+             Service.call(scope, request(scope, "coding_inbox"))
+
+    assert {:ok, %{ready: true}} =
+             Service.call(scope, request(scope, "coding_check", %{"agent" => "codex"}))
+
+    assert {:ok, %{notices: []}} = Service.call(scope, request(scope, "coding_inbox"))
+  end
+
+  test "one known deadline creates one advisory and a verified recovery removes it", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, %{account_id: "account"} = source}
+    check = request(scope, "coding_check", %{"agent" => "codex"})
+
+    with_expiry = fn at ->
+      probe = fn v, _ ->
+        %{vendor: v, ready: true, state: :ready, account_id: "account", expires_at: at}
+      end
+
+      %{scope | opts: Keyword.put(scope.opts, :check, probe)}
+    end
+
+    now = 1_900_000_000
+    assert {:ok, _} = Service.call(with_expiry.(now + 8 * 86_400), check)
+    assert {:ok, :quiet} = MachineStore.operation({:login_due, source, now}, server: ctx.store)
+    inbox = request(scope, "coding_inbox")
+    assert {:ok, %{notices: []}} = Service.call(scope, inbox)
+
+    assert {:ok, :changed} =
+             MachineStore.operation({:login_due, source, now + 86_400}, server: ctx.store)
+
+    assert {:ok, :quiet} =
+             MachineStore.operation({:login_due, source, now + 86_401}, server: ctx.store)
+
+    assert {:ok, %{notices: [%{kind: "login", subject: "login.codex"} = notice]}} =
+             Service.call(scope, inbox)
+
+    refute inspect(notice) =~ "account"
+    assert {:ok, _} = Service.call(with_expiry.(now + 90 * 86_400), check)
+    assert {:ok, %{notices: []}} = Service.call(scope, inbox)
+  end
+
   test "a failed sign-in check detaches the profile and blocks late discovery", ctx do
     {scope, hello} = open(ctx, ctx.identity)
     first(scope, hello)

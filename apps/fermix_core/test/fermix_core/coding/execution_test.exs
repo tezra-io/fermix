@@ -137,6 +137,35 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute File.exists?(Path.join(ctx.project, "starts"))
   end
 
+  test "one cannot switch profiles under a currently running provider", ctx do
+    {_, receipt} = launch(ctx.phone)
+    other = fn v, _ -> %{vendor: v, ready: true, state: :ready, account_id: "B"} end
+    desktop = %{ctx.desktop | opts: Keyword.put(ctx.opts, :check, other)}
+
+    assert {:ok, %{state: :account_changed, account_revision: rev}} =
+             Service.call(desktop, request(desktop, "check", %{"agent" => "codex"}))
+
+    bind =
+      request(desktop, "rebind", %{"agent" => "codex", "account_id" => "B", "expected_rev" => rev})
+
+    assert {:error, :turn_active} = Service.call(desktop, bind)
+    # The original owner can verify the account, answer or stop the same turn.
+    assert {:ok, %{ready: true}} =
+             Service.call(ctx.phone, request(ctx.phone, "check", %{"agent" => "codex"}))
+
+    view = detail(ctx.phone, receipt.task_id)
+
+    stop =
+      request(ctx.phone, "cancel", %{
+        "task_id" => receipt.task_id,
+        "turn_id" => receipt.turn_id,
+        "expected_rev" => view.revision
+      })
+
+    assert {:ok, _} = Service.call(ctx.phone, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+  end
+
   test "a manual restart waits for the last local writer and lets a second app answer", ctx do
     parent = self()
 

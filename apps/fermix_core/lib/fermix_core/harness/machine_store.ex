@@ -46,6 +46,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Journal
+  alias FermixCore.Coding.LoginStatus
   alias FermixCore.Coding.OneShot
   alias FermixCore.Coding.Restart
   alias FermixCore.Coding.ReviewPolicy
@@ -310,6 +311,11 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp execute(conn, {:brief, s, project, generation, op}),
     do: BriefStore.execute(conn, s, project, generation, op)
+
+  defp execute(conn, {:login_due, source, now}), do: LoginStatus.due(conn, source, now)
+
+  defp execute(conn, {:login_active, s, vendor, task, turn}),
+    do: LoginStatus.active(conn, s, vendor, task, turn)
 
   defp execute(conn, {:catalog, op}), do: Catalog.execute(conn, op)
   defp execute(conn, :restart_snapshot), do: Restart.snapshot(conn)

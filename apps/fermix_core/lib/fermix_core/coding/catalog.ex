@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Catalog do
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Inventory
   alias FermixCore.Coding.Journal
+  alias FermixCore.Coding.LoginStatus
   alias FermixCore.Coding.NativeOutcomes
   alias FermixCore.Coding.Pages
   alias FermixCore.Coding.ReviewStore
@@ -54,7 +55,8 @@ defmodule FermixCore.Coding.Catalog do
     """
 
     DB.in_transaction(conn, fn ->
-      with :ok <-
+      with :ok <- LoginStatus.accept(conn, s),
+           :ok <-
              DB.execute(
                conn,
                "DELETE FROM coding_sources WHERE home=? AND owner=? AND vendor=? AND account_id!=?",
@@ -81,9 +83,12 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   def execute(conn, {:revoke, s}) when is_map(s) do
-    with :ok <-
-           DB.execute(conn, "DELETE FROM coding_sources WHERE #{@generation}", binding_key(s)),
-         do: {:ok, :revoked}
+    DB.in_transaction(conn, fn ->
+      with :ok <- LoginStatus.problem(conn, s, s[:suspended]),
+           :ok <-
+             DB.execute(conn, "DELETE FROM coding_sources WHERE #{@generation}", binding_key(s)),
+           do: {:ok, :revoked}
+    end)
   end
 
   def execute(conn, {:progress, s}) when is_map(s) do

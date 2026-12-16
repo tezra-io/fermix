@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Journal do
   each contiguous change before acknowledging it. Only the receipt and
   outcome cross this path. A dropped acknowledgement cannot relaunch a CLI.
   """
+  alias FermixCore.Coding.LoginStatus
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
@@ -12,7 +13,7 @@ defmodule FermixCore.Coding.Journal do
   @page 100
   @spec append(term(), map()) :: {:ok, map()} | {:error, term()}
   def append(conn, %{home: home, kind: kind} = change)
-      when is_binary(home) and kind in ~w(result request resolved forgotten login) do
+      when is_binary(home) and kind in ~w(result request resolved forgotten login login_cleared) do
     sql = """
     INSERT INTO coding_offsets(home,last_seq) VALUES(?,1)
     ON CONFLICT(home) DO UPDATE SET last_seq=last_seq+1 RETURNING last_seq
@@ -33,12 +34,12 @@ defmodule FermixCore.Coding.Journal do
 
   defp login(conn, e, %{failure: reason, thread_id: thread})
        when reason in ["signed_out", "authentication_required"] do
-    sql = "SELECT vendor FROM coding_threads WHERE thread_id=? AND task_id=?"
+    sql = "SELECT vendor,account_id FROM coding_threads WHERE thread_id=? AND task_id=?"
 
-    with {:ok, [[vendor]]} when vendor in ~w(codex claude) <-
-           DB.query_all(conn, sql, [thread, e.task_id]),
-         {:ok, _} <- append(conn, %{e | subject: "login." <> vendor, kind: "login", outcome: nil}) do
-      :ok
+    with {:ok, [[vendor, account]]} when vendor in ~w(codex claude) <-
+           DB.query_all(conn, sql, [thread, e.task_id]) do
+      source = %{home: e.home, owner: e.owner, vendor: vendor, account_id: account}
+      LoginStatus.issue(conn, source, e.task_id, e.turn_id)
     else
       {:ok, _} -> {:error, :invalid_thread}
       {:error, reason} -> {:error, reason}

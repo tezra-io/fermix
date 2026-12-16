@@ -5,7 +5,6 @@ defmodule FermixCore.Coding.Sync do
   commit. Neither phone nor desktop can advance this cursor.
   """
   alias FermixCore.Coding.Activity
-  alias FermixCore.Coding.Host
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Protocol
@@ -25,11 +24,11 @@ defmodule FermixCore.Coding.Sync do
           "task_id" => task
         } = m
       )
-      when map_size(m) == 6 do
+      when map_size(m) in 6..7 do
     is_binary(id) and rev in 1..9_007_199_254_740_991 and is_binary(task) and
       byte_size(task) in 1..128 and
       is_binary(subject) and byte_size(subject) in 1..128 and
-      (kind == "request" or (kind == "login" and subject in ~w(login.claude login.codex)))
+      valid_check?(kind, subject, m)
   end
 
   def valid?(%{"type" => "coding_watch", "executor_id" => id, "binding_revision" => rev} = m)
@@ -41,6 +40,14 @@ defmodule FermixCore.Coding.Sync do
   end
 
   def valid?(_), do: false
+
+  defp valid_check?("request", _, m), do: map_size(m) == 6
+
+  defp valid_check?("login", subject, %{"turn_id" => turn})
+       when subject in ~w(login.claude login.codex),
+       do: is_binary(turn) and byte_size(turn) in 1..128
+
+  defp valid_check?(_, _, _), do: false
 
   @spec watch(map(), map()) :: {:ok, map()} | {:error, term()}
   def watch(s, %{"check" => "request", "task_id" => id, "subject" => decision}) do
@@ -56,20 +63,16 @@ defmodule FermixCore.Coding.Sync do
     end
   end
 
-  def watch(s, %{"check" => "login", "subject" => "login." <> vendor})
+  def watch(s, %{
+        "check" => "login",
+        "task_id" => task,
+        "turn_id" => turn,
+        "subject" => "login." <> vendor
+      })
       when vendor in ~w(codex claude) do
-    check = Keyword.get(s.opts, :check, &Host.check/2)
-
-    case check.(vendor, Keyword.get(s.opts, :vendor_opts, [])) do
-      %{ready: true} ->
-        {:ok, %{"active" => false}}
-
-      %{ready: false, state: state} when state in [:expired, :signed_out] ->
-        {:ok, %{"active" => true}}
-
-      _ ->
-        {:error, :unverified}
-    end
+    with {:ok, active} <-
+           MachineStore.operation({:login_active, s, vendor, task, turn}, server: s.store),
+         do: {:ok, %{"active" => active}}
   end
 
   def watch(s, %{"through" => seq, "event_id" => id}) do
@@ -139,6 +142,8 @@ defmodule FermixCore.Coding.Sync do
 
   def actionable(s, %{kind: kind} = notice) when kind in ~w(request login) do
     fields = %{"check" => kind, "subject" => notice.subject, "task_id" => notice.task_id}
+
+    fields = if kind == "login", do: Map.put(fields, "turn_id", notice.turn_id), else: fields
 
     with {:ok, %{"active" => answer}} when is_boolean(answer) <-
            Route.call(s, Map.merge(message(s), fields)) do
@@ -232,7 +237,7 @@ defmodule FermixCore.Coding.Sync do
 
   defp valid_event?(e) do
     e.seq in 1..9_007_199_254_740_991 and e.revision in 1..9_007_199_254_740_991 and
-      e.kind in ~w(request resolved result forgotten login) and
+      e.kind in ~w(request resolved result forgotten login login_cleared) and
       (e.kind == "forgotten" or is_binary(e.turn_id)) and
       Enum.all?([e.task_id, e.subject], &is_binary/1)
   end

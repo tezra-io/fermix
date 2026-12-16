@@ -118,9 +118,15 @@ defmodule FermixCore.Coding.Index do
     source = source(s, state.opts)
 
     case state.enabled?.() && catalog(state, {:activate, source}) do
-      false -> {:reply, {:error, :disabled}, state}
-      {:ok, :active} -> {:reply, :ok, ensure_watch(state, source)}
-      {:error, reason} -> {:reply, {:error, reason}, state}
+      false ->
+        {:reply, {:error, :disabled}, state}
+
+      {:ok, :active} ->
+        :ok = Follow.reconcile(registry: state.registry)
+        {:reply, :ok, ensure_watch(state, Map.drop(source, [:expires_at, :checked_at, :rebind]))}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
     end
   end
 
@@ -285,9 +291,11 @@ defmodule FermixCore.Coding.Index do
     put_in(state.sources[k], item)
   end
 
-  defp checked(state, s, %{ready: true, account_id: id}) when id == s.account_id do
+  defp checked(state, s, %{ready: true, account_id: id} = info) when id == s.account_id do
+    verified = Map.merge(s, Map.take(info, [:expires_at, :checked_at]))
+
     with true <- state.enabled?.(),
-         {:ok, :active} <- catalog(state, {:activate, s}) do
+         {:ok, :active} <- catalog(state, {:activate, verified}) do
       :ok = signal(state, s)
       observe(state, s)
     else
@@ -313,7 +321,13 @@ defmodule FermixCore.Coding.Index do
   end
 
   defp suspend_profile(state, s, :missing), do: catalog(state, {:pause, s, :missing})
-  defp suspend_profile(state, s, _), do: catalog(state, {:revoke, s})
+
+  defp suspend_profile(state, s, reason) do
+    with {:ok, :revoked} = result <- catalog(state, {:revoke, Map.put(s, :suspended, reason)}) do
+      :ok = Follow.reconcile(registry: state.registry)
+      result
+    end
+  end
 
   defp ensure_watch(state, source) do
     k = key(source)
@@ -386,11 +400,35 @@ defmodule FermixCore.Coding.Index do
 
   defp launch(state, k, item) do
     cond do
-      not state.enabled?.() -> detach(state, k)
-      state.mark.(item.source) != item.mark -> verify(detach(state, k), item.source)
-      true -> start_job(state, k, item)
+      not state.enabled?.() ->
+        detach(state, k)
+
+      state.mark.(item.source) != item.mark ->
+        verify(detach(state, k), item.source)
+
+      true ->
+        :ok = check_due(state, item)
+        start_job(state, k, item)
     end
   end
+
+  defp check_due(state, %{pending: :repair, source: s}) do
+    now = System.system_time(:second)
+
+    case MachineStore.operation({:login_due, s, now}, server: state.store) do
+      {:ok, :quiet} ->
+        :ok
+
+      {:ok, :changed} ->
+        :ok = Follow.reconcile(registry: state.registry)
+        signal(state, s)
+
+      {:error, reason} ->
+        Logger.warning("Code login deadline check failed: #{inspect(reason)}")
+    end
+  end
+
+  defp check_due(_, _), do: :ok
 
   defp start_job(state, k, item) do
     %{store: store, opts: opts, scan: scan, mark: mark, enabled?: enabled} = state

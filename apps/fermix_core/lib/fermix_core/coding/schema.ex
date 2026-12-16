@@ -135,6 +135,21 @@ defmodule FermixCore.Coding.Schema do
   );
   """
 
+  @spec login_status() :: String.t()
+  def login_status do
+    """
+    CREATE TABLE coding_login_status (
+      home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL, account_id TEXT NOT NULL,
+      revision INTEGER NOT NULL, expires_at INTEGER, alert_task TEXT, alert_turn TEXT,
+      PRIMARY KEY(home,owner,vendor)
+    );
+    INSERT INTO coding_login_status(home,owner,vendor,account_id,revision)
+      SELECT home,owner,vendor,account_id,1 FROM coding_sources;
+    CREATE TRIGGER coding_login_forget AFTER DELETE ON coding_tasks
+      BEGIN UPDATE coding_login_status SET alert_task=NULL,alert_turn=NULL WHERE alert_task=old.task_id; END;
+    """
+  end
+
   @doc "A bounded, executor-local row cursor. Access changes intentionally leave gaps."
   @spec row_changes() :: String.t()
   def row_changes do

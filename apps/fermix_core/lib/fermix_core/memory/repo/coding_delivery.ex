@@ -47,6 +47,18 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
     with {:ok, [[n]]} <- DB.query_all(conn, sql, [s.home, s.owner, s.executor_id]), do: {:ok, n}
   end
 
+  def execute(conn, {:withdraw_exact, s, %{notice_id: id, revision: rev}})
+      when is_binary(id) and is_integer(rev) do
+    sql = """
+    UPDATE coding_notices SET withdrawn=1,updated_at=unixepoch()
+    WHERE home=? AND owner=? AND executor_id=? AND notice_id=? AND revision=?
+      AND kind IN ('login','request') AND withdrawn=0
+    """
+
+    with :ok <- DB.execute(conn, sql, [s.home, s.owner, s.executor_id, id, rev]),
+         do: {:ok, :withdrawn}
+  end
+
   def execute(conn, {:withdraw, s, subject}) when is_binary(subject) do
     sql = """
     UPDATE coding_notices SET withdrawn=1,updated_at=unixepoch()

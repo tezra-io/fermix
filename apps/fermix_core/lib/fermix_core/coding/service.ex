@@ -226,7 +226,7 @@ defmodule FermixCore.Coding.Service do
     do: Activity.announce(s, {:coding_index, s.executor_id})
 
   defp announce(s, type)
-       when type in ~w(coding_grant coding_ungrant coding_project_attach coding_project_detach coding_project_rename coding_project_remove),
+       when type in ~w(coding_grant coding_ungrant coding_rebind coding_project_attach coding_project_detach coding_project_rename coding_project_remove),
        do: Activity.announce(s, {:coding_refresh, s.executor_id})
 
   defp announce(_, _), do: :ok

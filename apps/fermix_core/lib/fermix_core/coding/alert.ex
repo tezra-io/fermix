@@ -44,7 +44,7 @@ defmodule FermixCore.Coding.Alert do
   end
 
   defp withdraw(s, d) do
-    with {:ok, :withdrawn} <- db(s.opts, {:withdraw, s, d.subject}),
+    with {:ok, :withdrawn} <- db(s.opts, {:withdraw_exact, s, d}),
          :ok <- Activity.committed(s),
          do: :stale
   end

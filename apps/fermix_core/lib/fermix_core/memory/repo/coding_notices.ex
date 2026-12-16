@@ -22,7 +22,10 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
       }
 
       :ok =
-        Telemetry.notice(receipt, if(event.kind == "resolved", do: :withdrawn, else: :committed))
+        Telemetry.notice(
+          receipt,
+          if(event.kind in ["resolved", "login_cleared"], do: :withdrawn, else: :committed)
+        )
     end
 
     result
@@ -56,6 +59,17 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
   defp apply_change(conn, id, %{kind: "result", outcome: outcome} = e)
        when outcome in ~w(completed interrupted failed unknown) do
     with :ok <- withdraw(conn, id, e, nil), do: insert(conn, id, e, outcome)
+  end
+
+  defp apply_change(conn, id, %{kind: "login_cleared", subject: subject} = e)
+       when subject in ~w(login.codex login.claude) do
+    sql = """
+    UPDATE coding_notices SET withdrawn=1,updated_at=unixepoch()
+    WHERE home=? AND owner=? AND executor_id=? AND task_id=? AND turn_id=?
+      AND subject=? AND kind='login' AND withdrawn=0
+    """
+
+    DB.execute(conn, sql, [e.home, e.owner, id, e.task_id, e.turn_id, e.subject])
   end
 
   defp apply_change(conn, id, %{kind: "login", subject: subject} = e)

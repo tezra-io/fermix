@@ -1860,6 +1860,23 @@ A stale option or a different account requires a fresh preview. Saving
 An existing session keeps its effective policy. A question that permits
 multiple selections accepts an array of unique option IDs.
 
+An explicit `coding_check` reports the qualified version and, when
+known, a workspace or masked account label. `unsupported_cli` requires
+a compatible CLI on that computer. If the CLI switched accounts,
+`account_changed` with a proposed `account_id` and `account_revision`
+pauses discovery. Confirm the new account and billing method before
+`coding_rebind` with that account and revision. A different sign-in, a
+stale confirmation or a live turn under the old profile prevents the
+switch. Re-read the agent afterward. Old sessions stay with their
+original login.
+
+The executor compares known issuer deadlines during ordinary metadata
+repair. It emits one attention item in the final seven days or on confirmed
+sign-out. Every warning is tied to one current incident. A verified
+recovery withdraws that incident. A sign-in alert directs the owner to the
+provider on the named computer even if it has no associated task. A
+missing deadline conveys no assurance of uninterrupted service.
+
 Only `recovery = "device_code"` offers a device login. The qualified
 owner installation accepts `coding_login_begin`, `coding_login_status`
 and `coding_login_cancel` in one action window. Only the status request

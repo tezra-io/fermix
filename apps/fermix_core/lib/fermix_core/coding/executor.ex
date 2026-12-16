@@ -34,6 +34,26 @@ defmodule FermixCore.Coding.Executor do
          do: {:ok, agent}
   end
 
+  def call(scope, %{
+        "type" => "coding_rebind",
+        "agent" => v,
+        "account_id" => expected,
+        "expected_rev" => rev
+      }) do
+    check = Keyword.get(scope.opts, :check, &Host.check/2)
+    opts = Keyword.put(Keyword.get(scope.opts, :vendor_opts, []), :expected_account, expected)
+
+    with %{ready: true, account_id: ^expected} = info <- check.(v, opts),
+         true <- scope.authorized?.(),
+         :ok <- accept(scope, info, rev) do
+      {:ok, %{accepted: true, revision: rev + 1}}
+    else
+      false -> {:error, :not_authorized}
+      {:error, why} -> {:error, why}
+      _ -> {:error, :account_changed}
+    end
+  end
+
   def call(scope, %{"type" => "coding_refresh"}) do
     with {:ok, _} <- Recovery.writers(scope.store),
          {:ok, agents} <- activate(scope, ~w(codex claude)),
@@ -260,19 +280,17 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
-  defp activate_profile(scope, %{ready: true, account_id: id} = info, all) do
-    source =
-      scope
-      |> Map.take([:owner, :home, :executor_id])
-      |> Map.merge(%{
-        vendor: info.vendor,
-        account_id: id,
-        generation: Protocol.digest(%{account: id, home: scope.home})
-      })
+  defp activate_profile(scope, %{ready: true, account_id: _} = info, all) do
+    case accept(scope, info, nil) do
+      :ok ->
+        {:cont, {:ok, [info | all]}}
 
-    case Index.activate(source, Keyword.get(scope.opts, :index, Index)) do
-      :ok -> {:cont, {:ok, [info | all]}}
-      {:error, reason} -> {:halt, {:error, reason}}
+      {:error, {:account_changed, rev}} ->
+        changed = Map.merge(info, %{ready: false, state: :account_changed, account_revision: rev})
+        activate_profile(scope, changed, all)
+
+      {:error, why} ->
+        {:halt, {:error, why}}
     end
   end
 
@@ -283,6 +301,22 @@ defmodule FermixCore.Coding.Executor do
       :ok -> {:cont, {:ok, [info | all]}}
       {:error, reason} -> {:halt, {:error, reason}}
     end
+  end
+
+  defp accept(scope, info, rebind) do
+    source = %{
+      home: scope.home,
+      owner: scope.owner,
+      executor_id: scope.executor_id,
+      vendor: info.vendor,
+      account_id: info.account_id,
+      rebind: rebind,
+      expires_at: info[:expires_at],
+      checked_at: info[:checked_at],
+      generation: Protocol.digest(%{account: info.account_id, home: scope.home})
+    }
+
+    Index.activate(source, Keyword.get(scope.opts, :index, Index))
   end
 
   defp catalog(scope, op), do: MachineStore.operation({:catalog, op}, server: scope.store)
