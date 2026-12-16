@@ -58,6 +58,8 @@
 (*    Losing it leaves the corresponding executor tasks running.         *)
 (*  - The primary daemon's opt-in brief sweep starts after the Repo.     *)
 (*    Its charges and privacy revisions never own a coding turn.          *)
+(*  - Recovery.writers/2 checks persisted writer groups for absence.     *)
+(*    It cannot signal a group, dispatch an agent or infer completion.    *)
 (*  - Code index restoration observes previously authorized native       *)
 (*    metadata. It never claims a turn or resumes a provider command.      *)
 (*  - what each rail's sweep writes and what its own spec proves about it  *)
@@ -90,7 +92,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/supervisor.ex @ 1b6bdeb23145
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/supervisor.ex @ 1f9fcd0adf90
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ e7989bd29453
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,code_dispatch,call_row_sweep @ 442695dd7fa7
