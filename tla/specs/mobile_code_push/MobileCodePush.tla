@@ -2,6 +2,8 @@
 (***************************************************************************)
 (* The per-turn extension of MobilePush for M61. One authenticated phone,   *)
 (* several managed turns, one arbitrary turn followed through delivery.   *)
+(* The grant and notice negotiation have already succeeded. Turning off   *)
+(* Code stops admission. No model action requires successful delivery.      *)
 (* The ordinary chat cursor and a coding notice have no common ordering.   *)
 (* A commit is one primary transaction after the numbered executor log.    *)
 (* A crash can lose a transport answer but cannot take a commit back.       *)
@@ -20,7 +22,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ fd082b06d26f
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/schema.ex#notifications @ 1e8aee7fea4a
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/alert.ex @ 92729452be8a
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/code_dispatcher.ex @ 03d43204a9d8
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/code_dispatcher.ex @ 8aba3323dcc1
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex#notify_code,pairing,deliver_code,code_apns,routes @ 3a10a3546959
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send_once,attempt_once,prepare,request,classify,classify_answer @ 9b24a8aacd3b
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay_leg.ex#code,code_result,timed_send,subscription @ 3a9b23d0c3e7
