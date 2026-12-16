@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.Inventory do
   @moduledoc false
+  alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Protocol
   alias FermixCore.Memory.Repo.KeptSql, as: DB
@@ -84,7 +85,8 @@ defmodule FermixCore.Coding.Inventory do
     with :ok <- folder(conn, s, row),
          :ok <- insert_task(conn, s, row, task, thread),
          :ok <- insert_thread(conn, s, row, task, thread, "primary"),
-         :ok <- attach_helpers(conn, s, row.native_id, task) do
+         :ok <- attach_helpers(conn, s, row.native_id, task),
+         :ok <- capture(conn, task, row) do
       {:ok, 1}
     end
   end
@@ -178,10 +180,18 @@ defmodule FermixCore.Coding.Inventory do
     WHERE task_id=?
     """
 
-    DB.execute_changes(conn, sql, [row[:title], row.updated_at, bool(row[:archived]), task])
+    with {:ok, n} <-
+           DB.execute_changes(conn, sql, [row[:title], row.updated_at, bool(row[:archived]), task]),
+         :ok <- capture(conn, task, row),
+         do: {:ok, n}
   end
 
   defp update_task(conn, _row, task, _role), do: bump(conn, task)
+
+  defp capture(conn, task, row) do
+    event = %{observed: "The provider saved new session activity.", agent: row[:title]}
+    BriefStore.observe(conn, task, row.updated_at, event)
+  end
 
   defp pending_helper(conn, s, row) do
     sql = """

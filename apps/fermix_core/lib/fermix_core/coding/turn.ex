@@ -2,9 +2,10 @@ defmodule FermixCore.Coding.Turn do
   @moduledoc """
   Machine transactions for an authenticated, resolved task. The request
   receipt, primary thread and first turn commit with the workspace claim.
-  Subsequent turns use the same session identity. No request text is stored.
+  Subsequent turns use the same session identity. Prompts stay out of the ledger.
   """
   alias FermixCore.Coding.Admission
+  alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Lifecycle
   alias FermixCore.Coding.ReviewStore
@@ -251,9 +252,22 @@ defmodule FermixCore.Coding.Turn do
          :ok <- finish(conn, r, result),
          {:ok, _} <- Admission.retire(conn, release, r.thread_id, r.generation),
          :ok <- mark_receipt(conn, r),
-         {:ok, change} <- change(conn, r, result) do
+         {:ok, change} <- change(conn, r, result),
+         :ok <- record_brief(conn, r, result) do
       Journal.append(conn, change)
     end
+  end
+
+  defp record_brief(conn, r, result) do
+    kind = if r.action == "review_once", do: "Review", else: "Turn"
+
+    event =
+      Map.merge(r[:brief] || %{}, %{
+        observed: "#{kind} outcome was #{result}.",
+        turn_id: r.turn_id
+      })
+
+    BriefStore.observe(conn, r.task_id, System.system_time(:second), event)
   end
 
   defp finish(conn, r, result) do

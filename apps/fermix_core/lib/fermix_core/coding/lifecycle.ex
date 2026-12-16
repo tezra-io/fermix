@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Lifecycle do
   Only its digest, generation and resolution are durable. Restart never
   reconstructs a handle or sends an answer from saved history.
   """
+  alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Journal
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
@@ -174,7 +175,15 @@ defmodule FermixCore.Coding.Lifecycle do
   defp change(conn, r, id, kind) do
     sql = "UPDATE coding_tasks SET revision=revision+1 WHERE task_id=? RETURNING owner,revision"
 
-    with {:ok, [[owner, rev]]} <- DB.query_all(conn, sql, [r.task_id]) do
+    message =
+      if kind == "request",
+        do: "The agent requested a decision.",
+        else: "The decision was resolved."
+
+    event = %{turn_id: r.turn_id, observed: message}
+
+    with {:ok, [[owner, rev]]} <- DB.query_all(conn, sql, [r.task_id]),
+         :ok <- BriefStore.observe(conn, r.task_id, System.system_time(:second), event) do
       Journal.append(conn, %{
         home: r.home,
         owner: owner,

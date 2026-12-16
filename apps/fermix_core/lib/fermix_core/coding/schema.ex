@@ -255,6 +255,40 @@ defmodule FermixCore.Coding.Schema do
   );
   """
 
+  @spec briefs() :: String.t()
+  def briefs do
+    """
+    CREATE TABLE coding_brief_grants (
+      home TEXT NOT NULL,owner TEXT NOT NULL,project_id TEXT NOT NULL,
+      generation INTEGER NOT NULL,enabled INTEGER NOT NULL,since INTEGER NOT NULL,
+      PRIMARY KEY(home,owner,project_id)
+    );
+    CREATE TABLE coding_brief_jobs (
+      task_id TEXT PRIMARY KEY REFERENCES coding_tasks ON DELETE CASCADE,
+      home TEXT NOT NULL,owner TEXT NOT NULL,project_id TEXT NOT NULL,
+      revision INTEGER NOT NULL,stamp TEXT NOT NULL,sources TEXT NOT NULL,correction TEXT,
+      changed INTEGER NOT NULL,due INTEGER,attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX coding_brief_work ON coding_brief_jobs(home,owner,project_id,due);
+    CREATE TRIGGER coding_brief_erase AFTER DELETE ON coding_brief_jobs BEGIN
+      DELETE FROM coding_briefs WHERE owner=old.owner AND project_id=old.project_id AND task_id=old.task_id;
+    END;
+    CREATE TRIGGER coding_brief_membership AFTER UPDATE OF project_id ON coding_tasks
+    WHEN new.project_id IS NOT old.project_id BEGIN
+      DELETE FROM coding_brief_jobs WHERE task_id=old.task_id;
+    END;
+    CREATE TRIGGER coding_brief_access AFTER UPDATE OF approved ON coding_project_roots
+    WHEN new.approved=0 BEGIN
+      DELETE FROM coding_brief_jobs WHERE home=old.home AND owner=old.owner AND task_id IN
+        (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner AND folder_id=old.folder_id);
+    END;
+    CREATE TRIGGER coding_brief_account AFTER DELETE ON coding_sources BEGIN
+      DELETE FROM coding_brief_jobs WHERE home=old.home AND owner=old.owner AND task_id IN
+        (SELECT task_id FROM coding_threads WHERE vendor=old.vendor AND account_id=old.account_id);
+    END;
+    """
+  end
+
   @doc "A home ID exists independently of any healthy local execution machine."
   @spec routing() :: String.t()
   def routing do

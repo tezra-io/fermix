@@ -71,6 +71,23 @@ defmodule FermixCore.Coding.JournalTest do
 
   defp machine(ctx, op), do: MachineStore.operation(op, server: ctx.store)
 
+  test "an opted-in task commits its own source trail with settlement, outside the delivery log",
+       ctx do
+    run = fn op -> machine(ctx, {:brief, ctx.claim, "project", 1, op}) end
+    assert {:ok, :current} = run.({:select, true, 0})
+    assert {:ok, {:new, receipt}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+    evidence = %{owner: "Use the server check.", agent: "A targeted check passed."}
+    receipt = Map.put(receipt, :brief, evidence)
+    assert {:ok, change} = machine(ctx, {:turn, {:settle, receipt, "completed", :release}})
+    refute inspect(change) =~ "server"
+    assert {:ok, [job]} = run.({:pending, System.system_time(:second) + 360})
+    assert Enum.map(job["sources"], & &1["kind"]) == ~w(observed owner agent)
+    assert Enum.all?(job["sources"], &(&1["turn_id"] == "turn"))
+    refute hd(job["sources"])["text"] =~ "passed"
+    assert {:ok, events} = machine(ctx, {:journal, {:pending, ctx.claim.home}})
+    refute inspect(events) =~ "targeted"
+  end
+
   test "a real worker dispatches only after a durable receipt, then a dropped ack cannot repeat delivery",
        ctx do
     assert {:ok, {:new, receipt}} = machine(ctx, {:turn, {:begin, ctx.claim}})

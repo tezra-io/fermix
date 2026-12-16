@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Live do
   """
   use GenServer, restart: :temporary
   alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.BriefEvidence
   alias FermixCore.Coding.Decision
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Protocol
@@ -135,6 +136,7 @@ defmodule FermixCore.Coding.Live do
       r: r,
       c: c,
       prompt: req["text"],
+      brief: %{owner: BriefEvidence.excerpt(req["text"]), started: System.system_time(:second)},
       stream: nil,
       watch: nil,
       positions: %{},
@@ -387,7 +389,14 @@ defmodule FermixCore.Coding.Live do
 
   defp event(_, _), do: {:error, :unexpected_event}
 
+  defp capture_conclusion(s, %{"kind" => "reply", "phase" => "final", "text" => text}) do
+    put_in(s.brief[:agent], BriefEvidence.excerpt(text))
+  end
+
+  defp capture_conclusion(s, _), do: s
+
   defp item(s, ev) do
+    s = capture_conclusion(s, ev)
     tick = s.activity_tick || Process.send_after(self(), :activity, 350)
     updated = Activity.append(%{s | observed_at: System.system_time(:second)}, ev)
 
@@ -458,7 +467,8 @@ defmodule FermixCore.Coding.Live do
   defp settle(s, outcome, reason) do
     release = if outcome == "unknown", do: :fence, else: :release
 
-    record = Map.merge(s.r, %{usage: s.usage, failure: reason, finding: s.finding})
+    record =
+      Map.merge(s.r, %{usage: s.usage, failure: reason, finding: s.finding, brief: s.brief})
 
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, _} ->

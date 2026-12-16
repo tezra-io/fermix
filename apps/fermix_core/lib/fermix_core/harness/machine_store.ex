@@ -42,6 +42,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.Binding
+  alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Journal
@@ -288,6 +289,10 @@ defmodule FermixCore.Harness.MachineStore do
   defp launching?(_), do: false
 
   defp execute(conn, {:binding, op}), do: Binding.execute(conn, op)
+
+  defp execute(conn, {:brief, s, project, generation, op}),
+    do: BriefStore.execute(conn, s, project, generation, op)
+
   defp execute(conn, {:catalog, op}), do: Catalog.execute(conn, op)
   defp execute(conn, :restart_snapshot), do: Restart.snapshot(conn)
   defp execute(conn, {:turn, op}), do: Turn.execute(conn, op)
