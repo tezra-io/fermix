@@ -896,6 +896,8 @@ defmodule FermixCore.Harness.Manager do
 
   defp run_cloud_command(built, cwd, timeout_ms, state) do
     CommandRunner.run(built.executable, built.args,
+      env_mode: :replace,
+      env: Map.to_list(built.env),
       cwd: cwd,
       timeout_ms: timeout_ms,
       supervised: true,

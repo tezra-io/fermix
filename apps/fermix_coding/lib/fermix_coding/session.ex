@@ -61,7 +61,7 @@ defmodule FermixCoding.Session do
          "mode" => mode
        })
        when is_list(args) and is_binary(dir) and is_map(env) and
-              mode in ["interactive", "one_shot", "probe"] do
+              mode in ["interactive", "one_shot", "probe", "account"] do
     if File.regular?(executable) and File.dir?(dir),
       do: spawn_group(executable, args, dir, env, mode),
       else: {:error, "cli_unavailable"}
@@ -72,7 +72,7 @@ defmodule FermixCoding.Session do
   defp spawn_group(program, args, dir, env, mode) do
     # The shell executes only this constant gate. No text, arg or path is
     # interpolated. The gate keeps even a fast command behind the group receipt.
-    gate = if mode == "interactive", do: @gate, else: @gate <> " </dev/null"
+    gate = if mode in ["interactive", "account"], do: @gate, else: @gate <> " </dev/null"
     {executable, argv} = Wire.command("/bin/sh", ["-c", gate, "coding", program | args])
 
     opts = [
@@ -85,7 +85,7 @@ defmodule FermixCoding.Session do
       env: Wire.environment(env)
     ]
 
-    opts = if mode == "interactive", do: opts, else: [:stderr_to_stdout | opts]
+    opts = if mode in ["interactive", "account"], do: opts, else: [:stderr_to_stdout | opts]
     port = Port.open({:spawn_executable, executable}, opts)
 
     case Port.info(port, :os_pid) do

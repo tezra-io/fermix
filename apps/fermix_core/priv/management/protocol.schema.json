@@ -2752,10 +2752,41 @@
         "results": { "type": "array", "maxItems": 6, "items": { "$ref": "#/$defs/detectResult" } }
       }
     },
+    "codingAccount": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["vendor","state","ready","recovery","checked_at"],
+      "properties": {
+        "vendor": { "enum": ["claude","codex"] },
+        "ready": { "type": "boolean" },
+        "state": { "enum": ["ready","unverified","missing","login_found","missing_login","signed_out","expiring","expired","quota","offline","account_changed","forbidden","not_permitted"] },
+        "recovery": { "enum": ["device_code","host"] },
+        "billing": { "enum": ["api","subscription"] },
+        "account_id": { "type": "string","maxLength": 128 },
+        "expires_at": { "type": "integer" },
+        "checked_at": { "type": "integer" }
+      }
+    },
+    "codingStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coding_v","executor_id","agents","installation"],
+      "properties": {
+        "coding_v": { "const": 1 },
+        "executor_id": { "type": "string","maxLength": 128 },
+        "total_memory_bytes": { "type": "integer","minimum": 1 },
+        "code_session_limit": { "type": "integer","minimum": 1 },
+        "code_capacity_error": { "const": "code_capacity_unavailable" },
+        "installation": { "const": "host" },
+        "agents": { "type": "array","minItems": 1,"maxItems": 2,"items": { "$ref": "#/$defs/codingAccount" } }
+      }
+    },
     "coding_agents_check_params": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "coding_v": { "const": 1 },
+        "executor_id": { "type": "string", "minLength": 1, "maxLength": 128 },
         "vendors": {
           "type": "array",
           "minItems": 1,
@@ -2770,6 +2801,7 @@
       "required": ["results"],
       "additionalProperties": false,
       "properties": {
+        "coding": { "$ref": "#/$defs/codingStatus" },
         "results": {
           "type": "array",
           "minItems": 1,

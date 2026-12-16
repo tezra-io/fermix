@@ -171,3 +171,4 @@
 {"name": "lifecycle_prepare_restart", "expect": "v1", "method": "lifecycle.prepare_restart", "frame": {"request_id": "req-lifecycle-restart-1", "protocol_version": 2, "method": "lifecycle.prepare_restart", "params": {}}}
 {"name":"settings_get_code_harness","method":"settings.get","frame":{"params":{"coding_v":1,"section":"harness"},"request_id":"req-settings-get-code-harness-1","protocol_version":2,"method":"settings.get"},"expect":"v1"}
 {"name":"settings_get_code_harness_machine","method":"settings.get","frame":{"params":{"coding_v":1,"section":"harness_machine"},"request_id":"req-settings-get-code-harness-machine-1","protocol_version":2,"method":"settings.get"},"expect":"v1"}
+{"name": "coding_agents_check_code", "expect": "v1", "method": "coding_agents.check", "frame": {"request_id": "req-check-code-1", "protocol_version": 2, "method": "coding_agents.check", "params": {"vendors": ["codex"], "coding_v": 1, "executor_id": "studio"}}}

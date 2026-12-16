@@ -73,7 +73,7 @@ defmodule FermixCore.Management.Router do
   @secret_set_params ~w(id value)
   @secret_clear_params ~w(id)
   @detect_params ~w(targets)
-  @coding_agents_check_params ~w(vendors)
+  @coding_agents_check_params ~w(vendors coding_v executor_id)
   @coding_agents ~w(codex claude)
   @job_id_params ~w(job_id)
   @provider_params ~w(provider)
@@ -600,9 +600,20 @@ defmodule FermixCore.Management.Router do
   defp coding_agents_check(params, opts) do
     with :ok <- reject_unknown_params(params, @coding_agents_check_params),
          {:ok, vendors} <- fetch_coding_agents(params) do
-      operation_result(Detect.check_agents(vendors, operation_opts(opts)))
+      check_on_executor(params, vendors, operation_opts(opts))
     end
   end
+
+  defp check_on_executor(%{"coding_v" => 1, "executor_id" => id}, vendors, opts)
+       when is_binary(id) and byte_size(id) in 1..128,
+       do: operation_result(Detect.check_code(vendors, id, opts))
+
+  defp check_on_executor(%{"coding_v" => 1}, _vendors, _opts), do: invalid_params("executor_id")
+  defp check_on_executor(%{"coding_v" => _}, _vendors, _opts), do: invalid_params("coding_v")
+  defp check_on_executor(%{"executor_id" => _}, _vendors, _opts), do: invalid_params("coding_v")
+
+  defp check_on_executor(_params, vendors, opts),
+    do: operation_result(Detect.check_agents(vendors, opts))
 
   # Every agent when none is named; a named list is non-empty, known and
   # without repeats.

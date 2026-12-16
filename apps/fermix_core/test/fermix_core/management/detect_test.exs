@@ -3,6 +3,7 @@ defmodule FermixCore.Management.DetectTest do
 
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Management.Detect
+  alias FermixCore.Management.Router
 
   defp probes do
     [
@@ -186,6 +187,68 @@ defmodule FermixCore.Management.DetectTest do
   # M98 G1b-3: the owner pressed Check again, their word that they signed in:
   # the named agents' marks are cleared in this machine's store, and the answer
   # is this machine's agents read again.
+  test "the versioned check reports individual CLI evidence and capacity with no token" do
+    probe = fn vendor, _opts ->
+      %{
+        vendor: vendor,
+        state: :ready,
+        ready: true,
+        recovery: :device_code,
+        account_id: "acct_01",
+        billing: :subscription,
+        checked_at: 123,
+        token: "never"
+      }
+    end
+
+    options = [
+      probes: probes(),
+      sign_in: [
+        path:
+          Path.join(System.tmp_dir!(), "fermix-absent-#{System.unique_integer([:positive])}.db")
+      ],
+      coding: [check: probe, total_memory_bytes: 8_589_934_592, executor_id: "studio"]
+    ]
+
+    request = %{
+      request_id: "check",
+      protocol_version: 2,
+      method: "coding_agents.check",
+      params: %{"vendors" => ["codex"], "coding_v" => 1, "executor_id" => "studio"}
+    }
+
+    assert {:ok, %{"coding" => status}} = Router.route(request, operation_opts: options)
+    assert status["executor_id"] == "studio"
+    assert status["total_memory_bytes"] == 8_589_934_592
+    assert status["code_session_limit"] == 4
+
+    assert [
+             %{
+               "vendor" => "codex",
+               "ready" => true,
+               "account_id" => "acct_01",
+               "billing" => "subscription"
+             }
+           ] = status["agents"]
+
+    examples = Application.app_dir(:fermix_core, "priv/management/fixtures/success.jsonl")
+
+    fixture =
+      examples
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+      |> Enum.find(&(&1["name"] == "coding_agents_check_code"))
+
+    assert status == fixture["response"]["result"]["coding"]
+    refute inspect(status) =~ "never"
+    wrong = put_in(request, [:params, "executor_id"], "other")
+    assert {:error, :unavailable, _} = Router.route(wrong, operation_opts: options)
+
+    assert {:error, :invalid_params, _} =
+             Router.route(put_in(request, [:params, "coding_v"], 2), operation_opts: options)
+  end
+
   describe "check_agents/2" do
     setup do
       home = FermixTestSupport.SafeRm.make_tmp_dir!("detect-check-agents")

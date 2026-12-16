@@ -2995,3 +2995,13 @@ For a local coding operation the existing `restart_hold` object uses
 `computer_work` and a positive `wait_s` until the last writer settles.
 This is an interval before checking again. It never expires a coding turn.
 Independent terminals and work on other computers do not hold this engine.
+
+On an explicit Check again, `coding_agents.check` accepts `coding_v: 1`
+with the selected `executor_id` and requested vendors. A stale target is
+unavailable. The extra `coding` result contains the checked account handles,
+billing type, supported recovery method, evidence timestamp and the
+execution computer's measured memory and limit. A failed memory read
+yields `code_capacity_unavailable`. A login file is only evidence of a
+saved profile. Only successful native checks clear corresponding sign-out
+marks. Installation remains a prerequisite on the named computer. No
+installer URL, command, bearer token or login challenge is accepted here.

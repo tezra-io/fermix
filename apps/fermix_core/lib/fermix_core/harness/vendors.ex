@@ -21,7 +21,7 @@ defmodule FermixCore.Harness.Vendors do
   `:supervised`, and the config-dir overrides to stay hermetic.
   """
 
-  alias FermixCore.CommandRunner
+  alias FermixCore.Coding.Native
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Identity
 
@@ -135,7 +135,7 @@ defmodule FermixCore.Harness.Vendors do
       vendor: vendor,
       binary: binary,
       available?: not is_nil(binary),
-      version: version(binary, opts),
+      version: version(vendor, binary, opts),
       auth: auth_state(vendor, opts)
     }
   end
@@ -172,14 +172,16 @@ defmodule FermixCore.Harness.Vendors do
   defp cli("codex"), do: "codex"
   defp cli("claude"), do: "claude"
 
-  defp version(nil, _opts), do: nil
+  defp version(_vendor, nil, _opts), do: nil
 
-  defp version(binary, opts) do
-    supervised = Keyword.get(opts, :supervised, true)
+  defp version(vendor, binary, opts) do
     timeout = Keyword.get(opts, :version_timeout_ms, @version_timeout_ms)
 
-    case CommandRunner.run(binary, ["--version"], timeout_ms: timeout, supervised: supervised) do
-      {:ok, %{exit: 0, stdout: out}} -> first_line(out)
+    with {:ok, spec} <-
+           Native.setup(vendor, binary, ["--version"], Keyword.put(opts, :timeout_ms, timeout)),
+         {:ok, %{exit: 0, stdout: out, truncated?: false}} <- Native.run(spec, opts) do
+      first_line(out)
+    else
       _probe_failed -> nil
     end
   end

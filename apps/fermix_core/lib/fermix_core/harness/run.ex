@@ -296,6 +296,8 @@ defmodule FermixCore.Harness.Run do
   defp spawn_stream(state, env) do
     opts = [
       cwd: state.plan.cwd,
+      env: Map.to_list(env.env),
+      env_mode: :replace,
       stream_to: self(),
       timeout_ms: state.wall_clock_ms,
       max_output_bytes: state.host_output_max_bytes,

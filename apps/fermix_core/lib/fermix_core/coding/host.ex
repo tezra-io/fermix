@@ -1,0 +1,188 @@
+defmodule FermixCore.Coding.Host do
+  @moduledoc """
+  Evidence from the executing account's unmodified CLI. Passive checks never
+  start a program. An explicit owner check may make a bounded native status
+  query through the worker. No token, raw response or credential path leaves
+  this boundary. A different account requires an explicit new binding.
+  """
+  alias FermixCore.Coding.CodexRPC
+  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Harness.Identity
+  alias FermixCore.Harness.Vendors
+
+  @agents ~w(codex claude)
+
+  @spec check(String.t(), keyword()) :: map()
+  def check(vendor, opts \\ []) when vendor in @agents and is_list(opts) do
+    result =
+      case {Keyword.get(opts, :deployment, :owner), Vendors.binary(vendor, opts)} do
+        {:managed, _} -> unavailable(vendor, :not_permitted)
+        {:owner, {:error, :cli_unavailable}} -> unavailable(vendor, :missing)
+        {:owner, {:ok, program}} -> accessible(vendor, program, opts)
+      end
+
+    Map.put(result, :checked_at, System.system_time(:second))
+  end
+
+  @spec passive(String.t(), keyword()) :: map()
+  def passive(vendor, opts \\ []) when vendor in @agents and is_list(opts) do
+    if Vendors.available?(vendor, opts) do
+      case Vendors.auth_state(vendor, opts) do
+        :authenticated -> unavailable(vendor, :login_found)
+        :unverified -> unavailable(vendor, :unverified)
+        :absent -> unavailable(vendor, :missing_login)
+      end
+    else
+      unavailable(vendor, :missing)
+    end
+  end
+
+  defp accessible(vendor, program, opts) do
+    case File.stat(program) do
+      {:ok, %{type: :regular, mode: mode}} when Bitwise.band(mode, 0o111) > 0 ->
+        verify(vendor, program, opts)
+
+      {:error, :enoent} ->
+        unavailable(vendor, :missing)
+
+      _ ->
+        unavailable(vendor, :forbidden)
+    end
+  end
+
+  defp verify("claude", program, opts) do
+    with {:ok, spec} <- Native.setup("claude", program, ["auth", "status", "--json"], opts),
+         {:ok, %{exit: exit, stdout: data, truncated?: false}} when exit in [0, 1] <-
+           Native.run(spec, opts),
+         {:ok, %{} = info} <- Jason.decode(data) do
+      claude(info, exit, opts)
+    else
+      _ -> unavailable("claude", :unverified)
+    end
+  end
+
+  defp verify("codex", program, opts) do
+    Native.with_manager(opts, fn worker ->
+      case CodexRPC.open(program, Keyword.put(opts, :worker, worker)) do
+        {:ok, conn} -> read_account(conn, opts)
+        {:error, _} -> unavailable("codex", :unverified)
+      end
+    end)
+  end
+
+  defp read_account(conn, opts) do
+    result = CodexRPC.call(conn, 2, "account/read", %{refreshToken: false})
+
+    case CodexRPC.close(conn) do
+      :ok -> codex(result, opts)
+      {:error, _} -> unavailable("codex", :unverified)
+    end
+  end
+
+  defp claude(%{"loggedIn" => false}, _, _), do: unavailable("claude", :signed_out)
+
+  defp claude(%{"loggedIn" => true, "authMethod" => method} = info, 0, opts) do
+    billing =
+      case method do
+        value when value in ["claude.ai", "oauth", "claudeAi", "subscription"] -> :subscription
+        value when value in ["apiKey", "api_key", "apiKeyHelper", "console"] -> :api
+        _ -> :unknown
+      end
+
+    identity = info["accountUuid"] || info["email"]
+    binding = bind("claude", billing, identity, info["orgId"], opts)
+
+    expiry(
+      binding,
+      info["loginExpiresAt"],
+      Keyword.get_lazy(opts, :now, fn -> System.system_time(:second) end)
+    )
+  end
+
+  defp claude(_, _, _), do: unavailable("claude", :unverified)
+
+  defp expiry(%{ready: true} = record, value, now) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, dt, _} -> expiry(record, DateTime.to_unix(dt), now)
+      {:error, _invalid} -> unavailable(record.vendor, :unverified)
+    end
+  end
+
+  defp expiry(%{ready: true} = record, n, now) when is_integer(n) and n > 10_000_000_000,
+    do: expiry(record, div(n, 1000), now)
+
+  defp expiry(%{ready: true} = record, n, now) when is_integer(n) do
+    cond do
+      n <= now -> unavailable(record.vendor, :expired)
+      n - now <= 7 * 86_400 -> Map.merge(record, %{state: :expiring, expires_at: n})
+      true -> Map.put(record, :expires_at, n)
+    end
+  end
+
+  defp expiry(record, _absent, _now), do: record
+
+  @doc false
+  @spec codex(term(), keyword()) :: map()
+  def codex({:ok, %{"account" => nil}, _}, _), do: unavailable("codex", :signed_out)
+
+  def codex({:ok, %{"account" => %{"type" => "chatgpt"} = account} = info, _}, opts) do
+    bind(
+      "codex",
+      :subscription,
+      info["userId"] || account["email"],
+      account["workspaceName"],
+      opts
+    )
+  end
+
+  def codex({:ok, %{"account" => %{"type" => "apiKey"}}, _}, opts),
+    do: bind("codex", :api, nil, nil, opts)
+
+  def codex(_, _), do: unavailable("codex", :unverified)
+
+  defp bind(vendor, :unknown, _, _, _), do: unavailable(vendor, :unverified)
+  defp bind(vendor, :subscription, nil, _, _), do: unavailable(vendor, :unverified)
+
+  defp bind(vendor, billing, user, org, opts) do
+    profile = profile(vendor, opts)
+
+    id =
+      Protocol.digest(%{
+        vendor: vendor,
+        method: billing,
+        profile: profile,
+        account: user,
+        workspace: org
+      })
+
+    case Keyword.get(opts, :expected_account) do
+      expected when expected in [nil, id] ->
+        %{
+          vendor: vendor,
+          state: :ready,
+          ready: true,
+          billing: billing,
+          account_id: id,
+          recovery: recovery(vendor)
+        }
+
+      _different ->
+        unavailable(vendor, :account_changed)
+    end
+  end
+
+  defp profile(vendor, opts) do
+    key = if vendor == "codex", do: :codex_home, else: :claude_config_dir
+    dir = Keyword.get_lazy(opts, key, fn -> Identity.vendor_config_dir(vendor) end)
+    {Keyword.get_lazy(opts, :home, &System.user_home!/0), dir}
+  end
+
+  defp unavailable(vendor, state) do
+    action = if state in [:missing, :not_permitted], do: :host, else: recovery(vendor)
+    %{vendor: vendor, state: state, ready: false, recovery: action}
+  end
+
+  defp recovery("codex"), do: :device_code
+  defp recovery("claude"), do: :host
+end

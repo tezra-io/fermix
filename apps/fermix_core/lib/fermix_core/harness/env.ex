@@ -1,14 +1,8 @@
 defmodule FermixCore.Harness.Env do
   @moduledoc """
-  Builds the `env -i` argv that spawns a vendor CLI with a wiped, explicitly
-  reconstructed environment.
-
-  The daemon inherits secrets; the child must not. Ports `:env` entries only
-  *overlay* the inherited environment, so the isolation is done the way
-  `sandbox/command_tool.ex` already does it — the spawned executable is `env`
-  itself and the vendor binary runs under a fresh environment:
-
-      /usr/bin/env -i HOME=<home> PATH=<path> TERM=xterm-256color USER=<user> <abs-binary> <argv…>
+  Builds the full replacement environment, separately from executable and
+  arguments. Only explicit CLI identity and approved names reach the child.
+  Secret values must never appear in OS process listings or command logs.
 
   `HOME`, `PATH`, `TERM`, `USER` are reserved and supplied by the caller through
   the `:home`/`:path`/`:user` options (never from the `allowed_env` map). This
@@ -26,7 +20,6 @@ defmodule FermixCore.Harness.Env do
   omitting it silently un-authenticates every keychain-backed vendor.
   """
 
-  @env_binary "/usr/bin/env"
   @reserved ~w(HOME PATH TERM USER)
   @term "xterm-256color"
   @env_name_regex ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/
@@ -36,21 +29,13 @@ defmodule FermixCore.Harness.Env do
           | {:reserved_env, String.t()}
           | {:invalid_env_name, String.t()}
           | {:missing_opt, :home | :path | :user}
-          | {:env_binary_missing, String.t()}
+          | :invalid_env_value
 
-  @type built :: %{executable: String.t(), args: [String.t()]}
+  @type built :: %{executable: String.t(), args: [String.t()], env: %{String.t() => String.t()}}
 
   @type opt :: {:home, String.t()} | {:path, String.t()} | {:user, String.t()}
 
-  @doc """
-  Builds the `env -i` invocation for `vendor_binary` with `argv`.
-
-  `vendor_binary` must be an absolute path (PATH is wiped before `env` resolves
-  its target). `allowed_env` is a resolved `%{name => value}` map of extra
-  assignments and must not contain a reserved name. `:home`, `:path` and `:user`
-  are required; `TERM` is fixed. Extra assignments are sorted for a deterministic
-  argv.
-  """
+  @doc "Separate the executable, its literal arguments and a complete replacement environment."
   @spec build(String.t(), [String.t()], %{optional(String.t()) => String.t()}, [opt()]) ::
           {:ok, built()} | {:error, reason()}
   def build(vendor_binary, argv, allowed_env, opts \\ [])
@@ -60,34 +45,22 @@ defmodule FermixCore.Harness.Env do
          :ok <- ensure_no_reserved(allowed_env),
          {:ok, home} <- fetch_opt(opts, :home),
          {:ok, path} <- fetch_opt(opts, :path),
-         {:ok, user} <- fetch_opt(opts, :user),
-         :ok <- ensure_env_binary() do
-      {:ok,
-       %{
-         executable: @env_binary,
-         args: assemble(home, path, user, vendor_binary, argv, allowed_env)
-       }}
+         {:ok, user} <- fetch_opt(opts, :user) do
+      identity = %{"HOME" => home, "PATH" => path, "TERM" => @term, "USER" => user}
+      env = Map.merge(allowed_env, identity)
+
+      if Enum.all?(env, &valid_value?/1),
+        do: {:ok, %{executable: vendor_binary, args: argv, env: env}},
+        else: {:error, :invalid_env_value}
     end
   end
 
-  defp assemble(home, path, user, vendor_binary, argv, allowed_env) do
-    extra =
-      allowed_env
-      |> Enum.map(fn {name, value} -> "#{name}=#{value}" end)
-      |> Enum.sort()
-
-    ["-i", "HOME=" <> home, "PATH=" <> path, "TERM=" <> @term, "USER=" <> user | extra] ++
-      [vendor_binary | argv]
-  end
+  defp valid_value?({_, value}), do: is_binary(value) and not String.contains?(value, <<0>>)
 
   defp ensure_absolute("/" <> _rest), do: :ok
   defp ensure_absolute(_relative), do: {:error, :relative_binary}
 
-  # A name carrying `=` (or otherwise not a legal env-var identifier) would slip
-  # past the exact-string reserved check yet still bind a reserved variable —
-  # e.g. `"PATH=/evil"` assembles to `PATH=/evil=x`, which `env` reads as
-  # PATH=`/evil=x`, overriding the reserved PATH. Reject every non-identifier
-  # name at the boundary.
+  # A forged name containing "=" must never shadow a reserved identity field.
   defp ensure_valid_names(allowed_env) do
     case Enum.find(Map.keys(allowed_env), fn name -> not valid_name?(name) end) do
       nil -> :ok
@@ -109,14 +82,6 @@ defmodule FermixCore.Harness.Env do
     case Keyword.get(opts, key) do
       value when is_binary(value) and value != "" -> {:ok, value}
       _absent_or_invalid -> {:error, {:missing_opt, key}}
-    end
-  end
-
-  defp ensure_env_binary do
-    if File.exists?(@env_binary) do
-      :ok
-    else
-      {:error, {:env_binary_missing, @env_binary}}
     end
   end
 end

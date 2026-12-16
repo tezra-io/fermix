@@ -24,44 +24,46 @@ defmodule FermixCore.Harness.EnvTest do
   end
 
   describe "build/4 shape" do
-    test "produces env -i with the reserved identity set, sorted extras, then binary and argv" do
-      assert {:ok, %{executable: "/usr/bin/env", args: args}} =
-               Env.build("/opt/vendor/cli", ["exec", "--json"], %{"B" => "2", "A" => "1"},
+    test "provider credentials travel only in the replacement environment" do
+      secret = "sample-key-must-never-appear-in-argv"
+
+      assert {:ok, built} =
+               Env.build("/opt/vendor/cli", ["exec", "--json"], %{"API_TOKEN" => secret},
                  home: "/home/op",
                  path: "/usr/bin:/bin",
                  user: "op"
                )
 
-      assert args == [
-               "-i",
-               "HOME=/home/op",
-               "PATH=/usr/bin:/bin",
-               "TERM=xterm-256color",
-               "USER=op",
-               "A=1",
-               "B=2",
-               "/opt/vendor/cli",
-               "exec",
-               "--json"
-             ]
+      assert built.executable == "/opt/vendor/cli"
+      assert built.args == ["exec", "--json"]
+      refute inspect(built.args) =~ secret
+
+      assert built.env == %{
+               "HOME" => "/home/op",
+               "PATH" => "/usr/bin:/bin",
+               "TERM" => "xterm-256color",
+               "USER" => "op",
+               "API_TOKEN" => secret
+             }
     end
 
-    test "an empty allowed_env yields just the reserved identity set before the binary" do
-      assert {:ok, %{args: args}} =
-               Env.build("/opt/vendor/cli", [], %{}, home: "/h", path: "/p", user: "op")
+    test "only an explicit identity and the resolved CLI profile reach the child" do
+      assert {:ok, %{env: env}} =
+               Env.build("/opt/vendor/cli", [], %{"CLAUDE_CONFIG_DIR" => "/cli"},
+                 home: "/h",
+                 path: "/p",
+                 user: "op"
+               )
 
-      assert args == [
-               "-i",
-               "HOME=/h",
-               "PATH=/p",
-               "TERM=xterm-256color",
-               "USER=op",
-               "/opt/vendor/cli"
-             ]
+      assert env == %{
+               "HOME" => "/h",
+               "PATH" => "/p",
+               "TERM" => "xterm-256color",
+               "USER" => "op",
+               "CLAUDE_CONFIG_DIR" => "/cli"
+             }
     end
-  end
 
-  describe "build/4 refusals" do
     test "a relative vendor binary is refused" do
       assert {:error, :relative_binary} =
                Env.build("cli", [], %{}, home: "/h", path: "/p", user: "op")
@@ -114,18 +116,23 @@ defmodule FermixCore.Harness.EnvTest do
   end
 
   describe "secret non-leak (§6.2 P0 gate)" do
-    test "a daemon-env secret never reaches the spawned child (no Port :env overlay)" do
+    test "a replacement environment never inherits a daemon secret" do
       System.put_env(@secret_name, "leaked-if-present")
       home = FermixTestSupport.SafeRm.make_tmp_dir!("harness-env-home")
       on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(home) end)
 
       # vendor_binary = /usr/bin/env with no argv: the child prints its own
-      # environment to stdout — exactly the environment `env -i` reconstructed.
-      assert {:ok, %{executable: exe, args: args}} =
+      # environment to stdout.
+      assert {:ok, %{executable: exe, args: args, env: env}} =
                Env.build("/usr/bin/env", [], %{}, home: home, path: @path, user: "op")
 
       assert {:ok, %{exit: 0, stdout: dump}} =
-               CommandRunner.run(exe, args, supervised: false, timeout_ms: 10_000)
+               CommandRunner.run(exe, args,
+                 env_mode: :replace,
+                 env: Map.to_list(env),
+                 supervised: false,
+                 timeout_ms: 10_000
+               )
 
       refute dump =~ @secret_name
       refute dump =~ "leaked-if-present"

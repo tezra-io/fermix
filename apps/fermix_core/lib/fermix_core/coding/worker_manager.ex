@@ -50,7 +50,7 @@ defmodule FermixCore.Coding.WorkerManager do
     end
   end
 
-  defp record_group("probe", _, _), do: :ok
+  defp record_group(mode, _, _) when mode in ["probe", "account"], do: :ok
 
   defp record_group(%{holder: id, generation: token, store: store}, worker, group) do
     with {:ok, :dispatching} <-
@@ -191,15 +191,18 @@ defmodule FermixCore.Coding.WorkerManager do
        )
        when is_binary(id) and byte_size(id) in 1..128 and
               v in ["claude", "codex"] and is_list(args) and is_map(env) do
-    case {mode, source} do
-      {"interactive", "code"} -> interactive(spec)
-      {"one_shot", origin} when origin in ["chat", "job", "preset", "cloud"] -> :ok
-      {"probe", "setup"} -> :ok
-      _ -> {:error, :invalid_execution_scope}
-    end
+    validate_scope(mode, source, spec)
   end
 
   defp valid_launch(_spec), do: {:error, :invalid_launch}
+
+  defp validate_scope("interactive", "code", spec), do: interactive(spec)
+
+  defp validate_scope("one_shot", origin, _) when origin in ["chat", "job", "preset", "cloud"],
+    do: :ok
+
+  defp validate_scope(mode, "setup", _) when mode in ["probe", "account"], do: :ok
+  defp validate_scope(_, _, _), do: {:error, :invalid_execution_scope}
 
   defp interactive(%{task_id: task, turn_id: turn} = spec)
        when is_binary(task) and is_binary(turn) do

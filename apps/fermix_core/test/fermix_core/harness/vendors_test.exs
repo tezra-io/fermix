@@ -25,6 +25,13 @@ defmodule FermixCore.Harness.VendorsTest do
   end
 
   describe "detect/2 — binary + version on a temp PATH" do
+    test "a missing worker never launches the version command in the engine", %{bin: bin} do
+      worker = {:global, {:missing_worker, make_ref()}}
+      result = Vendors.detect("codex", worker: worker, supervised: true, codex_home: bin)
+      assert result.available?
+      assert is_nil(result.version)
+    end
+
     test "codex resolves to the fake binary and its version line", %{bin: bin} do
       codex_home = home_with_auth("harness-vendors-codex")
 
