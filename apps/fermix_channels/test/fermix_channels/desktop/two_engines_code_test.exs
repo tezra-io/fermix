@@ -1013,6 +1013,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   test "a lost target is never substituted and a stale reply cannot be published", ctx do
     {scope, read, _} = paired(ctx)
     :ok = TwoEngines.drop_session!(ctx.e)
+    assert %{connected: false, offers: []} = TwoEngines.computer(ctx.e)
     assert {:error, :executor_offline} = Service.call(scope, read)
     refute Service.permitted?(scope, ctx.id)
   end

@@ -195,8 +195,15 @@ defmodule FermixChannels.Test.TwoEngines do
     server_home = SafeRm.make_tmp_dir!("two_engines_server")
     on_exit(fn -> SafeRm.rm_rf!(server_home) end)
 
+    test = self()
+
+    changed = fn ->
+      if Registry.live(names.registry) == %{}, do: send(test, {:primary_offline, names.registry})
+      :ok
+    end
+
     start_supervised!(
-      {Registry, name: names.registry, home: server_home, status_changed: fn -> :ok end}
+      {Registry, name: names.registry, home: server_home, status_changed: changed}
     )
 
     start_supervised!({Calls, name: names.calls})
@@ -379,8 +386,8 @@ defmodule FermixChannels.Test.TwoEngines do
   end
 
   @doc """
-  Ends the computer's session as a lost connection does, and lets it come
-  back only when `reconnect!/1` is called.
+  Ends the session and waits for both the computer and the primary to
+  observe the loss. The computer can come back only when `reconnect!/1` is called.
   """
   @spec drop_session!(map()) :: :ok
   def drop_session!(engines) do
@@ -391,6 +398,10 @@ defmodule FermixChannels.Test.TwoEngines do
         do: :ok = DynamicSupervisor.terminate_child(connections, pid)
 
     assert_receive {:scheduled, {:relay_timer, :reconnect, _token} = timer, _delay}, 10_000
+    # The relay's retry and the primary removing the live offer are
+    # independent consequences of the disconnect.
+    registry = engines.registry
+    assert_receive {:primary_offline, ^registry}, 10_000
     Process.put({__MODULE__, :reconnect}, timer)
     :ok
   end
