@@ -714,7 +714,14 @@ re-renders it too). Open that page rather than reading the markdown. It has thre
   ticked runs side by side task by task.
 
 Time and cost sit in a column block labelled "beside the score, never ranked". Each run
-writes `run.json` (its plan, state, identity, score and any invalidity reasons; a
+writes `run.json` (its plan, state, identity, score and any invalidity reasons; a run
+that ends other than finished names why in closed words (`reason`: a kind, the
+component it names, references and a sentence, never a reply, a prompt, a gold answer
+or a rubric; a judge's error, a helper's output and an exception's or task file's words
+go to stderr only), an invalid one lists its causes (its trials' reasons with how many
+trials gave each, read from the journal, beside the run's own: more than one route, a
+journal that disagrees, a task set that changed or could not be read again), and a task
+held out names its cause (`tool_not_advertised`, `cues_unseeded`, `inbox_unseeded`); a
 finished or invalid run also records, as `identity_at_end`, its repo revision and
 tasks hash read again as it finalized and the names of any that differ from the
 sealed ones: a changed or unreadable revision is printed to stderr too and changes no
@@ -724,7 +731,8 @@ run invalid, exit 4),
 measured nothing, never free text; `bin/evallib/run_record.py` describes both, and its
 reader refuses a run of an older record version rather than read it) and per-task tokens
 and rate-card cost into `results.json`, beside every trial's record (`trial_records`:
-its success, whether it was a valid measurement, its status, the checker's own
+its success, whether it was a valid measurement and why not (`measurement`, `invalid`,
+as the journal holds them), its status, the checker's own
 detail, which `bin/judgment_agreement.py` reads, and a delegated task's `launch`). Runs from before that recorded neither their
 commit nor per-task cost or time: the page places them on the `origin/dev` commit that
 was current when they started, marked "inferred", and shows "—" for what was never
@@ -782,7 +790,7 @@ that gap would score a tool it was planned on as a miss. The wait reads every 0.
 at most 60 s (`RESTORED_TOOLS_POLL_S`, `RESTORED_TOOLS_WAIT_S`) and each reset's lines
 say how long the reset and then the tools took. A daemon still short of a planned
 capability at the bound, or one that cannot say what it advertises, stops the run
-`interrupted` (`state_seed`) with the names it lacked: exit 3 before any trial had
+`interrupted` (`tools_not_readvertised`) with the names it lacked: exit 3 before any trial had
 finished, 4 after. Every task of such a run records how its trials start
 (`trial_start: seeded_snapshot`) in its identity, so its rows measured before this,
 when a trial ran on what earlier trials, tasks and sweeps had left, sit in a cohort of

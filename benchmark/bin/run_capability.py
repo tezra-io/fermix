@@ -233,15 +233,18 @@ def _seed_state(fermix_home: str, tasks_root: str, state_path: str) -> dict:
                               capture_output=True, text=True, timeout=STATE_SEED_TIMEOUT_S)
     except subprocess.TimeoutExpired as exc:
         raise StateSeedError(f"seed_state.exs did not finish within {STATE_SEED_TIMEOUT_S} s "
-                             f"for {state_path}") from exc
+                             f"for {state_path}", SEED_FAILED) from exc
     if proc.returncode != 0:
-        reason = _helper_reason(proc.stderr or proc.stdout or "")
-        raise StateSeedError(f"seed_state.exs exited {proc.returncode} for {state_path}: {reason}")
+        # The helper's words can quote a job a model wrote in an earlier trial: said on
+        # stderr, never recorded.
+        raise StateSeedError(f"seed_state.exs exited {proc.returncode} for {state_path}",
+                             SEED_FAILED, words=_helper_reason(proc.stderr or proc.stdout or ""))
     lines = (proc.stdout or "").strip().splitlines()
     try:
         return json.loads(lines[-1])
     except (IndexError, ValueError) as exc:
-        raise StateSeedError(f"seed_state.exs printed no manifest for {state_path}") from exc
+        raise StateSeedError(f"seed_state.exs printed no manifest for {state_path}",
+                             SEED_FAILED) from exc
 
 
 # How every trial of a run starts (`_trial_start`): sealed in the run's plan, and part of
@@ -367,7 +370,7 @@ def _restore_home(cfg, planned_tools: frozenset[str]) -> None:
     error = home_resetter(cfg)()
     if error:
         raise StateSeedError(f"the eval home could not be put back to its seeded snapshot: "
-                             f"{error}")
+                             f"{error}", RESTORE_FAILED)
     _await_planned_tools(cfg, planned_tools)
 
 
@@ -394,7 +397,8 @@ def _await_planned_tools(cfg, planned: frozenset[str]) -> None:
         raise StateSeedError(
             f"the daemon the reset restarted did not advertise {len(missing)} of the "
             f"{len(planned)} capabilities this run was planned on within "
-            f"{RESTORED_TOOLS_WAIT_S}s ({reads} reads): {', '.join(sorted(missing))}")
+            f"{RESTORED_TOOLS_WAIT_S}s ({reads} reads): {', '.join(sorted(missing))}",
+            TOOLS_NOT_READVERTISED)
     print(f"    all {len(planned)} capabilities the run was planned on advertised again "
           f"{time.monotonic() - started:.1f}s after the reset "
           f"({reads} read{'' if reads == 1 else 's'})", flush=True)
@@ -405,7 +409,8 @@ def _advertised_after_reset(cfg) -> set[str]:
         return driver.advertised_tools(cfg)
     except driver.AdvertisedToolsUnavailable as exc:
         raise StateSeedError("the daemon the reset restarted could not say which "
-                             f"capabilities it advertises: {exc}") from exc
+                             f"capabilities it advertises: {exc}",
+                             TOOLS_NOT_READVERTISED) from exc
 
 
 def _restore_to_plan(cfg, trial_start: str) -> int | None:
@@ -583,6 +588,15 @@ class PricingContractError(RuntimeError):
         self.trial = trial
 
 
+# Why a trial's starting state could not be put back (aggregate.RUN_REASONS): the home's
+# snapshot, the capabilities the reset daemon advertises again, a task's declared jobs and
+# reminders, the coding admission probe.
+RESTORE_FAILED, TOOLS_NOT_READVERTISED, SEED_FAILED, ADMISSION_UNANSWERED = (
+    "restore_failed", "tools_not_readvertised", "seed_failed", "admission_unanswered")
+STATE_SEED_FAILURES = (RESTORE_FAILED, TOOLS_NOT_READVERTISED, SEED_FAILED,
+                       ADMISSION_UNANSWERED)
+
+
 class StateSeedError(RuntimeError):
     """A trial's starting state (the home's snapshot and a daemon that advertises again
     what the run was planned on, then a task's declared jobs and reminders) could not be
@@ -591,11 +605,17 @@ class StateSeedError(RuntimeError):
     The trial would run against whatever the last trial left behind, so its score would
     measure leftovers. The sweep stops and names the helper's own reason: on the
     preconditions exit when no trial had finished, a setup refusal, and on the invalid
-    exit once one had, a measurement that had begun (`_abort_state_seed`)."""
+    exit once one had, a measurement that had begun (`_abort_state_seed`). `kind` is
+    which of STATE_SEED_FAILURES it was; `error` the sentence the run records and `words`
+    what a helper said, which only stderr shows (`str()` holds both)."""
 
-    def __init__(self, error: str):
-        super().__init__(error)
+    def __init__(self, error: str, kind: str, words: str = ""):
+        if kind not in STATE_SEED_FAILURES:
+            raise ValueError(f"a state seed failure is one of {STATE_SEED_FAILURES}, "
+                             f"got {kind!r}")
+        super().__init__(f"{error}: {words}" if words else error)
         self.error = error
+        self.kind = kind
         self.suite = None
         self.case_id = None
         self.trial = None
@@ -1700,10 +1720,12 @@ def _probe_admission(fermix_home: str) -> tuple[dict, str]:
                               capture_output=True, text=True, timeout=ADMISSION_TIMEOUT_S)
     except subprocess.TimeoutExpired as exc:
         raise StateSeedError(f"coding_admission.exs did not answer within "
-                             f"{ADMISSION_TIMEOUT_S} s for {home}") from exc
+                             f"{ADMISSION_TIMEOUT_S} s for {home}",
+                             ADMISSION_UNANSWERED) from exc
     if proc.returncode != 0:
         reason = _helper_reason(proc.stderr or proc.stdout or "")
-        raise StateSeedError(f"coding_admission.exs exited {proc.returncode}: {reason}")
+        raise StateSeedError(f"coding_admission.exs exited {proc.returncode}: {reason}",
+                             ADMISSION_UNANSWERED)
     return _admission_line(proc.stdout or "")
 
 
@@ -1712,10 +1734,11 @@ def _admission_line(stdout: str) -> tuple[dict, str]:
     try:
         answer = json.loads(lines[-1])
     except (IndexError, ValueError) as exc:
-        raise StateSeedError("coding_admission.exs printed no admission line") from exc
+        raise StateSeedError("coding_admission.exs printed no admission line",
+                             ADMISSION_UNANSWERED) from exc
     if not _readable_admission(answer):
         raise StateSeedError("coding_admission.exs printed a line this runner cannot read: "
-                             f"{lines[-1][:_ADMISSION_LINE_SHOWN]}")
+                             f"{lines[-1][:_ADMISSION_LINE_SHOWN]}", ADMISSION_UNANSWERED)
     return answer, lines[-1]
 
 
@@ -2422,11 +2445,15 @@ def _validity_problems(outcomes, routes: set) -> list[str]:
         for s_name, case_id, out in outcomes
         for index, trial in enumerate(out.trials) if not trial.valid
     ]
-    if len(routes) > 1:
-        problems.append(
-            "more than one main route served this sweep (" + ", ".join(sorted(routes))
-            + ") — the score is not attributable to one config")
-    return problems
+    return problems + _route_problems(routes)
+
+
+def _route_problems(routes: set) -> list[str]:
+    """More than one main route served the sweep, if it did."""
+    if len(routes) <= 1:
+        return []
+    return ["more than one main route served this sweep (" + ", ".join(sorted(routes))
+            + ") — the score is not attributable to one config"]
 
 
 # One fixed sentence per reason a trial measured nothing (aggregate.INVALID_REASONS),
@@ -2647,7 +2674,8 @@ def arm_payload(arm, config_id, k, threshold, outcomes, valid: bool) -> dict:
     mean main-model calls, and the task's tokens and rate-card cost over all its
     trials (`priced_cost_usd` is null when a route had no card entry), and every
     trial's own record (`trial_records`: its raw success, whether it was a valid
-    measurement, its status and the grader's detail), which bin/judgment_agreement.py
+    measurement and why not as the journal holds it (`measurement`, `invalid`), its
+    status and the grader's detail), which bin/judgment_agreement.py
     reads to name what each trial did. All are OPTIONAL in the format — an arm written
     by `run_baseline.py` has none — and `uplift.compare_arms` never reads them."""
     tasks = {f"{s}/{cid}": {"mean_success": round(o.stats.mean_success, 4),
@@ -2666,6 +2694,7 @@ def arm_payload(arm, config_id, k, threshold, outcomes, valid: bool) -> dict:
 
 def _trial_record(trial: aggregate.TrialResult) -> dict:
     return {"success": trial.raw_success, "valid": trial.valid, "status": trial.status,
+            "measurement": trial.measurement, "invalid": trial.invalid,
             "detail": trial.grader_detail, "launch": trial.launch}
 
 
@@ -2799,7 +2828,7 @@ def _abort_state_seed(broken, done: int, total: int, trials_terminal: int) -> in
              if broken.suite else "a task")
     print(f"\n⛔ could not restore the trial's seeded state at {where}.",
           file=sys.stderr)
-    print(f"   {broken.error}", file=sys.stderr)
+    print(f"   {broken}", file=sys.stderr)
     if trials_terminal == 0:
         print("   No trial had finished: nothing was measured (exit 3). "
               "Leaderboard NOT written.", file=sys.stderr)
@@ -3162,7 +3191,9 @@ def _measure(cfg, args, lb_path, place: _Place | None) -> int:
     planned_tools = frozenset(advertised) if trial_start == SEEDED_SNAPSHOT else None
     cases, unseeded = _hold_out_unseeded_cues(cfg, cases)
     cases, no_inbox = _hold_out_unseeded_inbox(cfg, cases)
-    not_evaluated = [*not_evaluated, *unseeded, *no_inbox]
+    not_evaluated = [*_held_out("tool_not_advertised", not_evaluated),
+                     *_held_out("cues_unseeded", unseeded),
+                     *_held_out("inbox_unseeded", no_inbox)]
     if not cases:
         print("no capability task is measurable on this daemon: every selected task "
               "needs a seed this eval home was not seeded with (--cues, --owner-inbox-cli)",
@@ -3173,6 +3204,15 @@ def _measure(cfg, args, lb_path, place: _Place | None) -> int:
         return refusal
     return _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated, tasks_root,
                   place=place, trial_start=trial_start, planned_tools=planned_tools)
+
+
+def _held_out(cause: str, unmet: list[tuple[str, str, str]]) -> list[tuple[str, str, str, str]]:
+    """The tasks held out NOT EVALUATED for one cause (aggregate.NOT_EVALUATED_CAUSES), as
+    (suite, case, cause, reason)."""
+    if cause not in aggregate.NOT_EVALUATED_CAUSES:
+        raise ValueError(f"a task is held out for one of {sorted(aggregate.NOT_EVALUATED_CAUSES)}, "
+                         f"got {cause!r}")
+    return [(suite, case_id, cause, reason) for suite, case_id, reason in unmet]
 
 
 def _check(cfg, args) -> int:
@@ -3379,10 +3419,11 @@ def _plan(cfg, args, cases, want_judge, not_evaluated, revision, digest,
     that restores was planned on (`_planned_tools_seal`: a short set reads as a smaller
     count), the trial and turn counts, the judge and the digests. A sweep that stops
     early is read against it. A plan written before `trial_start`, a `restores_home` flag
-    on each task in its place, still reads: run_record checks only a plan's task ids and
-    trial count."""
-    held_out = [{"task_id": f"{suite}/{case_id}", "reason": reason}
-                for suite, case_id, reason in not_evaluated]
+    on each task in its place, still reads: run_record checks only a plan's task ids,
+    trial count and each held-out task's cause."""
+    held_out = [{"task_id": f"{suite}/{case_id}", "cause": cause,
+                 "component": aggregate.NOT_EVALUATED_CAUSES[cause], "reason": reason}
+                for suite, case_id, cause, reason in not_evaluated]
     runnable = [{"task_id": f"{s.name}/{case.id}"} for s, _scn, case in cases]
     return {"runner": "capability", "selection": _selection_label(args),
             "private": args.private,
@@ -3417,9 +3458,14 @@ def _recorded_sweep(cfg, args, lb_path, run: _Run, tasks_root: str | None) -> in
 def _record_unwound(run: _Run, exc: BaseException) -> None:
     if run.record.terminal:
         return
-    kind = "keyboard_interrupt" if isinstance(exc, KeyboardInterrupt) else "exception"
+    # An exception's words can be anything it was raised with, a reply included: they
+    # unwind to stderr with it, and the record names only its type.
+    interrupted = isinstance(exc, KeyboardInterrupt)
+    reason = run_record.run_reason(
+        "keyboard_interrupt" if interrupted else "exception",
+        "the sweep was interrupted" if interrupted else f"the sweep raised {type(exc).__name__}")
     try:
-        run.record.interrupt({"kind": kind, "detail": f"{type(exc).__name__}: {exc}"}, None)
+        run.record.interrupt(reason, None)
     except run_record.RunRecordError as failed:
         # The original failure keeps unwinding; this one is told beside it.
         print(f"⛔ the run could not be recorded as interrupted: {failed}", file=sys.stderr)
@@ -3441,7 +3487,7 @@ def _drive_and_report(cfg, args, lb_path, run: _Run, tasks_root: str | None) -> 
         # A precondition, not a measurement: without the pages every trial would
         # score 0 on a connection refused, which reads as the model failing.
         print(f"fixture server could not start: {exc}", file=sys.stderr)
-        run.record.refuse({"kind": "fixture_server", "detail": str(exc)}, 3)
+        run.record.refuse(run_record.run_reason("fixture_server", str(exc)), 3)
         return 3
     try:
         run.record.start()
@@ -3477,13 +3523,14 @@ def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int 
         return _interrupted(run, "auth_invalidated", "provider auth permanently refused",
                             _abort_auth_invalidated(hit, len(run.outcomes), total))
     except JudgeUnavailable as unavailable:
-        return _interrupted(run, "judge_unavailable", str(unavailable.error),
+        # The judge's error can quote its provider's reply: said on stderr, never recorded.
+        return _interrupted(run, "judge_unavailable", "a required judge result was unavailable",
                             _abort_judge_unavailable(unavailable, len(run.outcomes), total))
     except PricingContractError as broken:
         return _interrupted(run, "pricing_contract", str(broken.error),
                             _abort_pricing_contract(broken, len(run.outcomes), total))
     except StateSeedError as broken:
-        return _interrupted(run, "state_seed", str(broken.error),
+        return _interrupted(run, broken.kind, broken.error,
                             _abort_state_seed(broken, len(run.outcomes), total,
                                               run.record.trials_terminal))
     return None
@@ -3521,7 +3568,7 @@ def _usage_limit_detail(hit) -> str:
 def _interrupted(run: _Run, kind: str, detail: str, code: int) -> int:
     """Record an abort: the run ends `interrupted` at the trial it stopped on, every
     finished trial kept in its journal, no arm and no row."""
-    run.record.interrupt({"kind": kind, "detail": detail}, code)
+    run.record.interrupt(run_record.run_reason(kind, detail), code)
     print(f"   Run record: {run.record.run_dir} — interrupted ({kind}); "
           f"{run.record.trials_terminal} finished trial(s) kept in "
           f"{run_record.JOURNAL}.", file=sys.stderr)
@@ -3572,16 +3619,23 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
     routes = sorted(set(run.all_models))
     out_dir = run.record.run_dir
     identity = _identity_at_end(cfg, run)       # the one reading: judged and recorded
-    problems = (_validity_problems(run.outcomes, set(routes)) + _record_problems(run, routes)
-                + _task_set_problems(run, identity))
+    record_problems = _record_problems(run, routes)
+    task_set = _task_set_problems(run, identity)
+    problems = (_validity_problems(run.outcomes, set(routes)) + record_problems
+                + [sentence for _cause, sentence in task_set])
     if problems:
-        return _report_invalid(cfg, args, lb_path, run, config_id, routes, problems, identity)
+        # In closed words beside the trials' own, which the record reads from its journal.
+        causes = [run_record.run_cause(cause) for cause, found in (
+            ("routes_mixed", _route_problems(set(routes))),
+            ("journal_disagrees", record_problems), *task_set) if found]
+        return _report_invalid(cfg, args, lb_path, run, config_id, routes, problems, causes,
+                               identity)
     route_error = _no_route_error(run.all_models, args.config_id, run.cases)
     if route_error:
         print(route_error, file=sys.stderr)
         _finalize(run, run_record.INVALID, meta=_meta(cfg, args, run, routes), score=None,
                   problems=[route_error], verdict={"exit": 3, "release_gate": None},
-                  identity=identity, reason={"kind": "no_route", "detail": route_error})
+                  identity=identity, reason=run_record.run_reason("no_route", route_error))
         return 3
     score = aggregate.aggregate_config(config_id, run.task_stats,
                                        not_evaluated=_not_evaluated_names(run))
@@ -3613,7 +3667,7 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
 
 
 def _report_invalid(cfg, args, lb_path, run: _Run, config_id: str, routes: list,
-                    problems: list[str], identity: dict) -> int:
+                    problems: list[str], causes: list[dict], identity: dict) -> int:
     """An INVALID run: per-task results are kept for DIAGNOSIS, under a name
     run_uplift.py cannot be pointed at by habit (written as results.json they were
     byte-identical in shape to a valid arm, so an invalid sweep paired cleanly and
@@ -3622,7 +3676,8 @@ def _report_invalid(cfg, args, lb_path, run: _Run, config_id: str, routes: list,
     meta = _meta(cfg, args, run, routes)
     _finalize(run, run_record.INVALID, meta=meta, score=None, problems=problems,
               verdict={"exit": 4, "release_gate": None}, identity=identity,
-              reason={"kind": "invalid_measurement", "detail": "; ".join(problems)},
+              reason=run_record.run_reason("invalid_measurement", "; ".join(problems),
+                                           causes=causes),
               arm_name=run_record.INVALID_ARM,
               arm=arm_payload("fermix", config_id, run.k, args.threshold, run.outcomes,
                               valid=False))
@@ -3696,9 +3751,16 @@ def _identity_at_end(cfg, run: _Run) -> dict:
     task set that changed or could not be read again makes the run invalid
     (_task_set_problems), while a changed or unreadable revision is only recorded, with
     one stderr line, and changes no state or exit code."""
-    revision, repo_error = _read_again(_repo_revision)
-    digest, tasks_error = _read_again(
+    revision, repo_failed = _read_again(_repo_revision)
+    digest, tasks_failed = _read_again(
         lambda: tasks_hash(run.cases, cfg, run.tasks_root, run.trial_start))
+    repo_error = None if repo_failed is None else f"{type(repo_failed).__name__}: {repo_failed}"
+    if tasks_failed is not None:
+        # A task file's error can quote the line it failed on, a rubric or a gold answer:
+        # said here, and recorded by its type only.
+        print(f"! the task set could not be read again at finalization: "
+              f"{type(tasks_failed).__name__}: {tasks_failed}", file=sys.stderr)
+    tasks_error = None if tasks_failed is None else type(tasks_failed).__name__
     differs = [] if revision is None else [
         f"repo.{key}" for key in sorted(set(revision) | set(run.revision))
         if revision.get(key) != run.revision.get(key)]
@@ -3715,30 +3777,32 @@ def _identity_at_end(cfg, run: _Run) -> dict:
 
 
 def _read_again(read) -> tuple:
-    """(what `read` returned, None), or (None, its error) when it raised."""
+    """(what `read` returned, None), or (None, the exception) when it raised."""
     try:
         return read(), None
     except Exception as exc:     # any failure: recorded, and its caller decides
-        return None, f"{type(exc).__name__}: {exc}"
+        return None, exc
 
 
-def _task_set_problems(run: _Run, identity: dict) -> list[str]:
+def _task_set_problems(run: _Run, identity: dict) -> list[tuple[str, str]]:
     """The task set as the run's one reading at finalization found it: one that differs
     from what its plan sealed, or that could not be read again, cannot show that the
-    run measured the tasks it planned."""
+    run measured the tasks it planned. Each as its cause and its sentence."""
     again = identity["tasks_hash"]
     if again is None:
-        return [f"the task set could not be read again as the run finalized "
-                f"({identity['error']}), so it cannot show it measured the task set its "
-                f"plan sealed ({run.tasks_hash})"]
+        return [("task_set_unreadable",
+                 f"the task set could not be read again as the run finalized "
+                 f"({identity['error']}), so it cannot show it measured the task set its "
+                 f"plan sealed ({run.tasks_hash})")]
     if again != run.tasks_hash:
-        return [f"the task set changed while the run ran: its tasks hash read again as it "
-                f"finalized is {again}, not the {run.tasks_hash} its plan sealed"]
+        return [("task_set_changed",
+                 f"the task set changed while the run ran: its tasks hash read again as it "
+                 f"finalized is {again}, not the {run.tasks_hash} its plan sealed")]
     return []
 
 
 def _not_evaluated_names(run: _Run) -> list[str]:
-    return [f"{suite}/{case_id}" for suite, case_id, _reason in run.not_evaluated]
+    return [f"{suite}/{case_id}" for suite, case_id, _cause, _reason in run.not_evaluated]
 
 
 def _config_id(args, run: _Run) -> str:
@@ -3764,7 +3828,7 @@ def _meta(cfg, args, run: _Run, routes: list) -> dict:
     return {"run_id": run.run_id, "trials": run.trials, "k": run.k,
             "tasks": len(run.cases), "threshold": args.threshold,
             "not_evaluated": [{"task": f"{suite}/{case_id}", "reason": reason}
-                              for suite, case_id, reason in run.not_evaluated],
+                              for suite, case_id, _cause, reason in run.not_evaluated],
             "tasks_hash": run.tasks_hash, "hash_version": HASH_VERSION,
             "private": args.private, "selection": _selection_label(args),
             "opik_ui": cfg.opik.ui_base, "repo": run.revision, "routes": routes,

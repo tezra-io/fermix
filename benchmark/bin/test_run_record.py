@@ -179,7 +179,7 @@ def test_each_trial_is_journaled_in_sequence_without_its_free_text(tmp_path):
     assert [line["sequence"] for line in lines] == [1, 2, 3]
     assert [line["event"] for line in lines] == [rr.STARTED, rr.TERMINAL, rr.STARTED]
     for line in lines:
-        assert line["schema_version"] == rr.RUN_SCHEMA_VERSION == 2 and line["run_id"] == RUN_ID
+        assert line["schema_version"] == rr.RUN_SCHEMA_VERSION == 3 and line["run_id"] == RUN_ID
         assert line["invocation_id"] is None and line["utc"] == "2026-12-11T16:00:05.000Z"
         assert (line["task_id"], line["attempt"]) == (TASKS[0], 0)
     terminal = lines[1]
@@ -250,7 +250,8 @@ def test_a_run_never_finishes_with_a_task_set_other_than_the_one_its_plan_sealed
         # The same reading is an invalid run's record, kept as given.
         record.finish(rr.INVALID, meta={}, score=None, problems=["the task set changed"],
                       verdict={"exit": 4, "release_gate": None}, identity=identity,
-                      reason={"kind": "invalid_measurement", "detail": "the task set changed"})
+                      reason=rr.run_reason("invalid_measurement", "the task set changed",
+                                           causes=[rr.run_cause("task_set_changed")]))
     view = rr.read(record.run_dir)
     assert view.verified and view.state == rr.INVALID
     assert view.record["identity_at_end"]["tasks_hash"] == identity["tasks_hash"]
@@ -283,13 +284,16 @@ def test_an_interrupted_run_names_its_reason_and_the_trial_it_stopped_on(tmp_pat
         record.trial_started(TASKS[0], 0)
         record.trial_terminal(TASKS[0], 0, _trial(TASKS[0]), [ROUTE])
         record.trial_started(TASKS[0], 1)
-        record.interrupt({"kind": "judge_unavailable", "detail": "judge answered 529"}, 4)
+        record.interrupt(rr.run_reason("judge_unavailable",
+                                       "a required judge result was unavailable"), 4)
         with pytest.raises(ValueError):
             record.trial_terminal(TASKS[0], 1, _trial(TASKS[0]), [ROUTE])
     view = rr.read(os.path.join(tmp_path, RUN_ID))
     assert view.verified and view.state == rr.INTERRUPTED
-    assert view.record["reason"] == {"kind": "judge_unavailable", "detail": "judge answered 529",
-                                     "at": {"task_id": TASKS[0], "trial": 1, "attempt": 0}}
+    assert view.record["reason"] == {
+        "kind": "judge_unavailable", "component": "judge", "refs": [],
+        "detail": "a required judge result was unavailable",
+        "at": {"task_id": TASKS[0], "trial": 1, "attempt": 0}}
     assert view.record["verdict"] == {"exit": 4, "release_gate": None}
     assert view.record["arm"] is None and [t["trial"] for t in view.terminal_trials] == [0]
     assert view.open_trials[0]["trial"] == 1
@@ -298,13 +302,13 @@ def test_an_interrupted_run_names_its_reason_and_the_trial_it_stopped_on(tmp_pat
 
 def test_a_setup_refusal_ends_only_a_planned_run(tmp_path):
     with _create(tmp_path) as record:
-        record.refuse({"kind": "fixture_server", "detail": "port 18731 in use"}, 3)
+        record.refuse(rr.run_reason("fixture_server", "port 18731 in use"), 3)
     view = rr.read(os.path.join(tmp_path, RUN_ID))
     assert view.verified and view.state == rr.REFUSED and view.terminal_trials == []
     with _create(tmp_path, "20261211T160000Z0badc0de") as record:
         record.start()
         with pytest.raises(ValueError, match="not a transition"):
-            record.refuse({"kind": "fixture_server", "detail": "late"}, 3)
+            record.refuse(rr.run_reason("fixture_server", "late"), 3)
 
 
 def test_the_run_record_writes_inf_as_null(tmp_path):
@@ -356,7 +360,7 @@ def test_a_journal_record_that_cannot_be_stored_stops_the_writer(tmp_path, monke
         with pytest.raises(rr.RunRecordError, match="No space left on device"):
             record.trial_started(TASKS[0], 1)
         with pytest.raises(rr.RunRecordError, match="nothing more is written"):
-            record.interrupt({"kind": "exception", "detail": "disk full"}, None)
+            record.interrupt(rr.run_reason("exception", "the sweep raised OSError"), None)
         journal = record._journal
     assert journal.closed
     view = rr.read(os.path.join(tmp_path, RUN_ID))
@@ -603,14 +607,186 @@ def test_the_reader_refuses_a_journaled_trial_whose_record_does_not_hold(tmp_pat
     assert any(f"{rr.JOURNAL} record 2" in p for p in view.problems), view.problems
 
 
-def test_an_older_run_is_refused_by_its_version_not_read(tmp_path):
+# --- a run's reason, in closed words (aggregate.RUN_REASONS) -----------------------
+
+def _invalid_run(root: Path, results, causes=()) -> str:
+    """A run whose one trial per task is `results`, ended invalid for them and `causes`."""
+    with _create(root, trials=1) as record:
+        record.start()
+        for task_id, result in zip(TASKS, results):
+            record.trial_started(task_id, 0)
+            record.trial_terminal(task_id, 0, result, [ROUTE])
+        record.finish(rr.INVALID, meta={}, score=None, problems=["a sentence"],
+                      verdict={"exit": 4, "release_gate": None}, identity=_SAME,
+                      reason=rr.run_reason("invalid_measurement", "a sentence",
+                                           causes=list(causes)),
+                      arm_name=rr.INVALID_ARM, arm=_arm())
+        return record.run_dir
+
+
+def test_an_invalid_run_counts_its_trials_by_reason_from_its_journal_beside_its_own_causes(
+        tmp_path):
+    # The checker's trial is journaled first; the causes keep the vocabulary's order.
+    checker = _unseen(TASKS[0], reason="checker_failed", status="checker_error",
+                      component="checker", refs=("checker:tide_alert",))
+    run_dir = _invalid_run(tmp_path, [checker, _unseen(TASKS[1])],
+                           causes=[rr.run_cause("routes_mixed")])
+    view = rr.read(run_dir)
+    assert view.verified, view.problems
+    reason = view.record["reason"]
+    assert (reason["kind"], reason["component"], reason["detail"]) == (
+        "invalid_measurement", "runner", "a sentence")
+    # Each reason once, in the vocabulary's order, counted and referenced from the
+    # trials themselves; the run's own causes after them, each its own kind.
+    assert reason["causes"] == [
+        {"kind": "trace_missing", "component": "observer", "trials": 1,
+         "refs": ["session:e2e-cap-r1-low-water-t0", "cli_exit:0"]},
+        {"kind": "checker_failed", "component": "checker", "trials": 1,
+         "refs": ["checker:tide_alert"]},
+        {"kind": "routes_mixed", "component": "daemon", "refs": []}]
+
+
+def test_trials_that_share_a_reason_are_one_cause_with_their_count(tmp_path):
+    run_dir = _invalid_run(tmp_path, [_unseen(TASKS[0]),
+                                      _unseen(TASKS[1], refs=("session:e2e-cap-r1-ferry-t0",
+                                                              "cli_exit:0"))])
+    [cause] = rr.read(run_dir).record["reason"]["causes"]
+    assert cause == {"kind": "trace_missing", "component": "observer", "trials": 2,
+                     "refs": ["session:e2e-cap-r1-low-water-t0", "cli_exit:0",
+                              "session:e2e-cap-r1-ferry-t0"]}
+
+
+def _refused_reason(record, reason) -> None:
+    with pytest.raises(ValueError):
+        record.interrupt(reason, 4)
+    assert record.state == rr.RUNNING                        # nothing was written
+
+
+@pytest.mark.parametrize("reason", [
+    {"kind": "usage_limit", "detail": "still limited"},                  # yesterday's shape
+    {**rr.run_reason("usage_limit", "still limited"), "component": "runner"},
+    {**rr.run_reason("usage_limit", "still limited"), "refs": ["trace:a sentence here"]},
+    {**rr.run_reason("usage_limit", "still limited"), "refs": ["reply:tr-7"]},
+    {**rr.run_reason("usage_limit", "still limited"), "causes": []},
+    {**rr.run_reason("usage_limit", "still limited"), "detail": None},
+    rr.run_reason("no_route", "no trace names a model"),                 # another state's
+    {**rr.run_reason("usage_limit", "still limited"), "kind": "rate_limited"},
+])
+def test_the_writer_refuses_a_reason_outside_the_closed_words(tmp_path, reason):
+    with _create(tmp_path) as record:
+        record.start()
+        _refused_reason(record, reason)
+
+
+def test_a_reason_is_built_only_from_the_closed_words():
+    with pytest.raises(ValueError, match="unknown run reason"):
+        rr.run_reason("state_seed", "no seeded-state snapshot")
+    with pytest.raises(ValueError, match="unknown cause"):
+        rr.run_cause("trace_missing")                        # a trial's, never the run's own
+    assert rr.run_reason("exception", "the sweep raised OSError") == {
+        "kind": "exception", "component": "runner", "refs": [],
+        "detail": "the sweep raised OSError"}
+
+
+@pytest.mark.parametrize("causes", [
+    [],                                                       # nothing says why
+    [rr.run_cause("routes_mixed"), rr.run_cause("routes_mixed")],
+    [{"kind": "trace_missing", "component": "observer", "refs": [], "trials": 1}],
+    [{**rr.run_cause("routes_mixed"), "component": "runner"}],
+])
+def test_an_invalid_measurement_names_each_of_its_own_causes_once(tmp_path, causes):
+    with _create(tmp_path, trials=1) as record:
+        record.start()
+        _run_trials(record, trials=1)
+        with pytest.raises(ValueError):
+            record.finish(rr.INVALID, meta={}, score=None, problems=["a sentence"],
+                          verdict={"exit": 4, "release_gate": None}, identity=_SAME,
+                          reason=rr.run_reason("invalid_measurement", "a sentence",
+                                               causes=causes))
+        assert record.state == rr.RUNNING
+
+
+@pytest.mark.parametrize("state, reason, arm_name", [
+    (rr.FINISHED, None, rr.ARM),
+    (rr.INVALID, rr.run_reason("no_route", "no trace names a model"), None),
+])
+def test_a_run_whose_trials_measured_nothing_ends_only_as_an_invalid_measurement(
+        tmp_path, state, reason, arm_name):
+    with _create(tmp_path, trials=1) as record:
+        record.start()
+        for task_id, result in zip(TASKS, [_unseen(TASKS[0]), _trial(TASKS[1])]):
+            record.trial_started(task_id, 0)
+            record.trial_terminal(task_id, 0, result, [ROUTE])
+        with pytest.raises(ValueError, match="measured nothing"):
+            record.finish(state, meta={}, score=None, problems=[], verdict=_verdict(4),
+                          identity=_SAME, reason=reason, arm_name=arm_name,
+                          arm=_arm() if arm_name else None)
+        assert record.state == rr.RUNNING
+
+
+def _edited_reason(run_dir: str, edit) -> rr.RunView:
+    path = Path(run_dir, rr.RUN_JSON)
+    record = json.loads(path.read_text())
+    path.write_text(json.dumps({**record, "reason": edit(record["reason"])}))
+    return rr.read(run_dir)
+
+
+@pytest.mark.parametrize("edit", [
+    lambda reason: {**reason, "component": "observer"},
+    lambda reason: {**reason, "kind": "no_route"},
+    lambda reason: {**reason, "causes": reason["causes"][1:]},                # a trial dropped
+    lambda reason: {**reason, "causes": [{**reason["causes"][0], "trials": 2},
+                                         *reason["causes"][1:]]},           # miscounted
+    lambda reason: {key: value for key, value in reason.items() if key != "refs"},
+    lambda reason: None,
+])
+def test_the_reader_refuses_a_stored_reason_that_does_not_hold(tmp_path, edit):
+    run_dir = _invalid_run(tmp_path, [_unseen(TASKS[0]), _trial(TASKS[1])],
+                           causes=[rr.run_cause("routes_mixed")])
+    view = _edited_reason(run_dir, edit)
+    assert not view.verified and view.state == rr.INVALID
+    assert any(rr.RUN_JSON in problem for problem in view.problems), view.problems
+
+
+def test_the_reader_refuses_a_reason_on_a_finished_run(tmp_path):
+    run_dir = _finished(tmp_path)
+    view = _edited_reason(run_dir, lambda _none: rr.run_reason("usage_limit", "limited"))
+    assert not view.verified and any("carries a reason" in p for p in view.problems)
+
+
+# --- a task held out of the plan names its cause ----------------------------------
+
+_HELD = {"task_id": "cap_harness/harness_delegated_bugfix", "cause": "tool_not_advertised",
+         "component": "daemon", "reason": "needs any of claude_code_run, codex_run"}
+
+
+@pytest.mark.parametrize("held", [
+    {key: value for key, value in _HELD.items() if key != "cause"},       # yesterday's shape
+    {**_HELD, "cause": "tool_missing"},
+    {**_HELD, "component": "home"},                                       # not its own
+    {**_HELD, "cause": None, "component": None},
+])
+def test_a_plan_refuses_a_held_out_task_without_its_cause_in_closed_words(tmp_path, held):
+    with pytest.raises(ValueError, match="held out"):
+        rr.create(str(tmp_path), RUN_ID, {**_plan(), "not_evaluated": [held]}, clock=_clock)
+
+
+def test_a_held_out_task_reads_back_with_its_cause(tmp_path):
+    with rr.create(str(tmp_path), RUN_ID, {**_plan(), "not_evaluated": [_HELD]},
+                   clock=_clock) as record:
+        run_dir = record.run_dir
+    assert rr.read(run_dir).record["plan"]["not_evaluated"] == [_HELD]
+
+
+@pytest.mark.parametrize("older", [1, 2])
+def test_an_older_run_is_refused_by_its_version_not_read(tmp_path, older):
     run_dir = _finished(tmp_path)
     path = Path(run_dir, rr.RUN_JSON)
-    path.write_text(json.dumps({**json.loads(path.read_text()), "schema_version": 1}))
+    path.write_text(json.dumps({**json.loads(path.read_text()), "schema_version": older}))
     view = rr.read(run_dir)
     assert view.state == rr.INVALID and view.record is None
     [problem] = view.problems
-    assert "schema 1" in problem and "schema 2" in problem and "older" in problem
+    assert f"schema {older}" in problem and "schema 3" in problem and "older" in problem
 
 
 def test_only_a_verified_arm_is_exported(tmp_path):
@@ -675,7 +851,8 @@ def _end_run(record, code: int) -> None:
     if code == 4:
         record.finish(rr.INVALID, meta={}, score=None, problems=["no trace for one trial"],
                       verdict={"exit": 4, "release_gate": None}, identity=_SAME,
-                      reason={"kind": "invalid_measurement", "detail": "no trace"},
+                      reason=rr.run_reason("invalid_measurement", "the task set changed",
+                                           causes=[rr.run_cause("task_set_changed")]),
                       arm_name=rr.INVALID_ARM, arm=_arm())
     else:
         record.finish(rr.FINISHED, meta={}, score=None, problems=[], verdict=_verdict(code),
@@ -815,8 +992,9 @@ def test_a_component_ends_as_its_own_run_says_never_by_its_exit_code_alone(tmp_p
 
 
 def _ended(root: str, invocation_id: str, ending, recorded, runner_exit: int) -> dict:
-    """A component whose run ends as `ending` (a terminal run state; "unfinished": a
-    trial in flight; None: no run at all) with `recorded` as its verdict exit, and whose
+    """A component whose run ends as `ending` (a terminal run state; "no_route": invalid
+    for no route; "unfinished": a trial in flight; None: no run at all) with `recorded`
+    as its verdict exit, and whose
     runner then exits `runner_exit`. Returns the component as the record ends it."""
     run_id = rr.start_component(root, invocation_id, "public", clock=_clock)
     if ending is not None:
@@ -829,22 +1007,23 @@ def _ended(root: str, invocation_id: str, ending, recorded, runner_exit: int) ->
 def _end_as(record, ending, recorded) -> None:
     """End a run the way the runner ends one in that state, recording `recorded`."""
     if ending == rr.REFUSED:                      # a setup refusal before any trial
-        record.refuse({"kind": "fixture_server", "detail": "port 18043 is taken"}, recorded)
+        record.refuse(rr.run_reason("fixture_server", "port 18043 is taken"), recorded)
         return
     record.start()
     if ending == "unfinished":
         record.trial_started(TASKS[0], 0)
         return
     if ending == rr.INTERRUPTED:
-        kind = {None: "exception", 3: "state_seed"}.get(recorded, "usage_limit")
-        record.interrupt({"kind": kind, "detail": "stopped at the first trial"}, recorded)
+        kind = {None: "exception", 3: "restore_failed"}.get(recorded, "usage_limit")
+        record.interrupt(rr.run_reason(kind, "stopped at the first trial"), recorded)
         return
     _run_trials(record, trials=1)
-    if ending == rr.INVALID:
-        kind = "no_route" if recorded == 3 else "invalid_measurement"
+    if ending in (rr.INVALID, "no_route"):
+        kind = "no_route" if ending == "no_route" else "invalid_measurement"
+        causes = [rr.run_cause("routes_mixed")] if kind == "invalid_measurement" else []
         record.finish(rr.INVALID, meta={}, score=None, problems=[kind],
                       verdict={"exit": recorded, "release_gate": None}, identity=_SAME,
-                      reason={"kind": kind, "detail": kind})
+                      reason=rr.run_reason(kind, kind, causes=causes))
         return
     record.finish(rr.FINISHED, meta={}, score=None, problems=[], verdict=_verdict(recorded),
                   identity=_SAME, arm_name=rr.ARM, arm=_arm())
@@ -859,8 +1038,8 @@ def _end_as(record, ending, recorded) -> None:
     (rr.FINISHED, 0, 5, rr.INVALID, 4, "exit_disagrees"),
     (rr.FINISHED, 3, 3, rr.FINISHED, 4, None),            # no code of a finished run
     (rr.INVALID, 4, 4, rr.INVALID, 4, "invalid_measurement"),
-    (rr.INVALID, 3, 3, rr.INVALID, 3, "no_route"),
-    (rr.INTERRUPTED, 3, 3, rr.INTERRUPTED, 3, "state_seed"),
+    ("no_route", 3, 3, rr.INVALID, 3, "no_route"),
+    (rr.INTERRUPTED, 3, 3, rr.INTERRUPTED, 3, "restore_failed"),
     (rr.INTERRUPTED, 4, 4, rr.INTERRUPTED, 4, "usage_limit"),
     (rr.INTERRUPTED, 3, 4, rr.INVALID, 4, "exit_disagrees"),
     (rr.INTERRUPTED, None, 1, rr.INTERRUPTED, 4, "exception"),     # recorded no exit

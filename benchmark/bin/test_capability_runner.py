@@ -7,8 +7,10 @@
 `requires_tools` suite validation. No daemon / no Opik. Run: `uv run bin/test_capability_runner.py`."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -418,8 +420,8 @@ def _stop(kind):
             "auth_invalidated": lambda: driver.AuthInvalidated(_AUTH_REPLIES[0]),
             "pricing_contract": lambda: rc.PricingContractError(
                 "cached input tokens exceed the prompt tokens they are part of"),
-            "state_seed": lambda: rc.StateSeedError(
-                "no seeded-state snapshot in the eval home")}[kind]()
+            "restore_failed": lambda: rc.StateSeedError(
+                "no seeded-state snapshot in the eval home", rc.RESTORE_FAILED)}[kind]()
 
 
 def _stopped_and_kept(view, kind, code, finished=((_TIDE, 0), (_TIDE, 1))):
@@ -438,15 +440,16 @@ def _stopped_and_kept(view, kind, code, finished=((_TIDE, 0), (_TIDE, 1))):
 # A starting state that cannot be put back once a trial has finished stops a run whose
 # measurement had begun: invalid, as every other abort here (before one: exit 3, below).
 _ABORTS = [("usage_limit", 4), ("auth_invalidated", 4), ("pricing_contract", 4),
-           ("state_seed", 4)]
+           ("restore_failed", 4)]
 
 
 def _stopped_at_ferry(monkeypatch, kind) -> tuple[str, frozenset | None]:
     """tide_walk's two trials finish; ferry_note's first trial stops the sweep. Returns
-    how the sweep's trials start and the capabilities it was planned on: a state_seed
-    stop is its third restore's, so that sweep restores before every trial."""
+    how the sweep's trials start and the capabilities it was planned on: a
+    restore_failed stop is its third restore's, so that sweep restores before every
+    trial."""
     def capture(_cfg, _opik, _session, query, *_rest):
-        if "ferry" in query and kind != "state_seed":
+        if "ferry" in query and kind != "restore_failed":
             raise _stop(kind)
         return _captured(reply="Start at 07:40; low tide is 08:10.", spans=[_llm()])
 
@@ -458,7 +461,7 @@ def _stopped_at_ferry(monkeypatch, kind) -> tuple[str, frozenset | None]:
             raise _stop(kind)
 
     monkeypatch.setattr(rc, "_capture_turn", capture)
-    if kind != "state_seed":
+    if kind != "restore_failed":
         return "shared_home", None
     monkeypatch.setattr(rc, "_restore_home", restore)
     return "seeded_snapshot", _PLANNED
@@ -661,7 +664,8 @@ def test_a_fixture_server_that_cannot_start_refuses_the_planned_run(tmp_path, mo
     monkeypatch.setattr(rc, "_start_fixture_server", no_server)
     exit_code, view = _swept(cfg, cases, "--no-opik")
     assert exit_code == 3 and view.verified and view.state == rc.run_record.REFUSED
-    assert view.record["reason"] == {"kind": "fixture_server", "detail": "port 18731 is in use"}
+    assert view.record["reason"] == {"kind": "fixture_server", "component": "runner",
+                                     "refs": [], "detail": "port 18731 is in use"}
     assert view.terminal_trials == [] and view.record["verdict"]["exit"] == 3
     assert view.record["identity_at_end"] is None    # nor does a refusal
 
@@ -736,6 +740,11 @@ def _identity_sweep(tmp_path, monkeypatch, revisions, hashes):
     monkeypatch.setattr(rc, "_repo_revision", reads(revisions))
     monkeypatch.setattr(rc, "tasks_hash", reads(hashes))
     return _swept(cfg, cases, "--no-opik")
+
+
+def _run_json_text(run_dir: str) -> str:
+    with open(os.path.join(run_dir, rc.run_record.RUN_JSON), encoding="utf-8") as fh:
+        return fh.read()
 
 
 def _identity_lines(err: str) -> list[str]:
@@ -838,16 +847,18 @@ def test_a_task_set_that_changed_while_the_run_ran_makes_the_run_invalid(
 
 
 def test_a_task_set_that_cannot_be_read_again_makes_the_run_invalid(
-        tmp_path, monkeypatch):
+        tmp_path, monkeypatch, capsys):
     unreadable = OSError("fixture page unreadable")
     code, view = _identity_sweep(tmp_path, monkeypatch, [_REV, _REV], [_HASH, unreadable])
     assert (code, view.state, view.verified) == (4, rc.run_record.INVALID, True)
     assert view.record["identity_at_end"] == {
-        "repo": _REV, "tasks_hash": None, "differs": [],
-        "error": "tasks_hash: OSError: fixture page unreadable"}
+        "repo": _REV, "tasks_hash": None, "differs": [], "error": "tasks_hash: OSError"}
     [problem] = view.record["problems"]
     assert problem.startswith("the task set could not be read again")
-    assert "fixture page unreadable" in problem and _HASH in problem
+    assert "(tasks_hash: OSError)" in problem and _HASH in problem
+    # A task file's error can quote its rubric or gold answer: on stderr, never recorded.
+    assert "fixture page unreadable" in capsys.readouterr().err
+    assert "fixture page unreadable" not in _run_json_text(view.run_dir)
     assert view.record["arm"]["file"] == rc.run_record.INVALID_ARM
 
 
@@ -3474,7 +3485,7 @@ def test_the_estimate_counts_a_reset_before_every_trial_of_a_run_on_the_disposab
     (0, 3, "No trial had finished"), (2, 4, "2 trial(s) had finished")])
 def test_a_starting_state_not_put_back_is_a_refusal_before_a_trial_finished_and_invalid_after(
         capsys, finished, code, says):
-    broken = rc.StateSeedError("a job run is still in flight")
+    broken = rc.StateSeedError("a job run is still in flight", rc.SEED_FAILED)
     broken.locate("cap_ru_jobs", "rename_sweep", 2)
     assert rc._abort_state_seed(broken, done=0, total=10, trials_terminal=finished) == code
     err = capsys.readouterr().err
@@ -3870,32 +3881,36 @@ def test_a_restore_that_fails_is_a_refusal_before_a_trial_finished_and_invalid_a
                                            _HARBOR.format(risk="isolated_mutation"),
                                            restore_fails_at=fails_at)
     assert exit_code == code
-    _interrupted_on_state_seed(run_dir, code, at, finished)
+    _interrupted_on_state_seed(run_dir, "restore_failed", code, at, finished)
     assert "daemon answering is not the one" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("fails_at, code, finished", [(1, 3, 0), (2, 4, 1)])
 def test_a_seed_state_helper_that_fails_is_a_refusal_before_a_trial_finished_and_invalid_after(
-        tmp_path, monkeypatch, fails_at, code, finished):
+        tmp_path, monkeypatch, capsys, fails_at, code, finished):
     _seeding(tmp_path, monkeypatch, fails_at)
     exit_code, events, run_dir = _measured(tmp_path, monkeypatch, _TIDE_STATE)
     assert exit_code == code
-    view = _interrupted_on_state_seed(run_dir, code, ("cap_tide_jobs/tide_alert", fails_at - 1),
-                                      finished)
-    assert "job_running" in view.record["reason"]["detail"]
+    view = _interrupted_on_state_seed(run_dir, "seed_failed", code,
+                                      ("cap_tide_jobs/tide_alert", fails_at - 1), finished)
+    # The helper's words can quote a job a model wrote: on stderr, never in the record.
+    assert view.record["reason"]["detail"].startswith("seed_state.exs exited 1 for ")
+    assert "job_running" in capsys.readouterr().err
+    assert "job_running" not in _run_json_text(run_dir)
     # Each trial's seed ran on the home its own restore had just put back, once the
     # daemon advertised again what the run was planned on.
     assert [event[0] for event in _compact(events) if event[0] != "dispatch"] == [
         "keeper", "restore", "tools", *["restore", "tools"] * fails_at]
 
 
-def _interrupted_on_state_seed(run_dir, code, at, finished) -> "rc.run_record.RunView":
+def _interrupted_on_state_seed(run_dir, kind, code, at, finished) -> "rc.run_record.RunView":
     """A run stopped on a starting state it could not put back, as its record must hold
-    it: interrupted for `state_seed` at the trial `at`, the `finished` trials before it
-    kept in the journal, its own exit, no arm and no row."""
+    it: interrupted for `kind` (one of rc.STATE_SEED_FAILURES) at the trial `at`, the
+    `finished` trials before it kept in the journal, its own exit, no arm and no row."""
     view = rc.run_record.read(run_dir)
     assert view.verified and view.state == rc.run_record.INTERRUPTED, view.problems
-    assert view.record["reason"]["kind"] == "state_seed"
+    assert view.record["reason"]["kind"] == kind
+    assert view.record["reason"]["component"] == rc.aggregate.RUN_REASONS[kind][1]
     assert view.record["reason"]["at"] == {"task_id": at[0], "trial": at[1], "attempt": 0}
     assert view.record["verdict"] == {"exit": code, "release_gate": None}
     assert len(view.terminal_trials) == finished
@@ -4086,7 +4101,8 @@ def test_a_helper_that_cannot_answer_before_a_trial_stops_the_run_as_a_restore_d
                                       admission=[_ADMITTED, _ADMISSION_CRASH],
                                       sets=_DELEGATING)
     assert code == 4
-    view = _interrupted_on_state_seed(run_dir, 4, ("cap_harbor/first_ferry", 0), 2)
+    view = _interrupted_on_state_seed(run_dir, "admission_unanswered", 4,
+                                      ("cap_harbor/first_ferry", 0), 2)
     assert "coding_admission.exs exited 1" in view.record["reason"]["detail"]
     assert _compact(events)[-3:] == [("restore", 3, 2), ("tools", 5), ("probe", 3, 2)]
 
@@ -4248,7 +4264,7 @@ def test_a_restored_daemon_that_never_advertises_its_planned_tools_stops_the_run
                                            _HARBOR.format(risk="isolated_mutation"),
                                            lags={stuck_at: _Registry.NEVER})
     assert exit_code == code
-    view = _interrupted_on_state_seed(run_dir, code, at, finished)
+    view = _interrupted_on_state_seed(run_dir, "tools_not_readvertised", code, at, finished)
     missing, err = sorted(_PLANNED - _EARLY), capsys.readouterr().err
     assert all(name in view.record["reason"]["detail"] and name in err for name in missing)
     # It waited out its bound, read by read, and dispatched nothing after the restore.
@@ -4267,7 +4283,7 @@ def test_a_restored_daemon_that_cannot_say_what_it_advertises_stops_the_run(
                                            _HARBOR.format(risk="isolated_mutation"),
                                            unreadable_at=unreadable_at)
     assert exit_code == code
-    view = _interrupted_on_state_seed(run_dir, code, at, finished)
+    view = _interrupted_on_state_seed(run_dir, "tools_not_readvertised", code, at, finished)
     assert "daemon.sock refused" in view.record["reason"]["detail"]
     assert events[-1][0] == "restore"                  # nothing read, nothing dispatched
 
@@ -4838,10 +4854,10 @@ def test_results_json_carries_every_trials_record(tmp_path):
     with open(os.path.join(out_dir, "results.json")) as fh:
         records = json.load(fh)["tasks"]["cap_x/c1"]["trial_records"]
     assert records == [
-        {"success": 1.0, "valid": True, "status": "ok", "detail": "pred=keep want=check_in",
-         "launch": None},
-        {"success": 1.0, "valid": True, "status": "constraint_fail", "detail": "",
-         "launch": None}]
+        {"success": 1.0, "valid": True, "status": "ok", "measurement": "valid",
+         "invalid": None, "detail": "pred=keep want=check_in", "launch": None},
+        {"success": 1.0, "valid": True, "status": "constraint_fail", "measurement": "valid",
+         "invalid": None, "detail": "", "launch": None}]
 
 
 def test_a_valid_run_that_misses_the_bar_is_recorded_and_exits_5(tmp_path, capsys):
@@ -5471,7 +5487,7 @@ def test_a_held_out_task_is_named_in_the_report_and_never_scored(tmp_path, capsy
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
     run = _report_run(cfg, ["ok", "ok"], not_evaluated=[
-        ("cap_harness", "harness_delegated_bugfix",
+        ("cap_harness", "harness_delegated_bugfix", "tool_not_advertised",
          "needs any of claude_code_run, codex_run; this daemon advertises none of them")])
 
     # Valid and recorded, but the gate is RED: a sweep cannot clear a bar for a task
@@ -5959,6 +5975,341 @@ def test_a_trial_that_is_no_measurement_points_at_what_was_observed(tmp_path, mo
     drive, refs = _REFS[name]
     assert drive(tmp_path, monkeypatch).invalid["refs"] == refs
 
+
+
+# --- every way a run ends (M116 §05: the run's reason, in closed words) ---------------
+#
+# One row per way a capability run ends today, each driven through the real `_sweep`
+# (or the gate before it) with only its producer faked: the state its record ends in,
+# the reason's kind and component, an invalid measurement's causes (a trial reason with
+# its count, or a run cause) and the exit. A row with no record ends before a run opens.
+
+_RUN_MEASURED = dict(reply="Start at 07:40; low tide is 08:10.", spans=[_llm()])
+
+
+def _run_swept(tmp_path, monkeypatch, *, capture=None, judge=None, restore=None,
+               trial_start="shared_home", planned_tools=None, raises=None):
+    """`_sweep_world`'s two judged tasks, two trials each, through the real `_sweep`:
+    each turn answered by `capture` (query → _Captured), each judge call by `judge`,
+    each trial's restore by `restore`. With `raises`, the sweep unwinds with it and the
+    run is read where it was left. Returns (exit code or None, the run's view)."""
+    cfg, cases = _sweep_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_capture_turn", lambda _c, _o, _s, query, *_r: (
+        capture or (lambda _q: _captured(**_RUN_MEASURED)))(query))
+    if judge:
+        monkeypatch.setattr(rc.judge, "judge_case", judge)
+    if restore:
+        monkeypatch.setattr(rc, "_restore_home", restore)
+    if raises is None:
+        return _swept(cfg, cases, "--no-opik", trial_start=trial_start,
+                      planned_tools=planned_tools)
+    with pytest.raises(raises):
+        _swept(cfg, cases, "--no-opik")
+    capability = os.path.join(cfg.report_dir, "capability")
+    [run_id] = [name for name in os.listdir(capability) if session_ids.is_run_id(name)]
+    return None, rc.run_record.read(os.path.join(capability, run_id))
+
+
+def _at_ferry(stop):
+    """A turn that raises `stop()` on ferry_note and is answered otherwise."""
+    def capture(query):
+        if "ferry" in query:
+            raise stop()
+        return _captured(**_RUN_MEASURED)
+    return capture
+
+
+def _ferry_unseen(query):
+    """ferry_note's turns leave no trace: two trials that measured nothing."""
+    if "ferry" in query:
+        return rc._unseen(40.0, "trace_missing", "observer", "session:e2e-cap-ferry",
+                          "cli_exit:0")
+    return _captured(**_RUN_MEASURED)
+
+
+def _ferry_on(model):
+    """ferry_note's turns served by `model`, tide_walk's by the usual one."""
+    return lambda query: _captured(
+        reply="Start at 07:40.", spans=[_llm(model=model) if "ferry" in query else _llm()])
+
+
+def _judge_fails_third(*_a, **_k):
+    """The judge answers tide_walk's two trials and loses ferry_note's first."""
+    _judge_fails_third.calls = getattr(_judge_fails_third, "calls", 0) + 1
+    if _judge_fails_third.calls == 3:
+        return SimpleNamespace(evaluated=False, score=None, rationale="",
+                               error="judge endpoint answered 529 overloaded")
+    return SimpleNamespace(evaluated=True, score=1.0, rationale="meets it", error=None)
+
+
+def _seed_stop(kind, at):
+    """A restore that fails as `kind` at the `at`-th trial's restore (1: before any
+    trial finished, 3: ferry_note's first, after two had)."""
+    restores = []
+
+    def restore(_cfg, _planned_tools):
+        restores.append(1)
+        if len(restores) == at:
+            raise rc.StateSeedError(f"the home could not be put back ({kind})", kind)
+    return restore
+
+
+def _seed_stopped(kind, at):
+    return lambda t, m: _run_swept(t, m, restore=_seed_stop(kind, at),
+                                   trial_start="seeded_snapshot", planned_tools=_PLANNED)
+
+
+def _journal_differs(tmp_path, monkeypatch):
+    """The journal records ferry_note's trials with one token more than the runner holds."""
+    journal = rc.run_record.RunWriter.trial_terminal
+
+    def trial_terminal(self, task_id, trial, result, routes):
+        if "ferry" in task_id:
+            result = dataclasses.replace(result, tokens=(result.tokens or 0) + 1)
+        return journal(self, task_id, trial, result, routes)
+    monkeypatch.setattr(rc.run_record.RunWriter, "trial_terminal", trial_terminal)
+    return _run_swept(tmp_path, monkeypatch)
+
+
+def _task_set(tmp_path, monkeypatch, again):
+    """The tasks hash read again as the run finalizes is `again` (raised if an error)."""
+    hashes = iter([_HASH, again])
+
+    def read(*_a):
+        value = next(hashes)
+        if isinstance(value, Exception):
+            raise value
+        return value
+    monkeypatch.setattr(rc, "tasks_hash", read)
+    return _run_swept(tmp_path, monkeypatch)
+
+
+def _no_route(tmp_path, monkeypatch):
+    return _run_swept(tmp_path, monkeypatch,
+                      capture=lambda _q: _captured(reply="Start at 07:40.", spans=[]))
+
+
+def _gate_only(tmp_path, monkeypatch, gate):
+    """A judged selection whose one refusal is a judge it cannot use, found by `gate`
+    before any run opens: (its exit, no run). What it said names the judge, so the
+    exit is that refusal's and no other's."""
+    cfg, cases = _sweep_world(tmp_path, monkeypatch, suite_text=_JUDGED.replace(
+        "title: judged\n", "title: judged\nrisk: host_readonly\n"))
+    cfg.judge = SimpleNamespace(backend="none", model=None, enabled=False)
+    monkeypatch.setattr(rc, "preconditions", lambda *_a, **_k: [])
+    monkeypatch.setattr(rc, "_capability_config_requires_isolation", lambda _cfg: False)
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said), contextlib.redirect_stdout(said):
+        code = (rc._planning_gate(cfg, cases, True) if gate == "planning"
+                else rc._check(cfg, rc.build_args(["--check", "--judge"])))
+    assert "judge backend is 'none'" in said.getvalue(), said.getvalue()
+    return code, None
+
+
+_RUBRIC_ONLY = """
+suite: cap_harbor
+title: harbor
+risk: host_readonly
+scenarios:
+  - id: tides
+    title: tides
+    tags: [capability]
+    cases:
+      - id: ferry_mood
+        query: "Draft a calm note about the Tern Cove ferry change."
+        rubric: "Gives the new departure time and keeps it under five sentences."
+"""
+_HARBOR_AND_RUBRIC = _HARBOR.format(risk="host_readonly") + """\
+      - id: ferry_mood
+        query: "Draft a calm note about the Tern Cove ferry change."
+        rubric: "Gives the new departure time and keeps it under five sentences."
+"""
+
+
+def _judge_off(tmp_path, monkeypatch, suite_text):
+    """The real `_measure` with the judge off: (its exit, its run or None)."""
+    code, _events, run_dir = _measured(tmp_path, monkeypatch, suite_text)
+    return code, rc.run_record.read(run_dir) if os.path.isdir(run_dir) else None
+
+
+# name → (drive(tmp_path, monkeypatch) → (exit, view), state, kind, component,
+#         causes as (kind, trials or None), exit)
+_RUN_PATHS = {
+    "measured": (lambda t, m: _run_swept(t, m), "finished", None, None, (), 5),
+    "usage_limit": (
+        lambda t, m: _run_swept(t, m, capture=_at_ferry(lambda: _stop("usage_limit"))),
+        "interrupted", "usage_limit", "provider", (), 4),
+    "auth_invalidated": (
+        lambda t, m: _run_swept(t, m, capture=_at_ferry(lambda: _stop("auth_invalidated"))),
+        "interrupted", "auth_invalidated", "provider", (), 4),
+    "pricing_contract": (
+        lambda t, m: _run_swept(t, m, capture=_at_ferry(lambda: _stop("pricing_contract"))),
+        "interrupted", "pricing_contract", "observer", (), 4),
+    "judge_unavailable": (lambda t, m: _run_swept(t, m, judge=_judge_fails_third),
+                          "interrupted", "judge_unavailable", "judge", (), 4),
+    **{f"{kind}_before_a_trial_finished": (_seed_stopped(kind, 1), "interrupted", kind,
+                                           component, (), 3)
+       for kind, component in (("restore_failed", "home"),
+                               ("tools_not_readvertised", "daemon"),
+                               ("seed_failed", "home"),
+                               ("admission_unanswered", "coding_admission"))},
+    **{f"{kind}_after_trials_finished": (_seed_stopped(kind, 3), "interrupted", kind,
+                                         component, (), 4)
+       for kind, component in (("restore_failed", "home"),
+                               ("tools_not_readvertised", "daemon"),
+                               ("seed_failed", "home"),
+                               ("admission_unanswered", "coding_admission"))},
+    "exception": (lambda t, m: _run_swept(
+        t, m, capture=_at_ferry(lambda: RuntimeError("the sweep lost its place")),
+        raises=RuntimeError), "interrupted", "exception", "runner", (), None),
+    "keyboard_interrupt": (lambda t, m: _run_swept(
+        t, m, capture=_at_ferry(lambda: KeyboardInterrupt()), raises=KeyboardInterrupt),
+        "interrupted", "keyboard_interrupt", "runner", (), None),
+    "fixture_server": (
+        lambda t, m: (m.setattr(rc, "_start_fixture_server", lambda *_a: (_ for _ in ()).throw(
+            rc.ServerError("port 18731 is in use"))), _run_swept(t, m))[1],
+        "refused", "fixture_server", "runner", (), 3),
+    "trials_measured_nothing": (lambda t, m: _run_swept(t, m, capture=_ferry_unseen),
+                                "invalid", "invalid_measurement", "runner",
+                                (("trace_missing", 2),), 4),
+    "routes_mixed": (lambda t, m: _run_swept(t, m, capture=_ferry_on("gpt-5.6-mini")),
+                     "invalid", "invalid_measurement", "runner", (("routes_mixed", None),), 4),
+    "journal_disagrees": (_journal_differs, "invalid", "invalid_measurement", "runner",
+                          (("journal_disagrees", None),), 4),
+    "task_set_changed": (lambda t, m: _task_set(t, m, "0f" * 8), "invalid",
+                         "invalid_measurement", "runner", (("task_set_changed", None),), 4),
+    "task_set_unreadable": (lambda t, m: _task_set(t, m, OSError("fixture page unreadable")),
+                            "invalid", "invalid_measurement", "runner",
+                            (("task_set_unreadable", None),), 4),
+    "no_route_after_trials": (_no_route, "invalid", "no_route", "observer", (), 3),
+    "judge_missing_at_planning": (lambda t, m: _gate_only(t, m, "planning"),
+                                  None, None, None, (), 2),
+    "judge_missing_at_check": (lambda t, m: _gate_only(t, m, "check"),
+                               None, None, None, (), 3),
+    "rubric_only_with_the_judge_off": (lambda t, m: _judge_off(t, m, _RUBRIC_ONLY),
+                                       None, None, None, (), 2),
+    "rubric_task_beside_scored_ones_with_the_judge_off": (
+        lambda t, m: _judge_off(t, m, _HARBOR_AND_RUBRIC), "finished", None, None, (), 5),
+}
+
+
+def _causes(reason) -> tuple:
+    return tuple((cause["kind"], cause.get("trials"))
+                 for cause in (reason or {}).get("causes", []))
+
+
+@pytest.mark.parametrize("name", sorted(_RUN_PATHS))
+def test_every_way_a_run_ends_keeps_its_state_reason_causes_and_exit(
+        tmp_path, monkeypatch, name):
+    _judge_fails_third.calls = 0
+    drive, state, kind, component, causes, exit_code = _RUN_PATHS[name]
+    code, view = drive(tmp_path, monkeypatch)
+    assert code == exit_code
+    if state is None:
+        assert view is None
+        return
+    assert view.verified and view.state == state, view.problems
+    reason = view.record["reason"]
+    assert ((reason or {}).get("kind"), (reason or {}).get("component"), _causes(reason)) == (
+        kind, component, causes)
+    assert view.record["verdict"]["exit"] == exit_code
+
+
+def test_every_run_reason_and_cause_is_reached_by_some_way_a_run_ends():
+    kinds = {row[2] for row in _RUN_PATHS.values()}
+    assert kinds - {None} == set(rc.aggregate.RUN_REASONS)
+    causes = {cause for row in _RUN_PATHS.values() for cause, _n in row[4]}
+    assert set(rc.aggregate.RUN_INVALID_CAUSES) <= causes
+
+
+def test_a_rubric_task_with_the_judge_off_is_neither_planned_nor_held_out(
+        tmp_path, monkeypatch, capsys):
+    # Q8, as it is today: a rubric-only task is left out before the plan, said once on
+    # stdout, and named nowhere in the run's record; a selection of only such tasks is a
+    # refused selection (2) and opens no run.
+    code, view = _judge_off(tmp_path / "mixed", monkeypatch, _HARBOR_AND_RUBRIC)
+    assert code == 5 and view.verified
+    plan = view.record["plan"]
+    assert plan["selected"] == ["cap_harbor/first_ferry", "cap_harbor/low_water"]
+    assert plan["not_evaluated"] == [] and plan["judge"]["enabled"] is False
+    assert "skipped 1 rubric-only task(s)" in capsys.readouterr().out
+    code, view = _judge_off(tmp_path / "rubric", monkeypatch, _RUBRIC_ONLY)
+    said = capsys.readouterr()
+    assert (code, view) == (2, None)
+    assert "skipped 1 rubric-only task(s)" in said.out
+    assert "no capability tasks selected" in said.err
+
+
+_HARBOR_FOUR = _HARBOR.format(risk="host_readonly") + """\
+      - id: chart_lookup
+        query: "Read the Tern Cove tide chart for Saturday 2031-05-17."
+        score: {{ match: contains, expected: "08:10" }}
+      - id: ferry_cue
+        query: "Tell me when the ferry board changes."
+        score: {{ match: contains, expected: "07:40" }}
+      - id: owner_note
+        query: "Leave me a note when the ferry is late."
+        score: {{ match: contains, expected: "late" }}
+""".replace("{{", "{").replace("}}", "}")
+
+
+def _holding(case_id, reason):
+    """A hold-out that keeps every case but `case_id`, which it names with `reason`."""
+    def hold(_cfg, cases, *_rest):
+        kept = [row for row in cases if row[2].id != case_id]
+        unmet = [(row[0].name, row[2].id, reason) for row in cases if row[2].id == case_id]
+        return kept, unmet
+    return hold
+
+
+def test_each_task_held_out_of_the_plan_names_its_cause_and_component(
+        tmp_path, monkeypatch):
+    tools = _holding("chart_lookup", "needs any of mcp_tide_charts; this daemon advertises "
+                                     "none of them")
+    monkeypatch.setattr(rc, "_hold_out_unmet_preconditions",
+                        lambda c, cases, ts: (*tools(c, cases), set(), None))
+    monkeypatch.setattr(rc, "_hold_out_unseeded_cues",
+                        _holding("ferry_cue", "this eval home was seeded without --cues"))
+    monkeypatch.setattr(rc, "_hold_out_unseeded_inbox",
+                        _holding("owner_note", "the owner inbox is not the CLI's"))
+    code, _events, run_dir = _measured(tmp_path, monkeypatch, _HARBOR_FOUR)
+    view = rc.run_record.read(run_dir)
+    assert view.verified and code == 5, view.problems
+    assert view.record["plan"]["not_evaluated"] == [
+        {"task_id": "cap_harbor/chart_lookup", "cause": "tool_not_advertised",
+         "component": "daemon",
+         "reason": "needs any of mcp_tide_charts; this daemon advertises none of them"},
+        {"task_id": "cap_harbor/ferry_cue", "cause": "cues_unseeded", "component": "home",
+         "reason": "this eval home was seeded without --cues"},
+        {"task_id": "cap_harbor/owner_note", "cause": "inbox_unseeded", "component": "home",
+         "reason": "the owner inbox is not the CLI's"}]
+
+# --- what a run's reason never carries: a reply, a prompt, a gold answer, a rubric ------
+
+def test_an_exception_that_unwinds_a_sweep_is_recorded_by_its_type_alone(
+        tmp_path, monkeypatch):
+    # An exception's words can be anything it was raised with, a reply included: they
+    # unwind with it (to stderr, through the interpreter), and the record names its type.
+    words = "the model replied: low water at Tern Cove is 08:10"
+    with pytest.raises(RuntimeError, match="low water at Tern Cove"):
+        _run_swept(tmp_path, monkeypatch, capture=_at_ferry(lambda: RuntimeError(words)))
+    capability = os.path.join(str(tmp_path / "reports"), "capability")
+    [run_id] = [name for name in os.listdir(capability) if session_ids.is_run_id(name)]
+    run_dir = os.path.join(capability, run_id)
+    view = rc.run_record.read(run_dir)
+    assert view.record["reason"]["detail"] == "the sweep raised RuntimeError"
+    assert "low water" not in _run_json_text(run_dir)
+
+
+def test_a_judge_that_fails_is_recorded_in_a_fixed_sentence_and_said_on_stderr(
+        tmp_path, monkeypatch, capsys):
+    # The judge's error can quote its provider's reply.
+    _judge_fails_third.calls = 0
+    code, view = _run_swept(tmp_path, monkeypatch, judge=_judge_fails_third)
+    assert code == 4
+    assert view.record["reason"]["detail"] == "a required judge result was unavailable"
+    assert "529 overloaded" in capsys.readouterr().err
+    assert "529 overloaded" not in _run_json_text(view.run_dir)
 
 if __name__ == "__main__":
     # No third-party pytest plugins: the anthropic SDK imports anyio first, and its

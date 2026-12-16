@@ -60,7 +60,7 @@ MEASUREMENTS = ("valid", "invalid")
 # The part of the evaluation a reason names: where the failure was observed, not a
 # verdict on whose fault it was.
 COMPONENTS = ("observer", "daemon", "runner", "provider", "checker", "coding_admission",
-              "cue", "home")
+              "cue", "home", "judge")
 # Each reason, once, with the status word a trial that ends for it keeps (the words every
 # reader of `status` already reads) and the components it may name.
 INVALID_REASONS = {
@@ -93,6 +93,39 @@ _TOKEN = re.compile(r"\S{1,200}")
 _INVALID_KEYS = frozenset({"reason", "component", "refs"})
 # The status words a trial that is no measurement keeps, and only such a trial.
 _INVALID_WORDS = frozenset(status for status, _components in INVALID_REASONS.values())
+
+# Why a run ended other than measured, each kind once with the run record's terminal
+# state it ends a run in and the one component it names. The exit code each ends on is
+# the runner's to decide. An invalid measurement lists its causes: its trials' reasons,
+# read from its journal, and the run's own beside them (RUN_INVALID_CAUSES).
+RUN_REASONS = {
+    "usage_limit": ("interrupted", "provider"),           # still limited after its waits
+    "auth_invalidated": ("interrupted", "provider"),      # the provider refused auth for good
+    "judge_unavailable": ("interrupted", "judge"),        # a required judge result never came
+    "pricing_contract": ("interrupted", "observer"),      # a usage map no adapter may emit
+    "restore_failed": ("interrupted", "home"),            # the home's snapshot not put back
+    "tools_not_readvertised": ("interrupted", "daemon"),  # the reset daemon short of the plan
+    "seed_failed": ("interrupted", "home"),               # a task's jobs and reminders unseeded
+    "admission_unanswered": ("interrupted", "coding_admission"),  # the probe gave no answer
+    "exception": ("interrupted", "runner"),               # the sweep raised
+    "keyboard_interrupt": ("interrupted", "runner"),      # the operator interrupted it
+    "fixture_server": ("refused", "runner"),              # the fixture pages could not be served
+    "no_route": ("invalid", "observer"),                  # no trace names a model
+    "invalid_measurement": ("invalid", "runner"),         # its causes say why
+}
+# What made a run's measurement invalid beside its trials, each with its one component.
+RUN_INVALID_CAUSES = {
+    "routes_mixed": "daemon",              # more than one main route served the sweep
+    "journal_disagrees": "runner",         # the journal is not the trials the runner holds
+    "task_set_changed": "runner",          # the task set read again is not the sealed one
+    "task_set_unreadable": "runner",       # the task set could not be read again
+}
+# Why a selected task was held out NOT EVALUATED, each with its one component.
+NOT_EVALUATED_CAUSES = {
+    "tool_not_advertised": "daemon",       # the daemon advertises no tool it requires
+    "cues_unseeded": "home",               # the eval home has no cue source for it
+    "inbox_unseeded": "home",              # the eval home's owner inbox is not the one it reads
+}
 
 # What a delegated trial's own trace says about its coding launch (M116 §05), a closed
 # set: a call returned a coding run id · the host withheld the launch (a resource
@@ -456,10 +489,10 @@ def _check_invalid(invalid) -> None:
     if component not in INVALID_REASONS[reason][1]:
         raise ValueError(f"{reason} names one of {INVALID_REASONS[reason][1]}, "
                          f"got {component!r}")
-    _check_refs(invalid["refs"])
+    check_refs(invalid["refs"])
 
 
-def _check_refs(refs) -> None:
+def check_refs(refs) -> None:
     """At most MAX_REFS references, each `<kind>:<id>` with a kind of REF_KINDS and an
     id of one token: a sentence is no reference."""
     if not (isinstance(refs, list) and len(refs) <= MAX_REFS):
@@ -492,7 +525,7 @@ def _check_launch(launch: dict | None) -> None:
     if not (named if launch["outcome"] == "host_refused" else cause is None):
         raise ValueError("score_trial: a host_refused launch names its cause in one word, "
                          f"and no other launch names one, got {launch!r}")
-    _check_refs(launch["refs"])
+    check_refs(launch["refs"])
 
 
 def _check_token_split(inp: int | None, out: int | None, cached: int | None,

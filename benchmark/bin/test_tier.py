@@ -457,7 +457,7 @@ record = run_record.create(os.environ["STAND_IN_CAPABILITY"], place["--run-id"],
                            invocation_id=place["--invocation-id"], component=component)
 record.start()
 if outcome == "seed":
-    record.interrupt({"kind": "state_seed", "detail": "no seeded-state snapshot"}, 3)
+    record.interrupt(run_record.run_reason("restore_failed", "no seeded-state snapshot"), 3)
     record.close()
     sys.exit(3)
 record.trial_started(task, 0)
@@ -475,9 +475,10 @@ code = int(outcome)
 identity = {"repo": None, "tasks_hash": tasks_hash, "differs": [],
             "error": "repo: a stand-in"}
 if code == 4:
-    record.finish(run_record.INVALID, meta={}, score=None, problems=["no trace"],
+    record.finish(run_record.INVALID, meta={}, score=None, problems=["two routes"],
                   verdict={"exit": 4, "release_gate": None}, identity=identity,
-                  reason={"kind": "invalid_measurement", "detail": "no trace"},
+                  reason=run_record.run_reason("invalid_measurement", "two routes",
+                                               causes=[run_record.run_cause("routes_mixed")]),
                   arm_name=run_record.INVALID_ARM, arm={"valid": False})
 else:
     record.finish(run_record.FINISHED, meta={}, score=None, problems=[],

@@ -238,7 +238,16 @@ because a failed call caused nothing the reply can claim.
   `results.json` so `run_uplift.py` cannot pair it by habit, and carrying
   `valid: false`, which the pairing refuses) and a report headed
   `MEASUREMENT INVALID`, skips the leaderboard, and exits 4. Driving continues
-  after an invalid trial; the remaining tasks are the diagnosis.
+  after an invalid trial; the remaining tasks are the diagnosis. The run's own
+  `reason` is typed the same way: a kind of `aggregate.RUN_REASONS` (a usage limit,
+  invalidated auth, an unavailable judge, a broken pricing contract, a starting state
+  not put back as `restore_failed`, `tools_not_readvertised`, `seed_failed` or
+  `admission_unanswered`, an exception, an interrupt, a fixture server that could not
+  start, no route, an invalid measurement), the one component it names, references
+  and a sentence that never carries a reply, a prompt, a gold answer or a rubric. An
+  invalid measurement lists its causes: each trial reason once with its count, read
+  from the journal, then the run's own (`routes_mixed`, `journal_disagrees`,
+  `task_set_changed`, `task_set_unreadable`).
 - **Outcome.** The numbers above, once the measurement holds.
 - **Release.** `evallib/release_gate.py` evaluates a completed, valid
   `ConfigScore` against predeclared constants — `MIN_PASS_AT_1 = 0.90`,

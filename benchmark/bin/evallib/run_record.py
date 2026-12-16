@@ -11,6 +11,14 @@ stopped (M116 §04). Ordinary files under `<reports>/capability/<run_id>/`, no s
                 flushed, synced and renamed): planned → running → finished |
                 interrupted | invalid. A setup refusal before any trial ends a planned
                 run as refused; an interrupt before the first trial ends it interrupted.
+                A run that ends other than finished says why in closed words: a kind
+                of aggregate.RUN_REASONS for that state, the one component it names,
+                references and the sentence that says it (`run_reason`), never a
+                reply, a prompt, a gold answer or a rubric. An invalid measurement
+                lists its causes: its trials' reasons, each once with how many trials
+                gave it, read from the journal, then the run's own
+                (aggregate.RUN_INVALID_CAUSES, `run_cause`). A task the plan holds out
+                names its cause and component (aggregate.NOT_EVALUATED_CAUSES).
   trials.jsonl  append-only: each trial's key before the trial is dispatched, and its
                 terminal observation right after it is graded, each record flushed and
                 synced. A record holds ids, categories, counts, timings and references:
@@ -35,7 +43,8 @@ One process writes a run. A record that cannot reach storage raises RunRecordErr
 and the writer accepts nothing more: the caller stops, says so on stderr and infers
 nothing. The reader accepts a complete prefix of the journal for inspection only. A
 dangling last line, a record out of sequence, a duplicate terminal key, a terminal trial
-that breaks score_trial's rules, ids that disagree between the files or a checksum
+that breaks score_trial's rules, ids that disagree between the files, a reason outside
+the closed words or trial causes its journal does not give, or a checksum
 mismatch make the run invalid; a run.json of another record version (RUN_SCHEMA_VERSION)
 is refused, an older run included, rather than read; a run.json
 left in a nonterminal state reads as unfinished at its last durable record. The reader
@@ -62,7 +71,9 @@ from . import aggregate, session_ids
 # run.json and its journal lines carry the run record's version; the invocation record
 # keeps its own. 2: a journaled trial carries its measurement and why it measured nothing
 # (`measurement`, `invalid`), and its launch references spans where it held a sentence.
-RUN_SCHEMA_VERSION = 2
+# 3: a run's reason is typed (kind, component, refs; an invalid measurement's causes),
+# and a task held out of the plan names its cause and component.
+RUN_SCHEMA_VERSION = 3
 INVOCATION_SCHEMA_VERSION = 1
 RUN_JSON = "run.json"
 JOURNAL = "trials.jsonl"
@@ -221,7 +232,24 @@ def _check_plan(plan) -> None:
     trials = plan.get("trials")
     if not isinstance(trials, int) or isinstance(trials, bool) or trials < 1:
         raise ValueError(f"plan: `trials` must be a positive int, got {trials!r}")
+    for held in plan.get("not_evaluated", []):
+        _check_held_out(held)
     plan_digest(plan)                # raises on anything JSON cannot hold
+
+
+_HELD_OUT_KEYS = frozenset({"task_id", "cause", "component", "reason"})
+
+
+def _check_held_out(held) -> None:
+    """A task held out NOT EVALUATED names its cause and component in closed words
+    (aggregate.NOT_EVALUATED_CAUSES) beside the sentence that says it."""
+    if not (isinstance(held, dict) and set(held) == _HELD_OUT_KEYS
+            and isinstance(held["task_id"], str) and isinstance(held["reason"], str)
+            and aggregate.NOT_EVALUATED_CAUSES.get(held["cause"]) == held["component"]
+            and held["component"] is not None):
+        raise ValueError("plan: a task held out is {task_id, cause, component, reason} with "
+                         f"a cause of {sorted(aggregate.NOT_EVALUATED_CAUSES)} and its "
+                         f"component, got {held!r}")
 
 
 def _planned_keys(plan: dict) -> set[tuple]:
@@ -229,11 +257,97 @@ def _planned_keys(plan: dict) -> set[tuple]:
             for task in plan["tasks"] for trial in range(plan["trials"])}
 
 
-def _reason(reason: dict) -> dict:
-    if not (isinstance(reason, dict) and isinstance(reason.get("kind"), str)
-            and reason["kind"] and isinstance(reason.get("detail"), str)):
-        raise ValueError(f"a reason is {{kind, detail}} with a named kind, got {reason!r}")
-    return {"kind": reason["kind"], "detail": reason["detail"][:_DETAIL_LIMIT]}
+_INVALID_MEASUREMENT = "invalid_measurement"
+_REASON_KEYS = frozenset({"kind", "component", "refs", "detail"})
+_CAUSE_KEYS = frozenset({"kind", "component", "refs"})
+
+
+def run_reason(kind: str, detail: str, refs=(), causes=()) -> dict:
+    """Why a run ended other than measured, in closed words: a kind of
+    aggregate.RUN_REASONS, the one component it names, references and the sentence that
+    says it. An invalid measurement also names the causes beside its trials (`run_cause`);
+    the writer adds its trials' own, read from its journal."""
+    if kind not in aggregate.RUN_REASONS:
+        raise ValueError(f"unknown run reason {kind!r}; known: {sorted(aggregate.RUN_REASONS)}")
+    reason = {"kind": kind, "component": aggregate.RUN_REASONS[kind][1],
+              "refs": list(refs), "detail": detail}
+    return {**reason, "causes": list(causes)} if kind == _INVALID_MEASUREMENT else reason
+
+
+def run_cause(kind: str, refs=()) -> dict:
+    """One cause of an invalid measurement beside its trials (aggregate.RUN_INVALID_CAUSES)."""
+    if kind not in aggregate.RUN_INVALID_CAUSES:
+        raise ValueError(f"unknown cause {kind!r}; known: {sorted(aggregate.RUN_INVALID_CAUSES)}")
+    return {"kind": kind, "component": aggregate.RUN_INVALID_CAUSES[kind], "refs": list(refs)}
+
+
+def _reason(reason, state: str) -> dict:
+    """The reason a run ends in `state` for, as the writer takes it: `run_reason`'s
+    shape, a kind of that state, its own component, references of the closed kinds, and
+    for an invalid measurement only run causes, each once. The sentence is cut to
+    _DETAIL_LIMIT."""
+    _check_reason(reason, state)
+    causes = reason.get("causes", [])
+    for cause in causes:
+        _check_cause(cause, trial=False)
+    if len({cause["kind"] for cause in causes}) != len(causes):
+        raise ValueError(f"an invalid measurement names each cause once, got {causes!r}")
+    return {**reason, "detail": reason["detail"][:_DETAIL_LIMIT]}
+
+
+def _check_reason(reason, state: str, extra: frozenset = frozenset()) -> None:
+    kind = reason.get("kind") if isinstance(reason, dict) else None
+    keys = _REASON_KEYS | extra | ({"causes"} if kind == _INVALID_MEASUREMENT else set())
+    if not (isinstance(reason, dict) and set(reason) == keys
+            and isinstance(reason["detail"], str)):
+        raise ValueError(f"a {state} run's reason is {{{', '.join(sorted(keys))}}}, "
+                         f"got {reason!r}")
+    if aggregate.RUN_REASONS.get(kind, (None, None)) != (state, reason["component"]):
+        raise ValueError(f"a {state} run's reason is a kind of that state with its own "
+                         f"component (aggregate.RUN_REASONS), got {kind!r} naming "
+                         f"{reason['component']!r}")
+    aggregate.check_refs(reason["refs"])
+    if kind == _INVALID_MEASUREMENT and not isinstance(reason["causes"], list):
+        raise ValueError(f"an invalid measurement's causes are a list, got {reason['causes']!r}")
+
+
+def _check_cause(cause, *, trial: bool) -> None:
+    """A run cause (aggregate.RUN_INVALID_CAUSES), or a trial reason with the component
+    those trials named and how many there were (`trials`)."""
+    keys = _CAUSE_KEYS | ({"trials"} if trial else set())
+    if not (isinstance(cause, dict) and set(cause) == keys and _named(cause, trial)):
+        raise ValueError(f"a cause is {{{', '.join(sorted(keys))}}} in closed words with its "
+                         f"own component, got {cause!r}")
+    aggregate.check_refs(cause["refs"])
+    if trial and not (isinstance(cause["trials"], int) and not isinstance(cause["trials"], bool)
+                      and cause["trials"] > 0):
+        raise ValueError(f"a trial cause counts its trials, got {cause!r}")
+
+
+def _named(cause: dict, trial: bool) -> bool:
+    """Whether a cause's component is one its kind may name."""
+    if trial:
+        return cause["component"] in aggregate.INVALID_REASONS.get(cause["kind"], (None, ()))[1]
+    return cause["component"] is not None and \
+        aggregate.RUN_INVALID_CAUSES.get(cause["kind"]) == cause["component"]
+
+
+def _trial_causes(results: list[dict]) -> list[dict]:
+    """The reasons a run's trials measured nothing, from their journaled records: one
+    cause per reason and component, in aggregate.INVALID_REASONS order, with how many
+    trials gave it and the first MAX_REFS of those trials' own references, each once."""
+    found: dict[tuple, list] = {}
+    for result in results:
+        if result["measurement"] == "invalid":
+            key = (result["invalid"]["reason"], result["invalid"]["component"])
+            found.setdefault(key, []).append(result["invalid"]["refs"])
+    order = {reason: index for index, reason in enumerate(aggregate.INVALID_REASONS)}
+    return [{"kind": reason, "component": component,
+             "refs": list(dict.fromkeys(ref for refs in found[(reason, component)]
+                                        for ref in refs))[:aggregate.MAX_REFS],
+             "trials": len(found[(reason, component)])}
+            for reason, component in sorted(found, key=lambda key: (
+                order[key[0]], aggregate.COMPONENTS.index(key[1])))]
 
 
 _IDENTITY_KEYS = {"repo", "tasks_hash", "differs", "error"}
@@ -322,6 +436,7 @@ class RunWriter:
         self._sequence = 0
         self._open: tuple | None = None      # the trial in flight: started, not terminal
         self._terminal: set[tuple] = set()
+        self._results: list[dict] = []       # the journaled trials, in journal order
         self._failure: str | None = None
 
     def __enter__(self) -> "RunWriter":
@@ -374,10 +489,12 @@ class RunWriter:
         routes = sorted(set(routes))
         if not all(isinstance(route, str) and route for route in routes):
             raise ValueError(f"routes must be non-empty names, got {routes!r}")
+        fields = trial_fields(result)
         self._append({"event": TERMINAL, **_key_fields(key), "routes": routes,
-                      "result": trial_fields(result)})
+                      "result": fields})
         self._open = None
         self._terminal.add(key)
+        self._results.append(fields)
 
     def finish(self, state: str, *, meta: dict, score: dict | None, problems: list[str],
                verdict: dict, identity: dict, reason: dict | None = None,
@@ -398,7 +515,7 @@ class RunWriter:
                                   or identity["tasks_hash"] != sealed):
             raise ValueError(f"run {self.run_id} cannot finish: its task set read again is "
                              f"{identity['tasks_hash']!r}, not the {sealed!r} its plan sealed")
-        reason = None if reason is None else _reason(reason)
+        reason = self._finished_reason(state, reason)
         missing = _planned_keys(self._record["plan"]) - self._terminal
         if self._open is not None or missing:
             raise ValueError(f"run {self.run_id}: {len(missing)} planned trial(s) have no "
@@ -415,7 +532,7 @@ class RunWriter:
         unwound the sweep. Names the reason and the trial it stopped on, keeps every
         trial that finished, and seals the journal so nothing is appended after."""
         self._require_next(INTERRUPTED)
-        stopped = {**_reason(reason),
+        stopped = {**_reason(reason, INTERRUPTED),
                    "at": None if self._open is None else _key_fields(self._open)}
         journal = self._seal_journal()
         self._transition(INTERRUPTED, reason=stopped, journal=journal, trials=self._counts(),
@@ -424,12 +541,33 @@ class RunWriter:
     def refuse(self, reason: dict, exit_code: int) -> None:
         """planned → refused: setup refused the run before any trial."""
         self._require_next(REFUSED)
-        stopped = _reason(reason)
+        stopped = _reason(reason, REFUSED)
         journal = self._seal_journal()
         self._transition(REFUSED, reason=stopped, journal=journal, trials=self._counts(),
                          verdict={"exit": _exit(exit_code), "release_gate": None})
 
     # --- internals ---
+
+    def _finished_reason(self, state: str, reason) -> dict | None:
+        """A finished run has no reason and no trial that measured nothing; an invalid one
+        has its reason, and its trials' reasons, read from the journal, are the first
+        causes of an invalid measurement and none of any other kind."""
+        trials = _trial_causes(self._results)
+        if state == FINISHED:
+            if reason is not None or trials:
+                raise ValueError(f"run {self.run_id}: a finished run carries no reason and no "
+                                 f"trial that measured nothing, got {reason!r} and {trials!r}")
+            return None
+        reason = _reason(reason, state)
+        if reason["kind"] != _INVALID_MEASUREMENT:
+            if trials:
+                raise ValueError(f"run {self.run_id}: a run whose trials measured nothing is "
+                                 f"an {_INVALID_MEASUREMENT}, not {reason['kind']}")
+            return reason
+        causes = trials + reason["causes"]
+        if not causes:
+            raise ValueError(f"run {self.run_id}: an {_INVALID_MEASUREMENT} names a cause")
+        return {**reason, "causes": causes}
 
     def _key(self, task_id: str, trial: int) -> tuple:
         plan = self._record["plan"]
@@ -577,12 +715,29 @@ def _parse_record(raw: bytes, run_id: str) -> tuple[dict | None, list[str]]:
         _check_plan(record.get("plan"))
     except ValueError as exc:
         return None, [f"{RUN_JSON} carries no usable plan: {exc}"]
-    problems = []
+    problems = [problem for problem in (_reason_problem(record),) if problem]
     if record.get("run_id") != run_id:
         problems.append(f"{RUN_JSON} names run {record.get('run_id')!r} in directory {run_id!r}")
     if plan_digest(record["plan"]) != record.get("plan_digest"):
         problems.append(f"{RUN_JSON}'s plan does not match the plan digest it sealed")
     return record, problems
+
+
+def _reason_problem(record: dict) -> str | None:
+    """Why run.json's reason does not hold, if it does not: none before a run ends or
+    once it finished, a typed one otherwise (`_check_reason`), an interrupt's naming the
+    trial it stopped on, an invalid measurement's causes each a trial or a run cause."""
+    state, reason = record["state"], record.get("reason")
+    if state not in (INTERRUPTED, INVALID, REFUSED):
+        return None if reason is None else f"a {state} {RUN_JSON} carries a reason"
+    try:
+        _check_reason(reason, state, frozenset({"at"}) if state == INTERRUPTED else frozenset())
+        for cause in reason.get("causes", []):
+            _check_cause(cause, trial=isinstance(cause, dict)
+                         and cause.get("kind") in aggregate.INVALID_REASONS)
+    except ValueError as exc:
+        return f"{RUN_JSON}'s reason does not hold: {exc}"
+    return None
 
 
 def _parse_journal(data: bytes) -> tuple[list[dict], list[str]]:
@@ -677,7 +832,18 @@ def _terminal_problems(run_dir: str, record: dict, data: bytes, terminal: dict) 
         if missing:
             problems.append(f"a {record['state']} run lacks terminal records for "
                             f"{len(missing)} planned trial(s)")
+        if _recorded_trial_causes(record) != _trial_causes(
+                [line["result"] for line in terminal.values()]):
+            problems.append(f"{RUN_JSON}'s trial causes are not the reasons its journaled "
+                            "trials measured nothing for")
     return problems
+
+
+def _recorded_trial_causes(record: dict) -> list:
+    reason = record.get("reason")
+    causes = reason.get("causes") if isinstance(reason, dict) else None
+    return [cause for cause in causes if isinstance(cause, dict)
+            and cause.get("kind") in aggregate.INVALID_REASONS] if isinstance(causes, list) else []
 
 
 def _arm_problems(run_dir: str, record: dict, journal_digest: str | None) -> list[str]:

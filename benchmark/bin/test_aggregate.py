@@ -468,11 +468,38 @@ def test_every_invalid_reason_keeps_one_of_todays_words_and_names_its_components
     for reason, (_status, components) in agg.INVALID_REASONS.items():
         assert components and set(components) <= set(agg.COMPONENTS), reason
     # A component no reason can name would be a word nothing ever writes.
-    assert set(agg.COMPONENTS) == {component for _status, components
-                                   in agg.INVALID_REASONS.values() for component in components}
+    named = {component for _status, components in agg.INVALID_REASONS.values()
+             for component in components}
+    named |= {component for _state, component in agg.RUN_REASONS.values()}
+    named |= set(agg.RUN_INVALID_CAUSES.values()) | set(agg.NOT_EVALUATED_CAUSES.values())
+    assert set(agg.COMPONENTS) == named
     assert agg.MEASUREMENTS == ("valid", "invalid")
     assert agg.REF_KINDS == ("trace", "span", "session", "cue_delivery", "job_run",
                              "coding_run", "checker", "cli_exit", "stage")
+
+
+def test_every_run_reason_ends_a_run_in_one_state_and_names_one_component():
+    # The run record's terminal words other than finished, each with the kinds today's
+    # runner ends a run on; the exit code each ends on stays the runner's to decide.
+    by_state = {}
+    for kind, (state, component) in agg.RUN_REASONS.items():
+        assert component in agg.COMPONENTS, kind
+        by_state.setdefault(state, set()).add(kind)
+    assert by_state == {
+        "interrupted": {"usage_limit", "auth_invalidated", "judge_unavailable",
+                        "pricing_contract", "restore_failed", "tools_not_readvertised",
+                        "seed_failed", "admission_unanswered", "exception",
+                        "keyboard_interrupt"},
+        "refused": {"fixture_server"},
+        "invalid": {"no_route", "invalid_measurement"}}
+    # An invalid measurement's causes are its trials' reasons or the run's own: one
+    # word never names both.
+    assert set(agg.RUN_INVALID_CAUSES) == {"routes_mixed", "journal_disagrees",
+                                           "task_set_changed", "task_set_unreadable"}
+    assert not set(agg.RUN_INVALID_CAUSES) & set(agg.INVALID_REASONS)
+    assert set(agg.RUN_INVALID_CAUSES.values()) <= set(agg.COMPONENTS)
+    assert agg.NOT_EVALUATED_CAUSES == {"tool_not_advertised": "daemon",
+                                        "cues_unseeded": "home", "inbox_unseeded": "home"}
 
 
 def _record(reason="trace_missing", component="observer", refs=("session:e2e-cap-r1",)):
