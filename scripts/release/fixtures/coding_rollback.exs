@@ -1,0 +1,175 @@
+defmodule Fermix.CodingRollback do
+  @moduledoc "Packaged storage rehearsal run inside an isolated release eval."
+  alias FermixCore.Coding.{Cutover, Journal, Protocol}
+  alias FermixCore.Harness.{Ledger, MachineStore}
+  alias FermixCore.Memory.Repo
+  alias FermixCore.Setup.ConfigStore
+
+  @spec main(String.t()) :: :ok
+  def main(stage) when stage in ~w(upgrade rollback forward) do
+    {:ok, _} = Application.ensure_all_started(:exqlite)
+    home = System.fetch_env!("FERMIX_HOME")
+    settings(home, stage)
+    {:ok, store} = MachineStore.start_link(name: nil, path: MachineStore.path(home), open?: true)
+
+    try do
+      run_home(stage, store, home)
+    after
+      GenServer.stop(store)
+    end
+  end
+
+  defp run_home(stage, store, home) do
+    {:ok, repo} =
+      Repo.start_link(
+        name: nil,
+        enabled: true,
+        history_server?: false,
+        history_recorder?: false,
+        coding_store: store,
+        database_path: Path.join(home, "memory.db")
+      )
+
+    try do
+      check(stage, repo, store, Path.join(home, "checkout"))
+    after
+      GenServer.stop(repo)
+    end
+  end
+
+  defp settings(home, "upgrade") do
+    {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
+    false = config.fermix_core[:harness][:approved]
+
+    File.write!(
+      Path.join(home, "machine.toml"),
+      "code_briefs = true\n\n[fermix_core.computer]\ncoding = true\n",
+      [:append]
+    )
+
+    settings(home, "roundtrip")
+  end
+
+  defp settings(_, stage) do
+    {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
+    false = config.fermix_core[:harness][:approved]
+    true = config.fermix_core[:harness][:code_briefs]
+    true = config.fermix_core[:computer][:coding]
+
+    if stage == "rollback" do
+      :ok = ConfigStore.save_snapshot(put_in(config, [:fermix_core, :agent, :name], "Garden"))
+    end
+
+    if stage == "forward", do: true = config.fermix_core[:agent][:name] == "Garden"
+  end
+
+  defp check(stage, repo, store, root) do
+    {:ok, %{home: h} = base} = Cutover.ensure(server: repo, epoch: 1)
+
+    scope =
+      Map.merge(base, %{
+        device: "phone",
+        owner: "main",
+        actor: "phone",
+        generation: "phone",
+        binding_revision: 1,
+        epoch: 1,
+        client: :phone,
+        pairing: "authorized"
+      })
+
+    {:ok, %{"claude" => %{run_id: "existing"}}} = MachineStore.marks(server: store)
+    {:ok, %{status: "completed"}} = Ledger.get("existing", server: repo)
+    turn = claim(h, root)
+    if stage == "upgrade", do: write(scope, turn, repo)
+    true = Protocol.available?() == (stage != "rollback")
+    {:ok, 0} = machine(store, {:turn, :recover})
+    {:ok, 0} = Journal.flush(base, server: repo)
+    {:ok, true} = Repo.coding({:device, scope}, server: repo)
+
+    {:ok, [%{kind: "completed", read_revision: 0, notice_id: id}]} =
+      Repo.coding({:inbox, scope, 0, 50}, server: repo)
+
+    {:ok, {:duplicate, %{turn_id: "turn", thread_id: "thread"}}} =
+      machine(store, {:turn, {:begin, turn}})
+
+    {:ok, %{status: "completed", native_id: "native"}} =
+      machine(store, {:catalog, {:open, scope, "task"}})
+
+    {:error, {:workspace_locked, _}} =
+      machine(
+        store,
+        {:reserve, %{turn | holder: "conflict", request_id: "other", digest: "different"}}
+      )
+
+    IO.puts(
+      "verified-#{stage} #{FermixCore.BuildInfo.identity().source_commit} #{scope.executor_id} #{id}"
+    )
+  end
+
+  defp write(s, c, repo) do
+    store = s.store
+    source = Map.merge(s, %{vendor: c.agent, account_id: "account", generation: "profile"})
+    {:ok, :active} = machine(store, {:catalog, {:activate, source}})
+    folder = %{folder_id: "folder", project_id: "project", cwd: c.cwd}
+    {:ok, [_]} = machine(store, {:catalog, {:folders, source, [folder]}})
+    {:ok, :approved} = machine(store, {:catalog, {:grant, source, "folder", 1}})
+    {:ok, :granted} = Repo.coding({:grant_device, s}, server: repo)
+    {:ok, {:new, r}} = machine(store, {:turn, {:begin, c}})
+    {:ok, :dispatching} = machine(store, {:dispatch, "thread", "lease", "worker", 12_345})
+
+    {:ok, :running} =
+      machine(store, {:turn, {:transition, r, {:bound, "native", "model", "openai", %{}}}})
+
+    {:ok, :reaped} = machine(store, {:reaped, "thread", "lease", "worker", 12_345})
+    {:ok, _} = machine(store, {:turn, {:settle, r, "completed", :release}})
+    {:ok, 1} = Journal.flush(s, server: repo)
+
+    {:ok, {:new, _}} =
+      machine(
+        store,
+        {:reserve,
+         %{
+           c
+           | holder: "unconfirmed",
+             generation: "orphan",
+             request_id: "uncertain",
+             digest: "unconfirmed"
+         }}
+      )
+
+    {:ok, _} = machine(store, {:fence, "unconfirmed", "orphan"})
+  end
+
+  defp claim(home, root) do
+    %{
+      actor: "phone",
+      home: home,
+      owner: "main",
+      source: :code,
+      roots: [root],
+      cwd: root,
+      folder_revision: 2,
+      profile: "profile",
+      holder: "thread",
+      generation: "lease",
+      request_id: "send",
+      action: "start",
+      digest: Protocol.digest(%{text: "temporary"}),
+      limit: 1,
+      expected_rev: 0,
+      task_id: "task",
+      turn_id: "turn",
+      agent: "codex",
+      account_id: "account",
+      project_id: "project",
+      folder_id: "folder",
+      title: "Disposable"
+    }
+  end
+
+  defp machine(store, op), do: MachineStore.operation(op, server: store)
+end
+
+[_, stage] = System.argv()
+:ok = Fermix.CodingRollback.main(stage)

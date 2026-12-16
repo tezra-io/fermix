@@ -88,6 +88,40 @@ payload. It exercises the production engine launcher, build identity and
 process cleanup with a local echo. It needs no vendor installation or login.
 A failed probe blocks publication. Never substitute a different worker.
 
+### First Code rollout and rollback
+
+Deploy a compatible reader before enabling the first Code clients.
+The reader must recognize the machine settings, use the shared checkout
+ledger and load the same data with Code channels withheld. The first
+reader rehearsed against this branch is `d373fc350`. It has no release
+tag. The version string alone cannot distinguish these builds. Record
+the exact published reader and candidate identities in the release record.
+Stock `v0.22.1` rejects `code_briefs` and cannot safely take over the
+new ledger. Keep paired worker and engine files together.
+
+Before rollout, run the rehearsal on the extracted app engines built
+from the pinned pre-Code tag, the compatibility reader and the candidate,
+respectively. Each executable must support the release `eval` command and
+carry its source commit. Run `MIX_ENV=test mix compile --warnings-as-errors`
+first to build the isolated secret writer used by the fixture.
+
+```sh
+uv run scripts/release/verify_coding_rollback.py \
+  "$baseline/bin/fermix_app_engine" \
+  "$reader/bin/fermix_app_engine" \
+  "$candidate/bin/fermix_app_engine"
+```
+
+The check owns a temporary home and starts each release in a new process.
+It exercises an earlier one-shot session, a signed-out mark, settings,
+accepted devices, checkout fencing, a settled turn and a pending delivery.
+The reader saves an unrelated setting and the candidate reopens twice.
+The check compares logical rows, receipt and executor identities and
+requires clean, consistent SQLite files. A failure blocks rollback.
+Drain local work first. If there is no verified reader, keep new launches
+paused and repair forward. Never discard the database or resend a turn
+to make the downgrade pass.
+
 ## Install paths to walk before announcing
 
 The release rail proves the *artifact*: it is signed, its checksum matches, it runs,
