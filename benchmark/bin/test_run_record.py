@@ -1038,7 +1038,8 @@ def _end_as(record, ending, recorded) -> None:
     (rr.FINISHED, 0, 5, rr.INVALID, 4, "exit_disagrees"),
     (rr.FINISHED, 3, 3, rr.FINISHED, 4, None),            # no code of a finished run
     (rr.INVALID, 4, 4, rr.INVALID, 4, "invalid_measurement"),
-    ("no_route", 3, 3, rr.INVALID, 3, "no_route"),
+    ("no_route", 4, 4, rr.INVALID, 4, "no_route"),
+    ("no_route", 3, 3, rr.INVALID, 4, "no_route"),         # no code of an invalid run
     (rr.INTERRUPTED, 3, 3, rr.INTERRUPTED, 3, "restore_failed"),
     (rr.INTERRUPTED, 4, 4, rr.INTERRUPTED, 4, "usage_limit"),
     (rr.INTERRUPTED, 3, 4, rr.INVALID, 4, "exit_disagrees"),

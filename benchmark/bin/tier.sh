@@ -5,7 +5,7 @@
 # Why a script and not a Makefile recipe: the runners answer with distinct exit
 # codes and every caller classifies on them. run_capability.py: 0 valid+green ·
 # 1 its own record or its invocation's could not be written (no verdict) ·
-# 2 refused selection · 3 preconditions/no route · 4 measurement invalid ·
+# 2 refused selection · 3 preconditions · 4 measurement invalid or no route ·
 # 5 valid and recorded, release gate RED. run_eval.py: 0 green · 1 gates red ·
 # 4 measurement invalid. GNU make reports ANY recipe failure as exit 2, so a
 # tier invoked through make can never tell a red release gate from a missing

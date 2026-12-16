@@ -963,7 +963,7 @@ _RUNNER_REFUSALS = {2: "a refused selection or argument",
                     3: "unmet preconditions, a judge it could not use among them"}
 # The exit codes the runner documents for each way a component ends (run_capability.py):
 # a component keeps the code its run and its runner agree on only when it is one of these.
-_OWN_CODES = {FINISHED: (0, 5), INVALID: (3, 4), INTERRUPTED: (3, 4), REFUSED: (2, 3)}
+_OWN_CODES = {FINISHED: (0, 5), INVALID: (4,), INTERRUPTED: (3, 4), REFUSED: (2, 3)}
 # Why a component never started, by the stage its invocation stopped in.
 _STAGES = {
     "home_owner": "another owner holds the eval home, so nothing was started",

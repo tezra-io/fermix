@@ -49,13 +49,13 @@ Exit codes:
      reset the keeper would refuse for a run
      that starts every trial from the eval home's snapshot, the eval home's engine
      refusing coding launches, or its admission probe failing, before a sweep that holds
-     a delegated task, a trial's starting state that could not be put back before any
-     trial had finished, or no route served the sweep: no trace names a model, whatever
-     `--config-id` says). The one exception is a selection every task of which reaches
-     no model by design (typed owner commands, app drives with no `say`): it is recorded
-     on the `no-model` row and exits by its trials. An invalid trial, or a task set that
-     changed, is exit 4 first
-  4  measurement INVALID — missing trace evidence, a checker/evaluator failure, a
+     a delegated task, or a trial's starting state that could not be put back before
+     any trial had finished)
+  4  measurement INVALID — no route served the sweep once its trials ran (no trace
+     names a model, whatever `--config-id` says; the one exception is a selection
+     every task of which reaches no model by design, typed owner commands and app
+     drives with no `say`, which is recorded on the `no-model` row and exits by its
+     trials), missing trace evidence, a checker/evaluator failure, a
      delegated trial's coding launch the host withheld (a resource refusal or the
      owner's acknowledgment gate), more than one main route, a task set whose hash
      read again as the run finalizes differs from the one its plan sealed or cannot
@@ -63,8 +63,9 @@ Exit codes:
      map the rate card refuses, or a trial's starting state (the home's snapshot, a task's
      jobs and reminders, a coding admission probe that could not answer) that could not
      be put back once a trial had finished. NO
-     leaderboard row, ever. The first five are found at report time and keep
-     `results.invalid.json` plus a banner-marked report for diagnosis; the abort
+     leaderboard row, ever. No route is found at report time and kept in run.json
+     alone, its sentence on stderr; the five after it are found at report time too and
+     keep `results.invalid.json` plus a banner-marked report for diagnosis; the abort
      kinds stop the sweep where it stood, print the reason to stderr and leave the
      run `interrupted` (its run.json names the reason and the trial it stopped on,
      its trials.jsonl keeps every trial that finished), because there is no
@@ -3612,7 +3613,7 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
     completed run is not a valid one and a valid one is not a passing gate. A trial
     whose evidence never arrived, or a task set that changed while the run ran or cannot
     be read again, makes the run INVALID (exit 4, evidence kept) before the route guard
-    asks whether a model served it (exit 3).
+    asks whether a model served it (no route: INVALID too, exit 4).
 
     The run's record is finalized before anything leaves the run directory: the
     arm and the terminal run.json, read back and verified, then `--results-out`, the
@@ -3636,9 +3637,9 @@ def _report(cfg, args, lb_path, run: _Run) -> int:
     if route_error:
         print(route_error, file=sys.stderr)
         _finalize(run, run_record.INVALID, meta=_meta(cfg, args, run, routes), score=None,
-                  problems=[route_error], verdict={"exit": 3, "release_gate": None},
+                  problems=[route_error], verdict={"exit": 4, "release_gate": None},
                   identity=identity, reason=run_record.run_reason("no_route", route_error))
-        return 3
+        return 4
     score = aggregate.aggregate_config(config_id, run.task_stats,
                                        not_evaluated=_not_evaluated_names(run))
     for line in _cost_warning(score):

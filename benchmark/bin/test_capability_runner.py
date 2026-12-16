@@ -4614,7 +4614,7 @@ def test_a_config_id_label_cannot_waive_the_missing_route_guard():
 def test_no_model_on_any_trace_is_no_measurement_unless_none_was_to_be_reached():
     # HEAD's rule, with one exception: a selection every task of which reaches no model
     # by design reports on the no-model row. Any task that drives a model makes a run
-    # whose traces name none exit 3, whatever its trials scored.
+    # whose traces name none an invalid measurement (exit 4), whatever its trials scored.
     free = [(SimpleNamespace(name="s"), None, _command_case()),
             (SimpleNamespace(name="s"), None, _app_case())]
     assert rc._no_route_error([], None, free) is None
@@ -4651,7 +4651,8 @@ def test_a_say_task_that_stopped_short_at_full_marks_is_still_no_measurement(
                   k=1, want_judge=False, record=record, tasks_root=None,
                   trial_start="seeded_snapshot", outcomes=[(suite.name, case.id, out)],
                   all_models=[], task_stats=[out.stats], not_evaluated=[])
-    assert rc._report(cfg, _report_args(), lb_path, run) == 3
+    assert rc._report(cfg, _report_args(), lb_path, run) == 4
+    assert rc.run_record.read(record.run_dir).record["reason"]["kind"] == "no_route"
     assert not os.path.exists(lb_path)
 
 
@@ -5025,20 +5026,23 @@ def test_a_say_task_whose_card_never_arrived_is_invalid_and_never_a_row(
 def test_a_say_task_whose_say_ran_and_named_no_model_is_no_measurement(
         tmp_path, monkeypatch, capsys):
     # Its `say` was sent and its trials are valid, yet no trace names a model: not a
-    # measurement, as at HEAD. Had a trial's trace never arrived, the trial is invalid,
-    # and an invalid run is exit 4 with its evidence kept, before the route guard runs.
+    # measurement (no route, exit 4). Had a trial's trace never arrived, the trial is
+    # invalid, and its run is an invalid measurement with its evidence kept, decided
+    # before the route guard runs.
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
     monkeypatch.setattr(rc, "tasks_hash", lambda *_a: "deadbeefdeadbeef")   # read again
-    for statuses, code in ((["ok", "ok"], 3), (["no_trace", "no_trace"], 4)):
+    for statuses, kind in ((["ok", "ok"], "no_route"),
+                           (["no_trace", "no_trace"], "invalid_measurement")):
         said = _app_case(steps=("await_card", SAY))
         run = _report_run(cfg, statuses, success=0.0, routes=(), case=said,
                           tasks_hash="deadbeefdeadbeef")
-        assert rc._report(cfg, _report_args(), lb_path, run) == code
+        assert rc._report(cfg, _report_args(), lb_path, run) == 4
+        assert rc.run_record.read(run.record.run_dir).record["reason"]["kind"] == kind
         err = capsys.readouterr().err
-        assert ("no served model detected" in err) == (code == 3)
+        assert ("no served model detected" in err) == (kind == "no_route")
         invalid = os.path.join(cfg.report_dir, "capability", run.run_id, "results.invalid.json")
-        assert os.path.exists(invalid) == (code == 4)
+        assert os.path.exists(invalid) == (kind == "invalid_measurement")
     assert not os.path.exists(lb_path)
 
 
@@ -5061,21 +5065,21 @@ def test_a_config_id_never_puts_a_run_with_no_model_on_a_models_row(tmp_path, mo
                          probe) == "openai_codex/gpt-x"
 
 
-def test_a_soft_only_run_no_route_served_still_exits_3(tmp_path):
+def test_a_soft_only_run_no_route_served_exits_4(tmp_path):
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
     run = _report_run(cfg, ["ok", "ok"], routes=(), soft=True, safety_ok=None)
-    assert rc._report(cfg, _report_args(), lb_path, run) == 3
+    assert rc._report(cfg, _report_args(), lb_path, run) == 4
 
 
-def test_a_model_driven_run_with_no_model_span_still_exits_3(tmp_path, capsys):
+def test_a_model_driven_run_with_no_model_span_exits_4(tmp_path, capsys):
     # The review's probe: hard-gated, every trial valid at 0.0, no trace names a model,
-    # --config-id arm:control. At HEAD exit 3 and no row; run_arms.py counts 5 as a
-    # measurement and would pair an all-zero arm.
+    # --config-id arm:control. No row, and an invalid measurement once trials ran (4);
+    # run_arms.py counts 5 as a measurement and would pair an all-zero arm.
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
     run = _report_run(cfg, ["ok", "ok"], success=0.0, routes=())
-    assert rc._report(cfg, _report_args(config_id="arm:control"), lb_path, run) == 3
+    assert rc._report(cfg, _report_args(config_id="arm:control"), lb_path, run) == 4
     assert "no served model detected" in capsys.readouterr().err
     assert not os.path.exists(lb_path)
 
@@ -6181,7 +6185,7 @@ _RUN_PATHS = {
     "task_set_unreadable": (lambda t, m: _task_set(t, m, OSError("fixture page unreadable")),
                             "invalid", "invalid_measurement", "runner",
                             (("task_set_unreadable", None),), 4),
-    "no_route_after_trials": (_no_route, "invalid", "no_route", "observer", (), 3),
+    "no_route_after_trials": (_no_route, "invalid", "no_route", "observer", (), 4),
     "judge_missing_at_planning": (lambda t, m: _gate_only(t, m, "planning"),
                                   None, None, None, (), 3),
     "judge_missing_at_check": (lambda t, m: _gate_only(t, m, "check"),

@@ -41,11 +41,12 @@ regression:   ## Tier 2 behavioral regression against the development daemon
 behavioral-isolated:  ## isolated-mutation behavioral suites vs the disposable eval daemon
 	bin/tier.sh behavioral-isolated
 
-# Exit codes: 0 valid+green · 2 refused selection · 3 preconditions/no route ·
-# 4 measurement invalid · 5 valid and recorded, release gate RED. `make` reports every
-# recipe failure as 2, so a caller that classifies on the code cannot go through make:
-# bin/tier.sh execs the runner and is what CI and scripts/vultr-box.sh invoke. These
-# targets are thin aliases for it — the tier commands live there, in one place.
+# Exit codes: 0 valid+green · 2 refused selection · 3 preconditions ·
+# 4 measurement invalid or no route · 5 valid and recorded, release gate RED. `make`
+# reports every recipe failure as 2, so a caller that classifies on the code cannot go
+# through make: bin/tier.sh execs the runner and is what CI and scripts/vultr-box.sh
+# invoke. These targets are thin aliases for it — the tier commands live there, in one
+# place.
 capability:   ## Tier 1 capability score of the current daemon model, ALL public suites (k=5)
 	bin/tier.sh capability
 

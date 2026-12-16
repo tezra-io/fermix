@@ -58,19 +58,19 @@
 # stage's status; the teardown result is kept beside the results. `run` exits with
 # the code the record concludes, so the two always say the same thing. Each required
 # component gives its own code, the exit its run recorded and its runner exited with,
-# where the runner documents that code for the way it ended: 0 or 5 finished, 3 or 4
-# interrupted or invalid, 2 or 3 refused (a stage before any sweep that failed gives 3,
+# where the runner documents that code for the way it ended: 0 or 5 finished, 4
+# invalid, 3 or 4 interrupted, 2 or 3 refused (a stage before any sweep that failed gives 3,
 # or 2 when it refused). A component without one gives 4: a runner that died or could
 # not write its record, a run that does not verify or recorded no exit, a runner exit
 # that disagrees with its run, one still running when the invocation ended. The parent
 # takes the first of 4, 3, 2, 5 among them, else 0:
-#   4 a required component invalid, interrupted on an abort (a trial's seeded state it
-#     could not restore once a trial had finished among them), or without a code of
-#     its own
+#   4 a required component invalid (no route served its sweep among them),
+#     interrupted on an abort (a trial's seeded state it could not restore once a trial
+#     had finished among them), or without a code of its own
 #   3 preconditions: a stage before any sweep failed (sync, up, preflight, another
-#     owner), a runner's own exit 3 (unmet preconditions, a judge it could not use, no
-#     route, a trial's seeded state it could not restore before any trial had
-#     finished), or a teardown that failed after a green run
+#     owner), a runner's own exit 3 (unmet preconditions, a judge it could not use, a
+#     trial's seeded state it could not restore before any trial had finished), or a
+#     teardown that failed after a green run
 #   2 a runner refused its selection or arguments
 #   5 every required component measured, a release gate red
 #   0 every required component measured, every gate green (a soft axis has none),
