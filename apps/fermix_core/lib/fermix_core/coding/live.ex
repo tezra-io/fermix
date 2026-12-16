@@ -249,8 +249,10 @@ defmodule FermixCore.Coding.Live do
 
   def handle_call({:control, _, _, %{"type" => "coding_cancel"} = req}, _, s) do
     with {:ok, :stopping} <- transition(s, {:stopping, req["expected_rev"]}) do
-      {:reply, {:ok, %{status: "stopping"}}, %{s | stopping: true, reason: "owner_stop"},
-       {:continue, :stop}}
+      :ok = Activity.publish(s.scope, s.r, :stopping)
+
+      {:reply, {:ok, %{status: "stopping"}},
+       %{s | stopping: true, reason: "owner_stop", cards: %{}}, {:continue, :stop}}
     else
       {:error, reason} -> {:reply, {:error, reason}, s}
     end

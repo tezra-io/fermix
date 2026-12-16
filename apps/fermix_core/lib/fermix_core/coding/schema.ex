@@ -421,6 +421,29 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec stop_routes() :: String.t()
+  def stop_routes do
+    invalidate = """
+    UPDATE coding_routes SET state='rejected',destination=NULL
+      WHERE state='stop_pending' AND home=old.home AND owner=old.owner AND executor_id=old.executor_id
+        AND json_extract(destination,'$.device')=old.device;
+    """
+
+    """
+    CREATE INDEX coding_stops_by_executor ON coding_routes(home,owner,executor_id,created_at)
+      WHERE state='stop_pending';
+    CREATE TRIGGER coding_stop_unpair AFTER DELETE ON coding_devices BEGIN
+      #{invalidate}
+    END;
+    CREATE TRIGGER coding_stop_replace AFTER UPDATE ON coding_devices
+      WHEN new.pairing IS NOT old.pairing OR new.generation!=old.generation
+        OR new.epoch IS NOT old.epoch OR new.binding_revision IS NOT old.binding_revision
+    BEGIN
+      #{invalidate}
+    END;
+    """
+  end
+
   @spec recall() :: String.t()
   def recall do
     """

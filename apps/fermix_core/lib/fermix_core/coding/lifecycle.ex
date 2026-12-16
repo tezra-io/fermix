@@ -131,10 +131,31 @@ defmodule FermixCore.Coding.Lifecycle do
              "stopping",
              "stopping"
            ),
+         :ok <- expire_requests(conn, r),
          do: {:ok, :stopping}
   end
 
   def transition(_conn, _, _), do: {:error, :invalid_transition}
+
+  # Stop ends all decision handles immediately. Its own outcome is still
+  # unknown until the provider and its process group have both settled.
+  defp expire_requests(conn, r) do
+    sql = """
+    UPDATE coding_questions SET state='expired'
+      WHERE turn_id=? AND state IN ('pending','answering') RETURNING decision_id
+    """
+
+    with {:ok, ids} <- DB.query_all(conn, sql, [r.turn_id]) do
+      Enum.reduce_while(ids, :ok, fn [id], :ok -> withdraw(conn, r, id) end)
+    end
+  end
+
+  defp withdraw(conn, r, id) do
+    case change(conn, r, id, "resolved") do
+      {:ok, _} -> {:cont, :ok}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
 
   defp current(conn, r, expected) do
     case DB.query_all(conn, "SELECT revision FROM coding_tasks WHERE task_id=?", [r.task_id]) do

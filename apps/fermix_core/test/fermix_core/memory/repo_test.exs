@@ -118,7 +118,12 @@ defmodule FermixCore.Memory.RepoTest do
               76,
               77,
               78,
-              79
+              79,
+              80,
+              81,
+              82,
+              83,
+              84
             ]} =
              Repo.migration_versions(server: repo)
   end
@@ -228,7 +233,12 @@ defmodule FermixCore.Memory.RepoTest do
               76,
               77,
               78,
-              79
+              79,
+              80,
+              81,
+              82,
+              83,
+              84
             ]} =
              Repo.migration_versions(server: repo)
 
@@ -312,7 +322,12 @@ defmodule FermixCore.Memory.RepoTest do
               76,
               77,
               78,
-              79
+              79,
+              80,
+              81,
+              82,
+              83,
+              84
             ]} =
              Repo.migration_versions(server: repo)
   end

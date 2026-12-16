@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Sync do
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Route
+  alias FermixCore.Coding.Stops
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
 
@@ -176,7 +177,8 @@ defmodule FermixCore.Coding.Sync do
     }
 
   defp exchange(s, req) do
-    with {:ok, %{"events" => events} = reply} when is_list(events) and length(events) <= 100 <-
+    with :ok <- Stops.drain(s),
+         {:ok, %{"events" => events} = reply} when is_list(events) and length(events) <= 100 <-
            Route.call(s, req),
          true <- authorized?(s),
          :ok <- commit(s, events),

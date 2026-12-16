@@ -11,6 +11,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixCore.Coding.Follow
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Service
+  alias FermixCore.Computers
   alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Switches
   alias FermixCore.Harness.MachineStore
@@ -86,6 +87,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     %{
       moment: moment,
+      local: local,
       target: target,
       id: id,
       root: root,
@@ -474,9 +476,44 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
         "text" => "Please check it"
       })
 
-    assert {:ok, %{"task_id" => id} = receipt} = Service.call(scope, send_op)
+    assert {:ok, %{"task_id" => id} = receipt} =
+             start_request(scope, read, send_op, ctx[:lose_start])
+
     assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
     {scope, read, receipt, project}
+  end
+
+  defp start_request(scope, _read, send_op, nil), do: Service.call(scope, send_op)
+
+  defp start_request(scope, read, send_op, true) do
+    drop = fn peer, cap, "start", args, actor, opts ->
+      assert {:ok, _} = Computers.call(peer, cap, "start", args, actor, opts)
+      {:error, :lost_after_accept}
+    end
+
+    lost = %{scope | opts: Keyword.put(scope.opts, :invoke, drop)}
+    assert {:error, :outcome_unknown} = Service.call(lost, send_op)
+    assert {:error, :outcome_unknown} = Service.call(scope, send_op)
+
+    assert {:error, :request_conflict} =
+             Service.call(scope, %{send_op | "text" => "a different request"})
+
+    status = Map.merge(read, %{"type" => "coding_status", "original_request_id" => "send"})
+    assert {:ok, %{"turn_id" => turn} = view} = Service.call(scope, status)
+    never_start_again = fn _, _, _, _, _, _ -> flunk("duplicate dispatch") end
+    duplicate = %{scope | opts: Keyword.put(scope.opts, :invoke, never_start_again)}
+    assert {:ok, %{turn_id: ^turn} = saved} = Service.call(duplicate, send_op)
+    refute Map.has_key?(saved, :status)
+    {:ok, view}
+  end
+
+  @tag execution: true, lose_start: true
+  test "checking a lost start reply restores the durable receipt without resending the instruction",
+       ctx do
+    {s, stop, _, _, project} = stop_linked(ctx)
+    assert {:ok, _} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
   end
 
   @tag execution: true
@@ -584,6 +621,214 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
              MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)
   end
 
+  defp stop_linked(ctx) do
+    {s, read, r, project} = start_linked(ctx)
+    open = Map.merge(read, %{"type" => "coding_open", "task_id" => r["task_id"]})
+    assert {:ok, %{"revision" => rev}} = Service.call(s, open)
+
+    stop =
+      Map.merge(open, %{
+        "type" => "coding_cancel",
+        "request_id" => "stop",
+        "turn_id" => r["turn_id"],
+        "expected_rev" => rev,
+        "action_window" => s.window
+      })
+
+    lookup =
+      Map.merge(read, %{
+        "type" => "coding_status",
+        "request_id" => "stop_lookup",
+        "original_request_id" => "stop"
+      })
+
+    {s, stop, lookup, %{read | "type" => "coding_inbox"}, project}
+  end
+
+  defp unplug(ctx, s) do
+    # The production Computers view keeps the last advertised offers on disk.
+    peer = %{TwoEngines.computer(ctx.e) | connected: false}
+    :ok = TwoEngines.drop_session!(ctx.e)
+    %{s | opts: Keyword.put(s.opts, :computers, fn -> {:ok, [peer]} end)}
+  end
+
+  defp track_calls(s) do
+    owner = self()
+
+    invoke = fn peer, cap, op, args, actor, opts ->
+      send(owner, {:sent_to_link, op, args["actor"]})
+      Computers.call(peer, cap, op, args, actor, opts)
+    end
+
+    %{s | opts: Keyword.put(s.opts, :invoke, invoke)}
+  end
+
+  @tag execution: true
+  test "Stop survives a lost link and reaches the exact turn before the first catch-up", ctx do
+    {s, stop, lookup, inbox, project} = stop_linked(ctx)
+    offline = unplug(ctx, s)
+    task = stop["task_id"]
+    turn = stop["turn_id"]
+
+    assert {:ok, %{status: "stop_pending", task_id: ^task, turn_id: ^turn} = pending} =
+             Service.call(offline, stop)
+
+    assert {:ok, ^pending} = Service.call(offline, stop)
+    assert {:ok, ^pending} = Service.call(offline, lookup)
+    assert {:error, :request_conflict} = Service.call(offline, %{stop | "turn_id" => "other"})
+
+    assert {:error, :executor_offline} =
+             Service.call(offline, %{lookup | "original_request_id" => "send"})
+
+    :ok = TwoEngines.reconnect!(ctx.e)
+    assert {:ok, next, _} = Service.open(ctx.identity, ctx.opts)
+    assert next.window != s.window
+    watched = track_calls(next)
+    assert {:ok, _} = Service.call(watched, inbox)
+    assert_receive {:sent_to_link, first, actor}
+    assert first == "cancel" and actor == s.actor
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+
+    assert {:ok, %{notices: [%{kind: "interrupted", turn_id: ^turn}]}} =
+             Service.call(watched, inbox)
+
+    assert {:ok, %{status: "interrupted", turn_id: ^turn}} = Service.call(watched, lookup)
+    refute_received {:sent_to_link, "cancel", _}
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
+  end
+
+  @tag execution: true
+  test "a catch-up racing a Stop reply shares the same decision", ctx do
+    {s, stop, _, inbox, _} = stop_linked(ctx)
+    owner = self()
+
+    delayed = fn peer, cap, "cancel", args, actor, opts ->
+      result = Computers.call(peer, cap, "cancel", args, actor, opts)
+      send(owner, {:stop_sent, self()})
+
+      receive do
+        :release_stop_reply -> result
+      after
+        15_000 -> flunk("the catch-up never ran")
+      end
+    end
+
+    slow =
+      Task.async(fn ->
+        Service.call(%{s | opts: Keyword.put(s.opts, :invoke, delayed)}, stop)
+      end)
+
+    assert_receive {:stop_sent, sender}, 10_000
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert {:ok, %{notices: [%{kind: "interrupted"}]}} = Service.call(s, inbox)
+    send(sender, :release_stop_reply)
+    assert {:ok, %{status: "interrupted"} = receipt} = Task.await(slow, 10_000)
+    assert {:ok, ^receipt} = Service.call(s, stop)
+  end
+
+  @tag execution: true
+  test "a restarted VM sends the original phone's pending Stop before restoring the desktop watch",
+       ctx do
+    {phone, stop, _, _, _} = stop_linked(ctx)
+    identity = %{ctx.identity | device: "desktop", client: :desktop}
+    assert {:ok, desktop, _} = Service.open(identity, ctx.opts)
+
+    consent =
+      Map.merge(Map.take(stop, ~w(coding_v executor_id binding_revision)), %{
+        "type" => "coding_continue",
+        "request_id" => "other",
+        "expected_rev" => 0,
+        "action_window" => desktop.window
+      })
+
+    assert {:ok, _} = Service.call(desktop, consent)
+    offline = unplug(ctx, phone)
+    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stop)
+    assert :ok = stop_supervised(Repo)
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         coding_store: ctx.local,
+         database_path: Path.join(ctx.root, "home.db")}
+      )
+
+    assert {:ok, [%{device: "desktop"}]} = Repo.coding(:watch_bindings, server: repo)
+    :ok = TwoEngines.reconnect!(ctx.e)
+    observed = track_calls(desktop)
+    registry = :"code_restarted_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+
+    start_supervised!(
+      {Follow, Keyword.merge(observed.opts, name: nil, repo: repo, registry: registry)}
+    )
+
+    assert_receive {:sent_to_link, op, actor}, 10_000
+    assert op == "cancel" and actor == phone.actor
+    assert_receive {:following, 3, _}, 15_000
+
+    assert {:ok, [%{kind: "interrupted", turn_id: turn}]} =
+             Repo.coding({:notices, phone.home, "main", 0}, server: repo)
+
+    assert turn == stop["turn_id"]
+    refute_received {:sent_to_link, "cancel", _}
+  end
+
+  @tag execution: true
+  test "losing the Stop reply reconciles the terminal result without restarting the turn", ctx do
+    {s, stop, lookup, inbox, project} = stop_linked(ctx)
+
+    invoke = fn peer, cap, "cancel", args, actor, opts ->
+      assert {:ok, _} = Computers.call(peer, cap, "cancel", args, actor, opts)
+      {:error, :connection_lost}
+    end
+
+    drop_reply = %{s | opts: Keyword.put(s.opts, :invoke, invoke)}
+    assert {:ok, %{status: "stop_pending"}} = Service.call(drop_reply, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert {:ok, %{notices: [%{kind: "interrupted"}]}} = Service.call(s, inbox)
+    assert {:ok, %{status: "interrupted"}} = Service.call(s, lookup)
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
+  end
+
+  @tag execution: true
+  test "an offline stop cannot be revived by pairing the same device again", ctx do
+    {s, stop, lookup, inbox, _} = stop_linked(ctx)
+    offline = unplug(ctx, s)
+    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stop)
+    assert {:ok, :revoked} = Repo.coding({:revoke_all, s.device}, server: s.repo)
+    :ok = TwoEngines.reconnect!(ctx.e)
+
+    consent =
+      Map.merge(inbox, %{
+        "type" => "coding_continue",
+        "request_id" => "again",
+        "action_window" => s.window,
+        "expected_rev" => 0
+      })
+
+    assert {:ok, _} = Service.call(s, consent)
+    monitored = track_calls(s)
+    assert {:ok, %{notices: [%{kind: "request"}]}} = Service.call(monitored, inbox)
+    assert {:error, :previously_rejected} = Service.call(monitored, lookup)
+    refute_received {:sent_to_link, "cancel", _}
+  end
+
+  @tag execution: true
+  test "a stale Stop cannot cancel work after its revision changes", ctx do
+    {s, stop, lookup, inbox, _} = stop_linked(ctx)
+    offline = unplug(ctx, s)
+    stale = %{stop | "expected_rev" => stop["expected_rev"] - 1}
+    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stale)
+    :ok = TwoEngines.reconnect!(ctx.e)
+    assert {:ok, %{notices: [%{kind: "request"}]}} = Service.call(s, inbox)
+    assert {:error, :previously_rejected} = Service.call(s, lookup)
+    assert {:ok, _} = Service.call(s, %{stop | "request_id" => "verified_stop"})
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+  end
+
   @tag execution: true
   test "a linked owner can inspect and acknowledge changed startup files on the executor", ctx do
     {scope, req, r, project} = start_linked(ctx)
@@ -676,7 +921,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert_receive {:coding_cursor, ^host, 3}, 15_000
     assert {:ok, [result]} = Repo.coding({:notices, scope.home, "main", 0}, server: scope.repo)
     assert result.kind == "interrupted" and result.turn_id == r["turn_id"]
-    assert_receive {:following, 2, _}, 10_000
+    assert_receive {:following, 3, _}, 10_000
 
     assert {:ok, []} =
              MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)

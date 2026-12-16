@@ -34,6 +34,21 @@ defmodule FermixCore.Coding.ProtocolTest do
              Protocol.encode_event(put_in(frame.result.text, String.duplicate("\n", 16_384)))
   end
 
+  test "a queued Stop has a stable receipt and a separate terminal result" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_stop.jsonl")
+    [stop, pending, query, outcome] = File.stream!(path) |> Enum.map(&Jason.decode!/1)
+    assert :ok = Protocol.validate(stop)
+    assert :ok = Protocol.validate(query)
+    assert stop["request_id"] == query["original_request_id"]
+    assert pending["result"]["status"] == "stop_pending"
+    assert outcome["result"]["status"] == "interrupted"
+
+    for key <- ~w(task_id turn_id executor_id) do
+      assert stop[key] == pending["result"][key]
+      assert stop[key] == outcome["result"][key]
+    end
+  end
+
   test "the notice exchange distinguishes a display from a read and advances the committed cursor" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_notices.jsonl")
 

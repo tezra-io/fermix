@@ -74,6 +74,29 @@ defmodule FermixCore.Coding.JournalTest do
 
   defp machine(ctx, op), do: MachineStore.operation(op, server: ctx.store)
 
+  test "accepting Stop withdraws live questions before the worker reports its outcome", ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+
+    change = fn op -> machine(ctx, {:turn, {:transition, r, op}}) end
+    assert {:ok, :running} = change.({:bound, "native", nil, nil, %{}})
+    assert {:ok, _} = change.({:question, "a", "digest1", "worker"})
+    assert {:ok, %{revision: rev}} = change.({:question, "b", "digest2", "worker"})
+    assert {:error, {:stale_revision, ^rev}} = change.({:stopping, rev - 1})
+    assert {:ok, :stopping} = change.({:stopping, rev})
+    assert {:ok, events} = machine(ctx, {:journal, {:pending, ctx.claim.home}})
+    assert Enum.map(events, & &1.kind) == ~w(request request resolved resolved)
+    assert for(e <- events, e.kind == "resolved", do: e.subject) |> Enum.sort() == ~w(a b)
+    assert {:error, :already_resolved} = change.({:resolve, "b"})
+    assert {:ok, "stopping"} = machine(ctx, {:turn, {:state, r}})
+    assert {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+
+    assert {:ok, %{seq: 5, outcome: "interrupted"}} =
+             machine(ctx, {:turn, {:settle, r, "interrupted", :release}})
+  end
+
   test "an opted-in task commits its own source trail with settlement, outside the delivery log",
        ctx do
     run = fn op -> machine(ctx, {:brief, ctx.claim, "project", 1, op}) end

@@ -1863,8 +1863,23 @@ displayed actions and field options. `coding_answer` must identify the
 exact turn, task revision, decision, digest, and selected choice. Question
 answers are a list of `field_id` and `value` pairs. Never reconstruct a
 choice from history. A stale or already answered question requires a new
-view. `coding_cancel` requests Stop for just one turn. Wait for its terminal
-state before reporting success.
+view.
+
+`coding_cancel` requests Stop for exactly one turn at its displayed
+revision. Keep the request ID. When a linked computer is offline or its
+reply is lost, the home returns `stop_pending`. It delivers the original
+Stop first on a verified reconnect, even if the app has closed. The
+executor checks the same turn and revision. Revocation invalidates the
+queued request. A stale Stop requires a fresh view and owner action.
+The home never queues a start, a steering message or an answer for
+delivery on reconnect.
+
+Ask `coding_status` with the Stop request ID on the initiating device.
+`stopping` withdraws the decision cards. Wait for the final result before
+showing that work ended. A turn that completed first keeps its actual
+outcome. See `fixtures/coding_stop.jsonl`. Use the original Send request
+ID to recover a lost start reply. A confirmed lookup repairs the home
+receipt without starting another turn.
 
 A choice marked `requires_confirmation` is persistent. Fetch
 `coding_rule_preview` with the same computer, binding, action window,

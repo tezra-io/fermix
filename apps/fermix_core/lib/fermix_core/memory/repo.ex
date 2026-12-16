@@ -125,6 +125,7 @@ defmodule FermixCore.Memory.Repo do
   @coding_sharing_version 81
   @coding_recall_version 82
   @coding_notifications_version 83
+  @coding_stop_routes_version 84
   @sqlite_open_intent :readwritecreate
 
   # The home's requests about notes from every machine (M97 §8), all served by
@@ -5780,6 +5781,13 @@ defmodule FermixCore.Memory.Repo do
              versions,
              @coding_notifications_version,
              &CodingSchema.notifications/0
+           ),
+         :ok <-
+           apply_coding_migration(
+             conn,
+             versions,
+             @coding_stop_routes_version,
+             &CodingSchema.stop_routes/0
            ) do
       :ok
     end

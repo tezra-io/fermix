@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Requests do
   """
   alias FermixCore.Coding.Projects
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Stops
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
@@ -24,6 +25,15 @@ defmodule FermixCore.Coding.Requests do
              is_function(run, 1),
       do: run.(s)
 
+  def once(%{peer: peer} = s, %{"type" => "coding_status", "original_request_id" => id}, run)
+      when is_function(run, 1) do
+    case home(s, {:stop, {:status, s, id}}) do
+      {:ok, :other} when not peer.connected -> {:error, :executor_offline}
+      {:ok, :other} -> reconcile(s, id, run.(s))
+      result -> result
+    end
+  end
+
   def once(s, %{"action_window" => _, "expected_rev" => _} = req, run)
       when is_map(s) and is_function(run, 1) do
     key = %{
@@ -36,10 +46,14 @@ defmodule FermixCore.Coding.Requests do
       operation: req["type"],
       device: s.device,
       binding_revision: s.binding_revision,
+      stop: Stops.intent(s, req),
       project: selection(req)
     }
 
     case home(s, {:claim, key}) do
+      {:ok, {:new, _}} when is_map(key.stop) ->
+        Stops.send_request(s, key)
+
       {:ok, {:new, grant}} ->
         complete(s, key, run.(Map.put(s, :project_grant, grant)))
 
@@ -55,6 +69,26 @@ defmodule FermixCore.Coding.Requests do
   end
 
   def once(s, req, run) when is_map(s) and is_map(req) and is_function(run, 1), do: run.(s)
+
+  defp reconcile(
+         %{executor_id: executor} = s,
+         id,
+         {:ok,
+          %{
+            "executor_id" => executor,
+            "task_id" => task,
+            "turn_id" => turn
+          } = view} = result
+       )
+       when is_binary(task) and is_binary(turn) do
+    receipt =
+      Map.take(view, ~w(executor_id task_id turn_id thread_id project_id revision review_id))
+
+    with {:ok, :checked} <- home(s, {:reconcile, s, id, receipt}), do: result
+  end
+
+  defp reconcile(_, _, {:error, reason}), do: {:error, reason}
+  defp reconcile(_, _, _), do: {:error, :invalid_receipt}
 
   defp selection(%{"type" => op} = req)
        when op in ["coding_turn", "coding_update", "coding_approve_spec"],
@@ -73,14 +107,43 @@ defmodule FermixCore.Coding.Requests do
         do: "unknown",
         else: "rejected"
 
-    with {:ok, :recorded} <- home(s, {:error, k, state}), do: outcome
+    with {:ok, :recorded} <- home(s, {:error, k, state}) do
+      if k.operation == "coding_turn" and state == "unknown" and Map.has_key?(s, :peer),
+        do: {:error, :outcome_unknown},
+        else: outcome
+    end
   end
 
   defp home(scope, op), do: Repo.coding({:route, op}, server: scope.repo)
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:stop, op}), do: Stops.execute(conn, op)
+
   def execute(conn, {:claim, k}) do
     DB.in_transaction(conn, fn -> claim(conn, k) end)
+  end
+
+  def execute(conn, {:reconcile, s, id, receipt}) do
+    sql = """
+    UPDATE coding_routes SET state='accepted',task_id=?,turn_id=?,destination=?
+      WHERE home=? AND actor=? AND request_id=? AND executor_id=? AND owner=?
+      AND origin='coding_turn' AND state IN ('claimed','unknown')
+    """
+
+    data = Jason.encode!(%{device: s.device, receipt: receipt})
+
+    args = [
+      receipt["task_id"],
+      receipt["turn_id"],
+      data,
+      s.home,
+      s.actor,
+      id,
+      s.executor_id,
+      s.owner
+    ]
+
+    with :ok <- DB.execute(conn, sql, args), do: {:ok, :checked}
   end
 
   def execute(conn, {:finished, k, row}) do
@@ -123,6 +186,8 @@ defmodule FermixCore.Coding.Requests do
     end
   end
 
+  defp authorize(conn, %{stop: stop} = k) when is_map(stop), do: Stops.queue(conn, k)
+
   defp authorize(conn, k) do
     with {:ok, grant} <- Projects.check(conn, k), do: {:ok, {:new, grant}}
   end
@@ -141,7 +206,7 @@ defmodule FermixCore.Coding.Requests do
 
     case DB.query_all(conn, sql, [k.home, k.actor, k.id]) do
       {:ok, [[digest, _, _]]} when k.digest != digest -> {:error, :request_conflict}
-      {:ok, [[_, "accepted", data]]} -> decode(data)
+      {:ok, [[_, state, data]]} when state in ["accepted", "stop_pending"] -> decode(data)
       {:ok, [[_, "rejected", _]]} -> {:error, :previously_rejected}
       {:ok, _} -> {:error, :outcome_unknown}
       {:error, reason} -> {:error, reason}

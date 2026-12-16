@@ -78,6 +78,10 @@ defmodule FermixCore.Coding.Protocol do
     "executor_offline" => "This computer is offline. Keep the draft until it reconnects.",
     "worker_unavailable" =>
       "The coding worker is unavailable on this computer. Check the engine installation.",
+    "previously_rejected" =>
+      "This request was rejected. Refresh the session before choosing what to do next.",
+    "stop_backlog" =>
+      "The home is delivering earlier Stop requests. Check again after they settle.",
     "outcome_unknown" =>
       "Check the original request on this computer before sending anything again.",
     "already_resolved" => "This request was already answered. Refresh the session.",

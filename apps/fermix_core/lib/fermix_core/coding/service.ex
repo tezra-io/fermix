@@ -232,7 +232,7 @@ defmodule FermixCore.Coding.Service do
   defp announce(_, _), do: :ok
 
   defp authority(type)
-       when type in ~w(coding_inbox coding_events coding_notice coding_read coding_presented),
+       when type in ~w(coding_inbox coding_events coding_notice coding_read coding_presented coding_status coding_cancel),
        do: :home
 
   defp authority(_), do: :executor

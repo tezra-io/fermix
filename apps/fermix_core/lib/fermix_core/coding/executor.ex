@@ -236,8 +236,28 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_turn"} = request), do: Execution.start(scope, request)
 
+  def call(scope, %{"type" => "coding_cancel", "task_id" => id, "turn_id" => turn} = req) do
+    ref = %{task_id: id, turn_id: turn}
+
+    with {:ok, _} <- task(scope, id) do
+      case MachineStore.operation({:turn, {:state, ref}}, server: scope.store) do
+        {:ok, status} when status in ~w(stopping completed failed interrupted unknown) ->
+          {:ok, %{status: status}}
+
+        {:ok, _} ->
+          Live.control(scope, req)
+
+        {:error, :not_found} ->
+          {:error, :wrong_turn}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
+
   def call(scope, %{"type" => type, "task_id" => id} = request)
-      when type in ~w(coding_cancel coding_steer coding_rule_preview coding_answer) do
+      when type in ~w(coding_steer coding_rule_preview coding_answer) do
     with {:ok, _} <- task(scope, id), do: Live.control(scope, request)
   end
 

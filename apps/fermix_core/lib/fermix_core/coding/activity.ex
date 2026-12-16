@@ -142,7 +142,15 @@ defmodule FermixCore.Coding.Activity do
   def publish(scope, receipt, status)
       when is_map(scope) and is_map(receipt) and is_atom(status) do
     if scope[:repo] &&
-         status in [:needs_input, :resolved, :completed, :failed, :interrupted, :unknown] do
+         status in [
+           :needs_input,
+           :resolved,
+           :stopping,
+           :completed,
+           :failed,
+           :interrupted,
+           :unknown
+         ] do
       flush(scope)
     end
 
