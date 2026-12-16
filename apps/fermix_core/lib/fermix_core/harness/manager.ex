@@ -45,9 +45,9 @@ defmodule FermixCore.Harness.Manager do
       finalized `interrupted` with resume guidance in the delivery, then a bounded
       artifact GC runs, sign-in marks whose sign-in file changed while the engine
       was down are deleted (`SignIn.check_all/1`), and the daily GC timer is
-      armed. Never blocks the
-      supervisor. Cloud (`submitting`/`polling`) rows are P2 — logged, not
-      touched. An interrupted local row usually belongs to a run that died with
+      armed. Cloud submissions with no confirmed task ID become unknown.
+      Known tasks resume status checks without resubmitting the prompt.
+      An interrupted local row usually belongs to a run that died with
       the daemon, but it can belong to a run that finished and whose report was
       still queued in this process's mailbox when a restart took it (the report
       is a message, not a durable write). That run's result stays readable: its
@@ -60,8 +60,8 @@ defmodule FermixCore.Harness.Manager do
 
   require Logger
 
-  alias FermixCore.CommandHost.Supervisor, as: CommandHostSupervisor
-  alias FermixCore.CommandRunner
+  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.WorkerManager
   alias FermixCore.Delivery.Continuation, as: DeliveryContinuation
   alias FermixCore.Harness.Adapters.CodexCloud
   alias FermixCore.Harness.Artifacts
@@ -72,6 +72,7 @@ defmodule FermixCore.Harness.Manager do
   alias FermixCore.Harness.Env
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.Ledger
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.MemoryWriteback
   alias FermixCore.Harness.Run
   alias FermixCore.Harness.RunSupervisor
@@ -148,8 +149,7 @@ defmodule FermixCore.Harness.Manager do
   @doc """
   Admits and submits a Codex cloud run, returning its id once the row is written
   (whether it is now `polling` or already terminalized `blocked` by a submit
-  failure). The submit CLI runs inline in this call (a short supervised buffered
-  command), so a param error (`:unknown_param`/`:invalid_param`/`:query_too_large`)
+  failure). The caller waits for the supervised submit while the manager keeps serving, so a param error (`:unknown_param`/`:invalid_param`/`:query_too_large`)
   returns `{:error, _}` with NO row; a missing binary is the D8 environmental
   block. `request` carries `%{params, snapshot, origin_session_id, ctx,
   continuation_depth, continued_from_run_id}` where `params` is the adapter's `%{query, env_id, branch?,
@@ -263,9 +263,11 @@ defmodule FermixCore.Harness.Manager do
     {:reply, reply, state}
   end
 
-  def handle_call({:start_cloud_run, request}, _from, state) do
-    {reply, state} = admit_cloud(request, state)
-    {:reply, reply, state}
+  def handle_call({:start_cloud_run, request}, from, state) do
+    case admit_cloud(Map.put(request, :reply_to, from), state) do
+      {:deferred, next} -> {:noreply, next}
+      {reply, next} -> {:reply, reply, next}
+    end
   end
 
   def handle_call({:stop_tracking, run_id}, _from, state) do
@@ -305,6 +307,16 @@ defmodule FermixCore.Harness.Manager do
   @impl true
   def handle_info({:harness_report_terminal, run_id, status, fields}, state) do
     {:noreply, finalize_reported(state, run_id, status, fields)}
+  end
+
+  def handle_info({ref, result}, state) when is_map_key(state.cloud_commands, ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, cloud_result(state, ref, result)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, state)
+      when is_map_key(state.cloud_commands, ref) do
+    {:noreply, cloud_result(state, ref, {:error, :worker_lost})}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
@@ -553,7 +565,7 @@ defmodule FermixCore.Harness.Manager do
       manager: self(),
       repo: state.repo,
       runs_root: Keyword.get(state.artifacts_opts, :runs_root),
-      command_supervisor: state.command_supervisor,
+      worker: state.worker,
       timeout_minutes: request.timeout_minutes,
       progress: request.progress,
       notice_fn: build_notice_fn(row, state),
@@ -585,7 +597,7 @@ defmodule FermixCore.Harness.Manager do
   # Same admission discipline as local: validate the submit argv first (param
   # errors return `{:error, _}` with no row, like a local plan error); a missing
   # binary is the D8 environmental block. Only then insert the `submitting` row and
-  # run the submit CLI inline.
+  # send the submit to the worker. Poll timers stay in the manager.
   defp admit_cloud(request, state) do
     case CodexCloud.submit_argv(request.params, cloud_submit_opts(request, state)) do
       {:ok, submit} -> admit_cloud_row(request, submit, state)
@@ -628,7 +640,32 @@ defmodule FermixCore.Harness.Manager do
   end
 
   defp run_submit(row, submit, request, state) do
-    case cloud_command(submit.binary, submit.argv, cloud_artifacts_dir(row, state), state) do
+    case cloud_built(submit.binary, submit.argv, state) do
+      {:ok, built} ->
+        cmd = {:submit, row, request}
+
+        next =
+          cloud_task(
+            state,
+            row.id,
+            built,
+            cloud_artifacts_dir(row, state),
+            state.cloud_submit_timeout_ms,
+            cmd
+          )
+
+        {:deferred, next}
+
+      {:error, reason} ->
+        submit_result(row, request, state, {:error, reason})
+    end
+  end
+
+  defp submit_result(row, request, state, result) do
+    case result do
+      {:error, reason} when reason in [:worker_lost, :transport_timeout] ->
+        cloud_terminal_at_admit(row, submission_unknown_outcome(row), state)
+
       {:ok, %{exit: code, stdout: out}} ->
         classify_submit(row, out, code, request, state)
 
@@ -656,7 +693,7 @@ defmodule FermixCore.Harness.Manager do
     end
   end
 
-  # A synchronous submit-time terminalization: the row exists (`submitting`), so it
+  # A submit-time terminalization: the row exists (`submitting`), so it
   # is finalized here — the outcome reaches the owner through the same completion
   # path as any other terminal (continuation for a chat origin, delivery
   # otherwise), and the tool still receives `{:ok, run_id}`.
@@ -767,18 +804,26 @@ defmodule FermixCore.Harness.Manager do
   end
 
   defp execute_poll(state, run_id, info) do
-    case cloud_status(info, state) do
-      {:ok, %{exit: code, stdout: out}} -> apply_status(state, run_id, info, out, code)
+    with {:ok, binary} <- Vendors.binary("codex", find_executable: info.find_executable),
+         {:ok, cmd} <- cloud_built(binary, ["cloud", "status", info.task_id], state) do
+      cloud_task(
+        state,
+        run_id,
+        cmd,
+        info.artifacts_dir,
+        state.cloud_status_timeout_ms,
+        {:poll, run_id}
+      )
+    else
       {:error, reason} -> poll_error(state, run_id, info, "status:#{inspect(reason)}")
     end
   end
 
-  defp cloud_status(info, state) do
-    with {:ok, binary} <- Vendors.binary("codex", find_executable: info.find_executable),
-         {:ok, built} <- cloud_built(binary, ["cloud", "status", info.task_id], state) do
-      run_cloud_command(built, info.artifacts_dir, state.cloud_status_timeout_ms, state)
-    end
-  end
+  defp poll_result(state, run_id, info, {:ok, %{exit: code, stdout: out}}),
+    do: apply_status(state, run_id, info, out, code)
+
+  defp poll_result(state, run_id, info, {:error, reason}),
+    do: poll_error(state, run_id, info, "status:#{inspect(reason)}")
 
   defp apply_status(state, run_id, info, out, code) do
     case CodexCloud.parse_status(out, code) do
@@ -874,12 +919,39 @@ defmodule FermixCore.Harness.Manager do
     end
   end
 
-  # --- Cloud command execution (env -i, isolated) -------------------------
+  # A blocked provider must never occupy the manager's mailbox. The task
+  # owns only this host invocation. Its result is matched to a single ref.
+  defp cloud_task(state, id, built, cwd, ms, command) do
+    repo = state.repo
+    worker = state.worker
 
-  defp cloud_command(binary, argv, cwd, state) do
-    case cloud_built(binary, argv, state) do
-      {:ok, built} -> run_cloud_command(built, cwd, state.cloud_submit_timeout_ms, state)
-      {:error, reason} -> {:error, reason}
+    task =
+      Task.Supervisor.async_nolink(FermixCore.TaskSupervisor, fn ->
+        run_cloud_command(id, built, cwd, ms, worker, repo)
+      end)
+
+    put_in(state.cloud_commands[task.ref], command)
+  end
+
+  defp cloud_result(state, ref, result) do
+    {command, pending} = Map.pop(state.cloud_commands, ref)
+    state = %{state | cloud_commands: pending}
+
+    case command do
+      {:submit, row, request} ->
+        {reply, next} = submit_result(row, request, state, result)
+        GenServer.reply(request.reply_to, reply)
+        next
+
+      {:poll, id} ->
+        accept_poll(state, id, result)
+    end
+  end
+
+  defp accept_poll(state, id, result) do
+    case Map.fetch(state.runs, id) do
+      {:ok, info} -> poll_result(state, id, info, result)
+      :error -> state
     end
   end
 
@@ -894,15 +966,33 @@ defmodule FermixCore.Harness.Manager do
     end
   end
 
-  defp run_cloud_command(built, cwd, timeout_ms, state) do
-    CommandRunner.run(built.executable, built.args,
-      env_mode: :replace,
-      env: Map.to_list(built.env),
-      cwd: cwd,
-      timeout_ms: timeout_ms,
-      supervised: true,
-      dynamic_supervisor: state.command_supervisor
-    )
+  defp run_cloud_command(id, built, cwd, timeout, worker, repo) do
+    with {:ok, lease} <- Ledger.lease(id, server: repo) do
+      spec =
+        Native.spec(built, %{
+          id: id,
+          source: "cloud",
+          mode: "one_shot",
+          vendor: "codex",
+          lease: lease,
+          cwd: cwd,
+          timeout_ms: timeout,
+          max_output_bytes: 1_048_576
+        })
+
+      result = Native.run(spec, worker: worker)
+      after_cloud(result, lease)
+    end
+  end
+
+  defp after_cloud({:error, :worker_lost} = error, _lease), do: error
+  defp after_cloud({:error, :worker_unavailable} = error, _lease), do: error
+
+  defp after_cloud(result, lease) do
+    case MachineStore.operation({:one_shot, {:cloud_idle, lease.holder}}, server: lease.store) do
+      {:ok, :pollable} -> result
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp codex_home_env, do: Identity.vendor_config_env("codex")
@@ -1636,7 +1726,8 @@ defmodule FermixCore.Harness.Manager do
     %{
       repo: Keyword.get(opts, :repo, Repo),
       run_supervisor: Keyword.get(opts, :run_supervisor, RunSupervisor),
-      command_supervisor: Keyword.get(opts, :command_supervisor, CommandHostSupervisor),
+      worker: Keyword.get(opts, :worker, WorkerManager),
+      cloud_commands: %{},
       artifacts_opts: Keyword.get(opts, :artifacts_opts, []),
       delivery_opts: Keyword.get(opts, :delivery_opts, []),
       # Completion-continuation seam (§23.2): the channels-side dispatcher module,

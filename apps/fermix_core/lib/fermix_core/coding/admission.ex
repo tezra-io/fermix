@@ -34,6 +34,12 @@ defmodule FermixCore.Coding.Admission do
     DB.in_transaction(conn, fn -> record_dispatch(conn, holder, generation, worker, pgid) end)
   end
 
+  def execute(conn, {:reaped, holder, token, worker, pgid})
+      when is_binary(holder) and is_binary(token) and is_binary(worker) and is_integer(pgid) and
+             pgid > 1 do
+    DB.in_transaction(conn, fn -> reaped(conn, holder, token, worker, pgid) end)
+  end
+
   def execute(conn, {:reserve, claim}) when is_map(claim),
     do: DB.in_transaction(conn, fn -> reserve(conn, claim) end)
 
@@ -43,6 +49,21 @@ defmodule FermixCore.Coding.Admission do
   end
 
   def execute(_conn, _operation), do: {:error, :unknown_operation}
+
+  defp reaped(conn, holder, token, worker, pgid) do
+    sql = """
+    UPDATE coding_reservations SET process_group=NULL,worker_generation=NULL
+    WHERE holder=? AND generation=? AND worker_generation=? AND process_group=?
+    RETURNING state
+    """
+
+    case DB.query_all(conn, sql, [holder, token, worker, pgid]) do
+      {:ok, [["fenced"]]} -> retire(conn, :release, holder, token)
+      {:ok, [[_state]]} -> {:ok, :reaped}
+      {:ok, []} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp record_dispatch(conn, holder, generation, worker, pgid) do
     sql = """
@@ -232,6 +253,19 @@ defmodule FermixCore.Coding.Admission do
           {:ok, atom()} | {:error, term()}
   def retire(conn, op, holder, generation)
       when op in [:release, :idle, :fence] and is_binary(holder) and is_binary(generation) do
+    # A caller can die before its CLI. Preserve the roots until the worker
+    # confirms cleanup of this generation and this exact process group.
+    sql = "SELECT process_group FROM coding_reservations WHERE holder=? AND generation=?"
+
+    case DB.query_all(conn, sql, [holder, generation]) do
+      {:ok, [[nil]]} -> retire_owned(conn, op, holder, generation)
+      {:ok, [[_group]]} -> retire_owned(conn, :fence, holder, generation)
+      {:ok, []} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp retire_owned(conn, op, holder, generation) do
     {statement, result} = retirement(op)
     sql = statement <> " WHERE holder=? AND generation=?"
 

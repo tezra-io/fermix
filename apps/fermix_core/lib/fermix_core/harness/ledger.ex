@@ -127,6 +127,13 @@ defmodule FermixCore.Harness.Ledger do
     end
   end
 
+  @spec lease(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def lease(run_id, opts) when is_binary(run_id) and is_list(opts) do
+    with {:ok, store} <- Repo.coding(:store, opts) do
+      {:ok, %{holder: run_id, generation: run_id, store: store}}
+    end
+  end
+
   @doc "Resolve the original chat or scheduled job's own thread before constructing vendor arguments."
   @spec resolve_resume(map(), String.t() | :latest, keyword()) ::
           {:ok, String.t() | :latest} | {:error, term()}

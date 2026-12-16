@@ -1601,6 +1601,11 @@ The private `WorkerManager` opens the packaged `erlexec` on demand with
 is off. The worker has no listener or database. It uses the engine account
 and the vendor’s own permissions. Separate VM memory gives no OS isolation.
 
+The one-shot tools, the two built-in coding command presets, local cloud
+submit and status invocations and vendor probes share this worker. The
+manager keeps cloud polling timers and the remote task ID. A status query
+can start a fresh worker without resubmitting the original request.
+
 The child reports its process group before the engine allows the CLI to
 start. A temporary session owns its command, flow-control window and exit.
 Only one-shot work and probes accept deadlines. Loss of the pipe ends the

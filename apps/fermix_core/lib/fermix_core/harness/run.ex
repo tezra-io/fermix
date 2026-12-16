@@ -9,8 +9,8 @@ defmodule FermixCore.Harness.Run do
     1. Prepare the run's `artifacts_dir`, snapshot the prompt, transport it
        (inline argv vs. an oversized-`brief.md` pointer, `Harness.Prompt`),
        substitute the plan's `:prompt`/`:output_file` placeholders, build the
-       isolated `env -i` argv (`Harness.Env`), open the event spool, and start
-       the stream (`CommandRunner.start_stream/3`, `stream_to: self()`). The run
+       replacement environment (`Harness.Env`), open the event spool, and start
+       the stream through `Coding.WorkerManager`. The run
        row's `started_at` is recorded here; `run_start` telemetry is the
        Manager's single emission point, not this module's.
     2. For each streamed chunk: reassemble lines (`Harness.EventStream`), spool
@@ -44,8 +44,8 @@ defmodule FermixCore.Harness.Run do
 
   require Logger
 
-  alias FermixCore.CommandHost
-  alias FermixCore.CommandRunner
+  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.Artifacts
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.Env
@@ -111,14 +111,14 @@ defmodule FermixCore.Harness.Run do
         {:command_host_data, ref, chunk},
         %{ref: ref, cancel_reason: nil, terminal_reported?: false} = state
       ) do
-    CommandHost.ack(state.host, ref, 1)
+    WorkerManager.ack(%{host: state.host, ref: ref})
     {:noreply, consume_chunk(state, chunk)}
   end
 
   def handle_info({:command_host_data, ref, _chunk}, %{ref: ref} = state) do
     # Draining after a self-initiated cancel or an already-reported terminal:
     # keep the host's ack window open, discard the payload.
-    CommandHost.ack(state.host, ref, 1)
+    WorkerManager.ack(%{host: state.host, ref: ref})
     {:noreply, state}
   end
 
@@ -152,6 +152,18 @@ defmodule FermixCore.Harness.Run do
 
   def handle_info(:harness_inactivity_timeout, state), do: {:noreply, state}
 
+  def handle_info(
+        {:DOWN, mon, :process, _, _},
+        %{worker_ref: mon, terminal_reported?: false} = state
+      )
+      when is_reference(mon) do
+    report_and_stop(state, "interrupted", %{
+      reason: "worker_lost",
+      exit_code: nil,
+      result_text: nil
+    })
+  end
+
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl true
@@ -159,7 +171,7 @@ defmodule FermixCore.Harness.Run do
         {:harness_cancel, reason},
         %{cancel_reason: nil, terminal_reported?: false} = state
       ) do
-    if state.host, do: CommandHost.cancel(state.host, state.ref)
+    if state.host, do: WorkerManager.cancel(%{host: state.host, ref: state.ref})
     {:noreply, %{state | cancel_reason: reason}}
   end
 
@@ -199,7 +211,13 @@ defmodule FermixCore.Harness.Run do
   defp spawn_with_spool(state, env) do
     case spawn_stream(state, env) do
       {:ok, stream} ->
-        {:ok, arm_watchdogs(%{state | host: stream.host, ref: stream.ref})}
+        {:ok,
+         arm_watchdogs(%{
+           state
+           | host: stream.host,
+             ref: stream.ref,
+             worker_ref: Process.monitor(stream.host)
+         })}
 
       {:error, status, reason} ->
         close_spool(state)
@@ -294,19 +312,24 @@ defmodule FermixCore.Harness.Run do
   defp config_env(%{adapter: adapter}), do: Identity.vendor_config_env(adapter.vendor())
 
   defp spawn_stream(state, env) do
-    opts = [
-      cwd: state.plan.cwd,
-      env: Map.to_list(env.env),
-      env_mode: :replace,
-      stream_to: self(),
-      timeout_ms: state.wall_clock_ms,
-      max_output_bytes: state.host_output_max_bytes,
-      dynamic_supervisor: state.command_supervisor
-    ]
+    origin = if state.row.origin_kind == "scheduled", do: "job", else: "chat"
 
-    case CommandRunner.start_stream(env.executable, env.args, opts) do
-      {:ok, stream} -> {:ok, stream}
-      {:error, {:executable_not_found, _path}} -> {:error, "blocked", "cli_unavailable"}
+    with {:ok, lease} <- Ledger.lease(state.run_id, ledger_opts(state)),
+         spec =
+           Native.spec(env, %{
+             id: state.run_id,
+             vendor: state.row.vendor,
+             mode: "one_shot",
+             source: origin,
+             cwd: state.plan.cwd,
+             lease: lease,
+             timeout_ms: state.wall_clock_ms,
+             max_output_bytes: state.host_output_max_bytes
+           }),
+         {:ok, stream} <- WorkerManager.start(spec, state.worker) do
+      {:ok, stream}
+    else
+      {:error, :cli_unavailable} -> {:error, "blocked", "cli_unavailable"}
       {:error, reason} -> {:error, "failed", "spawn:#{inspect(reason)}"}
     end
   end
@@ -428,7 +451,7 @@ defmodule FermixCore.Harness.Run do
   end
 
   defp begin_protocol_cancel(state) do
-    if state.host, do: CommandHost.cancel(state.host, state.ref)
+    if state.host, do: WorkerManager.cancel(%{host: state.host, ref: state.ref})
     %{state | cancel_reason: :protocol}
   end
 
@@ -802,7 +825,8 @@ defmodule FermixCore.Harness.Run do
       home: Map.get(args, :home),
       path: Map.get(args, :path),
       user: Map.get(args, :user),
-      command_supervisor: Map.get(args, :command_supervisor, FermixCore.CommandHost.Supervisor),
+      worker: Map.get(args, :worker, WorkerManager),
+      worker_ref: nil,
       wall_clock_ms: Map.get(args, :wall_clock_ms, timeout_minutes(args) * 60_000),
       host_output_max_bytes:
         Map.get(

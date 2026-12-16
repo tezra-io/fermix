@@ -26,7 +26,7 @@ defmodule FermixCore.Coding.WorkerManager do
   def start(spec, server \\ __MODULE__) when is_map(spec) do
     {lease, launch} = Map.pop(spec, :lease)
 
-    with {:prepared, stream, pgid, record} <- call(server, {:launch, launch}) do
+    with {:prepared, stream, pgid, record} <- call(server, {:launch, launch, lease}) do
       authorize(stream, pgid, record, lease, launch)
     end
   end
@@ -115,14 +115,14 @@ defmodule FermixCore.Coding.WorkerManager do
     {:reply, reply, state}
   end
 
-  def handle_call({:launch, _spec}, _from, %{stage: :suspended} = state),
+  def handle_call({:launch, _spec, _lease}, _from, %{stage: :suspended} = state),
     do: {:reply, {:error, :worker_unavailable}, state}
 
-  def handle_call({:launch, spec}, from, state) do
+  def handle_call({:launch, spec, lease}, from, state) do
     with :ok <- valid_launch(spec),
          :ok <- unique(state, spec.id),
          {:ok, booted} <- ensure_worker(state) do
-      {:noreply, track(booted, spec, from)}
+      {:noreply, track(booted, spec, lease, from)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -168,6 +168,8 @@ defmodule FermixCore.Coding.WorkerManager do
       :error -> {:noreply, state}
     end
   end
+
+  def handle_info({:reaped, ref, ack}, state), do: {:noreply, after_exit(state, ref, ack)}
 
   def handle_info(_msg, state), do: {:noreply, state}
 
@@ -224,9 +226,18 @@ defmodule FermixCore.Coding.WorkerManager do
 
   defp ensure_worker(state), do: {:ok, state}
 
-  defp track(state, spec, {owner, _} = from) do
+  defp track(state, spec, lease, {owner, _} = from) do
     ref = Process.monitor(owner)
-    entry = %{ref: ref, owner: owner, from: from, pgid: nil, spec: spec}
+
+    entry = %{
+      ref: ref,
+      owner: owner,
+      from: from,
+      pgid: nil,
+      spec: spec,
+      lease: lease,
+      pending_exit: nil
+    }
 
     state = %{
       state
@@ -306,8 +317,13 @@ defmodule FermixCore.Coding.WorkerManager do
 
   defp event(state, id, op, %{"type" => "exit"} = msg) do
     result = finish(msg)
-    if result == {:error, :worker_lost}, do: sweep(op)
-    complete(state, id, result)
+
+    if result == {:error, :worker_lost} do
+      sweep(op)
+      complete(state, id, result)
+    else
+      record_exit(state, id, op, result)
+    end
   end
 
   defp event(state, _id, _op, _msg), do: lost(state, :worker_lost)
@@ -326,6 +342,37 @@ defmodule FermixCore.Coding.WorkerManager do
     do: {:error, {:timeout, ms}}
 
   defp finish(_), do: {:error, :worker_lost}
+
+  defp record_exit(
+         state,
+         id,
+         %{lease: %{holder: holder, generation: token, store: store}, pgid: pgid, ref: ref},
+         result
+       )
+       when is_integer(pgid) do
+    operation = {:reaped, holder, token, state.generation, pgid}
+    GenServer.cast(store, {:reaped, self(), ref, operation})
+    timer = Process.send_after(self(), {:reaped, ref, {:error, :missing_ack}}, @boot_ms)
+    put_in(state.operations[id].pending_exit, {timer, result})
+  end
+
+  defp record_exit(state, id, _op, result), do: complete(state, id, result)
+
+  defp after_exit(state, ref, ack) do
+    id = state.refs[ref]
+
+    case state.operations[id] do
+      %{pending_exit: {timer, result}} ->
+        Process.cancel_timer(timer)
+        complete(state, id, acknowledged(ack, result))
+
+      _ ->
+        state
+    end
+  end
+
+  defp acknowledged({:ok, _}, result), do: result
+  defp acknowledged({:error, reason}, _), do: {:error, {:cleanup_unconfirmed, reason}}
 
   defp complete(state, id, result) do
     {op, rest} = Map.pop(state.operations, id)
@@ -374,6 +421,7 @@ defmodule FermixCore.Coding.WorkerManager do
     %{state | port: nil, stage: :stopped, generation: nil, pid: nil, timer: nil, apps: []}
   end
 
+  defp sweep(%{pending_exit: {_, _}}), do: :ok
   defp sweep(%{pgid: nil}), do: :ok
   defp sweep(%{pgid: pgid}), do: ProcessGroup.signal(pgid, :sigkill)
 end

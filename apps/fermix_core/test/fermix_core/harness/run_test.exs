@@ -1,10 +1,11 @@
 defmodule FermixCore.Harness.RunTest do
   # async: false — each test spawns a real OS process group via a per-test
-  # CommandHost supervisor (never the global one) and drives a per-test Repo; the
+  # coding worker (never the global one) and drives a per-test Repo; the
   # `[fermix_core.harness]` app-env baseline is established here, not leaked.
   # All artifacts land under SafeRm tmp dirs; the vendor CLI is a generated stub.
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.Adapters.ClaudeHeadless
   alias FermixCore.Harness.Adapters.CodexExec
   alias FermixCore.Harness.Ledger
@@ -41,7 +42,7 @@ defmodule FermixCore.Harness.RunTest do
        database_path: db_path}
     )
 
-    sup = start_host_sup()
+    worker = start_supervised!({WorkerManager, name: nil})
     workspace = FermixTestSupport.SafeRm.make_tmp_dir!("harness-run-workspace")
     stub_dir = FermixTestSupport.SafeRm.make_tmp_dir!("harness-run-stub")
     artifacts_base = FermixTestSupport.SafeRm.make_tmp_dir!("harness-run-artifacts")
@@ -62,7 +63,7 @@ defmodule FermixCore.Harness.RunTest do
 
     %{
       repo: repo,
-      sup: sup,
+      worker: worker,
       workspace: workspace,
       stub_dir: stub_dir,
       runs_root: runs_root,
@@ -495,7 +496,7 @@ defmodule FermixCore.Harness.RunTest do
           # host's USER, and `Harness.Env` now requires it — a bare container or a
           # `User=`-less systemd unit would fail every run test on ambient state.
           user: "harness-op",
-          command_supervisor: ctx.sup,
+          worker: ctx.worker,
           wall_clock_ms: 30_000,
           first_event_ms: 5_000,
           inactivity_ms: 5_000,
@@ -607,21 +608,6 @@ defmodule FermixCore.Harness.RunTest do
     )
 
     on_exit(fn -> :telemetry.detach(handler) end)
-  end
-
-  defp start_host_sup do
-    {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
-
-    on_exit(fn ->
-      try do
-        DynamicSupervisor.stop(sup)
-      catch
-        :exit, reason when reason in [:noproc, :normal, :shutdown] -> :ok
-        :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown] -> :ok
-      end
-    end)
-
-    sup
   end
 
   defp restore_harness(nil), do: Application.delete_env(:fermix_core, :harness)

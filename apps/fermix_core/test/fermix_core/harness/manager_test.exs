@@ -1,10 +1,11 @@
 defmodule FermixCore.Harness.ManagerTest do
   # async: false — each test spawns real OS process groups through a per-test
-  # CommandHost supervisor + a per-test RunSupervisor, drives a per-test Repo, and
+  # coding worker + a per-test RunSupervisor, drives a per-test Repo, and
   # establishes the `[fermix_core.harness]` app-env baseline here (never leaked).
   # All artifacts land under SafeRm tmp dirs; the vendor CLI is a generated stub.
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.Adapters.ClaudeHeadless
   alias FermixCore.Harness.Adapters.CodexExec
   alias FermixCore.Harness.Continuation
@@ -111,7 +112,7 @@ defmodule FermixCore.Harness.ManagerTest do
     )
 
     run_sup = start_run_supervisor()
-    host_sup = start_host_supervisor()
+    worker = start_supervised!({WorkerManager, name: nil})
     workspace = FermixTestSupport.SafeRm.make_tmp_dir!("harness-manager-workspace")
     stub_dir = FermixTestSupport.SafeRm.make_tmp_dir!("harness-manager-stub")
     artifacts_base = FermixTestSupport.SafeRm.make_tmp_dir!("harness-manager-artifacts")
@@ -130,7 +131,7 @@ defmodule FermixCore.Harness.ManagerTest do
     %{
       repo: repo,
       run_sup: run_sup,
-      host_sup: host_sup,
+      worker: worker,
       workspace: workspace,
       stub_dir: stub_dir,
       runs_root: runs_root,
@@ -141,6 +142,32 @@ defmodule FermixCore.Harness.ManagerTest do
   # --- Normal completion --------------------------------------------------
 
   describe "normal completion flow" do
+    test "a missing worker refuses a launch without starting the executable in the engine", ctx do
+      manager = start_manager(ctx, worker: {:global, {:missing_worker, make_ref()}})
+      agent = chat_request(ctx, completing_stub(ctx))
+      assert {:ok, id} = Manager.start_run(agent, manager)
+      assert %{status: "failed", reason: reason} = await_status(ctx.repo, id, "failed")
+      assert reason =~ "worker_unavailable"
+      refute File.exists?(Path.join([ctx.runs_root, id, "result.txt"]))
+    end
+
+    test "one-shot work runs only on the worker and creates no interactive task", ctx do
+      manager = start_manager(ctx)
+
+      stub =
+        FakeVendorCli.write!(ctx.stub_dir,
+          lines: [~s({"type":"thread.started","thread_id":"#{@codex_session}"}), "pending"],
+          hang_after: 1
+        )
+
+      assert {:ok, id} = Manager.start_run(chat_request(ctx, stub), manager)
+      assert await_status(ctx.repo, id, "running")
+      assert %{active: 1, status: :ready} = WorkerManager.status(ctx.worker)
+      assert :ok = Manager.cancel(id, :owner, manager)
+      assert await_status(ctx.repo, id, "cancelled")
+      assert %{active: 0} = WorkerManager.status(ctx.worker)
+    end
+
     test "admits, runs the stub CLI to completion, terminalizes + delivers", ctx do
       manager = start_manager(ctx)
       stub = completing_stub(ctx)
@@ -1216,7 +1243,7 @@ defmodule FermixCore.Harness.ManagerTest do
         name: name,
         repo: ctx.repo,
         run_supervisor: ctx.run_sup,
-        command_supervisor: ctx.host_sup,
+        worker: ctx.worker,
         artifacts_opts: default_artifacts_opts(ctx),
         delivery_opts: [adapter: RecordingAdapter],
         timer_enabled: false,
@@ -1571,21 +1598,6 @@ defmodule FermixCore.Harness.ManagerTest do
     name = :"harness_run_sup_#{System.unique_integer([:positive])}"
     start_supervised!(%{id: name, start: {RunSupervisor, :start_link, [[name: name]]}})
     name
-  end
-
-  defp start_host_supervisor do
-    {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
-
-    on_exit(fn ->
-      try do
-        DynamicSupervisor.stop(sup)
-      catch
-        :exit, reason when reason in [:noproc, :normal, :shutdown] -> :ok
-        :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown] -> :ok
-      end
-    end)
-
-    sup
   end
 
   defp restore(:harness, nil), do: Application.delete_env(:fermix_core, :harness)

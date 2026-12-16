@@ -127,6 +127,21 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:error, :restart_pending} = exec(s, {:reserve, run("b", :one_shot, "/other")})
   end
 
+  test "a caller crash cannot release an active CLI before the exact process group exits", %{
+    store: s
+  } do
+    claim = run("old", :one_shot, "/a")
+    assert {:ok, {:new, _}} = exec(s, {:reserve, claim})
+    assert {:ok, :dispatching} = exec(s, {:dispatch, "old", "boot_1", "worker_1", 321})
+    assert {:ok, :fenced} = exec(s, {:release, "old", "boot_1"})
+    other = run("other", :code, "/a")
+    assert {:error, {:workspace_locked, "/a"}} = exec(s, {:reserve, other})
+    assert {:error, :stale_generation} = exec(s, {:reaped, "old", "boot_1", "wrong", 321})
+    assert {:error, :stale_generation} = exec(s, {:reaped, "old", "boot_1", "worker_1", 322})
+    assert {:ok, :released} = exec(s, {:reaped, "old", "boot_1", "worker_1", 321})
+    assert {:ok, {:new, "other"}} = exec(s, {:reserve, other})
+  end
+
   test "idle frees roots only, release requires the matching generation", %{store: s} do
     a = run("a", :code, "/repo")
     b = run("b", :code, "/new")

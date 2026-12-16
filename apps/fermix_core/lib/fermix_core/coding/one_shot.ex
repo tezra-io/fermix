@@ -76,7 +76,34 @@ defmodule FermixCore.Coding.OneShot do
     with :ok <- DB.execute(conn, sql, [status, id]), do: {:ok, :recorded}
   end
 
+  def execute(conn, {:cloud_idle, run_id}) when is_binary(run_id) do
+    DB.in_transaction(conn, fn -> rearm_cloud(conn, run_id) end)
+  end
+
   def execute(_conn, _op), do: {:error, :unknown_operation}
+
+  # Polling owns the existing tracking slot between invocations. Clear the
+  # finished CLI's group only once, never a new holder or a cancelled run.
+  defp rearm_cloud(conn, id) do
+    sql = """
+    UPDATE coding_reservations SET process_group=NULL,worker_generation=NULL,state='starting'
+    WHERE holder=? AND source='one_shot' AND state='running'
+    AND EXISTS (SELECT 1 FROM coding_runs WHERE run_id=? AND vendor='codex_cloud')
+    """
+
+    with {:ok, 1} <- DB.execute_changes(conn, sql, [id, id]),
+         :ok <-
+           DB.execute(
+             conn,
+             "UPDATE coding_requests SET phase='reserved' WHERE holder=? AND action='run'",
+             [id]
+           ) do
+      {:ok, :pollable}
+    else
+      {:ok, _} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp start(conn, run, claim) do
     with :ok <- recheck(conn, run),
@@ -167,7 +194,8 @@ defmodule FermixCore.Coding.OneShot do
 
     with :ok <- DB.execute(conn, sql, [status, outcome, id]),
          :ok <- DB.execute(conn, receipt, [id]),
-         {:ok, :released} <- Admission.retire(conn, :release, id, id) do
+         {:ok, ending} when ending in [:released, :fenced] <-
+           Admission.retire(conn, :release, id, id) do
       {:ok, {:recorded, status}}
     end
   end

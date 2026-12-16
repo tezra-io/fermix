@@ -4,6 +4,7 @@ defmodule FermixCore.Sandbox.CommandTool do
   """
 
   alias FermixCore.Capabilities.Builtin.Tool
+  alias FermixCore.Coding.Preset
   alias FermixCore.CommandRunner
   alias FermixCore.Sandbox
   alias FermixCore.Sandbox.Config
@@ -68,12 +69,7 @@ defmodule FermixCore.Sandbox.CommandTool do
   defp run_command(spec, argv, {cwd, env}, secrets, context) do
     with {:ok, executable} <- resolve_command(spec.command, env),
          {:ok, {executable, argv}} <- confine(spec, executable, argv, context) do
-      case CommandRunner.run(executable, argv,
-             cwd: cwd,
-             timeout_ms: spec.timeout_ms,
-             env: env,
-             env_mode: :replace
-           ) do
+      case dispatch(spec, executable, argv, cwd, env, context) do
         {:ok, %{exit: 0, stdout: output}} ->
           {:ok, ToolTelemetry.redact(output, secrets)}
 
@@ -89,6 +85,20 @@ defmodule FermixCore.Sandbox.CommandTool do
     end
   end
 
+  defp dispatch(%{confined?: false, name: name} = spec, executable, argv, cwd, env, context)
+       when name in ["codex", "claude_code"] do
+    Preset.run(spec, executable, argv, cwd, env, context)
+  end
+
+  defp dispatch(spec, executable, argv, cwd, env, _context) do
+    CommandRunner.run(executable, argv,
+      cwd: cwd,
+      timeout_ms: spec.timeout_ms,
+      env: env,
+      env_mode: :replace
+    )
+  end
+
   # The kernel sandbox refusing to start the command is not the command failing.
   defp failed(code, output) do
     case OsSandbox.refusal(code, output) do
@@ -97,10 +107,8 @@ defmodule FermixCore.Sandbox.CommandTool do
     end
   end
 
-  # The codex and claude presets apply their own Seatbelt profile, which cannot
-  # nest inside Fermix's, and write their own state folders, which are
-  # protected: they run unconfined until they get a profile of their own
-  # (OS_SANDBOX_ENFORCEMENT §4.1, stage C).
+  # Native coding permissions apply after the existing working directory
+  # and environment checks. Other commands retain their OS sandbox.
   defp confine(%{confined?: false}, executable, argv, _context), do: {:ok, {executable, argv}}
   # The command's policy roots take no request folder (`working_dir/2`), so the
   # kernel's take none either.

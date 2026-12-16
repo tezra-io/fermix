@@ -1,12 +1,60 @@
 defmodule FermixCore.Sandbox.CommandToolTest do
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.CommandTool
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.Env
   alias FermixCore.Sandbox.OsSandbox
   alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.RunnerCallTrace
+
+  test "a coding preset never runs as a plain command when the worker is missing" do
+    root = FermixTestSupport.SafeRm.make_tmp_dir!("coding-preset")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(root) end)
+    prev = Application.get_env(:fermix_core, :harness)
+
+    on_exit(fn ->
+      if prev,
+        do: Application.put_env(:fermix_core, :harness, prev),
+        else: Application.delete_env(:fermix_core, :harness)
+    end)
+
+    Application.put_env(:fermix_core, :harness, approved: true, enabled: true)
+    cfg = Config.normalize(mode: :strict, workspace_root: root)
+    store = FermixTestSupport.CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil, enabled: true, database_path: Path.join(root, "home.db"), coding_store: store}
+      )
+
+    worker = start_supervised!({WorkerManager, name: nil})
+
+    ctx = %{
+      sandbox_config: cfg,
+      coding_worker: {:global, {:missing_worker, make_ref()}},
+      coding_repo: repo
+    }
+
+    for {name, command} <- [{"codex", "/bin/echo"}, {"claude_code", "/bin/echo"}] do
+      preset = Map.merge(spec(), %{name: name, command: command, confined?: false})
+
+      assert {:ok, %{success: false, error: error}} =
+               CommandTool.execute(%{"prompt" => "hello"}, ctx, preset)
+
+      assert error =~ "worker_unavailable"
+      live = %{ctx | coding_worker: worker}
+
+      assert {:ok, %{success: true, output: "hello\n"}} =
+               CommandTool.execute(%{"prompt" => "hello"}, live, preset)
+
+      assert {:ok, %{success: false}} =
+               CommandTool.execute(%{"args" => ["--continue"], "prompt" => "guess"}, live, preset)
+    end
+  end
 
   test "denies blocked default working dir before spawning command and emits telemetry" do
     root = FermixTestSupport.SafeRm.make_tmp_dir!("sandbox-command-tool")

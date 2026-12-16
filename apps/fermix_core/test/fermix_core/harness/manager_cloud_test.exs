@@ -1,10 +1,11 @@
 defmodule FermixCore.Harness.ManagerCloudTest do
-  # async: false — each test drives a per-test Repo + per-test CommandHost
+  # async: false — each test drives a per-test Repo + per-test coding worker
   # supervisor, spawns real OS process groups through the generated cloud stub CLI,
   # and establishes the `[fermix_core.harness]` app-env baseline here. Poll cadence
   # is injected ms-scale so full poll cycles run with no wall-clock coordination.
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.Manager
   alias FermixCore.Harness.RunSupervisor
@@ -46,7 +47,7 @@ defmodule FermixCore.Harness.ManagerCloudTest do
     )
 
     run_sup = start_run_supervisor()
-    host_sup = start_host_supervisor()
+    worker = start_supervised!({WorkerManager, name: nil})
     stub_dir = FermixTestSupport.SafeRm.make_tmp_dir!("harness-cloud-stub")
     artifacts_base = FermixTestSupport.SafeRm.make_tmp_dir!("harness-cloud-artifacts")
     runs_root = Path.join(artifacts_base, "harness/runs")
@@ -59,10 +60,19 @@ defmodule FermixCore.Harness.ManagerCloudTest do
       Enum.each([stub_dir, artifacts_base], &FermixTestSupport.SafeRm.rm_rf!/1)
     end)
 
-    %{repo: repo, run_sup: run_sup, host_sup: host_sup, stub_dir: stub_dir, runs_root: runs_root}
+    %{repo: repo, run_sup: run_sup, worker: worker, stub_dir: stub_dir, runs_root: runs_root}
   end
 
   # --- Submit ---------------------------------------------------------------
+
+  test "cloud submit cannot bypass a missing worker", ctx do
+    manager = start_manager(ctx, worker: {:global, {:missing_worker, make_ref()}})
+    stub = cloud_stub(ctx, submit_output: submit_ok(), statuses: [status(:pending)])
+    assert {:ok, id} = Manager.start_cloud_run(cloud_request(stub), manager)
+
+    assert {:ok, %{status: "blocked", reason: "submit_failed", task_id: nil}} =
+             Ledger.get(id, server: ctx.repo)
+  end
 
   describe "submit" do
     test "success admits submitting then promotes to polling with persisted fields", ctx do
@@ -435,7 +445,7 @@ defmodule FermixCore.Harness.ManagerCloudTest do
         name: name,
         repo: ctx.repo,
         run_supervisor: ctx.run_sup,
-        command_supervisor: ctx.host_sup,
+        worker: ctx.worker,
         artifacts_opts: [runs_root: ctx.runs_root, quota_gb: 1000, min_free_gb: 0],
         delivery_opts: [adapter: RecordingAdapter],
         # `Harness.Env` requires USER; seed it so the cloud rail's tests never read
@@ -601,21 +611,6 @@ defmodule FermixCore.Harness.ManagerCloudTest do
     name = :"harness_cloud_run_sup_#{System.unique_integer([:positive])}"
     start_supervised!(%{id: name, start: {RunSupervisor, :start_link, [[name: name]]}})
     name
-  end
-
-  defp start_host_supervisor do
-    {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
-
-    on_exit(fn ->
-      try do
-        DynamicSupervisor.stop(sup)
-      catch
-        :exit, reason when reason in [:noproc, :normal, :shutdown] -> :ok
-        :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown] -> :ok
-      end
-    end)
-
-    sup
   end
 
   defp restore(nil), do: Application.delete_env(:fermix_core, :harness)

@@ -217,6 +217,19 @@ defmodule FermixCore.Harness.MachineStore do
   def handle_call({:sql, function, args}, _from, state),
     do: {:reply, apply(Sql, function, [state.conn | args]), state}
 
+  @impl true
+  def handle_cast({:reaped, manager, ref, operation}, state)
+      when is_pid(manager) and is_reference(ref) do
+    result =
+      case state.status do
+        :open -> Admission.execute(state.conn, operation)
+        _ -> {:error, :store_unavailable}
+      end
+
+    send(manager, {:reaped, ref, result})
+    {:noreply, Restart.after_commit(state)}
+  end
+
   defp launching?({:turn, {:begin, _}}), do: true
   defp launching?({:reserve, _}), do: true
   defp launching?({:one_shot, {:start, _, _}}), do: true
