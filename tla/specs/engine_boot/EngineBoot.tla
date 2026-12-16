@@ -44,6 +44,8 @@
 (*  - Fermix.CLI.Daemon: init/1 binds the control socket, the last step of *)
 (*    a daemon boot.                                                       *)
 (*  - The rails' boot reconciliation, one step for all of them:            *)
+(*    Coding.Supervisor.reconcile/0 on the daemon-only executor before    *)
+(*    the personal tree (no worker is spawned by this recovery),           *)
 (*    Jobs.Scheduler.init/1 (reconcile_active_runs/1),                     *)
 (*    Temporal.Scheduler.init/1 (boot_sweep/1), Harness.Manager            *)
 (*    (handle_continue :reconcile), Meetings.Sweep, PhoneCalls.Manager     *)
@@ -80,7 +82,8 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 4f9ff619be62
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/supervisor.ex @ 21c9c2ce43b8
+\* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 000670f9ddaa
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,call_row_sweep @ fb5e9be454fb
 \* SOURCE: apps/fermix_core/lib/fermix/cli/daemon/lock.ex @ c68d18c190c1
