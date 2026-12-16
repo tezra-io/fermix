@@ -65,6 +65,62 @@ defmodule FermixCore.Coding.Sources do
     }
   end
 
+  @doc "A rollout name narrows the lookup. Only a matching account-scoped result and file stamp can register it."
+  @spec codex_changes(map(), list(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def codex_changes(s, files, opts)
+      when is_map(s) and is_list(files) and length(files) <= 50 and is_list(opts) do
+    groups =
+      for {path, stamp} <- files, id = rollout_id(path), is_binary(id), reduce: %{} do
+        acc ->
+          archive = String.starts_with?(path, Path.join(s.dir, "archived_sessions") <> "/")
+          Map.update(acc, archive, %{id => {path, stamp}}, &Map.put(&1, id, {path, stamp}))
+      end
+
+    fetch_changes(groups, s, opts)
+  end
+
+  defp rollout_id(path) do
+    name = Path.basename(path)
+
+    if String.starts_with?(name, "rollout-") and byte_size(name) >= 50 do
+      suffix = binary_part(name, byte_size(name) - 42, 42)
+      if Transcript.name?(suffix), do: Path.rootname(suffix)
+    end
+  end
+
+  defp fetch_changes(groups, _, _) when map_size(groups) == 0, do: {:ok, []}
+
+  defp fetch_changes(groups, s, opts) do
+    with {:ok, exe} <- Vendors.binary("codex", opts), {:ok, conn} <- CodexRPC.open(exe, opts) do
+      try do
+        with {:ok, rows, _} <-
+               Enum.reduce_while(groups, {:ok, [], conn}, &changed_page(s, opts, &1, &2)),
+             do: {:ok, rows}
+      after
+        CodexRPC.close(conn)
+      end
+    end
+  end
+
+  defp changed_page(s, opts, {archive, files}, {:ok, prior, conn}) do
+    params =
+      codex_params(%{"archived" => archive}) |> Map.put("includedThreadIds", Map.keys(files))
+
+    id = if archive, do: 3, else: 2
+
+    with {:ok, reply, next} <- CodexRPC.call(conn, id, "thread/list", params),
+         {_, entries, _} <- codex_page(s, params, reply, opts) do
+      accepted =
+        for %{native_id: key, source_path: path, stamp: stamp} = row <- entries,
+            files[key] == {path, stamp},
+            do: row
+
+      {:cont, {:ok, Enum.uniq_by(accepted, & &1.native_id) ++ prior, next}}
+    else
+      {:error, why} -> {:halt, {:error, why}}
+    end
+  end
+
   @spec codex_page(map(), map(), map(), keyword()) ::
           {:ok | :incomplete, list(), map() | nil} | {:error, term()}
   def codex_page(source, params, %{"data" => rows} = reply, opts)

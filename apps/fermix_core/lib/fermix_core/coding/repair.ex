@@ -76,21 +76,21 @@ defmodule FermixCore.Coding.Repair do
   defp refresh(%{vendor: "claude"} = source, store, opts, files, cursor) do
     results = for {file, _} <- files, do: Sources.claude_entry(file, source, [], opts)
     rows = for {:ok, row} <- results, do: row
-    coverage = if length(results) == length(rows), do: :complete, else: :incomplete
-
-    with true <- Sources.current(opts).() or {:error, :profile_changed},
-         {:ok, n} <- catalog(store, {:delta, source, rows}),
-         :ok <- coverage(store, source, coverage) do
-      {:ok, %{changed: n, reads: length(files), after_file: cursor, coverage: coverage}}
-    end
+    save(source, store, opts, rows, length(files), cursor)
   end
 
   defp refresh(%{vendor: "codex"} = source, store, opts, files, cursor) do
-    with {:ok, result} <- Sources.scan(source, store, opts),
-         true <- Sources.current(opts).() or {:error, :profile_changed},
-         {:ok, :marked} <- catalog(store, {:mark_files, source, files}) do
-      {:ok, Map.merge(result, %{reads: length(files), after_file: cursor})}
-    end
+    with {:ok, rows} <- Sources.codex_changes(source, files, opts),
+         do: save(source, store, opts, rows, length(files), cursor)
+  end
+
+  defp save(source, store, opts, rows, count, cursor) do
+    coverage = if count == length(rows), do: :complete, else: :incomplete
+
+    with true <- Sources.current(opts).() or {:error, :profile_changed},
+         {:ok, n} <- catalog(store, {:delta, source, rows}),
+         :ok <- coverage(store, source, coverage),
+         do: {:ok, %{changed: n, reads: count, after_file: cursor, coverage: coverage}}
   end
 
   defp coverage(_store, _s, :complete), do: :ok

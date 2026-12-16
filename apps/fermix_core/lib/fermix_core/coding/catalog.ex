@@ -133,12 +133,6 @@ defmodule FermixCore.Coding.Catalog do
     end)
   end
 
-  def execute(conn, {:mark_files, s, marks}) when is_list(marks) and length(marks) <= 50 do
-    DB.in_transaction(conn, fn ->
-      with {:ok, _} <- execute(conn, {:progress, s}), do: save_marks(conn, s, marks)
-    end)
-  end
-
   def execute(conn, {:marks, s, paths}) when is_list(paths) and length(paths) <= 50 do
     placeholders = Enum.map_join(paths, ",", fn _ -> "?" end)
 
@@ -392,15 +386,6 @@ defmodule FermixCore.Coding.Catalog do
         view = folder |> Map.delete(:cwd) |> Map.put(:name, Path.basename(row.cwd))
         {:cont, {:ok, [view | rows]}}
       else
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-  end
-
-  defp save_marks(conn, s, marks) do
-    Enum.reduce_while(marks, {:ok, :marked}, fn {path, stamp}, acc ->
-      case Inventory.mark(conn, s, %{source_path: path, stamp: stamp}) do
-        :ok -> {:cont, acc}
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
