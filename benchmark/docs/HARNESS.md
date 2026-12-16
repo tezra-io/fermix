@@ -246,8 +246,9 @@ because a failed call caused nothing the reply can claim.
   after an invalid trial; the remaining tasks are the diagnosis. The run's own
   `reason` is typed the same way: a kind of `aggregate.RUN_REASONS` (a usage limit,
   invalidated auth, an unavailable judge, a broken pricing contract, a starting state
-  not put back as `restore_failed`, `tools_not_readvertised`, `seed_failed` or
-  `admission_unanswered`, an exception, an interrupt, a fixture server that could not
+  not put back as `restore_failed` (a trial's reset that put back another snapshot than
+  the one its plan sealed, or one whose id cannot be read, included),
+  `tools_not_readvertised`, `seed_failed` or `admission_unanswered`, an exception, an interrupt, a fixture server that could not
   start, no route, an invalid measurement), the one component it names, references
   and a sentence that never carries a reply, a prompt, a gold answer or a rubric. An
   invalid measurement lists its causes: each trial reason once with its count, read

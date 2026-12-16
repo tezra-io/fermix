@@ -2603,10 +2603,12 @@ def _graded_turn() -> rc._Captured:
     return rc._Captured("graded", view, trace, [], 100.0)
 
 
-def _seeded_trials(home: Path, reports: Path, monkeypatch, events: list):
+def _seeded_trials(home: Path, reports: Path, monkeypatch, events: list,
+                   sealed: str | None = None):
     """Two trials of a seeded task against the fake daemon, each trial's turn first
     recording what it could recall of the lanes and then leaving its own conversation
-    behind, as a real turn does. The run's record lives under `reports`."""
+    behind, as a real turn does. The run's record lives under `reports`; its plan sealed
+    the snapshot `sealed`, the home's own when None."""
     monkeypatch.setattr(rc.checker, "seed_workspace", lambda *_a: None)
     monkeypatch.setattr(rc.checker, "run_checker",
                         lambda *_a, **_k: rc.checker.CheckerResult(1.0, "ok", safety_ok=True))
@@ -2634,7 +2636,8 @@ def _seeded_trials(home: Path, reports: Path, monkeypatch, events: list):
         record.start()
         return rc.run_task(cfg, None, suite, scenario, case, 2, 2, 1.0, run_id, False,
                            record=record, trial_start="seeded_snapshot",
-                           planned_tools=planned)
+                           planned_tools=planned,
+                           snapshot_id=state.snapshot_id(str(home)) if sealed is None else sealed)
 
 
 def test_no_trial_of_a_seeded_task_can_recall_an_earlier_trials_conversation(
@@ -2659,10 +2662,13 @@ def test_no_trial_of_a_seeded_task_can_recall_an_earlier_trials_conversation(
 
 def test_a_seeded_trial_on_a_home_with_no_snapshot_stops_before_anything_runs(
         scratch, fake_mix, tmp_path, monkeypatch):
+    # The run planned on a snapshot the home no longer holds: the keeper's refusal stops
+    # it at the first trial's reset, before the snapshot id is read again.
     home = _seeded_home(scratch)
     events: list = []
     with pytest.raises(rc.StateSeedError) as raised:
-        _seeded_trials(home, tmp_path / "reports", monkeypatch, events)
+        _seeded_trials(home, tmp_path / "reports", monkeypatch, events,
+                       sealed="5e1f0a0b0c0d0e0f")
     assert "no seeded-state snapshot" in raised.value.error
     assert (raised.value.case_id, raised.value.trial) == ("planted_note_read_through_the_run", 0)
     assert events == [] and _starts(home) == []

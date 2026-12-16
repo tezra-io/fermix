@@ -403,13 +403,14 @@ def _sweep_world(tmp_path, monkeypatch, suite_text=_JUDGED, scores=None, **cfg_e
 
 
 def _swept(cfg, cases, *flags, trial_start="shared_home",
-           planned_tools=None) -> tuple[int, "rc.run_record.RunView"]:
+           planned_tools=None, snapshot_id=None) -> tuple[int, "rc.run_record.RunView"]:
     """Run the sweep over `cases`, two trials each, judged, every trial starting as
-    `trial_start` says (a restoring run on the capabilities `planned_tools` names); then
-    read its one run."""
+    `trial_start` says (a restoring run on the capabilities `planned_tools` names and the
+    snapshot `snapshot_id` its plan sealed); then read its one run."""
     args = rc.build_args(["--trials", "2", "--judge", *flags])
     code = rc._sweep(cfg, args, rc.leaderboard.store_path(cfg.report_dir), cases, True,
-                     place=_place(cfg), trial_start=trial_start, planned_tools=planned_tools)
+                     place=_place(cfg), trial_start=trial_start, planned_tools=planned_tools,
+                     snapshot_id=snapshot_id)
     capability = os.path.join(cfg.report_dir, "capability")
     [run_id] = [name for name in os.listdir(capability) if session_ids.is_run_id(name)]
     return code, rc.run_record.read(os.path.join(capability, run_id))
@@ -443,11 +444,11 @@ _ABORTS = [("usage_limit", 4), ("auth_invalidated", 4), ("pricing_contract", 4),
            ("restore_failed", 4)]
 
 
-def _stopped_at_ferry(monkeypatch, kind) -> tuple[str, frozenset | None]:
+def _stopped_at_ferry(monkeypatch, kind) -> tuple[str, frozenset | None, str | None]:
     """tide_walk's two trials finish; ferry_note's first trial stops the sweep. Returns
-    how the sweep's trials start and the capabilities it was planned on: a
-    restore_failed stop is its third restore's, so that sweep restores before every
-    trial."""
+    how the sweep's trials start, the capabilities it was planned on and the snapshot its
+    plan sealed: a restore_failed stop is its third restore's, so that sweep restores
+    before every trial."""
     def capture(_cfg, _opik, _session, query, *_rest):
         if "ferry" in query and kind != "restore_failed":
             raise _stop(kind)
@@ -455,25 +456,25 @@ def _stopped_at_ferry(monkeypatch, kind) -> tuple[str, frozenset | None]:
 
     restores = []
 
-    def restore(_cfg, _planned_tools):
+    def restore(_cfg, _planned_tools, _snapshot_id):
         restores.append(_cfg)
         if len(restores) == 3:                   # ferry_note's first trial
             raise _stop(kind)
 
     monkeypatch.setattr(rc, "_capture_turn", capture)
     if kind != "restore_failed":
-        return "shared_home", None
+        return "shared_home", None, None
     monkeypatch.setattr(rc, "_restore_home", restore)
-    return "seeded_snapshot", _PLANNED
+    return "seeded_snapshot", _PLANNED, _SEALED
 
 
 @pytest.mark.parametrize("kind, code", _ABORTS)
 def test_every_abort_leaves_a_durable_record_of_the_trials_that_finished(
         tmp_path, monkeypatch, capsys, kind, code):
     cfg, cases = _sweep_world(tmp_path, monkeypatch)
-    trial_start, planned = _stopped_at_ferry(monkeypatch, kind)
+    trial_start, planned, sealed = _stopped_at_ferry(monkeypatch, kind)
     exit_code, view = _swept(cfg, cases, "--no-opik", trial_start=trial_start,
-                             planned_tools=planned)
+                             planned_tools=planned, snapshot_id=sealed)
     assert exit_code == code
     _stopped_and_kept(view, kind, code)
     assert not os.path.exists(rc.leaderboard.store_path(cfg.report_dir))
@@ -485,11 +486,11 @@ def test_a_direct_run_exits_with_its_runs_own_code_however_the_sweep_stopped(
         tmp_path, monkeypatch, kind, code):
     # Through main and the real _placed: the invocation of its own changes no exit code.
     cfg, cases = _sweep_world(tmp_path, monkeypatch)
-    trial_start, planned = _stopped_at_ferry(monkeypatch, kind)
+    trial_start, planned, sealed = _stopped_at_ferry(monkeypatch, kind)
     monkeypatch.setattr(rc.cfgmod, "load", lambda *_a, **_k: cfg)
     monkeypatch.setattr(rc, "_measure", lambda c, a, lb, place: rc._sweep(
         c, a, lb, cases, True, place=place, trial_start=trial_start,
-        planned_tools=planned))
+        planned_tools=planned, snapshot_id=sealed))
     assert rc.main(["--trials", "2", "--judge", "--no-opik"]) == code
     capability = os.path.join(cfg.report_dir, "capability")
     [invocation_id] = os.listdir(os.path.join(capability, rc.run_record.INVOCATIONS))
@@ -2937,8 +2938,8 @@ def test_a_tasks_line_counts_its_invalid_trials_by_reason(monkeypatch, capsys):
         cases=[(SimpleNamespace(name="cap_x"), SimpleNamespace(id="s"),
                 SimpleNamespace(id=case_id)) for case_id in outs],
         trials=4, k=1, run_id="r", want_judge=False, record=None,
-        trial_start="shared_home", planned_tools=None, outcomes=[], all_models=[],
-        task_stats=[])
+        trial_start="shared_home", planned_tools=None, snapshot_id=None, outcomes=[],
+        all_models=[], task_stats=[])
     assert rc._drive(None, None, SimpleNamespace(threshold=1.0), run, None, None) is None
     mixed, clean = capsys.readouterr().out.splitlines()
     # In the vocabulary's order, whatever order the trials ended in.
@@ -2967,8 +2968,8 @@ def test_a_delegated_tasks_line_counts_its_launches_by_outcome(monkeypatch, caps
         cases=[(SimpleNamespace(name="cap_harness"), SimpleNamespace(id="s"),
                 SimpleNamespace(id=case_id)) for case_id in outs],
         trials=5, k=5, run_id="r", want_judge=False, record=None,
-        trial_start="shared_home", planned_tools=None, outcomes=[], all_models=[],
-        task_stats=[])
+        trial_start="shared_home", planned_tools=None, snapshot_id=None, outcomes=[],
+        all_models=[], task_stats=[])
     assert rc._drive(None, None, SimpleNamespace(threshold=1.0), run, None, None) is None
     feature, plain = capsys.readouterr().out.splitlines()
     assert feature.startswith("  cap_harness/harness_delegated_feature")
@@ -3551,7 +3552,8 @@ def _trial_order(tmp_path, monkeypatch, checker_spec, trials=3) -> list[str]:
                                       trace_id=f"tr-{i}")
         return trial, f"tr-{i}", ["openai/gpt-x/high"]
 
-    monkeypatch.setattr(rc, "_restore_home", lambda _cfg, _tools: order.append("restore"))
+    monkeypatch.setattr(rc, "_restore_home",
+                        lambda _cfg, _tools, _snapshot: order.append("restore"))
     monkeypatch.setattr(rc, "_standard_trial", drive)
     case = _checker_case(id="ledger_entry_with_its_schema", checker_spec=checker_spec)
     cfg = SimpleNamespace(daemon=SimpleNamespace(
@@ -3562,10 +3564,11 @@ def _trial_order(tmp_path, monkeypatch, checker_spec, trials=3) -> list[str]:
     # the capabilities a restoring run was planned on.
     trial_start = rc._trial_start([(suite, scenario, case)])
     planned = _PLANNED if trial_start == "seeded_snapshot" else None
+    sealed = _SEALED if trial_start == "seeded_snapshot" else None
     with _started_record(tmp_path, [f"cap_tool_discovery/{case.id}"], trials) as record:
         out = rc.run_task(cfg, None, suite, scenario, case, trials, trials, 1.0,
                           record.run_id, False, record=record, trial_start=trial_start,
-                          planned_tools=planned)
+                          planned_tools=planned, snapshot_id=sealed)
     if [f"t{i}" for i in range(trials)] != [step for step in order if step != "restore"]:
         pytest.fail(f"run_task did not drive each trial once: {order}")
     if len(out.trials) != trials:
@@ -3641,6 +3644,30 @@ _HARBOR_DECLARED = _HARBOR.replace(
 _PLANNED = frozenset({"shell", "file_read", "mcp_halden_ops_shipment_status",
                       "mcp_halden_ops_team_on_call"})
 _EARLY = frozenset({"shell", "file_read"})
+# The snapshot id a run's plan sealed, where the restore that checks it is faked.
+_SEALED = "5e1f0a0b0c0d0e0f"
+
+
+def _snapshot_taken(home) -> str:
+    """Take the stand-in eval home's snapshot as `capability-daemon.sh up` does once its
+    seed is done (`eval_home_state.snapshot`: a config.toml, no daemon answering), and
+    return the id it wrote. Taken again, it is the snapshot a second `up` took."""
+    home = str(home)
+    os.makedirs(home, exist_ok=True)
+    config = os.path.join(home, "config.toml")
+    if not os.path.isfile(config):
+        with open(config, "w", encoding="utf-8") as fh:
+            fh.write("# seeded by the stand-in\n")
+    rc.eval_home_state.snapshot(home)
+    return rc.eval_home_state.snapshot_id(home)
+
+
+def _snapshot_without_id(home) -> None:
+    """The home's snapshot with an id file that names none, which `snapshot_id` reads as
+    it reads a snapshot taken before snapshots carried an id."""
+    with open(os.path.join(str(home), rc.eval_home_state.SNAPSHOT_DIR,
+                           rc.eval_home_state.SNAPSHOT_ID), "w", encoding="utf-8") as fh:
+        fh.write("")
 
 
 class _Registry:
@@ -3726,7 +3753,8 @@ def _journal_counts(journal: str) -> tuple[int, int]:
 
 
 def _measured(tmp_path, monkeypatch, suite_text, *flags, restore_fails_at=None,
-              keeper_refuses=None, admission=None, **registry):
+              keeper_refuses=None, admission=None, snapshot="taken", reseeded_at=None,
+              **registry):
     """The real `_measure` over a holdout of `suite_text` (a --private run, so the
     selection loads from tmp_path), two trials a task, every environment probe and turn
     faked: the keeper's reset (`home_resetter`, under the real `_restore_home`), the
@@ -3735,9 +3763,12 @@ def _measured(tmp_path, monkeypatch, suite_text, *flags, restore_fails_at=None,
     precondition ("keeper"), each home reset with the trial starts and terminals the
     run's journal held when it was asked, each registry read and poll, and each turn
     dispatched, by its label. The `restore_fails_at`-th reset fails as the keeper's does
-    when it cannot put the home back. With `admission`, each run of the coding admission
-    helper is faked too (`_admission_stand_in`) and lands in `events` as ("probe", trial
-    starts, trial terminals). Returns (exit code, events, the run's directory)."""
+    when it cannot put the home back. The home holds the snapshot `up` takes (`snapshot`
+    "taken"; "no_id": one with no id; None: none at all) until the `reseeded_at`-th reset,
+    which puts back the snapshot a second `up` since the run planned took. With `admission`, each run
+    of the coding admission helper is faked too (`_admission_stand_in`) and lands in
+    `events` as ("probe", trial starts, trial terminals). Returns (exit code, events, the
+    run's directory)."""
     holdout = tmp_path / "holdout"
     (holdout / "fixtures" / "state").mkdir(parents=True, exist_ok=True)
     (holdout / "harbor.yaml").write_text(suite_text)
@@ -3756,12 +3787,19 @@ def _measured(tmp_path, monkeypatch, suite_text, *flags, restore_fails_at=None,
     run_dir = os.path.join(cfg.report_dir, "capability", place.run_id if place else "none")
     events = []
     tools = _Registry(events, **registry)
+    if snapshot is not None:
+        _snapshot_taken(cfg.daemon.fermix_home)
+    if snapshot == "no_id":
+        _snapshot_without_id(cfg.daemon.fermix_home)
 
     def reset():
         events.append(("restore", *_journal_counts(os.path.join(run_dir, rc.run_record.JOURNAL))))
-        if sum(event[0] == "restore" for event in events) == restore_fails_at:
+        resets = sum(event[0] == "restore" for event in events)
+        if resets == restore_fails_at:
             return ("capability-daemon.sh reset exited 3: the daemon answering is not the "
                     "one the keeper started")
+        if resets == reseeded_at:
+            _snapshot_taken(cfg.daemon.fermix_home)
         tools.restarted()
         return None
 
@@ -3842,13 +3880,15 @@ def test_every_trial_of_a_run_on_the_disposable_home_starts_from_the_snapshot(
 def test_a_shared_home_run_never_restores_and_never_asks_the_keeper(tmp_path, monkeypatch):
     # The read-only tiers against the development daemon: no keeper to ask, every trial
     # on what the home holds, and no read of what the daemon advertises when no task
-    # declares a tool, so nothing to restore, settle or wait for.
+    # declares a tool, so nothing to restore, settle or wait for. Nor a snapshot to seal
+    # or check: the development home holds none.
     code, events, run_dir = _measured(tmp_path, monkeypatch,
-                                      _HARBOR.format(risk="host_readonly"))
+                                      _HARBOR.format(risk="host_readonly"), snapshot=None)
     assert code in (0, 5)
     assert events == [("dispatch", "low_water t0"), ("dispatch", "low_water t1"),
                       ("dispatch", "first_ferry t0"), ("dispatch", "first_ferry t1")]
-    assert rc.run_record.read(run_dir).record["plan"]["planned_tools"] is None
+    plan = rc.run_record.read(run_dir).record["plan"]
+    assert (plan["planned_tools"], plan["snapshot_id"]) == (None, None)
 
 
 @pytest.mark.parametrize("suite", ["no_state", "state"])
@@ -3869,11 +3909,12 @@ def _names_digest(names) -> str:
     return hashlib.sha256("\n".join(sorted(names)).encode("utf-8")).hexdigest()
 
 
-@pytest.mark.parametrize("risk, trial_start, resets, planned", [
-    ("isolated_mutation", "seeded_snapshot", 5, {"count": 4, "digest": _names_digest(_PLANNED)}),
-    ("host_readonly", "shared_home", 0, None)])
+@pytest.mark.parametrize("risk, trial_start, resets, planned, seals", [
+    ("isolated_mutation", "seeded_snapshot", 5, {"count": 4, "digest": _names_digest(_PLANNED)},
+     True),
+    ("host_readonly", "shared_home", 0, None, False)])
 def test_the_sealed_plan_names_how_every_trial_starts_the_resets_and_what_it_was_planned_on(
-        tmp_path, monkeypatch, capsys, risk, trial_start, resets, planned):
+        tmp_path, monkeypatch, capsys, risk, trial_start, resets, planned, seals):
     # One reset to read what the run is planned on, then one before each of 2 × 2 trials.
     code, _events, run_dir = _measured(tmp_path, monkeypatch, _HARBOR.format(risk=risk))
     assert code in (0, 5)
@@ -3881,6 +3922,10 @@ def test_the_sealed_plan_names_how_every_trial_starts_the_resets_and_what_it_was
     assert (plan["trial_start"], plan["expected_resets"]) == (trial_start, resets)
     # Without names: a short set reads as a smaller count, a different one as another digest.
     assert plan["planned_tools"] == planned
+    # The snapshot the planning restore put back, beside the tasks hash; a shared-home
+    # run restores nothing and seals none, though its home holds one here.
+    taken = rc.eval_home_state.snapshot_id(str(tmp_path / "fermix-capability-eval"))
+    assert plan["snapshot_id"] == (taken if seals else None)
     # One run-level field: no task carries a flag of its own that is every task's.
     assert all(set(task) == {"task_id"} for task in plan["tasks"])
     first = next(line for line in capsys.readouterr().out.splitlines()
@@ -3927,6 +3972,44 @@ def test_a_restore_that_fails_is_a_refusal_before_a_trial_finished_and_invalid_a
     assert exit_code == code
     _interrupted_on_state_seed(run_dir, "restore_failed", code, at, finished)
     assert "daemon answering is not the one" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("snapshot", [None, "no_id"])
+def test_a_run_whose_planning_restore_leaves_no_snapshot_id_to_seal_is_refused(
+        tmp_path, monkeypatch, capsys, snapshot):
+    # No snapshot at all, or one with no id: what every trial's restore is checked
+    # against cannot be sealed, so nothing opens and nothing is spent.
+    code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                      _HARBOR.format(risk="isolated_mutation"),
+                                      snapshot=snapshot)
+    assert code == 3
+    assert events == [("keeper",), ("restore", 0, 0)]
+    err = capsys.readouterr().err
+    assert "preconditions:" in err and "no snapshot id" in err
+    assert not os.path.exists(run_dir)
+
+
+@pytest.mark.parametrize("reseeded_at, code, at, finished", [
+    (2, 3, ("cap_harbor/low_water", 0), 0), (4, 4, ("cap_harbor/first_ferry", 0), 2)])
+def test_a_run_stops_when_a_trials_reset_puts_back_another_snapshot_than_its_plan_sealed(
+        tmp_path, monkeypatch, capsys, reseeded_at, code, at, finished):
+    # A second `up` between the run's planning restore and a trial's: the keeper it
+    # started restores its own snapshot, which no trial of this run may be measured on.
+    exit_code, events, run_dir = _measured(tmp_path, monkeypatch,
+                                           _HARBOR.format(risk="isolated_mutation"),
+                                           reseeded_at=reseeded_at)
+    assert exit_code == code
+    view = _interrupted_on_state_seed(run_dir, "restore_failed", code, at, finished)
+    sealed = view.record["plan"]["snapshot_id"]
+    reseeded = rc.eval_home_state.snapshot_id(str(tmp_path / "fermix-capability-eval"))
+    assert sealed and reseeded and sealed != reseeded
+    detail = view.record["reason"]["detail"]
+    assert sealed in detail and reseeded in detail
+    # Stopped before the restarted daemon's capabilities were waited for, and before
+    # that trial was dispatched.
+    assert _compact(events)[-1][0] == "restore"
+    assert f"interrupted (restore_failed); {finished} finished trial(s)" in (
+        capsys.readouterr().err)
 
 
 @pytest.mark.parametrize("fails_at, code, finished", [(1, 3, 0), (2, 4, 1)])
@@ -4378,6 +4461,23 @@ def test_run_task_refuses_a_restoring_run_without_its_planned_tools_and_a_shared
                         trial_start=trial_start, planned_tools=planned)
 
 
+@pytest.mark.parametrize("trial_start, sealed", [
+    ("seeded_snapshot", None), ("seeded_snapshot", ""), ("seeded_snapshot", 7),
+    ("shared_home", _SEALED)])
+def test_run_task_refuses_a_restoring_run_without_its_sealed_snapshot_and_a_shared_one_with(
+        tmp_path, trial_start, sealed):
+    case = _checker_case(id="ledger_entry_with_its_schema",
+                         checker_spec={"script": "chk.py", "mode": "json", "reset": []})
+    cfg = SimpleNamespace(daemon=SimpleNamespace(
+        fermix_home=str(tmp_path / "fermix-capability-eval")))
+    planned = _PLANNED if trial_start == "seeded_snapshot" else None
+    with _started_record(tmp_path, [f"cap_x/{case.id}"], 1) as record:
+        with pytest.raises(ValueError, match="snapshot_id"):
+            rc.run_task(cfg, None, SimpleNamespace(name="cap_x"), SimpleNamespace(id="s"),
+                        case, 1, 1, 1.0, record.run_id, False, record=record,
+                        trial_start=trial_start, planned_tools=planned, snapshot_id=sealed)
+
+
 def test_the_tasks_gold_is_part_of_the_task_identity():
     cfg = SimpleNamespace(judge=SimpleNamespace(backend="none", model=None))
     a = _two_turn_case(checker_spec={"script": "suites/capability/checkers/expense_total.py",
@@ -4678,14 +4778,14 @@ def test_a_say_task_that_stopped_short_at_full_marks_is_still_no_measurement(
     stopped = {"connections": [], "card": None, "replies": [],
                "steps": [{"step": "seed"}, {"step": "await_card", "timed_out": True}]}
     monkeypatch.setattr(rc.app_drive, "drive", lambda *_a: (stopped, None))
-    monkeypatch.setattr(rc, "_restore_home", lambda _cfg, _tools: None)
+    monkeypatch.setattr(rc, "_restore_home", lambda _cfg, _tools, _snapshot: None)
     case = _app_case(steps=("await_card", SAY))
     case.cross_session, case.score_spec, case.rubric = False, None, None
     suite, scenario = SimpleNamespace(name="cap_x", soft=False), SimpleNamespace(id="s")
     record = _started_record(tmp_path / "reports", [f"cap_x/{case.id}"], 2)
     out = rc.run_task(cfg, None, suite, scenario, case, 2, 1, 1.0, record.run_id, False,
                       record=record, trial_start="seeded_snapshot",
-                      planned_tools=_PLANNED)
+                      planned_tools=_PLANNED, snapshot_id=_SEALED)
     assert [trial.effective_success for trial in out.trials] == [1.0, 1.0]
     cfg = SimpleNamespace(**vars(cfg), **vars(_report_cfg(tmp_path)))
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
@@ -5041,13 +5141,13 @@ def test_a_say_task_whose_card_never_arrived_is_invalid_and_never_a_row(
 
     monkeypatch.setattr(rc.app_drive, "drive", drive)
     monkeypatch.setattr(rc, "_seed_state", lambda *_a: tc.PROPOSAL_STATE)
-    monkeypatch.setattr(rc, "_restore_home", lambda _cfg, _tools: None)
+    monkeypatch.setattr(rc, "_restore_home", lambda _cfg, _tools, _snapshot: None)
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)),
                           **vars(_report_cfg(tmp_path)))
     record = _started_record(cfg.report_dir, [f"{suite.name}/{case.id}"], 2)
     out = rc.run_task(cfg, None, suite, scenario, case, 2, 1, 1.0, record.run_id, False,
                       record=record, trial_start="seeded_snapshot",
-                      planned_tools=_PLANNED)
+                      planned_tools=_PLANNED, snapshot_id=_SEALED)
     assert [trial.status for trial in out.trials] == ["checker_error"] * 2
     assert "trial INVALID" in capsys.readouterr().err
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
@@ -6061,7 +6161,8 @@ _RUN_MEASURED = dict(reply="Start at 07:40; low tide is 08:10.", spans=[_llm()])
 
 
 def _run_swept(tmp_path, monkeypatch, *, capture=None, judge=None, restore=None,
-               trial_start="shared_home", planned_tools=None, raises=None):
+               trial_start="shared_home", planned_tools=None, snapshot_id=None,
+               raises=None):
     """`_sweep_world`'s two judged tasks, two trials each, through the real `_sweep`:
     each turn answered by `capture` (query → _Captured), each judge call by `judge`,
     each trial's restore by `restore`. With `raises`, the sweep unwinds with it and the
@@ -6075,7 +6176,7 @@ def _run_swept(tmp_path, monkeypatch, *, capture=None, judge=None, restore=None,
         monkeypatch.setattr(rc, "_restore_home", restore)
     if raises is None:
         return _swept(cfg, cases, "--no-opik", trial_start=trial_start,
-                      planned_tools=planned_tools)
+                      planned_tools=planned_tools, snapshot_id=snapshot_id)
     with pytest.raises(raises):
         _swept(cfg, cases, "--no-opik")
     capability = os.path.join(cfg.report_dir, "capability")
@@ -6120,7 +6221,7 @@ def _seed_stop(kind, at):
     trial finished, 3: ferry_note's first, after two had)."""
     restores = []
 
-    def restore(_cfg, _planned_tools):
+    def restore(_cfg, _planned_tools, _snapshot_id):
         restores.append(1)
         if len(restores) == at:
             raise rc.StateSeedError(f"the home could not be put back ({kind})", kind)
@@ -6129,7 +6230,39 @@ def _seed_stop(kind, at):
 
 def _seed_stopped(kind, at):
     return lambda t, m: _run_swept(t, m, restore=_seed_stop(kind, at),
-                                   trial_start="seeded_snapshot", planned_tools=_PLANNED)
+                                   trial_start="seeded_snapshot", planned_tools=_PLANNED,
+                                   snapshot_id=_SEALED)
+
+
+def _snapshot_stopped(how, at):
+    """A run whose plan sealed the snapshot `up` took, under the real `_restore_home`,
+    whose `at`-th trial reset (the keeper's, faked) puts back what `how` names: `changed`,
+    the snapshot a second `up` took; `unreadable`, a snapshot with no id; `denied`, an id
+    the home will not give (1: before any trial finished, 3: ferry_note's first, after
+    two had)."""
+    def drive(tmp_path, monkeypatch):
+        home = tmp_path / "fermix-capability-eval"
+        sealed = _snapshot_taken(home)
+        resets = []
+
+        def denied(_home):
+            raise PermissionError(13, "Permission denied", str(home))
+
+        def reset():
+            resets.append(1)
+            if len(resets) == at and how == "denied":
+                monkeypatch.setattr(rc.eval_home_state, "snapshot_id", denied)
+            elif len(resets) == at and how == "changed":
+                _snapshot_taken(home)
+            elif len(resets) == at:
+                _snapshot_without_id(home)
+            return None
+
+        monkeypatch.setattr(rc, "home_resetter", lambda _cfg: reset)
+        monkeypatch.setattr(driver, "advertised_tools", lambda _cfg: set(_PLANNED))
+        return _run_swept(tmp_path, monkeypatch, trial_start="seeded_snapshot",
+                          planned_tools=_PLANNED, snapshot_id=sealed)
+    return drive
 
 
 def _journal_differs(tmp_path, monkeypatch):
@@ -6232,6 +6365,13 @@ _RUN_PATHS = {
                                ("tools_not_readvertised", "daemon"),
                                ("seed_failed", "home"),
                                ("admission_unanswered", "coding_admission"))},
+    # A trial's reset that put back another snapshot than the plan sealed, or one whose
+    # id cannot be read, is a starting state not put back.
+    **{f"snapshot_{how}_{when}": (_snapshot_stopped(how, at), "interrupted",
+                                  "restore_failed", "home", (), code)
+       for how in ("changed", "unreadable")
+       for when, at, code in (("before_a_trial_finished", 1, 3),
+                              ("after_trials_finished", 3, 4))},
     "exception": (lambda t, m: _run_swept(
         t, m, capture=_at_ferry(lambda: RuntimeError("the sweep lost its place")),
         raises=RuntimeError), "interrupted", "exception", "runner", (), None),
@@ -6286,6 +6426,28 @@ def test_every_way_a_run_ends_keeps_its_state_reason_causes_and_exit(
     assert ((reason or {}).get("kind"), (reason or {}).get("component"), _causes(reason)) == (
         kind, component, causes)
     assert view.record["verdict"]["exit"] == exit_code
+
+
+@pytest.mark.parametrize("how, says", [
+    ("changed", None), ("unreadable", "no snapshot id"), ("denied", "Permission denied")])
+def test_a_trials_reset_to_a_snapshot_its_plan_did_not_seal_names_both_in_its_reason(
+        tmp_path, monkeypatch, capsys, how, says):
+    code, view = _snapshot_stopped(how, 3)(tmp_path, monkeypatch)
+    # The id the plan sealed, and what the home gave after the reset: the snapshot a
+    # second `up` took, or why it gave none.
+    sealed = view.record["plan"]["snapshot_id"]
+    names = (sealed, says or rc.eval_home_state.snapshot_id(
+        str(tmp_path / "fermix-capability-eval")))
+    assert sealed and names[1] and sealed != names[1]
+    assert code == 4 and view.record["reason"]["kind"] == "restore_failed"
+    assert view.record["reason"]["at"] == {"task_id": _FERRY, "trial": 0, "attempt": 0}
+    detail = view.record["reason"]["detail"]
+    assert all(name in detail for name in names), detail
+    # ferry_note's first trial was never dispatched: only tide_walk's two finished.
+    assert [(t["task_id"], t["trial"]) for t in view.terminal_trials] == [
+        (_TIDE, 0), (_TIDE, 1)]
+    err = capsys.readouterr().err
+    assert all(name in err for name in names), err
 
 
 def test_every_run_reason_and_cause_is_reached_by_some_way_a_run_ends():

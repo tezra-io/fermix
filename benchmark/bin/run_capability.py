@@ -291,6 +291,20 @@ def _check_planned_tools(trial_start, planned_tools) -> None:
                          f"frozenset of names, got {planned_tools!r}")
 
 
+def _check_snapshot_id(trial_start, snapshot_id) -> None:
+    """A run that restores carries the id of the snapshot its planning restore put back,
+    which its plan sealed and each later restore must put back again; a shared-home run
+    restores nothing and carries none."""
+    _check_trial_start(trial_start)
+    if trial_start == SHARED_HOME and snapshot_id is not None:
+        raise ValueError(f"a shared_home run restores no snapshot; snapshot_id must be "
+                         f"None, got {snapshot_id!r}")
+    if trial_start == SEEDED_SNAPSHOT and not (isinstance(snapshot_id, str) and snapshot_id):
+        raise ValueError("a seeded_snapshot run checks each restore against the snapshot "
+                         "its plan sealed; snapshot_id must be a non-empty string, got "
+                         f"{snapshot_id!r}")
+
+
 def _planned_resets(cases, trials: int, trial_start: str) -> int:
     """The home resets a run takes. A run that restores takes one before it reads what
     it is planned on (`_restore_to_plan`), then one before every trial; counting the
@@ -364,17 +378,51 @@ def home_resetter(cfg):
     return reset
 
 
-def _restore_home(cfg, planned_tools: frozenset[str]) -> None:
-    """Put the eval home back to its snapshot before a trial of a run that restores, then
-    wait until the daemon the reset restarted advertises every capability the run was
-    planned on (`planned_tools`), or raise: a trial on whatever the last one left is a
-    measurement of leftovers, and a trial on a daemon still short of a planned tool is
-    scored as a model that never reached for it."""
+def _restore_home(cfg, planned_tools: frozenset[str], snapshot_id: str) -> None:
+    """Put the eval home back to its snapshot before a trial of a run that restores, check
+    that it is the snapshot the run's plan sealed (`snapshot_id`), then wait until the
+    daemon the reset restarted advertises every capability the run was planned on
+    (`planned_tools`), or raise: a trial on whatever the last one left is a measurement of
+    leftovers, a trial on another snapshot measures a world the run was not planned on,
+    and a trial on a daemon still short of a planned tool is scored as a model that never
+    reached for it."""
     error = home_resetter(cfg)()
     if error:
         raise StateSeedError(f"the eval home could not be put back to its seeded snapshot: "
                              f"{error}", RESTORE_FAILED)
+    _check_restored_snapshot(cfg, snapshot_id)
     _await_planned_tools(cfg, planned_tools)
+
+
+def _restored_snapshot(cfg) -> tuple[str | None, str | None]:
+    """(the id of the snapshot the home holds, None), read right after a reset, or (None,
+    why it cannot be read). The keeper restores only the snapshot its `up` took and
+    refuses a reset once the home holds another (bin/eval_daemon_keeper.py), so after a
+    reset it answered, the id the home holds is the one that reset put back."""
+    home = os.path.expanduser(cfg.daemon.fermix_home)
+    try:
+        found = eval_home_state.snapshot_id(home)
+    except (OSError, UnicodeDecodeError) as exc:
+        return None, f"the id of the snapshot it put back could not be read: {exc}"
+    if found is None:
+        return None, f"no snapshot id in {home}"
+    return found, None
+
+
+def _check_restored_snapshot(cfg, sealed: str) -> None:
+    """Raise RESTORE_FAILED unless the reset just answered put back the snapshot the
+    run's plan sealed: another one is what a second `capability-daemon.sh up` took since
+    the run planned (its seed, config.toml included, may differ), and no trial of this run
+    may be measured on it."""
+    found, unreadable = _restored_snapshot(cfg)
+    if unreadable:
+        raise StateSeedError(f"the eval home was reset, but {unreadable}; this run's plan "
+                             f"sealed snapshot {sealed}", RESTORE_FAILED)
+    if found != sealed:
+        raise StateSeedError(f"the eval home was reset to snapshot {found}, not to the "
+                             f"snapshot {sealed} this run's plan sealed: a "
+                             "`capability-daemon.sh up` has seeded and snapshotted the home "
+                             "again since the run planned", RESTORE_FAILED)
 
 
 # A reset restarts the daemon, and its MCP servers list their tools again asynchronously
@@ -416,23 +464,27 @@ def _advertised_after_reset(cfg) -> set[str]:
                              TOOLS_NOT_READVERTISED) from exc
 
 
-def _restore_to_plan(cfg, trial_start: str) -> int | None:
+def _restore_to_plan(cfg, trial_start: str) -> tuple[int | None, str | None]:
     """A run that restores reads what it is planned on from the state every one of its
     trials starts from, so it restores the home once first, after its execution gate and
     before that read: a set read on what an earlier sweep left can hold a capability the
-    snapshot lacks, which every restore would then wait for in vain. A restore refused
-    here is a precondition (exit 3), nothing started; a shared-home run never restores
-    (None)."""
+    snapshot lacks, which every restore would then wait for in vain. Returns (None, the
+    id of the snapshot that restore put back, which the plan seals and every trial's
+    restore is checked against), or (3, None): a restore refused, or one whose snapshot
+    id cannot be read, is a precondition, nothing started. A shared-home run never
+    restores: (None, None)."""
     _check_trial_start(trial_start)
     if trial_start == SHARED_HOME:
-        return None
-    error = home_resetter(cfg)()
+        return None, None
+    snapshot_id, error = None, home_resetter(cfg)()
+    if not error:
+        snapshot_id, error = _restored_snapshot(cfg)
     if error:
         print("preconditions:\n  - the eval home could not be put back to its seeded "
               f"snapshot before the run read what it is planned on: {error}",
               file=sys.stderr)
-        return 3
-    return None
+        return 3, None
+    return None, snapshot_id
 
 
 # How long the registry must give one and the same set before a restoring run takes it
@@ -2362,18 +2414,21 @@ def _hold_out_unseeded_inbox(cfg, cases) -> tuple[list, list]:
 def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
              want_judge, fixtures=None, tasks_root: str | None = None, *,
              record: run_record.RunWriter, trial_start: str,
-             planned_tools: frozenset[str] | None = None) -> TaskOutcome:
+             planned_tools: frozenset[str] | None = None,
+             snapshot_id: str | None = None) -> TaskOutcome:
     """Drive one task's trials, each recorded in the run's journal: its key before it
     is dispatched, its graded trial right after grading and before anything here
     aggregates it. In a run that restores (`trial_start`, the run's), the home goes back
-    to its snapshot between a trial's key and its dispatch, the first trial included, and
-    the trial waits until the daemon advertises again the capabilities the run was
-    planned on (`planned_tools`, None in a shared-home run); a delegated task's trial then
-    asks the home's engine whether it would admit a coding run, and one it would refuse
-    is never dispatched (`_admission_before_trial`)."""
+    to the snapshot its plan sealed (`snapshot_id`) between a trial's key and its
+    dispatch, the first trial included, and the trial waits until the daemon advertises
+    again the capabilities the run was planned on (`planned_tools`; both None in a
+    shared-home run); a delegated task's trial then asks the home's engine whether it
+    would admit a coding run, and one it would refuse is never dispatched
+    (`_admission_before_trial`)."""
     if record.run_id != run_id:
         raise ValueError(f"run_task: run {run_id} given the record of run {record.run_id}")
     _check_planned_tools(trial_start, planned_tools)
+    _check_snapshot_id(trial_start, snapshot_id)
     is_checker = case.checker_spec is not None
     task_key = f"{s.name}-{case.id}"
     fixture_path = case.checker_spec.get("seed") if is_checker else None
@@ -2387,7 +2442,7 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
         record.trial_started(f"{s.name}/{case.id}", i)
         try:
             if trial_start == SEEDED_SNAPSHOT:
-                _restore_home(cfg, planned_tools)
+                _restore_home(cfg, planned_tools, snapshot_id)
             refused = _admission_before_trial(cfg, case, trial_start)
             if refused is not None:
                 tr, trace_id, tmodels = _withheld_trial(case, refused, f"{case.id} t{i}")
@@ -3218,7 +3273,7 @@ def _measure(cfg, args, lb_path, place: _Place | None) -> int:
     refusal = _execution_gate(cfg, args, cases, trial_start)
     if refusal is not None:
         return refusal
-    refusal = _restore_to_plan(cfg, trial_start)
+    refusal, snapshot_id = _restore_to_plan(cfg, trial_start)
     if refusal is not None:
         return refusal
     # A run that restores is planned on what the restored daemon advertises once it holds
@@ -3242,7 +3297,8 @@ def _measure(cfg, args, lb_path, place: _Place | None) -> int:
     if refusal is not None:
         return refusal
     return _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated, tasks_root,
-                  place=place, trial_start=trial_start, planned_tools=planned_tools)
+                  place=place, trial_start=trial_start, planned_tools=planned_tools,
+                  snapshot_id=snapshot_id)
 
 
 def _held_out(cause: str, unmet: list[tuple[str, str, str]]) -> list[tuple[str, str, str, str]]:
@@ -3396,6 +3452,9 @@ class _Run:
     # What the daemon advertised before the first trial of a run that restores, which
     # each restore waits for again; None in a shared-home run.
     planned_tools: frozenset[str] | None = None
+    # The id of the snapshot the planning restore of a run that restores put back, sealed
+    # in the plan and checked after each restore; None in a shared-home run.
+    snapshot_id: str | None = None
     outcomes: list = field(default_factory=list)
     all_models: list = field(default_factory=list)
     task_stats: list = field(default_factory=list)
@@ -3408,7 +3467,8 @@ class _Run:
 
 def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
            tasks_root: str | None = None, *, place: _Place, trial_start: str,
-           planned_tools: frozenset[str] | None = None) -> int:
+           planned_tools: frozenset[str] | None = None,
+           snapshot_id: str | None = None) -> int:
     """Drive every selected task, then report. Driving CONTINUES after an invalid
     trial — the remaining tasks are the diagnosis — but an invalid trial anywhere
     still costs the run its leaderboard row (see _report).
@@ -3417,9 +3477,10 @@ def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
     (evallib/run_record.py). A record that cannot reach storage stops the sweep
     (exit 1): nothing after it is driven, inferred or scored."""
     _check_planned_tools(trial_start, planned_tools)
+    _check_snapshot_id(trial_start, snapshot_id)
     try:
         run = _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root, place,
-                        trial_start, planned_tools)
+                        trial_start, planned_tools, snapshot_id)
         return _recorded_sweep(cfg, args, lb_path, run, tasks_root)
     except run_record.RunRecordError as exc:
         print(f"\n⛔ the run's own record could not be written: {exc}", file=sys.stderr)
@@ -3430,7 +3491,8 @@ def _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated=(),
 
 
 def _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root,
-              place: _Place, trial_start: str, planned_tools: frozenset[str] | None) -> _Run:
+              place: _Place, trial_start: str, planned_tools: frozenset[str] | None,
+              snapshot_id: str | None) -> _Run:
     """The run's identity and plan, sealed in its run.json before any spend, under the
     run id its invocation reserved for it."""
     # Both resolved BEFORE any spend: a run whose tree or task set cannot be
@@ -3441,22 +3503,25 @@ def _open_run(cfg, args, cases, want_judge, not_evaluated, tasks_root,
     digest = tasks_hash(cases, cfg, tasks_root, trial_start)
     run_id = place.run_id
     plan = _plan(cfg, args, cases, want_judge, not_evaluated, revision, digest, trial_start,
-                 planned_tools)
+                 planned_tools, snapshot_id)
     record = run_record.create(run_record.capability_dir(cfg.report_dir), run_id, plan,
                                clock=now_utc, invocation_id=place.invocation_id,
                                component=place.component)
     return _Run(run_id=run_id, revision=revision, tasks_hash=digest, cases=cases,
                 trials=args.trials, k=args.k or args.trials, want_judge=want_judge,
                 record=record, tasks_root=tasks_root, trial_start=trial_start,
-                planned_tools=planned_tools, not_evaluated=list(not_evaluated))
+                planned_tools=planned_tools, snapshot_id=snapshot_id,
+                not_evaluated=list(not_evaluated))
 
 
 def _plan(cfg, args, cases, want_judge, not_evaluated, revision, digest,
-          trial_start: str, planned_tools: frozenset[str] | None) -> dict:
+          trial_start: str, planned_tools: frozenset[str] | None,
+          snapshot_id: str | None) -> dict:
     """What the run sets out to measure: every selected task, the runnable ones, the
     named exclusions, how every trial starts and the home resets that takes, what a run
     that restores was planned on (`_planned_tools_seal`: a short set reads as a smaller
-    count), the trial and turn counts, the judge and the digests. A sweep that stops
+    count) and the snapshot each of its restores must put back (`snapshot_id`, None in a
+    shared-home run), the trial and turn counts, the judge and the digests. A sweep that stops
     early is read against it. A plan written before `trial_start`, a `restores_home` flag
     on each task in its place, still reads: run_record checks only a plan's task ids,
     trial count and each held-out task's cause."""
@@ -3474,6 +3539,7 @@ def _plan(cfg, args, cases, want_judge, not_evaluated, revision, digest,
             "trial_start": trial_start,
             "expected_resets": _planned_resets(cases, args.trials, trial_start),
             "planned_tools": _planned_tools_seal(planned_tools),
+            "snapshot_id": snapshot_id,
             "judge": {"enabled": want_judge,
                       "backend": cfg.judge.backend if want_judge else None,
                       "model": cfg.judge.model if want_judge else None},
@@ -3546,7 +3612,7 @@ def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int 
             out = run_task(cfg, opik, s, scn, case, run.trials, run.k, args.threshold,
                            run.run_id, run.want_judge, fixtures, tasks_root,
                            record=run.record, trial_start=run.trial_start,
-                           planned_tools=run.planned_tools)
+                           planned_tools=run.planned_tools, snapshot_id=run.snapshot_id)
             run.outcomes.append((s.name, case.id, out))
             run.all_models += out.models
             run.task_stats.append(out.stats)
