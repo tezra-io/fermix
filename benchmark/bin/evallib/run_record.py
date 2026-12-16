@@ -959,7 +959,8 @@ _COMPONENT_NEXT = {PLANNED: (RUNNING, REFUSED),
 _COMPONENT_STATES = (PLANNED, RUNNING, *TERMINAL_STATES, OPTED_OUT)
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The runner's own refusals before it opens its run, as its exit codes document them.
-_RUNNER_REFUSALS = {2: "a refused selection, argument or judge", 3: "unmet preconditions"}
+_RUNNER_REFUSALS = {2: "a refused selection or argument",
+                    3: "unmet preconditions, a judge it could not use among them"}
 # The exit codes the runner documents for each way a component ends (run_capability.py):
 # a component keeps the code its run and its runner agree on only when it is one of these.
 _OWN_CODES = {FINISHED: (0, 5), INVALID: (3, 4), INTERRUPTED: (3, 4), REFUSED: (2, 3)}

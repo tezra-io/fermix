@@ -44,7 +44,9 @@ Exit codes:
      after the last durable record is driven or scored, the run and its invocation
      read as unfinished, and there is no verdict
   2  usage / selection / argument refusal (nothing was driven)
-  3  preconditions (Opik or daemon down, a reset the keeper would refuse for a run
+  3  preconditions (Opik or daemon down, a judge it could not use, whether `--check`
+     (the release wrapper's preflight) or the planning gate before any run finds it, a
+     reset the keeper would refuse for a run
      that starts every trial from the eval home's snapshot, the eval home's engine
      refusing coding launches, or its admission probe failing, before a sweep that holds
      a delegated task, a trial's starting state that could not be put back before any
@@ -3231,8 +3233,8 @@ def _check(cfg, args) -> int:
 
 def _planning_gate(cfg, cases, want_judge) -> int | None:
     """Refusals that apply even to `--estimate`: a selection this runner must never
-    execute, and a judge it could not use. Printing a plan for either invites a run
-    that cannot happen."""
+    execute (2), and a judge it could not use, a precondition as `--check` finds it (3).
+    Printing a plan for either invites a run that cannot happen."""
     policy_error = _selection_policy_error(cases)
     if policy_error:
         print(f"capability risk policy refused selection: {policy_error}", file=sys.stderr)
@@ -3244,7 +3246,7 @@ def _planning_gate(cfg, cases, want_judge) -> int | None:
     judge_error = _independent_judge_error(cfg, want_judge)
     if judge_error:
         print(f"judge precondition failed: {judge_error}", file=sys.stderr)
-        return 2
+        return 3
     return None
 
 

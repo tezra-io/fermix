@@ -68,10 +68,10 @@
 #     could not restore once a trial had finished among them), or without a code of
 #     its own
 #   3 preconditions: a stage before any sweep failed (sync, up, preflight, another
-#     owner), a runner's own exit 3 (unmet preconditions, no route, a trial's seeded
-#     state it could not restore before any trial had finished), or a teardown that
-#     failed after a green run
-#   2 a runner refused its selection, arguments or judge
+#     owner), a runner's own exit 3 (unmet preconditions, a judge it could not use, no
+#     route, a trial's seeded state it could not restore before any trial had
+#     finished), or a teardown that failed after a green run
+#   2 a runner refused its selection or arguments
 #   5 every required component measured, a release gate red
 #   0 every required component measured, every gate green (a soft axis has none),
 #     the teardown clean

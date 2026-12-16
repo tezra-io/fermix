@@ -6183,7 +6183,7 @@ _RUN_PATHS = {
                             (("task_set_unreadable", None),), 4),
     "no_route_after_trials": (_no_route, "invalid", "no_route", "observer", (), 3),
     "judge_missing_at_planning": (lambda t, m: _gate_only(t, m, "planning"),
-                                  None, None, None, (), 2),
+                                  None, None, None, (), 3),
     "judge_missing_at_check": (lambda t, m: _gate_only(t, m, "check"),
                                None, None, None, (), 3),
     "rubric_only_with_the_judge_off": (lambda t, m: _judge_off(t, m, _RUBRIC_ONLY),
