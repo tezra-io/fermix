@@ -67,7 +67,7 @@
 (* up to its next call into another process, one Memory.Repo call (all     *)
 (* SQLite goes through that one process), or one effect at a platform.     *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 3d3b2ac93ec8
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 4dbbb31a4287
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ bc1ba98e258f
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4

@@ -52,6 +52,8 @@
 (*    (handle_continue :reconcile).                                        *)
 (*                                                                         *)
 (* Not modelled:                                                           *)
+(*  - Code index restoration observes previously authorized native       *)
+(*    metadata. It never claims a turn or resumes a provider command.      *)
 (*  - what each rail's sweep writes and what its own spec proves about it  *)
 (*    (job_runs, reminder_delivery, harness_delivery, open_loop_lifecycle, *)
 (*    cue_inbox): each of those specs assumes the one engine this spec     *)
@@ -82,7 +84,7 @@
 (* engine's worker, or the end of a process.                               *)
 (***************************************************************************)
 
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/supervisor.ex @ 017c024a52a9
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/supervisor.ex @ c8455d3d99a9
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 000670f9ddaa
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,call_row_sweep @ fb5e9be454fb
