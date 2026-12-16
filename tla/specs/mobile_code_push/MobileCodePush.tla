@@ -10,13 +10,16 @@
 (* presentation grace is one step. A read can arrive on a different app.   *)
 (* Replacing the pairing forbids a send to the new key. A packet already   *)
 (* sealed for the old key can still arrive. No app or platform is fair.    *)
+(* Provider login incidents are separate from per-turn deliveries. An     *)
+(* incident's recovery and a delayed alert check withdraw only the exact   *)
+(* notice they verified. Account changes are exercised in engine tests.    *)
 (* Multiple devices, lock screens and provider outcomes are outside this   *)
 (* model. The execution journal, protocol and relay have separate tests.   *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 2040a8b0e129
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ 0c255ed92cd0
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 7c7e8f6af63d
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ fd082b06d26f
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/schema.ex#notifications @ 1e8aee7fea4a
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/alert.ex @ 455d63bb6ce0
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/alert.ex @ 92729452be8a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/code_dispatcher.ex @ 03d43204a9d8
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex#notify_code,pairing,deliver_code,code_apns,routes @ 3a10a3546959
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send_once,attempt_once,prepare,request,classify,classify_answer @ 9b24a8aacd3b
