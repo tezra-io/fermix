@@ -225,6 +225,21 @@ defmodule FermixCore.Coding.Live do
   def handle_call({:control, _, _, _}, _, %{outcome: result} = s) when not is_nil(result),
     do: {:reply, {:error, :already_terminal}, s}
 
+  def handle_call({:control, actor, _, %{"type" => "coding_rule_preview"} = req}, _, s) do
+    result =
+      with {:ok, card} <- Map.fetch(s.cards, req["decision_id"]),
+           false <- Map.get(card, :answered, false),
+           :ok <- authorized(s),
+           {:ok, :current} <- transition(s, {:rule_preview, req["expected_rev"]}) do
+        Decision.preview(card, req, actor)
+      else
+        {:error, why} -> {:error, why}
+        _ -> {:error, :already_resolved}
+      end
+
+    {:reply, result, s}
+  end
+
   def handle_call({:control, actor, _, %{"type" => "coding_answer"} = req}, _, s) do
     case answer(s, actor, req) do
       {:ok, next} -> {:reply, {:ok, %{accepted: true}}, next}
@@ -412,7 +427,7 @@ defmodule FermixCore.Coding.Live do
   defp answer(s, actor, req) do
     with {:ok, card} <- Map.fetch(s.cards, req["decision_id"]),
          false <- Map.get(card, :answered, false),
-         {:ok, response} <- Decision.answer(card, req),
+         {:ok, response} <- Decision.answer(card, req, actor),
          :ok <- authorized(s),
          {:ok, :claimed} <- transition(s, {:claim, card.id, card.digest, card.worker, actor, req}) do
       respond(s, card, response)

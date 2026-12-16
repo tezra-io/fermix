@@ -77,6 +77,36 @@ defmodule FermixCore.Coding.DecisionTest do
     assert {:error, :invalid_answer} = reply.(["not-offered"])
   end
 
+  test "an action too large to display can only be declined with a choice the agent offered" do
+    allow = %{"id" => "vendor-yes", "kind" => "allow_once", "label" => "Allow once"}
+    deny = %{"id" => "vendor-no", "kind" => "deny", "label" => "Decline"}
+
+    action = %{
+      @question
+      | "kind" => "edit",
+        "fields" => [],
+        "choices" => [allow, deny],
+        "detail" => String.duplicate("line\n", 6400) <> "last change"
+    }
+
+    assert {:ok, card} = Decision.issue(action, @r, "worker")
+    assert %{blocked_reason: "action_too_large", choices: [%{kind: "deny", id: id}]} = card.view
+    refute card.view.detail =~ "last change"
+
+    assert {:ok, %{choice: "vendor-no"}} =
+             Decision.answer(card, %{"choice_id" => id, "digest" => card.digest})
+
+    assert {:error, :unsupported_decision} =
+             Decision.issue(%{action | "choices" => [allow]}, @r, "worker")
+  end
+
+  test "a save choice without a complete description is never accepted" do
+    unsafe = %{"id" => "save", "kind" => "save_rule", "label" => "Save"}
+
+    assert {:error, :unsupported_decision} =
+             Decision.issue(%{@question | "choices" => [unsafe]}, @r, "worker")
+  end
+
   test "several complete actions and a large stream fit a frame without truncated approval controls" do
     cards =
       for _n <- 1..4, into: %{} do

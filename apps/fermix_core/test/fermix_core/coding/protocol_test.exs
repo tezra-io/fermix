@@ -19,6 +19,21 @@ defmodule FermixCore.Coding.ProtocolTest do
     "text" => "Run the tests."
   }
 
+  test "the projected line limit includes escaped text, the envelope and newline" do
+    frame = %{
+      type: "coding_result",
+      request_id: "r",
+      result: %{text: String.duplicate("\n", 16_341)}
+    }
+
+    assert {:ok, line} = Protocol.encode_event(frame)
+    assert byte_size(line) <= 32_768 and String.ends_with?(line, "\n")
+    assert Jason.decode!(line)["coding_v"] == 1
+
+    assert {:error, :frame_too_large} =
+             Protocol.encode_event(put_in(frame.result.text, String.duplicate("\n", 16_384)))
+  end
+
   test "the notice exchange distinguishes a display from a read and advances the committed cursor" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_notices.jsonl")
 
@@ -91,6 +106,16 @@ defmodule FermixCore.Coding.ProtocolTest do
       assert [] ==
                FermixTestSupport.WireSchema.errors(frame, schema["$defs"][frame["type"]], schema)
     end
+  end
+
+  test "local and linked errors agree and never include a raw path or a vendor diagnostic" do
+    local = Protocol.error("req", {:workspace_locked, "/home/someone/private"})
+    linked = Protocol.error("req", {:linked, "workspace_locked"})
+    assert local == linked
+    assert local.code == "workspace_locked" and local.message =~ "checkout"
+    refute inspect(local) =~ "private"
+    assert %{code: "operation_failed"} = Protocol.error("req", {:linked, "private output"})
+    assert %{code: "stale_revision", revision: 3} = Protocol.error("req", {:stale_revision, 3})
   end
 
   test "one explicit Code scope, never inferred from a chat or list channel" do

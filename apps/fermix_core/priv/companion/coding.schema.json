@@ -1137,6 +1137,9 @@
         },
         "answers": {
           "$ref": "#/$defs/answers"
+        },
+        "confirmation_id": {
+          "$ref": "#/$defs/id"
         }
       },
       "required": [
@@ -1150,7 +1153,8 @@
         "task_id",
         "turn_id",
         "decision_id",
-        "digest"
+        "digest",
+        "choice_id"
       ]
     },
     {
@@ -3105,6 +3109,62 @@
         "action_window",
         "agent",
         "account_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_rule_preview"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "turn_id": {
+          "$ref": "#/$defs/id"
+        },
+        "decision_id": {
+          "$ref": "#/$defs/id"
+        },
+        "digest": {
+          "$ref": "#/$defs/id"
+        },
+        "choice_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "task_id",
+        "turn_id",
+        "decision_id",
+        "digest",
+        "choice_id"
       ]
     }
   ]

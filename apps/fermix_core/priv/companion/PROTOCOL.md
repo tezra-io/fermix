@@ -1836,6 +1836,15 @@ or revoke access. The account home and protected folders cannot be granted.
 `coding_default` saves an explicit destination for this home or clears the
 preference. Its revision starts at zero. A suggestion never updates it.
 
+Every projected Code line is at most 32 KiB, including JSON escaping
+and the final newline. The reader has a 1 MiB outstanding budget
+including space for eight simultaneous replies. A stalled connection
+can be closed without stopping the work. Recover using receipts, the
+last row cursor and the notice cursor. A `detached` reply means Close
+arrived while a detail request was in flight. It carries no content.
+For `coding_error`, use `code` to choose recovery and `message` to
+explain it. A `stale_revision` also returns the current `revision`.
+
 On Send use the `coding_turn` variant for the intent. Store the receipt's
 `executor_id`, `task_id`, `thread_id`, `turn_id` and `revision`.
 `coding_status` names the original request. An unknown result must be
@@ -1856,6 +1865,19 @@ answers are a list of `field_id` and `value` pairs. Never reconstruct a
 choice from history. A stale or already answered question requires a new
 view. `coding_cancel` requests Stop for just one turn. Wait for its terminal
 state before reporting success.
+
+A choice marked `requires_confirmation` is persistent. Fetch
+`coding_rule_preview` with the same computer, binding, action window,
+task, turn, revision, decision, choice and digest. Display the returned
+`rule.match`, `destination`, `impact` and `revoke`. Require an explicit
+second confirmation. Only then send `coding_answer` with
+`confirmation_id` and a fresh request ID. This proof works only on that
+device, in that window for that exact action. Never submit a new rule,
+store the proof or interpret it as a session-wide grant. Dismissal sends
+nothing. A new device or action window requires another preview.
+A card with `blocked_reason = "action_too_large"` cannot offer approval.
+Show the provider's available denial or cancellation choices and Stop.
+A request with no usable answer ends visibly as unsupported.
 
 `coding_inbox` reads committed results and questions on one target.
 `coding_read` names an exact notice revision. Pull again on reconnect.

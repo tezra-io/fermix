@@ -147,6 +147,34 @@ defmodule FermixCoding.CodexTest do
     end
   end
 
+  test "network amendments distinguish deny from allow, never accept an arbitrary policy" do
+    s = ready()
+
+    proposal = %{
+      "applyNetworkPolicyAmendment" => %{
+        "network_policy_amendment" => %{"action" => "deny", "host" => "fixture.example"}
+      }
+    }
+
+    unsafe =
+      put_in(proposal, ["applyNetworkPolicyAmendment", "network_policy_amendment", "host"], "*")
+
+    broad = %{"acceptWithExecpolicyAmendment" => %{"execpolicy_amendment" => []}}
+
+    req =
+      message("item/commandExecution/requestApproval", %{
+        "command" => "make test",
+        "itemId" => "n",
+        "availableDecisions" => [unsafe, broad, proposal, "cancel"]
+      })
+      |> Map.put("id", 18)
+
+    assert {:ok, _, [{:event, %{"choices" => [rule, cancel]}}]} = Codex.native(s, req)
+    assert rule["kind"] == "save_rule" and cancel["kind"] == "cancel"
+    assert rule["rule"]["match"] == "deny fixture.example"
+    assert rule["rule"]["destination"] == "codex_network"
+  end
+
   test "commands offer only native choices and relay an exact policy amendment without minting a denial" do
     s = ready()
 
@@ -166,6 +194,16 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, s, [{:event, card}]} = Codex.native(s, msg)
     assert card["detail"] =~ "make test"
     assert Enum.map(card["choices"], & &1["kind"]) == ~w(allow_once save_rule cancel)
+
+    assert %{
+             "match" => ~s(["make","test"]),
+             "destination" => "codex_rules",
+             "impact" => impact,
+             "revoke" => how
+           } =
+             Enum.at(card["choices"], 1)["rule"]
+
+    assert impact =~ "future" and how =~ "rules"
     chosen = Enum.at(card["choices"], 1)["id"]
     reply = %{"type" => "answer", "ref" => card["ref"], "choice" => chosen, "answers" => %{}}
 

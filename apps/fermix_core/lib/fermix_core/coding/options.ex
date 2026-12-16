@@ -42,7 +42,7 @@ defmodule FermixCore.Coding.Options do
 
   defp budget(model, {prior, bytes} = state) do
     total = bytes + byte_size(Jason.encode!(model)) + 1
-    if total > 56_000, do: {:halt, state}, else: {:cont, {[model | prior], total}}
+    if total > 28_000, do: {:halt, state}, else: {:cont, {[model | prior], total}}
   end
 
   defp finish_page(_, [_ | _], []), do: {:error, :model_limit}

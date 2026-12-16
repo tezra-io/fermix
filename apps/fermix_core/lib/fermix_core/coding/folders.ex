@@ -14,7 +14,7 @@ defmodule FermixCore.Coding.Folders do
   @doc "Browse directories from opaque handles. The user home is a listing anchor, never a grant."
   @spec page(map(), map()) :: {:ok, map()} | {:error, term()}
   def page(scope, request) when is_map(scope) and is_map(request) do
-    limit = Map.get(request, "limit", 50)
+    limit = min(32, Map.get(request, "limit", 32))
 
     with {:ok, root} <- directory(scope, request["parent_id"]),
          {:ok, names} <- File.ls(root),
@@ -46,6 +46,7 @@ defmodule FermixCore.Coding.Folders do
     for name <- names,
         String.valid?(name),
         not String.starts_with?(name, "."),
+        not Regex.match?(~r/[\x00-\x1F\x7F]/, name),
         byte_size(name) <= 255,
         path = Path.join(root, name),
         {:ok, %{type: :directory}} <- [File.lstat(path)],

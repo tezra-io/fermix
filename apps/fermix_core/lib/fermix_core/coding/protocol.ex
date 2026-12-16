@@ -28,6 +28,82 @@ defmodule FermixCore.Coding.Protocol do
   def available?(opts \\ []) when is_list(opts),
     do: Keyword.get(opts, :enabled?, &Config.enabled?/0).()
 
+  @doc "The event budget includes the Code envelope, JSON escapes and line terminator."
+  @spec encode_event(map()) :: {:ok, binary()} | {:error, :frame_too_large | :invalid_output}
+  def encode_event(frame) when is_map(frame) do
+    case Jason.encode(Map.put(frame, :coding_v, @version)) do
+      {:ok, json} when byte_size(json) < 32_768 -> {:ok, json <> "\n"}
+      {:ok, _} -> {:error, :frame_too_large}
+      {:error, _} -> {:error, :invalid_output}
+    end
+  end
+
+  @messages %{
+    "detached" => "This session has been closed on this device.",
+    "too_many_followed" => "Close a session on this device before following another.",
+    "continue_required" => "Choose Continue on this computer to see its Code sessions.",
+    "not_authorized" => "Code access changed. Check this device and reconnect.",
+    "access_required" => "Approve this project folder on the selected computer first.",
+    "account_checking" =>
+      "Fermix is verifying the CLI account. Refresh after the check finishes.",
+    "account_changed" =>
+      "The CLI login changed. Verify the account on this computer before continuing.",
+    "cli_unavailable" => "Install the coding CLI on the selected computer and check again.",
+    "unsupported_cli" =>
+      "This CLI version is not supported. Check the installation on the selected computer.",
+    "signed_out" => "Sign in to the coding CLI on the selected computer, then check again.",
+    "confirmation_required" =>
+      "Review the exact rule and its scope before confirming it on this device.",
+    "permission_required" => "Choose one of the current permission options before sending.",
+    "permission_unavailable" => "The chosen model does not support these permissions.",
+    "invalid_choice" => "Open the current request and select an available response.",
+    "stale_options" =>
+      "The provider settings changed. Review the current choices before sending.",
+    "stale_revision" => "This item changed. Refresh it before acting.",
+    "stale_page" => "The list changed. Reload it from the first page.",
+    "workspace_locked" =>
+      "Another operation may be writing to this checkout. Check its status first.",
+    "external_writer" =>
+      "This session is active elsewhere. Follow it here and answer where it started.",
+    "code_capacity_full" =>
+      "All coding slots on this computer are in use. Wait for a turn to finish.",
+    "restart_pending" => "A restart is pending. Finish current work or cancel the restart.",
+    "executor_offline" => "This computer is offline. Keep the draft until it reconnects.",
+    "worker_unavailable" =>
+      "The coding worker is unavailable on this computer. Check the engine installation.",
+    "outcome_unknown" =>
+      "Check the original request on this computer before sending anything again.",
+    "already_resolved" => "This request was already answered. Refresh the session.",
+    "expired_action" => "Reconnect and check the existing receipt before starting a new action.",
+    "frame_too_large" => "This result is too large to display. Open a smaller selection.",
+    "operation_failed" => "Code could not complete this request. Check the session status."
+  }
+
+  @doc "Never reflect a filesystem path, native diagnostic or untrusted linked error."
+  @spec error(String.t() | nil, term()) :: map()
+  def error(id, {:stale_revision, n}) when is_integer(n),
+    do: Map.put(error(id, :stale_revision), :revision, n)
+
+  def error(id, {:workspace_locked, _}), do: error(id, :workspace_locked)
+
+  def error(id, {:linked, code}) when is_binary(code) do
+    if Regex.match?(~r/\A[a-z][a-z0-9_]{0,63}\z/, code),
+      do: failure(id, code),
+      else: error(id, :operation_failed)
+  end
+
+  def error(id, reason) when is_atom(reason), do: failure(id, Atom.to_string(reason))
+  def error(id, _), do: error(id, :operation_failed)
+
+  defp failure(id, code) do
+    %{
+      type: "coding_error",
+      request_id: id,
+      code: code,
+      message: Map.get(@messages, code, @messages["operation_failed"])
+    }
+  end
+
   @spec version() :: pos_integer()
   def version, do: @version
 

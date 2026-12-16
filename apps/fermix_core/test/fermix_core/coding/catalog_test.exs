@@ -107,12 +107,12 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{cursor: nil, coverage: "complete"}} = catalog(ctx, {:progress, s})
 
     tasks =
-      Enum.reduce(1..6, {[], nil}, fn _, {all, token} ->
+      Enum.reduce_while(1..20, {[], nil}, fn _, {all, token} ->
         assert {:ok, %{rows: page, next_cursor: next}} =
                  catalog(ctx, {:list, s, %{cursor: token}})
 
         assert length(page) <= 50
-        {all ++ page, next}
+        {if(next, do: :cont, else: :halt), {all ++ page, next}}
       end)
 
     assert {all, nil} = tasks
@@ -228,7 +228,7 @@ defmodule FermixCore.Coding.CatalogTest do
         assert {:ok, %{rows: [_ | _] = page, next_cursor: next} = result} =
                  catalog(ctx, {:list, s, %{cursor: cursor}})
 
-        assert byte_size(Jason.encode!(result)) < 50_000
+        assert byte_size(Jason.encode!(result)) < 32_000
         {if(next, do: :cont, else: :halt), {ids ++ Enum.map(page, & &1.task_id), next}}
       end)
 

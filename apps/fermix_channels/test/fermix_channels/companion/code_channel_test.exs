@@ -78,6 +78,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       repo: repo,
       index: index,
       registry: registry,
+      active: registry,
       passive: passive,
       check: check,
       computer_name: "Studio Mac",
@@ -167,6 +168,71 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   test "an owner cannot bypass the global operator switch through a direct Code stream", ctx do
     assert %{"type" => "error"} = hello(ctx)
     refute_received {:scan, _}
+  end
+
+  test "a Code subscriber has a bounded outbound queue and a safe remediation message", ctx do
+    %{"targets" => [target]} = hello(ctx)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    socket = :sys.get_state(connection).socket
+
+    assert {:ok, [high_watermark: 1_048_576, low_watermark: 131_072]} =
+             :inet.getopts(socket, [:high_watermark, :low_watermark])
+
+    req = %{
+      type: "coding_list",
+      coding_v: 1,
+      request_id: "restricted",
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"]
+    }
+
+    assert %{"code" => "continue_required", "message" => why} = send_request(ctx, req)
+    assert why =~ "Continue"
+    refute why =~ ctx.home
+  end
+
+  test "a late open never reattaches a closed reader or bypasses the eight-follow bound", ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+
+    req = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 1,
+      executor_id: host,
+      binding_revision: target["binding_revision"]
+    }
+
+    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    slow = make_ref()
+    # Deliver the task result ourselves after the close, in the opposite
+    # order from the requests. No race against a worker or a timer.
+    :sys.replace_state(connection, fn state ->
+      opened = MapSet.new(for i <- 1..7, do: {host, "t#{i}"})
+
+      pending = %{
+        "type" => "coding_open",
+        "request_id" => "pending",
+        "executor_id" => host,
+        "task_id" => "t8"
+      }
+
+      state |> put_in([:code, :opened], opened) |> put_in([:code, :pending, slow], pending)
+    end)
+
+    base = Map.take(req, [:coding_v, :executor_id, :binding_revision])
+    open = Map.merge(base, %{type: "coding_open", task_id: "t9", request_id: "extra"})
+    assert %{"code" => "too_many_followed"} = send_request(ctx, open)
+    close = Map.merge(base, %{type: "coding_close", task_id: "t8", request_id: "close"})
+    assert %{"type" => "coding_result"} = send_request(ctx, close)
+    send(connection, {slow, {:ok, %{task_id: "t8", title: "private"}}})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"request_id" => "pending", "code" => "detached"} = Jason.decode!(line)
+    refute line =~ "private"
+    refute MapSet.member?(:sys.get_state(connection).code.opened, {host, "t8"})
   end
 
   test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",

@@ -39,10 +39,7 @@ defmodule FermixCoding.Driver do
     ref = token()
 
     {options, replies} =
-      Enum.map_reduce(info.choices, %{}, fn {key, label, action}, map ->
-        id = token()
-        {%{"kind" => key, "label" => label, "id" => id}, Map.put(map, id, action)}
-      end)
+      Enum.map_reduce(info.choices, %{}, &choice/2)
 
     card = %{
       "type" => "decision",
@@ -54,6 +51,41 @@ defmodule FermixCoding.Driver do
       "fields" => fields
     }
 
+    {card, replies} = bounded(card, replies)
     {card, Map.merge(actions, %{ref: ref, replies: replies, answered: false})}
+  end
+
+  # Keep native data out of the primary if the complete request
+  # cannot fit an app frame. A negative answer still selects the
+  # provider's exact response, or the unsupported request ends the turn.
+  defp bounded(card, replies) do
+    if byte_size(Jason.encode!(card)) > 32_768 do
+      choices = Enum.filter(card["choices"], &(&1["kind"] in ~w(deny cancel)))
+      proof = Base.url_encode64(:crypto.hash(:sha256, Jason.encode!(card)), padding: false)
+
+      view =
+        Map.merge(card, %{
+          "blocked_reason" => "action_too_large",
+          "native_digest" => proof,
+          "choices" => choices,
+          "title" => "Action too large to display",
+          "detail" => "",
+          "fields" => []
+        })
+
+      {view, Map.take(replies, Enum.map(choices, & &1["id"]))}
+    else
+      {card, replies}
+    end
+  end
+
+  defp choice({"save_rule", label, action, rule}, map) do
+    {entry, replies} = choice({"save_rule", label, action}, map)
+    {Map.put(entry, "rule", rule), replies}
+  end
+
+  defp choice({key, label, action}, map) do
+    id = token()
+    {%{"kind" => key, "label" => label, "id" => id}, Map.put(map, id, action)}
   end
 end

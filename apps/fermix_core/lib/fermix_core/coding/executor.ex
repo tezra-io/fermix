@@ -232,7 +232,7 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_turn"} = request), do: Execution.start(scope, request)
 
   def call(scope, %{"type" => type, "task_id" => id} = request)
-      when type in ~w(coding_cancel coding_steer coding_answer) do
+      when type in ~w(coding_cancel coding_steer coding_rule_preview coding_answer) do
     with {:ok, _} <- task(scope, id), do: Live.control(scope, request)
   end
 

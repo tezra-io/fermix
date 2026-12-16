@@ -17,8 +17,7 @@ defmodule FermixCoding.Claude.Approvals do
       when is_binary(id) and is_binary(tool) and
              is_binary(use_id) and is_map(input) and map_size(s.pending) < 8 do
     with false <- Enum.any?(s.pending, fn {_, h} -> h.id == id or h.use_id == use_id end),
-         {:ok, kind, info, fields} <- describe(tool, input, call),
-         true <- byte_size(info.detail) <= 32_768 do
+         {:ok, kind, info, fields} <- describe(tool, input, call) do
       handle = %{id: id, use_id: use_id, input: input}
       {card, pending} = Driver.question(kind, info, handle, fields)
       {:ok, put_in(s.pending[pending.ref], pending), [{:event, card}]}
@@ -94,17 +93,42 @@ defmodule FermixCoding.Claude.Approvals do
           "type" => "addRules",
           "behavior" => "allow",
           "destination" => dst,
-          "rules" => [%{"toolName" => ^tool, "ruleContent" => rule}]
+          "rules" => [%{"toolName" => ^tool, "ruleContent" => rule} = match]
         } = update <- updates,
         dst in ["session", "localSettings", "userSettings", "projectSettings"],
-        is_binary(rule) and rule != "" do
-      if dst == "session",
-        do: {"allow_session", "Allow #{rule} for this session", update},
-        else: {"save_rule", "Save #{rule} in #{dst}", update}
+        map_size(update) == 4 and map_size(match) == 2,
+        is_binary(rule) and byte_size(rule) in 1..512 and String.trim(rule) not in ["", "*", "**"] do
+      suggestion(tool, rule, dst, update)
     end
   end
 
   defp rules(_, _), do: []
+
+  defp suggestion(_, rule, "session", update),
+    do: {"allow_session", "Allow #{rule} for this session", update}
+
+  defp suggestion(tool, rule, dst, update) do
+    impact =
+      case dst do
+        "localSettings" ->
+          "Allow matching calls for you in future sessions in this project."
+
+        "projectSettings" ->
+          "Allow matching calls in this project. Shared project settings can affect other contributors."
+
+        "userSettings" ->
+          "Allow matching calls in future sessions across this user's projects."
+      end
+
+    details = %{
+      "match" => "#{tool}(#{rule})",
+      "destination" => dst,
+      "impact" => impact,
+      "revoke" => "Remove the matching rule in Claude Code permissions at the same scope."
+    }
+
+    {"save_rule", "Save #{rule} in #{dst}", update, details}
+  end
 
   @spec answer(map(), map()) :: Driver.reply()
   def answer(s, %{"ref" => ref, "choice" => choice, "answers" => answers}) when is_map(answers) do

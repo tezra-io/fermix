@@ -7,9 +7,12 @@ defmodule FermixChannels.Companion.CodeChannel do
   alias FermixCore.Coding.Alert
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Service
-  alias FermixCore.Companion.Protocol, as: Companion
 
   @in_flight 8
+  @budget 1_048_576
+  # Leave space for every in-flight reply before handing more bytes to
+  # the socket. A stalled reader can resubscribe from its durable cursor.
+  @send_limit @budget - @in_flight * 32_768
 
   @doc "Capability discovery alone starts no store, watcher or provider."
   @spec advertise(map(), map(), pos_integer(), term()) :: map()
@@ -48,6 +51,7 @@ defmodule FermixChannels.Companion.CodeChannel do
          {:ok, scope, hello} <-
            Service.open(identity, Keyword.put(opts, :notice_pairing, pairing)),
          hello = if(pairing, do: Map.put(hello, :notices_v, 1), else: hello),
+         :ok <- :inet.setopts(state.socket, high_watermark: @budget, low_watermark: 131_072),
          :ok <- subscribe(scope, state),
          :ok <- send_frame(state, Map.merge(hello, %{type: "coding_hello", primary_epoch: epoch})) do
       code = %{scope: scope, pending: %{}, opened: MapSet.new(), watches: %{}}
@@ -93,8 +97,15 @@ defmodule FermixChannels.Companion.CodeChannel do
   defp dispatch(code, state, %{"type" => "coding_open", "request_id" => id} = msg) do
     key = {msg["executor_id"], msg["task_id"]}
 
-    if MapSet.size(code.opened) >= 8 and not MapSet.member?(code.opened, key) do
-      case send_frame(state, error(id, :too_many_followed)) do
+    readers =
+      for {_, %{"type" => "coding_open", "executor_id" => host, "task_id" => id} = req} <-
+            code.pending,
+          not Map.get(req, :detached, false),
+          into: code.opened,
+          do: {host, id}
+
+    if MapSet.size(readers) >= 8 and not MapSet.member?(readers, key) do
+      case send_frame(state, Protocol.error(id, :too_many_followed)) do
         :ok -> {:cont, state}
         {:error, _} -> {:stop, state}
       end
@@ -103,10 +114,29 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
+  defp dispatch(
+         code,
+         state,
+         %{"type" => "coding_close", "executor_id" => host, "task_id" => id} = msg
+       ) do
+    pending =
+      Map.new(code.pending, fn
+        {ref, %{"type" => type, "task_id" => ^id, "executor_id" => ^host} = r}
+        when type in ~w(coding_open coding_live coding_history coding_decision coding_preview coding_blob) ->
+          {ref, Map.put(r, :detached, true)}
+
+        entry ->
+          entry
+      end)
+
+    code = %{code | opened: MapSet.delete(code.opened, {host, id}), pending: pending}
+    task(code, %{state | code: code}, msg)
+  end
+
   defp dispatch(code, state, msg), do: task(code, state, msg)
 
   defp task(%{pending: pending}, state, msg) when map_size(pending) >= @in_flight do
-    case send_frame(state, error(msg["request_id"], :busy)) do
+    case send_frame(state, Protocol.error(msg["request_id"], :busy)) do
       :ok -> {:cont, state}
       {:error, _reason} -> {:stop, state}
     end
@@ -202,6 +232,9 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
+  defp finish(state, %{"request_id" => id, detached: true}, _),
+    do: emit(state, Protocol.error(id, :detached))
+
   defp finish(state, request, result) do
     id = request["request_id"]
 
@@ -215,19 +248,15 @@ defmodule FermixChannels.Companion.CodeChannel do
                request_id: id,
                result: view
              }),
-           else: emit(state, error(id, :not_authorized))
+           else: emit(state, Protocol.error(id, :not_authorized))
 
       {:error, reason} ->
-        emit(state, error(id, reason))
+        emit(state, Protocol.error(id, reason))
     end
   end
 
-  defp track(state, %{"type" => type, "task_id" => id, "executor_id" => host}, _view)
-       when type in ["coding_open", "coding_close"] do
-    set = state.code.opened
-    key = {host, id}
-    next = if type == "coding_open", do: MapSet.put(set, key), else: MapSet.delete(set, key)
-    put_in(state.code.opened, next)
+  defp track(state, %{"type" => "coding_open", "task_id" => task, "executor_id" => host}, _) do
+    update_in(state.code.opened, &MapSet.put(&1, {host, task}))
   end
 
   defp track(state, %{"type" => type, "executor_id" => host, "binding_revision" => binding}, view)
@@ -309,33 +338,34 @@ defmodule FermixChannels.Companion.CodeChannel do
   end
 
   defp close(state, reason) do
-    _written = send_frame(state, error(nil, reason))
+    _written = send_frame(state, Protocol.error(nil, reason))
     {:stop, state}
   end
-
-  defp error(id, {:linked, code}) when is_binary(code),
-    do: %{type: "coding_error", request_id: id, code: code}
-
-  defp error(id, {:stale_revision, n}), do: Map.put(error(id, :stale_revision), :revision, n)
-
-  defp error(id, reason) when is_atom(reason),
-    do: %{type: "coding_error", request_id: id, code: Atom.to_string(reason)}
-
-  defp error(id, _reason), do: error(id, :operation_failed)
 
   defp emit(state, frame) do
     case send_frame(state, frame) do
       :ok -> {:noreply, state}
+      {:error, :frame_too_large} -> oversized(state, frame)
       {:error, _reason} -> {:stop, :normal, state}
     end
   end
 
+  defp oversized(state, %{type: "coding_rows"} = frame),
+    do: resync(state, frame[:executor_id] || frame["executor_id"])
+
+  defp oversized(state, %{type: "coding_result", request_id: id}),
+    do: emit(state, Protocol.error(id, :frame_too_large))
+
+  defp oversized(state, _), do: {:stop, :normal, state}
+
   defp send_frame(state, frame) do
-    with {:ok, json} <- Jason.encode(Map.put(frame, :coding_v, Protocol.version())),
-         true <- byte_size(json) <= Companion.max_line_bytes() do
-      :gen_tcp.send(state.socket, [json, "\n"])
+    with {:ok, line} <- Protocol.encode_event(frame),
+         {:ok, [send_pend: queue]} <- :inet.getstat(state.socket, [:send_pend]),
+         true <- queue + byte_size(line) <= @send_limit do
+      :gen_tcp.send(state.socket, line)
     else
-      _ -> {:error, :invalid_output}
+      false -> {:error, :reader_stalled}
+      {:error, reason} -> {:error, reason}
     end
   end
 end

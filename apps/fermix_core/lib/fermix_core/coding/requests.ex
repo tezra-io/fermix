@@ -20,7 +20,8 @@ defmodule FermixCore.Coding.Requests do
   # Reads and presentation are idempotent by notice revision. Even a
   # repeated request must see a correction or withdrawal since its reply.
   def once(s, %{"type" => op}, run)
-      when op in ["coding_read", "coding_presented"] and is_function(run, 1),
+      when op in ["coding_read", "coding_presented", "coding_rule_preview"] and
+             is_function(run, 1),
       do: run.(s)
 
   def once(s, %{"action_window" => _, "expected_rev" => _} = req, run)

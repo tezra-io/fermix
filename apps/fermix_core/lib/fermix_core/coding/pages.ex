@@ -180,12 +180,13 @@ defmodule FermixCore.Coding.Pages do
   # unread count to each row, plus the Code envelope. Continue after the
   # last row actually returned, even for multi-byte names and models.
   defp pack(rows, limit, convert) do
-    budget = min(48_000, 62_000 - 400 * limit)
+    budget = 28_000
 
     {page, _} =
       Enum.reduce_while(Enum.take(rows, limit), {[], 0}, fn data, {acc, size} = state ->
         row = convert.(data)
-        n = size + byte_size(Jason.encode!(row)) + 1
+        reserve = if row[:project_id], do: 640, else: 96
+        n = size + byte_size(Jason.encode!(row)) + reserve
         if n > budget, do: {:halt, state}, else: {:cont, {[row | acc], n}}
       end)
 

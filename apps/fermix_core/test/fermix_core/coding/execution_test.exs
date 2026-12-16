@@ -166,6 +166,64 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
   end
 
+  test "a durable rule requires a separate actor-bound preview before any native answer", ctx do
+    prepare = fn task, _, _ ->
+      script = ~S"""
+      set -eu
+      IFS= read -r init
+      echo '{"type":"bound","native_id":"native"}'
+      IFS= read -r send
+      echo '{"type":"decision","ref":"original","kind":"command","title":"Run tests","detail":"make test","choices":[{"id":"exact","kind":"save_rule","label":"Save","rule":{"match":"make test","destination":"codex_rules","impact":"Future calls","revoke":"Edit rules"}}]}'
+      IFS= read -r answer
+      printf '%s\n' "$answer" > answer
+      echo '{"type":"resolved","ref":"original"}'
+      echo '{"type":"result","outcome":"completed"}'
+      """
+
+      {:ok, %{program: "/bin/sh", argv: ["-c", script], env: %{}, cwd: task.cwd}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
+    {_, r} = launch(s)
+    assert %{pending: [card], revision: rev} = detail(s, r.task_id)
+    assert [%{requires_confirmation: true, id: id}] = card.choices
+
+    input = %{
+      "expected_rev" => rev,
+      "task_id" => r.task_id,
+      "turn_id" => r.turn_id,
+      "decision_id" => card.decision_id,
+      "digest" => card.digest,
+      "choice_id" => id
+    }
+
+    assert {:error, :confirmation_required} = Service.call(s, request(s, "answer", input))
+    preview = request(s, "rule_preview", input)
+
+    assert {:ok,
+            %{
+              confirmation_id: token,
+              rule: %{"match" => "make test", "destination" => "codex_rules"}
+            }} = Service.call(s, preview)
+
+    assert {:ok, %{confirmation_id: ^token}} = Service.call(s, preview)
+    data = Map.put(input, "confirmation_id", token)
+
+    assert {:error, :confirmation_required} =
+             Service.call(ctx.desktop, request(ctx.desktop, "answer", data))
+
+    refute File.exists?(Path.join(ctx.project, "answer"))
+    req = request(s, "answer", data)
+    assert {:ok, %{accepted: true}} = Service.call(s, req)
+    assert_receive {:coding_activity, _, _, :completed}, 15_000
+    assert {:ok, %{accepted: true}} = Service.call(s, req)
+
+    assert %{"choice" => "exact", "ref" => "original"} =
+             ctx.project |> Path.join("answer") |> File.read!() |> Jason.decode!()
+
+    assert {:error, :inactive} = Service.call(s, preview)
+  end
+
   test "a manual restart waits for the last local writer and lets a second app answer", ctx do
     parent = self()
 
@@ -801,6 +859,38 @@ defmodule FermixCore.Coding.ExecutionTest do
     fetch = Map.merge(attrs, %{"blob_id" => id, "sha256" => sha, "offset" => 0})
     assert {:ok, _} = Service.call(s, request(s, "close", attrs))
     assert {:error, :expired_blob} = Service.call(s, request(s, "blob", fetch))
+  end
+
+  test "deep file references stay inside a projected line, including every name through paging",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    dirs = List.duplicate(String.duplicate("z", 180), 4)
+    path = Path.join([ctx.project | dirs])
+    File.mkdir_p!(path)
+    names = for n <- 1..25, do: "record-#{n}-" <> String.duplicate("y", 160)
+    for name <- names, do: File.write!(Path.join(path, name), "sample")
+
+    folder =
+      Enum.reduce(dirs, nil, fn name, parent ->
+        attrs = %{"task_id" => r.task_id}
+        attrs = if parent, do: Map.put(attrs, "directory_id", parent), else: attrs
+        assert {:ok, %{files: rows}} = Service.call(ctx.phone, request(ctx.phone, "files", attrs))
+        Enum.find(rows, &(&1.name == name)).file_id
+      end)
+
+    {seen, nil} =
+      Enum.reduce_while(1..10, {[], nil}, fn _, {seen, cursor} ->
+        req = %{"task_id" => r.task_id, "directory_id" => folder}
+        req = if cursor, do: Map.put(req, "cursor", cursor), else: req
+
+        assert {:ok, %{files: files, next_cursor: next} = page} =
+                 Service.call(ctx.phone, request(ctx.phone, "files", req))
+
+        assert byte_size(Jason.encode!(page)) < 32_000
+        {if(next, do: :cont, else: :halt), {seen ++ Enum.map(files, & &1.name), next}}
+      end)
+
+    assert Enum.sort(seen) == Enum.sort(names)
   end
 
   test "an explicit unified diff covers the verified file and goes stale after a change", ctx do

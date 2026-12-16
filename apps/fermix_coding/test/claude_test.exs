@@ -50,6 +50,61 @@ defmodule FermixCoding.ClaudeTest do
     {s, id}
   end
 
+  test "a large command is passed for a full denial-only projection without losing the negative choices" do
+    {s, _} = running()
+
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => "cmd",
+      "input" => %{"command" => String.duplicate("a", 42_000)}
+    }
+
+    assert {:ok, _, [{:event, card}]} =
+             Claude.native(s, %{
+               "type" => "control_request",
+               "request_id" => "r",
+               "request" => call
+             })
+
+    assert Enum.map(card["choices"], & &1["kind"]) == ~w(deny cancel)
+    assert card["blocked_reason"] == "action_too_large"
+  end
+
+  test "a saved Claude rule names the requested destination and preserves its exact match" do
+    {s, _} = running()
+
+    rule = %{
+      "type" => "addRules",
+      "behavior" => "allow",
+      "destination" => "localSettings",
+      "rules" => [%{"toolName" => "Bash", "ruleContent" => "make test"}]
+    }
+
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => "t1",
+      "input" => %{"command" => "make test"},
+      "permission_suggestions" => [
+        rule,
+        put_in(rule, ["rules"], [%{"toolName" => "Bash", "ruleContent" => "*"}])
+      ]
+    }
+
+    assert {:ok, _, [{:event, card}]} =
+             Claude.native(s, %{
+               "type" => "control_request",
+               "request_id" => "r",
+               "request" => call
+             })
+
+    assert [%{"rule" => details}] = Enum.filter(card["choices"], &(&1["kind"] == "save_rule"))
+    assert details["match"] == "Bash(make test)" and details["destination"] == "localSettings"
+    assert details["impact"] =~ "this project" and details["revoke"] =~ "permissions"
+    refute Map.has_key?(hd(card["choices"]), "rule")
+  end
+
   test "only native structured requests become live permission cards" do
     {s, id} = running()
 

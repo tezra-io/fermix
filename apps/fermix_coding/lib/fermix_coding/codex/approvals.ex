@@ -16,7 +16,7 @@ defmodule FermixCoding.Codex.Approvals do
            params["threadId"] == s.thread and params["turnId"] == s.turn and is_binary(s.turn),
          false <- Enum.any?(s.pending, fn {_, h} -> h.id == id end),
          {:ok, kind, info, fields} <- describe(method, params, s),
-         true <- info.choices != [] and byte_size(info.detail) <= 32_768 do
+         true <- info.choices != [] do
       {card, handle} = Driver.question(kind, info, %{id: id}, fields)
       {:ok, put_in(s.pending[handle.ref], handle), [{:event, card}]}
     else
@@ -132,9 +132,12 @@ defmodule FermixCoding.Codex.Approvals do
   defp command_choices(nil), do: command_choices(["accept", "decline", "cancel"])
 
   defp command_choices(list) when is_list(list) and length(list) <= 16 do
-    for action <- list,
-        {kind, label} <- [describe_action(action)],
-        do: {kind, label, %{"decision" => action}}
+    for action <- list, choice = describe_action(action), choice != :unsupported do
+      case choice do
+        {kind, label} -> {kind, label, %{"decision" => action}}
+        {label, details, :persistent} -> {"save_rule", label, %{"decision" => action}, details}
+      end
+    end
   end
 
   defp command_choices(_), do: []
@@ -144,11 +147,53 @@ defmodule FermixCoding.Codex.Approvals do
   defp describe_action("decline"), do: {"deny", "Decline"}
   defp describe_action("cancel"), do: {"cancel", "Cancel turn"}
 
-  defp describe_action(%{"acceptWithExecpolicyAmendment" => value}) when is_map(value),
-    do: {"save_rule", "Save command rule"}
+  defp describe_action(
+         %{"acceptWithExecpolicyAmendment" => %{"execpolicy_amendment" => prefix} = amend} = value
+       )
+       when map_size(value) == 1 and map_size(amend) == 1 and is_list(prefix) and
+              length(prefix) in 1..32 do
+    if Enum.all?(prefix, &(is_binary(&1) and byte_size(&1) in 1..512)) and
+         String.trim(hd(prefix)) not in ["", "*"] do
+      rule = %{
+        "match" => Jason.encode!(prefix),
+        "destination" => "codex_rules",
+        "impact" =>
+          "Allow this command and future commands with this prefix in the Codex profile.",
+        "revoke" =>
+          "Remove the matching prefix from the Codex profile's rules and restart the affected sessions."
+      }
 
-  defp describe_action(%{"applyNetworkPolicyAmendment" => value}) when is_map(value),
-    do: {"allow_network", "Apply network rule"}
+      {"Save command rule", rule, :persistent}
+    else
+      :unsupported
+    end
+  end
+
+  defp describe_action(
+         %{
+           "applyNetworkPolicyAmendment" =>
+             %{"network_policy_amendment" => %{"action" => action, "host" => host} = entry} =
+               amend
+         } = value
+       )
+       when map_size(value) == 1 and map_size(amend) == 1 and map_size(entry) == 2 and
+              action in ["allow", "deny"] and
+              is_binary(host) and byte_size(host) in 1..255 do
+    if Regex.match?(~r/\A[a-zA-Z0-9.\-:\[\]]+\z/, host) do
+      rule = %{
+        "match" => action <> " " <> host,
+        "destination" => "codex_network",
+        "impact" =>
+          "Apply this network rule to future requests for this host in the Codex profile.",
+        "revoke" =>
+          "Remove the matching host rule from Codex network policy and restart the affected sessions."
+      }
+
+      {"Save network rule (#{action})", rule, :persistent}
+    else
+      :unsupported
+    end
+  end
 
   defp describe_action(_), do: :unsupported
 

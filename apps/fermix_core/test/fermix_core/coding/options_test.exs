@@ -261,7 +261,7 @@ defmodule FermixCore.Coding.OptionsTest do
     first = ctx.req
     assert {:ok, %{next_cursor: after_first} = one} = Options.describe(target, first)
     assert is_binary(after_first)
-    assert byte_size(Jason.encode!(one)) < 60_000
+    assert byte_size(Jason.encode!(one)) < 32_000
 
     assert {:error, :stale_page} =
              Options.describe(ctx.scope, Map.put(first, "cursor", after_first))
@@ -270,7 +270,7 @@ defmodule FermixCore.Coding.OptionsTest do
       Enum.reduce_while(1..12, {[], nil}, fn _, {ids, cursor} ->
         assert {:ok, v} = Options.describe(target, Map.put(first, "cursor", cursor))
         assert v.policy_revision == one.policy_revision
-        assert byte_size(Jason.encode!(v)) < 60_000
+        assert byte_size(Jason.encode!(v)) < 32_000
 
         {if(v.next_cursor, do: :cont, else: :halt),
          {ids ++ Enum.map(v.models, & &1.id), v.next_cursor}}

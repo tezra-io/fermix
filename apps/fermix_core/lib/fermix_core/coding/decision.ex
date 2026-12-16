@@ -6,9 +6,9 @@ defmodule FermixCore.Coding.Decision do
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Protocol
 
-  @choices ~w(allow_once allow_session save_rule allow_network deny cancel submit)
+  @choices ~w(allow_once allow_session save_rule deny cancel submit)
   @kinds ~w(command edit permission question tool network elicitation)
-  @budget 40_000
+  @budget 196_608
 
   @spec issue(map(), map(), String.t()) :: {:ok, map()} | {:error, atom()}
   def issue(
@@ -33,7 +33,15 @@ defmodule FermixCore.Coding.Decision do
         Protocol.digest(%{thread: r.thread_id, turn: r.turn_id, worker: worker, request: event})
 
       options = Enum.map(choices, fn c -> {Native.id(), c} end)
-      menu = for {key, c} <- options, do: %{id: key, label: c["label"], kind: c["kind"]}
+
+      menu =
+        for {key, c} <- options,
+            do: %{
+              id: key,
+              label: c["label"],
+              kind: c["kind"],
+              requires_confirmation: c["kind"] == "save_rule"
+            }
 
       view = %{
         decision_id: id,
@@ -47,20 +55,16 @@ defmodule FermixCore.Coding.Decision do
         fields: Enum.map(fields, & &1.view)
       }
 
-      if byte_size(Jason.encode!(view)) < 50_000 do
-        {:ok,
-         %{
-           id: id,
-           ref: ref,
-           digest: digest,
-           worker: worker,
-           view: view,
-           choices: Map.new(options),
-           fields: fields
-         }}
-      else
-        {:error, :unsupported_decision}
-      end
+      display(event, %{
+        id: id,
+        ref: ref,
+        digest: digest,
+        worker: worker,
+        view: view,
+        confirmation_key: :crypto.strong_rand_bytes(32),
+        choices: Map.new(options),
+        fields: fields
+      })
     else
       _ -> {:error, :unsupported_decision}
     end
@@ -68,12 +72,49 @@ defmodule FermixCore.Coding.Decision do
 
   def issue(_, _, _), do: {:error, :unsupported_decision}
 
-  defp choice?(%{"id" => id, "label" => text, "kind" => kind})
+  defp display(%{"blocked_reason" => "action_too_large"}, card), do: decline_only(card)
+
+  defp display(_, card) do
+    if byte_size(Jason.encode!(card.view)) <= 31_000, do: {:ok, card}, else: decline_only(card)
+  end
+
+  # A partial command or patch is never actionable. Retain only actual
+  # negative responses. There is no implicit or synthesized answer.
+  defp decline_only(card) do
+    negative = Enum.filter(card.view.choices, &(&1.kind in ["deny", "cancel"]))
+
+    view =
+      Map.merge(card.view, %{
+        blocked_reason: "action_too_large",
+        title: "Action too large to display",
+        detail: "The complete action is unavailable. Select a refusal below or stop the turn.",
+        choices: negative,
+        fields: []
+      })
+
+    if negative == [] do
+      {:error, :unsupported_decision}
+    else
+      safe = Map.take(card.choices, Enum.map(negative, & &1.id))
+      {:ok, %{card | view: view, choices: safe, fields: []}}
+    end
+  end
+
+  defp choice?(%{"id" => id, "label" => text, "kind" => kind} = choice)
        when is_binary(id) and is_binary(text) and
               byte_size(text) in 1..1024 and kind in @choices,
-       do: true
+       do: valid_rule?(kind, choice["rule"])
 
   defp choice?(_), do: false
+
+  defp valid_rule?("save_rule", rule) when is_map(rule) and map_size(rule) == 4 do
+    Enum.all?(~w(match destination impact revoke), fn k ->
+      is_binary(rule[k]) and byte_size(rule[k]) in 1..4096
+    end)
+  end
+
+  defp valid_rule?("save_rule", _), do: false
+  defp valid_rule?(_, value), do: is_nil(value)
 
   defp fields(list) when is_list(list) and length(list) <= 12 do
     fields =
@@ -124,10 +165,30 @@ defmodule FermixCore.Coding.Decision do
     %{view: view, key: key, values: Map.new(options, fn {k, v, _} -> {k, v} end)}
   end
 
-  @spec answer(map(), map()) :: {:ok, map()} | {:error, atom()}
-  def answer(%{choices: choices} = card, req) when is_map(req) do
+  @doc "Issue a confirmation for this pairing, this exact offered rule and this live action window."
+  @spec preview(map(), map(), String.t()) :: {:ok, map()} | {:error, atom()}
+  def preview(card, req, actor) when is_map(card) and is_map(req) and is_binary(actor) do
+    with true <- card.digest == req["digest"],
+         %{"kind" => "save_rule", "rule" => rule} <- card.choices[req["choice_id"]] do
+      {:ok,
+       %{
+         rule: rule,
+         confirmation_id: confirmation(card, req, actor),
+         decision_id: card.id,
+         choice_id: req["choice_id"],
+         digest: card.digest
+       }}
+    else
+      false -> {:error, :changed_action}
+      _ -> {:error, :invalid_choice}
+    end
+  end
+
+  @spec answer(map(), map(), String.t() | nil) :: {:ok, map()} | {:error, atom()}
+  def answer(%{choices: choices} = card, req, actor \\ nil) when is_map(req) do
     with true <- req["digest"] == card.digest,
          {:ok, c} <- Map.fetch(choices, req["choice_id"]),
+         :ok <- confirmed(c["kind"], card, req, actor),
          {:ok, answers} <- values(c["kind"], card.fields, Map.get(req, "answers", [])) do
       {:ok, %{type: "answer", ref: card.ref, choice: c["id"], answers: answers}}
     else
@@ -135,6 +196,29 @@ defmodule FermixCore.Coding.Decision do
       :error -> {:error, :invalid_choice}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  defp confirmed("save_rule", card, req, actor) do
+    token = req["confirmation_id"]
+
+    if is_binary(actor) and is_binary(token) and byte_size(token) == 43 and
+         :crypto.hash_equals(token, confirmation(card, req, actor)),
+       do: :ok,
+       else: {:error, :confirmation_required}
+  end
+
+  defp confirmed(_, _, %{"confirmation_id" => _}, _), do: {:error, :invalid_choice}
+  defp confirmed(_, _, _, _), do: :ok
+
+  defp confirmation(card, req, actor) do
+    input =
+      Map.take(
+        req,
+        ~w(action_window executor_id binding_revision expected_rev task_id turn_id decision_id choice_id digest)
+      )
+
+    msg = Protocol.digest(%{actor: actor, claim: input})
+    :crypto.mac(:hmac, :sha256, card.confirmation_key, msg) |> Base.url_encode64(padding: false)
   end
 
   defp values(kind, _, []) when kind in ~w(deny cancel), do: {:ok, %{}}

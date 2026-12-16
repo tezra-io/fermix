@@ -10,7 +10,8 @@ defmodule FermixCore.Coding.Files do
   @sensitive ~w(.pem .p12 .pfx .der .key .kdbx .sqlite .db .mobileprovision)
   @spec page(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def page(s, task, req) when is_map(s) and is_map(task) and is_map(req) do
-    limit = min(25, Map.get(req, "limit", 25))
+    # Ten maximum-size handles, escaped names and the cursor fit a Code line.
+    limit = min(10, Map.get(req, "limit", 10))
 
     with {:ok, ctx} <- Reference.context(s, task),
          {:ok, dir, path} <- directory(ctx, task, req["directory_id"], s.opts),
