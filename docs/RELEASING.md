@@ -78,6 +78,16 @@ schema says that field may be null.
   ships: otherwise a failing released-contract test is a break to fix, never a
   snapshot to retake.
 
+## Bundled coding worker
+
+Bump `apps/fermix_coding/mix.exs` with the umbrella and the other engine
+applications. Each distribution includes the same runtime and an independent
+`coding.boot` entry. The app archive, standalone extraction and both installed
+Linux packages run `scripts/release/verify_coding_worker.sh` against their own
+payload. It exercises the production engine launcher, build identity and
+process cleanup with a local echo. It needs no vendor installation or login.
+A failed probe blocks publication. Never substitute a different worker.
+
 ## Install paths to walk before announcing
 
 The release rail proves the *artifact*: it is signed, its checksum matches, it runs,

@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.WorkerBoot do
   alias FermixCore.BuildInfo
 
   @apps ~w(elixir logger jason fermix_coding fermix_nif)a
+  @started Enum.sort(~w(kernel stdlib compiler crypto) ++ Enum.map(@apps, &Atom.to_string/1))
   @source_build Mix.env() in [:dev, :test]
 
   @spec open() :: {:ok, port()} | {:error, atom()}
@@ -30,12 +31,18 @@ defmodule FermixCore.Coding.WorkerBoot do
 
     if message["type"] == "hello" and message["version"] == identity.product_version and
          message["build"] == expected and message["source"] == identity.source_commit and
-         is_binary(message["pid"]) and is_list(message["applications"]) do
+         worker_pid?(message["pid"]) and is_list(message["applications"]) and
+         Enum.sort(message["applications"]) == @started do
       :ok
     else
       {:error, :worker_mismatch}
     end
   end
+
+  defp worker_pid?(pid) when is_binary(pid),
+    do: pid != System.pid() and Regex.match?(~r/\A[1-9][0-9]{0,10}\z/, pid)
+
+  defp worker_pid?(_), do: false
 
   defp spawn_erts(root, dir, boot) do
     env = %{
@@ -57,6 +64,7 @@ defmodule FermixCore.Coding.WorkerBoot do
         "1",
         "+SDio",
         "1",
+        "+fnu",
         "-noshell",
         "-noinput",
         "-no_dot_erlang",

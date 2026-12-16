@@ -49,6 +49,14 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+class WorkerPackageTest(unittest.TestCase):
+    def test_both_installed_package_families_probe_the_extracted_worker(self):
+        body = SCRIPT.read_text(encoding="utf-8")
+        self.assertIn("verify_coding_worker.sh", body)
+        self.assertIn('sh -c "$WORKER_CHECK" worker-check "$(fermix maintenance directory)" "$PRODUCT_VERSION"', body)
+        self.assertIn('sh "$worker_check" "$(fermix maintenance directory)" "$version"', body)
+
+
 class LandlockShimCheckTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="fermix-linux-package-verify-")

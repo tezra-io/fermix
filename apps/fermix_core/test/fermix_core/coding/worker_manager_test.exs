@@ -1,6 +1,8 @@
 defmodule FermixCore.Coding.WorkerManagerTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.BuildInfo
+  alias FermixCore.Coding.WorkerBoot
   alias FermixCore.Coding.WorkerManager
 
   defp start_worker(opts \\ []) do
@@ -22,6 +24,33 @@ defmodule FermixCore.Coding.WorkerManagerTest do
       task_id: "task_" <> id,
       turn_id: "turn_" <> id
     }
+  end
+
+  test "a matching build cannot report the personal application tree or claim the engine PID" do
+    identity = BuildInfo.identity()
+    apps = ~w(kernel stdlib compiler elixir logger crypto jason fermix_nif fermix_coding)
+
+    good = %{
+      "type" => "hello",
+      "version" => identity.product_version,
+      "build" => identity.build_id,
+      "source" => identity.source_commit,
+      "pid" => System.pid() <> "1",
+      "applications" => apps
+    }
+
+    assert :ok = WorkerBoot.verify(good, identity.build_id)
+
+    for fields <- [
+          %{"pid" => System.pid()},
+          %{"pid" => "bad"},
+          %{"applications" => ["fermix_core" | apps]},
+          %{"applications" => List.delete(apps, "fermix_coding")},
+          %{"applications" => []}
+        ] do
+      assert {:error, :worker_mismatch} =
+               WorkerBoot.verify(Map.merge(good, fields), identity.build_id)
+    end
   end
 
   test "a real second BEAM starts on demand, coalesces callers and exits after the last client" do
