@@ -62,6 +62,7 @@ defmodule FermixCore.Capabilities.Builtin do
     "place_search" => %{policy_class: :network, hidden_from_agent?: false, owner_only?: false},
     # Owner-only on-device activity recall (MILESTONE_32 §11.2); the Gate is the
     # real barrier, this pins the guest filter and classification.
+    "coding_brief" => %{policy_class: :read_only, hidden_from_agent?: false, owner_only?: true},
     "recall_activity" => %{policy_class: :read_only, hidden_from_agent?: false, owner_only?: true},
     # What was said on the owner's own voice call (M56 §4.4): the owner's data.
     "voice_call_context" => %{

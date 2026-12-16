@@ -603,6 +603,8 @@ defmodule FermixChannels.Companion.Requests do
   # `stored_text` is the user row's text as the timeline holds it before the
   # gateway enriches the message.
   defp ingest_gateway(message, stored_text, run, opts) do
+    message = private_route(message, run.transport, Keyword.fetch!(opts, :event_sink))
+
     gateway(opts).ingest([message],
       channel: run.transport.channel,
       agent: Keyword.get(opts, :agent, Turns),
@@ -614,6 +616,27 @@ defmodule FermixChannels.Companion.Requests do
         enrichment_fn(message.chat_id, run.client_id, run.attempt, stored_text, opts)
     )
   end
+
+  defp private_route(
+         %{metadata: %{caller: :independent}} = msg,
+         %{name: :companion, reply_to: pid},
+         sink
+       )
+       when is_pid(pid), do: %{msg | app_owner: :desktop, private_reply: &sink.(pid, &1)}
+
+  defp private_route(
+         msg,
+         %{
+           name: :mobile,
+           ingress_context: %{authenticated_device_id: id},
+           reply_to: {:device, id}
+         },
+         sink
+       )
+       when is_binary(id),
+       do: %{msg | app_owner: {:phone, id}, private_reply: &sink.({:device, id}, &1)}
+
+  defp private_route(msg, _transport, _sink), do: msg
 
   # A token resolves only on the transport that raised its card, which is the
   # one this request came on, so the card is forgotten and its resolution

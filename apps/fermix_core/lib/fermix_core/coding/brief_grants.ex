@@ -71,7 +71,7 @@ defmodule FermixCore.Coding.BriefGrants do
   def execute(conn, :work) do
     sql = """
     SELECT g.home,g.owner,g.executor_id,g.project_id,g.generation,g.route_id,g.dirty,
-      d.device,d.client,d.epoch,d.binding_revision,d.generation,p.label
+      d.device,d.client,d.epoch,d.binding_revision,d.generation,p.label,g.recall_generation
     FROM coding_brief_projects g JOIN coding_devices d ON d.rowid=(
       SELECT MIN(x.rowid) FROM coding_devices x WHERE x.home=g.home AND x.owner=g.owner
       AND x.executor_id=g.executor_id AND x.binding_revision=g.binding_revision AND x.client IS NOT NULL)
@@ -155,7 +155,8 @@ defmodule FermixCore.Coding.BriefGrants do
          epoch,
          rev,
          stamp,
-         label
+         label,
+         recall
        ]) do
     binding = %{
       home: home,
@@ -168,7 +169,15 @@ defmodule FermixCore.Coding.BriefGrants do
       generation: stamp
     }
 
-    g = %{project_id: id, revision: gen, label: label, route_id: route, dirty: dirty == 1}
+    g = %{
+      project_id: id,
+      revision: gen,
+      label: label,
+      route_id: route,
+      dirty: dirty == 1,
+      recall: recall
+    }
+
     {binding, g}
   end
 end

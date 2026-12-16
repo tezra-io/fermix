@@ -70,6 +70,7 @@ defmodule FermixCore.Tools.Telemetry do
              is_integer(duration_ms) and duration_ms >= 0 and is_list(opts) do
     agent = Map.get(context, :agent_name, "unknown")
     redact = redact_values(context)
+    opts = protect_brief(opts, tool_name, context)
 
     metadata =
       opts
@@ -96,6 +97,13 @@ defmodule FermixCore.Tools.Telemetry do
   @spec redact(String.t(), [term()]) :: String.t()
   def redact(text, values) when is_binary(text) and is_list(values),
     do: scrub(text, redactable(values))
+
+  defp protect_brief(opts, name, context) do
+    if name == "coding_brief" or
+         MapSet.member?(Map.get(context, :outside_sources, MapSet.new()), {:tool, "coding_brief"}),
+       do: [metadata: %{content_withheld: true}],
+       else: opts
+  end
 
   defp maybe_put_content(metadata, opts, redact) do
     if Telemetry.capture_content?() do

@@ -326,6 +326,13 @@ The external CLI stream does not emit tool or provider calls. Actual
 project-summary calls and brief queries use the existing telemetry
 wrappers for those operations, with private content omitted.
 
+A primary summary call uses `code_brief` and one charged attempt ID. A
+personal provider call that sees shared facts uses `code_brief_reply` on
+the personal turn’s session. Mark its answer and the `coding_brief` tool
+event as withheld even with content capture enabled. The provider wrapper
+retains counts and timing. Neither the model’s selection nor the source
+statements belong in trace previews or Opik.
+
 Code dictation uses the configured file transcription service with agent
 `code_dictation` and its own session ID. Keep provider, status and timing,
 withhold all content and replace a raw error with a safe category before

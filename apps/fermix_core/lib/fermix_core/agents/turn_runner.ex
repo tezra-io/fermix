@@ -40,6 +40,7 @@ defmodule FermixCore.Agents.TurnRunner do
   alias FermixCore.Attachments.Workspace
   alias FermixCore.Capabilities.UntrustedContent
   alias FermixCore.Checklists.Note, as: ChecklistNote
+  alias FermixCore.Coding.BriefRecall
   alias FermixCore.ComputerHistory.Gate, as: ComputerHistoryGate
   alias FermixCore.ComputerHistory.RecentActivity
   alias FermixCore.ComputerHistory.Taint
@@ -208,6 +209,7 @@ defmodule FermixCore.Agents.TurnRunner do
   """
   @type ran :: %{
           required(:context_tokens) => non_neg_integer(),
+          optional(:private_brief) => boolean(),
           required(:session_id) => String.t(),
           optional(:parent_session) => String.t()
         }
@@ -232,6 +234,21 @@ defmodule FermixCore.Agents.TurnRunner do
       {:ok, _phone_call} -> :ok
       :none -> commit_turn(msg, turn_state, response, ran)
     end
+  end
+
+  # The protected reply is only for the live app. The store, compactor,
+  # background memory review and any later provider see the same marker.
+  defp commit_turn(msg, state, _response, %{private_brief: true, context_tokens: tokens}) do
+    key = ConversationKey.from(msg)
+
+    ConversationStore.add_message(key, "assistant", BriefRecall.marker(),
+      server: state.conversation_store,
+      sender: "main",
+      agent_id: state.memory_agent_id,
+      owner_id: state.memory_owner_id
+    )
+
+    carry_context_tokens(state, key, {:committed, :ok, tokens})
   end
 
   defp commit_turn(msg, turn_state, response, %{context_tokens: context_tokens} = ran) do
@@ -806,6 +823,8 @@ defmodule FermixCore.Agents.TurnRunner do
     messages = append_system_note(messages, trips.index)
     messages = inject_recent_calls(messages, state, source_trust, voice_call)
     {messages, context} = inject_recent_activity(messages, context)
+    {note, context} = BriefRecall.prepare(msg, context, Map.get(state, :brief_opts, []))
+    messages = append_system_note(messages, note)
     :ok = capture_open_loop_reply(context, owner_text)
     {messages, context} = inject_open_loop_due(messages, context)
     messages = inject_live_call(messages, Map.get(state, :live_call))
@@ -1328,8 +1347,25 @@ defmodule FermixCore.Agents.TurnRunner do
     |> String.trim()
   end
 
-  defp run_normal(loop_opts, context, msg, {start, live_call, opened_at}) do
+  defp run_protected(loop_opts, %{brief_scope: _} = context) do
     case AgentLoop.run(loop_opts) do
+      {:ok, result} ->
+        BriefRecall.finish(context, result)
+
+      {:error, :brief_revoked} ->
+        {:error, :brief_revoked}
+
+      {:error, reason} ->
+        if BriefRecall.exposed?(context),
+          do: {:error, :private_reply_failed},
+          else: {:error, reason}
+    end
+  end
+
+  defp run_protected(loop_opts, _context), do: AgentLoop.run(loop_opts)
+
+  defp run_normal(loop_opts, context, msg, {start, live_call, opened_at}) do
+    case run_protected(loop_opts, context) do
       {:ok, result} ->
         duration_ms = System.monotonic_time(:millisecond) - start
         silent? = LiveCallTurn.silent?(live_call, result.response)
@@ -1372,6 +1408,7 @@ defmodule FermixCore.Agents.TurnRunner do
     context
     |> Telemetry.correlation()
     |> Map.put(:context_tokens, Map.get(result, :context_tokens, 0))
+    |> Map.merge(Map.take(result, [:private_brief]))
   end
 
   # A Live or Grok call's voice model hears every hand-off's reply, so what one
@@ -1412,6 +1449,9 @@ defmodule FermixCore.Agents.TurnRunner do
     do: stream_callback.(:silent_reply)
 
   defp tell_silent(nil), do: :ok
+
+  defp turn_message_metadata(context, msg, %{private_brief: true}),
+    do: context |> turn_metadata(msg) |> Map.put(:content_withheld, true)
 
   defp turn_message_metadata(context, msg, result) do
     context

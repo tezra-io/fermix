@@ -20,6 +20,7 @@ defmodule FermixCore.AgentLoop do
   alias FermixCore.Capabilities.Deferral
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Capabilities.UntrustedContent
+  alias FermixCore.Coding.BriefRecall
   alias FermixCore.ComputerUse
   alias FermixCore.Memory.CompactionConfig
   alias FermixCore.Memory.Config
@@ -573,8 +574,10 @@ defmodule FermixCore.AgentLoop do
       bound = bind_route(state, route)
 
       with :ok <- ensure_parts_capable(bound),
+           {:ok, opts} <-
+             BriefRecall.provider_options(bound.context, bound.route_key, bound.adapter_opts),
            {:ok, turn} <-
-             bound.adapter.chat(bound.messages, bound.capabilities, bound.adapter_opts) do
+             bound.adapter.chat(bound.messages, bound.capabilities, opts) do
         {:ok, {turn, bound}}
       end
     end
@@ -808,7 +811,10 @@ defmodule FermixCore.AgentLoop do
       [{state.route_key, adapter_opts}],
       fn _route ->
         emit_activity(state, :provider_start)
-        state.adapter.continue(provider_state, tool_results, adapter_opts)
+
+        with {:ok, opts} <-
+               BriefRecall.provider_options(state.context, state.route_key, adapter_opts),
+             do: state.adapter.continue(provider_state, tool_results, opts)
       end,
       eligible?: fn _reason -> false end,
       retryable?: fn reason ->
@@ -926,7 +932,7 @@ defmodule FermixCore.AgentLoop do
     state.store
     |> ToolResultStore.index()
     |> Enum.filter(fn meta ->
-      meta.bytes > ToolResultDigest.target_bytes() and
+      meta.tool_name != "coding_brief" and meta.bytes > ToolResultDigest.target_bytes() and
         not Map.has_key?(state.substitutions, meta.call_id) and
         not MapSet.member?(state.not_compressible, meta.call_id) and
         predicate.(meta)
@@ -1492,7 +1498,23 @@ defmodule FermixCore.AgentLoop do
     }
   end
 
-  defp invoke_capability(name, arguments, state) do
+  defp invoke_capability(name, arguments, %{context: %{brief_scope: _} = ctx} = state)
+       when name != "coding_brief" do
+    if BriefRecall.exposed?(ctx) do
+      trace_unexecuted(
+        name,
+        arguments,
+        "Private project summaries can only answer a question.",
+        state
+      )
+    else
+      dispatch_by_name(name, arguments, state)
+    end
+  end
+
+  defp invoke_capability(name, arguments, state), do: dispatch_by_name(name, arguments, state)
+
+  defp dispatch_by_name(name, arguments, state) do
     if capability_allowed?(name, state.allowed_tools) do
       lookup_and_dispatch(name, arguments, state)
     else

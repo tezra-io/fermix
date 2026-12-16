@@ -15,6 +15,7 @@ defmodule FermixChannels.Gateway.Delivery do
 
   require Logger
 
+  alias FermixChannels.Companion.Turns
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.ReplyContext
   alias FermixCore.Reply
@@ -33,6 +34,12 @@ defmodule FermixChannels.Gateway.Delivery do
     media_reply = channel.build_media_reply(message)
 
     fn
+      {:private_brief, text} when is_binary(text) and is_function(message.private_reply, 1) ->
+        Turns.reply(message, text, private_brief: message.private_reply)
+
+      {:private_brief, _} ->
+        {:error, :private_route_required}
+
       {:text, text} when is_binary(text) ->
         observe_reply(fn -> text_reply.(text) end, :text, nil, message)
 

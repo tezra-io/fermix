@@ -1963,3 +1963,11 @@ unreported. The model selects source IDs with no tools and no chat context.
 A single later retry covers a failed attempt. Recheck both the grant and
 source revision to publish. Only the private computer link carries this
 exchange. The companion cannot submit its own summary results.
+
+A private app owner turn may recall current summaries when all configured
+recipients were approved. The live `text_done` for a brief-derived answer
+is addressed only to the requesting phone or desktop. The corresponding
+durable timeline row contains a privacy marker. History, other clients
+and lock-screen previews get that marker. An offline owner can reopen Code
+or ask again for current, authorized information. Brief-informed answers
+cannot start follow-up actions.

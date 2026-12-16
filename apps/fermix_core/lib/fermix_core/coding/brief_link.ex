@@ -43,7 +43,7 @@ defmodule FermixCore.Coding.BriefLink do
 
   def valid?(_), do: false
 
-  defp fields?(action, data) when action in ~w(pending select revoke), do: data == %{}
+  defp fields?(action, data) when action in ~w(pending select revoke recent), do: data == %{}
 
   defp fields?("list", %{"cursor" => cursor} = d) when map_size(d) == 1,
     do: is_binary(cursor) and byte_size(cursor) <= 128
@@ -87,6 +87,7 @@ defmodule FermixCore.Coding.BriefLink do
   defp operation("select", _, now), do: {:select, true, now}
   defp operation("revoke", _, now), do: {:select, false, now}
   defp operation("list", req, now), do: {:list, now, req["cursor"]}
+  defp operation("recent", _, now), do: {:recent, now}
   defp operation("pending", _, now), do: {:pending, now}
   defp operation("failure", req, now), do: {:failure, Map.take(req, @job), now}
   defp operation("check", req, now), do: {:check, Map.take(req, @job), now}

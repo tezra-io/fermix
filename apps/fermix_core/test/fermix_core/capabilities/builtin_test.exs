@@ -170,6 +170,7 @@ defmodule FermixCore.Capabilities.BuiltinTest do
                # Every row of a list is the owner's own (MILESTONE_85 §11).
                "checklist_edit",
                "checklist_read",
+               "coding_brief",
                "content_search",
                "cue_history",
                "event_list",

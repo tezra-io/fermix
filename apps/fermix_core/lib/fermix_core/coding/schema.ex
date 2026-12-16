@@ -289,6 +289,20 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec recall() :: String.t()
+  def recall do
+    """
+    ALTER TABLE coding_brief_projects ADD COLUMN recall_generation INTEGER NOT NULL DEFAULT 0;
+    CREATE TRIGGER coding_invalidate_recall AFTER UPDATE OF state ON coding_routes
+    WHEN new.state IN ('accepted','unknown') AND new.origin IN
+      ('coding_brief_correct','coding_brief_forget','coding_forget','coding_update','coding_ungrant')
+    BEGIN
+      UPDATE coding_brief_projects SET recall_generation=recall_generation+1
+      WHERE home=new.home AND owner=new.owner AND executor_id=new.executor_id AND route_id IS NOT NULL;
+    END;
+    """
+  end
+
   @spec sharing() :: String.t()
   def sharing do
     """

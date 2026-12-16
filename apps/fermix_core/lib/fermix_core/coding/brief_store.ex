@@ -127,6 +127,11 @@ defmodule FermixCore.Coding.BriefStore do
     with :ok <- expire(conn, key, now), do: read(conn, key, query, [now])
   end
 
+  defp authorized(conn, key, {:recent, now}) when is_integer(now) do
+    sql = " AND j.changed>? AND b.revision=j.revision ORDER BY j.changed DESC,j.task_id LIMIT 4"
+    with {:ok, rows} <- read(conn, key, sql, [now - @ttl]), do: {:ok, Enum.map(rows, &view/1)}
+  end
+
   defp authorized(conn, key, {:list, now, cursor}) when is_integer(now) and is_binary(cursor) do
     with :ok <- expire(conn, key, now),
          {:ok, rows} <- read(conn, key, " AND j.task_id>? ORDER BY j.task_id LIMIT 4", [cursor]) do

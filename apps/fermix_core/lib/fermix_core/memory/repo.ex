@@ -123,6 +123,7 @@ defmodule FermixCore.Memory.Repo do
   @coding_home_migration_version 79
   @coding_routes_version 80
   @coding_sharing_version 81
+  @coding_recall_version 82
   @sqlite_open_intent :readwritecreate
 
   # The home's requests about notes from every machine (M97 §8), all served by
@@ -5763,20 +5764,25 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_mobile_push_cursor_migration(conn, versions),
          :ok <- apply_coding_home_migration(conn, versions),
          :ok <- apply_coding_routes_migration(conn, versions),
-         :ok <- apply_coding_sharing_migration(conn, versions) do
+         :ok <-
+           apply_coding_migration(
+             conn,
+             versions,
+             @coding_sharing_version,
+             &CodingSchema.sharing/0
+           ),
+         :ok <-
+           apply_coding_migration(conn, versions, @coding_recall_version, &CodingSchema.recall/0) do
       :ok
     end
   end
 
-  defp apply_coding_sharing_migration(conn, versions) do
-    if @coding_sharing_version in versions do
+  defp apply_coding_migration(conn, versions, version, ddl) do
+    if version in versions do
       :ok
     else
       with :ok <- Sqlite3.execute(conn, "BEGIN;") do
-        sql =
-          CodingSchema.sharing() <>
-            "INSERT INTO schema_migrations(version) VALUES (#{@coding_sharing_version});"
-
+        sql = ddl.() <> "INSERT INTO schema_migrations(version) VALUES (#{version});"
         commit_migration(Sqlite3.execute(conn, sql), conn)
       end
     end

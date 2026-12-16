@@ -24,6 +24,10 @@ defmodule FermixChannels.Gateway.Message do
     # trusted operator turn threads it into the sandbox's standard-mode roots so
     # the agent can work where the owner ran the command.
     :request_cwd,
+    # Stamped by the authenticated app transport only. Neither field can
+    # enter a persisted request or be supplied by the payload.
+    :app_owner,
+    :private_reply,
     # Environment overlay for the client session this request arrived on, set
     # ONLY by the local ACP transport (never populated from remote channel user
     # input), already filtered to the daemon's allowlist. A trusted operator turn
@@ -71,6 +75,8 @@ defmodule FermixChannels.Gateway.Message do
           reply_target: String.t(),
           thread_ts: thread_id() | nil,
           request_cwd: String.t() | nil,
+          app_owner: :desktop | {:phone, String.t()} | nil,
+          private_reply: (map() -> term()) | nil,
           session_env: %{String.t() => String.t()} | nil,
           conversation_key: FermixCore.Agents.ConversationKey.t() | nil,
           resumed_sources: MapSet.t() | nil,

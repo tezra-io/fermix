@@ -13,6 +13,8 @@ defmodule FermixCore.Agents.TurnRunnerTest do
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Checklists.Registry, as: ChecklistRegistry
+  alias FermixCore.Coding.BriefBatch
+  alias FermixCore.Coding.BriefRecall
   alias FermixCore.ComputerHistory.Gate.Snapshot
   alias FermixCore.ComputerHistory.Taint
   alias FermixCore.ComputerUse.Safety
@@ -542,6 +544,149 @@ defmodule FermixCore.Agents.TurnRunnerTest do
     end)
 
     :ok
+  end
+
+  defmodule BriefLookupAdapter do
+    def chat(messages, tools, opts) do
+      send(opts[:test_pid], {:offered_briefs, messages, Enum.map(tools, & &1.name)})
+
+      {:ok,
+       %{
+         content: "",
+         tool_calls: [%{id: "ask", call_id: "ask", name: "coding_brief", arguments: "{}"}],
+         provider_state: %{},
+         usage: %{prompt_tokens: 1, completion_tokens: 2, total_tokens: 3},
+         model: "fixture"
+       }}
+    end
+
+    def continue(_state, results, opts) do
+      send(opts[:test_pid], {:brief_answer, results, opts})
+
+      {:ok,
+       %{
+         content: "Derived private answer",
+         tool_calls: [],
+         provider_state: %{},
+         usage: %{prompt_tokens: 1, completion_tokens: 2, total_tokens: 3},
+         model: "fixture"
+       }}
+    end
+
+    def supports_streaming?, do: false
+  end
+
+  describe "project briefs in a real personal turn" do
+    alias FermixCore.Tools.CodingBrief
+    alias FermixTestSupport.CodeBriefs
+    alias FermixTestSupport.TelemetryCapture
+
+    setup do
+      set_capture_content(true)
+      c = CodeBriefs.start!() |> CodeBriefs.select()
+      CodeBriefs.observe(c, 1)
+      assert {:ok, %{saved: 1}} = BriefBatch.run(CodeBriefs.at(c, 500))
+      registry_name = :"brief_reg_#{System.unique_integer([:positive])}"
+      start_supervised!({CapabilityRegistry, name: registry_name}, id: registry_name)
+      store = start_voice_store()
+      capability = Builtin.from_tool_module(CodingBrief)
+      runtime = runtime_context()
+
+      profile =
+        Map.merge(runtime.operator_profile, %{
+          capabilities: [capability],
+          dispatchable: [capability]
+        })
+
+      runtime = %{
+        runtime
+        | operator_profile: profile,
+          harness_free_profiles: %{runtime.harness_free_profiles | operator: profile}
+      }
+
+      state =
+        turn_state(
+          adapter: nil,
+          adapter_opts: [],
+          capability_registry: registry_name,
+          conversation_store: store,
+          memory_repo: c.s.repo,
+          runtime_context: runtime,
+          brief_opts: c.opts,
+          ordered_routes: [{c.key, [adapter: CaptureTurnAdapter, test_pid: self()]}]
+        )
+
+      msg = %{
+        channel: "mobile",
+        chat_id: "main",
+        sender: "Mobile owner",
+        source_trust: :operator,
+        app_owner: {:phone, "phone"},
+        content: "Where did Checkout land?",
+        metadata: %{mobile_request_type: "msg"}
+      }
+
+      TelemetryCapture.attach([[:fermix, :agent, :message], [:fermix, :tool, :exec]], :emitter)
+      %{fixture: c, state: state, msg: msg}
+    end
+
+    test "an injected note never enters replay, compaction, memory review or content traces",
+         ctx do
+      %{state: state, msg: msg} = ctx
+
+      assert {:ok, "captured", %{private_brief: true} = ran} =
+               TurnRunner.run(msg, state, fn _ -> :ok end)
+
+      assert_receive {:captured_turn, messages, _, opts}
+      assert inspect(messages) =~ "Delay the rollout."
+      assert opts[:agent] == "code_brief_reply"
+      assert_receive {:telemetry, [:fermix, :agent, :message], _, event}
+      refute Map.has_key?(event, :output)
+      assert :ok = TurnRunner.commit(msg, state, "Derived private answer", ran)
+
+      history =
+        ConversationStore.get_history(ConversationKey.from(msg), server: state.conversation_store)
+
+      assert List.last(history).content == BriefRecall.marker()
+      refute inspect(history) =~ "Derived private"
+      assert {:ok, _} = CodeBriefs.call(ctx.fixture, "exclude", %{"expected_rev" => 1})
+
+      assert {:ok, _, later} =
+               TurnRunner.run(%{msg | content: "What about dinner?"}, state, fn _ -> :ok end)
+
+      refute later[:private_brief]
+      assert_receive {:captured_turn, replay, tools, _}
+      assert tools == []
+      refute inspect(replay) =~ "Derived private"
+      refute inspect(replay) =~ "Delay the rollout."
+    end
+
+    test "a tool read in a broader question protects the continuation and answer only after the lookup",
+         ctx do
+      c = ctx.fixture
+
+      state = %{
+        ctx.state
+        | ordered_routes: [{c.key, [adapter: BriefLookupAdapter, test_pid: self()]}]
+      }
+
+      msg = %{ctx.msg | content: "What should I follow up on in my projects?"}
+
+      assert {:ok, "Derived private answer", %{private_brief: true}} =
+               TurnRunner.run(msg, state, fn _ -> :ok end)
+
+      assert_receive {:offered_briefs, prompt, ["coding_brief"]}
+      refute inspect(prompt) =~ "Delay the rollout."
+      assert_receive {:brief_answer, results, opts}
+      assert inspect(results) =~ "Delay the rollout."
+      assert opts[:agent] == "code_brief_reply"
+
+      assert_receive {:telemetry, [:fermix, :tool, :exec], _,
+                      %{tool: "coding_brief", success: true} = event}
+
+      refute inspect(event) =~ "rollout"
+      refute_received {:telemetry, [:fermix, :tool, :exec], _, %{tool: "coding_brief"}}
+    end
   end
 
   describe "computer_use_origin/1 — attended-origin derivation" do
