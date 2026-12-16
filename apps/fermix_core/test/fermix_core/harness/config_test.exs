@@ -75,6 +75,21 @@ defmodule FermixCore.Harness.ConfigTest do
       assert HarnessConfig.approved?(HarnessConfig.normalize(enabled: true)) == false
     end
 
+    test "brief consent is optional, strictly boolean and separate from delegation" do
+      assert HarnessConfig.machine_keyword([]) == [approved: false]
+
+      for enabled <- [false, true] do
+        keys = HarnessConfig.normalize(%{"code_briefs" => enabled, "approved" => false})
+        assert HarnessConfig.machine_keyword(keys)[:code_briefs] == enabled
+        assert HarnessConfig.home_keyword(keys) == []
+        refute HarnessConfig.approved?(keys)
+      end
+
+      assert_raise ArgumentError, ~r/code_briefs/, fn ->
+        HarnessConfig.normalize(code_briefs: "false")
+      end
+    end
+
     test "cloud_enabled round-trips a boolean and defaults false when unset" do
       assert HarnessConfig.normalize(cloud_enabled: true)[:cloud_enabled] == true
       assert HarnessConfig.normalize(%{"cloud_enabled" => false})[:cloud_enabled] == false
@@ -175,6 +190,7 @@ defmodule FermixCore.Harness.ConfigTest do
                Enum.sort([
                  :enabled,
                  :approved,
+                 :code_briefs,
                  :cloud_enabled,
                  :default_vendor,
                  :max_active,

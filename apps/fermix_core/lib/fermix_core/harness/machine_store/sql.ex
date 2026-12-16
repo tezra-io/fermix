@@ -25,6 +25,19 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   );
   """
 
+  # A rollback can keep reading the sign-in marks after the ledger moves.
+  # An unknown newer schema must be left untouched, even by a standalone check.
+  @max_readable_version 2
+
+  @spec compatible(term()) :: :ok | {:error, term()}
+  def compatible(conn) do
+    case query_all(conn, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", []) do
+      {:ok, [[version]]} when version in 0..@max_readable_version -> :ok
+      {:ok, [[version]]} -> {:error, {:unsupported_coding_schema, version}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   @doc "The schema version this module writes."
   @spec schema_version() :: pos_integer()
   def schema_version, do: @schema_version

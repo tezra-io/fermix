@@ -46,7 +46,7 @@ defmodule FermixCore.Setup.MachineFile do
   home's route and grants.
 
   **The coding agents' keys (M98 D5).** `[fermix_core.harness]` splits by key
-  too (`Harness.Config`): `approved`, `codex_home` and `claude_config_dir` are
+  too (`Harness.Config`). `approved`, `code_briefs`, `codex_home` and `claude_config_dir` are
   this machine's, every other key the home's. A machine file an earlier engine
   wrote has none of them, and the rule above would drop them from
   `config.toml` with nothing taking them. So every machine file this engine

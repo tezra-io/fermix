@@ -9768,7 +9768,8 @@ defmodule FermixCore.Memory.Repo do
   end
 
   defp admit_harness_run_in_tx(conn, run, max_active) do
-    with :ok <- ensure_harness_capacity(conn, max_active),
+    with :ok <- ensure_home_ledger(conn),
+         :ok <- ensure_harness_capacity(conn, max_active),
          :ok <- ensure_harness_lock_free(conn, run.lock_roots),
          :ok <- ensure_sole_continuation(conn, run),
          {:ok, row} <- insert_harness_run_row(conn, run),
@@ -9814,6 +9815,16 @@ defmodule FermixCore.Memory.Repo do
              [parent]
            ) do
       {:ok, Enum.map(rows, fn [run_id] -> run_id end)}
+    end
+  end
+
+  # M61 rollback reader. The migration installs this fence before copying rows.
+  # A downgraded engine cannot launch against the pre-cutover lock snapshot.
+  defp ensure_home_ledger(conn) do
+    case query_all(conn, "SELECT 1 FROM sqlite_master WHERE name='coding_ledger_fence'", []) do
+      {:ok, []} -> :ok
+      {:ok, _rows} -> {:error, :machine_ledger_required}
+      {:error, reason} -> {:error, reason}
     end
   end
 

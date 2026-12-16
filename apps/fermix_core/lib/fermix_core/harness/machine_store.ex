@@ -243,7 +243,9 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   defp upgrade(conn) do
-    with :ok <- Sql.create_schema(conn), do: Sql.record_version(conn)
+    with :ok <- Sql.compatible(conn),
+         :ok <- Sql.create_schema(conn),
+         do: Sql.record_version(conn)
   end
 
   defp settle_migration(:ok, conn), do: Sqlite3.execute(conn, "COMMIT;")
@@ -255,7 +257,7 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp on_own_connection(file, mode, run) do
     with {:ok, conn} <- Sqlite3.open(file, mode: mode) do
-      result = with :ok <- busy_timeout(conn), do: run.(conn)
+      result = with :ok <- busy_timeout(conn), :ok <- Sql.compatible(conn), do: run.(conn)
 
       case Sqlite3.close(conn) do
         :ok -> result

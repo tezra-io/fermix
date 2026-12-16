@@ -927,6 +927,28 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       assert File.read!(Path.join(ctx.home, "config.toml")) == config
     end
 
+    test "machine-local brief consent survives an unrelated save without enabling chat", ctx do
+      path = MachineFile.path(ctx.home)
+      config = Path.join(ctx.home, "config.toml")
+      File.write!(config, @released_harness)
+      File.write!(path, "[fermix_core.harness]\napproved = false\ncode_briefs = true\n")
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:harness][:code_briefs] == true
+      refute HarnessConfig.approved?(loaded.fermix_core[:harness])
+
+      assert :ok =
+               ConfigStore.save_snapshot(put_in(loaded, [:fermix_core, :agent, :name], "Garden"))
+
+      refute File.read!(config) =~ "code_briefs"
+
+      assert ConfigText.value(File.read!(path), "fermix_core.harness", "code_briefs") ==
+               {:ok, "true"}
+
+      assert {:ok, again} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert again.fermix_core[:harness][:code_briefs] == true
+    end
+
     # The marker: a save writes the approval even when it is off.
     test "a save with no approval writes it off, and it loads off", ctx do
       snapshot = %{
@@ -1082,7 +1104,7 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
 
       assert error.message ==
                "machine.toml [fermix_core.harness] has unknown key(s): default_vendor. It " <>
-                 "takes this computer's approved, codex_home and claude_config_dir; the rest " <>
+                 "takes this computer's approved, code_briefs, codex_home and claude_config_dir; the rest " <>
                  "are in config.toml."
     end
 

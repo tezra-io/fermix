@@ -45,6 +45,24 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
+    test "unknown versions block writes and preserve every recorded migration", ctx do
+      assert {:ok, conn} = MachineStore.open(ctx.path)
+
+      try do
+        assert :ok = Sqlite3.execute(conn, "INSERT INTO schema_migrations VALUES (999)")
+      after
+        :ok = Sqlite3.close(conn)
+      end
+
+      before = versions(ctx.path)
+      assert {:error, {:unsupported_coding_schema, 999}} = MachineStore.open(ctx.path)
+
+      assert {:error, {:unsupported_coding_schema, 999}} =
+               MachineStore.delete_marks_at(ctx.path, ["claude"])
+
+      assert versions(ctx.path) == before
+    end
+
     test "a mark is kept per agent, replaced by the next one, and deleted", ctx do
       store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
