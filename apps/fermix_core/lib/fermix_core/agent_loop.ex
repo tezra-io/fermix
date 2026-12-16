@@ -386,6 +386,7 @@ defmodule FermixCore.AgentLoop do
       |> maybe_put_adapter_opt(:agent, context_agent(state.context))
       |> maybe_put_adapter_opt(:session_id, Map.get(state.context, :session_id))
       |> maybe_put_adapter_opt(:parent_session, Map.get(state.context, :parent_session))
+      |> maybe_put_adapter_opt(:conversation_ref, conversation_ref(state.context))
       |> maybe_put_adapter_opt(:stream_callback, state.stream.callback)
       |> maybe_put_adapter_opt(:max_retained_screenshots, max_retained_screenshots())
       |> Keyword.merge(route_opts)
@@ -477,6 +478,19 @@ defmodule FermixCore.AgentLoop do
 
   defp context_agent(%{agent_name: agent}) when is_binary(agent) or is_atom(agent), do: agent
   defp context_agent(_context), do: nil
+
+  # An opaque, stable name for the conversation this loop runs in, for a
+  # provider that scopes its prompt cache to one (OpenAI Codex's `session-id`):
+  # every turn of a chat shares it, and each run of a scheduled job has its
+  # own. A digest, because the key spells a channel and a chat id.
+  defp conversation_ref(%{conversation_key: key}) when not is_nil(key) do
+    :sha256
+    |> :crypto.hash(:erlang.term_to_binary(key))
+    |> binary_part(0, 16)
+    |> Base.encode16(case: :lower)
+  end
+
+  defp conversation_ref(_context), do: nil
 
   # How many tool-result screenshot images each adapter keeps live in the
   # replayed history (the rest are elided to a text marker). Tool-result images

@@ -245,6 +245,38 @@ defmodule FermixCore.Providers.OpenAI.ChatGPTPlanTest do
       assert body["instructions"] =~ "<tool_discipline>"
     end
 
+    # The route scopes its prompt cache to the `session-id` header: a request
+    # without one reads and writes no cache, and a request reads only what was
+    # written under the same value.
+    test "the conversation the caller names rides as session-id, on a continuation too" do
+      stub = stub_id()
+      capture_request(stub)
+      named = opts(stub, conversation_ref: "0f3c9a51")
+
+      assert {:ok, turn} = ChatGPTPlan.chat(messages(), [capability()], named)
+      assert_receive {:request, _path, headers, _body}
+      assert {"session-id", "0f3c9a51"} in headers
+
+      assert {:ok, _next} =
+               ChatGPTPlan.continue(
+                 turn.provider_state,
+                 [%{call_id: "call_1", output: "yo"}],
+                 named
+               )
+
+      assert_receive {:request, _path, headers, _body}
+      assert {"session-id", "0f3c9a51"} in headers
+    end
+
+    test "a call that names no conversation sends no session-id" do
+      stub = stub_id()
+      capture_request(stub)
+
+      assert {:ok, _turn} = ChatGPTPlan.chat(messages(), [], opts(stub))
+      assert_receive {:request, _path, headers, _body}
+      refute List.keymember?(headers, "session-id", 0)
+    end
+
     test ":none effort omits reasoning" do
       body =
         ChatGPTPlan.request_body(%{model: "m", input: [], tools: []}, reasoning_effort: :none)

@@ -6,6 +6,20 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **OpenAI Codex on a ChatGPT sign-in now reads OpenAI's prompt cache.** That
+  route keeps its prompt cache per `session-id` request header, and a request
+  without the header reads and writes no cache. Fermix sent none, so every
+  step of a turn or a scheduled job sent its whole context uncached: in one
+  home's traces 8% of the prompt tokens on this route were read from cache,
+  against about 80% on Claude. Requests now carry the header with one opaque
+  value per conversation (a digest: the channel and the chat id cannot be read
+  from it), so a step reads what the earlier steps of its conversation sent,
+  and a chat's next turn reads the turn before it for as long as OpenAI keeps
+  it. The system prompt is not covered: it travels in the `instructions`
+  field, which OpenAI's cache leaves out.
+
 ## [0.22.1] - 2026-12-12
 
 ### Added

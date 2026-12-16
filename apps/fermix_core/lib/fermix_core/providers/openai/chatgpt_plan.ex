@@ -24,8 +24,11 @@ defmodule FermixCore.Providers.OpenAI.ChatGPTPlan do
     * Never sent: `temperature`, `top_p`, `max_output_tokens`, `metadata`,
       `user`, `truncation`, `background`, `previous_response_id`,
       `service_tier` (the route refuses each).
-    * Headers: the bearer, `content-type` and `accept: text/event-stream`. No
-      account-id or beta header.
+    * Headers: the bearer, `content-type`, `accept: text/event-stream` and,
+      when the caller names the conversation (`:conversation_ref`),
+      `session-id`: the route scopes its prompt cache to that value, and a
+      request without it reads and writes no cache. No account-id or beta
+      header.
 
   Auth: a bearer from the token server under the provider's auth profile
   (`Store.profile(:openai_codex)`, passed as `:auth_profile`) or an explicit
@@ -252,6 +255,7 @@ defmodule FermixCore.Providers.OpenAI.ChatGPTPlan do
       agent: Keyword.get(opts, :agent),
       session_id: Keyword.get(opts, :session_id),
       parent_session: Keyword.get(opts, :parent_session),
+      conversation_ref: Keyword.get(opts, :conversation_ref),
       reasoning_effort: Keyword.get(opts, :reasoning_effort),
       request_metrics:
         Map.merge(
@@ -367,11 +371,12 @@ defmodule FermixCore.Providers.OpenAI.ChatGPTPlan do
       url: turn_state.base_url <> "/responses",
       method: :post,
       json: body,
-      headers: [
-        {"authorization", "Bearer " <> bearer},
-        {"content-type", "application/json"},
-        {"accept", "text/event-stream"}
-      ],
+      headers:
+        [
+          {"authorization", "Bearer " <> bearer},
+          {"content-type", "application/json"},
+          {"accept", "text/event-stream"}
+        ] ++ session_header(turn_state.conversation_ref),
       receive_timeout: receive_timeout_for(body),
       into: fn {:data, data} = chunk, acc ->
         :counters.add(bytes_seen, 1, byte_size(data))
@@ -382,6 +387,11 @@ defmodule FermixCore.Providers.OpenAI.ChatGPTPlan do
     |> HttpClient.request("OpenAI Codex")
     |> finalize(:counters.get(bytes_seen, 1))
   end
+
+  # OpenAI's own client sends one value per conversation. A request reads only
+  # what an earlier request wrote under the same value.
+  defp session_header(ref) when is_binary(ref) and ref != "", do: [{"session-id", ref}]
+  defp session_header(nil), do: []
 
   defp collect({:data, chunk}, {req, response}, stream_callback) when is_binary(chunk) do
     if event_stream?(response) do

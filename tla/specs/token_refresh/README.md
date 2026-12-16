@@ -656,7 +656,7 @@ the Codex CLI's session and then Fermix's, closed when that import was retired
   in its caller (a provider request, `providers/anthropic/messages.ex:663`,
   `providers/xai/responses.ex:246`) instead of answering
   `{:error, :reauthorization_required}`; the OpenAI Codex route catches that
-  exit and answers an error (`providers/openai/chatgpt_plan.ex:295-305`). The
+  exit and answers an error (`providers/openai/chatgpt_plan.ex:299-309`). The
   window is one message. The in-daemon plugin logout reaches it through the
   same `forget_signed_out` (`plugins/auth.ex:73`), and had it before through
   its bare `stop_profile`. A manager that stopped itself after replying would
