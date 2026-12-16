@@ -445,9 +445,8 @@ class _Leftovers:
         left = [path for _root, path, _below in self.pending if os.path.isdir(path)]
         if not left:
             return
-        print("⚠️ trial directories left in the eval workspace, not deleted: no reset since "
-              "their trials ended has proved that nothing those trials started still "
-              "writes there", file=sys.stderr)
+        print("⚠️ trial directories left in the eval workspace, not deleted (one goes only "
+              "after a reset that ended what its trial started):", file=sys.stderr)
         for path in left:
             print(f"    {path}", file=sys.stderr)
 
@@ -458,7 +457,8 @@ def _closing_reset(cfg, sealed: str, leftovers: _Leftovers) -> None:
     are the trial directories still kept deleted. One refused (in the keeper's words), or
     one that put back another snapshot than the plan sealed, changes nothing measured,
     since every trial started from a verified restore: it is said, and the directories
-    stay, named as the sweep ends."""
+    stay, named as the sweep ends. So does a directory that would not go once the reset
+    answered: the run was measured and recorded before it."""
     print("  closing reset: ending what the run's last trial started", flush=True)
     error = home_resetter(cfg)()
     if not error:
@@ -471,7 +471,12 @@ def _closing_reset(cfg, sealed: str, leftovers: _Leftovers) -> None:
               f"measured from a verified restore, so the run stands): {error}",
               file=sys.stderr)
         return
-    leftovers.reset_ended_their_writers()
+    try:
+        leftovers.reset_ended_their_writers()
+    except (OSError, safe_rm.SafeRmError) as exc:
+        print("⚠️ a trial directory could not be deleted after the closing reset (every "
+              f"trial was measured and recorded before it, so the run stands): {exc}",
+              file=sys.stderr)
 
 
 def _restored_snapshot(cfg) -> tuple[str | None, str | None]:

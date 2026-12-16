@@ -3998,6 +3998,39 @@ def test_a_closing_reset_that_failed_leaves_what_it_could_not_delete_named(
     assert view.state == rc.run_record.FINISHED and view.record["verdict"]["exit"] == code
 
 
+def test_a_closing_reset_whose_deletion_failed_leaves_the_run_standing(
+        tmp_path, monkeypatch, capsys):
+    # The closing reset answered and put the sealed snapshot back, and then the last
+    # trial's directory would not go (a file in it the runner may not remove). Every
+    # trial was measured and recorded before that: the run stands as it would have, the
+    # failure is said in the error's own words, and that directory and the task's are
+    # named as left.
+    def graded(trial):
+        if trial != 1:
+            return
+        real = rc.safe_rm.rm_rf
+
+        def rm_rf(path, under, min_below=1):
+            if path == _ledger_dir(tmp_path, 1):
+                raise PermissionError(13, "Permission denied", path)
+            real(path, under, min_below)
+        monkeypatch.setattr(rc.safe_rm, "rm_rf", rm_rf)
+
+    _ledger_world(tmp_path, monkeypatch, graded)
+    code, events, run_dir = _measured(tmp_path, monkeypatch, _LEDGER)
+    assert code in (0, 5)
+    assert _resets_and_removals(events)[-2:] == [("dispatch", "ferry_fare t1"),
+                                                 ("restore", 2, 2)]
+    assert ("removed", f"{_LEDGER_TASK}/t0") in events
+    err = capsys.readouterr().err
+    assert "could not be deleted after the closing reset" in err and "Permission denied" in err
+    assert os.path.isdir(_ledger_dir(tmp_path, 1))
+    assert f"\n    {_ledger_dir(tmp_path, 1)}\n" in err
+    assert f"\n    {_ledger_dir(tmp_path)}\n" in err and "not deleted" in err
+    view = rc.run_record.read(run_dir)
+    assert view.state == rc.run_record.FINISHED and view.record["verdict"]["exit"] == code
+
+
 def _raises_at_second(stop):
     def graded(trial):
         if trial == 1:

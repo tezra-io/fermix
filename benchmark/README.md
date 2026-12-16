@@ -793,7 +793,8 @@ job it scheduled) outlives the run, and deletes the trial dirs it kept only afte
 closing reset the keeper refuses, or one that put back another snapshot, changes
 nothing measured (every trial started from a verified restore): the run's state,
 verdict and exit stand, stderr says why (a refusal in the keeper's own words), and the
-dirs it kept are left and named. A keeper whose reset failed says that reset's words to every
+dirs it kept are left and named. So is a dir that would not delete once the closing
+reset answered. A keeper whose reset failed says that reset's words to every
 `capability-daemon.sh check` until it starts the daemon again, so the next run on that
 home refuses on exit 3 before any spend; `down` and `up` clear it.
 A restarted registry is still growing (on a Mac, 68 of 79 at 0.1 s, whole from 1.1 s)
