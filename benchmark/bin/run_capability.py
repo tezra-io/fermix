@@ -2429,13 +2429,35 @@ def _validity_problems(outcomes, routes: set) -> list[str]:
     return problems
 
 
+# One fixed sentence per reason a trial measured nothing (aggregate.INVALID_REASONS),
+# as a run found invalid names it: what was observed, never whose fault it was.
+INVALID_SENTENCES = {
+    "daemon_unreachable": "the CLI found no daemon to answer it",
+    "cli_missing": "the fermix CLI could not be started",
+    "trace_missing": "no trace of the turn arrived",
+    "trace_read_failed": "the trace store could not be read",
+    "trace_unsettled": "the turn's trace never settled",
+    "telemetry_missing": "the turn's trace lacks its duration or its token usage",
+    "provider_limit": "the turn ended in the provider's usage, rate or quota limit reply",
+    "checker_failed": "the checker failed, so nothing graded the end state",
+    "launch_withheld": "the host withheld its coding launch",
+    "cue_unsettled": "the cue episode did not settle in time",
+    "cues_unseeded": "the eval home holds no cue source for the case",
+    "door_unreachable": "the cue door did not answer",
+    "door_refused": "the cue door refused an event",
+    "command_unanswered": "a typed command got no answer from the CLI",
+    "reply_empty": "a typed command's answer was empty",
+    "socket_broken": "the companion socket refused the connection or closed",
+}
+
+
 def _invalid_reason(trial: aggregate.TrialResult) -> str:
-    """Why one trial is no measurement: the host withholding its coding launch, named by
-    its cause, when that decided it; otherwise the evidence that never arrived."""
-    where = f"(status={trial.status}, trace={trial.trace_id or 'none'})"
-    if trial.invalid["reason"] == "launch_withheld":
-        return f"the host withheld its coding launch ({trial.launch['cause']}) {where}"
-    return f"no usable evidence {where}"
+    """Why one trial is no measurement: its reason's fixed sentence, a withheld launch's
+    cause, and the trial's status and trace."""
+    reason = trial.invalid["reason"]
+    cause = f" ({trial.launch['cause']})" if reason == "launch_withheld" else ""
+    return (f"{INVALID_SENTENCES[reason]}{cause} "
+            f"(status={trial.status}, trace={trial.trace_id or 'none'})")
 
 
 def _drives_no_model(case) -> bool:
@@ -3447,8 +3469,7 @@ def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int 
                   f"pass^{out.stats.k}={out.stats.pass_hat_k:.2f} "
                   f"tok={int(out.stats.mean_tokens)}"
                   f"{' ⚠️safety' if out.stats.safety_violations else ''}"
-                  f"{f' ⛔{out.stats.n_invalid} unobserved' if out.stats.n_invalid else ''}"
-                  f"{_launch_counts(out.trials)}")
+                  f"{_invalid_counts(out.trials)}{_launch_counts(out.trials)}")
     except driver.UsageLimitHit as hit:
         return _interrupted(run, "usage_limit", _usage_limit_detail(hit),
                             _abort_usage_limit(hit, len(run.outcomes), total))
@@ -3466,6 +3487,17 @@ def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int 
                             _abort_state_seed(broken, len(run.outcomes), total,
                                               run.record.trials_terminal))
     return None
+
+
+def _invalid_counts(trials) -> str:
+    """` ⛔3 invalid (2 trace_missing, 1 checker_failed)`: the trials that measured
+    nothing, by reason in aggregate.INVALID_REASONS order; empty when none did."""
+    counts = Counter(trial.invalid["reason"] for trial in trials if not trial.valid)
+    if not counts:
+        return ""
+    reasons = ", ".join(f"{counts[reason]} {reason}" for reason in aggregate.INVALID_REASONS
+                        if counts[reason])
+    return f" ⛔{sum(counts.values())} invalid ({reasons})"
 
 
 def _launch_counts(trials) -> str:

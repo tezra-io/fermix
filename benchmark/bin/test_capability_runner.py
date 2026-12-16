@@ -2874,6 +2874,67 @@ def test_a_run_with_a_trial_the_host_refused_is_invalid_and_publishes_nothing(
     assert [r["launch"]["outcome"] for r in records] == ["launched", "host_refused"]
 
 
+def test_a_checker_failure_is_named_where_the_run_is_found_invalid(tmp_path):
+    cfg = _report_cfg(tmp_path)
+    lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
+    run = _report_run(cfg, ["ok", "checker_error"])
+    assert rc._report(cfg, _report_args(), lb_path, run) == 4
+    with open(os.path.join(cfg.report_dir, "capability", run.run_id, "run.json")) as fh:
+        [problem] = json.load(fh)["problems"]
+    assert problem == ("cap_x/c1 trial 1: the checker failed, so nothing graded the end "
+                       "state (status=checker_error, trace=tr-1)")
+
+
+def _reason_trial(reason, trace_id="tr-7"):
+    status, components = rc.aggregate.INVALID_REASONS[reason]
+    launch = ({"outcome": "host_refused", "run_ids": [], "cause": "below_min_free",
+               "refs": []} if reason == "launch_withheld" else None)
+    return rc.aggregate.score_trial(
+        "c1", task_success=0.0, safety_ok=None, cost=0.0, duration_ms=1.0, tokens=0,
+        tool_calls=0, status=status, trace_id=trace_id, launch=launch,
+        measurement="invalid", invalid=rc.aggregate.invalidity(reason, components[0]))
+
+
+def test_every_reason_has_one_fixed_sentence_with_its_status_and_trace():
+    assert set(rc.INVALID_SENTENCES) == set(rc.aggregate.INVALID_REASONS)
+    assert len(set(rc.INVALID_SENTENCES.values())) == len(rc.INVALID_SENTENCES)
+    for reason, sentence in rc.INVALID_SENTENCES.items():
+        trial = _reason_trial(reason)
+        cause = " (below_min_free)" if reason == "launch_withheld" else ""
+        assert rc._invalid_reason(trial) == (
+            f"{sentence}{cause} (status={trial.status}, trace=tr-7)"), reason
+        assert "no usable evidence" not in rc._invalid_reason(trial)
+    assert rc._invalid_reason(_reason_trial("trace_missing", None)).endswith("trace=none)")
+
+
+def test_a_tasks_line_counts_its_invalid_trials_by_reason(monkeypatch, capsys):
+    def outcome(trials):
+        stats = rc.aggregate.aggregate_task(trials, k=1, threshold=1.0, family="f")
+        return rc.TaskOutcome(stats=stats, repr_trace_id=None, item_data={},
+                              trial_traces=[], models=[], trials=trials)
+
+    measured = rc.aggregate.score_trial("c1", task_success=1.0, safety_ok=None, cost=0.0,
+                                        duration_ms=1.0, tokens=10, tool_calls=1,
+                                        status="ok")
+    outs = {"mixed": outcome([_reason_trial("checker_failed"), measured,
+                              _reason_trial("trace_missing"),
+                              _reason_trial("trace_missing")]),
+            "clean": outcome([measured])}
+    monkeypatch.setattr(rc, "run_task", lambda _cfg, _opik, _s, _scn, case, *_a, **_k:
+                        outs[case.id])
+    run = SimpleNamespace(
+        cases=[(SimpleNamespace(name="cap_x"), SimpleNamespace(id="s"),
+                SimpleNamespace(id=case_id)) for case_id in outs],
+        trials=4, k=1, run_id="r", want_judge=False, record=None,
+        trial_start="shared_home", planned_tools=None, outcomes=[], all_models=[],
+        task_stats=[])
+    assert rc._drive(None, None, SimpleNamespace(threshold=1.0), run, None, None) is None
+    mixed, clean = capsys.readouterr().out.splitlines()
+    # In the vocabulary's order, whatever order the trials ended in.
+    assert mixed.endswith(" ⛔3 invalid (2 trace_missing, 1 checker_failed)")
+    assert "⛔" not in clean and "invalid" not in clean
+
+
 def _launch_outcome(launches):
     trials = [rc.aggregate.score_trial("c1", task_success=0.0, safety_ok=None, cost=0.0,
                                        duration_ms=1.0, tokens=10, tool_calls=1,
@@ -4724,7 +4785,8 @@ def test_an_invalid_run_keeps_its_evidence_but_publishes_nothing(tmp_path, capsy
     out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
     with open(os.path.join(out_dir, "report.md")) as fh:
         report = fh.read()
-    assert "MEASUREMENT INVALID" in report and "no usable evidence" in report
+    assert "MEASUREMENT INVALID" in report
+    assert "trial 1: no trace of the turn arrived (status=no_trace, trace=tr-1)" in report
     # Kept for diagnosis under a name run_uplift.py cannot be pointed at by habit: as
     # results.json the payload was byte-identical in shape to a valid arm, so an
     # invalid sweep paired cleanly and published an uplift claim built on harness

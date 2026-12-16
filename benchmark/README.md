@@ -232,7 +232,10 @@ one decided the outcome:
    `command_unanswered`, `reply_empty` and `socket_broken`. The component says where
    the failure was seen, not whose fault it was, and the references point at what was
    observed (`session:`, `trace:`, `span:`, `job_run:`, `cue_delivery:`, `checker:`,
-   `cli_exit:`), never at a sentence. More than one main route across the sweep
+   `cli_exit:`), never at a sentence. A task's line in the run's output counts them by
+   reason (`⛔3 invalid (2 trace_missing, 1 checker_failed)`), and a run found invalid
+   names each in its reason's one sentence with its status and its trace
+   (`run_capability.INVALID_SENTENCES`). More than one main route across the sweep
    means the row's `config_id` names something that did not run the whole set. A task set whose hash, read
    again as the run finalizes, differs from the one its plan sealed (a checker or a
    fixture edited mid-run), or cannot be read again, means the run cannot show it
