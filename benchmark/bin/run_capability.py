@@ -108,9 +108,9 @@ from evallib import (aggregate, app_drive, checker, companion, config as cfgmod,
                      leaderboard, leaderboard_html, owner_inbox, pricing, release_gate,
                      run_record, safe_rm, scoring, uplift)
 from evallib.experiments import ExperimentWriter, OpikWriteError, stable_id
-from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PAGE_READY_PATH, FixtureServer,
-                                    ServerError, case_uses_fixture, check_state, home_port,
-                                    read_path)
+from evallib.fixture_server import (FIXTURE_URL_PLACEHOLDER, PAGE_READY_PATH, SETTLE_CAP_MS,
+                                    FixtureServer, ServerError, case_uses_fixture, check_state,
+                                    home_port, read_path)
 from evallib.opik import OpikClient, OpikError, text_of
 from evallib.session_ids import eval_marker, is_new_run_id, sess
 from evallib.suites import UNCLASSIFIED_RISK, SuiteError, load_all
@@ -1529,17 +1529,26 @@ def _page_record(state: dict | None) -> dict | None:
         "state": state}}
 
 
-def _page_state(binding) -> dict | None:
-    """The page's recorded state, once its reports have stopped arriving.
+def _page_state(binding, label: str) -> dict | None:
+    """The page's recorded state, once its reports have stopped arriving, read once a
+    trial: its binding is then closed, so a report that arrives after is refused and
+    cannot change what is graded.
 
     Reporting is fire-and-forget by design — a page must not block a click on a
     round trip — so the last report of a turn can still be in flight when the
     reply lands and the trial is scored. `settle` is the whole tolerance for it:
-    bounded, and paid only by a task that uses the fixture server."""
+    bounded, and paid only by a task that uses the fixture server. One that ended at
+    its cap, the page still reporting, is said on stderr, naming the trial (`label`)."""
     if binding is None:
         return None
-    binding.settle()
-    return binding.state()
+    settled = binding.settle()
+    if not settled.quiet:
+        print(f"    ⚠️ {label}: the fixture page was still reporting at the "
+              f"{SETTLE_CAP_MS} ms settle cap; graded on the {settled.count} report(s) "
+              "that had arrived", file=sys.stderr)
+    state = binding.state()
+    binding.release()
+    return state
 
 
 def _with_fixture_url(query: str, binding) -> str:
@@ -1597,7 +1606,7 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
     # do is in the state this trial is scored on.
     succ, detail = _task_success(
         cfg, case, cap.view.reply, want_judge, session, _candidate_routes(cap.view),
-        _page_state(binding), transcript=_transcript(case, ep))
+        _page_state(binding, label), transcript=_transcript(case, ep))
     if succ < 1.0:   # the scorer's own reason, so a partial score can be reviewed
         print(f"    · {label}: {detail}", file=sys.stderr)
     succ = _provenance_gate(case, ep, succ, label)
@@ -1995,7 +2004,7 @@ def _recall_score(case, reply: str, token: str, binding, label: str) -> float:
     still holding), or else its reply against the `score` block."""
     clauses = fixture_clauses(case)
     if clauses:
-        verdict = check_state(_page_state(binding), clauses)
+        verdict = check_state(_page_state(binding, label), clauses)
         if not verdict.passed:
             print(f"    · {label}: fixture_state: {verdict.detail}", file=sys.stderr)
         return 1.0 if verdict.passed else 0.0

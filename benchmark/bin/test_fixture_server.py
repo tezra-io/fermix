@@ -349,15 +349,17 @@ def test_settling_waits_for_the_reports_still_in_flight(served):
     turn settles, so the last click of a turn can still be in the air."""
     binding = served.bind("tok-settle")
     fake = _FakeClock(served, binding.token, [1, 1])   # two late reports, then quiet
-    counted = binding.settle(clock=fake.clock, sleep=fake.sleep)
-    assert counted == 2
+    settled = binding.settle(clock=fake.clock, sleep=fake.sleep)
+    assert settled == fx.Settled(count=2, quiet=True)
     assert fake.now * 1000 <= fx.SETTLE_CAP_MS
 
 
 def test_settling_is_capped_when_reports_keep_arriving(served):
     binding = served.bind("tok-noisy")
     fake = _FakeClock(served, binding.token, [1] * 200)   # never goes quiet
-    binding.settle(clock=fake.clock, sleep=fake.sleep)
+    settled = binding.settle(clock=fake.clock, sleep=fake.sleep)
+    # Said: what is read now may still miss a report on its way.
+    assert not settled.quiet and settled.count == len(binding.events()) > 0
     assert fake.now * 1000 <= fx.SETTLE_CAP_MS + fx.SETTLE_POLL_MS
     assert fake.sleeps <= fx.SETTLE_CAP_MS / fx.SETTLE_POLL_MS + 1
 
@@ -365,8 +367,97 @@ def test_settling_is_capped_when_reports_keep_arriving(served):
 def test_settling_a_quiet_token_costs_one_quiet_window(served):
     binding = served.bind("tok-quiet")
     fake = _FakeClock(served, binding.token, [])
-    assert binding.settle(clock=fake.clock, sleep=fake.sleep) == 0
+    assert binding.settle(clock=fake.clock, sleep=fake.sleep) == fx.Settled(0, True)
     assert fake.now * 1000 <= fx.SETTLE_QUIET_MS + fx.SETTLE_POLL_MS
+
+
+def test_a_settle_whose_clock_never_moves_is_not_called_quiet(served):
+    # Its polls run out before either bound is reached: nothing showed it went quiet.
+    binding = served.bind("tok-stuck")
+    settled = binding.settle(clock=lambda: 0.0, sleep=lambda _s: None)
+    assert settled == fx.Settled(0, False)
+
+
+# --- closing a binding once its state is read ------------------------------
+
+def test_a_released_token_refuses_what_arrives_after_its_state_was_read(served):
+    binding = served.bind("tok-graded")
+    assert _post(f"{binding.url}/event", {"key": "order.sent", "value": True})[0] == 200
+    graded = binding.state()
+    binding.release()
+    # A report still on its way when the state was read, or one a page sends later.
+    assert _post(f"{binding.url}/event", {"key": "order.sent", "value": False})[0] == 404
+    assert _get(f"{binding.url}/state")[0] == 404
+    assert _get(f"{binding.url}/form.html")[0] == 404
+    with pytest.raises(fx.ServerError, match="no fixture token bound"):
+        binding.state()
+    with pytest.raises(fx.ServerError, match="no fixture token bound"):
+        binding.release()
+    assert graded["order"]["sent"] is True and graded[fx.EVENT_KEYS_PATH] == ["order.sent"]
+
+
+def test_a_released_token_frees_its_place_under_the_live_token_cap(served, monkeypatch):
+    monkeypatch.setattr(fx, "MAX_LIVE_TOKENS", 1)
+    served.bind("tok-first").release()
+    served.bind("tok-second")
+    with pytest.raises(fx.ServerError, match="maximum 1 tokens"):
+        served.bind("tok-third")
+
+
+def test_a_released_attempt_is_no_longer_the_one_a_call_belongs_to():
+    # A call created after its attempt was graded belongs to no attempt: the simulator
+    # refuses it as unbound, and records nothing anywhere.
+    server = fx.FixtureServer(PAGES_DIR, phone_scripts=fx.phone_sim.PHONE_SCRIPTS_DIR,
+                              phone_realtime=False, phone_engine=fx.PHONE_ENGINES[0])
+    server.start()
+    try:
+        earlier = server.bind("tok-earlier")
+        called = server.bind("tok-called")
+        earlier.release()
+        assert server.phone_token() == "tok-called"
+        called.release()
+        assert server.phone_token() is None
+    finally:
+        server.stop()
+
+
+class _ClockedBinding:
+    """A real binding whose settle runs on `_FakeClock`: reports land as it sleeps."""
+
+    def __init__(self, binding, arrivals):
+        self.binding = binding
+        self.fake = _FakeClock(binding.server, binding.token, arrivals)
+
+    def settle(self):
+        return self.binding.settle(clock=self.fake.clock, sleep=self.fake.sleep)
+
+    def state(self):
+        return self.binding.state()
+
+    def release(self):
+        self.binding.release()
+
+
+def test_the_runner_closes_a_trials_binding_once_it_has_read_its_page(served, capsys):
+    # The report that lands while the runner settles is graded; one after the read is
+    # refused, so nothing changes what was graded.
+    binding = served.bind("tok-trial")
+    state = rc._page_state(_ClockedBinding(binding, [1]), "ferry_fare t0")
+    assert state[fx.EVENT_KEYS_PATH] == ["counter.value"]
+    assert _post(f"{binding.url}/event", {"key": "form.sent", "value": True})[0] == 404
+    with pytest.raises(fx.ServerError, match="no fixture token bound"):
+        served.state(binding.token)
+    assert "ferry_fare t0" not in capsys.readouterr().err       # it went quiet
+
+
+def test_a_page_still_reporting_at_the_settle_cap_is_said_naming_the_trial(served, capsys):
+    binding = served.bind("tok-noisy-trial")
+    state = rc._page_state(_ClockedBinding(binding, [1] * 200), "ferry_fare t1")
+    err = capsys.readouterr().err
+    assert "ferry_fare t1" in err and "still reporting" in err
+    assert f"{fx.SETTLE_CAP_MS} ms" in err
+    assert f"{len(state[fx.EVENT_KEYS_PATH])} report(s)" in err
+    assert _post(f"{binding.url}/event", {"key": "form.sent", "value": True})[0] == 404
 
 
 def test_a_refusal_closes_the_connection(served):

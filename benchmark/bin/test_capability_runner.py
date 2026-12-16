@@ -1495,8 +1495,10 @@ def test_a_page_scored_cross_session_trial_reads_the_state_after_the_recall(monk
 
     recorded = iter([{"page": {"ready": "account.html"}, "account": {"signed_in": True}},
                      {"page": {"ready": "account.html"}, "account": {"signed_in": False}}])
+    read_for = []
     monkeypatch.setattr(rc, "_capture_turn", capture)
-    monkeypatch.setattr(rc, "_page_state", lambda _binding: next(recorded))
+    monkeypatch.setattr(rc, "_page_state", lambda _binding, label: (
+        read_for.append(label) or next(recorded)))
     monkeypatch.setattr(rc.scoring, "score_answer",
                         lambda *_args: pytest.fail("a page-scored case never grades the reply"))
 
@@ -1507,6 +1509,7 @@ def test_a_page_scored_cross_session_trial_reads_the_state_after_the_recall(monk
 
     assert sessions[0] != sessions[1]
     assert signed_in.effective_success == 1.0 and signed_out.effective_success == 0.0
+    assert read_for == ["durable_codeword t0", "durable_codeword t1"]   # once a trial
 
 
 def _xsession_case(**overrides):
@@ -5950,8 +5953,13 @@ def _asked(tmp_path, monkeypatch, *, case=None, cli="ok", exit_code=0, found=Non
             raise rc.OpikError(opik_error)
         return found
 
+    def page_state(_binding, label):
+        if not label.endswith(" t0"):
+            pytest.fail(f"the page was read for {label!r}, not as trial t0's")
+        return page
+
     opik = SimpleNamespace(poll_for_turn=poll, await_complete=lambda hit: (hit, list(spans)))
-    monkeypatch.setattr(rc, "_page_state", lambda _binding: page)
+    monkeypatch.setattr(rc, "_page_state", page_state)
     cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(tmp_path)),
                           opik=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
     suite = SimpleNamespace(name="cap_x")

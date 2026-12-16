@@ -4,7 +4,10 @@ Runner contract, the lifecycle `aimlib/server.py` already models: build one
 `FixtureServer`, `start(home_port(home))` (binds `127.0.0.1:<port>`, returns the
 bound port, runs a daemon thread), `bind(token)` once per case attempt, put the
 binding's `url` into the turn's prompt, read `binding.state()` when the turn is
-graded, and `stop()` in a finally. Loopback HTTP is the only page transport the
+graded (after `settle()`, which says whether the reports went quiet or its cap
+ended the wait), `release()` the binding once nothing more of the attempt will be
+read (the capability runner does, after its one read: a later report is refused),
+and `stop()` in a finally. Loopback HTTP is the only page transport the
 browser policy allows without configuration (`file://` and `data:` are
 hard-blocked) and it is a secure context, which the WebMCP API requires; the
 per-attempt token keeps concurrent trials and retries from reading each other's
@@ -88,6 +91,7 @@ import time
 from dataclasses import dataclass
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import NamedTuple
 from urllib.parse import urlparse
 
 from . import grok_sim, phone_sim
@@ -168,6 +172,13 @@ class ServerError(RuntimeError):
     """The fixture server could not be started or was used out of order."""
 
 
+class Settled(NamedTuple):
+    """How a settle ended: the token's reports and records counted at its end, and
+    whether they had stopped arriving (`quiet`) or the cap ended the wait first."""
+    count: int
+    quiet: bool
+
+
 @dataclass(frozen=True)
 class FixtureBinding:
     """One case attempt's address on the server: the base URL its prompt carries
@@ -182,8 +193,11 @@ class FixtureBinding:
     def events(self) -> list[dict]:
         return self.server.events(self.token)
 
-    def settle(self, **clock) -> int:
+    def settle(self, **clock) -> Settled:
         return self.server.settle(self.token, **clock)
+
+    def release(self) -> None:
+        self.server.release(self.token)
 
 
 @dataclass
@@ -288,6 +302,17 @@ class FixtureServer:
                 self._phone_token = token
         return FixtureBinding(server=self, token=token, url=self.url_for(token))
 
+    def release(self, token: str) -> None:
+        """Close one case attempt's token once its state has been read: a report or a
+        page fetch for it after is refused (404) and changes nothing graded, a call
+        created after it belongs to no attempt, and its place under MAX_LIVE_TOKENS is
+        free again. A token not bound (or already released) is a ServerError."""
+        with self._lock:
+            if self._tokens.pop(token, None) is None:
+                raise ServerError(f"no fixture token bound: {token!r}")
+            if self._phone_token == token:
+                self._phone_token = None
+
     def url_for(self, token: str) -> str:
         with self._lock:
             known = token in self._tokens
@@ -314,8 +339,10 @@ class FixtureServer:
                 raise ServerError(f"no fixture token bound: {token!r}")
             return list(entry.events)
 
-    def settle(self, token: str, clock=time.monotonic, sleep=time.sleep) -> int:
-        """Wait for this token's event count to stop moving, then return it.
+    def settle(self, token: str, clock=time.monotonic, sleep=time.sleep) -> Settled:
+        """Wait for this token's event count to stop moving, then return it and
+        whether it did (`Settled`): a settle that ended at its cap is read anyway, and
+        the caller says so.
 
         A page reports fire-and-forget — it must not block a click on a round
         trip — so the last report of a turn can still be in flight when the
@@ -330,13 +357,15 @@ class FixtureServer:
         deadline = clock() + SETTLE_CAP_MS / 1000
         for _ in range(_SETTLE_MAX_POLLS):
             now = clock()
-            if now >= quiet_until or now >= deadline:
-                return count
+            if now >= quiet_until:
+                return Settled(count, quiet=True)
+            if now >= deadline:
+                return Settled(count, quiet=False)
             sleep(SETTLE_POLL_MS / 1000)
             current = self._activity(token)
             if current != count:
                 count, quiet_until = current, clock() + SETTLE_QUIET_MS / 1000
-        return count
+        return Settled(count, quiet=False)
 
     def _activity(self, token: str) -> int:
         """The page's reports and the simulator's records, counted together."""

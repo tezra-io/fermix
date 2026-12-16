@@ -1176,8 +1176,12 @@ report fails *inconclusively* — never a pass, never sticky — instead of
 green-lighting a page that never rendered, a 404 on the helper or a blocked POST.
 Reports are fire-and-forget (a page must not block a click on a round trip), so
 the runner waits for a case's event count to stop moving, briefly and with a hard
-cap, before grading. The suites assert on that map with `fixture_state`
-(`suites/SCHEMA.md`):
+cap (1 s), before grading. A capability trial's page still reporting at that cap is
+graded on what had arrived and said on stderr, naming the trial; once
+`run_capability.py` has read a trial's page it closes the token, so a report that
+arrives after is refused (404) and cannot change what was graded, and the token's
+place under the live-token cap is free again. The suites assert on that map with
+`fixture_state` (`suites/SCHEMA.md`):
 
 ```yaml
 expect:
