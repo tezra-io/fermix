@@ -1,11 +1,12 @@
 """Checker scoring tier — grade a task by the sandbox END-STATE after a turn
-(SWE-bench / tau-bench style), plus the per-trial scoped-workspace seed/teardown.
+(SWE-bench / tau-bench style), plus the per-trial scoped-workspace seed.
 
 A checker script runs as the EVAL process (external to the agent) over the trial's
 scoped dir AFTER the turn, and returns pass/fail (exit mode) or a 0..1 score (json
 mode). The checker grades the end-state, NEVER the trajectory. Each trial gets a
 fresh `$FERMIX_HOME/workspace/eval/<task>/t<i>/` scoring directory, seeded before
-the turn and SafeRm-torn-down after. This is not a containment boundary; the
+the turn; the runner SafeRm-removes it once nothing its trial started can still write
+there (run_capability.py, `_Leftovers`). This is not a containment boundary; the
 capability daemon must use a disposable workspace.
 """
 
@@ -90,18 +91,6 @@ def seed_workspace(scoped: str, fixtures_root: str, fixture_path: str | None,
         for name in os.listdir(fixtures_dir):
             src, dst = os.path.join(fixtures_dir, name), os.path.join(safe_scoped, name)
             shutil.copytree(src, dst) if os.path.isdir(src) else shutil.copy2(src, dst)
-
-
-def teardown_workspace(cleanup_root: str, scoped: str) -> None:
-    safe_rm.rm_rf(scoped, cleanup_root, min_below=2)   # eval/<task>/t<i>
-
-
-def teardown_task(cleanup_root: str, task_id: str) -> None:
-    """Remove the task's parent dir (eval/<task>) once all its trials are done, so
-    empty per-task dirs don't accumulate in the workspace."""
-    d = os.path.join(cleanup_root, _slug(task_id))
-    if os.path.isdir(d):
-        safe_rm.rm_rf(d, cleanup_root, min_below=1)   # eval/<task>
 
 
 def _slug(s: str) -> str:

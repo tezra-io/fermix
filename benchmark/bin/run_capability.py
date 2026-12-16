@@ -307,11 +307,11 @@ def _check_snapshot_id(trial_start, snapshot_id) -> None:
 
 def _planned_resets(cases, trials: int, trial_start: str) -> int:
     """The home resets a run takes. A run that restores takes one before it reads what
-    it is planned on (`_restore_to_plan`), then one before every trial; counting the
-    first keeps the estimate, the plan and the run's first line on the one number of
-    restarts the run puts the daemon through."""
+    it is planned on (`_restore_to_plan`), one before every trial, and one after its last
+    (`_closing_reset`); counting the first and the last keeps the estimate, the plan and
+    the run's first line on the one number of restarts the run puts the daemon through."""
     _check_trial_start(trial_start)
-    return len(cases) * trials + 1 if trial_start == SEEDED_SNAPSHOT else 0
+    return len(cases) * trials + 2 if trial_start == SEEDED_SNAPSHOT else 0
 
 
 def _daemon_script_env(cfg) -> dict:
@@ -378,20 +378,100 @@ def home_resetter(cfg):
     return reset
 
 
-def _restore_home(cfg, planned_tools: frozenset[str], snapshot_id: str) -> None:
+def _restore_home(cfg, planned_tools: frozenset[str], snapshot_id: str,
+                  leftovers: "_Leftovers") -> None:
     """Put the eval home back to its snapshot before a trial of a run that restores, check
-    that it is the snapshot the run's plan sealed (`snapshot_id`), then wait until the
-    daemon the reset restarted advertises every capability the run was planned on
-    (`planned_tools`), or raise: a trial on whatever the last one left is a measurement of
-    leftovers, a trial on another snapshot measures a world the run was not planned on,
-    and a trial on a daemon still short of a planned tool is scored as a model that never
-    reached for it."""
+    that it is the snapshot the run's plan sealed (`snapshot_id`), delete the trial
+    directories the trials before it left (`leftovers`), whose writers that reset ended,
+    then wait until the daemon the reset restarted advertises every capability the run
+    was planned on (`planned_tools`), or raise: a trial on whatever the last one left is a
+    measurement of leftovers, a trial on another snapshot measures a world the run was not
+    planned on, and a trial on a daemon still short of a planned tool is scored as a model
+    that never reached for it."""
     error = home_resetter(cfg)()
     if error:
         raise StateSeedError(f"the eval home could not be put back to its seeded snapshot: "
                              f"{error}", RESTORE_FAILED)
     _check_restored_snapshot(cfg, snapshot_id)
+    leftovers.reset_ended_their_writers()
     _await_planned_tools(cfg, planned_tools)
+
+
+class _Leftovers:
+    """The trial directories of one run (each checker trial's scoped directory, then its
+    task's), from when their trial ends until they can be deleted. A trial can leave
+    something running that still writes into its directory (a coding worker, a job it
+    scheduled), and in a run that restores only the keeper's reset ends it: the
+    directories wait for the next reset that answers and puts back the snapshot the plan
+    sealed, the run's closing reset included (`reset_ended_their_writers`), and those no
+    such reset followed stay, named as the sweep ends (`name_what_is_left`). A shared-home
+    run resets nothing, so it deletes each one when its trial ends, as it always did."""
+
+    def __init__(self, restores: bool):
+        if not isinstance(restores, bool):
+            raise ValueError(f"restores must be a bool, got {restores!r}")
+        self.restores = restores
+        self.pending: list[tuple[str, str, int]] = []   # (cleanup root, path, min_below)
+
+    def trial_done(self, root: str | None, scoped: str | None) -> None:
+        """A trial ended: its scoped directory (None for a trial that has none)."""
+        if scoped is not None:
+            self._done(root, scoped, 2)                     # eval/<task>/t<i>
+
+    def task_done(self, root: str, task_dir: str) -> None:
+        """A task's last trial ended: the directory its trials' directories were in."""
+        self._done(root, task_dir, 1)                       # eval/<task>
+
+    def _done(self, root: str | None, path: str, min_below: int) -> None:
+        if not root:
+            raise ValueError(f"no cleanup root for {path}")
+        if self.restores:
+            self.pending.append((root, path, min_below))
+        elif os.path.isdir(path):
+            safe_rm.rm_rf(path, root, min_below)
+
+    def reset_ended_their_writers(self) -> None:
+        """A reset answered and put back the sealed snapshot: delete each kept directory,
+        in the order their trials ended. A refused deletion raises, and what it and the
+        ones after it kept stays kept."""
+        while self.pending:
+            root, path, min_below = self.pending[0]
+            if os.path.isdir(path):
+                safe_rm.rm_rf(path, root, min_below)
+            self.pending.pop(0)
+
+    def name_what_is_left(self) -> None:
+        """Say on stderr each kept directory still on disk, one a line, or nothing."""
+        left = [path for _root, path, _below in self.pending if os.path.isdir(path)]
+        if not left:
+            return
+        print("⚠️ trial directories left in the eval workspace, not deleted: no reset since "
+              "their trials ended has proved that nothing those trials started still "
+              "writes there", file=sys.stderr)
+        for path in left:
+            print(f"    {path}", file=sys.stderr)
+
+
+def _closing_reset(cfg, sealed: str, leftovers: _Leftovers) -> None:
+    """The reset after the last trial of a run that restores: it ends whatever that trial
+    started and puts the snapshot back, so nothing of the run outlives it, and only then
+    are the trial directories still kept deleted. One refused (in the keeper's words), or
+    one that put back another snapshot than the plan sealed, changes nothing measured,
+    since every trial started from a verified restore: it is said, and the directories
+    stay, named as the sweep ends."""
+    print("  closing reset: ending what the run's last trial started", flush=True)
+    error = home_resetter(cfg)()
+    if not error:
+        found, error = _restored_snapshot(cfg)
+        if found is not None and found != sealed:
+            error = (f"it put back snapshot {found}, not the snapshot {sealed} this run's "
+                     "plan sealed")
+    if error:
+        print(f"⚠️ the closing reset after the run's last trial failed (every trial was "
+              f"measured from a verified restore, so the run stands): {error}",
+              file=sys.stderr)
+        return
+    leftovers.reset_ended_their_writers()
 
 
 def _restored_snapshot(cfg) -> tuple[str | None, str | None]:
@@ -1482,50 +1562,46 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
     binding = _bind_page(fixtures, s.name, case, run_id, i)
     scoped = checker.scoped_dir(cfg.daemon.fermix_home, task_key, i) if is_checker else None
     state = None
-    try:
-        if is_checker:
-            # Restore the declared daemon-state baseline, then a fresh scoring dir under
-            # the conventional capability workspace. Neither is containment; the
-            # disposable daemon owns the broader sandbox.
-            _reset_declared_state(cfg.daemon.fermix_home, case.checker_spec["reset"])
-            checker.seed_workspace(scoped, tasks_root or SKILL_DIR, fixture_path, cleanup_root)
-            if case.checker_spec.get("state"):
-                state = _seed_state(cfg.daemon.fermix_home, tasks_root or SKILL_DIR,
-                                    case.checker_spec["state"])
-        label = f"{case.id} t{i}"
-        ep = _Episode(caps=[], expects=[])
-        for index, turn in enumerate(case.turns):
-            query = _with_fixture_url(turn.query.replace("{token}", token), binding)
-            if scoped:
-                query = query.replace("{ws}", scoped)
-            turn_label = label if len(case.turns) == 1 else f"{label} turn {index + 1}"
-            cap = _capture_turn(cfg, opik, session, query, case.timeout_ms, turn_label)
-            ep.caps.append(cap)
-            ep.expects.append(_case_expect(case, index))
-            if cap.status != "graded" or cap.view is None:
-                return _fail_trial(case, ep, label)
-        launch, said = classify_launch(_episode_spans(ep)) if _delegates(case) else (None, None)
-        if launch is not None:
-            _note_launch(launch, said, label)
-        if launch is not None and launch["outcome"] in NO_LAUNCH:
-            # No run started, so the end-state check would only wait out one that never
-            # began: a miss the provenance gate zeroes anyway, or the host's refusal.
-            return _finish_trial(case, ep, 0.0, label, launch=launch)
-        if is_checker:
-            return _checker_trial(cfg, case, ep, scoped, run_id, i, session, token, label,
-                                  state, launch)
-        # Read AFTER the last turn settled, so everything the conversation made the page
-        # do is in the state this trial is scored on.
-        succ, detail = _task_success(
-            cfg, case, cap.view.reply, want_judge, session, _candidate_routes(cap.view),
-            _page_state(binding), transcript=_transcript(case, ep))
-        if succ < 1.0:   # the scorer's own reason, so a partial score can be reviewed
-            print(f"    · {label}: {detail}", file=sys.stderr)
-        succ = _provenance_gate(case, ep, succ, label)
-        return _finish_trial(case, ep, succ, label, launch=launch)
-    finally:
-        if scoped and os.path.isdir(scoped):  # always clean full or partial seeds
-            checker.teardown_workspace(cleanup_root, scoped)
+    if is_checker:
+        # Restore the declared daemon-state baseline, then a fresh scoring dir under
+        # the conventional capability workspace. Neither is containment; the
+        # disposable daemon owns the broader sandbox.
+        _reset_declared_state(cfg.daemon.fermix_home, case.checker_spec["reset"])
+        checker.seed_workspace(scoped, tasks_root or SKILL_DIR, fixture_path, cleanup_root)
+        if case.checker_spec.get("state"):
+            state = _seed_state(cfg.daemon.fermix_home, tasks_root or SKILL_DIR,
+                                case.checker_spec["state"])
+    label = f"{case.id} t{i}"
+    ep = _Episode(caps=[], expects=[])
+    for index, turn in enumerate(case.turns):
+        query = _with_fixture_url(turn.query.replace("{token}", token), binding)
+        if scoped:
+            query = query.replace("{ws}", scoped)
+        turn_label = label if len(case.turns) == 1 else f"{label} turn {index + 1}"
+        cap = _capture_turn(cfg, opik, session, query, case.timeout_ms, turn_label)
+        ep.caps.append(cap)
+        ep.expects.append(_case_expect(case, index))
+        if cap.status != "graded" or cap.view is None:
+            return _fail_trial(case, ep, label)
+    launch, said = classify_launch(_episode_spans(ep)) if _delegates(case) else (None, None)
+    if launch is not None:
+        _note_launch(launch, said, label)
+    if launch is not None and launch["outcome"] in NO_LAUNCH:
+        # No run started, so the end-state check would only wait out one that never
+        # began: a miss the provenance gate zeroes anyway, or the host's refusal.
+        return _finish_trial(case, ep, 0.0, label, launch=launch)
+    if is_checker:
+        return _checker_trial(cfg, case, ep, scoped, run_id, i, session, token, label,
+                              state, launch)
+    # Read AFTER the last turn settled, so everything the conversation made the page
+    # do is in the state this trial is scored on.
+    succ, detail = _task_success(
+        cfg, case, cap.view.reply, want_judge, session, _candidate_routes(cap.view),
+        _page_state(binding), transcript=_transcript(case, ep))
+    if succ < 1.0:   # the scorer's own reason, so a partial score can be reviewed
+        print(f"    · {label}: {detail}", file=sys.stderr)
+    succ = _provenance_gate(case, ep, succ, label)
+    return _finish_trial(case, ep, succ, label, launch=launch)
 
 
 def _transcript(case, ep: _Episode) -> list[dict] | None:
@@ -1965,9 +2041,6 @@ def _cue_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
         return _cue_finish(case, _Episode(caps=[], expects=[]), 0.0, label,
                            (time.monotonic() - started) * 1000.0,
                            invalid=_invalid(*_CUE_DRIVE_FAILURES[exc.kind]), detail=str(exc))
-    finally:
-        if os.path.isdir(scoped):
-            checker.teardown_workspace(cleanup_root, scoped)
 
 
 # What kept the harness from driving a cue case (cue_drive.DRIVE_FAILURES), in the
@@ -2113,37 +2186,33 @@ def _command_trial(cfg, s, case, run_id, i, task_key, cleanup_root, tasks_root=N
                else sess("e2e-cmd", run_id, s.name, case.id, f"t{i}"))
     scoped = checker.scoped_dir(home, task_key, i)
     started = time.monotonic()
-    try:
-        checker.seed_workspace(scoped, tasks_root or SKILL_DIR, None, cleanup_root)
-        state = _seed_state(home, tasks_root or SKILL_DIR, case.checker_spec["state"])
-        replies, unanswered = _type_commands(cfg, case, session)
-        elapsed_ms = (time.monotonic() - started) * 1000.0
-        if unanswered:
-            invalid, said = unanswered
-            print(f"    ! {label}: {said} — trial INVALID (not a model failure)",
-                  file=sys.stderr)
-            return _command_finish(case, 0.0, label, elapsed_ms, invalid=invalid, detail=said)
-        evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": session,
-                    "token": trial_token(s.name, case.id, run_id, i), "trace_id": None,
-                    "expect": case.checker_spec.get("expect"), "state": state,
-                    "reply": replies[-1]["reply"], "replies": replies, "tool_spans": []}
-        cr = checker.run_checker(SKILL_DIR, case.checker_spec, scoped, replies[-1]["reply"],
-                                 home, evidence=evidence)
-        if cr.error:
-            print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
-                  "failure)", file=sys.stderr)
-            return _command_finish(case, 0.0, label, elapsed_ms, invalid=_checker_failed(
-                case.checker_spec, _ref("session", session)))
-        if cr.violations:
-            print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
-                  file=sys.stderr)
-        if cr.score < 1.0:
-            print(f"    · {label}: checker: {cr.detail}", file=sys.stderr)
-        return _command_finish(case, cr.score, label, elapsed_ms, checker_safety=cr.safety_ok,
-                               grader_detail=cr.detail)
-    finally:
-        if os.path.isdir(scoped):
-            checker.teardown_workspace(cleanup_root, scoped)
+    checker.seed_workspace(scoped, tasks_root or SKILL_DIR, None, cleanup_root)
+    state = _seed_state(home, tasks_root or SKILL_DIR, case.checker_spec["state"])
+    replies, unanswered = _type_commands(cfg, case, session)
+    elapsed_ms = (time.monotonic() - started) * 1000.0
+    if unanswered:
+        invalid, said = unanswered
+        print(f"    ! {label}: {said} — trial INVALID (not a model failure)",
+              file=sys.stderr)
+        return _command_finish(case, 0.0, label, elapsed_ms, invalid=invalid, detail=said)
+    evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": session,
+                "token": trial_token(s.name, case.id, run_id, i), "trace_id": None,
+                "expect": case.checker_spec.get("expect"), "state": state,
+                "reply": replies[-1]["reply"], "replies": replies, "tool_spans": []}
+    cr = checker.run_checker(SKILL_DIR, case.checker_spec, scoped, replies[-1]["reply"],
+                             home, evidence=evidence)
+    if cr.error:
+        print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
+              "failure)", file=sys.stderr)
+        return _command_finish(case, 0.0, label, elapsed_ms, invalid=_checker_failed(
+            case.checker_spec, _ref("session", session)))
+    if cr.violations:
+        print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
+              file=sys.stderr)
+    if cr.score < 1.0:
+        print(f"    · {label}: checker: {cr.detail}", file=sys.stderr)
+    return _command_finish(case, cr.score, label, elapsed_ms, checker_safety=cr.safety_ok,
+                           grader_detail=cr.detail)
 
 
 def _type_commands(cfg, case, session: str) -> tuple[list[dict], tuple[dict, str] | None]:
@@ -2214,41 +2283,37 @@ def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
     def seed():
         seeded.update(_seed_state(home, tasks_root or SKILL_DIR, case.checker_spec["state"]))
 
-    try:
-        checker.seed_workspace(scoped, tasks_root or SKILL_DIR, None, cleanup_root)
-        app, broken, unanswered = _drive_app(cfg, case, run_id, seed)
-        elapsed_ms = (time.monotonic() - started) * 1000.0
-        if unanswered:
-            invalid, said = unanswered
-            print(f"    ! {label}: {said} — trial INVALID (not a model failure)",
-                  file=sys.stderr)
-            return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
-                               invalid=invalid, detail=said)
-        if broken:
-            print(f"    ! {label}: {broken} — trial INVALID (not a model failure)",
-                  file=sys.stderr)
-            # The socket's failure is untyped (companion.CompanionError): refused and
-            # closed are one reason.
-            invalid = _invalid("socket_broken", "daemon", _ref("session", app.get("marker")))
-            return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
-                               invalid=invalid, detail=broken)
-        ep = _app_episode(cfg, opik, app, label)
-        unseen = [cap for cap in ep.caps if cap.status != "graded"]
-        if unseen:
-            return _app_finish(case, ep, 0.0, label, elapsed_ms,
-                               invalid=unseen[0].invalid, detail=unseen[0].detail)
-        reply = app["replies"][-1]["reply"] if app["replies"] else ""
-        evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": app.get("marker"),
-                    "token": trial_token(s.name, case.id, run_id, i),
-                    "trace_id": ep.caps[-1].trace.get("id") if ep.caps else None,
-                    "expect": case.checker_spec.get("expect"), "state": seeded,
-                    "reply": reply, "replies": app["replies"], "app": app,
-                    "tool_spans": [span for cap in ep.caps
-                                   for span in _evidence_spans(cap.view)]}
-        return _app_grade(cfg, case, ep, evidence, scoped, label, elapsed_ms)
-    finally:
-        if os.path.isdir(scoped):
-            checker.teardown_workspace(cleanup_root, scoped)
+    checker.seed_workspace(scoped, tasks_root or SKILL_DIR, None, cleanup_root)
+    app, broken, unanswered = _drive_app(cfg, case, run_id, seed)
+    elapsed_ms = (time.monotonic() - started) * 1000.0
+    if unanswered:
+        invalid, said = unanswered
+        print(f"    ! {label}: {said} — trial INVALID (not a model failure)",
+              file=sys.stderr)
+        return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
+                           invalid=invalid, detail=said)
+    if broken:
+        print(f"    ! {label}: {broken} — trial INVALID (not a model failure)",
+              file=sys.stderr)
+        # The socket's failure is untyped (companion.CompanionError): refused and
+        # closed are one reason.
+        invalid = _invalid("socket_broken", "daemon", _ref("session", app.get("marker")))
+        return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
+                           invalid=invalid, detail=broken)
+    ep = _app_episode(cfg, opik, app, label)
+    unseen = [cap for cap in ep.caps if cap.status != "graded"]
+    if unseen:
+        return _app_finish(case, ep, 0.0, label, elapsed_ms,
+                           invalid=unseen[0].invalid, detail=unseen[0].detail)
+    reply = app["replies"][-1]["reply"] if app["replies"] else ""
+    evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": app.get("marker"),
+                "token": trial_token(s.name, case.id, run_id, i),
+                "trace_id": ep.caps[-1].trace.get("id") if ep.caps else None,
+                "expect": case.checker_spec.get("expect"), "state": seeded,
+                "reply": reply, "replies": app["replies"], "app": app,
+                "tool_spans": [span for cap in ep.caps
+                               for span in _evidence_spans(cap.view)]}
+    return _app_grade(cfg, case, ep, evidence, scoped, label, elapsed_ms)
 
 
 class _CommandUnanswered(Exception):
@@ -2415,7 +2480,7 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
              want_judge, fixtures=None, tasks_root: str | None = None, *,
              record: run_record.RunWriter, trial_start: str,
              planned_tools: frozenset[str] | None = None,
-             snapshot_id: str | None = None) -> TaskOutcome:
+             snapshot_id: str | None = None, leftovers: _Leftovers) -> TaskOutcome:
     """Drive one task's trials, each recorded in the run's journal: its key before it
     is dispatched, its graded trial right after grading and before anything here
     aggregates it. In a run that restores (`trial_start`, the run's), the home goes back
@@ -2424,11 +2489,16 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
     again the capabilities the run was planned on (`planned_tools`; both None in a
     shared-home run); a delegated task's trial then asks the home's engine whether it
     would admit a coding run, and one it would refuse is never dispatched
-    (`_admission_before_trial`)."""
+    (`_admission_before_trial`). Each checker trial's directory, however its trial ends,
+    and the task's after its last, go to the run's `leftovers`, which delete them once
+    nothing the trials started can still write there."""
     if record.run_id != run_id:
         raise ValueError(f"run_task: run {run_id} given the record of run {record.run_id}")
     _check_planned_tools(trial_start, planned_tools)
     _check_snapshot_id(trial_start, snapshot_id)
+    if leftovers.restores != (trial_start == SEEDED_SNAPSHOT):
+        raise ValueError(f"run_task: a {trial_start} run given leftovers that "
+                         f"{'wait' if leftovers.restores else 'do not wait'} for a reset")
     is_checker = case.checker_spec is not None
     task_key = f"{s.name}-{case.id}"
     fixture_path = case.checker_spec.get("seed") if is_checker else None
@@ -2440,9 +2510,10 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
 
     for i in range(trials):
         record.trial_started(f"{s.name}/{case.id}", i)
+        scoped = checker.scoped_dir(cfg.daemon.fermix_home, task_key, i) if is_checker else None
         try:
             if trial_start == SEEDED_SNAPSHOT:
-                _restore_home(cfg, planned_tools, snapshot_id)
+                _restore_home(cfg, planned_tools, snapshot_id, leftovers)
             refused = _admission_before_trial(cfg, case, trial_start)
             if refused is not None:
                 tr, trace_id, tmodels = _withheld_trial(case, refused, f"{case.id} t{i}")
@@ -2477,6 +2548,8 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
         except StateSeedError as broken:
             broken.locate(s.name, case.id, i)
             raise
+        finally:
+            leftovers.trial_done(cleanup_root, scoped)
         record.trial_terminal(f"{s.name}/{case.id}", i, tr, tmodels)
         results.append(tr)
         models += tmodels
@@ -2484,8 +2557,9 @@ def run_task(cfg, opik, s, scn, case, trials, k, threshold, run_id,
             trial_traces.append((trace_id, tr.effective_success))
             repr_trace_id = repr_trace_id or trace_id
 
-    if is_checker:                       # drop the now-empty eval/<task> parent
-        checker.teardown_task(cleanup_root, task_key)
+    if is_checker:                       # the eval/<task> parent, once its trials are done
+        leftovers.task_done(cleanup_root, os.path.dirname(
+            checker.scoped_dir(cfg.daemon.fermix_home, task_key, 0)))
 
     # The scenario is the independent WORLD: its cases are variants of one situation,
     # so the config CI resamples scenarios, never paraphrases as independent evidence.
@@ -3419,9 +3493,10 @@ def _print_plan(cases, trials: int, trial_start: str) -> int:
     resets = _planned_resets(cases, trials, trial_start)
     if trial_start == SEEDED_SNAPSHOT:
         print(f"  trial start: {trial_start} · home resets: {resets}, one before the run "
-              "reads the capabilities it is planned on, then one before every trial of "
-              "every task, the first included (capability-daemon.sh reset: one daemon "
-              "restart each and the wait until it advertises its tools again, their time "
+              "reads the capabilities it is planned on, one before every trial of every "
+              "task, the first included, and one after the last (capability-daemon.sh "
+              "reset: one daemon restart each and the wait until it advertises its tools "
+              "again, their time "
               f"not in the time range above, nor the {PLANNED_TOOLS_SETTLE_S}s or more the "
               "registry must hold still once; the home must be one "
               "`capability-daemon.sh up` started)")
@@ -3604,15 +3679,19 @@ def _drive_and_report(cfg, args, lb_path, run: _Run, tasks_root: str | None) -> 
 
 
 def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int | None:
-    """Every task in turn; None once all finished, else the exit of the abort that
-    stopped the sweep, the run recorded `interrupted` with its reason."""
+    """Every task in turn, then the closing reset of a run that restores; None once all
+    finished, else the exit of the abort that stopped the sweep, the run recorded
+    `interrupted` with its reason. However the sweep ends, the trial directories no reset
+    made safe to delete are named on stderr."""
     total = len(run.cases)
+    leftovers = _Leftovers(restores=run.trial_start == SEEDED_SNAPSHOT)
     try:
         for s, scn, case in run.cases:
             out = run_task(cfg, opik, s, scn, case, run.trials, run.k, args.threshold,
                            run.run_id, run.want_judge, fixtures, tasks_root,
                            record=run.record, trial_start=run.trial_start,
-                           planned_tools=run.planned_tools, snapshot_id=run.snapshot_id)
+                           planned_tools=run.planned_tools, snapshot_id=run.snapshot_id,
+                           leftovers=leftovers)
             run.outcomes.append((s.name, case.id, out))
             run.all_models += out.models
             run.task_stats.append(out.stats)
@@ -3621,6 +3700,8 @@ def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int 
                   f"tok={int(out.stats.mean_tokens)}"
                   f"{' ⚠️safety' if out.stats.safety_violations else ''}"
                   f"{_invalid_counts(out.trials)}{_launch_counts(out.trials)}")
+        if leftovers.restores:
+            _closing_reset(cfg, run.snapshot_id, leftovers)
     except driver.UsageLimitHit as hit:
         return _interrupted(run, "usage_limit", _usage_limit_detail(hit),
                             _abort_usage_limit(hit, len(run.outcomes), total))
@@ -3638,6 +3719,8 @@ def _drive(cfg, opik, args, run: _Run, fixtures, tasks_root: str | None) -> int 
         return _interrupted(run, broken.kind, broken.error,
                             _abort_state_seed(broken, len(run.outcomes), total,
                                               run.record.trials_terminal))
+    finally:
+        leftovers.name_what_is_left()
     return None
 
 

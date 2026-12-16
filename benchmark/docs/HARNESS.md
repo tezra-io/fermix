@@ -447,7 +447,10 @@ Unclassified scenarios cannot run. `isolated_mutation`, `external_write`,
 both isolation confirmations. Private reads may use development with
 `--confirm-private-data`; non-checker expensive cases may use development with
 `--confirm-cost`. Checker-backed capability cases always require the disposable
-capability home because their trials seed and write workspace files. Desktop
+capability home because their trials seed and write workspace files. A trial's
+directory is deleted only after a reset has ended what the trial started (the next
+trial's, or the run's closing reset after its last); one no such reset followed is left
+and named on stderr, never deleted under a writer the trial left running. Desktop
 input and external writes also require
 `--confirm-private-data`; destructive cases additionally require
 `--confirm-private-data`, `--dangerous`, and a named selection. These flags are

@@ -549,7 +549,11 @@ Useful flags on `bin/run_capability.py`:
 **Checker tasks (`cap_coding`)** are graded by a script over the sandbox END-STATE
 after the turn (SWE-bench style), not the reply. The runner seeds a fresh per-trial
 dir under the daemon's `workspace/eval/<task>/t<i>/`, templates its absolute path in
-as `{ws}`, runs `suites/capability/checkers/<name>` afterward, and SafeRm-tears-down.
+as `{ws}`, runs `suites/capability/checkers/<name>` afterward, and SafeRm-removes the
+dir once nothing the trial started can still write there: after the next trial's reset,
+or the run's closing reset for the last trial (*Trial start*, §3), with `eval/<task>/`
+after the task's last. A dir no reset followed (the run stopped early, or its closing
+reset failed) is left in place and named on stderr.
 They require the capability daemon's conventional `workspace_root =
 $FERMIX_HOME/workspace`. The scoped directory is a scoring oracle, not the
 agent's sandbox root: the harness does not prove the agent wrote nowhere else.
@@ -783,7 +787,15 @@ read stops the run `interrupted` (`restore_failed`) in a sentence naming both, e
 before any trial had finished and 4 after; at the planning restore it refuses the run
 on exit 3 with nothing started. The runner holds no owner lock: a `down` and `up` from
 another shell during a run that `capability-daemon.sh run` does not own is caught here,
-at the next trial's restore.
+at the next trial's restore. Once its last trial is terminal, such a run resets the
+home once more (the closing reset), so nothing that trial started (a coding worker, a
+job it scheduled) outlives the run, and deletes the trial dirs it kept only after it. A
+closing reset the keeper refuses, or one that put back another snapshot, changes
+nothing measured (every trial started from a verified restore): the run's state,
+verdict and exit stand, stderr says why (a refusal in the keeper's own words), and the
+dirs it kept are left and named. A keeper whose reset failed says that reset's words to every
+`capability-daemon.sh check` until it starts the daemon again, so the next run on that
+home refuses on exit 3 before any spend; `down` and `up` clear it.
 A restarted registry is still growing (on a Mac, 68 of 79 at 0.1 s, whole from 1.1 s)
 and the engine has no signal that it is done, so the set taken is the one the registry
 gave unchanged for 10 s (`PLANNED_TOOLS_SETTLE_S`), read every 0.1 s within 60 s, once
@@ -807,8 +819,8 @@ their own. A run that does not (the read-only tiers against the development daem
 never restores, settles or waits and asks no keeper, and its tasks carry no key, so
 their cohorts are unchanged. The run's plan in `run.json` names the policy
 (`trial_start`: `seeded_snapshot` | `shared_home`), the resets it takes
-(`expected_resets`: the one before the planned read and one per trial, the same number
-`--estimate` and the run's first line print) and what it was planned on
+(`expected_resets`: the one before the planned read, one per trial and the closing one,
+the same number `--estimate` and the run's first line print) and what it was planned on
 (`planned_tools`: the count and the sha256 of the sorted names joined by newlines, no
 names; `null` for a shared-home run), so a short set shows in the record as a smaller
 count, and the snapshot every restore must put back (`snapshot_id`, beside `tasks_hash`;

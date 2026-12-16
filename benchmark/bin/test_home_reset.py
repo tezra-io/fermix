@@ -1274,15 +1274,19 @@ def test_a_termination_mid_restore_stops_every_process_it_started(scratch, monke
 KEPT_LIFE_S = 120
 
 
-def _kept(scratch: Path, stubborn: float | None = None) -> tuple[Path, keeper_mod.Keeper]:
+def _kept(scratch: Path, stubborn: float | None = None,
+          project: str | None = None) -> tuple[Path, keeper_mod.Keeper]:
     """The keeper in process, its daemon the stub, started on a seeded home; the daemon
-    ends by itself after KEPT_LIFE_S, whatever the test does."""
+    ends by itself after KEPT_LIFE_S, whatever the test does. With `project`, the daemon
+    exports to that Opik project, as `up` starts it with FERMIX_CAP_OPIK=1."""
     home = _seeded_home(scratch)
     (home / "life").write_text(str(KEPT_LIFE_S))          # the snapshot keeps it
     state.snapshot(str(home))
     if stubborn is not None:
         (home / "stubborn").write_text(str(stubborn))
     env = {"PATH": os.environ["PATH"], "FERMIX_HOME": str(home), "FAKE_DAEMON_WRITES": "0"}
+    if project is not None:
+        env.update(FERMIX_OPIK_ENABLED="1", FERMIX_OPIK_PROJECT=project)
     kept = keeper_mod.Keeper(str(home), str(scratch), ["mix", "fermix.dev"], 30.0, env)
     kept.start("up")
     return home, kept
@@ -1737,6 +1741,51 @@ def test_a_failed_up_says_nothing_runs_only_when_its_daemon_was_stopped():
     unstopped = keeper_mod._up_refusal(keeper_mod.BootUnstopped(UNSTOPPED), "/h/x-eval")
     assert UNSTOPPED in unstopped and "nothing runs" not in unstopped
     assert "Not everything of that daemon is known to have ended for /h/x-eval" in unstopped
+
+
+def _boot_fails(_why):
+    raise keeper_mod.BootFailed("the daemon it started (pid 4242) exited during its boot "
+                                "with code 1")
+
+
+def test_after_a_reset_its_keeper_refused_a_later_runs_check_is_refused_in_its_words(
+        scratch, fake_mix, monkeypatch):
+    # What a later run on the home meets after a run's closing reset was refused (that
+    # run keeps its result and leaves the home as the keeper left it): the keeper says
+    # the failed reset's words to every `check` until it starts the daemon again, so the
+    # later run stops at its pre-spend check, on exit 3 with nothing spent. Only `check`
+    # repeats them: a reset is not refused for them, and the start it makes ends them.
+    import threading
+    home, kept = _kept(scratch, project=PROJECT)
+    listener = keeper_mod._listen(str(home))
+    ended = []
+
+    def serve():
+        try:
+            keeper_mod._loop(kept, listener)
+        except OSError as exc:                      # the listener closed: the test's end
+            ended.append(exc)
+
+    server = threading.Thread(target=serve)
+    server.start()
+    real_start = kept.start
+    try:
+        monkeypatch.setattr(kept, "start", _boot_fails)
+        refused = rc.home_resetter(_cfg(home))()
+        said = kept.halted
+        assert said and f"Nothing runs for {home} now" in said
+        assert refused.startswith("capability-daemon.sh reset exited 3") and said in refused
+        for _later_run in range(2):
+            assert said in rc.reset_precondition_error(_cfg(home))
+        monkeypatch.setattr(kept, "start", real_start)
+        assert rc.home_resetter(_cfg(home))() is None
+        assert rc.reset_precondition_error(_cfg(home)) is None
+    finally:
+        listener.close()
+        server.join(10)
+        monkeypatch.setattr(kept, "start", real_start)
+        kept.stop()
+    assert ended and not server.is_alive()
 
 
 def test_the_runner_shows_what_a_reset_ended_once_and_nothing_when_nothing_was(
@@ -2637,7 +2686,8 @@ def _seeded_trials(home: Path, reports: Path, monkeypatch, events: list,
         return rc.run_task(cfg, None, suite, scenario, case, 2, 2, 1.0, run_id, False,
                            record=record, trial_start="seeded_snapshot",
                            planned_tools=planned,
-                           snapshot_id=state.snapshot_id(str(home)) if sealed is None else sealed)
+                           snapshot_id=state.snapshot_id(str(home)) if sealed is None else sealed,
+                           leftovers=rc._Leftovers(restores=True))
 
 
 def test_no_trial_of_a_seeded_task_can_recall_an_earlier_trials_conversation(
