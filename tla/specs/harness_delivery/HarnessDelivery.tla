@@ -14,7 +14,7 @@
 (*                                                                         *)
 (* Not modelled:                                                           *)
 (* - admission and its refusals (the row starts admitted, the Run started) *)
-(* - the cloud rail (submit, polling, stop_tracking)                       *)
+(* - the cloud rail (asynchronous submit, polling, stop_tracking)                       *)
 (* - the vendor-config tripwire (Harness.VendorConfig): its fingerprint    *)
 (*   and its gate belong to admission. Before each terminal write the      *)
 (*   Manager re-fingerprints the run's directories in the same callback    *)
@@ -67,19 +67,19 @@
 (* up to its next call into another process, one Memory.Repo call (all     *)
 (* SQLite goes through that one process), or one effect at a platform.     *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 9fb5f9ccec7f
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 3d3b2ac93ec8
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ bc1ba98e258f
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 0f5d932d2257
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/one_shot.ex @ c2f84a1c7962
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ fd1d211545de
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/one_shot.ex @ be7393856178
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ c60c8cdafa20
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/memory_writeback.ex @ d85eb40385ad
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/supervisor.ex @ 125590025799
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/run_supervisor.ex @ 434b12f3182b
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/run.ex @ 62059852e24f
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/run.ex @ 2fbed6885478
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#call,request_message,deadline_after,deadline_passed?,periodic_opts,call_or_timeout_error,request_name,admit_harness_run,admit_harness_run_tx,admit_harness_run_in_tx,project_terminal_run,insert_harness_run_row,terminalize_harness_run,terminalize_harness_run_row,update_harness_run,update_harness_run_row,pending_harness_deliveries,fetch_pending_harness_deliveries,active_harness_runs,fetch_active_harness_runs,normalize_harness_run_attrs,upsert_memory,@harness_runs_schema_sql,@harness_active_status_sql @ fbfe2fc47563
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#interpret_harness_terminalize,harness_terminalize_rejection,harness_run_set_clause,harness_run_set_entry,@harness_run_timestamp_cols @ 58c7f52fc492
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/channel_send.ex @ 9b06289e25ae
@@ -247,7 +247,10 @@ Notify(kind) ==
     ELSE turns' = Sat(turns + 1) /\ UNCHANGED texts
 
 -----------------------------------------------------------------------------
-(* The Harness.Run process *)
+(* The Harness.Run process. It receives the same terminal message from    *)
+(* the private coding worker. A crash can leave a workspace fenced until  *)
+(* that worker confirms the original group was reaped. Lock ownership is  *)
+(* separate from the delivery projection in this model.                    *)
 
 \* handle_info({:command_host_exit, ...}) -> report_and_stop/3 (run.ex:125-131,
 \* :644-649): send {:harness_report_terminal, ...} to the :manager pid, then
@@ -718,7 +721,7 @@ CancelAnswersTruly == ~lied
 NoOrphanedSends == \A k \in Kinds : orphans[k] = 0
 
 \* Proposed rule: a run that has ended gets its terminal row (and with it its
-\* delivery, after the machine releases the workspace locks and capacity slot).
+\* delivery, independently of machine-side writer cleanup).
 EveryRunEndsTerminal == (rpc = "gone") ~> (status /= "active")
 
 \* delivery_worker.ex:32-35: "the at-least-once / dead-letter guarantee";
