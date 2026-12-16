@@ -56,6 +56,24 @@ defmodule FermixCore.Coding.HistoryTest do
              History.page(%{task | cwd: "/different"}, :phone, %{}, claude_config_dir: ctx.root)
   end
 
+  test "command output requires a separate capability and a changed native result expires it",
+       ctx do
+    key = %{key: :crypto.strong_rand_bytes(32), aad: "one owner"}
+
+    msg = fn text ->
+      body = [%{type: "tool_result", tool_use_id: "call1", content: text}]
+      Jason.encode!(%{type: "user", sessionId: @id, message: %{content: body}}) <> "\n"
+    end
+
+    File.write!(ctx.task.source_path, msg.("private output"))
+    opts = [claude_config_dir: ctx.root, reference: key]
+    assert {:ok, %{items: [%{output_id: id} = row]}} = History.page(ctx.task, :phone, %{}, opts)
+    refute inspect(row) =~ "private output"
+    assert {:ok, %{bytes: "private output"}} = History.output(ctx.task, key, id, opts)
+    File.write!(ctx.task.source_path, msg.("new output"))
+    assert {:error, :output_changed} = History.output(ctx.task, key, id, opts)
+  end
+
   test "Claude history pages do not forward thinking signatures, usage, hidden blocks or live handles",
        ctx do
     data = [

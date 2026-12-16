@@ -16,7 +16,23 @@ defmodule FermixCore.Coding.Catalog do
   @spec folder(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   defdelegate folder(dir, scope, opts), to: Folders
 
-  @spec execute(term(), tuple() | :sources) :: {:ok, term()} | {:error, term()}
+  @spec execute(term(), tuple() | :sources | :seal_key) :: {:ok, term()} | {:error, term()}
+  def execute(conn, :seal_key) do
+    case DB.query_all(conn, "SELECT secret FROM coding_index", []) do
+      {:ok, [[secret]]} when is_binary(secret) and byte_size(secret) == 64 ->
+        case Base.decode16(secret, case: :lower) do
+          {:ok, key} -> {:ok, key}
+          :error -> {:error, :invalid_index}
+        end
+
+      {:ok, _} ->
+        {:error, :invalid_index}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   def execute(conn, {:activate, s}) when is_map(s) do
     sql = """
     INSERT INTO coding_sources(home,owner,vendor,account_id,generation,coverage)

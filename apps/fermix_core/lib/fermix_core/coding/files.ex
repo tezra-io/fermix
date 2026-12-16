@@ -1,0 +1,171 @@
+defmodule FermixCore.Coding.Files do
+  @moduledoc "Read explicit checkout files on the executor. Never open a client-supplied path."
+  alias FermixCore.Coding.Reference
+  alias FermixCore.Sandbox.Config
+  alias FermixCore.Sandbox.PathPolicy
+  alias FermixCore.Setup.ConfigStore
+
+  @limit 4_194_304
+  @exclude ~w(node_modules _build .git .ssh .env .aws .claude .codex credentials.json id_rsa id_ed25519 auth.json)
+  @sensitive ~w(.pem .p12 .pfx .der .key .kdbx .sqlite .db .mobileprovision)
+  @spec page(map(), map(), map()) :: {:ok, map()} | {:error, term()}
+  def page(s, task, req) when is_map(s) and is_map(task) and is_map(req) do
+    limit = min(25, Map.get(req, "limit", 25))
+
+    with {:ok, ctx} <- Reference.context(s, task),
+         {:ok, dir, path} <- directory(ctx, task, req["directory_id"], s.opts),
+         {:ok, entries} <- File.ls(path),
+         names = entries |> Enum.filter(&visible?/1) |> Enum.sort(),
+         digest = sha256(:erlang.term_to_binary({dir, names})),
+         {:ok, index} <- offset(ctx, digest, req["cursor"]) do
+      items = entries(ctx, task, dir, Enum.slice(names, index, limit), s.opts)
+
+      next =
+        if index + limit < length(names),
+          do: Reference.issue(ctx, %{page: digest, index: index + limit})
+
+      {:ok, %{files: items, next_cursor: next}}
+    end
+  end
+
+  defp entries(ctx, task, dir, names, opts) do
+    for name <- names,
+        rel = if(dir == "", do: name, else: Path.join(dir, name)),
+        {:ok, _, %{type: type} = stat} <- [locate(task, rel, opts)],
+        id = Reference.issue(ctx, %{relative: rel, stamp: stamp(stat)}),
+        byte_size(id) <= 2048 do
+      %{file_id: id, name: name, directory: type == :directory, size: stat.size}
+    end
+  end
+
+  defp directory(_ctx, t, nil, _opts), do: {:ok, "", t.cwd}
+
+  defp directory(ctx, t, id, opts) do
+    with {:ok, %{"relative" => rel}} <- Reference.open(ctx, id),
+         {:ok, path, %{type: :directory}} <- locate(t, rel, opts) do
+      {:ok, rel, path}
+    else
+      _ -> {:error, :invalid_directory}
+    end
+  end
+
+  defp offset(_, _, nil), do: {:ok, 0}
+
+  defp offset(ctx, digest, id) do
+    case Reference.open(ctx, id) do
+      {:ok, %{"page" => ^digest, "index" => n}} when is_integer(n) and n >= 0 -> {:ok, n}
+      _ -> {:error, :stale_page}
+    end
+  end
+
+  @spec get(map(), map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get(s, t, id) when is_map(s) and is_map(t) and is_binary(id) do
+    with {:ok, ctx} <- Reference.context(s, t),
+         {:ok, %{"relative" => rel, "stamp" => stamp}} <- Reference.open(ctx, id),
+         {:ok, path, stat} <- locate(t, rel, s.opts),
+         true <- stat.type == :regular and stamp(stat) == stamp,
+         {:ok, bytes} <- read(path, stat),
+         {:ok, mime} <- mime(bytes, rel) do
+      {:ok,
+       %{
+         file_id: id,
+         relative: rel,
+         bytes: bytes,
+         mime: mime,
+         sha256: sha256(bytes),
+         size: byte_size(bytes),
+         stamp: stamp
+       }}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :file_changed}
+    end
+  end
+
+  @spec current?(map(), map(), map()) :: boolean()
+  def current?(s, t, file) when is_map(s) and is_map(t) and is_map(file) do
+    case locate(t, file.relative, s.opts) do
+      {:ok, _, stat} -> stamp(stat) == file.stamp
+      {:error, _} -> false
+    end
+  end
+
+  @spec locate(map(), String.t(), keyword()) ::
+          {:ok, String.t(), File.Stat.t()} | {:error, :access_required}
+  def locate(%{cwd: dir}, rel, opts) when is_binary(rel) and is_list(opts) do
+    candidate = Path.join(dir, rel)
+
+    with true <- Path.type(rel) == :relative and byte_size(rel) in 1..1024,
+         true <- Enum.all?(Path.split(rel), &visible?/1),
+         {:ok, ^candidate} <- PathPolicy.resolve_links(candidate),
+         false <- protected?(candidate, opts),
+         {:ok, stat} <- File.lstat(candidate, time: :posix),
+         true <- stat.type == :directory or (stat.type == :regular and stat.links == 1) do
+      {:ok, candidate, stat}
+    else
+      _ -> {:error, :access_required}
+    end
+  end
+
+  defp protected?(path, opts) do
+    roots =
+      Keyword.get_lazy(opts, :protected, fn -> PathPolicy.protected_paths(Config.current()) end)
+
+    private = Keyword.get_lazy(opts, :home, &ConfigStore.fermix_home/0)
+    PathPolicy.protected?(path, [private | roots])
+  end
+
+  defp visible?(name) do
+    String.valid?(name) and byte_size(name) in 1..255 and not String.starts_with?(name, ".") and
+      not Regex.match?(~r/[\x00-\x1F\x7F]/, name) and String.downcase(name) not in @exclude and
+      String.downcase(Path.extname(name)) not in @sensitive
+  end
+
+  defp read(_path, %{size: size}) when size > @limit, do: {:error, :file_too_large}
+
+  defp read(path, stat) do
+    with {:ok, fd} <- :file.open(path, [:binary, :raw, :read]) do
+      try do
+        with {:ok, actual} <- :file.read_file_info(fd, time: :posix),
+             true <- stamp(File.Stat.from_record(actual)) == stamp(stat),
+             {:ok, data} <- bytes(fd, stat.size),
+             {:ok, last} <- File.lstat(path, time: :posix),
+             true <- stamp(last) == stamp(stat) do
+          {:ok, data}
+        else
+          _ -> {:error, :file_changed}
+        end
+      after
+        :ok = :file.close(fd)
+      end
+    end
+  end
+
+  defp bytes(_, 0), do: {:ok, ""}
+  defp bytes(fd, n), do: :file.pread(fd, 0, n)
+
+  defp stamp(stat), do: [stat.major_device, stat.inode, stat.size, stat.mtime, stat.ctime]
+
+  @spec sha256(binary()) :: String.t()
+  def sha256(data) when is_binary(data),
+    do: Base.encode16(:crypto.hash(:sha256, data), case: :lower)
+
+  @spec mime(binary(), String.t()) :: {:ok, String.t()} | {:error, atom()}
+  def mime(<<137, "PNG\r\n", 26, 10, 13::32, "IHDR", width::32, height::32, _::binary>>, _)
+      when width > 0 and height > 0 and width * height <= 24_000_000, do: {:ok, "image/png"}
+
+  def mime(<<255, 216, 255, _::binary>>, _), do: {:ok, "image/jpeg"}
+
+  def mime(bytes, rel) when is_binary(bytes) and is_binary(rel) do
+    cond do
+      String.downcase(Path.extname(rel)) in ~w(.png .jpg .jpeg .gif .svg .webp) ->
+        {:error, :unsupported_format}
+
+      String.valid?(bytes) and not String.contains?(bytes, <<0>>) ->
+        {:ok, "text/plain"}
+
+      true ->
+        {:error, :unsupported_format}
+    end
+  end
+end

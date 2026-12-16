@@ -4,13 +4,16 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Challenge
   alias FermixCore.Coding.Execution
+  alias FermixCore.Coding.Files
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.History
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Options
+  alias FermixCore.Coding.Preview
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Reference
   alias FermixCore.Harness.MachineStore
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
@@ -86,8 +89,10 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
-    with {:ok, task} <- task(scope, id),
-         do: History.page(task, scope.client, request, Keyword.get(scope.opts, :vendor_opts, []))
+    with {:ok, task} <- task(scope, id), {:ok, context} <- Reference.context(scope, task) do
+      opts = Keyword.put(Keyword.get(scope.opts, :vendor_opts, []), :reference, context)
+      History.page(task, scope.client, request, opts)
+    end
   end
 
   def call(scope, %{"type" => "coding_open", "task_id" => id}) do
@@ -117,8 +122,25 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
-  def call(scope, %{"type" => "coding_close", "task_id" => id}),
-    do: {:ok, %{closed: id, executor_id: scope.executor_id}}
+  def call(scope, %{"type" => "coding_files", "task_id" => id} = req) do
+    with {:ok, t} <- task(scope, id), do: Files.page(scope, t, req)
+  end
+
+  def call(scope, %{"type" => "coding_preview", "task_id" => id} = req) do
+    with {:ok, t} <- task(scope, id), do: Preview.open(scope, t, req)
+  end
+
+  def call(scope, %{"type" => "coding_blob", "task_id" => id} = req) do
+    with {:ok, t} <- task(scope, id), do: Preview.fetch(scope, t, req)
+  end
+
+  def call(scope, %{"type" => "coding_release", "task_id" => id, "blob_id" => blob}) do
+    with :ok <- Preview.close(scope, {id, blob}), do: {:ok, %{closed: blob}}
+  end
+
+  def call(scope, %{"type" => "coding_close", "task_id" => id}) do
+    with :ok <- Preview.close(scope, id), do: {:ok, %{closed: id, executor_id: scope.executor_id}}
+  end
 
   def call(scope, %{"type" => "coding_forget", "task_id" => id, "expected_rev" => rev}) do
     with {:ok, :forgotten} <- catalog(scope, {:forget, scope, id, rev}),

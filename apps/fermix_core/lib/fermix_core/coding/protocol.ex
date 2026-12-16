@@ -152,6 +152,13 @@ defmodule FermixCore.Coding.Protocol do
       is_binary(value) and byte_size(value) in 1..256 and String.valid?(value) and
         not String.contains?(value, <<0>>)
 
+  defp valid?({"view", value}), do: value in ~w(file diff output)
+
+  defp valid?({key, value}) when key in ["file_id", "directory_id"],
+    do:
+      is_binary(value) and byte_size(value) in 1..2048 and
+        Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value)
+
   defp valid?({"cursor", value}),
     do:
       is_binary(value) and byte_size(value) in 1..1024 and

@@ -1,0 +1,137 @@
+defmodule FermixCore.Coding.Checkout do
+  @moduledoc """
+  Read Git object bytes and compare the approved working file directly.
+  Never run a checkout's diff driver, filter, hook or shell fragment.
+  """
+  require Logger
+  alias FermixCore.Coding.Files
+  alias FermixCore.Coding.Native
+  alias FermixCore.CommandRunner
+
+  @limit 4_194_304
+  @git ~w(--no-pager --no-optional-locks --literal-pathspecs --no-replace-objects
+          -c core.fsmonitor=false -c core.hooksPath=/dev/null)
+  @env [
+    {"GIT_CONFIG_NOSYSTEM", "1"},
+    {"GIT_CONFIG_GLOBAL", "/dev/null"},
+    {"GIT_TERMINAL_PROMPT", "0"},
+    {"GIT_NO_LAZY_FETCH", "1"},
+    {"LANG", "C"},
+    {"PATH", "/usr/bin:/bin"}
+  ]
+  @oid ~r/\A(?:[a-f0-9]{40}|[a-f0-9]{64})\z/
+
+  @spec diff(map(), map()) :: {:ok, map()} | {:error, term()}
+  def diff(t, %{mime: "text/plain"} = file) when is_map(t) do
+    with {:ok, base} <- head(t.root),
+         {:ok, old} <- version(t, file.relative, base),
+         {:ok, "text/plain"} <- Files.mime(old, file.relative),
+         {:ok, patch} <- compare(old, file.bytes, file.relative) do
+      data = %{
+        base: base,
+        content_hash: file.sha256,
+        mime: "text/x-diff",
+        sha256: Files.sha256(patch),
+        bytes: patch,
+        size: byte_size(patch)
+      }
+
+      {:ok, Map.merge(file, data)}
+    else
+      {:ok, _} -> {:error, :unsupported_format}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def diff(_, _), do: {:error, :unsupported_format}
+
+  @spec head(String.t()) :: {:ok, String.t()} | {:error, term()}
+  def head(root) when is_binary(root) do
+    with {:ok, data} <- git(root, ~w(rev-parse --verify HEAD)),
+         name = String.trim(data),
+         true <- Regex.match?(@oid, name) do
+      {:ok, name}
+    else
+      _ -> {:error, :no_commit}
+    end
+  end
+
+  @spec version(map(), String.t(), String.t()) :: {:ok, binary()} | {:error, term()}
+  def version(t, path, rev) when is_map(t) and is_binary(path) and is_binary(rev) do
+    name = Path.relative_to(Path.join(t.cwd, path), t.root)
+
+    with true <- Regex.match?(@oid, rev) and Path.type(name) == :relative,
+         {:ok, entry} <- git(t.root, ["ls-tree", "-z", rev, "--", name]) do
+      object(t.root, entry)
+    else
+      _ -> {:error, :diff_unavailable}
+    end
+  end
+
+  defp object(_root, ""), do: {:ok, ""}
+
+  defp object(root, entry) do
+    with [meta, _] <- :binary.split(entry, "\t"),
+         [mode, "blob", oid] when mode in ["100644", "100755"] <- String.split(meta),
+         true <- Regex.match?(@oid, oid) do
+      git(root, ["cat-file", "blob", oid])
+    else
+      _ -> {:error, :unsupported_object}
+    end
+  end
+
+  defp git(root, args) do
+    with {:ok, binary} <- executable("git"),
+         {:ok, %{exit: 0, truncated?: false, stdout: data}} <-
+           CommandRunner.run(binary, @git ++ args, options(root)) do
+      {:ok, data}
+    else
+      {:ok, %{truncated?: true}} -> {:error, :file_too_large}
+      _ -> {:error, :git_unavailable}
+    end
+  end
+
+  defp executable(tool) do
+    case System.find_executable(tool) do
+      nil -> {:error, :diff_unavailable}
+      exe -> {:ok, exe}
+    end
+  end
+
+  defp options(root),
+    do: [cwd: root, env: @env, env_mode: :replace, timeout_ms: 10_000, max_output_bytes: @limit]
+
+  defp compare(old, new, rel) do
+    dir = Path.join(System.tmp_dir!(), "fermix-diff-" <> Native.id())
+
+    with {:ok, exe} <- executable("diff"), :ok <- File.mkdir(dir) do
+      try do
+        with :ok <- File.chmod(dir, 0o700),
+             :ok <- File.write(Path.join(dir, "before"), old, [:exclusive]),
+             :ok <- File.write(Path.join(dir, "after"), new, [:exclusive]) do
+          compare_files(exe, dir, rel)
+        end
+      after
+        clean(File.rm(Path.join(dir, "before")))
+        clean(File.rm(Path.join(dir, "after")))
+        clean(File.rmdir(dir))
+      end
+    end
+  end
+
+  defp compare_files(exe, dir, rel) do
+    args = ["-u", "-L", "a/" <> rel, "-L", "b/" <> rel, "before", "after"]
+
+    case CommandRunner.run(exe, args, options(dir)) do
+      {:ok, %{exit: n, stdout: bytes, truncated?: false}} when n in [0, 1] -> {:ok, bytes}
+      {:ok, %{truncated?: true}} -> {:error, :file_too_large}
+      _ -> {:error, :diff_unavailable}
+    end
+  end
+
+  defp clean(:ok), do: :removed
+  defp clean({:error, :enoent}), do: :absent
+
+  defp clean({:error, why}),
+    do: Logger.error("A private comparison file was not removed: #{inspect(why)}")
+end

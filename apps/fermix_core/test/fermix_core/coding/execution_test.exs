@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Service
   alias FermixCore.Coding.WorkerManager
+  alias FermixCore.CommandRunner
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver
@@ -578,6 +579,140 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:error, :wrong_project} = Service.call(s, %{turn | "folder_id" => other.folder_id})
     refute File.exists?(Path.join([Path.dirname(ctx.project), other.name, "starts"]))
     assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+  end
+
+  defp stopped(ctx) do
+    {_, r} = launch(ctx.phone)
+    rev = detail(ctx.phone, r.task_id).revision
+
+    assert {:ok, _} =
+             Service.call(
+               ctx.phone,
+               request(ctx.phone, "cancel", %{
+                 "task_id" => r.task_id,
+                 "turn_id" => r.turn_id,
+                 "expected_rev" => rev
+               })
+             )
+
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    r.task_id
+  end
+
+  test "scoped file handles serve one checked version and never follow links or read private entries",
+       ctx do
+    task = stopped(ctx)
+    s = ctx.phone
+    attrs = %{"task_id" => task}
+    file = Path.join(ctx.project, "notes.txt")
+    data = String.duplicate("private result", 3200)
+    File.write!(file, data)
+    File.write!(Path.join(ctx.project, ".env"), "sensitive")
+    File.write!(Path.join(ctx.project, "credential.pem"), "private")
+    File.ln_s!(file, Path.join(ctx.project, "alias"))
+    assert {:ok, %{files: entries}} = Service.call(s, request(s, "files", attrs))
+    names = Enum.map(entries, & &1.name)
+    assert "notes.txt" in names
+    for bad <- [".git", ".env", "credential.pem", "alias"], do: refute(bad in names)
+    refute inspect(entries) =~ ctx.project
+    id = Enum.find(entries, &(&1.name == "notes.txt")).file_id
+    preview = Map.merge(attrs, %{"file_id" => id, "view" => "file"})
+    assert {:error, _} = Service.call(ctx.desktop, request(ctx.desktop, "preview", preview))
+
+    assert {:error, _} =
+             Service.call(s, request(s, "preview", %{preview | "file_id" => "../../escape"}))
+
+    assert {:ok, %{blob_id: blob, mime: "text/plain", sha256: hash, size: n}} =
+             Service.call(s, request(s, "preview", preview))
+
+    assert n == byte_size(data) and
+             hash == Base.encode16(:crypto.hash(:sha256, data), case: :lower)
+
+    fetch = Map.merge(attrs, %{"blob_id" => blob, "sha256" => hash, "offset" => 0})
+    assert {:ok, %{data: part, next_offset: next}} = Service.call(s, request(s, "blob", fetch))
+    assert binary_part(data, 0, next) == Base.decode64!(part)
+    assert byte_size(part) < 32_768
+    assert {:error, :invalid_offset} = Service.call(s, request(s, "blob", fetch))
+    File.write!(file, String.duplicate("x", byte_size(data)))
+
+    assert {:error, :file_changed} =
+             Service.call(s, request(s, "blob", %{fetch | "offset" => next}))
+  end
+
+  test "a screenshot keeps its MIME and digest, binary data is refused and Close releases a reader",
+       ctx do
+    task = stopped(ctx)
+    s = ctx.phone
+    # A valid 1 by 1 grayscale PNG.
+    image =
+      Base.decode64!(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+      )
+
+    File.write!(Path.join(ctx.project, "validation.png"), image)
+    File.write!(Path.join(ctx.project, "broken.png"), <<0, 1, 2, 3>>)
+    attrs = %{"task_id" => task}
+    assert {:ok, %{files: entries}} = Service.call(s, request(s, "files", attrs))
+
+    open = fn name ->
+      item = Enum.find(entries, &(&1.name == name))
+
+      Service.call(
+        s,
+        request(s, "preview", Map.merge(attrs, %{"file_id" => item.file_id, "view" => "file"}))
+      )
+    end
+
+    assert {:error, :unsupported_format} = open.("broken.png")
+    assert {:ok, %{blob_id: id, sha256: sha, mime: "image/png"}} = open.("validation.png")
+    fetch = Map.merge(attrs, %{"blob_id" => id, "sha256" => sha, "offset" => 0})
+    assert {:ok, _} = Service.call(s, request(s, "close", attrs))
+    assert {:error, :expired_blob} = Service.call(s, request(s, "blob", fetch))
+  end
+
+  test "an explicit unified diff covers the verified file and goes stale after a change", ctx do
+    cwd = ctx.project
+    git(cwd, ~w(init -q))
+    path = Path.join(cwd, "code.txt")
+    File.write!(path, "first\nbefore\n")
+    git(cwd, ~w(add -- code.txt))
+
+    git(cwd, [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "initial"
+    ])
+
+    File.write!(path, "first\nafter\n")
+    s = ctx.desktop
+    task = stopped(ctx)
+    attrs = %{"task_id" => task}
+    assert {:ok, %{files: files}} = Service.call(s, request(s, "files", attrs))
+    item = Enum.find(files, &(&1.name == "code.txt"))
+    op = request(s, "preview", Map.merge(attrs, %{"view" => "diff", "file_id" => item.file_id}))
+    assert {:ok, %{blob_id: id, sha256: digest, mime: "text/x-diff"}} = Service.call(s, op)
+    fetch = Map.merge(attrs, %{"blob_id" => id, "sha256" => digest, "offset" => 0})
+    assert {:ok, %{data: data, done: true}} = Service.call(s, request(s, "blob", fetch))
+    patch = Base.decode64!(data)
+    assert patch =~ "-before\n+after"
+    refute patch =~ cwd
+    File.write!(path, "first\nagain\nmore\n")
+    assert {:error, :file_changed} = Service.call(s, op)
+  end
+
+  defp git(dir, args) do
+    opts = [
+      cwd: dir,
+      env_mode: :replace,
+      env: [{"HOME", dir}, {"GIT_CONFIG_NOSYSTEM", "1"}, {"PATH", "/usr/bin:/bin"}],
+      timeout_ms: 10_000
+    ]
+
+    assert {:ok, %{exit: 0}} = CommandRunner.run(System.find_executable("git"), args, opts)
   end
 
   test "Stop addresses a single turn, holds its root until cleanup, closes the decision and releases its slot",

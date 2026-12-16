@@ -1873,3 +1873,19 @@ chunk per acknowledgement. `coding_dictation_finish` returns only to
 that editor. Finish and Cancel take revision one. Remove pending text on
 revocation or a binding change. Never attach the recording to a turn.
 An expired or consumed transfer needs a new deliberate recording request.
+
+### Scoped previews
+
+`coding_files` lists one directory of an approved task. Descend using a
+returned handle. `coding_preview` opens the named file, its unified diff
+against HEAD, or a history row’s `output_id` with `view = "output"`.
+The opaque reference is valid only for this device, task, computer,
+account and current grant. No absolute path is accepted.
+
+Validate the returned MIME, size and SHA-256. Pull `coding_blob` starting
+at offset zero, with its blob ID and digest, one chunk at a time. Use
+`next_offset` until `done`. Bytes are Base64. A mismatch, revoked grant
+or expiry discards the entire partial preview. A viewer can release early
+with `coding_release`. Opening another preview on this device and executor
+or closing the task releases the prior snapshot. Fetching never changes
+the worktree or drives the agent.
