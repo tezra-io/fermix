@@ -29,6 +29,7 @@ sys.path.insert(0, HERE)
 
 import pytest  # noqa: E402
 
+import invocation_record  # noqa: E402
 import run_capability as rc  # noqa: E402
 from evallib import driver, grade, pricing, safe_rm, session_ids, suites  # noqa: E402
 
@@ -327,7 +328,7 @@ def _place(cfg, component="public") -> "rc._Place":
     clock = lambda: datetime(2026, 12, 11, 16, tzinfo=timezone.utc)   # noqa: E731
     invocation_id = rc.run_record.reserve_invocation(
         capability, purpose="release", command="capability-daemon.sh run",
-        components=[(component, True)], opted_out={}, clock=clock)
+        components=[(component, True)], opted_out=[], clock=clock)
     run_id = rc.run_record.start_component(capability, invocation_id, component, clock=clock)
     return rc._Place(invocation_id=invocation_id, component=component, run_id=run_id)
 
@@ -971,10 +972,12 @@ def test_the_reserved_run_id_is_the_directory_the_run_writes(tmp_path, monkeypat
     assert (record["invocation_id"], record["component"]) == (place.invocation_id, "private")
 
 
-def _measured_as(code, *, writes_run=True):
-    """A stand-in for _measure: the run the real one would leave at its place, then
-    its exit code."""
+def _measured_as(code, *, writes_run=True, hands_over=None):
+    """A stand-in for _measure: the run the real one would leave at its place, or the
+    refusal it would hand over there before opening one, then its exit code."""
     def measure(_cfg, _args, _lb, place):
+        if hands_over:
+            return rc._refused(_cfg, place, hands_over)
         if writes_run:
             capability = os.path.join(_cfg.report_dir, "capability")
             clock = lambda: datetime(2026, 12, 11, 16, 5, tzinfo=timezone.utc)  # noqa: E731
@@ -1020,14 +1023,15 @@ def test_a_direct_run_is_the_one_component_of_an_invocation_of_its_own(
 def test_a_direct_run_refused_before_its_run_opened_is_recorded_with_its_code(
         tmp_path, monkeypatch):
     cfg = _main_cfg(tmp_path, monkeypatch)
-    monkeypatch.setattr(rc, "_measure", _measured_as(3, writes_run=False))
+    monkeypatch.setattr(rc, "_measure", _measured_as(
+        3, writes_run=False, hands_over="daemon_unreachable"))
     assert rc.main(["--trials", "1"]) == 3
     [invocation_id] = _invocations(cfg)
     record = rc.run_record.read_invocation(rc.run_record.invocation_dir(
         os.path.join(cfg.report_dir, "capability"), invocation_id)).record
     [public] = record["components"]
-    assert (public["state"], public["exit"], public["reason"]["kind"]) == (
-        rc.run_record.REFUSED, 3, "runner_refused")
+    assert (public["state"], public["exit"], public["reason"]) == (
+        rc.run_record.REFUSED, 3, rc.run_record.invocation_reason("daemon_unreachable"))
     assert (record["state"], record["exit"], record["release_verdict"]) == (
         rc.run_record.INCOMPLETE, 3, None)
 
@@ -1217,10 +1221,11 @@ def _risk_case(risk, checker_spec=None, confirm_cost=False):
 
 
 def test_capability_risk_refuses_unclassified_and_high_impact_tasks():
-    assert "risk" in rc._selection_policy_error(
-        _risk_case(suites.UNCLASSIFIED_RISK)).lower()
+    kind, why = rc._selection_policy_error(_risk_case(suites.UNCLASSIFIED_RISK))
+    assert kind == "risk_unclassified" and "risk" in why.lower()
     for risk in ("private_account_read", "external_write", "desktop_input", "destructive"):
-        assert "behavioral" in rc._selection_policy_error(_risk_case(risk)).lower()
+        kind, why = rc._selection_policy_error(_risk_case(risk))
+        assert kind == "risk_refused" and "behavioral" in why.lower()
 
 
 def test_capability_risk_requires_mutation_and_cost_confirmations():
@@ -3131,7 +3136,7 @@ def test_a_private_run_without_a_configured_holdout_is_refused(tmp_path):
     cfg = SimpleNamespace(private_suites=None)
     args = SimpleNamespace(private=True, private_data=None, candidates=False)
     _suites, _root, problem = rc._load_selection(args, cfg)
-    assert problem and "private_suites.dir" in problem
+    assert problem[0] == "private_dir_unset" and "private_suites.dir" in problem[1]
 
 
 def test_a_private_seed_resolves_under_the_holdout_and_moves_the_task_hash(tmp_path):
@@ -3491,7 +3496,7 @@ def test_a_restoring_run_asks_whether_a_reset_would_be_carried_out_before_anythi
     scenario = SimpleNamespace(risk="isolated_mutation", confirm_cost=False)
     unseeded = [(SimpleNamespace(name="cap_x"), scenario, _plan_case(1))]
     unseeded[0][2].checker_spec = None
-    assert rc._execution_gate(cfg, args, unseeded, rc._trial_start(unseeded)) == 3
+    assert rc._execution_gate(cfg, args, unseeded, rc._trial_start(unseeded)) == "reset_refused"
     assert "no daemon started by up" in capsys.readouterr().err
     assert rc._execution_gate(cfg, args, unseeded, rc._trial_start(unseeded)) is None
     shared = [(SimpleNamespace(name="cap_x"),
@@ -5853,7 +5858,7 @@ def test_a_daemon_that_cannot_say_what_it_advertises_refuses_the_sweep(monkeypat
         _daemon_cfg(), cases, "shared_home")
 
     # Neither answer may be assumed: nothing is driven and nothing is excused.
-    assert refusal == 3 and kept == [] and unmet == [] and advertised is None
+    assert refusal == "tools_unreadable" and kept == [] and unmet == [] and advertised is None
     assert "advertised capabilities" in capsys.readouterr().err
 
 
@@ -5865,7 +5870,7 @@ def test_a_selection_this_daemon_cannot_measure_at_all_refuses(monkeypatch, caps
     kept, unmet, _advertised, refusal = rc._hold_out_unmet_preconditions(
         _daemon_cfg(), cases, "shared_home")
 
-    assert refusal == 3 and kept == []
+    assert refusal == "tool_not_advertised" and kept == []
     assert len(unmet) == 1
     assert "no capability task is measurable" in capsys.readouterr().err
 
@@ -6558,7 +6563,8 @@ def _gate_only(tmp_path, monkeypatch, gate):
     monkeypatch.setattr(rc, "_capability_config_requires_isolation", lambda _cfg: False)
     said = io.StringIO()
     with contextlib.redirect_stderr(said), contextlib.redirect_stdout(said):
-        code = (rc._planning_gate(cfg, cases, True) if gate == "planning"
+        code = (rc.aggregate.RUNNER_REFUSALS[rc._planning_gate(cfg, cases, True)][0]
+                if gate == "planning"
                 else rc._check(cfg, rc.build_args(["--check", "--judge"])))
     assert "judge backend is 'none'" in said.getvalue(), said.getvalue()
     return code, None
@@ -6711,6 +6717,401 @@ def test_every_run_reason_and_cause_is_reached_by_some_way_a_run_ends():
     assert kinds - {None} == set(rc.aggregate.RUN_REASONS)
     causes = {cause for row in _RUN_PATHS.values() for cause, _n in row[4]}
     assert set(rc.aggregate.RUN_INVALID_CAUSES) <= causes
+
+
+# --- refusals before a run opens (M116 §04) ------------------------------------------
+#
+# Every way the runner refuses before it opens its run, driven through the real `main`
+# in a world where every gate passes but the one each row changes: a direct run (the
+# one component of an invocation of its own) and a run at the place a wrapper reserved
+# and started, which the wrapper's own writer (bin/invocation_record.py) then ends and
+# closes, as `capability-daemon.sh run` does. Each keeps the state and exit it had before
+# its cause was typed; the planning commands, and a direct run's refused arguments,
+# record nothing.
+
+_SHARED = _HARBOR.format(risk="host_readonly")
+_ISOLATED_SUITE = _HARBOR.format(risk="isolated_mutation")
+# Every task needs a capability the stand-in daemon never advertises (_PLANNED).
+_SHARED_REQUIRING = re.sub(r"(        score: [^\n]*\n)",
+                           r"\1        requires_tools: [mcp_tern_cove_tides]\n", _SHARED)
+_UNCLASSIFIED = _HARBOR.replace("risk: {risk}\n", "").format()
+# A task scored by its fixture page's state that also carries a closed-form scorer.
+_TWO_ORACLES = _SHARED.replace(
+    'query: "When is low water at Tern Cove on Saturday 2031-05-17?"\n',
+    'query: "Open __EVAL_FIXTURE_URL__/tides.html and note low water on 2031-05-17."\n'
+    "        expect:\n          fixture_state:\n            - { path: tide.low, equals: 1 }\n")
+_DATA = ("--private-data", "{holdout}")
+_ISOLATED_FLAGS = (*_DATA, "--confirm-isolated-env", "--confirm-daemon-isolated")
+
+
+def _with_requires(suite: str, requirement: str) -> str:
+    return suite.replace("risk: host_readonly\n",
+                         f"risk: host_readonly\nrequires: [{requirement}]\n")
+
+
+# name → (the holdout's suite, the run's flags, what its world changes, its exit, the
+# kind its invocation names): every refusal `_measure` makes before the run opens.
+_REFUSALS_BEFORE_A_RUN = {
+    "private_dir_unset": (_SHARED, (), {}, 2, "private_dir_unset"),
+    "private_dir_missing": (_SHARED, ("--private-data", "{holdout}/absent"), {}, 2,
+                            "private_dir_missing"),
+    "suites_invalid": ("suite: cap_broken\n", _DATA, {}, 2, "suites_invalid"),
+    "nothing_selected": (_RUBRIC_ONLY, _DATA, {}, 2, "nothing_selected"),
+    "risk_unclassified": (_UNCLASSIFIED, _DATA, {}, 2, "risk_unclassified"),
+    "risk_refused": (_HARBOR.format(risk="external_write"), _DATA, {}, 2, "risk_refused"),
+    "two_oracles": (_TWO_ORACLES, _DATA, {}, 2, "two_oracles"),
+    "judge_unusable": (_SHARED, (*_DATA, "--judge"), {"judge": "none"}, 3,
+                       "judge_unavailable"),
+    "isolated_env_unconfirmed": (_ISOLATED_SUITE, (*_DATA, "--confirm-daemon-isolated"), {},
+                                 2, "attestation_missing"),
+    "cost_unconfirmed": (_HARBOR.format(risk="expensive"), _DATA, {}, 2,
+                         "attestation_missing"),
+    # A home no snapshot is ever taken of: eval_home_state refuses one not named eval.
+    "home_refused": (_SHARED, _DATA, {"home": "fermix-capability-home", "snapshot": None},
+                     3, "home_refused"),
+    "project_refused": (_SHARED, _DATA, {"project": "fermix-prod"}, 3, "project_refused"),
+    "sandbox_refused": (_ISOLATED_SUITE, _ISOLATED_FLAGS, {"sandbox": "standard"}, 3,
+                        "sandbox_refused"),
+    "opik_unreachable": (_SHARED, _DATA, {"opik_up": False}, 3, "opik_unreachable"),
+    "daemon_unreachable": (_SHARED, _DATA, {"daemon_up": False}, 3, "daemon_unreachable"),
+    "keeper_would_refuse_a_reset": (_ISOLATED_SUITE, _ISOLATED_FLAGS, {"keeper": 3}, 3,
+                                    "reset_refused"),
+    "daemon_isolation_unattested": (_ISOLATED_SUITE, (*_DATA, "--confirm-isolated-env"), {},
+                                    2, "attestation_missing"),
+    "planning_restore_refused": (_ISOLATED_SUITE, _ISOLATED_FLAGS, {"reset_error": (
+        "capability-daemon.sh reset exited 3: the daemon answering is not the one the "
+        "keeper started")}, 3, "restore_failed"),
+    "planning_snapshot_id_unreadable": (_ISOLATED_SUITE, _ISOLATED_FLAGS, {"snapshot": "no_id"},
+                                        3, "restore_failed"),
+    "tools_unreadable": (_SHARED_REQUIRING, _DATA, {"registry": {"unreadable_at": 0}}, 3,
+                         "tools_unreadable"),
+    "tools_unsettled": (_ISOLATED_SUITE, _ISOLATED_FLAGS, {"registry": {"flap_at": 1}}, 3,
+                        "tools_unsettled"),
+    "every_task_needs_a_capability": (_SHARED_REQUIRING, _DATA, {}, 3, "tool_not_advertised"),
+    "every_task_needs_cues": (_with_requires(_SHARED, "cues"), _DATA, {}, 3, "cues_unseeded"),
+    "every_task_needs_the_inbox": (_with_requires(_SHARED, "owner_inbox_cli"), _DATA, {}, 3,
+                                   "inbox_unseeded"),
+    "admission_refused": (_DELEGATED_FIRST, _ISOLATED_FLAGS, {
+        "registry": {"sets": _DELEGATING}, "admission": _BELOW_FLOOR}, 3, "launch_withheld"),
+    "admission_unanswered": (_DELEGATED_FIRST, _ISOLATED_FLAGS, {
+        "registry": {"sets": _DELEGATING}, "admission": rc.StateSeedError(
+            "coding_admission.exs exited 1", rc.ADMISSION_UNANSWERED)}, 3,
+        "admission_unanswered"),
+}
+# What every gate passes in: a shared-home selection, and a restoring one that delegates.
+_UNREFUSED = {"shared": (_SHARED, _DATA, {}),
+              "restoring": (_DELEGATED_FIRST, _ISOLATED_FLAGS, {
+                  "registry": {"sets": _DELEGATING}})}
+
+
+def _opik(up: bool):
+    """OpikClient as `preconditions` pings it: up, or refusing the connection."""
+    class Opik:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def ping(self):
+            if not up:
+                raise rc.OpikError("connection refused at 127.0.0.1:9")
+    return Opik
+
+
+def _keeper_check(code: int):
+    """`subprocess.run` as `reset_precondition_error` runs `capability-daemon.sh check`:
+    the keeper's answer on exit `code`, its reason on stderr. Anything else the runner
+    spawns fails the test."""
+    def run(argv, **_kwargs):
+        if list(argv) != [rc.DAEMON_SCRIPT, "check"]:
+            pytest.fail(f"the runner spawned {argv}")
+        return SimpleNamespace(returncode=code, stdout="", stderr="" if code == 0 else
+                               "the keeper `up` started is not running for this home")
+    return run
+
+
+def _probe_answering(answer):
+    """The coding admission probe: the engine's answer and its line, or what it raises."""
+    def probe(_home):
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer, json.dumps(answer)
+    return probe
+
+
+def _refusal_world(tmp_path, monkeypatch, suite, *, judge="anthropic",
+                   home="fermix-capability-eval", project="cap-eval-test", sandbox="strict",
+                   opik_up=True, daemon_up=True, keeper=0, reset_error=None,
+                   snapshot="taken", registry=None, admission=_ADMITTED):
+    """main()'s whole world for a run that selects `suite` from a holdout under tmp_path
+    (--private), every probe at its edge faked and passing unless told otherwise:
+    config.yaml's load (the judge's backend, the eval home's leaf, the Opik project), the
+    home's sandbox settings, Opik's ping, the daemon's reachability, the keeper's `check`
+    (`keeper`: its exit), the planning restore (`reset_error`) and the snapshot it put back
+    (`snapshot`: "taken", "no_id"), the daemon's capability registry and the runner's
+    clock (`registry`: a _Registry's arguments) and the coding admission probe
+    (`admission`: its answer, or what it raises). A run past every gate reaches `_sweep`,
+    which drives nothing and says so in the list returned with the config and the
+    holdout."""
+    eval_home = tmp_path / home
+    workspace = eval_home / "workspace"
+    (workspace / ".git").mkdir(parents=True)
+    (eval_home / "machine.toml").write_text(
+        f'[sandbox]\nmode = "{sandbox}"\nworkspace_root = "{workspace}"\n')
+    if snapshot is not None:
+        _snapshot_taken(eval_home)
+    if snapshot == "no_id":
+        _snapshot_without_id(eval_home)
+    holdout = tmp_path / "holdout"
+    holdout.mkdir()
+    (holdout / "harbor.yaml").write_text(suite)
+    cfg = SimpleNamespace(
+        report_dir=str(tmp_path / "reports"),
+        daemon=SimpleNamespace(fermix_home=str(eval_home)),
+        judge=SimpleNamespace(backend=judge, model="judge-model", enabled=False),
+        opik=SimpleNamespace(base_url="http://127.0.0.1:9/api", project=project,
+                             api_key=None, workspace=None, ui_base="http://127.0.0.1:9"),
+        private_suites=None)
+    monkeypatch.setattr(rc.cfgmod, "load", lambda *_a, **_k: cfg)
+    tools = _Registry([], **(registry or {}))
+    monkeypatch.setattr(rc, "OpikClient", _opik(opik_up))
+    monkeypatch.setattr(driver, "daemon_reachable", lambda _cfg: (
+        daemon_up, "" if daemon_up else "daemon.sock refused the connection"))
+    monkeypatch.setattr(rc.subprocess, "run", _keeper_check(keeper))
+    monkeypatch.setattr(rc, "home_resetter",
+                        lambda _cfg: lambda: tools.restarted() or reset_error)
+    monkeypatch.setattr(driver, "advertised_tools", tools.advertised)
+    monkeypatch.setattr(rc, "time", tools)
+    monkeypatch.setattr(rc, "_probe_admission", _probe_answering(admission))
+    opened = []
+    monkeypatch.setattr(rc, "_sweep", lambda *_a, **_k: opened.append("swept") or 0)
+    return cfg, holdout, opened
+
+
+def _exit_of(main) -> int:
+    try:
+        return main()
+    except SystemExit as exc:                 # argparse's own refusal
+        return exc.code
+
+
+def _in_mode(cfg, argv: list[str], mode: str, place_argv=None) -> int:
+    """`main` on `argv` as a direct run, or ("placed") at the place a wrapper reserved and
+    started for the private component, then ended with the runner's exit and closed by
+    the wrapper's own writer. `place_argv` replaces the place it is handed."""
+    if mode == "direct":
+        return _exit_of(lambda: rc.main(argv))
+    capability = os.path.join(cfg.report_dir, "capability")
+    place = _place(cfg, "private")
+    handed = place_argv or ["--invocation-id", place.invocation_id, "--component",
+                            "private", "--run-id", place.run_id]
+    code = _exit_of(lambda: rc.main([*argv, *handed]))
+    for step in (["end", place.invocation_id, "private", str(code)],
+                 ["close", place.invocation_id, "--status", "0"]):
+        assert invocation_record.main(["--capability-dir", capability, *step]) == 0
+    return code
+
+
+def _refusal_run(tmp_path, monkeypatch, suite, flags, world, mode, place_argv=None):
+    cfg, holdout, opened = _refusal_world(tmp_path, monkeypatch, suite, **world)
+    argv = ["--private", "--trials", "1", *(flag.format(holdout=holdout) for flag in flags)]
+    return cfg, _in_mode(cfg, argv, mode, place_argv), opened
+
+
+def _left(cfg) -> dict:
+    """What a run left on disk, as its readers read it: its invocation's state, exit and
+    verdict and its one component's state, exit, own code and gate (none: no invocation
+    at all), and every run directory."""
+    capability = os.path.join(cfg.report_dir, "capability")
+    runs = sorted(name for name in os.listdir(capability)
+                  if session_ids.is_run_id(name)) if os.path.isdir(capability) else []
+    invocations = _invocations(cfg)
+    if not invocations:
+        return {"invocation": None, "runs": runs}
+    [invocation_id] = invocations
+    view = rc.run_record.read_invocation(rc.run_record.invocation_dir(capability,
+                                                                       invocation_id))
+    [entry] = view.record["components"]
+    return {"invocation": (view.state, view.record["exit"], view.record["release_verdict"]),
+            "component": (entry["state"], entry["exit"], entry["own_code"], entry["gate"]),
+            "runs": runs}
+
+
+def _refused_on(code: int) -> dict:
+    return {"invocation": ("incomplete", code, None),
+            "component": ("refused", code, code, None), "runs": []}
+
+
+def _reason_of(cfg) -> dict:
+    [invocation_id] = _invocations(cfg)
+    view = rc.run_record.read_invocation(rc.run_record.invocation_dir(
+        os.path.join(cfg.report_dir, "capability"), invocation_id))
+    assert view.problems == []
+    [entry] = view.record["components"]
+    return entry["reason"]
+
+
+@pytest.mark.parametrize("mode", ["direct", "placed"])
+@pytest.mark.parametrize("name", sorted(_UNREFUSED))
+def test_the_world_of_every_refusal_before_a_run_passes_every_gate_unchanged(
+        tmp_path, monkeypatch, name, mode):
+    _cfg, _code, opened = _refusal_run(tmp_path, monkeypatch, *_UNREFUSED[name], mode)
+    assert opened == ["swept"]
+
+
+@pytest.mark.parametrize("mode", ["direct", "placed"])
+@pytest.mark.parametrize("name", sorted(_REFUSALS_BEFORE_A_RUN))
+def test_a_refusal_before_its_run_opens_keeps_its_state_and_exit(
+        tmp_path, monkeypatch, name, mode):
+    suite, flags, world, want, _kind = _REFUSALS_BEFORE_A_RUN[name]
+    cfg, code, opened = _refusal_run(tmp_path, monkeypatch, suite, flags, world, mode)
+    assert (code, opened) == (want, [])
+    assert _left(cfg) == _refused_on(want)
+
+
+@pytest.mark.parametrize("mode", ["direct", "placed"])
+@pytest.mark.parametrize("name", sorted(_REFUSALS_BEFORE_A_RUN))
+def test_a_refusal_before_its_run_opens_names_its_cause_in_closed_words(
+        tmp_path, monkeypatch, capsys, name, mode):
+    suite, flags, world, want, kind = _REFUSALS_BEFORE_A_RUN[name]
+    cfg, code, _opened = _refusal_run(tmp_path, monkeypatch, suite, flags, world, mode)
+    reason = _reason_of(cfg)
+    assert (code, reason["kind"]) == (want, kind)
+    # The vocabulary's own words, its code the runner's exit; the words of the moment
+    # (a path, a flag, the keeper's or the judge's) went to stderr only.
+    assert rc.aggregate.RUNNER_REFUSALS[kind] == (want, reason["component"])
+    assert reason == rc.run_record.invocation_reason(kind)
+    assert capsys.readouterr().err.strip()
+
+
+# name → the run's own flags: refused before the runner holds a place to say why.
+_REFUSED_ARGUMENTS = {"argparse": ("--trials", "many"), "argument_error": ("--trials", "0")}
+
+
+@pytest.mark.parametrize("name", sorted(_REFUSED_ARGUMENTS))
+def test_refused_arguments_record_nothing_in_a_direct_run_and_one_word_in_a_wrapper_run(
+        tmp_path, monkeypatch, name):
+    cfg, code, opened = _refusal_run(tmp_path / "direct", monkeypatch, _SHARED,
+                                     (*_DATA, *_REFUSED_ARGUMENTS[name]), {}, "direct")
+    assert (code, opened, _left(cfg)) == (2, [], {"invocation": None, "runs": []})
+    cfg, code, opened = _refusal_run(tmp_path / "placed", monkeypatch, _SHARED,
+                                     (*_DATA, *_REFUSED_ARGUMENTS[name]), {}, "placed")
+    assert (code, opened, _left(cfg)) == (2, [], _refused_on(2))
+    assert _reason_of(cfg)["kind"] == "arguments_refused"
+
+
+def test_a_place_the_wrapper_did_not_give_is_refused_in_the_one_untyped_word(
+        tmp_path, monkeypatch):
+    elsewhere = ["--invocation-id", "20261211T160005Z0000ff01", "--component", "private",
+                 "--run-id", "20261211T160005Z0000ff02"]
+    cfg, code, opened = _refusal_run(tmp_path, monkeypatch, _SHARED, _DATA, {}, "placed",
+                                     place_argv=elsewhere)
+    assert (code, opened, _left(cfg)) == (2, [], _refused_on(2))
+    assert _reason_of(cfg)["kind"] == "arguments_refused"
+
+
+# name → (suite, flags, world, exit): a planning command refused, which records nothing.
+_PLANNING_REFUSALS = {
+    "estimate_of_a_refused_selection": (_HARBOR.format(risk="external_write"),
+                                        (*_DATA, "--estimate"), {}, 2),
+    "estimate_without_its_judge": (_SHARED, (*_DATA, "--estimate", "--judge"),
+                                   {"judge": "none"}, 3),
+    "check_with_opik_down": (_SHARED, ("--check",), {"opik_up": False}, 3),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_PLANNING_REFUSALS))
+def test_a_refused_planning_command_stays_read_only(tmp_path, monkeypatch, name):
+    suite, flags, world, want = _PLANNING_REFUSALS[name]
+    cfg, code, opened = _refusal_run(tmp_path, monkeypatch, suite, flags, world, "direct")
+    assert (code, opened, _left(cfg)) == (want, [], {"invocation": None, "runs": []})
+
+
+def test_every_runner_refusal_is_reached_by_some_refusal_before_a_run():
+    kinds = {row[4] for row in _REFUSALS_BEFORE_A_RUN.values()}
+    assert kinds == set(rc.aggregate.RUNNER_REFUSALS)
+
+
+def test_tasks_held_out_for_both_seeds_hand_over_the_first_hold_out_that_held_one(
+        tmp_path, monkeypatch, capsys):
+    # One suite needs cues, another the owner inbox, and the eval home has neither: the
+    # cue hold-out runs first and names the refusal; stderr names every task held out.
+    cfg, holdout, opened = _refusal_world(tmp_path, monkeypatch,
+                                          _with_requires(_SHARED, "cues"))
+    (holdout / "quay.yaml").write_text(_with_requires(_SHARED, "owner_inbox_cli").replace(
+        "suite: cap_harbor\n", "suite: cap_quay\n"))
+    argv = ["--private", "--trials", "1", "--private-data", str(holdout)]
+    assert (_in_mode(cfg, argv, "direct", None), opened) == (3, [])
+    assert _reason_of(cfg) == rc.run_record.invocation_reason("cues_unseeded")
+    said = capsys.readouterr()
+    assert "cap_harbor/low_water" in said.err + said.out
+    assert "cap_quay/low_water" in said.err + said.out
+
+
+def test_several_unmet_preconditions_hand_over_the_first_in_check_order_and_say_all(
+        monkeypatch, capsys):
+    monkeypatch.setattr(rc, "preconditions", lambda *_a, **_k: [
+        ("opik_unreachable", "Opik not reachable at http://127.0.0.1:9: refused"),
+        ("daemon_unreachable", "capability daemon not reachable (FERMIX_HOME=/h/x-eval)")])
+    monkeypatch.setattr(rc, "_capability_config_requires_isolation", lambda _cfg: False)
+    cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home="/h/x-eval"))
+    args = SimpleNamespace(confirm_isolated_env=False, confirm_cost=False,
+                           confirm_daemon_isolated=False)
+    shared = [(SimpleNamespace(name="cap_x"),
+               SimpleNamespace(risk="host_readonly", confirm_cost=False), _plan_case(1))]
+    shared[0][2].checker_spec = None
+    assert rc._execution_gate(cfg, args, shared, rc._trial_start(shared)) == "opik_unreachable"
+    said = capsys.readouterr().err
+    assert "Opik not reachable" in said and "capability daemon not reachable" in said
+
+
+def test_a_direct_run_says_what_its_record_leaves_out_on_stderr(tmp_path, monkeypatch, capsys):
+    # A runner that exits 0 with no run of its own: the record keeps one sentence, and
+    # the run id and the exit, the words of the moment, reach stderr alone.
+    cfg = _main_cfg(tmp_path, monkeypatch)
+    monkeypatch.setattr(rc, "_measure", _measured_as(0, writes_run=False))
+    assert rc.main(["--trials", "1"]) == 4
+    [invocation_id] = _invocations(cfg)
+    record = rc.run_record.read_invocation(rc.run_record.invocation_dir(
+        os.path.join(cfg.report_dir, "capability"), invocation_id)).record
+    [public] = record["components"]
+    assert public["reason"] == rc.run_record.invocation_reason("no_run")
+    said = capsys.readouterr().err
+    assert f"never created run {public['run_id']}" in said and "exited 0" in said
+
+
+def test_the_shells_writer_takes_an_opt_out_with_its_why_and_records_its_name_alone(
+        tmp_path, capsys):
+    capability = str(tmp_path / "capability")
+    step = ["--capability-dir", capability, "reserve", "--purpose", "release",
+            "--command", "capability-daemon.sh run", "--component", "public"]
+    for refused in ("private", "private=", "private=  "):
+        assert invocation_record.main([*step, "--opt-out", refused]) == 2
+        assert "NAME=WHY" in capsys.readouterr().err
+    assert not os.path.isdir(os.path.join(capability, rc.run_record.INVOCATIONS))
+    assert invocation_record.main([*step, "--opt-out", "private=CAPABILITY_PRIVATE=0"]) == 0
+    said = capsys.readouterr()
+    invocation_id = said.out.strip()
+    assert f"invocation {invocation_id}: private opted out (CAPABILITY_PRIVATE=0)" in said.err
+    record = rc.run_record.read_invocation(
+        rc.run_record.invocation_dir(capability, invocation_id)).record
+    private = [c for c in record["components"] if c["id"] == "private"][0]
+    assert private["reason"] == rc.run_record.invocation_reason("opted_out")
+    assert "CAPABILITY_PRIVATE" not in json.dumps(record["components"])
+
+
+def test_the_shells_writer_says_at_the_end_what_the_record_leaves_out(tmp_path, capsys):
+    capability = str(tmp_path / "capability")
+    assert invocation_record.main([
+        "--capability-dir", capability, "reserve", "--purpose", "release",
+        "--command", "capability-daemon.sh run", "--component", "public"]) == 0
+    invocation_id = capsys.readouterr().out.strip()
+    assert invocation_record.main(["--capability-dir", capability, "start", invocation_id,
+                                   "public"]) == 0
+    run_id = capsys.readouterr().out.strip()
+    assert invocation_record.main(["--capability-dir", capability, "end", invocation_id,
+                                   "public", "0"]) == 0
+    said = capsys.readouterr().err
+    assert rc.run_record.invocation_reason("no_run")["detail"] in said
+    assert f"never created run {run_id}" in said and "exited 0" in said
 
 
 def test_a_rubric_task_with_the_judge_off_is_neither_planned_nor_held_out(

@@ -33,8 +33,10 @@ owns one (`capability-daemon.sh run`, through tier.sh) hands the runner its plac
 started, which the run writes and nothing else; the wrapper records how it ended. A
 direct run reserves an invocation of its own with its one component (`public`, or
 `private` with --private), which the runner closes with its own exit code and exits
-with unchanged; exit 1 leaves it open. The planning commands (--estimate, --check,
---rank-only) read only and create no invocation.
+with unchanged; exit 1 leaves it open. A refusal before the run opens (exit 2 or 3) is
+handed to the invocation at the run's place in closed words
+(run_record.hand_over_refusal, aggregate.RUNNER_REFUSALS), its words on stderr only. The
+planning commands (--estimate, --check, --rank-only) read only and create no invocation.
 
 Exit codes:
   0  measurement valid, leaderboard written, release gate green — or not applicable:
@@ -549,15 +551,15 @@ def _advertised_after_reset(cfg) -> set[str]:
                              TOOLS_NOT_READVERTISED) from exc
 
 
-def _restore_to_plan(cfg, trial_start: str) -> tuple[int | None, str | None]:
+def _restore_to_plan(cfg, trial_start: str) -> tuple[str | None, str | None]:
     """A run that restores reads what it is planned on from the state every one of its
     trials starts from, so it restores the home once first, after its execution gate and
     before that read: a set read on what an earlier sweep left can hold a capability the
     snapshot lacks, which every restore would then wait for in vain. Returns (None, the
     id of the snapshot that restore put back, which the plan seals and every trial's
-    restore is checked against), or (3, None): a restore refused, or one whose snapshot
-    id cannot be read, is a precondition, nothing started. A shared-home run never
-    restores: (None, None)."""
+    restore is checked against), or ("restore_failed", None): a restore refused, or one
+    whose snapshot id cannot be read, is a precondition, nothing started. A shared-home
+    run never restores: (None, None)."""
     _check_trial_start(trial_start)
     if trial_start == SHARED_HOME:
         return None, None
@@ -568,7 +570,7 @@ def _restore_to_plan(cfg, trial_start: str) -> tuple[int | None, str | None]:
         print("preconditions:\n  - the eval home could not be put back to its seeded "
               f"snapshot before the run read what it is planned on: {error}",
               file=sys.stderr)
-        return 3, None
+        return "restore_failed", None
     return None, snapshot_id
 
 
@@ -870,35 +872,37 @@ def _advertised_with_late_tools(cfg, cases) -> set[str]:
     return advertised
 
 
-def _read_planned_tools(cfg, cases, trial_start: str) -> tuple[set[str] | None, str | None]:
+def _read_planned_tools(cfg, cases, trial_start: str) -> tuple[
+        set[str] | None, tuple[str, str] | None]:
     """What the daemon advertises, for the hold-out and, in a run that restores, as what
     the run is planned on: the declared-tool late wait, then in a restoring run the
     settle window, which counts the late wait's last read as its first. The set taken is
-    the one read at the end of both. Returns (that set, None) or (None, why there is
-    none)."""
+    the one read at the end of both. Returns (that set, None) or (None, (the refusal's
+    kind, why there is none))."""
     try:
         advertised = _advertised_with_late_tools(cfg, cases)
         if trial_start == SEEDED_SNAPSHOT:
             advertised = _settled_tools(cfg, advertised)
     except driver.AdvertisedToolsUnavailable as exc:
-        return None, ("could not read the daemon's advertised capabilities, so an unmet "
-                      "precondition cannot be told apart from a candidate failure, nor a "
-                      "restored daemon told ready (guessing either way corrupts the "
-                      f"score): {exc}")
+        return None, ("tools_unreadable", (
+            "could not read the daemon's advertised capabilities, so an unmet "
+            "precondition cannot be told apart from a candidate failure, nor a restored "
+            f"daemon told ready (guessing either way corrupts the score): {exc}"))
     if advertised is None:
-        return None, (f"the daemon's advertised capabilities did not hold still for "
-                      f"{PLANNED_TOOLS_SETTLE_S}s within {RESTORED_TOOLS_WAIT_S}s of the "
-                      "home's restore, so this run has no set of capabilities to be "
-                      "planned on; nothing was started")
+        return None, ("tools_unsettled", (
+            f"the daemon's advertised capabilities did not hold still for "
+            f"{PLANNED_TOOLS_SETTLE_S}s within {RESTORED_TOOLS_WAIT_S}s of the home's "
+            "restore, so this run has no set of capabilities to be planned on; nothing "
+            "was started"))
     return advertised, None
 
 
 def _hold_out_unmet_preconditions(cfg, cases, trial_start: str) -> tuple[
-        list, list, set[str] | None, int | None]:
+        list, list, set[str] | None, str | None]:
     """Split the selection into what this daemon can be measured on and what it cannot.
 
     Returns (cases to drive, not-evaluated rows, the capabilities the daemon advertised,
-    refusal exit code). A held-out task is NOT EVALUATED: never driven, never scored,
+    the refusal's kind or None). A held-out task is NOT EVALUATED: never driven, never scored,
     kept out of every denominator and out of the composite — and named loudly, here and
     in every artifact, so the exclusion can never read as a smaller suite. The daemon is
     queried only when the selection actually declares a required tool, or when the run
@@ -912,8 +916,8 @@ def _hold_out_unmet_preconditions(cfg, cases, trial_start: str) -> tuple[
         return cases, [], None, None
     advertised, problem = _read_planned_tools(cfg, cases, trial_start)
     if problem:
-        print(f"preconditions:\n  - {problem}", file=sys.stderr)
-        return [], [], None, 3
+        print(f"preconditions:\n  - {problem[1]}", file=sys.stderr)
+        return [], [], None, problem[0]
     unmet = _unmet_tool_preconditions(cases, advertised)
     if not unmet:
         return cases, [], advertised, None
@@ -923,7 +927,7 @@ def _hold_out_unmet_preconditions(cfg, cases, trial_start: str) -> tuple[
     if not kept:
         print("no capability task is measurable on this daemon: every selected task "
               "requires a capability it does not advertise", file=sys.stderr)
-        return [], unmet, advertised, 3
+        return [], unmet, advertised, "tool_not_advertised"
     return kept, unmet, advertised, None
 
 
@@ -950,19 +954,20 @@ def _fixture_scoring_error(cases) -> str | None:
             "score/checker/rubric: " + ", ".join(conflicted))
 
 
-def _selection_policy_error(cases) -> str | None:
+def _selection_policy_error(cases) -> tuple[str, str] | None:
     """Risk classes this runner refuses to SELECT at all — independent of the
     operator's attestations, so `--estimate` refuses them too rather than printing a
-    plan for a sweep that must never run."""
+    plan for a sweep that must never run. (the refusal's kind, why), or None."""
     risks = {scenario.risk for _suite, scenario, _case in cases}
     if UNCLASSIFIED_RISK in risks:
-        return "every capability scenario must declare an execution risk"
+        return "risk_unclassified", "every capability scenario must declare an execution risk"
     unsupported = risks & {
         "private_account_read", "external_write", "desktop_input", "destructive"}
     if unsupported:
         names = ", ".join(sorted(unsupported))
-        return (f"capability runner refuses high-impact risk(s) {names}; use the "
-                "behavioral runner's named, confirmation-gated workflow")
+        return "risk_refused", (f"capability runner refuses high-impact risk(s) {names}; "
+                                "use the behavioral runner's named, confirmation-gated "
+                                "workflow")
     return None
 
 
@@ -1901,12 +1906,13 @@ def _readable_admission(answer) -> bool:
             and isinstance(answer["detail"], dict))
 
 
-def _admission_gate(cfg, cases, trial_start: str) -> int | None:
+def _admission_gate(cfg, cases, trial_start: str) -> str | None:
     """Before any spend, a selection that holds a delegated task (`_delegates`) in a run
     that restores asks the eval home's engine, on the state every trial starts from (the
     planning restore's), whether it admits a coding run. A refusal is a precondition
-    (exit 3) naming the engine's kind, its runs root and its numbers; so is a helper that
-    could not answer, named. A shared-home run asks nothing, and says why."""
+    (launch_withheld, exit 3) naming the engine's kind, its runs root and its numbers on
+    stderr; so is a helper that could not answer (admission_unanswered), named. A
+    shared-home run asks nothing, and says why."""
     _check_trial_start(trial_start)
     if not any(_delegates(case) for _suite, _scenario, case in cases):
         return None
@@ -1921,10 +1927,10 @@ def _admission_gate(cfg, cases, trial_start: str) -> int | None:
     except StateSeedError as exc:
         print("preconditions:\n  - the coding admission probe could not answer: "
               f"{exc.error}", file=sys.stderr)
-        return 3
+        return "admission_unanswered"
     if not answer["admitted"]:
         print(f"preconditions:\n  - {_admission_refusal(answer)}", file=sys.stderr)
-        return 3
+        return "launch_withheld"
     print(f"  coding admission: the eval home's engine admits a coding run (runs root "
           f"{answer['runs_root']}, quota {answer['quota_gb']} GB, free-space floor "
           f"{answer['min_free_gb']} GB)")
@@ -3156,25 +3162,28 @@ def _execution_attestation_error(args, require_isolated: bool) -> str | None:
     return None
 
 
-def preconditions(cfg, require_isolated: bool = False) -> list[str]:
+def preconditions(cfg, require_isolated: bool = False) -> list[tuple[str, str]]:
+    """Every unmet precondition, in check order, as (its kind of
+    aggregate.RUNNER_REFUSALS, why)."""
     problems = [
-        _capability_home_error(cfg.daemon.fermix_home, require_isolated),
-        _capability_project_error(cfg.opik.project, require_isolated),
-        _capability_sandbox_error(cfg.daemon.fermix_home, require_isolated),
+        ("home_refused", _capability_home_error(cfg.daemon.fermix_home, require_isolated)),
+        ("project_refused", _capability_project_error(cfg.opik.project, require_isolated)),
+        ("sandbox_refused", _capability_sandbox_error(cfg.daemon.fermix_home,
+                                                      require_isolated)),
     ]
-    problems = [problem for problem in problems if problem]
+    problems = [(kind, problem) for kind, problem in problems if problem]
     if problems:
         return problems
     try:
         OpikClient(cfg.opik.base_url, cfg.opik.project,
                           api_key=cfg.opik.api_key, workspace=cfg.opik.workspace).ping()
     except OpikError as exc:
-        problems.append(f"Opik not reachable at {cfg.opik.base_url}: {exc}")
+        problems.append(("opik_unreachable", f"Opik not reachable at {cfg.opik.base_url}: {exc}"))
     ok, detail = driver.daemon_reachable(cfg)
     if not ok:
-        problems.append(
+        problems.append(("daemon_unreachable", (
             f"capability daemon not reachable "
-            f"(FERMIX_HOME={cfg.daemon.fermix_home}): {detail}")
+            f"(FERMIX_HOME={cfg.daemon.fermix_home}): {detail}")))
     return problems
 
 
@@ -3322,36 +3331,40 @@ def _placed(cfg, args, lb_path, argv: list[str]) -> int:
     component = "private" if args.private else "public"
     invocation_id = run_record.reserve_invocation(
         capability_dir, purpose="direct", command=shlex.join(["run_capability.py", *argv]),
-        components=[(component, True)], opted_out={}, clock=now_utc)
+        components=[(component, True)], opted_out=[], clock=now_utc)
     run_id = run_record.start_component(capability_dir, invocation_id, component,
                                         clock=now_utc)
     code = _measure(cfg, args, lb_path, _Place(invocation_id, component, run_id))
     if code == 1:
         return 1
-    run_record.end_component(capability_dir, invocation_id, component, code, clock=now_utc)
+    _entry, said = run_record.end_component(capability_dir, invocation_id, component, code,
+                                            clock=now_utc)
+    if said:
+        print(f"invocation {invocation_id}: {said}", file=sys.stderr)
     return run_record.close_invocation(capability_dir, invocation_id, stopped_at=None,
                                        status=code, down_exit=None, clock=now_utc)
 
 
 def _measure(cfg, args, lb_path, place: _Place | None) -> int:
     """Select, gate and sweep, as one component's run at `place`. With --estimate the
-    plan is printed before any place is needed (None)."""
+    plan is printed before any place is needed (None). Each refusal before the run opens
+    is said on stderr where it is found and handed over by its kind (`_refused`)."""
     want_judge = args.judge or cfg.judge.enabled
     loaded, tasks_root, problem = _load_selection(args, cfg)
     if problem:
-        print(problem, file=sys.stderr)
-        return 2
+        print(problem[1], file=sys.stderr)
+        return _refused(cfg, place, problem[0])
     cases, skipped = capability_cases(loaded, args.suite, args.tag, args.max_tasks, want_judge)
     if skipped:
         print(f"note: skipped {skipped} rubric-only task(s) — run with --judge to score them")
     if not cases:
         print("no capability tasks selected (need a `score:` block, or --judge for rubric tasks)",
               file=sys.stderr)
-        return 2
+        return _refused(cfg, place, "nothing_selected")
 
     refusal = _planning_gate(cfg, cases, want_judge)
     if refusal is not None:
-        return refusal
+        return _refused(cfg, place, refusal)
     # Decided once, on the selection as asked for and before any task is held out below:
     # a run the gate puts on the disposable home restores before every trial even when
     # the tasks that put it there are held out.
@@ -3360,16 +3373,16 @@ def _measure(cfg, args, lb_path, place: _Place | None) -> int:
         return _print_plan(cases, args.trials, trial_start)
     refusal = _execution_gate(cfg, args, cases, trial_start)
     if refusal is not None:
-        return refusal
+        return _refused(cfg, place, refusal)
     refusal, snapshot_id = _restore_to_plan(cfg, trial_start)
     if refusal is not None:
-        return refusal
+        return _refused(cfg, place, refusal)
     # A run that restores is planned on what the restored daemon advertises once it holds
     # still: each trial's restore waits until the restarted daemon advertises all of it.
     cases, not_evaluated, advertised, refusal = _hold_out_unmet_preconditions(
         cfg, cases, trial_start)
     if refusal is not None:
-        return refusal
+        return _refused(cfg, place, refusal)
     planned_tools = frozenset(advertised) if trial_start == SEEDED_SNAPSHOT else None
     cases, unseeded = _hold_out_unseeded_cues(cfg, cases)
     cases, no_inbox = _hold_out_unseeded_inbox(cfg, cases)
@@ -3380,13 +3393,28 @@ def _measure(cfg, args, lb_path, place: _Place | None) -> int:
         print("no capability task is measurable on this daemon: every selected task "
               "needs a seed this eval home was not seeded with (--cues, --owner-inbox-cli)",
               file=sys.stderr)
-        return 3
+        # The first seed hold-out, in the order they ran, that held a task out.
+        return _refused(cfg, place, "cues_unseeded" if unseeded else "inbox_unseeded")
     refusal = _admission_gate(cfg, cases, trial_start)
     if refusal is not None:
-        return refusal
+        return _refused(cfg, place, refusal)
     return _sweep(cfg, args, lb_path, cases, want_judge, not_evaluated, tasks_root,
                   place=place, trial_start=trial_start, planned_tools=planned_tools,
                   snapshot_id=snapshot_id)
+
+
+def _refused(cfg, place: _Place | None, kind: str) -> int:
+    """A refusal before the run opens, on the code its kind ends on
+    (aggregate.RUNNER_REFUSALS): handed over at the run's place, the one way its
+    invocation learns why (run_record.hand_over_refusal), its words already said on
+    stderr. --estimate has no place and records nothing. Raises RunRecordError when the
+    hand-over cannot reach storage."""
+    code = aggregate.RUNNER_REFUSALS[kind][0]
+    if place is not None:
+        run_record.hand_over_refusal(run_record.capability_dir(cfg.report_dir),
+                                     place.invocation_id, place.component, place.run_id,
+                                     kind)
+    return code
 
 
 def _held_out(cause: str, unmet: list[tuple[str, str, str]]) -> list[tuple[str, str, str, str]]:
@@ -3400,7 +3428,8 @@ def _held_out(cause: str, unmet: list[tuple[str, str, str]]) -> list[tuple[str, 
 
 def _check(cfg, args) -> int:
     require_isolated = _capability_config_requires_isolation(cfg)
-    problems = preconditions(cfg, require_isolated=require_isolated)
+    problems = [problem for _kind, problem in preconditions(
+        cfg, require_isolated=require_isolated)]
     judge_problem = _independent_judge_error(cfg, args.judge or cfg.judge.enabled)
     if judge_problem:
         problems.append(f"judge: {judge_problem}")
@@ -3412,34 +3441,37 @@ def _check(cfg, args) -> int:
     return 0
 
 
-def _planning_gate(cfg, cases, want_judge) -> int | None:
+def _planning_gate(cfg, cases, want_judge) -> str | None:
     """Refusals that apply even to `--estimate`: a selection this runner must never
     execute (2), and a judge it could not use, a precondition as `--check` finds it (3).
-    Printing a plan for either invites a run that cannot happen."""
+    Printing a plan for either invites a run that cannot happen. The refusal's kind
+    (aggregate.RUNNER_REFUSALS), or None."""
     policy_error = _selection_policy_error(cases)
     if policy_error:
-        print(f"capability risk policy refused selection: {policy_error}", file=sys.stderr)
-        return 2
+        print(f"capability risk policy refused selection: {policy_error[1]}", file=sys.stderr)
+        return policy_error[0]
     two_oracles = _fixture_scoring_error(cases)
     if two_oracles:
         print(f"capability runner refused selection: {two_oracles}", file=sys.stderr)
-        return 2
+        return "two_oracles"
     judge_error = _independent_judge_error(cfg, want_judge)
     if judge_error:
         print(f"judge precondition failed: {judge_error}", file=sys.stderr)
-        return 3
+        return "judge_unavailable"
     return None
 
 
-def _execution_gate(cfg, args, cases, trial_start: str) -> int | None:
+def _execution_gate(cfg, args, cases, trial_start: str) -> str | None:
     """Refusals about the ENVIRONMENT and the operator's attestations. Planning
-    spends nothing and mutates nothing, so these gate the run, not the estimate."""
+    spends nothing and mutates nothing, so these gate the run, not the estimate. The
+    refusal's kind (aggregate.RUNNER_REFUSALS; the first unmet precondition in check
+    order when several are, each said on stderr), or None."""
     _check_trial_start(trial_start)
     confirmation_error = _confirmation_error(cases, args)
     if confirmation_error:
         print(f"capability risk policy refused selection: {confirmation_error}",
               file=sys.stderr)
-        return 2
+        return "attestation_missing"
     require_isolated = _capability_requires_isolated_home(cases)
     problems = preconditions(cfg, require_isolated=require_isolated)
     # Checked before any spend, for every run that restores: a reset the keeper would
@@ -3448,14 +3480,15 @@ def _execution_gate(cfg, args, cases, trial_start: str) -> int | None:
     restores = trial_start == SEEDED_SNAPSHOT
     reset_problem = reset_precondition_error(cfg) if restores and not problems else None
     if reset_problem:
-        problems.append(reset_problem)
+        problems.append(("reset_refused", reset_problem))
     if problems:
-        print("preconditions:\n  - " + "\n  - ".join(problems), file=sys.stderr)
-        return 3
+        print("preconditions:\n  - " + "\n  - ".join(why for _kind, why in problems),
+              file=sys.stderr)
+        return problems[0][0]
     attestation_error = _execution_attestation_error(args, require_isolated)
     if attestation_error:
         print(attestation_error, file=sys.stderr)
-        return 2
+        return "attestation_missing"
     if require_isolated:
         print("  [operator-attested] disposable daemon isolation and launch flags")
     else:
@@ -3463,10 +3496,11 @@ def _execution_gate(cfg, args, cases, trial_start: str) -> int | None:
     return None
 
 
-def _load_selection(args, cfg) -> tuple[list, str, str | None]:
+def _load_selection(args, cfg) -> tuple[list, str, tuple[str, str] | None]:
     """Load the suites this run scores. Returns (suites, tasks_root, problem): the
     tasks root is where checker seeds and fixture pages resolve, the harness root for
-    the public set and the holdout itself for a --private run."""
+    the public set and the holdout itself for a --private run; the problem is (its kind
+    of aggregate.RUNNER_REFUSALS, why), or None."""
     root, problem = _selection_root(args, cfg)
     if problem:
         return [], SKILL_DIR, problem
@@ -3474,10 +3508,11 @@ def _load_selection(args, cfg) -> tuple[list, str, str | None]:
     try:
         return load_all(root, include_candidates=args.candidates), tasks_root, None
     except SuiteError as exc:
-        return [], tasks_root, "capability suites invalid:\n  - " + "\n  - ".join(exc.problems)
+        return [], tasks_root, ("suites_invalid", "capability suites invalid:\n  - "
+                                + "\n  - ".join(exc.problems))
 
 
-def _selection_root(args, cfg) -> tuple[str, str | None]:
+def _selection_root(args, cfg) -> tuple[str, tuple[str, str] | None]:
     """The public capability set, or ONLY an operator-supplied held-out split.
 
     --private never merges into the public set and scores under a distinct ':private'
@@ -3488,11 +3523,12 @@ def _selection_root(args, cfg) -> tuple[str, str | None]:
     configured = cfg.private_suites.dir if cfg.private_suites else None
     holdout_dir = args.private_data or configured
     if not holdout_dir:
-        return "", ("--private needs a held-out dir OUTSIDE the repo so its answers aren't "
-                    "readable by anyone iterating the eval: set `private_suites.dir` in "
-                    "config.yaml or pass --private-data <dir>. See README, \"Private suites\".")
+        return "", ("private_dir_unset", (
+            "--private needs a held-out dir OUTSIDE the repo so its answers aren't "
+            "readable by anyone iterating the eval: set `private_suites.dir` in "
+            "config.yaml or pass --private-data <dir>. See README, \"Private suites\"."))
     if not os.path.isdir(holdout_dir):
-        return "", f"--private: held-out dir not found: {holdout_dir}"
+        return "", ("private_dir_missing", f"--private: held-out dir not found: {holdout_dir}")
     return holdout_dir, None
 
 

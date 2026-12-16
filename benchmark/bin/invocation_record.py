@@ -13,11 +13,13 @@ config.yaml names (`--capability-dir` points it elsewhere, for tests).
   invocation_record.py reserve --purpose P --command C --component NAME...
                                [--opt-out NAME=WHY]...
         reserve the invocation and a run id for each component, before any setup;
-        print the invocation's id, and say on stderr where its record is
+        print the invocation's id, and say on stderr where its record is and why each
+        opt-out was taken (the record names the opt-out alone)
   invocation_record.py start ID COMPONENT
         planned → running; print the run id reserved for it, to hand to its runner
   invocation_record.py end ID COMPONENT EXIT
-        the runner's original exit code, beside what its own run says
+        the runner's original exit code, beside what its own run says or the refusal it
+        handed over before it opened its run; say on stderr what the record leaves out
   invocation_record.py close ID --status N [--stopped-at STAGE] [--down-exit N]
         close the parent: what never started is refused at STAGE with the wrapper's
         status N, the teardown is `down`'s exit (absent: this invocation acquired
@@ -77,8 +79,8 @@ def _opt_outs(pairs: list[str]) -> dict[str, str]:
     found = {}
     for pair in pairs:
         name, sep, why = pair.partition("=")
-        if not sep:
-            raise ValueError(f"an opt-out is NAME=WHY, got {pair!r}")
+        if not sep or not why.strip():
+            raise ValueError(f"an opt-out is NAME=WHY, why it was taken, got {pair!r}")
         found[name] = why
     return found
 
@@ -86,23 +88,27 @@ def _opt_outs(pairs: list[str]) -> dict[str, str]:
 def _step(args, capability_dir: str) -> str:
     """Apply one step; returns what it prints."""
     if args.step == "reserve":
+        opted_out = _opt_outs(args.opt_out)
         invocation_id = run_record.reserve_invocation(
             capability_dir, purpose=args.purpose, command=args.command,
             components=[(name, True) for name in args.component],
-            opted_out=_opt_outs(args.opt_out), clock=_now)
+            opted_out=list(opted_out), clock=_now)
         record = os.path.join(run_record.invocation_dir(capability_dir, invocation_id),
                               run_record.INVOCATION_JSON)
         print(f"invocation {invocation_id}: its record is {record}", file=sys.stderr)
+        for name, why in opted_out.items():
+            print(f"invocation {invocation_id}: {name} opted out ({why})", file=sys.stderr)
         return invocation_id
     if args.step == "start":
         return run_record.start_component(capability_dir, args.invocation_id,
                                           args.component, clock=_now)
     if args.step == "end":
-        entry = run_record.end_component(capability_dir, args.invocation_id,
-                                         args.component, args.exit_code, clock=_now)
+        entry, said = run_record.end_component(capability_dir, args.invocation_id,
+                                               args.component, args.exit_code, clock=_now)
         reason = entry["reason"] or {}
         print(f"invocation {args.invocation_id}: {entry['id']} {entry['state']} (exit "
-              f"{entry['exit']}){': ' + reason['detail'] if reason else ''}", file=sys.stderr)
+              f"{entry['exit']}){': ' + reason['detail'] if reason else ''}"
+              f"{' — ' + said if said else ''}", file=sys.stderr)
         return ""
     code = run_record.close_invocation(
         capability_dir, args.invocation_id, stopped_at=args.stopped_at, status=args.status,

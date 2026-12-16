@@ -430,7 +430,8 @@ RUN_TIMEOUT_S = 120
 # The runner tier.sh execs, standing in for run_capability.py in a sweep: it takes the
 # place tier.sh hands it, writes the run reserved for it as the real one does, and ends
 # as FAKE_<COMPONENT> says. 0 or 5: a finished run with that verdict · 4: an invalid
-# run · 2 or 3: a refusal before its run opens · `seed`: a run interrupted on exit 3, its
+# run · 2 or 3: a refusal before its run opens, its kind handed over at its place as the
+# real one hands it (nothing_selected, daemon_unreachable) · `seed`: a run interrupted on exit 3, its
 # seeded state not restored · `hang`: a trial in flight until it is killed · any other
 # code: a death with a trial in flight (137 by its own SIGKILL).
 STAND_IN_RUNNER = '''# /// script
@@ -447,6 +448,9 @@ place = {flag: argv[argv.index(flag) + 1]
 component = place["--component"]
 outcome = os.environ["FAKE_" + component.upper()]
 if outcome in ("2", "3"):
+    run_record.hand_over_refusal(os.environ["STAND_IN_CAPABILITY"], place["--invocation-id"],
+                                 component, place["--run-id"],
+                                 {"2": "nothing_selected", "3": "daemon_unreachable"}[outcome])
     sys.exit(int(outcome))
 task = "cap_" + component + "/one"
 tasks_hash = "5eed" * 4
@@ -707,7 +711,8 @@ def test_an_opted_out_private_component_is_recorded_and_the_verdict_is_public_on
     private = _component(view, "private")
     assert (private["state"], private["required"], private["run_id"]) == (
         rr.OPTED_OUT, False, None)
-    assert private["reason"] == {"kind": "opted_out", "detail": "CAPABILITY_PRIVATE=0"}
+    assert private["reason"] == rr.invocation_reason("opted_out")
+    assert "private opted out (CAPABILITY_PRIVATE=0)" in result.stderr   # its words: stderr
     assert (view.record["label"], view.record["release_verdict"], view.state) == (
         "public-only", verdict, rr.COMPLETE)
 
@@ -819,6 +824,68 @@ def test_a_home_another_owner_holds_is_refused_before_anything_starts(tmp_path, 
     assert view.record["teardown"] == {"state": "not_acquired", "exit": None}
 
 
+# name → (what the wrapper's run is given, its exit, each component's (state, exit, own
+# code), the stage it stopped in and that stage's status, each component's reason as
+# (kind, refs), None for none): every way `run` ends a component that opened no run of
+# its own, through its own shell and the real record.
+_REFUSED_AT = {"public": ("refused", 3, 3), "private": ("refused", 3, 3)}
+_WRAPPER_STOPS = {
+    "another_owner": ({"own": 3}, 3, _REFUSED_AT, ("home_owner", 3),
+                      ("home_owner", [])),
+    "private_sync_failed": ({"sync_ok": False}, 3, _REFUSED_AT, ("private_sync", 3),
+                            ("private_sync", [])),
+    "up_refused_the_home": ({"up": "return 3"}, 3, _REFUSED_AT, ("daemon_up", 3),
+                            ("daemon_up", [])),
+    "up_failed": ({"up": "return 1"}, 3, {
+        "public": ("refused", 1, 3), "private": ("refused", 1, 3)}, ("daemon_up", 1),
+        ("daemon_up", [])),
+    "up_refused_its_arguments": ({"up": "return 2"}, 2, {
+        "public": ("refused", 2, 2), "private": ("refused", 2, 2)}, ("daemon_up", 2),
+        ("stage_refused", ["stage:daemon_up"])),
+    "preflight_unmet": ({"check": 3}, 3, _REFUSED_AT, ("preflight", 3), ("preflight", [])),
+    "preflight_failed": ({"check": 1}, 3, {
+        "public": ("refused", 1, 3), "private": ("refused", 1, 3)}, ("preflight", 1),
+        ("preflight", [])),
+    "preflight_refused": ({"check": 2}, 2, {
+        "public": ("refused", 2, 2), "private": ("refused", 2, 2)}, ("preflight", 2),
+        ("stage_refused", ["stage:preflight"])),
+    "private_opted_out": ({"opt_out": True}, 0, {
+        "public": ("finished", 0, 0), "private": ("opted_out", None, None)}, None,
+        {"public": None, "private": ("opted_out", [])}),
+    "public_refused_before_its_run": ({"public": 3}, 3, {
+        "public": ("refused", 3, 3), "private": ("finished", 0, 0)}, None,
+        {"public": ("daemon_unreachable", []), "private": None}),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_WRAPPER_STOPS))
+def test_every_way_the_wrapper_ends_a_component_without_a_run_keeps_its_state_and_exit(
+        tmp_path, stub_path, name):
+    given, want, components, stopped_at, _reasons = _WRAPPER_STOPS[name]
+    result = _wrapper_run(tmp_path, stub_path, **given)
+    assert result.returncode == want, result.stderr
+    view = _view(tmp_path)
+    assert (view.state, view.record["exit"]) == (
+        rr.COMPLETE if want == 0 else rr.INCOMPLETE, want)
+    assert {c["id"]: (c["state"], c["exit"], c["own_code"])
+            for c in view.record["components"]} == components
+    assert view.record["stopped_at"] == (
+        None if stopped_at is None else {"stage": stopped_at[0], "status": stopped_at[1]})
+
+
+@pytest.mark.parametrize("name", sorted(_WRAPPER_STOPS))
+def test_every_way_the_wrapper_ends_a_component_without_a_run_names_it_in_closed_words(
+        tmp_path, stub_path, name):
+    given, want, _components, _stopped_at, reasons = _WRAPPER_STOPS[name]
+    result = _wrapper_run(tmp_path, stub_path, **given)
+    assert result.returncode == want, result.stderr
+    view = _view(tmp_path)
+    assert view.problems == []
+    each = reasons if isinstance(reasons, dict) else {"public": reasons, "private": reasons}
+    assert {c["id"]: c["reason"] for c in view.record["components"]} == {
+        name: None if why is None else rr.invocation_reason(*why) for name, why in each.items()}
+
+
 def _hanging_wrapper(tmp_path, stub_path, out) -> subprocess.Popen:
     """The wrapper in a process group of its own, once its public sweep has started a
     trial that does not end by itself."""
@@ -855,7 +922,8 @@ def test_a_wrapper_stopped_by_a_signal_exits_with_the_code_its_record_concludes(
     assert code == view.record["exit"] == 4
     assert _outcomes(view) == {"public": (rr.INTERRUPTED, None),
                                "private": (rr.REFUSED, None)}
-    assert _component(view, "public")["reason"]["kind"] == "wrapper_ended"
+    assert _component(view, "public")["reason"] == rr.invocation_reason("wrapper_ended")
+    assert _component(view, "private")["reason"] == rr.invocation_reason("not_started")
     assert (tmp_path / "stdout").read_text().splitlines().count("cleaned") == 1
 
 

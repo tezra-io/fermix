@@ -253,7 +253,13 @@ because a failed call caused nothing the reply can claim.
   and a sentence that never carries a reply, a prompt, a gold answer or a rubric. An
   invalid measurement lists its causes: each trial reason once with its count, read
   from the journal, then the run's own (`routes_mixed`, `journal_disagrees`,
-  `task_set_changed`, `task_set_unreadable`).
+  `task_set_changed`, `task_set_unreadable`). A refusal before any run opens has its
+  own terminal reason all the same, in the invocation's record: the runner hands its
+  kind of `aggregate.RUNNER_REFUSALS` (the selection, the risk policy, an attestation, a
+  precondition, the keeper's check, the planning restore, the planned tools, the coding
+  admission probe) to its invocation, and the release wrapper's stops are
+  `aggregate.WRAPPER_STAGES`, both in the shape and the closed words of a run reason
+  (`aggregate.INVOCATION_REASONS`), with no synthetic trial.
 - **Outcome.** The numbers above, once the measurement holds.
 - **Release.** `evallib/release_gate.py` evaluates a completed, valid
   `ConfigScore` against predeclared constants — `MIN_PASS_AT_1 = 0.90`,

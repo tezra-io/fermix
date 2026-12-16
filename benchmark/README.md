@@ -485,6 +485,27 @@ is the one component of an invocation of its own, which the runner closes with i
 exit code and exits with unchanged; exit 1 leaves it open. The planning commands
 (`--estimate`, `--check`, `--rank-only`) read only and create no invocation.
 
+Why a component ended other than as its own run says is typed the way a run's reason is
+(`kind`, `component`, `refs`, `detail`): a kind of `aggregate.INVOCATION_REASONS`, the one
+component it names, and that kind's one fixed sentence. The words of the moment (a path,
+an exit code, the keeper's reply, a judge's error, why an opt-out was taken) go to stderr
+only. A runner that refuses before it opens its run hands its kind to its invocation at
+its place (`<run_id>.refusal.json` beside the record, written by
+`run_record.hand_over_refusal`), and the owner's `end` copies it: one of
+`aggregate.RUNNER_REFUSALS`, from `private_dir_unset` to `admission_unanswered`, each on
+the code the runner exits with, reusing a run's or a trial's word for the same cause
+(`judge_unavailable`, `daemon_unreachable`, `restore_failed`, `launch_withheld`, ...). A
+hand-over that cannot be read, or whose code is not the runner's exit, makes the
+component invalid (`record_unverified`, `exit_disagrees`). An exit 2 with nothing handed
+over is `arguments_refused`, the one untyped word: arguments or a place refused before
+the runner holds its place, or `tier.sh`'s usage error. Any other exit without a run is
+`no_run`, on 4. A stage that stopped the invocation names itself on 3, or is
+`stage_refused` with a `stage:` reference when its command exited 2; an opt-out is
+`opted_out`, by name alone. The record is schema 2: the reader refuses a schema 1 record
+(invalid, no record, one sentence naming both versions) rather than read it, and a
+component reason that is neither its run's own nor a closed word in its sentence makes
+the invocation invalid.
+
 GNU `make` still returns `2` when a recipe fails; automation that needs the distinct
 `3`/`4`/`5` statuses should invoke `benchmark/bin/capability-daemon.sh run` directly
 from the repo root.

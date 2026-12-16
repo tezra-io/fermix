@@ -472,6 +472,7 @@ def test_every_invalid_reason_keeps_one_of_todays_words_and_names_its_components
              for component in components}
     named |= {component for _state, component in agg.RUN_REASONS.values()}
     named |= set(agg.RUN_INVALID_CAUSES.values()) | set(agg.NOT_EVALUATED_CAUSES.values())
+    named |= {component for _code, component in agg.INVOCATION_REASONS.values()}
     assert set(agg.COMPONENTS) == named
     assert agg.MEASUREMENTS == ("valid", "invalid")
     assert agg.REF_KINDS == ("trace", "span", "session", "cue_delivery", "job_run",
@@ -500,6 +501,42 @@ def test_every_run_reason_ends_a_run_in_one_state_and_names_one_component():
     assert set(agg.RUN_INVALID_CAUSES.values()) <= set(agg.COMPONENTS)
     assert agg.NOT_EVALUATED_CAUSES == {"tool_not_advertised": "daemon",
                                         "cues_unseeded": "home", "inbox_unseeded": "home"}
+
+
+def test_every_way_a_component_ends_but_as_its_run_says_has_one_word_one_code_one_component():
+    # Every way a component of an invocation ends without its run's own reason: the
+    # runner's refusals before it opens its run, then what its owner records.
+    reasons = agg.INVOCATION_REASONS
+    assert {kind: reasons[kind] for kind in agg.RUNNER_REFUSALS} == agg.RUNNER_REFUSALS
+    assert {kind: reasons[kind] for kind in agg.WRAPPER_STAGES} == agg.WRAPPER_STAGES
+    assert set(reasons) - set(agg.RUNNER_REFUSALS) - set(agg.WRAPPER_STAGES) == {
+        "arguments_refused", "stage_refused", "not_started", "opted_out", "no_run",
+        "runner_died", "exit_disagrees", "record_unverified", "wrapper_ended"}
+    for kind, (code, component) in reasons.items():
+        assert component in agg.COMPONENTS, kind
+        assert code in (2, 3, 4, None), kind
+    # A refusal ends on 2 or 3, its own code; a wrapper stage on 3, or 2 as stage_refused;
+    # every end without a code of its own gives 4, and an opt-out gives nothing.
+    assert {code for code, _c in agg.RUNNER_REFUSALS.values()} == {2, 3}
+    assert {code for code, _c in agg.WRAPPER_STAGES.values()} == {3}
+    assert (reasons["arguments_refused"][0], reasons["stage_refused"][0],
+            reasons["opted_out"][0]) == (2, 2, None)
+    assert {reasons[kind][0] for kind in ("not_started", "no_run", "runner_died",
+                                          "exit_disagrees", "record_unverified",
+                                          "wrapper_ended")} == {4}
+    # A word that already names a cause for a run, a trial or a held-out task names the
+    # same component here: never two words for one cause, never one word for two.
+    for kind, (_code, component) in reasons.items():
+        elsewhere = {agg.RUN_REASONS.get(kind, (None, None))[1],
+                     agg.NOT_EVALUATED_CAUSES.get(kind),
+                     *agg.INVALID_REASONS.get(kind, (None, ()))[1]} - {None}
+        assert elsewhere <= {component}, (kind, elsewhere)
+    assert {kind for kind in reasons
+            if kind in agg.RUN_REASONS or kind in agg.INVALID_REASONS
+            or kind in agg.NOT_EVALUATED_CAUSES} == {
+        "judge_unavailable", "restore_failed", "admission_unanswered", "launch_withheld",
+        "daemon_unreachable", "tool_not_advertised", "cues_unseeded", "inbox_unseeded"}
+    assert not set(reasons) & set(agg.RUN_INVALID_CAUSES)
 
 
 def _record(reason="trace_missing", component="observer", refs=("session:e2e-cap-r1",)):

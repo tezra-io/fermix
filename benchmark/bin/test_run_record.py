@@ -808,10 +808,10 @@ def test_only_a_verified_arm_is_exported(tmp_path):
 _COMMAND = "capability-daemon.sh run"
 
 
-def _reserve(root: Path, components=(("public", True), ("private", True)), opted_out=None,
+def _reserve(root: Path, components=(("public", True), ("private", True)), opted_out=(),
              purpose="release") -> str:
     return rr.reserve_invocation(str(root), purpose=purpose, command=_COMMAND,
-                                 components=list(components), opted_out=opted_out or {},
+                                 components=list(components), opted_out=list(opted_out),
                                  clock=_clock)
 
 
@@ -829,13 +829,20 @@ def _gate(code):
     return None if code is None else {"passed": code == 0, "reasons": []}
 
 
+# The refusal a stand-in runner hands over before it opens its run, by its exit.
+_HANDED = {2: "nothing_selected", 3: "daemon_unreachable"}
+
+
 def _child(root: Path, invocation_id: str, component: str, outcome) -> None:
     """The component's runner, as the real one behaves: it writes the run reserved for
     it, then exits. 0 and 5 finish a run with that verdict, 4 ends an invalid one, 2 and
-    3 refuse before the run opens, any other code dies with a trial in flight."""
+    3 refuse before the run opens, handing over their kind (_HANDED), any other code dies
+    with a trial in flight."""
     run_id = rr.start_component(str(root), invocation_id, component, clock=_clock)
     code = outcome
-    if code not in (2, 3):
+    if code in _HANDED:
+        rr.hand_over_refusal(str(root), invocation_id, component, run_id, _HANDED[code])
+    else:
         with rr.create(str(root), run_id, _plan(1), clock=_clock, invocation_id=invocation_id,
                        component=component) as record:
             record.start()
@@ -868,9 +875,10 @@ def test_an_invocation_is_reserved_with_a_run_id_per_component_before_any_setup(
     invocation_id = _reserve(tmp_path)
     record = _invocation(tmp_path, invocation_id)
     assert session_ids.is_new_run_id(invocation_id) and record["invocation_id"] == invocation_id
-    # The invocation keeps its own version: only the run record moved to 2.
+    # The invocation keeps its own version: 2 since its reasons took the run reason's
+    # shape.
     assert (record["schema_version"], record["purpose"], record["command"]) == (
-        rr.INVOCATION_SCHEMA_VERSION, "release", _COMMAND) == (1, "release", _COMMAND)
+        rr.INVOCATION_SCHEMA_VERSION, "release", _COMMAND) == (2, "release", _COMMAND)
     assert record["started_utc"] == "2026-12-11T16:00:05.000Z"
     assert [(c["id"], c["required"], c["state"]) for c in record["components"]] == [
         ("public", True, rr.PLANNED), ("private", True, rr.PLANNED)]
@@ -884,13 +892,14 @@ def test_an_invocation_is_reserved_with_a_run_id_per_component_before_any_setup(
 
 
 def test_an_opt_out_is_recorded_before_setup_and_labels_what_the_verdict_covers(tmp_path):
-    invocation_id = _reserve(tmp_path, components=[("public", True)],
-                             opted_out={"private": "CAPABILITY_PRIVATE=0"})
+    invocation_id = _reserve(tmp_path, components=[("public", True)], opted_out=["private"])
     record = _invocation(tmp_path, invocation_id)
     private = _component(record, "private")
     assert (private["state"], private["required"], private["run_id"]) == (
         rr.OPTED_OUT, False, None)
-    assert private["reason"] == {"kind": "opted_out", "detail": "CAPABILITY_PRIVATE=0"}
+    assert private["reason"] == rr.invocation_reason("opted_out") == {
+        "kind": "opted_out", "component": "runner", "refs": [],
+        "detail": rr.invocation_reason("opted_out")["detail"]}
     assert record["label"] == "public-only"
     _child(tmp_path, invocation_id, "public", 0)
     assert _close(tmp_path, invocation_id) == 0
@@ -899,7 +908,7 @@ def test_an_opt_out_is_recorded_before_setup_and_labels_what_the_verdict_covers(
         rr.COMPLETE, "pass", "public-only")
     with pytest.raises(ValueError, match="opted_out"):
         rr.start_component(str(tmp_path), _reserve(tmp_path, [("public", True)],
-                                                   {"private": "no access"}),
+                                                   ["private"]),
                            "private", clock=_clock)
 
 
@@ -917,13 +926,14 @@ def test_reserved_ids_that_collide_are_refused_and_nothing_is_reserved(tmp_path,
 
 
 @pytest.mark.parametrize("purpose, components, opted_out", [
-    ("Release", [("public", True)], {}),
-    ("release", [], {}),
-    ("release", [("public", True), ("public", True)], {}),
-    ("release", [("Public!", True)], {}),
-    ("release", [("public", True)], {"public": "both requested and opted out"}),
-    ("release", [("public", False)], {}),
-    ("release", [("public", True)], {"private": ""}),
+    ("Release", [("public", True)], []),
+    ("release", [], []),
+    ("release", [("public", True), ("public", True)], []),
+    ("release", [("Public!", True)], []),
+    ("release", [("public", True)], ["public"]),
+    ("release", [("public", False)], []),
+    ("release", [("public", True)], ["private", "private"]),
+    ("release", [("public", True)], ["Private!"]),
 ])
 def test_a_request_the_record_cannot_hold_is_refused(tmp_path, purpose, components, opted_out):
     with pytest.raises(ValueError):
@@ -983,7 +993,7 @@ def test_a_component_ends_as_its_own_run_says_never_by_its_exit_code_alone(tmp_p
         "alder": (rr.FINISHED, 0, "pass", None),
         "birch": (rr.FINISHED, 5, "red", None),
         "cedar": (rr.INVALID, 4, None, "invalid_measurement"),
-        "dogwood": (rr.REFUSED, 2, None, "runner_refused"),
+        "dogwood": (rr.REFUSED, 2, None, "nothing_selected"),
         "elm": (rr.INTERRUPTED, 137, None, "runner_died"),
         "fir": (rr.INTERRUPTED, 0, None, "no_run"),
         "gorse": (rr.INVALID, 0, None, "exit_disagrees"),
@@ -993,15 +1003,19 @@ def test_a_component_ends_as_its_own_run_says_never_by_its_exit_code_alone(tmp_p
 
 def _ended(root: str, invocation_id: str, ending, recorded, runner_exit: int) -> dict:
     """A component whose run ends as `ending` (a terminal run state; "no_route": invalid
-    for no route; "unfinished": a trial in flight; None: no run at all) with `recorded`
-    as its verdict exit, and whose
-    runner then exits `runner_exit`. Returns the component as the record ends it."""
+    for no route; "unfinished": a trial in flight; None: no run at all; a kind of
+    aggregate.RUNNER_REFUSALS: no run, that refusal handed over) with `recorded` as its
+    verdict exit, and whose runner then exits `runner_exit`. Returns the component as the
+    record ends it."""
     run_id = rr.start_component(root, invocation_id, "public", clock=_clock)
-    if ending is not None:
+    if ending in aggregate.RUNNER_REFUSALS:
+        rr.hand_over_refusal(root, invocation_id, "public", run_id, ending)
+    elif ending is not None:
         with rr.create(root, run_id, _plan(1), clock=_clock, invocation_id=invocation_id,
                        component="public") as record:
             _end_as(record, ending, recorded)
-    return rr.end_component(root, invocation_id, "public", runner_exit, clock=_clock)
+    entry, _said = rr.end_component(root, invocation_id, "public", runner_exit, clock=_clock)
+    return entry
 
 
 def _end_as(record, ending, recorded) -> None:
@@ -1047,8 +1061,15 @@ def _end_as(record, ending, recorded) -> None:
     (rr.INTERRUPTED, None, 3, rr.INTERRUPTED, 4, "exception"),
     (rr.REFUSED, 3, 3, rr.REFUSED, 3, "fixture_server"),
     (rr.REFUSED, 3, 2, rr.INVALID, 4, "exit_disagrees"),
-    (None, None, 2, rr.REFUSED, 2, "runner_refused"),
-    (None, None, 3, rr.REFUSED, 3, "runner_refused"),
+    # A refusal before the run opened: the one the runner handed over, on its own code,
+    # or, an exit 2 with none, the one word for a refusal before it held its place.
+    ("daemon_unreachable", None, 3, rr.REFUSED, 3, "daemon_unreachable"),
+    ("nothing_selected", None, 2, rr.REFUSED, 2, "nothing_selected"),
+    ("daemon_unreachable", None, 2, rr.INVALID, 4, "exit_disagrees"),
+    (None, None, 2, rr.REFUSED, 2, "arguments_refused"),
+    # Any other exit with no run and nothing handed over has no result of its own: 3
+    # included, which every refusal of the runner's own hands over.
+    (None, None, 3, rr.INTERRUPTED, 4, "no_run"),
     (None, None, 0, rr.INTERRUPTED, 4, "no_run"),
     ("unfinished", None, 137, rr.INTERRUPTED, 4, "runner_died"),
 ])
@@ -1062,6 +1083,10 @@ def test_a_component_gives_the_code_its_run_and_runner_agree_on_and_4_without_on
     record = _invocation(tmp_path, invocation_id)
     assert record["exit"] == want_code
     assert record["state"] == (rr.COMPLETE if want_code in (0, 5) else rr.INCOMPLETE)
+    # The reader takes a reason copied from the component's own run in that run's
+    # words, and every other in its closed words.
+    view = rr.read_invocation(rr.invocation_dir(str(tmp_path), invocation_id))
+    assert (view.state, view.problems) == (record["state"], [])
 
 
 @pytest.mark.parametrize("outcomes, want_exit, want_state, want_verdict", [
@@ -1176,6 +1201,166 @@ def test_a_run_names_its_invocation_and_its_component(tmp_path):
         with pytest.raises(ValueError, match="component"):
             rr.create(str(tmp_path), "20261211T160000Z0000cc01", _plan(1), clock=_clock,
                       invocation_id=invocation_id, component=component)
+
+
+# --- why a component ended: the run reason's shape, one sentence per kind -------------
+
+def test_close_refuses_a_stage_the_wrapper_has_not_and_types_a_stage_that_refused(tmp_path):
+    invocation_id = _reserve(tmp_path)
+    # A name the wrapper has no stage for, whatever its status, and a word of the
+    # vocabulary that is no stage.
+    for stage, status in (("warming_up", 3), ("warming_up", 2), ("no_run", 3)):
+        with pytest.raises(ValueError, match="a stage is one of"):
+            _close(tmp_path, invocation_id, stopped_at=stage, status=status)
+    # A stage whose own command exited 2 gives 2, in the one word for a stage that
+    # refused, the stage referenced.
+    assert _close(tmp_path, invocation_id, down_exit=None, stopped_at="daemon_up",
+                  status=2) == 2
+    for entry in _invocation(tmp_path, invocation_id)["components"]:
+        assert (entry["state"], entry["exit"], entry["own_code"]) == (rr.REFUSED, 2, 2)
+        assert entry["reason"] == rr.invocation_reason("stage_refused", ["stage:daemon_up"])
+    # Any other status gives 3, in the stage's own word.
+    invocation_id = _reserve(tmp_path)
+    assert _close(tmp_path, invocation_id, down_exit=None, stopped_at="preflight",
+                  status=1) == 3
+    assert [(c["exit"], c["own_code"], c["reason"])
+            for c in _invocation(tmp_path, invocation_id)["components"]] == [
+        (1, 3, rr.invocation_reason("preflight"))] * 2
+
+
+def test_the_record_keeps_one_sentence_per_kind_and_its_owner_gets_the_words_of_the_moment(
+        tmp_path):
+    root = str(tmp_path)
+    invocation_id = _reserve(tmp_path, components=[(n, True) for n in ("fir", "elm", "ash")])
+    fir = rr.start_component(root, invocation_id, "fir", clock=_clock)
+    entry, said = rr.end_component(root, invocation_id, "fir", 0, clock=_clock)
+    assert entry["reason"] == rr.invocation_reason("no_run")
+    assert fir in said and "exited 0" in said and fir not in json.dumps(entry["reason"])
+    elm = rr.start_component(root, invocation_id, "elm", clock=_clock)
+    with rr.create(root, elm, _plan(1), clock=_clock, invocation_id=invocation_id,
+                   component="elm") as record:
+        record.start()
+        record.trial_started(TASKS[0], 0)
+    entry, said = rr.end_component(root, invocation_id, "elm", 137, clock=_clock)
+    assert entry["reason"] == rr.invocation_reason("runner_died")
+    assert TASKS[0] in said and TASKS[0] not in json.dumps(entry["reason"])
+    ash = rr.start_component(root, invocation_id, "ash", clock=_clock)
+    with rr.create(root, ash, _plan(1), clock=_clock, invocation_id=invocation_id,
+                   component="ash") as record:
+        record.start()
+        _run_trials(record, trials=1)
+        _end_run(record, 0)
+    Path(root, ash, rr.ARM).write_bytes(b"{}")
+    entry, said = rr.end_component(root, invocation_id, "ash", 0, clock=_clock)
+    assert entry["reason"] == rr.invocation_reason("record_unverified")
+    assert rr.ARM in said and rr.ARM not in json.dumps(entry["reason"])
+    for kind in aggregate.INVOCATION_REASONS:
+        reason = rr.invocation_reason(kind)
+        assert set(reason) == {"kind", "component", "refs", "detail"}
+        assert reason["component"] == aggregate.INVOCATION_REASONS[kind][1]
+        assert reason["detail"] and reason["detail"] == rr.invocation_reason(kind)["detail"]
+    with pytest.raises(ValueError, match="invocation reason"):
+        rr.invocation_reason("runner_refused")
+
+
+def test_a_refusal_is_handed_over_beside_the_record_in_its_kind_alone(tmp_path):
+    root = str(tmp_path)
+    invocation_id = _reserve(tmp_path, components=[("public", True)])
+    run_id = rr.start_component(root, invocation_id, "public", clock=_clock)
+    for kind in ("no_run", "preflight", "arguments_refused", "fixture_server", "runner_refused"):
+        with pytest.raises(ValueError, match="refusal"):
+            rr.hand_over_refusal(root, invocation_id, "public", run_id, kind)
+    rr.hand_over_refusal(root, invocation_id, "public", run_id, "judge_unavailable")
+    directory = Path(rr.invocation_dir(root, invocation_id))
+    handed = directory / f"{run_id}{rr.REFUSAL_SUFFIX}"
+    assert sorted(os.listdir(directory)) == sorted([rr.INVOCATION_JSON, handed.name])
+    assert json.loads(handed.read_text()) == {
+        "schema_version": rr.INVOCATION_SCHEMA_VERSION, "invocation_id": invocation_id,
+        "component": "public", "run_id": run_id, "kind": "judge_unavailable"}
+    entry, said = rr.end_component(root, invocation_id, "public", 3, clock=_clock)
+    assert (entry["state"], entry["exit"], entry["own_code"], said) == (rr.REFUSED, 3, 3, None)
+    assert entry["reason"] == rr.invocation_reason("judge_unavailable")
+    assert entry["reason"]["component"] == "judge"
+
+
+_ANOTHER_RUN = "20261211T160005Z0000ff02"
+
+
+# What is left at the place instead of the refusal handed over there: bytes as they
+# are, or the refusal with these keys changed. Its kind without its place, another
+# place, a word outside the runner's refusals, another version, and words of the moment.
+@pytest.mark.parametrize("handed", [
+    b"{", b"[]",
+    b'{"kind": "judge_unavailable"}',
+    {"run_id": _ANOTHER_RUN},
+    {"component": "private"},
+    {"kind": "runner_refused"},
+    {"schema_version": 1},
+    {"said": "the judge's provider answered 529"},
+])
+def test_a_refusal_handed_over_that_cannot_be_read_does_not_verify(tmp_path, handed):
+    root = str(tmp_path)
+    invocation_id = _reserve(tmp_path, components=[("public", True)])
+    run_id = rr.start_component(root, invocation_id, "public", clock=_clock)
+    rr.hand_over_refusal(root, invocation_id, "public", run_id, "judge_unavailable")
+    path = Path(rr.invocation_dir(root, invocation_id), f"{run_id}{rr.REFUSAL_SUFFIX}")
+    if isinstance(handed, dict):
+        handed = json.dumps({**json.loads(path.read_text()), **handed}).encode()
+    path.write_bytes(handed)
+    entry, said = rr.end_component(root, invocation_id, "public", 3, clock=_clock)
+    assert (entry["state"], entry["own_code"]) == (rr.INVALID, None)
+    assert entry["reason"] == rr.invocation_reason("record_unverified")
+    assert path.name in said
+    assert _close(tmp_path, invocation_id) == 4
+
+
+def test_an_older_invocation_is_refused_by_its_version_not_read(tmp_path):
+    invocation_id = _reserve(tmp_path, components=[("public", True)], opted_out=["private"])
+    directory = rr.invocation_dir(str(tmp_path), invocation_id)
+    path = Path(directory, rr.INVOCATION_JSON)
+    # As schema 1 wrote it: each reason a kind and a sentence, an opt-out's its flag.
+    older = json.loads(path.read_text())
+    older["schema_version"] = 1
+    _component(older, "private")["reason"] = {"kind": "opted_out",
+                                              "detail": "CAPABILITY_PRIVATE=0"}
+    path.write_text(json.dumps(older))
+    view = rr.read_invocation(directory)
+    assert view.state == rr.INVALID and view.record is None and view.runs == {}
+    [problem] = view.problems
+    assert "schema 1" in problem and "schema 2" in problem and "older" in problem
+    with pytest.raises(ValueError, match="schema 1"):
+        rr.start_component(str(tmp_path), invocation_id, "public", clock=_clock)
+    run_id = _component(older, "public")["run_id"]
+    assert "schema 1" in rr.placement_problem(str(tmp_path), invocation_id, "public", run_id)
+
+
+# (component, its reason as edited after the close): words of the moment in the
+# sentence, references that are no list, a word outside the vocabulary, a component the
+# kind does not name, and the shape schema 1 wrote.
+@pytest.mark.parametrize("component, edit", [
+    ("public", lambda r: {**r, "detail": "daemon.sock at /h/fermix-capability-eval refused"}),
+    ("public", lambda r: {**r, "refs": 7}),
+    ("public", lambda _r: {"kind": "runner_refused", "detail": "the runner exited 3"}),
+    ("public", lambda r: {**r, "component": "runner"}),
+    ("private", lambda _r: {"kind": "opted_out", "detail": "CAPABILITY_PRIVATE=0"}),
+])
+def test_the_reader_refuses_a_component_reason_outside_the_closed_words(
+        tmp_path, component, edit):
+    invocation_id = _reserve(tmp_path, components=[("public", True)], opted_out=["private"])
+    _child(tmp_path, invocation_id, "public", 3)
+    _close(tmp_path, invocation_id)
+    directory = rr.invocation_dir(str(tmp_path), invocation_id)
+    view = rr.read_invocation(directory)
+    assert (view.state, view.problems) == (rr.INCOMPLETE, [])
+    assert _component(view.record, "public")["reason"] == rr.invocation_reason(
+        "daemon_unreachable")
+    record = _invocation(tmp_path, invocation_id)
+    entry = _component(record, component)
+    entry["reason"] = edit(entry["reason"])
+    Path(directory, rr.INVOCATION_JSON).write_text(json.dumps(record))
+    view = rr.read_invocation(directory)
+    assert view.state == rr.INVALID
+    assert any(component in problem for problem in view.problems), view.problems
 
 
 if __name__ == "__main__":

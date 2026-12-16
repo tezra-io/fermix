@@ -126,6 +126,57 @@ NOT_EVALUATED_CAUSES = {
     "cues_unseeded": "home",               # the eval home has no cue source for it
     "inbox_unseeded": "home",              # the eval home's owner inbox is not the one it reads
 }
+# Why a component of an invocation (run_record) ended other than as its own run's record
+# says, each kind once with the exit code the component gives its parent (None: an
+# opted-out component is not required and gives none) and the one component it names. A
+# word that names a cause for a run, a trial or a held-out task names the same cause and
+# component here. First every refusal the runner makes before it opens its run, which it
+# hands to its invocation at its place, each on the code the runner exits with:
+RUNNER_REFUSALS = {
+    "private_dir_unset": (2, "runner"),       # --private, and no held-out dir configured
+    "private_dir_missing": (2, "runner"),     # the held-out dir does not exist
+    "suites_invalid": (2, "runner"),          # a capability suite did not load
+    "nothing_selected": (2, "runner"),        # no task selected
+    "risk_unclassified": (2, "runner"),       # a scenario declares no execution risk
+    "risk_refused": (2, "runner"),            # a risk this runner never selects
+    "two_oracles": (2, "runner"),             # a fixture-scored task with another scorer
+    "attestation_missing": (2, "runner"),     # an operator attestation the run needs
+    "judge_unavailable": (3, "judge"),        # the judge the selection needs is unusable
+    "home_refused": (3, "home"),              # a FERMIX_HOME this runner never drives
+    "project_refused": (3, "observer"),       # an Opik project it never writes to
+    "sandbox_refused": (3, "home"),           # the home's sandbox settings
+    "opik_unreachable": (3, "observer"),      # Opik did not answer
+    "daemon_unreachable": (3, "daemon"),      # the daemon did not answer
+    "reset_refused": (3, "home"),             # the keeper would refuse a reset
+    "restore_failed": (3, "home"),            # the planning restore, or its snapshot id
+    "tools_unreadable": (3, "daemon"),        # it could not say what it advertises
+    "tools_unsettled": (3, "daemon"),         # what it advertises did not hold still
+    "tool_not_advertised": (3, "daemon"),     # every selected task held out for it
+    "cues_unseeded": (3, "home"),             # every task left held out for a seed, cues
+    "inbox_unseeded": (3, "home"),            # among them, or for the owner inbox alone
+    "launch_withheld": (3, "coding_admission"),     # the engine refuses coding launches
+    "admission_unanswered": (3, "coding_admission"),  # its probe gave no answer
+}
+# The release wrapper's stages before any sweep (capability-daemon.sh run): a component
+# it never started is refused at the one its invocation stopped in, on 3.
+WRAPPER_STAGES = {
+    "home_owner": (3, "home"),                # another owner holds the eval home
+    "private_sync": (3, "runner"),            # the private suites could not be synced
+    "daemon_up": (3, "daemon"),               # `up` failed or refused the home
+    "preflight": (3, "runner"),               # a component's own --check failed
+}
+INVOCATION_REASONS = {
+    **RUNNER_REFUSALS, **WRAPPER_STAGES,
+    "arguments_refused": (2, "runner"),       # an exit 2 with no refusal handed over
+    "stage_refused": (2, "runner"),           # a wrapper stage whose command exited 2
+    "not_started": (4, "runner"),             # the invocation ended before it started
+    "opted_out": (None, "runner"),            # left out by its command's request
+    "no_run": (4, "runner"),                  # its runner exited and created no run
+    "runner_died": (4, "runner"),             # its run left unfinished
+    "exit_disagrees": (4, "runner"),          # its runner's exit is not its run's
+    "record_unverified": (4, "runner"),       # its run, or the refusal handed over
+    "wrapper_ended": (4, "runner"),           # the invocation ended while it ran
+}
 
 # What a delegated trial's own trace says about its coding launch (M116 §05), a closed
 # set: a call returned a coding run id · the host withheld the launch (a resource
