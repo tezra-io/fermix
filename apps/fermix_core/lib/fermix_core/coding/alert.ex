@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Alert do
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Service
   alias FermixCore.Coding.Sync
+  alias FermixCore.Coding.Telemetry
   alias FermixCore.Memory.Repo
 
   @spec subscribe(map()) :: :ok | {:error, term()}
@@ -76,6 +77,7 @@ defmodule FermixCore.Coding.Alert do
 
     case db(opts, {:attempt, d, clock(opts)}) do
       {:ok, claimed} ->
+        :ok = Telemetry.notice(claimed, :attempt)
         safe = Map.take(claimed, [:device, :pairing, :notice_id, :revision, :attempts])
         finish(claimed, push.(safe), opts)
 
@@ -89,11 +91,14 @@ defmodule FermixCore.Coding.Alert do
 
   defp finish(d, result, opts) do
     case db(opts, {:finish, d, result, clock(opts)}) do
-      {:ok, :recorded} -> :ok
+      {:ok, :recorded} -> Telemetry.notice(d, phase(result))
       {:error, :stale_delivery} -> :stale
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp phase({:retry, _}), do: :retry
+  defp phase(result) when is_atom(result), do: result
 
   defp registry(opts), do: Keyword.get(opts, :registry, FermixCore.Coding.Registry)
   defp topic(s), do: {:notice, s.home, s.owner, s.device, s.pairing}

@@ -421,6 +421,21 @@ defmodule FermixOpik.Aggregation do
     })
   end
 
+  # The turn closed before its receipt could arrive. Keep one correlated
+  # point per transition without opening an orphaned run in the tracker.
+  def apply_event(state, [:fermix, :code, :notice], _meas, meta, at) do
+    trace = %{
+      id: Mapper.new_id(at.at),
+      project_name: state.project,
+      name: "code_notice:#{stringify(meta.phase)}",
+      start_time: Mapper.iso(at.at),
+      end_time: Mapper.iso(at.at),
+      metadata: Map.take(meta, [:notice_id, :revision, :executor_id, :attempts])
+    }
+
+    {state, [%{trace: trace, spans: []}]}
+  end
+
   # A coding-harness run (codex/claude, local/cloud) is its OWN root trace: the
   # spawning turn/cron rides as `origin_session_id` correlation metadata, NEVER a
   # parent_session (hard-coded nil below). A detached run finishing after its

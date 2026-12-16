@@ -1,9 +1,11 @@
 defmodule FermixChannels.Companion.CodeChannelTest do
   use ExUnit.Case, async: true
   alias FermixChannels.Companion.Endpoint
+  alias FermixCore.Coding.Alert
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Service
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodeNotices
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.ParentProcess
   alias FermixTestSupport.SafeRm
@@ -126,6 +128,77 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         coding_v: 1,
         protocol_version: version
       })
+
+  test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",
+       ctx do
+    hello =
+      send_request(ctx, %{
+        type: "client_hello",
+        scope: "code",
+        protocol_version: 8,
+        coding_v: 1,
+        notices_v: 1
+      })
+
+    assert hello["notices_v"] == 1
+    [target] = hello["targets"]
+
+    base = %{
+      coding_v: 1,
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"]
+    }
+
+    action = Map.merge(base, %{expected_rev: 0, action_window: hello["action_window"]})
+
+    assert %{"type" => "coding_result"} =
+             send_request(
+               ctx,
+               Map.merge(action, %{type: "coding_continue", request_id: "connect"})
+             )
+
+    repo = ctx.opts[:repo]
+    assert {:ok, home} = Repo.coding(:home_id, server: repo)
+    s = %{repo: repo, owner: "main", home: home, executor_id: base.executor_id}
+    :ok = CodeNotices.publish(s, 1)
+    assert {:ok, [d]} = Repo.coding({:delivery, {:claim, 1000, 1}}, server: repo)
+    opts = Keyword.merge(ctx.opts, epoch: 3, clock: fn -> 1001 end)
+    assert :ok = Alert.deliver(d, opts)
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"type" => "coding_notice", "notice_id" => id, "revision" => 1} = Jason.decode!(line)
+
+    mark =
+      Map.merge(action, %{
+        expected_rev: 1,
+        notice_id: id,
+        request_id: "seen",
+        type: "coding_presented"
+      })
+
+    assert %{"result" => %{"presented" => true}} = send_request(ctx, mark)
+
+    assert %{"result" => %{"unread" => 1, "notice_cursor" => 1}} =
+             send_request(ctx, Map.merge(base, %{request_id: "recover", type: "coding_inbox"}))
+
+    :ok =
+      :gen_tcp.send(
+        ctx.socket,
+        Jason.encode!(%{mark | request_id: "read", type: "coding_read"}) <> "\n"
+      )
+
+    events =
+      for _ <- 1..2 do
+        assert {:ok, data} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+        Jason.decode!(data)
+      end
+
+    assert Enum.any?(
+             events,
+             &match?(%{"type" => "coding_inbox_changed", "notice_cursor" => 2}, &1)
+           )
+
+    assert Enum.any?(events, &match?(%{"result" => %{"read_revision" => 1}}, &1))
+  end
 
   test "a real Code socket reads no chat, subscribes before scanning and stays read only until Continue",
        ctx do

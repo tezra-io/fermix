@@ -65,6 +65,12 @@ defmodule FermixCore.Trace.TelemetryHandler do
       trace_event: "channel_pair"
     },
     %{
+      event: [:fermix, :code, :notice],
+      trace_type: :agent_event,
+      agent_field: :agent,
+      trace_event: "code_notice"
+    },
+    %{
       event: [:fermix, :channel, :push],
       trace_type: :agent_event,
       agent_field: :channel,

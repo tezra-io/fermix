@@ -2411,3 +2411,30 @@ permission. A `read` returns one page, `change` modifies session metadata,
 `start` returns a receipt and `status` looks up the original request.
 `answer`, `cancel` and `watch` act on that same executor. Dropping an
 invocation cannot cancel a turn. Provider credentials stay on the target.
+
+### Code alerts
+
+On mobile 3, a phone supporting the Code inbox includes `notices_v = 1`
+alongside `version = 1` under `caps.coding`. Read the negotiated value on
+`hello_ack` and repeat `notices_v = 1` on the Code companion hello.
+Omitting that offer on a later phone hello disables Code push. A new
+pairing cannot inherit deliveries. Normal chat push is unchanged.
+
+An alert is generic. Open is the only action. Both APNs and the phone's
+encrypted Web Push subscription carry the same private object shown
+in `fixtures/coding_push.json` with `kind`, `version`, `notice_id` and
+`revision`. The outer alert never identifies a task, action or agent. The
+receiving app binds the reference to the authenticated home that decrypted
+it. Resolve `notice_id` against that home's current Code inbox after unlock.
+Use the executor in that record. Never open a URL or submit a decision from
+a push. Treat read, withdrawn or superseded notices as obsolete.
+
+No Code socket means immediate push. With a live subscription, acknowledge
+presentation after posting or displaying the exact revision within five
+seconds. A missing receipt allows a push. The home leases each pending
+device delivery and records up to three total attempts across restarts.
+A relay or APNs receipt means transport acceptance only. One relay POST
+is one attempt. Its retry hint is persisted for the next attempt. A lost
+reply may cause a duplicate, so deduplicate by home, ID and revision even
+after restarting the app. Fetch outstanding results on return even if
+no alert arrived.

@@ -278,6 +278,7 @@
       "properties": {
         "type": { "const": "client_hello" },
         "scope": { "const": "code" },
+        "notices_v": { "const": 1 },
         "coding_v": { "const": 1 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {

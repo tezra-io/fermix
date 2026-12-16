@@ -326,6 +326,7 @@ defmodule FermixChannels.Companion.Connection do
       # are made via, and the session told when it draws lists.
       scope: scope!(Keyword.get(opts, :scope, :all)),
       coding_opts: Keyword.get(opts, :coding, []),
+      code_pairing: Keyword.get(opts, :code_pairing),
       code_device: Keyword.get(opts, :code_device, {:desktop, "local_desktop"}),
       code: nil,
       made_via: made_via!(Keyword.get(opts, :made_via, "mac")),
@@ -625,7 +626,7 @@ defmodule FermixChannels.Companion.Connection do
          :none <- state.move_in_progress.(),
          {:ok, epoch} <- state.primary_epoch.(),
          true <- is_nil(payload["primary_epoch"]) or payload["primary_epoch"] <= epoch,
-         {:ok, ready} <- CodeChannel.open(state, served, epoch) do
+         {:ok, ready} <- CodeChannel.open(state, served, epoch, payload["notices_v"]) do
       {:cont, ready}
     else
       _ -> refuse({:invalid_field, "scope"}, state)

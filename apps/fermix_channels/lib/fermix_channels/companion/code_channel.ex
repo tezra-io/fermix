@@ -4,20 +4,24 @@ defmodule FermixChannels.Companion.CodeChannel do
   dispatch, general RPC, proposal inbox or arbitrary command surface. The
   connection owns its socket and subscriptions, never a paid turn.
   """
+  alias FermixCore.Coding.Alert
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Service
   alias FermixCore.Companion.Protocol, as: Companion
 
   @in_flight 8
 
-  @spec open(map(), pos_integer(), pos_integer()) :: {:ok, map()} | {:error, term()}
-  def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch)
+  @spec open(map(), pos_integer(), pos_integer(), term()) :: {:ok, map()} | {:error, term()}
+  def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch, notices)
       when client in [:phone, :desktop] and is_binary(id) and version >= 8 and is_integer(epoch) do
     identity = %{device: id, client: client, role: :primary, owner: "main", caller: :independent}
     opts = Keyword.put(state.coding_opts, :epoch, epoch)
 
     with true <- Keyword.get_lazy(opts, :published?, &Protocol.available?/0),
-         {:ok, scope, hello} <- Service.open(identity, opts),
+         {:ok, pairing} <- pairing(state, notices),
+         {:ok, scope, hello} <-
+           Service.open(identity, Keyword.put(opts, :notice_pairing, pairing)),
+         hello = if(pairing, do: Map.put(hello, :notices_v, 1), else: hello),
          :ok <- subscribe(scope, state),
          :ok <- send_frame(state, Map.merge(hello, %{type: "coding_hello", primary_epoch: epoch})) do
       code = %{scope: scope, pending: %{}, opened: MapSet.new()}
@@ -28,12 +32,21 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  def open(_, _, _), do: {:error, :not_authorized}
+  def open(_, _, _, _), do: {:error, :not_authorized}
+
+  defp pairing(_, nil), do: {:ok, nil}
+  defp pairing(%{code_device: {:desktop, id}}, 1), do: {:ok, Protocol.digest(%{desktop: id})}
+
+  defp pairing(%{code_device: {:phone, _}, code_pairing: value}, 1) when is_binary(value),
+    do: {:ok, value}
+
+  defp pairing(_, _), do: {:error, :unsupported_notice_version}
 
   defp subscribe(scope, state) do
     registry = Keyword.get(state.coding_opts, :registry, FermixCore.Coding.Registry)
 
-    with {:ok, _} <- Registry.register(state.registry, {:code, scope.owner}, scope.actor),
+    with :ok <- Alert.subscribe(scope),
+         {:ok, _} <- Registry.register(state.registry, {:code, scope.owner}, scope.actor),
          {:ok, _} <- Registry.register(registry, :clients, scope.device),
          {:ok, _} <- Registry.register(registry, {:index, scope.home, scope.owner}, scope.client) do
       :ok
@@ -90,6 +103,24 @@ defmodule FermixChannels.Companion.CodeChannel do
       when is_map_key(code.pending, ref),
       do: complete(state, ref, {:error, :operation_failed})
 
+  def handle_info({:coding_cursor, host, cursor}, %{code: %{scope: s}} = state)
+      when is_binary(s.pairing) do
+    if Service.permitted?(s, host, "coding_events") and state.move_in_progress.() == :none do
+      emit(state, %{type: "coding_inbox_changed", executor_id: host, notice_cursor: cursor})
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info({:coding_notice, %{executor_id: host} = event}, %{code: %{scope: s}} = state)
+      when is_binary(s.pairing) do
+    if Service.permitted?(s, host, "coding_notice") and state.move_in_progress.() == :none do
+      emit(state, Map.put(event, :type, "coding_notice"))
+    else
+      {:noreply, state}
+    end
+  end
+
   def handle_info({:coding_progress, host, task, seq}, %{code: code} = state) do
     if MapSet.member?(code.opened, {host, task}) and Service.permitted?(code.scope, host) do
       emit(state, %{
@@ -134,7 +165,7 @@ defmodule FermixChannels.Companion.CodeChannel do
 
     case result do
       {:ok, view} ->
-        if Service.permitted?(state.code.scope, request["executor_id"]) and
+        if Service.permitted?(state.code.scope, request["executor_id"], request["type"]) and
              state.move_in_progress.() == :none,
            do:
              emit(track(state, request), %{type: "coding_result", request_id: id, result: view}),

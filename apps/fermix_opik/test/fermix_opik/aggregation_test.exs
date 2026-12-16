@@ -25,6 +25,25 @@ defmodule FermixOpik.AggregationTest do
   defp span_named(spans, name), do: Enum.find(spans, &(&1.name == name))
   defp spans_of_type(spans, type), do: Enum.filter(spans, &(&1[:type] == type))
 
+  test "Code delivery points never reopen a completed turn or export a notice body" do
+    meta = %{
+      phase: :accepted,
+      notice_id: "opaque",
+      revision: 3,
+      attempts: 1,
+      pairing: "private",
+      device: "private",
+      message: "private",
+      session_id: "finished"
+    }
+
+    {state, closed} = run([{[:fermix, :code, :notice], %{count: 1}, meta}])
+    assert [%{trace: %{name: "code_notice:accepted", metadata: data}, spans: []}] = closed
+    assert data.notice_id == "opaque" and data.revision == 3
+    refute inspect(closed) =~ "private"
+    assert state == Aggregation.new(project: "fermix", ttl_ms: 120_000)
+  end
+
   describe "spans arriving after their trace shipped" do
     test "a late draft-stream seal is dropped, not turned into an empty second root" do
       # Observed live: a fast turn closed at 21:50:55 and its `stream:open` /

@@ -1974,6 +1974,14 @@ cannot start follow-up actions.
 
 ### Code inbox and delivery receipts
 
+Advertise `notices_v = 1` in the Code hello. The server echoes the
+negotiated version. A phone also negotiates it on the mobile transport.
+A live `coding_notice` gives an executor, opaque ID and revision. Present
+once across live, replay and push. A `coding_inbox_changed` frame carries
+the current `notice_cursor`, including when another client read or
+resolved the item. Fetch changes if the local cursor differs. The
+exchange in `fixtures/coding_notices.jsonl` shows both receipts.
+
 `coding_inbox` includes the latest committed notices, `unread` and
 `notice_cursor` for that execution computer. `delayed` means the home has
 a verified view but the source has more to sync or is offline. The inbox

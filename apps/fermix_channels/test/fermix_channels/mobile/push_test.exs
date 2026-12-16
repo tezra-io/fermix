@@ -100,6 +100,149 @@ defmodule FermixChannels.Mobile.PushTest do
              Config.new(Keyword.put(valid_config(), :key, pem))
   end
 
+  describe "Code notice delivery" do
+    setup do
+      {pub, secret} = keypair(4)
+      {key, priv} = keypair(5)
+      salt = :binary.copy(<<6>>, 32)
+      ios = Map.put(device("ios", key, salt, "apple-token"), :code_notices, 1)
+      android = Map.put(subscribed("android", key, salt), :code_notices, 1)
+
+      %{
+        gateway_public: pub,
+        gateway_private: secret,
+        phone_private: priv,
+        salt: salt,
+        ios: ios,
+        android: android
+      }
+    end
+
+    test "the published Code payload fixture matches both transports", c do
+      file = Application.app_dir(:fermix_core, "priv/mobile/fixtures/coding_push.json")
+      golden = file |> File.read!() |> Jason.decode!()
+      d = delivery(c.android)
+      assert :accepted = Push.notify_code(d, relay_opts(c, [c.android]))
+      assert_received {:relay, _, plain, _, _}
+      assert Jason.decode!(plain) == golden["decrypted"]
+
+      assert {:ok, apns} =
+               Push.build_notification(
+                 c.ios,
+                 c.gateway_private,
+                 "main",
+                 {:code, d.notice_id, d.revision},
+                 "io.tezra.fermix",
+                 nonce_fun: fn 12 -> @nonce end
+               )
+
+      assert apns.payload["aps"]["alert"] == golden["alert"]
+      {:ok, key} = Push.derive_key(c.phone_private, c.gateway_public, c.salt)
+
+      assert decrypt_preview(key, apns.payload["fx"]["n"], apns.payload["fx"]["c"]) ==
+               golden["decrypted"]
+    end
+
+    test "iOS sees only a generic public alert and one encrypted notice reference", c do
+      parent = self()
+
+      dispatch = fn [item], _ ->
+        send(parent, {:pushed, item})
+        {:ok, [%{item | response: :success}]}
+      end
+
+      opts = Keyword.put(relay_opts(c, [c.android, c.ios]), :dispatcher, dispatch)
+      d = delivery(c.ios)
+      assert :accepted == Push.notify_code(d, opts)
+      assert_received {:pushed, %Notification{payload: payload, device_token: "apple-token"}}
+      refute_received {:relay, _, _, _, _}
+      assert payload["aps"]["alert"] == %{"title" => "Fermix", "body" => "Code update"}
+      refute Jason.encode!(payload) =~ d.notice_id
+      {:ok, key} = Push.derive_key(c.phone_private, c.gateway_public, c.salt)
+      inner = decrypt_preview(key, payload["fx"]["n"], payload["fx"]["c"])
+
+      assert inner == %{
+               "kind" => "code",
+               "version" => 1,
+               "notice_id" => d.notice_id,
+               "revision" => 8
+             }
+    end
+
+    test "the same pairing with an older phone client cannot receive Code pushes", c do
+      opts = relay_opts(c, [Map.put(c.android, :code_notices, nil)])
+      assert :revoked == Push.notify_code(delivery(c.android), opts)
+      refute_received {:relay, _, _, _, _}
+    end
+
+    test "Android gets the same opaque reference and the relay can only spend the current attempt",
+         c do
+      opts = relay_opts(c, [c.android, c.ios])
+      d = delivery(c.android)
+      assert :accepted == Push.notify_code(d, opts)
+      assert_received {:relay, sub, plain, ttl, []}
+      assert sub.address == c.android.push_token and ttl in 1..86_400
+
+      assert Jason.decode!(plain) == %{
+               "kind" => "code",
+               "version" => 1,
+               "notice_id" => d.notice_id,
+               "revision" => 8
+             }
+
+      refute_received {:apns, _}
+      refute_received {:relay, _, _, _, _}
+      retry = fn _, _, _, _ -> {:error, {:retry, 7_000}} end
+      assert {:retry, 7_000} == Push.notify_code(d, Keyword.put(opts, :relay_send, retry))
+    end
+
+    test "re-pairing and disabling alerts fence a leased Code send, including a reused device ID",
+         c do
+      d = delivery(c.android)
+      changed = %{c.android | noise_pk: elem(keypair(9), 0)}
+      assert :revoked == Push.notify_code(d, relay_opts(c, [changed]))
+      assert :revoked == Push.notify_code(d, relay_opts(c, []))
+      opts = relay_opts(c, [%{c.android | push_token: nil}])
+      assert :disabled == Push.notify_code(d, opts)
+
+      assert :disabled ==
+               Push.notify_code(
+                 delivery(c.ios),
+                 Keyword.put(relay_opts(c, [c.ios]), :config, enabled: false)
+               )
+
+      refute_received {:relay, _, _, _, _}
+      refute_received {:apns, _}
+    end
+
+    test "a transport outage is retryable and rejection is final without switching routes", c do
+      opts = relay_opts(c, [c.ios])
+      d = delivery(c.ios)
+      dispatch = fn response -> fn [note], _ -> {:ok, [%{note | response: response}]} end end
+
+      assert {:retry, 0} ==
+               Push.notify_code(
+                 d,
+                 Keyword.put(opts, :dispatcher, dispatch.(:service_unavailable))
+               )
+
+      assert :rejected ==
+               Push.notify_code(d, Keyword.put(opts, :dispatcher, dispatch.(:bad_device_token)))
+
+      refute_received {:relay, _, _, _, _}
+    end
+
+    defp delivery(phone) do
+      %{
+        device: phone.device_id,
+        pairing: Push.pairing(phone),
+        notice_id: String.duplicate("A", 43),
+        revision: 8,
+        attempts: 1
+      }
+    end
+  end
+
   test "builds an encrypted mutable APNs preview with no plaintext content" do
     {gateway_public, gateway_private} = keypair(4)
     {device_public, device_private} = keypair(5)

@@ -5,13 +5,27 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
   discard the change. Replay is independent of any app's push registration.
   """
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Telemetry
   alias FermixCore.Memory.Repo.CodingDelivery
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @spec accept(term(), String.t(), map()) :: {:ok, :accepted | :duplicate} | {:error, term()}
   def accept(conn, executor, %{seq: seq, home: home} = event)
       when is_binary(executor) and is_binary(home) and is_integer(seq) and seq > 0 do
-    DB.in_transaction(conn, fn -> ingest(conn, executor, event) end)
+    result = DB.in_transaction(conn, fn -> ingest(conn, executor, event) end)
+
+    if result == {:ok, :accepted} and event.kind != "forgotten" do
+      receipt = %{
+        executor_id: executor,
+        notice_id: notice_id(executor, event),
+        revision: event.revision
+      }
+
+      :ok =
+        Telemetry.notice(receipt, if(event.kind == "resolved", do: :withdrawn, else: :committed))
+    end
+
+    result
   end
 
   defp ingest(conn, executor, event) do
@@ -75,6 +89,9 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
     DB.execute(conn, sql, [e.home, e.owner, id, e.task_id, e.turn_id, subject])
   end
 
+  defp notice_id(id, e), do: Protocol.digest(%{identity: identity(id, e)})
+  defp identity(id, e), do: [e.owner, e.home, id, e.task_id, e.turn_id, e.subject]
+
   defp insert(conn, id, e, outcome) do
     sql = """
     INSERT INTO coding_notices(notice_id,owner,home,executor_id,task_id,turn_id,subject,
@@ -86,8 +103,8 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
     RETURNING notice_id
     """
 
-    identity = [e.owner, e.home, id, e.task_id, e.turn_id, e.subject]
-    notice = Protocol.digest(%{identity: identity})
+    identity = identity(id, e)
+    notice = notice_id(id, e)
 
     case DB.query_all(conn, sql, [notice | identity] ++ [outcome, e.revision]) do
       {:ok, [[current]]} -> CodingDelivery.enqueue(conn, current)

@@ -17,6 +17,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
   alias FermixChannels.Desktop.Companion
   alias FermixChannels.Desktop.Supervisor, as: DesktopSupervisor
   alias FermixChannels.Mobile.DeviceRegistry
+  alias FermixChannels.Mobile.DeviceStore.Device
   alias FermixChannels.Mobile.EventRouter
   alias FermixChannels.Mobile.Noise
   alias FermixChannels.Mobile.Protocol
@@ -69,6 +70,74 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
       registry: registry,
       companion: companion
     }
+  end
+
+  test "the authenticated hello records Code notice support and hands that binding to the Code channel",
+       ctx do
+    parent = self()
+
+    update = fn :store, id, attrs ->
+      send(parent, {:device_update, attrs})
+
+      {:ok,
+       struct!(
+         Device,
+         Map.merge(
+           %{
+             device_id: id,
+             name: "Garden",
+             model: "phone",
+             kind: :phone,
+             noise_pk: ctx.phone.public,
+             created_at: @seen
+           },
+           attrs
+         )
+       )}
+    end
+
+    {driver, client, ack} =
+      ready_phone_with_ack!(ctx,
+        hello_ack_builder: nil,
+        coding_published?: true,
+        update_device: update,
+        test_hello_fields: %{"caps" => %{"coding" => %{"version" => 1, "notices_v" => 1}}}
+      )
+
+    assert_received {:device_update, %{code_notices: 1}}
+    assert ack["caps"]["coding"]["notices_v"] == 1
+
+    client =
+      Driver.client_send(
+        driver,
+        client,
+        "companion_open",
+        %{"channel" => 2, "scope" => "code"},
+        2
+      )
+
+    hello =
+      Jason.encode!(%{
+        type: "client_hello",
+        protocol_version: 8,
+        scope: "code",
+        coding_v: 1,
+        notices_v: 1
+      })
+
+    client =
+      Driver.client_send(
+        driver,
+        client,
+        "companion_line",
+        %{"channel" => 2, "index" => 0, "last" => true},
+        3,
+        hello
+      )
+
+    {frames, _} = Driver.client_receive(driver, client)
+    assert [%{"type" => "coding_hello", "notices_v" => 1} = response] = lines(frames)
+    refute inspect(response) =~ "noise_pk"
   end
 
   test "one explicitly negotiated Code channel runs beside the unchanged list channel", ctx do

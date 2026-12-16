@@ -2,6 +2,22 @@ defmodule FermixCore.Coding.Telemetry do
   @moduledoc "One content-free harness trace per interactive turn, including a review."
   alias FermixCore.Harness.Telemetry, as: HarnessTelemetry
 
+  @doc "A post-commit point, correlated by an opaque notice ID and revision."
+  @spec notice(map(), atom()) :: :ok
+  def notice(%{notice_id: id, revision: rev, executor_id: host} = d, phase)
+      when is_atom(phase) and is_binary(id) and is_integer(rev) and is_binary(host) do
+    meta = %{
+      agent: "code",
+      phase: phase,
+      notice_id: id,
+      revision: rev,
+      executor_id: host,
+      attempts: d[:attempts] || 0
+    }
+
+    :telemetry.execute([:fermix, :code, :notice], %{count: 1}, meta)
+  end
+
   @spec metadata(map()) :: map()
   def metadata(%{turn_id: id, agent: vendor, action: intent})
       when is_binary(id) and vendor in ~w(codex claude) do

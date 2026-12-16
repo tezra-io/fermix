@@ -19,6 +19,27 @@ defmodule FermixCore.Coding.ProtocolTest do
     "text" => "Run the tests."
   }
 
+  test "the notice exchange distinguishes a display from a read and advances the committed cursor" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_notices.jsonl")
+
+    [hello, event, fetch, view, display, presented, read, changed, mark] =
+      File.stream!(path) |> Enum.map(&Jason.decode!/1)
+
+    assert hello["notices_v"] == 1
+    assert event["type"] == "coding_notice"
+
+    for req <- [fetch, display, read] do
+      assert :ok = Protocol.validate(req)
+      assert event["notice_id"] == req["notice_id"]
+      assert event["executor_id"] == req["executor_id"]
+    end
+
+    assert view["result"]["revision"] == display["expected_rev"]
+    assert presented["result"]["presented"] == true
+    assert changed["notice_cursor"] > view["result"]["cursor"]
+    assert mark["result"]["read_revision"] == read["expected_rev"]
+  end
+
   test "every advertised operation has a validated example and a closed schema" do
     dir = Application.app_dir(:fermix_core, "priv/companion")
     schema = dir |> Path.join("coding.schema.json") |> File.read!() |> Jason.decode!()

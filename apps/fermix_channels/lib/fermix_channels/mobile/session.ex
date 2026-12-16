@@ -195,6 +195,7 @@ defmodule FermixChannels.Mobile.Session do
   alias FermixChannels.Mobile.PairManager
   alias FermixChannels.Mobile.Peers
   alias FermixChannels.Mobile.Protocol
+  alias FermixChannels.Mobile.Push
   alias FermixChannels.Mobile.RequestCoordinator
   alias FermixChannels.Telemetry, as: ChannelTelemetry
   alias FermixCore.BuildInfo
@@ -1292,8 +1293,20 @@ defmodule FermixChannels.Mobile.Session do
 
     case {session_kind(state), payload["platform"]} do
       {:desktop, platform} when is_binary(platform) -> computer_platform(facts, platform, state)
+      {:phone, _} -> notice_facts(facts, payload, state)
       _phone_or_unsaid -> facts
     end
+  end
+
+  defp notice_facts(facts, payload, state) do
+    supported =
+      code_enabled?(payload, state) and get_in(payload, ["caps", "coding", "notices_v"]) == 1
+
+    v = if supported, do: 1
+
+    if value(state.authenticated_device, :code_notices) == v,
+      do: facts,
+      else: Map.put(facts, :code_notices, v)
   end
 
   defp computer_platform(facts, platform, state) do
@@ -1491,25 +1504,33 @@ defmodule FermixChannels.Mobile.Session do
       families: phone_families(state)
     ]
 
-  defp put_code(state, %{payload: hello}) do
-    offered =
-      session_kind(state) == :phone and
-        CodingProtocol.offered?(hello["caps"], :mobile, state.negotiated_version) and
-        Map.get_lazy(state, :coding_published?, &CodingProtocol.available?/0)
+  defp put_code(state, %{payload: hello}),
+    do: Map.put(state, :coding?, code_enabled?(hello, state))
 
-    Map.put(state, :coding?, offered)
+  defp code_enabled?(hello, state) do
+    session_kind(state) == :phone and
+      CodingProtocol.offered?(hello["caps"], :mobile, state.negotiated_version) and
+      Map.get_lazy(state, :coding_published?, &CodingProtocol.available?/0)
   end
+
+  defp notice_pairing(%{authenticated_device: %{code_notices: 1} = device}),
+    do: Push.pairing(device)
+
+  defp notice_pairing(_), do: nil
 
   defp phone_families(%{coding?: true} = state) do
     Map.update!(state.phone_families, :companion, fn {module, opts} ->
-      {module, Keyword.put(opts, :coding?, true)}
+      {module, Keyword.merge(opts, coding?: true, code_pairing: notice_pairing(state))}
     end)
   end
 
   defp phone_families(state), do: state.phone_families
 
-  defp code_capability(caps, %{coding?: true}),
-    do: Map.put(caps, "coding", %{"version" => CodingProtocol.version()})
+  defp code_capability(caps, %{coding?: true} = s) do
+    versions = %{"version" => CodingProtocol.version()}
+    versions = if notice_pairing(s), do: Map.put(versions, "notices_v", 1), else: versions
+    Map.put(caps, "coding", versions)
+  end
 
   defp code_capability(caps, _state), do: caps
 

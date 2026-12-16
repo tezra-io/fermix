@@ -19,6 +19,7 @@ defmodule FermixCore.Coding.Service do
   alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Route
   alias FermixCore.Coding.Sync
+  alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.AlwaysOn
@@ -270,11 +271,25 @@ defmodule FermixCore.Coding.Service do
   defp route(scope, %{"type" => "coding_notice", "notice_id" => id}),
     do: home(scope, {:notice, scope, id})
 
-  defp route(scope, %{"type" => "coding_presented", "notice_id" => id, "expected_rev" => rev}),
-    do: home(scope, {:delivery, {:presented, scope, id, rev, System.system_time(:millisecond)}})
+  defp route(scope, %{"type" => "coding_presented", "notice_id" => id, "expected_rev" => rev}) do
+    op = {:presented, scope, id, rev, System.system_time(:millisecond)}
+
+    with {:ok, row} <- home(scope, {:delivery, op}),
+         :ok <-
+           Telemetry.notice(
+             %{notice_id: id, revision: rev, executor_id: scope.executor_id},
+             :presented
+           ),
+         do: {:ok, row}
+  end
 
   defp route(scope, %{"type" => "coding_read", "notice_id" => id, "expected_rev" => rev}) do
     with {:ok, row} <- home(scope, {:read, scope, id, rev}),
+         :ok <-
+           Telemetry.notice(
+             %{notice_id: id, revision: rev, executor_id: scope.executor_id},
+             :read
+           ),
          :ok <- Activity.committed(scope),
          do: {:ok, row}
   end

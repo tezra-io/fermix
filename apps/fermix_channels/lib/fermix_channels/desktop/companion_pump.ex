@@ -76,6 +76,7 @@ defmodule FermixChannels.Desktop.CompanionPump do
       supervisor: Keyword.fetch!(opts, :supervisor),
       socket_dir: Keyword.fetch!(opts, :socket_dir),
       kind: Keyword.get(opts, :kind, :desktop),
+      code_pairing: Keyword.get(opts, :code_pairing),
       scope: Keyword.get(opts, :scope, :all),
       session: Keyword.get(opts, :session),
       line_bound: line_bound,
@@ -234,7 +235,12 @@ defmodule FermixChannels.Desktop.CompanionPump do
   # A phone's list channel serves the lists and the trips, its edits made via
   # the phone, and its session hears when it draws them (moduledoc).
   defp for_kind(connection_opts, %{scope: :code} = state),
-    do: Keyword.merge(connection_opts, scope: :code, code_device: {state.kind, state.device_id})
+    do:
+      Keyword.merge(connection_opts,
+        scope: :code,
+        code_pairing: state.code_pairing,
+        code_device: {state.kind, state.device_id}
+      )
 
   defp for_kind(connection_opts, %{kind: :phone, session: session}) when is_pid(session),
     do: Keyword.merge(connection_opts, scope: :lists, made_via: "phone", draws_to: session)

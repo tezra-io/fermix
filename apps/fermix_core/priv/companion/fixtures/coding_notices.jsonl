@@ -1,0 +1,9 @@
+{"type":"client_hello","protocol_version":8,"scope":"code","coding_v":1,"notices_v":1}
+{"type":"coding_notice","coding_v":1,"executor_id":"studio_02","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","revision":8}
+{"coding_v":1,"executor_id":"studio_02","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","binding_revision":7,"type":"coding_notice","request_id":"inspect"}
+{"type":"coding_result","coding_v":1,"request_id":"inspect","result":{"notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","revision":8,"cursor":3,"executor_id":"studio_02","task_id":"task1","turn_id":"turn17","kind":"completed","subject":"result","read_revision":0,"withdrawn":false,"accepted":false,"presented":false,"alert":null}}
+{"coding_v":1,"executor_id":"studio_02","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","binding_revision":7,"expected_rev":8,"action_window":"w8","type":"coding_presented","request_id":"present"}
+{"type":"coding_result","coding_v":1,"request_id":"present","result":{"notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","revision":8,"presented":true}}
+{"coding_v":1,"executor_id":"studio_02","notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","binding_revision":7,"expected_rev":8,"action_window":"w8","type":"coding_read","request_id":"read"}
+{"type":"coding_inbox_changed","coding_v":1,"executor_id":"studio_02","notice_cursor":4}
+{"type":"coding_result","coding_v":1,"request_id":"read","result":{"notice_id":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","read_revision":8}}

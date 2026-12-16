@@ -66,6 +66,7 @@ defmodule FermixChannels.Desktop.Companion do
        device_id: device_id,
        registry: registry,
        kind: kind,
+       code_pairing: Keyword.get(opts, :code_pairing),
        coding?: Keyword.get(opts, :coding?, false),
        code_channel: nil,
        standing: Map.get(context, :standing, :current),
@@ -154,6 +155,7 @@ defmodule FermixChannels.Desktop.Companion do
       supervisor: state.supervisor,
       socket_dir: state.socket_dir,
       kind: state.kind,
+      code_pairing: state.code_pairing,
       scope: scope,
       session: state.session
     ]

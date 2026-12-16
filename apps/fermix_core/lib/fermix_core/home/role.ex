@@ -104,6 +104,8 @@ defmodule FermixCore.Home.Role do
      "takes iMessages into turns; a Mac whose home is on a server carries them for it " <>
        "(the bridge, device-only)"},
     {FermixChannels.Channels.Acp.Supervisor, "runs an ACP client's prompts as turns"},
+    {FermixChannels.Companion.CodeDispatcher,
+     "dispatches committed Code notices from the primary"},
     {FermixChannels.Mobile.Supervisor,
      "admits the home's phones and computers through the identity bundle, which moved with " <>
        "the primary"},
