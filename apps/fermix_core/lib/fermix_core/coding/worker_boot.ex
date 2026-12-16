@@ -88,22 +88,29 @@ defmodule FermixCore.Coding.WorkerBoot do
     {:ok, Port.open({:spawn_executable, binary}, opts)}
   end
 
-  defp arguments(root) do
-    if @source_build do
+  if @source_build do
+    defp arguments(_root) do
       dirs = Enum.map(@apps, &Application.app_dir(&1, "ebin"))
       {:ok, ["-boot", "start_clean", "-pa" | dirs]}
-    else
-      base = Path.join([root, "releases", BuildInfo.identity().product_version, "coding"])
-      packaged(root, base)
     end
-  end
+  else
+    defp arguments(root) do
+      base = Path.join([root, "releases", BuildInfo.identity().product_version, "coding"])
 
-  defp packaged(root, base) do
-    if File.regular?(base <> ".boot"),
-      do:
-        {:ok,
-         ["-boot", base, "-boot_var", "RELEASE_LIB", Path.join(root, "lib"), "-mode", "embedded"]},
-      else: {:error, :worker_unavailable}
+      if File.regular?(base <> ".boot"),
+        do:
+          {:ok,
+           [
+             "-boot",
+             base,
+             "-boot_var",
+             "RELEASE_LIB",
+             Path.join(root, "lib"),
+             "-mode",
+             "embedded"
+           ]},
+        else: {:error, :worker_unavailable}
+    end
   end
 
   defp unavailable(_reason), do: :worker_unavailable

@@ -11,7 +11,7 @@ defmodule FermixCore.Coding.Discovery do
       scan(
         %{source: source, store: store, fetch: fetch, current: current},
         cursor,
-        MapSet.new(),
+        [],
         0,
         5
       )
@@ -22,7 +22,7 @@ defmodule FermixCore.Coding.Discovery do
     do: {:ok, %{cursor: cursor, changed: changed, coverage: :indexing}}
 
   defp scan(job, cursor, seen, changed, left) do
-    seen = MapSet.put(seen, cursor)
+    seen = [cursor | seen]
 
     with {status, rows, next} when status in [:ok, :incomplete] <- job.fetch.(cursor),
          :ok <- advances(next, seen) do
@@ -58,7 +58,7 @@ defmodule FermixCore.Coding.Discovery do
   defp advances(nil, _seen), do: :ok
 
   defp advances(next, seen) do
-    if MapSet.member?(seen, next), do: {:error, :repeated_cursor}, else: :ok
+    if next in seen, do: {:error, :repeated_cursor}, else: :ok
   end
 
   defp incomplete(job, reason) do

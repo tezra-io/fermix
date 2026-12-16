@@ -109,22 +109,22 @@ defmodule FermixCore.Harness.Run do
   @impl true
   def handle_info(
         {:command_host_data, ref, chunk},
-        %{ref: ref, cancel_reason: nil, terminal_reported?: false} = state
+        %{worker_stream: %{ref: ref}, cancel_reason: nil, terminal_reported?: false} = state
       ) do
-    WorkerManager.ack(%{host: state.host, ref: ref})
+    WorkerManager.ack(state.worker_stream)
     {:noreply, consume_chunk(state, chunk)}
   end
 
-  def handle_info({:command_host_data, ref, _chunk}, %{ref: ref} = state) do
+  def handle_info({:command_host_data, ref, _chunk}, %{worker_stream: %{ref: ref}} = state) do
     # Draining after a self-initiated cancel or an already-reported terminal:
     # keep the host's ack window open, discard the payload.
-    WorkerManager.ack(%{host: state.host, ref: ref})
+    WorkerManager.ack(state.worker_stream)
     {:noreply, state}
   end
 
   def handle_info(
         {:command_host_exit, ref, result},
-        %{ref: ref, terminal_reported?: false} = state
+        %{worker_stream: %{ref: ref}, terminal_reported?: false} = state
       ) do
     {status, fields} = resolve_terminal(state, result)
     report_and_stop(state, status, fields)
@@ -171,7 +171,7 @@ defmodule FermixCore.Harness.Run do
         {:harness_cancel, reason},
         %{cancel_reason: nil, terminal_reported?: false} = state
       ) do
-    if state.host, do: WorkerManager.cancel(%{host: state.host, ref: state.ref})
+    if state.worker_stream, do: cancel_stream(state)
     {:noreply, %{state | cancel_reason: reason}}
   end
 
@@ -214,8 +214,7 @@ defmodule FermixCore.Harness.Run do
         {:ok,
          arm_watchdogs(%{
            state
-           | host: stream.host,
-             ref: stream.ref,
+           | worker_stream: stream,
              worker_ref: Process.monitor(stream.host)
          })}
 
@@ -451,8 +450,20 @@ defmodule FermixCore.Harness.Run do
   end
 
   defp begin_protocol_cancel(state) do
-    if state.host, do: WorkerManager.cancel(%{host: state.host, ref: state.ref})
+    cancel_stream(state)
     %{state | cancel_reason: :protocol}
+  end
+
+  defp cancel_stream(state) do
+    case WorkerManager.cancel(state.worker_stream) do
+      :ok ->
+        :ok
+
+      {:error, _reason} ->
+        Logger.warning(
+          "harness run #{state.run_id} could not confirm cancellation with the worker"
+        )
+    end
   end
 
   # --- Spool --------------------------------------------------------------
@@ -842,8 +853,7 @@ defmodule FermixCore.Harness.Run do
       stream: build_stream(args, adapter),
       artifacts_dir: nil,
       output_file: nil,
-      host: nil,
-      ref: nil,
+      worker_stream: nil,
       spool_io: nil,
       spooling?: true,
       spool_bytes: 0,

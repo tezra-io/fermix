@@ -89,6 +89,7 @@ defmodule FermixCoding.Bridge do
 
   defp retire(state, _id, _message), do: state
 
+  @spec shutdown(map()) :: no_return()
   defp shutdown(state) do
     Enum.each(state.sessions, fn {_id, {pid, _}} ->
       DynamicSupervisor.terminate_child(FermixCoding.Sessions, pid)

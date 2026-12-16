@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Admission do
   @type claim :: %{
           optional(:task_id) => String.t(),
           optional(:turn_id) => String.t(),
+          optional(atom()) => term(),
           holder: String.t(),
           generation: String.t(),
           home: String.t(),

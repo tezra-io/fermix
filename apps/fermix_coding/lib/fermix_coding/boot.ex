@@ -28,11 +28,13 @@ defmodule FermixCoding.Boot do
     Process.unlink(pid)
     # Unexpected tree loss must also close the engine's pipe. An orphaned
     # VM with no bridge can neither take work nor tell the parent it died.
-    spawn(fn -> monitor_tree(pid) end)
+    spawn(__MODULE__, :monitor_tree, [pid])
     :ok
   end
 
-  defp monitor_tree(pid) do
+  @doc false
+  @spec monitor_tree(pid()) :: no_return()
+  def monitor_tree(pid) when is_pid(pid) do
     ref = Process.monitor(pid)
 
     receive do
