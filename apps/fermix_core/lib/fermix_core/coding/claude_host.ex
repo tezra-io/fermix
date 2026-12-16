@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.ClaudeHost do
   alias FermixCoding.Driver
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Probe
+  alias FermixCore.Coding.ReviewPolicy
   alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.WorkerManager
 
@@ -17,9 +18,19 @@ defmodule FermixCore.Coding.ClaudeHost do
   def probe(task, exe, opts) when is_map(task) and is_binary(exe) and is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
 
+    flags =
+      if Keyword.has_key?(opts, :review),
+        do: ReviewPolicy.flags(opts),
+        else: ["--no-session-persistence"]
+
     with :ok <- exclusive(task, exe, opts),
-         {:ok, spec} <- Native.setup("claude", exe, @argv ++ ["--no-session-persistence"], opts),
-         inspect = %{spec | cwd: task.cwd, mode: "account", max_output_bytes: 8_388_608},
+         {:ok, spec} <- Native.setup("claude", exe, @argv ++ flags, opts),
+         inspect = %{
+           spec
+           | cwd: Keyword.get(opts, :probe_dir, task.cwd),
+             mode: "account",
+             max_output_bytes: 8_388_608
+         },
          {:ok, stream} <- WorkerManager.start(inspect, worker) do
       mon = Process.monitor(stream.host)
 

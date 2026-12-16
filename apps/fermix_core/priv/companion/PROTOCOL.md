@@ -1905,3 +1905,26 @@ current project destination and a new instruction. The executor checks
 the approved bytes at admission and again before sending input. The new
 numbered task has a fresh provider conversation. The source stays in its
 original project and its conversation is never forwarded.
+
+### Independent review
+
+`coding_review_options` checks that a reviewer can run with an empty
+working directory, no checkout tools or hooks and a fresh, nonpersistent
+native thread. Disable review on profiles that fail this check. It does
+not reuse the primary thread's ID or permissions.
+
+`coding_review_preview` accepts a settled source turn, the reviewer’s
+account and model handles, an explicit instruction and up to eight text
+files. Read `coding_review_evidence` to display the exact snapshot. It
+contains the base revision, selected working text, staged and unstaged
+diffs, untracked indicators and the additional context, limited to 8 KiB.
+Other project files and conversational context are excluded. The preview
+expires in fifteen minutes and belongs to that owner and device.
+
+Confirm its digest with `intent = "review_once"`. One child under the
+original task owns the review's receipt, turn and outcome. Get its ID
+from `coding_details` after reconnect. `coding_findings` returns the
+reviewer, selected-file anchors where recognized, and a stale flag.
+Only a new, explicit continuation on the primary thread with a review
+ID, selected finding IDs and the owner’s instruction forwards current
+findings as quoted data.

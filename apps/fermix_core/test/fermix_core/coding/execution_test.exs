@@ -854,6 +854,282 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
   end
 
+  defp review_case(ctx, provider) do
+    # The fake driver is invoked only after the executor has verified
+    # the snapshot, permission revision, actor and child reservation.
+    {_, r} = launch(ctx.phone)
+    %{revision: rev, pending: [card]} = detail(ctx.phone, r.task_id)
+
+    answer = %{
+      "task_id" => r.task_id,
+      "turn_id" => r.turn_id,
+      "expected_rev" => rev,
+      "decision_id" => card.decision_id,
+      "digest" => card.digest,
+      "choice_id" => hd(card.choices).id
+    }
+
+    assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "answer", answer))
+    assert_receive {:coding_activity, _, _, :completed}, 15_000
+    git(ctx.project, ~w(init -q))
+    code = Path.join(ctx.project, "logic.txt")
+    File.write!(code, "original\n")
+    git(ctx.project, ~w(add -- logic.txt))
+
+    git(ctx.project, [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "initial"
+    ])
+
+    File.write!(code, "staged\n")
+    git(ctx.project, ~w(add -- logic.txt))
+    File.write!(code, "working copy\n")
+    File.write!(Path.join(ctx.project, "other.txt"), "excluded other file")
+    scope = review_client(ctx, provider)
+    preview = preview_request(scope, r, provider)
+    assert {:ok, view} = Service.call(scope, preview)
+    assert view.instruction == "Check the implementation."
+    assert [%{name: "logic.txt", staged: true, unstaged: true}] = view.files
+    refute inspect(view) =~ "excluded other file"
+
+    confirm =
+      request(scope, "turn", %{
+        "intent" => "review_once",
+        "text" => preview["text"],
+        "task_id" => r.task_id,
+        "expected_rev" => preview["expected_rev"],
+        "source_turn_id" => r.turn_id,
+        "preview_id" => view.preview_id,
+        "preview_digest" => view.preview_digest,
+        "reviewer_id" => "userA"
+      })
+
+    {scope, confirm, code}
+  end
+
+  defp review_client(ctx, vendor) do
+    test = self()
+
+    prepare = fn task, _, _ ->
+      send(test, {:reviewer, task.agent, task.native_id})
+
+      script = ~S"""
+      set -eu
+      IFS= read -r open
+      echo '{"type":"bound","native_id":"review-temp","model":"review-model"}'
+      IFS= read -r prompt
+      case "$prompt" in *"excluded other file"*|*"session-A"*|*"confidential"*) exit 3 ;; esac
+      case "$prompt" in *"working copy"*) ;; *) exit 4 ;; esac
+      echo '{"type":"item","kind":"reply","text":"logic.txt:1 check the empty branch","phase":"final"}'
+      echo '{"type":"result","outcome":"completed"}'
+      """
+
+      {:ok,
+       %{
+         program: "/bin/sh",
+         argv: ["-c", script],
+         cwd: task.cwd,
+         env: %{},
+         model: "review-model",
+         review: true
+       }}
+    end
+
+    inspect_agent = fn _, _ ->
+      {:ok,
+       %{
+         version: if(vendor == "codex", do: "0.177.4", else: "2.1.348"),
+         auto: false,
+         binary: "/bin/false",
+         config: %{},
+         models: [
+           %{
+             model: "review-model",
+             resolved: "review-model",
+             label: "Review",
+             default: true,
+             efforts: []
+           }
+         ]
+       }}
+    end
+
+    profile = Path.join(ctx.opts[:os_home], "profile")
+    File.mkdir!(profile)
+    vendor_opts = [home: profile, codex_home: profile, claude_config_dir: profile]
+
+    opts =
+      Keyword.merge(ctx.opts,
+        prepare: prepare,
+        inspect_agent: inspect_agent,
+        vendor_opts: vendor_opts
+      )
+
+    %{ctx.phone | opts: opts}
+  end
+
+  defp preview_request(s, r, vendor) do
+    task = %{"task_id" => r.task_id}
+    {:ok, %{files: files}} = Service.call(s, request(s, "files", task))
+    file = Enum.find(files, &(&1.name == "logic.txt"))
+
+    {:ok, opts} =
+      Service.call(
+        s,
+        request(
+          s,
+          "review_options",
+          Map.merge(task, %{"agent" => vendor, "account_id" => "userA"})
+        )
+      )
+
+    request(s, "review_preview", %{
+      "task_id" => r.task_id,
+      "expected_rev" => detail(s, r.task_id).revision,
+      "source_turn_id" => r.turn_id,
+      "reviewer_id" => "userA",
+      "agent" => vendor,
+      "model_id" => hd(opts.models).id,
+      "policy_revision" => opts.policy_revision,
+      "text" => "Check the implementation.",
+      "files" => [file.file_id]
+    })
+  end
+
+  for reviewer <- ["codex", "claude"] do
+    @tag reviewer: reviewer
+    test "a confirmed #{reviewer} review stays inside the build with its own findings and receipt",
+         ctx do
+      {s, confirm, file} = review_case(ctx, ctx.reviewer)
+      assert {:ok, %{task_id: id, review_id: child} = r} = Service.call(s, confirm)
+      assert id == confirm["task_id"] and child != id
+      assert_receive {:reviewer, reviewer, nil}
+      assert reviewer == ctx.reviewer
+      assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+      assert {:ok, ^r} = Service.call(s, confirm)
+
+      assert {:ok, %{rows: [%{task_id: ^id, agent: "codex", children: 1}]}} =
+               Service.call(s, request(s, "list"))
+
+      assert {:ok,
+              %{
+                turns: [
+                  %{role: "primary"},
+                  %{role: "review", review_id: ^child, source_turn_id: source}
+                ]
+              }} =
+               Service.call(ctx.desktop, request(ctx.desktop, "details", %{"task_id" => id}))
+
+      assert source == confirm["source_turn_id"]
+
+      review = request(s, "findings", %{"task_id" => id, "review_id" => child})
+      assert {:ok, %{stale: false, findings: [%{text: text}]}} = Service.call(s, review)
+      assert text =~ "empty branch"
+      File.write!(file, "changed")
+      assert {:ok, %{stale: true}} = Service.call(s, review)
+    end
+  end
+
+  test "a secret-like value added to the selected evidence blocks a new preview", ctx do
+    {s, confirm, file} = review_case(ctx, "codex")
+    File.write!(file, ~s(api_key="not-a-real-credential"))
+    source = %{task_id: confirm["task_id"], turn_id: confirm["source_turn_id"]}
+    op = preview_request(s, source, "codex")
+    assert {:error, :sensitive_evidence} = Service.call(s, op)
+    refute_received {:reviewer, _, _}
+  end
+
+  test "the exact review preview contains selected staged and unstaged edits and excludes other files",
+       ctx do
+    {s, confirm, file} = review_case(ctx, "codex")
+
+    op =
+      request(s, "review_evidence", %{
+        "preview_id" => confirm["preview_id"],
+        "preview_digest" => confirm["preview_digest"],
+        "task_id" => confirm["task_id"],
+        "offset" => 0
+      })
+
+    assert {:ok, %{data: block, done: true, sha256: sha}} = Service.call(s, op)
+    bytes = Base.decode64!(block)
+    assert Files.sha256(bytes) == sha
+    assert %{"files" => [item]} = Jason.decode!(bytes)
+    assert item["staged_diff"] =~ "+staged"
+    assert item["unstaged_diff"] =~ "+working copy"
+    refute bytes =~ "excluded other file"
+    File.write!(file, "changed")
+    assert {:error, :stale_preview} = Service.call(s, op)
+    refute_received {:reviewer, _, _}
+  end
+
+  test "only selected, current findings are forwarded as quoted data to the original provider",
+       ctx do
+    {s, confirm, _} = review_case(ctx, "claude")
+    {:ok, %{task_id: id, review_id: child}} = Service.call(s, confirm)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    desktop = ctx.desktop
+    lookup = request(desktop, "findings", %{"task_id" => id, "review_id" => child})
+
+    assert {:ok, %{findings: [%{anchor: %{file: "logic.txt", line: 1}} = item]}} =
+             Service.call(desktop, lookup)
+
+    attrs = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "expected_rev" => detail(desktop, id).revision,
+      "review_id" => child,
+      "finding_ids" => [item.id],
+      "text" => "Please address this finding."
+    }
+
+    assert {:error, :invalid_finding} =
+             Service.call(
+               desktop,
+               request(desktop, "turn", %{attrs | "finding_ids" => ["forged"]})
+             )
+
+    assert {:ok, receipt} = Service.call(desktop, request(desktop, "turn", attrs))
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    prompt = File.read!(Path.join(ctx.project, "build-input"))
+    assert prompt =~ "Please address this finding."
+    assert prompt =~ "empty branch"
+    refute prompt =~ "review-temp"
+    refute prompt =~ "excluded other file"
+    assert detail(desktop, id).agent == "codex"
+
+    assert {:ok, _} =
+             Service.call(
+               desktop,
+               request(desktop, "cancel", %{
+                 "task_id" => id,
+                 "turn_id" => receipt.turn_id,
+                 "expected_rev" => detail(desktop, id).revision
+               })
+             )
+
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+  end
+
+  test "neither a different requester, changed instruction nor changed evidence can dispatch the preview",
+       ctx do
+    {s, req, file} = review_case(ctx, "claude")
+    assert {:error, _} = Service.call(ctx.desktop, %{req | "action_window" => ctx.desktop.window})
+
+    assert {:error, :stale_preview} =
+             Service.call(s, %{req | "text" => "other", "request_id" => "altered"})
+
+    File.write!(file, "changed")
+    assert {:error, :stale_preview} = Service.call(s, req)
+    refute_received {:reviewer, _, _}
+    assert {:ok, %{rows: [%{children: 0}]}} = Service.call(s, request(s, "list"))
+  end
+
   test "Stop addresses a single turn, holds its root until cleanup, closes the decision and releases its slot",
        ctx do
     s = ctx.phone

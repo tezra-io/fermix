@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Execution do
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Options
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Review
   alias FermixCore.Coding.Spec
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
@@ -61,16 +62,18 @@ defmodule FermixCore.Coding.Execution do
      }}
   end
 
-  defp target(s, %{"intent" => "continue", "task_id" => id}) do
+  defp target(s, %{"intent" => "continue", "task_id" => id} = req) do
     with {:ok, task} <- catalog(s, {:open, s, id}) do
       cond do
         task.holder == "external" -> {:error, :external_writer}
         task.holder == "managed" -> {:error, :turn_active}
         is_nil(task.native_id) -> {:error, :missing_native_session}
-        true -> {:ok, task}
+        true -> Review.selection_for_send(s, task, req)
       end
     end
   end
+
+  defp target(s, %{"intent" => "review_once"} = req), do: Review.confirm(s, req)
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
@@ -127,6 +130,10 @@ defmodule FermixCore.Coding.Execution do
     end
   end
 
+  # The isolated reviewer already verified the account and its tool-free
+  # profile. Running an ordinary probe here could start a user's MCP server.
+  defp account(_s, %{review: %{program: _}}), do: :ok
+
   defp account(s, task) do
     opts = Keyword.put(Keyword.get(s.opts, :vendor_opts, []), :expected_account, task.account_id)
 
@@ -134,6 +141,13 @@ defmodule FermixCore.Coding.Execution do
       %{ready: true, account_id: id} when id == task.account_id -> :ok
       %{ready: true} -> {:error, :account_changed}
       %{state: reason} -> {:error, reason}
+    end
+  end
+
+  defp prepare(s, %{review: %{program: program}} = task, req) do
+    case Keyword.fetch(s.opts, :prepare) do
+      {:ok, build} -> build.(task, req, s.opts)
+      :error -> {:ok, program}
     end
   end
 
@@ -179,7 +193,7 @@ defmodule FermixCore.Coding.Execution do
           revision: c.expected_rev + 1
         }
 
-        {:ok, published(s, receipt)}
+        {:ok, published(s, Map.put(receipt, :action, c.action))}
 
       {:error, {:already_started, _}} ->
         existing(s, req)
@@ -210,6 +224,10 @@ defmodule FermixCore.Coding.Execution do
     with {:ok, r} <- receipt(scope, id), {:ok, status} <- operation(scope, {:state, r}) do
       {:ok, Map.put(published(scope, r), :status, status)}
     end
+  end
+
+  defp published(s, %{action: "review_once"} = r) do
+    published(s, Map.delete(r, :action)) |> Map.put(:review_id, r.thread_id)
   end
 
   defp published(s, r) do

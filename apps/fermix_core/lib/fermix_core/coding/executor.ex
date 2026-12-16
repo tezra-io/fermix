@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Preview
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Reference
+  alias FermixCore.Coding.Review
   alias FermixCore.Coding.Spec
   alias FermixCore.Harness.MachineStore
 
@@ -47,6 +48,11 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, page} <- catalog(scope, {:list, scope, opts}) do
       {:ok, Map.put(page, :executor_id, scope.executor_id)}
     end
+  end
+
+  def call(scope, %{"type" => op, "task_id" => id} = req)
+      when op in ~w(coding_review_options coding_review_preview coding_review_evidence coding_findings) do
+    with {:ok, t} <- task(scope, id), do: Review.call(scope, t, req)
   end
 
   def call(scope, %{"type" => "coding_options"} = req), do: Options.describe(scope, req)

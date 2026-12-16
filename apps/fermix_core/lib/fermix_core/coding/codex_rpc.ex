@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.CodexRPC do
   """
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Probe
+  alias FermixCore.Coding.ReviewPolicy
   alias FermixCore.Coding.WorkerManager
 
   @client %{name: "fermix", title: "Fermix", version: "1"}
@@ -15,7 +16,13 @@ defmodule FermixCore.Coding.CodexRPC do
   def open(exe, opts) when is_binary(exe) and is_list(opts) do
     worker = Keyword.get(opts, :worker, WorkerManager)
 
-    with {:ok, spec} <- Native.setup("codex", exe, ["app-server", "--listen", "stdio://"], opts),
+    with {:ok, spec} <-
+           Native.setup(
+             "codex",
+             exe,
+             ["app-server", "--listen", "stdio://"] ++ ReviewPolicy.flags(opts),
+             opts
+           ),
          {:ok, stream} <-
            WorkerManager.start(%{spec | mode: "account", max_output_bytes: 16_777_216}, worker) do
       init(%{stream: stream, rest: "", monitor: Process.monitor(stream.host)})

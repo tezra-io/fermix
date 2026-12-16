@@ -206,6 +206,18 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec reviews() :: String.t()
+  def reviews do
+    """
+    CREATE TABLE coding_reviews (
+      review_id TEXT PRIMARY KEY REFERENCES coding_threads ON DELETE CASCADE,
+      source_turn TEXT NOT NULL REFERENCES coding_turns ON DELETE CASCADE,
+      base TEXT NOT NULL, manifest TEXT NOT NULL, fingerprint TEXT NOT NULL,
+      findings TEXT
+    );
+    """
+  end
+
   @home """
   CREATE TABLE IF NOT EXISTS coding_projects (
     home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,

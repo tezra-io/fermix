@@ -99,6 +99,9 @@ defmodule FermixCoding.Codex do
       when is_binary(id) and byte_size(id) > 0 do
     with true <- is_nil(s.requested) or id == s.requested,
          true <-
+           not s.review or
+             (thread["ephemeral"] == true and result["instructionSources"] in [nil, []]),
+         true <-
            result["cwd"] == s.cwd and
              get_in(thread, ["status", "type"]) not in ["active", "systemError"],
          true <-

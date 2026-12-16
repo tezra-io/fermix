@@ -152,6 +152,21 @@ defmodule FermixCore.Coding.Protocol do
       is_binary(value) and byte_size(value) in 1..256 and String.valid?(value) and
         not String.contains?(value, <<0>>)
 
+  defp valid?({"finding_ids", ids}) when is_list(ids) and length(ids) in 1..16,
+    do: Enum.uniq(ids) == ids and Enum.all?(ids, &(is_binary(&1) and Regex.match?(@id, &1)))
+
+  defp valid?({"finding_ids", _}), do: false
+
+  defp valid?({"files", ids}) when is_list(ids) and length(ids) in 1..8,
+    do: Enum.uniq(ids) == ids and Enum.all?(ids, &valid?({"file_id", &1}))
+
+  defp valid?({"files", _}), do: false
+
+  defp valid?({key, value}) when key in ["constraints", "test_excerpt"],
+    do:
+      is_binary(value) and byte_size(value) in 1..4096 and String.valid?(value) and
+        not String.contains?(value, <<0>>)
+
   defp valid?({"view", value}), do: value in ~w(file diff output)
 
   defp valid?({key, value}) when key in ["file_id", "directory_id"],

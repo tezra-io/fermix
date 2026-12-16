@@ -45,6 +45,49 @@ defmodule FermixCore.Coding.Checkout do
 
   def diff(_, _), do: {:error, :unsupported_format}
 
+  @doc "Report the base, index and working state for the exact selected file."
+  @spec evidence(map(), map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def evidence(t, file, base) when is_map(t) and is_map(file) and is_binary(base) do
+    rel = Path.relative_to(Path.join(t.cwd, file.relative), t.root)
+
+    with {:ok, tree} <- git(t.root, ["ls-tree", "-z", base, "--", rel]),
+         {:ok, stage} <- git(t.root, ["ls-files", "--stage", "-z", "--", rel]),
+         {:ok, original} <- object(t.root, tree),
+         {:ok, index} <- staged(t.root, stage),
+         true <- String.valid?(original) and String.valid?(index),
+         true <- byte_size(original) + byte_size(index) <= 393_216,
+         {:ok, left} <- compare(original, index, file.relative),
+         {:ok, right} <- compare(index, file.bytes, file.relative) do
+      {:ok,
+       %{
+         name: file.relative,
+         untracked: stage == "",
+         staged: tree == "" != (stage == "") or original != index,
+         unstaged: stage != "" and index != file.bytes,
+         base_digest: Files.sha256(original),
+         index_digest: Files.sha256(index),
+         staged_diff: left,
+         unstaged_diff: right,
+         sha256: file.sha256,
+         bytes: file.size
+       }}
+    else
+      _ -> {:error, :evidence_unavailable}
+    end
+  end
+
+  defp staged(_, ""), do: {:ok, ""}
+
+  defp staged(root, data) do
+    with [meta, _] <- :binary.split(data, "\t"),
+         [mode, hash, "0"] when mode in ["100644", "100755"] <- String.split(meta),
+         true <- Regex.match?(@oid, hash) do
+      git(root, ["cat-file", "blob", hash])
+    else
+      _ -> {:error, :evidence_unavailable}
+    end
+  end
+
   @spec head(String.t()) :: {:ok, String.t()} | {:error, term()}
   def head(root) when is_binary(root) do
     with {:ok, data} <- git(root, ~w(rev-parse --verify HEAD)),
@@ -100,6 +143,8 @@ defmodule FermixCore.Coding.Checkout do
 
   defp options(root),
     do: [cwd: root, env: @env, env_mode: :replace, timeout_ms: 10_000, max_output_bytes: @limit]
+
+  defp compare(data, data, _rel), do: {:ok, ""}
 
   defp compare(old, new, rel) do
     dir = Path.join(System.tmp_dir!(), "fermix-diff-" <> Native.id())

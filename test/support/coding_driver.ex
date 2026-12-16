@@ -47,7 +47,7 @@ defmodule FermixTestSupport.CodingDriver do
     """
 
     script =
-      if task[:spec_id],
+      if task[:spec_id] || task[:native_id],
         do:
           String.replace(
             script,

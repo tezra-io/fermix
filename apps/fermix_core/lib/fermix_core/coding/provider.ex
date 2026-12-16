@@ -42,7 +42,7 @@ defmodule FermixCore.Coding.Provider do
   defp probe(%{agent: "codex"} = task, exe, opts) do
     with {:ok, conn} <- CodexRPC.open(exe, opts) do
       try do
-        codex_info(conn, task)
+        codex_info(conn, %{task | cwd: Keyword.get(opts, :probe_dir, task.cwd)})
       after
         CodexRPC.close(conn)
       end

@@ -9,6 +9,8 @@ defmodule FermixCore.Coding.Live do
   alias FermixCore.Coding.Decision
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Review
+  alias FermixCore.Coding.ReviewPolicy
   alias FermixCore.Coding.Spec
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Coding.WorkerManager
@@ -79,22 +81,51 @@ defmodule FermixCore.Coding.Live do
     registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
     {:ok, _} = Registry.register(registry, :managed_turns, {scope.home, c.folder_id})
 
+    case environment(c, program) do
+      {:ok, c, program} -> own(scope, c, req, program, registry)
+      {:error, why} -> {:stop, {:rejected, why}}
+    end
+  end
+
+  defp environment(%{review: review} = c, program) do
+    with {:ok, dir} <- ReviewPolicy.scratch() do
+      c = Map.put(%{c | review: Map.delete(review, :program)}, :scratch, dir)
+      {:ok, c, Map.put(program, :cwd, dir)}
+    end
+  end
+
+  defp environment(c, program), do: {:ok, c, program}
+
+  defp own(scope, c, req, program, registry) do
     c = Map.put(c, :trace, Telemetry.metadata(c))
 
     observation =
       Map.take(scope, [:executor_id, :home, :owner])
       |> Map.put(:opts, registry: registry)
       |> Map.put(:trace, c.trace)
+      |> Map.put(:scratch, c[:scratch])
 
     claim = Map.put(c, :observe, observation)
 
     case MachineStore.operation({:turn, {:begin, claim}}, server: scope.store) do
       {:ok, {:new, r}} -> initialized(scope, r, c, req, program)
-      {:ok, {:duplicate, r}} -> {:stop, {:duplicate, r}}
-      {:error, {:workspace_locked, _}} -> {:stop, {:rejected, :workspace_locked}}
-      {:error, reason} -> {:stop, {:rejected, reason}}
+      {:ok, {:duplicate, r}} -> refuse(c, {:duplicate, r})
+      {:error, {:workspace_locked, _}} -> refuse(c, {:rejected, :workspace_locked})
+      {:error, reason} -> refuse(c, {:rejected, reason})
     end
   end
+
+  defp refuse(c, why) do
+    ReviewPolicy.release(c[:scratch])
+    {:stop, why}
+  end
+
+  defp instruction(%{c: %{forward: _}} = s), do: Review.instruction(s.scope, s.c, s.prompt)
+
+  defp instruction(%{c: %{action: "review_once"}} = s),
+    do: Review.instruction(s.scope, s.c, s.prompt)
+
+  defp instruction(s), do: Spec.instruction(s.scope, s.c, s.prompt)
 
   defp initialized(scope, r, c, req, program) do
     :ok = Telemetry.start(c.trace)
@@ -108,6 +139,7 @@ defmodule FermixCore.Coding.Live do
       watch: nil,
       positions: %{},
       usage: nil,
+      finding: nil,
       observed_at: nil,
       activity_tick: nil,
       cards: %{},
@@ -282,7 +314,7 @@ defmodule FermixCore.Coding.Live do
     with :ok <- authorized(s),
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
-         {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
+         {:ok, text} <- instruction(s),
          :ok <- input(s, %{type: "send", text: text}) do
       Activity.publish(s.scope, s.r, :running)
       {:ok, %{s | bound: true, prompt: nil}}
@@ -306,7 +338,20 @@ defmodule FermixCore.Coding.Live do
     item(%{s | usage: counts}, usage)
   end
 
+  defp event(
+         %{bound: true, c: %{action: "review_once"}} = s,
+         %{"type" => "item", "kind" => "reply", "phase" => "final", "text" => text} = ev
+       )
+       when is_binary(text) do
+    if byte_size(text) <= 16_384,
+      do: item(%{s | finding: text}, ev),
+      else: {:end_turn, "failed", "review_too_large"}
+  end
+
   defp event(%{bound: true} = s, %{"type" => "item"} = ev), do: item(s, ev)
+
+  defp event(%{c: %{action: "review_once"}}, %{"type" => "decision"}),
+    do: {:end_turn, "failed", "review_not_isolated"}
 
   defp event(%{bound: true} = s, %{"type" => "decision"} = ev) when map_size(s.cards) < 8 do
     with {:ok, card} <- Decision.issue(ev, s.r, s.stream.generation),
@@ -413,7 +458,7 @@ defmodule FermixCore.Coding.Live do
   defp settle(s, outcome, reason) do
     release = if outcome == "unknown", do: :fence, else: :release
 
-    record = Map.merge(s.r, %{usage: s.usage, failure: reason})
+    record = Map.merge(s.r, %{usage: s.usage, failure: reason, finding: s.finding})
 
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, _} ->

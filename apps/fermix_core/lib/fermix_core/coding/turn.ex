@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Turn do
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Lifecycle
+  alias FermixCore.Coding.ReviewStore
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @outcomes ~w(completed failed interrupted unknown)
@@ -83,12 +84,12 @@ defmodule FermixCore.Coding.Turn do
 
   defp receipt(conn, home, actor, id) do
     sql = """
-    SELECT r.digest,r.task_id,r.holder,r.turn_id,r.generation,r.expected_rev,r.project_id
+    SELECT r.digest,r.task_id,r.holder,r.turn_id,r.generation,r.expected_rev,r.project_id,r.action
     FROM coding_requests r WHERE home=? AND actor=? AND request_id=? AND turn_id IS NOT NULL
     """
 
     case DB.query_all(conn, sql, [home, actor, id]) do
-      {:ok, [[digest, task, thread, turn, gen, rev, project]]} ->
+      {:ok, [[digest, task, thread, turn, gen, rev, project, action]]} ->
         {:ok,
          %{
            home: home,
@@ -100,6 +101,7 @@ defmodule FermixCore.Coding.Turn do
            turn_id: turn,
            generation: gen,
            project_id: project,
+           action: action,
            revision: rev + 1
          }}
 
@@ -124,6 +126,8 @@ defmodule FermixCore.Coding.Turn do
 
   defp check_task(_conn, %{action: action, expected_rev: 0}) when action in ["start", "build"],
     do: :ok
+
+  defp check_task(conn, %{action: "review_once"} = c), do: ReviewStore.check(conn, c)
 
   defp check_task(conn, c) do
     sql = """
@@ -185,7 +189,16 @@ defmodule FermixCore.Coding.Turn do
     with :ok <- DB.execute(conn, sql, params), do: add_thread(conn, c, "primary")
   end
 
-  defp bind_task(conn, c) do
+  defp bind_task(conn, %{action: "review_once"} = c) do
+    with :ok <- add_thread(conn, c, "review"),
+         :ok <- ReviewStore.begin(conn, c) do
+      advance(conn, c)
+    end
+  end
+
+  defp bind_task(conn, c), do: advance(conn, c)
+
+  defp advance(conn, c) do
     sql = "UPDATE coding_tasks SET revision=revision+1,updated_at=unixepoch() WHERE task_id=?"
     DB.execute(conn, sql, [c.task_id])
   end
@@ -233,7 +246,8 @@ defmodule FermixCore.Coding.Turn do
   end
 
   defp settle(conn, r, result, release) do
-    with :ok <- Lifecycle.end_turn(conn, r, result),
+    with :ok <- ReviewStore.finish(conn, r, result),
+         :ok <- Lifecycle.end_turn(conn, r, result),
          :ok <- finish(conn, r, result),
          {:ok, _} <- Admission.retire(conn, release, r.thread_id, r.generation),
          :ok <- mark_receipt(conn, r),

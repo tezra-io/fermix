@@ -119,6 +119,34 @@ defmodule FermixCoding.CodexTest do
     refute inspect(phase) =~ "secret"
   end
 
+  test "a review cannot open a non-ephemeral or instruction-bearing thread" do
+    policy = %{@policy | "sandbox" => "read-only"}
+    start = Codex.new(Map.merge(@specimen, %{"review" => true, "permissions" => policy}))
+    {:ok, s, _} = Codex.control(start, %{"type" => "open", "native_id" => nil})
+
+    assert {:ok, s, [_, {:write, %{"params" => %{"ephemeral" => true}}}]} =
+             Codex.native(s, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.177.4"}})
+
+    ready =
+      Map.merge(@opened, %{
+        "thread" => %{"id" => "isolated", "ephemeral" => true},
+        "sandbox" => %{"type" => "readOnly", "networkAccess" => false},
+        "instructionSources" => []
+      })
+
+    assert {:ok, _, [{:event, %{"type" => "bound"}}]} =
+             Codex.native(s, %{"id" => 2, "result" => ready})
+
+    for bad <- [
+          %{"instructionSources" => ["untrusted"]},
+          %{"thread" => %{"id" => "stored", "ephemeral" => false}},
+          %{"sandbox" => %{"type" => "readOnly", "networkAccess" => true}}
+        ] do
+      assert {:error, :incompatible} =
+               Codex.native(s, %{"id" => 2, "result" => Map.merge(ready, bad)})
+    end
+  end
+
   test "commands offer only native choices and relay an exact policy amendment without minting a denial" do
     s = ready()
 

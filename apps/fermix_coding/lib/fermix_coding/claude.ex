@@ -82,7 +82,8 @@ defmodule FermixCoding.Claude do
         %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
       )
       when id == s.id and dir == s.dir do
-    if mode(m["permissionMode"]) == s.mode and (is_nil(s.model) or s.model == m["model"]) do
+    if mode(m["permissionMode"]) == s.mode and (is_nil(s.model) or s.model == m["model"]) and
+         (not s.review or (m["tools"] == [] and m["mcp_servers"] == [])) do
       event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
       {:ok, %{s | stage: :running}, [{:event, event}]}
     else

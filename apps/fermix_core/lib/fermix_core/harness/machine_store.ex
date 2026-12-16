@@ -47,6 +47,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.OneShot
   alias FermixCore.Coding.Restart
+  alias FermixCore.Coding.ReviewPolicy
   alias FermixCore.Coding.Telemetry, as: CodingTelemetry
   alias FermixCore.Coding.Turn
   alias FermixCore.Harness.Config, as: HarnessConfig
@@ -257,6 +258,7 @@ defmodule FermixCore.Harness.MachineStore do
   def handle_info({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)
       when is_map_key(observers, ref) do
     {{scope, r}, rest} = Map.pop(observers, ref)
+    ReviewPolicy.release(scope[:scratch])
     if reason != :normal, do: interrupted(state.conn, scope, r)
     {:noreply, Restart.after_commit(%{state | observers: rest})}
   end

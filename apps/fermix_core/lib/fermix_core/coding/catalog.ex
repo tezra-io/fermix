@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Catalog do
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Inventory
   alias FermixCore.Coding.Pages
+  alias FermixCore.Coding.ReviewStore
   alias FermixCore.Coding.Spec
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
@@ -18,6 +19,8 @@ defmodule FermixCore.Coding.Catalog do
   defdelegate folder(dir, scope, opts), to: Folders
 
   @spec execute(term(), tuple() | :sources | :seal_key) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:review, op}), do: ReviewStore.execute(conn, op)
+
   def execute(conn, {:spec, op}), do: Spec.execute(conn, op)
 
   def execute(conn, :seal_key) do
@@ -237,13 +240,29 @@ defmodule FermixCore.Coding.Catalog do
   def execute(conn, {:details, task, after_seq, limit}) when is_map(task) and limit in 1..50 do
     sql = """
     SELECT v.seq,v.turn_id,v.intent,h.role,h.vendor,v.status,v.requested_model,v.observed_model,
-      v.started_at,v.ended_at,v.failure,v.usage FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
+      v.started_at,v.ended_at,v.failure,v.usage, v.parent_turn,
+      CASE WHEN h.role='review' THEN h.thread_id END FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
     WHERE v.task_id=? AND v.seq>? AND v.ended_at IS NOT NULL ORDER BY v.seq LIMIT ?
     """
 
     with {:ok, rows} <- DB.query_all(conn, sql, [task.task_id, after_seq, min(limit, 25)]) do
       turns =
-        for [seq, id, intent, role, vendor, status, asked, model, began, ended, failure, usage] <-
+        for [
+              seq,
+              id,
+              intent,
+              role,
+              vendor,
+              status,
+              asked,
+              model,
+              began,
+              ended,
+              failure,
+              usage,
+              parent,
+              review
+            ] <-
               rows do
           %{
             seq: seq,
@@ -257,7 +276,9 @@ defmodule FermixCore.Coding.Catalog do
             started_at: began,
             ended_at: ended,
             failure: failure,
-            usage: counts(usage)
+            usage: counts(usage),
+            source_turn_id: parent,
+            review_id: review
           }
         end
 

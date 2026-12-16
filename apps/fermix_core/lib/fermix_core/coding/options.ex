@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Options do
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Provider
+  alias FermixCore.Coding.ReviewPolicy
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
 
@@ -16,6 +17,52 @@ defmodule FermixCore.Coding.Options do
     with {:ok, task} <- target(s, req),
          {:ok, info} <- look(s, task) do
       {:ok, info.view}
+    end
+  end
+
+  @spec reviewer(map(), map(), map()) :: {:ok, map()} | {:error, term()}
+  def reviewer(s, task, req) when is_map(s) and is_map(task) and is_map(req) do
+    opts = vendor_opts(s)
+
+    with {:ok, policy} <- ReviewPolicy.settings(req["agent"], opts),
+         {:ok, folder} <- catalog(s, {:folder, s, task.folder_id}) do
+      target =
+        Map.merge(task, %{
+          agent: req["agent"],
+          account_id: req["account_id"] || req["reviewer_id"],
+          folder_revision: folder.revision,
+          native_id: nil,
+          model_provider: nil,
+          model: nil,
+          effective: nil,
+          review_policy: policy
+        })
+
+      ReviewPolicy.isolated(policy, opts, &inspect_reviewer(s, target, &1))
+    end
+  end
+
+  defp inspect_reviewer(s, target, safe) do
+    scoped = %{s | opts: Keyword.put(s.opts, :vendor_opts, safe)}
+
+    with {:ok, info} <- look(scoped, target),
+         do: {:ok, Map.merge(info, %{policy: target.review_policy, target: target})}
+  end
+
+  @spec review_program(map(), map(), map()) :: {:ok, map()} | {:error, term()}
+  def review_program(s, info, req) when is_map(s) and is_map(info) and is_map(req) do
+    with :ok <- fresh(info.view, req),
+         {:ok, model, effort} <- selection(info, req) do
+      fields = %{
+        permissions: info.policy.permissions,
+        model: model,
+        effort: effort,
+        mode_id: "review"
+      }
+
+      with {:ok, plan} <- Provider.plan(info.target, info.host, fields, vendor_opts(s)) do
+        {:ok, Map.merge(plan, %{argv: plan.argv ++ info.policy.flags, review: true})}
+      end
     end
   end
 
@@ -146,6 +193,7 @@ defmodule FermixCore.Coding.Options do
         version: host.version,
         binary: host.binary,
         config: host.config,
+        review: get_in(t, [:review_policy, :digest]),
         preference: rev,
         session: t.native_id,
         task_revision: t[:revision],
