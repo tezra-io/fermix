@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Options
   alias FermixCore.Coding.Preview
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.Reference
   alias FermixCore.Coding.Review
   alias FermixCore.Coding.Spec
@@ -28,11 +29,15 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_login_" <> _} = req), do: Challenge.call(scope, req)
 
   def call(scope, %{"type" => "coding_check", "agent" => vendor}) do
-    with {:ok, [agent]} <- activate(scope, [vendor]), do: {:ok, agent}
+    with {:ok, _} <- Recovery.writers(scope.store),
+         {:ok, [agent]} <- activate(scope, [vendor]),
+         do: {:ok, agent}
   end
 
   def call(scope, %{"type" => "coding_refresh"}) do
-    with {:ok, agents} <- activate(scope, ~w(codex claude)), do: {:ok, facts(scope, agents)}
+    with {:ok, _} <- Recovery.writers(scope.store),
+         {:ok, agents} <- activate(scope, ~w(codex claude)),
+         do: {:ok, facts(scope, agents)}
   end
 
   def call(scope, %{"type" => "coding_list"} = request) do
@@ -102,6 +107,10 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
+  def call(scope, %{"type" => "coding_notify", "task_id" => id} = req) do
+    with {:ok, t} <- task(scope, id), do: Recovery.notify(scope, t, req)
+  end
+
   def call(scope, %{"type" => "coding_open", "task_id" => id}) do
     with {:ok, task} <- task(scope, id),
          {:ok, activity} <- Live.view(scope, id, 0) do
@@ -120,6 +129,7 @@ defmodule FermixCore.Coding.Executor do
           :started_at,
           :last_activity,
           :ended_at,
+          :notify_when_finished,
           :source_task,
           :source_revision,
           :spec_id,

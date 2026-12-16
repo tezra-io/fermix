@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.JournalTest do
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
@@ -184,6 +185,95 @@ defmodule FermixCore.Coding.JournalTest do
 
     assert {:error, {:workspace_locked, _}} = machine(ctx, {:turn, {:begin, other}})
     assert {:ok, {:duplicate, ^r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+  end
+
+  test "a cold restart confirms a writer is gone without inferring the outcome or signaling an old PID",
+       c do
+    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
+
+    assert {:ok, :dispatching} =
+             machine(c, {:dispatch, r.thread_id, r.generation, "previous", 222})
+
+    assert {:ok, 1} = machine(c, {:turn, :recover})
+
+    next = %{
+      c.claim
+      | holder: "new_thread",
+        task_id: "next_task",
+        turn_id: "next_turn",
+        request_id: "req2"
+    }
+
+    for proof <- [:ok, {:error, :eperm}] do
+      assert {:ok, %{released: 0, held: 1}} = Recovery.writers(c.store, fn 222 -> proof end)
+      assert {:error, {:workspace_locked, _}} = machine(c, {:turn, {:begin, next}})
+    end
+
+    assert {:ok, %{released: 1, held: 0}} =
+             Recovery.writers(c.store, fn 222 -> {:error, :esrch} end)
+
+    assert {:ok, %{released: 0, held: 0}} =
+             Recovery.writers(c.store, fn _ -> flunk("checked twice") end)
+
+    assert {:ok, "unknown"} = machine(c, {:turn, {:state, r}})
+    assert {:ok, [%{outcome: "unknown"}]} = machine(c, {:journal, {:pending, c.claim.home}})
+    assert {:ok, {:new, _}} = machine(c, {:turn, {:begin, next}})
+
+    assert {:error, :stale_generation} =
+             machine(c, {:reaped, r.thread_id, r.generation, "previous", 222})
+  end
+
+  test "native completion can correct an unknown outcome only after its writer is gone", c do
+    assert {:ok, {:new, r}} = machine(c, {:turn, {:begin, c.claim}})
+    assert {:ok, :dispatching} = machine(c, {:dispatch, r.thread_id, r.generation, "lost", 222})
+
+    assert {:ok, :running} =
+             machine(c, {:turn, {:transition, r, {:bound, "session", "model", nil, %{}}}})
+
+    assert {:ok, :observed} = machine(c, {:turn, {:transition, r, {:observed, "target", nil}}})
+    assert {:ok, 1} = machine(c, {:turn, :recover})
+    assert {:ok, 1} = Journal.flush(c.context, server: c.repo)
+    inbox = fn -> Repo.coding({:notices, c.context.home, "owner", 0}, server: c.repo) end
+    assert {:ok, [%{kind: "unknown"} = before]} = inbox.()
+    File.mkdir_p!(Path.join(c.root, "sessions"))
+    file = Path.join(c.root, "sessions/rollout-test.jsonl")
+
+    rows = [
+      %{type: "session_meta", payload: %{id: "session", cwd: c.root}},
+      %{type: "event_msg", payload: %{type: "task_started", turn_id: "target"}},
+      %{type: "event_msg", payload: %{type: "task_complete", turn_id: "target", completed_at: 8}}
+    ]
+
+    File.write!(file, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
+
+    s = %{
+      home: c.claim.home,
+      owner: "owner",
+      vendor: "codex",
+      account_id: "account",
+      generation: "profile",
+      dir: c.root
+    }
+
+    row = %{
+      native_id: "session",
+      source_path: file,
+      cwd: c.root,
+      root: c.root,
+      folder_id: "folder",
+      source: "cli",
+      updated_at: 44
+    }
+
+    assert {:ok, 1} = machine(c, {:catalog, {:delta, s, [row]}})
+    assert {:ok, 0} = Recovery.refresh(s, c.store)
+    assert {:ok, %{released: 1}} = Recovery.writers(c.store, fn 222 -> {:error, :esrch} end)
+    assert {:ok, 1} = Recovery.refresh(s, c.store)
+    assert {:ok, 0} = Recovery.refresh(s, c.store)
+    assert {:ok, 1} = Journal.flush(c.context, server: c.repo)
+    assert {:ok, [%{kind: "completed"} = finished]} = inbox.()
+    assert finished.notice_id == before.notice_id and finished.revision > before.revision
+    assert {:ok, "completed"} = machine(c, {:turn, {:state, r}})
   end
 
   test "a pre-dispatch failure never acquires a fence or repeats launch on restart", ctx do

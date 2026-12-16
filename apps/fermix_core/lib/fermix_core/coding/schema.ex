@@ -289,6 +289,25 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec native_outcomes() :: String.t()
+  def native_outcomes do
+    """
+    ALTER TABLE coding_threads ADD COLUMN notify_turn TEXT;
+    ALTER TABLE coding_threads ADD COLUMN checked_stamp TEXT;
+    CREATE INDEX coding_watched_turns ON coding_threads(notify_turn) WHERE notify_turn IS NOT NULL;
+    CREATE INDEX coding_uncertain ON coding_turns(thread_id,native_turn) WHERE status='unknown';
+    CREATE TRIGGER coding_drop_watch AFTER UPDATE OF approved ON coding_project_roots
+    WHEN new.approved=0 BEGIN
+      UPDATE coding_threads SET notify_turn=NULL WHERE task_id IN
+        (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner AND folder_id=old.folder_id);
+    END;
+    CREATE TRIGGER coding_drop_profile_watch AFTER DELETE ON coding_sources BEGIN
+      UPDATE coding_threads SET notify_turn=NULL WHERE vendor=old.vendor AND account_id=old.account_id
+        AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=old.home AND owner=old.owner);
+    END;
+    """
+  end
+
   @spec notifications() :: String.t()
   def notifications do
     """

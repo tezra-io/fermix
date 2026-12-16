@@ -27,7 +27,18 @@ defmodule FermixCore.Coding.Admission do
           limit: pos_integer()
         }
 
-  @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
+  @spec execute(term(), tuple() | :fences) :: {:ok, term()} | {:error, term()}
+  def execute(conn, :fences) do
+    sql = """
+    SELECT g.holder,g.generation,g.worker_generation,g.process_group FROM coding_reservations g
+    WHERE g.state='fenced' AND EXISTS(SELECT 1 FROM coding_requests r
+      WHERE r.holder=g.holder AND r.generation=g.generation AND r.phase='settled')
+    ORDER BY g.updated_at,g.holder
+    """
+
+    DB.query_all(conn, sql, [])
+  end
+
   def execute(conn, {:dispatch, holder, generation, worker, pgid})
       when is_binary(holder) and
              is_binary(generation) and is_binary(worker) and is_integer(pgid) and pgid > 1 do

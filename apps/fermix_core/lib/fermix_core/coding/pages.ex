@@ -105,7 +105,7 @@ defmodule FermixCore.Coding.Pages do
     sql = """
     SELECT r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.account_id,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
-      h.source_path,v.status,s.generation,h.effective,v.failure,v.observed_model,v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose
+      h.source_path,v.status,s.generation,h.effective,v.failure,v.observed_model,v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
@@ -121,9 +121,10 @@ defmodule FermixCore.Coding.Pages do
   defp details_map(row) do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent account_id native_id
-       model_provider model mode source holder source_path status generation effective failure observed_model started_at last_activity ended_at source_task source_revision spec_id purpose)a
+       model_provider model mode source holder source_path status generation effective failure observed_model started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn)a
 
     fields = Map.new(Enum.zip(keys, row))
+    fields = Map.put(fields, :notify_when_finished, is_binary(fields.notify_turn))
 
     case fields.effective && Jason.decode(fields.effective) do
       {:ok, policy} when is_map(policy) -> %{fields | effective: policy}

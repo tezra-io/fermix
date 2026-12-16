@@ -2011,3 +2011,22 @@ cancels outstanding delivery. An updated result can become unread again.
 `accepted` says only that a transport accepted a send. `presented` is the
 device's receipt. `alert` identifies unavailable alerts or exhausted retries.
 An exhausted push leaves the owner’s unread notice intact.
+
+### External turn notifications and recovery
+
+`coding_open` includes `notify_when_finished`. On an externally owned
+session send `coding_notify` with the task ID, current task revision and
+that boolean. Bind the watch to one verifiable, in-progress native turn.
+`no_live_external_turn` means this provider has no supported live turn
+to follow. Disarming affects only the alert. No Code slot, permission
+response, takeover or Stop is involved. A verified outcome appears as
+one `external` item in `coding_details` for the same task.
+
+An interrupted engine cannot use a previously saved process ID to stop
+a process. Check group presence without signalling it. If the old group
+could still exist, the workspace remains reserved. Once it is gone the
+outcome can still be `unknown`. Only a matching current account, session,
+checkout and positive native terminal record can correct that result.
+A correction advances the existing notice revision. A truncated log
+or ambiguous turn leaves the result uncertain. Continuing requires a
+fresh instruction from the owner.

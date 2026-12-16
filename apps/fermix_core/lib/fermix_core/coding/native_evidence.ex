@@ -1,0 +1,180 @@
+defmodule FermixCore.Coding.NativeEvidence do
+  @moduledoc """
+  Verifies a particular native turn without starting a CLI. Read only
+  selected sessions. Never infer completion from silence, file dates or
+  process exit. A truncated chain or an unfamiliar record proves nothing.
+  """
+  alias FermixCore.Coding.Transcript
+  alias FermixCore.Coding.Watcher
+  alias FermixCore.Sandbox.PathPolicy
+
+  @head 262_144
+  @tail 1_048_576
+  @max_records 4096
+  @type result :: %{native_turn: String.t(), outcome: :running | String.t()}
+
+  @spec read(map(), String.t() | nil, keyword()) :: {:ok, result()} | {:error, term()}
+  def read(%{agent: vendor, source_path: path} = task, turn, opts)
+      when vendor in ["codex", "claude"] and is_binary(path) and is_list(opts) do
+    source = source(vendor, opts)
+
+    with {:ok, file} <- Watcher.check(source, path),
+         {:ok, %{type: :regular, size: size} = stat} <- File.lstat(file, time: :posix),
+         true <- size > 0,
+         {:ok, rows} <- records(file, size),
+         {:ok, ^stat} <- File.lstat(file, time: :posix) |> stable(stat) do
+      verify(task, turn, rows)
+    else
+      _ -> {:error, :unverified_transcript}
+    end
+  end
+
+  def read(_, _, _), do: {:error, :missing_transcript}
+
+  defp source(vendor, opts) do
+    case Keyword.fetch(opts, :dir) do
+      {:ok, dir} when is_binary(dir) -> %{vendor: vendor, dir: dir}
+      :error -> profile(vendor, opts)
+    end
+  end
+
+  defp profile("codex", opts) do
+    case Keyword.fetch(opts, :codex_home) do
+      {:ok, dir} -> %{vendor: "codex", dir: dir}
+      :error -> Watcher.source(%{vendor: "codex"})
+    end
+  end
+
+  defp profile("claude", opts), do: Transcript.source(opts)
+
+  defp stable({:ok, later}, stat) do
+    same = [:inode, :size, :mtime, :ctime, :major_device]
+    if Map.take(later, same) == Map.take(stat, same), do: {:ok, stat}, else: :changed
+  end
+
+  defp stable(_, _), do: :changed
+
+  defp records(file, size) do
+    with {:ok, fd} <- :file.open(file, [:read, :raw, :binary]) do
+      try do
+        with {:ok, head} <- :file.pread(fd, 0, min(size, @head)),
+             {:ok, tail} <- :file.pread(fd, max(size - @tail, 0), min(size, @tail)),
+             true <- :binary.last(tail) == 10 do
+          parse(head, tail, size)
+        else
+          _ -> {:error, :partial}
+        end
+      after
+        :ok = :file.close(fd)
+      end
+    end
+  end
+
+  defp parse(head, tail, size) do
+    [first | _] = :binary.split(head, "\n")
+    lines = :binary.split(tail, "\n", [:global]) |> Enum.drop(-1)
+    lines = if size > @tail, do: tl(lines), else: lines
+    lines = Enum.take(lines, -@max_records)
+    rows = for line <- lines, {:ok, row} <- [Jason.decode(line)], is_map(row), do: row
+
+    with {:ok, header} <- Jason.decode(first),
+         true <- length(rows) == length(lines) do
+      {:ok, {header, rows}}
+    else
+      _ -> {:error, :partial}
+    end
+  end
+
+  defp verify(
+         %{agent: "codex", native_id: id, cwd: cwd},
+         wanted,
+         {%{"type" => "session_meta", "payload" => %{"id" => id, "cwd" => recorded}}, rows}
+       ) do
+    events = for %{"type" => "event_msg", "payload" => data} <- rows, is_map(data), do: data
+
+    starts =
+      for %{"type" => "task_started", "turn_id" => turn} <- events, is_binary(turn), do: turn
+
+    id = wanted || List.last(starts)
+
+    with true <- same?(cwd, recorded) and valid_id?(id) and id in starts do
+      result =
+        events
+        |> Enum.drop_while(&(&1["type"] != "task_started" or &1["turn_id"] != id))
+        |> Enum.find_value(:running, &codex_outcome(&1, id))
+
+      {:ok, %{native_turn: id, outcome: result}}
+    else
+      _ -> {:error, :unverified_turn}
+    end
+  end
+
+  defp verify(%{agent: "claude", native_id: id, cwd: cwd, source_path: path}, wanted, {_, rows}) do
+    chain = Enum.filter(rows, &(&1["sessionId"] == id and &1["isSidechain"] != true))
+    users = for %{"type" => "user", "uuid" => uuid} = entry <- chain, prompt?(entry), do: uuid
+    turn = wanted || List.last(users)
+
+    with true <- valid_id?(turn) and turn in users and Path.basename(path, ".jsonl") == id,
+         %{"cwd" => recorded} <- Enum.find(chain, &(&1["uuid"] == turn)),
+         true <- same?(cwd, recorded) do
+      {:ok, %{native_turn: turn, outcome: claude_outcome(chain, turn)}}
+    else
+      _ -> {:error, :unverified_turn}
+    end
+  end
+
+  defp verify(_, _, _), do: {:error, :unverified_turn}
+
+  defp codex_outcome(%{"type" => type, "turn_id" => id, "completed_at" => at}, id)
+       when is_number(at) and at > 0 do
+    case type do
+      "task_complete" -> "completed"
+      "turn_aborted" -> "interrupted"
+      _ -> nil
+    end
+  end
+
+  defp codex_outcome(_, _), do: nil
+
+  defp prompt?(%{"isMeta" => true}), do: false
+  defp prompt?(%{"message" => %{"content" => text}}) when is_binary(text), do: true
+  defp prompt?(%{"message" => %{"content" => [%{"type" => "text"} | _]}}), do: true
+  defp prompt?(_), do: false
+
+  defp claude_outcome(chain, turn) do
+    tree = Map.new(chain, &{&1["uuid"], &1})
+    leaves = for %{"type" => "last-prompt", "leafUuid" => leaf} <- chain, do: leaf
+
+    with leaf when is_binary(leaf) <- List.last(leaves),
+         %{"type" => "assistant", "message" => %{"stop_reason" => "end_turn"}} = final <-
+           tree[leaf],
+         true <- final["isApiErrorMessage"] != true and descends?(tree, final, turn, @max_records) do
+      "completed"
+    else
+      _ -> :running
+    end
+  end
+
+  defp descends?(_tree, _entry, _turn, 0), do: false
+  defp descends?(_tree, %{"parentUuid" => id}, id, _left), do: true
+
+  defp descends?(tree, %{"parentUuid" => parent}, turn, left) when is_binary(parent) do
+    row = tree[parent]
+    not prompt?(row) and descends?(tree, row, turn, left - 1)
+  end
+
+  defp descends?(_, _, _, _), do: false
+
+  defp valid_id?(id), do: is_binary(id) and byte_size(id) in 1..256
+
+  defp same?(cwd, recorded) when is_binary(cwd) and is_binary(recorded) do
+    with {:ok, path} <- PathPolicy.resolve_links(cwd),
+         {:ok, ^path} <- PathPolicy.resolve_links(recorded) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp same?(_, _), do: false
+end

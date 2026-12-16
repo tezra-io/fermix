@@ -1,0 +1,148 @@
+defmodule FermixCore.Coding.NativeOutcomes do
+  @moduledoc """
+  Watches belong to the executor and are pinned to a single native turn.
+  They never acquire an execution slot. A resumed observation corrects
+  the matching receipt rather than creating a second task.
+  """
+  alias FermixCore.Coding.BriefStore
+  alias FermixCore.Coding.Journal
+  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Pages
+  alias FermixCore.Memory.Repo.KeptSql, as: DB
+
+  @pending """
+  SELECT t.task_id,t.revision,t.home,t.owner,r.root,h.vendor,h.account_id,h.native_id,h.source_path,
+         h.thread_id,h.fingerprint,h.notify_turn,v.turn_id,v.native_turn
+    FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
+    JOIN coding_project_roots r ON r.folder_id=t.folder_id AND r.owner=t.owner AND r.home=t.home
+    JOIN coding_sources s ON s.vendor=h.vendor AND s.account_id=h.account_id AND s.home=t.home AND s.owner=t.owner
+    LEFT JOIN coding_turns v ON v.thread_id=h.thread_id AND v.status='unknown' AND v.native_turn IS NOT NULL
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.account_id=? AND s.generation=? AND r.approved=1
+      AND h.native_id IS NOT NULL AND h.source_path IS NOT NULL AND h.holder!='managed'
+      AND (v.turn_id IS NOT NULL OR h.notify_turn IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM coding_reservations g WHERE g.holder=h.thread_id)
+      AND (h.checked_stamp IS NULL OR h.checked_stamp IS NOT h.fingerprint)
+  """
+
+  @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:notify, s, task, turn}) when is_map(s) and is_map(task) do
+    DB.in_transaction(conn, fn -> notify(conn, s, task, turn) end)
+  end
+
+  def execute(conn, {:pending, s}) when is_map(s) do
+    sql = @pending <> " ORDER BY t.updated_at DESC,t.task_id LIMIT 50"
+    with {:ok, rows} <- DB.query_all(conn, sql, source(s)), do: {:ok, Enum.map(rows, &decode/1)}
+  end
+
+  def execute(conn, {:observed, s, row, outcome})
+      when outcome in [nil, "completed", "interrupted", "failed"] do
+    DB.in_transaction(conn, fn -> checked(conn, s, row, outcome) end)
+  end
+
+  defp source(s), do: [s.home, s.owner, s.vendor, s.account_id, s.generation]
+
+  defp notify(conn, s, task, turn) do
+    sql = "UPDATE coding_threads SET notify_turn=?,checked_stamp=NULL WHERE thread_id=?"
+
+    with {:ok, ^task} <- Pages.details(conn, s, task.task_id),
+         false <- task.holder == "managed",
+         :ok <- DB.execute(conn, sql, [turn, task.thread_id]),
+         {:ok, rev} <- advance(conn, task.task_id) do
+      {:ok, %{task_id: task.task_id, revision: rev, armed: is_binary(turn)}}
+    else
+      {:ok, current} -> {:error, {:stale_revision, current.revision}}
+      true -> {:error, :turn_active}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp decode(values) do
+    keys =
+      ~w(task_id revision home owner cwd agent account_id native_id source_path thread_id fingerprint notify_turn turn_id native_turn)a
+
+    Map.new(Enum.zip(keys, values))
+  end
+
+  # Re-read the whole binding in the write transaction, including the
+  # profile, task revision and file stamp seen before reading the log.
+  defp checked(conn, s, row, outcome) do
+    sql = @pending <> " AND h.thread_id=? AND v.turn_id IS ?"
+
+    case DB.query_all(conn, sql, source(s) ++ [row.thread_id, row.turn_id]) do
+      {:ok, [values]} -> if decode(values) == row, do: record(conn, row, outcome), else: {:ok, 0}
+      {:ok, []} -> {:ok, 0}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp record(conn, r, nil) do
+    with :ok <-
+           DB.execute(
+             conn,
+             "UPDATE coding_threads SET checked_stamp=fingerprint WHERE thread_id=?",
+             [r.thread_id]
+           ),
+         do: {:ok, 0}
+  end
+
+  defp record(conn, r, outcome) do
+    turn = r.turn_id || Native.id()
+
+    sql = """
+    UPDATE coding_threads SET checked_stamp=NULL,notify_turn=CASE WHEN ? THEN NULL ELSE notify_turn END,
+      holder=CASE WHEN holder='external' THEN holder ELSE 'idle' END WHERE thread_id=?
+    """
+
+    with :ok <- settle(conn, r, turn, outcome),
+         :ok <- DB.execute(conn, sql, [if(r.turn_id, do: 0, else: 1), r.thread_id]),
+         {:ok, rev} <- advance(conn, r.task_id),
+         :ok <-
+           BriefStore.observe(conn, r.task_id, System.system_time(:second), %{
+             observed: "Native turn outcome was #{outcome}.",
+             turn_id: turn
+           }),
+         {:ok, _} <-
+           Journal.append(conn, %{
+             kind: "result",
+             home: r.home,
+             owner: r.owner,
+             task_id: r.task_id,
+             turn_id: turn,
+             revision: rev,
+             subject: "result",
+             outcome: outcome
+           }),
+         do: {:ok, 1}
+  end
+
+  defp settle(conn, %{turn_id: nil} = r, turn, status) do
+    sql = """
+    INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,native_turn,status,outcome,
+      started_at,ended_at,last_activity)
+    SELECT ?,?,COALESCE(MAX(seq),0)+1,?,'external','external',?,?,?,unixepoch(),unixepoch(),unixepoch()
+    FROM coding_turns WHERE task_id=?
+    """
+
+    DB.execute(conn, sql, [turn, r.task_id, r.thread_id, r.notify_turn, status, status, r.task_id])
+  end
+
+  defp settle(conn, r, turn, status) do
+    sql = """
+    UPDATE coding_turns SET status=?,outcome=?,failure=NULL,last_activity=unixepoch()
+    WHERE turn_id=? AND native_turn=? AND status='unknown'
+    """
+
+    DB.execute(conn, sql, [status, status, turn, r.native_turn])
+  end
+
+  defp advance(conn, id) do
+    sql =
+      "UPDATE coding_tasks SET revision=revision+1,updated_at=unixepoch() WHERE task_id=? RETURNING revision"
+
+    case DB.query_all(conn, sql, [id]) do
+      {:ok, [[rev]]} -> {:ok, rev}
+      {:ok, []} -> {:error, :task_unavailable}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+end

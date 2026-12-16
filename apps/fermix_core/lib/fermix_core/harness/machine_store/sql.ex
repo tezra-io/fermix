@@ -26,7 +26,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {8, &Schema.details/0},
     {9, &Schema.handoffs/0},
     {10, &Schema.reviews/0},
-    {11, &Schema.briefs/0}
+    {11, &Schema.briefs/0},
+    {12, &Schema.native_outcomes/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
 

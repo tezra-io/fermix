@@ -7,8 +7,11 @@ defmodule FermixCore.Coding.Index do
   use GenServer
   require Logger
 
+  alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Follow
   alias FermixCore.Coding.Link
   alias FermixCore.Coding.Live
+  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.Repair
   alias FermixCore.Coding.Sources
   alias FermixCore.Coding.Watcher
@@ -72,7 +75,7 @@ defmodule FermixCore.Coding.Index do
       watch: Keyword.get(opts, :watch, &Watcher.open/1),
       scan: Keyword.get(opts, :scan, &Sources.scan/3),
       task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
-      report: Keyword.get(opts, :report, &announce/2),
+      report: Keyword.get(opts, :report, fn source, result -> announce(source, result, opts) end),
       opts: Keyword.get(opts, :source_opts, [])
     }
 
@@ -304,10 +307,13 @@ defmodule FermixCore.Coding.Index do
 
     task =
       Task.Supervisor.async_nolink(state.task_supervisor, fn ->
-        case item.pending do
-          :full -> scan.(item.source, store, opts)
-          paths -> Repair.run(item.source, store, opts, paths, item.cursor)
-        end
+        result =
+          case item.pending do
+            :full -> scan.(item.source, store, opts)
+            paths -> Repair.run(item.source, store, opts, paths, item.cursor)
+          end
+
+        reconcile(result, item.source, store)
       end)
 
     state = put_in(state.tasks[task.ref], k)
@@ -369,15 +375,22 @@ defmodule FermixCore.Coding.Index do
   defp catalog(state, operation),
     do: MachineStore.operation({:catalog, operation}, server: state.store)
 
-  defp announce(source, {:ok, %{changed: count}}) when count > 0 do
-    Registry.dispatch(
-      FermixCore.Coding.Registry,
+  defp reconcile({:ok, data}, source, store) do
+    with {:ok, n} <- Recovery.refresh(source, store),
+         do: {:ok, Map.update(data, :changed, n, &(&1 + n)) |> Map.put(:outcomes, n)}
+  end
+
+  defp reconcile({:error, _} = failure, _, _), do: failure
+
+  defp announce(source, {:ok, %{changed: n} = data}, opts) when n > 0 do
+    if data[:outcomes] > 0, do: Follow.reconcile(opts)
+
+    Activity.signal(
+      opts,
       {:index, source.home, source.owner},
-      fn registrations ->
-        Enum.each(registrations, fn {pid, _} -> send(pid, {:coding_index, source.executor_id}) end)
-      end
+      {:coding_index, source.executor_id}
     )
   end
 
-  defp announce(_source, _result), do: :unchanged
+  defp announce(_, _, _), do: :unchanged
 end

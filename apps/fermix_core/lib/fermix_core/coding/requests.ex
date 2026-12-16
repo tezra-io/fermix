@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.Requests do
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @safe ~w(upload_id login_id cancelled executor_id revision task_id thread_id turn_id status accepted folder_id approved
-    forgotten notice_id presented read_revision project_id spec_digest preview_id preview_digest decision_id source_revision spec_id review_id pinned archived)a
+    armed forgotten notice_id presented read_revision project_id spec_digest preview_id preview_digest decision_id source_revision spec_id review_id pinned archived)a
 
   @spec once(map(), map(), function()) :: {:ok, map()} | {:error, term()}
   # The consent row is itself a unique claim. Reopening it returns current

@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Catalog do
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Inventory
   alias FermixCore.Coding.Journal
+  alias FermixCore.Coding.NativeOutcomes
   alias FermixCore.Coding.Pages
   alias FermixCore.Coding.ReviewStore
   alias FermixCore.Coding.Spec
@@ -20,6 +21,8 @@ defmodule FermixCore.Coding.Catalog do
   defdelegate folder(dir, scope, opts), to: Folders
 
   @spec execute(term(), tuple() | :sources | :seal_key) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:outcomes, op}), do: NativeOutcomes.execute(conn, op)
+
   def execute(conn, {:review, op}), do: ReviewStore.execute(conn, op)
 
   def execute(conn, {:spec, op}), do: Spec.execute(conn, op)

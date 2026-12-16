@@ -135,7 +135,10 @@ defmodule FermixCore.Coding.Protocol do
 
   defp valid?({"answers", _}), do: false
   defp valid?({"limit", n}), do: n in 1..50
-  defp valid?({key, value}) when key in ["pinned", "default"], do: is_boolean(value)
+
+  defp valid?({key, value}) when key in ["pinned", "default", "notify_when_finished"],
+    do: is_boolean(value)
+
   defp valid?({"ungrouped", value}), do: value == true
 
   defp valid?({key, value}) when key in ["title", "label"] do

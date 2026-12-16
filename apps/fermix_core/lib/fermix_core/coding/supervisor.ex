@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Supervisor do
 
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Login
+  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
 
@@ -22,8 +23,10 @@ defmodule FermixCore.Coding.Supervisor do
   end
 
   defp reconcile do
-    case MachineStore.operation({:turn, :recover}) do
-      {:ok, _recovered} -> :ok
+    with {:ok, _} <- MachineStore.operation({:turn, :recover}),
+         {:ok, _} <- Recovery.writers(MachineStore) do
+      :ok
+    else
       {:error, :no_coding_agent} -> :absent
       {:error, reason} -> Logger.error("Coding recovery could not finish: #{inspect(reason)}")
     end
