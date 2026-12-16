@@ -50,6 +50,11 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("coding worker", result.stdout)
 
+    def test_the_production_probe_checks_a_real_linux_directory_listener(self):
+        body = CHECK.read_text()
+        self.assertIn("fermix_watch", body)
+        self.assertIn("!ready", body)
+
     def test_missing_boot_script_cannot_pass(self):
         self.boot.unlink()
         result = self.run_check()

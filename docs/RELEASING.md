@@ -85,7 +85,9 @@ applications. Each distribution includes the same runtime and an independent
 `coding.boot` entry. The app archive, standalone extraction and both installed
 Linux packages run `scripts/release/verify_coding_worker.sh` against their own
 payload. It exercises the production engine launcher, build identity and
-process cleanup with a local echo. It needs no vendor installation or login.
+process cleanup with a local echo. On Linux it starts the packaged
+`fermix_watch` on a release directory and checks the startup receipt.
+It needs no vendor installation or login.
 A failed probe blocks publication. Never substitute a different worker.
 
 ### First Code rollout and rollback

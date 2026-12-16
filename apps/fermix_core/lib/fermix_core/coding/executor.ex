@@ -62,7 +62,7 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_changes", "cursor" => cursor} = request) do
     with {:ok, page} <- catalog(scope, {:changes, scope, cursor, Map.get(request, "limit", 50)}),
-         do: {:ok, Map.put(page, :executor_id, scope.executor_id)}
+         do: {:ok, observation(scope, page)}
   end
 
   def call(scope, %{"type" => "coding_list"} = request) do
@@ -76,7 +76,7 @@ defmodule FermixCore.Coding.Executor do
     }
 
     with {:ok, page} <- catalog(scope, {:list, scope, opts}) do
-      {:ok, Map.put(page, :executor_id, scope.executor_id)}
+      {:ok, observation(scope, page)}
     end
   end
 
@@ -244,6 +244,26 @@ defmodule FermixCore.Coding.Executor do
          :ok <- Folders.recheck(task, scope, scope.opts),
          do: {:ok, task}
   end
+
+  defp observation(scope, %{coverage: []} = page),
+    do: Map.put(page, :executor_id, scope.executor_id)
+
+  defp observation(scope, page) do
+    monitors = Index.status(Keyword.get(scope.opts, :index, Index))
+
+    coverage =
+      for row <- page.coverage do
+        status = monitors[{scope.home, scope.owner, row.agent}]
+        Map.put(row, :observation, observation_status(status))
+      end
+
+    Map.merge(page, %{executor_id: scope.executor_id, coverage: coverage})
+  end
+
+  defp observation_status(%{watching: :native}), do: "live"
+  defp observation_status(%{watching: kind}) when kind in [:starting, :checking], do: "starting"
+  defp observation_status(%{}), do: "refresh_only"
+  defp observation_status(nil), do: "paused"
 
   defp destination(scope, id) do
     with {:ok, %{approved: true} = r} <- catalog(scope, {:folder, scope, id}),

@@ -24,6 +24,7 @@ defmodule FermixCore.Coding.Index do
 
   @repair_ms 15 * 60_000
   @coalesce_ms 200
+  @watch_start_ms 10_000
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -220,10 +221,17 @@ defmodule FermixCore.Coding.Index do
   def handle_info({port, {:data, {:noeol, _}}}, state) when is_map_key(state.ports, port),
     do: {:noreply, queue(state, state.ports[port], :full)}
 
+  def handle_info({:watch_deadline, port}, state) when is_map_key(state.ports, port) do
+    k = state.ports[port]
+
+    if state.sources[k].watching == :starting,
+      do: {:noreply, lost_listener(state, k)},
+      else: {:noreply, state}
+  end
+
   def handle_info({port, {:exit_status, _}}, state) when is_map_key(state.ports, port) do
     k = state.ports[port]
-    next = put_in(state.sources[k].watching, :unavailable)
-    {:noreply, %{next | ports: Map.delete(next.ports, port)}}
+    {:noreply, lost_listener(state, k)}
   end
 
   def handle_info(_other, state), do: {:noreply, state}
@@ -333,7 +341,7 @@ defmodule FermixCore.Coding.Index do
     k = key(source)
 
     case state.sources[k] do
-      %{source: ^source, watching: w} when w != :checking -> queue(state, k, :full)
+      %{source: ^source, watching: w} when w in [:native, :starting] -> queue(state, k, :full)
       _ -> observe(detach(state, k), source)
     end
   end
@@ -341,7 +349,7 @@ defmodule FermixCore.Coding.Index do
   defp observe(state, s) do
     {watching, ports} =
       case state.watch.(s) do
-        {:ok, handles} -> {:native, handles}
+        {:ok, handles} -> {watch_state(handles), handles}
         {:error, reason} -> {{:unavailable, reason}, []}
       end
 
@@ -360,11 +368,57 @@ defmodule FermixCore.Coding.Index do
     }
 
     state = %{state | ports: Enum.reduce(ports, state.ports, &Map.put(&2, &1, k))}
-    launch(arm(put_in(state.sources[k], item)), k, item)
+    state = arm(put_in(state.sources[k], item))
+    if watching == :starting, do: state, else: launch(state, k, item)
+  end
+
+  defp watch_state([port]) when is_port(port) do
+    if :os.type() == {:unix, :linux} do
+      Process.send_after(self(), {:watch_deadline, port}, @watch_start_ms)
+      :starting
+    else
+      :native
+    end
+  end
+
+  defp watch_state(_), do: :native
+
+  defp lost_listener(state, k) do
+    item = state.sources[k]
+    Watcher.close(item.ports)
+    state = %{state | ports: Map.drop(state.ports, item.ports)}
+    unavailable = %{item | watching: :unavailable, ports: []}
+    :ok = signal(state, item.source)
+    schedule(state, k, unavailable)
+  end
+
+  defp file_event(state, k, :ready) do
+    case state.sources[k] do
+      %{watching: :starting} = item ->
+        next = %{item | watching: :native}
+        launch(put_in(state.sources[k], next), k, next)
+
+      _ ->
+        state
+    end
   end
 
   defp file_event(state, _k, :ignore), do: state
-  defp file_event(state, k, :overflow), do: queue(state, k, :full)
+
+  defp file_event(state, k, :overflow) do
+    item = state.sources[k]
+
+    case catalog(state, {:incomplete, item.source}) do
+      {:ok, :updated} ->
+        :ok = signal(state, item.source)
+        queue(state, k, :full)
+
+      {:error, why} ->
+        state.report.(item.source, {:error, why})
+        detach(state, k)
+    end
+  end
+
   defp file_event(state, k, {:ok, file}), do: queue(state, k, file)
 
   defp repair_all(state) do
@@ -388,6 +442,8 @@ defmodule FermixCore.Coding.Index do
   end
 
   defp combine(_, path), do: MapSet.new([path])
+
+  defp schedule(state, k, %{watching: :starting} = item), do: put_in(state.sources[k], item)
 
   defp schedule(state, k, %{pending: pending, timer: nil, active: nil} = item)
        when not is_nil(pending) do

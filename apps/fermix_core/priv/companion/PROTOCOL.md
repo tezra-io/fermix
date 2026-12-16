@@ -1804,6 +1804,12 @@ sidebar sessions from these rows.
 
 ### List changes
 
+Each coverage row reports `observation` as `starting`, `live`,
+`refresh_only` or `paused`. A local listener watches only session
+directories. When no live listener is available, show the most recent
+observation and provide Refresh. The maintenance pass is independent of
+the app. An overflow marks coverage incomplete until reconciliation.
+
 The scope registers before the initial page. Save its `change_cursor`
 separately from the filter's `next_cursor` and the inbox cursor. An
 observed list receives `coding_rows` with `executor_id`, `from_cursor`,

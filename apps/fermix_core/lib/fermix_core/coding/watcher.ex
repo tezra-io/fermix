@@ -19,9 +19,8 @@ defmodule FermixCore.Coding.Watcher do
 
   @spec open(map()) :: {:ok, [port()]} | {:error, term()}
   def open(source) when is_map(source) do
-    dirs = directories(source)
-
-    with {:ok, program, args} <- listener(:os.type(), dirs),
+    with {:ok, dirs} <- roots(directories(source)),
+         {:ok, program, args} <- listener(:os.type(), dirs),
          {exe, argv} = Wire.command(program, args),
          true <- File.regular?(program) do
       opts = [
@@ -47,7 +46,10 @@ defmodule FermixCore.Coding.Watcher do
     Enum.each(ports, fn port -> if Port.info(port), do: Port.close(port) end)
   end
 
-  @spec hint(map(), String.t()) :: {:ok, String.t()} | :overflow | :ignore
+  @spec hint(map(), String.t()) :: {:ok, String.t()} | :ready | :overflow | :ignore
+  def hint(source, "!ready") when is_map(source), do: :ready
+  def hint(source, "!overflow") when is_map(source), do: :overflow
+
   def hint(source, line) when is_map(source) and is_binary(line) do
     case :binary.split(line, "\t", [:global]) do
       [_id, flags, path] ->
@@ -75,10 +77,22 @@ defmodule FermixCore.Coding.Watcher do
   end
 
   defp under?(file, root) do
-    case PathPolicy.resolve_links(root) do
-      {:ok, dir} -> String.starts_with?(file, dir <> "/")
-      {:error, _} -> false
+    with {:ok, %{type: :directory}} <- File.lstat(root),
+         {:ok, dir} <- PathPolicy.resolve_links(root) do
+      String.starts_with?(file, dir <> "/")
+    else
+      _ -> false
     end
+  end
+
+  defp roots(dirs) do
+    Enum.reduce_while(dirs, {:ok, []}, fn root, {:ok, paths} = prior ->
+      case File.lstat(root) do
+        {:ok, %{type: :directory}} -> {:cont, {:ok, [root | paths]}}
+        {:error, :enoent} -> {:cont, prior}
+        _ -> {:halt, {:error, :invalid_watch_root}}
+      end
+    end)
   end
 
   defp directories(%{vendor: "claude", dir: dir}), do: [dir]
@@ -86,32 +100,14 @@ defmodule FermixCore.Coding.Watcher do
   defp directories(%{vendor: "codex", dir: dir}),
     do: Enum.map(["sessions", "archived_sessions"], &Path.join(dir, &1))
 
+  defp listener(_, []), do: {:error, :no_session_directory}
+
   defp listener({:unix, :darwin}, dirs) do
     {:ok, Application.app_dir(:file_system, "priv/mac_listener"), ["--latency=0.25", "-F" | dirs]}
   end
 
-  defp listener({:unix, :linux}, dirs) do
-    case {System.find_executable("inotifywait"), Enum.filter(dirs, &File.dir?/1)} do
-      {nil, _} ->
-        {:error, :inotify_unavailable}
-
-      {_, []} ->
-        {:error, :no_session_directory}
-
-      {exe, existing} ->
-        {:ok, exe,
-         [
-           "-m",
-           "-q",
-           "-r",
-           "-e",
-           "close_write,create,move,delete",
-           "--format",
-           "%w%f",
-           "--" | existing
-         ]}
-    end
-  end
+  defp listener({:unix, :linux}, dirs),
+    do: {:ok, Application.app_dir(:fermix_nif, "priv/fermix_watch"), dirs}
 
   defp listener(_os, _dirs), do: {:error, :unsupported_platform}
 end

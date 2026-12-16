@@ -336,7 +336,7 @@ defmodule FermixCore.Coding.ServiceTest do
     refute Map.has_key?(task, :native_id)
     refute Map.has_key?(task, :account_id)
 
-    assert {:ok, %{coverage: [%{agent: "codex", state: "complete"}]}} =
+    assert {:ok, %{coverage: [%{agent: "codex", state: "complete", observation: "live"}]}} =
              Service.call(phone, request(phone, "coding_list"))
 
     assert {:error, :continue_required} = Service.call(mac, request(mac, "coding_list"))

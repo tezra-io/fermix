@@ -23,6 +23,19 @@ check=$(cat <<'ERLANG'
 [Expected] = init:get_plain_arguments(),
 Product = unicode:characters_to_binary(Expected),
 #{product_version := Product} = 'Elixir.FermixCore.BuildInfo':identity(),
+case os:type() of
+  {unix,linux} ->
+    Root = code:priv_dir(fermix_nif),
+    Watch = filename:join(Root, "fermix_watch"),
+    Port = open_port({spawn_executable,Watch},
+                     [binary,use_stdio,exit_status,{line,8192},{args,[Root]}]),
+    receive
+      {Port,{data,{eol,<<"!ready">>}}} -> true = port_close(Port);
+      {Port,{exit_status,_}} -> error(listener_start)
+    after 10000 -> error(listener_timeout)
+    end;
+  {unix,darwin} -> ok
+end,
 Spec = #{id => <<"release">>, vendor => <<"codex">>, mode => <<"probe">>,
          source => <<"setup">>, program => <<"/bin/echo">>, argv => [<<"ready">>],
          env => #{}, cwd => <<"/">>, timeout_ms => 10000, max_output_bytes => 64},
