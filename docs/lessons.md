@@ -41,6 +41,12 @@ Before a child goes early in a `rest_for_one` list, every call it makes on outsi
 
 A listener now accepts in a linked process of its own, which blocks in `:gen_tcp.accept/1` with no timeout and ends when the listening socket closes; the server traps exits and stops with it. Where admitting a connection reads only what `init/1` set, the acceptor admits it itself; where it reads state the server keeps (`LocalVoiceSocket`'s clients and their cap), the acceptor hands each socket to the server with `controlling_process/2` and a message. A wait like this needs no real clock to prove: run a hundred calls in a row with no connection arriving and bound their total well under a hundred of the waits. A timer never fires early, so the old code fails every run.
 
+## Monitor a task before releasing it — 2026-12-16
+
+The Linux load test for the phone's Trips channel caught the same ordering problem that the gateway queue and work registry guard against. A short mobile message finished between `Task.Supervisor.start_child/2` and `Process.monitor/1`. The session interpreted `:noproc` as a failed request and sent a second response. The next channel read consumed that error in place of its greeting.
+
+When an exit determines success, install the monitor before letting the task do any work. Until the session releases it, the task monitors the session and exits if the session disappears. After release it drops that monitor so a disconnect leaves accepted work running. Check both outcomes and assert the type of each reply on a shared connection.
+
 ## Hermetic tests
 
 **Tests must never mutate or silently depend on host/global state.** Four incidents, one family:

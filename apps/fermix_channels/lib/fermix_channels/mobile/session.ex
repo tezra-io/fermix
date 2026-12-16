@@ -1870,11 +1870,14 @@ defmodule FermixChannels.Mobile.Session do
   defp start_next_request(%{pending_requests: [event | rest]} = state) do
     case state.run_request.(request_job(event, state)) do
       {:ok, worker} when is_pid(worker) ->
+        ref = Process.monitor(worker)
+        send(worker, {self(), :run})
+
         {:ok,
          %{
            state
            | pending_requests: rest,
-             request_ref: Process.monitor(worker),
+             request_ref: ref,
              request_client_msg_id: event.payload["client_msg_id"]
          }}
 
@@ -1889,16 +1892,31 @@ defmodule FermixChannels.Mobile.Session do
   # device through the registry, never to this socket's pid, so a socket that
   # replaced this one still hears it, correlated by its `client_msg_id`.
   defp request_job(event, state) do
+    owner = self()
     router = state.event_router
     context = ingress_context(state)
     opts = router_opts(state)
     event = with_draws(event, state)
 
     fn ->
+      await_request_start(owner)
+
       case router.(event, context, opts) do
         :ok -> :ok
         {:error, reason} -> report_request_failure(event, context, opts, reason)
       end
+    end
+  end
+
+  # Match Gateway.Queue's handoff. A fast request must not finish before
+  # its monitor exists or its successful exit looks like a failed request.
+  # Once released, work no longer depends on the socket that accepted it.
+  defp await_request_start(owner) do
+    ref = Process.monitor(owner)
+
+    receive do
+      {^owner, :run} -> Process.demonitor(ref, [:flush])
+      {:DOWN, ^ref, :process, ^owner, _reason} -> exit(:normal)
     end
   end
 

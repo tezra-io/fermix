@@ -254,10 +254,10 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
     client = open!(driver, client, 1, 3)
 
-    {_hello, client} =
+    {[%{"type" => "server_hello"}], client} =
       line!(driver, client, %{"type" => "client_hello", "protocol_version" => 7}, 4)
 
-    {_index, client} =
+    {[%{"type" => "checklists"}], client} =
       line!(driver, client, %{"type" => "checklists_pull", "profile_id" => "main"}, 5)
 
     _client = send_msg(driver, client, "after-pull", 6)
@@ -396,10 +396,11 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
 
     client = open!(driver, client, 1, 3)
 
-    {_hello, client} =
+    {[%{"type" => "server_hello"}], client} =
       line!(driver, client, %{"type" => "client_hello", "protocol_version" => 8}, 4)
 
-    {_index, client} = line!(driver, client, %{"type" => "trips_pull", "profile_id" => "main"}, 5)
+    {[%{"type" => "trips"}], client} =
+      line!(driver, client, %{"type" => "trips_pull", "profile_id" => "main"}, 5)
 
     _client = send_msg(driver, client, "after-trips", 6)
     assert_receive {:routed, %{type: "msg", draws_trips: true} = routed}, 2_000
