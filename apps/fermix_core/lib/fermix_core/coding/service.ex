@@ -211,9 +211,25 @@ defmodule FermixCore.Coding.Service do
          {:ok, scope} <- Route.select(scope, request["executor_id"], authority(request["type"])),
          :ok <- target(scope, request),
          :ok <- authorized(scope, request["type"]) do
-      Requests.once(scope, request, fn target -> route(target, request) end)
+      Requests.once(scope, request, &perform(&1, request))
     end
   end
+
+  defp perform(s, request) do
+    with {:ok, view} <- route(s, request) do
+      :ok = announce(s, request["type"])
+      {:ok, view}
+    end
+  end
+
+  defp announce(s, type) when type in ~w(coding_update coding_notify coding_forget),
+    do: Activity.announce(s, {:coding_index, s.executor_id})
+
+  defp announce(s, type)
+       when type in ~w(coding_grant coding_ungrant coding_project_attach coding_project_detach coding_project_rename coding_project_remove),
+       do: Activity.announce(s, {:coding_refresh, s.executor_id})
+
+  defp announce(_, _), do: :ok
 
   defp authority(type)
        when type in ~w(coding_inbox coding_events coding_notice coding_read coding_presented),
@@ -297,7 +313,8 @@ defmodule FermixCore.Coding.Service do
   defp route(scope, %{"type" => "coding_default", "expected_rev" => rev, "clear" => clear}),
     do: home(scope, {:default, scope, rev, clear})
 
-  defp route(scope, %{"type" => type} = request) when type in ["coding_list", "coding_open"] do
+  defp route(scope, %{"type" => type} = request)
+       when type in ["coding_list", "coding_changes", "coding_open"] do
     with {:ok, view} <-
            Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request) do
       enrich(scope, view)

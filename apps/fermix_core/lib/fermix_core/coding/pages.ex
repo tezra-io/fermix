@@ -29,6 +29,13 @@ defmodule FermixCore.Coding.Pages do
     SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id AND thread_id=h.thread_id)
   """
 
+  @select """
+    SELECT t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.updated_at,t.pinned,t.archived,
+      h.vendor,h.model,h.source,h.holder,CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
+      CASE WHEN s.coverage='missing' THEN 'unavailable' ELSE v.status END,#{@attributes}
+    #{@tables}
+  """
+
   @spec page(term(), map(), map()) :: {:ok, map()} | {:error, term()}
   def page(conn, %{home: home, owner: owner} = scope, query) when is_map(query) do
     limit = Map.get(query, :limit, 50)
@@ -43,7 +50,10 @@ defmodule FermixCore.Coding.Pages do
          {:ok, rows} <- rows(conn, scope, filters, offset, limit),
          {:ok, page} <- pack(rows, limit, &view/1) do
       next = if length(rows) > length(page), do: token(rev, offset + length(page), secret, key)
-      {:ok, %{revision: rev, rows: page, next_cursor: next, coverage: sources}}
+      cursor = token(0, rev, secret, change_key(scope))
+
+      {:ok,
+       %{revision: rev, rows: page, next_cursor: next, coverage: sources, change_cursor: cursor}}
     else
       false -> {:error, :invalid_limit}
       {:error, reason} -> {:error, reason}
@@ -51,12 +61,96 @@ defmodule FermixCore.Coding.Pages do
     end
   end
 
+  @spec changes(term(), map(), String.t(), pos_integer()) :: {:ok, map()} | {:error, term()}
+  def changes(conn, s, cursor, limit) when is_binary(cursor) and limit in 1..50 do
+    key = change_key(s)
+
+    with {:ok, [[rev, secret]]} <-
+           DB.query_all(conn, "SELECT revision,secret FROM coding_index", []),
+         {:ok, seq} <- offset(cursor, 0, secret, key),
+         :ok <- contiguous(conn, seq, rev),
+         {:ok, sources} <- coverage(conn, s),
+         {:ok, events} <- latest(conn, s, seq, limit),
+         {:ok, entries} <- changed_rows(conn, s, events),
+         {:ok, page} <- pack(entries, limit, & &1) do
+      more = length(events) > length(page)
+      through = if more, do: hd(Enum.at(events, length(page) - 1)), else: rev
+      {removed, rows} = Enum.split_with(page, &Map.has_key?(&1, :removed))
+
+      {:ok,
+       %{
+         rows: rows,
+         removed: removed,
+         more: more,
+         revision: rev,
+         coverage: sources,
+         change_cursor: token(0, through, secret, key)
+       }}
+    else
+      {:ok, _} -> {:error, :invalid_index}
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  defp change_key(s) do
+    s
+    |> Map.take([:home, :owner, :executor_id, :binding_revision, :actor, :generation])
+    |> Map.put(:scope, "row_changes")
+    |> Protocol.digest()
+  end
+
+  # Only a contiguous range can be repaired incrementally. Another
+  # permission generation, or a gap older than the journal, requires a page.
+  defp contiguous(conn, seq, revision) when revision >= seq and revision - seq <= 1024 do
+    expected = revision - seq
+
+    case DB.query_all(conn, "SELECT COUNT(*) FROM coding_row_changes WHERE seq>?", [seq]) do
+      {:ok, [[^expected]]} -> :ok
+      {:ok, _} -> {:error, :stale_page}
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  defp contiguous(_, _, _), do: {:error, :stale_page}
+
+  defp latest(conn, s, seq, limit) do
+    sql = """
+    SELECT seq,task_id,revision,removed FROM coding_row_changes WHERE seq IN (
+      SELECT MAX(seq) FROM coding_row_changes WHERE home=? AND owner=? AND seq>? GROUP BY task_id
+    ) ORDER BY seq LIMIT ?
+    """
+
+    DB.query_all(conn, sql, [s.home, s.owner, seq, limit + 1])
+  end
+
+  defp changed_rows(_conn, _s, []), do: {:ok, []}
+
+  defp changed_rows(conn, s, events) do
+    ids = for [_, id, _, 0] <- events, do: id
+
+    sql = """
+    #{@select}
+    WHERE t.home=? AND t.owner=? AND s.coverage!='checking' AND t.task_id IN (SELECT value FROM json_each(?))
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, Jason.encode!(ids)]),
+         true <- length(ids) == length(rows) do
+      by_id = Map.new(rows, &{hd(&1), view(&1)})
+
+      {:ok,
+       Enum.map(events, fn
+         [_, id, _, 0] -> Map.fetch!(by_id, id)
+         [_, id, rev, 1] -> %{task_id: id, revision: rev, removed: true}
+       end)}
+    else
+      false -> {:error, :stale_page}
+      {:error, why} -> {:error, why}
+    end
+  end
+
   defp rows(conn, scope, query, offset, limit) do
     sql = """
-    SELECT t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.updated_at,t.pinned,t.archived,
-      h.vendor,h.model,h.source,h.holder,CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
-      CASE WHEN s.coverage='missing' THEN 'unavailable' ELSE v.status END,#{@attributes}
-    #{@tables}
+    #{@select}
     WHERE t.home=?1 AND t.owner=?2 AND s.coverage!='checking' AND (?3 IS NULL OR t.project_id=?3) AND t.archived=?4
       AND (?5 IS NULL OR instr(lower(t.title),lower(?5))>0)
       AND (?6 IS NULL OR (?6='ungrouped' AND t.project_id IS NULL) OR (?6='pinned' AND t.pinned=1) OR (?6='attention' AND v.status='needs_input') OR

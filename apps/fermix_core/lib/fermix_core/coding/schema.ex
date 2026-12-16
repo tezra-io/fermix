@@ -135,6 +135,37 @@ defmodule FermixCore.Coding.Schema do
   );
   """
 
+  @doc "A bounded, executor-local row cursor. Access changes intentionally leave gaps."
+  @spec row_changes() :: String.t()
+  def row_changes do
+    """
+    CREATE TABLE coding_row_changes (
+      seq INTEGER PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL,
+      task_id TEXT NOT NULL, revision INTEGER NOT NULL, removed INTEGER NOT NULL
+    );
+    CREATE TRIGGER coding_trim_changes AFTER INSERT ON coding_row_changes
+      BEGIN DELETE FROM coding_row_changes WHERE seq<=new.seq-1024; END;
+    CREATE TRIGGER coding_source_restored AFTER UPDATE OF coverage ON coding_sources
+      WHEN old.coverage IN ('checking','missing') AND new.coverage NOT IN ('checking','missing')
+      BEGIN UPDATE coding_index SET revision=revision+1; END;
+    """ <> Enum.map_join(~w(insert update delete), &task_trigger/1)
+  end
+
+  defp task_trigger(action) do
+    {row, removed} = if action == "delete", do: {"old", 1}, else: {"new", 0}
+
+    """
+    DROP TRIGGER coding_index_#{action};
+    CREATE TRIGGER coding_index_#{action} AFTER #{action} ON coding_tasks
+    BEGIN
+      UPDATE coding_index SET revision=revision+1;
+      INSERT INTO coding_row_changes
+        SELECT revision,#{row}.home,#{row}.owner,#{row}.task_id,#{row}.revision+#{removed},#{removed}
+        FROM coding_index;
+    END;
+    """
+  end
+
   @spec catalog() :: String.t()
   def catalog, do: @catalog
 

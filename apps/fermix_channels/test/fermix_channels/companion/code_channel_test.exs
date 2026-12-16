@@ -1,9 +1,11 @@
 defmodule FermixChannels.Companion.CodeChannelTest do
   use ExUnit.Case, async: true
   alias FermixChannels.Companion.Endpoint
+  alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Alert
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Service
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodeNotices
   alias FermixTestSupport.CodingStore
@@ -37,6 +39,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
 
     scan = fn source, _, _ ->
       send(test, {:scan, source.vendor})
+      send(test, {:observed, source})
       {:ok, %{changed: 0, cursor: nil}}
     end
 
@@ -45,6 +48,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         {Index,
          name: nil,
          store: store,
+         registry: registry,
          watch: fn _ -> {:ok, []} end,
          enabled?: fn -> true end,
          profile_mark: fn _ -> :fixture end,
@@ -112,7 +116,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       ])
 
     on_exit(fn -> :gen_tcp.close(socket) end)
-    %{socket: socket, registry: registry, opts: coding}
+    %{socket: socket, registry: registry, opts: coding, store: store, home: home}
   end
 
   defp send_request(ctx, event) do
@@ -240,6 +244,82 @@ defmodule FermixChannels.Companion.CodeChannelTest do
              send_request(ctx, %{type: "msg", client_msg_id: "chat1", text: "start"})
 
     assert {:error, :closed} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+  end
+
+  test "an active list receives only changed rows and resumes with the same cursor", ctx do
+    assert %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+    base = %{coding_v: 1, executor_id: host, binding_revision: target["binding_revision"]}
+
+    grant =
+      Map.merge(base, %{
+        type: "coding_continue",
+        request_id: "r1",
+        expected_rev: 0,
+        action_window: window
+      })
+
+    assert %{"type" => "coding_result"} = send_request(ctx, grant)
+    assert_receive {:observed, %{vendor: "codex"} = source}
+
+    assert %{"result" => %{"change_cursor" => start, "rows" => []}} =
+             send_request(ctx, Map.merge(base, %{type: "coding_list", request_id: "r2"}))
+
+    row = %{
+      native_id: "native_secret",
+      folder_id: "checkout",
+      root: ctx.home,
+      cwd: ctx.home,
+      updated_at: 100,
+      source: "cli",
+      agent: "codex",
+      title: "New task",
+      holder: "external"
+    }
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:delta, source, [row]}}, server: ctx.store)
+
+    :ok = Activity.signal(ctx.opts, {:index, source.home, source.owner}, {:coding_index, host})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+
+    assert %{
+             "type" => "coding_rows",
+             "executor_id" => ^host,
+             "change_cursor" => next,
+             "rows" => [%{"task_id" => task, "revision" => 1, "title" => "New task"}],
+             "more" => false
+           } = Jason.decode!(line)
+
+    refute line =~ "native_secret"
+    refute line =~ ctx.home
+    assert next != start
+
+    assert %{"result" => %{"change_cursor" => ^next, "rows" => [%{"task_id" => ^task}]}} =
+             send_request(
+               ctx,
+               Map.merge(base, %{type: "coding_changes", cursor: start, request_id: "recovery"})
+             )
+
+    assert %{"result" => %{"rows" => [], "removed" => []}} =
+             send_request(
+               ctx,
+               Map.merge(base, %{type: "coding_changes", cursor: next, request_id: "caught_up"})
+             )
+
+    assert :ok = Index.revoke(source, ctx.opts[:index])
+    assert {:ok, updated} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+
+    assert %{"type" => "coding_changed", "executor_id" => ^host, "resync" => true} =
+             Jason.decode!(updated)
+
+    refute updated =~ "New task"
+
+    assert %{"type" => "coding_error", "code" => "stale_page"} =
+             send_request(
+               ctx,
+               Map.merge(base, %{type: "coding_changes", cursor: next, request_id: "stale"})
+             )
   end
 
   @tag slow: true

@@ -160,6 +160,55 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
   end
 
+  test "the row cursor coalesces updates, includes a tombstone and never crosses a binding",
+       ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 2} = catalog(ctx, {:page, s, [entry(1, ctx), entry(2, ctx)], nil, :complete})
+    assert {:ok, %{rows: [two, one], change_cursor: start}} = catalog(ctx, {:list, s, %{}})
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [%{entry(1, ctx) | title: "First change"}]})
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [%{entry(1, ctx) | title: "New title"}]})
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [entry(3, ctx)]})
+    assert {:ok, :forgotten} = catalog(ctx, {:forget, s, two.task_id, two.revision})
+
+    assert {:ok, %{rows: [changed], removed: [], more: true, change_cursor: middle}} =
+             catalog(ctx, {:changes, s, start, 1})
+
+    assert changed.task_id == one.task_id and changed.revision == 3
+    assert changed.title == "New title"
+
+    assert {:ok, %{rows: [new], removed: [gone], more: false, change_cursor: last}} =
+             catalog(ctx, {:changes, s, middle, 50})
+
+    assert gone.task_id == two.task_id and gone.revision > two.revision
+    refute new.task_id in [one.task_id, two.task_id]
+
+    assert {:ok, %{rows: [], removed: [], change_cursor: ^last}} =
+             catalog(ctx, {:changes, s, last, 50})
+
+    for wrong <- [%{s | owner: "guest"}, %{s | home: "other"}, %{s | generation: "new"}] do
+      assert {:error, :stale_page} = catalog(ctx, {:changes, wrong, start, 20})
+    end
+
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:error, :stale_page} = catalog(ctx, {:changes, s, last, 20})
+  end
+
+  test "only a bounded tail of metadata changes is kept and stale readers resync", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, %{change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
+
+    for batch <- 1..21 do
+      rows = for n <- 1..50, do: entry(50 * batch + n, ctx)
+      assert {:ok, 50} = catalog(ctx, {:page, s, rows, nil, :complete})
+    end
+
+    assert {:error, :stale_page} = catalog(ctx, {:changes, s, cursor, 50})
+    assert {:ok, %{change_cursor: fresh}} = catalog(ctx, {:list, s, %{}})
+    assert {:ok, %{rows: [], removed: []}} = catalog(ctx, {:changes, s, fresh, 50})
+  end
+
   test "large row metadata still fits an app frame and every row remains reachable", ctx do
     s = ctx.source
     assert {:ok, :active} = catalog(ctx, {:activate, s})

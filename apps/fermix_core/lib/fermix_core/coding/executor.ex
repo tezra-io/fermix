@@ -40,6 +40,11 @@ defmodule FermixCore.Coding.Executor do
          do: {:ok, facts(scope, agents)}
   end
 
+  def call(scope, %{"type" => "coding_changes", "cursor" => cursor} = request) do
+    with {:ok, page} <- catalog(scope, {:changes, scope, cursor, Map.get(request, "limit", 50)}),
+         do: {:ok, Map.put(page, :executor_id, scope.executor_id)}
+  end
+
   def call(scope, %{"type" => "coding_list"} = request) do
     opts = %{
       limit: Map.get(request, "limit", 50),

@@ -63,3 +63,4 @@
 {"type":"coding_notice","coding_v":1,"request_id":"request_62","executor_id":"studio_02","binding_revision":1,"notice_id":"notice_id_01"}
 {"type":"coding_notify","coding_v":1,"request_id":"request_63","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","task_id":"task_id_01","notify_when_finished":true}
 {"type":"coding_children","coding_v":1,"request_id":"request_64","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","cursor":"cursor_01","limit":50}
+{"type":"coding_changes","coding_v":1,"request_id":"request_65","executor_id":"studio_02","binding_revision":1,"cursor":"cursor_01","limit":50}

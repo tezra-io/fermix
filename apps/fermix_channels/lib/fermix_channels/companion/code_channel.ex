@@ -24,7 +24,7 @@ defmodule FermixChannels.Companion.CodeChannel do
          hello = if(pairing, do: Map.put(hello, :notices_v, 1), else: hello),
          :ok <- subscribe(scope, state),
          :ok <- send_frame(state, Map.merge(hello, %{type: "coding_hello", primary_epoch: epoch})) do
-      code = %{scope: scope, pending: %{}, opened: MapSet.new()}
+      code = %{scope: scope, pending: %{}, opened: MapSet.new(), watches: %{}}
       {:ok, %{state | version: version, scope: :code, code: code}}
     else
       false -> {:error, :unavailable}
@@ -89,7 +89,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   defp task(code, state, msg) do
     scope = code.scope
     task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> Service.call(scope, msg) end)
-    info = Map.take(msg, ~w(type executor_id task_id request_id))
+    info = Map.take(msg, ~w(type executor_id task_id request_id binding_revision))
     {:cont, put_in(state.code.pending[task.ref], info)}
   end
 
@@ -122,7 +122,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   end
 
   def handle_info({:coding_progress, host, task, seq}, %{code: code} = state) do
-    if MapSet.member?(code.opened, {host, task}) and Service.permitted?(code.scope, host) do
+    if MapSet.member?(code.opened, {host, task}) and permitted?(state, host) do
       emit(state, %{
         type: "coding_changed",
         executor_id: host,
@@ -135,23 +135,28 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  def handle_info({:coding_activity, executor, task, status}, %{code: code} = state) do
-    visible = status != :progress or MapSet.member?(code.opened, {executor, task})
+  def handle_info({:coding_activity, host, task, status}, %{code: code} = state) do
+    visible = status != :progress or MapSet.member?(code.opened, {host, task})
 
-    if visible and Service.permitted?(code.scope, executor),
-      do:
-        emit(state, %{
-          type: "coding_changed",
-          executor_id: executor,
-          task_id: task,
-          status: status
-        }),
-      else: {:noreply, state}
+    if visible and permitted?(state, host) do
+      frame = %{type: "coding_changed", executor_id: host, task_id: task, status: status}
+      with {:noreply, next} <- emit(state, frame), do: wake(next, host)
+    else
+      {:noreply, state}
+    end
   end
 
-  def handle_info({:coding_index, executor}, %{code: code} = state) do
-    if Service.permitted?(code.scope, executor),
-      do: emit(state, %{type: "coding_changed", executor_id: executor}),
+  def handle_info({:coding_index, host}, %{code: code} = state) do
+    cond do
+      not permitted?(state, host) -> {:noreply, state}
+      Map.has_key?(code.watches, host) -> wake(state, host)
+      true -> emit(state, %{type: "coding_changed", executor_id: host})
+    end
+  end
+
+  def handle_info({:coding_refresh, host}, %{code: code} = state) do
+    if Map.has_key?(code.watches, host) and permitted?(state, host),
+      do: resync(state, host),
       else: {:noreply, state}
   end
 
@@ -161,6 +166,17 @@ defmodule FermixChannels.Companion.CodeChannel do
   defp complete(state, ref, result) do
     {request, remaining} = Map.pop(state.code.pending, ref)
     state = put_in(state.code.pending, remaining)
+    finish(state, request, result)
+  end
+
+  defp finish(state, %{rows_for: host, from: from}, result) do
+    case state.code.watches[host] do
+      %{cursor: ^from} = watch -> deliver_rows(state, host, watch, result)
+      _ -> {:noreply, state}
+    end
+  end
+
+  defp finish(state, request, result) do
     id = request["request_id"]
 
     case result do
@@ -168,7 +184,11 @@ defmodule FermixChannels.Companion.CodeChannel do
         if Service.permitted?(state.code.scope, request["executor_id"], request["type"]) and
              state.move_in_progress.() == :none,
            do:
-             emit(track(state, request), %{type: "coding_result", request_id: id, result: view}),
+             emit(track(state, request, view), %{
+               type: "coding_result",
+               request_id: id,
+               result: view
+             }),
            else: emit(state, error(id, :not_authorized))
 
       {:error, reason} ->
@@ -176,7 +196,7 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  defp track(state, %{"type" => type, "task_id" => id, "executor_id" => host})
+  defp track(state, %{"type" => type, "task_id" => id, "executor_id" => host}, _view)
        when type in ["coding_open", "coding_close"] do
     set = state.code.opened
     key = {host, id}
@@ -184,7 +204,83 @@ defmodule FermixChannels.Companion.CodeChannel do
     put_in(state.code.opened, next)
   end
 
-  defp track(state, _), do: state
+  defp track(state, %{"type" => type, "executor_id" => host, "binding_revision" => binding}, view)
+       when type in ["coding_list", "coding_changes"] do
+    cursor = view[:change_cursor] || view["change_cursor"]
+    rev = view[:revision] || view["revision"]
+    previous = state.code.watches[host]
+
+    if is_binary(cursor) and (is_nil(previous) or previous.rev <= rev) do
+      put_in(state.code.watches[host], %{
+        binding: binding,
+        cursor: cursor,
+        rev: rev,
+        busy: false,
+        dirty: false
+      })
+    else
+      state
+    end
+  end
+
+  defp track(state, _, _), do: state
+
+  defp permitted?(state, host),
+    do: state.move_in_progress.() == :none and Service.permitted?(state.code.scope, host)
+
+  # An observer holds one cursor and at most one read per executor. A busy
+  # app gets an explicit resync instead of queuing one task per file event.
+  defp wake(%{code: code} = state, host) do
+    case code.watches[host] do
+      nil -> {:noreply, state}
+      %{busy: true} -> {:noreply, put_in(state.code.watches[host].dirty, true)}
+      _ when map_size(code.pending) >= @in_flight -> resync(state, host)
+      watch -> read_rows(state, host, watch)
+    end
+  end
+
+  defp read_rows(state, host, watch) do
+    scope = state.code.scope
+
+    msg = %{
+      "type" => "coding_changes",
+      "coding_v" => Protocol.version(),
+      "cursor" => watch.cursor,
+      "executor_id" => host,
+      "binding_revision" => watch.binding,
+      "request_id" => "subscription"
+    }
+
+    task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> Service.call(scope, msg) end)
+    state = put_in(state.code.pending[task.ref], %{rows_for: host, from: watch.cursor})
+    {:noreply, put_in(state.code.watches[host].busy, true)}
+  end
+
+  defp deliver_rows(state, host, watch, {:ok, page}) do
+    cursor = page[:change_cursor] || page["change_cursor"]
+    more = page[:more] || page["more"]
+
+    if is_binary(cursor) and permitted?(state, host) do
+      rev = page[:revision] || page["revision"]
+      next = %{watch | cursor: cursor, rev: rev, busy: false, dirty: false}
+      state = put_in(state.code.watches[host], next)
+      frame = Map.merge(page, %{type: "coding_rows", from_cursor: watch.cursor})
+
+      follow_rows(emit(state, frame), host, watch.dirty and more != true)
+    else
+      resync(state, host)
+    end
+  end
+
+  defp deliver_rows(state, host, _, {:error, _reason}), do: resync(state, host)
+
+  defp follow_rows({:noreply, state}, host, true), do: wake(state, host)
+  defp follow_rows(reply, _, _), do: reply
+
+  defp resync(state, host) do
+    state = update_in(state.code.watches, &Map.delete(&1, host))
+    emit(state, %{type: "coding_changed", executor_id: host, resync: true})
+  end
 
   defp close(state, reason) do
     _written = send_frame(state, error(nil, reason))

@@ -1796,6 +1796,26 @@ role, agent, source, model, holder, observation and latest state. A review
 thread ID selects the corresponding `coding_findings`. Do not create
 sidebar sessions from these rows.
 
+### List changes
+
+The scope registers before the initial page. Save its `change_cursor`
+separately from the filter's `next_cursor` and the inbox cursor. An
+observed list receives `coding_rows` with `executor_id`, `from_cursor`,
+`change_cursor`, `revision`, `rows`, `removed`, `coverage` and `more`.
+Apply a frame only at its starting cursor. Merge by executor and task
+ID and revision, reapplying local filters. A removal contains the task
+ID and a later revision. A metadata change can update more than one
+view of a task. No command output travels on this stream.
+
+Use `coding_changes` with the last applied change cursor on reconnect,
+a missed frame or `more`. Continue until `more` is false. On
+`stale_page` or `coding_changed` with `resync: true`, discard the
+affected executor's cached rows and cursors. Recheck access before
+loading a fresh list. Access changes break continuity on purpose. The
+executor keeps at most 1,024 positions containing opaque identifiers
+and revisions. A slow reader may need a fresh page. Read and withdrawal
+changes have their own durable notice cursor.
+
 ### Owner turns and recovery
 
 `coding_folders` pages the executing account's visible directories. Use

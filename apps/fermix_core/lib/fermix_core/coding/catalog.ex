@@ -339,6 +339,9 @@ defmodule FermixCore.Coding.Catalog do
       else: update_task(conn, sql, args)
   end
 
+  def execute(conn, {:changes, s, cursor, limit}) when is_map(s) and is_binary(cursor),
+    do: Pages.changes(conn, s, cursor, limit)
+
   def execute(conn, {:children, s, id, cursor, limit}) when is_map(s) and is_binary(id),
     do: Pages.children(conn, s, id, cursor, limit)
 

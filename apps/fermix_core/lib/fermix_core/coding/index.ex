@@ -131,7 +131,7 @@ defmodule FermixCore.Coding.Index do
 
       item ->
         case suspend_profile(state, item.source, reason) do
-          {:ok, _} -> {:reply, :ok, detach(state, k)}
+          {:ok, _} -> {:reply, :ok, removed(state, item.source)}
           {:error, why} -> {:reply, {:error, why}, state}
         end
     end
@@ -139,7 +139,7 @@ defmodule FermixCore.Coding.Index do
 
   def handle_call({:revoke, s}, _from, state) do
     case catalog(state, {:revoke, s}) do
-      {:ok, :revoked} -> {:reply, :ok, detach(state, key(s))}
+      {:ok, :revoked} -> {:reply, :ok, removed(state, s)}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -254,6 +254,7 @@ defmodule FermixCore.Coding.Index do
   defp verify(state, s) do
     case catalog(state, {:pause, s, :checking}) do
       {:ok, :paused} ->
+        :ok = signal(state, s)
         check_profile(state, s)
 
       {:error, why} ->
@@ -287,6 +288,7 @@ defmodule FermixCore.Coding.Index do
   defp checked(state, s, %{ready: true, account_id: id}) when id == s.account_id do
     with true <- state.enabled?.(),
          {:ok, :active} <- catalog(state, {:activate, s}) do
+      :ok = signal(state, s)
       observe(state, s)
     else
       false -> state
@@ -305,6 +307,7 @@ defmodule FermixCore.Coding.Index do
         {:error, why} -> {:error, why}
       end
 
+    :ok = signal(state, s)
     state.report.(s, result)
     state
   end
@@ -444,6 +447,19 @@ defmodule FermixCore.Coding.Index do
   end
 
   defp progress(item, {:error, reason}), do: %{item | status: {:incomplete, reason}}
+
+  defp removed(state, s) do
+    :ok = signal(state, s)
+    detach(state, key(s))
+  end
+
+  defp signal(state, s) do
+    Activity.signal(
+      [registry: state.registry],
+      {:index, s.home, s.owner},
+      {:coding_index, s.executor_id}
+    )
+  end
 
   defp detach(state, k) do
     case Map.pop(state.sources, k) do
