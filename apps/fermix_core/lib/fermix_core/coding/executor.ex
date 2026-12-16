@@ -189,6 +189,7 @@ defmodule FermixCore.Coding.Executor do
           :status
         ])
 
+      view = Map.put(view, :failure_message, Protocol.failure_message(view.failure))
       activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
       {:ok, Map.merge(view, activity) |> Map.put(:executor_id, scope.executor_id)}
     end

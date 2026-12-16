@@ -37,6 +37,9 @@ defmodule FermixCore.Coding.Items do
   def codex(_unknown, _audience), do: []
 
   @spec claude(map(), :phone | :desktop) :: [map()]
+  def claude(%{"type" => "assistant", "isApiErrorMessage" => true}, _),
+    do: [%{kind: "warning", status: "failed"}]
+
   def claude(%{"type" => role, "message" => %{"content" => body}} = row, _)
       when role in ["user", "assistant"] do
     if row["isMeta"] == true or row["isSidechain"] == true, do: [], else: content(body, role)

@@ -24,6 +24,32 @@ defmodule FermixCoding.Driver do
     Enum.join([one, two, three, four, five], "-")
   end
 
+  @doc "Project a terminal provider error without losing earlier events decoded in the same packet."
+  @spec failed(map(), atom()) :: reply()
+  def failed(state, code)
+      when is_map(state) and
+             code in [
+               :signed_out,
+               :forbidden,
+               :rate_limited,
+               :quota,
+               :context_full,
+               :sandbox_unavailable,
+               :model_unavailable,
+               :provider_busy,
+               :native_error
+             ] do
+    event = %{"type" => "error", "code" => Atom.to_string(code)}
+    {:ok, %{state | stage: :done}, [{:event, event}]}
+  end
+
+  @spec http_error(term()) :: atom()
+  def http_error(401), do: :signed_out
+  def http_error(403), do: :forbidden
+  def http_error(429), do: :rate_limited
+  def http_error(status) when status in [502, 503, 529], do: :provider_busy
+  def http_error(_status), do: :native_error
+
   @spec item(String.t(), map()) :: action()
   def item(kind, fields) when is_binary(kind) and is_map(fields),
     do: {:event, Map.merge(fields, %{"type" => "item", "kind" => kind})}

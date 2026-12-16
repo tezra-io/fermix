@@ -51,6 +51,42 @@ defmodule FermixCore.Coding.Protocol do
     "cli_unavailable" => "Install the coding CLI on the selected computer and check again.",
     "unsupported_cli" =>
       "This CLI version is not supported. Check the installation on the selected computer.",
+    "expired" => "Renew the CLI sign-in on the selected computer and check again.",
+    "authentication_required" =>
+      "Check the CLI account on the selected computer before resuming.",
+    "forbidden" => "The provider denied access. Check account and workspace permissions.",
+    "quota" =>
+      "The provider’s usage or spending limit was reached. Check the plan before sending again.",
+    "rate_limited" =>
+      "The provider is rate limiting this request. Check usage before trying again.",
+    "context_full" => "The provider’s context is full. Review the last result before continuing.",
+    "sandbox_unavailable" =>
+      "The provider reported a sandbox error. Check its setup on the execution computer.",
+    "model_unavailable" => "The model is unavailable. Review the choices for this session.",
+    "provider_busy" =>
+      "The provider could not serve the request. Check the last result before retrying.",
+    "owner_stop" => "You stopped this turn. Check for partial changes before continuing.",
+    "access_revoked" => "Code access was withdrawn. Check permissions on the execution computer.",
+    "worker_lost" =>
+      "Fermix lost contact with the coding worker. Check the native session before continuing.",
+    "stop_unconfirmed" => "Fermix could not confirm the stop. Check the original computer.",
+    "incomplete_result" => "The CLI closed without a final result. Check for partial changes.",
+    "launch_failed" => "The coding agent could not start. Check the CLI and project access.",
+    "answer_unconfirmed" => "Fermix could not confirm the answer. Reopen the native session.",
+    "invalid_event" =>
+      "The CLI returned an unreadable event. Check its version on the execution computer.",
+    "unsupported_decision" => "This request needs attention in the provider’s own interface.",
+    "pending_decision" =>
+      "The provider stopped with an unanswered request. Check the native history.",
+    "review_not_isolated" =>
+      "Review stopped because the requested read-only scope could not be verified.",
+    "review_too_large" =>
+      "The review exceeded its output limit. Select a smaller set of changes.",
+    "permission_denied" => "The requested operation is outside this session’s permissions.",
+    "incompatible" =>
+      "The CLI did not confirm the chosen model or settings. Refresh the session options.",
+    "native_error" =>
+      "The coding agent reported an error. Check its history on the execution computer.",
     "signed_out" => "Sign in to the coding CLI on the selected computer, then check again.",
     "confirmation_required" =>
       "Review the exact rule and its scope before confirming it on this device.",
@@ -95,6 +131,12 @@ defmodule FermixCore.Coding.Protocol do
     "frame_too_large" => "This result is too large to display. Open a smaller selection.",
     "operation_failed" => "Code could not complete this request. Check the session status."
   }
+
+  @spec failure_message(String.t() | nil) :: String.t() | nil
+  def failure_message(nil), do: nil
+
+  def failure_message(code) when is_binary(code),
+    do: Map.get(@messages, code, @messages["native_error"])
 
   @doc "Never reflect a filesystem path, native diagnostic or untrusted linked error."
   @spec error(String.t() | nil, term()) :: map()

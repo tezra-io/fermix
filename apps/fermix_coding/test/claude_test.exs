@@ -252,6 +252,39 @@ defmodule FermixCoding.ClaudeTest do
              })
   end
 
+  test "a forbidden action and a provider retry never masquerade as a Claude sign-out" do
+    {s, id} = running()
+    retry = %{"type" => "system", "subtype" => "api_retry", "error" => "authentication_failed"}
+
+    assert {:ok, ^s, [{:event, %{"kind" => "progress", "phase" => "retry"}}]} =
+             Claude.native(s, retry)
+
+    for {status, code} <- [{401, "signed_out"}, {403, "forbidden"}, {429, "rate_limited"}] do
+      diagnostic = %{
+        "type" => "assistant",
+        "error" => "authentication_failed",
+        "api_error_status" => status,
+        "message" => %{"content" => [%{"type" => "text", "text" => "private diagnostic"}]}
+      }
+
+      assert {:ok, ^s, []} = Claude.native(s, diagnostic)
+
+      result = %{
+        "type" => "result",
+        "subtype" => "success",
+        "is_error" => true,
+        "session_id" => id,
+        "api_error_status" => status,
+        "result" => "private diagnostic"
+      }
+
+      assert {:ok, %{stage: :done}, [{:event, %{"type" => "error", "code" => ^code} = safe}]} =
+               Claude.native(s, result)
+
+      refute inspect(safe) =~ "private"
+    end
+  end
+
   test "usage from the final result is a turn total and never double counts reasoning" do
     {s, id} = running()
 

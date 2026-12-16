@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Catalog do
   alias FermixCore.Coding.LoginStatus
   alias FermixCore.Coding.NativeOutcomes
   alias FermixCore.Coding.Pages
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.ReviewStore
   alias FermixCore.Coding.Spec
   alias FermixCore.Memory.Repo.KeptSql, as: DB
@@ -305,6 +306,7 @@ defmodule FermixCore.Coding.Catalog do
             started_at: began,
             ended_at: ended,
             failure: failure,
+            failure_message: Protocol.failure_message(failure),
             usage: counts(usage),
             source_turn_id: parent,
             review_id: review,

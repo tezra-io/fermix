@@ -166,6 +166,119 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
   end
 
+  defp renewing_driver(task, _, _) do
+    # A single write includes turn/start and the terminal error. Receipt
+    # attribution must survive any packet boundary in the worker.
+    script = ~S"""
+    set -eu
+    IFS= read -r setup
+    echo '{"id":1,"result":{"userAgent":"fermix/0.177.4"}}'
+    IFS= read -r initialized
+    IFS= read -r start
+    printf '%s\n' "$start" >> sessions
+    printf '{"id":2,"result":{"thread":{"id":"same-native"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$PWD"
+    IFS= read -r turn
+    printf '%s\n' "$turn" >> sent
+    case "$start" in
+      *thread/resume*)
+        printf '%s\n' '{"id":3,"result":{"turn":{"id":"second"}}}' '{"method":"turn/completed","params":{"threadId":"same-native","turn":{"id":"second","status":"completed"}}}'
+        ;;
+      *)
+        printf '%s\n' '{"id":3,"result":{"turn":{"id":"first"}}}' '{"method":"error","params":{"threadId":"same-native","turnId":"first","willRetry":false,"error":{"codexErrorInfo":"unauthorized","message":"private details"}}}'
+        ;;
+    esac
+    """
+
+    {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+  end
+
+  test "a provider policy refusal fails exactly once without opening an account incident", ctx do
+    prepare = fn task, req, opts ->
+      {:ok, %{argv: ["-c", script]} = plan} = renewing_driver(task, req, opts)
+
+      denied =
+        String.replace(
+          script,
+          ~s("unauthorized"),
+          ~s({"httpConnectionFailed":{"httpStatusCode":403}})
+        )
+
+      {:ok, %{plan | argv: ["-c", denied]}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{task_id: id}} = Service.call(s, draft)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert %{failure: "forbidden"} = detail(s, id)
+    assert {:ok, %{notices: [%{kind: "failed"}]}} = Service.call(s, request(s, "inbox"))
+
+    assert {:ok, %{turns: [%{failure: "forbidden", failure_message: safe}]}} =
+             Service.call(s, request(s, "details", %{"task_id" => id}))
+
+    refute safe =~ "private details"
+  end
+
+  test "after a native sign-out the same owner resumes the same thread only on an explicit next Send",
+       ctx do
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
+    manager = s.opts[:worker]
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{task_id: id, thread_id: thread} = original} = Service.call(s, draft)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert %{status: "failed", failure: "signed_out", failure_message: message} = detail(s, id)
+    refute message =~ "private"
+    assert {:ok, %{notices: rows}} = Service.call(s, request(s, "inbox"))
+    assert Enum.sort(Enum.map(rows, & &1.kind)) == ["failed", "login"]
+
+    wrong = fn v, _ -> %{vendor: v, account_id: "other", ready: true, state: :ready} end
+    check = request(s, "check", %{"agent" => "codex"})
+
+    assert {:ok, %{state: :account_changed}} =
+             Service.call(%{s | opts: Keyword.put(s.opts, :check, wrong)}, check)
+
+    assert {:ok, %{ready: true, account_id: "userA"}} = Service.call(s, check)
+    assert {:ok, %{notices: [%{kind: "failed"}]}} = Service.call(s, request(s, "inbox"))
+    assert {:ok, ^original} = Service.call(s, draft)
+    sent = Path.join(ctx.project, "sent")
+    assert length(File.read!(sent) |> String.split("\n", trim: true)) == 1
+
+    assert %{status: "failed", revision: rev} = detail(s, id)
+
+    resume =
+      request(s, "turn", %{
+        "intent" => "continue",
+        "text" => "Continue after sign-in",
+        "task_id" => id,
+        "expected_rev" => rev
+      })
+
+    assert {:ok, %{task_id: ^id, thread_id: ^thread, turn_id: next}} = Service.call(s, resume)
+    assert next != original.turn_id
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert Process.alive?(manager) and WorkerManager.status(manager).active == 0
+    assert {:ok, %{turns: [a, b]}} = Service.call(s, request(s, "details", %{"task_id" => id}))
+    assert a.status == "failed" and a.failure == "signed_out" and is_binary(a.turn_ref)
+    assert b.previous_ref == a.turn_ref and b.status == "completed"
+
+    assert [
+             %{"method" => "thread/start"},
+             %{"method" => "thread/resume", "params" => %{"threadId" => "same-native"}}
+           ] =
+             read_requests(ctx.project, "sessions")
+
+    assert length(read_requests(ctx.project, "sent")) == 2
+  end
+
+  defp read_requests(root, name) do
+    Path.join(root, name)
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+  end
+
   test "a durable rule requires a separate actor-bound preview before any native answer", ctx do
     prepare = fn task, _, _ ->
       script = ~S"""

@@ -62,6 +62,52 @@ defmodule FermixCoding.CodexTest do
     }
   end
 
+  test "only a terminal Codex error classifies a login, a policy block or a usage failure" do
+    s = ready()
+
+    codes = [
+      {"unauthorized", "signed_out"},
+      {%{"httpConnectionFailed" => %{"httpStatusCode" => 401}}, "signed_out"},
+      {%{"httpConnectionFailed" => %{"httpStatusCode" => 403}}, "forbidden"},
+      {%{"responseTooManyFailedAttempts" => %{"httpStatusCode" => 429}}, "rate_limited"},
+      {"usageLimitExceeded", "quota"},
+      {"sessionBudgetExceeded", "quota"},
+      {"rateLimitExceeded", "rate_limited"},
+      {"contextWindowExceeded", "context_full"},
+      {"sandboxError", "sandbox_unavailable"},
+      {"other", "native_error"}
+    ]
+
+    for {info, code} <- codes do
+      error = %{"codexErrorInfo" => info, "message" => "private diagnostic suggesting login"}
+      frame = message("error", %{"willRetry" => false, "error" => error})
+
+      assert {:ok, %{stage: :done}, [{:event, %{"type" => "error", "code" => ^code} = safe}]} =
+               Codex.native(s, frame)
+
+      refute inspect(safe) =~ "private"
+      result = %{"id" => "turn-1", "status" => "failed", "error" => error}
+
+      assert {:ok, %{stage: :done}, [{:event, %{"code" => ^code}}]} =
+               Codex.native(s, message("turn/completed", %{"turn" => result}))
+    end
+
+    retry =
+      message("error", %{"willRetry" => true, "error" => %{"codexErrorInfo" => "unauthorized"}})
+
+    assert {:ok, ^s, [{:event, %{"phase" => "retry"}}]} = Codex.native(s, retry)
+
+    for phase <- ~w(Started Completed) do
+      native =
+        message("modelProvider/authRecovery" <> phase, %{
+          "message" => "private provider explanation"
+        })
+
+      assert {:ok, ^s, [{:event, %{"kind" => "progress"} = info}]} = Codex.native(s, native)
+      refute inspect(info) =~ "private"
+    end
+  end
+
   test "exact native resume and effective policy are verified before any paid input" do
     {s, r} = init("thread-A")
     assert r["method"] == "thread/resume"

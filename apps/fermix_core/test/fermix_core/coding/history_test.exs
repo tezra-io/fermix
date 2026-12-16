@@ -75,6 +75,19 @@ defmodule FermixCore.Coding.HistoryTest do
     assert {:error, :output_changed} = History.output(ctx.task, key, id, opts)
   end
 
+  test "a saved provider rejection cannot resurface diagnostics as a Claude reply" do
+    row = %{
+      "type" => "assistant",
+      "isApiErrorMessage" => true,
+      "message" => %{"content" => [%{"type" => "text", "text" => @secret}]}
+    }
+
+    for client <- [:phone, :desktop] do
+      assert [%{kind: "warning", status: "failed"} = item] = Items.claude(row, client)
+      refute inspect(item) =~ @secret
+    end
+  end
+
   test "Claude items keep opaque turn attribution across pages and changing speakers", ctx do
     rows = [
       %{type: "user", uuid: "user-1", message: %{content: "Question"}},

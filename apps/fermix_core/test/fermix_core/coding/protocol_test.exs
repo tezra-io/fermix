@@ -19,6 +19,19 @@ defmodule FermixCore.Coding.ProtocolTest do
     "text" => "Run the tests."
   }
 
+  test "owner stops, vendor failures and unconfirmed exits have distinct recovery advice" do
+    messages =
+      Enum.map(
+        ~w(owner_stop signed_out quota rate_limited forbidden sandbox_unavailable worker_lost native_error),
+        &Protocol.failure_message/1
+      )
+
+    assert Enum.all?(messages, &(is_binary(&1) and byte_size(&1) > 8))
+    assert length(Enum.uniq(messages)) == length(messages)
+    refute Protocol.failure_message("unknown /private/home") =~ "private/home"
+    assert Protocol.failure_message(nil) == nil
+  end
+
   test "missing native history offers a recovery specific to that gap" do
     refute Protocol.error("r", :history_unavailable).message ==
              Protocol.error("r", :operation_failed).message

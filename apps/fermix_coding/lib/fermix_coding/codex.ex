@@ -79,6 +79,8 @@ defmodule FermixCoding.Codex do
        }}
 
   @impl true
+  def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
+
   def native(s, %{"id" => _, "method" => _} = req) do
     if s.review, do: {:error, :permission_denied}, else: Approvals.receive_request(s, req)
   end
@@ -126,7 +128,8 @@ defmodule FermixCoding.Codex do
     do: started(s, id)
 
   def native(s, %{"id" => id, "result" => _}) when is_integer(id) and id >= 4, do: {:ok, s, []}
-  def native(_, %{"id" => _, "error" => _}), do: {:error, :native_error}
+  def native(s, %{"id" => _, "error" => %{"data" => data}}), do: failure(s, data)
+  def native(s, %{"id" => _, "error" => _}), do: Driver.failed(s, :native_error)
 
   def native(s, %{"method" => method, "params" => %{"threadId" => thread} = params})
       when thread == s.thread,
@@ -206,10 +209,14 @@ defmodule FermixCoding.Codex do
   defp notification(s, _, %{"turnId" => other}) when other != s.turn, do: {:ok, s, []}
 
   defp notification(%{turn: id} = s, "turn/completed", %{
-         "turn" => %{"id" => id, "status" => outcome}
+         "turn" => %{"id" => id, "status" => outcome} = turn
        })
        when is_map_key(@status, outcome) and is_binary(id) do
-    {:ok, %{s | stage: :done}, [{:event, %{"type" => "result", "outcome" => @status[outcome]}}]}
+    if outcome == "failed",
+      do: failure(s, turn["error"]),
+      else:
+        {:ok, %{s | stage: :done},
+         [{:event, %{"type" => "result", "outcome" => @status[outcome]}}]}
   end
 
   defp notification(s, "thread/tokenUsage/updated", %{"tokenUsage" => %{"total" => totals}})
@@ -244,8 +251,42 @@ defmodule FermixCoding.Codex do
   defp notification(s, "error", %{"willRetry" => true}),
     do: {:ok, s, [Driver.item("progress", %{"phase" => "retry"})]}
 
-  defp notification(_, "error", _), do: {:error, :native_error}
+  defp notification(s, "error", p), do: failure(s, p["error"])
+
+  defp notification(s, "modelProvider/authRecoveryStarted", _),
+    do: {:ok, s, [Driver.item("progress", %{"phase" => "auth_recovery_started"})]}
+
+  defp notification(s, "modelProvider/authRecoveryCompleted", _),
+    do: {:ok, s, [Driver.item("progress", %{"phase" => "auth_recovery_completed"})]}
+
   defp notification(s, _, _), do: {:ok, s, []}
+
+  defp failure(s, %{"codexErrorInfo" => info}), do: Driver.failed(s, reason(info))
+  defp failure(s, _), do: Driver.failed(s, :native_error)
+
+  defp reason("unauthorized"), do: :signed_out
+  defp reason("rateLimitExceeded"), do: :rate_limited
+  defp reason("contextWindowExceeded"), do: :context_full
+  defp reason("sandboxError"), do: :sandbox_unavailable
+  defp reason("modelNotFound"), do: :model_unavailable
+  defp reason("serverOverloaded"), do: :provider_busy
+
+  defp reason(value)
+       when value in ~w(sessionBudgetExceeded usageLimitExceeded apiKeySpendLimitExceeded projectSpendLimitExceeded organizationSpendLimitExceeded),
+       do: :quota
+
+  defp reason(info) when is_map(info) and map_size(info) == 1 do
+    case Map.to_list(info) do
+      [{kind, %{"httpStatusCode" => status}}]
+      when kind in ~w(httpConnectionFailed responseStreamConnectionFailed responseStreamDisconnected responseTooManyFailedAttempts) ->
+        Driver.http_error(status)
+
+      _ ->
+        :native_error
+    end
+  end
+
+  defp reason(_), do: :native_error
 
   defp delta(s, kind, %{"delta" => text} = p) when is_binary(text) do
     {:ok, s,

@@ -51,6 +51,8 @@ defmodule FermixCoding.Claude do
        %{"type" => "control_request", "request_id" => key, "request" => %{"subtype" => subtype}}}
 
   @impl true
+  def native(%{stage: :done} = s, _frame), do: {:ok, s, []}
+
   def native(s, %{"session_id" => id}) when is_binary(id) and id != s.id,
     do: {:error, :incompatible}
 
@@ -102,13 +104,31 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => "control_cancel_request", "request_id" => id}),
     do: Approvals.resolve(s, :id, id)
 
+  def native(s, %{"type" => "system", "subtype" => "api_retry"}),
+    do: {:ok, s, [Driver.item("progress", %{"phase" => "retry"})]}
+
+  # The assistant envelope can quote the account, credentials or server
+  # response. Only the final structured result decides the failure.
+  def native(s, %{"type" => "assistant", "error" => value}) when not is_nil(value),
+    do: {:ok, s, []}
+
+  def native(s, %{"type" => "assistant", "api_error_status" => n}) when is_integer(n),
+    do: {:ok, s, []}
+
   def native(s, %{"type" => "result", "subtype" => kind, "session_id" => id} = m)
       when id == s.id do
     cond do
-      m["api_error_status"] in [401, 403] -> {:error, :signed_out}
-      kind == "success" and m["is_error"] == false -> finish(s, "completed", m["usage"])
-      m["stop_reason"] in ["interrupted", "cancelled"] -> finish(s, "interrupted", m["usage"])
-      true -> finish(s, "failed", m["usage"])
+      is_integer(m["api_error_status"]) ->
+        Driver.failed(s, Driver.http_error(m["api_error_status"]))
+
+      kind == "success" and m["is_error"] == false ->
+        finish(s, "completed", m["usage"])
+
+      m["stop_reason"] in ["interrupted", "cancelled"] ->
+        finish(s, "interrupted", m["usage"])
+
+      true ->
+        finish(s, "failed", m["usage"])
     end
   end
 

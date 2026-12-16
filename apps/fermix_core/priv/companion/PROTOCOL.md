@@ -1968,6 +1968,15 @@ recovery withdraws that incident. A sign-in alert directs the owner to the
 provider on the named computer even if it has no associated task. A
 missing deadline conveys no assurance of uninterrupted service.
 
+On `coding_open` and in each `coding_details` entry, `failure` is the
+stable reason and `failure_message` is safe to show beside the computer
+name. Treat `signed_out` and `authentication_required` as account issues.
+`forbidden`, `rate_limited` and `quota` have separate recovery steps.
+A retry or native authentication recovery progress item does not mean
+the turn failed or the account changed. Show sign-in alerts only for
+the current incident. Checking the account never resends a prompt or
+changes the outcome of an earlier turn.
+
 Only `recovery = "device_code"` offers a device login. The qualified
 owner installation accepts `coding_login_begin`, `coding_login_status`
 and `coding_login_cancel` in one action window. Only the status request

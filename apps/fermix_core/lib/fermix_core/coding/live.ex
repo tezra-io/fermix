@@ -401,7 +401,7 @@ defmodule FermixCore.Coding.Live do
   end
 
   defp event(_, %{"type" => "error", "code" => code})
-       when code in ~w(signed_out permission_denied unsupported_decision incompatible native_error authentication_required),
+       when code in ~w(signed_out permission_denied forbidden quota rate_limited context_full sandbox_unavailable model_unavailable provider_busy unsupported_decision incompatible native_error authentication_required),
        do: {:end_turn, "failed", code}
 
   defp event(_, _), do: {:error, :unexpected_event}
