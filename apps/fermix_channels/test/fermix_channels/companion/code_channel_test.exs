@@ -1,16 +1,27 @@
 defmodule FermixChannels.Companion.CodeChannelTest do
   use ExUnit.Case, async: true
   alias FermixChannels.Companion.Endpoint
+  alias FermixChannels.Gateway
+  alias FermixChannels.Gateway.Message
+  alias FermixChannels.Gateway.Queue
+  alias FermixCore.AgentLoop
+  alias FermixCore.Agents.MainAgent
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Alert
+  alias FermixCore.Coding.Execution
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Service
+  alias FermixCore.Harness.Continuation
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.ConversationStore
   alias FermixCore.Memory.Repo
+  alias FermixCore.Providers.Telemetry, as: ProviderTelemetry
   alias FermixTestSupport.CodeNotices
+  alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.ParentProcess
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.TelemetryCapture
 
   setup ctx do
     home = SafeRm.make_tmp_dir!("companion-code")
@@ -86,9 +97,13 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       enabled?: fn -> ctx[:off] != true end
     ]
 
+    tasks = start_supervised!({Task.Supervisor, []})
+    coding = if ctx[:driven], do: execution(home, coding, test, ctx[:misroute]), else: coding
+
     pid = if ctx[:descendant], do: ParentProcess.os_pid(), else: String.to_integer(System.pid())
 
     connection = [
+      task_supervisor: tasks,
       registry: registry,
       scope: ctx[:scope] || :all,
       daemon_os_pid: pid,
@@ -116,7 +131,218 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       ])
 
     on_exit(fn -> :gen_tcp.close(socket) end)
-    %{socket: socket, registry: registry, opts: coding, store: store, home: home}
+
+    %{
+      socket: socket,
+      registry: registry,
+      opts: coding,
+      store: store,
+      home: home,
+      tasks: tasks,
+      connections: connections
+    }
+  end
+
+  defmodule Sink do
+    @moduledoc false
+    @spec handle_message(map(), pid()) :: :ok
+    def handle_message(%{content: text}, owner) when is_pid(owner) do
+      send(owner, {:wrong_route, text})
+      :ok
+    end
+  end
+
+  defp execution(home, coding, test, misroute) do
+    File.mkdir_p!(Path.join(home, "project/.git"))
+    driver = CodingDriver.options()
+
+    prepare = fn task, req, opts ->
+      if misroute, do: route_to_test_agent(test, req)
+      CodingDriver.prepare(task, req, opts)
+    end
+
+    coding
+    |> Keyword.merge(Keyword.delete(driver, :registry))
+    |> Keyword.merge(
+      prepare: prepare,
+      os_home: home,
+      home: Path.join(home, "private"),
+      protected: []
+    )
+  end
+
+  defp route_to_test_agent(owner, req) do
+    msg = %Message{
+      id: req["request_id"],
+      channel: "companion",
+      chat_id: "main",
+      sender: "owner",
+      content: req["text"],
+      reply_target: "main"
+    }
+
+    :ok =
+      Gateway.ingest([msg],
+        channel: __MODULE__,
+        agent: Sink,
+        agent_server: owner,
+        reply_fn: fn _ -> flunk("unexpected outbound response") end
+      )
+  end
+
+  defp observe_routes(ctx) do
+    session = :trace.session_create(__MODULE__, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+
+    for {mod, fun, arity} <- [
+          {Execution, :start, 2},
+          {Gateway, :ingest, 2},
+          {Queue, :handle_message, 2},
+          {MainAgent, :checkout_turn_state, 2},
+          {AgentLoop, :run, 1},
+          {ProviderTelemetry, :emit_call, 3},
+          {ConversationStore, :add_message, 4},
+          {Repo, :insert_message, 2},
+          {Repo, :append_mobile_client_message, 2},
+          {Continuation, :dispatch, 4}
+        ] do
+      Code.ensure_loaded!(mod)
+      assert :trace.function(session, {mod, fun, arity}, true, [:local]) == 1
+    end
+
+    for pid <- [ctx.tasks, ctx.opts[:repo], ctx.opts[:sessions], ctx.opts[:worker]] do
+      assert :trace.process(session, pid, true, [:call, :arity, :set_on_spawn]) == 1
+    end
+
+    TelemetryCapture.attach([[:fermix, :harness, :run_start], [:fermix, :harness, :run_complete]],
+      rail: "code"
+    )
+
+    session
+  end
+
+  defp trace_delivered(session) do
+    ref = :trace.delivered(session, :all)
+    assert_receive {:trace_delivered, :all, ^ref}, 10_000
+    assert_received {:trace, _, :call, {Execution, :start, 2}}
+  end
+
+  defp invoke(ctx, scope, op, data \\ %{}) do
+    request = CodingDriver.request(scope, op, data)
+    :ok = :gen_tcp.send(ctx.socket, [Jason.encode!(request), "\n"])
+    receive_result(ctx.socket, request["request_id"], 32)
+  end
+
+  defp receive_result(_socket, _id, 0), do: flunk("no Code receipt within 32 frames")
+
+  defp receive_result(socket, id, left) do
+    {:ok, line} = :gen_tcp.recv(socket, 0, 15_000)
+
+    case Jason.decode!(line) do
+      %{"type" => "coding_result", "request_id" => ^id, "result" => result} -> result
+      %{"type" => "coding_error"} = error -> flunk(inspect(error))
+      %{"type" => "coding_" <> _} -> receive_result(socket, id, left - 1)
+    end
+  end
+
+  defp run_code(ctx, session) do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    [{_, connection, :worker, _}] = DynamicSupervisor.which_children(ctx.connections)
+    assert :trace.process(session, connection, true, [:call, :arity, :set_on_spawn]) == 1
+
+    scope = %{
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"],
+      window: window
+    }
+
+    assert %{"continued" => true} = invoke(ctx, scope, "continue", %{"expected_rev" => 0})
+    {:ok, home} = Repo.coding(:home_id, server: ctx.opts[:repo])
+    {:ok, _} = Registry.register(ctx.registry, {:index, home, "main"}, :desktop)
+    %{"folders" => folders} = invoke(ctx, scope, "folders")
+    folder = Enum.find(folders, &(&1["name"] == "project"))
+
+    assert %{"approved" => true} =
+             invoke(ctx, scope, "grant", %{
+               "folder_id" => folder["folder_id"],
+               "expected_rev" => folder["revision"]
+             })
+
+    text = "Check this isolated project #{System.unique_integer([:positive])}"
+
+    start = %{
+      "text" => text,
+      "intent" => "start",
+      "agent" => "codex",
+      "account_id" => "work",
+      "folder_id" => folder["folder_id"],
+      "expected_rev" => 0
+    }
+
+    assert %{"task_id" => task, "turn_id" => turn} = invoke(ctx, scope, "turn", start)
+    assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
+
+    assert %{"pending" => [card], "revision" => rev} =
+             invoke(ctx, scope, "open", %{"task_id" => task})
+
+    answer = %{
+      "task_id" => task,
+      "turn_id" => turn,
+      "expected_rev" => rev,
+      "decision_id" => card["decision_id"],
+      "digest" => card["digest"],
+      "choice_id" => hd(card["choices"])["id"]
+    }
+
+    assert %{"accepted" => true} = invoke(ctx, scope, "answer", answer)
+    assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+
+    assert %{"notices" => [%{"turn_id" => ^turn, "kind" => "completed"}]} =
+             invoke(ctx, scope, "inbox")
+
+    assert File.read!(Path.join(ctx.home, "project/starts")) == "opened\n"
+
+    assert %{"ref" => "link-1", "choice" => "yes"} =
+             ctx.home |> Path.join("project/answers") |> File.read!() |> Jason.decode!()
+
+    {turn, text}
+  end
+
+  @tag driven: true, misroute: true
+  test "the isolation probe detects an intentional handoff to a local test agent", ctx do
+    session = observe_routes(ctx)
+    {_, text} = run_code(ctx, session)
+    assert_receive {:wrong_route, ^text}
+    trace_delivered(session)
+    assert_received {:trace, _, :call, {Gateway, :ingest, 2}}
+  end
+
+  @tag driven: true
+  test "a Code-only journey crosses the worker and misses every personal agent path", ctx do
+    session = observe_routes(ctx)
+    {turn, text} = run_code(ctx, session)
+    trace = "harness_code_" <> turn
+
+    assert_receive {:telemetry, [:fermix, :harness, :run_start], _,
+                    %{session_id: ^trace} = opened}
+
+    assert_receive {:telemetry, [:fermix, :harness, :run_complete], _,
+                    %{session_id: ^trace} = ended}
+
+    refute inspect([opened, ended]) =~ text
+
+    selector = %{
+      agent_id: "main",
+      kind: "chat_message",
+      channel: "companion",
+      chat_id: "main",
+      thread_scope: "root"
+    }
+
+    assert {:ok, 0} = Repo.message_count(selector, server: ctx.opts[:repo])
+    assert Registry.lookup(ctx.registry, "main") == []
+    trace_delivered(session)
+    refute_received {:trace, _, :call, _}
   end
 
   defp send_request(ctx, event) do
