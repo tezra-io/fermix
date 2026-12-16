@@ -6299,7 +6299,7 @@
           }
         },
         "restart_hold": {
-          "description": "What holds the engine's restart after an update, which the server's update reads: reason move (a move under way, for as long as it runs) or computer_work (work in progress on a computer, at most ten minutes from the oldest one's start), count (the work in progress, 0 for a move), wait_s (the seconds the restart still waits, 0 to 600; 0 once the ten minutes are over) and the sentence; null when nothing holds it. Absent from an engine older than it.",
+          "description": "What holds the engine's restart after an update, which the server's update reads: reason move (a move under way, for as long as it runs) or computer_work (work in progress on a computer, a local coding session holds this until it settles, other work at most ten minutes from the oldest start), count (the work in progress, 0 for a move), wait_s (the seconds the restart still waits, 0 to 600; 0 once the ten minutes are over) and the sentence; null when nothing holds it. Absent from an engine older than it.",
           "oneOf": [
             {
               "type": "object",

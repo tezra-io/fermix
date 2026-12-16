@@ -1,6 +1,28 @@
 defmodule FermixCore.ReleaseProfileTest do
   use ExUnit.Case, async: true
 
+  test "all packages load the worker with an independent boot script" do
+    releases = Keyword.fetch!(Fermix.MixProject.project(), :releases)
+
+    for {name, opts} <- releases do
+      assert opts[:applications][:fermix_coding] == :load, inspect(name)
+
+      assert Enum.chunk_every(opts[:steps], 2, 1, :discard)
+             |> Enum.any?(fn
+               [step, :assemble] when is_function(step, 1) ->
+                 Function.info(step, :name) == {:name, :coding_boot}
+
+               _ ->
+                 false
+             end)
+    end
+
+    release = Fermix.MixProject.coding_boot(%Mix.Release{boot_scripts: %{}})
+    assert release.boot_scripts.coding[:fermix_coding] == :permanent
+    refute Keyword.has_key?(release.boot_scripts.coding, :fermix_core)
+    refute Keyword.has_key?(release.boot_scripts.coding, :exqlite)
+  end
+
   test "defines a distinct plain app-engine release" do
     releases = Fermix.MixProject.project() |> Keyword.fetch!(:releases)
     standalone = Keyword.fetch!(releases, :fermix)
@@ -14,13 +36,14 @@ defmodule FermixCore.ReleaseProfileTest do
     # bundle, assemble, place the pinned fermix-iroh and fermix-sip helpers in
     # one step (so the inventory lists both and checks their architecture),
     # then write the manifest the app verifies against.
-    assert [validator, assets_builder, :assemble, helper_placer, manifest_writer] =
+    assert [validator, assets_builder, coding, :assemble, helper_placer, manifest_writer] =
              app_engine[:steps]
 
     assert Function.info(validator, :module) == {:module, Fermix.MixProject}
     assert Function.info(validator, :name) == {:name, :validate_app_engine}
     assert Function.info(assets_builder, :module) == {:module, Fermix.MixProject}
     assert Function.info(assets_builder, :name) == {:name, :build_app_engine_assets}
+    assert Function.info(coding, :name) == {:name, :coding_boot}
     assert Function.info(helper_placer, :module) == {:module, Fermix.MixProject}
     assert Function.info(helper_placer, :name) == {:name, :place_app_engine_helpers}
     assert Function.info(manifest_writer, :module) == {:module, Fermix.MixProject}

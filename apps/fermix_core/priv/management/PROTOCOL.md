@@ -2990,3 +2990,8 @@ The machine section also exposes `harness_code_briefs`. It allows summaries
 only for projects selected separately. Omit the revision to keep the
 released controls and preserve any existing project choices. This setting
 does not grant a chat, job or companion access to coding sessions.
+
+For a local coding operation the existing `restart_hold` object uses
+`computer_work` and a positive `wait_s` until the last writer settles.
+This is an interval before checking again. It never expires a coding turn.
+Independent terminals and work on other computers do not hold this engine.

@@ -1,0 +1,123 @@
+defmodule FermixCore.Coding.Journal do
+  @moduledoc """
+  Transactional change log for the execution computer. The primary commits
+  each contiguous change before acknowledging it. Only the receipt and
+  outcome cross this path. A dropped acknowledgement cannot relaunch a CLI.
+  """
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.Repo
+  alias FermixCore.Memory.Repo.KeptSql, as: DB
+
+  @page 100
+  @spec append(term(), map()) :: {:ok, map()} | {:error, term()}
+  def append(conn, %{home: home, kind: kind} = change)
+      when is_binary(home) and kind in ["result", "request", "resolved", "task"] do
+    sql = """
+    INSERT INTO coding_offsets(home,last_seq) VALUES(?,1)
+    ON CONFLICT(home) DO UPDATE SET last_seq=last_seq+1 RETURNING last_seq
+    """
+
+    with {:ok, [[seq]]} <- DB.query_all(conn, sql, [home]) do
+      event = Map.merge(change, %{event_id: Protocol.digest(change), seq: seq})
+      save(conn, event)
+    end
+  end
+
+  defp save(conn, event) do
+    sql = """
+    INSERT INTO coding_changes(home,seq,event_id,owner,kind,task_id,turn_id,subject,revision,outcome,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,unixepoch())
+    """
+
+    params = [
+      event.home,
+      event.seq,
+      event.event_id,
+      event.owner,
+      event.kind,
+      event.task_id,
+      event.turn_id,
+      event.subject,
+      event.revision,
+      event.outcome
+    ]
+
+    with :ok <- DB.execute(conn, sql, params), do: {:ok, event}
+  end
+
+  @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:pending, home}) when is_binary(home) do
+    sql = """
+    SELECT seq,event_id,owner,kind,task_id,turn_id,subject,revision,outcome
+    FROM coding_changes WHERE home=? ORDER BY seq LIMIT ?
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [home, @page]) do
+      changes =
+        for [seq, id, owner, kind, task, turn, subject, rev, outcome] <- rows do
+          %{
+            home: home,
+            seq: seq,
+            event_id: id,
+            owner: owner,
+            kind: kind,
+            task_id: task,
+            turn_id: turn,
+            subject: subject,
+            revision: rev,
+            outcome: outcome
+          }
+        end
+
+      {:ok, changes}
+    end
+  end
+
+  def execute(conn, {:ack, %{home: home, seq: seq, event_id: id}})
+      when is_binary(home) and is_integer(seq) and seq > 0 and is_binary(id) do
+    DB.in_transaction(conn, fn -> acknowledge(conn, home, seq, id) end)
+  end
+
+  def execute(_conn, _op), do: {:error, :invalid_change}
+
+  defp acknowledge(conn, home, seq, id) do
+    sql = """
+    UPDATE coding_offsets SET ack=? WHERE home=? AND ack=? AND EXISTS (
+      SELECT 1 FROM coding_changes WHERE home=? AND seq=? AND event_id=?)
+    """
+
+    case DB.execute_changes(conn, sql, [seq, home, seq - 1, home, seq, id]) do
+      {:ok, 1} ->
+        with :ok <-
+               DB.execute(conn, "DELETE FROM coding_changes WHERE home=? AND seq=?", [home, seq]),
+             do: {:ok, :acknowledged}
+
+      {:ok, 0} ->
+        {:error, :unconfirmed_change}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc "Drain at most one page. Schedule another page when there is more work."
+  @spec flush(map(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def flush(%{store: store, home: home, executor_id: id}, opts \\ []) when is_list(opts) do
+    with {:ok, pending} <- MachineStore.operation({:journal, {:pending, home}}, server: store) do
+      Enum.reduce_while(pending, {:ok, 0}, fn event, {:ok, n} ->
+        deliver(store, id, event, n, opts)
+      end)
+    end
+  end
+
+  defp deliver(store, id, event, n, opts) do
+    with {:ok, status} when status in [:accepted, :duplicate] <-
+           Repo.coding({:change, id, event}, opts),
+         {:ok, :acknowledged} <- MachineStore.operation({:journal, {:ack, event}}, server: store) do
+      {:cont, {:ok, n + 1}}
+    else
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
+end

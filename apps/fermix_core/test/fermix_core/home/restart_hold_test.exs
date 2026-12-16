@@ -11,6 +11,20 @@ defmodule FermixCore.Home.RestartHoldTest do
 
   defp started(seconds_ago), do: %{started_at: DateTime.add(@now, -seconds_ago, :second)}
 
+  test "active local coding never borrows the ten minute computer work deadline" do
+    assert %{reason: :coding_work, count: 2, wait_s: 600} =
+             hold = RestartHold.view(nil, [started(100_000)], @now, 2)
+
+    assert %{"reason" => "computer_work", "wait_s" => 600} = RestartHold.to_map(hold)
+    assert %{reason: :move} = RestartHold.view("streaming", [], @now, 2)
+    assert RestartHold.view(nil, [], @now, 0) == nil
+  end
+
+  test "an unavailable ledger blocks automatic restart without inventing a writer" do
+    assert %{reason: :coding_work, count: 0, wait_s: 600} =
+             RestartHold.view(nil, [], @now, :unknown)
+  end
+
   test "nothing running and no move holds nothing" do
     assert RestartHold.view(nil, [], @now) == nil
     assert RestartHold.view("committed", [], @now) == nil

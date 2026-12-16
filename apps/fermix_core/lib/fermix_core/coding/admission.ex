@@ -28,6 +28,12 @@ defmodule FermixCore.Coding.Admission do
         }
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:dispatch, holder, generation, worker, pgid})
+      when is_binary(holder) and
+             is_binary(generation) and is_binary(worker) and is_integer(pgid) and pgid > 1 do
+    DB.in_transaction(conn, fn -> record_dispatch(conn, holder, generation, worker, pgid) end)
+  end
+
   def execute(conn, {:reserve, claim}) when is_map(claim),
     do: DB.in_transaction(conn, fn -> reserve(conn, claim) end)
 
@@ -37,6 +43,44 @@ defmodule FermixCore.Coding.Admission do
   end
 
   def execute(_conn, _operation), do: {:error, :unknown_operation}
+
+  defp record_dispatch(conn, holder, generation, worker, pgid) do
+    sql = """
+    UPDATE coding_reservations SET process_group=?,worker_generation=?,state='running'
+    WHERE holder=? AND generation=? AND state='starting' AND process_group IS NULL
+    """
+
+    case DB.execute_changes(conn, sql, [pgid, worker, holder, generation]) do
+      {:ok, 1} -> dispatch_receipt(conn, holder, generation)
+      {:ok, _} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp dispatch_receipt(conn, holder, generation) do
+    sql = """
+    UPDATE coding_requests SET phase='dispatching'
+      WHERE holder=? AND generation=? AND phase='reserved'
+      RETURNING turn_id
+    """
+
+    case DB.query_all(conn, sql, [holder, generation]) do
+      {:ok, [[nil]]} -> {:ok, :dispatching}
+      {:ok, [[turn]]} -> mark_turn(conn, turn)
+      {:ok, _other} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp mark_turn(conn, turn) do
+    sql = "UPDATE coding_turns SET status='dispatching' WHERE turn_id=? AND status='reserved'"
+
+    case DB.execute_changes(conn, sql, [turn]) do
+      {:ok, 1} -> {:ok, :dispatching}
+      {:ok, _} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @doc "Runs inside the same transaction as the run or task insert."
   @spec reserve(term(), claim()) :: {:ok, term()} | {:error, term()}
@@ -166,7 +210,7 @@ defmodule FermixCore.Coding.Admission do
   defp remember(conn, claim) do
     sql = """
     INSERT INTO coding_requests(home,actor,request_id,digest,action,expected_rev,holder,task_id,
-      turn_id,phase,created_at) VALUES(?,?,?,?,?,?,?,?,?,'reserved',unixepoch())
+      turn_id,generation,phase,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,'reserved',unixepoch())
     """
 
     DB.execute(conn, sql, [
@@ -178,7 +222,8 @@ defmodule FermixCore.Coding.Admission do
       claim.expected_rev,
       claim.holder,
       claim[:task_id],
-      claim[:turn_id]
+      claim[:turn_id],
+      claim.generation
     ])
   end
 
@@ -201,7 +246,9 @@ defmodule FermixCore.Coding.Admission do
   defp retirement(:release), do: {"DELETE FROM coding_reservations", :released}
 
   defp retirement(:idle),
-    do: {"UPDATE coding_reservations SET state='idle', updated_at=unixepoch()", :idle}
+    do:
+      {"UPDATE coding_reservations SET state='idle', process_group=NULL,worker_generation=NULL, updated_at=unixepoch()",
+       :idle}
 
   defp retirement(:fence), do: {"UPDATE coding_reservations SET state='fenced'", :fenced}
 

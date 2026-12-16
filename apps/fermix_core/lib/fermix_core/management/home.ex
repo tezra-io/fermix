@@ -183,6 +183,7 @@ defmodule FermixCore.Management.Home do
   """
 
   alias FermixCore.BuildInfo
+  alias FermixCore.Coding.Restart, as: CodingRestart
   alias FermixCore.Computers
   alias FermixCore.Computers.Calls
   alias FermixCore.Computers.Computer
@@ -567,7 +568,8 @@ defmodule FermixCore.Management.Home do
   defp hold(move, opts) do
     phase = if is_map(move), do: move["phase"]
     now = Keyword.get_lazy(opts, :now, &DateTime.utc_now/0)
-    RestartHold.view(phase, computer_work(opts), now)
+    active = Keyword.get_lazy(opts, :coding_work, &CodingRestart.active/0)
+    RestartHold.view(phase, computer_work(opts), now, active)
   end
 
   @doc """

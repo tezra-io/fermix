@@ -41,7 +41,10 @@ defmodule FermixCore.Harness.MachineStore do
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.Cutover
+  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.OneShot
+  alias FermixCore.Coding.Restart
+  alias FermixCore.Coding.Turn
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Harness.MachineStore.Sql
   alias FermixCore.Harness.Vendors
@@ -197,12 +200,31 @@ defmodule FermixCore.Harness.MachineStore do
       ),
       do: {:reply, {:error, {:store_unavailable, reason}}, state}
 
-  def handle_call({:sql, :operation, [op]}, _from, state),
-    do: {:reply, execute(state.conn, op), state}
+  def handle_call({:sql, :operation, [{:restart, choice, rev, pid}]}, _from, state) do
+    {reply, state} = Restart.decide(state, choice, rev, pid)
+    {:reply, reply, state}
+  end
+
+  def handle_call({:sql, :operation, [op]}, _from, state) do
+    result =
+      if Map.has_key?(state, :drain) and launching?(op),
+        do: {:error, :restart_pending},
+        else: execute(state.conn, op)
+
+    {:reply, result, Restart.after_commit(state)}
+  end
 
   def handle_call({:sql, function, args}, _from, state),
     do: {:reply, apply(Sql, function, [state.conn | args]), state}
 
+  defp launching?({:turn, {:begin, _}}), do: true
+  defp launching?({:reserve, _}), do: true
+  defp launching?({:one_shot, {:start, _, _}}), do: true
+  defp launching?(_), do: false
+
+  defp execute(conn, :restart_snapshot), do: Restart.snapshot(conn)
+  defp execute(conn, {:turn, op}), do: Turn.execute(conn, op)
+  defp execute(conn, {:journal, op}), do: Journal.execute(conn, op)
   defp execute(conn, :executor_id), do: Sql.executor_id(conn)
 
   defp execute(conn, {:import_ledger, plan}),

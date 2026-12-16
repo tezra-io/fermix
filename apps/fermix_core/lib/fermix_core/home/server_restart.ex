@@ -125,7 +125,7 @@ defmodule FermixCore.Home.ServerRestart do
   defp checked(nil), do: {:ok, nil}
 
   defp checked(%{reason: reason, count: count, wait_s: wait_s, sentence: sentence} = hold)
-       when reason in [:move, :computer_work] and is_integer(count) and count >= 0 and
+       when reason in [:move, :computer_work, :coding_work] and is_integer(count) and count >= 0 and
               is_integer(wait_s) and wait_s >= 0 and is_binary(sentence),
        do: {:ok, hold}
 
@@ -191,10 +191,17 @@ defmodule FermixCore.Home.ServerRestart do
 
   defp decide(world, hold, state) do
     case hold do
-      nil -> {restart_now(world, "nothing holds it"), nil}
-      %{reason: :move, sentence: said} -> {unavailable(said), nil}
-      %{reason: :computer_work, wait_s: 0} -> {restart_now(world, "its hold ran out"), nil}
-      %{reason: :computer_work} -> wait(world, hold, state)
+      nil ->
+        {restart_now(world, "nothing holds it"), nil}
+
+      %{reason: reason, sentence: said} when reason in [:move, :coding_work] ->
+        {unavailable(said), nil}
+
+      %{reason: :computer_work, wait_s: 0} ->
+        {restart_now(world, "its hold ran out"), nil}
+
+      %{reason: :computer_work} ->
+        wait(world, hold, state)
     end
   end
 
@@ -208,7 +215,7 @@ defmodule FermixCore.Home.ServerRestart do
   # A request while one waits: a look with the hold its caller read.
   defp again(hold, waiting, state) do
     case judge({:ok, hold}, waiting, state) do
-      :move -> {unavailable(hold.sentence), ended(waiting)}
+      reason when reason in [:move, :coding_work] -> {unavailable(hold.sentence), ended(waiting)}
       :done -> {restart_now(waiting.world, "nothing holds it any more"), ended(waiting)}
       :wait -> {waits(hold, waiting, state), waiting}
     end
@@ -246,6 +253,10 @@ defmodule FermixCore.Home.ServerRestart do
     state = said_read(result, state)
 
     case judge(result, waiting, state) do
+      :coding_work ->
+        Logger.info("home restart: local coding work needs a fresh restart decision")
+        {:noreply, unwaited(state)}
+
       :move ->
         Logger.info("home restart: a move started while it waited, and restarts Fermix itself")
         {:noreply, unwaited(state)}
@@ -260,6 +271,7 @@ defmodule FermixCore.Home.ServerRestart do
   end
 
   # A read that failed is a hold that still holds: only the clock ends it.
+  defp judge({:ok, %{reason: :coding_work}}, _waiting, _state), do: :coding_work
   defp judge({:ok, %{reason: :move}}, _waiting, _state), do: :move
   defp judge({:ok, nil}, _waiting, _state), do: :done
   defp judge({:ok, %{wait_s: 0}}, _waiting, _state), do: :done

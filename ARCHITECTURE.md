@@ -13,7 +13,7 @@ live in `AGENTS.md`.
 
 Fermix is an Elixir umbrella application for a self-hosted AI assistant.
 Messaging channels, the Phoenix web app, the local companion sockets, and the
-agent runtime run in one BEAM VM. There are no HTTP bridges between Fermix
+agent runtime run in one BEAM VM. The engine can start a private coding worker in a second VM from the same package. There are no HTTP bridges between Fermix
 applications.
 
 A chat turn:
@@ -1590,6 +1590,21 @@ verifies the machine commit before enabling admission. Rollback requires
 the compatibility reader that honors the fence and preserves `code_briefs`.
 The first use of Code narrows chat resume to an exact, untransferred thread
 in the originating chat or scheduled job.
+
+### Coding worker
+
+`FermixCore.Coding.Supervisor` lives in the daemon ahead of the home Repo
+and personal agent. Primary and linked computers share this local runtime.
+The private `WorkerManager` opens the packaged `erlexec` on demand with
+`coding.boot`, verifies the build and watches each operation owner. Only
+`fermix_coding` and its small dependency set start in that VM. Distribution
+is off. The worker has no listener or database. It uses the engine account
+and the vendor’s own permissions. Separate VM memory gives no OS isolation.
+
+The child reports its process group before the engine allows the CLI to
+start. A temporary session owns its command, flow-control window and exit.
+Only one-shot work and probes accept deadlines. Loss of the pipe ends the
+worker and requires reconciliation. No supervisor retries a paid turn.
 
 ### `FermixCore.Plugins` and MCP
 

@@ -90,6 +90,43 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {:new, "b"}} = exec(again, {:reserve, b})
   end
 
+  test "planned restarts recheck writers, pause only new launches and notify on the last exit", %{
+    store: s
+  } do
+    a = run("a", :code, "/repo")
+    b = run("b", :one_shot, "/second")
+    assert {:ok, first} = exec(s, :restart_snapshot)
+    assert first.count == 0
+    assert {:ok, {:new, _}} = exec(s, {:reserve, a})
+    assert {:error, :writers_changed} = exec(s, {:restart, :defer, first.revision, self()})
+    assert {:ok, %{count: 1} = active} = exec(s, :restart_snapshot)
+    assert {:ok, :deferred} = exec(s, {:restart, :defer, active.revision, self()})
+    assert {:error, :restart_pending} = exec(s, {:reserve, b})
+    assert {:ok, :cancelled} = exec(s, {:restart, :cancel, active.revision, self()})
+    assert {:ok, {:new, _}} = exec(s, {:reserve, b})
+    assert {:ok, %{count: 2} = both} = exec(s, :restart_snapshot)
+    assert {:ok, :deferred} = exec(s, {:restart, :defer, both.revision, self()})
+    assert {:ok, :released} = exec(s, {:release, "b", "boot_1"})
+    refute_received {:coding_drained, _}
+    assert {:ok, :idle} = exec(s, {:idle, "a", "boot_1"})
+    assert_receive {:coding_drained, revision}
+    assert revision == both.revision
+    assert {:error, :restart_pending} = exec(s, {:reserve, b})
+  end
+
+  test "dispatch binds the actual process group once, independently of the app and task token", %{
+    store: s
+  } do
+    a = run("a", :code, "/repo")
+    assert {:ok, {:new, _}} = exec(s, {:reserve, a})
+    assert {:error, :stale_generation} = exec(s, {:dispatch, "a", "bad", "worker_1", 321})
+    assert {:ok, :dispatching} = exec(s, {:dispatch, "a", "boot_1", "worker_1", 321})
+    assert {:error, :stale_generation} = exec(s, {:dispatch, "a", "boot_1", "worker_2", 324})
+    assert {:ok, %{count: 1} = active} = exec(s, :restart_snapshot)
+    assert {:ok, :stopping} = exec(s, {:restart, :now, active.revision, self()})
+    assert {:error, :restart_pending} = exec(s, {:reserve, run("b", :one_shot, "/other")})
+  end
+
   test "idle frees roots only, release requires the matching generation", %{store: s} do
     a = run("a", :code, "/repo")
     b = run("b", :code, "/new")

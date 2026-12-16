@@ -28,7 +28,7 @@ defmodule FermixCore.Coding.Schema do
     holder TEXT PRIMARY KEY, source TEXT NOT NULL CHECK(source IN ('code','one_shot','external')),
     generation TEXT NOT NULL, request_id TEXT NOT NULL, state TEXT NOT NULL
     CHECK(state IN ('starting','running','waiting','stopping','idle','releasing','fenced')),
-    process_group INTEGER, updated_at INTEGER NOT NULL
+    process_group INTEGER, worker_generation TEXT, updated_at INTEGER NOT NULL
   );
   CREATE INDEX coding_capacity ON coding_reservations(source, state, updated_at);
   CREATE TABLE coding_writes (
@@ -40,12 +40,12 @@ defmodule FermixCore.Coding.Schema do
   CREATE TABLE coding_requests (
     home TEXT NOT NULL, actor TEXT NOT NULL, request_id TEXT NOT NULL,
     digest TEXT NOT NULL, action TEXT NOT NULL, expected_rev INTEGER NOT NULL,
-    holder TEXT NOT NULL, task_id TEXT, turn_id TEXT, phase TEXT NOT NULL,
+    holder TEXT NOT NULL, task_id TEXT, turn_id TEXT, generation TEXT NOT NULL, phase TEXT NOT NULL,
     created_at INTEGER NOT NULL, PRIMARY KEY (home, actor, request_id)
   );
   CREATE TABLE coding_changes (
     home TEXT NOT NULL, seq INTEGER NOT NULL, event_id TEXT NOT NULL UNIQUE,
-    kind TEXT NOT NULL, task_id TEXT, turn_id TEXT, run_id TEXT, revision INTEGER NOT NULL,
+    owner TEXT NOT NULL, kind TEXT NOT NULL, task_id TEXT, turn_id TEXT, subject TEXT NOT NULL, revision INTEGER NOT NULL,
     outcome TEXT, created_at INTEGER NOT NULL, PRIMARY KEY(home, seq)
   );
   CREATE TABLE coding_offsets (

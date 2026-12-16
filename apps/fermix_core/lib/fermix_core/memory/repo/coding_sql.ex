@@ -5,6 +5,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   read the inventory again after a crash without changing delivery ownership.
   """
   alias Exqlite.Sqlite3
+  alias FermixCore.Memory.Repo.CodingNotices
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @freeze """
@@ -85,6 +86,11 @@ defmodule FermixCore.Memory.Repo.CodingSql do
       []
     )
   end
+
+  def execute(conn, {:change, id, change}, _file), do: CodingNotices.accept(conn, id, change)
+
+  def execute(conn, {:notices, home, owner, after_seq}, _file),
+    do: CodingNotices.page(conn, home, owner, after_seq)
 
   def execute(_conn, _operation, _file), do: {:error, :unknown_operation}
 

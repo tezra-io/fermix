@@ -1,0 +1,376 @@
+defmodule FermixCore.Coding.WorkerManager do
+  @moduledoc """
+  Single owner of the execution VM and short-lived transport state. Never
+  waits for a provider in a callback. Each launch monitors its caller (a
+  host run or a driven task, never the subscriber's socket). The manager
+  drops launch arguments immediately after dispatching the frame.
+  """
+  use GenServer
+  require Logger
+
+  alias FermixCoding.Wire
+  alias FermixCore.BuildInfo
+  alias FermixCore.Coding.WorkerBoot
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.ProcessGroup
+
+  @boot_ms 15_000
+  @type stream :: %{host: pid(), ref: reference(), generation: String.t()}
+  @type server :: GenServer.server()
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) when is_list(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  @spec start(map(), server()) :: {:ok, stream()} | {:error, term()}
+  def start(spec, server \\ __MODULE__) when is_map(spec) do
+    {lease, launch} = Map.pop(spec, :lease)
+
+    with {:prepared, stream, pgid, record} <- call(server, {:launch, launch}) do
+      authorize(stream, pgid, record, lease, launch)
+    end
+  end
+
+  # This call happens in the operation owner. The manager continues routing
+  # other sessions while the machine transaction records the process group.
+  defp authorize(stream, pgid, record, lease, launch) do
+    with :ok <- record.(lease || launch.mode, stream.generation, pgid),
+         :ok <- call(stream.host, {:dispatch, stream.ref}) do
+      {:ok, stream}
+    else
+      {:error, reason} -> abort_prepared(stream, reason)
+    end
+  end
+
+  defp abort_prepared(stream, reason) do
+    case cancel(stream) do
+      :ok -> {:error, reason}
+      {:error, :stale_operation} -> {:error, reason}
+      {:error, other} -> {:error, {:abort_launch, reason, other}}
+    end
+  end
+
+  defp record_group("probe", _, _), do: :ok
+
+  defp record_group(%{holder: id, generation: token, store: store}, worker, group) do
+    with {:ok, :dispatching} <-
+           MachineStore.operation({:dispatch, id, token, worker, group}, server: store),
+         do: :ok
+  end
+
+  defp record_group(_lease, _, _), do: {:error, :missing_reservation}
+
+  @spec status(server()) :: map() | {:error, atom()}
+  def status(server \\ __MODULE__), do: call(server, :status)
+
+  @spec input(stream(), binary()) :: :ok | {:error, term()}
+  def input(%{host: host, ref: ref}, data) when is_binary(data) and is_reference(ref),
+    do: call(host, {:input, ref, data})
+
+  @spec cancel(stream()) :: :ok | {:error, term()}
+  def cancel(%{host: host, ref: ref}) when is_reference(ref), do: call(host, {:cancel, ref})
+
+  @spec ack(stream()) :: :ok
+  def ack(%{host: host, ref: ref}) when is_reference(ref),
+    do: GenServer.cast(host, {:ack, ref, 1})
+
+  defp call(server, message) do
+    GenServer.call(server, message, :infinity)
+  catch
+    :exit, {_reason, {GenServer, :call, _}} -> {:error, :worker_unavailable}
+  end
+
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    # A formatted failure must never include a prompt or the child environment.
+    Process.flag(:sensitive, true)
+
+    {:ok,
+     %{
+       port: nil,
+       record: Keyword.get(opts, :record_group, &record_group/3),
+       stage: :stopped,
+       generation: nil,
+       pid: nil,
+       apps: [],
+       budget: Keyword.get(opts, :restart_budget, 3),
+       timer: nil,
+       build: Keyword.get(opts, :expected_build, BuildInfo.identity().build_id),
+       operations: %{},
+       refs: %{}
+     }}
+  end
+
+  @impl true
+  def handle_call(:status, _from, state) do
+    reply = %{
+      status: state.stage,
+      active: map_size(state.operations),
+      generation: state.generation,
+      pid: state.pid,
+      applications: state.apps
+    }
+
+    {:reply, reply, state}
+  end
+
+  def handle_call({:launch, _spec}, _from, %{stage: :suspended} = state),
+    do: {:reply, {:error, :worker_unavailable}, state}
+
+  def handle_call({:launch, spec}, from, state) do
+    with :ok <- valid_launch(spec),
+         :ok <- unique(state, spec.id),
+         {:ok, booted} <- ensure_worker(state) do
+      {:noreply, track(booted, spec, from)}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call({:dispatch, ref}, from, state),
+    do: control(state, from, ref, %{"type" => "dispatch"})
+
+  def handle_call({:input, ref, data}, from, state),
+    do: control(state, from, ref, %{"type" => "input", "data" => Base.encode64(data)})
+
+  def handle_call({:cancel, ref}, from, state),
+    do: control(state, from, ref, %{"type" => "cancel"})
+
+  @impl true
+  def handle_cast({:ack, ref, 1}, state) do
+    case Map.fetch(state.refs, ref) do
+      {:ok, id} -> {:noreply, send_or_lose(state, id, %{"type" => "ack"})}
+      :error -> {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_info({port, {:data, data}}, %{port: port} = state) when is_port(port) do
+    case Wire.decode(data) do
+      {:ok, message} -> {:noreply, incoming(state, message)}
+      {:error, _reason} -> {:noreply, lost(state, :worker_lost)}
+    end
+  end
+
+  def handle_info({port, {:exit_status, _}}, %{port: port} = state),
+    do: {:noreply, lost(state, :worker_lost)}
+
+  def handle_info({:EXIT, port, _}, %{port: port} = state),
+    do: {:noreply, lost(state, :worker_lost)}
+
+  def handle_info({:boot_deadline, port}, %{port: port, stage: :booting} = state),
+    do: {:noreply, lost(state, :worker_unavailable)}
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
+    case Map.fetch(state.refs, ref) do
+      {:ok, id} -> {:noreply, owner_lost(state, id)}
+      :error -> {:noreply, state}
+    end
+  end
+
+  def handle_info(_msg, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    shutdown(state)
+    :ok
+  end
+
+  defp valid_launch(
+         %{
+           id: id,
+           vendor: v,
+           mode: mode,
+           source: source,
+           program: "/" <> _,
+           argv: args,
+           env: env,
+           cwd: "/" <> _
+         } = spec
+       )
+       when is_binary(id) and byte_size(id) in 1..128 and
+              v in ["claude", "codex"] and is_list(args) and is_map(env) do
+    case {mode, source} do
+      {"interactive", "code"} -> interactive(spec)
+      {"one_shot", origin} when origin in ["chat", "job", "preset", "cloud"] -> :ok
+      {"probe", "setup"} -> :ok
+      _ -> {:error, :invalid_execution_scope}
+    end
+  end
+
+  defp valid_launch(_spec), do: {:error, :invalid_launch}
+
+  defp interactive(%{task_id: task, turn_id: turn} = spec)
+       when is_binary(task) and is_binary(turn) do
+    if Map.has_key?(spec, :timeout_ms), do: {:error, :interactive_timeout}, else: :ok
+  end
+
+  defp interactive(_), do: {:error, :invalid_execution_scope}
+
+  defp unique(state, id) do
+    if Map.has_key?(state.operations, id), do: {:error, :duplicate_operation}, else: :ok
+  end
+
+  defp ensure_worker(%{port: nil} = state) do
+    with {:ok, port} <- WorkerBoot.open() do
+      timer = Process.send_after(self(), {:boot_deadline, port}, @boot_ms)
+      {:ok, %{state | port: port, stage: :booting, timer: timer}}
+    end
+  end
+
+  defp ensure_worker(state), do: {:ok, state}
+
+  defp track(state, spec, {owner, _} = from) do
+    ref = Process.monitor(owner)
+    entry = %{ref: ref, owner: owner, from: from, pgid: nil, spec: spec}
+
+    state = %{
+      state
+      | operations: Map.put(state.operations, spec.id, entry),
+        refs: Map.put(state.refs, ref, spec.id)
+    }
+
+    if state.stage == :ready, do: dispatch(state, spec.id), else: state
+  end
+
+  defp dispatch(state, id) do
+    op = state.operations[id]
+
+    case transmit(state, id, %{"type" => "start", "spec" => op.spec}) do
+      :ok -> put_in(state.operations[id].spec, nil)
+      {:error, reason} -> complete(state, id, {:error, reason})
+    end
+  end
+
+  defp control(state, {owner, _}, ref, msg) do
+    id = Map.get(state.refs, ref)
+
+    case state.operations[id] do
+      %{owner: ^owner, from: nil} -> {:reply, transmit(state, id, msg), state}
+      _ -> {:reply, {:error, :stale_operation}, state}
+    end
+  end
+
+  defp incoming(%{stage: :booting} = state, msg) do
+    case WorkerBoot.verify(msg, state.build) do
+      :ok ->
+        Process.cancel_timer(state.timer)
+
+        ready = %{
+          state
+          | generation: msg["generation"],
+            pid: msg["pid"],
+            stage: :ready,
+            apps: msg["applications"],
+            timer: nil
+        }
+
+        Enum.reduce(Map.keys(state.operations), ready, &dispatch(&2, &1))
+
+      {:error, reason} ->
+        lost(state, reason)
+    end
+  end
+
+  defp incoming(%{generation: gen} = state, %{"generation" => gen, "id" => id} = msg) do
+    case Map.fetch(state.operations, id) do
+      {:ok, op} -> event(state, id, op, msg)
+      :error -> lost(state, :worker_lost)
+    end
+  end
+
+  defp incoming(state, _msg), do: lost(state, :worker_lost)
+
+  defp event(state, id, %{pgid: nil} = op, %{"type" => "prepared", "pgid" => pgid})
+       when is_integer(pgid) and pgid > 1 do
+    stream = %{host: self(), ref: op.ref, generation: state.generation}
+    GenServer.reply(op.from, {:prepared, stream, pgid, state.record})
+    put_in(state.operations[id], %{op | pgid: pgid, from: nil})
+  end
+
+  defp event(state, _id, %{from: nil} = op, %{"type" => "data", "data" => encoded})
+       when is_binary(encoded) do
+    case Base.decode64(encoded) do
+      {:ok, bytes} ->
+        send(op.owner, {:command_host_data, op.ref, bytes})
+        state
+
+      :error ->
+        lost(state, :worker_lost)
+    end
+  end
+
+  defp event(state, id, op, %{"type" => "exit"} = msg) do
+    result = finish(msg)
+    if result == {:error, :worker_lost}, do: sweep(op)
+    complete(state, id, result)
+  end
+
+  defp event(state, _id, _op, _msg), do: lost(state, :worker_lost)
+
+  defp finish(%{"exit" => code}) when is_integer(code),
+    do: {:ok, %{exit: code, truncated?: false}}
+
+  defp finish(%{"error" => "output_limit"}), do: {:ok, %{exit: nil, truncated?: true}}
+  defp finish(%{"error" => "cancelled"}), do: {:error, :cancelled}
+  defp finish(%{"error" => "cli_unavailable"}), do: {:error, :cli_unavailable}
+
+  defp finish(%{"error" => "subscriber_stalled", "bytes" => n}) when is_integer(n),
+    do: {:error, {:subscriber_stalled, n}}
+
+  defp finish(%{"error" => "timeout", "timeout_ms" => ms}) when is_integer(ms),
+    do: {:error, {:timeout, ms}}
+
+  defp finish(_), do: {:error, :worker_lost}
+
+  defp complete(state, id, result) do
+    {op, rest} = Map.pop(state.operations, id)
+    Process.demonitor(op.ref, [:flush])
+    state = %{state | operations: rest, refs: Map.delete(state.refs, op.ref)}
+    next = if rest == %{}, do: shutdown(state), else: state
+    deliver(op, result)
+    next
+  end
+
+  defp deliver(%{from: nil} = op, result),
+    do: send(op.owner, {:command_host_exit, op.ref, result})
+
+  defp deliver(op, result), do: GenServer.reply(op.from, result)
+
+  defp owner_lost(%{stage: :booting} = state, id), do: complete(state, id, {:error, :cancelled})
+  defp owner_lost(state, id), do: send_or_lose(state, id, %{"type" => "cancel"})
+
+  defp send_or_lose(state, id, msg) do
+    case transmit(state, id, msg) do
+      :ok -> state
+      {:error, _reason} -> lost(state, :worker_lost)
+    end
+  end
+
+  defp transmit(state, id, msg) do
+    Wire.send_frame(state.port, Map.merge(msg, %{"generation" => state.generation, "id" => id}))
+  end
+
+  defp lost(state, reason) do
+    for {_id, op} <- state.operations do
+      Process.demonitor(op.ref, [:flush])
+      sweep(op)
+      deliver(op, {:error, reason})
+    end
+
+    stopped = shutdown(%{state | operations: %{}, refs: %{}})
+    budget = state.budget - 1
+    %{stopped | stage: if(budget <= 0, do: :suspended, else: :stopped), budget: budget}
+  end
+
+  defp shutdown(state) do
+    if state.timer, do: Process.cancel_timer(state.timer)
+    if is_port(state.port) and Port.info(state.port), do: Port.close(state.port)
+    Enum.each(state.operations, fn {_, op} -> sweep(op) end)
+    %{state | port: nil, stage: :stopped, generation: nil, pid: nil, timer: nil, apps: []}
+  end
+
+  defp sweep(%{pgid: nil}), do: :ok
+  defp sweep(%{pgid: pgid}), do: ProcessGroup.signal(pgid, :sigkill)
+end
