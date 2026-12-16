@@ -122,11 +122,18 @@ defmodule FermixCore.Coding.Service do
   end
 
   defp new_scope(local, identity, repo, opts) do
-    actor = Protocol.digest(Map.take(identity, [:client, :device, :owner]))
+    pairing = Map.get(identity, :pairing, Keyword.get(opts, :notice_pairing))
+    principal = Map.take(identity, [:client, :device, :owner])
+
+    actor =
+      if is_binary(pairing),
+        do: Protocol.digest(Map.put(principal, :pairing, pairing)),
+        else: Protocol.digest(principal)
 
     Map.merge(local, %{
       client: identity.client,
       device: identity.device,
+      pairing: pairing,
       owner: identity.owner,
       actor: actor,
       local_id: local.executor_id,
@@ -196,10 +203,31 @@ defmodule FermixCore.Coding.Service do
     with :ok <- enabled(opts),
          :ok <- Protocol.validate(request),
          :ok <- validate_window(scope, request),
-         {:ok, scope} <- Route.select(scope, request["executor_id"]),
+         {:ok, scope} <- Route.select(scope, request["executor_id"], authority(request["type"])),
          :ok <- target(scope, request),
          :ok <- authorized(scope, request["type"]) do
       Requests.once(scope, request, fn target -> route(target, request) end)
+    end
+  end
+
+  defp authority(type)
+       when type in ~w(coding_inbox coding_events coding_notice coding_read coding_presented),
+       do: :home
+
+  defp authority(_), do: :executor
+
+  defp refresh_notices(%{peer: %{connected: false}}), do: {:ok, true}
+
+  defp refresh_notices(s) do
+    case Sync.pull(s) do
+      {:ok, n} ->
+        {:ok, n >= 100}
+
+      {:error, why} when why in [:executor_offline, :executor_unavailable, :outcome_unknown] ->
+        {:ok, true}
+
+      {:error, why} ->
+        {:error, why}
     end
   end
 
@@ -221,8 +249,21 @@ defmodule FermixCore.Coding.Service do
 
   defp route(scope, %{"type" => "coding_inbox"} = req) do
     op = {:inbox, scope, Map.get(req, "after_seq", 0), Map.get(req, "limit", 50)}
-    with {:ok, _} <- Sync.pull(scope), {:ok, rows} <- home(scope, op), do: {:ok, %{notices: rows}}
+
+    with {:ok, delayed} <- refresh_notices(scope),
+         {:ok, rows} <- home(scope, op),
+         {:ok, cursor} <- home(scope, {:head, scope}),
+         {:ok, unread} <- home(scope, {:delivery, {:unread, scope}}),
+         do: {:ok, %{notices: rows, notice_cursor: cursor, delayed: delayed, unread: unread}}
   end
+
+  defp route(scope, %{"type" => "coding_events"} = req), do: home(scope, {:events, scope, req})
+
+  defp route(scope, %{"type" => "coding_notice", "notice_id" => id}),
+    do: home(scope, {:notice, scope, id})
+
+  defp route(scope, %{"type" => "coding_presented", "notice_id" => id, "expected_rev" => rev}),
+    do: home(scope, {:delivery, {:presented, scope, id, rev, System.system_time(:millisecond)}})
 
   defp route(scope, %{"type" => "coding_read", "notice_id" => id, "expected_rev" => rev}),
     do: home(scope, {:read, scope, id, rev})

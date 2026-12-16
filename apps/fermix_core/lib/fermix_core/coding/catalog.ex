@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Catalog do
 
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Inventory
+  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Pages
   alias FermixCore.Coding.ReviewStore
   alias FermixCore.Coding.Spec
@@ -399,7 +400,18 @@ defmodule FermixCore.Coding.Catalog do
     with :ok <- DB.execute(conn, sql, params),
          {:ok, 1} <- DB.execute_changes(conn, delete, params ++ [id]),
          :ok <-
-           DB.execute(conn, "DELETE FROM coding_briefs WHERE owner=? AND task_id=?", [s.owner, id]) do
+           DB.execute(conn, "DELETE FROM coding_briefs WHERE owner=? AND task_id=?", [s.owner, id]),
+         {:ok, _} <-
+           Journal.append(conn, %{
+             home: s.home,
+             owner: s.owner,
+             task_id: id,
+             turn_id: nil,
+             subject: "forgotten",
+             kind: "forgotten",
+             outcome: nil,
+             revision: revision + 1
+           }) do
       {:ok, :forgotten}
     else
       {:ok, 0} -> {:error, :stale_or_active}

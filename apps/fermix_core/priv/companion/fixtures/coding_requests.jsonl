@@ -58,3 +58,6 @@
 {"type":"coding_brief_correct","coding_v":1,"request_id":"request_57","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","project_id":"project_id_01","task_id":"task_id_01","text":"Run the checkout tests."}
 {"type":"coding_brief_forget","coding_v":1,"request_id":"request_58","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","project_id":"project_id_01","task_id":"task_id_01"}
 {"type":"coding_brief_backfill","coding_v":1,"request_id":"request_59","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","project_id":"project_id_01","task_id":"task_id_01"}
+{"type":"coding_events","coding_v":1,"request_id":"request_60","executor_id":"studio_02","binding_revision":1,"after_seq":0,"through_seq":42,"limit":50}
+{"type":"coding_presented","coding_v":1,"request_id":"request_61","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","notice_id":"notice_id_01"}
+{"type":"coding_notice","coding_v":1,"request_id":"request_62","executor_id":"studio_02","binding_revision":1,"notice_id":"notice_id_01"}

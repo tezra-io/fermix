@@ -4,6 +4,8 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
   executor cursor become visible together. Only after commit can the sender
   discard the change. Replay is independent of any app's push registration.
   """
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Memory.Repo.CodingDelivery
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @spec accept(term(), String.t(), map()) :: {:ok, :accepted | :duplicate} | {:error, term()}
@@ -42,6 +44,23 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
     with :ok <- withdraw(conn, id, e, nil), do: insert(conn, id, e, outcome)
   end
 
+  defp apply_change(conn, id, %{kind: "login", subject: subject} = e)
+       when subject in ~w(login.codex login.claude) do
+    scope = %{home: e.home, owner: e.owner, executor_id: id}
+
+    with {:ok, :withdrawn} <- CodingDelivery.execute(conn, {:withdraw, scope, subject}),
+         do: insert(conn, id, e, "login")
+  end
+
+  defp apply_change(conn, id, %{kind: "forgotten"} = e) do
+    sql = """
+    UPDATE coding_notices SET withdrawn=1,task_id=notice_id,turn_id=notice_id,subject='forgotten',
+      updated_at=unixepoch() WHERE home=? AND owner=? AND executor_id=? AND task_id=?
+    """
+
+    DB.execute(conn, sql, [e.home, e.owner, id, e.task_id])
+  end
+
   defp apply_change(conn, id, %{kind: "request"} = e), do: insert(conn, id, e, "request")
   defp apply_change(conn, id, %{kind: "resolved"} = e), do: withdraw(conn, id, e, e.subject)
   defp apply_change(_conn, _id, _event), do: {:error, :invalid_change}
@@ -60,19 +79,21 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
     sql = """
     INSERT INTO coding_notices(notice_id,owner,home,executor_id,task_id,turn_id,subject,
       kind,revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?,unixepoch())
+    ON CONFLICT(owner,home,executor_id,task_id,turn_id,subject) DO UPDATE SET
+      kind=excluded.kind,revision=excluded.revision,updated_at=unixepoch()
+    WHERE coding_notices.kind='unknown' AND excluded.revision>coding_notices.revision
+      AND coding_notices.withdrawn=0
+    RETURNING notice_id
     """
 
-    DB.execute(conn, sql, [
-      e.event_id,
-      e.owner,
-      e.home,
-      id,
-      e.task_id,
-      e.turn_id,
-      e.subject,
-      outcome,
-      e.revision
-    ])
+    identity = [e.owner, e.home, id, e.task_id, e.turn_id, e.subject]
+    notice = Protocol.digest(%{identity: identity})
+
+    case DB.query_all(conn, sql, [notice | identity] ++ [outcome, e.revision]) do
+      {:ok, [[current]]} -> CodingDelivery.enqueue(conn, current)
+      {:ok, []} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   @spec read(term(), map(), String.t(), pos_integer()) :: {:ok, map()} | {:error, term()}
@@ -82,46 +103,123 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
       WHERE home=? AND owner=? AND executor_id=? AND notice_id=? AND revision=? AND withdrawn=0
     """
 
-    case DB.execute_changes(conn, sql, [s.home, s.owner, s.executor_id, id, revision]) do
+    case DB.execute_changes(conn, sql, scope(s) ++ [id, revision]) do
       {:ok, 1} -> {:ok, %{notice_id: id, read_revision: revision}}
-      {:ok, 0} -> {:error, :stale_notice}
+      {:ok, 0} -> stale(conn, s, id)
       {:error, reason} -> {:error, reason}
     end
   end
 
-  @spec page(term(), String.t(), String.t(), non_neg_integer()) ::
-          {:ok, [map()]} | {:error, term()}
-  def page(conn, home, owner, cursor)
-      when is_binary(home) and is_binary(owner) and is_integer(cursor) and cursor >= 0 do
-    page(conn, home, owner, cursor, nil, 100)
+  @spec stale(term(), map(), String.t()) :: {:error, term()}
+  def stale(conn, s, id) when is_binary(id) do
+    case fetch(conn, s, id) do
+      {:ok, %{revision: rev, withdrawn: false}} -> {:error, {:stale_revision, rev}}
+      {:ok, _} -> {:error, :stale_notice}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
-  @spec page(term(), String.t(), String.t(), non_neg_integer(), String.t() | nil, pos_integer()) ::
-          {:ok, list()} | {:error, term()}
-  def page(conn, home, owner, cursor, executor, limit)
-      when limit in 1..100 and is_integer(cursor) do
+  @spec head(term(), map()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def head(conn, s) when is_map(s) do
     sql = """
-    SELECT cursor,notice_id,executor_id,task_id,turn_id,kind,revision,read_revision
-    FROM coding_notices WHERE home=? AND owner=? AND cursor>? AND withdrawn=0
-    AND (?4 IS NULL OR executor_id=?4) ORDER BY cursor LIMIT ?5
+    SELECT COALESCE(MAX(h.seq),0) FROM coding_notice_heads h JOIN coding_notices n USING(notice_id)
+    WHERE n.home=? AND n.owner=? AND n.executor_id=?
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [home, owner, cursor, executor, limit]) do
-      notices =
-        for [seq, id, computer, task, turn, kind, revision, read] <- rows do
-          %{
-            cursor: seq,
-            notice_id: id,
-            executor_id: computer,
-            task_id: task,
-            turn_id: turn,
-            kind: kind,
-            revision: revision,
-            read_revision: read
-          }
-        end
+    with {:ok, [[seq]]} <- DB.query_all(conn, sql, scope(s)), do: {:ok, seq}
+  end
 
-      {:ok, notices}
+  @spec events(term(), map(), map()) :: {:ok, map()} | {:error, term()}
+  def events(conn, s, req) when is_map(s) and is_map(req) do
+    after_seq = Map.get(req, "after_seq", 0)
+    limit = Map.get(req, "limit", 50)
+
+    with {:ok, latest} <- head(conn, s),
+         high = Map.get(req, "through_seq", latest),
+         true <- after_seq <= high and high <= latest and limit in 1..50,
+         clause = " AND h.seq>? AND h.seq<=? ORDER BY h.seq LIMIT ?",
+         {:ok, rows} <- query(conn, s, clause, [after_seq, high, limit + 1]) do
+      page = Enum.take(rows, limit)
+      more = length(rows) > limit
+      cursor = if more, do: List.last(page).cursor, else: high
+
+      {:ok,
+       %{changes: page, cursor: cursor, through_seq: high, more: more, notice_cursor: latest}}
+    else
+      false -> {:error, :invalid_cursor}
+      {:error, reason} -> {:error, reason}
     end
+  end
+
+  @spec fetch(term(), map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def fetch(conn, s, id) when is_binary(id) do
+    case query(conn, s, " AND n.notice_id=?", [id]) do
+      {:ok, [notice]} -> {:ok, notice}
+      {:ok, []} -> {:error, :notice_unavailable}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec page(
+          term(),
+          String.t(),
+          String.t(),
+          non_neg_integer(),
+          String.t() | nil,
+          pos_integer(),
+          String.t() | nil
+        ) :: {:ok, list()} | {:error, term()}
+  def page(conn, home, owner, cursor, executor \\ nil, limit \\ 100, device \\ nil)
+      when is_binary(home) and is_binary(owner) and is_integer(cursor) and cursor >= 0 and
+             limit in 1..100 do
+    s = %{home: home, owner: owner, executor_id: executor, device: device}
+    query(conn, s, " AND h.seq>? AND n.withdrawn=0 ORDER BY h.seq LIMIT ?", [cursor, limit])
+  end
+
+  defp scope(s), do: [s.home, s.owner, s.executor_id]
+
+  defp query(conn, s, clause, params) do
+    sql = """
+    SELECT h.seq,n.notice_id,n.executor_id,n.task_id,n.turn_id,n.subject,n.kind,n.revision,
+      n.read_revision,n.withdrawn,d.error,d.accepted_at,d.presented_at
+    FROM coding_notices n JOIN coding_notice_heads h USING(notice_id)
+    LEFT JOIN coding_notice_delivery d ON d.notice_id=n.notice_id AND d.revision=n.revision AND d.device=?1
+    WHERE n.home=?2 AND n.owner=?3 AND (?4 IS NULL OR n.executor_id=?4)
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql <> clause, [s.device | scope(s)] ++ params),
+         do: {:ok, Enum.map(rows, &notice/1)}
+  end
+
+  defp notice([
+         seq,
+         id,
+         host,
+         task,
+         turn,
+         subject,
+         kind,
+         rev,
+         read,
+         withdrawn,
+         err,
+         accepted,
+         presented
+       ]) do
+    %{
+      cursor: seq,
+      notice_id: id,
+      executor_id: host,
+      task_id: task,
+      turn_id: turn,
+      subject: subject,
+      kind: kind,
+      revision: rev,
+      read_revision: read,
+      withdrawn: withdrawn == 1,
+      alert: err,
+      accepted: accepted != nil,
+      presented: presented != nil
+    }
   end
 end

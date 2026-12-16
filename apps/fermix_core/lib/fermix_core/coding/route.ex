@@ -76,13 +76,15 @@ defmodule FermixCore.Coding.Route do
     end
   end
 
-  @spec select(map(), String.t()) :: {:ok, map()} | {:error, term()}
-  def select(%{local_id: id} = scope, id), do: {:ok, scope}
+  @spec select(map(), String.t(), :executor | :home) :: {:ok, map()} | {:error, term()}
+  def select(scope, id, authority \\ :executor)
+  def select(%{local_id: id} = scope, id, _), do: {:ok, scope}
 
-  def select(%{routes: routes} = scope, id) when is_binary(id) do
+  def select(%{routes: routes} = scope, id, authority)
+      when is_binary(id) and authority in [:executor, :home] do
     with {:ok, {device, rev}} <- Map.fetch(routes, id),
          {:ok, peers} <- computers(scope),
-         {:ok, peer} <- resolve(peers, id, device),
+         {:ok, peer} <- resolve(peers, id, device, authority),
          {:ok, %{binding_revision: ^rev, executor_id: ^id} = t} <- advertised(peer) do
       {:ok, bind(scope, peer, t)}
     else
@@ -92,12 +94,19 @@ defmodule FermixCore.Coding.Route do
     end
   end
 
-  defp resolve(peers, id, device) do
+  defp resolve(peers, id, device, authority) do
     case Enum.filter(peers, &(&1.device_id == device or id(&1) == id)) do
-      [%{device_id: ^device, connected: false}] -> {:error, :executor_offline}
-      [%{device_id: ^device} = peer] -> {:ok, peer}
-      [] -> {:error, :executor_offline}
-      _ -> {:error, :stale_binding}
+      [%{device_id: ^device, connected: false}] when authority == :executor ->
+        {:error, :executor_offline}
+
+      [%{device_id: ^device} = peer] ->
+        {:ok, peer}
+
+      [] ->
+        {:error, :executor_offline}
+
+      _ ->
+        {:error, :stale_binding}
     end
   end
 

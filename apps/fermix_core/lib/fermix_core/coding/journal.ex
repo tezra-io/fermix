@@ -12,7 +12,7 @@ defmodule FermixCore.Coding.Journal do
   @page 100
   @spec append(term(), map()) :: {:ok, map()} | {:error, term()}
   def append(conn, %{home: home, kind: kind} = change)
-      when is_binary(home) and kind in ["result", "request", "resolved", "task"] do
+      when is_binary(home) and kind in ~w(result request resolved forgotten login) do
     sql = """
     INSERT INTO coding_offsets(home,last_seq) VALUES(?,1)
     ON CONFLICT(home) DO UPDATE SET last_seq=last_seq+1 RETURNING last_seq
@@ -23,6 +23,29 @@ defmodule FermixCore.Coding.Journal do
       save(conn, event)
     end
   end
+
+  @spec outcome(term(), map(), map()) :: {:ok, map()} | {:error, term()}
+  def outcome(conn, change, receipt) when is_map(change) and is_map(receipt) do
+    with {:ok, event} <- append(conn, change),
+         :ok <- login(conn, change, receipt),
+         do: {:ok, event}
+  end
+
+  defp login(conn, e, %{failure: reason, thread_id: thread})
+       when reason in ["signed_out", "authentication_required"] do
+    sql = "SELECT vendor FROM coding_threads WHERE thread_id=? AND task_id=?"
+
+    with {:ok, [[vendor]]} when vendor in ~w(codex claude) <-
+           DB.query_all(conn, sql, [thread, e.task_id]),
+         {:ok, _} <- append(conn, %{e | subject: "login." <> vendor, kind: "login", outcome: nil}) do
+      :ok
+    else
+      {:ok, _} -> {:error, :invalid_thread}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp login(_, _, _), do: :ok
 
   defp save(conn, event) do
     sql = """

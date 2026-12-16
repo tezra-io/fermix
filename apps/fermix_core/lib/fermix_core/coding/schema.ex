@@ -289,6 +289,59 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec notifications() :: String.t()
+  def notifications do
+    """
+    ALTER TABLE coding_devices ADD COLUMN pairing TEXT;
+    -- The staging table referenced the integer primary key of coding_notices.
+    -- Translate that reference inside the migration. A dangling key fails the
+    -- transaction instead of silently dropping the owner's delivery history.
+    ALTER TABLE coding_notice_delivery RENAME TO coding_prior_delivery;
+    CREATE TABLE coding_notice_delivery (
+      notice_id TEXT NOT NULL REFERENCES coding_notices(notice_id) ON DELETE CASCADE,
+      revision INTEGER NOT NULL,device TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,
+      next_attempt INTEGER,error TEXT,accepted_at INTEGER,presented_at INTEGER,
+      pairing TEXT,generation TEXT,live_at INTEGER,lease TEXT,lease_until INTEGER,
+      PRIMARY KEY(notice_id,revision,device)
+    );
+    INSERT INTO coding_notice_delivery(notice_id,revision,device,attempts,next_attempt,error,accepted_at,presented_at)
+    SELECT (SELECT notice_id FROM coding_notices WHERE cursor=d.notice_id),
+      revision,device,attempts,next_attempt,error,accepted_at,presented_at FROM coding_prior_delivery d;
+    DROP TABLE coding_prior_delivery;
+    CREATE INDEX coding_due_notices ON coding_notice_delivery(next_attempt,lease_until)
+      WHERE next_attempt IS NOT NULL;
+    CREATE INDEX coding_notices_by_host ON coding_notices(home,owner,executor_id,cursor);
+    CREATE TABLE coding_notice_heads (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,notice_id TEXT NOT NULL UNIQUE
+        REFERENCES coding_notices(notice_id) ON DELETE CASCADE
+    );
+    INSERT INTO coding_notice_heads(notice_id) SELECT notice_id FROM coding_notices ORDER BY cursor;
+    CREATE TRIGGER coding_notice_new AFTER INSERT ON coding_notices BEGIN
+      INSERT INTO coding_notice_heads(notice_id) VALUES(new.notice_id);
+    END;
+    CREATE TRIGGER coding_notice_changed AFTER UPDATE OF revision,read_revision,withdrawn ON coding_notices
+      WHEN new.revision!=old.revision OR new.read_revision!=old.read_revision OR new.withdrawn!=old.withdrawn
+    BEGIN
+      DELETE FROM coding_notice_heads WHERE notice_id=new.notice_id;
+      INSERT INTO coding_notice_heads(notice_id) VALUES(new.notice_id);
+      UPDATE coding_notice_delivery SET next_attempt=NULL,lease=NULL,lease_until=NULL
+        WHERE notice_id=old.notice_id AND revision=old.revision;
+    END;
+    CREATE TRIGGER coding_delivery_unpair AFTER DELETE ON coding_devices BEGIN
+      DELETE FROM coding_notice_delivery WHERE device=old.device AND generation=old.generation
+        AND notice_id IN (SELECT notice_id FROM coding_notices
+          WHERE home=old.home AND owner=old.owner AND executor_id=old.executor_id);
+    END;
+    CREATE TRIGGER coding_delivery_replace AFTER UPDATE ON coding_devices
+      WHEN new.pairing IS NOT old.pairing OR new.generation!=old.generation OR new.epoch!=old.epoch
+    BEGIN
+      DELETE FROM coding_notice_delivery WHERE device=old.device AND generation=old.generation
+        AND notice_id IN (SELECT notice_id FROM coding_notices
+          WHERE home=old.home AND owner=old.owner AND executor_id=old.executor_id);
+    END;
+    """
+  end
+
   @spec recall() :: String.t()
   def recall do
     """

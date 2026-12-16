@@ -10,12 +10,18 @@ defmodule FermixCore.Coding.Requests do
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @safe ~w(upload_id login_id cancelled executor_id revision task_id thread_id turn_id status accepted folder_id approved
-    forgotten notice_id read_revision project_id spec_digest preview_id preview_digest decision_id source_revision spec_id review_id pinned archived)a
+    forgotten notice_id presented read_revision project_id spec_digest preview_id preview_digest decision_id source_revision spec_id review_id pinned archived)a
 
   @spec once(map(), map(), function()) :: {:ok, map()} | {:error, term()}
   # The consent row is itself a unique claim. Reopening it returns current
   # account evidence and never reads an earlier device's check.
   def once(s, %{"type" => "coding_continue"}, run) when is_function(run, 1), do: run.(s)
+
+  # Reads and presentation are idempotent by notice revision. Even a
+  # repeated request must see a correction or withdrawal since its reply.
+  def once(s, %{"type" => op}, run)
+      when op in ["coding_read", "coding_presented"] and is_function(run, 1),
+      do: run.(s)
 
   def once(s, %{"action_window" => _, "expected_rev" => _} = req, run)
       when is_map(s) and is_function(run, 1) do

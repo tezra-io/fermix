@@ -14,6 +14,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodeBriefs
+  alias FermixTestSupport.CodeNotices
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -330,6 +331,36 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
     assert {:error, _} = CodeBriefs.call(c, "list")
+  end
+
+  test "an offline linked computer still has its committed result at home, with no reroute",
+       ctx do
+    {scope, req, _source} = paired(ctx)
+    s = %{scope | executor_id: ctx.id, binding_revision: req["binding_revision"]}
+    :ok = CodeNotices.publish(s, 1)
+    peer = TwoEngines.computer(ctx.e)
+    opts = Keyword.put(ctx.opts, :computers, fn -> {:ok, [%{peer | connected: false}]} end)
+    offline = %{scope | opts: opts}
+    assert {:error, :executor_offline} = Service.call(offline, req)
+
+    assert {:ok, %{delayed: true, notices: [row]}} =
+             Service.call(offline, %{req | "type" => "coding_inbox"})
+
+    assert row.executor_id == ctx.id
+
+    read =
+      Map.merge(req, %{
+        "type" => "coding_read",
+        "request_id" => "seen",
+        "notice_id" => row.notice_id,
+        "expected_rev" => row.revision,
+        "action_window" => scope.window
+      })
+
+    assert {:ok, %{read_revision: 1}} = Service.call(offline, read)
+
+    assert {:ok, %{changes: [%{read_revision: 1}]}} =
+             Service.call(offline, %{req | "type" => "coding_events"})
   end
 
   test "the VM routes only the named link, on the original executor and without a CLI", ctx do

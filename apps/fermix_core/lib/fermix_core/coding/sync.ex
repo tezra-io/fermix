@@ -77,8 +77,9 @@ defmodule FermixCore.Coding.Sync do
 
   defp valid_event?(e) do
     e.seq in 1..9_007_199_254_740_991 and e.revision in 1..9_007_199_254_740_991 and
-      e.kind in ~w(request resolved result) and
-      Enum.all?([e.task_id, e.turn_id, e.subject], &is_binary/1)
+      e.kind in ~w(request resolved result forgotten login) and
+      (e.kind == "forgotten" or is_binary(e.turn_id)) and
+      Enum.all?([e.task_id, e.subject], &is_binary/1)
   end
 
   defp ack(_, _, nil), do: :ok

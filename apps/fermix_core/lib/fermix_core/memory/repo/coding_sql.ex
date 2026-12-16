@@ -9,6 +9,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   alias FermixCore.Coding.Projects
   alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Schema
+  alias FermixCore.Memory.Repo.CodingDelivery
   alias FermixCore.Memory.Repo.CodingNotices
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
@@ -136,10 +137,14 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     )
   end
 
+  def execute(conn, {:delivery, op}, _file), do: CodingDelivery.execute(conn, op)
+  def execute(conn, {:events, s, req}, _file), do: CodingNotices.events(conn, s, req)
+  def execute(conn, {:notice, s, id}, _file), do: CodingNotices.fetch(conn, s, id)
+  def execute(conn, {:head, s}, _file), do: CodingNotices.head(conn, s)
   def execute(conn, {:change, id, change}, _file), do: CodingNotices.accept(conn, id, change)
 
   def execute(conn, {:inbox, s, cursor, limit}, _file),
-    do: CodingNotices.page(conn, s.home, s.owner, cursor, s.executor_id, limit)
+    do: CodingNotices.page(conn, s.home, s.owner, cursor, s.executor_id, limit, s.device)
 
   def execute(conn, {:read, s, id, rev}, _file), do: CodingNotices.read(conn, s, id, rev)
 
@@ -148,15 +153,18 @@ defmodule FermixCore.Memory.Repo.CodingSql do
 
   def execute(conn, {:grant_device, scope}, _file) do
     sql = """
-    INSERT INTO coding_devices(home,owner,device,executor_id,generation,continued_at,client,epoch,binding_revision)
-    VALUES(?,?,?,?,?,unixepoch(),?,?,?)
+    INSERT INTO coding_devices(home,owner,device,executor_id,generation,continued_at,client,epoch,binding_revision,pairing)
+    VALUES(?,?,?,?,?,unixepoch(),?,?,?,?)
     ON CONFLICT(home,owner,device,executor_id) DO UPDATE SET generation=excluded.generation,
       continued_at=excluded.continued_at,client=excluded.client,epoch=excluded.epoch,
-      binding_revision=excluded.binding_revision
-    WHERE generation!=excluded.generation OR epoch IS NOT excluded.epoch OR binding_revision IS NOT excluded.binding_revision
+      binding_revision=excluded.binding_revision,pairing=excluded.pairing
+    WHERE generation!=excluded.generation OR epoch IS NOT excluded.epoch OR binding_revision IS NOT excluded.binding_revision OR pairing IS NOT excluded.pairing
     """
 
-    data = device(scope) ++ [Atom.to_string(scope.client), scope.epoch, scope.binding_revision]
+    data =
+      device(scope) ++
+        [Atom.to_string(scope.client), scope.epoch, scope.binding_revision, scope[:pairing]]
+
     with :ok <- DB.execute(conn, sql, data), do: {:ok, :granted}
   end
 

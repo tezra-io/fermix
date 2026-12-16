@@ -254,7 +254,7 @@ defmodule FermixCore.Coding.Turn do
          :ok <- mark_receipt(conn, r),
          {:ok, change} <- change(conn, r, result),
          :ok <- record_brief(conn, r, result) do
-      Journal.append(conn, change)
+      Journal.outcome(conn, change, r)
     end
   end
 

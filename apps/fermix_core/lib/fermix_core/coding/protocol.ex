@@ -125,7 +125,8 @@ defmodule FermixCore.Coding.Protocol do
       is_binary(value) and byte_size(value) in 4..24_576 and
         Regex.match?(~r/\A[A-Za-z0-9+\/]+={0,2}\z/, value)
 
-  defp valid?({"after_seq", n}), do: n in 0..9_007_199_254_740_991
+  defp valid?({key, n}) when key in ["after_seq", "through_seq"],
+    do: n in 0..9_007_199_254_740_991
 
   defp valid?({"answers", answers}) when is_list(answers) and length(answers) in 1..12 do
     Enum.all?(answers, &answer?/1) and

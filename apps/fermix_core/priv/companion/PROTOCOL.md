@@ -1971,3 +1971,35 @@ durable timeline row contains a privacy marker. History, other clients
 and lock-screen previews get that marker. An offline owner can reopen Code
 or ask again for current, authorized information. Brief-informed answers
 cannot start follow-up actions.
+
+### Code inbox and delivery receipts
+
+`coding_inbox` includes the latest committed notices, `unread` and
+`notice_cursor` for that execution computer. `delayed` means the home has
+a verified view but the source has more to sync or is offline. The inbox
+remains available while that computer has an active grant in the home.
+
+Subscribe before the first pull. Read `coding_events` with `after_seq` and
+`limit`. Hold `through_seq` from its first page until `more` is false, using
+`cursor` for the next request. Then read any changes beyond that boundary.
+Merge by home, executor and `notice_id`. Each page contains the newest
+version of a changed notice. It can skip superseded positions. A marker
+with `withdrawn` removes that alert. A newer result for the same unknown
+turn has the same ID and a higher revision. Repeated pages are idempotent.
+Reconcile even if the last indication of a change was missed.
+
+`coding_notice` resolves the opaque reference after authentication. A
+`request` names its decision ID in `subject`. Check the current decision
+before showing its controls. A `login` names the affected provider in
+`subject`, with no challenge data. A result names the task, turn and
+outcome. Discard a withdrawn request or a stale control. Only delivery
+receipts and notice changes use this cursor. The Code transcript and the
+ordinary conversation keep their own positions.
+
+`coding_presented` confirms that this app displayed or posted this exact
+`expected_rev`. `coding_read` records a deliberate owner read of that revision
+across devices. Neither answers a question. Reading or resolving a notice
+cancels outstanding delivery. An updated result can become unread again.
+`accepted` says only that a transport accepted a send. `presented` is the
+device's receipt. `alert` identifies unavailable alerts or exhausted retries.
+An exhausted push leaves the owner’s unread notice intact.

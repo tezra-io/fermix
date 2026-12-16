@@ -88,6 +88,22 @@ defmodule FermixCore.Coding.JournalTest do
     refute inspect(events) =~ "targeted"
   end
 
+  test "vendor expiry creates a separate sign-in notice, while Forget withdraws every result",
+       ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+    r = Map.put(r, :failure, "authentication_required")
+    assert {:ok, _} = machine(ctx, {:turn, {:settle, r, "failed", :release}})
+    assert {:ok, 2} = Journal.flush(ctx.context, server: ctx.repo)
+    inbox = fn -> Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo) end
+    assert {:ok, [result, auth]} = inbox.()
+    assert result.kind == "failed" and auth.kind == "login" and auth.subject == "login.codex"
+    assert auth.task_id == result.task_id and auth.turn_id == result.turn_id
+    refute inspect(auth) =~ "authentication_required"
+    assert {:ok, :forgotten} = machine(ctx, {:catalog, {:forget, ctx.claim, "task", 2}})
+    assert {:ok, 1} = Journal.flush(ctx.context, server: ctx.repo)
+    assert {:ok, []} = inbox.()
+  end
+
   test "a real worker dispatches only after a durable receipt, then a dropped ack cannot repeat delivery",
        ctx do
     assert {:ok, {:new, receipt}} = machine(ctx, {:turn, {:begin, ctx.claim}})
