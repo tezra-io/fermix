@@ -141,6 +141,52 @@ defmodule FermixCore.Coding.CutoverTest do
              Ledger.admit(Map.put(attrs("other"), :resume, "native1"), opts)
   end
 
+  test "an unresolved change from a pre-Code job remains blocked after handoff", ctx do
+    seed(ctx)
+
+    prior = %{
+      "/checkout" => %{
+        ".mcp.json" => %{"before" => nil, "after" => "sha256:new", "commit_clears" => false}
+      }
+    }
+
+    with_conn(ctx.db, fn conn ->
+      assert :ok =
+               DB.execute(
+                 conn,
+                 "UPDATE harness_runs SET vendor_config_changes_json=? WHERE id='old'",
+                 [Jason.encode!(prior)]
+               )
+    end)
+
+    assert {:ok, %{home: home}} = Cutover.ensure(server: ctx.repo)
+
+    assert {:error, :vendor_config_changed} =
+             MachineStore.operation({:reserve, %{code_claim(home) | roots: ["/checkout"]}},
+               server: ctx.store
+             )
+  end
+
+  test "a changed one-shot startup file cannot be loaded by a later Code session", ctx do
+    opts = [server: ctx.repo]
+    assert {:ok, %{home: home}} = Cutover.ensure(opts)
+    assert {:ok, _} = Ledger.admit(attrs("origin"), opts)
+
+    files = %{
+      "/checkout" => %{
+        ".mcp.json" => %{"before" => nil, "after" => "sha256:new", "commit_clears" => false}
+      }
+    }
+
+    assert {:ok, _} =
+             Ledger.terminalize("origin", "completed", %{vendor_config_changes: files}, opts)
+
+    assert {:error, :vendor_config_changed} =
+             MachineStore.operation({:reserve, %{code_claim(home) | roots: ["/checkout"]}},
+               server: ctx.store
+             )
+  end
+
   test "the home keeps delivery and the machine alone holds active roots and native identities",
        ctx do
     seed(ctx)

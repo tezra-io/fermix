@@ -150,6 +150,7 @@ defmodule Fermix.CodingRollback do
       roots: [root],
       cwd: root,
       folder_revision: 2,
+      vendor_config: %{},
       profile: "profile",
       holder: "thread",
       generation: "lease",

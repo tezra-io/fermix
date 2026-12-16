@@ -61,6 +61,11 @@ defmodule FermixCore.Coding.Protocol do
       "The provider settings changed. Review the current choices before sending.",
     "stale_revision" => "This item changed. Refresh it before acting.",
     "stale_page" => "The list changed. Reload it from the first page.",
+    "config_too_large" =>
+      "Review the project settings on the execution computer and restore a verifiable configuration.",
+    "vendor_config_changed" =>
+      "Review the changed project startup settings before another coding agent can load them.",
+    "stale_config" => "These startup settings changed again. Review the current changes.",
     "workspace_locked" =>
       "Another operation may be writing to this checkout. Check its status first.",
     "external_writer" =>

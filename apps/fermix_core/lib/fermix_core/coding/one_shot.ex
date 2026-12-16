@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.OneShot do
   """
 
   alias FermixCore.Coding.Admission
+  alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Protocol
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
@@ -55,8 +56,12 @@ defmodule FermixCore.Coding.OneShot do
     DB.in_transaction(conn, fn -> start(conn, run, claim) end)
   end
 
-  def execute(conn, {:finish, id, status, outcome}) when is_binary(id) and is_binary(status) do
-    DB.in_transaction(conn, fn -> finish(conn, id, status, outcome) end)
+  def execute(conn, {:finish, id, status, outcome}) when is_binary(id) and is_binary(status),
+    do: execute(conn, {:finish, id, status, outcome, nil})
+
+  def execute(conn, {:finish, id, status, outcome, changes})
+      when is_binary(id) and is_binary(status) do
+    DB.in_transaction(conn, fn -> finish(conn, id, status, outcome, changes) end)
   end
 
   def execute(conn, {:session, id, native}) when is_binary(id) and is_binary(native) do
@@ -179,12 +184,20 @@ defmodule FermixCore.Coding.OneShot do
     end
   end
 
-  defp finish(conn, id, status, outcome) do
+  defp finish(conn, id, status, outcome, changes) do
     case DB.query_all(conn, "SELECT status FROM coding_runs WHERE run_id=?", [id]) do
-      {:ok, [[previous]]} when previous in @active -> settle(conn, id, status, outcome)
-      {:ok, [[previous]]} -> {:ok, {:recorded, previous}}
-      {:ok, []} -> {:error, :not_found}
-      {:error, reason} -> {:error, reason}
+      {:ok, [[previous]]} when previous in @active ->
+        with :ok <- ConfigReview.one_shot(conn, id, changes),
+             do: settle(conn, id, status, outcome)
+
+      {:ok, [[previous]]} ->
+        {:ok, {:recorded, previous}}
+
+      {:ok, []} ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 

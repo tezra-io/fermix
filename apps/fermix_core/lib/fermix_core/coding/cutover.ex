@@ -118,6 +118,9 @@ defmodule FermixCore.Coding.Cutover do
 
   defp migrate_writers(conn) do
     Sqlite3.execute(conn, """
+    INSERT INTO coding_config_reviews(source,operation,directory,baseline,state)
+      SELECT 'one_shot',r.id,j.key,j.value,'pending' FROM old.coding_legacy_runs r,json_each(r.pending_config) j
+      WHERE r.pending_config IS NOT NULL;
     INSERT INTO coding_reservations(holder,source,generation,request_id,state,updated_at)
       SELECT id,'one_shot',id,id,'running',unixepoch() FROM old.coding_legacy_runs
       WHERE status IN ('starting','running','submitting','polling');

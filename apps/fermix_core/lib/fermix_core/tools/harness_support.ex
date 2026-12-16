@@ -475,6 +475,11 @@ defmodule FermixCore.Tools.HarnessSupport do
   defp format_error(:not_found), do: "No coding run found for that id."
   defp format_error(:already_terminal), do: "That coding run has already finished."
   defp format_error(:timeout), do: "Timed out waiting for the coding run."
+
+  defp format_error(:vendor_config_changed),
+    do:
+      "A Code turn changed startup settings in this checkout. The owner can review them in Code before another run."
+
   defp format_error(:max_active), do: "The coding-harness is at its concurrent-run limit."
   defp format_error(:cli_unavailable), do: "The vendor CLI is not installed or not on PATH."
   defp format_error({:workspace_locked, root}), do: "Another run is active in #{root}."

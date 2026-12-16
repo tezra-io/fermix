@@ -1884,6 +1884,24 @@ A request with no usable answer ends visibly as unsupported.
 The primary acknowledges linked changes only after committing the whole
 contiguous prefix. An app cannot acknowledge that internal exchange.
 
+### Changed project startup settings
+
+When a row has `configuration_pending` or an operation returns
+`vendor_config_changed`, call `coding_configuration` with its approved
+`folder_id`. The executor returns `revision`, `pending`, `changes` and a
+`digest`. Each change names a project-relative file or group, its source
+and whether it was created, modified or removed. No settings contents,
+credentials or machine paths are returned. Review the named files on
+the computer. An exact revert clears the warning on inspection.
+
+For a change the owner trusts, send `coding_acknowledge` with the same
+folder and digest, the returned revision as `expected_rev`, a fresh
+request ID and the current action window. A change to the files, grant,
+actor or computer requires a fresh review. A pending or uncertain writer
+prevents acknowledgement. Acceptance never answers a permission card,
+marks a notice read, changes the chat approval or launches another turn.
+Fetch fresh options before the next explicit Send.
+
 ### Agent choices and login
 
 Read `coding_options` with the displayed folder, vendor and account,

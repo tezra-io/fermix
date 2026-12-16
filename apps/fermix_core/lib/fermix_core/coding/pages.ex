@@ -16,10 +16,12 @@ defmodule FermixCore.Coding.Pages do
      ORDER BY x.seq DESC LIMIT 1),
     CASE WHEN v.ended_at IS NULL THEN v.turn_id END,
     CASE WHEN v.ended_at IS NULL THEN a.vendor END, h.native_id IS NOT NULL,
-    (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary')
+    (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary'),
+    EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending' AND
+      (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/'))
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
-    active_turn_id active_agent resumable children)a
+    active_turn_id active_agent resumable children configuration_pending)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -243,7 +245,7 @@ defmodule FermixCore.Coding.Pages do
 
   defp annotate(fields, attrs) do
     {resumable, data} = Map.pop(Map.new(Enum.zip(@attribute_keys, attrs)), :resumable)
-    merged = Map.merge(fields, data)
+    merged = Map.merge(fields, %{data | configuration_pending: data.configuration_pending == 1})
     {reason, actions} = actions(merged, resumable)
 
     Map.merge(merged, %{
@@ -259,6 +261,10 @@ defmodule FermixCore.Coding.Pages do
   defp actions(%{status: "needs_input"}, _), do: {nil, ~w(open answer cancel)}
   defp actions(%{status: "running", active_agent: "codex"}, _), do: {nil, ~w(open cancel steer)}
   defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open cancel)}
+
+  defp actions(%{configuration_pending: true}, _),
+    do: {"vendor_config_changed", ~w(open configuration)}
+
   defp actions(%{holder: "external"}, _), do: {"external_writer", ~w(open history notify)}
 
   defp actions(%{status: "unknown", last_result: "unknown"}, _),

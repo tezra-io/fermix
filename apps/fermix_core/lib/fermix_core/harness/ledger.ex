@@ -160,7 +160,11 @@ defmodule FermixCore.Harness.Ledger do
       when is_binary(id) and is_binary(status) and is_map(fields) and is_list(opts) do
     if status in @terminal_statuses do
       with {:ok, context} <- Cutover.ensure(opts),
-           {:ok, {:recorded, actual}} <- machine(context, {:finish, id, status, fields[:reason]}) do
+           {:ok, {:recorded, actual}} <-
+             machine(
+               context,
+               {:finish, id, status, fields[:reason], fields[:vendor_config_changes]}
+             ) do
         recorded = outcome_fields(status, actual, fields)
         Repo.terminalize_harness_run(id, actual, recorded, opts)
       end

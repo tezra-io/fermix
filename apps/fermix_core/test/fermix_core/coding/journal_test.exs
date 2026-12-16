@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.JournalTest do
   alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -50,6 +51,7 @@ defmodule FermixCore.Coding.JournalTest do
       roots: [project],
       cwd: project,
       folder_revision: 2,
+      vendor_config: %{},
       profile: "profile",
       holder: "thread",
       generation: "lease_1",
@@ -178,6 +180,43 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, 1} = machine(ctx, {:catalog, {:delta, source, [other]}})
     assert {:ok, %{holder: "external", revision: external}} = open.()
     assert external > completed
+  end
+
+  test "a crash before comparing settings leaves an admission check on the machine", ctx do
+    before_launch = %{ctx.root => %{}}
+
+    claim =
+      Map.merge(ctx.claim, %{
+        vendor_config: before_launch,
+        fingerprint: Protocol.digest(before_launch)
+      })
+
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, claim}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 132})
+
+    File.write!(Path.join(ctx.root, ".mcp.json"), "{}")
+    assert {:ok, 1} = machine(ctx, {:turn, :recover})
+    assert {:error, :workspace_locked} = machine(ctx, {:config_review, {:pending, ctx.root}})
+    assert {:ok, %{released: 1}} = Recovery.writers(ctx.store, fn 132 -> {:error, :esrch} end)
+
+    chat = %{
+      ctx.claim
+      | source: :one_shot,
+        request_id: "delegated",
+        holder: "chat",
+        generation: "g",
+        digest: "new"
+    }
+
+    assert {:ok, [physical]} = Workspace.physical_roots([ctx.root])
+    assert {:ok, [%{"state" => "pending"}]} = machine(ctx, {:config_review, {:pending, ctx.root}})
+
+    assert {:ok, [%{"directory" => ^physical}]} =
+             machine(ctx, {:config_review, {:pending, physical}})
+
+    assert {:error, :vendor_config_changed} = machine(ctx, {:reserve, chat})
   end
 
   test "a real worker dispatches only after a durable receipt, then a dropped ack cannot repeat delivery",

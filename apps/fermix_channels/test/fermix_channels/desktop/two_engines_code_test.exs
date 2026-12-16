@@ -585,6 +585,53 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   end
 
   @tag execution: true
+  test "a linked owner can inspect and acknowledge changed startup files on the executor", ctx do
+    {scope, req, r, project} = start_linked(ctx)
+    task = r["task_id"]
+
+    assert {:ok, %{"folder_id" => folder, "revision" => rev}} =
+             Service.call(scope, Map.merge(req, %{"type" => "coding_open", "task_id" => task}))
+
+    File.mkdir_p!(Path.join(project, ".claude"))
+    File.write!(Path.join(project, ".claude/settings.local.json"), ~s({"permissions":{}}))
+
+    stop =
+      Map.merge(req, %{
+        "type" => "coding_cancel",
+        "request_id" => "cancel",
+        "expected_rev" => rev,
+        "action_window" => scope.window,
+        "task_id" => task,
+        "turn_id" => r["turn_id"]
+      })
+
+    assert {:ok, _} = Service.call(scope, stop)
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+    inspect_cfg = Map.merge(req, %{"type" => "coding_configuration", "folder_id" => folder})
+
+    assert {:ok,
+            %{
+              "pending" => true,
+              "changes" => [%{"name" => ".claude/settings.local.json"}],
+              "revision" => current,
+              "digest" => hash
+            }} =
+             Service.call(scope, inspect_cfg)
+
+    confirm =
+      Map.merge(inspect_cfg, %{
+        "type" => "coding_acknowledge",
+        "request_id" => "ack",
+        "action_window" => scope.window,
+        "expected_rev" => current,
+        "digest" => hash
+      })
+
+    assert {:ok, %{"accepted" => true}} = Service.call(scope, confirm)
+    assert {:ok, %{"pending" => false}} = Service.call(scope, inspect_cfg)
+  end
+
+  @tag execution: true
   test "one standing watch delivers a linked question and result with both apps closed", ctx do
     {scope, req, r, _} = start_linked(ctx)
     task = r["task_id"]

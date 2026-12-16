@@ -135,6 +135,20 @@ defmodule FermixCore.Coding.Schema do
   );
   """
 
+  @spec config_reviews() :: String.t()
+  def config_reviews do
+    """
+    CREATE TABLE coding_config_reviews (
+      source TEXT NOT NULL CHECK(source IN ('one_shot','code')),
+      operation TEXT NOT NULL, directory TEXT NOT NULL, baseline TEXT,
+      state TEXT NOT NULL CHECK(state IN ('watching','pending','accepted','reverted')),
+      observed TEXT, decision TEXT, actor TEXT, resolved_at INTEGER,
+      PRIMARY KEY(source,operation,directory)
+    );
+    CREATE INDEX coding_pending_configs ON coding_config_reviews(state,directory);
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """

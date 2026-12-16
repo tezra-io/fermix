@@ -224,6 +224,101 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:error, :inactive} = Service.call(s, preview)
   end
 
+  test "a startup configuration change blocks every new provider until its exact digest is approved",
+       ctx do
+    {first, r} = launch(ctx.phone)
+    folder = first["folder_id"]
+    config = Path.join(ctx.project, ".mcp.json")
+    File.write!(config, ~s({"mcpServers":{},"private":"not for the wire"}))
+
+    stop =
+      request(ctx.desktop, "cancel", %{
+        "turn_id" => r.turn_id,
+        "task_id" => r.task_id,
+        "expected_rev" => detail(ctx.desktop, r.task_id).revision
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+
+    assert %{configuration_pending: true, restriction: "vendor_config_changed"} =
+             detail(ctx.phone, r.task_id)
+
+    assert {:ok, %{rows: [%{configuration_pending: true}]}} =
+             Service.call(ctx.phone, request(ctx.phone, "list"))
+
+    blocked = %{first | "request_id" => "after_edit", "agent" => "claude"}
+    assert {:error, :vendor_config_changed} = Service.call(ctx.phone, blocked)
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
+
+    peek = request(ctx.phone, "configuration", %{"folder_id" => folder})
+
+    assert {:ok, %{pending: true, revision: rev, digest: digest, changes: changes} = proof} =
+             Service.call(ctx.phone, peek)
+
+    assert [%{name: ".mcp.json", change: "created"}] = changes
+    refute inspect(proof) =~ ctx.project
+    refute inspect(proof) =~ "not for the wire"
+    params = %{"folder_id" => folder, "expected_rev" => rev, "digest" => digest}
+
+    assert {:error, :stale_config} =
+             Service.call(ctx.desktop, request(ctx.desktop, "acknowledge", params))
+
+    File.write!(config, ~s({"mcpServers":{}}))
+
+    assert {:error, :stale_config} =
+             Service.call(ctx.phone, request(ctx.phone, "acknowledge", params))
+
+    assert {:ok, %{digest: current}} = Service.call(ctx.phone, peek)
+    refute current == digest
+    ack = request(ctx.phone, "acknowledge", %{params | "digest" => current})
+    assert {:ok, %{accepted: true}} = Service.call(ctx.phone, ack)
+    assert {:ok, %{accepted: true}} = Service.call(ctx.phone, ack)
+    assert %{configuration_pending: false} = detail(ctx.phone, r.task_id)
+    assert {:ok, %{pending: false}} = Service.call(ctx.phone, peek)
+
+    assert {:ok, %{task_id: next}} =
+             Service.call(ctx.phone, %{blocked | "request_id" => "new_action"})
+
+    assert_receive {:coding_activity, _, ^next, :needs_input}, 15_000
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\nopened\n"
+  end
+
+  test "startup changes require an owner review before even a model or configuration probe runs",
+       ctx do
+    {first, r} = launch(ctx.phone)
+    root = ctx.project
+    File.mkdir_p!(Path.join(root, ".codex"))
+    path = Path.join(root, ".codex/hooks.json")
+    File.write!(path, ~s({"hooks":{}}))
+
+    stop =
+      request(ctx.desktop, "cancel", %{
+        "turn_id" => r.turn_id,
+        "task_id" => r.task_id,
+        "expected_rev" => detail(ctx.desktop, r.task_id).revision
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+
+    op =
+      request(ctx.phone, "options", %{
+        "account_id" => "userA",
+        "agent" => "claude",
+        "folder_id" => first["folder_id"]
+      })
+
+    check = fn _, _ -> flunk("the host ran a vendor process with unresolved settings") end
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :check, check)}
+    assert {:error, :vendor_config_changed} = Service.call(s, op)
+    peek = request(ctx.phone, "configuration", %{"folder_id" => first["folder_id"]})
+    assert {:ok, %{pending: true}} = Service.call(s, peek)
+    File.rename!(path, path <> ".removed")
+    assert {:ok, %{pending: false, changes: []}} = Service.call(s, peek)
+    assert %{configuration_pending: false} = detail(ctx.desktop, r.task_id)
+  end
+
   test "a manual restart waits for the last local writer and lets a second app answer", ctx do
     parent = self()
 

@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Options do
   approved folder and configuration revision. A preference is a local
   setting. A draft override never writes provider or Fermix configuration.
   """
+  alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Permissions
@@ -212,7 +213,8 @@ defmodule FermixCore.Coding.Options do
     check = Keyword.get(s.opts, :check, &Host.check/2)
     opts = Keyword.put(vendor_opts(s), :expected_account, t.account_id)
 
-    with %{ready: true, account_id: id} = login when id == t.account_id <- check.(t.agent, opts),
+    with :ok <- ConfigReview.before_launch(s, t),
+         %{ready: true, account_id: id} = login when id == t.account_id <- check.(t.agent, opts),
          {:ok, host} <- inspect_agent.(Map.put(t, :cli_version, login[:version]), opts),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent, t.account_id}) do
       {:ok, build(s, t, host, pref, rev)}

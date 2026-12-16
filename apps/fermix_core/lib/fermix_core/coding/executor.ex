@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.Executor do
 
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Challenge
+  alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Execution
   alias FermixCore.Coding.Files
   alias FermixCore.Coding.Folders
@@ -85,6 +86,9 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, t} <- task(scope, id), do: Review.call(scope, t, req)
   end
 
+  def call(s, %{"type" => op} = req) when op in ["coding_configuration", "coding_acknowledge"],
+    do: ConfigReview.call(s, req)
+
   def call(scope, %{"type" => "coding_options"} = req), do: Options.describe(scope, req)
   def call(scope, %{"type" => "coding_permission"} = req), do: Options.save(scope, req)
 
@@ -162,6 +166,7 @@ defmodule FermixCore.Coding.Executor do
           :updated_at,
           :last_result,
           :children,
+          :configuration_pending,
           :restriction,
           :allowed_actions,
           :needs_input,

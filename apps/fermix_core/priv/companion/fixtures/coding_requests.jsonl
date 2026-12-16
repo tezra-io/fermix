@@ -66,3 +66,5 @@
 {"type":"coding_changes","coding_v":1,"request_id":"request_65","executor_id":"studio_02","binding_revision":1,"cursor":"cursor_01","limit":50}
 {"type":"coding_rebind","coding_v":1,"request_id":"request_66","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","agent":"codex","account_id":"account_id_01"}
 {"type":"coding_rule_preview","coding_v":1,"request_id":"request_67","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","task_id":"task_id_01","turn_id":"turn_id_01","decision_id":"decision_id_01","digest":"digest_01","choice_id":"choice_id_01"}
+{"type":"coding_configuration","coding_v":1,"request_id":"request_68","executor_id":"studio_02","binding_revision":1,"folder_id":"folder_id_01"}
+{"type":"coding_acknowledge","coding_v":1,"request_id":"request_69","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","folder_id":"folder_id_01","digest":"digest_01"}

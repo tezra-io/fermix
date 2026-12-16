@@ -20,6 +20,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   );
   CREATE TABLE coding_legacy_runs AS
     SELECT id, vendor, status, worktree_root, lock_roots_json, vendor_session_id, created_at,
+      CASE WHEN vendor_config_cleared_at IS NULL THEN vendor_config_changes_json END AS pending_config,
       CASE WHEN origin_kind='scheduled' THEN 'job:' || COALESCE(parent_job_id,id)
            ELSE 'chat:' || origin_session_id END AS lineage
     FROM harness_runs;

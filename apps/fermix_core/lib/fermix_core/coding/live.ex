@@ -482,8 +482,16 @@ defmodule FermixCore.Coding.Live do
   defp settle(s, outcome, reason) do
     release = if outcome == "unknown", do: :fence, else: :release
 
+    current = if release == :release, do: VendorConfig.fingerprint([s.c.root], s.c.cwd)
+
     record =
-      Map.merge(s.r, %{usage: s.usage, failure: reason, finding: s.finding, brief: s.brief})
+      Map.merge(s.r, %{
+        usage: s.usage,
+        failure: reason,
+        finding: s.finding,
+        brief: s.brief,
+        after_config: current
+      })
 
     case operation(s, {:settle, record, outcome, release}) do
       {:ok, _} ->

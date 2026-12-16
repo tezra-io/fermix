@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Turn do
   """
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.BriefStore
+  alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Lifecycle
   alias FermixCore.Coding.ReviewStore
@@ -120,6 +121,7 @@ defmodule FermixCore.Coding.Turn do
          {:ok, {:new, _}} <- Admission.reserve(conn, c),
          :ok <- bind_task(conn, c),
          :ok <- add_turn(conn, c),
+         :ok <- ConfigReview.watch(conn, c),
          {:ok, accepted} <- receipt(conn, c.home, c.actor, c.request_id) do
       {:ok, {:new, accepted}}
     end
@@ -247,7 +249,8 @@ defmodule FermixCore.Coding.Turn do
   end
 
   defp settle(conn, r, result, release) do
-    with :ok <- ReviewStore.finish(conn, r, result),
+    with :ok <- ConfigReview.finish(conn, r),
+         :ok <- ReviewStore.finish(conn, r, result),
          :ok <- Lifecycle.end_turn(conn, r, result),
          :ok <- finish(conn, r, result),
          {:ok, _} <- Admission.retire(conn, release, r.thread_id, r.generation),

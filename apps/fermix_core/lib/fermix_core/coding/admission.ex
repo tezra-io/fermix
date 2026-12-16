@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Admission do
   survive lost connections. Only proof of exit releases a fenced writer.
   """
 
+  alias FermixCore.Coding.ConfigReview
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @type claim :: %{
@@ -121,6 +122,7 @@ defmodule FermixCore.Coding.Admission do
     with :ok <- valid(claim),
          :new <- receipt(conn, claim),
          :ok <- unlocked(conn, claim.roots),
+         :ok <- ConfigReview.eligible(conn, claim),
          :ok <- capacity(conn, claim),
          :ok <- occupy(conn, claim),
          :ok <- write_roots(conn, claim.holder, claim.roots),
@@ -157,6 +159,15 @@ defmodule FermixCore.Coding.Admission do
       {:ok, [[digest, id]]} when digest == claim.digest -> {:ok, {:duplicate, id}}
       {:ok, [_other]} -> {:error, :request_conflict}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "A configuration approval must wait until earlier checkout writers have actually exited."
+  @spec quiescent(term(), String.t()) :: :ok | {:error, :workspace_locked | term()}
+  def quiescent(conn, root) when is_binary(root) do
+    case unlocked(conn, [root]) do
+      {:error, {:workspace_locked, _}} -> {:error, :workspace_locked}
+      result -> result
     end
   end
 

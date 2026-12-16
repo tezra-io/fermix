@@ -50,7 +50,7 @@ defmodule FermixCore.Harness.VendorConfig do
   # servers), the `.agents` tree Codex reads skills from, and VS Code's
   # auto-running tasks and settings.
   @files ~w(.claude/settings.json .claude/settings.local.json .mcp.json .codex/config.toml
-            .vscode/tasks.json .vscode/settings.json)
+            .codex/hooks.json .vscode/tasks.json .vscode/settings.json)
   @trees ~w(.agents)
 
   # The `.agents` walk visits at most this many entries (files and directories)

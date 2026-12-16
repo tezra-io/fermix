@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Execution do
   A receipt is durable before a temporary driver is started.
   """
   alias FermixCore.Coding.Capacity
+  alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Live
@@ -36,6 +37,7 @@ defmodule FermixCore.Coding.Execution do
            Capacity.limit(Keyword.get_lazy(s.opts, :total_memory_bytes, &Capacity.total/0)),
          {:ok, task} <- target(s, req),
          {:ok, task} <- location(s, task),
+         :ok <- ConfigReview.before_launch(s, task),
          {:ok, task} <- Spec.link(s, task, req),
          {:ok, program} <- prepare(s, task, req),
          true <- s.authorized?.() do
@@ -97,6 +99,7 @@ defmodule FermixCore.Coding.Execution do
          cwd: folder.cwd,
          profile: profile,
          folder_revision: folder.revision,
+         vendor_config: fingerprint,
          fingerprint: Protocol.digest(fingerprint)
        })}
     else

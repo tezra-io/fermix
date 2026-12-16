@@ -44,6 +44,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Binding
   alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Catalog
+  alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.LoginStatus
@@ -100,6 +101,26 @@ defmodule FermixCore.Harness.MachineStore do
   def operation({:reserve, %{roots: paths} = claim}, opts) when is_list(opts) do
     with {:ok, roots} <- Workspace.physical_roots(paths),
          do: call({:sql, :operation, [{:reserve, %{claim | roots: roots}}]}, opts)
+  end
+
+  def operation({:turn, {:begin, %{vendor_config: before} = claim}}, opts) when is_list(opts) do
+    with {:ok, roots} <- Workspace.physical_roots(claim.roots),
+         {:ok, entries} <- ConfigReview.physical(before) do
+      canonical = %{claim | roots: roots, vendor_config: entries}
+      call({:sql, :operation, [{:turn, {:begin, canonical}}]}, opts)
+    end
+  end
+
+  def operation({:one_shot, {:finish, id, status, result, changes}}, opts)
+      when is_map(changes) and is_list(opts) do
+    with {:ok, entries} <- ConfigReview.physical(changes),
+         do: call({:sql, :operation, [{:one_shot, {:finish, id, status, result, entries}}]}, opts)
+  end
+
+  def operation({:config_review, {:pending, root}}, opts)
+      when is_binary(root) and is_list(opts) do
+    with {:ok, [dir]} <- Workspace.physical_roots([root]),
+         do: call({:sql, :operation, [{:config_review, {:pending, dir}}]}, opts)
   end
 
   def operation(op, opts) when (is_atom(op) or is_tuple(op)) and is_list(opts),
@@ -317,6 +338,7 @@ defmodule FermixCore.Harness.MachineStore do
   defp execute(conn, {:login_active, s, vendor, task, turn}),
     do: LoginStatus.active(conn, s, vendor, task, turn)
 
+  defp execute(conn, {:config_review, op}), do: ConfigReview.execute(conn, op)
   defp execute(conn, {:catalog, op}), do: Catalog.execute(conn, op)
   defp execute(conn, :restart_snapshot), do: Restart.snapshot(conn)
   defp execute(conn, {:turn, op}), do: Turn.execute(conn, op)
