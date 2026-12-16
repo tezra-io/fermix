@@ -31,6 +31,7 @@ defmodule FermixChannels.Desktop.ComputerFamily do
   require Logger
 
   alias FermixChannels.Desktop.Peer
+  alias FermixCore.Coding.Follow
   alias FermixCore.Computers.Offers
   alias FermixCore.Computers.Registry
 
@@ -114,6 +115,7 @@ defmodule FermixChannels.Desktop.ComputerFamily do
   defp offered(state, offers) do
     state = %{state | offers: offers}
     :ok = told_offers(state)
+    :ok = Follow.reconcile()
     state
   end
 

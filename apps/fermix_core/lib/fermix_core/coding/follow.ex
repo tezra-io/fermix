@@ -1,0 +1,152 @@
+defmodule FermixCore.Coding.Follow do
+  @moduledoc """
+  Owns the home's per-computer change subscriptions. A standing watch
+  has one bounded request on the linked computer. Its renewal is also a
+  cursor heartbeat for the apps. No CLI poll or session process is needed.
+  """
+  use GenServer
+  require Logger
+
+  alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Sync
+  alias FermixCore.Harness.Config
+  alias FermixCore.Memory.Repo
+
+  @repair_ms 30_000
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) when is_list(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  @spec reconcile(keyword()) :: :ok
+  def reconcile(opts \\ []) when is_list(opts),
+    do: Activity.signal(opts, :code_follow, :reconcile)
+
+  @spec following?(map()) :: boolean()
+  def following?(s) when is_map(s) do
+    reg = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
+
+    is_atom(reg) and reg != nil and Process.whereis(reg) != nil and
+      Registry.lookup(reg, {:following, s.executor_id}) != []
+  end
+
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    registry = Keyword.get(opts, :registry, FermixCore.Coding.Registry)
+    {:ok, _} = Registry.register(registry, :code_follow, nil)
+
+    s = %{
+      opts: opts,
+      registry: registry,
+      repo: Keyword.get(opts, :repo, Repo),
+      jobs: %{},
+      timer: nil
+    }
+
+    {:ok, s, {:continue, :boot}}
+  end
+
+  @impl true
+  def handle_continue(:boot, s), do: {:noreply, refresh(s)}
+
+  @impl true
+  def handle_info(:reconcile, s), do: {:noreply, refresh(s)}
+  def handle_info(:repair, s), do: {:noreply, refresh(%{s | timer: nil})}
+
+  def handle_info({ref, result}, s) when is_map_key(s.jobs, ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, finished(s, ref, result)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, s) when is_map_key(s.jobs, ref),
+    do: {:noreply, finished(s, ref, {:error, :watch_stopped})}
+
+  def handle_info(_, s), do: {:noreply, s}
+
+  @impl true
+  def terminate(_, s) do
+    if s.timer, do: Process.cancel_timer(s.timer)
+    Enum.each(s.jobs, fn {_, {_, task}} -> Task.shutdown(task, :brutal_kill) end)
+  end
+
+  defp refresh(s) do
+    with true <- Keyword.get(s.opts, :enabled?, &Config.enabled?/0).(),
+         {:ok, true} <- Repo.coding(:present?, server: s.repo),
+         {:ok, [_ | _] = rows} <- Repo.coding(:watch_bindings, server: s.repo) do
+      rows |> Enum.reduce(s, &subscribe/2) |> schedule()
+    else
+      {:error, _} ->
+        Logger.warning("Code could not restore its change subscriptions")
+        schedule(s)
+
+      _ ->
+        s
+    end
+  end
+
+  defp schedule(%{timer: nil} = s),
+    do: %{s | timer: Process.send_after(self(), :repair, @repair_ms)}
+
+  defp schedule(s), do: s
+
+  defp subscribe(row, s) do
+    if Enum.any?(s.jobs, fn {_, {binding, _}} -> binding.executor_id == row.executor_id end) do
+      s
+    else
+      start(row, s)
+    end
+  end
+
+  defp start(row, s) do
+    opts = s.opts
+    task = Task.async(fn -> follow(row, opts) end)
+    put_in(s.jobs[task.ref], {row, task})
+  end
+
+  defp follow(row, opts) do
+    with {:ok, s} <- Service.resume(row, opts) do
+      case s do
+        %{peer: _} -> remote(s)
+        _ -> local(s)
+      end
+    end
+  end
+
+  defp remote(s) do
+    registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
+
+    with {:ok, _} <- Registry.register(registry, {:following, s.executor_id}, nil),
+         {:ok, _} <- Sync.follow(s),
+         :ok <- Activity.committed(s),
+         do: :renew
+  end
+
+  defp local(s) do
+    with {:ok, n} <- Sync.pull(s),
+         :ok <- Activity.committed(s) do
+      if n == 100, do: :renew, else: :idle
+    end
+  end
+
+  defp finished(s, ref, result) do
+    {{row, _}, jobs} = Map.pop(s.jobs, ref)
+    s = %{s | jobs: jobs}
+
+    case result do
+      :renew ->
+        start(row, s)
+
+      :idle ->
+        s
+
+      {:error, why}
+      when why in [:link_denied, :stale_binding, :not_authorized, :disabled, :executor_offline] ->
+        s
+
+      _ ->
+        Logger.warning("Code delivery is delayed on an execution computer")
+        schedule(s)
+    end
+  end
+end

@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.Activity do
   @moduledoc "A bounded view of a running turn. Native history is authoritative after the turn."
   require Logger
   alias FermixCore.Coding.Journal
+  alias FermixCore.Memory.Repo
 
   @window 48
   @budget 28_000
@@ -127,6 +128,10 @@ defmodule FermixCore.Coding.Activity do
     :ok
   end
 
+  defp notify(pid, :watch, executor, task, positions) do
+    send(pid, {:coding_feed, executor, task, Map.take(positions, [:phone, :desktop])})
+  end
+
   defp notify(pid, client, executor, task, positions) when is_map_key(positions, client) do
     send(pid, {:coding_progress, executor, task, positions[client]})
   end
@@ -141,19 +146,39 @@ defmodule FermixCore.Coding.Activity do
       flush(scope)
     end
 
-    registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
+    announce(scope, {:coding_activity, scope.executor_id, receipt.task_id, status})
+  end
 
-    Registry.dispatch(registry, {:index, scope.home, scope.owner}, fn entries ->
-      msg = {:coding_activity, scope.executor_id, receipt.task_id, status}
-      Enum.each(entries, fn {pid, _} -> send(pid, msg) end)
-    end)
+  @spec announce(map(), tuple()) :: :ok
+  def announce(scope, event) when is_map(scope) and is_tuple(event) do
+    signal(scope.opts, {:index, scope.home, scope.owner}, event)
+  end
+
+  @spec signal(keyword(), term(), term()) :: :ok
+  def signal(opts, key, event) when is_list(opts) do
+    registry = Keyword.get(opts, :registry, FermixCore.Coding.Registry)
+
+    if registry && Process.whereis(registry) do
+      Registry.dispatch(registry, key, &notify_entries(&1, event))
+    end
 
     :ok
   end
 
+  defp notify_entries(entries, event), do: Enum.each(entries, fn {pid, _} -> send(pid, event) end)
+
+  @spec committed(map()) :: :ok | {:error, term()}
+  def committed(s) when is_map(s) do
+    with {:ok, cursor} <- Repo.coding({:head, s}, server: s.repo) do
+      :ok = signal(s.opts, :deliveries, :drain)
+      announce(s, {:coding_cursor, s.executor_id, cursor})
+    end
+  end
+
   defp flush(scope) do
     case Journal.flush(scope, server: scope.repo) do
-      {:ok, _} -> :flushed
+      {:ok, 0} -> :idle
+      {:ok, _} -> committed(scope)
       {:error, reason} -> Logger.warning("Code notice delivery deferred: #{inspect(reason)}")
     end
   end

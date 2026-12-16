@@ -137,6 +137,41 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     )
   end
 
+  def execute(conn, {:sync_cursor, s}, _file) do
+    sql =
+      "SELECT COALESCE((SELECT last_seq FROM coding_delivery_offsets WHERE home=? AND executor_id=?),0)"
+
+    with {:ok, [[seq]]} <- DB.query_all(conn, sql, [s.home, s.executor_id]), do: {:ok, seq}
+  end
+
+  def execute(conn, :watch_bindings, _file) do
+    sql = """
+    SELECT home,owner,executor_id,device,client,epoch,binding_revision,generation,pairing
+    FROM coding_devices d WHERE d.rowid IN (
+      SELECT MAX(rowid) FROM coding_devices WHERE client IS NOT NULL AND owner='main'
+      GROUP BY home,owner,executor_id)
+    ORDER BY executor_id
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, []) do
+      {:ok,
+       for(
+         [h, o, id, d, c, e, r, g, p] <- rows,
+         do: %{
+           home: h,
+           owner: o,
+           executor_id: id,
+           device: d,
+           client: if(c == "phone", do: :phone, else: :desktop),
+           epoch: e,
+           binding_revision: r,
+           generation: g,
+           pairing: p
+         }
+       )}
+    end
+  end
+
   def execute(conn, {:delivery, op}, _file), do: CodingDelivery.execute(conn, op)
   def execute(conn, {:events, s, req}, _file), do: CodingNotices.events(conn, s, req)
   def execute(conn, {:notice, s, id}, _file), do: CodingNotices.fetch(conn, s, id)

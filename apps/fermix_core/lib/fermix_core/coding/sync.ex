@@ -4,7 +4,10 @@ defmodule FermixCore.Coding.Sync do
   is private to the authenticated computer link and follows the last home
   commit. Neither phone nor desktop can advance this cursor.
   """
+  alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Host
   alias FermixCore.Coding.Journal
+  alias FermixCore.Coding.Live
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Route
   alias FermixCore.Harness.MachineStore
@@ -12,9 +15,27 @@ defmodule FermixCore.Coding.Sync do
 
   @fields ~w(home owner kind task_id turn_id subject revision outcome seq event_id)a
   @spec valid?(map()) :: boolean()
+  def valid?(
+        %{
+          "type" => "coding_watch",
+          "executor_id" => id,
+          "binding_revision" => rev,
+          "check" => kind,
+          "subject" => subject,
+          "task_id" => task
+        } = m
+      )
+      when map_size(m) == 6 do
+    is_binary(id) and rev in 1..9_007_199_254_740_991 and is_binary(task) and
+      byte_size(task) in 1..128 and
+      is_binary(subject) and byte_size(subject) in 1..128 and
+      (kind == "request" or (kind == "login" and subject in ~w(login.claude login.codex)))
+  end
+
   def valid?(%{"type" => "coding_watch", "executor_id" => id, "binding_revision" => rev} = m)
       when is_binary(id) and is_integer(rev) and rev > 0 do
     map_size(m) == 3 or
+      (map_size(m) == 4 and m["after_seq"] in 0..9_007_199_254_740_991) or
       (map_size(m) == 5 and is_binary(m["event_id"]) and
          is_integer(m["through"]) and m["through"] > 0)
   end
@@ -22,37 +43,171 @@ defmodule FermixCore.Coding.Sync do
   def valid?(_), do: false
 
   @spec watch(map(), map()) :: {:ok, map()} | {:error, term()}
+  def watch(s, %{"check" => "request", "task_id" => id, "subject" => decision}) do
+    case Live.question(s, id, decision) do
+      {:ok, _} ->
+        {:ok, %{"active" => true}}
+
+      {:error, why} when why in [:inactive, :already_resolved, :expired_decision] ->
+        {:ok, %{"active" => false}}
+
+      {:error, why} ->
+        {:error, why}
+    end
+  end
+
+  def watch(s, %{"check" => "login", "subject" => "login." <> vendor})
+      when vendor in ~w(codex claude) do
+    check = Keyword.get(s.opts, :check, &Host.check/2)
+
+    case check.(vendor, Keyword.get(s.opts, :vendor_opts, [])) do
+      %{ready: true} ->
+        {:ok, %{"active" => false}}
+
+      %{ready: false, state: state} when state in [:expired, :signed_out] ->
+        {:ok, %{"active" => true}}
+
+      _ ->
+        {:error, :unverified}
+    end
+  end
+
   def watch(s, %{"through" => seq, "event_id" => id}) do
     with {:ok, :acknowledged} <- journal(s, {:through, s.home, seq, id}),
          do: {:ok, %{through: seq}}
+  end
+
+  def watch(s, %{"after_seq" => cursor}) when is_integer(cursor) and cursor >= 0 do
+    registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
+    topic = {:index, s.home, s.owner}
+
+    with {:ok, _} <- Registry.register(registry, topic, :watch) do
+      try do
+        page_or_wait(s, cursor)
+      after
+        Registry.unregister(registry, topic)
+      end
+    end
   end
 
   def watch(s, %{"type" => "coding_watch"}) do
     with {:ok, events} <- journal(s, {:pending, s.home}), do: {:ok, %{events: events}}
   end
 
+  # This is the isolated M97 invocation process, never an owner or
+  # GenServer. Register before reading the journal to cover the gap.
+  defp page_or_wait(s, cursor) do
+    case journal(s, {:pending, s.home}) do
+      {:ok, []} ->
+        if watch = s.opts[:watching], do: watch.(cursor)
+        signal = wait(s.executor_id)
+
+        with {:ok, events} <- journal(s, {:pending, s.home}),
+             do: {:ok, %{events: events, signal: signal}}
+
+      {:ok, [%{seq: first} | _] = events} when first <= cursor + 1 ->
+        {:ok, %{events: events}}
+
+      {:ok, _} ->
+        {:error, :change_gap}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp wait(id) do
+    receive do
+      {:coding_index, ^id} ->
+        %{kind: "index"}
+
+      {:coding_activity, ^id, task, status} ->
+        %{kind: "activity", task: task, status: status}
+
+      {:coding_feed, ^id, task, positions} ->
+        %{kind: "progress", task: task, positions: positions}
+    after
+      20_000 -> nil
+    end
+  end
+
   defp journal(s, op), do: MachineStore.operation({:journal, op}, server: s.store)
 
+  @spec actionable(map(), map()) :: {:ok, boolean()} | {:error, term()}
+  def actionable(%{peer: %{connected: false}}, %{kind: kind}) when kind in ~w(request login),
+    do: {:error, :executor_offline}
+
+  def actionable(s, %{kind: kind} = notice) when kind in ~w(request login) do
+    fields = %{"check" => kind, "subject" => notice.subject, "task_id" => notice.task_id}
+
+    with {:ok, %{"active" => answer}} when is_boolean(answer) <-
+           Route.call(s, Map.merge(message(s), fields)) do
+      {:ok, answer}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid_reply}
+    end
+  end
+
+  def actionable(_, %{kind: kind}) when kind in ~w(completed failed interrupted unknown),
+    do: {:ok, true}
+
+  @spec follow(map()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def follow(%{peer: _, repo: repo} = s) do
+    with {:ok, cursor} <- Repo.coding({:sync_cursor, s}, server: repo) do
+      exchange(s, Map.put(message(s), "after_seq", cursor))
+    end
+  end
+
   @spec pull(map()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def pull(%{peer: _} = s) do
-    message = %{
+  def pull(%{peer: _} = s), do: exchange(s, message(s))
+  def pull(%{repo: repo} = s), do: Journal.flush(s, server: repo)
+
+  defp message(s),
+    do: %{
       "type" => "coding_watch",
       "executor_id" => s.executor_id,
       "binding_revision" => s.binding_revision
     }
 
-    with {:ok, %{"events" => events}} when is_list(events) and length(events) <= 100 <-
-           Route.call(s, message),
+  defp exchange(s, req) do
+    with {:ok, %{"events" => events} = reply} when is_list(events) and length(events) <= 100 <-
+           Route.call(s, req),
+         true <- authorized?(s),
          :ok <- commit(s, events),
-         :ok <- ack(s, message, List.last(events)) do
+         :ok <- ack(s, message(s), List.last(events)) do
+      relay(s, reply["signal"])
       {:ok, length(events)}
     else
+      false -> {:error, :not_authorized}
       {:error, reason} -> {:error, reason}
       _ -> {:error, :invalid_change}
     end
   end
 
-  def pull(%{repo: repo} = s), do: Journal.flush(s, server: repo)
+  defp authorized?(%{authorized?: check}), do: check.()
+  defp authorized?(s), do: Repo.coding({:device, s}, server: s.repo) == {:ok, true}
+
+  defp relay(s, %{"kind" => "progress", "task" => task, "positions" => positions})
+       when is_binary(task) and is_map(positions) do
+    counters =
+      for k <- [:phone, :desktop],
+          v = positions[Atom.to_string(k)],
+          v in 1..9_007_199_254_740_991,
+          into: %{},
+          do: {k, v}
+
+    Activity.progress(s, %{task_id: task}, counters)
+  end
+
+  defp relay(s, %{"kind" => "activity", "task" => task, "status" => status})
+       when is_binary(task) and
+              status in ~w(running resolved needs_input stopping completed interrupted failed unknown) do
+    Activity.announce(s, {:coding_activity, s.executor_id, task, status})
+  end
+
+  defp relay(s, %{"kind" => "index"}), do: Activity.announce(s, {:coding_index, s.executor_id})
+  defp relay(_, _), do: :quiet
 
   defp commit(s, events) do
     Enum.reduce_while(events, :ok, fn e, :ok ->

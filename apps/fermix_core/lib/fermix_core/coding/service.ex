@@ -5,11 +5,13 @@ defmodule FermixCore.Coding.Service do
   No request on this path is a personal-agent message.
   """
 
+  alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Briefs
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Challenge
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Dictation
+  alias FermixCore.Coding.Follow
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Projects
@@ -52,8 +54,10 @@ defmodule FermixCore.Coding.Service do
   def open(_identity, _opts), do: {:error, :not_authorized}
 
   @doc "Revalidate a persisted Code binding without a connection, sign-in probe or new consent."
-  @spec resume(map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def resume(%{client: client, device: device, owner: "main"} = binding, opts)
+  @spec resume(map(), keyword(), :home | :executor) :: {:ok, map()} | {:error, term()}
+  def resume(binding, opts, origin \\ :executor)
+
+  def resume(%{client: client, device: device, owner: "main"} = binding, opts, origin)
       when client in [:phone, :desktop] and is_binary(device) and is_list(opts) do
     repo = Keyword.get(opts, :repo, Repo)
 
@@ -63,7 +67,7 @@ defmodule FermixCore.Coding.Service do
          opts = Keyword.put(opts, :epoch, epoch),
          local = local_executor(home, repo, opts),
          s = new_scope(local, binding, repo, opts),
-         {:ok, target} <- restore(s, binding.executor_id),
+         {:ok, target} <- restore(s, binding.executor_id, origin),
          true <-
            target.binding_revision == binding.binding_revision and
              target.generation == binding.generation,
@@ -82,11 +86,11 @@ defmodule FermixCore.Coding.Service do
     end
   end
 
-  defp restore(%{local_id: id} = s, id), do: {:ok, s}
+  defp restore(%{local_id: id} = s, id, _origin), do: {:ok, s}
 
-  defp restore(s, id) do
+  defp restore(s, id, origin) do
     {routes, _, _} = Route.targets(s)
-    Route.select(Map.put(s, :routes, routes), id)
+    Route.select(Map.put(s, :routes, routes), id, origin)
   end
 
   defp enabled(opts) do
@@ -219,6 +223,10 @@ defmodule FermixCore.Coding.Service do
   defp refresh_notices(%{peer: %{connected: false}}), do: {:ok, true}
 
   defp refresh_notices(s) do
+    if Follow.following?(s), do: {:ok, false}, else: sync_now(s)
+  end
+
+  defp sync_now(s) do
     case Sync.pull(s) do
       {:ok, n} ->
         {:ok, n >= 100}
@@ -265,8 +273,11 @@ defmodule FermixCore.Coding.Service do
   defp route(scope, %{"type" => "coding_presented", "notice_id" => id, "expected_rev" => rev}),
     do: home(scope, {:delivery, {:presented, scope, id, rev, System.system_time(:millisecond)}})
 
-  defp route(scope, %{"type" => "coding_read", "notice_id" => id, "expected_rev" => rev}),
-    do: home(scope, {:read, scope, id, rev})
+  defp route(scope, %{"type" => "coding_read", "notice_id" => id, "expected_rev" => rev}) do
+    with {:ok, row} <- home(scope, {:read, scope, id, rev}),
+         :ok <- Activity.committed(scope),
+         do: {:ok, row}
+  end
 
   defp route(scope, %{"type" => "coding_default", "expected_rev" => rev, "clear" => clear}),
     do: home(scope, {:default, scope, rev, clear})
@@ -282,6 +293,14 @@ defmodule FermixCore.Coding.Service do
   @spec permitted?(map()) :: boolean()
   def permitted?(%{opts: opts} = s),
     do: enabled(opts) == :ok and home(s, {:device, s}) == {:ok, true}
+
+  @spec permitted?(map(), String.t(), String.t()) :: boolean()
+  def permitted?(scope, id, op) when is_map(scope) and is_binary(id) and is_binary(op) do
+    case Route.select(scope, id, authority(op)) do
+      {:ok, target} -> permitted?(target)
+      {:error, _} -> false
+    end
+  end
 
   @spec permitted?(map(), String.t()) :: boolean()
   def permitted?(scope, id) when is_map(scope) and is_binary(id) do
@@ -308,7 +327,9 @@ defmodule FermixCore.Coding.Service do
   end
 
   defp authorized(scope, "coding_continue") do
-    with {:ok, :granted} <- home(scope, {:grant_device, scope}), do: :ok
+    with {:ok, :granted} <- home(scope, {:grant_device, scope}) do
+      Activity.signal(scope.opts, :code_follow, :reconcile)
+    end
   end
 
   defp authorized(scope, _type) do

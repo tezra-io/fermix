@@ -3,10 +3,12 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   use ExUnit.Case, async: false
 
   alias FermixChannels.Test.TwoEngines
+  alias FermixCore.Coding.Activity
   alias FermixCore.Coding.BriefBatch
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Follow
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Service
   alias FermixCore.Computers.Capabilities.Coding
@@ -53,7 +55,13 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     moment = start_supervised!({Agent, fn -> 1_800_000_000 end}, id: :time)
     now = fn -> Agent.get(moment, & &1) end
-    linked = [brief_now: now, check: check, index: index, store: target] ++ common ++ driver
+    parent = self()
+    watching = fn cursor -> send(parent, {:following, cursor, self()}) end
+
+    linked =
+      [watching: watching, brief_now: now, check: check, index: index, store: target] ++
+        common ++ driver
+
     e = TwoEngines.start!(switches: [:coding], coding: linked)
 
     opts =
@@ -574,6 +582,59 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert {:ok, []} =
              MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)
+  end
+
+  @tag execution: true
+  test "one standing watch delivers a linked question and result with both apps closed", ctx do
+    {scope, req, r, _} = start_linked(ctx)
+    task = r["task_id"]
+    registry = :"code_follow_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    key = {:index, scope.home, scope.owner}
+    {:ok, _} = Registry.register(registry, key, :desktop)
+    follow = start_supervised!({Follow, Keyword.merge(ctx.opts, name: nil, registry: registry)})
+    assert_receive {:coding_cursor, host, 1}, 15_000
+    assert host == ctx.id
+    assert_receive {:following, 1, _}, 10_000
+    assert {:ok, [question]} = Repo.coding({:notices, scope.home, "main", 0}, server: scope.repo)
+    assert question.kind == "request" and question.task_id == task
+
+    assert length(
+             Registry.lookup(ctx.driver[:registry], key)
+             |> Enum.filter(&(elem(&1, 1) == :watch))
+           ) == 1
+
+    :ok =
+      Activity.progress(%{scope | executor_id: host, opts: ctx.driver}, %{task_id: task}, %{
+        desktop: 77
+      })
+
+    assert_receive {:coding_progress, ^host, ^task, 77}, 10_000
+    assert_receive {:following, 1, _}, 10_000
+
+    assert {:ok, %{"revision" => rev}} =
+             Service.call(scope, Map.merge(req, %{"type" => "coding_open", "task_id" => task}))
+
+    cancel =
+      Map.merge(req, %{
+        "type" => "coding_cancel",
+        "request_id" => "stop",
+        "task_id" => task,
+        "turn_id" => r["turn_id"],
+        "expected_rev" => rev,
+        "action_window" => scope.window
+      })
+
+    assert {:ok, _} = Service.call(scope, cancel)
+    assert_receive {:coding_cursor, ^host, 3}, 15_000
+    assert {:ok, [result]} = Repo.coding({:notices, scope.home, "main", 0}, server: scope.repo)
+    assert result.kind == "interrupted" and result.turn_id == r["turn_id"]
+    assert_receive {:following, 2, _}, 10_000
+
+    assert {:ok, []} =
+             MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)
+
+    assert Process.alive?(follow)
   end
 
   @tag execution: true

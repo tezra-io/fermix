@@ -57,6 +57,23 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
          do: {:ok, :withdrawn}
   end
 
+  def execute(conn, {:verify, d, now}) when is_map(d) and is_integer(now) do
+    case DB.query_all(conn, "SELECT 1 FROM coding_notice_delivery WHERE " <> @held, key(d, now)) do
+      {:ok, [[1]]} -> {:ok, :current}
+      {:ok, []} -> {:error, :stale_delivery}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def execute(conn, :next) do
+    sql = """
+    SELECT MIN(MAX(d.next_attempt,COALESCE(d.lease_until,0))) FROM coding_notice_delivery d
+    WHERE d.next_attempt IS NOT NULL AND d.pairing IS NOT NULL
+    """
+
+    with {:ok, [[next]]} <- DB.query_all(conn, sql, []), do: {:ok, next}
+  end
+
   def execute(conn, {:claim, now, count}) when is_integer(now) and count in 1..32 do
     DB.in_transaction(conn, fn -> claim(conn, now, count) end)
   end
