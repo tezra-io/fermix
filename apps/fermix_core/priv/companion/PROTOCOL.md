@@ -1857,3 +1857,19 @@ after `after_seq`. It includes requested and observed models, outcome,
 timestamps and the last reported usage snapshot, where available.
 `scope` identifies a whole thread or a turn. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.
+
+### Code dictation
+
+Use the `dictation` capability of this Code hello. Display its processing
+location and backend before recording. The current limit is ten minutes
+and 20,000,000 bytes. Accepted files are mono Ogg Opus or canonical mono
+16-bit PCM WAV at 16, 24 or 48 kHz. Honor any shorter local recording limit.
+
+`coding_dictation_begin` names a draft and revision, optionally an
+authorized task and its current revision, byte count and SHA-256. Use
+`coding_dictation_chunk` with the returned ID, original action window,
+contiguous offset and up to 18,432 bytes encoded in Base64. Send one
+chunk per acknowledgement. `coding_dictation_finish` returns only to
+that editor. Finish and Cancel take revision one. Remove pending text on
+revocation or a binding change. Never attach the recording to a turn.
+An expired or consumed transfer needs a new deliberate recording request.

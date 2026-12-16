@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Service do
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Challenge
   alias FermixCore.Coding.Cutover
+  alias FermixCore.Coding.Dictation
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Projects
@@ -113,6 +114,7 @@ defmodule FermixCore.Coding.Service do
         targets: local ++ Enum.reverse(linked),
         unavailable: errors ++ Enum.reverse(unavailable),
         preference: preference,
+        dictation: Dictation.capability(scope.opts),
         default_agent: Config.default_vendor()
       }
 
@@ -163,6 +165,13 @@ defmodule FermixCore.Coding.Service do
   defp route(scope, %{"type" => op} = req)
        when op in ~w(coding_grant coding_projects coding_project_create coding_project_rename coding_project_attach coding_project_detach coding_project_remove) do
     Projects.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
+  end
+
+  defp route(scope, %{"type" => "coding_dictation_" <> _} = req) do
+    Dictation.call(
+      Map.put(scope, :authorized?, fn -> permitted?(scope, scope.executor_id) end),
+      req
+    )
   end
 
   defp route(scope, %{"type" => "coding_inbox"} = req) do

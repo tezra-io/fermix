@@ -112,6 +112,19 @@ defmodule FermixCore.Coding.Protocol do
         not String.contains?(value, <<0>>)
 
   defp valid?({"coding_v", @version}), do: true
+  defp valid?({"draft_revision", n}), do: n in 0..9_007_199_254_740_991
+  defp valid?({"mime", type}), do: type in ["audio/wav", "audio/ogg"]
+  defp valid?({"size", n}), do: n in 1..20_000_000
+  defp valid?({"offset", n}), do: n in 0..20_000_000
+
+  defp valid?({"sha256", value}),
+    do: is_binary(value) and Regex.match?(~r/\A[0-9a-f]{64}\z/, value)
+
+  defp valid?({"data", value}),
+    do:
+      is_binary(value) and byte_size(value) in 4..24_576 and
+        Regex.match?(~r/\A[A-Za-z0-9+\/]+={0,2}\z/, value)
+
   defp valid?({"after_seq", n}), do: n in 0..9_007_199_254_740_991
 
   defp valid?({"answers", answers}) when is_list(answers) and length(answers) in 1..12 do

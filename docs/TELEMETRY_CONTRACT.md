@@ -326,6 +326,11 @@ The external CLI stream does not emit tool or provider calls. Actual
 project-summary calls and brief queries use the existing telemetry
 wrappers for those operations, with private content omitted.
 
+Code dictation uses the configured file transcription service with agent
+`code_dictation` and its own session ID. Keep provider, status and timing,
+withhold all content and replace a raw error with a safe category before
+logging. No transcript becomes a chat row or coding prompt automatically.
+
 ## Adding a new "run kind" (something that drives the agent loop)
 
 A subagent or scheduled job is a *run*. New run kinds (anything that calls

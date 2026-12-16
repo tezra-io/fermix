@@ -9,7 +9,7 @@ defmodule FermixCore.Coding.Requests do
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
-  @safe ~w(login_id cancelled executor_id revision task_id thread_id turn_id status accepted folder_id approved
+  @safe ~w(upload_id login_id cancelled executor_id revision task_id thread_id turn_id status accepted folder_id approved
     forgotten notice_id read_revision project_id decision_id source_revision spec_id review_id pinned archived)a
 
   @spec once(map(), map(), function()) :: {:ok, map()} | {:error, term()}
@@ -33,9 +33,17 @@ defmodule FermixCore.Coding.Requests do
     }
 
     case home(s, {:claim, key}) do
-      {:ok, {:new, grant}} -> complete(s, key, run.(Map.put(s, :project_grant, grant)))
-      {:ok, {:existing, receipt}} -> {:ok, receipt}
-      {:error, reason} -> {:error, reason}
+      {:ok, {:new, grant}} ->
+        complete(s, key, run.(Map.put(s, :project_grant, grant)))
+
+      {:ok, {:existing, _}} when key.operation == "coding_dictation_finish" ->
+        {:error, :already_consumed}
+
+      {:ok, {:existing, receipt}} ->
+        {:ok, receipt}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
