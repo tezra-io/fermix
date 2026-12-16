@@ -1091,7 +1091,11 @@ its end, then up to 10 s for the card's resolution).
 received goes to the checker (`app.connections`, each `hello` and `events`), with the
 replies (`replies`); a wait that runs out is recorded and stops the steps, and the
 checker decides from the store whether the heal was never sent (invalid) or went
-somewhere else (a 0). A socket that refused or closed makes the trial INVALID. No
+somewhere else (a 0). A socket that refused or closed makes the trial INVALID, and so
+does a `type_cli` command `fermix ask` did not answer (the daemon down, an error or a
+timeout on its side, the CLI missing), for the reason an owner command's would carry
+(`daemon_unreachable`, `command_unanswered`); the steps stop there. An empty answer
+from a CLI that ran is the step's reply as it came, and the checker grades the trial. No
 `query`, `turns`, `expect`, `score`, `rubric` or `image`; only a `say` step is a turn
 `--estimate` prices. Each `say` turn's trace is found on the `companion:` thread by its
 marker and is the trial's captured turn: its served model is the run's route, its usage

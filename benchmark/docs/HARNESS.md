@@ -232,7 +232,12 @@ because a failed call caused nothing the reply can claim.
   is scored as an observed zero), and every `CheckerResult.error` path — missing
   script, boundary error, workspace or home gone, evidence unwritable, checker
   timeout, spawn failure, unparseable output — records `checker_failed`
-  (`checker_error`). An evaluator failure is never a model failure. Any
+  (`checker_error`). An evaluator failure is never a model failure. A typed command
+  `fermix ask` did not answer (the daemon down, an error or a timeout on its side,
+  the CLI missing) is no measurement either, in an owner-command trial and in an app
+  trial's `type_cli` step alike (`daemon_unreachable`, `command_unanswered`); only
+  an empty answer from a CLI that ran differs, `reply_empty` for an owner command
+  and the step's reply as it came for an app trial (the owner's open question). Any
   invalid trial, or more than one main route across the sweep, makes the whole run
   invalid: the runner writes `results.invalid.json` (named apart from a valid run's
   `results.json` so `run_uplift.py` cannot pair it by habit, and carrying

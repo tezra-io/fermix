@@ -2151,8 +2151,8 @@ def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
     and runs a real turn: its trace, found on the app's thread by the marker the drive
     sent with it, is the trial's captured turn, so the run knows the model that served it
     and what it spent. A trial with no `say` has no trace and an unknown cost, never $0.
-    A socket that refused or closed, or a `say` whose trace never arrived, makes the
-    trial INVALID, not a 0."""
+    A socket that refused or closed, a typed command the CLI did not answer, or a `say`
+    whose trace never arrived, makes the trial INVALID, not a 0."""
     home = cfg.daemon.fermix_home
     label = f"{case.id} t{i}"
     scoped = checker.scoped_dir(home, task_key, i)
@@ -2162,15 +2162,16 @@ def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
     def seed():
         seeded.update(_seed_state(home, tasks_root or SKILL_DIR, case.checker_spec["state"]))
 
-    def cli(command: str) -> str:
-        res = driver.drive_query(cfg, OWNER_CHAT, command, case.timeout_ms)
-        return res.response or "" if res.status == "ok" else ""
-
     try:
         checker.seed_workspace(scoped, tasks_root or SKILL_DIR, None, cleanup_root)
-        app, broken = app_drive.drive(home, case.app, lambda: eval_marker(run_id), seed, cli,
-                                      (case.timeout_ms or 240000) / 1000.0)
+        app, broken, unanswered = _drive_app(cfg, case, run_id, seed)
         elapsed_ms = (time.monotonic() - started) * 1000.0
+        if unanswered:
+            invalid, said = unanswered
+            print(f"    ! {label}: {said} — trial INVALID (not a model failure)",
+                  file=sys.stderr)
+            return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
+                               invalid=invalid, detail=said)
         if broken:
             print(f"    ! {label}: {broken} — trial INVALID (not a model failure)",
                   file=sys.stderr)
@@ -2196,6 +2197,41 @@ def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
     finally:
         if os.path.isdir(scoped):
             checker.teardown_workspace(cleanup_root, scoped)
+
+
+class _CommandUnanswered(Exception):
+    """A command an app trial typed that `fermix ask` did not answer: its record
+    (`_unanswered`), and the sentence for stderr as the exception's message."""
+
+    def __init__(self, invalid: dict, said: str):
+        super().__init__(said)
+        self.invalid = invalid
+
+
+def _drive_app(cfg, case, run_id: str, seed) -> tuple[dict, str | None,
+                                                     tuple[dict, str] | None]:
+    """The case's app steps (evallib/app_drive.py), each typed command sent through
+    `fermix ask` in the owner's chat: the evidence, why the socket broke, and why a typed
+    command went unanswered, as a command trial's would (the daemon down, an error or a
+    timeout on its side, the CLI missing), each None when it did not happen. The steps
+    stop at a command that went unanswered. An empty answer from a CLI that ran is the
+    step's reply as it came, and the checker grades the trial (D21)."""
+
+    def cli(command: str) -> str:
+        res = driver.drive_query(cfg, OWNER_CHAT, command, case.timeout_ms)
+        if res.status != "ok":
+            raise _CommandUnanswered(_unanswered(res, OWNER_CHAT),
+                                     f"{command!r} in session {OWNER_CHAT} got no reply "
+                                     f"({res.status}: {res.error or 'empty'})")
+        return res.response or ""
+
+    try:
+        app, broken = app_drive.drive(cfg.daemon.fermix_home, case.app,
+                                      lambda: eval_marker(run_id), seed, cli,
+                                      (case.timeout_ms or 240000) / 1000.0)
+    except _CommandUnanswered as unanswered:
+        return {}, None, (unanswered.invalid, str(unanswered))
+    return app, broken, None
 
 
 def _app_episode(cfg, opik, app: dict, label: str) -> _Episode:

@@ -3366,6 +3366,50 @@ def test_an_app_trial_whose_socket_refused_is_invalid(tmp_path, monkeypatch):
     assert trial.status == "not_running" and not trial.valid and "evidence" not in seen
 
 
+def _typed_then(after: list):
+    """A drive that types one command through the CLI and then takes one more step."""
+    def drive(home, spec, new_marker, seed, cli, timeout_s):
+        app, broken = _app_typed_through_the_cli(home, spec, new_marker, seed, cli, timeout_s)
+        after.append("next step")
+        return app, broken
+    return drive
+
+
+def test_an_app_trials_command_the_cli_did_not_answer_ends_the_drive_unmeasured(
+        tmp_path, monkeypatch):
+    # A typed command that `fermix ask` did not answer is what it is in a command trial:
+    # nothing was measured. The drive stops at it and the checker never grades it.
+    cfg, root, _order, seen = _command_world(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(rc.driver, "drive_query", lambda _cfg, session, *_a, **_k: _cli(
+        "error", session, 1))
+    after = []
+    monkeypatch.setattr(rc.app_drive, "drive", _typed_then(after))
+    trial, trace_id, models = rc._app_trial(
+        cfg, None, SimpleNamespace(name="cap_x"), _app_case(), "run", 0, "task", root,
+        str(tmp_path))
+    assert (trial.measurement, trial.invalid["reason"]) == ("invalid", "command_unanswered")
+    assert after == [] and "evidence" not in seen
+    assert trace_id is None and models == [] and trial.tokens == 0
+    assert "'/confirm jhl_1' in session cli got no reply (error" in trial.status_detail
+
+
+def test_an_app_trials_command_the_cli_answered_with_nothing_is_graded_as_it_came(
+        tmp_path, monkeypatch):
+    # D21, the owner's question, pinned as it stands: inside an app trial an empty
+    # answer from a CLI that ran is not a command trial's `reply_empty`. The step keeps
+    # the answer as it came, the drive goes on, and the checker grades the store.
+    cfg, root, _order, seen = _command_world(tmp_path, monkeypatch, ["  "])
+    after = []
+    monkeypatch.setattr(rc.app_drive, "drive", _typed_then(after))
+    trial, _trace_id, _models = rc._app_trial(
+        cfg, None, SimpleNamespace(name="cap_x"), _app_case(), "run", 0, "task", root,
+        str(tmp_path))
+    assert (trial.measurement, trial.status, trial.effective_success) == ("valid", "ok", 1.0)
+    assert after == ["next step"]
+    assert seen["evidence"]["replies"] == [
+        {"command": "/confirm jhl_1", "session": "cli", "reply": "  "}]
+
+
 SAY = {"say": "Can you move my Marrowfield library holds digest to 6:45?"}
 SAID = {"step": "say", "timed_out": False, "resolved": "expired",
         "marker": "e2e-app-run-t0-say-1", "sent_at": "2026-11-27T09:00:00.000000Z",
@@ -5709,18 +5753,24 @@ def _commanded(tmp_path, monkeypatch, cli="ok", reply="Applied.", exit_code=0, v
                              "task", root, str(tmp_path))[0]
 
 
-def _app_trial_with(tmp_path, monkeypatch, drive, verdict=None):
+def _app_trial_with(tmp_path, monkeypatch, drive, verdict=None, typed=None):
+    """One trial through the real `_app_trial` with its socket drive stubbed by `drive`.
+    `typed` is how `fermix ask` ends a command the drive types: (status, exit, reply)."""
     cfg, root, _order, _seen = _command_world(tmp_path, monkeypatch, [None])
     monkeypatch.setattr(rc.app_drive, "drive", drive)
+    if typed is not None:
+        status, exit_code, *reply = typed
+        monkeypatch.setattr(rc.driver, "drive_query", lambda _cfg, session, *_a, **_k: _cli(
+            status, session, exit_code, *reply))
     if verdict is not None:
         monkeypatch.setattr(rc.checker, "run_checker", lambda *_a, **_k: verdict)
     return rc._app_trial(cfg, None, SimpleNamespace(name="cap_x"), _app_case(), "run", 0,
                          "task", root, str(tmp_path))[0]
 
 
-def _app_answered_through_a_dead_cli(home, spec, new_marker, seed, cli, timeout_s):
+def _app_typed_through_the_cli(home, spec, new_marker, seed, cli, timeout_s):
     seed()
-    reply = cli("/confirm jhl_1")                   # the CLI is down: an empty reply
+    reply = cli("/confirm jhl_1")
     return ({"marker": new_marker(), "connections": [], "card": {"token": "jhl_1"},
              "steps": [{"step": "seed"}],
              "replies": [{"command": "/confirm jhl_1", "session": "cli", "reply": reply}]},
@@ -5880,7 +5930,23 @@ _PATHS = {
         "checker_error", False, 0.0, 4, "checker_failed", "checker"),
     # --- an app trial (T20-T22, T13) -----------------------------------------------
     "app_cli_step_failed": (
-        lambda t, m: _app_trial_with(t, m, _app_answered_through_a_dead_cli),
+        lambda t, m: _app_trial_with(t, m, _app_typed_through_the_cli,
+                                     typed=("not_running", 3)),
+        "not_running", False, 0.0, 4, "daemon_unreachable", "daemon"),
+    "app_cli_step_error": (
+        lambda t, m: _app_trial_with(t, m, _app_typed_through_the_cli, typed=("error", 1)),
+        "not_running", False, 0.0, 4, "command_unanswered", "daemon"),
+    "app_cli_step_timeout": (
+        lambda t, m: _app_trial_with(t, m, _app_typed_through_the_cli,
+                                     typed=("timeout", None)),
+        "not_running", False, 0.0, 4, "command_unanswered", "daemon"),
+    "app_cli_step_missing": (
+        lambda t, m: _app_trial_with(t, m, _app_typed_through_the_cli,
+                                     typed=("crashed", None)),
+        "not_running", False, 0.0, 4, "command_unanswered", "runner"),
+    # D21, the owner's question: an empty answer from a CLI that ran is graded as it came.
+    "app_cli_step_answered_empty": (
+        lambda t, m: _app_trial_with(t, m, _app_typed_through_the_cli, typed=("ok", 0, "  ")),
         "ok", True, 1.0, 0, None, None),
     "app_socket_closed": (
         lambda t, m: _app_trial_with(t, m, _socket_closed),
@@ -5966,6 +6032,9 @@ _REFS = {
                           [f"session:{rc.OWNER_CHAT}", "cli_exit:1"]),
     "app_socket_closed": (lambda t, m: _app_trial_with(t, m, _socket_closed),
                           ["session:e2e-mark-run-0a1b2c"]),
+    "app_cli_step_error": (
+        lambda t, m: _app_trial_with(t, m, _app_typed_through_the_cli, typed=("error", 1)),
+        [f"session:{rc.OWNER_CHAT}", "cli_exit:1"]),
     "launch_refused_for_disk": (
         lambda t, m: _delegated_trial(t, m, [{**_refused(), "id": "sp-refused"}], "No.")[0],
         ["trace:tr-1", "span:sp-refused"]),

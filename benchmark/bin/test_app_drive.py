@@ -211,6 +211,20 @@ def test_a_terminal_answer_names_the_offered_card(app):
     assert _of(ev["connections"][1]["hello"], "approval")
 
 
+def test_what_the_cli_raises_ends_the_attempt_and_reaches_the_caller(app):
+    # The runner's `cli` raises for a command `fermix ask` did not answer: the attempt
+    # ends there, the steps after it are not run, and the raise is the runner's to read.
+    fake = app(answers=False)
+
+    def unanswered(command):
+        raise LookupError(f"{command} got no reply")
+
+    with pytest.raises(LookupError, match=f"/confirm {HEAL} got no reply"):
+        _drive(fake, ["await_card", {"type_cli": "/confirm {card}"}, "reconnect"],
+               cli=unanswered)
+    assert len(fake.sends) == 1                     # no reconnect after it
+
+
 def test_a_say_step_is_a_message_whose_turn_end_and_resolution_are_read(app):
     fake = app()
     ev, broken, _typed = _drive(fake, ["await_card", {"say": "please move it to 6:45"}])

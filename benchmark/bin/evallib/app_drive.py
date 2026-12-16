@@ -257,7 +257,8 @@ def drive(home: str, spec: dict, new_marker, seed, cli,
     then run the steps. `new_marker()` returns a fresh opaque eval marker
     (`session_ids.eval_marker`). `cli(command)` types a command in the owner's terminal
     chat and returns its reply. Returns the evidence and, when the socket refused or closed, why
-    the attempt cannot be graded (None otherwise). The connection is closed on return."""
+    the attempt cannot be graded (None otherwise). What `seed` or `cli` raises ends the
+    attempt and reaches the caller. The connection is closed on return."""
     trial = _Trial(home, new_marker, time.monotonic() + timeout_s)
     try:
         trial.connect()
