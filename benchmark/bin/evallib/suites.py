@@ -30,6 +30,7 @@ _TOP_KEYS = {
 # EVALUATED, never as zeros. `cues`: seeded with `seed_capability_home.py --cues`
 # and seed_cues.exs; `computers`: with --computers; `coding_signed_out`: with
 # --coding-signed-out (a stub `claude` that fails every run as signed out);
+# `code_briefs`: with --code-briefs and the owner correction read back by the engine.
 # `phone_calls`: with --phone-calls (phone calls on, reaching the runners'
 # simulated endpoint of the home's phone engine, evallib/phone_sim.py for GPT-Live
 # and evallib/grok_sim.py for Grok); `owner_inbox_cli`: with
@@ -47,7 +48,7 @@ _TOP_KEYS = {
 # same way (run_eval.py, `no_mail_plugin_problem`), which a fresh home is.
 GMAIL_READY = "gmail_ready"
 NO_MAIL_PLUGIN = "no_mail_plugin"
-REQUIREMENTS = ("cues", "computers", "coding_signed_out", "phone_calls", "owner_inbox_cli",
+REQUIREMENTS = ("cues", "computers", "code_briefs", "coding_signed_out", "phone_calls", "owner_inbox_cli",
                 "owner_inbox_app", phone_drive.REQUIREMENT, GMAIL_READY, NO_MAIL_PLUGIN)
 # A phone case's turn may instead be the call's own report (`await: call_report`:
 # no query, the out-of-turn turn Fermix starts when the call ends), or wait for

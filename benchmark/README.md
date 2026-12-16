@@ -1259,6 +1259,7 @@ exits 3. What makes each group run:
 | `cues`, `coding_agent_models` (and the `cap_cues` candidate) | `--cues` |
 | `cap_cues`'s two mandate cases | `--cues --cue-mandates` |
 | `computers` | `--computers` |
+| `coding_harness`'s `owner_project_recall` | `--code-briefs` on a separate eval home with isolated CLI profiles |
 | `coding_harness`'s `claude_code_signed_out_run` | `--coding-signed-out` |
 | `phone_call` | `--phone-calls`, and `run_eval.py --reset-home` |
 | `job_auto_heal`, and the `cap_job_auto_heal` candidate | `--owner-inbox-cli` |

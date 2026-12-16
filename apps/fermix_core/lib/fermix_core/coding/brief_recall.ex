@@ -135,11 +135,16 @@ defmodule FermixCore.Coding.BriefRecall do
   defp inject(ctx, _), do: {nil, ctx}
 
   defp query(%{brief_scope: share}, filter, mode) do
-    mode = if mode == :note and decisions?(filter), do: :decisions, else: mode
+    named = Enum.filter(share.grants, fn {_, g} -> matches?(g, filter, mode) end)
+
+    {projects, mode} =
+      if mode == :note and named == [] and pending_question?(filter),
+        do: {share.grants, :decisions},
+        else: {named, mode}
+
     limit = if mode == :lookup, do: 8, else: 2
 
-    share.grants
-    |> Enum.filter(fn {_, g} -> matches?(g, filter, mode) end)
+    projects
     |> Enum.take(4)
     |> Enum.flat_map(&rows(&1, share.opts, mode))
     |> Enum.sort_by(&elem(&1, 0), :desc)
@@ -147,9 +152,15 @@ defmodule FermixCore.Coding.BriefRecall do
     |> Enum.map_join("\n", &elem(&1, 1))
   end
 
-  defp decisions?(text) do
-    Regex.match?(~r/\b(coding|code|projects?|builds?)\b/iu, text) and
-      Regex.match?(~r/\b(decide|decisions?|pending|waiting|outstanding)\b/iu, text)
+  defp pending_question?(text) do
+    Regex.match?(
+      ~r/\b(coding|projects?|builds?|code (tasks?|sessions?|reviews?)|in code)\b/iu,
+      text
+    ) and
+      Regex.match?(
+        ~r/\b(pending|waiting|outstanding|unresolved|need to (decide|choose))\b/iu,
+        text
+      )
   end
 
   defp pending?(facts) do
@@ -165,7 +176,6 @@ defmodule FermixCore.Coding.BriefRecall do
     end)
   end
 
-  defp matches?(_, _, :decisions), do: true
   defp matches?(_, nil, :lookup), do: true
 
   defp matches?(g, text, mode) do

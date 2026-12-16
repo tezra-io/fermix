@@ -187,6 +187,22 @@ def test_a_capability_case_cannot_declare_requires(tmp_path):
     assert any("read by run_eval.py only" in p for p in exc.value.problems)
 
 
+def test_code_brief_recall_is_an_owner_app_case_with_a_verified_seed(tmp_path):
+    suite = next(s for s in suites.load_all(SUITES_DIR) if s.name == "coding_harness")
+    case = next(c for scn in suite.scenarios for c in scn.cases if c.id == "owner_project_recall")
+    assert case.drive == "companion" and case.requires == ("code_briefs",)
+    home = tmp_path / "brief-eval"
+    home.mkdir()
+    assert "--code-briefs" in run_eval.requirement_problem("code_briefs", str(home))
+    seed.seed_code_briefs(str(home), True)
+    assert run_eval.requirement_problem("code_briefs", str(home))
+    marker = home / "eval-fixtures" / "code-briefs.json"
+    marker.write_text(json.dumps({"ready": True}), encoding="utf-8")
+    assert run_eval.requirement_problem("code_briefs", str(home)) is None
+    seed.seed_code_briefs(str(home), False)
+    assert run_eval.requirement_problem("code_briefs", str(home))
+
+
 def test_every_requirement_the_loader_accepts_is_one_the_runner_checks(tmp_path):
     # A bare home meets none of them, and none is unknown to the runner.
     for need in suites.REQUIREMENTS:

@@ -212,6 +212,7 @@ MACHINE_TABLES = ("sandbox", "fermix_core.computer_use", "fermix_core.computer_h
 # config.toml at boot; the rest of `[fermix_core.harness]` stays in config.toml.
 MACHINE_KEYS = (("fermix_core.plugins", "dev_local"),
                 ("fermix_core.harness", "approved"),
+                ("fermix_core.harness", "code_briefs"),
                 ("fermix_core.harness", "codex_home"),
                 ("fermix_core.harness", "claude_config_dir"))
 # Homes this script must never touch, compared as REALPATHS so a symlink cannot dress
@@ -702,6 +703,17 @@ def clear_phone_fixtures(home: str) -> None:
             os.remove(safe_rm.check(path, home, min_below=1))
 
 
+def seed_code_briefs(home: str, enabled: bool) -> None:
+    """Only the engine can mark the fixture ready, after reading back the owner's correction."""
+    path = os.path.join(home, "eval-fixtures", "code-briefs.json")
+    if os.path.isfile(path):
+        os.remove(safe_rm.check(path, home, min_below=1))
+    if enabled:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "x", encoding="utf-8") as fh:
+            json.dump({"requested": True}, fh)
+
+
 def write_owner_inbox_manifest(home: str, app: bool = False) -> dict:
     """The manifest that says this seed made the local chat (or, with `app`, the Fermix
     app's chat) the owner's inbox."""
@@ -742,7 +754,7 @@ def phone_calls_error(pid: str, voice_engine: str | None, phone_engine: str) -> 
 
 
 def render_machine(home: str, allowed_roots: tuple[str, ...] = (),
-                   cues: dict | None = None) -> str:
+                   cues: dict | None = None, code_briefs: bool = False) -> str:
     """The eval home's `machine.toml` (M97 §4): the settings that describe the
     computer the daemon runs on, which the engine reads from this file only and
     never from config.toml. The sandbox, the skill-credential fixture's
@@ -785,17 +797,16 @@ def render_machine(home: str, allowed_roots: tuple[str, ...] = (),
     # If a future capability task legitimately needs recall_activity, seed a
     # synthetic spool instead of enabling live capture.
     lines += ["[fermix_core.computer_history]", "enabled = false", ""]
-    lines += harness_lines(home, cues)
+    lines += harness_lines(home, cues, code_briefs)
     if cues and cues["mandates"]:
         lines += ["[fermix_core.plugins]",
                   f"dev_local = {json.dumps(os.path.join(home, CUE_PLUGIN_DIR))}", ""]
     return "\n".join(lines)
 
 
-def harness_lines(home: str, cues: dict | None) -> list[str]:
-    """This computer's `[fermix_core.harness]` keys (M98 D5): the approval, and with
-    --cues the follow-up cases' sign-in folders. Fermix reads these three from
-    machine.toml only; every other harness key is the home's, in config.toml."""
+def harness_lines(home: str, cues: dict | None, code_briefs: bool = False) -> list[str]:
+    """Keep consent and the synthetic CLI profiles in the machine settings.
+    The optional brief belongs only to the disposable companion fixture."""
     # Pre-approve coding agents in the disposable home. Consent is a setup decision
     # (design §23.3) and defaults false, and an unapproved host advertises no run
     # tool and renders no delegation steering at all (§23.4) — it does not stall,
@@ -807,7 +818,9 @@ def harness_lines(home: str, cues: dict | None) -> list[str]:
     lines = ["[fermix_core.harness]", "approved = true"]
     # With --cues, the follow-up cases' coding agents: the stub Codex sign-in, and
     # a Claude Code config dir that is never made (see the module docstring).
-    if cues:
+    if code_briefs:
+        lines += ["code_briefs = true"]
+    if cues or code_briefs:
         lines += [f"codex_home = {json.dumps(os.path.join(home, CUE_CODEX_HOME))}",
                   f"claude_config_dir = {json.dumps(os.path.join(home, CUE_CLAUDE_DIR))}"]
     return lines + [""]
@@ -1530,6 +1543,9 @@ def parse_args() -> argparse.Namespace:
                              + ", ".join(f"{engine} uses the {provider} key slot"
                                          for engine, provider in sorted(PHONE_KEY_PROVIDERS.items()))
                              + ")")
+    parser.add_argument("--code-briefs", action="store_true",
+                        help="prepare a synthetic owner project update for the companion "
+                             "recall case, with isolated coding profiles")
     parser.add_argument("--coding-signed-out", dest="coding_signed_out", action="store_true",
                         help="put a stub claude first on the daemon's PATH that fails every "
                              "run as signed out, for coding_harness's signed-out case; off "
@@ -1651,6 +1667,7 @@ def main() -> None:
         clear_computer_fixtures(home)
     if phone is not None and not args.computers:
         write_devices(home, computers=False, phone=phone)
+    seed_code_briefs(home, args.code_briefs)
     if args.coding_signed_out:
         write_signed_out_claude(home)
     else:
@@ -1676,7 +1693,7 @@ def main() -> None:
     with open(os.path.join(home, "config.toml"), "w", encoding="utf-8") as fh:
         fh.write(config)
     with open(os.path.join(home, MACHINE_FILE), "w", encoding="utf-8") as fh:
-        fh.write(render_machine(home, allowed_roots, cues))
+        fh.write(render_machine(home, allowed_roots, cues, args.code_briefs))
 
     if args.provider:
         env_name = _ENV_KEY_PROVIDERS.get(pid)

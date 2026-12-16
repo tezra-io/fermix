@@ -145,6 +145,25 @@ defmodule FermixCore.Coding.BriefRecallTest do
     refute CodingBrief.advertise?(%{ctx | channel: "discord"})
   end
 
+  test "asking what the owner decided for a named project recalls the correction even when it is settled",
+       c do
+    assert {:ok, %{rows: [row]}} = call(c, "list")
+
+    correction = %{
+      "task_id" => row["task_id"],
+      "expected_rev" => row["revision"],
+      "text" => "Hold report exports for five days to check the archive."
+    }
+
+    assert {:ok, _} = call(c, "correct", correction)
+
+    question = %{c.msg | content: "What did I decide for Checkout and why? Use the Code update."}
+    assert {note, ctx} = BriefRecall.prepare(question, c.ctx, c.opts)
+    assert BriefRecall.exposed?(ctx)
+    assert note =~ correction["text"]
+    refute note =~ "Delay the rollout."
+  end
+
   test "an outstanding decision can surface on a general project follow-up, without flooding unrelated chat",
        c do
     assert {:ok, %{rows: [row]}} = call(c, "list")
@@ -163,6 +182,10 @@ defmodule FermixCore.Coding.BriefRecallTest do
                c.ctx,
                c.opts
              )
+
+    unrelated = %{c.msg | content: "What did I decide about the dress code for lunch?"}
+    assert {nil, ctx} = BriefRecall.prepare(unrelated, c.ctx, c.opts)
+    refute BriefRecall.exposed?(ctx)
 
     assert note =~ "Need to choose the rollout date."
 

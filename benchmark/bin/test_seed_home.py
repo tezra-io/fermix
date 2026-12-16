@@ -33,6 +33,17 @@ def _args(**overrides):
     return argparse.Namespace(**base)
 
 
+def test_project_brief_consent_and_profile_paths_stay_in_an_opted_in_eval_home(tmp_path):
+    home = str(tmp_path / "owner-eval")
+    plain = tomllib.loads(seed.render_machine(home))["fermix_core"]["harness"]
+    assert "code_briefs" not in plain
+    shared = tomllib.loads(seed.render_machine(home, code_briefs=True))["fermix_core"]["harness"]
+    assert shared["code_briefs"] is True
+    for name in ("codex_home", "claude_config_dir"):
+        assert os.path.commonpath([home, shared[name]]) == home
+    assert ("fermix_core.harness", "code_briefs") in seed.MACHINE_KEYS
+
+
 def test_explicit_spec_builds_an_env_key_provider_block():
     pid, blk = seed.explicit_spec(_args(provider="openai", model="gpt-5.6-luna"))
     assert pid == "openai"
