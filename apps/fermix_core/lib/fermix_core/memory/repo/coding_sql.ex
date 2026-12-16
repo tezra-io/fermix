@@ -5,6 +5,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   read the inventory again after a crash without changing delivery ownership.
   """
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Schema
   alias FermixCore.Memory.Repo.CodingNotices
   alias FermixCore.Memory.Repo.KeptSql, as: DB
@@ -49,6 +50,8 @@ defmodule FermixCore.Memory.Repo.CodingSql do
       )
 
   @spec execute(term(), atom() | tuple(), String.t()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:route, op}, _file), do: Requests.execute(conn, op)
+
   def execute(conn, :home_id, _file) do
     case DB.query_all(conn, "SELECT home FROM coding_home", []) do
       {:ok, [[home]]} when is_binary(home) -> {:ok, home}
@@ -129,6 +132,11 @@ defmodule FermixCore.Memory.Repo.CodingSql do
 
   def execute(conn, {:change, id, change}, _file), do: CodingNotices.accept(conn, id, change)
 
+  def execute(conn, {:inbox, s, cursor, limit}, _file),
+    do: CodingNotices.page(conn, s.home, s.owner, cursor, s.executor_id, limit)
+
+  def execute(conn, {:read, s, id, rev}, _file), do: CodingNotices.read(conn, s, id, rev)
+
   def execute(conn, {:notices, home, owner, after_seq}, _file),
     do: CodingNotices.page(conn, home, owner, after_seq)
 
@@ -152,6 +160,14 @@ defmodule FermixCore.Memory.Repo.CodingSql do
       {:ok, []} -> {:ok, false}
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  def execute(conn, {:revoke_all, device}, _file) when is_binary(device) do
+    DB.in_transaction(conn, fn ->
+      with :ok <- DB.execute(conn, "DELETE FROM coding_devices WHERE device=?", [device]),
+           :ok <- DB.execute(conn, "DELETE FROM coding_notice_delivery WHERE device=?", [device]),
+           do: {:ok, :revoked}
+    end)
   end
 
   def execute(conn, {:revoke_device, scope}, _file) do

@@ -2284,6 +2284,32 @@ defmodule FermixOpik.AggregationTest do
     refute Map.has_key?(trace, :thread_id)
   end
 
+  test "the Code root stays open while awaiting a decision and omits any caller content" do
+    event = %{
+      rail: "code",
+      session_id: "harness_code_123",
+      run_id: "code_123",
+      origin_kind: "review",
+      vendor: "codex",
+      input: "sensitive instruction",
+      output: "sensitive output",
+      status: "completed"
+    }
+
+    {state, []} = run([{[:fermix, :harness, :run_start], %{}, event}])
+    assert {state, []} = Aggregation.sweep(state, 604_800_000_000)
+
+    assert {_, [result]} =
+             Aggregation.apply_event(state, [:fermix, :harness, :run_complete], %{}, event, %{
+               at: ~U[2026-06-10 12:00:00.000Z],
+               mono: 691_200_000_000
+             })
+
+    assert result.trace.name == "code:codex"
+    refute inspect(result) =~ "sensitive"
+    assert result.trace.metadata.origin_kind == "review"
+  end
+
   test "a harness run is its own root trace, correlated to the turn but never nested" do
     # The harness run spawns from main-1, but its run_start hard-codes
     # parent_session: nil, so it opens a standalone root even while main-1's

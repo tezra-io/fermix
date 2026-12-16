@@ -39,6 +39,24 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
 
   defp apply_change(conn, id, %{kind: "result", outcome: outcome} = e)
        when outcome in ~w(completed interrupted failed unknown) do
+    with :ok <- withdraw(conn, id, e, nil), do: insert(conn, id, e, outcome)
+  end
+
+  defp apply_change(conn, id, %{kind: "request"} = e), do: insert(conn, id, e, "request")
+  defp apply_change(conn, id, %{kind: "resolved"} = e), do: withdraw(conn, id, e, e.subject)
+  defp apply_change(_conn, _id, _event), do: {:error, :invalid_change}
+
+  defp withdraw(conn, id, e, subject) do
+    sql = """
+    UPDATE coding_notices SET withdrawn=1,updated_at=unixepoch() WHERE home=?1 AND owner=?2
+      AND executor_id=?3 AND task_id=?4 AND turn_id=?5 AND kind='request'
+      AND (?6 IS NULL OR subject=?6)
+    """
+
+    DB.execute(conn, sql, [e.home, e.owner, id, e.task_id, e.turn_id, subject])
+  end
+
+  defp insert(conn, id, e, outcome) do
     sql = """
     INSERT INTO coding_notices(notice_id,owner,home,executor_id,task_id,turn_id,subject,
       kind,revision,updated_at) VALUES(?,?,?,?,?,?,?,?,?,unixepoch())
@@ -57,19 +75,38 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
     ])
   end
 
-  defp apply_change(_conn, _id, _event), do: {:error, :invalid_change}
+  @spec read(term(), map(), String.t(), pos_integer()) :: {:ok, map()} | {:error, term()}
+  def read(conn, s, id, revision) when is_binary(id) and is_integer(revision) do
+    sql = """
+    UPDATE coding_notices SET read_revision=revision
+      WHERE home=? AND owner=? AND executor_id=? AND notice_id=? AND revision=? AND withdrawn=0
+    """
+
+    case DB.execute_changes(conn, sql, [s.home, s.owner, s.executor_id, id, revision]) do
+      {:ok, 1} -> {:ok, %{notice_id: id, read_revision: revision}}
+      {:ok, 0} -> {:error, :stale_notice}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @spec page(term(), String.t(), String.t(), non_neg_integer()) ::
           {:ok, [map()]} | {:error, term()}
   def page(conn, home, owner, cursor)
       when is_binary(home) and is_binary(owner) and is_integer(cursor) and cursor >= 0 do
+    page(conn, home, owner, cursor, nil, 100)
+  end
+
+  @spec page(term(), String.t(), String.t(), non_neg_integer(), String.t() | nil, pos_integer()) ::
+          {:ok, list()} | {:error, term()}
+  def page(conn, home, owner, cursor, executor, limit)
+      when limit in 1..100 and is_integer(cursor) do
     sql = """
     SELECT cursor,notice_id,executor_id,task_id,turn_id,kind,revision,read_revision
     FROM coding_notices WHERE home=? AND owner=? AND cursor>? AND withdrawn=0
-    ORDER BY cursor LIMIT 100
+    AND (?4 IS NULL OR executor_id=?4) ORDER BY cursor LIMIT ?5
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, [home, owner, cursor]) do
+    with {:ok, rows} <- DB.query_all(conn, sql, [home, owner, cursor, executor, limit]) do
       notices =
         for [seq, id, computer, task, turn, kind, revision, read] <- rows do
           %{

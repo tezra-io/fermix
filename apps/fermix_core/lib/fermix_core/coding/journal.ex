@@ -79,7 +79,39 @@ defmodule FermixCore.Coding.Journal do
     DB.in_transaction(conn, fn -> acknowledge(conn, home, seq, id) end)
   end
 
+  def execute(conn, {:through, home, seq, event_id})
+      when is_binary(home) and is_integer(seq) and seq > 0 and is_binary(event_id) do
+    DB.in_transaction(conn, fn -> through(conn, home, seq, event_id) end)
+  end
+
   def execute(_conn, _op), do: {:error, :invalid_change}
+
+  # The primary advances only across a contiguous committed page. Its last
+  # event id proves that it received this exact page on this link.
+  defp through(conn, home, seq, id) do
+    sql = """
+    SELECT ack,(SELECT event_id FROM coding_changes WHERE home=?1 AND seq=?2),
+      (SELECT COUNT(*) FROM coding_changes WHERE home=?1 AND seq>o.ack AND seq<=?2)
+    FROM coding_offsets o WHERE home=?1
+    """
+
+    case DB.query_all(conn, sql, [home, seq]) do
+      {:ok, [[ack, _, _]]} when ack >= seq ->
+        {:ok, :acknowledged}
+
+      {:ok, [[ack, ^id, n]]} when seq - ack == n and n <= @page ->
+        with :ok <- DB.execute(conn, "UPDATE coding_offsets SET ack=? WHERE home=?", [seq, home]),
+             :ok <-
+               DB.execute(conn, "DELETE FROM coding_changes WHERE home=? AND seq<=?", [home, seq]),
+             do: {:ok, :acknowledged}
+
+      {:ok, _} ->
+        {:error, :unconfirmed_change}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   defp acknowledge(conn, home, seq, id) do
     sql = """

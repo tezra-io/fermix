@@ -2,10 +2,12 @@ defmodule FermixCore.Coding.Executor do
   @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
 
   alias FermixCore.Coding.Capacity
+  alias FermixCore.Coding.Execution
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.History
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Live
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
 
@@ -39,6 +41,19 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
+  def call(scope, %{"type" => "coding_folders"} = request), do: Folders.page(scope, request)
+
+  def call(scope, %{"type" => "coding_ungrant", "folder_id" => id, "expected_rev" => rev}) do
+    with {:ok, :revoked} <- catalog(scope, {:ungrant, scope, id, rev}) do
+      Live.revoke(
+        Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry),
+        {scope.home, id}
+      )
+
+      {:ok, %{folder_id: id, approved: false}}
+    end
+  end
+
   def call(scope, %{"type" => "coding_grant", "folder_id" => id, "expected_rev" => rev}) do
     with {:ok, current} <- catalog(scope, {:folder, scope, id}),
          {:ok, %{folder_id: ^id}} <- Folders.folder(current.cwd, scope, scope.opts),
@@ -56,7 +71,8 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_open", "task_id" => id}) do
-    with {:ok, task} <- task(scope, id) do
+    with {:ok, task} <- task(scope, id),
+         {:ok, activity} <- Live.view(scope, id, 0) do
       view =
         Map.take(task, [
           :task_id,
@@ -71,7 +87,7 @@ defmodule FermixCore.Coding.Executor do
           :status
         ])
 
-      {:ok, Map.put(view, :executor_id, scope.executor_id)}
+      {:ok, Map.merge(view, activity) |> Map.put(:executor_id, scope.executor_id)}
     end
   end
 
@@ -81,6 +97,24 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_forget", "task_id" => id, "expected_rev" => rev}) do
     with {:ok, :forgotten} <- catalog(scope, {:forget, scope, id, rev}),
          do: {:ok, %{forgotten: id}}
+  end
+
+  def call(scope, %{"type" => "coding_decision", "task_id" => task, "decision_id" => id}) do
+    with {:ok, _} <- task(scope, task), do: Live.question(scope, task, id)
+  end
+
+  def call(scope, %{"type" => "coding_live", "task_id" => id} = request) do
+    with {:ok, _} <- task(scope, id), do: Live.view(scope, id, Map.get(request, "after_seq", 0))
+  end
+
+  def call(scope, %{"type" => "coding_status", "original_request_id" => id}),
+    do: Execution.status(scope, id)
+
+  def call(scope, %{"type" => "coding_turn"} = request), do: Execution.start(scope, request)
+
+  def call(scope, %{"type" => type, "task_id" => id} = request)
+      when type in ~w(coding_cancel coding_steer coding_answer) do
+    with {:ok, _} <- task(scope, id), do: Live.control(scope, request)
   end
 
   def call(_scope, _request), do: {:error, :unsupported_operation}

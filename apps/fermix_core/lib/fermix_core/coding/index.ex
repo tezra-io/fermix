@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Index do
   require Logger
 
   alias FermixCore.Coding.Link
+  alias FermixCore.Coding.Live
   alias FermixCore.Coding.Repair
   alias FermixCore.Coding.Sources
   alias FermixCore.Coding.Watcher
@@ -15,12 +16,19 @@ defmodule FermixCore.Coding.Index do
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.Role
+  alias FermixCore.Memory.Repo
 
   @repair_ms 15 * 60_000
   @coalesce_ms 200
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  @spec notify(:disabled | {:revoke_device, String.t()}) :: :ok
+  def notify(event) when event == :disabled or elem(event, 0) == :revoke_device do
+    if pid = Process.whereis(__MODULE__), do: GenServer.cast(pid, event)
+    :ok
+  end
 
   @spec activate(map(), GenServer.server()) :: :ok | {:error, term()}
   def activate(source, server \\ __MODULE__) when is_map(source),
@@ -58,7 +66,9 @@ defmodule FermixCore.Coding.Index do
       tasks: %{},
       timer: nil,
       store: Keyword.get(opts, :store, MachineStore),
+      repo: Keyword.get(opts, :repo, Repo),
       enabled?: Keyword.get(opts, :enabled?, &Config.enabled?/0),
+      registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry),
       watch: Keyword.get(opts, :watch, &Watcher.open/1),
       scan: Keyword.get(opts, :scan, &Sources.scan/3),
       task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
@@ -123,6 +133,23 @@ defmodule FermixCore.Coding.Index do
   end
 
   @impl true
+  def handle_cast({:revoke_device, device}, state) when is_binary(device) do
+    disconnect(state.registry, device)
+
+    case Repo.coding({:revoke_all, device}, server: state.repo) do
+      {:ok, :revoked} -> :revoked
+      {:error, reason} -> Logger.error("Could not withdraw Code access: #{inspect(reason)}")
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_cast(:disabled, state) do
+    disconnect(state.registry, :all)
+    :ok = Live.revoke(state.registry, :all)
+    {:noreply, Enum.reduce(Map.keys(state.sources), state, &detach(&2, &1))}
+  end
+
   def handle_cast({:hint, k, path}, state), do: {:noreply, queue(state, k, path)}
   def handle_cast(:repair, state), do: {:noreply, repair_all(state)}
 
@@ -130,6 +157,8 @@ defmodule FermixCore.Coding.Index do
     do: handle_cast({:linked_access, Switches.on?(Switches.current(), :coding)}, state)
 
   def handle_cast({:linked_access, false}, %{linked?: true} = state) do
+    :ok = Live.revoke(state.registry, :all)
+
     case MachineStore.operation({:binding, :revoke}, server: state.store) do
       {:ok, :revoked} ->
         :revoked
@@ -184,6 +213,16 @@ defmodule FermixCore.Coding.Index do
   @impl true
   def terminate(_reason, state) do
     Enum.each(state.sources, fn {_k, item} -> release(item) end)
+  end
+
+  defp disconnect(registry, device) do
+    if registry && Process.whereis(registry) do
+      Registry.dispatch(registry, :clients, &close_clients(&1, device))
+    end
+  end
+
+  defp close_clients(entries, device) do
+    for {pid, id} <- entries, device == :all or device == id, do: send(pid, :coding_revoked)
   end
 
   defp key(s), do: {s.home, s.owner, s.vendor}

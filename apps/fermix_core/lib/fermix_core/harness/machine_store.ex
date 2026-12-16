@@ -39,6 +39,7 @@ defmodule FermixCore.Harness.MachineStore do
   require Logger
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.Binding
   alias FermixCore.Coding.Catalog
@@ -46,6 +47,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.OneShot
   alias FermixCore.Coding.Restart
+  alias FermixCore.Coding.Telemetry, as: CodingTelemetry
   alias FermixCore.Coding.Turn
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Harness.MachineStore.Sql
@@ -215,13 +217,14 @@ defmodule FermixCore.Harness.MachineStore do
     {:reply, reply, state}
   end
 
-  def handle_call({:sql, :operation, [op]}, _from, state) do
+  def handle_call({:sql, :operation, [op]}, {pid, _}, state) do
     result =
       if Map.has_key?(state, :drain) and launching?(op),
         do: {:error, :restart_pending},
         else: execute(state.conn, op)
 
-    {:reply, result, Restart.after_commit(state)}
+    tracked = observe(state, pid, op, result)
+    {:reply, result, Restart.after_commit(tracked)}
   end
 
   def handle_call({:sql, function, args}, _from, state),
@@ -238,6 +241,40 @@ defmodule FermixCore.Harness.MachineStore do
 
     send(manager, {:reaped, ref, result})
     {:noreply, Restart.after_commit(state)}
+  end
+
+  # Register the monitor in the same serialized call as the receipt. Even
+  # a caller killed before reading its reply is accounted for. Normal exit
+  # follows a terminal commit, so it never starts another write.
+  defp observe(state, pid, {:turn, {:begin, %{observe: scope}}}, {:ok, {:new, r}}) do
+    ref = Process.monitor(pid)
+    Map.update(state, :observers, %{ref => {scope, r}}, &Map.put(&1, ref, {scope, r}))
+  end
+
+  defp observe(state, _, _, _), do: state
+
+  @impl true
+  def handle_info({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)
+      when is_map_key(observers, ref) do
+    {{scope, r}, rest} = Map.pop(observers, ref)
+    if reason != :normal, do: interrupted(state.conn, scope, r)
+    {:noreply, Restart.after_commit(%{state | observers: rest})}
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  defp interrupted(conn, scope, r) do
+    case Turn.execute(conn, {:settle, r, "unknown", :fence}) do
+      {:ok, _} ->
+        CodingTelemetry.finish(scope.trace, "unknown", "owner_lost")
+        if Process.whereis(scope.opts[:registry]), do: Activity.publish(scope, r, :unknown)
+
+      {:error, :already_terminal} ->
+        :settled
+
+      {:error, reason} ->
+        Logger.error("Could not record interrupted coding owner: #{inspect(reason)}")
+    end
   end
 
   defp activation(:open), do: {:ok, :open}

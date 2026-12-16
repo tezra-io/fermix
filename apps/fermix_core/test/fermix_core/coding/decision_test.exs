@@ -1,0 +1,78 @@
+defmodule FermixCore.Coding.DecisionTest do
+  use ExUnit.Case, async: true
+  alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Decision
+
+  @r %{thread_id: "native", task_id: "task", turn_id: "turn"}
+  @question %{
+    "type" => "decision",
+    "kind" => "question",
+    "title" => "Browser",
+    "detail" => "Which browser?",
+    "ref" => "hidden-id",
+    "fields" => [
+      %{
+        "id" => "provider-question",
+        "label" => "Browser",
+        "options" => [%{"label" => "Firefox", "value" => "private-value"}]
+      }
+    ],
+    "choices" => [%{"id" => "provider-submit", "kind" => "submit", "label" => "Answer"}]
+  }
+  test "only opaque advertised choices map to the live provider question" do
+    {:ok, c} = Decision.issue(@question, @r, "worker")
+    refute inspect(c.view) =~ "provider-"
+    refute inspect(c.view) =~ "private-value"
+    choice = hd(c.view.choices).id
+    req = %{"choice_id" => choice, "digest" => c.digest}
+    assert {:error, :answer_required} = Decision.answer(c, req)
+    field = hd(c.view.fields)
+    answer = %{"field_id" => field.field_id, "value" => hd(field.options).id}
+
+    assert {:ok, %{ref: "hidden-id", choice: "provider-submit", answers: answers}} =
+             Decision.answer(c, Map.put(req, "answers", [answer]))
+
+    assert answers == %{"provider-question" => "private-value"}
+
+    assert {:error, :invalid_answer} =
+             Decision.answer(c, Map.put(req, "answers", [%{answer | "value" => "custom"}]))
+
+    {:ok, other} = Decision.issue(@question, @r, "different")
+    assert {:error, :changed_action} = Decision.answer(other, req)
+
+    assert {:error, _} =
+             Decision.issue(
+               %{@question | "fields" => [%{"id" => "broken", "label" => "Unanswerable"}]},
+               @r,
+               "w"
+             )
+  end
+
+  test "several complete actions and a large stream fit a frame without truncated approval controls" do
+    cards =
+      for _n <- 1..4, into: %{} do
+        {:ok, c} =
+          Decision.issue(%{@question | "detail" => String.duplicate("x", 30_000)}, @r, "w")
+
+        {c.id, c}
+      end
+
+    state = %{r: @r, cards: cards, items: [], seq: 0}
+
+    updated =
+      Enum.reduce(1..180, state, fn _, s ->
+        Activity.append(s, %{"kind" => "reply", "text" => String.duplicate("a", 1200)})
+      end)
+
+    page = Activity.snapshot(updated, :phone, 0)
+    assert page.resync
+    assert byte_size(Jason.encode!(page)) < 60_000
+    assert length(page.pending) == 4
+
+    for header <- page.pending do
+      assert header.must_open
+      refute Map.has_key?(header, :choices)
+      refute Map.has_key?(header, :digest)
+    end
+  end
+end

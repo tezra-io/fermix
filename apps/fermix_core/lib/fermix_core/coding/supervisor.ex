@@ -35,6 +35,7 @@ defmodule FermixCore.Coding.Supervisor do
       MachineStore,
       WorkerManager,
       Login,
+      {Registry, keys: :unique, name: FermixCore.Coding.Active},
       {Registry, keys: :duplicate, name: FermixCore.Coding.Registry},
       Index,
       {DynamicSupervisor, strategy: :one_for_one, name: FermixCore.Coding.Sessions}

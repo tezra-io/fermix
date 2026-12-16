@@ -83,7 +83,22 @@ defmodule FermixCore.Coding.Protocol do
   defp validate_revision(%{"task_id" => _, "expected_rev" => 0}), do: {:error, :invalid_revision}
   defp validate_revision(_), do: :ok
 
+  defp answer?(%{"field_id" => id, "value" => value} = row) when map_size(row) == 2 do
+    is_binary(id) and Regex.match?(@id, id) and is_binary(value) and byte_size(value) in 1..2048 and
+      String.valid?(value) and not String.contains?(value, <<0>>)
+  end
+
+  defp answer?(_), do: false
+
   defp valid?({"coding_v", @version}), do: true
+  defp valid?({"after_seq", n}), do: n in 0..9_007_199_254_740_991
+
+  defp valid?({"answers", answers}) when is_list(answers) and length(answers) in 1..12 do
+    Enum.all?(answers, &answer?/1) and
+      length(Enum.uniq_by(answers, & &1["field_id"])) == length(answers)
+  end
+
+  defp valid?({"answers", _}), do: false
   defp valid?({"limit", n}), do: n in 1..50
   defp valid?({"filter", value}), do: value in ~w(active attention)
   defp valid?({"clear", value}), do: is_boolean(value)

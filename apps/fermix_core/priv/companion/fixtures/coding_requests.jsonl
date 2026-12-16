@@ -15,3 +15,10 @@
 {"type":"coding_history","coding_v":1,"request_id":"request_14","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","cursor":"cursor_01","limit":50}
 {"type":"coding_refresh","coding_v":1,"request_id":"request_15","executor_id":"studio_02","binding_revision":1}
 {"type":"coding_default","coding_v":1,"request_id":"request_16","executor_id":"studio_02","binding_revision":1,"expected_rev":0,"action_window":"action_window_01","clear":false}
+{"type":"coding_folders","coding_v":1,"request_id":"request_17","executor_id":"studio_02","binding_revision":1,"parent_id":"parent_id_01","cursor":"cursor_01","limit":50}
+{"type":"coding_ungrant","coding_v":1,"request_id":"request_18","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","folder_id":"folder_id_01"}
+{"type":"coding_live","coding_v":1,"request_id":"request_19","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","after_seq":0}
+{"type":"coding_answer","coding_v":1,"request_id":"request_20","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","task_id":"task_id_01","turn_id":"turn_id_01","decision_id":"decision_id_01","digest":"digest_01","choice_id":"choice_id_01","answers":[{"field_id":"field_01","value":"a reply"}]}
+{"type":"coding_inbox","coding_v":1,"request_id":"request_21","executor_id":"studio_02","binding_revision":1,"after_seq":0,"limit":50}
+{"type":"coding_read","coding_v":1,"request_id":"request_22","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","notice_id":"notice_id_01"}
+{"type":"coding_decision","coding_v":1,"request_id":"request_23","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","decision_id":"decision_id_01"}

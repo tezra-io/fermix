@@ -65,6 +65,7 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   alias FermixChannels.Mobile.DeviceStore
   alias FermixChannels.Mobile.Iroh.Helper
   alias FermixChannels.Telemetry
+  alias FermixCore.Coding.Index, as: CodingIndex
 
   @type device_id :: String.t()
   @type profile_id :: String.t()
@@ -192,6 +193,13 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   @spec push_relay(GenServer.server()) :: push_relay()
   def push_relay(server \\ __MODULE__), do: GenServer.call(server, :push_relay)
 
+  @doc false
+  @spec revoke_requests(String.t()) :: :ok
+  def revoke_requests(device) when is_binary(device) and device != "" do
+    :ok = CodingIndex.notify({:revoke_device, device})
+    Turns.revoke_device(Turns, device)
+  end
+
   @impl true
   def init(opts) when is_list(opts) do
     {:ok,
@@ -202,7 +210,7 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
        device_store: Keyword.get(opts, :device_store, DeviceStore),
        authorize_device: Keyword.get(opts, :authorize_device, &DeviceStore.fetch/2),
        delete_device: Keyword.get(opts, :delete_device, &DeviceStore.delete/2),
-       revoke_requests: Keyword.get(opts, :revoke_requests, &Turns.revoke_device(Turns, &1)),
+       revoke_requests: Keyword.get(opts, :revoke_requests, &revoke_requests/1),
        end_call: Keyword.get(opts, :end_call, &Call.notify(&1, &2)),
        relays_changed:
          Keyword.get(opts, :relays_changed, fn -> Helper.relays_acknowledged(Helper) end),

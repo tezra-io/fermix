@@ -47,7 +47,11 @@ defmodule FermixCore.Coding.ServiceTest do
       "claude", _ -> %{vendor: "claude", ready: false, state: :missing}
     end
 
+    active = :"code_service_active_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :unique, name: active})
+
     opts = [
+      active: active,
       repo: repo,
       index: index,
       enabled?: fn -> true end,

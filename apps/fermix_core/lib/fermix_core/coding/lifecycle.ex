@@ -1,0 +1,195 @@
+defmodule FermixCore.Coding.Lifecycle do
+  @moduledoc """
+  Machine writer transitions. A card is a reference to a live worker request.
+  Only its digest, generation and resolution are durable. Restart never
+  reconstructs a handle or sends an answer from saved history.
+  """
+  alias FermixCore.Coding.Journal
+  alias FermixCore.Memory.Repo.KeptSql, as: DB
+
+  @spec authority(term(), map()) :: :ok | {:error, term()}
+  def authority(conn, %{folder_revision: rev} = c) when is_integer(rev) do
+    sql = """
+    SELECT r.approved,r.revision,r.root,s.generation
+    FROM coding_project_roots r JOIN coding_sources s ON r.home=s.home AND r.owner=s.owner
+    WHERE r.home=? AND r.owner=? AND r.folder_id=? AND s.vendor=? AND s.account_id=?
+    """
+
+    case DB.query_all(conn, sql, [c.home, c.owner, c.folder_id, c.agent, c.account_id]) do
+      {:ok, [[1, ^rev, dir, profile]]} when dir == c.cwd and profile == c.profile ->
+        :ok
+
+      {:ok, _} ->
+        {:error, :access_required}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  def authority(_conn, _claim), do: {:error, :access_required}
+
+  @spec transition(term(), map(), tuple() | atom()) :: {:ok, term()} | {:error, term()}
+  def transition(conn, r, {:bound, native, model, origin})
+      when is_binary(native) and byte_size(native) in 1..256 do
+    sql = """
+    UPDATE coding_threads SET native_id=?,model=COALESCE(?,model),model_provider=COALESCE(?,model_provider),
+      holder='managed',observed_at=unixepoch() WHERE thread_id=? AND task_id=?
+      AND (native_id IS NULL OR native_id=?) AND (model_provider IS NULL OR ? IS NULL OR model_provider=?)
+    """
+
+    args = [native, model, origin, r.thread_id, r.task_id, native, origin, origin]
+
+    with :ok <- one(conn, sql, args, :binding_mismatch),
+         :ok <- phase(conn, r, ["dispatching"], "running", "running") do
+      {:ok, :running}
+    end
+  end
+
+  def transition(conn, r, {:observed, turn, model}) when is_binary(turn) do
+    sql =
+      "UPDATE coding_turns SET native_turn=?,observed_model=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
+
+    with :ok <- one(conn, sql, [turn, model, r.turn_id], :wrong_turn), do: {:ok, :observed}
+  end
+
+  def transition(conn, r, {:question, id, digest, worker})
+      when is_binary(id) and is_binary(digest) and is_binary(worker) do
+    sql = """
+    INSERT INTO coding_questions(decision_id,task_id,turn_id,worker,digest,state,opened_at)
+    SELECT ?,?,?,?,?,'pending',unixepoch() FROM coding_reservations
+    WHERE holder=? AND generation=? AND worker_generation=?
+    """
+
+    args = [id, r.task_id, r.turn_id, worker, digest, r.thread_id, r.generation, worker]
+
+    with :ok <- one(conn, sql, args, :stale_generation),
+         :ok <- phase(conn, r, ["running", "needs_input"], "needs_input", "waiting") do
+      change(conn, r, id, "request")
+    end
+  end
+
+  def transition(conn, r, {:claim, id, digest, worker, actor, req}) when is_map(req) do
+    sql = """
+    UPDATE coding_questions SET state='answering',actor=?,answer_id=? WHERE decision_id=?
+      AND turn_id=? AND digest=? AND worker=? AND state='pending'
+    """
+
+    args = [actor, req["request_id"], id, r.turn_id, digest, worker]
+
+    with :ok <- current(conn, r, req["expected_rev"]),
+         :ok <- one(conn, sql, args, :already_resolved),
+         do: {:ok, :claimed}
+  end
+
+  def transition(conn, r, {:resolve, id}) when is_binary(id) do
+    sql =
+      "UPDATE coding_questions SET state='resolved' WHERE decision_id=? AND turn_id=? AND state IN ('pending','answering')"
+
+    with :ok <- one(conn, sql, [id, r.turn_id], :already_resolved),
+         :ok <- resume(conn, r) do
+      change(conn, r, id, "resolved")
+    end
+  end
+
+  def transition(conn, r, {:stopping, rev}) do
+    with :ok <- current(conn, r, rev),
+         :ok <-
+           phase(
+             conn,
+             r,
+             ["reserved", "dispatching", "running", "needs_input"],
+             "stopping",
+             "stopping"
+           ),
+         do: {:ok, :stopping}
+  end
+
+  def transition(_conn, _, _), do: {:error, :invalid_transition}
+
+  defp current(conn, r, expected) do
+    case DB.query_all(conn, "SELECT revision FROM coding_tasks WHERE task_id=?", [r.task_id]) do
+      {:ok, [[^expected]]} -> :ok
+      {:ok, [[rev]]} -> {:error, {:stale_revision, rev}}
+      {:ok, []} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp resume(conn, r) do
+    sql =
+      "SELECT 1 FROM coding_questions WHERE turn_id=? AND state IN ('pending','answering') LIMIT 1"
+
+    case DB.query_all(conn, sql, [r.turn_id]) do
+      {:ok, []} -> phase(conn, r, ["needs_input"], "running", "running")
+      {:ok, [_]} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp phase(conn, r, from, status, lease) do
+    slots = Enum.map_join(from, ",", fn _ -> "?" end)
+
+    turn = """
+    UPDATE coding_turns SET status=?,last_activity=unixepoch() WHERE turn_id=? AND task_id=? AND thread_id=?
+      AND status IN (#{slots}) AND ended_at IS NULL
+    """
+
+    claim = "UPDATE coding_requests SET phase=? WHERE turn_id=? AND generation=? AND request_id=?"
+
+    group =
+      "UPDATE coding_reservations SET state=?,updated_at=unixepoch() WHERE holder=? AND generation=?"
+
+    with :ok <-
+           one(conn, turn, [status, r.turn_id, r.task_id, r.thread_id] ++ from, :out_of_order),
+         :ok <-
+           one(conn, claim, [status, r.turn_id, r.generation, r.request_id], :stale_generation) do
+      one(conn, group, [lease, r.thread_id, r.generation], :stale_generation)
+    end
+  end
+
+  defp change(conn, r, id, kind) do
+    sql = "UPDATE coding_tasks SET revision=revision+1 WHERE task_id=? RETURNING owner,revision"
+
+    with {:ok, [[owner, rev]]} <- DB.query_all(conn, sql, [r.task_id]) do
+      Journal.append(conn, %{
+        home: r.home,
+        owner: owner,
+        kind: kind,
+        task_id: r.task_id,
+        turn_id: r.turn_id,
+        subject: id,
+        revision: rev,
+        outcome: nil
+      })
+    else
+      {:ok, _} -> {:error, :not_found}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec end_turn(term(), map(), String.t()) :: :ok | {:error, term()}
+  def end_turn(conn, r, status) when is_map(r) and is_binary(status) do
+    expire =
+      "UPDATE coding_questions SET state='expired' WHERE turn_id=? AND state IN ('pending','answering')"
+
+    thread = "UPDATE coding_threads SET holder=? WHERE thread_id=? AND holder='managed'"
+    holder = if status == "unknown", do: "unknown", else: "idle"
+
+    fail =
+      "UPDATE coding_turns SET failure=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
+
+    with :ok <- DB.execute(conn, expire, [r.turn_id]),
+         :ok <- DB.execute(conn, thread, [holder, r.thread_id]) do
+      DB.execute(conn, fail, [r[:failure], r.turn_id])
+    end
+  end
+
+  defp one(conn, sql, args, error) do
+    case DB.execute_changes(conn, sql, args) do
+      {:ok, 1} -> :ok
+      {:ok, _} -> {:error, error}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+end

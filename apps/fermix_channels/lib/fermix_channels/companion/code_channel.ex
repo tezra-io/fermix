@@ -34,6 +34,7 @@ defmodule FermixChannels.Companion.CodeChannel do
     registry = Keyword.get(state.coding_opts, :registry, FermixCore.Coding.Registry)
 
     with {:ok, _} <- Registry.register(state.registry, {:code, scope.owner}, scope.actor),
+         {:ok, _} <- Registry.register(registry, :clients, scope.device),
          {:ok, _} <- Registry.register(registry, {:index, scope.home, scope.owner}, scope.device) do
       :ok
     end
@@ -50,14 +51,29 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  defp dispatch(%{pending: pending}, state, msg) when map_size(pending) >= @in_flight do
+  defp dispatch(code, state, %{"type" => "coding_open", "request_id" => id} = msg) do
+    key = {msg["executor_id"], msg["task_id"]}
+
+    if MapSet.size(code.opened) >= 8 and not MapSet.member?(code.opened, key) do
+      case send_frame(state, error(id, :too_many_followed)) do
+        :ok -> {:cont, state}
+        {:error, _} -> {:stop, state}
+      end
+    else
+      task(code, state, msg)
+    end
+  end
+
+  defp dispatch(code, state, msg), do: task(code, state, msg)
+
+  defp task(%{pending: pending}, state, msg) when map_size(pending) >= @in_flight do
     case send_frame(state, error(msg["request_id"], :busy)) do
       :ok -> {:cont, state}
       {:error, _reason} -> {:stop, state}
     end
   end
 
-  defp dispatch(code, state, msg) do
+  defp task(code, state, msg) do
     scope = code.scope
     task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> Service.call(scope, msg) end)
     info = Map.take(msg, ~w(type executor_id task_id request_id))
@@ -74,12 +90,27 @@ defmodule FermixChannels.Companion.CodeChannel do
       when is_map_key(code.pending, ref),
       do: complete(state, ref, {:error, :operation_failed})
 
+  def handle_info({:coding_activity, executor, task, status}, %{code: code} = state) do
+    visible = status != :progress or MapSet.member?(code.opened, {executor, task})
+
+    if visible and Service.permitted?(code.scope, executor),
+      do:
+        emit(state, %{
+          type: "coding_changed",
+          executor_id: executor,
+          task_id: task,
+          status: status
+        }),
+      else: {:noreply, state}
+  end
+
   def handle_info({:coding_index, executor}, %{code: code} = state) do
     if Service.permitted?(code.scope, executor),
       do: emit(state, %{type: "coding_changed", executor_id: executor}),
       else: {:noreply, state}
   end
 
+  def handle_info(:coding_revoked, state), do: {:stop, :normal, state}
   def handle_info(_unrelated, state), do: {:noreply, state}
 
   defp complete(state, ref, result) do
@@ -91,13 +122,24 @@ defmodule FermixChannels.Companion.CodeChannel do
       {:ok, view} ->
         if Service.permitted?(state.code.scope, request["executor_id"]) and
              state.move_in_progress.() == :none,
-           do: emit(state, %{type: "coding_result", request_id: id, result: view}),
+           do:
+             emit(track(state, request), %{type: "coding_result", request_id: id, result: view}),
            else: emit(state, error(id, :not_authorized))
 
       {:error, reason} ->
         emit(state, error(id, reason))
     end
   end
+
+  defp track(state, %{"type" => type, "task_id" => id, "executor_id" => host})
+       when type in ["coding_open", "coding_close"] do
+    set = state.code.opened
+    key = {host, id}
+    next = if type == "coding_open", do: MapSet.put(set, key), else: MapSet.delete(set, key)
+    put_in(state.code.opened, next)
+  end
+
+  defp track(state, _), do: state
 
   defp close(state, reason) do
     _written = send_frame(state, error(nil, reason))

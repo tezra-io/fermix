@@ -149,6 +149,23 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec execution() :: String.t()
+  def execution do
+    """
+    ALTER TABLE coding_turns ADD COLUMN failure TEXT;
+    ALTER TABLE coding_turns ADD COLUMN last_activity INTEGER;
+    ALTER TABLE coding_turns ADD COLUMN effort TEXT;
+    CREATE TABLE coding_questions (
+      decision_id TEXT PRIMARY KEY, task_id TEXT NOT NULL,
+      turn_id TEXT NOT NULL REFERENCES coding_turns ON DELETE CASCADE,
+      worker TEXT NOT NULL, digest TEXT NOT NULL, state TEXT NOT NULL,
+      actor TEXT, answer_id TEXT, opened_at INTEGER NOT NULL,
+      UNIQUE(actor,answer_id)
+    );
+    CREATE INDEX coding_open_questions ON coding_questions(turn_id,state);
+    """
+  end
+
   @home """
   CREATE TABLE IF NOT EXISTS coding_projects (
     home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,

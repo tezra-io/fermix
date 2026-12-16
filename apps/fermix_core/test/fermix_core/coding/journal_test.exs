@@ -26,12 +26,30 @@ defmodule FermixCore.Coding.JournalTest do
 
     {:ok, context} = Cutover.ensure(server: repo)
 
+    source = %{
+      home: context.home,
+      owner: "owner",
+      vendor: "codex",
+      account_id: "account",
+      generation: "profile"
+    }
+
+    folder = %{folder_id: "folder", project_id: "project", cwd: project}
+    {:ok, :active} = MachineStore.operation({:catalog, {:activate, source}}, server: store)
+    {:ok, [_]} = MachineStore.operation({:catalog, {:folders, source, [folder]}}, server: store)
+
+    {:ok, :approved} =
+      MachineStore.operation({:catalog, {:grant, source, "folder", 1}}, server: store)
+
     claim = %{
       actor: "phone",
       home: context.home,
       owner: "owner",
       source: :code,
       roots: [project],
+      cwd: project,
+      folder_revision: 2,
+      profile: "profile",
       holder: "thread",
       generation: "lease_1",
       request_id: "req1",

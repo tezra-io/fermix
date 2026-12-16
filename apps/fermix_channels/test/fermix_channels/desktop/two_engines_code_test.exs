@@ -12,6 +12,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixCore.Computers.Switches
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -28,7 +29,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
          name: nil, enabled: true, database_path: Path.join(root, "home.db"), coding_store: local}
       )
 
-    index = observer(target)
+    driver = if context[:execution], do: CodingDriver.options(), else: []
+    index = observer(target, driver)
 
     check = fn vendor, _ ->
       %{vendor: vendor, ready: vendor == "claude", state: :ready, account_id: "local_binding"}
@@ -46,7 +48,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       total_memory_bytes: 8_589_934_592
     ]
 
-    linked = [check: check, index: index, store: target] ++ common
+    linked = [check: check, index: index, store: target] ++ common ++ driver
     e = TwoEngines.start!(switches: [:coding], coding: linked)
 
     opts =
@@ -78,7 +80,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       identity: actor,
       e: e,
       old: old,
-      index: index
+      index: index,
+      driver: driver
     }
   end
 
@@ -207,7 +210,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, []} = MachineStore.operation({:binding, :current}, server: ctx.target)
   end
 
-  defp observer(store) do
+  defp observer(store, driver) do
     test = self()
 
     scan = fn s, _, _ ->
@@ -219,6 +222,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       {Index,
        name: nil,
        linked?: true,
+       registry: driver[:registry],
        store: store,
        scan: scan,
        watch: fn _ -> {:ok, []} end,
@@ -321,6 +325,99 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, _, hello} = Service.open(ctx.identity, ctx.opts)
     assert hello.preference.executor_id == id and hello.always_on_executor_id != id
     assert {:error, :executor_offline} = Service.call(scope, refresh)
+  end
+
+  defp start_linked(ctx) do
+    {scope, read, _} = paired(ctx)
+    project = Path.join(ctx.root, "project")
+    File.mkdir_p!(Path.join(project, ".git"))
+
+    {:ok, _} =
+      Registry.register(ctx.driver[:registry], {:index, scope.home, scope.owner}, scope.device)
+
+    folders = %{read | "type" => "coding_folders", "request_id" => "f1"}
+    assert {:ok, %{"folders" => folders}} = Service.call(scope, folders)
+
+    assert %{"folder_id" => folder, "revision" => rev} =
+             Enum.find(folders, &(&1["name"] == "project"))
+
+    grant =
+      Map.merge(read, %{
+        "type" => "coding_grant",
+        "request_id" => "grant",
+        "folder_id" => folder,
+        "expected_rev" => rev,
+        "action_window" => scope.window
+      })
+
+    assert {:ok, %{"approved" => true}} = Service.call(scope, grant)
+
+    send_op =
+      Map.merge(grant, %{
+        "intent" => "start",
+        "agent" => "claude",
+        "account_id" => "local_binding",
+        "expected_rev" => 0,
+        "request_id" => "send",
+        "type" => "coding_turn",
+        "text" => "Please check it"
+      })
+
+    assert {:ok, %{"task_id" => id} = receipt} = Service.call(scope, send_op)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+    {scope, read, receipt, project}
+  end
+
+  @tag execution: true
+  test "a linked accepted turn survives a dropped connection and an answer resolves the VM inbox once",
+       ctx do
+    {scope, read, r, project} = start_linked(ctx)
+    inbox = %{read | "type" => "coding_inbox", "request_id" => "inbox"}
+    assert {:ok, %{notices: [%{kind: "request"}]}} = Service.call(scope, inbox)
+    :ok = TwoEngines.drop_session!(ctx.e)
+    :ok = TwoEngines.reconnect!(ctx.e)
+
+    lookup =
+      Map.merge(read, %{
+        "type" => "coding_status",
+        "request_id" => "recover",
+        "original_request_id" => "send"
+      })
+
+    assert {:ok, %{"status" => "needs_input", "task_id" => id}} = Service.call(scope, lookup)
+    assert id == r["task_id"]
+    open = Map.merge(read, %{"type" => "coding_open", "task_id" => id})
+    assert {:ok, %{"pending" => [card], "revision" => rev}} = Service.call(scope, open)
+
+    answer =
+      Map.merge(open, %{
+        "type" => "coding_answer",
+        "turn_id" => r["turn_id"],
+        "decision_id" => card["decision_id"],
+        "digest" => card["digest"],
+        "choice_id" => hd(card["choices"])["id"],
+        "action_window" => scope.window,
+        "expected_rev" => rev
+      })
+
+    assert {:ok, %{"accepted" => true}} = Service.call(scope, answer)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert {:ok, %{notices: [%{kind: "completed"}]}} = Service.call(scope, inbox)
+    assert {:ok, %{notices: [%{kind: "completed"}]}} = Service.call(scope, inbox)
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
+
+    assert {:ok, []} =
+             MachineStore.operation({:journal, {:pending, scope.home}}, server: ctx.target)
+  end
+
+  @tag execution: true
+  test "withdrawing permission at the execution computer stops its remote work", ctx do
+    {_scope, _read, receipt, project} = start_linked(ctx)
+    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
+    GenServer.cast(ctx.index, {:linked_access, false})
+    assert_receive {:coding_activity, _, task, :interrupted}, 15_000
+    assert task == receipt["task_id"]
+    refute File.exists?(Path.join(project, "answers"))
   end
 
   test "a lost target is never substituted and a stale reply cannot be published", ctx do

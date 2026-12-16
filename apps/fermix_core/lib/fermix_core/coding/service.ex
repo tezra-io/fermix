@@ -10,7 +10,9 @@ defmodule FermixCore.Coding.Service do
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Route
+  alias FermixCore.Coding.Sync
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.AlwaysOn
@@ -151,9 +153,17 @@ defmodule FermixCore.Coding.Service do
          {:ok, scope} <- Route.select(scope, request["executor_id"]),
          :ok <- target(scope, request),
          :ok <- authorized(scope, request["type"]) do
-      route(scope, request)
+      Requests.once(scope, request, fn -> route(scope, request) end)
     end
   end
+
+  defp route(scope, %{"type" => "coding_inbox"} = req) do
+    op = {:inbox, scope, Map.get(req, "after_seq", 0), Map.get(req, "limit", 50)}
+    with {:ok, _} <- Sync.pull(scope), {:ok, rows} <- home(scope, op), do: {:ok, %{notices: rows}}
+  end
+
+  defp route(scope, %{"type" => "coding_read", "notice_id" => id, "expected_rev" => rev}),
+    do: home(scope, {:read, scope, id, rev})
 
   defp route(scope, %{"type" => "coding_default", "expected_rev" => rev, "clear" => clear}),
     do: home(scope, {:default, scope, rev, clear})

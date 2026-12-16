@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Turn do
   """
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.Journal
+  alias FermixCore.Coding.Lifecycle
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @outcomes ~w(completed failed interrupted unknown)
@@ -36,6 +37,9 @@ defmodule FermixCore.Coding.Turn do
       {:error, reason} -> {:error, reason}
     end
   end
+
+  def execute(conn, {:transition, r, event}) when is_map(r),
+    do: DB.in_transaction(conn, fn -> Lifecycle.transition(conn, r, event) end)
 
   def execute(conn, :recover), do: DB.in_transaction(conn, fn -> recover(conn) end)
 
@@ -107,7 +111,8 @@ defmodule FermixCore.Coding.Turn do
   end
 
   defp new_turn(conn, c) do
-    with :ok <- check_task(conn, c),
+    with :ok <- Lifecycle.authority(conn, c),
+         :ok <- check_task(conn, c),
          {:ok, {:new, _}} <- Admission.reserve(conn, c),
          :ok <- bind_task(conn, c),
          :ok <- add_turn(conn, c),
@@ -220,7 +225,8 @@ defmodule FermixCore.Coding.Turn do
   end
 
   defp settle(conn, r, result, release) do
-    with :ok <- finish(conn, r, result),
+    with :ok <- Lifecycle.end_turn(conn, r, result),
+         :ok <- finish(conn, r, result),
          {:ok, _} <- Admission.retire(conn, release, r.thread_id, r.generation),
          :ok <- mark_receipt(conn, r),
          {:ok, change} <- change(conn, r, result) do

@@ -1,0 +1,387 @@
+defmodule FermixCore.Coding.ExecutionTest do
+  use ExUnit.Case, async: true
+  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Service
+  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingDriver
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.TelemetryCapture
+  import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
+
+  setup do
+    root = SafeRm.make_tmp_dir!("coding-live")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    project = Path.join(root, "work")
+    File.mkdir_p!(Path.join(project, ".git"))
+    private = Path.join(root, "private")
+    File.mkdir_p!(private)
+    store = CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         coding_store: store,
+         database_path: Path.join(private, "home.db")}
+      )
+
+    runtime = CodingDriver.options()
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: store,
+         repo: repo,
+         registry: runtime[:registry],
+         watch: fn _ -> {:ok, []} end,
+         scan: fn _, _, _ -> {:ok, %{changed: 0, cursor: nil}} end,
+         enabled?: fn -> true end}
+      )
+
+    check = fn v, _ -> %{vendor: v, account_id: "userA", ready: true, state: :ready} end
+
+    opts =
+      runtime ++
+        [
+          repo: repo,
+          index: index,
+          check: check,
+          passive: check,
+          computer_name: "Lab",
+          always_on?: false,
+          enabled?: fn -> true end,
+          computers: fn -> {:ok, []} end,
+          os_home: root,
+          home: private,
+          protected: []
+        ]
+
+    phone = client(:phone, opts)
+    desktop = client(:desktop, opts)
+    {:ok, _} = Registry.register(opts[:registry], {:index, phone.home, phone.owner}, phone.device)
+    %{phone: phone, desktop: desktop, project: project, opts: opts, store: store}
+  end
+
+  defp client(kind, opts) do
+    who = %{
+      device: Atom.to_string(kind),
+      client: kind,
+      role: :primary,
+      owner: "main",
+      caller: :independent
+    }
+
+    assert {:ok, s, _} = Service.open(who, opts)
+    assert {:ok, _} = Service.call(s, request(s, "continue", %{"expected_rev" => 0}))
+    s
+  end
+
+  defp draft(s) do
+    assert {:ok, %{folders: [%{name: "work", folder_id: folder, revision: rev}]}} =
+             Service.call(s, request(s, "folders"))
+
+    attrs = %{
+      "text" => "one confidential instruction",
+      "intent" => "start",
+      "agent" => "codex",
+      "account_id" => "userA",
+      "folder_id" => folder,
+      "expected_rev" => 0
+    }
+
+    {request(s, "turn", attrs),
+     request(s, "grant", %{"folder_id" => folder, "expected_rev" => rev})}
+  end
+
+  defp launch(s) do
+    {send_req, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{task_id: task} = receipt} = Service.call(s, send_req)
+    assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
+    {send_req, receipt}
+  end
+
+  defp detail(s, id) do
+    assert {:ok, view} = Service.call(s, request(s, "open", %{"task_id" => id}))
+    view
+  end
+
+  test "opening a draft launches nothing and an invalid target, account or stale grant never writes",
+       ctx do
+    s = ctx.phone
+    {draft, grant} = draft(s)
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+    assert {:ok, %{rows: []}} = Service.call(s, request(s, "list"))
+    assert {:error, :access_required} = Service.call(s, draft)
+    assert {:ok, %{approved: true}} = Service.call(s, grant)
+    assert {:ok, %{approved: true}} = Service.call(s, grant)
+    assert {:error, :request_conflict} = Service.call(s, Map.put(grant, "folder_id", "other"))
+
+    assert {:error, :account_changed} =
+             Service.call(s, %{draft | "account_id" => "other", "request_id" => "alien"})
+
+    assert {:error, :expired_action} =
+             Service.call(s, %{draft | "action_window" => "old", "request_id" => "expired"})
+
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+    refute File.exists?(Path.join(ctx.project, "starts"))
+  end
+
+  test "a dropped receipt recovers the same turn and a second app answers its only live request",
+       ctx do
+    s = ctx.phone
+    {start, receipt} = launch(s)
+    assert {:ok, ^receipt} = Service.call(s, start)
+    assert {:error, :request_conflict} = Service.call(s, %{start | "text" => "new"})
+    lookup = request(s, "status", %{"original_request_id" => start["request_id"]})
+    assert {:ok, %{task_id: task, status: "needs_input"}} = Service.call(s, lookup)
+    assert task == receipt.task_id
+    assert {:ok, %{rows: [%{task_id: ^task}]}} = Service.call(s, request(s, "list"))
+    assert :ok = Service.revoke(s)
+    desktop = ctx.desktop
+    assert %{pending: [card], revision: rev} = detail(desktop, task)
+    assert card.detail == "make test"
+    refute inspect(card) =~ "link-1"
+    assert Enum.map(card.choices, & &1.kind) == ~w(allow_once deny)
+
+    action = %{
+      "task_id" => task,
+      "turn_id" => receipt.turn_id,
+      "expected_rev" => rev,
+      "decision_id" => card.decision_id,
+      "choice_id" => hd(card.choices).id,
+      "digest" => card.digest
+    }
+
+    assert {:error, :continue_required} = Service.call(s, request(s, "answer", action))
+    answer = request(desktop, "answer", action)
+
+    assert {:error, :invalid_choice} =
+             Service.call(desktop, %{answer | "choice_id" => "yes", "request_id" => "wrong"})
+
+    assert {:ok, %{accepted: true}} = Service.call(desktop, answer)
+    assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+    assert %{pending: [], status: "completed"} = detail(desktop, task)
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
+
+    assert [%{"type" => "answer", "ref" => "link-1", "choice" => "yes"}] =
+             ctx.project
+             |> Path.join("answers")
+             |> File.read!()
+             |> String.split("\n", trim: true)
+             |> Enum.map(&Jason.decode!/1)
+  end
+
+  test "the durable inbox outlives the socket, closes old questions, then marks one result revision read",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    task = r.task_id
+    inbox = request(ctx.desktop, "inbox")
+
+    assert {:ok, %{notices: [%{kind: "request", task_id: ^task} = waiting]}} =
+             Service.call(ctx.desktop, inbox)
+
+    assert %{revision: rev} = detail(ctx.phone, task)
+
+    assert {:ok, _} =
+             Service.call(
+               ctx.phone,
+               request(ctx.phone, "cancel", %{
+                 "turn_id" => r.turn_id,
+                 "task_id" => task,
+                 "expected_rev" => rev
+               })
+             )
+
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+
+    assert {:ok, %{notices: [%{kind: "interrupted", read_revision: 0} = finished]}} =
+             Service.call(ctx.desktop, inbox)
+
+    assert finished.notice_id != waiting.notice_id
+
+    read =
+      request(ctx.desktop, "read", %{
+        "expected_rev" => finished.revision,
+        "notice_id" => finished.notice_id
+      })
+
+    assert {:ok, %{read_revision: revision}} = Service.call(ctx.desktop, read)
+    assert revision == finished.revision
+
+    assert {:ok, %{notices: [%{read_revision: ^revision}]}} =
+             Service.call(ctx.phone, request(ctx.phone, "inbox"))
+  end
+
+  test "an answer race has one winner and no outcome or request can be replayed as a second write",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    %{pending: [card], revision: rev} = detail(ctx.phone, r.task_id)
+
+    replies =
+      for s <- [ctx.phone, ctx.desktop] do
+        op =
+          request(s, "answer", %{
+            "task_id" => r.task_id,
+            "turn_id" => r.turn_id,
+            "expected_rev" => rev,
+            "decision_id" => card.decision_id,
+            "digest" => card.digest,
+            "choice_id" => List.last(card.choices).id
+          })
+
+        Task.async(fn -> Service.call(s, op) end)
+      end
+
+    results = Enum.map(replies, &Task.await(&1, 15_000))
+    assert Enum.count(results, &match?({:ok, %{accepted: true}}, &1)) == 1
+    assert Enum.count(results, &match?({:error, _}, &1)) == 1
+    assert_receive {:coding_activity, _, _, :completed}, 15_000
+
+    assert [_one] =
+             File.read!(Path.join(ctx.project, "answers")) |> String.split("\n", trim: true)
+  end
+
+  test "loss of a live owner expires its card, fences uncertainty and never restarts the turn",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    %{pending: [card], revision: rev} = detail(ctx.phone, r.task_id)
+
+    [{pid, _}] =
+      Registry.lookup(
+        ctx.opts[:active],
+        {ctx.phone.home, ctx.phone.executor_id, "main", r.task_id}
+      )
+
+    Process.exit(pid, :kill)
+    assert_receive {:coding_activity, _, _, :unknown}, 15_000
+    assert %{status: "unknown", pending: []} = detail(ctx.desktop, r.task_id)
+
+    old =
+      request(ctx.desktop, "answer", %{
+        "task_id" => r.task_id,
+        "turn_id" => r.turn_id,
+        "expected_rev" => rev,
+        "decision_id" => card.decision_id,
+        "choice_id" => hd(card.choices).id,
+        "digest" => card.digest
+      })
+
+    assert {:error, _} = Service.call(ctx.desktop, old)
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
+    refute File.exists?(Path.join(ctx.project, "answers"))
+  end
+
+  test "a folder revocation while waiting prevents any answer and terminates just that turn",
+       ctx do
+    {start, r} = launch(ctx.phone)
+    op = request(ctx.phone, "ungrant", %{"folder_id" => start["folder_id"], "expected_rev" => 2})
+    assert {:ok, %{approved: false}} = Service.call(ctx.phone, op)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+
+    assert {:error, :access_required} =
+             Service.call(ctx.desktop, request(ctx.desktop, "open", %{"task_id" => r.task_id}))
+
+    refute File.exists?(Path.join(ctx.project, "answers"))
+  end
+
+  test "explicit pairing revocation clears the device only, then disabling Code stops new observation and writers",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    index = ctx.opts[:index]
+    GenServer.cast(index, {:revoke_device, ctx.phone.device})
+    assert map_size(Index.status(index)) > 0
+    refute Service.permitted?(ctx.phone)
+    assert Service.permitted?(ctx.desktop)
+    assert %{status: "needs_input"} = detail(ctx.desktop, r.task_id)
+    GenServer.cast(index, :disabled)
+    assert Index.status(index) == %{}
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    refute File.exists?(Path.join(ctx.project, "answers"))
+  end
+
+  test "an external terminal writer also blocks a one-shot on the same physical worktree", ctx do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "codex"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    record =
+      Map.merge(folder, %{
+        native_id: "outside",
+        agent: "codex",
+        source: "cli",
+        holder: "external",
+        updated_at: 1
+      })
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [record], nil, :complete}},
+               server: ctx.store
+             )
+
+    once = %{
+      source: :one_shot,
+      limit: 2,
+      expected_rev: 0,
+      actor: "chat",
+      generation: "one",
+      action: "run",
+      holder: "one",
+      home: s.home,
+      digest: "x",
+      request_id: "one",
+      roots: [ctx.project]
+    }
+
+    assert {:error, {:workspace_locked, _}} =
+             MachineStore.operation({:reserve, once}, server: ctx.store)
+  end
+
+  test "a native turn closes its own private trace and never attaches content", ctx do
+    {_, r} = launch(ctx.phone)
+    session = "harness_code_" <> r.turn_id
+    TelemetryCapture.attach([[:fermix, :harness, :run_error]], session_id: session)
+    rev = detail(ctx.desktop, r.task_id).revision
+    attrs = %{"task_id" => r.task_id, "turn_id" => r.turn_id, "expected_rev" => rev}
+    assert {:ok, _} = Service.call(ctx.desktop, request(ctx.desktop, "cancel", attrs))
+
+    assert_receive {:telemetry, [:fermix, :harness, :run_error], _,
+                    %{session_id: ^session, rail: "code", status: "interrupted"} = meta},
+                   15_000
+
+    refute Map.has_key?(meta, :parent_session)
+    refute inspect(meta) =~ "confidential"
+  end
+
+  test "Stop addresses a single turn, holds its root until cleanup, closes the decision and releases its slot",
+       ctx do
+    s = ctx.phone
+    {_, r} = launch(s)
+    %{revision: rev} = detail(s, r.task_id)
+
+    stop =
+      request(s, "cancel", %{
+        "task_id" => r.task_id,
+        "turn_id" => r.turn_id,
+        "expected_rev" => rev
+      })
+
+    assert {:error, :wrong_turn} =
+             Service.call(s, %{stop | "turn_id" => "old", "request_id" => "old"})
+
+    assert {:ok, %{status: "stopping"}} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert %{status: "interrupted", pending: []} = detail(s, r.task_id)
+    assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+  end
+end

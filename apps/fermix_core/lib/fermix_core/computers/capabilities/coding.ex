@@ -7,6 +7,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Link
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Sync
 
   @fields ~w(home actor client device peer_id request)
   @labels %{
@@ -37,7 +38,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   @impl true
   def target(_op, _args), do: "Code"
   @impl true
-  def recorded?(op, _args), do: op in ~w(start answer cancel)
+  def recorded?(op, _args), do: effect?(op)
 
   @spec operation(String.t()) :: String.t()
   def operation("coding_turn"), do: "start"
@@ -46,18 +47,25 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   def operation("coding_answer"), do: "answer"
   def operation("coding_watch"), do: "watch"
 
-  def operation(type) when type in ~w(coding_open coding_close coding_history coding_list),
-    do: "read"
+  def operation(type)
+      when type in ~w(coding_open coding_close coding_history coding_list coding_live coding_folders),
+      do: "read"
 
   def operation("coding_" <> _), do: "change"
 
   @impl true
   def validate(op, %{"request" => %{"type" => type} = req} = args) when is_binary(type) do
-    if map_size(args) == length(@fields) and valid?(args) and Protocol.validate(req) == :ok and
+    if map_size(args) == length(@fields) and valid?(args) and valid_operation?(op, req) and
          operation(type) == op, do: :ok, else: invalid()
   end
 
   def validate(_op, _args), do: invalid()
+
+  defp valid_operation?("watch", req), do: Sync.valid?(req)
+  defp valid_operation?(_, req), do: Protocol.validate(req) == :ok
+
+  defp dispatch(s, %{"type" => "coding_watch"} = req), do: Sync.watch(s, req)
+  defp dispatch(s, req), do: Executor.call(s, req)
 
   defp valid?(args) do
     args["client"] in ~w(phone desktop) and
@@ -75,7 +83,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   @spec local(map(), map()) :: {:ok, map()} | {:error, term()}
   def local(%{authorized?: check} = scope, request)
       when is_function(check, 0) and is_map(request) do
-    if check.(), do: Executor.call(scope, request), else: {:error, :not_authorized}
+    if check.(), do: dispatch(scope, request), else: {:error, :not_authorized}
   end
 
   @impl true

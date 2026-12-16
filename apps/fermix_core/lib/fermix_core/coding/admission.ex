@@ -151,7 +151,14 @@ defmodule FermixCore.Coding.Admission do
   defp unlocked(_conn, []), do: :ok
 
   defp unlocked(conn, roots) do
-    with {:ok, rows} <- DB.query_all(conn, "SELECT root FROM coding_writes", []) do
+    sql = """
+    SELECT root FROM coding_writes
+    UNION SELECT t.worktree_root FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
+      JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor AND s.account_id=h.account_id
+      WHERE h.holder='external'
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, []) do
       case Enum.find(roots, &conflict?(&1, rows)) do
         nil -> :ok
         root -> {:error, {:workspace_locked, root}}

@@ -438,9 +438,9 @@ defmodule FermixOpik.Aggregation do
       session_id ->
         ctx = %{
           parent_session: nil,
-          kind: :harness,
+          kind: if(meta[:rail] == "code", do: :code, else: :harness),
           name: Map.get(meta, :vendor) || Map.get(meta, :agent),
-          input: Map.get(meta, :input),
+          input: unless(meta[:rail] == "code", do: Map.get(meta, :input)),
           max_duration_ms: Map.get(meta, :max_duration_ms),
           trace_metadata:
             compact(%{
@@ -464,7 +464,7 @@ defmodule FermixOpik.Aggregation do
     status = if run == :run_error, do: "error", else: Map.get(meta, :status, "ok")
 
     close_root(state, meta, at, %{
-      output: Map.get(meta, :output) || Map.get(meta, :error),
+      output: unless(meta[:rail] == "code", do: Map.get(meta, :output) || Map.get(meta, :error)),
       status: status,
       metadata:
         compact(%{
@@ -1638,6 +1638,10 @@ defmodule FermixOpik.Aggregation do
     %{state | closed_sessions: kept}
   end
 
+  # A pending human answer can take days. The monitored owner supplies
+  # the end event. The usual drain still closes open roots at shutdown.
+  defp stale?(%{sweep_floor_mono: :owner}, _now, _ttl), do: false
+
   defp stale?(%{sweep_floor_mono: floor}, now_mono, _ttl_ms) when is_integer(floor),
     do: now_mono > floor
 
@@ -1860,6 +1864,8 @@ defmodule FermixOpik.Aggregation do
   # only force-close once it is past the point where it could still be alive
   # (its max duration + grace). Roots without a max duration (main turns,
   # subagents, realtime) get `nil` and fall back to the idle TTL.
+  defp sweep_floor(%{kind: :code}), do: :owner
+
   defp sweep_floor(ctx) do
     case Map.get(ctx, :max_duration_ms) do
       ms when is_integer(ms) and ms > 0 -> ctx.mono + (ms + @sweep_grace_ms) * 1000
@@ -2032,6 +2038,7 @@ defmodule FermixOpik.Aggregation do
 
   defp infer_kind("main-" <> _), do: :main
   defp infer_kind("cron_" <> _), do: :scheduled
+  defp infer_kind("harness_code_" <> _), do: :code
   defp infer_kind("harness_" <> _), do: :harness
   defp infer_kind("session:" <> _), do: :realtime
   defp infer_kind("skill_curation:" <> _), do: :skill_curation
@@ -2091,6 +2098,7 @@ defmodule FermixOpik.Aggregation do
 
   defp wrapper_name(:main, _name, _session), do: "agent:main"
   defp wrapper_name(:scheduled, name, session), do: "scheduled:#{name || session}"
+  defp wrapper_name(:code, name, session), do: "code:#{name || session}"
   defp wrapper_name(:harness, name, session), do: "harness:#{name || session}"
   # The run's agent name ("open_loop:<id>") already reads as a label, and its
   # session id ("open_loop_<id>_<touch>") is its own fallback — the generic

@@ -1774,3 +1774,37 @@ A malformed frame closes the stream. An operation error carries the
 original `request_id`. Limit each stream to eight outstanding calls.
 The example exchange in `fixtures/coding_session.jsonl` uses fictitious
 identifiers. An app can receive changes between any two replies.
+
+### Owner turns and recovery
+
+`coding_folders` pages the executing account's visible directories. Use
+`parent_id` to descend and only the returned handle and revision to grant
+or revoke access. The account home and protected folders cannot be granted.
+`coding_default` saves an explicit destination for this home or clears the
+preference. Its revision starts at zero. A suggestion never updates it.
+
+On Send use the `coding_turn` variant for the intent. Store the receipt's
+`executor_id`, `task_id`, `thread_id`, `turn_id` and `revision`.
+`coding_status` names the original request. An unknown result must be
+reconciled on that same computer. No transport retry can launch a new turn.
+Losing the link or dismissing the composer does not stop work.
+
+`coding_open` attaches a reader. `coding_changed` names a task when known.
+Pull `coding_live` with `after_seq`. On `resync`, reopen the native history
+and current live view. There are at most eight followed tasks per stream.
+A progress signal is a hint and carries no tool output. The phone never
+receives public reasoning summaries or usage events.
+
+`pending` holds live cards. If a card says `must_open`, fetch
+`coding_decision` using its ID before offering a response. Use only the
+displayed actions and field options. `coding_answer` must identify the
+exact turn, task revision, decision, digest, and selected choice. Question
+answers are a list of `field_id` and `value` pairs. Never reconstruct a
+choice from history. A stale or already answered question requires a new
+view. `coding_cancel` requests Stop for just one turn. Wait for its terminal
+state before reporting success.
+
+`coding_inbox` reads committed results and questions on one target.
+`coding_read` names an exact notice revision. Pull again on reconnect.
+The primary acknowledges linked changes only after committing the whole
+contiguous prefix. An app cannot acknowledge that internal exchange.

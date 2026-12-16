@@ -1,0 +1,369 @@
+defmodule FermixCore.Coding.Live do
+  @moduledoc """
+  One temporary execution owner per task on this computer. A subscriber may
+  close, move between clients or lose its connection. None owns this process.
+  No silence timer is armed for a running turn or a live question.
+  """
+  use GenServer, restart: :temporary
+  alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Decision
+  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Telemetry
+  alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
+
+  @limit 262_144
+  @outcomes %{
+    "completed" => :completed,
+    "interrupted" => :interrupted,
+    "unknown" => :unknown,
+    "failed" => :failed
+  }
+
+  @spec revoke(atom() | nil, :all | {String.t(), String.t()}) :: :ok
+  def revoke(registry, match) when is_atom(registry) do
+    if registry && Process.whereis(registry) do
+      Registry.dispatch(registry, :managed_turns, &stop_owners(&1, match))
+    end
+
+    :ok
+  end
+
+  defp stop_owners(owners, match) do
+    for {pid, key} <- owners, match == :all or key == match, do: send(pid, :revoked)
+  end
+
+  @spec question(map(), String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def question(s, task, id) when is_map(s) and is_binary(task) and is_binary(id),
+    do: call(s, task, {:question, id})
+
+  @spec start_link(tuple()) :: GenServer.on_start()
+  def start_link({scope, r, _, _} = args) when is_map(scope) and is_map(r) do
+    name = {:via, Registry, {registry(scope), key(scope, r.task_id)}}
+    GenServer.start_link(__MODULE__, args, name: name)
+  end
+
+  @spec view(map(), String.t(), non_neg_integer()) :: {:ok, map()} | {:error, term()}
+  def view(s, id, cursor) when is_binary(id) and is_integer(cursor) do
+    case call(s, id, {:view, s.client, cursor}) do
+      {:error, :inactive} -> {:ok, %{pending: [], items: [], seq: 0, resync: cursor > 0}}
+      result -> result
+    end
+  end
+
+  @spec control(map(), map()) :: {:ok, map()} | {:error, term()}
+  def control(s, %{"task_id" => task, "turn_id" => turn} = req)
+      when is_binary(task) and is_binary(turn) do
+    call(s, task, {:control, s.actor, turn, req})
+  end
+
+  defp call(s, id, op) do
+    case Registry.lookup(registry(s), key(s, id)) do
+      [{pid, _}] -> GenServer.call(pid, op, 15_000)
+      [] -> {:error, :inactive}
+    end
+  catch
+    :exit, {:timeout, _} -> {:error, :outcome_unknown}
+    :exit, {_, {GenServer, :call, _}} -> {:error, :inactive}
+  end
+
+  defp registry(s), do: Keyword.get(s.opts, :active, FermixCore.Coding.Active)
+  defp key(s, id), do: {s.home, s.executor_id, s.owner, id}
+
+  @impl true
+  def init({scope, c, req, program}) do
+    Process.flag(:sensitive, true)
+    registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
+    {:ok, _} = Registry.register(registry, :managed_turns, {scope.home, c.folder_id})
+
+    c = Map.put(c, :trace, Telemetry.metadata(c))
+
+    observation =
+      Map.take(scope, [:executor_id, :home, :owner])
+      |> Map.put(:opts, registry: registry)
+      |> Map.put(:trace, c.trace)
+
+    claim = Map.put(c, :observe, observation)
+
+    case MachineStore.operation({:turn, {:begin, claim}}, server: scope.store) do
+      {:ok, {:new, r}} -> initialized(scope, r, c, req, program)
+      {:ok, {:duplicate, r}} -> {:stop, {:duplicate, r}}
+      {:error, {:workspace_locked, _}} -> {:stop, {:rejected, :workspace_locked}}
+      {:error, reason} -> {:stop, {:rejected, reason}}
+    end
+  end
+
+  defp initialized(scope, r, c, req, program) do
+    :ok = Telemetry.start(c.trace)
+
+    state = %{
+      scope: scope,
+      r: r,
+      c: c,
+      prompt: req["text"],
+      stream: nil,
+      watch: nil,
+      seq: 0,
+      activity_tick: nil,
+      items: [],
+      cards: %{},
+      buffer: "",
+      bound: false,
+      outcome: nil,
+      reason: nil
+    }
+
+    {:ok, state, {:continue, {:launch, program}}}
+  end
+
+  @impl true
+  def handle_continue(:stop, s), do: halt(s, s.outcome, s.reason)
+
+  def handle_continue({:launch, program}, s) do
+    worker = Keyword.get(s.scope.opts, :worker, WorkerManager)
+
+    with :ok <- authorized(s), {:ok, stream} <- WorkerManager.start(spec(s, program), worker) do
+      next = %{s | stream: stream, watch: Process.monitor(stream.host)}
+      open = %{type: "open", native_id: s.c.native_id, model: s.c.model, mode: s.c.mode}
+
+      case input(next, open) do
+        :ok -> {:noreply, next}
+        {:error, _} -> halt(next, "failed", "open_failed")
+      end
+    else
+      {:error, _reason} -> settle(s, "failed", "launch_failed")
+    end
+  end
+
+  defp spec(s, program) do
+    lease = %{holder: s.r.thread_id, generation: s.r.generation, store: s.scope.store}
+
+    Map.merge(program, %{
+      id: s.r.turn_id,
+      vendor: s.c.agent,
+      mode: "interactive",
+      source: "code",
+      task_id: s.r.task_id,
+      turn_id: s.r.turn_id,
+      lease: lease
+    })
+  end
+
+  @impl true
+  def handle_call({:question, id}, _, s) do
+    case s.cards[id] do
+      %{answered: true} -> {:reply, {:error, :already_resolved}, s}
+      %{view: card} -> {:reply, {:ok, card}, s}
+      nil -> {:reply, {:error, :expired_decision}, s}
+    end
+  end
+
+  def handle_call({:view, client, cursor}, _, s),
+    do: {:reply, {:ok, Activity.snapshot(s, client, cursor)}, s}
+
+  def handle_call({:control, _, turn, _}, _, s) when turn != s.r.turn_id,
+    do: {:reply, {:error, :wrong_turn}, s}
+
+  def handle_call({:control, _, _, _}, _, %{outcome: result} = s) when not is_nil(result),
+    do: {:reply, {:error, :already_terminal}, s}
+
+  def handle_call({:control, actor, _, %{"type" => "coding_answer"} = req}, _, s) do
+    case answer(s, actor, req) do
+      {:ok, next} -> {:reply, {:ok, %{accepted: true}}, next}
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
+  def handle_call({:control, _, _, %{"type" => "coding_cancel"} = req}, _, s) do
+    with {:ok, :stopping} <- transition(s, {:stopping, req["expected_rev"]}) do
+      {:reply, {:ok, %{status: "stopping"}}, %{s | outcome: "interrupted", reason: "owner_stop"},
+       {:continue, :stop}}
+    else
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
+  def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, _, s) do
+    with true <- s.c.agent == "codex" and s.bound and s.cards == %{},
+         :ok <- authorized(s),
+         :ok <- input(s, %{type: "steer", text: req["text"]}) do
+      {:reply, {:ok, %{accepted: true}}, s}
+    else
+      false -> {:reply, {:error, :steering_unavailable}, s}
+      {:error, reason} -> {:reply, {:error, reason}, s}
+    end
+  end
+
+  @impl true
+  def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, outcome: nil} = s) do
+    :ok = WorkerManager.ack(s.stream)
+    decode(s, data)
+  end
+
+  def handle_info({:command_host_exit, ref, result}, %{stream: %{ref: ref}} = s) do
+    Process.demonitor(s.watch, [:flush])
+
+    cond do
+      WorkerManager.unconfirmed?(result) -> settle(s, "unknown", "worker_lost")
+      s.outcome -> settle(s, s.outcome, s.reason)
+      true -> settle(s, "failed", "incomplete_result")
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{watch: ref} = s),
+    do: settle(s, "unknown", "worker_lost")
+
+  def handle_info(:activity, s) do
+    Activity.publish(s.scope, s.r, :progress)
+    {:noreply, %{s | activity_tick: nil}}
+  end
+
+  def handle_info(:revoked, s), do: halt(s, "interrupted", "access_revoked")
+  def handle_info(:answer_failed, s), do: halt(s, "failed", "answer_unconfirmed")
+  def handle_info(_other, s), do: {:noreply, s}
+
+  defp decode(s, data) do
+    {tail, lines} = (s.buffer <> data) |> :binary.split("\n", [:global]) |> List.pop_at(-1)
+
+    if byte_size(tail) > @limit do
+      halt(s, "failed", "invalid_event")
+    else
+      Enum.reduce_while(lines, {:noreply, %{s | buffer: tail}}, &line/2)
+    end
+  end
+
+  defp line(line, {:noreply, s}) do
+    with true <- byte_size(line) <= @limit,
+         {:ok, event} <- Jason.decode(line),
+         {:ok, next} <- event(s, event) do
+      {:cont, {:noreply, next}}
+    else
+      {:end_turn, result, reason} -> {:halt, halt(s, result, reason)}
+      _ -> {:halt, halt(s, "failed", "invalid_event")}
+    end
+  end
+
+  defp event(%{bound: false} = s, %{"type" => "bound", "native_id" => id} = ev) do
+    with :ok <- authorized(s),
+         {:ok, :running} <- transition(s, {:bound, id, ev["model"], ev["model_provider"]}),
+         :ok <- input(s, %{type: "send", text: s.prompt}) do
+      Activity.publish(s.scope, s.r, :running)
+      {:ok, %{s | bound: true, prompt: nil}}
+    end
+  end
+
+  defp event(%{bound: true} = s, %{"type" => "started", "native_turn" => id} = ev) do
+    with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}), do: {:ok, s}
+  end
+
+  defp event(%{bound: true} = s, %{"type" => "item"} = ev) do
+    tick = s.activity_tick || Process.send_after(self(), :activity, 350)
+    {:ok, Activity.append(%{s | activity_tick: tick}, ev)}
+  end
+
+  defp event(%{bound: true} = s, %{"type" => "decision"} = ev) when map_size(s.cards) < 8 do
+    with {:ok, card} <- Decision.issue(ev, s.r, s.stream.generation),
+         false <- Enum.any?(s.cards, fn {_, c} -> c.ref == card.ref end),
+         {:ok, _} <- transition(s, {:question, card.id, card.digest, card.worker}) do
+      Activity.publish(s.scope, s.r, :needs_input)
+      {:ok, put_in(s.cards[card.id], card)}
+    else
+      _ -> {:end_turn, "failed", "unsupported_decision"}
+    end
+  end
+
+  defp event(s, %{"type" => "resolved", "ref" => ref}) do
+    with {id, _} <- Enum.find(s.cards, fn {_, c} -> c.ref == ref end),
+         {:ok, _} <- transition(s, {:resolve, id}) do
+      Activity.publish(s.scope, s.r, :resolved)
+      {:ok, %{s | cards: Map.delete(s.cards, id)}}
+    else
+      _ -> {:error, :invalid_resolution}
+    end
+  end
+
+  defp event(%{bound: true} = s, %{"type" => "result", "outcome" => status})
+       when is_map_key(@outcomes, status) do
+    if status == "completed" and s.cards != %{},
+      do: {:end_turn, "failed", "pending_decision"},
+      else: {:end_turn, status, nil}
+  end
+
+  defp event(_, %{"type" => "error", "code" => code})
+       when code in ~w(signed_out permission_denied unsupported_decision incompatible native_error authentication_required),
+       do: {:end_turn, "failed", code}
+
+  defp event(_, _), do: {:error, :unexpected_event}
+
+  defp answer(s, actor, req) do
+    with {:ok, card} <- Map.fetch(s.cards, req["decision_id"]),
+         false <- Map.get(card, :answered, false),
+         {:ok, response} <- Decision.answer(card, req),
+         :ok <- authorized(s),
+         {:ok, :claimed} <- transition(s, {:claim, card.id, card.digest, card.worker, actor, req}) do
+      respond(s, card, response)
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :already_resolved}
+    end
+  end
+
+  defp respond(s, card, response) do
+    case input(s, response) do
+      :ok ->
+        {:ok, put_in(s.cards[card.id], Map.put(card, :answered, true))}
+
+      {:error, _reason} ->
+        send(self(), :answer_failed)
+        {:error, :outcome_unknown}
+    end
+  end
+
+  defp authorized(s) do
+    with :ok <- Folders.recheck(s.c, s.scope, s.scope.opts),
+         fingerprint = VendorConfig.fingerprint([s.c.root], s.c.cwd),
+         true <- Protocol.digest(fingerprint) == s.c.fingerprint,
+         {:ok, %{approved: true, revision: rev}} <-
+           MachineStore.operation(
+             {:catalog, {:folder, s.scope, s.c.folder_id}},
+             server: s.scope.store
+           ),
+         true <- rev == s.c.folder_revision do
+      :ok
+    else
+      _ -> {:error, :access_changed}
+    end
+  end
+
+  defp input(s, record) do
+    with {:ok, json} <- Jason.encode(record), do: WorkerManager.input(s.stream, json <> "\n")
+  end
+
+  defp transition(s, event), do: operation(s, {:transition, s.r, event})
+  defp operation(s, event), do: MachineStore.operation({:turn, event}, server: s.scope.store)
+
+  defp halt(s, result, reason) do
+    case WorkerManager.cancel(s.stream) do
+      :ok -> {:noreply, %{s | outcome: result, reason: reason}}
+      {:error, :stale_operation} -> {:noreply, %{s | outcome: result, reason: reason}}
+      {:error, _reason} -> settle(s, "unknown", "stop_unconfirmed")
+    end
+  end
+
+  defp settle(s, outcome, reason) do
+    release = if outcome == "unknown", do: :fence, else: :release
+
+    case operation(s, {:settle, Map.put(s.r, :failure, reason), outcome, release}) do
+      {:ok, _} ->
+        :ok = Telemetry.finish(s.c.trace, outcome, reason)
+        Activity.publish(s.scope, s.r, Map.fetch!(@outcomes, outcome))
+
+      {:error, error} ->
+        exit({:outcome_not_recorded, error})
+    end
+
+    {:stop, :normal, %{s | cards: %{}, prompt: nil, items: []}}
+  end
+end

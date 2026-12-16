@@ -120,6 +120,36 @@ defmodule FermixCore.Coding.Catalog do
     DB.in_transaction(conn, fn -> forget(conn, scope, id, revision) end)
   end
 
+  def execute(conn, {:profile, s, agent, account}) when is_binary(agent) and is_binary(account) do
+    case DB.query_all(conn, "SELECT generation FROM coding_sources WHERE #{@source}", [
+           s.home,
+           s.owner,
+           agent,
+           account
+         ]) do
+      {:ok, [[revision]]} -> {:ok, revision}
+      {:ok, []} -> {:error, :account_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def execute(conn, {:folders, s, records}) when is_list(records) and length(records) <= 50 do
+    DB.in_transaction(conn, fn -> folders(conn, s, records) end)
+  end
+
+  def execute(conn, {:ungrant, s, id, rev}) when is_binary(id) and is_integer(rev) do
+    sql = """
+    UPDATE coding_project_roots SET approved=0,revision=revision+1
+    WHERE home=? AND owner=? AND folder_id=? AND revision=?
+    """
+
+    case DB.execute_changes(conn, sql, [s.home, s.owner, id, rev]) do
+      {:ok, 1} -> {:ok, :revoked}
+      {:ok, 0} -> {:error, :stale_folder}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def execute(conn, {:folder, s, id}) when is_binary(id) do
     sql = """
     SELECT root,revision,approved,project_id FROM coding_project_roots
@@ -155,6 +185,25 @@ defmodule FermixCore.Coding.Catalog do
   def execute(conn, {:list, s, query}) when is_map(query), do: Pages.page(conn, s, query)
   def execute(conn, {:open, s, id}) when is_binary(id), do: Pages.details(conn, s, id)
   def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
+
+  defp folders(conn, s, records) do
+    sql = """
+    INSERT INTO coding_project_roots(home,owner,folder_id,project_id,root,revision)
+    VALUES(?,?,?,?,?,1) ON CONFLICT(home,owner,folder_id) DO NOTHING
+    """
+
+    Enum.reduce_while(records, {:ok, []}, fn row, {:ok, rows} ->
+      params = [s.home, s.owner, row.folder_id, row.project_id, row.cwd]
+
+      with :ok <- DB.execute(conn, sql, params),
+           {:ok, folder} <- execute(conn, {:folder, s, row.folder_id}) do
+        view = folder |> Map.delete(:cwd) |> Map.put(:name, Path.basename(row.cwd))
+        {:cont, {:ok, [view | rows]}}
+      else
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
 
   defp save_marks(conn, s, marks) do
     Enum.reduce_while(marks, {:ok, :marked}, fn {path, stamp}, acc ->

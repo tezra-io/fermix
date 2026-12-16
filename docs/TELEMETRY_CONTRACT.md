@@ -311,6 +311,21 @@ benchmark rate card reads it there: a `fast` call is priced from the fast table
 `fast` call on a route the fast table lacks is reported unpriced rather than
 priced at the standard rate.
 
+## Interactive Code turns
+
+The existing harness lifecycle brackets every accepted Code turn with
+`rail = "code"` and a unique `harness_code_<turn_id>` session. Its
+`origin_kind` is `interactive` or `review`. A review has its own root.
+A terminal owner failure closes the root with a safe failure class. A
+pending decision can span days. Opik closes these roots on a terminal
+bookend or shutdown, independently of the ordinary idle sweep.
+
+Never attach prompts, replies, paths, decisions, sign-in challenges,
+credentials or native stream content, including when capture is on.
+The external CLI stream does not emit tool or provider calls. Actual
+project-summary calls and brief queries use the existing telemetry
+wrappers for those operations, with private content omitted.
+
 ## Adding a new "run kind" (something that drives the agent loop)
 
 A subagent or scheduled job is a *run*. New run kinds (anything that calls

@@ -6,9 +6,70 @@ defmodule FermixCore.Coding.Folders do
   """
 
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Setup.ConfigStore
+
+  @doc "Browse directories from opaque handles. The user home is a listing anchor, never a grant."
+  @spec page(map(), map()) :: {:ok, map()} | {:error, term()}
+  def page(scope, request) when is_map(scope) and is_map(request) do
+    limit = Map.get(request, "limit", 50)
+
+    with {:ok, root} <- directory(scope, request["parent_id"]),
+         {:ok, names} <- File.ls(root),
+         sorted = Enum.sort(names),
+         {:ok, start} <- page_start(root, sorted, request["cursor"]),
+         candidates = Enum.slice(sorted, start, limit),
+         folders = entries(candidates, root, scope),
+         {:ok, rows} <- catalog(scope, {:folders, scope, folders}) do
+      next = if length(sorted) > start + limit, do: position(root, sorted, start + limit)
+      {:ok, %{folders: Enum.reverse(rows), next_cursor: next}}
+    end
+  end
+
+  defp directory(s, nil), do: physical(Keyword.get_lazy(s.opts, :os_home, &System.user_home!/0))
+
+  defp directory(s, id) do
+    with {:ok, item} <- catalog(s, {:folder, s, id}),
+         {:ok, %{folder_id: ^id, cwd: dir}} <- folder(item.cwd, s, s.opts) do
+      {:ok, dir}
+    else
+      {:ok, _} -> {:error, :folder_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp entries(names, root, s) do
+    opts = for_scan(s.opts)
+
+    for name <- names,
+        String.valid?(name),
+        not String.starts_with?(name, "."),
+        byte_size(name) <= 255,
+        path = Path.join(root, name),
+        {:ok, %{type: :directory}} <- [File.lstat(path)],
+        {:ok, row} <- [folder(path, s, opts)],
+        do: row
+  end
+
+  defp page_start(_, _, nil), do: {:ok, 0}
+
+  defp page_start(root, names, token) do
+    with {:ok, <<offset::64, _::binary>>} <- Base.url_decode64(token, padding: false),
+         true <- offset < length(names) and position(root, names, offset) == token do
+      {:ok, offset}
+    else
+      _ -> {:error, :stale_page}
+    end
+  end
+
+  defp position(root, names, offset) do
+    digest = Protocol.digest(%{root: root, entries: names, offset: offset})
+    Base.url_encode64(<<offset::64, digest::binary>>, padding: false)
+  end
+
+  defp catalog(s, op), do: MachineStore.operation({:catalog, op}, server: s.store)
 
   @spec folder(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def folder("/" <> _ = dir, %{executor_id: executor} = scope, opts)
