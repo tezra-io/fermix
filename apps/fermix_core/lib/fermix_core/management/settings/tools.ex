@@ -185,11 +185,15 @@ defmodule FermixCore.Management.Settings.Tools do
     ]
   end
 
-  def rows("harness", snapshot, _opts) do
+  def rows("harness", snapshot, opts) do
     block = Source.core(snapshot, :harness)
+    code? = opts[:coding_v] == 1
+    label = if code?, do: "Default coding agent", else: "Preferred tool"
+    hint = if code?, do: "This choice also affects which coding tools appear in chat."
 
     [
-      Row.new("harness_default_vendor", :choice, "Preferred tool",
+      Row.new("harness_default_vendor", :choice, label,
+        footer: hint,
         value: Source.string(block, :default_vendor),
         options: [Row.option("", "No preference") | vendor_options()],
         restart: Row.restart?(:harness)

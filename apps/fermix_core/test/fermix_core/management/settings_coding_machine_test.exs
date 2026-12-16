@@ -67,6 +67,48 @@ defmodule FermixCore.Management.SettingsCodingMachineTest do
              Settings.get("harness_machine", macos?: true, computer?: true)
   end
 
+  test "only an explicitly versioned Code client sees separate chat and brief controls", ctx do
+    params = %{"section" => "harness_machine", "coding_v" => 1}
+
+    req = %{
+      request_id: "settings_code",
+      protocol_version: 2,
+      method: "settings.get",
+      params: params
+    }
+
+    opts = [computer?: false, macos?: true, snapshot: with_harness(approved: false)]
+    assert {:ok, %{"rows" => [chat, brief]}} = Router.route(req, opts)
+    assert %{"label" => "Allow coding from chat and jobs", "value" => false} = chat
+
+    assert %{
+             "label" => "Share project summaries",
+             "key" => "harness_code_briefs",
+             "value" => false
+           } = brief
+
+    assert {:error, :invalid_params, _} =
+             Router.route(put_in(req, [:params, "coding_v"], 2), opts)
+
+    assert {:ok, %{"rows" => [%{"label" => "Default coding agent"}]}} =
+             Router.route(put_in(req, [:params, "section"], "harness"), opts)
+
+    change = %{
+      req
+      | method: "settings.apply",
+        params: Map.put(params, "values", %{"harness_code_briefs" => true})
+    }
+
+    assert {:ok, %{"applied" => ["harness_code_briefs"]}} = Router.route(change, opts)
+    machine = File.read!(MachineFile.path(ctx.home))
+    assert machine =~ "code_briefs = true"
+    assert machine =~ "approved = false"
+    refute File.read!(Path.join(ctx.home, "config.toml")) =~ "code_briefs"
+
+    assert {:error, :invalid_params, _} =
+             Router.route(%{change | params: Map.delete(change.params, "coding_v")}, opts)
+  end
+
   test "its one row names this machine, and the home's section keeps the preferred tool" do
     snapshot = with_harness(approved: true, default_vendor: "codex")
 

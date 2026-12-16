@@ -850,6 +850,7 @@ defmodule FermixCore.Setup.Wizard do
       |> put_subagent_model(Keyword.get(answers, :subagent_model))
       |> put_harness_default_vendor(Keyword.get(answers, :harness_default_vendor))
       |> put_harness_approved(Keyword.get(answers, :harness_approved))
+      |> put_code_briefs(Keyword.get(answers, :harness_code_briefs))
       |> put_reasoning_effort(Keyword.get(answers, :reasoning_effort), target)
       |> put_fast(Keyword.get(answers, :fast), target)
       |> put_compaction_config(answers)
@@ -1906,6 +1907,11 @@ defmodule FermixCore.Setup.Wizard do
   defp put_harness_approved(snapshot, nil), do: snapshot
   defp put_harness_approved(snapshot, true), do: put_harness_key(snapshot, :approved, true)
   defp put_harness_approved(snapshot, false), do: delete_harness_key(snapshot, :approved)
+
+  defp put_code_briefs(snapshot, nil), do: snapshot
+
+  defp put_code_briefs(snapshot, value) when is_boolean(value),
+    do: put_harness_key(snapshot, :code_briefs, value)
 
   defp put_harness_key(snapshot, key, value) do
     fermix_core = Map.get(snapshot, :fermix_core, [])

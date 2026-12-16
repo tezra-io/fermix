@@ -1215,7 +1215,7 @@ defmodule FermixCore.Management.CopyTest do
           {field, text} <- [title: section.title, label: row["label"], footer: row["footer"]],
           do: assert_owner_words(text, :prose, [], "harness_machine #{field} #{inspect(opts)}")
 
-      assert length(CodingMachine.sentences()) == 7
+      assert length(CodingMachine.sentences()) == 11
 
       for text <- CodingMachine.sentences(),
           do: assert_owner_words(text, :prose, [], "harness_machine")

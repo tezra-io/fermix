@@ -188,6 +188,12 @@ defmodule FermixCore.Harness.Config do
     Keyword.get(config, :cloud_enabled, @default_cloud_enabled)
   end
 
+  @doc "Brief lookup and capture both require the home master and this machine's consent."
+  @spec code_briefs?(t()) :: boolean()
+  def code_briefs?(config \\ Application.get_env(:fermix_core, :harness, []))
+      when is_list(config),
+      do: enabled?(config) and Keyword.get(config, :code_briefs, false)
+
   @spec default_vendor(t()) :: String.t() | nil
   def default_vendor(config \\ Application.get_env(:fermix_core, :harness, [])) do
     Keyword.get(config, :default_vendor, @default_default_vendor)

@@ -25,6 +25,11 @@ defmodule FermixCore.Management.Settings.CodingMachine do
   @id "harness_machine"
   @footer "Each tool keeps its own login. Cloud runs are off in this release."
 
+  @delegation "Allow coding from chat and jobs"
+  @delegation_hint "Chat and approved jobs can start coding agents. Your other sessions stay private."
+  @briefs "Share project summaries"
+  @briefs_hint "Choose which projects to share and which model summarizes them. New projects stay private."
+
   @doc """
   The section where the coding rail runs, none on a computer whose home is on
   its server. `macos?:` names the host, `computer?:` whether this engine is
@@ -48,13 +53,26 @@ defmodule FermixCore.Management.Settings.CodingMachine do
   def rows(@id, snapshot, opts \\ []) when is_map(snapshot) and is_list(opts) do
     block = Source.core(snapshot, :harness)
 
-    [
-      Row.new("harness_approved", :toggle, label(machine(opts)),
-        footer: @footer,
-        value: Source.boolean(block, :approved, HarnessConfig.approved?([])),
-        restart: Row.restart?(:harness)
-      )
-    ]
+    if opts[:coding_v] == 1 do
+      [
+        delegation(block, @delegation, @delegation_hint),
+        Row.new("harness_code_briefs", :toggle, @briefs,
+          footer: @briefs_hint,
+          value: Source.boolean(block, :code_briefs, false),
+          restart: Row.restart?(:harness)
+        )
+      ]
+    else
+      [delegation(block, label(machine(opts)), @footer)]
+    end
+  end
+
+  defp delegation(block, title, hint) do
+    Row.new("harness_approved", :toggle, title,
+      footer: hint,
+      value: Source.boolean(block, :approved, HarnessConfig.approved?([])),
+      restart: Row.restart?(:harness)
+    )
   end
 
   @doc "Every sentence this section says, on a Mac and elsewhere, for the copy rules."
@@ -65,7 +83,7 @@ defmodule FermixCore.Management.Settings.CodingMachine do
           text <- [title(machine), label(machine)],
           do: text
 
-    [@footer | labels]
+    [@footer, @delegation, @delegation_hint, @briefs, @briefs_hint | labels]
   end
 
   defp title(machine), do: "This #{machine}"

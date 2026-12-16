@@ -658,10 +658,20 @@ defmodule FermixCore.Management.Settings do
   # This machine's coding approval and This computer's rows follow the host
   # (`macos?:`), which a test names.
   defp family_rows(Tools, section, snapshot, opts),
-    do: Tools.rows(section, snapshot, Keyword.take(opts, [:host, :promise, :computers_opts]))
+    do:
+      Tools.rows(
+        section,
+        snapshot,
+        Keyword.take(opts, [:host, :promise, :computers_opts, :coding_v])
+      )
 
   defp family_rows(CodingMachine, section, snapshot, opts),
-    do: CodingMachine.rows(section, snapshot, Keyword.take(opts, [:macos?, :server_primary?]))
+    do:
+      CodingMachine.rows(
+        section,
+        snapshot,
+        Keyword.take(opts, [:macos?, :server_primary?, :coding_v])
+      )
 
   defp family_rows(ThisComputer, section, snapshot, opts),
     do: ThisComputer.rows(section, snapshot, Keyword.take(opts, [:macos?]))

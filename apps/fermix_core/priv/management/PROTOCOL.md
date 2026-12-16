@@ -2980,3 +2980,13 @@ own client tests against the same golden frames the daemon is tested against.
 
 Re-vendor whenever `protocol_version` changes, a method or error code is added,
 or a bound moves. The daemon ships first; see *Rollout / rollback order*.
+
+## Coding agents in Code-aware apps
+
+On management 2 a client that negotiated Code can include `coding_v: 1` in
+`settings.get` and `settings.apply` for `harness` and `harness_machine`.
+The original keys still name chat delegation and the preferred agent.
+The machine section also exposes `harness_code_briefs`. It allows summaries
+only for projects selected separately. Omit the revision to keep the
+released controls and preserve any existing project choices. This setting
+does not grant a chat, job or companion access to coding sessions.

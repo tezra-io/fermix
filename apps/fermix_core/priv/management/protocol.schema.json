@@ -2499,7 +2499,7 @@
       "type": "object",
       "required": ["section"],
       "additionalProperties": false,
-      "properties": { "section": { "type": "string", "minLength": 1, "maxLength": 128 } }
+      "properties": { "coding_v": { "const": 1 }, "section": { "type": "string", "minLength": 1, "maxLength": 128 } }
     },
     "settings_get_result": {
       "type": "object",
@@ -2516,7 +2516,7 @@
       "required": ["section", "values"],
       "additionalProperties": false,
       "properties": {
-        "section": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "coding_v": { "const": 1 }, "section": { "type": "string", "minLength": 1, "maxLength": 128 },
         "values": {
           "type": "object",
           "maxProperties": 60,

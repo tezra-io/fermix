@@ -65,8 +65,8 @@ defmodule FermixCore.Management.Router do
   @doctor_session_params ~w(session_id)
   @doctor_start_params ~w(scope)
   @doctor_scopes %{"local" => :local, "network" => :network}
-  @settings_get_params ~w(section)
-  @settings_apply_params ~w(section values)
+  @settings_get_params ~w(section coding_v)
+  @settings_apply_params ~w(section values coding_v)
   # The section an outside edit was refused for (M97 §19.3): it names the
   # machine whose settings are read again.
   @settings_reload_params ~w(section)
@@ -1155,8 +1155,9 @@ defmodule FermixCore.Management.Router do
     reader = Keyword.get(opts, :settings_reader, &Settings.get/2)
 
     with {:ok, section} <- fetch_section(params, @settings_get_params),
-         {:ok, plain} <- here(section, opts) do
-      case reader.(plain, settings_opts(opts)) do
+         {:ok, plain} <- here(section, opts),
+         {:ok, settings} <- coding_settings(plain, params, opts) do
+      case reader.(plain, settings) do
         {:ok, view} -> {:ok, ComputerSettings.own_view(view, section, settings_opts(opts))}
         {:error, {:unknown_section, _section}} -> invalid_params("section")
       end
@@ -1169,9 +1170,10 @@ defmodule FermixCore.Management.Router do
     with :ok <- reject_unknown_params(params, @settings_apply_params),
          {:ok, section} <- fetch_section(params, @settings_apply_params),
          {:ok, plain} <- here(section, opts),
+         {:ok, settings} <- coding_settings(plain, params, opts),
          {:ok, values} <- fetch_values(params) do
       moving = moving_from_computer(section, values, opts)
-      result = writer.(plain, values, settings_opts(opts))
+      result = writer.(plain, values, settings)
       :ok = said_from_computer(result, moving, opts)
 
       result
@@ -1377,6 +1379,13 @@ defmodule FermixCore.Management.Router do
       _invalid -> invalid_params("value")
     end
   end
+
+  defp coding_settings(section, %{"coding_v" => 1}, opts)
+       when section in ["harness", "harness_machine"],
+       do: {:ok, Keyword.put(settings_opts(opts), :coding_v, 1)}
+
+  defp coding_settings(_section, %{"coding_v" => _}, _opts), do: invalid_params("coding_v")
+  defp coding_settings(_section, _params, opts), do: {:ok, settings_opts(opts)}
 
   defp settings_opts(opts),
     do: Keyword.take(opts, [:snapshot, :supervised, :macos?, :computer?, :server_primary?])
