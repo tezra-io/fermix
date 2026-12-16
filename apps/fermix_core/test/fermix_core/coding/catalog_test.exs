@@ -1,0 +1,154 @@
+defmodule FermixCore.Coding.CatalogTest do
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Catalog
+  alias FermixCore.Coding.Discovery
+  alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+
+  setup do
+    store = CodingStore.start!()
+    {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+    project = SafeRm.make_tmp_dir!("code-catalog")
+    on_exit(fn -> SafeRm.rm_rf!(project) end)
+    File.mkdir!(Path.join(project, ".git"))
+
+    s = %{
+      home: "home1",
+      owner: "owner",
+      account_id: "account",
+      vendor: "codex",
+      generation: "binding1",
+      executor_id: executor
+    }
+
+    %{store: store, source: s, folder: project}
+  end
+
+  defp catalog(ctx, op), do: MachineStore.operation({:catalog, op}, server: ctx.store)
+
+  defp entry(n, ctx) do
+    %{
+      native_id: "native_#{n}",
+      title: "Same label",
+      cwd: ctx.folder,
+      root: ctx.folder,
+      agent: "codex",
+      source: "cli",
+      model: "native_model",
+      holder: "unknown",
+      updated_at: n,
+      project_id: "checkout",
+      folder_id: "folder",
+      archived: false
+    }
+  end
+
+  test "new account is gated, duplicate discovery is a no-op, no title or root grants content",
+       ctx do
+    s = ctx.source
+    page = [entry(1, ctx), entry(2, ctx)]
+    assert {:error, :not_authorized} = catalog(ctx, {:page, s, page, nil, :complete})
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 2} = catalog(ctx, {:page, s, page, nil, :complete})
+    assert {:ok, 0} = catalog(ctx, {:page, s, page, nil, :complete})
+    assert {:ok, %{rows: [a, b], next_cursor: nil}} = catalog(ctx, {:list, s, %{}})
+    refute a.task_id == b.task_id
+    assert a.project_id == "checkout"
+    assert a.restricted and b.restricted
+    refute inspect(a) =~ ctx.folder
+    assert {:error, :access_required} = catalog(ctx, {:open, s, a.task_id})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:ok, %{native_id: "native_2"}} = catalog(ctx, {:open, s, a.task_id})
+    assert {:ok, 0} = catalog(ctx, {:page, s, page, nil, :complete})
+
+    assert {:ok, %{rows: [%{task_id: id} | _]}} =
+             catalog(ctx, {:list, s, %{project_id: "checkout"}})
+
+    assert id == a.task_id
+    assert {:ok, :revoked} = catalog(ctx, {:revoke, s})
+    assert {:error, :not_authorized} = catalog(ctx, {:open, s, a.task_id})
+    assert {:error, :not_authorized} = catalog(ctx, {:page, s, page, nil, :complete})
+    assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
+  end
+
+  test "more than 250 threads, archives and stable continuation at the five-page boundary", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+
+    fetch = fn cursor ->
+      offset = cursor || 0
+      last = min(offset + 50, 289)
+      rows = Enum.map((offset + 1)..last, &entry(&1, ctx))
+      next = if last < 289, do: last
+      {:ok, rows, next}
+    end
+
+    assert {:ok, %{cursor: 250, changed: 250}} = Discovery.batch(s, ctx.store, fetch)
+    assert {:ok, %{cursor: 250, coverage: "indexing"}} = catalog(ctx, {:progress, s})
+    assert {:ok, %{cursor: nil, changed: 39}} = Discovery.batch(s, ctx.store, fetch)
+    assert {:ok, %{cursor: nil, coverage: "complete"}} = catalog(ctx, {:progress, s})
+
+    tasks =
+      Enum.reduce(1..6, {[], nil}, fn _, {all, token} ->
+        assert {:ok, %{rows: page, next_cursor: next}} =
+                 catalog(ctx, {:list, s, %{cursor: token}})
+
+        assert length(page) <= 50
+        {all ++ page, next}
+      end)
+
+    assert {all, nil} = tasks
+    assert length(Enum.uniq_by(all, & &1.task_id)) == 289
+    assert {:ok, %{next_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
+
+    assert {:ok, 1} =
+             catalog(ctx, {:page, s, [%{entry(290, ctx) | archived: true}], nil, :complete})
+
+    assert {:error, :stale_page} = catalog(ctx, {:list, s, %{cursor: cursor}})
+    assert {:ok, %{rows: [_]}} = catalog(ctx, {:list, s, %{archived: true}})
+    assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+  end
+
+  test "a repeated provider cursor cannot loop or replace earlier data with an empty page", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    fetch = fn _ -> {:ok, [entry(1, ctx)], "loop"} end
+    assert {:error, :repeated_cursor} = Discovery.batch(s, ctx.store, fetch)
+    assert {:ok, %{cursor: "loop", coverage: "incomplete"}} = catalog(ctx, {:progress, s})
+    assert {:ok, %{rows: [_]}} = catalog(ctx, {:list, s, %{}})
+  end
+
+  test "children resolve under the one parent even if discovered first, Forget suppresses re-import",
+       ctx do
+    s = ctx.source
+    parent = entry(42, ctx)
+    child = entry(20, ctx) |> Map.put(:parent_id, parent.native_id)
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, _} = catalog(ctx, {:page, s, [child], 1, :indexing})
+    assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
+    assert {:ok, _} = catalog(ctx, {:page, s, [parent], nil, :complete})
+    assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
+    assert task.children == 1
+    assert {:ok, :forgotten} = catalog(ctx, {:forget, s, task.task_id, task.revision})
+    assert {:ok, 0} = catalog(ctx, {:page, s, [parent, child], nil, :complete})
+    assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
+  end
+
+  test "folder evidence cannot be forged by a client or swapped through a symlink", ctx do
+    unsafe = Path.join(ctx.folder, "sensitive")
+    link = Path.join(ctx.folder, "alias")
+    File.mkdir!(unsafe)
+    File.ln_s!(unsafe, link)
+
+    assert {:error, :protected_root} =
+             Catalog.folder(link, ctx.source, home: unsafe, protected: [])
+
+    assert {:error, :protected_root} =
+             Catalog.folder(ctx.folder, ctx.source, home: unsafe, protected: [])
+
+    assert {:error, :protected_root} =
+             Catalog.folder(ctx.folder, ctx.source, home: "/elsewhere", protected: [ctx.folder])
+  end
+end

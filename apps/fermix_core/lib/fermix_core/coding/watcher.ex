@@ -1,0 +1,117 @@
+defmodule FermixCore.Coding.Watcher do
+  @moduledoc """
+  Native notifications are hints about files under an approved CLI profile.
+  Only the provider session subdirectories are watched. A missing listener
+  is visible as unavailable and never starts an idle CLI poll.
+  """
+  alias FermixCoding.Wire
+  alias FermixCore.Harness.Identity
+  alias FermixCore.Sandbox.PathPolicy
+
+  @spec source(map()) :: map()
+  def source(%{dir: dir} = s) when is_binary(dir), do: s
+
+  def source(%{vendor: vendor} = s) when vendor in ["codex", "claude"] do
+    profile = Identity.vendor_config_dir(vendor) || Path.join(System.user_home!(), "." <> vendor)
+    dir = if vendor == "claude", do: Path.join(profile, "projects"), else: profile
+    Map.put(s, :dir, dir)
+  end
+
+  @spec open(map()) :: {:ok, [port()]} | {:error, term()}
+  def open(source) when is_map(source) do
+    dirs = directories(source)
+
+    with {:ok, program, args} <- listener(:os.type(), dirs),
+         {exe, argv} = Wire.command(program, args),
+         true <- File.regular?(program) do
+      opts = [
+        :binary,
+        :exit_status,
+        :use_stdio,
+        line: 8192,
+        args: argv,
+        env: Wire.environment(%{"LANG" => "C"})
+      ]
+
+      {:ok, [Port.open({:spawn_executable, exe}, opts)]}
+    else
+      false -> {:error, :listener_unavailable}
+      {:error, reason} -> {:error, reason}
+    end
+  rescue
+    e in [ArgumentError, ErlangError] -> {:error, {:listener, e.__struct__}}
+  end
+
+  @spec close([port()]) :: :ok
+  def close(ports) when is_list(ports) do
+    Enum.each(ports, fn port -> if Port.info(port), do: Port.close(port) end)
+  end
+
+  @spec hint(map(), String.t()) :: {:ok, String.t()} | :overflow | :ignore
+  def hint(source, line) when is_map(source) and is_binary(line) do
+    case :binary.split(line, "\t", [:global]) do
+      [_id, flags, path] ->
+        if String.contains?(flags, ["MustScanSubDirs", "Dropped", "RootChanged"]),
+          do: :overflow,
+          else: check(source, path)
+
+      [path] ->
+        check(source, path)
+
+      _ ->
+        :ignore
+    end
+  end
+
+  @spec check(map(), String.t()) :: {:ok, String.t()} | :ignore
+  def check(source, path) when is_map(source) and is_binary(path) do
+    with true <- String.valid?(path) and String.ends_with?(path, ".jsonl"),
+         {:ok, actual} <- PathPolicy.resolve_links(path),
+         true <- Enum.any?(directories(source), &under?(actual, &1)) do
+      {:ok, actual}
+    else
+      _ -> :ignore
+    end
+  end
+
+  defp under?(file, root) do
+    case PathPolicy.resolve_links(root) do
+      {:ok, dir} -> String.starts_with?(file, dir <> "/")
+      {:error, _} -> false
+    end
+  end
+
+  defp directories(%{vendor: "claude", dir: dir}), do: [dir]
+
+  defp directories(%{vendor: "codex", dir: dir}),
+    do: Enum.map(["sessions", "archived_sessions"], &Path.join(dir, &1))
+
+  defp listener({:unix, :darwin}, dirs) do
+    {:ok, Application.app_dir(:file_system, "priv/mac_listener"), ["--latency=0.25", "-F" | dirs]}
+  end
+
+  defp listener({:unix, :linux}, dirs) do
+    case {System.find_executable("inotifywait"), Enum.filter(dirs, &File.dir?/1)} do
+      {nil, _} ->
+        {:error, :inotify_unavailable}
+
+      {_, []} ->
+        {:error, :no_session_directory}
+
+      {exe, existing} ->
+        {:ok, exe,
+         [
+           "-m",
+           "-q",
+           "-r",
+           "-e",
+           "close_write,create,move,delete",
+           "--format",
+           "%w%f",
+           "--" | existing
+         ]}
+    end
+  end
+
+  defp listener(_os, _dirs), do: {:error, :unsupported_platform}
+end

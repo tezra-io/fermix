@@ -9,10 +9,8 @@ defmodule FermixCore.Harness.Workspace do
     * a directory inside a git worktree → `git rev-parse --show-toplevel`, whose
       output is git's own physical (symlink-resolved) path;
     * a directory outside any git worktree → the `Path.expand`-normalized cwd
-      itself (`.`/`..`/`~` collapsed). This is NOT symlink-resolved, so two
-      symlink aliases of one non-git directory (e.g. macOS `/tmp` vs
-      `/private/tmp`) take distinct lock roots — the narrower guarantee accepted
-      for the non-repo class, where the harness is not expected to run.
+      itself. The machine admission transaction gets the physical paths of
+      all roots, so aliases of one directory contend even outside Git.
 
   A git spawn failure or timeout is never guessed around: it returns
   `{:error, {:git_failed, reason}}` and the caller fails loud.

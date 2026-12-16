@@ -111,7 +111,8 @@ defmodule FermixChannels.Mobile.PeerEvents do
   @invoke_events ~w(invoke_open invoke_part invoke_cancel invoke_result invoke_status)
 
   @client %{
-    "companion_open" => {[{"channel", :channel}], :none},
+    "companion_open" =>
+      {[{"channel", :channel}, {"scope", {:optional, {:enum, ["code"]}}}], :none},
     "companion_line" =>
       {[{"channel", :channel}, {"index", :count}, {"last", :boolean}], :required},
     "companion_close" => {[{"channel", :channel}], :none},

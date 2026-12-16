@@ -212,6 +212,7 @@ defmodule FermixChannels.Companion.Connection do
   alias FermixChannels.Channels.Companion
   alias FermixChannels.Companion.Approvals
   alias FermixChannels.Companion.Checklists
+  alias FermixChannels.Companion.CodeChannel
   alias FermixChannels.Companion.Fanout
   alias FermixChannels.Companion.Inbox
   alias FermixChannels.Companion.Kept
@@ -324,6 +325,9 @@ defmodule FermixChannels.Companion.Connection do
       # A phone's list channel (moduledoc): the scope it serves, who its edits
       # are made via, and the session told when it draws lists.
       scope: scope!(Keyword.get(opts, :scope, :all)),
+      coding_opts: Keyword.get(opts, :coding, []),
+      code_device: Keyword.get(opts, :code_device, {:desktop, "local_desktop"}),
+      code: nil,
       made_via: made_via!(Keyword.get(opts, :made_via, "mac")),
       draws_to: Keyword.get(opts, :draws_to),
       # The block types sent by name its hello named (moduledoc).
@@ -368,6 +372,9 @@ defmodule FermixChannels.Companion.Connection do
     Logger.debug("companion connection read error: #{inspect(reason)}")
     {:stop, :normal, state}
   end
+
+  def handle_info(message, %{scope: :code, code: code} = state) when not is_nil(code),
+    do: CodeChannel.handle_info(message, state)
 
   def handle_info({:companion_event, event}, state),
     do: write_event(event, forget_stream(event, state))
@@ -452,6 +459,9 @@ defmodule FermixChannels.Companion.Connection do
   defp continue_draining({:cont, state}), do: drain_lines(state)
   defp continue_draining({:stop, state}), do: {:stop, state}
 
+  defp handle_line(line, %{scope: :code, code: code} = state) when not is_nil(code),
+    do: CodeChannel.request(line, state)
+
   defp handle_line(line, state) do
     case Protocol.decode_client_event(line) do
       {:ok, event} -> dispatch(event, state)
@@ -490,7 +500,7 @@ defmodule FermixChannels.Companion.Connection do
   defp in_scope?(type, %{scope: :lists}), do: type in @list_events
   defp in_scope?(_type, %{scope: :all}), do: true
 
-  defp scope!(scope) when scope in [:all, :lists], do: scope
+  defp scope!(scope) when scope in [:all, :lists, :code], do: scope
   defp made_via!(via) when via in ["mac", "phone"], do: via
 
   # The events that read or write the home's store, besides a `msg` or
@@ -603,6 +613,27 @@ defmodule FermixChannels.Companion.Connection do
   # A repeat hello is a protocol violation: the handshake is one transition.
   defp hello(_payload, %{version: version} = state) when is_integer(version),
     do: refuse(:unexpected_client_hello, state)
+
+  defp hello(
+         %{"scope" => "code", "coding_v" => 1, "protocol_version" => version} = payload,
+         state
+       )
+       when state.scope in [:all, :code] do
+    with {:ok, served} when served >= 8 <-
+           Protocol.negotiate(version, payload["min_protocol_version"]),
+         :primary <- engine_role(state),
+         :none <- state.move_in_progress.(),
+         {:ok, epoch} <- state.primary_epoch.(),
+         true <- is_nil(payload["primary_epoch"]) or payload["primary_epoch"] <= epoch,
+         {:ok, ready} <- CodeChannel.open(state, served, epoch) do
+      {:cont, ready}
+    else
+      _ -> refuse({:invalid_field, "scope"}, state)
+    end
+  end
+
+  defp hello(%{"scope" => _}, state), do: refuse({:invalid_field, "scope"}, state)
+  defp hello(_payload, %{scope: :code} = state), do: refuse({:invalid_field, "scope"}, state)
 
   # A newer client that still speaks this daemon's newest version is served
   # it, and the hello says so (M97 §3.4: the window runs both ways).

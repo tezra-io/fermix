@@ -2386,3 +2386,10 @@ Both ends must opt in to `caps.coding.version = 1` before opening Code.
 A session that did not negotiate it receives no Code frames. Enrollment,
 joining and move messages retain their released versions. The capability
 remains unpublished until the engine can serve it.
+
+Open a second channel with `companion_open` carrying a distinct positive
+`channel` and `scope = "code"`. Send the companion Code hello as the
+first reassembled `companion_line`. Framing, fragment indexes and limits
+are those of the paired list channel. Only one channel of each scope may
+be open. A new connection negotiates again. Never send Code operations
+through `msg`, the list channel, or a third-party route.

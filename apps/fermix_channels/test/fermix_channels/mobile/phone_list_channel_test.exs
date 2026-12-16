@@ -71,6 +71,75 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     }
   end
 
+  test "one explicitly negotiated Code channel runs beside the unchanged list channel", ctx do
+    {driver, client, ack} =
+      ready_phone_with_ack!(ctx,
+        hello_ack_builder: nil,
+        coding_published?: true,
+        test_hello_fields: %{"caps" => %{"coding" => %{"version" => 1}}}
+      )
+
+    assert %{"version" => 1} = ack["caps"]["coding"]
+    client = open!(driver, client, 1, 2)
+
+    {[list], client} =
+      line!(driver, client, %{"type" => "client_hello", "protocol_version" => 8}, 3)
+
+    assert list["type"] == "server_hello"
+
+    client =
+      Driver.client_send(
+        driver,
+        client,
+        "companion_open",
+        %{"channel" => 2, "scope" => "code"},
+        4
+      )
+
+    fields = %{"channel" => 2, "index" => 0, "last" => true}
+
+    hello =
+      Jason.encode!(%{type: "client_hello", protocol_version: 8, scope: "code", coding_v: 1})
+
+    client = Driver.client_send(driver, client, "companion_line", fields, 5, hello)
+    {frames, client} = Driver.client_receive(driver, client)
+    assert [%{"type" => "coding_hello", "targets" => [target]}] = lines(frames)
+    refute target["continued"]
+
+    client =
+      Driver.client_send(
+        driver,
+        client,
+        "companion_open",
+        %{"channel" => 3, "scope" => "code"},
+        6
+      )
+
+    {[{close, <<>>}], client} = Driver.client_receive(driver, client)
+    assert %{"channel" => 3, "t" => "companion_close"} = close
+
+    {[index], _} =
+      line!(driver, client, %{"type" => "checklists_pull", "profile_id" => "main"}, 7)
+
+    assert index["type"] == "checklists"
+  end
+
+  test "a phone without the capability cannot open Code", ctx do
+    {driver, client} = ready_phone!(ctx)
+
+    client =
+      Driver.client_send(
+        driver,
+        client,
+        "companion_open",
+        %{"channel" => 2, "scope" => "code"},
+        2
+      )
+
+    {[{close, <<>>}], _} = Driver.client_receive(driver, client)
+    assert %{"channel" => 2, "t" => "companion_close"} = close
+  end
+
   test "the phone opens its channel, pulls the index and a list, and edits via the phone", ctx do
     list_id = groceries!(ctx)
     {driver, client} = ready_phone!(ctx)
@@ -380,6 +449,7 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
       "protocol_v" => Protocol.protocol_version()
     }
 
+    hello = Map.merge(hello, Keyword.get(opts, :test_hello_fields, %{}))
     client = Driver.client_send(driver, client, "hello", hello, 1)
     assert {[{%{"t" => "hello_ack"} = ack, <<>>}], client} = Driver.client_receive(driver, client)
     {driver, client, ack}
@@ -464,7 +534,11 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     end)
 
     start_supervised!(
-      {Repo, name: repo, enabled: true, database_path: Path.join(dir, "memory.db")}
+      {Repo,
+       name: repo,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(),
+       database_path: Path.join(dir, "memory.db")}
     )
 
     start_supervised!({Registry, keys: :duplicate, name: registry}, id: registry)
@@ -496,6 +570,16 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
          checklist_opts: checklist_opts,
          trip_opts: checklist_opts,
          request_opts: [engine_role: %{role: :primary, primary: nil}],
+         move_in_progress: fn -> :none end,
+         coding: [
+           repo: repo,
+           registry: registry,
+           computer_name: "Garden VM",
+           always_on?: true,
+           published?: true,
+           enabled?: fn -> true end,
+           passive: fn vendor, _ -> %{vendor: vendor, state: :missing, ready: false} end
+         ],
          primary_epoch: fn -> {:ok, 4} end,
          status_watch: nil
        ]},

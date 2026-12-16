@@ -1,0 +1,202 @@
+defmodule FermixCore.Coding.ServiceTest do
+  use ExUnit.Case, async: true
+
+  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Service
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+
+  setup do
+    root = SafeRm.make_tmp_dir!("code-service")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    project = Path.join(root, "source")
+    File.mkdir_p!(Path.join(project, ".git"))
+    machine = CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         coding_store: machine,
+         database_path: Path.join(root, "memory.db")}
+      )
+
+    test = self()
+
+    scan = fn s, _, _ ->
+      send(test, {:discovery, s})
+      {:ok, %{changed: 0, cursor: nil}}
+    end
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: machine,
+         scan: scan,
+         enabled?: fn -> true end,
+         watch: fn _ -> {:ok, []} end}
+      )
+
+    info = fn
+      "codex", _ -> %{vendor: "codex", ready: true, state: :ready, account_id: "account"}
+      "claude", _ -> %{vendor: "claude", ready: false, state: :missing}
+    end
+
+    opts = [
+      repo: repo,
+      index: index,
+      enabled?: fn -> true end,
+      check: info,
+      passive: fn vendor, _ -> %{vendor: vendor, state: :unverified, ready: false} end,
+      os_home: root,
+      home: Path.join(root, "private"),
+      protected: [],
+      always_on?: true,
+      computer_name: "Garden VM",
+      epoch: 1
+    ]
+
+    identity = %{
+      device: "phone",
+      client: :phone,
+      caller: :independent,
+      role: :primary,
+      owner: "main"
+    }
+
+    %{opts: opts, identity: identity, store: machine, project: project}
+  end
+
+  defp open(ctx, identity) do
+    assert {:ok, scope, hello} = Service.open(identity, ctx.opts)
+    assert hello.always_on_executor_id == scope.executor_id
+    {scope, hello}
+  end
+
+  defp request(scope, type, extra \\ %{}) do
+    Map.merge(
+      %{
+        "type" => type,
+        "coding_v" => 1,
+        "executor_id" => scope.executor_id,
+        "binding_revision" => 1,
+        "request_id" => "r_" <> type
+      },
+      extra
+    )
+  end
+
+  defp first(scope, hello) do
+    op =
+      request(scope, "coding_continue", %{
+        "action_window" => hello.action_window,
+        "expected_rev" => 0
+      })
+
+    assert {:ok, %{continued: true}} = Service.call(scope, op)
+  end
+
+  test "pair identity is mandatory and never accepted from payload", ctx do
+    for changes <- [
+          %{role: :device},
+          %{role: :candidate},
+          %{caller: :daemon_descendant},
+          %{client: :telegram},
+          %{client: :job},
+          %{owner: "guest"},
+          %{device: nil}
+        ] do
+      assert {:error, :not_authorized} = Service.open(Map.merge(ctx.identity, changes), ctx.opts)
+    end
+
+    assert {:error, :disabled} =
+             Service.open(ctx.identity, [enabled?: fn -> false end] ++ ctx.opts)
+
+    {scope, _} = open(ctx, ctx.identity)
+
+    assert {:error, :unknown_field} =
+             Service.call(scope, request(scope, "coding_list", %{"actor" => "owner"}))
+
+    assert {:error, :wrong_executor} =
+             Service.call(scope, request(scope, "coding_list", %{"executor_id" => "different"}))
+
+    assert {:error, :continue_required} = Service.call(scope, request(scope, "coding_list"))
+    refute_received {:discovery, _}
+  end
+
+  test "a failed sign-in check detaches the profile and blocks late discovery", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, s}
+    assert {:ok, %{}} = MachineStore.operation({:catalog, {:progress, s}}, server: ctx.store)
+
+    opts =
+      Keyword.put(scope.opts, :check, fn vendor, _ ->
+        %{vendor: vendor, ready: false, state: :signed_out}
+      end)
+
+    assert {:ok, %{state: :signed_out}} =
+             Service.call(
+               %{scope | opts: opts},
+               request(scope, "coding_check", %{"agent" => "codex"})
+             )
+
+    assert Index.status(opts[:index]) == %{}
+
+    assert {:error, :not_authorized} =
+             MachineStore.operation({:catalog, {:page, s, [], nil, :complete}}, server: ctx.store)
+  end
+
+  test "first use belongs to one device and one target and metadata cannot authorize content",
+       ctx do
+    {phone, hello} = open(ctx, ctx.identity)
+    {mac, other} = open(ctx, %{ctx.identity | client: :desktop, device: "mac"})
+    first(phone, hello)
+    assert_receive {:discovery, s}
+    {:ok, record} = Folders.folder(ctx.project, s, ctx.opts)
+
+    row =
+      Map.merge(record, %{
+        agent: "codex",
+        native_id: "thread",
+        source: "cli",
+        updated_at: 100,
+        holder: "external",
+        title: "Feature"
+      })
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, s, [row], nil, :complete}},
+               server: ctx.store
+             )
+
+    assert {:ok, %{rows: [task]}} = Service.call(phone, request(phone, "coding_list"))
+    assert task.restricted
+    assert {:error, :continue_required} = Service.call(mac, request(mac, "coding_list"))
+    first(mac, other)
+    assert {:ok, %{rows: [same]}} = Service.call(mac, request(mac, "coding_list"))
+    assert same.task_id == task.task_id
+    open_task = request(mac, "coding_open", %{"task_id" => task.task_id})
+    assert {:error, :access_required} = Service.call(mac, open_task)
+
+    grant =
+      request(mac, "coding_grant", %{
+        "folder_id" => task.folder_id,
+        "expected_rev" => 1,
+        "action_window" => other.action_window
+      })
+
+    assert {:ok, %{approved: true}} = Service.call(mac, grant)
+    assert {:ok, %{task_id: _, holder: "external"} = detail} = Service.call(mac, open_task)
+    refute Map.has_key?(detail, :native_id)
+    refute inspect(detail) =~ ctx.project
+    assert :ok = Service.revoke(mac)
+    assert {:error, :continue_required} = Service.call(mac, open_task)
+    assert {:ok, %{rows: [_]}} = Service.call(phone, request(phone, "coding_list"))
+  end
+end

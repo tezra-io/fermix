@@ -94,6 +94,36 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  test "bounded catalog filters and opaque history cursors round trip" do
+    base = Map.take(@start, ~w(coding_v executor_id binding_revision request_id))
+
+    list =
+      Map.merge(base, %{
+        "type" => "coding_list",
+        "archived" => true,
+        "search" => "One project",
+        "filter" => "active"
+      })
+
+    assert :ok = Protocol.validate(list)
+
+    for {key, value} <- [{"archived", 1}, {"filter", "deleted"}, {"search", <<0>>}, {"limit", 51}] do
+      assert {:error, :invalid_field} = Protocol.validate(Map.put(list, key, value))
+    end
+
+    history =
+      Map.merge(base, %{
+        "type" => "coding_history",
+        "task_id" => "task",
+        "cursor" => String.duplicate("a", 930)
+      })
+
+    assert :ok = Protocol.validate(history)
+
+    assert {:error, :invalid_field} =
+             Protocol.validate(Map.put(history, "cursor", String.duplicate("a", 1025)))
+  end
+
   test "a continuation carries an exact task, no provider or folder choice" do
     turn =
       @start

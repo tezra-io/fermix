@@ -198,6 +198,7 @@ defmodule FermixChannels.Mobile.Session do
   alias FermixChannels.Mobile.RequestCoordinator
   alias FermixChannels.Telemetry, as: ChannelTelemetry
   alias FermixCore.BuildInfo
+  alias FermixCore.Coding.Protocol, as: CodingProtocol
   alias FermixCore.Companion.Protocol, as: CompanionProtocol
   alias FermixCore.Companion.Timeline
   alias FermixCore.Computers.Store, as: ComputerStore
@@ -1349,7 +1350,7 @@ defmodule FermixChannels.Mobile.Session do
   defp acknowledge_relays(_previous, _current, state), do: state.relay_list_acknowledged.()
 
   defp hello_ack(state, event) do
-    state = state |> put_standing(event) |> put_named_draws(event)
+    state = state |> put_standing(event) |> put_named_draws(event) |> put_code(event)
 
     with {:ok, payload} <- build_hello_ack(state, ack_window(state, event)),
          {:ok, frames, state} <- encode_event("hello_ack", payload, <<>>, state) do
@@ -1487,8 +1488,30 @@ defmodule FermixChannels.Mobile.Session do
     do: [
       registry: DesktopSupervisor.phone_registry(state.desktop_peers),
       standing: :current,
-      families: state.phone_families
+      families: phone_families(state)
     ]
+
+  defp put_code(state, %{payload: hello}) do
+    offered =
+      session_kind(state) == :phone and
+        CodingProtocol.offered?(hello["caps"], :mobile, state.negotiated_version) and
+        Map.get_lazy(state, :coding_published?, &CodingProtocol.available?/0)
+
+    Map.put(state, :coding?, offered)
+  end
+
+  defp phone_families(%{coding?: true} = state) do
+    Map.update!(state.phone_families, :companion, fn {module, opts} ->
+      {module, Keyword.put(opts, :coding?, true)}
+    end)
+  end
+
+  defp phone_families(state), do: state.phone_families
+
+  defp code_capability(caps, %{coding?: true}),
+    do: Map.put(caps, "coding", %{"version" => CodingProtocol.version()})
+
+  defp code_capability(caps, _state), do: caps
 
   defp caps(state) do
     caps = %{
@@ -1512,6 +1535,7 @@ defmodule FermixChannels.Mobile.Session do
           "lists" => true,
           "trips" => true
         })
+        |> code_capability(state)
 
       :desktop ->
         Map.merge(caps, %{

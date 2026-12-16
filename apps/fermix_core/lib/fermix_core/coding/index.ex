@@ -1,0 +1,313 @@
+defmodule FermixCore.Coding.Index do
+  @moduledoc """
+  One observer per execution computer. It owns native watches and the
+  maintenance clock, never a provider session. Subscribe before scanning,
+  coalesce hints by source and run at most one bounded batch per source.
+  """
+  use GenServer
+  require Logger
+
+  alias FermixCore.Coding.Repair
+  alias FermixCore.Coding.Sources
+  alias FermixCore.Coding.Watcher
+  alias FermixCore.Harness.Config
+  alias FermixCore.Harness.MachineStore
+
+  @repair_ms 15 * 60_000
+  @coalesce_ms 200
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) when is_list(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  @spec activate(map(), GenServer.server()) :: :ok | {:error, term()}
+  def activate(source, server \\ __MODULE__) when is_map(source),
+    do: GenServer.call(server, {:activate, source})
+
+  @spec revoke(map(), GenServer.server()) :: :ok | {:error, term()}
+  def revoke(source, server \\ __MODULE__) when is_map(source),
+    do: GenServer.call(server, {:revoke, source})
+
+  @spec suspend({String.t(), String.t(), String.t()}, GenServer.server()) ::
+          :ok | {:error, term()}
+  def suspend({h, o, vendor} = key, server)
+      when is_binary(h) and is_binary(o) and vendor in ["codex", "claude"],
+      do: GenServer.call(server, {:suspend, key})
+
+  @spec status(GenServer.server()) :: map()
+  def status(server \\ __MODULE__), do: GenServer.call(server, :status)
+
+  @spec hint(GenServer.server(), map(), String.t()) :: :ok
+  def hint(server, s, path) when is_map(s) and is_binary(path),
+    do: GenServer.cast(server, {:hint, key(s), path})
+
+  @spec repair(GenServer.server()) :: :ok
+  def repair(server \\ __MODULE__), do: GenServer.cast(server, :repair)
+
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+
+    state = %{
+      sources: %{},
+      ports: %{},
+      tasks: %{},
+      timer: nil,
+      store: Keyword.get(opts, :store, MachineStore),
+      enabled?: Keyword.get(opts, :enabled?, &Config.enabled?/0),
+      watch: Keyword.get(opts, :watch, &Watcher.open/1),
+      scan: Keyword.get(opts, :scan, &Sources.scan/3),
+      task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
+      report: Keyword.get(opts, :report, &announce/2),
+      opts: Keyword.get(opts, :source_opts, [])
+    }
+
+    {:ok, state, {:continue, :restore}}
+  end
+
+  @impl true
+  def handle_continue(:restore, state) do
+    case state.enabled?.() && catalog(state, :sources) do
+      {:ok, sources} ->
+        {:noreply, Enum.reduce(sources, state, &observe(&2, Watcher.source(&1)))}
+
+      false ->
+        {:noreply, state}
+
+      {:error, :no_coding_agent} ->
+        {:noreply, state}
+
+      {:error, reason} ->
+        Logger.warning("Cannot restore Code observations: #{inspect(reason)}")
+        {:noreply, state}
+    end
+  end
+
+  @impl true
+  def handle_call(:status, _from, state) do
+    views = Map.new(state.sources, fn {k, item} -> {k, Map.take(item, [:status, :watching])} end)
+    {:reply, views, state}
+  end
+
+  def handle_call({:activate, s}, _from, state) do
+    source = Watcher.source(s)
+
+    case state.enabled?.() && catalog(state, {:activate, source}) do
+      false -> {:reply, {:error, :disabled}, state}
+      {:ok, :active} -> {:reply, :ok, ensure_watch(state, source)}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  def handle_call({:suspend, k}, _from, state) do
+    case state.sources[k] do
+      nil -> {:reply, :ok, state}
+      item -> handle_call({:revoke, item.source}, nil, state)
+    end
+  end
+
+  def handle_call({:revoke, s}, _from, state) do
+    case catalog(state, {:revoke, s}) do
+      {:ok, :revoked} -> {:reply, :ok, detach(state, key(s))}
+      {:error, reason} -> {:reply, {:error, reason}, state}
+    end
+  end
+
+  @impl true
+  def handle_cast({:hint, k, path}, state), do: {:noreply, queue(state, k, path)}
+  def handle_cast(:repair, state), do: {:noreply, repair_all(state)}
+
+  @impl true
+  def handle_info(:repair, state), do: {:noreply, repair_all(%{state | timer: nil}) |> arm()}
+
+  def handle_info({:scan, k, token}, state) do
+    case state.sources[k] do
+      %{timer: {^token, _}} = item -> {:noreply, launch(state, k, %{item | timer: nil})}
+      _ -> {:noreply, state}
+    end
+  end
+
+  def handle_info({ref, result}, state) when is_map_key(state.tasks, ref) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, completed(state, ref, result)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, state) when is_map_key(state.tasks, ref),
+    do: {:noreply, completed(state, ref, {:error, :scanner_stopped})}
+
+  def handle_info({port, {:data, {:eol, line}}}, state) when is_map_key(state.ports, port) do
+    k = state.ports[port]
+    {:noreply, file_event(state, k, Watcher.hint(state.sources[k].source, line))}
+  end
+
+  def handle_info({port, {:data, {:noeol, _}}}, state) when is_map_key(state.ports, port),
+    do: {:noreply, queue(state, state.ports[port], :full)}
+
+  def handle_info({port, {:exit_status, _}}, state) when is_map_key(state.ports, port) do
+    k = state.ports[port]
+    next = put_in(state.sources[k].watching, :unavailable)
+    {:noreply, %{next | ports: Map.delete(next.ports, port)}}
+  end
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    Enum.each(state.sources, fn {_k, item} -> release(item) end)
+  end
+
+  defp key(s), do: {s.home, s.owner, s.vendor}
+
+  defp ensure_watch(state, source) do
+    k = key(source)
+
+    case state.sources[k] do
+      %{source: ^source} -> queue(state, k, :full)
+      _ -> observe(detach(state, k), source)
+    end
+  end
+
+  defp observe(state, s) do
+    {watching, ports} =
+      case state.watch.(s) do
+        {:ok, handles} -> {:native, handles}
+        {:error, reason} -> {{:unavailable, reason}, []}
+      end
+
+    k = key(s)
+
+    item = %{
+      source: s,
+      ports: ports,
+      watching: watching,
+      active: nil,
+      timer: nil,
+      pending: :full,
+      cursor: nil,
+      status: :indexing
+    }
+
+    state = %{state | ports: Enum.reduce(ports, state.ports, &Map.put(&2, &1, k))}
+    launch(arm(put_in(state.sources[k], item)), k, item)
+  end
+
+  defp file_event(state, _k, :ignore), do: state
+  defp file_event(state, k, :overflow), do: queue(state, k, :full)
+  defp file_event(state, k, {:ok, file}), do: queue(state, k, file)
+
+  defp repair_all(state) do
+    Enum.reduce(Map.keys(state.sources), state, &queue(&2, &1, :repair))
+  end
+
+  defp queue(state, k, work) do
+    case state.sources[k] do
+      nil -> state
+      item -> schedule(state, k, %{item | pending: combine(item.pending, work)})
+    end
+  end
+
+  defp combine(:full, _), do: :full
+  defp combine(_, :full), do: :full
+  defp combine(nil, :repair), do: :repair
+  defp combine(existing, :repair), do: existing
+
+  defp combine(%MapSet{} = seen, path) do
+    if MapSet.size(seen) >= 50, do: :full, else: MapSet.put(seen, path)
+  end
+
+  defp combine(_, path), do: MapSet.new([path])
+
+  defp schedule(state, k, %{pending: pending, timer: nil, active: nil} = item)
+       when not is_nil(pending) do
+    token = make_ref()
+    timer = Process.send_after(self(), {:scan, k, token}, @coalesce_ms)
+    put_in(state.sources[k], %{item | timer: {token, timer}})
+  end
+
+  defp schedule(state, k, item), do: put_in(state.sources[k], item)
+
+  defp launch(state, k, item) do
+    if state.enabled?.(), do: start_job(state, k, item), else: detach(state, k)
+  end
+
+  defp start_job(state, k, item) do
+    %{store: store, opts: opts, scan: scan} = state
+
+    task =
+      Task.Supervisor.async_nolink(state.task_supervisor, fn ->
+        case item.pending do
+          :full -> scan.(item.source, store, opts)
+          paths -> Repair.run(item.source, store, opts, paths, item.cursor)
+        end
+      end)
+
+    state = put_in(state.tasks[task.ref], k)
+    put_in(state.sources[k], %{item | active: task, pending: nil})
+  end
+
+  defp completed(state, ref, result) do
+    {k, tasks} = Map.pop(state.tasks, ref)
+    item = state.sources[k]
+    updated = progress(%{item | active: nil}, result)
+    state.report.(item.source, result)
+    schedule(%{state | tasks: tasks}, k, updated)
+  end
+
+  defp progress(item, {:ok, data}) do
+    pending = if data[:cursor], do: :full, else: item.pending
+
+    %{
+      item
+      | pending: pending,
+        cursor: Map.get(data, :after_file, item.cursor),
+        status: Map.get(data, :coverage, item.status)
+    }
+  end
+
+  defp progress(item, {:error, reason}), do: %{item | status: {:incomplete, reason}}
+
+  defp detach(state, k) do
+    case Map.pop(state.sources, k) do
+      {nil, _} ->
+        state
+
+      {item, rest} ->
+        release(item)
+        tasks = if item.active, do: Map.delete(state.tasks, item.active.ref), else: state.tasks
+        disarm(%{state | sources: rest, tasks: tasks, ports: Map.drop(state.ports, item.ports)})
+    end
+  end
+
+  defp release(item) do
+    Watcher.close(item.ports)
+    if item.timer, do: Process.cancel_timer(elem(item.timer, 1))
+    if item.active, do: Task.shutdown(item.active, :brutal_kill)
+  end
+
+  defp arm(%{timer: nil} = state),
+    do: %{state | timer: Process.send_after(self(), :repair, @repair_ms)}
+
+  defp arm(state), do: state
+
+  defp disarm(%{sources: sources, timer: timer} = state)
+       when map_size(sources) == 0 and is_reference(timer) do
+    Process.cancel_timer(timer)
+    %{state | timer: nil}
+  end
+
+  defp disarm(state), do: state
+
+  defp catalog(state, operation),
+    do: MachineStore.operation({:catalog, operation}, server: state.store)
+
+  defp announce(source, {:ok, %{changed: count}}) when count > 0 do
+    Registry.dispatch(
+      FermixCore.Coding.Registry,
+      {:index, source.home, source.owner},
+      fn registrations ->
+        Enum.each(registrations, fn {pid, _} -> send(pid, {:coding_index, source.executor_id}) end)
+      end
+    )
+  end
+
+  defp announce(_source, _result), do: :unchanged
+end

@@ -1,0 +1,96 @@
+defmodule FermixCore.Coding.HistoryTest do
+  use ExUnit.Case, async: true
+  alias FermixCore.Coding.History
+  alias FermixCore.Coding.Items
+  alias FermixTestSupport.SafeRm
+
+  @id "70000000-0000-4000-8000-000000000001"
+  @secret "hidden-for-test"
+  setup do
+    root = SafeRm.make_tmp_dir!("code-history")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    dir = Path.join(root, "projects/project")
+    File.mkdir_p!(dir)
+    file = Path.join(dir, @id <> ".jsonl")
+    task = %{task_id: "t", account_id: "me", native_id: @id, agent: "claude", source_path: file}
+    %{task: task, root: root}
+  end
+
+  test "raw reasoning never enters a projection and a public summary is desktop detail only" do
+    item = %{"type" => "reasoning", "content" => [@secret], "summary" => ["Checking constraints"]}
+    assert Items.codex(item, :phone) == []
+    assert [%{kind: "summary", text: "Checking constraints"}] = Items.codex(item, :desktop)
+    refute inspect(Items.codex(item, :desktop)) =~ @secret
+
+    assert [%{kind: "reply", text: "Answer"}] =
+             Items.codex(%{"type" => "agentMessage", "text" => "Answer"}, :phone)
+
+    command = %{
+      "type" => "commandExecution",
+      "status" => "completed",
+      "aggregatedOutput" => @secret,
+      "command" => "mix test"
+    }
+
+    refute inspect(Items.codex(command, :phone)) =~ @secret
+    assert [%{kind: "command", status: "completed"}] = Items.codex(command, :phone)
+  end
+
+  test "Claude history pages do not forward thinking signatures, usage, hidden blocks or live handles",
+       ctx do
+    data = [
+      %{type: "user", message: %{content: "Show the changes"}},
+      %{
+        type: "assistant",
+        message: %{
+          content: [
+            %{type: "thinking", thinking: @secret, signature: @secret},
+            %{type: "text", text: "Done."}
+          ],
+          usage: %{output_tokens: 21}
+        }
+      },
+      %{
+        type: "assistant",
+        message: %{
+          content: [
+            %{type: "tool_use", name: "Bash", input: %{command: "mix test", credentials: @secret}}
+          ]
+        }
+      },
+      %{type: "user", message: %{content: [%{type: "tool_result", content: @secret}]}},
+      %{type: "assistant", message: %{content: "Final message"}}
+    ]
+
+    body =
+      Enum.map_join(data, "", fn row -> Jason.encode!(Map.put(row, :sessionId, @id)) <> "\n" end)
+
+    File.write!(ctx.task.source_path, body)
+    opts = [claude_config_dir: ctx.root]
+
+    assert {:ok, %{items: first, next_cursor: cursor}} =
+             History.page(ctx.task, :phone, %{"limit" => 2}, opts)
+
+    assert [%{kind: "user", text: "Show the changes"}, %{kind: "reply", text: "Done."}] = first
+    assert is_binary(cursor)
+
+    assert {:ok, %{items: next, next_cursor: nil}} =
+             History.page(ctx.task, :phone, %{"cursor" => cursor}, opts)
+
+    assert List.last(next).text == "Final message"
+    refute inspect(first ++ next) =~ @secret
+    refute inspect(first ++ next) =~ "usage"
+    assert {:error, :stale_page} = History.page(ctx.task, :phone, %{"cursor" => "forged"}, opts)
+    File.write!(ctx.task.source_path, "{}\n")
+    assert {:error, :stale_page} = History.page(ctx.task, :phone, %{"cursor" => cursor}, opts)
+  end
+
+  test "a substituted history path cannot leave the CLI profile", ctx do
+    target = Path.join(ctx.root, "elsewhere")
+    File.write!(target, "{}\n")
+    File.ln_s!(target, ctx.task.source_path)
+
+    assert {:error, :history_unavailable} =
+             History.page(ctx.task, :desktop, %{}, claude_config_dir: ctx.root)
+  end
+end

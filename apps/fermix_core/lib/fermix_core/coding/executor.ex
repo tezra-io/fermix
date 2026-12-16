@@ -1,0 +1,134 @@
+defmodule FermixCore.Coding.Executor do
+  @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
+
+  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.History
+  alias FermixCore.Coding.Host
+  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Harness.MachineStore
+
+  @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
+  def call(scope, %{"type" => "coding_continue"}) do
+    with {:ok, agents} <- activate(scope, ~w(codex claude)) do
+      {:ok, %{continued: true, agents: agents}}
+    end
+  end
+
+  def call(scope, %{"type" => "coding_check", "agent" => vendor}) do
+    with {:ok, [agent]} <- activate(scope, [vendor]), do: {:ok, agent}
+  end
+
+  def call(scope, %{"type" => "coding_refresh"}) do
+    with {:ok, agents} <- activate(scope, ~w(codex claude)), do: {:ok, %{agents: agents}}
+  end
+
+  def call(scope, %{"type" => "coding_list"} = request) do
+    opts = %{
+      limit: Map.get(request, "limit", 50),
+      project_id: request["project_id"],
+      cursor: request["cursor"],
+      archived: request["archived"],
+      filter: request["filter"],
+      search: request["search"]
+    }
+
+    with {:ok, page} <- catalog(scope, {:list, scope, opts}) do
+      {:ok, Map.put(page, :executor_id, scope.executor_id)}
+    end
+  end
+
+  def call(scope, %{"type" => "coding_grant", "folder_id" => id, "expected_rev" => rev}) do
+    with {:ok, current} <- catalog(scope, {:folder, scope, id}),
+         {:ok, %{folder_id: ^id}} <- Folders.folder(current.cwd, scope, scope.opts),
+         {:ok, :approved} <- catalog(scope, {:grant, scope, id, rev}) do
+      {:ok, %{approved: true, folder_id: id}}
+    else
+      {:ok, _} -> {:error, :folder_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
+    with {:ok, task} <- task(scope, id),
+         do: History.page(task, scope.client, request, Keyword.get(scope.opts, :vendor_opts, []))
+  end
+
+  def call(scope, %{"type" => "coding_open", "task_id" => id}) do
+    with {:ok, task} <- task(scope, id) do
+      view =
+        Map.take(task, [
+          :task_id,
+          :revision,
+          :title,
+          :project_id,
+          :agent,
+          :model,
+          :mode,
+          :source,
+          :holder,
+          :status
+        ])
+
+      {:ok, Map.put(view, :executor_id, scope.executor_id)}
+    end
+  end
+
+  def call(scope, %{"type" => "coding_close", "task_id" => id}),
+    do: {:ok, %{closed: id, executor_id: scope.executor_id}}
+
+  def call(scope, %{"type" => "coding_forget", "task_id" => id, "expected_rev" => rev}) do
+    with {:ok, :forgotten} <- catalog(scope, {:forget, scope, id, rev}),
+         do: {:ok, %{forgotten: id}}
+  end
+
+  def call(_scope, _request), do: {:error, :unsupported_operation}
+
+  @spec task(map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def task(scope, id) when is_map(scope) and is_binary(id) do
+    with {:ok, task} <- catalog(scope, {:open, scope, id}),
+         :ok <- Folders.recheck(task, scope, scope.opts),
+         do: {:ok, task}
+  end
+
+  defp activate(scope, vendors) do
+    check = Keyword.get(scope.opts, :check, &Host.check/2)
+    opts = Keyword.get(scope.opts, :vendor_opts, [])
+    results = Enum.map(vendors, &check.(&1, opts))
+
+    if scope.authorized?.() do
+      Enum.reduce_while(results, {:ok, []}, fn info, {:ok, all} ->
+        activate_profile(scope, info, all)
+      end)
+    else
+      {:error, :not_authorized}
+    end
+  end
+
+  defp activate_profile(scope, %{ready: true, account_id: id} = info, all) do
+    source =
+      scope
+      |> Map.take([:owner, :home, :executor_id])
+      |> Map.merge(%{
+        vendor: info.vendor,
+        account_id: id,
+        generation: Protocol.digest(%{account: id, home: scope.home})
+      })
+
+    case Index.activate(source, Keyword.get(scope.opts, :index, Index)) do
+      :ok -> {:cont, {:ok, [info | all]}}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
+
+  defp activate_profile(scope, info, all) do
+    key = {scope.home, scope.owner, info.vendor}
+
+    case Index.suspend(key, Keyword.get(scope.opts, :index, Index)) do
+      :ok -> {:cont, {:ok, [info | all]}}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
+
+  defp catalog(scope, op), do: MachineStore.operation({:catalog, op}, server: scope.store)
+end

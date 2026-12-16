@@ -3,8 +3,14 @@
 {"type":"coding_turn","coding_v":1,"request_id":"request_2","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","intent":"continue","task_id":"task_id_01","text":"Run the checkout tests.","model_id":"model_id_01","effort_id":"effort_id_01","permission_id":"permission_id_01"}
 {"type":"coding_turn","coding_v":1,"request_id":"request_3","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","intent":"review_once","task_id":"task_id_01","text":"Run the checkout tests.","reviewer_id":"reviewer_id_01","source_turn_id":"source_turn_id_01","preview_id":"preview_id_01","preview_digest":"preview_digest_01"}
 {"type":"coding_status","coding_v":1,"request_id":"request_4","executor_id":"studio_02","binding_revision":1,"original_request_id":"original_request_id_01"}
-{"type":"coding_list","coding_v":1,"request_id":"request_5","executor_id":"studio_02","binding_revision":1,"cursor":"cursor_01","limit":50,"project_id":"project_id_01"}
+{"type":"coding_list","coding_v":1,"request_id":"request_5","executor_id":"studio_02","binding_revision":1,"cursor":"cursor_01","limit":50,"project_id":"project_id_01","archived":false,"filter":"active","search":"search_01"}
 {"type":"coding_open","coding_v":1,"request_id":"request_6","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","cursor":"cursor_01","limit":50}
 {"type":"coding_close","coding_v":1,"request_id":"request_7","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01"}
 {"type":"coding_cancel","coding_v":1,"request_id":"request_8","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","task_id":"task_id_01","turn_id":"turn_id_01"}
 {"type":"coding_steer","coding_v":1,"request_id":"request_9","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","task_id":"task_id_01","turn_id":"turn_id_01","text":"Run the checkout tests."}
+{"type":"coding_continue","coding_v":1,"request_id":"request_10","executor_id":"studio_02","binding_revision":1,"expected_rev":0,"action_window":"action_window_01"}
+{"type":"coding_grant","coding_v":1,"request_id":"request_11","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","folder_id":"folder_id_01"}
+{"type":"coding_forget","coding_v":1,"request_id":"request_12","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","task_id":"task_id_01"}
+{"type":"coding_check","coding_v":1,"request_id":"request_13","executor_id":"studio_02","binding_revision":1,"agent":"codex"}
+{"type":"coding_history","coding_v":1,"request_id":"request_14","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","cursor":"cursor_01","limit":50}
+{"type":"coding_refresh","coding_v":1,"request_id":"request_15","executor_id":"studio_02","binding_revision":1}

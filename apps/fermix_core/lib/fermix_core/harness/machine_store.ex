@@ -40,6 +40,7 @@ defmodule FermixCore.Harness.MachineStore do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Admission
+  alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.OneShot
@@ -184,6 +185,14 @@ defmodule FermixCore.Harness.MachineStore do
   @impl true
   def handle_call(:status, _from, state), do: {:reply, state.status, state}
 
+  def handle_call({:sql, :operation, [:activate_store]}, _from, %{status: :absent} = state) do
+    opened = opened(state.path)
+    {:reply, activation(opened.status), opened}
+  end
+
+  def handle_call({:sql, :operation, [:activate_store]}, _from, state),
+    do: {:reply, activation(state.status), state}
+
   def handle_call({:sql, :marks, []}, _from, %{status: :absent} = state),
     do: {:reply, {:ok, %{}}, state}
 
@@ -230,11 +239,15 @@ defmodule FermixCore.Harness.MachineStore do
     {:noreply, Restart.after_commit(state)}
   end
 
+  defp activation(:open), do: {:ok, :open}
+  defp activation({:unavailable, _file, reason}), do: {:error, {:store_unavailable, reason}}
+
   defp launching?({:turn, {:begin, _}}), do: true
   defp launching?({:reserve, _}), do: true
   defp launching?({:one_shot, {:start, _, _}}), do: true
   defp launching?(_), do: false
 
+  defp execute(conn, {:catalog, op}), do: Catalog.execute(conn, op)
   defp execute(conn, :restart_snapshot), do: Restart.snapshot(conn)
   defp execute(conn, {:turn, op}), do: Turn.execute(conn, op)
   defp execute(conn, {:journal, op}), do: Journal.execute(conn, op)

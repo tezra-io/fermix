@@ -1,0 +1,99 @@
+defmodule FermixCore.Coding.Items do
+  @moduledoc """
+  Positive projection of native items. This is used for history and live
+  activity before assigning any device-visible cursor. Neither raw reasoning
+  nor opaque vendor metadata can pass through as an unknown item.
+  """
+
+  @max_bytes 8_192
+  @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall subAgentActivity webSearch imageView imageGeneration)
+
+  @spec codex(map(), :phone | :desktop) :: [map()]
+  def codex(%{"type" => "agentMessage", "text" => text}, _), do: text_item("reply", text)
+
+  def codex(%{"type" => "userMessage", "content" => blocks}, _) when is_list(blocks),
+    do: Enum.flat_map(blocks, &block(&1, "user"))
+
+  def codex(%{"type" => "reasoning", "summary" => summary}, :desktop) when is_list(summary),
+    do: Enum.flat_map(summary, &text_item("summary", &1))
+
+  def codex(%{"type" => "plan", "text" => text}, _), do: text_item("plan", text)
+
+  def codex(%{"type" => "commandExecution"} = item, audience) do
+    summary = %{kind: "command", status: status(item["status"])}
+
+    if audience == :desktop and is_binary(item["command"]),
+      do: [Map.put(summary, :command, limit(item["command"], 2048))],
+      else: [summary]
+  end
+
+  def codex(%{"type" => "fileChange", "changes" => changes} = item, _) when is_list(changes),
+    do: [%{kind: "files", count: length(changes), status: status(item["status"])}]
+
+  def codex(%{"type" => name} = item, _) when name in @tool_items,
+    do: [%{kind: "tool", name: name, status: status(item["status"])}]
+
+  def codex(%{"type" => "contextCompaction"}, _), do: [%{kind: "compaction"}]
+  def codex(_unknown, _audience), do: []
+
+  @spec claude(map(), :phone | :desktop) :: [map()]
+  def claude(%{"type" => role, "message" => %{"content" => body}} = row, _)
+      when role in ["user", "assistant"] do
+    if row["isMeta"] == true or row["isSidechain"] == true, do: [], else: content(body, role)
+  end
+
+  def claude(%{"type" => "system", "subtype" => "compact_boundary"}, _),
+    do: [%{kind: "compaction"}]
+
+  def claude(_, _), do: []
+
+  defp content(body, role) do
+    kind = if role == "assistant", do: "reply", else: "user"
+    if is_list(body), do: Enum.flat_map(body, &block(&1, kind)), else: text_item(kind, body)
+  end
+
+  defp block(%{"type" => "text", "text" => text}, kind), do: text_item(kind, text)
+
+  defp block(%{"type" => "tool_use", "name" => name}, _) when is_binary(name) do
+    kind =
+      case name do
+        "Bash" -> "command"
+        tool when tool in ["Write", "Edit", "MultiEdit", "NotebookEdit"] -> "files"
+        _ -> "tool"
+      end
+
+    [%{kind: kind, name: limit(name, 128), status: "observed"}]
+  end
+
+  defp block(%{"type" => "tool_result"} = block, _),
+    do: [
+      %{
+        kind: "tool_result",
+        status: if(block["is_error"] == true, do: "failed", else: "completed")
+      }
+    ]
+
+  defp block(_, _), do: []
+
+  defp status(value) when value in ~w(inProgress completed failed declined canceled), do: value
+  defp status(_), do: "observed"
+
+  defp text_item(kind, text) when is_binary(text) and byte_size(text) > 0 do
+    item = %{kind: kind, text: limit(text, @max_bytes)}
+    if byte_size(text) > @max_bytes, do: [Map.put(item, :truncated, true)], else: [item]
+  end
+
+  defp text_item(_, _), do: []
+
+  defp limit(value, max) when byte_size(value) <= max, do: value
+
+  defp limit(value, max) do
+    prefix = binary_part(value, 0, max)
+
+    case :unicode.characters_to_binary(prefix) do
+      text when is_binary(text) -> :binary.copy(text)
+      {:incomplete, valid, _} -> :binary.copy(valid)
+      {:error, valid, _} -> :binary.copy(valid)
+    end
+  end
+end

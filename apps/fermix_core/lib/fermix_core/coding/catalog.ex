@@ -1,0 +1,208 @@
+defmodule FermixCore.Coding.Catalog do
+  @moduledoc """
+  Durable provider inventory in the executor writer. A source generation
+  qualifies every scan, so a late reply cannot resurrect a revoked profile.
+  Only metadata is imported. Native history stays on its original machine.
+  """
+
+  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Inventory
+  alias FermixCore.Coding.Pages
+  alias FermixCore.Memory.Repo.KeptSql, as: DB
+
+  @source "home=? AND owner=? AND vendor=? AND account_id=?"
+  @generation @source <> " AND generation=?"
+
+  @spec folder(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  defdelegate folder(dir, scope, opts), to: Folders
+
+  @spec execute(term(), tuple() | :sources) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:activate, s}) when is_map(s) do
+    sql = """
+    INSERT INTO coding_sources(home,owner,vendor,account_id,generation,coverage)
+    VALUES(?,?,?,?,?,'indexing')
+    ON CONFLICT(home,owner,vendor,account_id) DO UPDATE SET
+      generation=excluded.generation,coverage='indexing',cursor=NULL
+    WHERE generation!=excluded.generation
+    """
+
+    DB.in_transaction(conn, fn ->
+      with :ok <-
+             DB.execute(
+               conn,
+               "DELETE FROM coding_sources WHERE home=? AND owner=? AND vendor=? AND account_id!=?",
+               key(s)
+             ),
+           :ok <- DB.execute(conn, sql, binding_key(s)),
+           :ok <- DB.execute(conn, "UPDATE coding_executor SET adopted=1", []),
+           do: {:ok, :active}
+    end)
+  end
+
+  def execute(conn, {:revoke, s}) when is_map(s) do
+    with :ok <-
+           DB.execute(conn, "DELETE FROM coding_sources WHERE #{@generation}", binding_key(s)),
+         do: {:ok, :revoked}
+  end
+
+  def execute(conn, {:progress, s}) when is_map(s) do
+    sql = "SELECT cursor,coverage,observed_at FROM coding_sources WHERE #{@generation}"
+
+    case DB.query_all(conn, sql, binding_key(s)) do
+      {:ok, [[cursor, status, at]]} ->
+        with {:ok, value} <- decode_cursor(cursor),
+             do: {:ok, %{cursor: value, coverage: status, observed_at: at}}
+
+      {:ok, []} ->
+        {:error, :not_authorized}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  def execute(conn, {:incomplete, s}) when is_map(s) do
+    update_source(conn, s, "coverage='incomplete'", [])
+  end
+
+  def execute(conn, {:page, s, rows, next, status})
+      when is_list(rows) and length(rows) <= 50 and status in [:complete, :indexing, :incomplete] do
+    DB.in_transaction(conn, fn ->
+      with {:ok, encoded} <- Jason.encode(next),
+           {:ok, :updated} <-
+             update_source(conn, s, "cursor=?,coverage=?,observed_at=unixepoch()", [
+               encoded,
+               Atom.to_string(status)
+             ]),
+           {:ok, n} <- Inventory.merge(conn, s, rows) do
+        {:ok, n}
+      end
+    end)
+  end
+
+  def execute(conn, {:delta, s, rows}) when is_list(rows) and length(rows) <= 50 do
+    DB.in_transaction(conn, fn ->
+      with {:ok, _} <- execute(conn, {:progress, s}), do: Inventory.merge(conn, s, rows)
+    end)
+  end
+
+  def execute(conn, {:mark_files, s, marks}) when is_list(marks) and length(marks) <= 50 do
+    DB.in_transaction(conn, fn ->
+      with {:ok, _} <- execute(conn, {:progress, s}), do: save_marks(conn, s, marks)
+    end)
+  end
+
+  def execute(conn, {:marks, s, paths}) when is_list(paths) and length(paths) <= 50 do
+    placeholders = Enum.map_join(paths, ",", fn _ -> "?" end)
+
+    sql =
+      "SELECT file_path,stamp FROM coding_file_marks WHERE #{@source} AND file_path IN (#{placeholders})"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, key(s) ++ paths) do
+      {:ok, Map.new(rows, fn [path, stamp] -> {path, stamp} end)}
+    end
+  end
+
+  def execute(conn, :sources) do
+    sql =
+      "SELECT home,owner,vendor,account_id,generation,executor_id FROM coding_sources CROSS JOIN coding_executor"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, []) do
+      {:ok,
+       for(
+         [h, o, v, a, g, id] <- rows,
+         do: %{home: h, owner: o, vendor: v, account_id: a, generation: g, executor_id: id}
+       )}
+    end
+  end
+
+  def execute(conn, {:forget, scope, id, revision}) when is_binary(id) and is_integer(revision) do
+    DB.in_transaction(conn, fn -> forget(conn, scope, id, revision) end)
+  end
+
+  def execute(conn, {:folder, s, id}) when is_binary(id) do
+    sql = """
+    SELECT root,revision,approved,project_id FROM coding_project_roots
+      WHERE home=? AND owner=? AND folder_id=?
+    """
+
+    case DB.query_all(conn, sql, [s.home, s.owner, id]) do
+      {:ok, [[root, rev, approved, project]]} ->
+        {:ok,
+         %{folder_id: id, cwd: root, revision: rev, approved: approved == 1, project_id: project}}
+
+      {:ok, []} ->
+        {:error, :unknown_folder}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  def execute(conn, {:grant, s, id, rev}) when is_binary(id) and is_integer(rev) do
+    sql = """
+    UPDATE coding_project_roots SET approved=1,revision=revision+1
+    WHERE home=? AND owner=? AND folder_id=? AND revision=?
+    """
+
+    case DB.execute_changes(conn, sql, [s.home, s.owner, id, rev]) do
+      {:ok, 1} -> {:ok, :approved}
+      {:ok, 0} -> {:error, :stale_folder}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def execute(conn, {:list, s, query}) when is_map(query), do: Pages.page(conn, s, query)
+  def execute(conn, {:open, s, id}) when is_binary(id), do: Pages.details(conn, s, id)
+  def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
+
+  defp save_marks(conn, s, marks) do
+    Enum.reduce_while(marks, {:ok, :marked}, fn {path, stamp}, acc ->
+      case Inventory.mark(conn, s, %{source_path: path, stamp: stamp}) do
+        :ok -> {:cont, acc}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp update_source(conn, s, sets, args) do
+    sql = "UPDATE coding_sources SET #{sets} WHERE #{@generation}"
+
+    case DB.execute_changes(conn, sql, args ++ binding_key(s)) do
+      {:ok, 1} -> {:ok, :updated}
+      {:ok, 0} -> {:error, :not_authorized}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp forget(conn, s, id, revision) do
+    sql = """
+    INSERT OR IGNORE INTO coding_suppressed(home,owner,vendor,account_id,native_id)
+    SELECT t.home,t.owner,h.vendor,h.account_id,h.native_id FROM coding_tasks t
+    JOIN coding_threads h ON h.task_id=t.task_id
+    WHERE t.home=? AND t.owner=? AND t.task_id=? AND t.revision=? AND h.native_id IS NOT NULL
+    """
+
+    params = [s.home, s.owner, id, revision]
+
+    delete = """
+    DELETE FROM coding_tasks WHERE home=? AND owner=? AND task_id=? AND revision=?
+      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=? AND ended_at IS NULL)
+    """
+
+    with :ok <- DB.execute(conn, sql, params),
+         {:ok, 1} <- DB.execute_changes(conn, delete, params ++ [id]),
+         :ok <-
+           DB.execute(conn, "DELETE FROM coding_briefs WHERE owner=? AND task_id=?", [s.owner, id]) do
+      {:ok, :forgotten}
+    else
+      {:ok, 0} -> {:error, :stale_or_active}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp key(s), do: [s.home, s.owner, s.vendor, s.account_id]
+  defp binding_key(s), do: key(s) ++ [s.generation]
+  defp decode_cursor(nil), do: {:ok, nil}
+  defp decode_cursor(json), do: Jason.decode(json)
+end

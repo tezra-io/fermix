@@ -1,0 +1,219 @@
+defmodule FermixChannels.Companion.CodeChannelTest do
+  use ExUnit.Case, async: true
+  alias FermixChannels.Companion.Endpoint
+  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Service
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.ParentProcess
+  alias FermixTestSupport.SafeRm
+
+  setup ctx do
+    home = SafeRm.make_tmp_dir!("companion-code")
+    path = Path.join(System.tmp_dir!(), "fermix-code-#{System.unique_integer([:positive])}.sock")
+
+    on_exit(fn ->
+      SafeRm.rm(path)
+      SafeRm.rm_rf!(home)
+    end)
+
+    store = CodingStore.start!()
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil,
+         enabled: true,
+         database_path: Path.join(home, "memory.db"),
+         coding_store: store}
+      )
+
+    connections = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+    registry = :"code_channel_test_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    test = self()
+
+    scan = fn source, _, _ ->
+      send(test, {:scan, source.vendor})
+      {:ok, %{changed: 0, cursor: nil}}
+    end
+
+    index =
+      start_supervised!(
+        {Index,
+         name: nil,
+         store: store,
+         watch: fn _ -> {:ok, []} end,
+         enabled?: fn -> true end,
+         scan: scan}
+      )
+
+    passive = fn vendor, _ -> %{vendor: vendor, ready: false, state: :unverified} end
+    check = fn vendor, _ -> %{vendor: vendor, ready: true, state: :ready, account_id: "work"} end
+
+    original = check
+
+    check = fn vendor, opts ->
+      if ctx[:slow] == true and vendor == "codex" do
+        send(test, {:started, self()})
+
+        receive do
+          :finish -> :ok
+        after
+          10_000 -> raise "missing release"
+        end
+      end
+
+      original.(vendor, opts)
+    end
+
+    coding = [
+      repo: repo,
+      index: index,
+      registry: registry,
+      published?: true,
+      passive: passive,
+      check: check,
+      computer_name: "Studio Mac",
+      always_on?: false,
+      enabled?: fn -> true end
+    ]
+
+    pid = if ctx[:descendant], do: ParentProcess.os_pid(), else: String.to_integer(System.pid())
+
+    connection = [
+      registry: registry,
+      scope: ctx[:scope] || :all,
+      daemon_os_pid: pid,
+      request_opts: [engine_role: %{role: :primary, primary: nil}],
+      primary_epoch: fn -> {:ok, 3} end,
+      move_in_progress: fn -> :none end,
+      coding: coding
+    ]
+
+    opts = [
+      name: nil,
+      socket_path: path,
+      connection_supervisor: connections,
+      connection_opts: connection
+    ]
+
+    start_supervised!({Endpoint, opts})
+
+    {:ok, socket} =
+      :gen_tcp.connect({:local, String.to_charlist(path)}, 0, [
+        :binary,
+        active: false,
+        packet: :line,
+        buffer: 131_072
+      ])
+
+    on_exit(fn -> :gen_tcp.close(socket) end)
+    %{socket: socket, registry: registry, opts: coding}
+  end
+
+  defp send_request(ctx, event) do
+    :ok = :gen_tcp.send(ctx.socket, Jason.encode!(event) <> "\n")
+    {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    Jason.decode!(line)
+  end
+
+  defp hello(ctx, version \\ 8),
+    do:
+      send_request(ctx, %{
+        type: "client_hello",
+        scope: "code",
+        coding_v: 1,
+        protocol_version: version
+      })
+
+  test "a real Code socket reads no chat, subscribes before scanning and stays read only until Continue",
+       ctx do
+    assert %{"type" => "coding_hello", "targets" => [target], "action_window" => window} =
+             hello(ctx)
+
+    assert target["name"] == "Studio Mac"
+    refute target["continued"]
+    assert Registry.lookup(ctx.registry, "main") == []
+
+    read = %{
+      type: "coding_list",
+      coding_v: 1,
+      request_id: "r1",
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"]
+    }
+
+    assert %{"type" => "coding_error", "code" => "continue_required"} = send_request(ctx, read)
+    refute_received {:scan, _}
+
+    first =
+      Map.merge(read, %{
+        type: "coding_continue",
+        request_id: "r2",
+        expected_rev: 0,
+        action_window: window
+      })
+
+    assert %{"type" => "coding_result", "result" => %{"continued" => true}} =
+             send_request(ctx, first)
+
+    assert_receive {:scan, "codex"}
+    assert_receive {:scan, "claude"}
+    assert %{"type" => "coding_result", "result" => %{"rows" => []}} = send_request(ctx, read)
+
+    assert %{"type" => "coding_error"} =
+             send_request(ctx, %{type: "msg", client_msg_id: "chat1", text: "start"})
+
+    assert {:error, :closed} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+  end
+
+  @tag slow: true
+  test "an answer from a slow check is withheld after revocation", ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+
+    msg = %{
+      type: "coding_continue",
+      coding_v: 1,
+      request_id: "slow",
+      executor_id: target["executor_id"],
+      binding_revision: 3,
+      action_window: window,
+      expected_rev: 0
+    }
+
+    :ok = :gen_tcp.send(ctx.socket, [Jason.encode!(msg), "\n"])
+    assert_receive {:started, pid}, 10_000
+
+    identity = %{
+      device: "local_desktop",
+      client: :desktop,
+      role: :primary,
+      caller: :independent,
+      owner: "main"
+    }
+
+    assert {:ok, scope, _} = Service.open(identity, [epoch: 3] ++ ctx.opts)
+    assert :ok = Service.revoke(scope)
+    send(pid, :finish)
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"type" => "coding_error", "code" => "not_authorized"} = Jason.decode!(line)
+  end
+
+  @tag scope: :lists
+  test "an unlabelled phone channel cannot escalate to Code", ctx do
+    assert %{"type" => "error"} = hello(ctx)
+    refute_received {:scan, _}
+  end
+
+  @tag descendant: true
+  test "a command the daemon launched cannot open Code", ctx do
+    assert %{"type" => "error"} = hello(ctx)
+    refute_received {:scan, _}
+  end
+
+  test "an older version cannot select the scope", ctx do
+    assert %{"type" => "error"} = hello(ctx, 7)
+    refute_received {:scan, _}
+  end
+end

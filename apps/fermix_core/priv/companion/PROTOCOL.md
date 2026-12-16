@@ -1754,3 +1754,23 @@ A new task uses revision zero. Continuing a task keeps its original
 provider. Retrying an identical request retrieves the recorded receipt.
 Reuse with different input is a conflict. On an uncertain reply the app
 queries the original ID. Closing the scope detaches the reader.
+
+Begin a fresh stream with `client_hello`, `protocol_version = 8`,
+`scope = "code"` and `coding_v = 1`. A successful `coding_hello` carries
+the primary epoch, an expiring action window, the default agent and the
+targets. Only a home on Always On includes `always_on_executor_id`.
+The client suggests that target for an unbound draft only when ready.
+An explicit choice, a project destination or a saved preference wins.
+Never retarget work automatically.
+
+Use `coding_continue` after the first-use disclosure for that computer.
+It authorizes discovery for this pairing, separately from any folder
+approval. `coding_list` returns up to 50 rows and an opaque cursor.
+Keep the filters while paging. On `stale_page` restart the list.
+`coding_changed` invalidates the named executor. Open a row and fetch
+`coding_history` pages separately. A restricted row requires its folder's
+current revision on `coding_grant`. A terminal-owned session is watch-only.
+A malformed frame closes the stream. An operation error carries the
+original `request_id`. Limit each stream to eight outstanding calls.
+The example exchange in `fixtures/coding_session.jsonl` uses fictitious
+identifiers. An app can receive changes between any two replies.

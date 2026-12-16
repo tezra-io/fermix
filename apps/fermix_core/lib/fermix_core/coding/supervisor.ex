@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Supervisor do
 
   require Logger
 
+  alias FermixCore.Coding.Index
   alias FermixCore.Coding.Login
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
@@ -34,7 +35,8 @@ defmodule FermixCore.Coding.Supervisor do
       MachineStore,
       WorkerManager,
       Login,
-      {Registry, keys: :unique, name: FermixCore.Coding.Registry},
+      {Registry, keys: :duplicate, name: FermixCore.Coding.Registry},
+      Index,
       {DynamicSupervisor, strategy: :one_for_one, name: FermixCore.Coding.Sessions}
     ]
 

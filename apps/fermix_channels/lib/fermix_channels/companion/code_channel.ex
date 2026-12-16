@@ -1,0 +1,128 @@
+defmodule FermixChannels.Companion.CodeChannel do
+  @moduledoc """
+  Dedicated first-party companion scope. No chat subscription, gateway
+  dispatch, general RPC, proposal inbox or arbitrary command surface. The
+  connection owns its socket and subscriptions, never a paid turn.
+  """
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Service
+  alias FermixCore.Companion.Protocol, as: Companion
+
+  @in_flight 8
+
+  @spec open(map(), pos_integer(), pos_integer()) :: {:ok, map()} | {:error, term()}
+  def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch)
+      when client in [:phone, :desktop] and is_binary(id) and version >= 8 and is_integer(epoch) do
+    identity = %{device: id, client: client, role: :primary, owner: "main", caller: :independent}
+    opts = Keyword.put(state.coding_opts, :epoch, epoch)
+
+    with true <- Keyword.get_lazy(opts, :published?, &Protocol.available?/0),
+         {:ok, scope, hello} <- Service.open(identity, opts),
+         :ok <- subscribe(scope, state),
+         :ok <- send_frame(state, Map.merge(hello, %{type: "coding_hello", primary_epoch: epoch})) do
+      code = %{scope: scope, pending: %{}, opened: MapSet.new()}
+      {:ok, %{state | version: version, scope: :code, code: code}}
+    else
+      false -> {:error, :unavailable}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def open(_, _, _), do: {:error, :not_authorized}
+
+  defp subscribe(scope, state) do
+    registry = Keyword.get(state.coding_opts, :registry, FermixCore.Coding.Registry)
+
+    with {:ok, _} <- Registry.register(state.registry, {:code, scope.owner}, scope.actor),
+         {:ok, _} <- Registry.register(registry, {:index, scope.home, scope.owner}, scope.device) do
+      :ok
+    end
+  end
+
+  @spec request(binary(), map()) :: {:cont | :stop, map()}
+  def request(line, %{code: code} = state) when is_binary(line) do
+    with :none <- state.move_in_progress.(),
+         {:ok, %{"type" => "coding_" <> _} = msg} <- Jason.decode(line),
+         :ok <- Protocol.validate(msg) do
+      dispatch(code, state, msg)
+    else
+      _ -> close(state, :invalid_request)
+    end
+  end
+
+  defp dispatch(%{pending: pending}, state, msg) when map_size(pending) >= @in_flight do
+    case send_frame(state, error(msg["request_id"], :busy)) do
+      :ok -> {:cont, state}
+      {:error, _reason} -> {:stop, state}
+    end
+  end
+
+  defp dispatch(code, state, msg) do
+    scope = code.scope
+    task = Task.Supervisor.async_nolink(state.task_supervisor, fn -> Service.call(scope, msg) end)
+    info = Map.take(msg, ~w(type executor_id task_id request_id))
+    {:cont, put_in(state.code.pending[task.ref], info)}
+  end
+
+  @spec handle_info(term(), map()) :: {:noreply, map()} | {:stop, :normal, map()}
+  def handle_info({ref, result}, %{code: code} = state) when is_map_key(code.pending, ref) do
+    Process.demonitor(ref, [:flush])
+    complete(state, ref, result)
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{code: code} = state)
+      when is_map_key(code.pending, ref),
+      do: complete(state, ref, {:error, :operation_failed})
+
+  def handle_info({:coding_index, executor}, %{code: code} = state) do
+    if Service.permitted?(code.scope) and executor == code.scope.executor_id,
+      do: emit(state, %{type: "coding_changed", executor_id: executor}),
+      else: {:noreply, state}
+  end
+
+  def handle_info(_unrelated, state), do: {:noreply, state}
+
+  defp complete(state, ref, result) do
+    {request, remaining} = Map.pop(state.code.pending, ref)
+    state = put_in(state.code.pending, remaining)
+    id = request["request_id"]
+
+    case result do
+      {:ok, view} ->
+        if Service.permitted?(state.code.scope) and state.move_in_progress.() == :none,
+          do: emit(state, %{type: "coding_result", request_id: id, result: view}),
+          else: emit(state, error(id, :not_authorized))
+
+      {:error, reason} ->
+        emit(state, error(id, reason))
+    end
+  end
+
+  defp close(state, reason) do
+    _written = send_frame(state, error(nil, reason))
+    {:stop, state}
+  end
+
+  defp error(id, {:stale_revision, n}), do: Map.put(error(id, :stale_revision), :revision, n)
+
+  defp error(id, reason) when is_atom(reason),
+    do: %{type: "coding_error", request_id: id, code: Atom.to_string(reason)}
+
+  defp error(id, _reason), do: error(id, :operation_failed)
+
+  defp emit(state, frame) do
+    case send_frame(state, frame) do
+      :ok -> {:noreply, state}
+      {:error, _reason} -> {:stop, :normal, state}
+    end
+  end
+
+  defp send_frame(state, frame) do
+    with {:ok, json} <- Jason.encode(Map.put(frame, :coding_v, Protocol.version())),
+         true <- byte_size(json) <= Companion.max_line_bytes() do
+      :gen_tcp.send(state.socket, [json, "\n"])
+    else
+      _ -> {:error, :invalid_output}
+    end
+  end
+end

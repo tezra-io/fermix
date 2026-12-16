@@ -277,6 +277,8 @@
       "required": ["type", "protocol_version"],
       "properties": {
         "type": { "const": "client_hello" },
+        "scope": { "const": "code" },
+        "coding_v": { "const": 1 },
         "protocol_version": { "type": "integer", "minimum": 1 },
         "min_protocol_version": {
           "type": "integer",

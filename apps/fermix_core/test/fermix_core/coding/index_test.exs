@@ -1,0 +1,125 @@
+defmodule FermixCore.Coding.IndexTest do
+  use ExUnit.Case, async: true
+  alias FermixCore.Coding.Discovery
+  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Sources
+  alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+
+  setup do
+    root = SafeRm.make_tmp_dir!("code-file-index")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    dir = Path.join(root, ".claude/projects")
+    project = Path.join(root, "checkout")
+    File.mkdir_p!(Path.join(dir, "project"))
+    File.mkdir_p!(Path.join(project, ".git"))
+    store = CodingStore.start!()
+    {:ok, id} = MachineStore.operation(:executor_id, server: store)
+
+    source = %{
+      vendor: "claude",
+      home: "h",
+      owner: "owner",
+      account_id: "work",
+      generation: "binding",
+      executor_id: id,
+      dir: dir
+    }
+
+    test = self()
+
+    watch = fn s ->
+      send(test, {:observing, s})
+      {:ok, []}
+    end
+
+    report = fn s, result -> send(test, {:reported, s, result}) end
+    opts = [home: Path.join(root, "fermix"), os_home: root, protected: []]
+
+    scan = fn s, server, options ->
+      send(test, {:scan, s})
+      Discovery.batch(s, server, &Sources.claude_page(s, &1, [], options))
+    end
+
+    index =
+      start_supervised!(
+        {Index,
+         [
+           name: nil,
+           store: store,
+           watch: watch,
+           report: report,
+           scan: scan,
+           source_opts: opts,
+           enabled?: fn -> true end
+         ]}
+      )
+
+    %{index: index, source: source, project: project, store: store, opts: opts}
+  end
+
+  @id "10101010-2345-4789-b010-111111111111"
+  defp file(ctx), do: Path.join([ctx.source.dir, "project", @id <> ".jsonl"])
+
+  defp list(ctx) do
+    {:ok, page} = MachineStore.operation({:catalog, {:list, ctx.source, %{}}}, server: ctx.store)
+    page.rows
+  end
+
+  defp initial(ctx),
+    do:
+      Jason.encode!(%{
+        sessionId: @id,
+        type: "user",
+        cwd: ctx.project,
+        message: %{content: "personal prompt"}
+      }) <> "\n"
+
+  test "no discovery before first use, coalesced hints after close and bounded quiet repair",
+       ctx do
+    s = ctx.source
+    assert Index.status(ctx.index) == %{}
+    refute_received {:observing, _}
+    assert :ok = Index.activate(s, ctx.index)
+    assert_receive {:observing, ^s}
+    assert_receive {:scan, ^s}
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
+    File.write!(file(ctx), initial(ctx))
+    for _ <- 1..100, do: Index.hint(ctx.index, s, file(ctx))
+    assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
+    assert [first] = list(ctx)
+    refute inspect(first) =~ "personal prompt"
+
+    File.write!(
+      file(ctx),
+      ~s({"type":"custom-title","customTitle":"Scope fix","sessionId":"#{@id}"}\n),
+      [:append]
+    )
+
+    Index.repair(ctx.index)
+    assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
+    assert [%{title: "Scope fix", task_id: id}] = list(ctx)
+    assert id == first.task_id
+
+    for _ <- 1..4 do
+      Index.repair(ctx.index)
+      assert_receive {:reported, ^s, {:ok, %{changed: 0, reads: 0}}}, 10_000
+    end
+
+    refute_received {:scan, _}
+    assert :ok = Index.revoke(s, ctx.index)
+    assert list(ctx) == []
+    Index.hint(ctx.index, s, file(ctx))
+    assert Index.status(ctx.index) == %{}
+  end
+
+  test "a corrupt header never hides a valid row or fabricates a new one", ctx do
+    File.write!(file(ctx), initial(ctx))
+    invalid = String.replace(file(ctx), @id, "99999999-2323-4123-b234-123456789abc")
+    File.write!(invalid, "not json\n")
+    assert :ok = Index.activate(ctx.source, ctx.index)
+    assert_receive {:reported, _, {:ok, %{changed: 1, coverage: :incomplete}}}, 10_000
+    assert [_] = list(ctx)
+  end
+end

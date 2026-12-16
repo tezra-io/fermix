@@ -1,0 +1,138 @@
+defmodule FermixCore.Coding.SourcesTest do
+  use ExUnit.Case, async: true
+  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Sources
+  alias FermixCore.Coding.Transcript
+  alias FermixTestSupport.SafeRm
+
+  @id "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a01"
+  setup do
+    home = SafeRm.make_tmp_dir!("code-sources")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    project = Path.join(home, "checkout")
+    dir = Path.join(home, ".claude/projects/a")
+    File.mkdir_p!(dir)
+    File.mkdir_p!(Path.join(project, ".git"))
+    root = Path.dirname(dir)
+
+    source = %{
+      vendor: "claude",
+      home: "h",
+      owner: "owner",
+      executor_id: "studio",
+      account_id: "a",
+      generation: "g",
+      dir: root
+    }
+
+    opts = [os_home: home, home: Path.join(home, "private"), protected: []]
+    %{project: project, transcript: Path.join(dir, @id <> ".jsonl"), source: source, opts: opts}
+  end
+
+  defp user(ctx),
+    do:
+      Jason.encode!(%{
+        type: "user",
+        sessionId: @id,
+        cwd: ctx.project,
+        message: %{content: "entire private prompt"}
+      }) <> "\n"
+
+  test "a partial transcript is pending, never used to infer a private title", ctx do
+    File.write!(ctx.transcript, "{\"type\":\"us")
+    assert {:error, :partial} = Transcript.header(ctx.transcript)
+    File.write!(ctx.transcript, user(ctx))
+    assert {:ok, %{title: nil, native_id: @id} = header} = Transcript.header(ctx.transcript)
+    refute inspect(header) =~ "private prompt"
+
+    File.write!(
+      ctx.transcript,
+      ~s({"type":"custom-title","customTitle":"Check retries","sessionId":"#{@id}"}\n),
+      [:append]
+    )
+
+    assert {:ok, %{title: "Check retries"}} = Transcript.header(ctx.transcript)
+    assert {:ok, [row], nil} = Sources.claude_page(ctx.source, nil, [], ctx.opts)
+    assert row.holder == "unknown"
+    assert row.source == "cli"
+    refute inspect(row) =~ "private prompt"
+  end
+
+  test "only native file identity is trusted and title reads stay bounded", ctx do
+    File.write!(ctx.transcript, user(ctx) <> String.duplicate("x", 2_000_000) <> "\n")
+    assert {:ok, %{native_id: @id, read_bytes: n}} = Transcript.header(ctx.transcript)
+    assert n <= 131_072
+    File.write!(ctx.transcript, String.replace(user(ctx), @id, "different"))
+    assert {:error, :session_mismatch} = Transcript.header(ctx.transcript)
+    link = ctx.transcript <> ".link"
+    File.ln_s!(ctx.transcript, link)
+    assert {:error, _} = Transcript.header(link)
+  end
+
+  test "Codex covers every source kind, both archive states and never copies preview text", ctx do
+    source = %{ctx.source | vendor: "codex"}
+    params = Sources.codex_params(nil)
+    assert params["limit"] == 50
+    assert params["currentAccountOnly"]
+
+    assert params["sourceKinds"] ==
+             ~w(cli vscode exec appServer subAgent subAgentReview subAgentCompact subAgentThreadSpawn subAgentOther unknown)
+
+    refute params["archived"]
+
+    data = [
+      %{
+        "id" => @id,
+        "preview" => "private task",
+        "cwd" => ctx.project,
+        "source" => "vscode",
+        "status" => %{"type" => "active"},
+        "updatedAt" => 1
+      }
+    ]
+
+    assert {:ok, [row], next} =
+             Sources.codex_page(source, params, %{"data" => data, "nextCursor" => nil}, ctx.opts)
+
+    assert row.holder == "external"
+    assert row.source == "vscode"
+    refute inspect(row) =~ "private task"
+    archived = Sources.codex_params(next)
+    assert archived["archived"]
+
+    assert {:ok, [%{archived: true}], nil} =
+             Sources.codex_page(source, archived, %{"data" => data}, ctx.opts)
+  end
+
+  test "a corrupt Codex row does not bury good sessions or lose their repair stamps", ctx do
+    source = %{ctx.source | vendor: "codex"}
+    file = Path.join(source.dir, "sessions/2026/01/04/rollout-#{@id}.jsonl")
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "{}\n")
+    row = %{"id" => @id, "cwd" => ctx.project, "updatedAt" => 2, "path" => file}
+    params = Sources.codex_params(nil)
+
+    assert {:incomplete, [%{stamp: mark, source_path: ^file}], %{"archived" => true}} =
+             Sources.codex_page(source, params, %{"data" => [%{}, row]}, ctx.opts)
+
+    assert is_binary(mark)
+    bad = Map.put(row, "path", Path.join(ctx.project, "outside.jsonl"))
+    assert {:ok, [item], _} = Sources.codex_page(source, params, %{"data" => [bad]}, ctx.opts)
+    refute Map.has_key?(item, :source_path)
+  end
+
+  test "Git worktrees share a project, never an execution root", ctx do
+    extra = Path.join(Path.dirname(ctx.project), "other")
+    name = Path.join(ctx.project, ".git/worktrees/other")
+    File.mkdir!(extra)
+    File.mkdir_p!(name)
+    File.write!(Path.join(extra, ".git"), "gitdir: " <> name <> "\n")
+    File.write!(Path.join(name, "commondir"), "../..\n")
+    File.write!(Path.join(name, "gitdir"), Path.join(extra, ".git"))
+    assert {:ok, a} = Folders.folder(ctx.project, ctx.source, ctx.opts)
+    assert {:ok, b} = Folders.folder(extra, ctx.source, ctx.opts)
+    assert a.project_id == b.project_id
+    refute a.folder_id == b.folder_id
+    refute a.root == b.root
+  end
+end

@@ -97,6 +97,47 @@ defmodule FermixCore.Coding.Schema do
   );
   """
 
+  @catalog """
+  ALTER TABLE coding_project_roots ADD COLUMN approved INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE coding_threads ADD COLUMN holder TEXT NOT NULL DEFAULT 'unknown';
+  ALTER TABLE coding_threads ADD COLUMN source_path TEXT;
+  ALTER TABLE coding_threads ADD COLUMN fingerprint TEXT;
+  CREATE TABLE coding_suppressed (
+    home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL,
+    account_id TEXT NOT NULL, native_id TEXT NOT NULL,
+    PRIMARY KEY(home,owner,vendor,account_id,native_id)
+  );
+  CREATE TABLE coding_helpers (
+    home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,account_id TEXT NOT NULL,
+    native_id TEXT NOT NULL,parent_id TEXT NOT NULL,source TEXT NOT NULL,observed_at INTEGER NOT NULL,
+    PRIMARY KEY(home,owner,vendor,account_id,native_id)
+  );
+  CREATE TABLE coding_index (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL, secret TEXT NOT NULL
+  );
+  INSERT INTO coding_index VALUES(1,1,lower(hex(randomblob(32))));
+  CREATE TRIGGER coding_index_insert AFTER INSERT ON coding_tasks
+    BEGIN UPDATE coding_index SET revision=revision+1; END;
+  CREATE TRIGGER coding_index_update AFTER UPDATE ON coding_tasks
+    BEGIN UPDATE coding_index SET revision=revision+1; END;
+  CREATE TRIGGER coding_index_delete AFTER DELETE ON coding_tasks
+    BEGIN UPDATE coding_index SET revision=revision+1; END;
+  CREATE TRIGGER coding_access_update AFTER UPDATE OF approved ON coding_project_roots
+    BEGIN UPDATE coding_index SET revision=revision+1; END;
+  CREATE TRIGGER coding_deactivate AFTER DELETE ON coding_sources
+    BEGIN UPDATE coding_index SET revision=revision+1; END;
+  CREATE INDEX coding_child_task ON coding_threads(task_id,role);
+  CREATE INDEX coding_lookup_turn ON coding_turns(task_id,seq DESC);
+  CREATE TABLE coding_file_marks (
+    home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,account_id TEXT NOT NULL,
+    file_path TEXT NOT NULL, stamp TEXT NOT NULL,
+    PRIMARY KEY(home,owner,vendor,account_id,file_path)
+  );
+  """
+
+  @spec catalog() :: String.t()
+  def catalog, do: @catalog
+
   @home """
   CREATE TABLE IF NOT EXISTS coding_projects (
     home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,

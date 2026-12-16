@@ -37,6 +37,8 @@ defmodule FermixCore.MixProject do
       {:burrito, "~> 1.5"},
       {:exqlite, "~> 0.36.0"},
       {:anubis_mcp, "~> 2.0.0"},
+      # The pinned macOS FSEvents listener for opted-in local session stores.
+      {:file_system, "~> 1.1"},
       {:floki, "~> 0.36"},
       {:jason, "~> 1.4"},
       {:compux, github: "tezra-io/compux", ref: "ff990b5814650eb91f30e81b73fefdc662370011"},

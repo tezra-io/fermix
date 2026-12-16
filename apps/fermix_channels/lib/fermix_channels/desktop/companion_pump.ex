@@ -76,6 +76,7 @@ defmodule FermixChannels.Desktop.CompanionPump do
       supervisor: Keyword.fetch!(opts, :supervisor),
       socket_dir: Keyword.fetch!(opts, :socket_dir),
       kind: Keyword.get(opts, :kind, :desktop),
+      scope: Keyword.get(opts, :scope, :all),
       session: Keyword.get(opts, :session),
       line_bound: line_bound,
       client: nil,
@@ -232,10 +233,14 @@ defmodule FermixChannels.Desktop.CompanionPump do
 
   # A phone's list channel serves the lists and the trips, its edits made via
   # the phone, and its session hears when it draws them (moduledoc).
+  defp for_kind(connection_opts, %{scope: :code} = state),
+    do: Keyword.merge(connection_opts, scope: :code, code_device: {state.kind, state.device_id})
+
   defp for_kind(connection_opts, %{kind: :phone, session: session}) when is_pid(session),
     do: Keyword.merge(connection_opts, scope: :lists, made_via: "phone", draws_to: session)
 
-  defp for_kind(connection_opts, %{kind: :desktop}), do: connection_opts
+  defp for_kind(connection_opts, %{kind: :desktop, device_id: id}),
+    do: Keyword.put(connection_opts, :code_device, {:desktop, id})
 
   # The desktop's app writes its files on the desktop, which the primary's
   # inbox is not on, so the connection offers it no attachments.

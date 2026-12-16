@@ -273,6 +273,8 @@ defmodule FermixChannels.Desktop.Tunnel do
 
   # An `attach_file` is this computer's only once its hello offered the app
   # this computer's inbox; before that, or with none, it is the primary's.
+  defp local(_line, %{coding?: true}), do: :primary
+
   defp local(line, %{version: version} = state) when is_integer(version) do
     with true <- String.contains?(line, "media_") or String.contains?(line, "attach_file"),
          {:ok, %{type: type} = event} when type in @local_events <-
@@ -295,9 +297,9 @@ defmodule FermixChannels.Desktop.Tunnel do
   # The version the app's hello declared, read once.
   defp hello_version(line, %{version: nil} = state) do
     case Jason.decode(line) do
-      {:ok, %{"type" => "client_hello", "protocol_version" => version}}
+      {:ok, %{"type" => "client_hello", "protocol_version" => version} = hello}
       when is_integer(version) ->
-        %{state | version: version}
+        state |> Map.put(:version, version) |> Map.put(:coding?, hello["scope"] == "code")
 
       _other ->
         state

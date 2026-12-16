@@ -92,7 +92,39 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   def execute(conn, {:notices, home, owner, after_seq}, _file),
     do: CodingNotices.page(conn, home, owner, after_seq)
 
+  def execute(conn, {:grant_device, scope}, _file) do
+    sql = """
+    INSERT INTO coding_devices(home,owner,device,executor_id,generation,continued_at)
+    VALUES(?,?,?,?,?,unixepoch())
+    ON CONFLICT(home,owner,device,executor_id) DO UPDATE SET generation=excluded.generation,
+      continued_at=excluded.continued_at WHERE generation!=excluded.generation
+    """
+
+    with :ok <- DB.execute(conn, sql, device(scope)), do: {:ok, :granted}
+  end
+
+  def execute(conn, {:device, scope}, _file) do
+    sql =
+      "SELECT 1 FROM coding_devices WHERE home=? AND owner=? AND device=? AND executor_id=? AND generation=?"
+
+    case DB.query_all(conn, sql, device(scope)) do
+      {:ok, [[1]]} -> {:ok, true}
+      {:ok, []} -> {:ok, false}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def execute(conn, {:revoke_device, scope}, _file) do
+    sql =
+      "DELETE FROM coding_devices WHERE home=? AND owner=? AND device=? AND executor_id=? AND generation=?"
+
+    with :ok <- DB.execute(conn, sql, device(scope)), do: {:ok, :revoked}
+  end
+
   def execute(_conn, _operation, _file), do: {:error, :unknown_operation}
+
+  defp device(scope),
+    do: [scope.home, scope.owner, scope.device, scope.executor_id, scope.generation]
 
   @spec project_run(term(), String.t(), String.t(), String.t()) :: :ok | {:error, term()}
   def project_run(conn, id, executor, status)

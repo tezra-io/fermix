@@ -1,0 +1,199 @@
+defmodule FermixCore.Coding.Sources do
+  @moduledoc """
+  Native discovery adapters. An explicit refresh uses a short-lived worker.
+  File repair only reads local metadata. Neither route issues a model turn.
+  """
+  alias FermixCore.Coding.CodexRPC
+  alias FermixCore.Coding.Discovery
+  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Transcript
+  alias FermixCore.Coding.Watcher
+  alias FermixCore.Harness.Vendors
+
+  @kinds ~w(cli vscode exec appServer subAgent subAgentReview subAgentCompact subAgentThreadSpawn subAgentOther unknown)
+
+  @spec scan(map(), GenServer.server(), keyword()) :: {:ok, map()} | {:error, term()}
+  def scan(%{vendor: "codex"} = source, store, opts) when is_list(opts) do
+    with {:ok, exe} <- Vendors.binary("codex", opts),
+         {:ok, conn} <- CodexRPC.open(exe, opts) do
+      try do
+        Discovery.batch(source, store, fn cursor ->
+          params = codex_params(cursor)
+          id = System.unique_integer([:positive, :monotonic]) + 1
+
+          with {:ok, result, _} <- CodexRPC.call(conn, id, "thread/list", params),
+               do: codex_page(source, params, result, opts)
+        end)
+      after
+        CodexRPC.close(conn)
+      end
+    end
+  end
+
+  def scan(%{vendor: "claude"} = source, store, opts) when is_list(opts) do
+    with {:ok, binary} <- Vendors.binary("claude", opts),
+         {:ok, spec} <- Native.setup("claude", binary, ["agents", "--json", "--all"], opts),
+         {:ok, %{exit: 0, stdout: data, truncated?: false}} <- Native.run(spec, opts),
+         {:ok, list} when is_list(list) <- Jason.decode(data) do
+      Discovery.batch(source, store, &claude_page(source, &1, list, opts))
+    else
+      _ -> {:error, :agent_list_unavailable}
+    end
+  end
+
+  @spec codex_params(nil | map()) :: map()
+  def codex_params(nil), do: codex_params(%{"archived" => false})
+
+  def codex_params(%{"archived" => archive} = position) when is_boolean(archive) do
+    %{
+      "archived" => archive,
+      "limit" => 50,
+      "currentAccountOnly" => true,
+      "sourceKinds" => @kinds,
+      "cursor" => position["cursor"],
+      "useStateDbOnly" => true
+    }
+  end
+
+  @spec codex_page(map(), map(), map(), keyword()) ::
+          {:ok | :incomplete, list(), map() | nil} | {:error, term()}
+  def codex_page(source, params, %{"data" => rows} = reply, opts)
+      when is_list(rows) and length(rows) <= 50 do
+    archive = params["archived"]
+    next = continuation(archive, reply["nextCursor"])
+    page_opts = Folders.for_scan(opts)
+
+    entries =
+      for row <- rows, item = codex(row, archive, source, page_opts), item != :invalid, do: item
+
+    coverage = if length(entries) == length(rows), do: :ok, else: :incomplete
+    {coverage, entries, next}
+  end
+
+  def codex_page(_, _, _, _), do: {:error, :invalid_page}
+
+  defp continuation(true, nil), do: nil
+  defp continuation(false, nil), do: %{"archived" => true}
+  defp continuation(archive, cursor), do: %{"archived" => archive, "cursor" => cursor}
+
+  defp codex(%{"id" => id, "cwd" => cwd, "updatedAt" => at} = row, archive, source, opts)
+       when is_binary(id) and byte_size(id) in 1..256 and is_binary(cwd) and is_integer(at) do
+    location = location(cwd, source, opts)
+
+    status =
+      case row["status"] do
+        %{"type" => "active"} -> "external"
+        %{"type" => "idle"} -> "idle"
+        _ -> "unknown"
+      end
+
+    origin = if row["source"] in @kinds, do: row["source"], else: "unknown"
+
+    Map.merge(location, %{
+      native_id: id,
+      updated_at: at,
+      title: label(row["name"]),
+      source: origin,
+      parent_id: label(row["parentThreadId"]),
+      agent: "codex",
+      model: label(row["model"]),
+      model_provider: label(row["modelProvider"]),
+      holder: status,
+      archived: archive
+    })
+    |> stamped(source, row["path"])
+  end
+
+  defp codex(_row, _, _, _), do: :invalid
+
+  defp stamped(entry, %{dir: _} = source, path) when is_binary(path) do
+    with {:ok, actual} <- Watcher.check(source, path),
+         {:ok, %{type: :regular} = stat} <- File.lstat(actual, time: :posix) do
+      Map.merge(entry, %{source_path: path, stamp: Transcript.stamp(stat)})
+    else
+      _ -> entry
+    end
+  end
+
+  defp stamped(entry, _, _), do: entry
+
+  @spec claude_page(map(), String.t() | nil, list(), keyword()) ::
+          {:ok | :incomplete, list(), String.t() | nil} | {:error, term()}
+  def claude_page(%{dir: dir} = source, cursor, active, opts)
+      when is_binary(dir) and is_list(active) do
+    with {:ok, files} <- files(dir, cursor) do
+      opts = Folders.for_scan(opts)
+      next = if length(files) > 50, do: Enum.at(files, 49)
+      results = for path <- Enum.take(files, 50), do: claude_entry(path, source, active, opts)
+      rows = for {:ok, row} <- results, do: row
+      if length(rows) == length(results), do: {:ok, rows, next}, else: {:incomplete, rows, next}
+    end
+  end
+
+  @spec files(String.t(), String.t() | nil) :: {:ok, [String.t()]} | {:error, term()}
+  def files(dir, cursor) when is_binary(dir) and (is_nil(cursor) or is_binary(cursor)) do
+    case File.ls(dir) do
+      {:ok, names} ->
+        files =
+          names
+          |> Enum.sort()
+          |> Stream.flat_map(&project_files(dir, &1))
+          |> Stream.filter(&(is_nil(cursor) or &1 > cursor))
+          |> Enum.take(51)
+
+        {:ok, files}
+
+      {:error, :enoent} ->
+        {:ok, []}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp project_files(dir, project) do
+    folder = Path.join(dir, project)
+
+    with {:ok, %{type: :directory}} <- File.lstat(folder), {:ok, names} <- File.ls(folder) do
+      for name <- Enum.sort(names), Transcript.name?(name), do: Path.join(folder, name)
+    else
+      _ -> []
+    end
+  end
+
+  @spec claude_entry(String.t(), map(), list(), keyword()) :: {:ok, map()} | {:error, term()}
+  def claude_entry(path, source, active, opts)
+      when is_binary(path) and is_map(source) and is_list(active) do
+    with {:ok, header} <- Transcript.header(path) do
+      info = Enum.find(active, &active?(&1, header.native_id))
+
+      attrs = %{
+        holder: if(info, do: "external", else: "unknown"),
+        agent: "claude",
+        archived: false
+      }
+
+      {:ok, header |> Map.merge(location(header.cwd, source, opts)) |> Map.merge(attrs)}
+    end
+  end
+
+  defp active?(%{"sessionId" => id, "status" => status}, id),
+    do: status in ["running", "active", "waiting"]
+
+  defp active?(_, _), do: false
+
+  defp location(cwd, source, opts) do
+    case Folders.folder(cwd, source, opts) do
+      {:ok, folder} ->
+        folder
+
+      {:error, _reason} ->
+        %{folder_id: Protocol.digest(%{missing: cwd}), root: cwd, cwd: cwd, project_id: nil}
+    end
+  end
+
+  defp label(value) when is_binary(value) and value != "", do: String.slice(value, 0, 160)
+  defp label(_), do: nil
+end

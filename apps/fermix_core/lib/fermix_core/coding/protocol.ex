@@ -9,7 +9,7 @@ defmodule FermixCore.Coding.Protocol do
   """
 
   @version 1
-  @id ~r/\A[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\z/
+  @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
   @external_resource @schema
   @commands @schema
@@ -20,6 +20,11 @@ defmodule FermixCore.Coding.Protocol do
               key = {fields["type"]["const"], get_in(fields, ["intent", "const"])}
               {key, {required, Map.keys(fields) -- required}}
             end)
+
+  # The release step removes this restriction after the engine and app
+  # fixtures have been qualified together. Ordinary channels stay unchanged.
+  @spec available?() :: boolean()
+  def available?, do: false
 
   @spec version() :: pos_integer()
   def version, do: @version
@@ -63,19 +68,36 @@ defmodule FermixCore.Coding.Protocol do
       not Enum.all?(request, &valid?/1) ->
         {:error, :invalid_field}
 
-      request["intent"] in ~w(start build) and request["expected_rev"] != 0 ->
-        {:error, :invalid_revision}
-
-      Map.has_key?(request, "task_id") and request["expected_rev"] == 0 ->
-        {:error, :invalid_revision}
-
       true ->
-        :ok
+        validate_revision(request)
     end
   end
 
+  defp validate_revision(%{"type" => "coding_continue", "expected_rev" => n}) when n != 0,
+    do: {:error, :invalid_revision}
+
+  defp validate_revision(%{"intent" => action, "expected_rev" => n})
+       when action in ["start", "build"] and n != 0,
+       do: {:error, :invalid_revision}
+
+  defp validate_revision(%{"task_id" => _, "expected_rev" => 0}), do: {:error, :invalid_revision}
+  defp validate_revision(_), do: :ok
+
   defp valid?({"coding_v", @version}), do: true
-  defp valid?({"limit", n}), do: n in 1..100
+  defp valid?({"limit", n}), do: n in 1..50
+  defp valid?({"filter", value}), do: value in ~w(active attention)
+  defp valid?({"archived", value}), do: is_boolean(value)
+
+  defp valid?({"search", value}),
+    do:
+      is_binary(value) and byte_size(value) in 1..256 and String.valid?(value) and
+        not String.contains?(value, <<0>>)
+
+  defp valid?({"cursor", value}),
+    do:
+      is_binary(value) and byte_size(value) in 1..1024 and
+        Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, value)
+
   defp valid?({"expected_rev", n}), do: n in 0..9_007_199_254_740_991
 
   defp valid?({k, n}) when k in ~w(binding_revision source_revision),
