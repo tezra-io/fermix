@@ -622,7 +622,8 @@ defmodule FermixChannels.Companion.Requests do
          %{name: :companion, reply_to: pid},
          sink
        )
-       when is_pid(pid), do: %{msg | app_owner: :desktop, private_reply: &sink.(pid, &1)}
+       when is_pid(pid),
+       do: %{msg | app_owner: :desktop, private_reply: private_sender(msg.chat_id, pid, sink)}
 
   defp private_route(
          msg,
@@ -634,9 +635,20 @@ defmodule FermixChannels.Companion.Requests do
          sink
        )
        when is_binary(id),
-       do: %{msg | app_owner: {:phone, id}, private_reply: &sink.({:device, id}, &1)}
+       do: %{
+         msg
+         | app_owner: {:phone, id},
+           private_reply: private_sender(msg.chat_id, {:device, id}, sink)
+       }
 
   defp private_route(msg, _transport, _sink), do: msg
+
+  defp private_sender(profile, target, sink) do
+    fn event ->
+      :ok = Fanout.private_receipt(profile, target, event)
+      sink.(target, event)
+    end
+  end
 
   # A token resolves only on the transport that raised its card, which is the
   # one this request came on, so the card is forgotten and its resolution

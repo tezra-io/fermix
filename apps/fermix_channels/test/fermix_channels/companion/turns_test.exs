@@ -312,6 +312,32 @@ defmodule FermixChannels.Companion.TurnsTest do
     end
   end
 
+  test "a second desktop closes the turn with a private marker and never sees the answer", ctx do
+    id = unique()
+    test = self()
+
+    watcher =
+      Task.async(fn ->
+        {:ok, _} = Registry.register(Companion.registry(), "main", nil)
+        send(test, :watching)
+
+        receive do
+          {:companion_event, %{"t" => "text_done", "turn_id" => turn} = done} ->
+            {turn, done["text"]}
+        after
+          10_000 -> flunk("second desktop did not receive an ending")
+        end
+      end)
+
+    assert_receive :watching
+    :ok = enqueue_private(:companion, ctx, msg_payload(id, "Any news?"))
+    assert_receive {:enqueued, turn}
+    assert :ok = turn.reply_fn.({:private_brief, "Only on this screen."})
+    turn.turn_result_fn.({:completed})
+    assert {"turn-" <> ^id, answer} = Task.await(watcher, 15_000)
+    assert answer == BriefRecall.marker()
+  end
+
   defp enqueue_private(:mobile, c, data),
     do: EventRouter.route(decoded("msg", data), mobile_context(c), request_opts(c))
 
