@@ -19,6 +19,21 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and a chat's next turn reads the turn before it for as long as OpenAI keeps
   it. The system prompt is not covered: it travels in the `instructions`
   field, which OpenAI's cache leaves out.
+- **A Claude model through OpenRouter now reads the prompt cache, and
+  OpenRouter and Venice keep a conversation on one host.** OpenRouter caches a
+  prompt on Anthropic's models only when the request asks, and Fermix did not
+  ask: a tool loop on a Claude model read nothing from the cache on any step.
+  Every OpenRouter request now carries a request-root `cache_control` marker, so
+  OpenRouter places the breakpoint itself; the same loop then read 97% of its
+  later steps' prompt and cost about a quarter as much. Both routers serve a
+  model from several hosts and a request reads only the cache of the host it
+  lands on, so a request now names its conversation, as `session_id` to
+  OpenRouter and `prompt_cache_key` to Venice: on OpenRouter the later steps of
+  a loop read the cache 55 times in 56 with the name and 28 in 35 without, and
+  on Venice they read 87% of their prompt with it and 78% without. The name is
+  the digest OpenAI Codex's `session-id` carries. Mistral and Grok were measured
+  the same way and read the cache as they are sent (85% and 88% of the later
+  steps' prompt), with no gain from a name, so their requests are unchanged.
 
 ## [0.22.1] - 2026-12-12
 

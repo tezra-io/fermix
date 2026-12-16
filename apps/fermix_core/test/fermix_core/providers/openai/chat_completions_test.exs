@@ -594,6 +594,147 @@ defmodule FermixCore.Providers.OpenAI.ChatCompletionsTest do
       assert body["providerOptions"] == %{"gateway" => %{"caching" => "auto"}}
     end
 
+    # OpenRouter caches a prompt on Anthropic's models only when asked. Measured
+    # on a Claude tool loop: no later step read the cache without the marker and
+    # every one did with it; a model that caches by itself read as before.
+    test "sends a request-root cache_control only for :openrouter" do
+      test_pid = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:body, Jason.decode!(raw)})
+
+        Req.Test.json(conn, %{
+          "choices" => [%{"message" => %{"content" => "ok"}}],
+          "usage" => %{"prompt_tokens" => 1, "completion_tokens" => 1, "total_tokens" => 2}
+        })
+      end)
+
+      base_opts = [
+        model: "anthropic/claude-sonnet-4.6",
+        api_key: "sk-or-test",
+        base_url: "https://openrouter.test/api/v1",
+        req_options: [plug: {Req.Test, __MODULE__}]
+      ]
+
+      {:ok, _turn} =
+        ChatCompletions.chat(
+          [%{role: "user", content: "hi"}],
+          [],
+          Keyword.put(base_opts, :provider, :openrouter)
+        )
+
+      assert_receive {:body, openrouter_body}
+      assert openrouter_body["cache_control"] == %{"type" => "ephemeral"}
+      assert openrouter_body["temperature"] == 0.7
+
+      for provider <- [:openai, :mistral, :venice, :vercel, :ollama] do
+        {:ok, _turn} =
+          ChatCompletions.chat(
+            [%{role: "user", content: "hi"}],
+            [],
+            Keyword.put(base_opts, :provider, provider)
+          )
+
+        assert_receive {:body, other_body}
+        refute Map.has_key?(other_body, "cache_control"), "#{provider} sent cache_control"
+      end
+    end
+
+    # Both routers serve one model from several hosts, and a request reads only
+    # the cache of the host it lands on. Each takes a name for the conversation
+    # and keeps its requests together: OpenRouter as `session_id`, Venice as
+    # `prompt_cache_key`. The continuation builds its own request, so it names
+    # the conversation too.
+    test "the conversation the caller names rides under each router's own name for it" do
+      test_pid = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:body, Jason.decode!(raw)})
+
+        Req.Test.json(conn, %{
+          "choices" => [%{"message" => %{"content" => "ok"}}],
+          "usage" => %{"prompt_tokens" => 1, "completion_tokens" => 1, "total_tokens" => 2}
+        })
+      end)
+
+      state = %{
+        messages: [%{role: "user", content: "hi"}],
+        assistant: %{role: "assistant", content: ""},
+        capabilities: []
+      }
+
+      opts = fn provider ->
+        [
+          model: "invented-model",
+          api_key: "test-key",
+          provider: provider,
+          base_url: "https://router.test/v1",
+          conversation_ref: "0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f",
+          req_options: [plug: {Req.Test, __MODULE__}]
+        ]
+      end
+
+      for {provider, field, absent} <- [
+            {:openrouter, "session_id", "prompt_cache_key"},
+            {:venice, "prompt_cache_key", "session_id"}
+          ] do
+        {:ok, _turn} =
+          ChatCompletions.chat([%{role: "user", content: "hi"}], [], opts.(provider))
+
+        assert_receive {:body, first}
+        assert first[field] == "0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f"
+        refute Map.has_key?(first, absent)
+
+        {:ok, _turn} =
+          ChatCompletions.continue(state, [%{call_id: "call-1", output: "42"}], opts.(provider))
+
+        assert_receive {:body, later}
+        assert later[field] == "0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f"
+      end
+
+      for provider <- [:openai, :mistral, :vercel, :ollama] do
+        {:ok, _turn} =
+          ChatCompletions.chat([%{role: "user", content: "hi"}], [], opts.(provider))
+
+        assert_receive {:body, other}
+        refute Map.has_key?(other, "session_id"), "#{provider} sent session_id"
+        refute Map.has_key?(other, "prompt_cache_key"), "#{provider} sent prompt_cache_key"
+      end
+    end
+
+    test "a call that names no conversation sends no name for one" do
+      test_pid = self()
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:body, Jason.decode!(raw)})
+
+        Req.Test.json(conn, %{
+          "choices" => [%{"message" => %{"content" => "ok"}}],
+          "usage" => %{"prompt_tokens" => 1, "completion_tokens" => 1, "total_tokens" => 2}
+        })
+      end)
+
+      for provider <- [:openrouter, :venice] do
+        {:ok, _turn} =
+          ChatCompletions.chat(
+            [%{role: "user", content: "hi"}],
+            [],
+            model: "invented-model",
+            api_key: "test-key",
+            provider: provider,
+            base_url: "https://router.test/v1",
+            req_options: [plug: {Req.Test, __MODULE__}]
+          )
+
+        assert_receive {:body, body}
+        refute Map.has_key?(body, "session_id")
+        refute Map.has_key?(body, "prompt_cache_key")
+      end
+    end
+
     # M12 §2.3-5: the adapter serves several providers; attribution must
     # come from the resolver, never default to :openai.
     test "raises when the :provider opt is missing" do

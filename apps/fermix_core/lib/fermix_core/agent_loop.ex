@@ -480,7 +480,8 @@ defmodule FermixCore.AgentLoop do
   defp context_agent(_context), do: nil
 
   # An opaque, stable name for the conversation this loop runs in, for a
-  # provider that scopes its prompt cache to one (OpenAI Codex's `session-id`):
+  # provider that keeps its prompt cache by conversation (OpenAI Codex's
+  # `session-id`, OpenRouter's `session_id`, Venice's `prompt_cache_key`):
   # every turn of a chat shares it, and each run of a scheduled job has its
   # own. A digest, because the key spells a channel and a chat id.
   defp conversation_ref(%{conversation_key: key}) when not is_nil(key) do
