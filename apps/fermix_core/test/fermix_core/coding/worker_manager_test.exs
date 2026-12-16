@@ -51,6 +51,53 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert %{status: :stopped, active: 0} = WorkerManager.status(target)
   end
 
+  test "the real execution VM speaks Codex RPC and only sends projected events back" do
+    server = start_worker()
+
+    script = ~S"""
+    set -eu
+    IFS= read -r init
+    printf 'vendor-stderr-fixture\n' >&2
+    case "$init" in *initialize*) ;; *) exit 31 ;; esac
+    printf '%s\n' '{"id":1,"result":{"userAgent":"fermix/0.177.4"}}'
+    IFS= read -r initialized
+    IFS= read -r start
+    case "$start" in *thread/start*) ;; *) exit 32 ;; esac
+    printf '{"id":2,"result":{"thread":{"id":"a"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$PWD"
+    IFS= read -r turn
+    printf '%s\n' '{"id":3,"result":{"turn":{"id":"t"}}}' '{"method":"item/reasoning/textDelta","params":{"threadId":"a","turnId":"t","delta":"secret"}}' '{"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"completed"}}}'
+    """
+
+    spec =
+      Map.merge(command("interactive"), %{
+        cwd: "/",
+        driver: "codex",
+        program: "/bin/sh",
+        argv: ["-c", script]
+      })
+
+    assert {:ok, stream} = WorkerManager.start(spec, server)
+
+    assert :ok =
+             WorkerManager.input(stream, Jason.encode!(%{type: "open", native_id: nil}) <> "\n")
+
+    assert %{"type" => "bound", "native_id" => "a"} = next_message(stream)
+
+    assert :ok =
+             WorkerManager.input(stream, Jason.encode!(%{type: "send", text: "example"}) <> "\n")
+
+    assert %{"type" => "started"} = next_message(stream)
+    assert %{"type" => "result", "outcome" => "completed"} = next_message(stream)
+    ref = stream.ref
+    assert_receive {:command_host_exit, ^ref, {:ok, %{exit: 0}}}, 10_000
+  end
+
+  defp next_message(%{ref: ref} = stream) do
+    assert_receive {:command_host_data, ^ref, data}, 10_000
+    WorkerManager.ack(stream)
+    Jason.decode!(data)
+  end
+
   test "a paid turn is never given a wall clock, idle timeout or a caller-selected mode" do
     target = start_worker()
 

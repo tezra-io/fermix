@@ -362,6 +362,46 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute inspect(meta) =~ "confidential"
   end
 
+  test "a stale steering revision cannot reach a provider and Stop sends a native interrupt first",
+       ctx do
+    script = ~S"""
+    set -eu
+    IFS= read -r line
+    echo '{"type":"bound","native_id":"thread-b"}'
+    IFS= read -r prompt
+    IFS= read -r update
+    printf '%s\n' "$update" >> requests
+    IFS= read -r stop
+    printf '%s\n' "$stop" >> requests
+    echo '{"type":"result","outcome":"interrupted"}'
+    """
+
+    make = fn task, _, _ ->
+      {:ok, %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}, interrupt: true}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, r} = Service.call(s, draft)
+    assert_receive {:coding_activity, _, _, :running}, 15_000
+    attrs = %{"turn_id" => r.turn_id, "task_id" => r.task_id, "expected_rev" => r.revision}
+    good = request(s, "steer", Map.put(attrs, "text", "also test"))
+
+    assert {:error, {:stale_revision, _}} =
+             Service.call(s, %{good | "expected_rev" => 77, "request_id" => "stale"})
+
+    assert {:ok, %{accepted: true}} = Service.call(s, good)
+    assert {:ok, _} = Service.call(s, request(s, "cancel", attrs))
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+
+    assert [%{"type" => "steer", "text" => "also test"}, %{"type" => "interrupt"}] =
+             Path.join(ctx.project, "requests")
+             |> File.read!()
+             |> String.split("\n", trim: true)
+             |> Enum.map(&Jason.decode!/1)
+  end
+
   test "Stop addresses a single turn, holds its root until cleanup, closes the decision and releases its slot",
        ctx do
     s = ctx.phone

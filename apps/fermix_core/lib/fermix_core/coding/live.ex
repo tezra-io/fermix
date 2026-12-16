@@ -111,6 +111,8 @@ defmodule FermixCore.Coding.Live do
       cards: %{},
       buffer: "",
       bound: false,
+      stopping: false,
+      interrupt: program[:interrupt] == true or is_binary(program[:driver]),
       outcome: nil,
       reason: nil
     }
@@ -119,7 +121,20 @@ defmodule FermixCore.Coding.Live do
   end
 
   @impl true
-  def handle_continue(:stop, s), do: halt(s, s.outcome, s.reason)
+  # A native interrupt gives the provider a chance to commit its own
+  # interrupted turn. The short cleanup grace only starts on explicit Stop.
+  def handle_continue(:stop, %{interrupt: true, bound: true} = s) do
+    case input(s, %{type: "interrupt"}) do
+      :ok ->
+        Process.send_after(self(), :stop_group, 2_000)
+        {:noreply, s}
+
+      {:error, _reason} ->
+        halt(s, "interrupted", "owner_stop")
+    end
+  end
+
+  def handle_continue(:stop, s), do: halt(s, "interrupted", "owner_stop")
 
   def handle_continue({:launch, program}, s) do
     worker = Keyword.get(s.scope.opts, :worker, WorkerManager)
@@ -166,6 +181,9 @@ defmodule FermixCore.Coding.Live do
   def handle_call({:control, _, turn, _}, _, s) when turn != s.r.turn_id,
     do: {:reply, {:error, :wrong_turn}, s}
 
+  def handle_call({:control, _, _, _}, _, %{stopping: true} = s),
+    do: {:reply, {:error, :stopping}, s}
+
   def handle_call({:control, _, _, _}, _, %{outcome: result} = s) when not is_nil(result),
     do: {:reply, {:error, :already_terminal}, s}
 
@@ -178,7 +196,7 @@ defmodule FermixCore.Coding.Live do
 
   def handle_call({:control, _, _, %{"type" => "coding_cancel"} = req}, _, s) do
     with {:ok, :stopping} <- transition(s, {:stopping, req["expected_rev"]}) do
-      {:reply, {:ok, %{status: "stopping"}}, %{s | outcome: "interrupted", reason: "owner_stop"},
+      {:reply, {:ok, %{status: "stopping"}}, %{s | stopping: true, reason: "owner_stop"},
        {:continue, :stop}}
     else
       {:error, reason} -> {:reply, {:error, reason}, s}
@@ -188,6 +206,7 @@ defmodule FermixCore.Coding.Live do
   def handle_call({:control, _, _, %{"type" => "coding_steer"} = req}, _, s) do
     with true <- s.c.agent == "codex" and s.bound and s.cards == %{},
          :ok <- authorized(s),
+         {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
          :ok <- input(s, %{type: "steer", text: req["text"]}) do
       {:reply, {:ok, %{accepted: true}}, s}
     else
@@ -208,6 +227,7 @@ defmodule FermixCore.Coding.Live do
     cond do
       WorkerManager.unconfirmed?(result) -> settle(s, "unknown", "worker_lost")
       s.outcome -> settle(s, s.outcome, s.reason)
+      s.stopping -> settle(s, "interrupted", "owner_stop")
       true -> settle(s, "failed", "incomplete_result")
     end
   end
@@ -219,6 +239,9 @@ defmodule FermixCore.Coding.Live do
     Activity.publish(s.scope, s.r, :progress)
     {:noreply, %{s | activity_tick: nil}}
   end
+
+  def handle_info(:stop_group, %{stopping: true, outcome: nil} = s),
+    do: halt(s, "interrupted", "owner_stop")
 
   def handle_info(:revoked, s), do: halt(s, "interrupted", "access_revoked")
   def handle_info(:answer_failed, s), do: halt(s, "failed", "answer_unconfirmed")
@@ -245,9 +268,16 @@ defmodule FermixCore.Coding.Live do
     end
   end
 
+  defp event(%{stopping: true}, %{"type" => "result", "outcome" => status})
+       when status in ~w(completed interrupted failed),
+       do: {:end_turn, status, if(status == "interrupted", do: "owner_stop")}
+
+  defp event(%{stopping: true} = s, _), do: {:ok, s}
+
   defp event(%{bound: false} = s, %{"type" => "bound", "native_id" => id} = ev) do
     with :ok <- authorized(s),
-         {:ok, :running} <- transition(s, {:bound, id, ev["model"], ev["model_provider"]}),
+         {:ok, :running} <-
+           transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
          :ok <- input(s, %{type: "send", text: s.prompt}) do
       Activity.publish(s.scope, s.r, :running)
       {:ok, %{s | bound: true, prompt: nil}}

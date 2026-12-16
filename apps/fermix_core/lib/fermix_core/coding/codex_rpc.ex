@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.CodexRPC do
 
   @max_buffer 4_194_304
   @client %{name: "fermix", title: "Fermix", version: "1"}
-  @methods ~w(account/read account/login/start account/login/cancel thread/list thread/read thread/turns/list model/list)
+  @methods ~w(account/read account/login/start account/login/cancel thread/list thread/read thread/turns/list model/list config/read configRequirements/read)
   @type conn :: %{stream: WorkerManager.stream(), rest: binary(), monitor: reference()}
 
   @spec open(String.t(), keyword()) :: {:ok, conn()} | {:error, term()}
@@ -38,14 +38,7 @@ defmodule FermixCore.Coding.CodexRPC do
   end
 
   @spec close(conn()) :: :ok | {:error, term()}
-  def close(%{stream: stream, monitor: mon}) do
-    Process.demonitor(mon, [:flush])
-
-    case WorkerManager.cancel(stream) do
-      {:error, :stale_operation} -> :ok
-      result -> result
-    end
-  end
+  def close(%{stream: stream, monitor: mon}), do: Native.close(stream, mon)
 
   @spec call(conn(), integer(), String.t(), map()) :: {:ok, term(), conn()} | {:error, term()}
   def call(conn, id, method, params)

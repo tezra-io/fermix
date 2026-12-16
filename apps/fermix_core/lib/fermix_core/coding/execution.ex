@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Execution do
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Options
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
@@ -117,7 +118,7 @@ defmodule FermixCore.Coding.Execution do
   defp prepare(s, task, req) do
     case Keyword.fetch(s.opts, :prepare) do
       {:ok, build} -> build.(task, req, s.opts)
-      :error -> {:error, :driver_unavailable}
+      :error -> Options.prepare(task, req, s)
     end
   end
 
@@ -137,6 +138,8 @@ defmodule FermixCore.Coding.Execution do
       expected_rev: req["expected_rev"],
       turn_id: Native.id(),
       model: program[:model] || task[:model],
+      permissions: program[:permissions],
+      effort: program[:effort],
       mode: program[:mode_id] || task[:mode]
     })
   end

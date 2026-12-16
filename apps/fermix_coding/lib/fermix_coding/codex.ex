@@ -1,0 +1,283 @@
+defmodule FermixCoding.Codex do
+  @moduledoc "One app-server connection. No user input until the engine commits the returned native thread id."
+  @behaviour FermixCoding.Driver
+  alias FermixCoding.Codex.Approvals
+  alias FermixCoding.Driver
+
+  @access %{"readOnly" => "read-only", "workspaceWrite" => "workspace-write"}
+  @status %{"completed" => "completed", "interrupted" => "interrupted", "failed" => "failed"}
+  @client %{"name" => "fermix", "title" => "Fermix", "version" => "1"}
+
+  @impl true
+  def new(%{"cwd" => dir} = spec) when is_binary(dir) do
+    %{
+      cwd: dir,
+      policy: spec["permissions"] || %{},
+      model: spec["model"],
+      effort: spec["effort"],
+      provider: spec["model_provider"],
+      requested: nil,
+      thread: nil,
+      turn: nil,
+      stage: :cold,
+      pending: %{},
+      patches: %{},
+      counter: 4,
+      review: spec["review"] == true
+    }
+  end
+
+  @impl true
+  def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id})
+      when is_nil(id) or is_binary(id) do
+    call =
+      rpc(1, "initialize", %{
+        "clientInfo" => @client,
+        "capabilities" => %{"experimentalApi" => true}
+      })
+
+    {:ok, %{s | stage: :init, requested: id}, [call]}
+  end
+
+  def control(%{stage: :bound} = s, %{"type" => "send", "text" => text} = cmd)
+      when is_binary(text) do
+    args = %{
+      "threadId" => s.thread,
+      "input" => input(text, cmd),
+      "model" => s.model,
+      "effort" => s.effort
+    }
+
+    {:ok, %{s | stage: :sent}, [rpc(3, "turn/start", args)]}
+  end
+
+  def control(%{stage: :running} = s, %{"type" => "steer", "text" => text})
+      when is_binary(text) do
+    params = %{"threadId" => s.thread, "expectedTurnId" => s.turn, "input" => input(text, %{})}
+    {:ok, %{s | counter: s.counter + 1}, [rpc(s.counter, "turn/steer", params)]}
+  end
+
+  def control(%{stage: :running} = s, %{"type" => "interrupt"}) do
+    {:ok, %{s | counter: s.counter + 1},
+     [rpc(s.counter, "turn/interrupt", %{"threadId" => s.thread, "turnId" => s.turn})]}
+  end
+
+  def control(%{stage: :running} = s, %{"type" => "answer"} = cmd), do: Approvals.answer(s, cmd)
+  def control(_, _), do: {:error, :invalid_control}
+
+  defp input(text, cmd) do
+    [%{"type" => "text", "text" => text, "text_elements" => []} | Map.get(cmd, "images", [])]
+  end
+
+  defp rpc(id, method, params),
+    do:
+      {:write,
+       %{
+         "id" => id,
+         "method" => method,
+         "params" => Map.reject(params, fn {_, v} -> is_nil(v) end)
+       }}
+
+  @impl true
+  def native(s, %{"id" => _, "method" => _} = req) do
+    if s.review, do: {:error, :permission_denied}, else: Approvals.receive_request(s, req)
+  end
+
+  def native(%{stage: :init} = s, %{"id" => 1, "result" => %{"userAgent" => agent}})
+      when is_binary(agent) do
+    if Regex.match?(~r/\Afermix\/0\.177\.\d+\b/, agent) do
+      {:ok, %{s | stage: :opening}, [{:write, %{"method" => "initialized"}}, open(s)]}
+    else
+      {:error, :incompatible}
+    end
+  end
+
+  def native(%{stage: :opening} = s, %{
+        "id" => 2,
+        "result" => %{"thread" => %{"id" => id} = thread} = result
+      })
+      when is_binary(id) and byte_size(id) > 0 do
+    with true <- is_nil(s.requested) or id == s.requested,
+         true <-
+           result["cwd"] == s.cwd and
+             get_in(thread, ["status", "type"]) not in ["active", "systemError"],
+         true <-
+           compatible?(s.model, result["model"]) and
+             compatible?(s.provider, result["modelProvider"]),
+         {:ok, policy} <- verify(s, result) do
+      bound = %{
+        "type" => "bound",
+        "native_id" => id,
+        "model" => result["model"],
+        "model_provider" => result["modelProvider"],
+        "effective" => policy
+      }
+
+      {:ok, %{s | stage: :bound, thread: id}, [{:event, bound}]}
+    else
+      _ -> {:error, :incompatible}
+    end
+  end
+
+  def native(s, %{"id" => 3, "result" => %{"turn" => %{"id" => id}}}) when is_binary(id),
+    do: started(s, id)
+
+  def native(s, %{"id" => id, "result" => _}) when is_integer(id) and id >= 4, do: {:ok, s, []}
+  def native(_, %{"id" => _, "error" => _}), do: {:error, :native_error}
+
+  def native(s, %{"method" => method, "params" => %{"threadId" => thread} = params})
+      when thread == s.thread,
+      do: notification(s, method, params)
+
+  def native(s, %{"method" => _}), do: {:ok, s, []}
+  def native(_, _), do: {:error, :invalid_native_frame}
+
+  defp open(s) do
+    params = %{
+      "cwd" => s.cwd,
+      "model" => s.model,
+      "approvalPolicy" => s.policy["approval"],
+      "approvalsReviewer" => s.policy["reviewer"],
+      "sandbox" => s.policy["sandbox"]
+    }
+
+    cond do
+      s.requested ->
+        rpc(
+          2,
+          "thread/resume",
+          Map.merge(params, %{"threadId" => s.requested, "excludeTurns" => true})
+        )
+
+      s.review ->
+        rpc(2, "thread/start", Map.put(params, "ephemeral", true))
+
+      true ->
+        rpc(2, "thread/start", params)
+    end
+  end
+
+  defp compatible?(nil, _observed), do: true
+  defp compatible?(value, value), do: true
+  defp compatible?(_, _), do: false
+
+  defp verify(s, %{
+         "sandbox" => %{"type" => kind} = sandbox,
+         "approvalPolicy" => approval,
+         "approvalsReviewer" => who
+       })
+       when is_map_key(@access, kind) and approval in ["on-request", "untrusted"] and
+              who in ["user", "auto_review"] do
+    actual = %{
+      "sandbox" => @access[kind],
+      "approval" => approval,
+      "reviewer" => who,
+      "network" => sandbox["networkAccess"]
+    }
+
+    extra = Map.get(sandbox, "writableRoots", [])
+
+    if Enum.all?(s.policy, fn {k, v} -> actual[k] == v end) and is_list(extra) and
+         Enum.all?(extra, &(&1 == s.cwd)) and
+         (not s.review or (kind == "readOnly" and sandbox["networkAccess"] == false)),
+       do: {:ok, actual},
+       else: {:error, :permission_mismatch}
+  end
+
+  defp verify(_, _), do: {:error, :permission_mismatch}
+
+  defp started(%{stage: :sent} = s, id) do
+    {:ok, %{s | stage: :running, turn: id},
+     [{:event, %{"type" => "started", "native_turn" => id, "model" => s.model}}]}
+  end
+
+  defp started(%{turn: id} = s, id), do: {:ok, s, []}
+  defp started(_, _), do: {:error, :unexpected_turn}
+
+  defp notification(s, "turn/started", %{"turn" => %{"id" => id}}) when is_binary(id),
+    do: started(s, id)
+
+  defp notification(s, "serverRequest/resolved", %{"requestId" => id}),
+    do: Approvals.resolve(s, id)
+
+  defp notification(s, _, %{"turnId" => other}) when other != s.turn, do: {:ok, s, []}
+
+  defp notification(%{turn: id} = s, "turn/completed", %{
+         "turn" => %{"id" => id, "status" => outcome}
+       })
+       when is_map_key(@status, outcome) and is_binary(id) do
+    {:ok, %{s | stage: :done}, [{:event, %{"type" => "result", "outcome" => @status[outcome]}}]}
+  end
+
+  defp notification(s, "item/agentMessage/delta", p), do: delta(s, "reply", p)
+  defp notification(s, "item/reasoning/summaryTextDelta", p), do: delta(s, "summary", p)
+  defp notification(s, "item/plan/delta", p), do: delta(s, "plan", p)
+
+  defp notification(s, method, %{"item" => item})
+       when method in ["item/started", "item/completed"] do
+    state = patches(s, item, method)
+    view = project(item, method)
+    {:ok, state, view}
+  end
+
+  defp notification(s, "turn/diff/updated", %{"diff" => diff}) when is_binary(diff) do
+    {:ok, s, [Driver.item("edit", %{"count" => length(:binary.matches(diff, "diff --git "))})]}
+  end
+
+  defp notification(s, "error", %{"willRetry" => true}),
+    do: {:ok, s, [Driver.item("progress", %{"phase" => "retry"})]}
+
+  defp notification(_, "error", _), do: {:error, :native_error}
+  defp notification(s, _, _), do: {:ok, s, []}
+
+  defp delta(s, kind, %{"delta" => text} = p) when is_binary(text) do
+    {:ok, s,
+     [
+       Driver.item(kind, %{
+         "item_id" => p["itemId"],
+         "text" => Driver.text(text, 8_192),
+         "phase" => "delta"
+       })
+     ]}
+  end
+
+  defp delta(s, _, _), do: {:ok, s, []}
+
+  defp patches(s, %{"id" => id, "type" => "fileChange", "changes" => changes}, "item/started")
+       when is_list(changes) and map_size(s.patches) < 12 do
+    if byte_size(Jason.encode!(changes)) <= 32_000, do: put_in(s.patches[id], changes), else: s
+  end
+
+  defp patches(s, %{"id" => id}, "item/completed"), do: %{s | patches: Map.delete(s.patches, id)}
+  defp patches(s, _, _), do: s
+
+  defp project(%{"id" => id, "type" => kind} = item, method) do
+    phase = if method == "item/completed", do: "final", else: "started"
+    tags = %{"item_id" => id, "phase" => phase, "status" => item["status"]}
+    projected(kind, item, tags)
+  end
+
+  defp project(_, _), do: []
+
+  defp projected(kind, item, %{"phase" => "final"} = tags)
+       when kind in ["agentMessage", "plan"] do
+    name = if kind == "plan", do: "plan", else: "reply"
+    [Driver.item(name, Map.put(tags, "text", Driver.text(item["text"], 8_192)))]
+  end
+
+  defp projected("commandExecution", item, tags),
+    do: [Driver.item("command", Map.put(tags, "text", Driver.text(item["command"], 256)))]
+
+  defp projected("fileChange", %{"changes" => changes}, tags) when is_list(changes) do
+    names =
+      for %{"path" => path} <- Enum.take(changes, 32), is_binary(path), do: Path.basename(path)
+
+    [Driver.item("edit", Map.merge(tags, %{"files" => names, "count" => length(changes)}))]
+  end
+
+  defp projected(kind, _, tags)
+       when kind in ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration contextCompaction),
+       do: [Driver.item("tool", Map.put(tags, "name", kind))]
+
+  defp projected(_, _, _), do: []
+end

@@ -76,6 +76,32 @@ defmodule FermixCore.Coding.Native do
     end
   end
 
+  @doc "A short probe owns its stream through the group cleanup receipt."
+  @spec close(WorkerManager.stream(), reference()) :: :ok | {:error, term()}
+  def close(%{ref: ref} = stream, mon) when is_reference(ref) and is_reference(mon) do
+    case WorkerManager.cancel(stream) do
+      :ok -> await_close(ref, mon, 10_000, 64)
+      {:error, :stale_operation} -> await_close(ref, mon, 0, 64)
+      {:error, reason} -> {:error, reason}
+    end
+  after
+    Process.demonitor(mon, [:flush])
+  end
+
+  defp await_close(_, _, _, 0), do: {:error, :cleanup_unconfirmed}
+
+  defp await_close(ref, mon, wait, left) do
+    receive do
+      {:command_host_exit, ^ref, {:error, :cancelled}} -> :ok
+      {:command_host_exit, ^ref, {:ok, _}} -> :ok
+      {:command_host_exit, ^ref, {:error, reason}} -> {:error, reason}
+      {:command_host_data, ^ref, _} -> await_close(ref, mon, wait, left - 1)
+      {:DOWN, ^mon, :process, _, _} -> {:error, :worker_lost}
+    after
+      wait -> if wait == 0, do: :ok, else: {:error, :cleanup_unconfirmed}
+    end
+  end
+
   @spec run(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def run(spec, opts) when is_list(opts) and is_map(spec) do
     with_manager(opts, fn worker ->

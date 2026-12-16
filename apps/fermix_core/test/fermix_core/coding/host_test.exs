@@ -104,6 +104,8 @@ exit 1
     assert %{ready: true, billing: :subscription, account_id: id, recovery: :device_code} =
              Host.check("codex", ctx.opts)
 
+    assert %{active: 0, status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+    refute_received {:command_host_exit, _, _}
     refute id =~ "user-a"
 
     assert %{state: :not_permitted, ready: false} =

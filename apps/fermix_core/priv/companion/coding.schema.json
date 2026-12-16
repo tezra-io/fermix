@@ -136,6 +136,9 @@
         },
         "permission_id": {
           "$ref": "#/$defs/id"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/id"
         }
       },
       "required": [
@@ -213,6 +216,9 @@
         },
         "permission_id": {
           "$ref": "#/$defs/id"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/id"
         }
       },
       "required": [
@@ -275,6 +281,9 @@
           "$ref": "#/$defs/id"
         },
         "permission_id": {
+          "$ref": "#/$defs/id"
+        },
+        "policy_revision": {
           "$ref": "#/$defs/id"
         }
       },
@@ -1127,6 +1136,105 @@
         "binding_revision",
         "task_id",
         "decision_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_options"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "agent": {
+          "$ref": "#/$defs/agent"
+        },
+        "account_id": {
+          "$ref": "#/$defs/id"
+        },
+        "folder_id": {
+          "$ref": "#/$defs/id"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "agent",
+        "account_id",
+        "folder_id"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_permission"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/revision0"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "agent": {
+          "$ref": "#/$defs/agent"
+        },
+        "account_id": {
+          "$ref": "#/$defs/id"
+        },
+        "folder_id": {
+          "$ref": "#/$defs/id"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/id"
+        },
+        "permission_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "agent",
+        "account_id",
+        "folder_id",
+        "policy_revision",
+        "permission_id"
       ]
     }
   ]

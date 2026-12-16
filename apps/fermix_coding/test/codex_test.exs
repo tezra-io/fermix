@@ -1,0 +1,190 @@
+defmodule FermixCoding.CodexTest do
+  use ExUnit.Case, async: true
+  alias FermixCoding.Codex
+
+  @policy %{"sandbox" => "workspace-write", "reviewer" => "user", "approval" => "on-request"}
+  @specimen %{
+    "cwd" => "/checkout",
+    "permissions" => @policy,
+    "effort" => "medium",
+    "model" => "chosen"
+  }
+  @opened %{
+    "thread" => %{"id" => "thread-A", "status" => %{"type" => "idle"}},
+    "model" => "chosen",
+    "cwd" => "/checkout",
+    "approvalPolicy" => "on-request",
+    "approvalsReviewer" => "user",
+    "modelProvider" => "openai",
+    "sandbox" => %{"type" => "workspaceWrite", "networkAccess" => false, "writableRoots" => []}
+  }
+
+  defp init(id \\ nil) do
+    s = Codex.new(@specimen)
+
+    assert {:ok, s, [{:write, %{"id" => 1, "method" => "initialize"} = init}]} =
+             Codex.control(s, %{"type" => "open", "native_id" => id})
+
+    assert get_in(init, ["params", "capabilities", "experimentalApi"])
+
+    assert {:ok, s, [{:write, %{"method" => "initialized"}}, {:write, open}]} =
+             Codex.native(s, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.177.4"}})
+
+    {s, open}
+  end
+
+  defp ready do
+    {s, request} = init()
+    assert request["method"] == "thread/start"
+    assert request["params"]["sandbox"] == "workspace-write"
+
+    assert {:ok, s, [{:event, %{"type" => "bound", "native_id" => "thread-A"}}]} =
+             Codex.native(s, %{"id" => 2, "result" => @opened})
+
+    assert {:ok, s, [{:write, %{"id" => 3, "method" => "turn/start", "params" => args}}]} =
+             Codex.control(s, %{"type" => "send", "text" => "brief"})
+
+    assert args["text"] == nil
+    assert args["threadId"] == "thread-A"
+    assert [%{"type" => "text", "text" => "brief"}] = args["input"]
+    assert args["effort"] == "medium"
+
+    assert {:ok, s, [{:event, %{"type" => "started", "native_turn" => "turn-1"}}]} =
+             Codex.native(s, %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-1"}}})
+
+    s
+  end
+
+  defp message(method, params) do
+    %{
+      "method" => method,
+      "params" => Map.merge(%{"threadId" => "thread-A", "turnId" => "turn-1"}, params)
+    }
+  end
+
+  test "exact native resume and effective policy are verified before any paid input" do
+    {s, r} = init("thread-A")
+    assert r["method"] == "thread/resume"
+    assert r["params"]["threadId"] == "thread-A"
+
+    for wrong <- [
+          %{"cwd" => "/other"},
+          %{"thread" => %{"id" => "other"}},
+          %{"approvalPolicy" => "never"},
+          %{"model" => "different"},
+          %{"approvalsReviewer" => "auto_review"},
+          %{"sandbox" => %{"type" => "dangerFullAccess"}},
+          %{"thread" => %{"id" => "thread-A", "status" => %{"type" => "active"}}}
+        ] do
+      assert {:error, _} = Codex.native(s, %{"id" => 2, "result" => Map.merge(@opened, wrong)})
+    end
+
+    assert {:ok, _, [{:event, %{"type" => "bound"}}]} =
+             Codex.native(s, %{"id" => 2, "result" => @opened})
+  end
+
+  test "commands offer only native choices and relay an exact policy amendment without minting a denial" do
+    s = ready()
+
+    amendment = %{
+      "acceptWithExecpolicyAmendment" => %{"execpolicy_amendment" => ["make", "test"]}
+    }
+
+    msg =
+      message("item/commandExecution/requestApproval", %{
+        "itemId" => "i",
+        "cwd" => "/checkout",
+        "command" => "make test",
+        "availableDecisions" => ["accept", amendment, "cancel"]
+      })
+      |> Map.put("id", 16)
+
+    assert {:ok, s, [{:event, card}]} = Codex.native(s, msg)
+    assert card["detail"] =~ "make test"
+    assert Enum.map(card["choices"], & &1["kind"]) == ~w(allow_once save_rule cancel)
+    chosen = Enum.at(card["choices"], 1)["id"]
+    reply = %{"type" => "answer", "ref" => card["ref"], "choice" => chosen, "answers" => %{}}
+
+    assert {:ok, s, [{:write, %{"id" => 16, "result" => %{"decision" => ^amendment}}}]} =
+             Codex.control(s, reply)
+
+    assert {:error, _} = Codex.control(s, reply)
+    resolved = message("serverRequest/resolved", %{"requestId" => 16})
+    assert {:ok, _, [{:event, %{"type" => "resolved"}}]} = Codex.native(s, resolved)
+  end
+
+  test "structured questions return answers by native question id and no hidden content escapes" do
+    s = ready()
+
+    q = %{
+      "id" => "q",
+      "header" => "Choice",
+      "question" => "Which one?",
+      "options" => [%{"label" => "Safari", "description" => "Browser"}]
+    }
+
+    req =
+      message("item/tool/requestUserInput", %{"questions" => [q]}) |> Map.put("id", "native-q")
+
+    assert {:ok, s, [{:event, card}]} = Codex.native(s, req)
+    assert [%{"id" => "q"}] = card["fields"]
+
+    args = %{
+      "type" => "answer",
+      "ref" => card["ref"],
+      "choice" => hd(card["choices"])["id"],
+      "answers" => %{"q" => "Safari"}
+    }
+
+    assert {:ok, _,
+            [
+              {:write,
+               %{
+                 "id" => "native-q",
+                 "result" => %{"answers" => %{"q" => %{"answers" => ["Safari"]}}}
+               }}
+            ]} = Codex.control(s, args)
+
+    for method <- ["item/reasoning/textDelta", "item/commandExecution/outputDelta"] do
+      assert {:ok, _, []} = Codex.native(s, message(method, %{"delta" => "hidden"}))
+    end
+
+    assert {:ok, _, [{:event, %{"kind" => "summary", "text" => "progress"}}]} =
+             Codex.native(s, message("item/reasoning/summaryTextDelta", %{"delta" => "progress"}))
+  end
+
+  test "native turn ids constrain steering, interruption, file decisions and completion" do
+    s = ready()
+
+    assert {:ok, _,
+            [{:write, %{"method" => "turn/steer", "params" => %{"expectedTurnId" => "turn-1"}}}]} =
+             Codex.control(s, %{"type" => "steer", "text" => "short"})
+
+    assert {:ok, _,
+            [{:write, %{"method" => "turn/interrupt", "params" => %{"turnId" => "turn-1"}}}]} =
+             Codex.control(s, %{"type" => "interrupt"})
+
+    diff = %{
+      "id" => "patch",
+      "type" => "fileChange",
+      "changes" => [%{"path" => "a.ex", "diff" => "+hello"}]
+    }
+
+    assert {:ok, s, _} = Codex.native(s, message("item/started", %{"item" => diff}))
+
+    file =
+      message("item/fileChange/requestApproval", %{"itemId" => "patch"}) |> Map.put("id", "file")
+
+    assert {:ok, _, [{:event, card}]} = Codex.native(s, file)
+    assert card["detail"] =~ "+hello"
+    refute Enum.any?(card["choices"], &(&1["kind"] == "save_rule"))
+    assert {:error, _} = Codex.native(s, put_in(file, ["params", "turnId"], "old"))
+    assert {:error, _} = Codex.native(s, %{"id" => 3, "method" => "unknown", "params" => %{}})
+
+    assert {:ok, _, [{:event, %{"type" => "result", "outcome" => "completed"}}]} =
+             Codex.native(
+               s,
+               message("turn/completed", %{"turn" => %{"id" => "turn-1", "status" => "completed"}})
+             )
+  end
+end

@@ -166,6 +166,20 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec permissions() :: String.t()
+  def permissions do
+    """
+    CREATE TABLE coding_permissions (
+      home TEXT NOT NULL,owner TEXT NOT NULL,vendor TEXT NOT NULL,account_id TEXT NOT NULL,
+      preference TEXT NOT NULL,revision INTEGER NOT NULL,
+      PRIMARY KEY(home,owner,vendor,account_id)
+    );
+    ALTER TABLE coding_threads ADD COLUMN effective TEXT;
+    ALTER TABLE coding_turns ADD COLUMN requested_policy TEXT;
+    ALTER TABLE coding_turns ADD COLUMN effective_policy TEXT;
+    """
+  end
+
   @home """
   CREATE TABLE IF NOT EXISTS coding_projects (
     home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,

@@ -120,6 +120,39 @@ defmodule FermixCore.Coding.Catalog do
     DB.in_transaction(conn, fn -> forget(conn, scope, id, revision) end)
   end
 
+  def execute(conn, {:preference, s, v, account})
+      when is_binary(account) and v in ["codex", "claude"] do
+    sql = "SELECT preference,revision FROM coding_permissions WHERE #{@source}"
+
+    case DB.query_all(conn, sql, [s.home, s.owner, v, account]) do
+      {:ok, []} ->
+        {:ok, {%{}, 0}}
+
+      {:ok, [[value, rev]]} ->
+        with {:ok, fields} <- Jason.decode(value), do: {:ok, {fields, rev}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  def execute(conn, {:save_preference, s, v, account, rev, choice})
+      when is_map(choice) and is_integer(rev) do
+    sql = """
+    INSERT INTO coding_permissions(home,owner,vendor,account_id,preference,revision)
+    SELECT ?1,?2,?3,?4,?5,?6+1 WHERE ?6=0 OR EXISTS(
+      SELECT 1 FROM coding_permissions WHERE home=?1 AND owner=?2 AND vendor=?3 AND account_id=?4)
+    ON CONFLICT(home,owner,vendor,account_id) DO UPDATE SET preference=excluded.preference,
+      revision=excluded.revision WHERE revision=?6
+    """
+
+    case DB.execute_changes(conn, sql, [s.home, s.owner, v, account, Jason.encode!(choice), rev]) do
+      {:ok, 1} -> {:ok, %{revision: rev + 1}}
+      {:ok, _} -> {:error, :stale_options}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   def execute(conn, {:profile, s, agent, account}) when is_binary(agent) and is_binary(account) do
     case DB.query_all(conn, "SELECT generation FROM coding_sources WHERE #{@source}", [
            s.home,

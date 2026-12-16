@@ -1,0 +1,64 @@
+defmodule FermixCoding.Stream do
+  @moduledoc """
+  Bounded, line-oriented native codecs. Keep the unprojected frame and
+  request handles in this VM. Only typed events can cross the private pipe.
+  """
+  alias FermixCoding.Codex
+  alias FermixCoding.Driver
+
+  @frame 4_194_304
+  @type t :: %{codec: module(), state: map(), tail: binary()}
+
+  @spec new(map()) :: t() | nil
+  def new(%{"driver" => "codex", "vendor" => "codex", "mode" => "interactive"} = spec),
+    do: %{codec: Codex, state: Codex.new(spec), tail: ""}
+
+  def new(spec) when is_map(spec) and not is_map_key(spec, "driver"), do: nil
+
+  @spec control(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, atom()}
+  def control(%{codec: codec} = s, data) when is_binary(data) and byte_size(data) <= @frame do
+    with {:ok, cmd} <- message(data),
+         {:ok, next, actions} <- codec.control(s.state, cmd) do
+      {:ok, %{s | state: next}, actions}
+    end
+  end
+
+  @spec output(t(), binary()) :: {:ok, t(), [Driver.action()]} | {:error, atom()}
+  def output(%{tail: tail} = s, data) when is_binary(data) do
+    {partial, lines} = :binary.split(tail <> data, "\n", [:global]) |> List.pop_at(-1)
+
+    if byte_size(partial) <= @frame and length(lines) <= 8192 do
+      decode(s, lines, :binary.copy(partial))
+    else
+      {:error, :frame_limit}
+    end
+  end
+
+  defp decode(s, lines, partial) do
+    batch =
+      Enum.reduce_while(lines, {:ok, s.state, []}, fn line, acc -> step(s.codec, line, acc) end)
+
+    with {:ok, next, actions} <- batch,
+         do: {:ok, %{s | state: next, tail: partial}, Enum.reverse(actions)}
+  end
+
+  defp step(_codec, "", acc), do: {:cont, acc}
+
+  defp step(codec, line, {:ok, state, out}) do
+    with {:ok, msg} <- message(line),
+         {:ok, next, actions} <- codec.native(state, msg) do
+      {:cont, {:ok, next, Enum.reverse(actions, out)}}
+    else
+      {:error, why} -> {:halt, {:error, why}}
+    end
+  end
+
+  defp message(bytes) when byte_size(bytes) <= @frame do
+    case Jason.decode(bytes, strings: :copy) do
+      {:ok, map} when is_map(map) -> {:ok, map}
+      _ -> {:error, :invalid_native_frame}
+    end
+  end
+
+  defp message(_), do: {:error, :frame_limit}
+end

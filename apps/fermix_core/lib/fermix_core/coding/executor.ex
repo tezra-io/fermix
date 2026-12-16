@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Live
+  alias FermixCore.Coding.Options
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
 
@@ -40,6 +41,9 @@ defmodule FermixCore.Coding.Executor do
       {:ok, Map.put(page, :executor_id, scope.executor_id)}
     end
   end
+
+  def call(scope, %{"type" => "coding_options"} = req), do: Options.describe(scope, req)
+  def call(scope, %{"type" => "coding_permission"} = req), do: Options.save(scope, req)
 
   def call(scope, %{"type" => "coding_folders"} = request), do: Folders.page(scope, request)
 
@@ -82,6 +86,12 @@ defmodule FermixCore.Coding.Executor do
           :agent,
           :model,
           :mode,
+          :effective,
+          :failure,
+          :observed_model,
+          :started_at,
+          :last_activity,
+          :ended_at,
           :source,
           :holder,
           :status

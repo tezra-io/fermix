@@ -5,6 +5,7 @@ defmodule FermixCoding.Session do
   wall-clock or silence timer. The engine records the group before dispatch.
   """
   use GenServer, restart: :temporary
+  alias FermixCoding.Stream, as: NativeStream
   alias FermixCoding.Wire
 
   @chunk 16_384
@@ -21,12 +22,14 @@ defmodule FermixCoding.Session do
   @impl true
   def init({bridge, id, spec}) do
     Process.flag(:trap_exit, true)
+    Process.flag(:sensitive, true)
 
     state = %{
       bridge: bridge,
       id: id,
       port: nil,
       pgid: nil,
+      driver: NativeStream.new(spec),
       pending: :queue.new(),
       bytes: 0,
       outstanding: 0,
@@ -76,7 +79,13 @@ defmodule FermixCoding.Session do
   defp spawn_group(program, args, dir, env, mode) do
     # The shell executes only this constant gate. No text, arg or path is
     # interpolated. The gate keeps even a fast command behind the group receipt.
-    gate = if mode in ["interactive", "account"], do: @gate, else: @gate <> " </dev/null"
+    # Providers can print account names and machine paths to stderr. For
+    # native protocols consume only structured errors on stdout.
+    gate =
+      if mode in ["interactive", "account"],
+        do: @gate <> " 2>/dev/null",
+        else: @gate <> " </dev/null"
+
     {executable, argv} = Wire.command("/bin/sh", ["-c", gate, "coding", program | args])
 
     opts = [
@@ -117,7 +126,7 @@ defmodule FermixCoding.Session do
 
   def handle_info({:control, %{"type" => "input", "data" => encoded}}, state) do
     case Base.decode64(encoded) do
-      {:ok, data} -> input(state, data)
+      {:ok, data} -> control(state, data)
       :error -> stop_group(state, "invalid_input")
     end
   end
@@ -128,7 +137,7 @@ defmodule FermixCoding.Session do
     do: drain(%{state | outstanding: n - 1})
 
   def handle_info({port, {:data, data}}, %{port: port, stopping: nil} = state),
-    do: output(state, data)
+    do: received(state, data)
 
   def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
     result = if state.stopping, do: %{"error" => state.stopping}, else: %{"exit" => code}
@@ -159,6 +168,44 @@ defmodule FermixCoding.Session do
     end
 
     :ok
+  end
+
+  defp control(%{driver: nil} = s, data), do: input(s, data)
+  defp control(s, data), do: forward(s, NativeStream.control(s.driver, data))
+
+  defp received(%{driver: nil} = s, data), do: output(s, data)
+  defp received(s, data), do: forward(s, NativeStream.output(s.driver, data))
+
+  defp forward(s, {:ok, driver, actions}) do
+    Enum.reduce_while(actions, {:noreply, %{s | driver: driver}}, &apply_action/2)
+  end
+
+  defp forward(s, {:error, reason}) do
+    code =
+      if reason in [
+           :incompatible,
+           :signed_out,
+           :permission_denied,
+           :unsupported_decision,
+           :authentication_required
+         ], do: reason, else: :native_error
+
+    output(s, Jason.encode!(%{type: "error", code: code}) <> "\n")
+  end
+
+  defp apply_action({kind, packet}, {:noreply, state}) do
+    line = Jason.encode!(packet) <> "\n"
+
+    result =
+      case kind do
+        :write -> input(state, line)
+        :event -> output(state, line)
+      end
+
+    case result do
+      {:noreply, %{stopping: nil}} -> {:cont, result}
+      _ -> {:halt, result}
+    end
   end
 
   defp input(state, data) do

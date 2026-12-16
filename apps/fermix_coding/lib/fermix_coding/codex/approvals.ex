@@ -1,0 +1,188 @@
+defmodule FermixCoding.Codex.Approvals do
+  @moduledoc "Request-specific decisions. The reply holds the original server request id and native value."
+  alias FermixCoding.Driver
+
+  @command "item/commandExecution/requestApproval"
+  @file_request "item/fileChange/requestApproval"
+  @permissions "item/permissions/requestApproval"
+  @ask "item/tool/requestUserInput"
+  @elicitation "mcpServer/elicitation/request"
+
+  @spec receive_request(map(), map()) :: Driver.reply()
+  def receive_request(s, %{"id" => id, "method" => method, "params" => params})
+      when is_map(params) and
+             (is_binary(id) or is_integer(id)) and map_size(s.pending) < 8 do
+    with true <-
+           params["threadId"] == s.thread and params["turnId"] == s.turn and is_binary(s.turn),
+         false <- Enum.any?(s.pending, fn {_, h} -> h.id == id end),
+         {:ok, kind, info, fields} <- describe(method, params, s),
+         true <- info.choices != [] and byte_size(info.detail) <= 32_768 do
+      {card, handle} = Driver.question(kind, info, %{id: id}, fields)
+      {:ok, put_in(s.pending[handle.ref], handle), [{:event, card}]}
+    else
+      _ -> {:error, :unsupported_decision}
+    end
+  end
+
+  def receive_request(_, _), do: {:error, :unsupported_decision}
+
+  defp describe(@command, %{"command" => cmd} = p, _s)
+       when is_binary(cmd) and byte_size(cmd) > 0 do
+    detail =
+      Map.take(
+        p,
+        ~w(command cwd reason networkApprovalContext additionalPermissions proposedNetworkPolicyAmendments proposedExecpolicyAmendment availableDecisions)
+      )
+
+    choices = command_choices(p["availableDecisions"])
+
+    {:ok, "command",
+     %{title: "Run command", detail: Jason.encode!(detail, pretty: true), choices: choices}, []}
+  end
+
+  defp describe(@file_request, %{"itemId" => id} = p, s) do
+    patch = Map.get(s.patches, id)
+
+    list =
+      if is_list(patch) and patch != [],
+        do: ["accept", "decline", "cancel"],
+        else: ["decline", "cancel"]
+
+    values = if p["grantRoot"] && "accept" in list, do: ["acceptForSession" | list], else: list
+    detail = %{"changes" => patch, "grantRoot" => p["grantRoot"], "reason" => p["reason"]}
+
+    {:ok, "edit",
+     %{
+       title: "Change files",
+       detail: Jason.encode!(detail, pretty: true),
+       choices: command_choices(values)
+     }, []}
+  end
+
+  defp describe(@permissions, %{"permissions" => profile} = p, _) when is_map(profile) do
+    detail = Map.take(p, ~w(permissions reason cwd))
+
+    actions = [
+      {"allow_once", "Allow for this turn", %{"scope" => "turn", "permissions" => profile}},
+      {"allow_session", "Allow for this session",
+       %{"scope" => "session", "permissions" => profile}},
+      {"deny", "Deny", %{"permissions" => %{}}}
+    ]
+
+    {:ok, "permission",
+     %{
+       title: "Additional permissions",
+       detail: Jason.encode!(detail, pretty: true),
+       choices: actions
+     }, []}
+  end
+
+  defp describe(@ask, %{"questions" => questions}, _)
+       when is_list(questions) and length(questions) in 1..12 do
+    fields =
+      for %{"id" => id, "question" => text} = q <- questions,
+          is_binary(id) and is_binary(text),
+          q["isSecret"] != true,
+          is_list(q["options"] || []),
+          do: field(id, text, q)
+
+    info = %{
+      title: "Codex has a question",
+      detail: "Answer the questions below.",
+      choices: [{"submit", "Answer", :answers}]
+    }
+
+    if length(fields) == length(questions),
+      do: {:ok, "question", info, fields},
+      else: {:error, :unsupported_decision}
+  end
+
+  defp describe(@elicitation, %{"message" => msg} = p, _) when is_binary(msg) do
+    detail = Map.take(p, ~w(serverName message mode requestedSchema url))
+
+    options = [
+      {"deny", "Decline", %{"action" => "decline"}},
+      {"cancel", "Cancel", %{"action" => "cancel"}}
+    ]
+
+    {:ok, "elicitation",
+     %{title: "Tool needs input", detail: Jason.encode!(detail, pretty: true), choices: options},
+     []}
+  end
+
+  defp describe(_, _, _), do: {:error, :unsupported_decision}
+
+  defp field(id, text, q) do
+    options =
+      for %{"label" => label} = choice <- q["options"] || [], is_binary(label) do
+        description =
+          if is_binary(choice["description"]), do: " – " <> choice["description"], else: ""
+
+        %{"label" => label <> description, "value" => label}
+      end
+
+    %{
+      "id" => id,
+      "label" => text,
+      "options" => options,
+      "free_text" => is_nil(q["options"]) or q["isOther"] == true
+    }
+  end
+
+  defp command_choices(nil), do: command_choices(["accept", "decline", "cancel"])
+
+  defp command_choices(list) when is_list(list) and length(list) <= 16 do
+    for action <- list,
+        {kind, label} <- [describe_action(action)],
+        do: {kind, label, %{"decision" => action}}
+  end
+
+  defp command_choices(_), do: []
+
+  defp describe_action("accept"), do: {"allow_once", "Allow once"}
+  defp describe_action("acceptForSession"), do: {"allow_session", "Allow for this session"}
+  defp describe_action("decline"), do: {"deny", "Decline"}
+  defp describe_action("cancel"), do: {"cancel", "Cancel turn"}
+
+  defp describe_action(%{"acceptWithExecpolicyAmendment" => value}) when is_map(value),
+    do: {"save_rule", "Save command rule"}
+
+  defp describe_action(%{"applyNetworkPolicyAmendment" => value}) when is_map(value),
+    do: {"allow_network", "Apply network rule"}
+
+  defp describe_action(_), do: :unsupported
+
+  @spec answer(map(), map()) :: Driver.reply()
+  def answer(s, %{"ref" => ref, "choice" => choice, "answers" => values}) when is_map(values) do
+    with %{answered: false} = handle <- s.pending[ref],
+         {:ok, action} <- Map.fetch(handle.replies, choice),
+         {:ok, result} <- encode(action, values) do
+      packet = %{"id" => handle.id, "result" => result}
+      {:ok, put_in(s.pending[ref].answered, true), [{:write, packet}]}
+    else
+      _ -> {:error, :invalid_choice}
+    end
+  end
+
+  def answer(_, _), do: {:error, :invalid_choice}
+
+  defp encode(:answers, answers) when map_size(answers) > 0 do
+    values = Map.new(answers, fn {k, v} -> {k, %{"answers" => [v]}} end)
+    {:ok, %{"answers" => values}}
+  end
+
+  defp encode(value, answers) when is_map(value) and map_size(answers) == 0, do: {:ok, value}
+  defp encode(_, _), do: :invalid
+
+  @spec resolve(map(), term()) :: Driver.reply()
+  def resolve(s, id) when is_map(s) do
+    case Enum.find(s.pending, fn {_, h} -> h.id == id end) do
+      {ref, _} ->
+        {:ok, %{s | pending: Map.delete(s.pending, ref)},
+         [{:event, %{"type" => "resolved", "ref" => ref}}]}
+
+      nil ->
+        {:ok, s, []}
+    end
+  end
+end

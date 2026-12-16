@@ -205,8 +205,8 @@ defmodule FermixCore.Coding.Turn do
   defp add_turn(conn, c) do
     sql = """
     INSERT INTO coding_turns(turn_id,task_id,seq,thread_id,actor,intent,requested_model,parent_turn,
-      base,fingerprint,status,started_at)
-    SELECT ?,?,COALESCE(MAX(seq),0)+1,?,?,?,?,?,?,?,'reserved',unixepoch()
+      base,fingerprint,requested_policy,effort,status,started_at)
+    SELECT ?,?,COALESCE(MAX(seq),0)+1,?,?,?,?,?,?,?,?,?,'reserved',unixepoch()
     FROM coding_turns WHERE task_id=?
     """
 
@@ -220,6 +220,8 @@ defmodule FermixCore.Coding.Turn do
       c[:source_turn_id],
       c[:base],
       c[:fingerprint],
+      Jason.encode!(c[:permissions] || %{}),
+      c[:effort],
       c.task_id
     ])
   end

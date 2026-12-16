@@ -30,17 +30,36 @@ defmodule FermixCore.Coding.Lifecycle do
   def authority(_conn, _claim), do: {:error, :access_required}
 
   @spec transition(term(), map(), tuple() | atom()) :: {:ok, term()} | {:error, term()}
-  def transition(conn, r, {:bound, native, model, origin})
+  def transition(conn, r, {:bound, native, model, origin, policy})
       when is_binary(native) and byte_size(native) in 1..256 do
     sql = """
     UPDATE coding_threads SET native_id=?,model=COALESCE(?,model),model_provider=COALESCE(?,model_provider),
-      holder='managed',observed_at=unixepoch() WHERE thread_id=? AND task_id=?
+      effective=?,mode=COALESCE(?,mode),holder='managed',observed_at=unixepoch() WHERE thread_id=? AND task_id=?
       AND (native_id IS NULL OR native_id=?) AND (model_provider IS NULL OR ? IS NULL OR model_provider=?)
     """
 
-    args = [native, model, origin, r.thread_id, r.task_id, native, origin, origin]
+    effective = if is_map(policy), do: Jason.encode!(policy)
+
+    args = [
+      native,
+      model,
+      origin,
+      effective,
+      policy["mode"] || policy["sandbox"],
+      r.thread_id,
+      r.task_id,
+      native,
+      origin,
+      origin
+    ]
 
     with :ok <- one(conn, sql, args, :binding_mismatch),
+         :ok <-
+           DB.execute(
+             conn,
+             "UPDATE coding_turns SET effective_policy=?,observed_model=? WHERE turn_id=?",
+             [effective, model, r.turn_id]
+           ),
          :ok <- phase(conn, r, ["dispatching"], "running", "running") do
       {:ok, :running}
     end
@@ -48,7 +67,7 @@ defmodule FermixCore.Coding.Lifecycle do
 
   def transition(conn, r, {:observed, turn, model}) when is_binary(turn) do
     sql =
-      "UPDATE coding_turns SET native_turn=?,observed_model=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
+      "UPDATE coding_turns SET native_turn=?,observed_model=COALESCE(?,observed_model),last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
 
     with :ok <- one(conn, sql, [turn, model, r.turn_id], :wrong_turn), do: {:ok, :observed}
   end
@@ -90,6 +109,10 @@ defmodule FermixCore.Coding.Lifecycle do
          :ok <- resume(conn, r) do
       change(conn, r, id, "resolved")
     end
+  end
+
+  def transition(conn, r, {:steer, rev}) when is_integer(rev) do
+    with :ok <- current(conn, r, rev), do: {:ok, :current}
   end
 
   def transition(conn, r, {:stopping, rev}) do
