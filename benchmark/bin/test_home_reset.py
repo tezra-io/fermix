@@ -1585,9 +1585,10 @@ def test_snapshot_is_no_verb_of_the_script(scratch):
     assert not (home / state.SNAPSHOT_DIR).exists()
 
 
-# tier.sh, standing in for a sweep that ends red: a finished run with the verdict exit 5
-# at the place its invocation handed it, then a daemon that answers the home. Its
-# inline metadata is joined here, so this file still carries only its own block.
+# tier.sh, standing in for a sweep that ends red: its preflight check passes, then the
+# sweep is a finished run with the verdict exit 5 at the place its invocation handed it,
+# then a daemon that answers the home. Its inline metadata is joined here, so this file
+# still carries only its own block.
 RED_TIER = "\n".join(["#!/usr/bin/env -S uv run --quiet --script", "# /// script",
                       '# requires-python = ">=3.11"', "# ///", ""]) + """\
 import os, pathlib, sys
@@ -1595,6 +1596,8 @@ from datetime import datetime, timezone
 sys.path.insert(0, {bin!r})
 from evallib import aggregate, run_record
 argv = sys.argv[1:]
+if argv[0] == "--check":
+    sys.exit(0)
 inv, comp, run_id = (argv[argv.index(flag) + 1]
                      for flag in ("--invocation-id", "--component", "--run-id"))
 task = "cap_kestrel/one"
@@ -1653,7 +1656,6 @@ def test_run_keeps_the_runners_exit_code_whatever_its_teardown_says(tmp_path, fa
     for name, body in sibling.items():
         (stubs / name).write_text(body)
         (stubs / name).chmod(0o755)
-    (stubs / "run_capability.py").write_text("raise SystemExit(0)\n")   # the preflight
     done = subprocess.run([str(stubs / "capability-daemon.sh"), "run"],
                           env={**os.environ, "FERMIX_CAP_HOME": str(home),
                                "CAPABILITY_PRIVATE": "0", "FERMIX_CAP_OPIK": "0"},

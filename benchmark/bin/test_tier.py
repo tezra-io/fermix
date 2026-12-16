@@ -10,13 +10,17 @@ would exec instead of execing it: no daemon, no network, no spend. The judge's
 Anthropic credential is exercised with ANTHROPIC_API_KEY exported, and with a stub
 `security` first on PATH that answers (or not) for the one keychain item tier.sh
 may read, so no test ever reads the real keychain. Every run gets a HOME of its
-own, so the operator's ~/.fermix-dev never decides which item that is.
+own, so the operator's ~/.fermix-dev never decides which item that is. One test runs
+a judged tier's `--check` on the real runner, with no Anthropic variable and a HOME
+with no profile, so the judge's SDK finds no credential on this host, and an eval home
+that stops the check before it would dial Opik or a daemon.
 
 `capability-daemon.sh run` is exercised through its own `run` and EXIT trap with
 startup and teardown stubbed and a stub `uv`: the invocation record is the real one
-(bin/invocation_record.py, under tmp_path), and each sweep is a stand-in runner that
-takes its place in the invocation and writes its run as the real one does. Run:
-`uv run bin/test_tier.py`."""
+(bin/invocation_record.py, under tmp_path), each preflight check goes through the real
+tier.sh to a stub that answers as the runner's --check would, and each sweep is a
+stand-in runner that takes its place in the invocation and writes its run as the real
+one does. Run: `uv run bin/test_tier.py`."""
 from __future__ import annotations
 
 import fcntl
@@ -307,16 +311,108 @@ def test_only_the_invocation_flags_follow_a_capability_tier(stub_path, args):
     assert p.returncode == 2 and "usage:" in p.stderr and p.stdout == ""
 
 
+# --- a capability tier's check ---------------------------------------------------------
+
+_CAPABILITY_TIERS = ["capability", "capability-judged", "capability-readonly",
+                     "capability-private"]
+
+
+@pytest.mark.parametrize("tier", _CAPABILITY_TIERS)
+def test_a_capability_tier_checks_its_own_command_in_preconditions_only_mode(stub_path, tier):
+    judge, argv = plan(tier, stub_path, args=["--print", "--check", tier],
+                       ANTHROPIC_API_KEY=INVENTED_KEY)
+    swept_judge, swept = plan(tier, stub_path, ANTHROPIC_API_KEY=INVENTED_KEY)
+    assert (judge, argv) == (swept_judge, [*swept, "--check"])
+
+
+@pytest.mark.parametrize("args", [
+    ["--print", "--check", "regression"],                        # not a capability tier
+    ["--print", "--check", "behavioral-isolated"],
+    ["--print", "--check", "capability", *_PLACE],               # a planning command: no place
+    ["--print", "--check"],                                      # no tier
+])
+def test_check_is_a_capability_tiers_planning_command_only(stub_path, args):
+    p = run_print(None, stub_path, args=args, ANTHROPIC_API_KEY=INVENTED_KEY)
+    assert p.returncode == 2 and p.stdout == "" and p.stderr, p.stderr
+
+
+def _recording_uv(tmp_path) -> str:
+    """A PATH entry whose `uv` writes the judge's key and its argv to STUB_SEEN and exits
+    0: tier.sh's real exec path, up to the runner."""
+    directory = tmp_path / "recording"
+    directory.mkdir()
+    uv = directory / "uv"
+    uv.write_text('#!/bin/sh\nprintf "%s\\n%s\\n" "${ANTHROPIC_API_KEY:-}" "$*" > "$STUB_SEEN"\n')
+    uv.chmod(0o755)
+    return str(directory)
+
+
+@pytest.mark.parametrize("source, env", [("<environment>", {JUDGE_KEY: INVENTED_KEY}),
+                                         (KEYCHAIN_SOURCE, {"STUB_KEYCHAIN_KEY": INVENTED_KEY}),
+                                         (None, {})])
+def test_a_tier_check_hands_the_runner_the_key_its_sweep_gets_from_the_same_source(
+        stub_path, tmp_path, source, env):
+    path = _recording_uv(tmp_path) + os.pathsep + stub_path
+    handed = {}
+    for name, args in (("check", ["--check", "capability-private"]),
+                       ("sweep", ["capability-private", *_PLACE])):
+        seen = tmp_path / f"{name}.seen"
+        p = run_print(None, path, args=args, STUB_SEEN=str(seen), **env)
+        assert p.returncode == 0, p.stderr
+        assert INVENTED_KEY not in p.stdout + p.stderr
+        handed[name] = (seen.read_text().splitlines()[0], p.stderr)
+    assert handed["check"] == handed["sweep"]
+    key, said = handed["check"]
+    assert key == (INVENTED_KEY if source else "")
+    assert (f"from {source}" if source else "no ANTHROPIC_API_KEY") in said
+
+
+def _no_judge_credential_env(root: Path, stub_path: str, **extra) -> dict:
+    """A real check's environment in which the judge finds no credential on this host: no
+    ANTHROPIC_* or EVAL_JUDGE_* variable (the SDK's lookup: key, token, profile, config
+    dir, federation), a HOME with no ~/.config/anthropic, the keychain stub answering
+    nothing, and an eval home with no machine.toml, so the check stops on that before
+    it would dial Opik or the daemon."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in CONTROLLED and not k.startswith(("ANTHROPIC_", "EVAL_JUDGE_"))}
+    home = root / "home"
+    home.mkdir(parents=True)
+    return {**env, **UV_ENV, "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1",
+            "PATH": stub_path + os.pathsep + env["PATH"],
+            "FERMIX_EVAL_HOME": str(root / "judge-eval"), "OPIK_PROJECT": "test-eval", **extra}
+
+
+def test_the_runner_refuses_a_judged_check_with_no_credential_and_names_the_judge(
+        tmp_path, stub_path):
+    # The real tier.sh and run_capability.py: --private --judge --check reaches the
+    # runner's preconditions without loading the holdout (config.yaml's dir is absent
+    # under this HOME), and they name the judge only when no credential resolves.
+    checked = {}
+    for name, extra in (("bare", {}), ("keyed", {"STUB_KEYCHAIN_KEY": INVENTED_KEY})):
+        checked[name] = subprocess.run(
+            [TIER_SH, "--check", "capability-private"], cwd=BENCH, capture_output=True,
+            text=True, timeout=RUN_TIMEOUT_S,
+            env=_no_judge_credential_env(tmp_path / name, stub_path, **extra))
+    for done in checked.values():
+        assert done.returncode == 3, done.stdout + done.stderr
+        assert "cannot read capability daemon config" in done.stdout   # the home's own
+        assert "held-out" not in done.stdout + done.stderr
+        assert INVENTED_KEY not in done.stdout + done.stderr
+    assert "judge: anthropic judge found no credential" in checked["bare"].stdout
+    assert "judge:" not in checked["keyed"].stdout
+
+
 # --- capability-daemon.sh run: the invocation it owns ------------------------------------
 
 DAEMON_SH = os.path.join(HERE, "capability-daemon.sh")
 
 
-def _lifted(*names: str) -> str:
-    """The script's own definitions of `names` (run, its EXIT trap and their helpers)."""
-    source = Path(HERE, "capability-daemon.sh").read_text()
-    return "".join(f"{name}() {{\n" + source.split(f"\n{name}() {{\n", 1)[1].split("\n}\n", 1)[0]
-                   + "\n}\n" for name in names)
+def _run_and_its_helpers() -> str:
+    """The script's own `run`, its EXIT trap and every helper defined between them: all
+    of it from teardown() to the command dispatch."""
+    source = Path(DAEMON_SH).read_text()
+    start = source.index("\nteardown() {\n") + 1
+    return source[start:source.index('\ncase "${1:-run}" in\n')] + "\n"
 
 
 # Resolved before any stub `uv` joins PATH: the record and the stand-in runner run on the
@@ -389,26 +485,57 @@ sys.exit(code)
 '''
 
 
+# Each check and sweep the stub `uv` is handed, as one line of STAND_IN_LOG: what it was
+# (check | sweep), then the environment a runner reads, tab-separated, then its argv.
+SEEN = ('seen() {\n'
+        '  printf "%s\\t" "$1" "$PWD" "${FERMIX_EVAL_HOME:-}" "${OPIK_PROJECT:-}" \\\n'
+        '    "${CONFIRM_DAEMON_ISOLATED:-}" "${CONFIRM_ISOLATED_ENV:-}" "${CONFIRM_COST:-}" \\\n'
+        '    "${ANTHROPIC_API_KEY:-}" >> "$STAND_IN_LOG"\n'
+        '  shift; printf "%s\\n" "$*" >> "$STAND_IN_LOG"\n'
+        '}\n')
+# The runner's --check as config.yaml's judge makes it: a judged check (--judge) with no
+# credential is refused on exit 3, naming the judge (the real one: below).
+CHECK = ('    case " $* " in *" --judge "*) if [ -z "${ANTHROPIC_API_KEY:-}" ]; then\n'
+         '      printf "preconditions:\\n  - judge: anthropic judge found no credential\\n"\n'
+         '      exit 3; fi ;; esac\n')
+
+
 def _uv_stub(tmp_path, *, sync_ok=True, check=0) -> None:
-    """A `uv` that answers the private sync and the preflight with chosen results,
-    hands every sweep (it carries --invocation-id) to the stand-in runner, and every
-    step of the invocation record to the real uv."""
+    """A `uv` that answers the private sync with a chosen result and each preflight check
+    as the runner would (`check`, or 3 for a judged one with no credential), hands every
+    sweep (it carries --invocation-id) to the stand-in runner, and every step of the
+    invocation record to the real uv. It logs each check and sweep (SEEN)."""
     runner = tmp_path / "stand_in_runner.py"
     runner.write_text(STAND_IN_RUNNER)
     sync = "echo noise; echo /tmp/fermix-eval-private; exit 0" if sync_ok else "exit 3"
     uv = tmp_path / "uv"
-    uv.write_text('#!/bin/sh\ncase " $* " in\n'
+    uv.write_text('#!/bin/sh\n' + SEEN + 'case " $* " in\n'
                   f'  *"/invocation_record.py "*) exec "{REAL_UV}" "$@" ;;\n'
                   f'  *" sync "*) {sync} ;;\n'
-                  f'  *" --check "*) exit {check} ;;\n'
-                  f'  *" --invocation-id "*)\n'
+                  '  *" --check "*)\n    seen check "$@"\n' + CHECK + f'    exit {check} ;;\n'
+                  f'  *" --invocation-id "*)\n    seen sweep "$@"\n'
                   f'    exec "{REAL_UV}" run --quiet --script "{runner}" "$@" ;;\n'
                   '  *) echo "stub uv: unexpected $*" >&2; exit 97 ;;\nesac\n')
     uv.chmod(0o755)
 
 
+_SEEN_FIELDS = ("kind", "cwd", "home", "project", "daemon_isolated", "isolated_env", "cost",
+                "key")
+
+
+def _seen(tmp_path) -> list[dict]:
+    """Every check and sweep the stub `uv` was handed, in order (none: no log)."""
+    log = tmp_path / "stand-in.log"
+    entries = []
+    for line in log.read_text().splitlines() if log.exists() else []:
+        *env, argv = line.split("\t")
+        entries.append({**dict(zip(_SEEN_FIELDS, env, strict=True)), "argv": argv.split()})
+    return entries
+
+
 def _script(*, up: str, down_exit: int, own: int) -> str:
-    """The real run(), sweep() and EXIT trap, with startup and teardown stubbed: `up`
+    """The real run(), its EXIT trap and its helpers (the preflight, each sweep and the
+    one component-to-tier mapping), with startup and teardown stubbed: `up`
     runs `up` (a fresh up acquires the home: acquired=1), `down` says it cleaned, and
     own_home stands in for the home's owner lock (tested on its own, below). The record
     is the real one, under the test's own reports directory."""
@@ -420,17 +547,23 @@ def _script(*, up: str, down_exit: int, own: int) -> str:
             f'own_home() {{ return {own}; }}\n'
             'record() { "$BIN_DIR/invocation_record.py" --capability-dir "$STAND_IN_CAPABILITY" '
             '"$@"; }\n'
-            + _lifted("teardown", "sweep", "run") + 'run\n')
+            + _run_and_its_helpers() + 'run\n')
 
 
-def _wrapper_env(tmp_path, stub_path, *, public, private, opt_out) -> dict:
+def _wrapper_env(tmp_path, stub_path, *, public, private, opt_out,
+                 judge_key=INVENTED_KEY) -> dict:
+    """The wrapper's environment: the judge's key exported unless `judge_key` is None, and
+    the keychain stub answering nothing, so None leaves the judge with no credential."""
     env = {**{k: v for k, v in os.environ.items() if k not in CONTROLLED}, **UV_ENV,
            "HOME": BARE_HOME, "BENCH": BENCH, "BIN_DIR": HERE,
            "HOME_DIR": str(tmp_path / "disposable-eval"), "PROJECT": "test-eval",
            "STAND_IN_BIN": HERE, "STAND_IN_CAPABILITY": str(_capability(tmp_path)),
            "STAND_IN_HANG_MARK": str(tmp_path / "hanging"),
+           "STAND_IN_LOG": str(tmp_path / "stand-in.log"),
            "FAKE_PUBLIC": str(public), "FAKE_PRIVATE": str(private),
            "PATH": str(tmp_path) + os.pathsep + stub_path + os.pathsep + os.environ["PATH"]}
+    if judge_key is not None:
+        env[JUDGE_KEY] = judge_key
     if opt_out:
         env["CAPABILITY_PRIVATE"] = "0"
     return env
@@ -441,10 +574,11 @@ def _capability(tmp_path) -> Path:
 
 
 def _wrapper_run(tmp_path, stub_path, *, public=0, private=0, sync_ok=True, check=0,
-                 up="acquired=1", down_exit=0, own=0, opt_out=False):
+                 up="acquired=1", down_exit=0, own=0, opt_out=False, judge_key=INVENTED_KEY):
     """The wrapper's run, to its end. Returns the finished process."""
     _uv_stub(tmp_path, sync_ok=sync_ok, check=check)
-    env = _wrapper_env(tmp_path, stub_path, public=public, private=private, opt_out=opt_out)
+    env = _wrapper_env(tmp_path, stub_path, public=public, private=private, opt_out=opt_out,
+                       judge_key=judge_key)
     return subprocess.run(["bash", "-c", _script(up=up, down_exit=down_exit, own=own)],
                           env=env, capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
 
@@ -578,12 +712,69 @@ def test_a_public_sweep_that_fails_its_preflight_is_refused_with_its_reason(
         tmp_path, stub_path):
     result = _wrapper_run(tmp_path, stub_path, check=3)
     assert result.returncode == 3, result.stderr
+    assert [s["kind"] for s in _seen(tmp_path)] == ["check"]    # the first failure ends it
     view = _view(tmp_path)
     assert view.record["stopped_at"] == {"stage": "preflight", "status": 3}
     assert {c["id"]: (c["state"], c["reason"]["kind"]) for c in view.record["components"]} == {
         "public": (rr.REFUSED, "preflight"), "private": (rr.REFUSED, "preflight")}
     assert view.runs == {} and view.record["teardown"] == {"state": "finished", "exit": 0}
     assert result.stdout.splitlines().count("cleaned") == 1
+
+
+def _component_of(entry: dict) -> str:
+    """The component a check or a sweep was for: its --component, else (a check) whether
+    it runs the private holdout."""
+    argv = entry["argv"]
+    if "--component" in argv:
+        return argv[argv.index("--component") + 1]
+    return "private" if "--private" in argv else "public"
+
+
+def _env_of(entry: dict) -> dict:
+    return {name: entry[name] for name in _SEEN_FIELDS[1:]}
+
+
+def _without_place(argv: list[str]) -> list[str]:
+    flags = ("--invocation-id", "--component", "--run-id")
+    return [arg for before, arg in zip([None, *argv], argv)
+            if arg not in flags and before not in flags]
+
+
+def test_a_private_sweep_whose_judge_has_no_credential_stops_the_run_before_any_sweep(
+        tmp_path, stub_path):
+    result = _wrapper_run(tmp_path, stub_path, judge_key=None)
+    assert result.returncode == 3, result.stderr
+    assert [(s["kind"], _component_of(s)) for s in _seen(tmp_path)] == [
+        ("check", "public"), ("check", "private")]                  # and no sweep
+    assert "judge" in result.stdout
+    view = _view(tmp_path)
+    assert view.record["stopped_at"] == {"stage": "preflight", "status": 3}
+    assert {c["id"]: (c["state"], c["reason"]["kind"]) for c in view.record["components"]} == {
+        "public": (rr.REFUSED, "preflight"), "private": (rr.REFUSED, "preflight")}
+    assert view.runs == {} and (view.state, view.record["exit"]) == (rr.INCOMPLETE, 3)
+    assert result.stdout.splitlines().count("cleaned") == 1
+
+
+def test_each_requested_component_is_checked_first_as_its_sweep_will_run(tmp_path, stub_path):
+    result = _wrapper_run(tmp_path, stub_path)
+    assert result.returncode == 0, result.stderr
+    seen = _seen(tmp_path)
+    assert [(s["kind"], _component_of(s)) for s in seen] == [
+        ("check", "public"), ("check", "private"), ("sweep", "public"), ("sweep", "private")]
+    for check, sweep in zip(seen[:2], seen[2:]):
+        # One environment, the judge's key included, and the sweep's own command.
+        assert _env_of(check) == _env_of(sweep)
+        assert check["argv"] == [*_without_place(sweep["argv"]), "--check"]
+    assert seen[1]["key"] == INVENTED_KEY and "--judge" in seen[1]["argv"]
+
+
+def test_a_public_only_run_checks_no_judge_and_needs_no_credential(tmp_path, stub_path):
+    result = _wrapper_run(tmp_path, stub_path, opt_out=True, judge_key=None)
+    assert result.returncode == 0, result.stderr
+    seen = _seen(tmp_path)
+    assert [(s["kind"], _component_of(s)) for s in seen] == [
+        ("check", "public"), ("sweep", "public")]
+    assert "--judge" not in seen[0]["argv"] and seen[0]["key"] == ""
 
 
 @pytest.mark.parametrize("private, want, verdict", [(0, 3, "pass"), (5, 5, "red")])

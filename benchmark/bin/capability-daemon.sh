@@ -27,6 +27,14 @@
 #                                  preflight, the public sweep, the private sweep, then down
 #                                  for what it started, as one recorded invocation (below)
 #
+# `run`'s preflight checks each component it will sweep, in sweep order (public, then
+# private), as that sweep will run: `tier.sh --check` on its tier, with the sweep's own
+# environment, so the runner's own --check sees what the sweep would (the eval home's
+# isolation settings, Opik and the daemon reachable, and the judge's credential for the
+# judged private tier, resolved where tier.sh resolves it). The first check that fails
+# ends the run before either sweep spends anything, with that check's code. A run with
+# the private component left out (CAPABILITY_PRIVATE=0) checks no judge.
+#
 # `up`, `down` and `run` each own the home while they act: a lock on <home>/owner.lock,
 # held on this shell's descriptor 9 and released when the shell exits on any path
 # (eval_home_state.py). A second one for the same home is refused (exit 3) before it
@@ -390,16 +398,50 @@ teardown() {
   exit "$code"
 }
 
+# The tier a component's sweep runs: the one mapping, for its check and its sweep.
+component_tier() {
+  case "$1" in
+    public) printf 'capability' ;;
+    private) printf 'capability-private' ;;
+    *) log "no tier runs the component $1"; return 2 ;;
+  esac
+}
+
+# tier.sh as a sweep runs it: from benchmark/, against the disposable home and its Opik
+# project, every attestation granted. A component's check runs through it too, so it
+# sees the environment its sweep will, the judge's key resolved the same way.
+tier_as_swept() {
+  ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
+      CONFIRM_DAEMON_ISOLATED=1 CONFIRM_ISOLATED_ENV=1 CONFIRM_COST=1 \
+      "$BIN_DIR/tier.sh" "$@" )
+}
+
+# Each component to be swept, in sweep order, checked as its sweep will run it
+# (tier.sh --check, the runner's own --check) before either sweep spends anything. The
+# first check that fails ends the preflight with its code.
+preflight() {
+  local component tier result
+  for component in "$@"; do
+    tier="$(component_tier "$component")"
+    log "checking the $component sweep's preconditions as it will run (tier.sh --check $tier)"
+    result=0
+    tier_as_swept --check "$tier" || result=$?
+    if [ "$result" -ne 0 ]; then
+      log "the $component sweep's preflight exited with code $result"
+      return "$result"
+    fi
+  done
+}
+
 # One component's sweep: started in the record, run through tier.sh at the run id
 # reserved for it, and ended with the runner's original exit code.
 sweep() {
-  local component="$1" tier="$2" run_id code=0
+  local component="$1" tier run_id code=0
+  tier="$(component_tier "$component")"
   run_id="$(record start "$invocation_id" "$component")"
   log "running the $component sweep against the disposable daemon (run $run_id)"
-  ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
-      CONFIRM_DAEMON_ISOLATED=1 CONFIRM_ISOLATED_ENV=1 CONFIRM_COST=1 \
-      "$BIN_DIR/tier.sh" "$tier" --invocation-id "$invocation_id" --component "$component" \
-        --run-id "$run_id" ) || code=$?
+  tier_as_swept "$tier" --invocation-id "$invocation_id" --component "$component" \
+    --run-id "$run_id" || code=$?
   log "$component runner exited with code $code (0=green, 1=its record failed, 2=selection, 3=preconditions, 4=invalid, 5=release gate red; any other: it died)"
   record end "$invocation_id" "$component" "$code"
 }
@@ -436,21 +478,18 @@ run() {
   fi
   stage=daemon_up
   up
-  stage=preflight
-  log "verifying preconditions (Opik + daemon)"
-  local result=0
-  ( cd "$BENCH" && FERMIX_EVAL_HOME="$HOME_DIR" OPIK_PROJECT="$PROJECT" \
-      uv run bin/run_capability.py --check ) || result=$?
-  if [ "$result" -ne 0 ]; then
-    log "capability preflight exited with code $result"
-    return "$result"
-  fi
-  stage=""
-  sweep public capability
+  local -a swept=(public)
   if [ -n "$private_dir" ]; then
-    log "running the private suites from $private_dir"
-    sweep private capability-private
+    log "the private suites run from $private_dir"
+    swept+=(private)
   fi
+  stage=preflight
+  preflight "${swept[@]}"
+  stage=""
+  local component
+  for component in "${swept[@]}"; do
+    sweep "$component"
+  done
 }
 
 case "${1:-run}" in

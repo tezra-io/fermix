@@ -47,7 +47,9 @@ the one component of an invocation of its own,
 `benchmark/reports/capability/invocations/<id>/invocation.json`, which the runner
 closes with its own exit code and exits with unchanged (exit 1 leaves it open),
 uploaded with the reports. The box never runs
-`capability-daemon.sh run`, whose invocation holds both sweeps (`benchmark/README.md`).
+`capability-daemon.sh run`, whose invocation holds both sweeps and whose preflight checks
+each of them, the private one's judge credential included, through
+`bin/tier.sh --check <tier>` before either spends (`benchmark/README.md`).
 
 **Read exit 5's reason before treating it as a candidate regression.** Only a
 `pass@1` / `pass^k` reason, or an observed safety violation, in the run report is

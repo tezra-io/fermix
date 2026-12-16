@@ -32,6 +32,13 @@
 #                                 component of an invocation of its own, which the
 #                                 runner closes with its own exit code and exits
 #                                 with unchanged; exit 1 leaves it open.
+#   bin/tier.sh [--print] --check <capability tier>
+#                                 that tier's own command in its preconditions-only
+#                                 mode (the runner's --check), after the same judge
+#                                 key resolution and stderr line as its run, so the
+#                                 check sees what the run would: what the release
+#                                 wrapper's preflight runs for each component it will
+#                                 sweep. A planning command, it takes no place.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -39,7 +46,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 TIERS="regression|behavioral-isolated|capability|capability-judged|capability-readonly|capability-private"
 
 usage() {
-  printf 'usage: %s [--print] <%s> [--invocation-id ID --component NAME --run-id RUN]\n' \
+  printf 'usage: %s [--print] [--check] <%s> [--invocation-id ID --component NAME --run-id RUN]\n' \
     "$(basename "${BASH_SOURCE[0]}")" "$TIERS" >&2
 }
 
@@ -92,6 +99,11 @@ if [ "${1:-}" = "--print" ]; then
   print_only=1
   shift
 fi
+check_only=0
+if [ "${1:-}" = "--check" ]; then
+  check_only=1
+  shift
+fi
 [ $# -ge 1 ] || { usage; exit 2; }
 tier="$1"
 shift
@@ -109,8 +121,13 @@ while [ $# -gt 0 ]; do
 done
 case "$tier" in
   capability*) ;;
-  *) [ ${#place[@]} -eq 0 ] || { usage; exit 2; } ;;
+  *) if [ ${#place[@]} -ne 0 ] || [ "$check_only" -eq 1 ]; then usage; exit 2; fi ;;
 esac
+if [ "$check_only" -eq 1 ] && [ ${#place[@]} -ne 0 ]; then
+  printf 'tier.sh: --check is a planning command and belongs to no invocation: %s\n' \
+    'it takes no --invocation-id, --component or --run-id' >&2
+  exit 2
+fi
 
 judged=0
 case "$tier" in
@@ -153,6 +170,7 @@ case "$tier" in
     usage; exit 2 ;;
 esac
 cmd+=(${place[@]+"${place[@]}"})
+if [ "$check_only" -eq 1 ]; then cmd+=(--check); fi
 
 judge_source=""
 if [ "$judged" -eq 1 ]; then

@@ -778,9 +778,10 @@ _STAGES = {
     "private_sync": "the private suite sync failed, so nothing was started",
     "daemon_up": "the eval daemon was not started for this invocation: `up` failed or "
                  "refused the home",
-    "preflight": "the preflight (`run_capability.py --check`: the eval home's isolation "
-                 "settings, Opik and the daemon reachable, and the judge only when "
-                 "config.yaml enables it) failed before any sweep",
+    "preflight": "the preflight (`tier.sh --check` for each component to be swept, in "
+                 "sweep order: the eval home's isolation settings, Opik and the daemon "
+                 "reachable, and the judge's credential for the judged private tier, or "
+                 "for any tier when config.yaml enables the judge) failed before any sweep",
     "not_started": "the invocation ended before this component started",
 }
 

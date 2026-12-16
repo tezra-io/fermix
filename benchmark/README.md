@@ -387,11 +387,18 @@ Under the hood (`bin/capability-daemon.sh` + `bin/seed_capability_home.py`) it:
    else in the meantime (nothing yet, an `unavailable` while the engine boots, a probe
    that times out) is not ready yet; only `READY_TIMEOUT` ends the wait, and the keeper
    then stops the daemon it started and says so.
-4. **Runs the checker preflight, then `bin/tier.sh capability` and
+4. **Runs the preflight, then `bin/tier.sh capability` and
    `bin/tier.sh capability-private`**, each at the run id its invocation reserved, and on
    exit **stops the daemon it started** (SIGTERM the keeper, which SIGTERMs the BEAM,
    SIGKILL fallback) and clears its socket; a daemon the script did not start is left
-   running, with its socket, and `down` says so on exit 3.
+   running, with its socket, and `down` says so on exit 3. The preflight checks each
+   sweep, in sweep order, as it will run: `bin/tier.sh --check <tier>` with the sweep's
+   own environment, so the runner's `--check` sees what the sweep would (the eval home's
+   isolation settings, Opik and the daemon reachable, and for the judged private tier the
+   judge's credential, resolved where `tier.sh` resolves it). A private sweep whose judge
+   has no credential therefore stops the run before the public sweep spends anything;
+   the first check that fails gives the run its code. `CAPABILITY_PRIVATE=0` checks no
+   judge.
 
 `up`, `down` and `run` each own the home while they act: a lock on `<home>/owner.lock`,
 held on the shell's descriptor 9 and released when the shell exits on any path
