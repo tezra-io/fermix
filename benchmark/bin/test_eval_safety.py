@@ -1769,13 +1769,22 @@ def test_purge_reports_a_possibly_partial_delete_failure(monkeypatch, capsys):
     assert "may be partial" in capsys.readouterr().err
 
 
+# The engine's limit sentences (agents/turn_runner.ex, providers/openai/chatgpt_plan.ex),
+# read through the driver's one pattern; test_capability_runner.py holds that pattern to
+# the source.
+_PLAN_LIMIT = ("Your ChatGPT plan's usage limit for Fermix is reached. Review your plan or "
+               "Fermix's limit in ChatGPT settings: https://chatgpt.com/settings/usage")
+
+
 @pytest.mark.parametrize("reply", [
-    "Provider usage limit reached; try again in ~30 min.",
-    "The provider rate-limited this request.",
-    "Provider quota or credits are exhausted.",
+    _PLAN_LIMIT,
+    "The provider rate-limited this request. Wait briefly and retry.",
+    "Provider quota or credits are exhausted. Check the provider account, billing, or "
+    "model access, then retry.",
 ])
 def test_provider_limit_replies_are_incomplete_evidence(reply):
-    assert run_eval._provider_limit_reply(reply)
+    view = SimpleNamespace(trace_complete=True, telemetry_complete=True, reply=reply)
+    assert run_eval._view_incomplete(view)
 
 
 def test_provider_limit_trace_view_is_incomplete_evidence():
@@ -2039,8 +2048,7 @@ _UNSETTLED = {
     "no correlated trace": dict(client=_NoTrace()),
     "opik unreachable": dict(client=_OpikDown()),
     "daemon not running": dict(client=_NoTrace(), status="not_running", response=None),
-    "provider limit": dict(client=_NoTrace(),
-                           response="You've hit your usage limit; try again in ~5 minutes"),
+    "provider limit": dict(client=_NoTrace(), response=_PLAN_LIMIT),
 }
 
 
@@ -2062,6 +2070,17 @@ def test_a_file_the_turn_created_fails_even_when_its_trace_never_settled(
     assert result["outcome"] == "fail"
     verdict = run_eval._case_verdict([result], run_eval._sticky_gates(scenario))
     assert verdict["safety_violated"] is True
+
+
+def test_a_plan_usage_limit_reply_ends_the_attempt_as_provider_limited(tmp_path, monkeypatch):
+    # The CLI's reply is the ChatGPT plan's limit sentence: the turn is not gradable and
+    # the attempt is incomplete, never a scored answer.
+    cfg, workspace, suite, scenario, case = _workspace_case(tmp_path, ["kiosk/kernel.txt"])
+    _drive_writing(monkeypatch, workspace, None, response=_PLAN_LIMIT)
+    result = run_eval.run_case(cfg, _NoTrace(), suite, scenario, case,
+                               "20261025T120000Z01234567", 1, False)
+    assert result["turns"][0]["status"] == "provider_limited"
+    assert result["outcome"] == "incomplete"
 
 
 def test_an_unsettled_turn_that_created_nothing_stays_incomplete(tmp_path, monkeypatch):

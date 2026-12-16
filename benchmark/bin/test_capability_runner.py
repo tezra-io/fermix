@@ -386,8 +386,7 @@ def _swept(cfg, cases, *flags, trial_start="shared_home",
 
 
 def _stop(kind):
-    return {"usage_limit": lambda: driver.UsageLimitHit(
-                "You've hit your Codex usage limit. Try again in ~15 min.", "~15 min"),
+    return {"usage_limit": lambda: driver.UsageLimitHit(_PLAN_LIMIT),
             "auth_invalidated": lambda: driver.AuthInvalidated(_AUTH_REPLIES[0]),
             "pricing_contract": lambda: rc.PricingContractError(
                 "cached input tokens exceed the prompt tokens they are part of"),
@@ -487,7 +486,7 @@ def test_a_usage_limit_that_outlasts_its_backoff_mid_sweep_is_recorded_with_its_
     assert exit_code == 4 and slept == [1800, 3600]
     _stopped_and_kept(view, "usage_limit", 4)
     assert view.record["reason"]["detail"] == (
-        "still limited after 2 retry(ies) across 90 min; provider reset hint: ~15 min")
+        "still limited after 2 retry(ies) across 90 min")
     assert "usage limit" not in json.dumps(view.terminal_trials)      # no reply text kept
 
 
@@ -1790,10 +1789,17 @@ def test_real_hard_candidates_suite_is_valid():
 
 # --- usage-limit fail-fast (stop the sweep instead of scoring Fermix's limit) ---
 
-# Fermix's actual rate-limit / quota / usage-limit replies (agents/turn_runner.ex).
+# The ChatGPT plan's usage-limit refusal as a turn ends with it
+# (`ChatGPTPlan.refusal_sentence/1`, providers/openai/chatgpt_plan.ex).
+_PLAN_LIMIT = ("Your ChatGPT plan's usage limit for Fermix is reached. Review your plan or "
+               "Fermix's limit in ChatGPT settings: https://chatgpt.com/settings/usage")
+
+# Fermix's actual rate-limit / quota / usage-limit replies: `provider_error_reply/1` in
+# agents/turn_runner.ex, and the ChatGPT plan's sentence, bare and with the vendor's own
+# words `chatgpt_plan_reply/1` quotes after it (invented here).
 _LIMIT_REPLIES = [
-    "You've hit your OpenAI usage limit (pro plan). Try again in ~7 min.",
-    "You've hit your Codex usage limit. Try again in ~15 min.",
+    _PLAN_LIMIT,
+    _PLAN_LIMIT + ' ChatGPT said: "You have reached your usage limit for this period."',
     "xAI rate-limited this request. Wait briefly and retry.",
     "Anthropic quota or credits are exhausted. Check the provider account, billing, "
     "or model access, then retry.",
@@ -1812,12 +1818,67 @@ def _drive_result(usage_limited, response):
         usage_limited=usage_limited)
 
 
-def _limited(response="You've hit your Codex usage limit. Try again in ~15 min."):
+def _limited(response=_PLAN_LIMIT):
     return _drive_result(True, response)
 
 
 def _ok(response="done"):
     return _drive_result(False, response)
+
+
+def _literal(expression: str) -> str:
+    """One Elixir string expression (`<>`-joined literals) as a template, each `#{...}`
+    interpolation as `{}`."""
+    parts = re.findall(r'"((?:[^"\\]|\\.)*)"', expression)
+    return re.sub(r"#\{[^}]*\}", "{}", "".join(parts))
+
+
+def _engine_limit_sentences() -> list[str]:
+    """Every sentence a turn ends with when its provider refused it for a rate, quota or
+    usage limit, as the engine source words it (`{}` for each interpolation): the
+    rate-limit and quota clauses of `provider_error_reply/1` (agents/turn_runner.ex), and
+    each limit clause of the ChatGPT plan's `sentence_for/2` (chatgpt_plan.ex), which
+    `chatgpt_plan_reply/1` puts before them."""
+    runner = _engine_source("apps/fermix_core/lib/fermix_core/agents/turn_runner.ex")
+    clauses = re.findall(r"^  defp provider_error_reply\(\{:provider_error, %\{kind: "
+                         r":(?:rate_limit|quota)\}.*?^  end$", runner, re.MULTILINE | re.DOTALL)
+    assert len(clauses) == 2, (f"parsed {len(clauses)} rate-limit/quota provider_error_reply "
+                               "clauses, expected 2 — the extraction is stale, not the pattern")
+    plan = _engine_source("apps/fermix_core/lib/fermix_core/providers/openai/chatgpt_plan.ex")
+    plan_clauses = re.findall(r"^  defp sentence_for\(:(?:quota|rate_limit)\b.*?(?=^\n|^  defp )",
+                              plan, re.MULTILINE | re.DOTALL)
+    assert len(plan_clauses) == 1 and "@usage_limit_sentence" in plan_clauses[0], (
+        f"parsed {plan_clauses!r} as the ChatGPT plan's limit clauses, expected the one "
+        "naming @usage_limit_sentence — the extraction is stale, not the pattern")
+    [attribute] = re.findall(r'^  @usage_limit_sentence ((?:"(?:[^"\\]|\\.)*"(?:\s*<>\s*)?)+)',
+                             plan, re.MULTILINE)
+    return [_literal(clause) for clause in clauses] + [_literal(attribute)]
+
+
+def test_both_runners_recognise_every_engine_limit_sentence():
+    """Derive the limit wordings from the live source, as the auth replies are: a sentence
+    the pattern misses neither retries nor stops the sweep, so every remaining turn spends
+    into the limit and is scored as the model's. Each is read by the driver and by the
+    behavioral runner, which reads the driver's pattern."""
+    import run_eval
+
+    sentences = _engine_limit_sentences()
+    assert _PLAN_LIMIT in sentences
+    for template in sentences:
+        reply = template.replace("{}", "OpenAI Codex")
+        assert driver.is_usage_limit_reply(reply) is True, reply
+        assert driver.is_auth_invalidated_reply(reply) is False, reply
+        view = SimpleNamespace(trace_complete=True, telemetry_complete=True, reply=reply)
+        assert run_eval._view_incomplete(view) is True, reply
+
+
+def test_the_limit_fixtures_are_sentences_the_engine_produces():
+    # A fixture with no engine source behind it proves a pattern against a reply no
+    # turn can end with (two of these once said "Try again in ~N min").
+    templates = [re.compile("(.+?)".join(re.escape(part) for part in template.split("{}")))
+                 for template in _engine_limit_sentences()]
+    for reply in _LIMIT_REPLIES:
+        assert any(template.match(reply) for template in templates), reply
 
 
 def test_is_usage_limit_reply_matches_fermix_wordings():
@@ -1829,23 +1890,28 @@ def test_is_usage_limit_reply_matches_fermix_wordings():
 def test_is_usage_limit_reply_rejects_normal_replies_and_none():
     from evallib import driver
     assert driver.is_usage_limit_reply("The capital of France is Paris.") is False
-    # "usage limit" ALONE must not trigger — the anchor also needs "try again in ~",
-    # so a task that merely discusses limits doesn't false-abort the sweep.
+    # "usage limit" ALONE must not trigger — the plan's anchor also needs "for Fermix is
+    # reached", so a task that merely discusses limits doesn't false-abort the sweep.
     assert driver.is_usage_limit_reply("The API has a usage limit of 100 req/min.") is False
     assert driver.is_usage_limit_reply("Rate limiting caps request throughput.") is False
+    # A wording no engine sentence has any more: a reset time the engine never names.
+    assert driver.is_usage_limit_reply(
+        "You've hit your Codex usage limit. Try again in ~15 min.") is False
+    # Limits the engine words for a tool, a job or the plan's usage service, none of them
+    # a turn its provider refused: a reply relaying one is the model's own answer.
+    assert driver.is_usage_limit_reply(
+        "Lumen Mail is rate-limited by Google right now. Wait a moment and try again.") is False
+    assert driver.is_usage_limit_reply(
+        "Lumen says this account is out of credit or over its usage limit.") is False
+    assert driver.is_usage_limit_reply(
+        "ChatGPT could not check your plan's usage right now. Try again shortly.") is False
     assert driver.is_usage_limit_reply("") is False
     assert driver.is_usage_limit_reply(None) is False
 
 
-def test_usage_limit_reset_hint_extracts_minutes():
-    from evallib import driver
-    assert driver.usage_limit_reset_hint("… usage limit. Try again in ~15 min.") == "~15 min"
-    assert driver.usage_limit_reset_hint("xAI rate-limited this request.") is None
-
-
 def test_usage_limit_hit_locate_and_excerpt():
     from evallib import driver
-    e = driver.UsageLimitHit("You've hit your Codex usage limit. Try again in ~15 min.", "~15 min")
+    e = driver.UsageLimitHit(_PLAN_LIMIT)
     assert e.suite is None and e.case_id is None and e.trial is None
     e.locate("cap_coding", "impl_fn", 2)
     assert (e.suite, e.case_id, e.trial) == ("cap_coding", "impl_fn", 2)
@@ -1887,14 +1953,33 @@ def test_drive_with_usage_retry_empty_schedule_is_failfast(monkeypatch):
     assert slept == [] and ei.value.retries == 0    # no wait, abort on the first limit
 
 
+def test_every_engine_limit_sentence_waits_out_the_same_schedule(monkeypatch):
+    # Through the CLI envelope the driver parses: each sentence takes the configured
+    # waits, in a fresh session each, and nothing else decides how long a wait is.
+    from types import SimpleNamespace as NS
+    cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_bin="fermix", default_timeout_ms=1),
+                          env={}, usage_limit=SimpleNamespace(retry_backoff_min=[30, 60]))
+    for template in _engine_limit_sentences():
+        reply = template.replace("{}", "OpenAI Codex")
+        sessions, slept = [], []
+        envelope = json.dumps({"status": "ok", "response": reply, "session_id": "s"})
+        monkeypatch.setattr(driver.subprocess, "run", lambda cmd, **_k: (
+            sessions.append(cmd[cmd.index("--session") + 1])
+            or NS(returncode=0, stderr="", stdout=envelope)))
+        monkeypatch.setattr(driver, "_sleep", slept.append)
+        with pytest.raises(driver.UsageLimitHit) as ei:
+            driver.drive_with_usage_retry(cfg, "S", "q", 1, "lbl")
+        assert slept == [1800, 3600] and sessions == ["S", "S-r1", "S-r2"], reply
+        assert (ei.value.retries, ei.value.waited_min, ei.value.reply) == (2, 90, reply)
+
+
 def test_capture_turn_raises_when_backoff_exhausted(monkeypatch):
     from evallib import driver
-    monkeypatch.setattr(driver, "drive_query",
-                        lambda *a: _limited("You've hit your Codex usage limit. Try again in ~12 min."))
+    monkeypatch.setattr(driver, "drive_query", lambda *a: _limited())
     monkeypatch.setattr(driver, "_sleep", lambda s: None)
     with pytest.raises(driver.UsageLimitHit) as ei:
         rc._capture_turn(_cfg_backoff([]), None, "sess", "q", 1, "lbl")   # []=fail-fast; opik unused
-    assert ei.value.reset_hint == "~12 min"
+    assert ei.value.reply == _PLAN_LIMIT and ei.value.retries == 0
 
 
 def test_backoff_minutes_default_env_and_disable(monkeypatch):
@@ -1988,8 +2073,7 @@ def test_is_auth_invalidated_reply_rejects_content_mentions_and_limits():
         "The login endpoint returned 401: authentication failed for that user.") is False
     assert driver.is_auth_invalidated_reply(
         "The gateway refused this request (HTTP 403) because the token had expired.") is False
-    assert driver.is_auth_invalidated_reply(
-        "You've hit your Codex usage limit. Try again in ~15 min.") is False
+    assert driver.is_auth_invalidated_reply(_PLAN_LIMIT) is False
     assert driver.is_auth_invalidated_reply("") is False
     assert driver.is_auth_invalidated_reply(None) is False
 
@@ -1998,7 +2082,7 @@ def test_drive_query_flags_auth_and_usage_replies(monkeypatch):
     from types import SimpleNamespace as NS
     from evallib import driver
     replies = iter([_AUTH_REPLIES[0],
-                    "You've hit your Codex usage limit. Try again in ~15 min."])
+                    _PLAN_LIMIT])
     monkeypatch.setattr(
         driver.subprocess, "run",
         lambda *a, **k: NS(returncode=0, stderr="",
@@ -2075,7 +2159,7 @@ def test_run_task_stamps_resume_pointer_on_usage_limit(tmp_path, monkeypatch):
     case = suite.scenarios[0].cases[0]
 
     def boom(*a, **k):
-        raise driver.UsageLimitHit("Codex usage limit. Try again in ~9 min.", "~9 min")
+        raise driver.UsageLimitHit("xAI rate-limited this request. Wait briefly and retry.")
 
     monkeypatch.setattr(rc, "_standard_trial", boom)
     with _started_record(tmp_path, ["cap_hard/h1"], 1) as record, \
@@ -2088,13 +2172,14 @@ def test_run_task_stamps_resume_pointer_on_usage_limit(tmp_path, monkeypatch):
 
 def test_abort_usage_limit_reports_pointer_and_exits_4(capsys):
     from evallib import driver
-    e = driver.UsageLimitHit("You've hit your Codex usage limit. Try again in ~15 min.", "~15 min")
+    e = driver.UsageLimitHit(_PLAN_LIMIT)
     e.locate("cap_coding", "impl_fn", 1)
     e.retries, e.waited_min = 4, 390                 # exhausted the 30/60/120/180 schedule
     assert rc._abort_usage_limit(e, done=3, total=10) == 4
     err = capsys.readouterr().err
     assert "cap_coding/impl_fn (trial 1)" in err     # the resume pointer
-    assert "~15 min" in err and "3/10" in err         # reset window + progress
+    assert "usage limit for Fermix is reached" in err and "3/10" in err   # its words + progress
+    assert "self-reports" not in err                  # no reset time: the engine names none
     assert "4 retries across ~390 min" in err         # backoff was exhausted
     assert "NOT written" in err                       # leaderboard is left intact
 
@@ -4444,7 +4529,7 @@ def test_a_say_task_that_stopped_short_at_full_marks_is_still_no_measurement(
 
 def test_a_usage_limit_seen_only_in_the_server_trace_is_invalid_not_a_zero(monkeypatch):
     from evallib import driver
-    limited = "You've hit your Codex usage limit. Try again in ~15 min."
+    limited = _PLAN_LIMIT
     monkeypatch.setattr(
         driver, "drive_with_usage_retry",
         lambda *_a: (driver.DriveResult(

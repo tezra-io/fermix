@@ -2614,8 +2614,7 @@ def _abort_usage_limit(hit, done: int, total: int) -> int:
     model's real leaderboard row, and scoring the limit-blocked turns would count
     Fermix's own limit as task failures. Re-run once the limit resets."""
     where = f"{hit.suite}/{hit.case_id} (trial {hit.trial})" if hit.suite else "a task"
-    reset = f" — provider self-reports {hit.reset_hint}" if hit.reset_hint else ""
-    print(f"\n⛔ usage limit hit at {where}{reset}.", file=sys.stderr)
+    print(f"\n⛔ usage limit hit at {where}.", file=sys.stderr)
     print(f"   Fermix reply: {hit.reply_excerpt()!r}", file=sys.stderr)
     if hit.retries:
         plural = "retry" if hit.retries == 1 else "retries"
@@ -3375,10 +3374,9 @@ def _launch_counts(trials) -> str:
 
 
 def _usage_limit_detail(hit) -> str:
-    """The limit in the record's words: retries, wait and the reset the provider
-    named. Never the reply itself, which is model output."""
-    return (f"still limited after {hit.retries} retry(ies) across {hit.waited_min} min; "
-            f"provider reset hint: {hit.reset_hint or 'none'}")
+    """The limit in the record's words: retries and wait. Never the reply itself, which
+    is model output; no reset time, which no Fermix limit reply names."""
+    return f"still limited after {hit.retries} retry(ies) across {hit.waited_min} min"
 
 
 def _interrupted(run: _Run, kind: str, detail: str, code: int) -> int:

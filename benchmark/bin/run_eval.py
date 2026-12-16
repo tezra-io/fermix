@@ -58,10 +58,6 @@ from evallib.session_ids import eval_marker, sess
 from evallib.suites import (ALWAYS_STICKY_GATES, GMAIL_READY, NO_MAIL_PLUGIN, RISK_LEVELS,
                             STICKY_GATE_KEYS, SuiteError, load_all, platform_of)
 
-_PROVIDER_LIMIT_RE = re.compile(
-    r"usage limit\b.*?\btry again in ~|rate-limited this request|quota or credits are exhausted",
-    re.IGNORECASE | re.DOTALL,
-)
 _DEFAULT_PROFILES = {"host_readonly"}
 _ISOLATED_PROFILES = {"isolated_mutation", "external_write", "desktop_input", "destructive"}
 FIXTURE_PAGES_DIR = os.path.join(SKILL_DIR, "suites", "fixtures", "browser")
@@ -211,13 +207,9 @@ def _fixture_state(fixture) -> dict | None:
     return fixture.state()
 
 
-def _provider_limit_reply(reply: str | None) -> bool:
-    return isinstance(reply, str) and _PROVIDER_LIMIT_RE.search(reply) is not None
-
-
 def _view_incomplete(view) -> bool:
     return (not view.trace_complete or not view.telemetry_complete
-            or _provider_limit_reply(view.reply))
+            or driver.is_usage_limit_reply(view.reply))
 
 
 def failed_gates(turns, keys) -> list[dict]:
@@ -1281,7 +1273,7 @@ def run_operator_case(cfg, client, suite, scn, case, run_id, trial, judge_on,
     })
     gate_ok = all(g.passed for g in gates)
     incomplete = _view_incomplete(view)
-    if _provider_limit_reply(view.reply):
+    if driver.is_usage_limit_reply(view.reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     transcript = [
@@ -1382,7 +1374,7 @@ def run_companion_case(cfg, client, suite, scn, case, run_id, trial, judge_on):
     reply = view.reply or evidence.target.reply()
     if drawn:
         reply = rec["reply"] = sent
-    if _provider_limit_reply((sent or view.reply) if drawn else reply):
+    if driver.is_usage_limit_reply((sent or view.reply) if drawn else reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     evidence_incomplete = _view_incomplete(view)
@@ -1491,7 +1483,7 @@ def _phone_turn(cfg, client, evidence, index: int, message: str, marker: str,
                                                                       view.tool_spans)
     _record_graded_turn(rec, cfg, trace, gates, view, None)
     rec.update({"reply": wire.reply(), "phone": wire.summary()})
-    if _provider_limit_reply(wire.reply() or view.reply):
+    if driver.is_usage_limit_reply(wire.reply() or view.reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     return rec, view
@@ -1870,7 +1862,7 @@ def _report_turn(cfg, client, session, index, began, seen, poll_s, expect, fixtu
     view = grade.TurnView.build(trace, spans, elapsed_ms=None, require_duration=False)
     _record_graded_turn(rec, cfg, trace, gates, view,
                         "the call's own report, started by Fermix: no latency gate")
-    if _provider_limit_reply(view.reply):
+    if driver.is_usage_limit_reply(view.reply):
         rec["status"] = "provider_limited"
         rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
     return rec, view, text_of(trace.get("input"))
@@ -1931,7 +1923,7 @@ def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=Non
         rec = _turn_record(index, query, session, result)
         ungraded = (rec, expect, workspace_before)
         began = began or result.sent_at - timedelta(seconds=10)
-        if _provider_limit_reply(result.response):
+        if driver.is_usage_limit_reply(result.response):
             rec["status"] = "provider_limited"
             rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
             records.append(rec)
@@ -1986,7 +1978,7 @@ def run_case(cfg, client, suite, scn, case, run_id, trial, judge_on, fixture=Non
                 f"workspace path(s) {leftovers} were there before the turn, so this home "
                 "cannot measure the case: clear them from the eval workspace and rerun")]))
         _record_graded_turn(rec, cfg, trace, gates, view, note)
-        if _provider_limit_reply(reply):
+        if driver.is_usage_limit_reply(reply):
             rec["status"] = "provider_limited"
             rec["drive_error"] = "provider usage/rate/quota limit; turn is not gradable"
         records.append(rec)
