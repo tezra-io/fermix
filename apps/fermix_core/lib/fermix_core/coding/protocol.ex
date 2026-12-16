@@ -60,6 +60,12 @@ defmodule FermixCore.Coding.Protocol do
     "stale_options" =>
       "The provider settings changed. Review the current choices before sending.",
     "stale_revision" => "This item changed. Refresh it before acting.",
+    "history_unavailable" =>
+      "This computer cannot verify the original session history. Check the provider’s saved session.",
+    "partial_history" =>
+      "The provider has not finished writing this part of the history. Refresh when it is available.",
+    "invalid_native_cursor" =>
+      "The provider returned an unusable history position. Reopen the session on that computer.",
     "stale_page" => "The list changed. Reload it from the first page.",
     "config_too_large" =>
       "Review the project settings on the execution computer and restore a verifiable configuration.",

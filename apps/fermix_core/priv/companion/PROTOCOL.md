@@ -2013,6 +2013,13 @@ to answer. A file-only interval has no known turn reference. Preserve
 observation order even if a vendor clock moves backward. A later verified
 outcome updates the matching entry. Keep gaps visible when history is
 missing.
+Use `coding_history` with `next_cursor` from the same device, display
+class, folder grant and task revision. A page can contain a `gap` for
+a damaged or oversized record. Continue while a cursor is present,
+including after a gap or an empty page. Reload on `stale_page`.
+`history_unavailable` means the original history cannot be verified.
+`partial_history` asks the client to refresh after the next native write.
+
 `scope` identifies a whole thread or a turn. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.
 

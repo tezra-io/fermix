@@ -13,7 +13,8 @@ defmodule FermixCore.Coding.HistoryTest do
     File.mkdir_p!(dir)
     file = Path.join(dir, @id <> ".jsonl")
     task = %{task_id: "t", account_id: "me", native_id: @id, agent: "claude", source_path: file}
-    %{task: task, root: root}
+    key = %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+    %{task: task, root: root, opts: [claude_config_dir: root, reference: key]}
   end
 
   test "raw reasoning never enters a projection and a public summary is desktop detail only" do
@@ -50,10 +51,10 @@ defmodule FermixCore.Coding.HistoryTest do
     task = Map.merge(ctx.task, %{source_path: nil, cwd: ctx.root})
 
     assert {:ok, %{items: [%{kind: "reply", text: "Done"}]}} =
-             History.page(task, :phone, %{}, claude_config_dir: ctx.root)
+             History.page(task, :phone, %{}, ctx.opts)
 
     assert {:error, _} =
-             History.page(%{task | cwd: "/different"}, :phone, %{}, claude_config_dir: ctx.root)
+             History.page(%{task | cwd: "/different"}, :phone, %{}, ctx.opts)
   end
 
   test "command output requires a separate capability and a changed native result expires it",
@@ -85,17 +86,90 @@ defmodule FermixCore.Coding.HistoryTest do
       Enum.map_join(rows, "", fn row -> Jason.encode!(Map.put(row, :sessionId, @id)) <> "\n" end)
 
     File.write!(ctx.task.source_path, body)
-    opts = [claude_config_dir: ctx.root]
+    opts = ctx.opts
 
     assert {:ok, %{items: [%{turn_ref: key}], next_cursor: cursor}} =
              History.page(ctx.task, :phone, %{"limit" => 1}, opts)
 
     assert {:ok, %{items: [%{turn_ref: ^key}, %{turn_ref: next}]}} =
-             History.page(ctx.task, :desktop, %{"cursor" => cursor}, opts)
+             History.page(ctx.task, :phone, %{"cursor" => cursor}, opts)
 
     refute key == next
     refute inspect([key, next]) =~ "user-"
     refute Base.url_decode64!(cursor, padding: false) =~ "user-1"
+  end
+
+  test "a page token belongs to one grant, revision and display class", ctx do
+    File.write!(ctx.task.source_path, assistant("First") <> assistant("Second"))
+
+    assert {:ok, %{next_cursor: token}} =
+             History.page(ctx.task, :desktop, %{"limit" => 1}, ctx.opts)
+
+    req = %{"cursor" => token}
+    assert {:error, :stale_page} = History.page(ctx.task, :phone, req, ctx.opts)
+    other = put_in(ctx.opts, [:reference, :aad], "different-owner-or-revision")
+    assert {:error, :stale_page} = History.page(ctx.task, :desktop, req, other)
+
+    assert {:error, :stale_page} =
+             History.page(Map.put(ctx.task, :revision, 3), :desktop, req, ctx.opts)
+
+    assert {:ok, %{items: [%{text: "Second"}]}} = History.page(ctx.task, :desktop, req, ctx.opts)
+    assert {:error, _} = Jason.decode(Base.url_decode64!(token, padding: false))
+  end
+
+  test "one native block spanning multiple pages cannot hide the final reply", ctx do
+    blocks = for n <- 1..5, do: %{type: "text", text: "#{n}" <> String.duplicate("x", 7700)}
+    File.write!(ctx.task.source_path, assistant(blocks) <> assistant("Last"))
+    opts = ctx.opts
+
+    assert {:ok, %{items: a, next_cursor: one}} =
+             History.page(ctx.task, :phone, %{"limit" => 2}, opts)
+
+    assert length(a) == 2
+
+    assert {:ok, %{items: b, next_cursor: two}} =
+             History.page(ctx.task, :phone, %{"cursor" => one, "limit" => 2}, opts)
+
+    assert length(b) == 2 and one != two
+
+    assert {:ok, %{items: c, next_cursor: nil}} =
+             History.page(ctx.task, :phone, %{"cursor" => two, "limit" => 2}, opts)
+
+    assert Enum.map(a ++ b ++ c, &String.first(&1.text)) == ~w(1 2 3 4 5 L)
+  end
+
+  test "an oversized native line leaves a gap and later records remain reachable", ctx do
+    huge = assistant(String.duplicate(@secret, 36_000))
+    assert byte_size(huge) > 524_288
+    File.write!(ctx.task.source_path, huge <> assistant("Still visible"))
+
+    assert {:ok, %{items: [%{kind: "gap", reason: "item_too_large"}], next_cursor: token}} =
+             History.page(ctx.task, :phone, %{}, ctx.opts)
+
+    assert is_binary(token)
+
+    assert {:ok, %{items: [%{text: "Still visible"}], next_cursor: nil}} =
+             History.page(ctx.task, :phone, %{"cursor" => token}, ctx.opts)
+  end
+
+  test "invalid and over-budget entries leave visible gaps without losing later content", ctx do
+    invalid = "corrupt-transcript-entry\n"
+    bytes = invalid <> assistant(String.duplicate(<<1>>, 8_000)) <> assistant("Still here")
+    File.write!(ctx.task.source_path, bytes)
+
+    assert {:ok,
+            %{
+              items: [
+                %{kind: "gap", reason: "invalid_record"},
+                %{kind: "gap", reason: "item_too_large"},
+                %{kind: "reply", text: "Still here"}
+              ],
+              next_cursor: nil
+            }} = History.page(ctx.task, :phone, %{}, ctx.opts)
+  end
+
+  defp assistant(content) do
+    Jason.encode!(%{sessionId: @id, type: "assistant", message: %{content: content}}) <> "\n"
   end
 
   test "Claude history pages do not forward thinking signatures, usage, hidden blocks or live handles",
@@ -128,7 +202,7 @@ defmodule FermixCore.Coding.HistoryTest do
       Enum.map_join(data, "", fn row -> Jason.encode!(Map.put(row, :sessionId, @id)) <> "\n" end)
 
     File.write!(ctx.task.source_path, body)
-    opts = [claude_config_dir: ctx.root]
+    opts = ctx.opts
 
     assert {:ok, %{items: first, next_cursor: cursor}} =
              History.page(ctx.task, :phone, %{"limit" => 2}, opts)
@@ -153,6 +227,6 @@ defmodule FermixCore.Coding.HistoryTest do
     File.ln_s!(target, ctx.task.source_path)
 
     assert {:error, :history_unavailable} =
-             History.page(ctx.task, :desktop, %{}, claude_config_dir: ctx.root)
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
   end
 end

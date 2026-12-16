@@ -19,6 +19,14 @@ defmodule FermixCore.Coding.ProtocolTest do
     "text" => "Run the tests."
   }
 
+  test "missing native history offers a recovery specific to that gap" do
+    refute Protocol.error("r", :history_unavailable).message ==
+             Protocol.error("r", :operation_failed).message
+
+    refute Protocol.error("r", :partial_history).message ==
+             Protocol.error("r", :operation_failed).message
+  end
+
   test "the projected line limit includes escaped text, the envelope and newline" do
     frame = %{
       type: "coding_result",

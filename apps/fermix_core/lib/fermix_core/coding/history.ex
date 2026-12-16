@@ -15,11 +15,14 @@ defmodule FermixCore.Coding.History do
   @spec page(map(), :phone | :desktop, map(), keyword()) :: {:ok, map()} | {:error, term()}
   def page(task, client, request, opts)
       when is_map(task) and client in [:phone, :desktop] and is_map(request) and is_list(opts) do
-    task = Map.put(task, :reference, Keyword.get(opts, :reference))
-
-    with {:ok, offset} <- cursor(task, request["cursor"]),
+    with {:ok, ref} when is_map(ref) <- Keyword.fetch(opts, :reference),
+         task = Map.merge(task, %{reference: ref, audience: client}),
+         {:ok, offset, part} <- cursor(task, request["cursor"]),
          {:ok, items} <- read(task, client, offset, opts) do
-      slice(items, task, Map.get(request, "limit", 50))
+      slice(items, task, Map.get(request, "limit", 50), part)
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid_reference}
     end
   end
 
@@ -30,7 +33,7 @@ defmodule FermixCore.Coding.History do
     with {:ok, %{"position" => source, "item" => item, "sha" => hash}} <- Reference.open(ctx, id),
          {:ok, offset} <- position(task.agent, source),
          {:ok, {entries, _}} <- read(task, {:output, item, hash}, offset, opts),
-         [{_, [bytes]} | _] <- entries do
+         [{_, [bytes]} | _] when is_binary(bytes) <- entries do
       {:ok,
        %{
          bytes: bytes,
@@ -90,20 +93,25 @@ defmodule FermixCore.Coding.History do
 
   defp text(_, _), do: nil
 
-  defp cursor(%{agent: "claude"}, nil), do: {:ok, {0, nil}}
-  defp cursor(%{agent: "codex"}, nil), do: {:ok, {nil, 0}}
+  defp cursor(%{agent: "claude"}, nil), do: {:ok, {0, nil}, 0}
+  defp cursor(%{agent: "codex"}, nil), do: {:ok, {nil, 0}, 0}
 
   defp cursor(task, token) when is_binary(token) and byte_size(token) <= 1024 do
-    with {:ok, bytes} <- Base.url_decode64(token, padding: false),
-         {:ok, [index, signature]} <- Jason.decode(bytes),
-         true <- signature == signature(task, index) do
-      position(task.agent, index)
+    scope = page_scope(task)
+
+    with {:ok, %{"history" => index, "part" => n, "scope" => ^scope}}
+         when is_integer(n) and n >= 0 <-
+           Reference.open(task.reference, token),
+         {:ok, offset} <- position(task.agent, index) do
+      {:ok, offset, n}
     else
       _ -> {:error, :stale_page}
     end
   end
 
   defp cursor(_, _), do: {:error, :stale_page}
+
+  defp position("claude", [n, "discard"]) when is_integer(n) and n >= 0, do: {:ok, {n, :discard}}
   defp position("claude", n) when is_integer(n) and n >= 0, do: {:ok, {n, nil}}
 
   defp position("claude", [n, group])
@@ -117,19 +125,23 @@ defmodule FermixCore.Coding.History do
 
   defp position(_, _), do: {:error, :stale_page}
 
-  defp token(_task, nil), do: nil
+  defp token(_task, {nil, _}), do: {:ok, nil}
 
-  defp token(task, index),
-    do: Base.url_encode64(Jason.encode!([index, signature(task, index)]), padding: false)
+  defp token(task, {position, n}) do
+    handle =
+      Reference.issue(task.reference, %{history: position, part: n, scope: page_scope(task)})
 
-  defp signature(task, index),
-    do:
-      Protocol.digest(%{
-        id: task.native_id,
-        task: task.task_id,
-        rev: task[:revision],
-        offset: index
-      })
+    if byte_size(handle) <= 1024, do: {:ok, handle}, else: {:error, :invalid_native_cursor}
+  end
+
+  defp page_scope(task) do
+    Protocol.digest(%{
+      id: task.native_id,
+      task: task.task_id,
+      rev: task[:revision],
+      client: task.audience
+    })
+  end
 
   defp read(
          %{agent: "claude", source_path: nil, native_id: id, cwd: cwd} = task,
@@ -182,20 +194,51 @@ defmodule FermixCore.Coding.History do
 
   defp read_file(fd, task, client, {offset, group}, size) do
     with {:ok, data} <- :file.pread(fd, offset, min(size - offset, @window)) do
-      complete = data |> :binary.split("\n", [:global]) |> Enum.drop(-1)
-
-      {records, after_line} =
-        Enum.map_reduce(complete, offset, fn line, pos ->
-          {{pos, line}, pos + byte_size(line) + 1}
-        end)
-
-      native_page(records, task, client, group, if(after_line < size, do: after_line))
+      window(data, offset, size, task, client, group)
     else
       _ -> {:error, :history_unavailable}
     end
   end
 
-  defp native_page([], _, _, _, _), do: {:error, :partial_history}
+  # One bounded read per page. Never decode the middle of a record or
+  # skip later replies because one JSON line exceeded the read budget.
+  defp window(data, offset, size, task, client, :discard) do
+    case :binary.split(data, "\n") do
+      [prefix, rest] ->
+        window(rest, offset + byte_size(prefix) + 1, size, task, client, nil)
+
+      [_] ->
+        {:ok,
+         {[], if(offset + byte_size(data) < size, do: [offset + byte_size(data), "discard"])}}
+    end
+  end
+
+  defp window(data, offset, size, task, client, group) do
+    complete = data |> :binary.split("\n", [:global]) |> Enum.drop(-1)
+
+    {records, after_line} =
+      Enum.map_reduce(complete, offset, fn line, pos ->
+        {{pos, line}, pos + byte_size(line) + 1}
+      end)
+
+    cond do
+      records != [] ->
+        native_page(records, task, client, group, if(after_line < size, do: after_line))
+
+      offset == size ->
+        {:ok, {[], nil}}
+
+      offset + byte_size(data) == size ->
+        {:error, :partial_history}
+
+      byte_size(data) < @window ->
+        {:ok, {[], [offset, group]}}
+
+      true ->
+        gap = %{kind: "gap", reason: "item_too_large"}
+        {:ok, {[{[offset, group], [gap]}], [offset + @window, "discard"]}}
+    end
+  end
 
   defp native_page(records, task, client, group, after_line) do
     {entries, last} =
@@ -204,12 +247,20 @@ defmodule FermixCore.Coding.History do
           {:ok, %{"sessionId" => id} = row} when id == task.native_id ->
             native_entry(task, client, position, row, acc)
 
+          {:error, _reason} when client in [:phone, :desktop] ->
+            invalid(position, acc)
+
           _ ->
             acc
         end
       end)
 
     {:ok, {Enum.reverse(entries), if(after_line, do: [after_line, last])}}
+  end
+
+  defp invalid(position, {entries, group}) do
+    gap = %{kind: "gap", reason: "invalid_record"}
+    {[{[position, group], [gap]} | entries], nil}
   end
 
   defp native_entry(task, client, position, row, {entries, group}) do
@@ -259,27 +310,40 @@ defmodule FermixCore.Coding.History do
     end
   end
 
-  defp slice({entries, next}, task, limit) do
+  defp slice({entries, next}, task, limit, part) do
     {items, _, cursor} =
-      Enum.reduce_while(entries, {[], 0, next}, fn {position, block}, {acc, size, _} ->
-        bytes = byte_size(Jason.encode!(block))
+      entries
+      |> Stream.flat_map(&numbered/1)
+      |> Stream.drop(part)
+      |> Enum.reduce_while({[], 0, {next, 0}}, &take(&1, &2, limit))
 
-        cond do
-          bytes > @budget ->
-            {:halt, {[%{kind: "gap", reason: "item_too_large"} | acc], size, next}}
-
-          length(acc) >= limit or size + bytes > @budget ->
-            {:halt, {acc, size, position}}
-
-          true ->
-            {:cont, {Enum.reverse(block, acc), size + bytes, next}}
-        end
-      end)
-
-    pagination(task, items, cursor)
+    with {:ok, token} <- token(task, cursor) do
+      {:ok, %{task_id: task.task_id, items: Enum.reverse(items), next_cursor: token}}
+    end
   end
 
-  defp pagination(task, items, cursor) do
-    {:ok, %{task_id: task.task_id, items: Enum.reverse(items), next_cursor: token(task, cursor)}}
+  defp numbered({position, items}) do
+    items
+    |> Stream.with_index()
+    |> Stream.map(fn {item, n} -> {{position, n}, item} end)
+  end
+
+  defp take({position, item}, {acc, size, next}, limit) do
+    {item, bytes} = fit(item)
+
+    if length(acc) >= limit or size + bytes > @budget,
+      do: {:halt, {acc, size, position}},
+      else: {:cont, {[item | acc], size + bytes, next}}
+  end
+
+  defp fit(item) do
+    bytes = byte_size(Jason.encode!(item)) + 1
+
+    if bytes > @budget do
+      gap = %{kind: "gap", reason: "item_too_large"}
+      {gap, byte_size(Jason.encode!(gap)) + 1}
+    else
+      {item, bytes}
+    end
   end
 end
