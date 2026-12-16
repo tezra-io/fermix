@@ -1,0 +1,332 @@
+defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
+  # TwoEngines uses the VM-wide relay dial names.
+  use ExUnit.Case, async: false
+
+  alias FermixChannels.Test.TwoEngines
+  alias FermixCore.Coding.Cutover
+  alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Service
+  alias FermixCore.Computers.Capabilities.Coding
+  alias FermixCore.Computers.Switches
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodingStore
+  alias FermixTestSupport.SafeRm
+
+  setup context do
+    root = SafeRm.make_tmp_dir!("code-linked")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    local = if context[:broken_store], do: :unavailable_vm_test_store, else: CodingStore.start!()
+    target = CodingStore.start!()
+    old = if context[:move], do: old_home(root, target)
+
+    repo =
+      start_supervised!(
+        {Repo,
+         name: nil, enabled: true, database_path: Path.join(root, "home.db"), coding_store: local}
+      )
+
+    index = observer(target)
+
+    check = fn vendor, _ ->
+      %{vendor: vendor, ready: vendor == "claude", state: :ready, account_id: "local_binding"}
+    end
+
+    passive = fn vendor, _ -> %{vendor: vendor, ready: false, state: :missing} end
+
+    common = [
+      enabled?: fn -> true end,
+      passive: passive,
+      os_home: root,
+      home: Path.join(root, "private"),
+      protected: [],
+      published?: true,
+      total_memory_bytes: 8_589_934_592
+    ]
+
+    linked = [check: check, index: index, store: target] ++ common
+    e = TwoEngines.start!(switches: [:coding], coding: linked)
+
+    opts =
+      [
+        epoch: 3,
+        repo: repo,
+        computer_name: "Garden VM",
+        always_on?: true,
+        computers: fn -> {:ok, [TwoEngines.computer(e)]} end,
+        call_opts: TwoEngines.call_opts(e),
+        check: fn _, _ -> flunk("the VM tried to run a linked CLI") end
+      ] ++ common
+
+    actor = %{
+      client: :phone,
+      device: "phone",
+      caller: :independent,
+      role: :primary,
+      owner: "main"
+    }
+
+    {:ok, id} = MachineStore.operation(:executor_id, server: target)
+
+    %{
+      target: target,
+      id: id,
+      root: root,
+      opts: opts,
+      identity: actor,
+      e: e,
+      old: old,
+      index: index
+    }
+  end
+
+  defp old_home(root, store) do
+    database = Path.join(root, "home.db")
+
+    repo =
+      start_supervised!(
+        {Repo, name: nil, enabled: true, database_path: database, coding_store: store},
+        id: :old_home
+      )
+
+    assert {:ok, s} = Cutover.ensure(server: repo, epoch: 2)
+
+    source =
+      Map.merge(s, %{
+        owner: "main",
+        vendor: "claude",
+        generation: "old",
+        account_id: "local_binding"
+      })
+
+    opts = [os_home: root, home: Path.join(root, "private"), protected: []]
+    path = Path.join(root, "original")
+    File.mkdir_p!(Path.join(path, ".git"))
+    {:ok, folder} = Folders.folder(path, source, opts)
+
+    row =
+      Map.merge(folder, %{
+        agent: "claude",
+        native_id: "local_id",
+        title: "Before move",
+        updated_at: 20,
+        source: "cli",
+        holder: "unknown"
+      })
+
+    assert {:ok, :active} = catalog(store, {:activate, source})
+    assert {:ok, 1} = catalog(store, {:page, source, [row], nil, :complete})
+    assert {:ok, :approved} = catalog(store, {:grant, source, folder.folder_id, 1})
+    assert {:ok, %{rows: [%{restricted: false} = task]}} = catalog(store, {:list, source, %{}})
+    :ok = stop_supervised(:old_home)
+    %{task: task, home: s.home, executor_id: s.executor_id, row: row}
+  end
+
+  defp catalog(store, op), do: MachineStore.operation({:catalog, op}, server: store)
+
+  @tag broken_store: true
+  test "an unavailable local machine store leaves the independent Mac reachable", ctx do
+    assert {:ok, scope, %{targets: [mac]} = hello} = Service.open(ctx.identity, ctx.opts)
+    assert mac.executor_id == ctx.id
+    assert is_nil(scope.local_id)
+    refute Map.has_key?(hello, :always_on_executor_id)
+    assert Enum.any?(hello.unavailable, &(&1.name == "Garden VM"))
+
+    first = %{
+      "coding_v" => 1,
+      "type" => "coding_continue",
+      "binding_revision" => mac.binding_revision,
+      "executor_id" => mac.executor_id,
+      "expected_rev" => 0,
+      "action_window" => scope.window,
+      "request_id" => "hello"
+    }
+
+    assert {:ok, %{"continued" => true}} = Service.call(scope, first)
+    assert_receive {:native, _}, 10_000
+  end
+
+  @tag move: true
+  test "a home move keeps the Mac's durable task ID and requires renewed folder access", ctx do
+    {scope, read, source} = paired(ctx)
+    assert scope.home == ctx.old.home
+    assert source.executor_id == ctx.old.executor_id and source.executor_id != scope.local_id
+
+    assert {:ok, %{"rows" => [%{"title" => "Before move", "restricted" => true} = task]}} =
+             Service.call(scope, read)
+
+    assert task["task_id"] == ctx.old.task.task_id
+    assert {:ok, 0} = catalog(ctx.target, {:page, source, [ctx.old.row], nil, :complete})
+    assert {:ok, %{"rows" => [^task]}} = Service.call(scope, read)
+  end
+
+  test "two computers with the same executor id and an older peer cannot be selected", ctx do
+    c = TwoEngines.computer(ctx.e)
+    peers = [c, %{c | device_id: "collision"}, %{c | standing: :settings_only, device_id: "old"}]
+    opts = Keyword.put(ctx.opts, :computers, fn -> {:ok, peers} end)
+    assert {:ok, _, %{targets: [_vm], unavailable: misses}} = Service.open(ctx.identity, opts)
+
+    assert Enum.map(misses, & &1.reason) == [
+             :ambiguous_binding,
+             :ambiguous_binding,
+             :update_required
+           ]
+
+    refute_received {:native, _}
+  end
+
+  test "a normal tool or job invocation cannot enter the dedicated coding capability", ctx do
+    for origin <- [:chat, :voice, :background, :worker, :scheduled, :computer] do
+      assert {:refused, :off, _} = Coding.admit("read", %{}, %{origin: origin, turn: nil})
+    end
+
+    {scope, read, _} = paired(ctx)
+
+    args = %{
+      "request" => read,
+      "home" => scope.home,
+      "actor" => scope.actor,
+      "client" => "phone",
+      "device" => "phone",
+      "peer_id" => ctx.e.device_id
+    }
+
+    task = TwoEngines.call(ctx.e, Coding, "read", args)
+    assert {:error, %{status: :refused}} = Task.await(task, 15_000)
+  end
+
+  test "revocation drops observation and invalidates even an unchanged computer's old binding",
+       ctx do
+    {_scope, _read, source} = paired(ctx)
+    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
+    GenServer.cast(ctx.index, {:linked_access, false})
+    assert Index.status(ctx.index) == %{}
+    assert {:error, :not_authorized} = catalog(ctx.target, {:progress, source})
+    assert {:ok, []} = MachineStore.operation({:binding, :current}, server: ctx.target)
+  end
+
+  defp observer(store) do
+    test = self()
+
+    scan = fn s, _, _ ->
+      send(test, {:native, s})
+      {:ok, %{cursor: nil, changed: 0}}
+    end
+
+    start_supervised!(
+      {Index,
+       name: nil,
+       linked?: true,
+       store: store,
+       scan: scan,
+       watch: fn _ -> {:ok, []} end,
+       enabled?: fn -> true end}
+    )
+  end
+
+  defp paired(ctx) do
+    assert {:ok, scope, hello} = Service.open(ctx.identity, ctx.opts)
+    assert hello.always_on_executor_id == scope.local_id
+    assert length(hello.targets) == 2
+    assert target = Enum.find(hello.targets, &(&1.executor_id == ctx.id))
+    assert target.name == "studio Mac" and target.online
+
+    read = %{
+      "type" => "coding_list",
+      "request_id" => "list",
+      "executor_id" => ctx.id,
+      "binding_revision" => target.binding_revision,
+      "coding_v" => 1
+    }
+
+    first =
+      Map.merge(read, %{
+        "type" => "coding_continue",
+        "request_id" => "first",
+        "action_window" => scope.window,
+        "expected_rev" => 0
+      })
+
+    assert {:error, :continue_required} = Service.call(scope, read)
+    assert {:ok, %{"continued" => true}} = Service.call(scope, first)
+    assert_receive {:native, source}, 10_000
+    assert source.executor_id == ctx.id and source.home == scope.home
+    {scope, read, source}
+  end
+
+  test "the VM routes only the named link, on the original executor and without a CLI", ctx do
+    {scope, read, source} = paired(ctx)
+    project = Path.join(ctx.root, "checkout")
+    File.mkdir_p!(Path.join(project, ".git"))
+    {:ok, folder} = Folders.folder(project, source, ctx.opts)
+
+    row =
+      Map.merge(folder, %{
+        native_id: "thread1",
+        agent: "claude",
+        title: "Original",
+        updated_at: 3,
+        source: "cli",
+        holder: "external"
+      })
+
+    store = [server: ctx.target]
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}}, store)
+
+    assert {:ok, %{"rows" => [%{"title" => "Original", "restricted" => true} = task]}} =
+             Service.call(scope, read)
+
+    assert {:ok, 0} =
+             MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}}, store)
+
+    assert {:ok, %{"rows" => [^task]}} = Service.call(scope, read)
+    refute inspect(task) =~ project
+    assert {:ok, %{rows: []}} = Executor.call(scope, Map.put(read, "executor_id", scope.local_id))
+    assert {:error, :stale_binding} = Service.call(scope, Map.put(read, "binding_revision", 1))
+
+    assert {:error, :wrong_executor} =
+             Service.call(scope, Map.put(read, "executor_id", "ex_other"))
+  end
+
+  test "the computer checks its own live grant even before an updated offer reaches the VM",
+       ctx do
+    {scope, read, _} = paired(ctx)
+    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
+    assert {:error, :link_denied} = Service.call(scope, read)
+  end
+
+  test "capacity is measured by the Mac and its explicit default survives disconnect", ctx do
+    {scope, read, _} = paired(ctx)
+    refresh = %{read | "type" => "coding_refresh", "request_id" => "refresh"}
+
+    assert {:ok, %{"code_session_limit" => 4, "total_memory_bytes" => 8_589_934_592}} =
+             Service.call(scope, refresh)
+
+    pick =
+      Map.merge(read, %{
+        "type" => "coding_default",
+        "request_id" => "save",
+        "expected_rev" => 0,
+        "action_window" => scope.window,
+        "clear" => false
+      })
+
+    assert {:ok, %{revision: 1, executor_id: id}} = Service.call(scope, pick)
+    assert id == ctx.id
+    :ok = TwoEngines.drop_session!(ctx.e)
+    assert {:ok, _, hello} = Service.open(ctx.identity, ctx.opts)
+    assert hello.preference.executor_id == id and hello.always_on_executor_id != id
+    assert {:error, :executor_offline} = Service.call(scope, refresh)
+  end
+
+  test "a lost target is never substituted and a stale reply cannot be published", ctx do
+    {scope, read, _} = paired(ctx)
+    :ok = TwoEngines.drop_session!(ctx.e)
+    assert {:error, :executor_offline} = Service.call(scope, read)
+    refute Service.permitted?(scope, ctx.id)
+  end
+end

@@ -65,7 +65,8 @@ defmodule FermixCore.Computers.Offers do
     FermixCore.Computers.Offers.ComputerUse,
     FermixCore.Computers.Offers.IMessage,
     FermixCore.Computers.Offers.History,
-    FermixCore.Computers.Offers.Places
+    FermixCore.Computers.Offers.Places,
+    FermixCore.Computers.Offers.Coding
   ]
   @no_system_sentence "Fermix offers this only on a Mac or a Linux computer."
 

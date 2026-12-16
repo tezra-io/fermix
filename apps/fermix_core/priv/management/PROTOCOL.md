@@ -3005,3 +3005,10 @@ yields `code_capacity_unavailable`. A login file is only evidence of a
 saved profile. Only successful native checks clear corresponding sign-out
 marks. Installation remains a prerequisite on the named computer. No
 installer URL, command, bearer token or login challenge is accepted here.
+
+On a linked computer, a local app may also select the `computer` section
+with `coding_v = 1`. The `computer_coding` toggle starts off and applies
+live on macOS and Linux. The home cannot write it over a link. The
+computer-wide master switch remains authoritative. Moves never preselect
+this permission. A compatible reader must understand the `coding` key in
+`[fermix_core.computer]` before the new writer is deployed.

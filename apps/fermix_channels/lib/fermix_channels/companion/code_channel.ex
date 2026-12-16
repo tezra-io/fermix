@@ -75,7 +75,7 @@ defmodule FermixChannels.Companion.CodeChannel do
       do: complete(state, ref, {:error, :operation_failed})
 
   def handle_info({:coding_index, executor}, %{code: code} = state) do
-    if Service.permitted?(code.scope) and executor == code.scope.executor_id,
+    if Service.permitted?(code.scope, executor),
       do: emit(state, %{type: "coding_changed", executor_id: executor}),
       else: {:noreply, state}
   end
@@ -89,9 +89,10 @@ defmodule FermixChannels.Companion.CodeChannel do
 
     case result do
       {:ok, view} ->
-        if Service.permitted?(state.code.scope) and state.move_in_progress.() == :none,
-          do: emit(state, %{type: "coding_result", request_id: id, result: view}),
-          else: emit(state, error(id, :not_authorized))
+        if Service.permitted?(state.code.scope, request["executor_id"]) and
+             state.move_in_progress.() == :none,
+           do: emit(state, %{type: "coding_result", request_id: id, result: view}),
+           else: emit(state, error(id, :not_authorized))
 
       {:error, reason} ->
         emit(state, error(id, reason))
@@ -102,6 +103,9 @@ defmodule FermixChannels.Companion.CodeChannel do
     _written = send_frame(state, error(nil, reason))
     {:stop, state}
   end
+
+  defp error(id, {:linked, code}) when is_binary(code),
+    do: %{type: "coding_error", request_id: id, code: code}
 
   defp error(id, {:stale_revision, n}), do: Map.put(error(id, :stale_revision), :revision, n)
 

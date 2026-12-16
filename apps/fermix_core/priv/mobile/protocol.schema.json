@@ -706,7 +706,7 @@
         "op": {"type": "string", "maxLength": 64, "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"},
         "deadline_ms": {"type": "integer", "minimum": 0, "maximum": 900000},
         "epoch": {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
-        "origin": {"enum": ["chat", "voice", "scheduled", "cue", "worker", "background", "computer"]},
+        "origin": {"enum": ["chat", "voice", "scheduled", "cue", "worker", "background", "computer", "code"]},
         "turn": {"type": "object", "required": ["session_id", "tool_call_id"], "properties": {"session_id": {"$ref": "#/$defs/peerName"}, "tool_call_id": {"$ref": "#/$defs/peerName"}}},
         "part": {"$ref": "#/$defs/invokePart"},
         "index": {"$ref": "#/$defs/chunkIndex"}, "last": {"type": "boolean"}

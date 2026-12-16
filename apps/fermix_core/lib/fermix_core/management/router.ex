@@ -1392,7 +1392,7 @@ defmodule FermixCore.Management.Router do
   end
 
   defp coding_settings(section, %{"coding_v" => 1}, opts)
-       when section in ["harness", "harness_machine"],
+       when section in ["harness", "harness_machine", "computer"],
        do: {:ok, Keyword.put(settings_opts(opts), :coding_v, 1)}
 
   defp coding_settings(_section, %{"coding_v" => _}, _opts), do: invalid_params("coding_v")

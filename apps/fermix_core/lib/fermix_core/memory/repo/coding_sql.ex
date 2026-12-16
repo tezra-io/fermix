@@ -5,6 +5,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   read the inventory again after a crash without changing delivery ownership.
   """
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Schema
   alias FermixCore.Memory.Repo.CodingNotices
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
@@ -27,7 +28,46 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     BEGIN SELECT RAISE(ABORT, 'immutable ledger snapshot'); END;
   """
 
+  @spec install_routing(term(), pos_integer()) :: :ok | {:error, term()}
+  def install_routing(conn, version) when is_integer(version) and version > 0 do
+    with :ok <- Sqlite3.execute(conn, Schema.routing()),
+         {:ok, rows} <-
+           DB.query_all(conn, "SELECT 1 FROM sqlite_master WHERE name='coding_ledger_fence'", []),
+         :ok <- adopt_home(conn, rows) do
+      DB.execute(conn, "INSERT INTO schema_migrations(version) VALUES (?)", [version])
+    end
+  end
+
+  defp adopt_home(_conn, []), do: :ok
+
+  defp adopt_home(conn, [[1]]),
+    do:
+      DB.execute(
+        conn,
+        "UPDATE coding_home SET home=(SELECT source_id FROM coding_ledger_fence)",
+        []
+      )
+
   @spec execute(term(), atom() | tuple(), String.t()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, :home_id, _file) do
+    case DB.query_all(conn, "SELECT home FROM coding_home", []) do
+      {:ok, [[home]]} when is_binary(home) -> {:ok, home}
+      {:ok, _} -> {:error, :missing_home}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def execute(conn, {:preference, scope}, _file), do: preference(conn, scope)
+
+  def execute(conn, {:default, scope, rev, clear}, _file)
+      when is_integer(rev) and is_boolean(clear) do
+    DB.in_transaction(conn, fn ->
+      with {:ok, %{revision: current}} <- preference(conn, scope) do
+        save_default(conn, scope, current, rev, clear)
+      end
+    end)
+  end
+
   def execute(conn, {:prepare, id, epoch}, file)
       when is_binary(id) and is_integer(epoch) and epoch >= 0 do
     case DB.query_all(conn, "SELECT 1 FROM sqlite_master WHERE name='coding_ledger_fence'", []) do
@@ -123,6 +163,29 @@ defmodule FermixCore.Memory.Repo.CodingSql do
 
   def execute(_conn, _operation, _file), do: {:error, :unknown_operation}
 
+  defp preference(conn, scope) do
+    sql = "SELECT executor_id,revision FROM coding_defaults WHERE home=? AND owner=?"
+
+    case DB.query_all(conn, sql, [scope.home, scope.owner]) do
+      {:ok, []} -> {:ok, %{executor_id: nil, revision: 0}}
+      {:ok, [[id, rev]]} -> {:ok, %{executor_id: id, revision: rev}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp save_default(_conn, _s, current, rev, _clear) when current != rev,
+    do: {:error, {:stale_revision, current}}
+
+  defp save_default(conn, s, rev, rev, clear) do
+    sql = """
+    INSERT INTO coding_defaults(home,owner,executor_id,revision) VALUES(?,?,?,?)
+    ON CONFLICT(home,owner) DO UPDATE SET executor_id=excluded.executor_id,revision=excluded.revision
+    """
+
+    id = if clear, do: nil, else: s.executor_id
+    with :ok <- DB.execute(conn, sql, [s.home, s.owner, id, rev + 1]), do: preference(conn, s)
+  end
+
   defp device(scope),
     do: [scope.home, scope.owner, scope.device, scope.executor_id, scope.generation]
 
@@ -145,7 +208,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     DB.in_transaction(conn, fn ->
       sql = """
       INSERT INTO coding_ledger_fence
-      SELECT 1,?,?,lower(hex(randomblob(16))),'copying',COUNT(*) FROM coding_legacy_runs
+      SELECT 1,?,?,(SELECT home FROM coding_home),'copying',COUNT(*) FROM coding_legacy_runs
       """
 
       with :ok <- Sqlite3.execute(conn, @freeze),

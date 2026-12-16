@@ -45,8 +45,10 @@ defmodule FermixCore.Computers.Invocation do
 
   require Logger
 
+  alias FermixCore.Coding.Route
   alias FermixCore.Computers
   alias FermixCore.Computers.Calls
+  alias FermixCore.Computers.Capabilities.Coding
   alias FermixCore.Computers.Capability
   alias FermixCore.Computers.Computer
   alias FermixCore.Computers.Origin
@@ -105,9 +107,12 @@ defmodule FermixCore.Computers.Invocation do
 
   defp refuse(refusal, sentence), do: {:refused, Outcome.refused(refusal, sentence)}
 
+  defp origin(Coding, %Route{}), do: :code
+  defp origin(_module, context), do: Origin.of(context)
+
   defp request(computer, module, op, args, context, opts) do
     deadline = deadline(module, op, opts)
-    origin = Origin.of(context)
+    origin = origin(module, context)
 
     with :ok <- refuse_offer(computer, module),
          :ok <- valid_args(module, op, args),

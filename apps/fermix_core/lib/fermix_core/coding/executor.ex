@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.Executor do
   @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
 
+  alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.History
   alias FermixCore.Coding.Host
@@ -11,7 +12,7 @@ defmodule FermixCore.Coding.Executor do
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
   def call(scope, %{"type" => "coding_continue"}) do
     with {:ok, agents} <- activate(scope, ~w(codex claude)) do
-      {:ok, %{continued: true, agents: agents}}
+      {:ok, Map.put(facts(scope, agents), :continued, true)}
     end
   end
 
@@ -20,7 +21,7 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_refresh"}) do
-    with {:ok, agents} <- activate(scope, ~w(codex claude)), do: {:ok, %{agents: agents}}
+    with {:ok, agents} <- activate(scope, ~w(codex claude)), do: {:ok, facts(scope, agents)}
   end
 
   def call(scope, %{"type" => "coding_list"} = request) do
@@ -89,6 +90,11 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, task} <- catalog(scope, {:open, scope, id}),
          :ok <- Folders.recheck(task, scope, scope.opts),
          do: {:ok, task}
+  end
+
+  defp facts(scope, agents) do
+    bytes = Keyword.get_lazy(scope.opts, :total_memory_bytes, &Capacity.total/0)
+    Map.merge(Capacity.facts(bytes), %{agents: agents, executor_id: scope.executor_id})
   end
 
   defp activate(scope, vendors) do

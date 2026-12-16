@@ -13,7 +13,7 @@ defmodule FermixCore.Harness.MachineStore do
   roots in one transaction. Only the primary stores delivery destinations.
 
   One GenServer holds the store's connection, first under
-  `Harness.Supervisor` (the Manager reads it at boot), the
+  `Coding.Supervisor` (the Manager reads it at boot), the
   `ComputerHistory.Spool` shape. It never raises on its input or its I/O
   (AGENTS.md "Cascade roots"): a store that does not open stays up, logs why
   once and answers every request `{:error, {:store_unavailable, reason}}`.
@@ -40,6 +40,7 @@ defmodule FermixCore.Harness.MachineStore do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Admission
+  alias FermixCore.Coding.Binding
   alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Journal
@@ -247,6 +248,7 @@ defmodule FermixCore.Harness.MachineStore do
   defp launching?({:one_shot, {:start, _, _}}), do: true
   defp launching?(_), do: false
 
+  defp execute(conn, {:binding, op}), do: Binding.execute(conn, op)
   defp execute(conn, {:catalog, op}), do: Catalog.execute(conn, op)
   defp execute(conn, :restart_snapshot), do: Restart.snapshot(conn)
   defp execute(conn, {:turn, op}), do: Turn.execute(conn, op)

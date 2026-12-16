@@ -101,6 +101,30 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, %{continued: true}} = Service.call(scope, op)
   end
 
+  test "a suggested Always On VM is distinct from an explicitly saved destination", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    assert hello.preference == %{executor_id: nil, revision: 0}
+    first(scope, hello)
+
+    pick =
+      request(scope, "coding_default", %{
+        "expected_rev" => 0,
+        "action_window" => hello.action_window,
+        "clear" => false
+      })
+
+    assert {:ok, %{revision: 1, executor_id: id}} = Service.call(scope, pick)
+    assert id == scope.local_id
+    {other, reopened} = open(ctx, %{ctx.identity | device: "tablet"})
+    assert reopened.preference == %{executor_id: id, revision: 1}
+    assert {:error, :continue_required} = Service.call(other, request(other, "coding_list"))
+    changed = Map.merge(pick, %{"request_id" => "clear", "clear" => true})
+    assert {:error, {:stale_revision, 1}} = Service.call(scope, changed)
+
+    assert {:ok, %{executor_id: nil, revision: 2}} =
+             Service.call(scope, %{changed | "expected_rev" => 1, "request_id" => "clear2"})
+  end
+
   test "pair identity is mandatory and never accepted from payload", ctx do
     for changes <- [
           %{role: :device},

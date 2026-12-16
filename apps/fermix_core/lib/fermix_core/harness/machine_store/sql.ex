@@ -16,7 +16,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Schema
 
-  @schema_version 3
+  @schema_version 4
 
   @schema_sql """
   CREATE TABLE IF NOT EXISTS coding_agent_marks (
@@ -51,8 +51,10 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     with :ok <- compatible(conn),
          :ok <- Sqlite3.execute(conn, @schema_sql),
          :ok <- execute(conn, "INSERT OR IGNORE INTO schema_migrations VALUES (1)", []),
-         {:ok, versions} <- query_all(conn, "SELECT version FROM schema_migrations", []) do
-      with :ok <- install_ledger(conn, versions), do: install_catalog(conn, versions)
+         {:ok, versions} <- query_all(conn, "SELECT version FROM schema_migrations", []),
+         :ok <- install_ledger(conn, versions),
+         :ok <- install_catalog(conn, versions) do
+      if [4] in versions, do: :ok, else: install(conn, 4, Schema.link())
     end
   end
 

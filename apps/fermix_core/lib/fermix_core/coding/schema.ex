@@ -138,6 +138,17 @@ defmodule FermixCore.Coding.Schema do
   @spec catalog() :: String.t()
   def catalog, do: @catalog
 
+  @doc "Only an admitted, locally granted link can bind this executor to a server."
+  @spec link() :: String.t()
+  def link do
+    """
+    CREATE TABLE coding_link (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), peer TEXT NOT NULL, epoch INTEGER NOT NULL,
+      revision INTEGER NOT NULL, home TEXT
+    );
+    """
+  end
+
   @home """
   CREATE TABLE IF NOT EXISTS coding_projects (
     home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,
@@ -174,6 +185,21 @@ defmodule FermixCore.Coding.Schema do
     PRIMARY KEY(home,owner,device,executor_id)
   );
   """
+
+  @doc "A home ID exists independently of any healthy local execution machine."
+  @spec routing() :: String.t()
+  def routing do
+    """
+    CREATE TABLE coding_home (
+      singleton INTEGER PRIMARY KEY CHECK(singleton=1), home TEXT NOT NULL
+    );
+    INSERT INTO coding_home VALUES(1,lower(hex(randomblob(16))));
+    CREATE TABLE coding_defaults (
+      home TEXT NOT NULL, owner TEXT NOT NULL, executor_id TEXT, revision INTEGER NOT NULL,
+      PRIMARY KEY(home,owner)
+    );
+    """
+  end
 
   @spec device() :: String.t()
   def device, do: @device

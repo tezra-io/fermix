@@ -13,6 +13,7 @@ defmodule FermixCore.Computers.Switches do
       computer_use = false      # the screen
       imessage = false          # Messages
       places = true             # Apple Maps, for the server's place search (M89 D13)
+      coding = false            # Owner Code sessions through the home
 
   Every value is a boolean. An absent switch is its default (`default/1`):
   off, but for `places`, whose default is on (`@places_on_by_default`, the one
@@ -86,6 +87,7 @@ defmodule FermixCore.Computers.Switches do
   rests on that is no switch: the recorder's setting.
   """
 
+  alias FermixCore.Coding.Index, as: CodingIndex
   alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.RestartState
@@ -99,7 +101,8 @@ defmodule FermixCore.Computers.Switches do
     browser: [:browser],
     computer_use: [:computer_use],
     imessage: [:imessage],
-    places: [:places]
+    places: [:places],
+    coding: [:coding]
   ]
   @switches Keyword.keys(@decides)
   @switch_of for {switch, offers} <- @decides, offer <- offers, into: %{}, do: {offer, switch}
@@ -125,10 +128,11 @@ defmodule FermixCore.Computers.Switches do
   @type t :: [{atom(), boolean()}]
 
   @typedoc "One switch of the section, besides the master and the review."
-  @type switch :: :files_and_shell | :browser | :computer_use | :imessage | :places
+  @type switch :: :files_and_shell | :browser | :computer_use | :imessage | :places | :coding
 
   @typedoc "One thing a computer may offer its server (`Computers.Offer`)."
-  @type offer :: :files | :shell | :browser | :computer_use | :imessage | :history | :places
+  @type offer ::
+          :files | :shell | :browser | :computer_use | :imessage | :history | :places | :coding
 
   @doc "Every switch besides the master and the review, in the order the section lists them."
   @spec switches() :: [switch()]
@@ -433,7 +437,7 @@ defmodule FermixCore.Computers.Switches do
   # browser ends the server's turns it holds when their switch went off; none
   # of the first two runs on an engine that is no linked computer.
   defp notify do
-    for name <- [@listener, @invoke_listener, @screen_listener, @browser_listener] do
+    for name <- [@listener, @invoke_listener, @screen_listener, @browser_listener, CodingIndex] do
       case Process.whereis(name) do
         nil -> :ok
         pid -> GenServer.cast(pid, :switches_changed)

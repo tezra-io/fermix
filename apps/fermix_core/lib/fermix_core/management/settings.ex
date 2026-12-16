@@ -674,7 +674,7 @@ defmodule FermixCore.Management.Settings do
       )
 
   defp family_rows(ThisComputer, section, snapshot, opts),
-    do: ThisComputer.rows(section, snapshot, Keyword.take(opts, [:macos?]))
+    do: ThisComputer.rows(section, snapshot, Keyword.take(opts, [:macos?, :coding_v]))
 
   # The status row reads the call records, the call manager and the clock,
   # which a test names (`:phone_calls`).

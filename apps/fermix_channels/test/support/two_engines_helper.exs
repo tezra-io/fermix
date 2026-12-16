@@ -258,7 +258,7 @@ defmodule FermixChannels.Test.TwoEngines do
          capabilities: capabilities(),
          clock: &DateTime.utc_now/0,
          relay: names.relay
-       ] ++ Keyword.take(opts, [:send, :browser, :notifications])}
+       ] ++ Keyword.take(opts, [:send, :browser, :notifications, :coding])}
     )
 
     start_supervised!(
@@ -266,6 +266,7 @@ defmodule FermixChannels.Test.TwoEngines do
        name: names.offers,
        home: root,
        relay: names.relay,
+       coding: Keyword.get(opts, :coding, []),
        facts: fn -> Facts.read(Keyword.merge(mac(root), Keyword.get(opts, :facts, []))) end,
        switches: read_switches,
        timer: fn _message, _delay -> make_ref() end}

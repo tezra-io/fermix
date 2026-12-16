@@ -1,0 +1,152 @@
+defmodule FermixCore.Coding.Route do
+  @moduledoc """
+  The home binds the exact computer announced over its authenticated link.
+  A transport invocation is replaceable. The caller, executor, grant and
+  request ID are fixed. A missing link never selects a different computer.
+  """
+  alias FermixCore.Coding.Link
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Computers
+  alias FermixCore.Computers.Capabilities.Coding
+  alias FermixCore.Computers.Outcome
+  alias FermixCore.Memory.Repo
+
+  @enforce_keys [:actor]
+  defstruct [:actor]
+
+  @spec targets(map()) :: {map(), list(), list()}
+  def targets(%{local_id: local} = scope) do
+    case computers(scope) do
+      {:ok, all} ->
+        chosen = Enum.group_by(all, &id/1)
+
+        Enum.reduce(all, {%{}, [], []}, fn computer, acc ->
+          offer(scope, computer, local, chosen[id(computer)], acc)
+        end)
+
+      {:error, _} ->
+        {%{}, [], [%{reason: :computers_unavailable}]}
+    end
+  end
+
+  defp computers(scope), do: Keyword.get(scope.opts, :computers, &Computers.fetch/0).()
+
+  defp id(computer) do
+    case advertised(computer) do
+      {:ok, t} -> t.executor_id
+      _ -> nil
+    end
+  end
+
+  defp advertised(%{standing: :settings_only}), do: {:error, :update_required}
+
+  defp advertised(computer) do
+    case Enum.find(computer.offers, &(&1.id == "coding")) do
+      %{state: :on, detail: info} -> parse(info)
+      %{state: :off} -> {:error, :link_denied}
+      %{state: :unavailable} -> {:error, :executor_unavailable}
+      nil -> {:error, :unsupported}
+    end
+  end
+
+  defp parse(detail) do
+    case Link.parse(detail) do
+      {:ok, _} = ok -> ok
+      :invalid -> {:error, :unsupported}
+    end
+  end
+
+  defp offer(scope, c, local, matching, {routes, targets, other}) do
+    with {:ok, t} <- advertised(c),
+         true <- t.executor_id != local and length(matching) == 1,
+         target = bind(scope, c, t),
+         {:ok, accepted} <- Repo.coding({:device, target}, server: scope.repo) do
+      view = Map.merge(t, %{online: c.connected, name: c.name, continued: accepted})
+      route = {c.device_id, t.binding_revision}
+      {Map.put(routes, t.executor_id, route), [view | targets], other}
+    else
+      error ->
+        reason =
+          case error do
+            {:error, kind} when is_atom(kind) -> kind
+            _ -> :ambiguous_binding
+          end
+
+        {routes, targets, [%{name: c.name, online: c.connected, reason: reason} | other]}
+    end
+  end
+
+  @spec select(map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def select(%{local_id: id} = scope, id), do: {:ok, scope}
+
+  def select(%{routes: routes} = scope, id) when is_binary(id) do
+    with {:ok, {device, rev}} <- Map.fetch(routes, id),
+         {:ok, peers} <- computers(scope),
+         {:ok, peer} <- resolve(peers, id, device),
+         {:ok, %{binding_revision: ^rev, executor_id: ^id} = t} <- advertised(peer) do
+      {:ok, bind(scope, peer, t)}
+    else
+      :error -> {:error, :wrong_executor}
+      {:ok, _} -> {:error, :stale_binding}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp resolve(peers, id, device) do
+    case Enum.filter(peers, &(&1.device_id == device or id(&1) == id)) do
+      [%{device_id: ^device, connected: false}] -> {:error, :executor_offline}
+      [%{device_id: ^device} = peer] -> {:ok, peer}
+      [] -> {:error, :executor_offline}
+      _ -> {:error, :stale_binding}
+    end
+  end
+
+  defp bind(scope, peer, t) do
+    grant =
+      Protocol.digest(%{owner: scope.actor, peer: peer.device_id, revision: t.binding_revision})
+
+    Map.merge(scope, %{
+      peer: peer,
+      generation: grant,
+      executor_id: t.executor_id,
+      binding_revision: t.binding_revision
+    })
+  end
+
+  @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
+  def call(%{peer: peer} = s, req) when is_map(req) do
+    args = %{
+      "home" => s.home,
+      "actor" => s.actor,
+      "device" => s.device,
+      "peer_id" => peer.device_id,
+      "client" => Atom.to_string(s.client),
+      "request" => req
+    }
+
+    opts = Keyword.put(Keyword.get(s.opts, :call_opts, []), :epoch, s.epoch)
+    call = Keyword.get(s.opts, :invoke, &Computers.call/6)
+    op = Coding.operation(req["type"])
+    result(call.(peer, Coding, op, args, %__MODULE__{actor: s.actor}, opts), peer.device_id)
+  end
+
+  def call(scope, req) when is_map(scope) and is_map(req), do: Coding.local(scope, req)
+
+  defp result({:ok, %Outcome{computer: device, result: %{"result" => view}}}, device)
+       when is_map(view), do: {:ok, view}
+
+  defp result(
+         {:ok,
+          %Outcome{computer: device, result: %{"error" => "stale_revision", "revision" => rev}}},
+         device
+       )
+       when is_integer(rev), do: {:error, {:stale_revision, rev}}
+
+  defp result({:ok, %Outcome{computer: device, result: %{"error" => code}}}, device)
+       when is_binary(code) and byte_size(code) <= 64, do: {:error, {:linked, code}}
+
+  defp result({:error, %Outcome{refusal: :off}}, _), do: {:error, :link_denied}
+  defp result({:error, %Outcome{status: :unknown}}, _), do: {:error, :outcome_unknown}
+  defp result({:error, %Outcome{refusal: :stale_epoch}}, _), do: {:error, :stale_epoch}
+  defp result(_, _), do: {:error, :executor_unavailable}
+end

@@ -155,6 +155,7 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
       runs: Keyword.fetch!(opts, :runs),
       waiting_table: Keyword.fetch!(opts, :waiting_table),
       notifications: Keyword.fetch!(opts, :notifications),
+      coding: Keyword.get(opts, :coding, []),
       reminder_uplink: Keyword.get(opts, :reminder_uplink, ReminderUplink),
       timer: Keyword.get(opts, :timer, &Process.send_after(self(), &1, &2)),
       send: Keyword.get(opts, :send, &Relay.send_event/3),
@@ -420,6 +421,7 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
   defp admit(entry, state) do
     with :ok <- current_epoch(entry, state),
          :ok <- known_op(entry),
+         :ok <- coding_origin(entry),
          :ok <- switched_on(entry, switches(state)),
          :ok <- deadline_allowed(entry),
          :ok <- turn_named(entry),
@@ -427,6 +429,11 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
       :ok
     end
   end
+
+  defp coding_origin(%{origin: :code, capability: "coding", turn: nil}), do: :ok
+  defp coding_origin(%{origin: :code}), do: {:refused, :unavailable, sentence(:unknown_op)}
+  defp coding_origin(%{capability: "coding"}), do: {:refused, :unavailable, sentence(:unknown_op)}
+  defp coding_origin(_), do: :ok
 
   defp current_epoch(entry, state) do
     case state.link_epoch.() do
@@ -1106,6 +1113,8 @@ defmodule FermixChannels.Desktop.Invoke.Admission do
       sandbox: state.sandbox.(),
       browser: browser(state),
       notifications: state.notifications,
+      coding: state.coding,
+      live_switches: state.switches,
       clock: state.clock,
       deadline_ms: entry.deadline_ms
     }

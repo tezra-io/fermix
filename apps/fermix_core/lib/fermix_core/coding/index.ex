@@ -7,11 +7,14 @@ defmodule FermixCore.Coding.Index do
   use GenServer
   require Logger
 
+  alias FermixCore.Coding.Link
   alias FermixCore.Coding.Repair
   alias FermixCore.Coding.Sources
   alias FermixCore.Coding.Watcher
+  alias FermixCore.Computers.Switches
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Home.Role
 
   @repair_ms 15 * 60_000
   @coalesce_ms 200
@@ -48,6 +51,8 @@ defmodule FermixCore.Coding.Index do
     Process.flag(:trap_exit, true)
 
     state = %{
+      linked?:
+        Keyword.get_lazy(opts, :linked?, fn -> match?(%{role: :device}, Role.booted()) end),
       sources: %{},
       ports: %{},
       tasks: %{},
@@ -68,7 +73,12 @@ defmodule FermixCore.Coding.Index do
   def handle_continue(:restore, state) do
     case state.enabled?.() && catalog(state, :sources) do
       {:ok, sources} ->
-        {:noreply, Enum.reduce(sources, state, &observe(&2, Watcher.source(&1)))}
+        eligible =
+          if state.linked?,
+            do: Enum.filter(sources, &Link.eligible?(&1, state.store)),
+            else: sources
+
+        {:noreply, Enum.reduce(eligible, state, &observe(&2, Watcher.source(&1)))}
 
       false ->
         {:noreply, state}
@@ -115,6 +125,27 @@ defmodule FermixCore.Coding.Index do
   @impl true
   def handle_cast({:hint, k, path}, state), do: {:noreply, queue(state, k, path)}
   def handle_cast(:repair, state), do: {:noreply, repair_all(state)}
+
+  def handle_cast(:switches_changed, %{linked?: true} = state),
+    do: handle_cast({:linked_access, Switches.on?(Switches.current(), :coding)}, state)
+
+  def handle_cast({:linked_access, false}, %{linked?: true} = state) do
+    case MachineStore.operation({:binding, :revoke}, server: state.store) do
+      {:ok, :revoked} ->
+        :revoked
+
+      {:error, :no_coding_agent} ->
+        :absent
+
+      {:error, reason} ->
+        Logger.error("Could not record linked coding revocation: #{inspect(reason)}")
+    end
+
+    {:noreply, Enum.reduce(Map.keys(state.sources), state, &detach(&2, &1))}
+  end
+
+  def handle_cast(:switches_changed, state), do: {:noreply, state}
+  def handle_cast({:linked_access, true}, state), do: {:noreply, state}
 
   @impl true
   def handle_info(:repair, state), do: {:noreply, repair_all(%{state | timer: nil}) |> arm()}

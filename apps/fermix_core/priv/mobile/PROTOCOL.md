@@ -2393,3 +2393,21 @@ first reassembled `companion_line`. Framing, fragment indexes and limits
 are those of the paired list channel. Only one channel of each scope may
 be open. A new connection negotiates again. Never send Code operations
 through `msg`, the list channel, or a third-party route.
+
+### Linked execution
+
+An M97 computer with local consent advertises `coding`. Its on-state
+`detail` is `1.<executor_id>.<binding_revision>.<codex><claude>`. The
+last two digits describe passive discovery. Zero means missing, one
+means unverified, and two means login files were found. Confirm readiness
+on the selected computer before Send. Use a fresh authenticated link after
+a move. A disabled offer carries no executor or login detail.
+
+Only a negotiated first-party Code request uses the non-turn origin
+`code` with capability `coding`. The invocation carries the home reference,
+peer ID, authenticated device and actor, client class and closed Code
+request. The executor verifies the home epoch, link, revision and local
+permission. A `read` returns one page, `change` modifies session metadata,
+`start` returns a receipt and `status` looks up the original request.
+`answer`, `cancel` and `watch` act on that same executor. Dropping an
+invocation cannot cancel a turn. Provider credentials stay on the target.

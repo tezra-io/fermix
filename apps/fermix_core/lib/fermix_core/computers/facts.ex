@@ -47,6 +47,7 @@ defmodule FermixCore.Computers.Facts do
   @typedoc "The facts of one machine."
   @type t :: %{
           optional(:total_memory_bytes) => pos_integer(),
+          optional(:coding) => String.t() | nil,
           optional(:code_session_limit) => pos_integer(),
           optional(:code_capacity_error) => :code_capacity_unavailable,
           required(:os) => :macos | :linux | :other,
@@ -83,6 +84,7 @@ defmodule FermixCore.Computers.Facts do
       recorder:
         Keyword.get_lazy(opts, :recorder, fn -> ComputerHistory.recorder?(system: os) end),
       recording: Keyword.get_lazy(opts, :recording, &ComputerHistory.enabled?/0),
+      coding: Keyword.get(opts, :coding),
       screen: Keyword.get_lazy(opts, :screen, &Reach.offered_helper/0)
     }
     |> Map.merge(Capacity.facts(Keyword.get_lazy(opts, :total_memory_bytes, &Capacity.total/0)))

@@ -121,6 +121,7 @@ defmodule FermixCore.Memory.Repo do
   @phone_call_finished_migration_version 77
   @mobile_push_cursor_migration_version 78
   @coding_home_migration_version 79
+  @coding_routes_version 80
   @sqlite_open_intent :readwritecreate
 
   # The home's requests about notes from every machine (M97 §8), all served by
@@ -5737,8 +5738,20 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_job_heal_card_migration(conn, versions),
          :ok <- apply_phone_call_finished_migration(conn, versions),
          :ok <- apply_mobile_push_cursor_migration(conn, versions),
-         :ok <- apply_coding_home_migration(conn, versions) do
+         :ok <- apply_coding_home_migration(conn, versions),
+         :ok <- apply_coding_routes_migration(conn, versions) do
       :ok
+    end
+  end
+
+  defp apply_coding_routes_migration(conn, versions) do
+    if @coding_routes_version in versions do
+      :ok
+    else
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        result = CodingSql.install_routing(conn, @coding_routes_version)
+        commit_migration(result, conn)
+      end
     end
   end
 

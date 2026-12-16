@@ -7,10 +7,10 @@ defmodule FermixCore.Coding.Service do
 
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Cutover
-  alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Route
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.AlwaysOn
@@ -33,10 +33,9 @@ defmodule FermixCore.Coding.Service do
     repo = Keyword.get(opts, :repo, Repo)
 
     with :ok <- enabled(opts),
-         {:ok, store} <- Repo.coding(:store, server: repo),
-         {:ok, :open} <- MachineStore.operation(:activate_store, server: store),
-         {:ok, local} <- Cutover.ensure(server: repo),
+         {:ok, home} <- Repo.coding(:home_id, server: repo),
          {:ok, name} <- name(opts) do
+      local = local_executor(home, repo, opts)
       scope = new_scope(local, identity, repo, opts)
       hello(scope, name)
     end
@@ -55,6 +54,27 @@ defmodule FermixCore.Coding.Service do
     end
   end
 
+  defp local_executor(home, repo, opts) do
+    with {:ok, store} <- Repo.coding(:store, server: repo),
+         {:ok, :open} <- MachineStore.operation(:activate_store, server: store),
+         {:ok, %{home: ^home} = local} <-
+           Cutover.ensure(server: repo, epoch: Keyword.get(opts, :epoch, 1)) do
+      local
+    else
+      {:error, reason} -> %{home: home, executor_id: nil, local_error: reason}
+      {:ok, _} -> %{home: home, executor_id: nil, local_error: :home_changed}
+    end
+  end
+
+  defp local_offer(%{local_id: nil}, name),
+    do: {:ok, [], [%{name: name, reason: :store_unavailable}]}
+
+  defp local_offer(scope, name) do
+    with {:ok, continued} <- home(scope, {:device, scope}) do
+      {:ok, [Map.put(offer(scope, name), :continued, continued)], []}
+    end
+  end
+
   defp new_scope(local, identity, repo, opts) do
     actor = Protocol.digest(Map.take(identity, [:client, :device, :owner]))
 
@@ -64,6 +84,7 @@ defmodule FermixCore.Coding.Service do
       owner: identity.owner,
       actor: actor,
       local_id: local.executor_id,
+      epoch: Keyword.get(opts, :epoch, 1),
       repo: repo,
       opts: opts,
       window: Native.id(),
@@ -76,18 +97,26 @@ defmodule FermixCore.Coding.Service do
   defp hello(scope, name) do
     always_on = Keyword.get_lazy(scope.opts, :always_on?, &AlwaysOn.here?/0)
 
-    with {:ok, continued} <- home(scope, {:device, scope}) do
-      target = Map.merge(offer(scope, name), %{continued: continued})
+    with {:ok, preference} <- home(scope, {:preference, scope}),
+         {:ok, local, errors} <- local_offer(scope, name) do
+      {routes, linked, unavailable} = Route.targets(scope)
+      scope = Map.put(scope, :routes, routes)
 
       view = %{
         coding_v: Protocol.version(),
         action_window: scope.window,
         expires_at: scope.expires_at,
-        targets: [target],
+        targets: local ++ Enum.reverse(linked),
+        unavailable: errors ++ Enum.reverse(unavailable),
+        preference: preference,
         default_agent: Config.default_vendor()
       }
 
-      hello = if always_on, do: Map.put(view, :always_on_executor_id, scope.local_id), else: view
+      hello =
+        if always_on and is_binary(scope.local_id),
+          do: Map.put(view, :always_on_executor_id, scope.local_id),
+          else: view
+
       {:ok, scope, hello}
     end
   end
@@ -119,11 +148,18 @@ defmodule FermixCore.Coding.Service do
     with :ok <- enabled(opts),
          :ok <- Protocol.validate(request),
          :ok <- validate_window(scope, request),
+         {:ok, scope} <- Route.select(scope, request["executor_id"]),
          :ok <- target(scope, request),
          :ok <- authorized(scope, request["type"]) do
-      Executor.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request)
+      route(scope, request)
     end
   end
+
+  defp route(scope, %{"type" => "coding_default", "expected_rev" => rev, "clear" => clear}),
+    do: home(scope, {:default, scope, rev, clear})
+
+  defp route(scope, request),
+    do: Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request)
 
   @spec revoke(map()) :: :ok | {:error, term()}
   def revoke(%{repo: _} = scope) do
@@ -133,6 +169,14 @@ defmodule FermixCore.Coding.Service do
   @spec permitted?(map()) :: boolean()
   def permitted?(%{opts: opts} = s),
     do: enabled(opts) == :ok and home(s, {:device, s}) == {:ok, true}
+
+  @spec permitted?(map(), String.t()) :: boolean()
+  def permitted?(scope, id) when is_map(scope) and is_binary(id) do
+    case Route.select(scope, id) do
+      {:ok, target} -> permitted?(target)
+      {:error, _} -> false
+    end
+  end
 
   defp validate_window(scope, %{"action_window" => window}) do
     if window == scope.window and System.system_time(:second) < scope.expires_at,

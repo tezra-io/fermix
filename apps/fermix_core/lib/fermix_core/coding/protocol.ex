@@ -86,6 +86,7 @@ defmodule FermixCore.Coding.Protocol do
   defp valid?({"coding_v", @version}), do: true
   defp valid?({"limit", n}), do: n in 1..50
   defp valid?({"filter", value}), do: value in ~w(active attention)
+  defp valid?({"clear", value}), do: is_boolean(value)
   defp valid?({"archived", value}), do: is_boolean(value)
 
   defp valid?({"search", value}),

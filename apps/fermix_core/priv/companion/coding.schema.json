@@ -27,6 +27,14 @@
         "attention"
       ]
     },
+    "clear": {
+      "type": "boolean"
+    },
+    "revision0": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
     "archived": {
       "type": "boolean"
     },
@@ -771,6 +779,46 @@
         "request_id",
         "executor_id",
         "binding_revision"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_default"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/revision0"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "clear": {
+          "$ref": "#/$defs/clear"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "clear"
       ]
     }
   ]

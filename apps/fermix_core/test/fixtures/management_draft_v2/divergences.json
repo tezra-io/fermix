@@ -7,6 +7,24 @@
   },
   "divergences": [
     {
+      "method": "coding_agents.check",
+      "field": "params:coding_v",
+      "kind": "engine_only",
+      "why": "Only an app opting in to Code can request the native login check. The original setup check keeps its existing result."
+    },
+    {
+      "method": "coding_agents.check",
+      "field": "params:executor_id",
+      "kind": "engine_only",
+      "why": "The controller must name the computer that owns the CLI login for a Code check."
+    },
+    {
+      "method": "settings.get",
+      "field": "params:coding_v",
+      "kind": "engine_only",
+      "why": "Apps that support Code can request the separate delegation, project summary and linked computer permissions. Older apps retain their previous settings rows."
+    },
+    {
       "method": "(errors)",
       "field": "method_not_found:method",
       "kind": "engine_only",

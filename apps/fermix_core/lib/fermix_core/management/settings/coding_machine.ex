@@ -7,7 +7,7 @@ defmodule FermixCore.Management.Settings.CodingMachine do
   (`harness`, `Settings.Tools`), which keeps the preferred tool.
 
   Published only off the device role. The approval is in force where the
-  coding rail runs, and a computer whose home is on its server runs none
+  coding rail runs, and the linked execution rail has its own permission
   (`Home.Role`). After a move it is the server's (M97 §19.9, D28, revising
   M98 D5): a plain id, so a linked computer sends it to the server, whose
   approval every computer's coding pane draws under the server's name, and
