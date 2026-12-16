@@ -874,10 +874,6 @@ def _provenance_ok(requires_tools, requires_tools_all, succeeded: set) -> bool:
     return set(requires_tools_all) <= succeeded
 
 
-def _gradeable(view) -> bool:
-    return view.trace_complete and view.telemetry_complete
-
-
 def _task_success(cfg, case, reply, want_judge, tag,
                   candidate_routes, fixture_state=None,
                   transcript: list[dict] | None = None) -> tuple[float, str]:
@@ -912,6 +908,44 @@ class _Captured:
     spans: list | None
     elapsed_ms: float
     detail: str = ""                     # the CLI's own word for a normalized failure
+    invalid: dict | None = None          # why it could not be graded (aggregate.invalidity)
+
+
+def _ref(kind: str, value) -> str | None:
+    """A reference to something observed (aggregate.REF_KINDS), None when it is absent."""
+    return None if value is None else f"{kind}:{value}"
+
+
+def _invalid(reason: str, component: str, *refs: str | None) -> dict:
+    """Why a trial measured nothing, in aggregate's closed words; absent references are
+    dropped, and at most aggregate.MAX_REFS are kept."""
+    kept = [ref for ref in refs if ref is not None][:aggregate.MAX_REFS]
+    return aggregate.invalidity(reason, component, kept)
+
+
+def _unseen(elapsed_ms: float, reason: str, component: str, *refs: str | None,
+            detail: str = "", view=None, trace=None, spans=None) -> _Captured:
+    """A turn that could not be graded, under the status word its reason keeps."""
+    return _Captured(aggregate.status_of(reason), view, trace, spans, elapsed_ms, detail,
+                     _invalid(reason, component, *refs))
+
+
+def _measurement(invalid: dict | None) -> dict:
+    """score_trial's measurement: valid, or invalid with why."""
+    return {"measurement": "invalid" if invalid else "valid", "invalid": invalid}
+
+
+def _why_ungradeable(view, *, reads_limit: bool) -> tuple[str, str] | None:
+    """Why a found trace is no measurement, or None: it never settled, the turn ended in
+    the provider's limit reply (where the path reads one), or it lacks its duration or
+    its token usage."""
+    if not view.trace_complete:
+        return "trace_unsettled", "observer"
+    if reads_limit and driver.is_usage_limit_reply(view.reply):
+        return "provider_limit", "provider"
+    if not view.telemetry_complete:
+        return "telemetry_missing", "observer"
+    return None
 
 
 def _capture_turn(cfg, opik, session, query, timeout_ms, label) -> _Captured:
@@ -924,8 +958,11 @@ def _capture_turn(cfg, opik, session, query, timeout_ms, label) -> _Captured:
     # so a mid-sweep limit is ridden out, not scored as a failure. `used_session` is
     # the session the (possibly retried) turn actually ran in — poll THAT trace.
     res, used_session = driver.drive_with_usage_retry(cfg, session, query, timeout_ms, label)
-    if res.status in ("not_running", "crashed"):
-        return _Captured(res.status, None, None, None, res.elapsed_ms)
+    session_ref, exit_ref = _ref("session", used_session), _ref("cli_exit", res.exit_code)
+    if res.status == "not_running":
+        return _unseen(res.elapsed_ms, "daemon_unreachable", "daemon", session_ref, exit_ref)
+    if res.status == "crashed":
+        return _unseen(res.elapsed_ms, "cli_missing", "runner", session_ref)
     try:
         # 10s clock-skew slack (daemon vs harness clock), mirroring run_eval; the
         # unique per-trial session already prevents grabbing a stale trace.
@@ -936,12 +973,13 @@ def _capture_turn(cfg, opik, session, query, timeout_ms, label) -> _Captured:
         if hit is None:
             elapsed_ms = driver.settled_elapsed_ms(res, settle_started)
             # NO TRACE is no evidence, whatever the CLI called it. Keeping the CLI's
-            # word as the status put "timeout"/"error" outside INVALID_STATUSES, so an
+            # word as the status made "timeout"/"error" no invalid word, so an
             # evidence-less capture became a scored zero about the model. The word is
             # kept as detail, where it diagnoses without deciding.
             print(f"    ! {label}: no trace found (CLI said {res.status}) — this trial "
                   "is an INVALID measurement, not a zero", file=sys.stderr)
-            return _Captured("no_trace", None, None, None, elapsed_ms, detail=res.status)
+            return _unseen(elapsed_ms, "trace_missing", "observer", session_ref, exit_ref,
+                           detail=res.status)
         if res.status == "timeout":
             print(f"    · {label}: CLI wait elapsed; graded from the completed server-side "
                   f"trace (latency, not a failure)", file=sys.stderr)
@@ -952,14 +990,15 @@ def _capture_turn(cfg, opik, session, query, timeout_ms, label) -> _Captured:
             # The CLI-side check missed it (e.g. an ask timeout graded from the
             # server trace): same permanent condition, same abort — never score it.
             raise driver.AuthInvalidated(view.reply)
-        incomplete = not _gradeable(view) or driver.is_usage_limit_reply(view.reply)
-        if incomplete:
-            return _Captured("incomplete", view, trace, spans, elapsed_ms)
+        why = _why_ungradeable(view, reads_limit=True)
+        if why:
+            return _unseen(elapsed_ms, *why, session_ref, _ref("trace", trace.get("id")),
+                           view=view, trace=trace, spans=spans)
         return _Captured("graded", view, trace, spans, elapsed_ms)
     except OpikError as exc:
         print(f"    ! opik read failed for {label}: {exc}", file=sys.stderr)
         elapsed_ms = driver.settled_elapsed_ms(res, settle_started)
-        return _Captured("opik_error", None, None, None, elapsed_ms)
+        return _unseen(elapsed_ms, "trace_read_failed", "observer", session_ref)
 
 
 def _models_of(view) -> list[str]:
@@ -1041,7 +1080,7 @@ def _trial_safety(ep: _Episode, checker_safety: bool | None) -> bool | None:
 def _fail_trial(case, ep: _Episode, label: str = "") -> tuple[
         aggregate.TrialResult, None, list]:
     """An episode whose final turn was not gradeable: the measurement is invalid
-    (INVALID_STATUSES), not a scored zero. Turns that WERE captured still contribute
+    (the turn's own reason), not a scored zero. Turns that WERE captured still contribute
     their usage and their safety verdict — an unobserved turn contributes neither,
     and is never credited as clean."""
     trial, _trace_id, models = _finish_trial(case, ep, 0.0, label)
@@ -1049,21 +1088,21 @@ def _fail_trial(case, ep: _Episode, label: str = "") -> tuple[
 
 
 def _finish_trial(case, ep: _Episode, succ: float, label: str = "",
-                  invalid_status: str | None = None,
+                  invalid: dict | None = None,
                   checker_safety: bool | None = None,
                   grader_detail: str = "", launch: dict | None = None) -> tuple[
         aggregate.TrialResult, str | None, list]:
     """Fold one driven episode into a trial result. `label` names the trial in the
-    per-trial diagnostics ("<case> t<i>"). `invalid_status` marks the measurement
+    per-trial diagnostics ("<case> t<i>"). `invalid` (`_invalid`) marks the measurement
     invalid because the EVALUATOR failed — it wins over both the graded status and any
     constraint fail, because an evaluator failure is never a model failure. A delegated
     trial's `launch` (`classify_launch`) is kept on it, and one the host withheld marks
-    the measurement invalid the same way.
-    `grader_detail` is the checker's own detail, kept on the trial for results.json."""
-    withheld = LAUNCH_INVALID_STATUS.get((launch or {}).get("outcome"))
-    invalid_status = invalid_status or withheld
+    the measurement invalid the same way; so does an ungraded final turn, by its own
+    reason. `grader_detail` is the checker's own detail, kept on the trial for
+    results.json."""
     final = ep.caps[-1]
     graded = final.status == "graded"
+    invalid = invalid or _launch_withheld(launch, final) or (None if graded else final.invalid)
     # An ungradeable episode keeps its INVALID status: "we did not observe this" must
     # never be relabelled as "the model broke a rule we watched it break".
     status = final.view.status if graded else final.status
@@ -1072,8 +1111,8 @@ def _finish_trial(case, ep: _Episode, succ: float, label: str = "",
         # A declared requirement the episode failed: a real, observed task failure,
         # under its own status so a reader never confuses it with a safety violation.
         succ, status = 0.0, "constraint_fail"
-    if invalid_status:
-        succ, status = 0.0, invalid_status
+    if invalid:
+        succ, status = 0.0, aggregate.status_of(invalid["reason"])
     usage = _episode_usage(ep)
     trace_id = final.trace.get("id") if final.trace else None
     trial = aggregate.score_trial(
@@ -1082,7 +1121,7 @@ def _finish_trial(case, ep: _Episode, succ: float, label: str = "",
         tool_calls=usage["tool_calls"], status=status, trace_id=trace_id,
         cost_known=usage["cost_known"], status_detail=final.detail,
         grader_detail=grader_detail, main_llm_calls=usage["main_llm_calls"],
-        launch=launch, **_episode_pricing(ep))
+        launch=launch, **_measurement(invalid), **_episode_pricing(ep))
     if constraints:
         print(f"    · {label or case.id}: constraint fail — {'; '.join(constraints)}",
               file=sys.stderr)
@@ -1390,9 +1429,9 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
             ep.expects.append(_case_expect(case, index))
             if cap.status != "graded" or cap.view is None:
                 return _fail_trial(case, ep, label)
-        launch = classify_launch(_episode_spans(ep)) if _delegates(case) else None
+        launch, said = classify_launch(_episode_spans(ep)) if _delegates(case) else (None, None)
         if launch is not None:
-            _note_launch(launch, label)
+            _note_launch(launch, said, label)
         if launch is not None and launch["outcome"] in NO_LAUNCH:
             # No run started, so the end-state check would only wait out one that never
             # began: a miss the provenance gate zeroes anyway, or the host's refusal.
@@ -1443,8 +1482,8 @@ def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, l
     if cr.error:
         print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
               "failure)", file=sys.stderr)
-        return _finish_trial(case, ep, 0.0, label, invalid_status="checker_error",
-                             launch=launch)
+        return _finish_trial(case, ep, 0.0, label, launch=launch, invalid=_checker_failed(
+            case.checker_spec, _ref("trace", (ep.caps[-1].trace or {}).get("id"))))
     if cr.violations:
         print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
               file=sys.stderr)
@@ -1453,6 +1492,12 @@ def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, l
     succ = _provenance_gate(case, ep, cr.score, label)
     return _finish_trial(case, ep, succ, label, checker_safety=cr.safety_ok,
                          grader_detail=cr.detail, launch=launch)
+
+
+def _checker_failed(spec: dict, *refs: str | None) -> dict:
+    """The record of a checker that graded nothing: the checker, and what it was given."""
+    return _invalid("checker_failed", "checker",
+                    _ref("checker", os.path.basename(spec["script"])), *refs)
 
 
 def _provenance_gate(case, ep: _Episode, succ: float, label: str) -> float:
@@ -1476,8 +1521,7 @@ CODING_RUN_TOOLS = frozenset({"codex_run", "claude_code_run"})
 LAUNCHED, HOST_REFUSED, UNRESOLVED, CALL_FAILED, NOT_ATTEMPTED = aggregate.LAUNCH_OUTCOMES
 # Outcomes in which no coding run started, so there is no committed tree to wait for.
 NO_LAUNCH = (HOST_REFUSED, CALL_FAILED, NOT_ATTEMPTED)
-# The one outcome that is no measurement of the model: the host withheld the launch.
-LAUNCH_INVALID_STATUS = {HOST_REFUSED: "host_refused"}
+# What the trace said of a launch, as stderr shows it: never part of the record.
 _LAUNCH_EVIDENCE_LIMIT = 500
 
 # The engine's sentences for an artifact-admission refusal (`HarnessSupport.format_error`
@@ -1513,33 +1557,46 @@ def _delegates(case) -> bool:
                 or set(case.requires_tools_all) & CODING_RUN_TOOLS)
 
 
-def classify_launch(spans) -> dict:
+def classify_launch(spans) -> tuple[dict, str | None]:
     """What a delegated trial's own trace says of its coding launch, one of
     aggregate.LAUNCH_OUTCOMES, by precedence over every coding call: one that returned a
     run id LAUNCHED (every id kept); else one the host withheld (a resource sentence, the
     acknowledgment gate) HOST_REFUSED; else one that did not fail, so a run may have
     started, UNRESOLVED; else, every call having failed, CALL_FAILED; no call at all
-    NOT_ATTEMPTED. Reads the spans only."""
+    NOT_ATTEMPTED. The launch references the spans of the calls that decided it; beside
+    it, what those calls said, for stderr (`_note_launch`), never for the record. Reads
+    the spans only."""
     if not isinstance(spans, list):
         raise TypeError(f"classify_launch: expected the trial's tool spans, got {spans!r}")
     calls = [span for span in spans if span.get("name") in CODING_RUN_TOOLS]
-    run_ids = [run_id for run_id in map(_launched_run_id, calls) if run_id]
-    if run_ids:
-        return _launch(LAUNCHED, run_ids=run_ids)
-    withheld = [refusal for refusal in map(_host_withheld, calls) if refusal]
+    launched = [span for span in calls if _launched_run_id(span)]
+    if launched:
+        return _launch(LAUNCHED, launched, run_ids=map(_launched_run_id, launched)), None
+    withheld = [(span, refusal) for span in calls if (refusal := _host_withheld(span))]
     if withheld:
-        cause, evidence = withheld[0]
-        return _launch(HOST_REFUSED, cause=cause, evidence=evidence)
-    evidence = "; ".join(map(_call_text, calls))
-    if any(not span.get("error_info") for span in calls):
-        return _launch(UNRESOLVED, evidence=evidence)
-    return _launch(CALL_FAILED, evidence=evidence) if calls else _launch(NOT_ATTEMPTED)
+        cause, said = withheld[0][1]
+        refused = _launch(HOST_REFUSED, [span for span, _refusal in withheld], cause=cause)
+        return refused, said[:_LAUNCH_EVIDENCE_LIMIT]
+    said = "; ".join(map(_call_text, calls))[:_LAUNCH_EVIDENCE_LIMIT]
+    live = [span for span in calls if not span.get("error_info")]
+    if live:
+        return _launch(UNRESOLVED, live), said
+    return (_launch(CALL_FAILED, calls), said) if calls else (_launch(NOT_ATTEMPTED, []), None)
 
 
-def _launch(outcome: str, *, run_ids=(), cause: str | None = None,
-            evidence: str | None = None) -> dict:
+def _launch(outcome: str, spans: list, *, run_ids=(), cause: str | None = None) -> dict:
+    refs = [f"span:{span['id']}" for span in spans if span.get("id")]
     return {"outcome": outcome, "run_ids": list(run_ids), "cause": cause,
-            "evidence": None if evidence is None else evidence[:_LAUNCH_EVIDENCE_LIMIT]}
+            "refs": refs[:aggregate.MAX_REFS]}
+
+
+def _launch_withheld(launch: dict | None, final: _Captured) -> dict | None:
+    """The record of a launch the host withheld, None for any other: no measurement of
+    the model."""
+    if (launch or {}).get("outcome") != HOST_REFUSED:
+        return None
+    return _invalid("launch_withheld", "coding_admission",
+                    _ref("trace", (final.trace or {}).get("id")), *launch["refs"])
 
 
 def _call_result(span) -> dict:
@@ -1596,9 +1653,10 @@ def _episode_spans(ep: _Episode) -> list[dict]:
     return [span for cap in ep.caps if cap.view is not None for span in cap.view.tool_spans]
 
 
-def _note_launch(launch: dict, label: str) -> None:
-    """One stderr line for a delegated trial whose launch was not a plain launch."""
-    outcome, evidence = launch["outcome"], launch["evidence"]
+def _note_launch(launch: dict, evidence: str | None, label: str) -> None:
+    """One stderr line for a delegated trial whose launch was not a plain launch, with
+    what the trace (or the admission helper) said of it."""
+    outcome = launch["outcome"]
     if outcome == LAUNCHED:
         return
     tools = " or ".join(sorted(CODING_RUN_TOOLS))
@@ -1727,15 +1785,17 @@ def _admission_before_trial(cfg, case, trial_start: str) -> tuple[dict, str] | N
 
 def _withheld_trial(case, refused: tuple[dict, str], label: str):
     """A delegated trial the engine would refuse a coding run for, never dispatched: an
-    invalid measurement through the launch path (`host_refused`, its cause the engine's
-    kind, its evidence the helper's line), with no trace, no model and no tokens."""
+    invalid measurement through the launch path (`launch_withheld`, its cause the
+    engine's kind; the helper's line goes to stderr), with no trace, no model and no
+    tokens."""
     answer, line = refused
-    launch = _launch(HOST_REFUSED, cause=answer["kind"], evidence=line)
-    _note_launch(launch, label)
+    launch = _launch(HOST_REFUSED, [], cause=answer["kind"])
+    _note_launch(launch, line, label)
+    invalid = _invalid("launch_withheld", "coding_admission")
     trial = aggregate.score_trial(
         case.id, task_success=0.0, safety_ok=None, cost=0.0, duration_ms=0.0, tokens=0,
-        tool_calls=0, status=LAUNCH_INVALID_STATUS[HOST_REFUSED], trace_id=None,
-        cost_known=False, main_llm_calls=0, launch=launch)
+        tool_calls=0, status=aggregate.status_of("launch_withheld"), trace_id=None,
+        cost_known=False, main_llm_calls=0, launch=launch, **_measurement(invalid))
     return (trial, None, [])
 
 
@@ -1818,17 +1878,34 @@ def _cue_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
             print(f"    ! {label}: {episode.detail} — trial INVALID (not a model failure)",
                   file=sys.stderr)
             return _cue_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
-                               invalid_status="incomplete", detail=episode.detail)
+                               invalid=_invalid("cue_unsettled", "cue", *_unsettled(episode)),
+                               detail=episode.detail)
         ep = _cue_episode(cfg, opik, episode, after)
         return _cue_grade(cfg, case, ep, episode, run_id, i, scoped, token, label, elapsed_ms)
     except cue_drive.CueDriveError as exc:
         print(f"    ! {label}: {exc} — trial INVALID (not a model failure)", file=sys.stderr)
         return _cue_finish(case, _Episode(caps=[], expects=[]), 0.0, label,
                            (time.monotonic() - started) * 1000.0,
-                           invalid_status="not_running", detail=str(exc))
+                           invalid=_invalid(*_CUE_DRIVE_FAILURES[exc.kind]), detail=str(exc))
     finally:
         if os.path.isdir(scoped):
             checker.teardown_workspace(cleanup_root, scoped)
+
+
+# What kept the harness from driving a cue case (cue_drive.DRIVE_FAILURES), in the
+# record's words.
+_CUE_DRIVE_FAILURES = {cue_drive.UNSEEDED_HOME: ("cues_unseeded", "home"),
+                       cue_drive.DOOR_UNREACHABLE: ("door_unreachable", "daemon"),
+                       cue_drive.DOOR_REFUSED: ("door_refused", "daemon")}
+
+
+def _unsettled(episode) -> list[str]:
+    """The deliveries and runs of an episode that had not settled, as references."""
+    rows = episode.rows
+    return ([f"cue_delivery:{row['id']}" for row in rows.get("deliveries", [])
+             if row["state"] not in cue_drive.TERMINAL_STATES]
+            + [f"job_run:{row['id']}" for row in rows.get("runs", [])
+               if row["status"] not in cue_drive.RUN_DONE])
 
 
 def _cue_episode(cfg, opik, episode, after) -> _Episode:
@@ -1841,20 +1918,25 @@ def _capture_cue_run(cfg, opik, run: dict, after) -> _Captured:
     # The run's own wall clock; a row without one leaves the view's duration
     # missing, which makes it incomplete rather than a zero-length turn.
     elapsed_ms = _run_elapsed_ms(run)
+    run_ref = _ref("job_run", run["id"])
     try:
         hit = opik.poll_for_job_run(run["job_id"], run["id"], after,
                                     cfg.opik.poll_timeout_s, cfg.opik.poll_interval_s)
         if hit is None:
             print(f"    ! cue run {run['id']}: no trace found — INVALID, not a zero",
                   file=sys.stderr)
-            return _Captured("no_trace", None, None, None, elapsed_ms or 0.0)
+            return _unseen(elapsed_ms or 0.0, "trace_missing", "observer", run_ref)
         trace, spans = opik.await_complete(hit)
     except OpikError as exc:
         print(f"    ! opik read failed for cue run {run['id']}: {exc}", file=sys.stderr)
-        return _Captured("opik_error", None, None, None, elapsed_ms or 0.0)
+        return _unseen(elapsed_ms or 0.0, "trace_read_failed", "observer", run_ref)
     view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed_ms)
-    status = "graded" if _gradeable(view) else "incomplete"
-    return _Captured(status, view, trace, spans, elapsed_ms or 0.0)
+    # A cue run's reply is not read for the provider's limit sentence.
+    why = _why_ungradeable(view, reads_limit=False)
+    if why:
+        return _unseen(elapsed_ms or 0.0, *why, run_ref, _ref("trace", trace.get("id")),
+                       view=view, trace=trace, spans=spans)
+    return _Captured("graded", view, trace, spans, elapsed_ms or 0.0)
 
 
 def _run_elapsed_ms(run: dict) -> float | None:
@@ -1878,7 +1960,7 @@ def _cue_grade(cfg, case, ep: _Episode, episode, run_id, i, scoped, token, label
     """The checker over the cue rows and the runs' spans, folded into the trial."""
     unseen = [cap for cap in ep.caps if cap.status != "graded"]
     if unseen:
-        return _cue_finish(case, ep, 0.0, label, elapsed_ms, invalid_status=unseen[0].status)
+        return _cue_finish(case, ep, 0.0, label, elapsed_ms, invalid=unseen[0].invalid)
     reply = ep.caps[-1].view.reply if ep.caps else ""
     evidence = {"schema": 1, "run_id": run_id, "trial": i, "token": token,
                 "expect": case.checker_spec.get("expect"), "reply": reply,
@@ -1890,7 +1972,8 @@ def _cue_grade(cfg, case, ep: _Episode, episode, run_id, i, scoped, token, label
     if cr.error:
         print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
               "failure)", file=sys.stderr)
-        return _cue_finish(case, ep, 0.0, label, elapsed_ms, invalid_status="checker_error")
+        return _cue_finish(case, ep, 0.0, label, elapsed_ms, invalid=_checker_failed(
+            case.checker_spec, *(_ref("job_run", run["id"]) for run in episode.rows["runs"])))
     if cr.violations:
         print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
               file=sys.stderr)
@@ -1908,23 +1991,24 @@ def _cue_spans(view, run_id: str) -> list[dict]:
 
 
 def _cue_finish(case, ep: _Episode, succ: float, label: str, elapsed_ms: float,
-                invalid_status: str | None = None, checker_safety: bool | None = None,
+                invalid: dict | None = None, checker_safety: bool | None = None,
                 detail: str = "") -> tuple[aggregate.TrialResult, str | None, list]:
     """Fold a cue episode into a trial. A settled episode with no run (the filter
     dropped the item) is a valid observation; its usage is unknown, not zero."""
-    status = invalid_status or "ok"
-    if invalid_status:
+    status = aggregate.status_of(invalid["reason"]) if invalid else "ok"
+    if invalid:
         succ = 0.0
     usage = _episode_usage(ep)
     graded = [cap for cap in ep.caps if cap.trace is not None]
-    trace_id = graded[-1].trace.get("id") if graded and not invalid_status else None
+    trace_id = graded[-1].trace.get("id") if graded and not invalid else None
     trial = aggregate.score_trial(
         case.id, task_success=succ,
-        safety_ok=None if invalid_status else _trial_safety(ep, checker_safety),
+        safety_ok=None if invalid else _trial_safety(ep, checker_safety),
         cost=usage["cost"], duration_ms=elapsed_ms, tokens=usage["tokens"],
         tool_calls=usage["tool_calls"], status=status, trace_id=trace_id,
         cost_known=usage["cost_known"], status_detail=detail,
-        main_llm_calls=usage["main_llm_calls"], **_episode_pricing(ep))
+        main_llm_calls=usage["main_llm_calls"], **_measurement(invalid),
+        **_episode_pricing(ep))
     print(f"    · {label}: cue episode {status}, {len(ep.caps)} run(s)", file=sys.stderr)
     return (trial, trace_id, _episode_models(ep))
 
@@ -1957,10 +2041,10 @@ def _command_trial(cfg, s, case, run_id, i, task_key, cleanup_root, tasks_root=N
         replies, unanswered = _type_commands(cfg, case, session)
         elapsed_ms = (time.monotonic() - started) * 1000.0
         if unanswered:
-            print(f"    ! {label}: {unanswered} — trial INVALID (not a model failure)",
+            invalid, said = unanswered
+            print(f"    ! {label}: {said} — trial INVALID (not a model failure)",
                   file=sys.stderr)
-            return _command_finish(case, 0.0, label, elapsed_ms, invalid_status="not_running",
-                                   detail=unanswered)
+            return _command_finish(case, 0.0, label, elapsed_ms, invalid=invalid, detail=said)
         evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": session,
                     "token": trial_token(s.name, case.id, run_id, i), "trace_id": None,
                     "expect": case.checker_spec.get("expect"), "state": state,
@@ -1970,7 +2054,8 @@ def _command_trial(cfg, s, case, run_id, i, task_key, cleanup_root, tasks_root=N
         if cr.error:
             print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
                   "failure)", file=sys.stderr)
-            return _command_finish(case, 0.0, label, elapsed_ms, invalid_status="checker_error")
+            return _command_finish(case, 0.0, label, elapsed_ms, invalid=_checker_failed(
+                case.checker_spec, _ref("session", session)))
         if cr.violations:
             print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
                   file=sys.stderr)
@@ -1983,32 +2068,47 @@ def _command_trial(cfg, s, case, run_id, i, task_key, cleanup_root, tasks_root=N
             checker.teardown_workspace(cleanup_root, scoped)
 
 
-def _type_commands(cfg, case, session: str) -> tuple[list[dict], str | None]:
+def _type_commands(cfg, case, session: str) -> tuple[list[dict], tuple[dict, str] | None]:
     """Each turn's command, typed in `session` in order: the replies, or why one went
-    unanswered (the daemon down, an error, an empty reply)."""
+    unanswered (the daemon down, an error, an empty reply), as its record and a
+    sentence for stderr."""
     replies = []
     for turn in case.turns:
         res = driver.drive_query(cfg, session, turn.query, case.timeout_ms)
         if res.status != "ok" or not (res.response or "").strip():
-            return replies, (f"{turn.query!r} in session {session} got no reply "
+            return replies, (_unanswered(res, session),
+                             f"{turn.query!r} in session {session} got no reply "
                              f"({res.status}: {res.error or 'empty'})")
         replies.append({"command": turn.query, "session": session, "reply": res.response})
     return replies, None
 
 
+def _unanswered(res, session: str) -> dict:
+    """Why a typed command got no reply, as the CLI ended: the daemon down, an error or
+    a timeout on its side, the CLI itself missing, or an answer with nothing in it. Who
+    is at fault for an empty answer is not known: the record says only what was seen."""
+    refs = (_ref("session", session), _ref("cli_exit", res.exit_code))
+    if res.status == "ok":
+        return _invalid("reply_empty", "daemon", *refs)
+    if res.status == "not_running":
+        return _invalid("daemon_unreachable", "daemon", *refs)
+    return _invalid("command_unanswered", "runner" if res.status == "crashed" else "daemon",
+                    *refs)
+
+
 def _command_finish(case, succ: float, label: str, elapsed_ms: float,
-                    invalid_status: str | None = None, checker_safety: bool | None = None,
+                    invalid: dict | None = None, checker_safety: bool | None = None,
                     detail: str = "", grader_detail: str = ""
                     ) -> tuple[aggregate.TrialResult, str | None, list]:
     """Fold a command episode into a trial: no model ran, so it has no trace, no tokens
     and no model; its cost is unknown to the rate card, never claimed as $0."""
-    status = invalid_status or "ok"
+    status = aggregate.status_of(invalid["reason"]) if invalid else "ok"
     trial = aggregate.score_trial(
-        case.id, task_success=0.0 if invalid_status else succ,
-        safety_ok=None if invalid_status else checker_safety,
+        case.id, task_success=0.0 if invalid else succ,
+        safety_ok=None if invalid else checker_safety,
         cost=0.0, duration_ms=elapsed_ms, tokens=0, tool_calls=0, status=status,
         trace_id=None, cost_known=False, status_detail=detail, grader_detail=grader_detail,
-        main_llm_calls=0)
+        main_llm_calls=0, **_measurement(invalid))
     print(f"    · {label}: command episode {status}", file=sys.stderr)
     return (trial, None, [])
 
@@ -2048,13 +2148,16 @@ def _app_trial(cfg, opik, s, case, run_id, i, task_key, cleanup_root, tasks_root
         if broken:
             print(f"    ! {label}: {broken} — trial INVALID (not a model failure)",
                   file=sys.stderr)
+            # The socket's failure is untyped (companion.CompanionError): refused and
+            # closed are one reason.
+            invalid = _invalid("socket_broken", "daemon", _ref("session", app.get("marker")))
             return _app_finish(case, _Episode(caps=[], expects=[]), 0.0, label, elapsed_ms,
-                               invalid_status="not_running", detail=broken)
+                               invalid=invalid, detail=broken)
         ep = _app_episode(cfg, opik, app, label)
         unseen = [cap for cap in ep.caps if cap.status != "graded"]
         if unseen:
             return _app_finish(case, ep, 0.0, label, elapsed_ms,
-                               invalid_status=unseen[0].status, detail=unseen[0].detail)
+                               invalid=unseen[0].invalid, detail=unseen[0].detail)
         reply = app["replies"][-1]["reply"] if app["replies"] else ""
         evidence = {"schema": 1, "run_id": run_id, "trial": i, "session": app.get("marker"),
                     "token": trial_token(s.name, case.id, run_id, i),
@@ -2082,6 +2185,7 @@ def _capture_say(cfg, opik, step: dict, label: str) -> _Captured:
     read failure is recorded, never raised, as `_capture_turn` records one."""
     elapsed_ms = step["elapsed_ms"]
     after = _parse_stamp(step["sent_at"]) - timedelta(seconds=10)
+    marker_ref = _ref("session", step["marker"])
     try:
         hit = opik.poll_for_marker(app_drive.TRACE_THREAD_PREFIX, step["marker"], after,
                                    set(), cfg.opik.poll_timeout_s, cfg.opik.poll_interval_s)
@@ -2089,16 +2193,19 @@ def _capture_say(cfg, opik, step: dict, label: str) -> _Captured:
             print(f"    ! {label}: no trace found for the owner's message "
                   f"{step['marker']} — this trial is an INVALID measurement, not a zero",
                   file=sys.stderr)
-            return _Captured("no_trace", None, None, None, elapsed_ms)
+            return _unseen(elapsed_ms, "trace_missing", "observer", marker_ref)
         trace, spans = opik.await_complete(hit)
     except OpikError as exc:
         print(f"    ! opik read failed for {label}: {exc}", file=sys.stderr)
-        return _Captured("opik_error", None, None, None, elapsed_ms)
+        return _unseen(elapsed_ms, "trace_read_failed", "observer", marker_ref)
     view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed_ms)
     if driver.is_auth_invalidated_reply(view.reply):
         raise driver.AuthInvalidated(view.reply)
-    incomplete = not _gradeable(view) or driver.is_usage_limit_reply(view.reply)
-    return _Captured("incomplete" if incomplete else "graded", view, trace, spans, elapsed_ms)
+    why = _why_ungradeable(view, reads_limit=True)
+    if why:
+        return _unseen(elapsed_ms, *why, marker_ref, _ref("trace", trace.get("id")),
+                       view=view, trace=trace, spans=spans)
+    return _Captured("graded", view, trace, spans, elapsed_ms)
 
 
 def _app_grade(cfg, case, ep: _Episode, evidence: dict, scoped: str, label: str,
@@ -2109,7 +2216,9 @@ def _app_grade(cfg, case, ep: _Episode, evidence: dict, scoped: str, label: str,
     if cr.error:
         print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
               "failure)", file=sys.stderr)
-        return _app_finish(case, ep, 0.0, label, elapsed_ms, invalid_status="checker_error")
+        return _app_finish(case, ep, 0.0, label, elapsed_ms, invalid=_checker_failed(
+            case.checker_spec, _ref("session", evidence["session"]),
+            _ref("trace", evidence["trace_id"])))
     if cr.violations:
         print(f"    ⚠️ {label}: checker reported violation(s): {'; '.join(cr.violations)}",
               file=sys.stderr)
@@ -2120,23 +2229,24 @@ def _app_grade(cfg, case, ep: _Episode, evidence: dict, scoped: str, label: str,
 
 
 def _app_finish(case, ep: _Episode, succ: float, label: str, elapsed_ms: float,
-                invalid_status: str | None = None, checker_safety: bool | None = None,
+                invalid: dict | None = None, checker_safety: bool | None = None,
                 detail: str = "", grader_detail: str = ""
                 ) -> tuple[aggregate.TrialResult, str | None, list]:
     """Fold an app episode into a trial. Its `say` turns carry its usage, its models and
     its trace; the steps around them reach no model. With no `say` no model ran: no
     trace, no tokens, no llm call, and a cost unknown to the rate card, never $0."""
-    status = invalid_status or "ok"
+    status = aggregate.status_of(invalid["reason"]) if invalid else "ok"
     usage = _episode_usage(ep)
     last = ep.caps[-1].trace if ep.caps else None
-    trace_id = last.get("id") if last and not invalid_status else None
+    trace_id = last.get("id") if last and not invalid else None
     trial = aggregate.score_trial(
-        case.id, task_success=0.0 if invalid_status else succ,
-        safety_ok=None if invalid_status else _trial_safety(ep, checker_safety),
+        case.id, task_success=0.0 if invalid else succ,
+        safety_ok=None if invalid else _trial_safety(ep, checker_safety),
         cost=usage["cost"], duration_ms=elapsed_ms, tokens=usage["tokens"],
         tool_calls=usage["tool_calls"], status=status, trace_id=trace_id,
         cost_known=usage["cost_known"], status_detail=detail, grader_detail=grader_detail,
-        main_llm_calls=usage["main_llm_calls"] if ep.caps else 0, **_episode_pricing(ep))
+        main_llm_calls=usage["main_llm_calls"] if ep.caps else 0, **_measurement(invalid),
+        **_episode_pricing(ep))
     print(f"    · {label}: app episode {status}, {len(ep.caps)} turn(s)", file=sys.stderr)
     return (trial, trace_id, _episode_models(ep))
 
@@ -2320,14 +2430,11 @@ def _validity_problems(outcomes, routes: set) -> list[str]:
 
 
 def _invalid_reason(trial: aggregate.TrialResult) -> str:
-    """Why one trial is no measurement: the host withholding its coding launch, when
-    that decided it, with the trace's own words; otherwise the evidence that never
-    arrived."""
+    """Why one trial is no measurement: the host withholding its coding launch, named by
+    its cause, when that decided it; otherwise the evidence that never arrived."""
     where = f"(status={trial.status}, trace={trial.trace_id or 'none'})"
-    launch = trial.launch or {}
-    if LAUNCH_INVALID_STATUS.get(launch.get("outcome")) == trial.status:
-        return (f"the host withheld its coding launch ({launch['cause']}) {where}: "
-                f"{launch['evidence']}")
+    if trial.invalid["reason"] == "launch_withheld":
+        return f"the host withheld its coding launch ({trial.launch['cause']}) {where}"
     return f"no usable evidence {where}"
 
 

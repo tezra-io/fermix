@@ -18,7 +18,7 @@ import select
 import signal
 import subprocess
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -179,7 +179,7 @@ def test_each_trial_is_journaled_in_sequence_without_its_free_text(tmp_path):
     assert [line["sequence"] for line in lines] == [1, 2, 3]
     assert [line["event"] for line in lines] == [rr.STARTED, rr.TERMINAL, rr.STARTED]
     for line in lines:
-        assert line["schema_version"] == rr.SCHEMA_VERSION and line["run_id"] == RUN_ID
+        assert line["schema_version"] == rr.RUN_SCHEMA_VERSION == 2 and line["run_id"] == RUN_ID
         assert line["invocation_id"] is None and line["utc"] == "2026-12-11T16:00:05.000Z"
         assert (line["task_id"], line["attempt"]) == (TASKS[0], 0)
     terminal = lines[1]
@@ -522,6 +522,97 @@ def test_reconcile_names_a_journaled_trial_that_differs_from_the_runners(tmp_pat
     assert any("routes" in p for p in rr.reconcile(view, expected, ["anthropic/wren/none"]))
 
 
+# --- the measurement record: why a trial is no measurement, in closed words ---------
+
+def _unseen(task_id, reason="trace_missing", status="no_trace", component="observer",
+            refs=("session:e2e-cap-r1-low-water-t0", "cli_exit:0")):
+    return aggregate.score_trial(task_id, task_success=0.0, safety_ok=None, cost=0.0,
+                                 duration_ms=1840.0, tokens=0, tool_calls=0, status=status,
+                                 status_detail="no trace arrived in 30 s",
+                                 measurement="invalid",
+                                 invalid=aggregate.invalidity(reason, component, refs))
+
+
+def _launched(task_id):
+    launch = {"outcome": "launched", "run_ids": ["cr_7f2"], "cause": None,
+              "refs": ["span:sp-41"]}
+    return aggregate.score_trial(task_id, task_success=1.0, safety_ok=None, cost=0.25,
+                                 duration_ms=1840.0, tokens=96, tool_calls=2, status="ok",
+                                 trace_id="tr-7", launch=launch)
+
+
+def _journal_trials(root: Path, results) -> str:
+    with _create(root, trials=1) as record:
+        record.start()
+        for task_id, result in zip(TASKS, results):
+            record.trial_started(task_id, 0)
+            record.trial_terminal(task_id, 0, result, [ROUTE])
+        return record.run_dir
+
+
+def test_an_invalid_trial_journals_its_measurement_and_reads_back_whole(tmp_path):
+    run_dir = _journal_trials(tmp_path, [_unseen(TASKS[0]), _launched(TASKS[1])])
+    terminal = [line for line in _lines(run_dir) if line["event"] == rr.TERMINAL]
+    unseen, launched = (line["result"] for line in terminal)
+    assert (unseen["measurement"], unseen["status"]) == ("invalid", "no_trace")
+    assert unseen["invalid"] == {"reason": "trace_missing", "component": "observer",
+                                 "refs": ["session:e2e-cap-r1-low-water-t0", "cli_exit:0"]}
+    assert (launched["measurement"], launched["invalid"]) == ("valid", None)
+    # The journal holds the launch's typed fields and references, never a sentence.
+    assert launched["launch"] == {"outcome": "launched", "run_ids": ["cr_7f2"],
+                                  "cause": None, "refs": ["span:sp-41"]}
+    # Read back whole but for its free text, which never reached the journal.
+    assert rr.trial_from_fields(unseen) == replace(_unseen(TASKS[0]), status_detail="")
+    assert "no trace arrived" not in Path(run_dir, rr.JOURNAL).read_text()
+    view = rr.read(run_dir)
+    assert view.problems == [] and len(view.terminal_trials) == 2
+
+
+def test_reconcile_refuses_a_journaled_reason_that_differs_from_the_runners(tmp_path):
+    run_dir = _journal_trials(tmp_path, [_unseen(TASKS[0]), _launched(TASKS[1])])
+    view = rr.read(run_dir)
+    expected = {(TASKS[0], 0): rr.trial_fields(_unseen(TASKS[0])),
+                (TASKS[1], 0): rr.trial_fields(_launched(TASKS[1]))}
+    assert rr.reconcile(view, expected, [ROUTE]) == []
+    expected[(TASKS[0], 0)] = rr.trial_fields(
+        _unseen(TASKS[0], reason="trace_read_failed", status="opik_error"))
+    assert any("differ" in p for p in rr.reconcile(view, expected, [ROUTE]))
+    expected[(TASKS[0], 0)] = rr.trial_fields(_unseen(TASKS[0], refs=("session:other",)))
+    assert any("differ" in p for p in rr.reconcile(view, expected, [ROUTE]))
+
+
+@pytest.mark.parametrize("edit", [
+    lambda result: {**result, "measurement": "valid"},              # says valid, keeps a reason
+    lambda result: {**result, "invalid": {**result["invalid"], "reason": "gone_quiet"}},
+    lambda result: {**result, "invalid": {**result["invalid"],
+                                          "refs": ["trace:it never arrived"]}},
+    lambda result: {**result, "status": "checker_error"},          # a word its reason never keeps
+    lambda result: {key: value for key, value in result.items() if key != "measurement"},
+])
+def test_the_reader_refuses_a_journaled_trial_whose_record_does_not_hold(tmp_path, edit):
+    with _create(tmp_path, trials=1) as record:
+        record.start()
+        record.trial_started(TASKS[0], 0)
+        record.trial_terminal(TASKS[0], 0, _unseen(TASKS[0]), [ROUTE])
+        run_dir = record.run_dir
+    lines = _lines(run_dir)
+    lines[1] = {**lines[1], "result": edit(lines[1]["result"])}
+    _rewrite_journal(run_dir, lines)
+    view = rr.read(run_dir)
+    assert view.state == rr.INVALID and view.terminal_trials == [], view.problems
+    assert any(f"{rr.JOURNAL} record 2" in p for p in view.problems), view.problems
+
+
+def test_an_older_run_is_refused_by_its_version_not_read(tmp_path):
+    run_dir = _finished(tmp_path)
+    path = Path(run_dir, rr.RUN_JSON)
+    path.write_text(json.dumps({**json.loads(path.read_text()), "schema_version": 1}))
+    view = rr.read(run_dir)
+    assert view.state == rr.INVALID and view.record is None
+    [problem] = view.problems
+    assert "schema 1" in problem and "schema 2" in problem and "older" in problem
+
+
 def test_only_a_verified_arm_is_exported(tmp_path):
     run_dir = _finished(tmp_path)
     view = rr.read(run_dir)
@@ -600,8 +691,9 @@ def test_an_invocation_is_reserved_with_a_run_id_per_component_before_any_setup(
     invocation_id = _reserve(tmp_path)
     record = _invocation(tmp_path, invocation_id)
     assert session_ids.is_new_run_id(invocation_id) and record["invocation_id"] == invocation_id
+    # The invocation keeps its own version: only the run record moved to 2.
     assert (record["schema_version"], record["purpose"], record["command"]) == (
-        rr.SCHEMA_VERSION, "release", _COMMAND)
+        rr.INVOCATION_SCHEMA_VERSION, "release", _COMMAND) == (1, "release", _COMMAND)
     assert record["started_utc"] == "2026-12-11T16:00:05.000Z"
     assert [(c["id"], c["required"], c["state"]) for c in record["components"]] == [
         ("public", True, rr.PLANNED), ("private", True, rr.PLANNED)]

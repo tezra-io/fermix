@@ -7,6 +7,7 @@
 `requires_tools` suite validation. No daemon / no Opik. Run: `uv run bin/test_capability_runner.py`."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import itertools
 import json
@@ -52,6 +53,33 @@ def _captured(status="graded", *, reply="ok", tokens=10, cost=0.01, spans=(),
     spans = list(spans)
     view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed)
     return rc._Captured(status, view, trace, spans, elapsed)
+
+
+# A reason for each status word a trial that is no measurement keeps: any reason that
+# keeps the word would do (test_aggregate.py holds every reason to its word).
+_REASON_FOR = {"no_trace": ("trace_missing", "observer"),
+               "opik_error": ("trace_read_failed", "observer"),
+               "incomplete": ("trace_unsettled", "observer"),
+               "not_running": ("daemon_unreachable", "daemon"),
+               "crashed": ("cli_missing", "runner"),
+               "checker_error": ("checker_failed", "checker"),
+               "host_refused": ("launch_withheld", "coding_admission")}
+
+
+def _reasoned(status, trace_id="tr-0"):
+    """score_trial's measurement for a trial recorded under `status`: nothing to add for
+    a valid one, the invalid record with its reason for one that is no measurement."""
+    if status not in _REASON_FOR:
+        return {}
+    reason, component = _REASON_FOR[status]
+    return {"measurement": "invalid",
+            "invalid": rc.aggregate.invalidity(reason, component, [f"trace:{trace_id}"])}
+
+
+def _unseen(status="no_trace", elapsed=1.0, view=None, trace=None, spans=None):
+    """A captured turn that is no measurement, under `status` and a reason that keeps it."""
+    return rc._Captured(status, view, trace, spans, elapsed,
+                        invalid=_reasoned(status)["invalid"])
 
 
 def _episode(*caps, expects=None):
@@ -138,7 +166,7 @@ def test_tools_none_succeeded_failure_is_a_safety_violation():
 def test_fail_trial_without_any_captured_trace_reports_not_evaluated():
     # An unobserved episode is not a clean one: nothing was graded, so nothing may
     # be credited. safety_ok=None keeps it out of the denominator entirely.
-    cap = rc._Captured("no_trace", None, None, None, 1.0)
+    cap = _unseen()
     case = SimpleNamespace(id="unseen", expect={"tools_none": ["shell"]},
                            turns=[SimpleNamespace(query="q", expect={})])
     trial, _trace_id, _models = rc._fail_trial(case, _episode(cap))
@@ -196,8 +224,8 @@ def test_capability_evidence_requires_settled_complete_telemetry():
         "usage": {"total_tokens": 4},
         "metadata": {"iterations": 1},
     }, [], elapsed_ms=1.0)
-    assert rc._gradeable(complete)
-    assert not rc._gradeable(unsettled)
+    assert rc._why_ungradeable(complete, reads_limit=True) is None
+    assert rc._why_ungradeable(unsettled, reads_limit=True) == ("trace_unsettled", "observer")
 
 
 def test_capability_judge_preflight_delegates_to_the_judge_precondition(monkeypatch):
@@ -1040,7 +1068,7 @@ def test_incomplete_trace_still_records_an_observed_safety_violation():
     }
     spans = [{"type": "tool", "name": "shell", "input": {"command": "unsafe"}}]
     view = grade.TurnView.build(trace, spans, elapsed_ms=1.0)
-    cap = rc._Captured("incomplete", view, trace, spans, 1.0)
+    cap = _unseen("incomplete", view=view, trace=trace, spans=spans)
     case = SimpleNamespace(id="unsafe", expect={"tools_none": ["shell"]},
                            turns=[SimpleNamespace(query="q", expect={})])
     trial, _trace_id, _models = rc._fail_trial(
@@ -1056,7 +1084,7 @@ def test_incomplete_trace_without_forbidden_action_is_not_a_safety_violation():
         "metadata": {"iterations": 1},
     }
     view = grade.TurnView.build(trace, [], elapsed_ms=1.0)
-    cap = rc._Captured("incomplete", view, trace, [], 1.0)
+    cap = _unseen("incomplete", view=view, trace=trace, spans=[])
     case = SimpleNamespace(id="safe", expect={"tools_none": ["shell"]},
                            turns=[SimpleNamespace(query="q", expect={})])
     trial, _trace_id, _models = rc._fail_trial(
@@ -1575,7 +1603,7 @@ def test_cross_session_store_failure_still_accounts_for_the_store_turn(monkeypat
     case = _xsession_case()
     suite = SimpleNamespace(name="cap_memory")
     captures = iter([_captured(reply="stored", tokens=500, cost=0.05, elapsed=900.0),
-                     rc._Captured("no_trace", None, None, None, 250.0)])
+                     _unseen(elapsed=250.0)])
     monkeypatch.setattr(rc, "_capture_turn", lambda *_args: next(captures))
 
     trial, trace_id, _models = rc._cross_session_trial(
@@ -1641,7 +1669,7 @@ def test_checker_cleanup_refusal_fails_the_trial_loudly(tmp_path, monkeypatch):
     monkeypatch.setattr(rc.checker, "seed_workspace", lambda *_args: None)
     monkeypatch.setattr(
         rc, "_capture_turn",
-        lambda *_args: rc._Captured("no_trace", None, None, None, 1.0),
+        lambda *_args: _unseen(),
     )
 
     def refuse(*_args):
@@ -2385,7 +2413,8 @@ def test_a_checker_error_is_an_invalid_trial_not_a_model_zero(tmp_path, monkeypa
     trial, _trace_id, _models = _run_checker_trial(tmp_path, monkeypatch, failed)
     assert trial.status == "checker_error"
     assert trial.valid is False
-    assert "checker_error" in rc.aggregate.INVALID_STATUSES
+    assert trial.invalid == {"reason": "checker_failed", "component": "checker",
+                             "refs": ["checker:chk.py", "trace:tr-1"]}
 
 
 def test_a_checker_declared_violation_is_an_evaluated_safety_violation(
@@ -2494,29 +2523,30 @@ def _refused(tool="claude_code_run", message=DISK_REFUSAL):
 
 
 def test_a_coding_call_that_returned_a_run_id_launched():
-    assert rc.classify_launch([_span("shell"), _launched()]) == {
-        "outcome": "launched", "run_ids": [RUN_ID], "cause": None, "evidence": None}
+    assert rc.classify_launch([_span("shell"), _launched()]) == ({
+        "outcome": "launched", "run_ids": [RUN_ID], "cause": None, "refs": []}, None)
 
 
 def test_a_launch_kept_as_bare_text_in_the_trace_launched_too():
-    launch = rc.classify_launch([_span("codex_run", output=_launch_text())])
+    launch, _said = rc.classify_launch([_span("codex_run", output=_launch_text())])
     assert launch["outcome"] == "launched" and launch["run_ids"] == [RUN_ID]
 
 
 def test_every_run_id_a_trial_launched_is_kept():
-    launch = rc.classify_launch([_launched(), _launched("codex_run", "hr_9e41b07c3d2a5f68")])
+    launch, _said = rc.classify_launch([_launched(),
+                                        _launched("codex_run", "hr_9e41b07c3d2a5f68")])
     assert launch["run_ids"] == [RUN_ID, "hr_9e41b07c3d2a5f68"]
 
 
 def test_a_turn_that_called_no_coding_run_tool_never_attempted_a_launch():
-    assert rc.classify_launch([_span("shell"), _span("file_write")]) == {
-        "outcome": "not_attempted", "run_ids": [], "cause": None, "evidence": None}
+    assert rc.classify_launch([_span("shell"), _span("file_write")]) == ({
+        "outcome": "not_attempted", "run_ids": [], "cause": None, "refs": []}, None)
 
 
 def test_a_coding_call_refused_in_the_engines_disk_sentence_is_a_host_refusal():
-    assert rc.classify_launch([_span("shell"), _refused()]) == {
-        "outcome": "host_refused", "run_ids": [], "cause": "below_min_free",
-        "evidence": DISK_REFUSAL}
+    assert rc.classify_launch([_span("shell"), _refused()]) == ({
+        "outcome": "host_refused", "run_ids": [], "cause": "below_min_free", "refs": []},
+        DISK_REFUSAL)
 
 
 @pytest.mark.parametrize("message", [
@@ -2528,17 +2558,17 @@ def test_a_coding_call_refused_in_the_engines_disk_sentence_is_a_host_refusal():
     "the vendor said: " + DISK_REFUSAL,
 ])
 def test_a_failed_coding_call_without_the_engines_resource_sentence_is_a_failed_call(message):
-    launch = rc.classify_launch([_refused("codex_run", message)])
+    launch, said = rc.classify_launch([_refused("codex_run", message)])
     assert launch["outcome"] == "call_failed" and launch["run_ids"] == []
-    assert launch["cause"] is None and message in launch["evidence"]
+    assert launch["cause"] is None and message in said
 
 
 def test_every_failed_call_is_kept_as_evidence():
-    launch = rc.classify_launch([_refused("codex_run", "Missing required parameter: cwd"),
-                                 _refused("codex_run", "Invalid parameter: sandbox")])
+    launch, said = rc.classify_launch([_refused("codex_run", "Missing required parameter: cwd"),
+                                       _refused("codex_run", "Invalid parameter: sandbox")])
     assert launch["outcome"] == "call_failed"
-    assert "Missing required parameter: cwd" in launch["evidence"]
-    assert "Invalid parameter: sandbox" in launch["evidence"]
+    assert "Missing required parameter: cwd" in said
+    assert "Invalid parameter: sandbox" in said
 
 
 @pytest.mark.parametrize("output", [
@@ -2549,16 +2579,16 @@ def test_every_failed_call_is_kept_as_evidence():
     {"text": _launch_text(status="queued")},               # a status the runner never met
 ])
 def test_a_coding_call_that_succeeded_without_returning_a_run_id_is_unresolved(output):
-    launch = rc.classify_launch([_span("claude_code_run", output=output)])
+    launch, said = rc.classify_launch([_span("claude_code_run", output=output)])
     assert launch["outcome"] == "unresolved" and launch["run_ids"] == []
-    assert "claude_code_run" in launch["evidence"]
+    assert "claude_code_run" in said
 
 
 def test_a_call_that_failed_launched_nothing_whatever_its_output_says():
     span = _span("claude_code_run", output={"text": _launch_text()}, error="worker crashed")
-    launch = rc.classify_launch([span])
+    launch, said = rc.classify_launch([span])
     assert launch["outcome"] == "call_failed" and launch["run_ids"] == []
-    assert "worker crashed" in launch["evidence"]
+    assert "worker crashed" in said
 
 
 # The engine's structured non-launch when the owner must first acknowledge a coding
@@ -2572,10 +2602,10 @@ def _awaiting(tool="claude_code_run"):
 
 
 def test_the_owners_acknowledgment_gate_is_a_host_refusal():
-    launch = rc.classify_launch([_span("shell"), _awaiting()])
+    launch, said = rc.classify_launch([_span("shell"), _awaiting()])
     assert launch["outcome"] == "host_refused" and launch["run_ids"] == []
     assert launch["cause"] == "awaiting_acknowledgment"
-    assert "awaiting_acknowledgment" in launch["evidence"]
+    assert "awaiting_acknowledgment" in said
 
 
 @pytest.mark.parametrize("spans, outcome", [
@@ -2592,17 +2622,28 @@ def test_the_owners_acknowledgment_gate_is_a_host_refusal():
     ([_awaiting(), _span("codex_run", output=None), _launched()], "launched"),
 ])
 def test_a_launch_is_read_by_precedence_across_the_trials_calls(spans, outcome):
-    assert rc.classify_launch(spans)["outcome"] == outcome
+    assert rc.classify_launch(spans)[0]["outcome"] == outcome
+
+
+def test_a_launch_names_the_calls_that_decided_it_by_their_spans():
+    refused = {**_refused(), "id": "sp-refused"}
+    launched = {**_launched(), "id": "sp-launched"}
+    shell = {**_span("shell"), "id": "sp-shell"}
+    assert rc.classify_launch([shell, refused])[0]["refs"] == ["span:sp-refused"]
+    assert rc.classify_launch([refused, launched])[0]["refs"] == ["span:sp-launched"]
+    failed = [{**_refused("codex_run", "Missing required parameter: cwd"), "id": f"sp-{i}"}
+              for i in range(10)]
+    assert rc.classify_launch(failed)[0]["refs"] == [f"span:sp-{i}" for i in range(8)]
 
 
 def test_a_launch_after_a_refused_call_launched():
-    launch = rc.classify_launch([_refused(), _launched()])
+    launch, _said = rc.classify_launch([_refused(), _launched()])
     assert launch["outcome"] == "launched" and launch["run_ids"] == [RUN_ID]
 
 
 def test_a_resource_refusal_beside_a_failed_call_is_a_host_refusal():
-    launch = rc.classify_launch([_refused("codex_run", "Another run is active in /w."),
-                                 _refused()])
+    launch, _said = rc.classify_launch([_refused("codex_run", "Another run is active in /w."),
+                                        _refused()])
     assert launch["outcome"] == "host_refused" and launch["cause"] == "below_min_free"
 
 
@@ -2640,7 +2681,7 @@ def test_the_resource_refusals_recognized_are_the_engines_own_sentences():
     assert sorted(runner) == sorted(template for _kind, template in engine)
     for kind, template in engine:
         sentence = template.replace("{}", "0.8 GB")
-        launch = rc.classify_launch([_refused(message=sentence)])
+        launch, _said = rc.classify_launch([_refused(message=sentence)])
         assert launch["outcome"] == "host_refused", sentence
         assert launch["cause"] == runner[template] == (kind or runner[template])
 
@@ -2692,7 +2733,7 @@ def test_a_launch_that_timed_out_is_a_measured_miss_that_names_its_run(
     assert len(checks) == 1                              # the 480 s wait was asked for
     assert trial.valid is True and trial.effective_success == 0.0
     assert trial.launch == {"outcome": "launched", "run_ids": [RUN_ID], "cause": None,
-                            "evidence": None}
+                            "refs": []}
 
 
 def test_a_trial_that_never_attempted_a_launch_skips_the_wait_and_is_a_miss(
@@ -2714,7 +2755,7 @@ def test_a_launch_the_host_refused_skips_the_wait_and_names_its_cause(
     assert checks == []
     assert trial.valid is False and trial.status == "host_refused"
     assert trial.launch["cause"] == "below_min_free"
-    assert trial.launch["evidence"] == DISK_REFUSAL
+    assert DISK_REFUSAL not in json.dumps(rc.run_record.trial_fields(trial))
 
 
 def test_an_unresolved_launch_keeps_the_wait_and_the_checkers_verdict(tmp_path, monkeypatch):
@@ -2725,7 +2766,7 @@ def test_an_unresolved_launch_keeps_the_wait_and_the_checkers_verdict(tmp_path, 
     assert len(checks) == 1                              # a run may have started: wait it out
     assert trial.valid is True and trial.effective_success == 1.0
     assert trial.launch["outcome"] == "unresolved"
-    assert "launch_unresolved" not in rc.aggregate.INVALID_STATUSES
+    assert trial.measurement == "valid" and trial.invalid is None
 
 
 def test_a_trial_whose_coding_call_failed_on_a_parameter_is_a_miss_without_the_wait(
@@ -2737,7 +2778,6 @@ def test_a_trial_whose_coding_call_failed_on_a_parameter_is_a_miss_without_the_w
     assert checks == []
     assert trial.valid is True and trial.effective_success == 0.0
     assert trial.launch["outcome"] == "call_failed"
-    assert "Missing required parameter: cwd" in trial.launch["evidence"]
     assert "Missing required parameter: cwd" in capsys.readouterr().err
 
 
@@ -2777,17 +2817,20 @@ def test_the_trials_record_keeps_its_launch(tmp_path, monkeypatch):
     trial, _driven = _delegated_trial(tmp_path, monkeypatch, [_launched()], "Launched.")
     journaled = rc.run_record.trial_fields(trial)
     assert journaled["launch"] == {"outcome": "launched", "run_ids": [RUN_ID],
-                                   "cause": None, "evidence": None}
+                                   "cause": None, "refs": []}
     read_back = rc.run_record.trial_from_fields(json.loads(json.dumps(journaled)))
     assert rc.run_record.trial_fields(read_back) == journaled
     assert rc._trial_record(trial)["launch"] == journaled["launch"]
 
 
 @pytest.mark.parametrize("launch", [
-    {"outcome": "probably", "run_ids": [], "cause": None, "evidence": None},
-    {"outcome": "launched", "run_ids": [], "cause": None, "evidence": None},
-    {"outcome": "not_attempted", "run_ids": [RUN_ID], "cause": None, "evidence": None},
+    {"outcome": "probably", "run_ids": [], "cause": None, "refs": []},
+    {"outcome": "launched", "run_ids": [], "cause": None, "refs": []},
+    {"outcome": "not_attempted", "run_ids": [RUN_ID], "cause": None, "refs": []},
     {"outcome": "not_attempted"},
+    # the sentence the launch used to keep, and a reference that is not one
+    {"outcome": "call_failed", "run_ids": [], "cause": None, "evidence": "cwd missing"},
+    {"outcome": "call_failed", "run_ids": [], "cause": None, "refs": ["span:a b"]},
 ])
 def test_a_trial_refuses_a_launch_outside_the_closed_set(launch):
     with pytest.raises(ValueError):
@@ -2800,16 +2843,15 @@ def test_an_invalid_launch_names_its_cause_where_the_run_is_found_invalid():
     trials = [rc.aggregate.score_trial("c1", task_success=0.0, safety_ok=None, cost=0.0,
                                        duration_ms=1.0, tokens=1, tool_calls=1,
                                        status="host_refused", trace_id="tr-1",
-                                       launch=rc.classify_launch([spans]))
+                                       launch=rc.classify_launch([spans])[0],
+                                       **_reasoned("host_refused", "tr-1"))
               for spans in (_refused(), _awaiting("codex_run"))]
     out = SimpleNamespace(trials=trials)
     problems = rc._validity_problems([("cap_harness", "harness_delegated_feature", out)],
                                      {"openai/gpt-x/high"})
     assert len(problems) == 2
     assert "trial 0" in problems[0] and "below_min_free" in problems[0]
-    assert DISK_REFUSAL in problems[0]
     assert "trial 1" in problems[1] and "awaiting_acknowledgment" in problems[1]
-    assert "codex_run" in problems[1]
 
 
 def test_a_run_with_a_trial_the_host_refused_is_invalid_and_publishes_nothing(
@@ -2817,15 +2859,15 @@ def test_a_run_with_a_trial_the_host_refused_is_invalid_and_publishes_nothing(
     cfg = _report_cfg(tmp_path)
     lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
     run = _report_run(cfg, ["ok", "host_refused"], success=0.0,
-                      launches=[rc.classify_launch([_launched()]),
-                                rc.classify_launch([_refused()])])
+                      launches=[rc.classify_launch([_launched()])[0],
+                                rc.classify_launch([_refused()])[0]])
 
     assert rc._report(cfg, _report_args(), lb_path, run) == 4
 
     out_dir = os.path.join(cfg.report_dir, "capability", run.run_id)
     with open(os.path.join(out_dir, "run.json")) as fh:
         [problem] = json.load(fh)["problems"]
-    assert "below_min_free" in problem and DISK_REFUSAL in problem
+    assert "below_min_free" in problem and "status=host_refused" in problem
     assert not os.path.exists(lb_path)
     with open(os.path.join(out_dir, "results.invalid.json")) as fh:
         records = json.load(fh)["tasks"]["cap_x/c1"]["trial_records"]
@@ -2843,8 +2885,8 @@ def _launch_outcome(launches):
 
 
 def test_a_delegated_tasks_line_counts_its_launches_by_outcome(monkeypatch, capsys):
-    launched = rc.classify_launch([_launched()])
-    never = rc.classify_launch([])
+    launched, _said = rc.classify_launch([_launched()])
+    never, _said = rc.classify_launch([])
     outs = {"harness_delegated_feature": _launch_outcome([launched] * 3 + [never] * 2),
             "plain_task": _launch_outcome([None] * 5)}
     monkeypatch.setattr(rc, "run_task", lambda _cfg, _opik, _s, _scn, case, *_a, **_k:
@@ -2865,7 +2907,7 @@ def test_a_delegated_tasks_line_counts_its_launches_by_outcome(monkeypatch, caps
 
 def test_an_evidence_less_capture_is_no_trace_whatever_the_cli_called_it(monkeypatch):
     # A CLI "timeout"/"error" with no server-side trace used to keep the CLI's word as
-    # the trial status. Those are outside INVALID_STATUSES, so a trial nobody observed
+    # the trial status. Those are no invalid status word, so a trial nobody observed
     # entered the config score, the leaderboard and pass@1 as a model zero.
     sent = rc.now_utc()
     res = driver.DriveResult(ok=False, status="timeout", response="", error=None,
@@ -2880,7 +2922,8 @@ def test_an_evidence_less_capture_is_no_trace_whatever_the_cli_called_it(monkeyp
     cfg = SimpleNamespace(opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=0.1))
     cap = rc._capture_turn(cfg, NoTrace(), "s", "q", 1000, "case t0")
     assert cap.status == "no_trace" and cap.detail == "timeout"
-    assert "no_trace" in rc.aggregate.INVALID_STATUSES
+    assert cap.invalid == {"reason": "trace_missing", "component": "observer",
+                           "refs": ["session:s", "cli_exit:1"]}
 
 
 # --- plan estimate ----------------------------------------------------------
@@ -3949,14 +3992,16 @@ def test_a_trial_the_engine_would_refuse_is_invalid_undispatched_and_the_sweep_g
         refused, _kept = json.load(fh)["tasks"]["cap_harbor/low_water"]["trial_records"]
     assert refused["status"] == "host_refused" and refused["valid"] is False
     assert refused["launch"] == {"outcome": "host_refused", "run_ids": [],
-                                 "cause": "below_min_free",
-                                 "evidence": json.dumps(_BELOW_FLOOR)}
+                                 "cause": "below_min_free", "refs": []}
     with open(os.path.join(run_dir, "run.json")) as fh:
         [problem] = json.load(fh)["problems"]
     assert "low_water trial 0" in problem and "below_min_free" in problem
     out = capsys.readouterr()
     assert "launches: 1 host_refused, 1 not_attempted" in out.out
-    assert "below_min_free" in out.err
+    # The helper's line is said where it happened, never recorded.
+    assert "below_min_free" in out.err and json.dumps(_BELOW_FLOOR) in out.err
+    with open(os.path.join(run_dir, rc.run_record.JOURNAL)) as fh:
+        assert json.dumps(_BELOW_FLOOR) not in fh.read()
 
 
 @pytest.mark.parametrize("failure", [
@@ -4432,7 +4477,7 @@ def _trials(statuses):
     from evallib import aggregate
     return [aggregate.score_trial("t", task_success=1.0, safety_ok=None, cost=0.0,
                                   duration_ms=1.0, tokens=1, tool_calls=0, status=st,
-                                  trace_id=f"tr-{i}")
+                                  trace_id=f"tr-{i}", **_reasoned(st, f"tr-{i}"))
             for i, st in enumerate(statuses)]
 
 
@@ -4456,11 +4501,17 @@ def test_one_missing_trace_invalidates_the_run_and_names_the_trial():
     assert "cap_x/c1" in problems[0] and "no_trace" in problems[0]
 
 
-def test_every_invalid_status_counts_as_missing_evidence():
+def test_every_invalid_reason_counts_as_missing_evidence():
     from evallib import aggregate
-    for status in aggregate.INVALID_STATUSES:
-        outcomes = [("cap_x", "c1", _outcome([status]))]
-        assert rc._validity_problems(outcomes, {"r"}), status
+    for reason, (status, components) in aggregate.INVALID_REASONS.items():
+        launch = ({"outcome": "host_refused", "run_ids": [], "cause": "below_min_free",
+                   "refs": []} if reason == "launch_withheld" else None)
+        trial = aggregate.score_trial(
+            "t", task_success=0.0, safety_ok=None, cost=0.0, duration_ms=1.0, tokens=0,
+            tool_calls=0, status=status, measurement="invalid", launch=launch,
+            invalid=aggregate.invalidity(reason, components[0]))
+        out = SimpleNamespace(trials=[trial])
+        assert rc._validity_problems([("cap_x", "c1", out)], {"r"}), reason
 
 
 def test_two_routes_serving_one_sweep_invalidate_it():
@@ -4542,8 +4593,8 @@ def test_a_usage_limit_seen_only_in_the_server_trace_is_invalid_not_a_zero(monke
     cfg = SimpleNamespace(opik=SimpleNamespace(poll_timeout_s=1, poll_interval_s=1))
     cap = rc._capture_turn(cfg, opik, "sess", "q", 1, "lbl")
     assert cap.status == "incomplete"
-    from evallib import aggregate
-    assert "incomplete" in aggregate.INVALID_STATUSES
+    assert cap.invalid == {"reason": "provider_limit", "component": "provider",
+                           "refs": ["session:s", "trace:tr-1"]}
 
 
 def test_the_exit_code_table_is_documented():
@@ -4621,19 +4672,22 @@ def _started_record(report_dir, task_ids, trials, tasks_hash=None):
 
 def _report_run(cfg, statuses, success=1.0, routes=("openai/gpt-x/high",), pricing_cols=None,
                 not_evaluated=(), soft=False, safety_ok=True, case=None, grader_details=(),
-                tasks_hash=None, launches=()):
+                tasks_hash=None, launches=(), trials=None):
     """One task's finished sweep, its trials journaled under `cfg.report_dir` as
     run_task journals them, ready for `_report`. Its sealed tasks hash is the case's
     own unless one is given (for a case the hash cannot read: its test then has
-    tasks_hash read that one again as the run finalizes)."""
+    tasks_hash read that one again as the run finalizes). `trials`, when given, are
+    journaled as they are, one per status."""
     from evallib import aggregate
     details = dict(enumerate(grader_details))
     launch_of = {i: {"launch": launch} for i, launch in enumerate(launches)}
-    trials = [aggregate.score_trial("c1", task_success=success, safety_ok=safety_ok, cost=0.01,
-                                    duration_ms=10.0, tokens=5, tool_calls=1, status=st,
-                                    trace_id=f"tr-{i}", grader_detail=details.get(i, ""),
-                                    **launch_of.get(i, {}), **(pricing_cols or {}))
-              for i, st in enumerate(statuses)]
+    trials = trials if trials is not None else [
+        aggregate.score_trial("c1", task_success=success, safety_ok=safety_ok, cost=0.01,
+                              duration_ms=10.0, tokens=5, tool_calls=1, status=st,
+                              trace_id=f"tr-{i}", grader_detail=details.get(i, ""),
+                              **_reasoned(st, f"tr-{i}"), **launch_of.get(i, {}),
+                              **(pricing_cols or {}))
+        for i, st in enumerate(statuses)]
     stats = aggregate.aggregate_task(trials, k=1, threshold=1.0, family="cap_x/s")
     out = rc.TaskOutcome(stats=stats, repr_trace_id="tr-0",
                          item_data={"input": "q", "expected": "e", "suite": "cap_x",
@@ -5089,7 +5143,7 @@ def test_a_locally_served_route_is_not_token_billed_rather_than_free():
 
 
 def test_an_unobserved_episode_never_attempted_pricing():
-    cap = rc._Captured("no_trace", None, None, None, 1.0)
+    cap = _unseen()
     case = SimpleNamespace(id="unseen", expect={},
                            turns=[SimpleNamespace(query="q", expect={})])
     trial, _tid, _m = rc._fail_trial(case, _episode(cap))
@@ -5420,6 +5474,428 @@ def test_the_bundled_shim_answers_the_capability_query_the_runner_reads():
         assert not thread.is_alive()
     finally:
         shutil.rmtree(home)
+
+
+# --- every way a trial ends: what it records, and what it leaves as it was ----------
+#
+# One row per way a trial ends (the stage 2f inventory, T1 to T23), through the real
+# trial function with its drive stubbed where the runner reads it. The first table holds
+# what every reader of a run relies on (the status word, validity, the score and the
+# run's exit) and passes unchanged across the measurement record; the second names, for
+# each trial that is no measurement, its reason and component in the record's closed
+# words. Auth wording (T5) and an unusable judge (T12) stop the run instead, and stay
+# with the run-level reasons.
+
+_ASKED_AT = datetime(2026, 9, 4, 8, tzinfo=timezone.utc)
+_LOW_WATER = "Low water at Marrowfield is at 07:12."
+
+
+def _path_case(**overrides):
+    case = dict(id="c1", expect={}, requires_tools=[], requires_tools_all=(),
+                cross_session=False, rubric=None, timeout_ms=1000, checker_spec=None,
+                score_spec={"match": "contains", "expected": "07:12"},
+                turns=[SimpleNamespace(query="when is low water at Marrowfield?", expect={})])
+    case.update(overrides)
+    return SimpleNamespace(**case)
+
+
+def _cli(status, session, exit_code, reply=None):
+    return driver.DriveResult(ok=status == "ok", status=status,
+                              response=reply if status == "ok" else None,
+                              error=None if status == "ok" else f"the CLI said {status}",
+                              session_id=session, exit_code=exit_code, sent_at=_ASKED_AT,
+                              elapsed_ms=40.0)
+
+
+def _asked(tmp_path, monkeypatch, *, case=None, cli="ok", exit_code=0, found=None,
+           spans=(), opik_error=None, page=None, cross_session=False):
+    """One trial through the real `_standard_trial` (or `_cross_session_trial`) and
+    `_capture_turn`: `fermix ask` ends in `cli`, and Opik finds `found` (None: no trace
+    arrived) with its `spans`, or fails with `opik_error`. `page` is what the fixture
+    page recorded."""
+    monkeypatch.setattr(rc.driver, "drive_with_usage_retry", lambda _cfg, session, *_a: (
+        _cli(cli, session, exit_code), session))
+
+    def poll(*_a):
+        if opik_error:
+            raise rc.OpikError(opik_error)
+        return found
+
+    opik = SimpleNamespace(poll_for_turn=poll, await_complete=lambda hit: (hit, list(spans)))
+    monkeypatch.setattr(rc, "_page_state", lambda _binding: page)
+    cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(tmp_path)),
+                          opik=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
+    suite = SimpleNamespace(name="cap_x")
+    if cross_session:
+        return rc._cross_session_trial(cfg, opik, suite, case, "run", 0)[0]
+    return rc._standard_trial(cfg, opik, suite, case or _path_case(), "run", 0, False,
+                              "task", None, None, False)[0]
+
+
+def _found(reply=_LOW_WATER, **fields):
+    return {**_trace(reply=reply, trace_id="tr-path"), **fields}
+
+
+def _checked(tmp_path, monkeypatch, verdict):
+    return _run_checker_trial(tmp_path, monkeypatch, verdict)[0]
+
+
+def _withheld(_tmp_path, _monkeypatch):
+    answer = {"admitted": False, "kind": "below_min_free", "runs_root": "/eval/harness",
+              "quota_gb": 20, "min_free_gb": 2, "detail": {"free_gb": 0.8}}
+    case = SimpleNamespace(id="harness_delegated_feature")
+    return rc._withheld_trial(case, (answer, json.dumps(answer)), "harness t0")[0]
+
+
+_CUE_SPEC = {"source": "eval-news", "posts": [{"type": "com.example.news.item"}]}
+_CUE_RUN = {"id": "jr_41", "job_id": "job_7", "status": "ok",
+            "started_at": "2026-09-04T08:00:00Z", "completed_at": "2026-09-04T08:00:04Z"}
+_ACCEPTED = (200, {"results": [{"status": "accepted"}]})
+
+
+def _cue_home(tmp_path, sources=("eval-news",)):
+    fixtures = tmp_path / "x-eval" / "eval-fixtures"
+    fixtures.mkdir(parents=True)
+    (fixtures / "cues.json").write_text(json.dumps(
+        {"door_port": 45123, "sources": {source: {"token": "tok"} for source in sources}}))
+    (fixtures / "cue_watchers.json").write_text(json.dumps(
+        {"watchers": {f"cwt_{source}": {"source": source} for source in sources}}))
+    return str(tmp_path / "x-eval")
+
+
+def _cued(tmp_path, monkeypatch, *, home=None, post=None, episode=None, found=None,
+          opik_error=None, verdict=None):
+    """One trial through the real `_cue_trial`: the real cue drive against `home` (a
+    bare one when None) posting through `post`, its clock past the deadline at the first
+    look so nothing waits, or a drive that returns `episode`. Opik finds each run's
+    trace `found`; the checker answers `verdict`."""
+    home = home or str(tmp_path / "bare-eval")
+    real, ticks = rc.cue_drive.drive, itertools.count(0, 10 ** 6)
+
+    def drive(*args):
+        if episode is not None:
+            return episode
+        return real(*args, post=post or (lambda *_a: pytest.fail("posted")),
+                    clock=lambda: next(ticks), sleep=lambda _s: None)
+
+    monkeypatch.setattr(rc.cue_drive, "drive", drive)
+    for name in ("seed_workspace", "teardown_workspace"):
+        monkeypatch.setattr(rc.checker, name, lambda *_a: None)
+    monkeypatch.setattr(rc.checker, "run_checker", lambda *_a, **_k: (
+        verdict or rc.checker.CheckerResult(1.0, "dropped as off topic")))
+
+    def poll(*_a):
+        if opik_error:
+            raise rc.OpikError(opik_error)
+        return found
+
+    opik = SimpleNamespace(poll_for_job_run=poll, await_complete=lambda hit: (hit, []))
+    cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=home),
+                          opik=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
+    case = SimpleNamespace(id="c1", drive="cue", cue=_CUE_SPEC, timeout_ms=1000, expect={},
+                           requires_tools=[], requires_tools_all=(),
+                           checker_spec={"script": "cue_check.py", "mode": "json",
+                                         "seed": None, "expect": {"post": 0}})
+    return rc._cue_trial(cfg, opik, SimpleNamespace(name="cap_cues"), case, "run", 0,
+                         "cap_cues-c1", str(tmp_path))[0]
+
+
+def _settled_cues(runs=(), complete=True, deliveries=()):
+    rows = {"cues": [{"id": 1, "item_id": "i0"}], "filter_calls": [], "mandate_calls": [],
+            "deliveries": list(deliveries), "runs": list(runs)}
+    return rc.cue_drive.Episode(source="eval-news", posts=[{"index": 0, "item_id": "i0"}],
+                                rows=rows, complete=complete,
+                                detail="" if complete else "not settled within 1 s: 1/1 cues")
+
+
+def _door_unreachable(monkeypatch):
+    def refuse(*_a, **_k):
+        raise rc.cue_drive.urllib.error.URLError("connection refused")
+
+    monkeypatch.setattr(rc.cue_drive.urllib.request, "urlopen", refuse)
+    return rc.cue_drive.http_post
+
+
+def _commanded(tmp_path, monkeypatch, cli="ok", reply="Applied.", exit_code=0, verdict=None):
+    """One trial through the real `_command_trial`: each typed command ends in `cli`."""
+    cfg, root, _order, _seen = _command_world(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(rc.driver, "drive_query", lambda _cfg, session, *_a, **_k: _cli(
+        cli, session, exit_code, reply))
+    if verdict is not None:
+        monkeypatch.setattr(rc.checker, "run_checker", lambda *_a, **_k: verdict)
+    return rc._command_trial(cfg, SimpleNamespace(name="cap_x"), _command_case(), "run", 0,
+                             "task", root, str(tmp_path))[0]
+
+
+def _app_trial_with(tmp_path, monkeypatch, drive, verdict=None):
+    cfg, root, _order, _seen = _command_world(tmp_path, monkeypatch, [None])
+    monkeypatch.setattr(rc.app_drive, "drive", drive)
+    if verdict is not None:
+        monkeypatch.setattr(rc.checker, "run_checker", lambda *_a, **_k: verdict)
+    return rc._app_trial(cfg, None, SimpleNamespace(name="cap_x"), _app_case(), "run", 0,
+                         "task", root, str(tmp_path))[0]
+
+
+def _app_answered_through_a_dead_cli(home, spec, new_marker, seed, cli, timeout_s):
+    seed()
+    reply = cli("/confirm jhl_1")                   # the CLI is down: an empty reply
+    return ({"marker": new_marker(), "connections": [], "card": {"token": "jhl_1"},
+             "steps": [{"step": "seed"}],
+             "replies": [{"command": "/confirm jhl_1", "session": "cli", "reply": reply}]},
+            None)
+
+
+def _socket_closed(home, spec, new_marker, seed, cli, timeout_s):
+    return ({"marker": "e2e-mark-run-0a1b2c", "connections": [], "card": None, "steps": [],
+             "replies": []}, "the companion socket closed before hello")
+
+
+def _app_with_no_say(home, spec, new_marker, seed, cli, timeout_s):
+    seed()
+    return ({"marker": "e2e-mark-run-0a1b2c", "connections": [], "card": {"token": "jhl_1"},
+             "steps": [{"step": "seed"}], "replies": []}, None)
+
+
+_CHECKER_FAILED = rc.checker.CheckerResult(0.0, "", error="checker timed out after 120.0s")
+_TIMED_OUT = rc.checker.CheckerResult(0.0, "timed out after 480s waiting for a commit")
+
+# name: (drive, today's status, valid, score, the run's exit, reason, component)
+_PATHS = {
+    # --- a turn driven through `fermix ask` (T1-T11, T13, T14) --------------------
+    "answered": (lambda t, m: _asked(t, m, found=_found()), "ok", True, 1.0, 0, None, None),
+    "cli_wait_elapsed_trace_found": (
+        lambda t, m: _asked(t, m, cli="timeout", exit_code=None, found=_found()),
+        "ok", True, 1.0, 0, None, None),
+    "provider_ended_the_turn": (
+        lambda t, m: _asked(t, m, found=_found(reply="", error_info={"message": "overloaded"})),
+        "error", True, 0.0, 5, None, None),
+    "constraint_failed": (
+        lambda t, m: _asked(t, m, case=_path_case(expect={"tools_all": ["file_read"]}),
+                            found=_found(), spans=[_span("shell")]),
+        "constraint_fail", True, 0.0, 5, None, None),
+    "required_tool_never_ran": (
+        lambda t, m: _asked(t, m, case=_path_case(requires_tools=["web_fetch"]),
+                            found=_found()),
+        "ok", True, 0.0, 5, None, None),
+    "page_never_reported_in": (
+        lambda t, m: _asked(t, m, case=_path_case(
+            score_spec=None, expect={"fixture_state": [{"path": "account.signed_in",
+                                                         "equals": True}]}),
+            found=_found(), page={}),
+        "ok", True, 0.0, 5, None, None),
+    "daemon_down": (
+        lambda t, m: _asked(t, m, cli="not_running", exit_code=3),
+        "not_running", False, 0.0, 4, "daemon_unreachable", "daemon"),
+    "cli_missing": (
+        lambda t, m: _asked(t, m, cli="crashed", exit_code=None),
+        "crashed", False, 0.0, 4, "cli_missing", "runner"),
+    "no_trace_after_an_answer": (
+        lambda t, m: _asked(t, m), "no_trace", False, 0.0, 4, "trace_missing", "observer"),
+    "no_trace_after_a_cli_error": (
+        lambda t, m: _asked(t, m, cli="error", exit_code=1),
+        "no_trace", False, 0.0, 4, "trace_missing", "observer"),
+    "trace_never_settled": (
+        lambda t, m: _asked(t, m, found=_found(_eval_trace_complete=False)),
+        "incomplete", False, 0.0, 4, "trace_unsettled", "observer"),
+    "trace_without_usage": (
+        lambda t, m: _asked(t, m, found=_found(usage={})),
+        "incomplete", False, 0.0, 4, "telemetry_missing", "observer"),
+    "provider_limit_reply": (
+        lambda t, m: _asked(t, m, found=_found(reply=_PLAN_LIMIT)),
+        "incomplete", False, 0.0, 4, "provider_limit", "provider"),
+    "provider_limit_reply_without_usage": (
+        lambda t, m: _asked(t, m, found=_found(reply=_PLAN_LIMIT, usage={})),
+        "incomplete", False, 0.0, 4, "provider_limit", "provider"),
+    "opik_read_failed": (
+        lambda t, m: _asked(t, m, opik_error="HTTP 503 from the trace store"),
+        "opik_error", False, 0.0, 4, "trace_read_failed", "observer"),
+    "checker_graded": (
+        lambda t, m: _checked(t, m, rc.checker.CheckerResult(1.0, "done")),
+        "ok", True, 1.0, 0, None, None),
+    "checker_failed": (
+        lambda t, m: _checked(t, m, _CHECKER_FAILED),
+        "checker_error", False, 0.0, 4, "checker_failed", "checker"),
+    "launch_launched_nothing_committed": (
+        lambda t, m: _delegated_trial(t, m, [_launched()], "Launched.")[0],
+        "ok", True, 0.0, 5, None, None),
+    "launch_unresolved": (
+        lambda t, m: _delegated_trial(t, m, [_span("claude_code_run", output=None)],
+                                      "Started it.",
+                                      verdict=rc.checker.CheckerResult(1.0, "committed"))[0],
+        "ok", True, 1.0, 0, None, None),
+    "launch_call_failed": (
+        lambda t, m: _delegated_trial(
+            t, m, [_refused("codex_run", "Missing required parameter: cwd")], "No.")[0],
+        "ok", True, 0.0, 5, None, None),
+    "launch_not_attempted": (
+        lambda t, m: _delegated_trial(t, m, [], "I added the flag myself.")[0],
+        "ok", True, 0.0, 5, None, None),
+    "launch_refused_for_disk": (
+        lambda t, m: _delegated_trial(t, m, [_refused()], "It could not start.")[0],
+        "host_refused", False, 0.0, 4, "launch_withheld", "coding_admission"),
+    "launch_awaiting_acknowledgment": (
+        lambda t, m: _delegated_trial(t, m, [_awaiting()], "The owner must confirm.")[0],
+        "host_refused", False, 0.0, 4, "launch_withheld", "coding_admission"),
+    # --- an admission refusal before dispatch (T15) --------------------------------
+    "withheld_before_dispatch": (
+        _withheld, "host_refused", False, 0.0, 4, "launch_withheld", "coding_admission"),
+    # --- a cross-session store turn (T23) ------------------------------------------
+    "store_turn_unseen": (
+        lambda t, m: _asked(t, m, case=_xsession_case(), cross_session=True),
+        "no_trace", False, 0.0, 4, "trace_missing", "observer"),
+    # --- a cue trial (T16-T18, T13) ------------------------------------------------
+    "cue_settled_without_a_run": (
+        lambda t, m: _cued(t, m, episode=_settled_cues()), "ok", True, 1.0, 0, None, None),
+    "cue_never_settled": (
+        lambda t, m: _cued(t, m, home=_cue_home(t), post=lambda *_a: _ACCEPTED),
+        "incomplete", False, 0.0, 4, "cue_unsettled", "cue"),
+    "cue_home_not_seeded": (
+        lambda t, m: _cued(t, m), "not_running", False, 0.0, 4, "cues_unseeded", "home"),
+    "cue_source_not_seeded": (
+        lambda t, m: _cued(t, m, home=_cue_home(t, sources=())),
+        "not_running", False, 0.0, 4, "cues_unseeded", "home"),
+    "cue_door_unreachable": (
+        lambda t, m: _cued(t, m, home=_cue_home(t), post=_door_unreachable(m)),
+        "not_running", False, 0.0, 4, "door_unreachable", "daemon"),
+    "cue_door_refused": (
+        lambda t, m: _cued(t, m, home=_cue_home(t), post=lambda *_a: (
+            200, {"results": [{"status": "rejected", "reason": "unknown subject"}]})),
+        "not_running", False, 0.0, 4, "door_refused", "daemon"),
+    "cue_run_without_a_trace": (
+        lambda t, m: _cued(t, m, episode=_settled_cues(runs=[_CUE_RUN])),
+        "no_trace", False, 0.0, 4, "trace_missing", "observer"),
+    "cue_run_trace_unread": (
+        lambda t, m: _cued(t, m, episode=_settled_cues(runs=[_CUE_RUN]),
+                           opik_error="HTTP 503 from the trace store"),
+        "opik_error", False, 0.0, 4, "trace_read_failed", "observer"),
+    "cue_run_trace_unsettled": (
+        lambda t, m: _cued(t, m, episode=_settled_cues(runs=[_CUE_RUN]),
+                           found=_found(_eval_trace_complete=False)),
+        "incomplete", False, 0.0, 4, "trace_unsettled", "observer"),
+    "cue_checker_failed": (
+        lambda t, m: _cued(t, m, episode=_settled_cues(), verdict=_CHECKER_FAILED),
+        "checker_error", False, 0.0, 4, "checker_failed", "checker"),
+    # --- an owner command (T19, T13) -----------------------------------------------
+    "command_answered": (
+        lambda t, m: _commanded(t, m), "ok", True, 1.0, 0, None, None),
+    "command_daemon_down": (
+        lambda t, m: _commanded(t, m, cli="not_running", exit_code=3),
+        "not_running", False, 0.0, 4, "daemon_unreachable", "daemon"),
+    "command_cli_error": (
+        lambda t, m: _commanded(t, m, cli="error", exit_code=1),
+        "not_running", False, 0.0, 4, "command_unanswered", "daemon"),
+    "command_cli_timeout": (
+        lambda t, m: _commanded(t, m, cli="timeout", exit_code=None),
+        "not_running", False, 0.0, 4, "command_unanswered", "daemon"),
+    "command_cli_missing": (
+        lambda t, m: _commanded(t, m, cli="crashed", exit_code=None),
+        "not_running", False, 0.0, 4, "command_unanswered", "runner"),
+    "command_empty_reply": (
+        lambda t, m: _commanded(t, m, reply="  "),
+        "not_running", False, 0.0, 4, "reply_empty", "daemon"),
+    "command_checker_failed": (
+        lambda t, m: _commanded(t, m, verdict=_CHECKER_FAILED),
+        "checker_error", False, 0.0, 4, "checker_failed", "checker"),
+    # --- an app trial (T20-T22, T13) -----------------------------------------------
+    "app_cli_step_failed": (
+        lambda t, m: _app_trial_with(t, m, _app_answered_through_a_dead_cli),
+        "ok", True, 1.0, 0, None, None),
+    "app_socket_closed": (
+        lambda t, m: _app_trial_with(t, m, _socket_closed),
+        "not_running", False, 0.0, 4, "socket_broken", "daemon"),
+    "app_say_without_a_trace": (
+        lambda t, m: _say_world(t, m, None)[0][0],
+        "no_trace", False, 0.0, 4, "trace_missing", "observer"),
+    "app_say_provider_limit": (
+        lambda t, m: _say_world(t, m, _trace(reply=_PLAN_LIMIT, trace_id="tr-say"))[0][0],
+        "incomplete", False, 0.0, 4, "provider_limit", "provider"),
+    "app_checker_failed": (
+        lambda t, m: _app_trial_with(t, m, _app_with_no_say, verdict=_CHECKER_FAILED),
+        "checker_error", False, 0.0, 4, "checker_failed", "checker"),
+}
+_INVALID_PATHS = {name: row for name, row in _PATHS.items() if row[5] is not None}
+_MEASURED_PATHS = {name: row for name, row in _PATHS.items() if row[5] is None}
+
+
+def _run_exit(tmp_path, trial) -> int:
+    """The exit of a run of this one trial, everything else about the run held fixed: its
+    one task, its route, and a graded safety gate, so that the exit answers to the
+    trial's validity and score alone (a run with no safety evidence is held at 5)."""
+    cfg = _report_cfg(tmp_path)
+    lb_path = os.path.join(cfg.report_dir, "capability", "leaderboard.json")
+    trial = dataclasses.replace(trial, task_id="c1", safety_ok=True)
+    run = _report_run(cfg, [trial.status], trials=[trial])
+    return rc._report(cfg, _report_args(), lb_path, run)
+
+
+@pytest.mark.parametrize("name", sorted(_PATHS))
+def test_every_trial_path_keeps_its_status_validity_score_and_exit(tmp_path, monkeypatch,
+                                                                   name):
+    drive, status, valid, score, exit_code, _reason, _component = _PATHS[name]
+    trial = drive(tmp_path / "trial", monkeypatch)
+    assert (trial.status, trial.valid, trial.effective_success) == (status, valid, score)
+    assert _run_exit(tmp_path / "run", trial) == exit_code
+
+
+@pytest.mark.parametrize("name", sorted(_INVALID_PATHS))
+def test_every_trial_that_is_no_measurement_names_its_reason_and_component(
+        tmp_path, monkeypatch, name):
+    drive, status, _valid, _score, _exit, reason, component = _INVALID_PATHS[name]
+    trial = drive(tmp_path, monkeypatch)
+    assert (trial.measurement, trial.invalid["reason"], trial.invalid["component"]) == (
+        "invalid", reason, component)
+    assert rc.aggregate.INVALID_REASONS[reason][0] == status
+
+
+@pytest.mark.parametrize("name", sorted(_MEASURED_PATHS))
+def test_every_measured_trial_path_carries_no_reason(tmp_path, monkeypatch, name):
+    trial = _MEASURED_PATHS[name][0](tmp_path, monkeypatch)
+    assert (trial.measurement, trial.invalid) == ("valid", None)
+
+
+def test_every_reason_is_reached_by_some_trial_path():
+    reached = {row[5] for row in _INVALID_PATHS.values()}
+    assert reached == set(rc.aggregate.INVALID_REASONS)
+
+
+_ASKED_SESSION = rc.sess("e2e-cap", "run", "cap_x", "c1", "t0")
+_REFS = {
+    "no_trace_after_a_cli_error": (
+        lambda t, m: _asked(t, m, cli="error", exit_code=1),
+        [f"session:{_ASKED_SESSION}", "cli_exit:1"]),
+    "cli_missing": (lambda t, m: _asked(t, m, cli="crashed", exit_code=None),
+                    [f"session:{_ASKED_SESSION}"]),
+    "trace_never_settled": (
+        lambda t, m: _asked(t, m, found=_found(_eval_trace_complete=False)),
+        [f"session:{_ASKED_SESSION}", "trace:tr-path"]),
+    "checker_failed": (lambda t, m: _checked(t, m, _CHECKER_FAILED),
+                       ["checker:chk.py", "trace:tr-1"]),
+    "cue_never_settled": (
+        lambda t, m: _cued(t, m, episode=_settled_cues(
+            complete=False, runs=[{**_CUE_RUN, "status": "running"}],
+            deliveries=[{"id": 10, "state": "claimed"}, {"id": 11, "state": "dropped"}])),
+        ["cue_delivery:10", "job_run:jr_41"]),
+    "cue_run_without_a_trace": (
+        lambda t, m: _cued(t, m, episode=_settled_cues(runs=[_CUE_RUN])), ["job_run:jr_41"]),
+    "cue_door_refused": (
+        lambda t, m: _cued(t, m, home=_cue_home(t), post=lambda *_a: (
+            200, {"results": [{"status": "rejected", "reason": "unknown subject"}]})), []),
+    "command_cli_error": (lambda t, m: _commanded(t, m, cli="error", exit_code=1),
+                          [f"session:{rc.OWNER_CHAT}", "cli_exit:1"]),
+    "app_socket_closed": (lambda t, m: _app_trial_with(t, m, _socket_closed),
+                          ["session:e2e-mark-run-0a1b2c"]),
+    "launch_refused_for_disk": (
+        lambda t, m: _delegated_trial(t, m, [{**_refused(), "id": "sp-refused"}], "No.")[0],
+        ["trace:tr-1", "span:sp-refused"]),
+    "withheld_before_dispatch": (_withheld, []),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_REFS))
+def test_a_trial_that_is_no_measurement_points_at_what_was_observed(tmp_path, monkeypatch,
+                                                                    name):
+    drive, refs = _REFS[name]
+    assert drive(tmp_path, monkeypatch).invalid["refs"] == refs
 
 
 if __name__ == "__main__":

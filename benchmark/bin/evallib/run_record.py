@@ -14,7 +14,9 @@ stopped (M116 §04). Ordinary files under `<reports>/capability/<run_id>/`, no s
   trials.jsonl  append-only: each trial's key before the trial is dispatched, and its
                 terminal observation right after it is graded, each record flushed and
                 synced. A record holds ids, categories, counts, timings and references:
-                never a prompt, a reply, a gold answer, a rubric or a grader's words.
+                never a prompt, a reply, a gold answer, a rubric, a grader's words or any
+                other sentence. A trial that measured nothing says why in closed words
+                (`measurement`, `invalid`: aggregate.INVALID_REASONS).
   results.json | results.invalid.json
                 the arm, written at the end and tied to the run by its run id, plan
                 digest and journal digest. Never both.
@@ -32,8 +34,10 @@ bin/invocation_record.py.
 One process writes a run. A record that cannot reach storage raises RunRecordError
 and the writer accepts nothing more: the caller stops, says so on stderr and infers
 nothing. The reader accepts a complete prefix of the journal for inspection only. A
-dangling last line, a record out of sequence, a duplicate terminal key, ids that
-disagree between the files or a checksum mismatch make the run invalid; a run.json
+dangling last line, a record out of sequence, a duplicate terminal key, a terminal trial
+that breaks score_trial's rules, ids that disagree between the files or a checksum
+mismatch make the run invalid; a run.json of another record version (RUN_SCHEMA_VERSION)
+is refused, an older run included, rather than read; a run.json
 left in a nonterminal state reads as unfinished at its last durable record. The reader
 never infers completion and never issues an exit code.
 """
@@ -55,7 +59,11 @@ from typing import Callable
 
 from . import aggregate, session_ids
 
-SCHEMA_VERSION = 1
+# run.json and its journal lines carry the run record's version; the invocation record
+# keeps its own. 2: a journaled trial carries its measurement and why it measured nothing
+# (`measurement`, `invalid`), and its launch references spans where it held a sentence.
+RUN_SCHEMA_VERSION = 2
+INVOCATION_SCHEMA_VERSION = 1
 RUN_JSON = "run.json"
 JOURNAL = "trials.jsonl"
 ARM = "results.json"
@@ -192,7 +200,9 @@ def trial_fields(trial: aggregate.TrialResult) -> dict:
 
 
 def trial_from_fields(fields: dict) -> aggregate.TrialResult:
-    """The typed trial back from its journal record, free text empty."""
+    """The typed trial back from its journal record, free text empty. A record that
+    breaks score_trial's rules is refused (ValueError)."""
+    aggregate.check_trial_record(fields)
     return aggregate.TrialResult(**{name: fields[name] for name in TRIAL_FIELDS})
 
 
@@ -270,7 +280,7 @@ def create(capability_dir: str, run_id: str, plan: dict, *,
     _check_plan(plan)
     run_dir = os.path.join(capability_dir, run_id)
     now = _stamp(clock())
-    record = {"schema_version": SCHEMA_VERSION, "invocation_id": invocation_id,
+    record = {"schema_version": RUN_SCHEMA_VERSION, "invocation_id": invocation_id,
               "component": component, "run_id": run_id, "state": PLANNED,
               "created_utc": now, "updated_utc": now,
               "plan": plan, "plan_digest": plan_digest(plan), "reason": None,
@@ -450,7 +460,7 @@ class RunWriter:
             raise RunRecordError(f"{self.run_dir}: {self._failure}") from exc
 
     def _append(self, fields: dict) -> None:
-        data = _line({"schema_version": SCHEMA_VERSION, "sequence": self._sequence + 1,
+        data = _line({"schema_version": RUN_SCHEMA_VERSION, "sequence": self._sequence + 1,
                       "utc": _stamp(self._clock()),
                       "invocation_id": self._record["invocation_id"], "run_id": self.run_id,
                       **fields})
@@ -555,8 +565,12 @@ def _parse_record(raw: bytes, run_id: str) -> tuple[dict | None, list[str]]:
         record = json.loads(raw)
     except ValueError as exc:
         return None, [f"{RUN_JSON} is not JSON: {exc}"]
-    if not isinstance(record, dict) or record.get("schema_version") != SCHEMA_VERSION:
-        return None, [f"{RUN_JSON} is not a schema {SCHEMA_VERSION} run record"]
+    if not isinstance(record, dict):
+        return None, [f"{RUN_JSON} is not a run record"]
+    if record.get("schema_version") != RUN_SCHEMA_VERSION:
+        return None, [f"{RUN_JSON} is a schema {record.get('schema_version')!r} run record: "
+                      f"this reader reads schema {RUN_SCHEMA_VERSION} only, and refuses an "
+                      "older run rather than read it"]
     if record.get("state") not in (PLANNED, RUNNING, *TERMINAL_STATES):
         return None, [f"{RUN_JSON} records an unknown state {record.get('state')!r}"]
     try:
@@ -614,7 +628,7 @@ def _line_key(line: dict) -> tuple:
 
 
 def _line_problem(line: dict, sequence: int, record: dict, planned: set) -> str | None:
-    if line.get("schema_version") != SCHEMA_VERSION:
+    if line.get("schema_version") != RUN_SCHEMA_VERSION:
         return f"schema_version {line.get('schema_version')!r}"
     if line.get("sequence") != sequence:
         return f"sequence {line.get('sequence')!r} where {sequence} was due"
@@ -644,6 +658,10 @@ def _apply(line: dict, started: dict, terminal: dict) -> str | None:
     if not (isinstance(result, dict) and all(name in result for name in TRIAL_FIELDS)
             and isinstance(line.get("routes"), list)):
         return f"{key}'s terminal record lacks its typed trial"
+    try:
+        aggregate.check_trial_record(result)
+    except ValueError as exc:
+        return f"{key}'s terminal record does not hold: {exc}"
     terminal[key] = line
     return None
 
@@ -875,7 +893,7 @@ def _requested(invocation_id, purpose, command, components, opted_out, run_ids,
                 for name, why in opted_out.items()]
     # What the verdict covers when something requested was left out: "public-only".
     label = "-".join(name for name, _required in components) + "-only" if opted_out else None
-    return {"schema_version": SCHEMA_VERSION, "invocation_id": invocation_id,
+    return {"schema_version": INVOCATION_SCHEMA_VERSION, "invocation_id": invocation_id,
             "purpose": purpose, "command": command, "started_utc": now, "updated_utc": now,
             "components": entries, "label": label, "state": RUNNING, "stopped_at": None,
             "teardown": None, "exit": None, "release_verdict": None}
@@ -921,8 +939,9 @@ def _parse_invocation(raw: bytes, invocation_id: str) -> tuple[dict | None, list
         record = json.loads(raw)
     except ValueError as exc:
         return None, [f"{INVOCATION_JSON} is not JSON: {exc}"]
-    if not isinstance(record, dict) or record.get("schema_version") != SCHEMA_VERSION:
-        return None, [f"{INVOCATION_JSON} is not a schema {SCHEMA_VERSION} invocation record"]
+    if not isinstance(record, dict) or record.get("schema_version") != INVOCATION_SCHEMA_VERSION:
+        return None, [f"{INVOCATION_JSON} is not a schema {INVOCATION_SCHEMA_VERSION} "
+                      "invocation record"]
     if record.get("state") not in (RUNNING, COMPLETE, INCOMPLETE):
         return None, [f"{INVOCATION_JSON} records an unknown state {record.get('state')!r}"]
     components = record.get("components")

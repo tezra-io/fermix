@@ -221,15 +221,18 @@ because a failed call caused nothing the reply can claim.
 
 ### Validity, outcome, release — three questions, three answers
 
-- **Validity.** A trial whose status is one of `no_trace`, `opik_error`,
-  `incomplete`, `not_running`, `crashed`, `checker_error` is *invalid*: evidence
-  about the harness, never a scored zero for the model. Two of those cover the
-  cases the review named: a capture with NO trace records `no_trace` whatever the
-  CLI called it (the CLI's `timeout`/`error` is kept as `status_detail`, because a
-  status outside this list is scored as an observed zero), and every
-  `CheckerResult.error` path — missing script, boundary error, workspace or home
-  gone, evidence unwritable, checker timeout, spawn failure, unparseable output —
-  records `checker_error`. An evaluator failure is never a model failure. Any
+- **Validity.** A trial that measured nothing records `measurement: invalid` and
+  says why in `invalid: {reason, component, refs}`, in the closed words of
+  `aggregate.INVALID_REASONS`; it keeps the status word it always had (`no_trace`,
+  `opik_error`, `incomplete`, `not_running`, `crashed`, `checker_error`,
+  `host_refused`), which each reason maps to once. It is evidence about the harness,
+  never a scored zero for the model. Two reasons cover the cases the review named: a
+  capture with NO trace records `trace_missing` (`no_trace`) whatever the CLI called
+  it (the CLI's `timeout`/`error` is kept as `status_detail`, because a measured trial
+  is scored as an observed zero), and every `CheckerResult.error` path — missing
+  script, boundary error, workspace or home gone, evidence unwritable, checker
+  timeout, spawn failure, unparseable output — records `checker_failed`
+  (`checker_error`). An evaluator failure is never a model failure. Any
   invalid trial, or more than one main route across the sweep, makes the whole run
   invalid: the runner writes `results.invalid.json` (named apart from a valid run's
   `results.json` so `run_uplift.py` cannot pair it by habit, and carrying
