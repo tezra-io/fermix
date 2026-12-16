@@ -172,9 +172,12 @@ defmodule FermixCore.Harness.Vendors do
   defp cli("codex"), do: "codex"
   defp cli("claude"), do: "claude"
 
-  defp version(_vendor, nil, _opts), do: nil
+  @doc "One bounded version line from the resolved CLI in the execution profile."
+  @spec version(String.t(), String.t() | nil, keyword()) :: String.t() | nil
+  def version(vendor, nil, opts) when vendor in @vendors and is_list(opts), do: nil
 
-  defp version(vendor, binary, opts) do
+  def version(vendor, binary, opts)
+      when vendor in @vendors and is_binary(binary) and is_list(opts) do
     timeout = Keyword.get(opts, :version_timeout_ms, @version_timeout_ms)
 
     with {:ok, spec} <-

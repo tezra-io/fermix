@@ -37,7 +37,6 @@ defmodule FermixCore.Coding.Execution do
          {:ok, task} <- target(s, req),
          {:ok, task} <- location(s, task),
          {:ok, task} <- Spec.link(s, task, req),
-         :ok <- account(s, task),
          {:ok, program} <- prepare(s, task, req),
          true <- s.authorized?.() do
       claim = claim(s, req, task, program, limit)
@@ -132,8 +131,6 @@ defmodule FermixCore.Coding.Execution do
 
   # The isolated reviewer already verified the account and its tool-free
   # profile. Running an ordinary probe here could start a user's MCP server.
-  defp account(_s, %{review: %{program: _}}), do: :ok
-
   defp account(s, task) do
     opts = Keyword.put(Keyword.get(s.opts, :vendor_opts, []), :expected_account, task.account_id)
 
@@ -153,8 +150,11 @@ defmodule FermixCore.Coding.Execution do
 
   defp prepare(s, task, req) do
     case Keyword.fetch(s.opts, :prepare) do
-      {:ok, build} -> build.(task, req, s.opts)
-      :error -> Options.prepare(task, req, s)
+      {:ok, build} ->
+        with :ok <- account(s, task), do: build.(task, req, s.opts)
+
+      :error ->
+        Options.prepare(task, req, s)
     end
   end
 

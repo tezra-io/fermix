@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Host do
   alias FermixCore.Coding.CodexRPC
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Provider
   alias FermixCore.Harness.Identity
   alias FermixCore.Harness.Vendors
 
@@ -73,13 +74,26 @@ defmodule FermixCore.Coding.Host do
   defp accessible(vendor, program, opts) do
     case File.stat(program) do
       {:ok, %{type: :regular, mode: mode}} when Bitwise.band(mode, 0o111) > 0 ->
-        verify(vendor, program, opts)
+        checked(vendor, program, opts)
 
       {:error, :enoent} ->
         unavailable(vendor, :missing)
 
       _ ->
         unavailable(vendor, :forbidden)
+    end
+  end
+
+  defp checked(v, program, opts) do
+    case Provider.release(v, program, opts) do
+      {:ok, version} ->
+        Map.put(verify(v, program, opts), :version, version)
+
+      {:error, {:unsupported_cli, version}} ->
+        Map.put(unavailable(v, :unsupported_cli), :version, version)
+
+      {:error, :unverified_cli} ->
+        unavailable(v, :unverified)
     end
   end
 
@@ -123,7 +137,10 @@ defmodule FermixCore.Coding.Host do
       end
 
     identity = info["accountUuid"] || info["email"]
-    binding = bind("claude", billing, identity, info["orgId"], opts)
+
+    binding =
+      bind("claude", billing, identity, info["orgId"], opts)
+      |> label(info["orgName"], info["email"])
 
     expiry(
       binding,
@@ -166,6 +183,7 @@ defmodule FermixCore.Coding.Host do
       account["workspaceName"],
       opts
     )
+    |> label(account["workspaceName"], account["email"])
   end
 
   def codex({:ok, %{"account" => %{"type" => "apiKey"}}, _}, opts),
@@ -204,6 +222,31 @@ defmodule FermixCore.Coding.Host do
     end
   end
 
+  defp label(%{ready: true} = info, name, email) do
+    case display_name(name) || masked_email(email) do
+      nil -> info
+      value -> Map.put(info, :account_label, value)
+    end
+  end
+
+  defp label(info, _, _), do: info
+
+  defp display_name(name) when is_binary(name) and byte_size(name) in 1..80 do
+    if String.valid?(name) and Regex.match?(~r/\A[\p{L}\p{N}][\p{L}\p{N} ._&'()-]*\z/u, name),
+      do: String.trim(name)
+  end
+
+  defp display_name(_), do: nil
+
+  defp masked_email(email) when is_binary(email) and byte_size(email) <= 254 do
+    case Regex.run(~r/\A([a-zA-Z0-9])[^@\s]*@([a-zA-Z0-9.-]{1,72})\z/, email) do
+      [_, first, domain] -> first <> "…@" <> domain
+      _ -> nil
+    end
+  end
+
+  defp masked_email(_), do: nil
+
   defp profile(vendor, opts) do
     key = if vendor == "codex", do: :codex_home, else: :claude_config_dir
     dir = Keyword.get_lazy(opts, key, fn -> Identity.vendor_config_dir(vendor) end)
@@ -211,7 +254,9 @@ defmodule FermixCore.Coding.Host do
   end
 
   defp unavailable(vendor, state) do
-    action = if state in [:missing, :not_permitted], do: :host, else: recovery(vendor)
+    action =
+      if state in [:missing, :not_permitted, :unsupported_cli], do: :host, else: recovery(vendor)
+
     %{vendor: vendor, state: state, ready: false, recovery: action}
   end
 

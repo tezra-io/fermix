@@ -195,6 +195,8 @@ defmodule FermixCore.Management.DetectTest do
         ready: true,
         recovery: :device_code,
         account_id: "acct_01",
+        version: "0.177.4",
+        account_label: "Example",
         billing: :subscription,
         checked_at: 123,
         token: "never"
@@ -227,6 +229,8 @@ defmodule FermixCore.Management.DetectTest do
                "vendor" => "codex",
                "ready" => true,
                "account_id" => "acct_01",
+               "version" => "0.177.4",
+               "account_label" => "Example",
                "recovery" => "host",
                "billing" => "subscription"
              }

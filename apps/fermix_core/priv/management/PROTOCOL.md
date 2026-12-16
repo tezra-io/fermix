@@ -3019,9 +3019,11 @@ See `fixtures/coding_restart.jsonl` for the exchange.
 On an explicit Check again, `coding_agents.check` accepts `coding_v: 1`
 with the selected `executor_id` and requested vendors. A stale target is
 unavailable. The extra `coding` result contains the checked account handles,
+a workspace or masked account label where known, installed CLI version,
 billing type, supported recovery method, evidence timestamp and the
 execution computer's measured memory and limit. A failed memory read
-yields `code_capacity_unavailable`. A login file is only evidence of a
+yields `code_capacity_unavailable`. An unqualified release returns
+`unsupported_cli` and cannot be selected to run a task. A login file is only evidence of a
 saved profile. Only successful native checks clear corresponding sign-out
 marks. Installation remains a prerequisite on the named computer. No
 installer URL, command, bearer token or login challenge is accepted here.

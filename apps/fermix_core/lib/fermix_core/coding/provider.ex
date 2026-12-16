@@ -11,19 +11,28 @@ defmodule FermixCore.Coding.Provider do
   alias FermixCore.Harness.Vendors
 
   @spec inspect_agent(map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def inspect_agent(task, opts) when is_map(task) and is_list(opts) do
-    with {:ok, exe} <- Vendors.binary(task.agent, opts),
-         {:ok, version} <- version(task.agent, exe, opts),
+  def inspect_agent(%{cli_version: version} = task, opts)
+      when is_binary(version) and is_list(opts) do
+    with {:ok, ^version} <- supported(task.agent, version),
+         {:ok, exe} <- Vendors.binary(task.agent, opts),
          {:ok, info} <- probe(task, exe, opts) do
       {:ok, Map.merge(info, %{version: version, binary: exe})}
     end
   end
 
-  defp version(agent, exe, opts) do
-    with {:ok, spec} <- Native.setup(agent, exe, ["--version"], opts),
-         {:ok, %{exit: 0, stdout: output, truncated?: false}} <- Native.run(spec, opts),
-         [version] <- Regex.run(~r/\b\d+\.\d+\.\d+\b/, output) do
-      supported(agent, version)
+  def inspect_agent(_, _), do: {:error, :unverified_cli}
+
+  @spec release(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, :unverified_cli | {:unsupported_cli, String.t()}}
+  def release(agent, exe, opts)
+      when agent in ~w(codex claude) and is_binary(exe) and is_list(opts) do
+    with line when is_binary(line) <- Vendors.version(agent, exe, opts),
+         true <- String.valid?(line),
+         [version] <- Regex.run(~r/\b\d{1,5}\.\d{1,5}\.\d{1,5}\b/, line) do
+      case supported(agent, version) do
+        {:ok, _} = result -> result
+        {:error, :unsupported_cli} -> {:error, {:unsupported_cli, version}}
+      end
     else
       _ -> {:error, :unverified_cli}
     end

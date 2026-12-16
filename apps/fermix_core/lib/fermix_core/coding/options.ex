@@ -171,12 +171,13 @@ defmodule FermixCore.Coding.Options do
     check = Keyword.get(s.opts, :check, &Host.check/2)
     opts = Keyword.put(vendor_opts(s), :expected_account, t.account_id)
 
-    with %{ready: true, account_id: id} when id == t.account_id <- check.(t.agent, opts),
-         {:ok, host} <- inspect_agent.(t, opts),
+    with %{ready: true, account_id: id} = login when id == t.account_id <- check.(t.agent, opts),
+         {:ok, host} <- inspect_agent.(Map.put(t, :cli_version, login[:version]), opts),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent, t.account_id}) do
       {:ok, build(s, t, host, pref, rev)}
     else
       {:error, reason} -> {:error, reason}
+      %{ready: false, state: reason} -> {:error, reason}
       _ -> {:error, :account_changed}
     end
   end

@@ -28,7 +28,14 @@ defmodule FermixCore.Coding.HostTest do
 
   defp stub(ctx, agent, script) do
     file = Path.join(ctx.home, agent)
-    File.write!(file, "#!/bin/sh\nset -eu\n" <> script)
+    version = if agent == "codex", do: "codex-cli 0.177.4", else: "2.1.346 (Claude Code)"
+
+    File.write!(
+      file,
+      "#!/bin/sh\nset -eu\nif [ \"$1\" = --version ]; then echo '#{version}'; exit 0; fi\n" <>
+        script
+    )
+
     File.chmod!(file, 0o700)
   end
 
@@ -80,6 +87,9 @@ exit 1
              info
 
     assert is_binary(id)
+    assert info.version == "2.1.346"
+    assert info.account_label == "o…@example.test"
+    refute inspect(info) =~ "owner@example.test"
     refute inspect(info) =~ "secret123"
     refute inspect(info) =~ "private_dir"
 
@@ -87,6 +97,52 @@ exit 1
              Host.check("claude", [expected_account: "other"] ++ ctx.opts)
 
     assert %{account_id: ^id} = Host.check("claude", ctx.opts)
+  end
+
+  test "an unsupported binary never sees an account query and a passive check never starts it",
+       ctx do
+    exe = Path.join(ctx.home, "codex")
+
+    File.write!(exe, ~S"""
+    #!/bin/sh
+    if [ "$1" = --version ]; then
+      echo 'codex-cli 9.0.1'
+      echo 'secret profile data'
+      echo 'probed' >> "$HOME/log"
+      exit 0
+    fi
+    echo 'unexpected' >> "$HOME/log"
+    exit 1
+    """)
+
+    File.chmod!(exe, 0o700)
+    assert %{ready: false} = Host.passive("codex", ctx.opts)
+    refute File.exists?(Path.join(ctx.home, "log"))
+
+    assert %{ready: false, version: "9.0.1", state: :unsupported_cli, recovery: :host} =
+             view =
+             Host.check("codex", ctx.opts)
+
+    refute inspect(view) =~ "secret"
+    assert File.read!(Path.join(ctx.home, "log")) == "probed\n"
+  end
+
+  test "a non-label never reaches the display as an account identity" do
+    account = %{
+      "type" => "chatgpt",
+      "workspaceName" => "\\u0000/private/profile",
+      "email" => "owner@example.test"
+    }
+
+    assert %{account_label: "o…@example.test"} =
+             view =
+             Host.codex({:ok, %{"account" => account}, %{}},
+               home: "/fixture",
+               codex_home: "/fixture/store"
+             )
+
+    refute inspect(view) =~ "/private"
+    refute inspect(view) =~ "owner@"
   end
 
   test "Codex uses a scoped app-server read, no dummy turn, no personal token", ctx do
@@ -101,8 +157,14 @@ exit 1
     IFS= read -r next
     """)
 
-    assert %{ready: true, billing: :subscription, account_id: id, recovery: :device_code} =
-             Host.check("codex", ctx.opts)
+    assert %{
+             ready: true,
+             billing: :subscription,
+             account_id: id,
+             recovery: :device_code,
+             version: "0.177.4",
+             account_label: "Example"
+           } = Host.check("codex", ctx.opts)
 
     assert %{active: 0, status: :stopped} = WorkerManager.status(ctx.opts[:worker])
     refute_received {:command_host_exit, _, _}
