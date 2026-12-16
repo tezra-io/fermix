@@ -30,6 +30,29 @@ A reset that fails says what it stopped, restored and started, and `check` says 
 until the next start. Every refusal ends in a sequence that works from the state it
 names.
 
+Wherever the keeper stops its daemon (a reset, the boot bound, its own termination for
+`down`), it then ends what that daemon started and left running, and only that, and a
+reset restores nothing until it has seen all of it gone. The engine starts every OS
+process (a coding CLI, a shell command, a tool server, the browser) through the BEAM's
+`erl_child_setup`, in a session and process group of its own. Its own graceful stop ends
+what its bookkeeping reaches (a process group, a pid); what that misses, and everything
+once the BEAM is SIGKILLed, runs on under init, where no group or session of the
+keeper's holds it. So the keeper reads ownership from the running system, by parent. It
+lists every process (`PS`) while its daemon runs, at most every LIST_EVERY_S, and right
+before it signals it; whatever was below the daemon in a listing stays the daemon's by
+its pid and start second once its parent is gone, and is signalled only while a listing
+taken just before names it as that same process. What outlived the daemon gets SIGTERM
+(and SIGCONT, without which a stopped one that handles SIGTERM never acts on it), then
+SIGKILL; the reset's reply names it (`outlived`), which the runners print. What is still
+running after that, a listing that cannot be had, or a
+daemon that outlives its own SIGKILL refuses the reset: nothing is restored, nothing is
+started, and `check` says the same until the next start. `check` refuses too when no
+listing can be had, so a host where the proof cannot be made stops a run before its
+spend. A process that left the daemon's tree before any listing saw it in it (within
+LIST_EVERY_S while the daemon runs, or between the listing before the stop and the
+daemon's exit), or that another service started for the engine (launchd, systemd, a
+container runtime), is not the daemon's to this keeper.
+
   eval_daemon_keeper.py serve HOME --cwd DIR --ready-timeout S -- CMD...  < env -0
                                                          run by `up`, in the background
   eval_daemon_keeper.py ask check|reset HOME [--project P] [--wait-for PID] [--for-up]
@@ -60,6 +83,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import socket
 import struct
@@ -68,6 +92,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -100,22 +125,46 @@ POLL_S = 0.1
 WATCH_S = 1.0
 # One `hello` probe of the control socket: connect, ask, read the answer.
 PROBE_TIMEOUT_S = 5.0
+# The listing ownership is read from, the same tool and columns on macOS and Linux: every
+# process's pid, parent, state, start (to the second) and command, the start's words in
+# English and its second in UTC, so two listings of one process agree.
+PS = "/bin/ps"
+PS_ARGS = ("-A", "-ww", "-o", "pid=,ppid=,stat=,lstart=,command=")
+PS_ENV = {"LC_ALL": "C", "TZ": "UTC"}
+_LSTART = re.compile(r"[A-Z][a-z]{2} [A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2} \d{4}")
+# One listing takes about 30 ms for a thousand processes on a Mac; one past LIST_TIMEOUT_S
+# is no listing. The bound is far above the cost because a listing that runs past it
+# refuses a check or a reset, and a refused reset ends a sweep: a busy machine must not
+# cost one. While the daemon runs the keeper lists at most every LIST_EVERY_S, so what
+# the daemon starts is known before it can lose its parent.
+LIST_TIMEOUT_S = 5.0
+LIST_EVERY_S = 1.0
+# What outlived the daemon: the wait after its SIGTERM, then after its SIGKILL.
+OUTLIVED_TERM_WAIT_S = 2.0
+OUTLIVED_KILL_WAIT_S = 2.0
+# A command as a sentence names it, its program's path and first arguments: a browser's
+# argv runs to kilobytes.
+COMMAND_SHOWN = 200
 # A client says what it wants at once; one that says nothing is let go after this. A
 # request is one short JSON line; a longer one is refused unread.
 REQUEST_TIMEOUT_S = 5.0
 MAX_REQUEST_BYTES = 4096
 # The longest a client waits for its answer, and the one bound the others derive from.
-# The worst reset: the probe before it, the daemon's stop, the restore and its kill, the
-# boot (READY_TIMEOUT) and its last probe, which may run past it, then the stop of a
-# daemon that never answered; the keeper refuses a READY_TIMEOUT that would not fit
-# (`MAX_READY_S`), and the runners' own timeouts are set above ANSWER_TIMEOUT_S. A
+# The worst reset: the listing and the probe before it, the daemon's stop, the restore
+# and its kill, the boot (READY_TIMEOUT) with a listing and its last probe, which may run
+# past it, then the stop of a daemon that never answered; the keeper refuses a
+# READY_TIMEOUT that would not fit (`MAX_READY_S`), and the runners' own timeouts are set
+# above ANSWER_TIMEOUT_S. A stop is the listing before its signal, the daemon's own stop
+# (STOP_WAIT_S, then SIGKILL and its wait), then what outlived it ended: a listing, the
+# SIGTERM's wait and the SIGKILL's, the last listing of each able to run past it. A
 # request queued behind another waits for it inside the same bound. At the bound the
 # client says the keeper did not answer and exits 3; the keeper finishes the request,
 # its reply to a client that went away is logged, and it serves on.
-ANSWER_TIMEOUT_S = 240
-_STOP_S = STOP_WAIT_S + KILL_WAIT_S
-RESET_OVERHEAD_S = (PROBE_TIMEOUT_S + _STOP_S + RESTORE_TIMEOUT_S + KILL_WAIT_S
-                    + PROBE_TIMEOUT_S + _STOP_S + 10)
+ANSWER_TIMEOUT_S = 300
+_QUIESCE_S = 4 * LIST_TIMEOUT_S + OUTLIVED_TERM_WAIT_S + OUTLIVED_KILL_WAIT_S
+_STOP_S = STOP_WAIT_S + KILL_WAIT_S + _QUIESCE_S
+RESET_OVERHEAD_S = (LIST_TIMEOUT_S + PROBE_TIMEOUT_S + _STOP_S + RESTORE_TIMEOUT_S
+                    + KILL_WAIT_S + LIST_TIMEOUT_S + PROBE_TIMEOUT_S + _STOP_S + 10)
 MAX_READY_S = int(ANSWER_TIMEOUT_S - RESET_OVERHEAD_S)
 # The last entry `up` pipes after the daemon's environment: a hand-over without it, at
 # its end, was cut short (or is not `env -0` output) and is refused before anything runs.
@@ -129,6 +178,23 @@ class Refused(Exception):
 class BootFailed(Refused):
     """A daemon the keeper started that exited, or never answered as itself, in its
     boot: the words say which, and that it is stopped."""
+
+
+class BootUnstopped(BootFailed):
+    """A daemon that never answered as itself in its boot, and whose stop then failed:
+    the words name what could not be ended or listed, so nothing may say it is stopped."""
+
+
+class ListingFailed(Refused):
+    """No listing of this machine's processes could be had or read: the words say why."""
+
+
+class Unended(Refused):
+    """What a stop could not end, the daemon itself or what it had started, by pid."""
+
+    def __init__(self, what: str, pids: list[int]):
+        super().__init__(what)
+        self.pids = pids
 
 
 def _now() -> str:
@@ -264,6 +330,149 @@ def read_environment(stream, home: str) -> dict[str, str]:
     return env
 
 
+# --- what the daemon started, as listings of the running system show it ---------------
+
+class Proc(NamedTuple):
+    """One process as a listing shows it. Its pid and start second say which process it
+    is: both kernels hand pids out in turn, so a pid comes back only after the whole range
+    has been, and never within the second its last holder started."""
+    pid: int
+    ppid: int
+    state: str
+    started: str
+    command: str
+
+
+def list_processes() -> dict[int, Proc]:
+    """Every process on this machine, by pid, from one run of PS. ListingFailed when PS
+    cannot run, fails, runs past LIST_TIMEOUT_S, prints a line it cannot read, or lists
+    no keeper: the keeper in its own listing is the sign the listing sees this machine."""
+    try:
+        done = subprocess.run([PS, *PS_ARGS], env=PS_ENV, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=LIST_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise ListingFailed(f"{PS} did not finish within {LIST_TIMEOUT_S:g}s") from None
+    except OSError as exc:
+        raise ListingFailed(f"{PS} could not run ({exc.strerror or exc})") from None
+    if done.returncode != 0:
+        said = " ".join(done.stderr.decode("utf-8", "replace").split())[:160]
+        raise ListingFailed(f"{PS} exited {done.returncode}: {said}")
+    listing = {}
+    for line in done.stdout.decode("utf-8", "replace").splitlines():
+        proc = _listed(line)
+        listing[proc.pid] = proc
+    if os.getpid() not in listing:
+        raise ListingFailed(f"{PS} listed {len(listing)} processes and not this keeper "
+                            f"(pid {os.getpid()})")
+    return listing
+
+
+def _listed(line: str) -> Proc:
+    fields = line.split(None, 8)
+    started = " ".join(fields[3:8])
+    if len(fields) < 8 or not (fields[0].isdigit() and fields[1].isdigit()) \
+            or not _LSTART.fullmatch(started):
+        raise ListingFailed(f"{PS} printed a line this keeper cannot read: {line[:120]!r}")
+    command = fields[8] if len(fields) == 9 else ""
+    return Proc(int(fields[0]), int(fields[1]), fields[2], started, command)
+
+
+class Lineage:
+    """What one daemon started, as the keeper's listings showed it: each process that was
+    below the daemon in one, by its pid and start second (`known`)."""
+
+    def __init__(self) -> None:
+        self.known: dict[int, str] = {}
+
+    def see(self, listing: dict[int, Proc], root: int | None) -> dict[int, Proc]:
+        """Fold one listing in; return the daemon's processes in it, the daemon itself left
+        out: everything below `root` (the daemon, while the keeper has not reaped it) and
+        below every process an earlier listing named that is still that same process."""
+        seeds = [pid for pid, started in self.known.items()
+                 if pid in listing and listing[pid].started == started]
+        if root is not None:
+            seeds.append(root)
+        owned = _descendants(listing, seeds)
+        self.known = {pid: listing[pid].started for pid in owned}
+        return {pid: listing[pid] for pid in owned if pid != root}
+
+
+def _descendants(listing: dict[int, Proc], seeds: list[int]) -> set[int]:
+    """`seeds` and every process below one of them in `listing`, by parent pid. Each pid
+    is taken once, so the walk ends within the listing."""
+    children: dict[int, list[int]] = {}
+    for proc in listing.values():
+        children.setdefault(proc.ppid, []).append(proc.pid)
+    found: set[int] = set()
+    todo = [pid for pid in seeds if pid in listing]
+    while todo:
+        pid = todo.pop()
+        if pid not in found:
+            found.add(pid)
+            todo.extend(children.get(pid, ()))
+    return found
+
+
+def _running(procs: dict[int, Proc]) -> dict[int, Proc]:
+    """`procs` without the zombies: an ended process its parent has not reaped yet."""
+    return {pid: proc for pid, proc in procs.items() if not proc.state.startswith("Z")}
+
+
+def _signal(pid: int, signum: int) -> None:
+    """The one way the keeper signals a process: its daemon, and what that started."""
+    os.kill(pid, signum)
+
+
+def _send(pid: int, signals: tuple[int, ...]) -> bool:
+    """`signals` in turn to `pid`; False when the OS refuses (another user's process).
+    One that ended since the listing that named it is done with."""
+    try:
+        for signum in signals:
+            _signal(pid, signum)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    return True
+
+
+def _waited(child: subprocess.Popen, seconds: float) -> bool:
+    """Whether `child` has exited (and is reaped) within `seconds`."""
+    try:
+        child.wait(seconds)
+    except subprocess.TimeoutExpired:
+        return False
+    return True
+
+
+def _ps_line() -> str:
+    return f"{PS} {' '.join(PS_ARGS)}"
+
+
+def _shown(command: str) -> str:
+    return command if len(command) <= COMMAND_SHOWN else command[:COMMAND_SHOWN] + "..."
+
+
+def _named(procs: list[Proc], denied: frozenset[int] | set[int] = frozenset()) -> str:
+    """Each process by pid and command, in pid order: `pid 812 (`sleep 30`)`."""
+    return ", ".join(f"pid {proc.pid} (`{_shown(proc.command)}`)"
+                     + (", which the OS would not let this keeper signal"
+                        if proc.pid in denied else "")
+                     for proc in sorted(procs))
+
+
+def _count(number: int) -> str:
+    return "1 process" if number == 1 else f"{number} processes"
+
+
+def _maybe_running(home: str) -> str:
+    """How a refusal ends when a daemon that never answered could not be stopped either:
+    it or what it started may still run, so nothing says the home is clear."""
+    return (f"Not everything of that daemon is known to have ended for {home}: see "
+            f"{home}/daemon.log for what, end it, then run `capability-daemon.sh down` "
+            "and `up`.")
+
+
 class _Signals:
     """SIGTERM, SIGHUP and SIGINT end the keeper (SystemExit), except while it spawns
     the daemon and records its pid: a signal then is held and acted on right after, so
@@ -307,6 +516,11 @@ class Keeper:
         self.exited: tuple[int, int, str] | None = None
         # What a reset that failed did, in the words it refused with, until a start.
         self.halted: str | None = None
+        # What the daemon started (`Lineage`), when it was last listed, and why the idle
+        # listing fails while it does (logged once).
+        self.lineage = Lineage()
+        self.listed_at: float | None = None
+        self.unlisted: str | None = None
 
     def mine(self) -> int | None:
         """The pid of the daemon this keeper started, while it runs."""
@@ -323,10 +537,50 @@ class Keeper:
         _log(f"the daemon (pid {self.exited[0]}) exited by itself with code "
              f"{self.exited[1]}; nothing restarts it until a reset or `up`")
 
+    def tick(self) -> None:
+        """The idle keeper's look at its daemon, every WATCH_S: an exit noticed, else what
+        it runs listed (`observe_due`)."""
+        self.watch()
+        self.observe_due()
+
+    def observe(self) -> dict[int, Proc]:
+        """List every process now and fold the listing into the lineage; returns the
+        daemon's processes, zombies included. ListingFailed also when the listing lacks
+        the daemon, which holds its pid until the keeper reaps it."""
+        listing = list_processes()
+        root = self.child.pid if self.child is not None and self.child.returncode is None \
+            else None
+        if root is not None and root not in listing:
+            raise ListingFailed(f"{PS} listed {len(listing)} processes and not the daemon "
+                                f"(pid {root}): its listing does not hold the daemon")
+        self.listed_at = time.monotonic()
+        return self.lineage.see(listing, root)
+
+    def observe_due(self) -> None:
+        """While the daemon runs, list at most every LIST_EVERY_S. A listing that fails
+        here is logged when the failures start and when they end; the next check or reset
+        refuses on a listing of its own."""
+        if self.child is None or (self.listed_at is not None
+                                  and time.monotonic() - self.listed_at < LIST_EVERY_S):
+            return
+        try:
+            self.observe()
+        except ListingFailed as exc:
+            self.listed_at = time.monotonic()
+            if self.unlisted is None:
+                _log(f"cannot list what the daemon runs ({exc}); a check or a reset refuses "
+                     "until a listing works")
+            self.unlisted = str(exc)
+            return
+        if self.unlisted is not None:
+            _log("listing what the daemon runs works again")
+            self.unlisted = None
+
     def start(self, why: str) -> None:
         """Start the daemon with `up`'s environment and wait until it answers as the
         process it is, or raise: it exited, or did not answer in time."""
         print(f"\n=== capability-daemon {why}: starting the daemon at {_now()} ===", flush=True)
+        self.lineage, self.listed_at, self.unlisted = Lineage(), None, None
         SIGNALS.hold()
         try:
             # stdin from /dev/null, as a background job's was: the keeper's own stdin is
@@ -348,37 +602,101 @@ class Keeper:
             # Not ready yet, whatever it is: nothing answers, an answer that is not a pid
             # (an early `unavailable`, a probe that timed out), another pid. Only the
             # bound ends the wait.
+            self.observe_due()
             answering, unclear = probe_control(self.home)
             if answering == self.child.pid:
                 return
             last = unclear or (f"pid {answering} answered" if answering else last)
             time.sleep(POLL_S)
-        pid = self.child.pid
-        self.stop()
-        raise BootFailed(f"the daemon it started (pid {pid}) did not answer `hello` as "
-                         f"itself within {self.ready_s:g}s (last: {last}), and was stopped")
+        said = (f"the daemon it started (pid {self.child.pid}) did not answer `hello` as "
+                f"itself within {self.ready_s:g}s (last: {last})")
+        try:
+            self.stop()
+        except Refused as exc:
+            raise BootUnstopped(f"{said}, and stopping it failed: {exc}") from None
+        raise BootFailed(f"{said}, and was stopped")
 
-    def stop(self) -> None:
-        """Stop the daemon this keeper started (SIGTERM, SIGKILL after STOP_WAIT_S), then
-        remove its control socket unless another process answers on it."""
+    def stop(self) -> list[Proc]:
+        """Stop the daemon this keeper started (SIGTERM, SIGKILL after STOP_WAIT_S), remove
+        its control socket unless another process answers on it, then end what it had
+        started that outlived it (`_quiesce`). Returns what had to be ended; raises Unended
+        (the daemon's pidfile kept while the daemon runs) or ListingFailed."""
+        unlisted = None
         if self.child is not None:
-            if self.child.poll() is None:
-                self.child.terminate()
-                # A stopped daemon (SIGSTOP) acts on its SIGTERM only once continued.
-                os.kill(self.child.pid, signal.SIGCONT)
-                try:
-                    self.child.wait(STOP_WAIT_S)
-                except subprocess.TimeoutExpired:
-                    self.child.kill()
-                    self.child.wait(KILL_WAIT_S)
-            self.child = None
+            try:
+                self.observe()          # what it runs, right before it is told to stop
+            except ListingFailed as exc:
+                unlisted = exc
+            self._stop_daemon()
         _unlink(os.path.join(self.home, DAEMON_PIDFILE))
         if _nothing_answers(self.home):
             _unlink(os.path.join(self.home, CONTROL_SOCKET))
+        ended = self._quiesce()
+        if unlisted is not None:
+            raise unlisted
+        return ended
+
+    def _stop_daemon(self) -> None:
+        """SIGTERM, then SIGKILL after STOP_WAIT_S; Unended, the daemon kept, when it still
+        runs KILL_WAIT_S after that."""
+        child = self.child
+        if child.poll() is None:
+            # A stopped daemon (SIGSTOP) acts on its SIGTERM only once continued.
+            _send(child.pid, (signal.SIGTERM, signal.SIGCONT))
+        if not _waited(child, STOP_WAIT_S):
+            _send(child.pid, (signal.SIGKILL,))
+        if not _waited(child, KILL_WAIT_S):
+            raise Unended(f"the daemon itself (pid {child.pid}) was still running "
+                          f"{STOP_WAIT_S:g}s after SIGTERM and {KILL_WAIT_S:g}s after SIGKILL",
+                          [child.pid])
+        self.child = None
+
+    def _quiesce(self) -> list[Proc]:
+        """End what the daemon had started and left running once it stopped: SIGTERM (and
+        SIGCONT), then SIGKILL to what is left after OUTLIVED_TERM_WAIT_S, each sent right
+        after a listing named the process as the same one. Returns what it had to end,
+        empty when nothing outlived the daemon; raises Unended naming what still runs
+        OUTLIVED_KILL_WAIT_S after the SIGKILL, or ListingFailed."""
+        left = _running(self.observe())
+        if not left:
+            return []
+        _log(f"{_count(len(left))} the daemon had started outlived it: "
+             f"{_named(list(left.values()))}; ending {'it' if len(left) == 1 else 'them'}")
+        ended, denied = dict(left), set()
+        for signals, wait in (((signal.SIGTERM, signal.SIGCONT), OUTLIVED_TERM_WAIT_S),
+                              ((signal.SIGKILL,), OUTLIVED_KILL_WAIT_S)):
+            denied = {pid for pid in sorted(left) if not _send(pid, signals)}
+            left = self._await_gone(wait)
+            ended.update(left)
+            if not left:
+                _log(f"ended {_named(list(ended.values()))}")
+                return sorted(ended.values())
+        raise Unended(f"{_count(len(left))} the daemon had started outlived it and "
+                      f"{'was' if len(left) == 1 else 'were'} still running "
+                      f"{OUTLIVED_TERM_WAIT_S:g}s after SIGTERM and {OUTLIVED_KILL_WAIT_S:g}s "
+                      f"after SIGKILL: {_named(list(left.values()), denied)}", sorted(left))
+
+    def _await_gone(self, seconds: float) -> dict[int, Proc]:
+        """What of the daemon's still runs once nothing does, or at `seconds`."""
+        deadline = time.monotonic() + seconds
+        left = _running(self.observe())
+        while left and time.monotonic() < deadline:
+            time.sleep(POLL_S)
+            left = _running(self.observe())
+        return left
 
     def problem(self, project: str | None, answers: bool) -> str | None:
         """Why this keeper may not act for the run asking, or None."""
+        if answers and self.halted is not None:
+            return self.halted
         mine = self.mine()
+        try:
+            self.observe()
+        except ListingFailed as exc:
+            return (f"this keeper cannot list the processes on this machine ({exc}), so no "
+                    f"reset of {self.home} could prove that nothing its daemon started "
+                    "outlives it: nothing was stopped or replaced. Once "
+                    f"`{_ps_line()}` lists every process, run `capability-daemon.sh check`.")
         answering, unclear = probe_control(self.home)
         if unclear is not None:
             return self._unclear(mine, unclear)
@@ -420,8 +738,6 @@ class Keeper:
             return (f"the daemon `up` started for {self.home} (pid {pid}) exited by itself "
                     f"with code {code} at {when}; see {self.home}/daemon.log, then run "
                     "`capability-daemon.sh down` and `up`.")
-        if self.halted is not None:
-            return self.halted
         if mine is None:
             return (f"no daemon runs for {self.home} under its keeper; see "
                     f"{self.home}/daemon.log for why, then run `capability-daemon.sh down` "
@@ -434,13 +750,14 @@ class Keeper:
         op = request.get("op")
         if op not in OPS:
             return {"ok": False, "error": f"unknown request {op!r}; one of {list(OPS)}"}
-        revived = None
+        revived, outlived = None, None
         try:
             problem = self.problem(request.get("project"), answers=op == "check")
             if problem:
                 raise Refused(problem)
             if op == "reset":
-                revived = self.reset()
+                revived, ended = self.reset()
+                outlived = [{"pid": proc.pid, "command": proc.command} for proc in ended]
         except Refused as exc:
             return {"ok": False, "error": str(exc)}
         except (OSError, subprocess.SubprocessError) as exc:
@@ -449,12 +766,13 @@ class Keeper:
                                           f"{self.home}/daemon.log, then run "
                                           "`capability-daemon.sh down` and `up`"}
         return {"ok": True, "daemon_pid": self.mine(), "snapshot_id": self.snapshot,
-                "project": self.project, "revived": revived}
+                "project": self.project, "revived": revived, "outlived": outlived}
 
-    def reset(self) -> dict | None:
-        """Stop the daemon, put the snapshot back, start it with the same environment.
-        Returns what became of a daemon that had exited by itself before it, if one had,
-        which the reply names: a daemon that died between two trials is evidence. A reset
+    def reset(self) -> tuple[dict | None, list[Proc]]:
+        """Stop the daemon and end what it left running, put the snapshot back, start it
+        with the same environment. Returns what became of a daemon that had exited by
+        itself before it, if one had, and what of the daemon's outlived it and had to be
+        ended, both of which the reply names: evidence about the trial before it. A reset
         that fails says exactly what it stopped, restored and started, and `check` says
         the same until a start."""
         self.watch()
@@ -465,26 +783,54 @@ class Keeper:
             _log(f"reset: the daemon `up` started (pid {pid}) had exited by itself with "
                  f"code {code} at {when}; starting it again from the snapshot")
         was = self.child.pid if self.child is not None else None
-        self.stop()
         stopped = f"stopped the daemon (pid {was})" if was else "found no daemon running"
+        outlived = self._stop_for_reset(stopped)
         try:
             self._restore()
         except (Refused, OSError) as exc:
             self._halt(f"a reset {stopped}; {exc}, so nothing was started")
         try:
             self.start("reset")
+        except BootUnstopped as exc:
+            self._refuse(f"a reset {stopped} and restored the snapshot; {exc}. "
+                         f"{_maybe_running(self.home)}")
         except BootFailed as exc:
             self._halt(f"a reset {stopped} and restored the snapshot; {exc}")
         except OSError as exc:
             self._halt(f"a reset {stopped} and restored the snapshot; the daemon could not "
                        f"be started ({exc})")
-        return revived
+        return revived, outlived
+
+    def _stop_for_reset(self, stopped: str) -> list[Proc]:
+        """`stop`, or the refusal of a reset that could not prove everything the daemon
+        started has ended: nothing is restored or started then."""
+        try:
+            return self.stop()
+        except Unended as exc:
+            pids = " ".join(str(pid) for pid in exc.pids)
+            self._refuse(f"a reset could not stop everything the daemon `up` started for "
+                         f"{self.home}: {exc}. Nothing was restored and no daemon was "
+                         f"started; once {'it has' if len(exc.pids) == 1 else 'each has'} "
+                         f"ended (`kill -KILL {pids}`; one SIGKILL does not end waits on the "
+                         "kernel or is another user's), run `capability-daemon.sh down` and "
+                         "`up`.")
+        except ListingFailed as exc:
+            self._refuse(f"a reset {stopped}, and could not list the processes on this "
+                         f"machine to see whether anything the daemon had started outlived "
+                         f"it ({exc}). Nothing was restored and no daemon was started; once "
+                         f"`{_ps_line()}` lists every process, run `capability-daemon.sh "
+                         "down` and `up`.")
+        return []                       # not reached: `_refuse` raises
 
     def _halt(self, what: str) -> None:
-        self.halted = (f"{what}. Nothing runs for {self.home} now: see {self.home}/daemon.log, "
-                       "then run `capability-daemon.sh down` and `up`.")
-        _log(self.halted)
-        raise Refused(self.halted)
+        self._refuse(f"{what}. Nothing runs for {self.home} now: see {self.home}/daemon.log, "
+                     "then run `capability-daemon.sh down` and `up`.")
+
+    def _refuse(self, said: str) -> None:
+        """A reset that failed: its words, which `check` repeats until a start."""
+        self.halted = said
+        _log(said)
+        raise Refused(said)
 
     def _restore(self) -> None:
         """eval_home_state.py restore, in a process group of its own: the bound, and a
@@ -582,7 +928,7 @@ def _loop(keeper: Keeper, listener: socket.socket) -> None:
         try:
             conn, _addr = listener.accept()
         except TimeoutError:
-            keeper.watch()
+            keeper.tick()
             continue
         try:
             _serve_one(keeper, conn)
@@ -609,20 +955,37 @@ def serve(home: str, cwd: str, command: list[str], ready_s: float,
         keeper.start("up")
         _loop(keeper, listener)
     except Refused as exc:
-        print(f"eval_daemon_keeper: up: {exc}; the keeper exits and nothing runs for "
-              f"{home}: see {home}/daemon.log, fix what it says, then run "
-              "`capability-daemon.sh up`", file=sys.stderr, flush=True)
+        print(_up_refusal(exc, home), file=sys.stderr, flush=True)
         return 1
     finally:
         for signum in TERMINATING:
             signal.signal(signum, signal.SIG_IGN)
-        keeper.stop()
+        _last_stop(keeper)
         # The files first, then the socket: a client waiting on it returns only once
         # nothing of this keeper is left in the home.
         _unlink(os.path.join(home, SOCKET_NAME))
         _unlink(os.path.join(home, KEEPER_PIDFILE))
         listener.close()
     return 0
+
+
+def _up_refusal(exc: Refused, home: str) -> str:
+    """What a keeper says as it gives up on `up`: that nothing runs for the home, unless
+    the stop of a daemon that never answered failed, when it may."""
+    if isinstance(exc, BootUnstopped):
+        return f"eval_daemon_keeper: up: {exc}; the keeper exits. {_maybe_running(home)}"
+    return (f"eval_daemon_keeper: up: {exc}; the keeper exits and nothing runs for "
+            f"{home}: see {home}/daemon.log, fix what it says, then run "
+            "`capability-daemon.sh up`")
+
+
+def _last_stop(keeper: Keeper) -> None:
+    """The keeper's own end (`down`, a failed `up`): its daemon stopped and what that
+    started ended, or the log naming what could not be."""
+    try:
+        keeper.stop()
+    except Refused as exc:
+        _log(f"the keeper is ending, and stopping its daemon failed: {exc}")
 
 
 def _alive(pid: int) -> bool:
@@ -733,6 +1096,13 @@ def ask(op: str, home: str, project: str | None, wait_for: int | None,
         print(f"eval_daemon_keeper: WARNING the daemon `up` started (pid {revived['pid']}) "
               f"had exited by itself with code {revived['code']} at {revived['at']}, before "
               "this reset started it again: see daemon.log", file=sys.stderr)
+    outlived = reply.get("outlived")
+    if outlived:
+        named = ", ".join(f"pid {proc['pid']} (`{_shown(proc['command'])}`)"
+                          for proc in outlived)
+        print(f"eval_daemon_keeper: WARNING {_count(len(outlived))} the daemon had started "
+              f"outlived it, and this reset ended {'it' if len(outlived) == 1 else 'them'} "
+              f"before it restored the snapshot: {named}; see daemon.log", file=sys.stderr)
     print(f"eval home {home}: daemon pid {reply['daemon_pid']}, snapshot "
           f"{reply['snapshot_id']}, Opik project {reply['project'] or '(none)'}")
     return 0

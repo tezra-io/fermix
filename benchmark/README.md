@@ -381,7 +381,27 @@ Under the hood (`bin/capability-daemon.sh` + `bin/seed_capability_home.py`) it:
    exit code. `up` hands the environment over ending in an `EVAL_KEEPER_ENV_END` entry and
    naming the home as `FERMIX_HOME`; a hand-over cut short or malformed is refused before
    anything starts. A reset's restore runs in a process group of its own, which its 60 s
-   bound, or a termination of the keeper, kills whole. Channels stay
+   bound, or a termination of the keeper, kills whole. Wherever the keeper stops its
+   daemon (a reset, the boot bound, its own termination for `down`), it then ends what
+   that daemon started and left running, and only that, and a reset restores nothing
+   until all of it is gone. The engine starts every OS process (a coding CLI, a shell
+   command, a tool server, the browser) through the BEAM's `erl_child_setup`, each in a
+   session and process group of its own. Its own graceful stop ends what its bookkeeping
+   reaches (a process group, a pid); what that misses, and everything once the BEAM is
+   SIGKILLed, runs on under init. So the keeper reads ownership from the running system: it lists every process (`/bin/ps -A -ww -o
+   pid=,ppid=,stat=,lstart=,command=`, the same on macOS and Linux) at most once a second
+   while its daemon runs and right before it signals it, and a process that was below
+   the daemon in a listing stays the daemon's by its pid and start second once its
+   parent is gone. It is signalled only while a listing taken just before names it as
+   that same process, so a pid another process has taken since is never signalled. What
+   outlived the daemon gets SIGTERM (and SIGCONT, without which a stopped one that
+   handles SIGTERM never acts on it), and SIGKILL if it still runs 2 s later; the log and the reset's reply name it by
+   pid and command, and the runners print that as one `WARNING` line for the trial. A
+   process that left the daemon's tree before any listing saw it in it (within a second
+   while the daemon runs), or that another service started for the engine (launchd,
+   systemd, a container runtime), is not the daemon's to the keeper. A listing takes
+   about 30 ms on a Mac running a thousand processes; a reset that finds nothing left
+   lists three times before its restore, about 0.1 s more. Channels stay
    *on* (no `--no-channels`) because the CLI-ask turn queue is
    `FermixChannels.Gateway.Queue`; the seeded home configures no channel, so no bot
    adapter actually polls. `--no-web` drops the Phoenix port entirely, so it never
@@ -392,12 +412,13 @@ Under the hood (`bin/capability-daemon.sh` + `bin/seed_capability_home.py`) it:
    field `fermix status` reads; apps/fermix_core/priv/management/PROTOCOL.md). Anything
    else in the meantime (nothing yet, an `unavailable` while the engine boots, a probe
    that times out) is not ready yet; only `READY_TIMEOUT` ends the wait, and the keeper
-   then stops the daemon it started and says so.
+   then stops the daemon it started, and what that left running, and says so.
 4. **Runs the preflight, then `bin/tier.sh capability` and
    `bin/tier.sh capability-private`**, each at the run id its invocation reserved, and on
    exit **stops the daemon it started** (SIGTERM the keeper, which SIGTERMs the BEAM,
-   SIGKILL fallback) and clears its socket; a daemon the script did not start is left
-   running, with its socket, and `down` says so on exit 3. The preflight checks each
+   SIGKILL fallback, then ends what the daemon left running) and clears its socket; a
+   daemon the script did not start is left running, with its socket, and `down` says so
+   on exit 3. The preflight checks each
    sweep, in sweep order, as it will run: `bin/tier.sh --check <tier>` with the sweep's
    own environment, so the runner's `--check` sees what the sweep would (the eval home's
    isolation settings, Opik and the daemon reachable, and for the judged private tier the
@@ -474,14 +495,20 @@ the same way. Each way out below is a sequence that works from the state it name
 | the daemon exports to another Opik project than the run reads | `check`, `reset`, `up` with that `FERMIX_CAP_PROJECT` | `down`, then `FERMIX_CAP_OPIK=1 FERMIX_CAP_PROJECT=<project> up` |
 | a reset failed: its restore failed or ran past 60 s, or the daemon it started exited during its boot or never answered as itself within `READY_TIMEOUT` (it says what it stopped, restored and started; `check` says the same until a start) | `reset`, then `up`, `check` | fix what `daemon.log` says, then `down` and `up` |
 | `up`'s daemon exited during its boot, or never answered as itself within `READY_TIMEOUT` (its keeper stopped it, and itself) | `up` (with the log's last lines) | fix what `daemon.log` says, then `up` |
+| a daemon that never answered as itself within `READY_TIMEOUT` could not be stopped either, it or what it had started (neither `up` nor `reset` then says that nothing runs for the home) | `up`, `reset`, then `check` | end what `daemon.log` names, then `down` and `up` |
+| a process the daemon started still ran 2 s after its SIGKILL, or the daemon itself 5 s after its own (another user's, or held by the kernel; nothing was restored and no daemon started; `check` says the same until a start) | `reset` (naming each pid and command), then `check` | once each has ended (`kill -KILL <pid>`), `down` and `up` |
+| no listing of the machine's processes could be had (`/bin/ps` missing, failing, past 5 s, unreadable, or not listing the keeper or its daemon) | `check`, `reset` before they stop anything; a `reset` that loses it while it stops says it stopped the daemon and restored nothing, which `check` repeats | `/bin/ps` working, then `check` (after a reset that stopped the daemon, `down` and `up`) |
 | the keeper closed the connection without an answer (it stopped) | `check`, `reset` | `down`, then `up` |
-| the keeper did not answer within 240 s (a reset may still be under way) | `check`, `reset` | `check` |
+| the keeper did not answer within 300 s (a reset may still be under way) | `check`, `reset` | `check` |
 
-The bounds derive from one: a client waits 240 s for its answer, and the worst reset fits
-inside it: the probe before it (5 s), the daemon's stop (15 s, then SIGKILL and 5 s), the
-restore (60 s, then its kill and 5 s), the boot (`READY_TIMEOUT`, at most 115 s; the
-keeper refuses more) with its last probe (5 s), and the stop of a daemon that never
-answered (20 s); the runners give the script 300 s. At its bound the client says so and
+The bounds derive from one: a client waits 300 s for its answer, and the worst reset fits
+inside it: the listing and the probe before it (5 s, 5 s), the daemon's stop (15 s, then
+SIGKILL and 5 s) and what it left running ended (2 s after SIGTERM, 2 s after SIGKILL,
+with up to four listings of 5 s), the restore (60 s, then its kill and 5 s), the boot
+(`READY_TIMEOUT`, at most 117 s; the keeper refuses more) with a listing and its last
+probe (5 s, 5 s), and the stop of a daemon that never answered (44 s); the runners give
+the script 360 s. A listing takes about 30 ms; its bound is far above that because one
+that runs past it refuses the reset, and a refused reset ends a sweep. At its bound the client says so and
 exits 3; the keeper finishes the request and serves on.
 
 `make capability-auto` scores the **current `~/.fermix-dev` primary** unless
