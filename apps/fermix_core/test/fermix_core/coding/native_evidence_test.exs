@@ -51,6 +51,10 @@ defmodule FermixCore.Coding.NativeEvidenceTest do
     assert {:error, _} = NativeEvidence.read(t, "other", dir: c.root)
     assert {:error, _} = NativeEvidence.read(%{t | native_id: "different"}, "t1", dir: c.root)
     assert {:error, _} = NativeEvidence.read(%{t | cwd: "/wrong"}, "t1", dir: c.root)
+    error = Map.put(done.payload, :error, %{message: "private rejection"})
+    save(t, [meta, start, %{done | payload: error}])
+    assert {:ok, %{outcome: "failed"} = rejection} = NativeEvidence.read(t, "t1", dir: c.root)
+    refute inspect(rejection) =~ "private"
     save(t, [meta, start, %{done | payload: %{done.payload | type: "turn_aborted"}}])
     assert {:ok, %{outcome: "interrupted"}} = NativeEvidence.read(t, "t1", dir: c.root)
     save(t, [meta, start, %{done | payload: %{done.payload | turn_id: "other"}}])

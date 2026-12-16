@@ -108,6 +108,23 @@ defmodule FermixCoding.CodexTest do
     end
   end
 
+  test "only the matching native contention reply marks the session watch-only" do
+    {s, _} = init("thread-A")
+
+    frame = %{
+      "id" => 2,
+      "error" => %{"code" => -32_600, "message" => "thread thread-A already has an active writer"}
+    }
+
+    assert {:ok, %{stage: :done}, [{:event, %{"code" => "external_writer"}}]} =
+             Codex.native(s, frame)
+
+    changed = put_in(frame, ["error", "message"], "thread thread-B already has an active writer")
+    assert {:ok, _, [{:event, %{"code" => "native_error"}}]} = Codex.native(s, changed)
+    wrong_code = put_in(frame, ["error", "code"], -1)
+    assert {:ok, _, [{:event, %{"code" => "native_error"}}]} = Codex.native(s, wrong_code)
+  end
+
   test "exact native resume and effective policy are verified before any paid input" do
     {s, r} = init("thread-A")
     assert r["method"] == "thread/resume"

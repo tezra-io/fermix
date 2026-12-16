@@ -30,6 +30,7 @@ defmodule FermixCoding.Driver do
       when is_map(state) and
              code in [
                :signed_out,
+               :external_writer,
                :forbidden,
                :rate_limited,
                :quota,

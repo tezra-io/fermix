@@ -128,6 +128,18 @@ defmodule FermixCoding.Codex do
     do: started(s, id)
 
   def native(s, %{"id" => id, "result" => _}) when is_integer(id) and id >= 4, do: {:ok, s, []}
+  # A different app-server reports notLoaded even when an external
+  # terminal owns the thread. Only the native resume claim arbitrates it.
+  def native(%{stage: :opening, requested: id} = s, %{
+        "id" => 2,
+        "error" => %{"code" => -32_600, "message" => text}
+      })
+      when is_binary(id) do
+    if text == "thread #{id} already has an active writer",
+      do: Driver.failed(s, :external_writer),
+      else: Driver.failed(s, :native_error)
+  end
+
   def native(s, %{"id" => _, "error" => %{"data" => data}}), do: failure(s, data)
   def native(s, %{"id" => _, "error" => _}), do: Driver.failed(s, :native_error)
 

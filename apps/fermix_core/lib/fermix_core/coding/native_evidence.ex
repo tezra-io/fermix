@@ -8,10 +8,48 @@ defmodule FermixCore.Coding.NativeEvidence do
   alias FermixCore.Coding.Watcher
   alias FermixCore.Sandbox.PathPolicy
 
+  @marker_bytes 8_192
   @head 262_144
   @tail 1_048_576
   @max_records 4096
   @type result :: %{native_turn: String.t(), outcome: :running | String.t()}
+
+  @doc """
+  Correlate a verified rollout when the lightweight thread listing omits
+  turns. A tail marker identifies a turn only. It never proves an outcome.
+  """
+  @spec codex_marker(String.t(), File.Stat.t()) :: String.t() | nil
+  def codex_marker(path, %File.Stat{size: size} = stat) when is_binary(path) and size > 0 do
+    offset = max(0, size - @marker_bytes)
+    read = fn fd -> :file.pread(fd, offset, size - offset) end
+
+    with {:ok, {:ok, bytes}} <- File.open(path, [:raw, :binary, :read], read),
+         true <- byte_size(bytes) == size - offset and :binary.last(bytes) == 10,
+         {:ok, ^stat} <- File.lstat(path, time: :posix) |> stable(stat) do
+      bytes
+      |> :binary.split("\n", [:global])
+      |> Enum.drop(if(offset == 0, do: 0, else: 1))
+      |> Enum.reverse()
+      |> Enum.take(64)
+      |> Enum.find_value(&marker/1)
+    else
+      _ -> nil
+    end
+  end
+
+  def codex_marker(_, _), do: nil
+
+  defp marker(bytes) do
+    with true <- :binary.match(bytes, ~s("turn_id")) != :nomatch,
+         {:ok, %{"type" => "event_msg", "payload" => %{"type" => type, "turn_id" => id}}} <-
+           Jason.decode(bytes, strings: :copy),
+         true <-
+           type in ~w(task_started task_complete turn_aborted item_completed) and valid_id?(id) do
+      id
+    else
+      _ -> nil
+    end
+  end
 
   @spec read(map(), String.t() | nil, keyword()) :: {:ok, result()} | {:error, term()}
   def read(%{agent: vendor, source_path: path} = task, turn, opts)
@@ -130,10 +168,10 @@ defmodule FermixCore.Coding.NativeEvidence do
 
   defp verify(_, _, _), do: {:error, :unverified_turn}
 
-  defp codex_outcome(%{"type" => type, "turn_id" => id, "completed_at" => at}, id)
+  defp codex_outcome(%{"type" => type, "turn_id" => id, "completed_at" => at} = event, id)
        when is_number(at) and at > 0 do
     case type do
-      "task_complete" -> "completed"
+      "task_complete" -> if is_nil(event["error"]), do: "completed", else: "failed"
       "turn_aborted" -> "interrupted"
       _ -> nil
     end

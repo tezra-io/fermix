@@ -1,7 +1,9 @@
 defmodule FermixCore.Coding.RepairTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Coding.Provider
   alias FermixCore.Coding.Repair
+  alias FermixCore.Coding.Sources
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Sandbox.PathPolicy
@@ -86,6 +88,82 @@ defmodule FermixCore.Coding.RepairTest do
       "updatedAt" => 77,
       "source" => "cli"
     }
+
+  test "a late Codex observation keeps the verified turn id without copying the transcript",
+       ctx do
+    # thread/list normally returns no turns. Only the end of the rollout is needed.
+    earlier = %{type: "event_msg", payload: %{type: "task_started", turn_id: "previous"}}
+
+    large = %{
+      type: "response_item",
+      payload: %{text: String.duplicate("nonexported-content", 45_000)}
+    }
+
+    final = %{
+      type: "event_msg",
+      payload: %{
+        type: "task_complete",
+        turn_id: "named-turn",
+        completed_at: 123,
+        error: %{message: "private details"}
+      }
+    }
+
+    File.write!(ctx.rollout, Enum.map([earlier, large, final], &[Jason.encode!(&1), "\n"]))
+
+    page = fn item ->
+      result = %{"data" => [item]}
+
+      assert {:ok, [seen], _} =
+               Sources.codex_page(ctx.source, Sources.codex_params(nil), result, ctx.opts)
+
+      seen
+    end
+
+    assert %{native_turn: "named-turn", holder: "unknown"} = item = page.(row(ctx))
+    refute Jason.encode!(item) =~ "private details"
+    refute Jason.encode!(item) =~ "nonexported-content"
+    assert %{native_turn: nil} = page.(%{row(ctx) | "id" => @other})
+    File.write!(ctx.rollout, ~s({"type":"event_msg","payload":), [:append])
+    assert %{native_turn: nil} = page.(row(ctx))
+  end
+
+  test "a named resume uses the same source kinds as discovery and checks the thread again",
+       ctx do
+    row = Map.merge(row(ctx), %{"source" => "exec", "modelProvider" => "provider"})
+
+    target = %{
+      agent: "codex",
+      native_id: @id,
+      cwd: ctx.project,
+      cli_version: "0.177.4",
+      model_provider: "provider"
+    }
+
+    reply = fn item, state ->
+      data = %{
+        config: %{},
+        requirements: %{},
+        data: [item],
+        thread: %{id: @id, status: %{type: state}}
+      }
+
+      File.write!(Path.join(ctx.source.dir, "reply"), Jason.encode!(data))
+      Provider.inspect_agent(target, ctx.opts)
+    end
+
+    assert {:ok, _} = reply.(row, "idle")
+    requests = File.stream!(Path.join(ctx.source.dir, "requests")) |> Enum.map(&Jason.decode!/1)
+    assert [%{"params" => params}] = Enum.filter(requests, &(&1["method"] == "thread/list"))
+
+    assert params ==
+             Map.merge(Sources.codex_params(nil), %{"limit" => 1, "includedThreadIds" => [@id]})
+
+    assert {:error, :resume_unconfirmed} = reply.(row, "active")
+    assert {:error, :resume_unconfirmed} = reply.(%{row | "modelProvider" => "different"}, "idle")
+    assert {:error, :resume_unconfirmed} = reply.(%{row | "id" => @other}, "idle")
+    assert {:error, :resume_unconfirmed} = reply.(%{row | "cwd" => "/unrelated"}, "idle")
+  end
 
   test "one changed file uses one ID-filtered native lookup and leaves the backfill cursor alone",
        ctx do

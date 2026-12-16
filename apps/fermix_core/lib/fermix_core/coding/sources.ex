@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Sources do
   alias FermixCore.Coding.Discovery
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Native
+  alias FermixCore.Coding.NativeEvidence
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.Watcher
@@ -185,13 +186,18 @@ defmodule FermixCore.Coding.Sources do
   defp stamped(entry, %{dir: _} = source, path) when is_binary(path) do
     with {:ok, actual} <- Watcher.check(source, path),
          {:ok, %{type: :regular} = stat} <- File.lstat(actual, time: :posix) do
-      Map.merge(entry, %{source_path: path, stamp: Transcript.stamp(stat)})
+      id = entry.native_turn || marker(entry.native_id, actual, stat)
+      Map.merge(entry, %{source_path: path, stamp: Transcript.stamp(stat), native_turn: id})
     else
       _ -> entry
     end
   end
 
   defp stamped(entry, _, _), do: entry
+
+  defp marker(id, path, stat) do
+    if rollout_id(path) == id, do: NativeEvidence.codex_marker(path, stat)
+  end
 
   @spec claude_page(map(), String.t() | nil, list(), keyword()) ::
           {:ok | :incomplete, list(), String.t() | nil} | {:error, term()}

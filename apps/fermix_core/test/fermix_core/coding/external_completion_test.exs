@@ -81,6 +81,43 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     assert {:ok, %{rows: [_]}} = Service.call(c.s, request(c.s, "list"))
   end
 
+  test "an independently started Codex exec can signal verified failure without exposing the diagnostic",
+       c do
+    row = %{c.entry | source: "exec", native_id: "external-exec"}
+    doc = Map.put(row, :source_path, c.rollout <> "-other.jsonl")
+    put(doc.source_path, %{type: "session_meta", payload: %{id: row.native_id, cwd: row.cwd}})
+
+    put(doc.source_path, %{
+      type: "event_msg",
+      payload: %{type: "task_started", turn_id: "turn-native"}
+    })
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:delta, c.source, [doc]}}, server: c.store)
+
+    assert {:ok, %{rows: rows}} = Service.call(c.s, request(c.s, "list"))
+    task = Enum.find(rows, &(&1.source == "exec"))
+    view = %{c | entry: doc, rollout: doc.source_path, task: task}
+    assert {:ok, %{armed: true}} = notify(view, task.revision, true)
+
+    observe_change(view, %{
+      type: "event_msg",
+      payload: %{
+        type: "task_complete",
+        turn_id: "turn-native",
+        completed_at: 25,
+        error: %{message: "private diagnostic"}
+      }
+    })
+
+    assert {:ok, 1} = Recovery.refresh(view.source, view.store)
+
+    assert {:ok, %{notices: [%{kind: "failed"} = result]}} =
+             Service.call(view.s, request(view.s, "inbox"))
+
+    refute inspect(result) =~ "private"
+  end
+
   test "an external watch grants neither a stop handle nor a slot, and disarming suppresses the next result",
        c do
     assert {:ok, %{revision: rev}} = notify(c, c.task.revision, true)

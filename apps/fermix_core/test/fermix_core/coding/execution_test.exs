@@ -192,6 +192,50 @@ defmodule FermixCore.Coding.ExecutionTest do
     {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
   end
 
+  test "native refusal before resuming leaves a terminal-owned session watch-only without a prompt",
+       ctx do
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{task_id: id}} = Service.call(s, start)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert {:ok, %{ready: true}} = Service.call(s, request(s, "check", %{"agent" => "codex"}))
+
+    script = ~S"""
+    set -eu
+    IFS= read -r init
+    echo '{"id":1,"result":{"userAgent":"fermix/0.177.4"}}'
+    IFS= read -r initialized
+    IFS= read -r start
+    echo '{"id":2,"error":{"code":-32600,"message":"thread same-native already has an active writer"}}'
+    if IFS= read -r input; then printf 'unexpected' >> sent; fi
+    """
+
+    prepare = fn task, _, _ ->
+      {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+    end
+
+    s = %{s | opts: Keyword.put(s.opts, :prepare, prepare)}
+
+    resume =
+      request(s, "turn", %{
+        "intent" => "continue",
+        "text" => "Never delivered",
+        "task_id" => id,
+        "expected_rev" => detail(s, id).revision
+      })
+
+    assert {:ok, _} = Service.call(s, resume)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{holder: "external", failure: "external_writer", allowed_actions: actions} =
+             detail(s, id)
+
+    refute "turn" in actions
+    assert {:error, :external_writer} = Service.call(s, Map.put(resume, "request_id", "blocked"))
+    assert length(read_requests(ctx.project, "sent")) == 1
+  end
+
   test "a provider policy refusal fails exactly once without opening an account incident", ctx do
     prepare = fn task, req, opts ->
       {:ok, %{argv: ["-c", script]} = plan} = renewing_driver(task, req, opts)

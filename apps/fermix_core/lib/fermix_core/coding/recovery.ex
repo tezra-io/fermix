@@ -25,7 +25,7 @@ defmodule FermixCore.Coding.Recovery do
 
   defp selected(t, true, opts) do
     with true <- t.holder in ["external", "unknown"],
-         true <- t.source in ["cli", "vscode", "ide", "appServer"],
+         true <- t.source in ["cli", "vscode", "ide", "appServer", "exec"],
          {:ok, %{outcome: :running, native_turn: id}} <- NativeEvidence.read(t, nil, opts) do
       {:ok, id}
     else

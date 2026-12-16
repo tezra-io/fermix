@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Provider do
   alias FermixCore.Coding.ClaudeHost
   alias FermixCore.Coding.CodexRPC
   alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Sources
   alias FermixCore.Harness.Vendors
 
   @spec inspect_agent(map(), keyword()) :: {:ok, map()} | {:error, term()}
@@ -64,7 +65,7 @@ defmodule FermixCore.Coding.Provider do
          {:ok, %{"requirements" => requirements}, conn}
          when is_nil(requirements) or is_map(requirements) <-
            CodexRPC.call(conn, 3, "configRequirements/read", %{}),
-         {:ok, models} <- models(conn, nil, 5, []),
+         {:ok, models, conn} <- models(conn, nil, 5, []),
          :ok <- session(conn, task) do
       values =
         Map.take(
@@ -103,7 +104,7 @@ defmodule FermixCore.Coding.Provider do
 
         if page["nextCursor"],
           do: models(next, page["nextCursor"], left - 1, all),
-          else: {:ok, all}
+          else: {:ok, all, next}
 
       _ ->
         {:error, :models_unavailable}
@@ -127,7 +128,7 @@ defmodule FermixCore.Coding.Provider do
   defp session(_, %{native_id: nil}), do: :ok
 
   defp session(conn, %{native_id: id, cwd: cwd} = task) when is_binary(id) do
-    query = %{currentAccountOnly: true, includedThreadIds: [id], archived: false, limit: 1}
+    query = Sources.codex_params(nil) |> Map.merge(%{"limit" => 1, "includedThreadIds" => [id]})
 
     with {:ok, %{"data" => [%{"id" => ^id, "cwd" => ^cwd} = matched]}, next} <-
            CodexRPC.call(conn, 21, "thread/list", query),

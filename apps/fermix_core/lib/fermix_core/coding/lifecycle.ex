@@ -236,8 +236,15 @@ defmodule FermixCore.Coding.Lifecycle do
     expire =
       "UPDATE coding_questions SET state='expired' WHERE turn_id=? AND state IN ('pending','answering')"
 
-    thread = "UPDATE coding_threads SET holder=? WHERE thread_id=? AND holder='managed'"
-    holder = if status == "unknown", do: "unknown", else: "idle"
+    thread =
+      "UPDATE coding_threads SET holder=?1 WHERE thread_id=?2 AND (holder='managed' OR ?1='external')"
+
+    holder =
+      cond do
+        r[:failure] == "external_writer" -> "external"
+        status == "unknown" -> "unknown"
+        true -> "idle"
+      end
 
     fail =
       "UPDATE coding_turns SET failure=?,usage=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"

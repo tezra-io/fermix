@@ -112,6 +112,8 @@ defmodule FermixCore.Coding.Protocol do
     "stale_config" => "These startup settings changed again. Review the current changes.",
     "workspace_locked" =>
       "Another operation may be writing to this checkout. Check its status first.",
+    "resume_unconfirmed" =>
+      "The CLI could not verify this saved session. Check its account, folder and active terminal.",
     "external_writer" =>
       "This session is active elsewhere. Follow it here and answer where it started.",
     "code_capacity_full" =>
