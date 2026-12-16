@@ -101,7 +101,14 @@ defmodule FermixCore.Harness.ManagerTest do
     unique = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-harness-manager-#{unique}.db")
     repo = :"harness_manager_repo_#{unique}"
-    start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
+
+    start_supervised!(
+      {Repo,
+       name: repo,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(),
+       database_path: db_path}
+    )
 
     run_sup = start_run_supervisor()
     host_sup = start_host_supervisor()
@@ -180,6 +187,44 @@ defmodule FermixCore.Harness.ManagerTest do
   # --- Admission refusals + blocked-row split (spec §5 / D8) --------------
 
   describe "admission refusals" do
+    test "Code adoption rejects a guessed native id before dispatch and never resumes by recency",
+         ctx do
+      manager = start_manager(ctx)
+      assert {:ok, store} = Repo.coding(:store, server: ctx.repo)
+      assert {:ok, :adopted} = MachineStore.operation(:adopt, server: store)
+
+      request = chat_request(ctx, completing_stub(ctx))
+
+      assert {:error, :resume_not_owned} =
+               Manager.start_run(%{request | params: %{resume: @codex_session}}, manager)
+
+      assert {:ok, []} = Ledger.list(%{}, server: ctx.repo)
+
+      file = Path.join(ctx.stub_dir, "argv")
+
+      stub =
+        FakeVendorCli.write!(ctx.stub_dir, lines: fixture_lines("claude_stream_success.jsonl"))
+
+      File.write!(
+        stub,
+        String.replace(
+          File.read!(stub),
+          "#!/bin/sh",
+          "#!/bin/sh\nprintf '%s\\n' \"$@\" > '#{file}'"
+        )
+      )
+
+      claude = %{chat_request(ctx, stub) | vendor: "claude", adapter: ClaudeHeadless}
+      assert {:ok, id} = Manager.start_run(claude, manager)
+      assert %{vendor_session_id: native} = await_status(ctx.repo, id, "completed")
+      assert is_binary(native)
+      assert {:ok, next} = Manager.start_run(%{claude | params: %{continue: true}}, manager)
+      assert await_status(ctx.repo, next, "completed")
+      args = File.read!(file)
+      refute args =~ "--continue"
+      assert args =~ "--resume\n#{native}\n"
+    end
+
     test "param error returns the error with NO ledger row", ctx do
       manager = start_manager(ctx)
       stub = completing_stub(ctx)

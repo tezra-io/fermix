@@ -1,0 +1,212 @@
+defmodule FermixCore.Coding.Admission do
+  @moduledoc """
+  The machine's only admission decision. Call from Harness.MachineStore.
+  The holder identifies a resident thread or a one-shot run. Request IDs
+  identify individual actions, so reusing a resident never reuses a receipt.
+
+  The caller resolves physical roots before the transaction. A conflict is
+  also an ancestor or descendant of an extra writable root. Reservations
+  survive lost connections. Only proof of exit releases a fenced writer.
+  """
+
+  alias FermixCore.Memory.Repo.KeptSql, as: DB
+
+  @type claim :: %{
+          optional(:task_id) => String.t(),
+          optional(:turn_id) => String.t(),
+          holder: String.t(),
+          generation: String.t(),
+          home: String.t(),
+          actor: String.t(),
+          request_id: String.t(),
+          digest: String.t(),
+          action: String.t(),
+          source: :code | :one_shot,
+          expected_rev: non_neg_integer(),
+          roots: [String.t()],
+          limit: pos_integer()
+        }
+
+  @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:reserve, claim}) when is_map(claim),
+    do: DB.in_transaction(conn, fn -> reserve(conn, claim) end)
+
+  def execute(conn, {op, holder, generation})
+      when op in [:release, :idle, :fence] and is_binary(holder) and is_binary(generation) do
+    DB.in_transaction(conn, fn -> retire(conn, op, holder, generation) end)
+  end
+
+  def execute(_conn, _operation), do: {:error, :unknown_operation}
+
+  @doc "Runs inside the same transaction as the run or task insert."
+  @spec reserve(term(), claim()) :: {:ok, term()} | {:error, term()}
+  def reserve(conn, claim) when is_map(claim) do
+    with :ok <- valid(claim),
+         :new <- receipt(conn, claim),
+         :ok <- unlocked(conn, claim.roots),
+         :ok <- capacity(conn, claim),
+         :ok <- occupy(conn, claim),
+         :ok <- write_roots(conn, claim.holder, claim.roots),
+         :ok <- remember(conn, claim) do
+      {:ok, {:new, claim.holder}}
+    end
+  end
+
+  defp valid(%{source: source, roots: roots, expected_rev: rev, limit: limit} = claim)
+       when source in [:one_shot, :code] and is_integer(limit) and limit > 0 and
+              is_integer(rev) and rev >= 0 and is_list(roots) and length(roots) <= 128 do
+    names = ~w(holder generation home actor request_id digest action)a
+
+    if Enum.all?(names, &identifier?(claim[&1])) and Enum.all?(roots, &root?/1),
+      do: :ok,
+      else: {:error, :invalid_claim}
+  end
+
+  defp valid(_claim), do: {:error, :invalid_claim}
+
+  defp identifier?(value), do: is_binary(value) and byte_size(value) in 1..512
+
+  defp root?(value),
+    do: is_binary(value) and Path.type(value) == :absolute and Path.expand(value) == value
+
+  defp receipt(conn, claim) do
+    sql = """
+    SELECT digest, holder FROM coding_requests
+    WHERE home=? AND actor=? AND request_id=?
+    """
+
+    case DB.query_all(conn, sql, [claim.home, claim.actor, claim.request_id]) do
+      {:ok, []} -> :new
+      {:ok, [[digest, id]]} when digest == claim.digest -> {:ok, {:duplicate, id}}
+      {:ok, [_other]} -> {:error, :request_conflict}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp unlocked(_conn, []), do: :ok
+
+  defp unlocked(conn, roots) do
+    with {:ok, rows} <- DB.query_all(conn, "SELECT root FROM coding_writes", []) do
+      case Enum.find(roots, &conflict?(&1, rows)) do
+        nil -> :ok
+        root -> {:error, {:workspace_locked, root}}
+      end
+    end
+  end
+
+  defp conflict?(root, rows) do
+    Enum.any?(rows, fn [held] ->
+      held == "/" or root == "/" or String.starts_with?(root <> "/", held <> "/") or
+        String.starts_with?(held <> "/", root <> "/")
+    end)
+  end
+
+  defp capacity(conn, claim) do
+    sql = "SELECT source,state,generation FROM coding_reservations WHERE holder=?"
+
+    case DB.query_all(conn, sql, [claim.holder]) do
+      {:ok, []} -> count(conn, claim)
+      {:ok, [["code", "idle", gen]]} when claim.source == :code and gen == claim.generation -> :ok
+      {:ok, [_row]} -> {:error, :holder_busy}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp count(conn, claim) do
+    sql = "SELECT COUNT(*) FROM coding_reservations WHERE source=? AND state!='fenced'"
+
+    case DB.query_all(conn, sql, [Atom.to_string(claim.source)]) do
+      {:ok, [[n]]} when n < claim.limit -> :ok
+      {:ok, _rows} when claim.source == :one_shot -> {:error, :max_active}
+      {:ok, _rows} -> displace(conn)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp displace(conn) do
+    sql = """
+    UPDATE coding_reservations SET state='releasing' WHERE holder=(
+      SELECT holder FROM coding_reservations WHERE source='code' AND state='idle'
+      ORDER BY updated_at, holder LIMIT 1
+    ) RETURNING holder, generation
+    """
+
+    case DB.query_all(conn, sql, []) do
+      {:ok, []} -> {:error, :code_capacity_full}
+      {:ok, [[id, gen]]} -> {:ok, {:unload, id, gen}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp occupy(conn, claim) do
+    sql = """
+    INSERT INTO coding_reservations(holder,source,generation,request_id,state,updated_at)
+    VALUES(?,?,?,?,'starting',unixepoch())
+    ON CONFLICT(holder) DO UPDATE SET state='starting', request_id=excluded.request_id,
+      updated_at=excluded.updated_at
+    """
+
+    DB.execute(conn, sql, [
+      claim.holder,
+      Atom.to_string(claim.source),
+      claim.generation,
+      claim.request_id
+    ])
+  end
+
+  defp write_roots(conn, holder, roots) do
+    Enum.reduce_while(Enum.uniq(roots), :ok, fn root, :ok ->
+      case DB.execute(conn, "INSERT INTO coding_writes(root,holder) VALUES(?,?)", [root, holder]) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp remember(conn, claim) do
+    sql = """
+    INSERT INTO coding_requests(home,actor,request_id,digest,action,expected_rev,holder,task_id,
+      turn_id,phase,created_at) VALUES(?,?,?,?,?,?,?,?,?,'reserved',unixepoch())
+    """
+
+    DB.execute(conn, sql, [
+      claim.home,
+      claim.actor,
+      claim.request_id,
+      claim.digest,
+      claim.action,
+      claim.expected_rev,
+      claim.holder,
+      claim[:task_id],
+      claim[:turn_id]
+    ])
+  end
+
+  @doc "Release only the original generation. Idle frees its roots but retains its slot."
+  @spec retire(term(), :release | :idle | :fence, String.t(), String.t()) ::
+          {:ok, atom()} | {:error, term()}
+  def retire(conn, op, holder, generation)
+      when op in [:release, :idle, :fence] and is_binary(holder) and is_binary(generation) do
+    {statement, result} = retirement(op)
+    sql = statement <> " WHERE holder=? AND generation=?"
+
+    case DB.execute_changes(conn, sql, [holder, generation]) do
+      {:ok, 0} -> {:error, :stale_generation}
+      {:ok, 1} when op == :idle -> idle(conn, holder)
+      {:ok, 1} -> {:ok, result}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp retirement(:release), do: {"DELETE FROM coding_reservations", :released}
+
+  defp retirement(:idle),
+    do: {"UPDATE coding_reservations SET state='idle', updated_at=unixepoch()", :idle}
+
+  defp retirement(:fence), do: {"UPDATE coding_reservations SET state='fenced'", :fenced}
+
+  defp idle(conn, holder) do
+    with :ok <- DB.execute(conn, "DELETE FROM coding_writes WHERE holder=?", [holder]),
+         do: {:ok, :idle}
+  end
+end

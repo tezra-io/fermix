@@ -32,7 +32,14 @@ defmodule FermixCore.Harness.RunTest do
     unique = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-harness-run-#{unique}.db")
     repo = :"harness_run_repo_#{unique}"
-    start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
+
+    start_supervised!(
+      {Repo,
+       name: repo,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(),
+       database_path: db_path}
+    )
 
     sup = start_host_sup()
     workspace = FermixTestSupport.SafeRm.make_tmp_dir!("harness-run-workspace")

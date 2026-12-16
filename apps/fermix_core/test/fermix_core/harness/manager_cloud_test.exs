@@ -36,7 +36,14 @@ defmodule FermixCore.Harness.ManagerCloudTest do
     unique = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-harness-cloud-#{unique}.db")
     repo = :"harness_cloud_repo_#{unique}"
-    start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
+
+    start_supervised!(
+      {Repo,
+       name: repo,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(),
+       database_path: db_path}
+    )
 
     run_sup = start_run_supervisor()
     host_sup = start_host_supervisor()

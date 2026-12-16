@@ -88,7 +88,11 @@ defmodule FermixCore.Capabilities.AccessGateHarnessTest do
     memory = :"harness_gate_repo_#{System.unique_integer([:positive])}"
 
     start_supervised!(
-      {Repo, name: memory, enabled: true, database_path: Path.join(db_dir, "fermix.db")}
+      {Repo,
+       name: memory,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(),
+       database_path: Path.join(db_dir, "fermix.db")}
     )
 
     %{

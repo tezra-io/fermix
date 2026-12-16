@@ -86,7 +86,7 @@ defmodule FermixCore.Coding.ProtocolTest do
           {"text", " "},
           {"coding_v", 2},
           {"agent", "unknown"},
-          {"text", String.duplicate("x", 65536)},
+          {"text", String.duplicate("x", 65_536)},
           {"expected_rev", -1},
           {"folder_id", "/tmp"}
         ] do

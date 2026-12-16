@@ -23,9 +23,30 @@ defmodule FermixCore.Harness.Workspace do
   """
 
   alias FermixCore.CommandRunner
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixCore.Tools.GitCommand
 
   @rev_parse_timeout_ms 5_000
+
+  @doc "Resolve each writable path before acquiring the machine lease, including non-git aliases."
+  @spec physical_roots([String.t()]) :: {:ok, [String.t()]} | {:error, term()}
+  def physical_roots(roots) when is_list(roots) and length(roots) <= 128 do
+    case Enum.reduce_while(roots, [], &physical_root/2) do
+      {:error, reason} -> {:error, reason}
+      paths -> {:ok, paths |> Enum.reverse() |> Enum.uniq()}
+    end
+  end
+
+  def physical_roots(_roots), do: {:error, :invalid_roots}
+
+  defp physical_root("/" <> _ = root, paths) do
+    case PathPolicy.resolve_links(root) do
+      {:ok, physical} -> {:cont, [physical | paths]}
+      {:error, reason} -> {:halt, {:error, {:invalid_root, reason}}}
+    end
+  end
+
+  defp physical_root(_root, _paths), do: {:halt, {:error, :invalid_root}}
 
   @spec lock_root(String.t()) :: {:ok, String.t()} | {:error, term()}
   def lock_root(cwd) when is_binary(cwd), do: lock_root(cwd, [])

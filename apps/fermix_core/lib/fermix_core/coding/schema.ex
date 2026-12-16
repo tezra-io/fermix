@@ -1,0 +1,142 @@
+defmodule FermixCore.Coding.Schema do
+  @moduledoc """
+  Versioned separately by the two existing SQLite owners. Device tables are
+  never copied with a home. Only the primary holds routes and delivery state.
+  A provider transcript, login and prompt are not ledger entries.
+  """
+
+  @device """
+  CREATE TABLE coding_executor (
+    singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+    executor_id TEXT NOT NULL UNIQUE, adopted INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO coding_executor(singleton,executor_id) VALUES (1, 'ex_' || lower(hex(randomblob(16))));
+
+  CREATE TABLE coding_runs (
+    run_id TEXT PRIMARY KEY, vendor TEXT NOT NULL, status TEXT NOT NULL,
+    worktree_root TEXT NOT NULL, lock_roots_json TEXT NOT NULL,
+    lineage TEXT NOT NULL, account_id TEXT, native_id TEXT, created_at TEXT NOT NULL,
+    outcome TEXT, transferred INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX coding_lineage ON coding_runs(lineage, vendor, worktree_root, created_at);
+  CREATE INDEX coding_native_runs ON coding_runs(vendor, native_id);
+
+  CREATE TABLE coding_ledger_imports (
+    source_id TEXT PRIMARY KEY, rows INTEGER NOT NULL, committed_at INTEGER NOT NULL
+  );
+  CREATE TABLE coding_reservations (
+    holder TEXT PRIMARY KEY, source TEXT NOT NULL CHECK(source IN ('code','one_shot','external')),
+    generation TEXT NOT NULL, request_id TEXT NOT NULL, state TEXT NOT NULL
+    CHECK(state IN ('starting','running','waiting','stopping','idle','releasing','fenced')),
+    process_group INTEGER, updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX coding_capacity ON coding_reservations(source, state, updated_at);
+  CREATE TABLE coding_writes (
+    root TEXT PRIMARY KEY, holder TEXT NOT NULL REFERENCES coding_reservations(holder)
+    ON DELETE CASCADE
+  );
+  CREATE INDEX coding_by_holder ON coding_writes(holder);
+
+  CREATE TABLE coding_requests (
+    home TEXT NOT NULL, actor TEXT NOT NULL, request_id TEXT NOT NULL,
+    digest TEXT NOT NULL, action TEXT NOT NULL, expected_rev INTEGER NOT NULL,
+    holder TEXT NOT NULL, task_id TEXT, turn_id TEXT, phase TEXT NOT NULL,
+    created_at INTEGER NOT NULL, PRIMARY KEY (home, actor, request_id)
+  );
+  CREATE TABLE coding_changes (
+    home TEXT NOT NULL, seq INTEGER NOT NULL, event_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL, task_id TEXT, turn_id TEXT, run_id TEXT, revision INTEGER NOT NULL,
+    outcome TEXT, created_at INTEGER NOT NULL, PRIMARY KEY(home, seq)
+  );
+  CREATE TABLE coding_offsets (
+    home TEXT PRIMARY KEY, last_seq INTEGER NOT NULL DEFAULT 0, ack INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE coding_project_roots (
+    home TEXT NOT NULL, owner TEXT NOT NULL, folder_id TEXT NOT NULL, project_id TEXT,
+    root TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY (home, owner, folder_id),
+    UNIQUE (home, owner, root)
+  );
+  CREATE TABLE coding_sources (
+    home TEXT NOT NULL, owner TEXT NOT NULL, vendor TEXT NOT NULL, account_id TEXT NOT NULL,
+    generation TEXT NOT NULL, cursor TEXT, observed_at INTEGER, coverage TEXT NOT NULL,
+    PRIMARY KEY(home,owner,vendor,account_id)
+  );
+  CREATE TABLE coding_tasks (
+    task_id TEXT PRIMARY KEY, home TEXT NOT NULL, owner TEXT NOT NULL, folder_id TEXT NOT NULL,
+    worktree_root TEXT NOT NULL, title TEXT NOT NULL, primary_thread TEXT NOT NULL UNIQUE,
+    project_id TEXT, membership TEXT NOT NULL, revision INTEGER NOT NULL,
+    pinned INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
+    source_task TEXT, source_revision INTEGER, artifact_id TEXT, purpose TEXT,
+    parent_task TEXT, source_turn TEXT, updated_at INTEGER NOT NULL,
+    CHECK(membership != 'explicit' OR project_id IS NOT NULL)
+  );
+  CREATE INDEX coding_recent ON coding_tasks(home, owner, updated_at DESC, task_id);
+  CREATE TABLE coding_threads (
+    thread_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,
+    vendor TEXT NOT NULL, account_id TEXT NOT NULL, native_id TEXT,
+    role TEXT NOT NULL CHECK(role IN ('primary','review','helper')),
+    model_provider TEXT, model TEXT, mode TEXT, source TEXT NOT NULL,
+    parent_turn TEXT, cursor TEXT, observed_at INTEGER, UNIQUE(vendor,account_id,native_id)
+  );
+  CREATE UNIQUE INDEX coding_primary ON coding_threads(task_id) WHERE role='primary';
+  CREATE TABLE coding_turns (
+    turn_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES coding_tasks ON DELETE CASCADE,
+    seq INTEGER NOT NULL, thread_id TEXT NOT NULL REFERENCES coding_threads ON DELETE CASCADE,
+    actor TEXT NOT NULL, intent TEXT NOT NULL, requested_model TEXT, observed_model TEXT,
+    native_turn TEXT, cursor_start TEXT, cursor_end TEXT, parent_turn TEXT, base TEXT,
+    fingerprint TEXT, status TEXT NOT NULL, started_at INTEGER NOT NULL,
+    ended_at INTEGER, outcome TEXT, UNIQUE(task_id, seq)
+  );
+  CREATE UNIQUE INDEX coding_live ON coding_turns(task_id)
+    WHERE ended_at IS NULL AND intent != 'external';
+  CREATE TABLE coding_briefs (
+    owner TEXT NOT NULL, project_id TEXT NOT NULL, task_id TEXT NOT NULL,
+    revision INTEGER NOT NULL, sources TEXT NOT NULL, facts TEXT NOT NULL,
+    updated_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    PRIMARY KEY(owner,project_id,task_id)
+  );
+  """
+
+  @home """
+  CREATE TABLE IF NOT EXISTS coding_projects (
+    home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,
+    revision INTEGER NOT NULL, destinations TEXT NOT NULL, PRIMARY KEY(home,owner,project_id)
+  );
+  CREATE TABLE IF NOT EXISTS coding_routes (
+    home TEXT NOT NULL, owner TEXT NOT NULL, actor TEXT NOT NULL, request_id TEXT NOT NULL,
+    executor_id TEXT NOT NULL, origin TEXT NOT NULL, digest TEXT NOT NULL, task_id TEXT,
+    turn_id TEXT, run_id TEXT, destination TEXT, state TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY(home, actor, request_id)
+  );
+  CREATE INDEX IF NOT EXISTS coding_run_route ON coding_routes(run_id);
+  CREATE TABLE IF NOT EXISTS coding_delivery_offsets (
+    home TEXT NOT NULL, executor_id TEXT NOT NULL, last_seq INTEGER NOT NULL,
+    PRIMARY KEY(home,executor_id)
+  );
+  CREATE TABLE IF NOT EXISTS coding_notices (
+    cursor INTEGER PRIMARY KEY AUTOINCREMENT, notice_id TEXT NOT NULL UNIQUE,
+    owner TEXT NOT NULL, home TEXT NOT NULL, executor_id TEXT NOT NULL,
+    task_id TEXT NOT NULL, turn_id TEXT NOT NULL, subject TEXT NOT NULL, kind TEXT NOT NULL,
+    revision INTEGER NOT NULL, read_revision INTEGER NOT NULL DEFAULT 0,
+    withdrawn INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL,
+    UNIQUE(owner,home,executor_id,task_id,turn_id,subject)
+  );
+  CREATE TABLE IF NOT EXISTS coding_notice_delivery (
+    notice_id TEXT NOT NULL REFERENCES coding_notices ON DELETE CASCADE,
+    revision INTEGER NOT NULL, device TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt INTEGER, error TEXT, accepted_at INTEGER, presented_at INTEGER,
+    PRIMARY KEY(notice_id,revision,device)
+  );
+  CREATE TABLE IF NOT EXISTS coding_devices (
+    home TEXT NOT NULL, owner TEXT NOT NULL, device TEXT NOT NULL, executor_id TEXT NOT NULL,
+    generation TEXT NOT NULL, continued_at INTEGER NOT NULL,
+    PRIMARY KEY(home,owner,device,executor_id)
+  );
+  """
+
+  @spec device() :: String.t()
+  def device, do: @device
+
+  @spec home() :: String.t()
+  def home, do: @home
+end

@@ -9,12 +9,14 @@ defmodule FermixCore.Memory.Repo do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Agents.IterationLimits
+  alias FermixCore.Coding.Schema, as: CodingSchema
   alias FermixCore.ComputerHistory.Spool
   alias FermixCore.Home.Candidate
   alias FermixCore.Jobs.HealDecision
   alias FermixCore.Jobs.Retry
   alias FermixCore.Memory.Config
   alias FermixCore.Memory.Repo.ChecklistsSql
+  alias FermixCore.Memory.Repo.CodingSql
   alias FermixCore.Memory.Repo.ComputerHistorySql
   alias FermixCore.Memory.Repo.CuesDeliveriesSql
   alias FermixCore.Memory.Repo.CuesFilterSql
@@ -118,6 +120,7 @@ defmodule FermixCore.Memory.Repo do
   @job_heal_card_migration_version 76
   @phone_call_finished_migration_version 77
   @mobile_push_cursor_migration_version 78
+  @coding_home_migration_version 79
   @sqlite_open_intent :readwritecreate
 
   # The home's requests about notes from every machine (M97 §8), all served by
@@ -3165,22 +3168,19 @@ defmodule FermixCore.Memory.Repo do
   @spec unsettled_job_runs_sql() :: String.t()
   def unsettled_job_runs_sql, do: @unsettled_job_runs_sql
 
-  @doc """
-  Atomically admits a coding-harness run.
+  @doc "A home-side coding operation. Machine admission belongs to Harness.MachineStore."
+  @spec coding(atom() | tuple(), keyword()) :: {:ok, term()} | {:error, term()}
+  def coding(operation, opts \\ [])
+      when (is_atom(operation) or is_tuple(operation)) and is_list(opts) do
+    call({:coding, operation}, Keyword.put(opts, :on_timeout, :error))
+  end
 
-  Runs inside a single `BEGIN IMMEDIATE` transaction: it refuses when
-  `max_active` active runs already exist (`{:error, :max_active}`) or when any
-  active run already holds one of `attrs.lock_roots`
-  (`{:error, {:workspace_locked, root}}`), otherwise inserts the row. The Repo
-  is config-free: the caller (`FermixCore.Harness.Ledger`) reads `max_active`
-  and passes it in.
-  """
-  @spec admit_harness_run(harness_run_attrs(), pos_integer(), keyword()) ::
-          {:ok, harness_run_row()}
-          | {:error, :max_active | {:workspace_locked, String.t()} | term()}
-  def admit_harness_run(attrs, max_active, opts \\ [])
-      when is_map(attrs) and is_integer(max_active) and max_active > 0 do
-    call({:admit_harness_run, attrs, max_active}, opts)
+  @doc "Publish a reserved one-shot run to the home delivery projection."
+  @spec admit_harness_run(harness_run_attrs(), String.t(), keyword()) ::
+          {:ok, harness_run_row()} | {:error, term()}
+  def admit_harness_run(attrs, executor_id, opts \\ [])
+      when is_map(attrs) and is_binary(executor_id) and is_list(opts) do
+    call({:admit_harness_run, attrs, executor_id}, opts)
   end
 
   @doc """
@@ -4251,7 +4251,14 @@ defmodule FermixCore.Memory.Repo do
 
     case open_connection(enabled, database_path, carry) do
       {:ok, conn} ->
-        {:ok, %{enabled: true, conn: conn, database_path: database_path, history_carry: carry}}
+        {:ok,
+         %{
+           enabled: true,
+           conn: conn,
+           database_path: database_path,
+           history_carry: carry,
+           coding_store: Keyword.get(opts, :coding_store, FermixCore.Harness.MachineStore)
+         }}
 
       :disabled ->
         {:ok, %{enabled: false, conn: nil, database_path: database_path, history_carry: carry}}
@@ -5317,13 +5324,21 @@ defmodule FermixCore.Memory.Repo do
     {:reply, reply, state}
   end
 
-  def handle_call({:admit_harness_run, attrs, max_active}, _from, state) do
-    reply = with_connection(state, &admit_harness_run_tx(&1, attrs, max_active))
+  def handle_call({:coding, :store}, _from, %{coding_store: store} = state),
+    do: {:reply, {:ok, store}, state}
+
+  def handle_call({:coding, operation}, _from, state) do
+    reply = with_connection(state, &CodingSql.execute(&1, operation, state.database_path))
+    {:reply, reply, state}
+  end
+
+  def handle_call({:admit_harness_run, attrs, executor_id}, _from, state) do
+    reply = with_connection(state, &admit_harness_run_tx(&1, attrs, executor_id))
     {:reply, reply, state}
   end
 
   def handle_call({:terminalize_harness_run, id, status, fields}, _from, state) do
-    reply = with_connection(state, &terminalize_harness_run_row(&1, id, status, fields))
+    reply = with_connection(state, &project_terminal_run(&1, id, status, fields))
     {:reply, reply, state}
   end
 
@@ -5721,8 +5736,24 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_owner_hours_index_migration(conn, versions),
          :ok <- apply_job_heal_card_migration(conn, versions),
          :ok <- apply_phone_call_finished_migration(conn, versions),
-         :ok <- apply_mobile_push_cursor_migration(conn, versions) do
+         :ok <- apply_mobile_push_cursor_migration(conn, versions),
+         :ok <- apply_coding_home_migration(conn, versions) do
       :ok
+    end
+  end
+
+  defp apply_coding_home_migration(conn, versions) do
+    if @coding_home_migration_version in versions do
+      :ok
+    else
+      sql =
+        CodingSchema.home() <>
+          "INSERT INTO schema_migrations(version) VALUES (#{@coding_home_migration_version});"
+
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        sql_result = Sqlite3.execute(conn, sql)
+        commit_migration(sql_result, conn)
+      end
     end
   end
 
@@ -9751,26 +9782,18 @@ defmodule FermixCore.Memory.Repo do
     end
   end
 
-  # Atomic admission: BEGIN IMMEDIATE -> capacity gate -> lock gate -> INSERT ->
-  # COMMIT. Mirrors `transact_claim/2`; a `:busy` on BEGIN never opened the tx so
-  # it passes through without a ROLLBACK, every other error rolls back.
-  defp admit_harness_run_tx(conn, attrs, max_active) do
+  # Machine admission has already committed. Only the home can claim the
+  # originating continuation and expose the new run to delivery.
+  defp admit_harness_run_tx(conn, attrs, executor_id) do
     run = normalize_harness_run_attrs(attrs)
 
-    with :ok <- execute(conn, "BEGIN IMMEDIATE", []),
-         result <- admit_harness_run_in_tx(conn, run, max_active),
-         :ok <- finish_harness_admit(conn, result) do
-      result
-    else
-      {:error, :busy} -> {:error, :busy}
-      {:error, reason} -> rollback_harness_admit(conn, reason)
-    end
+    KeptSql.in_transaction(conn, fn ->
+      admit_harness_run_in_tx(conn, run, executor_id)
+    end)
   end
 
-  defp admit_harness_run_in_tx(conn, run, max_active) do
-    with :ok <- ensure_home_ledger(conn),
-         :ok <- ensure_harness_capacity(conn, max_active),
-         :ok <- ensure_harness_lock_free(conn, run.lock_roots),
+  defp admit_harness_run_in_tx(conn, run, executor_id) do
+    with :ok <- CodingSql.project_run(conn, run.id, executor_id, run.status),
          :ok <- ensure_sole_continuation(conn, run),
          {:ok, row} <- insert_harness_run_row(conn, run),
          :ok <- insert_harness_run_continuation(conn, run) do
@@ -9778,9 +9801,6 @@ defmodule FermixCore.Memory.Repo do
     end
   end
 
-  # A run the access gate dispatched as the chain's next is admitted only as
-  # its finished run's first child, checked in the admit's own transaction so
-  # two chained launches cannot both pass it.
   defp ensure_sole_continuation(conn, %{sole_continuation: true, continued_from_run_id: parent})
        when is_binary(parent) do
     case fetch_harness_run_children(conn, parent) do
@@ -9816,54 +9836,6 @@ defmodule FermixCore.Memory.Repo do
            ) do
       {:ok, Enum.map(rows, fn [run_id] -> run_id end)}
     end
-  end
-
-  # M61 rollback reader. The migration installs this fence before copying rows.
-  # A downgraded engine cannot launch against the pre-cutover lock snapshot.
-  defp ensure_home_ledger(conn) do
-    case query_all(conn, "SELECT 1 FROM sqlite_master WHERE name='coding_ledger_fence'", []) do
-      {:ok, []} -> :ok
-      {:ok, _rows} -> {:error, :machine_ledger_required}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp ensure_harness_capacity(conn, max_active) do
-    with {:ok, [[count]]} <-
-           query_all(
-             conn,
-             "SELECT COUNT(*) FROM harness_runs WHERE status IN (#{@harness_active_status_sql})",
-             []
-           ) do
-      if count < max_active, do: :ok, else: {:error, :max_active}
-    end
-  end
-
-  defp ensure_harness_lock_free(conn, lock_roots) do
-    with {:ok, rows} <-
-           query_all(
-             conn,
-             "SELECT lock_roots_json FROM harness_runs WHERE status IN (#{@harness_active_status_sql})",
-             []
-           ) do
-      held = Enum.flat_map(rows, fn [json] -> Jason.decode!(json) end)
-      harness_lock_conflict(lock_roots, held)
-    end
-  end
-
-  defp harness_lock_conflict(lock_roots, held) do
-    case Enum.find(lock_roots, fn root -> root in held end) do
-      nil -> :ok
-      root -> {:error, {:workspace_locked, root}}
-    end
-  end
-
-  defp finish_harness_admit(conn, {:ok, _run}), do: execute(conn, "COMMIT", [])
-  defp finish_harness_admit(_conn, {:error, reason}), do: {:error, reason}
-
-  defp rollback_harness_admit(conn, reason) do
-    _rollback_result = execute(conn, "ROLLBACK", [])
-    {:error, reason}
   end
 
   defp insert_harness_run_row(conn, run) do
@@ -9921,6 +9893,15 @@ defmodule FermixCore.Memory.Repo do
          {:ok, row} <- fetch_harness_run(conn, run.id) do
       {:ok, row}
     end
+  end
+
+  defp project_terminal_run(conn, id, status, fields) do
+    KeptSql.in_transaction(conn, fn ->
+      with {:ok, row} <- terminalize_harness_run_row(conn, id, status, fields),
+           :ok <- execute(conn, "UPDATE coding_routes SET state=? WHERE run_id=?", [status, id]) do
+        {:ok, row}
+      end
+    end)
   end
 
   # Terminal transition: a single guarded UPDATE (`WHERE status IN active`) so a

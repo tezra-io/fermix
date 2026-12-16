@@ -16,7 +16,13 @@ defmodule FermixCore.Harness.LedgerTest do
     db_path = Path.join(System.tmp_dir!(), "fermix-harness-ledger-#{unique}.db")
     repo_name = :"harness_ledger_repo_#{unique}"
 
-    start_supervised!({Repo, name: repo_name, enabled: true, database_path: db_path})
+    start_supervised!(
+      {Repo,
+       name: repo_name,
+       enabled: true,
+       coding_store: FermixTestSupport.CodingStore.start!(),
+       database_path: db_path}
+    )
 
     on_exit(fn ->
       case prev_harness do
@@ -32,22 +38,18 @@ defmodule FermixCore.Harness.LedgerTest do
     %{repo: repo_name, db_path: db_path}
   end
 
-  test "rollback can still read history but cannot restart admission after cutover", ctx do
+  test "loss of the authority marker blocks admission but preserves the home history", ctx do
     assert {:ok, run} = Ledger.admit(base_attrs(), server: ctx.repo)
     assert {:ok, _} = Ledger.terminalize(run.id, "completed", %{}, server: ctx.repo)
     assert {:ok, db} = Exqlite.Sqlite3.open(ctx.db_path)
 
     try do
-      assert :ok =
-               Exqlite.Sqlite3.execute(
-                 db,
-                 "CREATE TABLE coding_ledger_fence(executor_id TEXT PRIMARY KEY)"
-               )
+      assert :ok = Exqlite.Sqlite3.execute(db, "DELETE FROM coding_ledger_fence")
     after
       :ok = Exqlite.Sqlite3.close(db)
     end
 
-    assert {:error, :machine_ledger_required} = Ledger.admit(base_attrs(), server: ctx.repo)
+    assert {:error, :missing_ledger_marker} = Ledger.admit(base_attrs(), server: ctx.repo)
     assert {:ok, %{status: "completed"}} = Ledger.get(run.id, server: ctx.repo)
   end
 

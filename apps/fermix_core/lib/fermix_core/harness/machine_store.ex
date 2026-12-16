@@ -1,21 +1,16 @@
 defmodule FermixCore.Harness.MachineStore do
   @moduledoc """
-  This machine's own coding store (M98 D3): `device/coding.db` under its home,
-  made only where a coding agent can run (the harness on and a vendor CLI
-  found when the engine started). Today it holds one table, the sign-in marks
-  (`Harness.SignIn`): an agent whose last run here failed to sign in.
+  The execution computer’s coding ledger. It opens when a coding agent can
+  run here or the machine has existing history, even if a CLI was removed.
 
   `device/` is device-local (`Home.DeviceLocal`): no archive, snapshot or move
   carries it, and the sandbox keeps file tools and commands out of it. The
   file is mode 0600 in a 0700 folder, in WAL mode with a 5 s `busy_timeout`,
   and each schema version is recorded in the transaction that applies it.
 
-  Reserved, nothing built: v2 `coding_runs`, the machine half of the run
-  ledger now in `memory.db` (`harness_runs`); later `coding_sessions`, the
-  machine half of coding sessions, `PRIMARY KEY (vendor, vendor_session_id)`
-  with `cwd`, `worktree_root`, `lock_roots_json` and `status`, whose active
-  rows join the per-repository lock scan in the same admission transaction,
-  because they live in this file.
+  Version 2 stores the executor identity, one-shot execution state and Code
+  session references. Both modes reserve their capacity and canonical write
+  roots in one transaction. Only the primary stores delivery destinations.
 
   One GenServer holds the store's connection, first under
   `Harness.Supervisor` (the Manager reads it at boot), the
@@ -44,9 +39,13 @@ defmodule FermixCore.Harness.MachineStore do
   require Logger
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Admission
+  alias FermixCore.Coding.Cutover
+  alias FermixCore.Coding.OneShot
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Harness.MachineStore.Sql
   alias FermixCore.Harness.Vendors
+  alias FermixCore.Harness.Workspace
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Timeouts
 
@@ -83,6 +82,18 @@ defmodule FermixCore.Harness.MachineStore do
   """
   @spec status(keyword()) :: status() | unanswered()
   def status(opts \\ []) when is_list(opts), do: call(:status, opts)
+
+  @doc "Run a typed execution operation in the single machine writer."
+  @spec operation(atom() | tuple(), keyword()) :: {:ok, term()} | {:error, term()}
+  def operation(op, opts \\ [])
+
+  def operation({:reserve, %{roots: paths} = claim}, opts) when is_list(opts) do
+    with {:ok, roots} <- Workspace.physical_roots(paths),
+         do: call({:sql, :operation, [{:reserve, %{claim | roots: roots}}]}, opts)
+  end
+
+  def operation(op, opts) when (is_atom(op) or is_tuple(op)) and is_list(opts),
+    do: call({:sql, :operation, [op]}, opts)
 
   @doc "Every sign-in mark, keyed by agent (`codex`, `claude`)."
   @spec marks(keyword()) :: {:ok, %{String.t() => mark()}} | {:error, term()}
@@ -144,7 +155,7 @@ defmodule FermixCore.Harness.MachineStore do
   def init(opts) do
     file = Keyword.get_lazy(opts, :path, fn -> path(ConfigStore.fermix_home()) end)
 
-    if Keyword.get_lazy(opts, :open?, &agent_can_run?/0),
+    if Keyword.get_lazy(opts, :open?, fn -> File.exists?(file) or agent_can_run?() end),
       do: {:ok, opened(file)},
       else: {:ok, %{conn: nil, path: file, status: :absent}}
   end
@@ -186,8 +197,21 @@ defmodule FermixCore.Harness.MachineStore do
       ),
       do: {:reply, {:error, {:store_unavailable, reason}}, state}
 
+  def handle_call({:sql, :operation, [op]}, _from, state),
+    do: {:reply, execute(state.conn, op), state}
+
   def handle_call({:sql, function, args}, _from, state),
     do: {:reply, apply(Sql, function, [state.conn | args]), state}
+
+  defp execute(conn, :executor_id), do: Sql.executor_id(conn)
+
+  defp execute(conn, {:import_ledger, plan}),
+    do: Cutover.import_runs(conn, plan)
+
+  defp execute(conn, :adopt), do: OneShot.execute(conn, :adopt)
+  defp execute(conn, {:one_shot, op}), do: OneShot.execute(conn, op)
+  defp execute(conn, {:transfer, _, _} = op), do: OneShot.execute(conn, op)
+  defp execute(conn, op), do: Admission.execute(conn, op)
 
   @impl true
   def terminate(_reason, %{conn: nil}), do: :ok
@@ -217,7 +241,11 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   defp ready(conn, file) do
-    with :ok <- Sqlite3.execute(conn, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;"),
+    with :ok <-
+           Sqlite3.execute(
+             conn,
+             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;"
+           ),
          :ok <- migrate(conn) do
       File.chmod(file, 0o600)
     end
@@ -236,17 +264,13 @@ defmodule FermixCore.Harness.MachineStore do
     with :ok <-
            Sqlite3.execute(
              conn,
-             "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY); BEGIN;"
+             "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY); BEGIN IMMEDIATE;"
            ) do
       conn |> upgrade() |> settle_migration(conn)
     end
   end
 
-  defp upgrade(conn) do
-    with :ok <- Sql.compatible(conn),
-         :ok <- Sql.create_schema(conn),
-         do: Sql.record_version(conn)
-  end
+  defp upgrade(conn), do: Sql.migrate(conn)
 
   defp settle_migration(:ok, conn), do: Sqlite3.execute(conn, "COMMIT;")
 

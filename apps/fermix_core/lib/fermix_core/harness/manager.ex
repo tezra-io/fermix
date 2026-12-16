@@ -3,7 +3,7 @@ defmodule FermixCore.Harness.Manager do
   Permanent GenServer that owns the local coding-harness run lifecycle
   (design §6.4, §9.2, §12.3).
 
-  It is the single admission, terminalization, and reconciliation authority —
+  It coordinates one-shot admission, delivery and reconciliation through the machine ledger —
   the Jobs.Scheduler precedent, mirrored: stable process monitors temporary
   `Harness.Run` workers under `Harness.RunSupervisor` and terminalizes an
   abnormal DOWN. Responsibilities:
@@ -336,10 +336,44 @@ defmodule FermixCore.Harness.Manager do
   end
 
   defp admit_with_plan(request, plan, state) do
-    case Workspace.lock_root(plan.cwd) do
-      {:ok, worktree_root} -> admit_with_worktree(request, plan, worktree_root, state)
+    with {:ok, root} <- Workspace.lock_root(plan.cwd),
+         {:ok, request, plan} <- bind_resume(request, plan, root, state) do
+      admit_with_worktree(request, plan, root, state)
+    else
       {:error, reason} -> {{:error, reason}, state}
     end
+  end
+
+  # Authorization precedes dispatch, and the writer transaction checks it
+  # again. The latter also closes the race with first use or a transfer.
+  defp bind_resume(%{params: %{continue: true}} = request, plan, root, state),
+    do: resolve_resume(request, plan, root, state, :latest)
+
+  defp bind_resume(%{params: %{resume: id}} = request, plan, root, state) when is_binary(id),
+    do: resolve_resume(request, plan, root, state, id)
+
+  defp bind_resume(request, plan, _root, _state), do: {:ok, request, plan}
+
+  defp resolve_resume(request, plan, root, state, ref) do
+    origin = %{
+      vendor: request.vendor,
+      worktree_root: root,
+      origin_kind: request.snapshot.origin_kind,
+      origin_session_id: request.origin_session_id,
+      parent_job_id: request.snapshot[:parent_job_id]
+    }
+
+    case Ledger.resolve_resume(origin, ref, server: state.repo) do
+      {:ok, ^ref} -> {:ok, Map.put(request, :native_resume, ref), plan}
+      {:ok, id} when is_binary(id) -> exact_resume(request, id)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp exact_resume(request, id) do
+    params = request.params |> Map.delete(:continue) |> Map.put(:resume, id)
+    bound = %{request | params: params}
+    with {:ok, plan} <- plan_for(bound), do: {:ok, Map.put(bound, :native_resume, id), plan}
   end
 
   defp admit_with_worktree(request, plan, worktree_root, state) do
@@ -474,6 +508,7 @@ defmodule FermixCore.Harness.Manager do
       lock_roots: lock_roots,
       artifacts_dir: artifacts_dir_for(run_id, state.artifacts_opts),
       resumable: plan_resumable(plan),
+      resume: Map.get(request, :native_resume),
       origin_kind: Map.fetch!(snapshot, :origin_kind),
       origin_session_id: request.origin_session_id,
       # The launching turn's chain depth (0 for an owner-typed request), so this
@@ -1451,8 +1486,10 @@ defmodule FermixCore.Harness.Manager do
   # --- Reconciliation + GC ------------------------------------------------
 
   defp reconcile(state) do
-    case Ledger.active_runs(server: state.repo) do
-      {:ok, rows} -> Enum.reduce(rows, state, &reconcile_row/2)
+    with :ok <- Ledger.recover_pending(server: state.repo),
+         {:ok, rows} <- Ledger.active_runs(server: state.repo) do
+      Enum.reduce(rows, state, &reconcile_row/2)
+    else
       {:error, reason} -> log_reconcile_scan_error(reason, state)
     end
   end

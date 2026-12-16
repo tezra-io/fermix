@@ -1570,20 +1570,26 @@ output cap, owner death, or shutdown), it signals the whole process group.
 
 ### `FermixCore.Harness`
 
-The coding harness runs vendor coding CLIs as background runs: Codex
-(`Adapters.CodexExec`), Claude Code (`ClaudeHeadless`), and Codex cloud
-(`CodexCloud`). `Harness.Supervisor` is always started and supervises
-`Manager`, `RunSupervisor`, and `DeliveryWorker`. `Manager` admits a run
-(worktree lock, artifact quota, `harness_runs` ledger row) before it starts; the
-run streams the CLI under a sanitized environment (`Harness.Env`,
+The coding harness runs Codex (`Adapters.CodexExec`), Claude Code
+(`ClaudeHeadless`), and Codex cloud (`CodexCloud`). The daemon supervises
+`Manager`, `RunSupervisor` and `DeliveryWorker`. `Harness.Ledger` claims
+the home route, reserves the machine and publishes the admitted run before
+the CLI starts. The run streams under a sanitized environment (`Harness.Env`,
 `Harness.Identity`) and spools output under `FERMIX_HOME/harness/runs/<id>`.
 Launch needs both `Authorization` (an attended owner turn or an allowlisted job)
 and `Consent` (`[fermix_core.harness] approved`, this computer's own in its
 `machine.toml`, with `codex_home` and `claude_config_dir`: M98 D5). Outcomes come back through
 `Continuation` or `Harness.Delivery`.
 
-Architecture Invariant: run state is ledgered before any OS process starts, and
-`Manager` is the only writer of terminal status.
+`Harness.MachineStore` owns `device/coding.db`. Its single writer checks
+the receipt, all physical write roots and the appropriate capacity in one
+transaction. Interactive and one-shot work have separate limits and the
+same checkout locks. `Memory.Repo` keeps the home route, continuation and
+delivery projection. `Coding.Cutover` freezes the legacy inventory and
+verifies the machine commit before enabling admission. Rollback requires
+the compatibility reader that honors the fence and preserves `code_briefs`.
+The first use of Code narrows chat resume to an exact, untransferred thread
+in the originating chat or scheduled job.
 
 ### `FermixCore.Plugins` and MCP
 

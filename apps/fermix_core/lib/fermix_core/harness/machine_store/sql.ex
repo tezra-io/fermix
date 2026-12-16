@@ -11,9 +11,12 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   its bytes) so a later check can tell the file changed.
   """
 
-  alias Exqlite.Sqlite3
+  import FermixCore.Memory.Repo.KeptSql, only: [execute: 3, query_all: 3]
 
-  @schema_version 1
+  alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Schema
+
+  @schema_version 2
 
   @schema_sql """
   CREATE TABLE IF NOT EXISTS coding_agent_marks (
@@ -27,7 +30,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
 
   # A rollback can keep reading the sign-in marks after the ledger moves.
   # An unknown newer schema must be left untouched, even by a standalone check.
-  @max_readable_version 2
+  @max_readable_version @schema_version
 
   @spec compatible(term()) :: :ok | {:error, term()}
   def compatible(conn) do
@@ -42,9 +45,38 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   @spec schema_version() :: pos_integer()
   def schema_version, do: @schema_version
 
-  @doc "Creates the schema (each statement safe to run again)."
-  @spec create_schema(term()) :: :ok | {:error, term()}
-  def create_schema(conn), do: Sqlite3.execute(conn, @schema_sql)
+  @doc "Advance an empty or v1 file without recreating its installation identity."
+  @spec migrate(term()) :: :ok | {:error, term()}
+  def migrate(conn) do
+    with :ok <- compatible(conn),
+         :ok <- Sqlite3.execute(conn, @schema_sql),
+         :ok <- execute(conn, "INSERT OR IGNORE INTO schema_migrations VALUES (1)", []),
+         {:ok, versions} <- query_all(conn, "SELECT version FROM schema_migrations", []) do
+      if [2] in versions, do: verify_identity(conn), else: install_ledger(conn)
+    end
+  end
+
+  defp install_ledger(conn) do
+    with :ok <- Sqlite3.execute(conn, Schema.device()) do
+      execute(conn, "INSERT INTO schema_migrations VALUES (2)", [])
+    end
+  end
+
+  defp verify_identity(conn) do
+    case executor_id(conn) do
+      {:ok, _id} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @spec executor_id(term()) :: {:ok, String.t()} | {:error, term()}
+  def executor_id(conn) do
+    case query_all(conn, "SELECT executor_id FROM coding_executor WHERE singleton=1", []) do
+      {:ok, [["ex_" <> suffix = id]]} when byte_size(suffix) == 32 -> {:ok, id}
+      {:ok, _rows} -> {:error, :invalid_executor_identity}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   @doc "Every mark, keyed by agent."
   @spec marks(term()) :: {:ok, %{String.t() => map()}} | {:error, term()}
@@ -88,14 +120,6 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     end)
   end
 
-  @doc "Records the schema version as applied."
-  @spec record_version(term()) :: :ok | {:error, term()}
-  def record_version(conn) do
-    execute(conn, "INSERT OR IGNORE INTO schema_migrations(version) VALUES (?1)", [
-      @schema_version
-    ])
-  end
-
   # --- rows ---------------------------------------------------------------------
 
   defp collect([], acc), do: {:ok, acc}
@@ -134,42 +158,6 @@ defmodule FermixCore.Harness.MachineStore.Sql do
       {:ok, %{} = stat} -> {:ok, stat}
       {:ok, _other} -> {:error, :not_a_stat}
       {:error, error} -> {:error, Exception.message(error)}
-    end
-  end
-
-  # --- statements -----------------------------------------------------------------
-
-  defp query_all(conn, sql, params) do
-    with_statement(conn, sql, fn stmt ->
-      with :ok <- bind(stmt, params), do: Sqlite3.fetch_all(conn, stmt)
-    end)
-  end
-
-  defp execute(conn, sql, params) do
-    with_statement(conn, sql, fn stmt ->
-      with :ok <- bind(stmt, params), do: step_result(Sqlite3.step(conn, stmt))
-    end)
-  end
-
-  defp bind(_stmt, []), do: :ok
-  defp bind(stmt, params), do: Sqlite3.bind(stmt, params)
-
-  defp step_result(:done), do: :ok
-  defp step_result(:busy), do: {:error, :busy}
-  defp step_result({:row, _row}), do: :ok
-  defp step_result({:error, reason}), do: {:error, reason}
-
-  defp with_statement(conn, sql, fun) do
-    case Sqlite3.prepare(conn, sql) do
-      {:ok, stmt} -> release_after(conn, stmt, fun.(stmt))
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp release_after(conn, stmt, result) do
-    case Sqlite3.release(conn, stmt) do
-      :ok -> result
-      {:error, reason} -> {:error, reason}
     end
   end
 end

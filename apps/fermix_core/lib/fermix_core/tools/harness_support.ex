@@ -405,6 +405,10 @@ defmodule FermixCore.Tools.HarnessSupport do
       "configured posture."
   end
 
+  defp format_error(:resume_not_owned),
+    do:
+      "This coding thread cannot be resumed from this chat or job. Open it in Code or start a new run."
+
   defp format_error(:resume_and_continue) do
     "`resume` names one session and `continue` picks the most recent, so they cannot " <>
       "be combined. Keep `resume` with the session id, or drop it and use `continue` alone."

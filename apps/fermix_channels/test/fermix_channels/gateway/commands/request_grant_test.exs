@@ -263,7 +263,14 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
       unique = System.unique_integer([:positive])
       db_path = Path.join(System.tmp_dir!(), "fermix-grant-harness-#{unique}.db")
       repo = :"grant_harness_repo_#{unique}"
-      start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
+
+      start_supervised!(
+        {Repo,
+         name: repo,
+         enabled: true,
+         coding_store: FermixTestSupport.CodingStore.start!(),
+         database_path: db_path}
+      )
 
       on_exit(fn ->
         Enum.each([db_path, "#{db_path}-wal", "#{db_path}-shm"], &FermixTestSupport.SafeRm.rm/1)
@@ -470,7 +477,15 @@ defmodule FermixChannels.Gateway.Commands.RequestGrantTest do
       unique = System.unique_integer([:positive])
       db_path = Path.join(System.tmp_dir!(), "fermix-grant-caller-#{unique}.db")
       repo = :"grant_caller_repo_#{unique}"
-      start_supervised!({Repo, name: repo, enabled: true, database_path: db_path})
+
+      start_supervised!(
+        {Repo,
+         name: repo,
+         enabled: true,
+         coding_store: FermixTestSupport.CodingStore.start!(),
+         database_path: db_path}
+      )
+
       registry = :"grant_caller_caps_#{unique}"
       start_supervised!({CapabilityRegistry, name: registry})
       :ok = CapabilityRegistry.register(registry, flagged_capability(self()))
