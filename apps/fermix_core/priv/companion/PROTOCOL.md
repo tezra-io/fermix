@@ -1889,3 +1889,19 @@ or expiry discards the entire partial preview. A viewer can release early
 with `coding_release`. Opening another preview on this device and executor
 or closing the task releases the prior snapshot. Fetching never changes
 the worktree or drives the agent.
+
+### Build from an approved spec
+
+In a design session pick a text file from `coding_files` and inspect its
+current digest. For an outside spec use `coding_spec_files` and
+`coding_spec_read` on an approved folder. Require the complete selected
+content before approving. `coding_approve_spec` confirms SHA-256 and
+the current project, folder and source revisions. The source revision
+is the task revision when a task is named, or the grant revision for an
+outside spec.
+
+Use `intent = "build"` with the returned spec ID, digest, source revision,
+current project destination and a new instruction. The executor checks
+the approved bytes at admission and again before sending input. The new
+numbered task has a fresh provider conversation. The source stays in its
+original project and its conversation is never forwarded.

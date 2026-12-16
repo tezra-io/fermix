@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Preview
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Reference
+  alias FermixCore.Coding.Spec
   alias FermixCore.Harness.MachineStore
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
@@ -113,6 +114,10 @@ defmodule FermixCore.Coding.Executor do
           :started_at,
           :last_activity,
           :ended_at,
+          :source_task,
+          :source_revision,
+          :spec_id,
+          :purpose,
           :source,
           :holder,
           :status
@@ -121,6 +126,10 @@ defmodule FermixCore.Coding.Executor do
       {:ok, Map.merge(view, activity) |> Map.put(:executor_id, scope.executor_id)}
     end
   end
+
+  def call(scope, %{"type" => op} = req)
+      when op in ~w(coding_spec_files coding_spec_read coding_approve_spec),
+      do: Spec.call(scope, req)
 
   def call(scope, %{"type" => "coding_files", "task_id" => id} = req) do
     with {:ok, t} <- task(scope, id), do: Files.page(scope, t, req)

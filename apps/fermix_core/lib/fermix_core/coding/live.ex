@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Live do
   alias FermixCore.Coding.Decision
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Spec
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
@@ -281,7 +282,8 @@ defmodule FermixCore.Coding.Live do
     with :ok <- authorized(s),
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
-         :ok <- input(s, %{type: "send", text: s.prompt}) do
+         {:ok, text} <- Spec.instruction(s.scope, s.c, s.prompt),
+         :ok <- input(s, %{type: "send", text: text}) do
       Activity.publish(s.scope, s.r, :running)
       {:ok, %{s | bound: true, prompt: nil}}
     end

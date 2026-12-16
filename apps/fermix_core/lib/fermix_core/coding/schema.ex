@@ -193,6 +193,19 @@ defmodule FermixCore.Coding.Schema do
   @spec details() :: String.t()
   def details, do: "ALTER TABLE coding_turns ADD COLUMN usage TEXT;"
 
+  @spec handoffs() :: String.t()
+  def handoffs do
+    """
+    CREATE TABLE coding_specs (
+      spec_id TEXT PRIMARY KEY,home TEXT NOT NULL,owner TEXT NOT NULL,project_id TEXT NOT NULL,
+      folder_id TEXT NOT NULL,folder_revision INTEGER NOT NULL,relative TEXT NOT NULL,
+      source_task TEXT REFERENCES coding_tasks ON DELETE CASCADE,source_revision INTEGER NOT NULL,
+      digest TEXT NOT NULL,actor TEXT NOT NULL,approved_at INTEGER NOT NULL
+    );
+    CREATE INDEX coding_specs_source ON coding_specs(source_task);
+    """
+  end
+
   @home """
   CREATE TABLE IF NOT EXISTS coding_projects (
     home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,

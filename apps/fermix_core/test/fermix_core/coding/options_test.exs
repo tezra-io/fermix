@@ -124,6 +124,16 @@ defmodule FermixCore.Coding.OptionsTest do
              )
   end
 
+  test "one model handle cannot be reused for a different task revision", ctx do
+    assert {:ok, v} = Options.describe(ctx.scope, ctx.req)
+
+    req =
+      Map.merge(ctx.req, %{"policy_revision" => v.policy_revision, "model_id" => hd(v.models).id})
+
+    assert {:error, :stale_options} =
+             Options.prepare(Map.put(ctx.task, :revision, 3), req, ctx.scope)
+  end
+
   test "a saved permission is a local account preference and never a CLI configuration edit",
        ctx do
     assert {:ok, view} = Options.describe(ctx.scope, ctx.req)

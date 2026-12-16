@@ -148,6 +148,7 @@ defmodule FermixCore.Coding.Options do
         config: host.config,
         preference: rev,
         session: t.native_id,
+        task_revision: t[:revision],
         fingerprint: VendorConfig.fingerprint([t.root], t.cwd)
       })
 

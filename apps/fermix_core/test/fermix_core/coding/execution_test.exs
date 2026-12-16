@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.ExecutionTest do
   use ExUnit.Case, async: true
+  alias FermixCore.Coding.Files
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Service
@@ -713,6 +714,144 @@ defmodule FermixCore.Coding.ExecutionTest do
     ]
 
     assert {:ok, %{exit: 0}} = CommandRunner.run(System.find_executable("git"), args, opts)
+  end
+
+  defp spec(ctx) do
+    design = stopped(ctx)
+    s = ctx.phone
+    %{revision: rev, project_id: project} = detail(s, design)
+
+    assert {:ok, %{projects: [%{revision: project_rev, destinations: [root]}]}} =
+             Service.call(s, request(s, "projects"))
+
+    text = "Build the selected revision only."
+    path = Path.join(ctx.project, "proposal.md")
+    File.write!(path, text)
+    attrs = %{"task_id" => design}
+    assert {:ok, %{files: files}} = Service.call(s, request(s, "files", attrs))
+    file = Enum.find(files, &(&1.name == "proposal.md"))
+
+    approve =
+      request(
+        s,
+        "approve_spec",
+        Map.merge(attrs, %{
+          "expected_rev" => rev,
+          "file_id" => file.file_id,
+          "folder_id" => root["folder_id"],
+          "project_id" => project,
+          "project_revision" => project_rev,
+          "sha256" => Files.sha256(text)
+        })
+      )
+
+    assert {:ok, %{spec_id: id, spec_digest: digest, source_revision: ^rev}} =
+             Service.call(s, approve)
+
+    build = %{
+      "intent" => "build",
+      "expected_rev" => 0,
+      "folder_id" => root["folder_id"],
+      "project_id" => project,
+      "project_revision" => project_rev,
+      "spec_id" => id,
+      "spec_digest" => digest,
+      "source_revision" => rev,
+      "agent" => "claude",
+      "account_id" => "userA",
+      "text" => "Implement this."
+    }
+
+    {design, build, path}
+  end
+
+  test "an external spec can be read and approved in an authorized folder without a design session",
+       ctx do
+    s = ctx.phone
+    {_turn, grant} = draft(s)
+    assert {:ok, %{project_id: project, folder_revision: rev}} = Service.call(s, grant)
+    attrs = %{"folder_id" => grant["folder_id"]}
+    File.write!(Path.join(ctx.project, "external.md"), "External plan")
+    assert {:ok, %{files: [%{file_id: file}]}} = Service.call(s, request(s, "spec_files", attrs))
+    read = Map.merge(attrs, %{"file_id" => file, "offset" => 0})
+
+    assert {:ok, %{sha256: sha, data: data, done: true}} =
+             Service.call(s, request(s, "spec_read", read))
+
+    assert Base.decode64!(data) == "External plan"
+
+    attrs =
+      Map.merge(attrs, %{
+        "file_id" => file,
+        "expected_rev" => rev,
+        "project_id" => project,
+        "project_revision" => 1,
+        "sha256" => sha
+      })
+
+    assert {:ok, %{spec_id: _, spec_digest: ^sha}} =
+             Service.call(s, request(s, "approve_spec", attrs))
+
+    assert {:ok, %{rows: []}} = Service.call(s, request(s, "list"))
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+  end
+
+  test "a new build uses the approved file only and never makes the checkout the conversation",
+       ctx do
+    {design, attrs, _} = spec(ctx)
+    test = self()
+
+    prepare = fn t, req, opts ->
+      send(test, {:prepared, t.agent, t.native_id})
+      CodingDriver.prepare(t, req, opts)
+    end
+
+    s = %{ctx.desktop | opts: Keyword.put(ctx.desktop.opts, :prepare, prepare)}
+    op = request(s, "turn", attrs)
+    assert {:ok, %{task_id: build, project_id: project} = receipt} = Service.call(s, op)
+    assert project == attrs["project_id"] and build != design
+    assert_receive {:prepared, "claude", nil}
+    assert_receive {:coding_activity, _, ^build, :needs_input}, 15_000
+    assert {:ok, ^receipt} = Service.call(s, op)
+    assert %{source_task: ^design, source_revision: rev, purpose: "build"} = detail(s, build)
+    assert rev == attrs["source_revision"]
+    assert {:ok, %{rows: rows}} = Service.call(s, request(s, "list", %{"project_id" => project}))
+    assert Enum.sort(Enum.map(rows, & &1.task_id)) == Enum.sort([design, build])
+
+    assert {:ok, _} =
+             Service.call(
+               s,
+               request(s, "cancel", %{
+                 "task_id" => build,
+                 "turn_id" => receipt.turn_id,
+                 "expected_rev" => detail(s, build).revision
+               })
+             )
+
+    assert_receive {:coding_activity, _, ^build, :interrupted}, 15_000
+    prompt = File.read!(Path.join(ctx.project, "build-input"))
+    assert prompt =~ "Implement this."
+    assert prompt =~ "Build the selected revision only."
+    refute prompt =~ "confidential"
+    refute prompt =~ "session-A"
+  end
+
+  test "a stale or tampered specification never starts a new billable turn", ctx do
+    {_design, build, file} = spec(ctx)
+    s = ctx.phone
+
+    assert {:error, :stale_spec} =
+             Service.call(s, request(s, "turn", %{build | "source_revision" => 99}))
+
+    assert {:error, :stale_spec} =
+             Service.call(
+               s,
+               request(s, "turn", %{build | "spec_digest" => String.duplicate("0", 64)})
+             )
+
+    File.write!(file, "Changed since approval")
+    assert {:error, :stale_spec} = Service.call(s, request(s, "turn", build))
+    assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
   end
 
   test "Stop addresses a single turn, holds its root until cleanup, closes the decision and releases its slot",

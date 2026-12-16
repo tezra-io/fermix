@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Catalog do
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Inventory
   alias FermixCore.Coding.Pages
+  alias FermixCore.Coding.Spec
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @source "home=? AND owner=? AND vendor=? AND account_id=?"
@@ -17,6 +18,8 @@ defmodule FermixCore.Coding.Catalog do
   defdelegate folder(dir, scope, opts), to: Folders
 
   @spec execute(term(), tuple() | :sources | :seal_key) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:spec, op}), do: Spec.execute(conn, op)
+
   def execute(conn, :seal_key) do
     case DB.query_all(conn, "SELECT secret FROM coding_index", []) do
       {:ok, [[secret]]} when is_binary(secret) and byte_size(secret) == 64 ->

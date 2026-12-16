@@ -82,6 +82,19 @@ defmodule FermixCore.Coding.Files do
     end
   end
 
+  @doc "Reopen a previously approved reference, with the same path and content checks."
+  @spec verified(map(), map(), String.t(), String.t()) :: {:ok, binary()} | {:error, atom()}
+  def verified(s, t, relative, digest)
+      when is_map(s) and is_map(t) and is_binary(relative) and is_binary(digest) do
+    with {:ok, path, %{type: :regular} = stat} <- locate(t, relative, s.opts),
+         {:ok, bytes} <- read(path, stat),
+         true <- sha256(bytes) == digest do
+      {:ok, bytes}
+    else
+      _ -> {:error, :file_changed}
+    end
+  end
+
   @spec current?(map(), map(), map()) :: boolean()
   def current?(s, t, file) when is_map(s) and is_map(t) and is_map(file) do
     case locate(t, file.relative, s.opts) do

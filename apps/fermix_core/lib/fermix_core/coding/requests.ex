@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.Requests do
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @safe ~w(upload_id login_id cancelled executor_id revision task_id thread_id turn_id status accepted folder_id approved
-    forgotten notice_id read_revision project_id decision_id source_revision spec_id review_id pinned archived)a
+    forgotten notice_id read_revision project_id spec_digest decision_id source_revision spec_id review_id pinned archived)a
 
   @spec once(map(), map(), function()) :: {:ok, map()} | {:error, term()}
   # The consent row is itself a unique claim. Reopening it returns current
@@ -49,8 +49,9 @@ defmodule FermixCore.Coding.Requests do
 
   def once(s, req, run) when is_map(s) and is_map(req) and is_function(run, 1), do: run.(s)
 
-  defp selection(%{"type" => op} = req) when op in ["coding_turn", "coding_update"],
-    do: Map.take(req, ~w(project_id project_revision folder_id))
+  defp selection(%{"type" => op} = req)
+       when op in ["coding_turn", "coding_update", "coding_approve_spec"],
+       do: Map.take(req, ~w(project_id project_revision folder_id))
 
   defp selection(_), do: nil
 

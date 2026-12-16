@@ -11,6 +11,7 @@ defmodule FermixCore.Coding.Execution do
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Options
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Spec
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
 
@@ -34,6 +35,7 @@ defmodule FermixCore.Coding.Execution do
            Capacity.limit(Keyword.get_lazy(s.opts, :total_memory_bytes, &Capacity.total/0)),
          {:ok, task} <- target(s, req),
          {:ok, task} <- location(s, task),
+         {:ok, task} <- Spec.link(s, task, req),
          :ok <- account(s, task),
          {:ok, program} <- prepare(s, task, req),
          true <- s.authorized?.() do
@@ -45,7 +47,7 @@ defmodule FermixCore.Coding.Execution do
     end
   end
 
-  defp target(_s, %{"intent" => "start"} = req) do
+  defp target(_s, %{"intent" => kind} = req) when kind in ["start", "build"] do
     {:ok,
      %{
        task_id: Native.id(),

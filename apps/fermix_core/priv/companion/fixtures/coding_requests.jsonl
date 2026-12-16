@@ -44,3 +44,6 @@
 {"type":"coding_preview","coding_v":1,"request_id":"request_43","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","file_id":"file_id_01","view":"file"}
 {"type":"coding_blob","coding_v":1,"request_id":"request_44","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","blob_id":"blob_id_01","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","offset":0}
 {"type":"coding_release","coding_v":1,"request_id":"request_45","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","blob_id":"blob_id_01"}
+{"type":"coding_spec_files","coding_v":1,"request_id":"request_46","executor_id":"studio_02","binding_revision":1,"folder_id":"folder_id_01","directory_id":"directory_id_01","cursor":"cursor_01","limit":50}
+{"type":"coding_spec_read","coding_v":1,"request_id":"request_47","executor_id":"studio_02","binding_revision":1,"folder_id":"folder_id_01","file_id":"file_id_01","offset":0}
+{"type":"coding_approve_spec","coding_v":1,"request_id":"request_48","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","file_id":"file_id_01","folder_id":"folder_id_01","project_id":"project_id_01","project_revision":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","task_id":"task_id_01"}

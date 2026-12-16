@@ -46,6 +46,16 @@ defmodule FermixTestSupport.CodingDriver do
     printf '%s\n' '{"type":"result","outcome":"completed","text":"Checked"}'
     """
 
+    script =
+      if task[:spec_id],
+        do:
+          String.replace(
+            script,
+            "IFS= read -r prompt",
+            "IFS= read -r prompt\nprintf '%s' \"$prompt\" > build-input"
+          ),
+        else: script
+
     {:ok, %{program: "/bin/sh", argv: ["-c", script], env: %{"LANG" => "C"}, cwd: task.cwd}}
   end
 

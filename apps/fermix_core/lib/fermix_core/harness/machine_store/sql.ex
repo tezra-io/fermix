@@ -23,7 +23,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {5, &Schema.execution/0},
     {6, &Schema.permissions/0},
     {7, &Schema.project_receipts/0},
-    {8, &Schema.details/0}
+    {8, &Schema.details/0},
+    {9, &Schema.handoffs/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
 
