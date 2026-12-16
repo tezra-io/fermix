@@ -82,9 +82,11 @@ defmodule FermixCoding.Session do
     # Providers can print account names and machine paths to stderr. For
     # native protocols consume only structured errors on stdout.
     gate =
-      if mode in ["interactive", "account"],
-        do: @gate <> " 2>/dev/null",
-        else: @gate <> " </dev/null"
+      case mode do
+        "one_shot" -> @gate <> " </dev/null"
+        "probe" -> @gate <> " </dev/null 2>/dev/null"
+        _duplex -> @gate <> " 2>/dev/null"
+      end
 
     {executable, argv} = Wire.command("/bin/sh", ["-c", gate, "coding", program | args])
 
@@ -98,7 +100,7 @@ defmodule FermixCoding.Session do
       env: Wire.environment(env)
     ]
 
-    opts = if mode in ["interactive", "account"], do: opts, else: [:stderr_to_stdout | opts]
+    opts = if mode == "one_shot", do: [:stderr_to_stdout | opts], else: opts
     port = Port.open({:spawn_executable, executable}, opts)
 
     case Port.info(port, :os_pid) do

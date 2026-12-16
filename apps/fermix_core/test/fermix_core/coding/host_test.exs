@@ -39,6 +39,25 @@ defmodule FermixCore.Coding.HostTest do
     File.chmod!(file, 0o700)
   end
 
+  test "warnings on stderr are never parsed as the installed version or a structured account",
+       ctx do
+    exe = Path.join(ctx.home, "claude")
+
+    File.write!(exe, ~S"""
+    #!/bin/sh
+    set -eu
+    echo 'WARNING: a config directory /fixture/private (9.9.9) was unavailable' >&2
+    case "$*" in
+      --version) echo '2.1.348 (Claude Code)';;
+      'auth status --json') echo '{"loggedIn":true,"authMethod":"api_key"}';;
+      *) exit 1;;
+    esac
+    """)
+
+    File.chmod!(exe, 0o700)
+    assert %{ready: true, billing: :api, version: "2.1.348"} = Host.check("claude", ctx.opts)
+  end
+
   test "a cached account change is distinct from expiry and blocked CLI access", ctx do
     stub(
       ctx,
