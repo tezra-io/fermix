@@ -1775,6 +1775,27 @@ original `request_id`. Limit each stream to eight outstanding calls.
 The example exchange in `fixtures/coding_session.jsonl` uses fictitious
 identifiers. An app can receive changes between any two replies.
 
+List and open rows identify the execution `folder_id` and `folder_revision`,
+task `revision`, `project_id`, `project_label` and `project_revision`,
+`agent`, `source`, `holder`, `status`, `observed_at`, `updated_at`,
+`selected_model`, `effective_model`, `active_turn_id`, `active_agent`,
+`needs_input`, `last_result`, `unread_count`, `children` and latest
+`review_id`. The home attaches the current project label and unread count.
+The primary model stays attached to the task even during review. Unknown
+observations and handles are null. Pages carry `coverage` for each source
+with its agent, state and last observation in Unix seconds. A page can end
+early at the byte limit. Follow `next_cursor` until null.
+
+Use `allowed_actions` to render the current controls. `restriction` explains
+blocked actions. Opening or following a row grants no launch authority.
+`verification_required` means native status must be checked through
+`coding_options` before continuing. A live request still requires its
+current card and exact allowed choice. `coding_children` uses the task ID
+and an optional cursor and limit to page opaque `thread_id` references with
+role, agent, source, model, holder, observation and latest state. A review
+thread ID selects the corresponding `coding_findings`. Do not create
+sidebar sessions from these rows.
+
 ### Owner turns and recovery
 
 `coding_folders` pages the executing account's visible directories. Use

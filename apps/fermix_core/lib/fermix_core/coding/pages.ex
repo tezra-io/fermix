@@ -3,12 +3,30 @@ defmodule FermixCore.Coding.Pages do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
+  # The last turn may be a review. Never present its model as the one
+  # selected on the primary thread or let a nested review replace its owner.
+  @attributes """
+    r.revision,h.observed_at,vp.requested_model,COALESCE(vp.observed_model,h.model),
+    (SELECT x.status FROM coding_turns x WHERE x.task_id=t.task_id AND x.ended_at IS NOT NULL
+     ORDER BY x.seq DESC LIMIT 1),
+    (SELECT x.thread_id FROM coding_turns x WHERE x.task_id=t.task_id AND x.intent='review_once'
+     ORDER BY x.seq DESC LIMIT 1),
+    CASE WHEN v.ended_at IS NULL THEN v.turn_id END,
+    CASE WHEN v.ended_at IS NULL THEN a.vendor END, h.native_id IS NOT NULL,
+    (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary')
+  """
+  @attribute_keys ~w(folder_revision observed_at selected_model effective_model last_result review_id
+    active_turn_id active_agent resumable children)a
+
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
   JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor AND s.account_id=h.account_id
   LEFT JOIN coding_project_roots r ON r.home=t.home AND r.owner=t.owner AND r.folder_id=t.folder_id
   LEFT JOIN coding_turns v ON v.task_id=t.task_id AND v.seq=(
     SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id)
+  LEFT JOIN coding_threads a ON a.thread_id=v.thread_id
+  LEFT JOIN coding_turns vp ON vp.task_id=t.task_id AND vp.seq=(
+    SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id AND thread_id=h.thread_id)
   """
 
   @spec page(term(), map(), map()) :: {:ok, map()} | {:error, term()}
@@ -21,11 +39,11 @@ defmodule FermixCore.Coding.Pages do
          {:ok, [[rev, secret]]} <-
            DB.query_all(conn, "SELECT revision,secret FROM coding_index", []),
          {:ok, offset} <- offset(query[:cursor], rev, secret, key),
-         {:ok, rows} <- rows(conn, scope, filters, offset, limit) do
-      next = if length(rows) > limit, do: token(rev, offset + limit, secret, key)
-
-      {:ok,
-       %{revision: rev, rows: rows |> Enum.take(limit) |> Enum.map(&view/1), next_cursor: next}}
+         {:ok, sources} <- coverage(conn, scope),
+         {:ok, rows} <- rows(conn, scope, filters, offset, limit),
+         {:ok, page} <- pack(rows, limit, &view/1) do
+      next = if length(rows) > length(page), do: token(rev, offset + length(page), secret, key)
+      {:ok, %{revision: rev, rows: page, next_cursor: next, coverage: sources}}
     else
       false -> {:error, :invalid_limit}
       {:error, reason} -> {:error, reason}
@@ -37,8 +55,7 @@ defmodule FermixCore.Coding.Pages do
     sql = """
     SELECT t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.updated_at,t.pinned,t.archived,
       h.vendor,h.model,h.source,h.holder,CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
-      r.revision,CASE WHEN s.coverage='missing' THEN 'unavailable' ELSE v.status END,
-      (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary')
+      CASE WHEN s.coverage='missing' THEN 'unavailable' ELSE v.status END,#{@attributes}
     #{@tables}
     WHERE t.home=?1 AND t.owner=?2 AND s.coverage!='checking' AND (?3 IS NULL OR t.project_id=?3) AND t.archived=?4
       AND (?5 IS NULL OR instr(lower(t.title),lower(?5))>0)
@@ -62,6 +79,33 @@ defmodule FermixCore.Coding.Pages do
     ])
   end
 
+  # Reserve room for the home to add the largest project label and
+  # unread count to each row, plus the Code envelope. Continue after the
+  # last row actually returned, even for multi-byte names and models.
+  defp pack(rows, limit, convert) do
+    budget = min(48_000, 62_000 - 400 * limit)
+
+    {page, _} =
+      Enum.reduce_while(Enum.take(rows, limit), {[], 0}, fn data, {acc, size} = state ->
+        row = convert.(data)
+        n = size + byte_size(Jason.encode!(row)) + 1
+        if n > budget, do: {:halt, state}, else: {:cont, {[row | acc], n}}
+      end)
+
+    if rows != [] and page == [],
+      do: {:error, :metadata_too_large},
+      else: {:ok, Enum.reverse(page)}
+  end
+
+  defp coverage(conn, s) do
+    sql =
+      "SELECT vendor,coverage,observed_at FROM coding_sources WHERE home=? AND owner=? ORDER BY vendor"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner]) do
+      {:ok, for([agent, state, at] <- rows, do: %{agent: agent, state: state, observed_at: at})}
+    end
+  end
+
   defp view([
          id,
          rev,
@@ -76,28 +120,86 @@ defmodule FermixCore.Coding.Pages do
          source,
          holder,
          allowed,
-         folder_rev,
-         status,
-         children
+         status | attrs
        ]) do
-    %{
-      task_id: id,
-      revision: rev,
-      title: title,
-      folder_id: folder,
-      project_id: project,
-      updated_at: updated,
-      pinned: pinned == 1,
-      archived: archived == 1,
-      agent: agent,
-      model: model,
-      source: source,
-      holder: holder,
-      restricted: allowed != 1,
-      folder_revision: folder_rev,
-      status: status || holder,
-      children: children
-    }
+    annotate(
+      %{
+        task_id: id,
+        revision: rev,
+        title: title,
+        folder_id: folder,
+        project_id: project,
+        updated_at: updated,
+        pinned: pinned == 1,
+        archived: archived == 1,
+        agent: agent,
+        model: model,
+        source: source,
+        holder: holder,
+        restricted: allowed != 1,
+        status: status || holder
+      },
+      attrs
+    )
+  end
+
+  defp annotate(fields, attrs) do
+    {resumable, data} = Map.pop(Map.new(Enum.zip(@attribute_keys, attrs)), :resumable)
+    merged = Map.merge(fields, data)
+    {reason, actions} = actions(merged, resumable)
+
+    Map.merge(merged, %{
+      restriction: reason,
+      allowed_actions: actions,
+      needs_input: merged.status == "needs_input"
+    })
+  end
+
+  defp actions(%{status: "unavailable"}, _), do: {"missing_cli", ~w(forget)}
+  defp actions(%{restricted: true}, _), do: {"access_required", ~w(grant forget)}
+  defp actions(%{status: "stopping"}, _), do: {"stopping", ~w(open)}
+  defp actions(%{status: "needs_input"}, _), do: {nil, ~w(open answer cancel)}
+  defp actions(%{status: "running", active_agent: "codex"}, _), do: {nil, ~w(open cancel steer)}
+  defp actions(%{active_turn_id: id}, _) when is_binary(id), do: {nil, ~w(open cancel)}
+  defp actions(%{holder: "external"}, _), do: {"external_writer", ~w(open history notify)}
+
+  defp actions(%{status: "unknown", last_result: "unknown"}, _),
+    do: {"outcome_unknown", ~w(open history)}
+
+  defp actions(_, 0), do: {"missing_native_session", ~w(open update forget)}
+
+  defp actions(%{holder: "unknown"}, _),
+    do: {"verification_required", ~w(open history options update forget)}
+
+  defp actions(_, _), do: {nil, ~w(open history options turn update forget)}
+
+  @spec children(term(), map(), String.t(), String.t() | nil, pos_integer()) ::
+          {:ok, map()} | {:error, term()}
+  def children(conn, s, id, cursor, limit) when is_map(s) and is_binary(id) and limit in 1..50 do
+    key = Protocol.digest(%{home: s.home, owner: s.owner, task: id, children: true})
+
+    sql = """
+    SELECT h.thread_id,h.role,h.vendor,h.source,h.holder,h.observed_at,h.model,h.parent_turn,v.status
+    FROM coding_threads h LEFT JOIN coding_turns v ON v.thread_id=h.thread_id
+    WHERE h.task_id=? AND h.role!='primary' ORDER BY h.thread_id LIMIT ? OFFSET ?
+    """
+
+    with {:ok, t} <- details(conn, s, id),
+         {:ok, [[secret]]} <- DB.query_all(conn, "SELECT secret FROM coding_index", []),
+         {:ok, n} <- offset(cursor, t.revision, secret, key),
+         {:ok, rows} <- DB.query_all(conn, sql, [id, limit + 1, n]),
+         {:ok, children} <- pack(rows, limit, &child/1) do
+      next =
+        if length(rows) > length(children),
+          do: token(t.revision, n + length(children), secret, key)
+
+      {:ok, %{task_id: id, revision: t.revision, children: children, next_cursor: next}}
+    end
+  end
+
+  defp child(row) do
+    keys = ~w(thread_id role agent source holder observed_at model source_turn_id status)a
+    Map.new(Enum.zip(keys, row))
   end
 
   @doc "Local lookup only. Native IDs, paths and handles never form the companion response."
@@ -106,7 +208,7 @@ defmodule FermixCore.Coding.Pages do
     sql = """
     SELECT CASE WHEN s.coverage IN ('checking','missing') THEN 0 ELSE r.approved END,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.account_id,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
-      h.source_path,v.status,s.generation,h.effective,v.failure,v.observed_model,v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn
+      h.source_path,v.status,s.generation,h.effective,v.failure,v.observed_model,v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@attributes}
     #{@tables}
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
@@ -122,9 +224,10 @@ defmodule FermixCore.Coding.Pages do
   defp details_map(row) do
     keys =
       ~w(task_id revision title folder_id project_id root cwd thread_id agent account_id native_id
-       model_provider model mode source holder source_path status generation effective failure observed_model started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn)a
+       model_provider model mode source holder source_path status generation effective failure observed_model started_at last_activity ended_at source_task source_revision spec_id purpose notify_turn updated_at)a
 
-    fields = Map.new(Enum.zip(keys, row))
+    {values, attrs} = Enum.split(row, length(keys))
+    fields = annotate(Map.new(Enum.zip(keys, values)), attrs)
     fields = Map.put(fields, :notify_when_finished, is_binary(fields.notify_turn))
 
     case fields.effective && Jason.decode(fields.effective) do

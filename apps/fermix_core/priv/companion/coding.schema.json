@@ -2983,6 +2983,44 @@
         "task_id",
         "notify_when_finished"
       ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_children"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "limit": {
+          "$ref": "#/$defs/limit"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "task_id"
+      ]
     }
   ]
 }

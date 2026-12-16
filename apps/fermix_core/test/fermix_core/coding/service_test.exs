@@ -221,6 +221,16 @@ defmodule FermixCore.Coding.ServiceTest do
 
     assert {:ok, %{rows: [task]}} = Service.call(phone, request(phone, "coding_list"))
     assert task.restricted
+    assert task.restriction == "access_required"
+    assert task.allowed_actions == ~w(grant forget)
+    assert task.observed_at == 100
+    assert task.unread_count == 0
+    refute Map.has_key?(task, :native_id)
+    refute Map.has_key?(task, :account_id)
+
+    assert {:ok, %{coverage: [%{agent: "codex", state: "complete"}]}} =
+             Service.call(phone, request(phone, "coding_list"))
+
     assert {:error, :continue_required} = Service.call(mac, request(mac, "coding_list"))
     first(mac, other)
     assert {:ok, %{rows: [same]}} = Service.call(mac, request(mac, "coding_list"))
@@ -237,6 +247,14 @@ defmodule FermixCore.Coding.ServiceTest do
 
     assert {:ok, %{approved: true}} = Service.call(mac, grant)
     assert {:ok, %{task_id: _, holder: "external"} = detail} = Service.call(mac, open_task)
+    assert detail.folder_id == task.folder_id
+    assert detail.project_label == "source"
+    assert detail.restriction == "external_writer"
+    assert detail.observed_at == 100
+    assert "history" in detail.allowed_actions
+    refute "turn" in detail.allowed_actions
+    refute "cancel" in detail.allowed_actions
+    refute "answer" in detail.allowed_actions
     refute Map.has_key?(detail, :native_id)
     refute inspect(detail) =~ ctx.project
     assert :ok = Service.revoke(mac)

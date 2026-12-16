@@ -297,8 +297,44 @@ defmodule FermixCore.Coding.Service do
   defp route(scope, %{"type" => "coding_default", "expected_rev" => rev, "clear" => clear}),
     do: home(scope, {:default, scope, rev, clear})
 
+  defp route(scope, %{"type" => type} = request) when type in ["coding_list", "coding_open"] do
+    with {:ok, view} <-
+           Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request) do
+      enrich(scope, view)
+    end
+  end
+
   defp route(scope, request),
     do: Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request)
+
+  defp enrich(s, %{rows: rows} = page), do: list_info(s, page, :rows, rows)
+  defp enrich(s, %{"rows" => rows} = page), do: list_info(s, page, "rows", rows)
+
+  defp enrich(s, view) do
+    with {:ok, [row]} <- combine(s, [view]), do: {:ok, row}
+  end
+
+  defp list_info(s, page, key, rows) do
+    with {:ok, enriched} <- combine(s, rows), do: {:ok, Map.put(page, key, enriched)}
+  end
+
+  defp combine(_, []), do: {:ok, []}
+
+  defp combine(s, rows) when is_list(rows) and length(rows) <= 50 do
+    pairs = for r <- rows, do: [r[:task_id] || r["task_id"], r[:project_id] || r["project_id"]]
+
+    with {:ok, info} <- home(s, {:row_info, s, pairs}) do
+      {:ok, Enum.map(rows, &merge_row(&1, info))}
+    end
+  end
+
+  defp merge_row(%{task_id: id} = row, info), do: Map.merge(row, Map.fetch!(info, id))
+
+  defp merge_row(%{"task_id" => id} = row, info) do
+    Enum.reduce(Map.fetch!(info, id), row, fn {key, value}, acc ->
+      Map.put(acc, Atom.to_string(key), value)
+    end)
+  end
 
   @spec revoke(map()) :: :ok | {:error, term()}
   def revoke(%{repo: _} = scope) do

@@ -67,6 +67,33 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     end
   end
 
+  def execute(conn, {:row_info, scope, pairs}, _file)
+      when is_list(pairs) and length(pairs) in 1..50 do
+    # Join only opaque identifiers. The routing database never receives
+    # the executor's session titles, workspace paths or native IDs.
+    sql = """
+    WITH page AS (
+      SELECT json_extract(value,'$[0]') AS id, json_extract(value,'$[1]') AS project
+      FROM json_each(?1)
+    )
+    SELECT page.id,p.label,p.revision,COUNT(n.notice_id)
+      FROM page
+      LEFT JOIN coding_projects p ON p.home=?2 AND p.owner=?3 AND p.project_id=page.project
+        AND EXISTS(SELECT 1 FROM json_each(p.destinations) WHERE json_extract(value,'$.executor_id')=?4)
+      LEFT JOIN coding_notices n ON n.home=?2 AND n.owner=?3 AND n.executor_id=?4 AND n.task_id=page.id
+        AND n.withdrawn=0 AND n.read_revision<n.revision
+      GROUP BY page.id
+    """
+
+    with {:ok, ids} <- Jason.encode(pairs),
+         {:ok, rows} <- DB.query_all(conn, sql, [ids, scope.home, scope.owner, scope.executor_id]) do
+      {:ok,
+       Map.new(rows, fn [task, label, revision, n] ->
+         {task, %{project_label: label, project_revision: revision, unread_count: n}}
+       end)}
+    end
+  end
+
   def execute(conn, {:preference, scope}, _file), do: preference(conn, scope)
 
   def execute(conn, {:default, scope, rev, clear}, _file)

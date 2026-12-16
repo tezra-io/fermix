@@ -94,6 +94,11 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
+  def call(scope, %{"type" => "coding_children", "task_id" => id} = req) do
+    with {:ok, _} <- task(scope, id),
+         do: catalog(scope, {:children, scope, id, req["cursor"], Map.get(req, "limit", 25)})
+  end
+
   def call(scope, %{"type" => "coding_details", "task_id" => id} = req) do
     with {:ok, t} <- task(scope, id),
          do:
@@ -119,7 +124,21 @@ defmodule FermixCore.Coding.Executor do
           :task_id,
           :revision,
           :title,
+          :folder_id,
+          :folder_revision,
           :project_id,
+          :selected_model,
+          :effective_model,
+          :review_id,
+          :active_turn_id,
+          :active_agent,
+          :observed_at,
+          :updated_at,
+          :last_result,
+          :children,
+          :restriction,
+          :allowed_actions,
+          :needs_input,
           :agent,
           :model,
           :mode,
@@ -139,6 +158,7 @@ defmodule FermixCore.Coding.Executor do
           :status
         ])
 
+      activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
       {:ok, Map.merge(view, activity) |> Map.put(:executor_id, scope.executor_id)}
     end
   end

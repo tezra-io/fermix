@@ -483,6 +483,58 @@ defmodule FermixCore.Coding.ExecutionTest do
     {Map.merge(turn, %{"project_id" => project, "project_revision" => 1}), project}
   end
 
+  test "project labels, actionable state and unread counts travel with the task on both apps",
+       ctx do
+    {turn, project} = project(ctx)
+    assert {:ok, %{task_id: id, turn_id: turn_id}} = Service.call(ctx.phone, turn)
+    assert_receive {:coding_activity, _, ^id, :needs_input}, 15_000
+
+    for app <- [ctx.phone, ctx.desktop] do
+      assert {:ok, %{rows: [row]}} = Service.call(app, request(app, "list"))
+      assert row.project_id == project and row.project_label == "Website"
+      assert row.active_turn_id == turn_id
+      assert row.needs_input and row.unread_count == 1
+      assert "answer" in row.allowed_actions and "cancel" in row.allowed_actions
+      refute "turn" in row.allowed_actions
+      refute "steer" in row.allowed_actions
+      assert row.effective_model == detail(app, id).effective_model
+      refute inspect(row) =~ "make test"
+      refute inspect(row) =~ "one confidential"
+    end
+
+    view = detail(ctx.desktop, id)
+    [card] = view.pending
+
+    answer =
+      request(ctx.desktop, "answer", %{
+        "task_id" => id,
+        "turn_id" => turn_id,
+        "expected_rev" => view.revision,
+        "decision_id" => card.decision_id,
+        "choice_id" => hd(card.choices).id,
+        "digest" => card.digest
+      })
+
+    assert {:ok, %{accepted: true}} = Service.call(ctx.desktop, answer)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert {:ok, %{notices: [notice]}} = Service.call(ctx.phone, request(ctx.phone, "inbox"))
+    assert {:ok, %{rows: [result]}} = Service.call(ctx.phone, request(ctx.phone, "list"))
+    assert result.last_result == "completed" and result.unread_count == 1
+    assert result.active_turn_id == nil and not result.needs_input
+    assert "turn" in result.allowed_actions and "options" in result.allowed_actions
+    refute "answer" in result.allowed_actions
+
+    read =
+      request(ctx.desktop, "read", %{
+        "notice_id" => notice.notice_id,
+        "expected_rev" => notice.revision
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, read)
+    assert %{project_label: "Website", unread_count: 0} = detail(ctx.phone, id)
+  end
+
   test "a project shortcut and a replay create one session with explicit membership before dispatch",
        ctx do
     {turn, project} = project(ctx)
@@ -1064,8 +1116,14 @@ defmodule FermixCore.Coding.ExecutionTest do
       assert_receive {:coding_activity, _, ^id, :completed}, 15_000
       assert {:ok, ^r} = Service.call(s, confirm)
 
-      assert {:ok, %{rows: [%{task_id: ^id, agent: "codex", children: 1}]}} =
+      assert {:ok, %{rows: [%{task_id: ^id, agent: "codex", children: 1, review_id: ^child}]}} =
                Service.call(s, request(s, "list"))
+
+      assert {:ok, %{children: [%{role: "review", thread_id: ^child, agent: ^reviewer} = ref]}} =
+               Service.call(s, request(s, "children", %{"task_id" => id}))
+
+      refute Map.has_key?(ref, :native_id)
+      refute Map.has_key?(ref, :account_id)
 
       assert {:ok,
               %{

@@ -147,9 +147,43 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, _} = catalog(ctx, {:page, s, [parent], nil, :complete})
     assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
     assert task.children == 1
+    assert {:error, :access_required} = catalog(ctx, {:children, s, task.task_id, nil, 5})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+
+    assert {:ok, %{children: [%{role: "helper", agent: "codex"} = link]}} =
+             catalog(ctx, {:children, s, task.task_id, nil, 5})
+
+    refute inspect(link) =~ "native_20"
+    refute inspect(link) =~ ctx.folder
     assert {:ok, :forgotten} = catalog(ctx, {:forget, s, task.task_id, task.revision})
     assert {:ok, 0} = catalog(ctx, {:page, s, [parent, child], nil, :complete})
     assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
+  end
+
+  test "large row metadata still fits an app frame and every row remains reachable", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+
+    rows =
+      for n <- 1..50,
+          do: %{
+            entry(n, ctx)
+            | title: String.duplicate("👋", 160),
+              model: String.duplicate("💡", 160)
+          }
+
+    assert {:ok, 50} = catalog(ctx, {:page, s, rows, nil, :complete})
+
+    {ids, nil} =
+      Enum.reduce_while(1..10, {[], nil}, fn _, {ids, cursor} ->
+        assert {:ok, %{rows: [_ | _] = page, next_cursor: next} = result} =
+                 catalog(ctx, {:list, s, %{cursor: cursor}})
+
+        assert byte_size(Jason.encode!(result)) < 50_000
+        {if(next, do: :cont, else: :halt), {ids ++ Enum.map(page, & &1.task_id), next}}
+      end)
+
+    assert length(Enum.uniq(ids)) == 50
   end
 
   test "folder evidence cannot be forged by a client or swapped through a symlink", ctx do
