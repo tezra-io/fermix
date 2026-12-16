@@ -31,16 +31,11 @@
 (* - delivery_mode "none" and "local", which succeed without a channel     *)
 (*   send (delivery.ex:71-73)                                              *)
 (* - advisory notices and telemetry                                        *)
-(* - this machine's coding store (Harness.MachineStore, device/coding.db), *)
-(*   the first child of Harness.Supervisor's :rest_for_one list, and the   *)
-(*   sign-in marks the Manager keeps in it (Harness.SignIn, M98 D10).      *)
-(*   After the hand-off, outside the lease, the Manager marks the run's    *)
-(*   agent signed out or clears its mark (post_terminal/5), and at boot,   *)
-(*   after reconciliation and the artifact GC, it deletes marks whose      *)
-(*   sign-in file changed. Neither touches a ledger row, a send or the     *)
-(*   lease. The store never raises on its input or its I/O; its own crash  *)
-(*   restarts the Manager, RunSupervisor and DeliveryWorker after it, in   *)
-(*   the order of the modelled Manager crash                               *)
+(* - admission in the machine ledger, including the interval before the    *)
+(*   home accepts a run. Pending routes cannot dispatch. The status here   *)
+(*   is the home delivery projection. A machine commit alone enables no    *)
+(*   delivery. Reconciliation projects the recorded outcome if the first  *)
+(*   home transaction did not commit. Sign-in marks confer no lease.       *)
 (* - the worker's backoff clock and max-age rule (a rescheduled row is     *)
 (*   simply due again at a later tick)                                     *)
 (* - the hand-off lease's length: the lease is a flag here, and its end    *)
@@ -72,19 +67,20 @@
 (* up to its next call into another process, one Memory.Repo call (all     *)
 (* SQLite goes through that one process), or one effect at a platform.     *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 9925311074b5
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 69014461a48c
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ bc1ba98e258f
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 0f5d932d2257
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ 453b4145825d
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/one_shot.ex @ c2f84a1c7962
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ fd1d211545de
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/memory_writeback.ex @ d85eb40385ad
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/supervisor.ex @ 51521fb26ba9
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/run_supervisor.ex @ 434b12f3182b
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/run.ex @ dc234a25fd6e
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#call,request_message,deadline_after,deadline_passed?,periodic_opts,call_or_timeout_error,request_name,admit_harness_run,admit_harness_run_tx,admit_harness_run_in_tx,ensure_harness_capacity,insert_harness_run_row,terminalize_harness_run,terminalize_harness_run_row,update_harness_run,update_harness_run_row,pending_harness_deliveries,fetch_pending_harness_deliveries,active_harness_runs,fetch_active_harness_runs,normalize_harness_run_attrs,upsert_memory,@harness_runs_schema_sql,@harness_active_status_sql @ 3a28c0a17873
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#call,request_message,deadline_after,deadline_passed?,periodic_opts,call_or_timeout_error,request_name,admit_harness_run,admit_harness_run_tx,admit_harness_run_in_tx,project_terminal_run,insert_harness_run_row,terminalize_harness_run,terminalize_harness_run_row,update_harness_run,update_harness_run_row,pending_harness_deliveries,fetch_pending_harness_deliveries,active_harness_runs,fetch_active_harness_runs,normalize_harness_run_attrs,upsert_memory,@harness_runs_schema_sql,@harness_active_status_sql @ fbfe2fc47563
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo.ex#interpret_harness_terminalize,harness_terminalize_rejection,harness_run_set_clause,harness_run_set_entry,@harness_run_timestamp_cols @ 58c7f52fc492
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/channel_send.ex @ 9b06289e25ae
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/harness/continuation_dispatcher.ex @ 897f25273ee2
@@ -722,7 +718,7 @@ CancelAnswersTruly == ~lied
 NoOrphanedSends == \A k \in Kinds : orphans[k] = 0
 
 \* Proposed rule: a run that has ended gets its terminal row (and with it its
-\* delivery, and the release of its workspace locks and capacity slot).
+\* delivery, after the machine releases the workspace locks and capacity slot).
 EveryRunEndsTerminal == (rpc = "gone") ~> (status /= "active")
 
 \* delivery_worker.ex:32-35: "the at-least-once / dead-letter guarantee";
