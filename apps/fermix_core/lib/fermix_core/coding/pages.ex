@@ -303,7 +303,7 @@ defmodule FermixCore.Coding.Pages do
   @spec details(term(), map(), String.t()) :: {:ok, map()} | {:error, term()}
   def details(conn, scope, id) when is_map(scope) and is_binary(id) do
     sql = """
-    SELECT CASE WHEN s.coverage IN ('checking','missing') THEN 0 ELSE r.approved END,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
+    SELECT s.coverage,r.approved,t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.worktree_root,r.root,
       h.thread_id,h.vendor,h.account_id,h.native_id,h.model_provider,h.model,h.mode,h.source,h.holder,
       h.source_path,v.status,s.generation,h.effective,v.failure,v.observed_model,v.started_at,v.last_activity,v.ended_at,t.source_task,t.source_revision,t.artifact_id,t.purpose,h.notify_turn,t.updated_at,#{@attributes}
     #{@tables}
@@ -311,7 +311,9 @@ defmodule FermixCore.Coding.Pages do
     """
 
     case DB.query_all(conn, sql, [scope.home, scope.owner, id]) do
-      {:ok, [[1 | row]]} -> {:ok, details_map(row)}
+      {:ok, [["checking" | _]]} -> {:error, :account_checking}
+      {:ok, [["missing" | _]]} -> {:error, :cli_unavailable}
+      {:ok, [[_, 1 | row]]} -> {:ok, details_map(row)}
       {:ok, [_]} -> {:error, :access_required}
       {:ok, []} -> {:error, :not_authorized}
       {:error, reason} -> {:error, reason}

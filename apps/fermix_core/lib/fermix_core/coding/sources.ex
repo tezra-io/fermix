@@ -101,6 +101,7 @@ defmodule FermixCore.Coding.Sources do
 
     Map.merge(location, %{
       native_id: id,
+      native_turn: latest_turn(row["turns"]),
       updated_at: at,
       title: label(row["name"]),
       source: origin,
@@ -115,6 +116,15 @@ defmodule FermixCore.Coding.Sources do
   end
 
   defp codex(_row, _, _, _), do: :invalid
+
+  defp latest_turn(turns) when is_list(turns) do
+    case List.last(turns) do
+      %{"id" => id} when is_binary(id) -> id
+      _ -> nil
+    end
+  end
+
+  defp latest_turn(_), do: nil
 
   defp stamped(entry, %{dir: _} = source, path) when is_binary(path) do
     with {:ok, actual} <- Watcher.check(source, path),

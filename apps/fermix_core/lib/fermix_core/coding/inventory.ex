@@ -152,8 +152,36 @@ defmodule FermixCore.Coding.Inventory do
     if stamp == Protocol.digest(row) do
       {:ok, 0}
     else
-      with :ok <- update_thread(conn, row, thread), do: update_task(conn, row, task, role)
+      with {:ok, 0} <- own_observation(conn, row, thread),
+           :ok <- update_thread(conn, row, thread) do
+        update_task(conn, row, task, role)
+      else
+        {:ok, 1} -> {:ok, 0}
+        {:error, why} -> {:error, why}
+      end
     end
+  end
+
+  # A watcher can see a provider's file before or after the driver's
+  # terminal event. Only the driver owns its turn, policy and model.
+  # A late observation is correlated by native turn ID, never by time.
+  defp own_observation(conn, row, thread) do
+    sql = """
+    UPDATE coding_threads SET source_path=COALESCE(?1,source_path),fingerprint=?2,
+      observed_at=MAX(COALESCE(observed_at,0),?3)
+    WHERE thread_id=?4 AND (holder='managed' OR
+      (holder!='external' AND ?5!='external' AND ?6 IS NOT NULL AND
+       ?6=(SELECT native_turn FROM coding_turns WHERE task_id=coding_threads.task_id AND thread_id=?4 ORDER BY seq DESC LIMIT 1)))
+    """
+
+    DB.execute_changes(conn, sql, [
+      row[:source_path],
+      Protocol.digest(row),
+      row.updated_at,
+      thread,
+      row[:holder] || "unknown",
+      row[:native_turn]
+    ])
   end
 
   defp update_thread(conn, row, thread) do

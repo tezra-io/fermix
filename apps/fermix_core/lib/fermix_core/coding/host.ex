@@ -30,12 +30,11 @@ defmodule FermixCore.Coding.Host do
 
   defp profile_mark("codex", _), do: :file
 
-  defp profile_mark("claude", dir) do
-    profile = Path.dirname(dir)
-
-    {stamp(Path.join(profile, ".claude.json")),
-     stamp(Path.join(Path.dirname(profile), ".claude.json"))}
-  end
+  # Claude rewrites .claude.json on ordinary session activity. It is
+  # neither the credential store nor proof of an account switch. Its CLI
+  # settings can change the configured login source. Keychain identity is
+  # checked by the CLI on account verification and before a new turn.
+  defp profile_mark("claude", dir), do: stamp(Path.join(Path.dirname(dir), "settings.json"))
 
   defp stamp(nil), do: :absent
 

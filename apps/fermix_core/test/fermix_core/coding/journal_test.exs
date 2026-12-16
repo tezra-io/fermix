@@ -134,6 +134,52 @@ defmodule FermixCore.Coding.JournalTest do
              machine(ctx, {:catalog, {:open, claim, claim.task_id}})
   end
 
+  test "rediscovering the worker's own transcript cannot change a decision or invalidate a review",
+       ctx do
+    c = ctx.claim
+    {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, c}})
+    {:ok, :dispatching} = machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+
+    {:ok, :running} =
+      machine(ctx, {:turn, {:transition, r, {:bound, "native", "selected", "openai", %{}}}})
+
+    {:ok, :observed} =
+      machine(ctx, {:turn, {:transition, r, {:observed, "owned-turn", "confirmed"}}})
+
+    source = Map.merge(c, %{vendor: c.agent, generation: c.profile})
+
+    entry = %{
+      native_id: "native",
+      holder: "unknown",
+      native_turn: "owned-turn",
+      updated_at: 100,
+      source_path: "rollout",
+      model: "alias-from-file",
+      source: "cli",
+      cwd: c.cwd,
+      root: c.cwd,
+      folder_id: c.folder_id,
+      title: "Vendor title"
+    }
+
+    open = fn -> machine(ctx, {:catalog, {:open, source, c.task_id}}) end
+    assert {:ok, %{revision: rev}} = open.()
+    assert {:ok, 0} = machine(ctx, {:catalog, {:delta, source, [entry]}})
+
+    assert {:ok, %{holder: "managed", model: "confirmed", revision: ^rev, source_path: "rollout"}} =
+             open.()
+
+    {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+    {:ok, _} = machine(ctx, {:turn, {:settle, r, "completed", :release}})
+    assert {:ok, %{revision: completed}} = open.()
+    assert {:ok, 0} = machine(ctx, {:catalog, {:delta, source, [%{entry | updated_at: 102}]}})
+    assert {:ok, %{holder: "idle", revision: ^completed, model: "confirmed"}} = open.()
+    other = %{entry | holder: "external", native_turn: "terminal-turn", updated_at: 103}
+    assert {:ok, 1} = machine(ctx, {:catalog, {:delta, source, [other]}})
+    assert {:ok, %{holder: "external", revision: external}} = open.()
+    assert external > completed
+  end
+
   test "a real worker dispatches only after a durable receipt, then a dropped ack cannot repeat delivery",
        ctx do
     assert {:ok, {:new, receipt}} = machine(ctx, {:turn, {:begin, ctx.claim}})

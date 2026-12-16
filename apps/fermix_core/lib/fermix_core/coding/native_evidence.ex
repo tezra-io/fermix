@@ -111,7 +111,12 @@ defmodule FermixCore.Coding.NativeEvidence do
 
   defp verify(%{agent: "claude", native_id: id, cwd: cwd, source_path: path}, wanted, {_, rows}) do
     chain = Enum.filter(rows, &(&1["sessionId"] == id and &1["isSidechain"] != true))
-    users = for %{"type" => "user", "uuid" => uuid} = entry <- chain, prompt?(entry), do: uuid
+
+    users =
+      for %{"type" => "user", "uuid" => uuid} = entry <- chain,
+          Transcript.prompt?(entry),
+          do: uuid
+
     turn = wanted || List.last(users)
 
     with true <- valid_id?(turn) and turn in users and Path.basename(path, ".jsonl") == id,
@@ -136,11 +141,6 @@ defmodule FermixCore.Coding.NativeEvidence do
 
   defp codex_outcome(_, _), do: nil
 
-  defp prompt?(%{"isMeta" => true}), do: false
-  defp prompt?(%{"message" => %{"content" => text}}) when is_binary(text), do: true
-  defp prompt?(%{"message" => %{"content" => [%{"type" => "text"} | _]}}), do: true
-  defp prompt?(_), do: false
-
   defp claude_outcome(chain, turn) do
     tree = Map.new(chain, &{&1["uuid"], &1})
     leaves = for %{"type" => "last-prompt", "leafUuid" => leaf} <- chain, do: leaf
@@ -160,7 +160,7 @@ defmodule FermixCore.Coding.NativeEvidence do
 
   defp descends?(tree, %{"parentUuid" => parent}, turn, left) when is_binary(parent) do
     row = tree[parent]
-    not prompt?(row) and descends?(tree, row, turn, left - 1)
+    not Transcript.prompt?(row) and descends?(tree, row, turn, left - 1)
   end
 
   defp descends?(_, _, _, _), do: false

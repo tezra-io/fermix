@@ -49,6 +49,13 @@ defmodule FermixCore.Coding.ProfileTest do
     refute_received :scanned
   end
 
+  test "opening during identity verification never asks again for a granted directory", c do
+    assert {:ok, :paused} = call(c.store, {:pause, c.s, :checking})
+    assert {:error, :account_checking} = call(c.store, {:open, c.s, c.entry.task_id})
+    assert {:ok, :active} = call(c.store, {:activate, c.s})
+    assert {:ok, %{native_id: "native"}} = call(c.store, {:open, c.s, c.entry.task_id})
+  end
+
   test "a missing CLI leaves a removable, unavailable entry and no reader, then a new validation restores it",
        c do
     i = restore(c, fn -> %{ready: false, state: :missing} end)
@@ -59,7 +66,7 @@ defmodule FermixCore.Coding.ProfileTest do
     assert {:ok, %{rows: [%{status: "unavailable", restricted: true} = entry]}} =
              call(c.store, {:list, c.s, %{}})
 
-    assert {:error, :access_required} = call(c.store, {:open, c.s, entry.task_id})
+    assert {:error, :cli_unavailable} = call(c.store, {:open, c.s, entry.task_id})
     assert {:error, :account_changed} = call(c.store, {:profile, c.s, "claude", "work"})
     refute_received :watching
     assert :ok = Index.activate(c.s, i)

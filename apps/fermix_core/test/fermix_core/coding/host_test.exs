@@ -58,6 +58,31 @@ defmodule FermixCore.Coding.HostTest do
     assert %{ready: true, billing: :api, version: "2.1.348"} = Host.check("claude", ctx.opts)
   end
 
+  test "session bookkeeping cannot change the account fingerprint but a credential change can",
+       ctx do
+    root = ctx.opts[:claude_config_dir]
+    File.mkdir_p!(root)
+
+    mark = fn ->
+      # The program is separate. Check only the profile fields of the mark.
+      {_, credentials, settings} =
+        Host.mark(%{vendor: "claude", dir: Path.join(root, "projects")})
+
+      {credentials, settings}
+    end
+
+    before_change = mark.()
+    File.write!(Path.join(root, ".claude.json"), ~s({"projects":{}}))
+    File.write!(Path.join(ctx.home, ".claude.json"), ~s({"other":123}))
+    assert before_change == mark.()
+    File.write!(Path.join(root, ".credentials.json"), "not a credential")
+    credentials = mark.()
+    assert credentials != before_change
+    File.write!(Path.join(root, "settings.json"), "{}")
+    assert mark.() != credentials
+    refute inspect(mark.()) =~ "not a credential"
+  end
+
   test "a cached account change is distinct from expiry and blocked CLI access", ctx do
     stub(
       ctx,

@@ -58,6 +58,25 @@ defmodule FermixCore.Coding.SourcesTest do
     refute inspect(row) =~ "private prompt"
   end
 
+  test "a Claude header captures the latest real prompt ID, never a tool result, sidechain or prompt text",
+       ctx do
+    user = Jason.decode!(user(ctx))
+
+    rows = [
+      Map.put(user, "uuid", "first"),
+      Map.put(user, "uuid", "second"),
+      Map.merge(user, %{
+        "uuid" => "tool",
+        "message" => %{"content" => [%{"type" => "tool_result"}]}
+      }),
+      Map.merge(user, %{"uuid" => "fork", "isSidechain" => true})
+    ]
+
+    File.write!(ctx.transcript, Enum.map(rows, &[Jason.encode!(&1), "\n"]))
+    assert {:ok, %{native_turn: "second"} = header} = Transcript.header(ctx.transcript)
+    refute inspect(header) =~ "private prompt"
+  end
+
   test "only native file identity is trusted and title reads stay bounded", ctx do
     File.write!(ctx.transcript, user(ctx) <> String.duplicate("x", 2_000_000) <> "\n")
     assert {:ok, %{native_id: @id, read_bytes: n}} = Transcript.header(ctx.transcript)

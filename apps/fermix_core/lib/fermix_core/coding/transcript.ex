@@ -118,6 +118,25 @@ defmodule FermixCore.Coding.Transcript do
     end
   end
 
+  @doc "A user instruction, excluding tool replies and internal records."
+  @spec prompt?(term()) :: boolean()
+  def prompt?(%{"isMeta" => true}), do: false
+  def prompt?(%{"isSidechain" => true}), do: false
+
+  def prompt?(%{"type" => "user", "message" => %{"content" => text}}) when is_binary(text),
+    do: true
+
+  def prompt?(%{"type" => "user", "message" => %{"content" => [%{"type" => "text"} | _]}}),
+    do: true
+
+  def prompt?(_), do: false
+
+  defp last_user(rows, id) do
+    Enum.find_value(rows, fn row ->
+      if row["sessionId"] == id and prompt?(row) and is_binary(row["uuid"]), do: row["uuid"]
+    end)
+  end
+
   defp metadata(path, rows, stat) do
     last = Enum.reverse(rows)
     cwd = Enum.find_value(last, & &1["relocatedCwd"]) || Enum.find_value(rows, & &1["cwd"])
@@ -127,6 +146,7 @@ defmodule FermixCore.Coding.Transcript do
       {:ok,
        %{
          native_id: Path.basename(path, ".jsonl"),
+         native_turn: last_user(last, Path.basename(path, ".jsonl")),
          cwd: cwd,
          title: label(title),
          source_path: path,
