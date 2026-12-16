@@ -3,10 +3,10 @@ defmodule FermixCore.Coding.Sources do
   Native discovery adapters. An explicit refresh uses a short-lived worker.
   File repair only reads local metadata. Neither route issues a model turn.
   """
+  alias FermixCore.Coding.ClaudeHost
   alias FermixCore.Coding.CodexRPC
   alias FermixCore.Coding.Discovery
   alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Native
   alias FermixCore.Coding.NativeEvidence
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Transcript
@@ -40,9 +40,7 @@ defmodule FermixCore.Coding.Sources do
 
   def scan(%{vendor: "claude"} = source, store, opts) when is_list(opts) do
     with {:ok, binary} <- Vendors.binary("claude", opts),
-         {:ok, spec} <- Native.setup("claude", binary, ["agents", "--json", "--all"], opts),
-         {:ok, %{exit: 0, stdout: data, truncated?: false}} <- Native.run(spec, opts),
-         {:ok, list} when is_list(list) <- Jason.decode(data) do
+         {:ok, list} <- ClaudeHost.agents(binary, opts) do
       Discovery.batch(source, store, &claude_page(source, &1, list, opts), current(opts))
     else
       _ -> {:error, :agent_list_unavailable}
@@ -243,14 +241,13 @@ defmodule FermixCore.Coding.Sources do
     end
   end
 
-  @spec claude_entry(String.t(), map(), list(), keyword()) :: {:ok, map()} | {:error, term()}
+  @spec claude_entry(String.t(), map(), list() | :passive, keyword()) ::
+          {:ok, map()} | {:error, term()}
   def claude_entry(path, source, active, opts)
-      when is_binary(path) and is_map(source) and is_list(active) do
+      when is_binary(path) and is_map(source) and (is_list(active) or active == :passive) do
     with {:ok, header} <- Transcript.header(path) do
-      info = Enum.find(active, &active?(&1, header.native_id))
-
       attrs = %{
-        holder: if(info, do: "external", else: "unknown"),
+        holder: claude_holder(active, header.native_id),
         agent: "claude",
         archived: false
       }
@@ -259,10 +256,10 @@ defmodule FermixCore.Coding.Sources do
     end
   end
 
-  defp active?(%{"sessionId" => id, "status" => status}, id),
-    do: status in ["running", "active", "waiting"]
+  defp claude_holder(:passive, _id), do: nil
 
-  defp active?(_, _), do: false
+  defp claude_holder(active, id),
+    do: if(Enum.any?(active, &ClaudeHost.active?(&1, id)), do: "external", else: "unknown")
 
   defp location(cwd, source, opts) do
     case Folders.folder(cwd, source, opts) do

@@ -192,6 +192,112 @@ defmodule FermixCore.Coding.ExecutionTest do
     {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
   end
 
+  defp claude_resume(ctx, owners) do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    record =
+      Map.merge(folder, %{
+        native_id: "thread-a",
+        agent: "claude",
+        source: "cli",
+        holder: "unknown",
+        updated_at: 1
+      })
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, source, [record], nil, :complete}},
+               server: ctx.store
+             )
+
+    assert {:ok, %{rows: [task]}} = Service.call(s, request(s, "list"))
+    host = ctx.opts[:home]
+    cli = Path.join(host, "claude")
+    File.write!(Path.join(host, "owners"), owners)
+    File.write!(cli, claude_script())
+    File.chmod!(cli, 0o700)
+
+    prepare = fn launch, _, _ ->
+      {:ok,
+       %{
+         driver: "claude",
+         session_id: launch.native_id,
+         program: cli,
+         argv: ["--resume", launch.native_id],
+         cwd: launch.cwd,
+         env: %{"HOME" => host, "PATH" => "/bin:/usr/bin"}
+       }}
+    end
+
+    vendor = [home: host, user: "fixture", path: "/bin:/usr/bin", claude_config_dir: host]
+    opts = Keyword.merge(ctx.opts, vendor_opts: vendor, prepare: prepare)
+    next = %{s | opts: opts}
+
+    resume =
+      request(next, "turn", %{
+        "task_id" => task.task_id,
+        "expected_rev" => task.revision,
+        "intent" => "continue",
+        "text" => "Private follow-up"
+      })
+
+    assert {:ok, %{task_id: id}} = Service.call(next, resume)
+    {next, id}
+  end
+
+  defp claude_script do
+    ~S"""
+    #!/bin/sh
+    set -eu
+    if [ "$1" = agents ]; then
+      pid=$(cat "$HOME/child")
+      case "$(cat "$HOME/owners")" in
+        sole) printf '[{"sessionId":"thread-a","status":"idle","pid":%s}]\n' "$pid";;
+        other) printf '[{"sessionId":"thread-a","status":"idle","pid":%s},{"sessionId":"thread-a","status":"busy","pid":99}]\n' "$pid";;
+        none) printf '[]\n';;
+      esac
+      exit 0
+    fi
+    printf '%s\n' "$$" > "$HOME/child"
+    IFS= read -r control
+    req=$(printf '%s' "$control" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"default","claude_code_version":"2.1.348"}}}\n' "$req"
+    IFS= read -r prompt
+    printf '%s\n' "$prompt" >> sent
+    echo '{"type":"result","subtype":"success","session_id":"thread-a","is_error":false}'
+    """
+  end
+
+  test "Claude rechecks after initialization and sends no text when a terminal joined the same thread",
+       ctx do
+    {s, id} = claude_resume(ctx, "other")
+    assert_receive {:coding_activity, _, ^id, status} when status in [:failed, :completed], 15_000
+    assert status == :failed
+    assert %{holder: "external", failure: "external_writer"} = detail(s, id)
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  test "a Claude resume with no proof of the owned CLI process is refused before any input",
+       ctx do
+    {s, id} = claude_resume(ctx, "none")
+    assert_receive {:coding_activity, _, ^id, status} when status in [:failed, :completed], 15_000
+    assert status == :failed
+    assert %{failure: "resume_unconfirmed"} = detail(s, id)
+    refute File.exists?(Path.join(ctx.project, "sent"))
+  end
+
+  test "the confirmed Claude process can receive the new instruction exactly once", ctx do
+    {_, id} = claude_resume(ctx, "sole")
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert [%{"message" => %{"content" => [%{"text" => "Private follow-up"}]}}] =
+             read_requests(ctx.project, "sent")
+  end
+
   test "native refusal before resuming leaves a terminal-owned session watch-only without a prompt",
        ctx do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}

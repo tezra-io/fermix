@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Live do
   use GenServer, restart: :temporary
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.BriefEvidence
+  alias FermixCore.Coding.ClaudeHost
   alias FermixCore.Coding.Decision
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Protocol
@@ -136,6 +137,9 @@ defmodule FermixCore.Coding.Live do
       r: r,
       c: c,
       prompt: req["text"],
+      resume_cli:
+        if(program[:driver] == "claude" and is_binary(c.native_id), do: program.program),
+      claim: nil,
       brief: %{owner: BriefEvidence.excerpt(req["text"]), started: System.system_time(:second)},
       stream: nil,
       watch: nil,
@@ -271,6 +275,14 @@ defmodule FermixCore.Coding.Live do
   end
 
   @impl true
+  def handle_info({ref, result}, %{claim: {%Task{ref: ref}, ev}} = s) do
+    Process.demonitor(ref, [:flush])
+    verified(%{s | claim: nil}, ev, result)
+  end
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{claim: {%Task{ref: ref}, ev}} = s),
+    do: verified(%{s | claim: nil}, ev, {:error, :resume_unconfirmed})
+
   def handle_info({:command_host_data, ref, data}, %{stream: %{ref: ref}, outcome: nil} = s) do
     :ok = WorkerManager.ack(s.stream)
     decode(s, data)
@@ -329,7 +341,19 @@ defmodule FermixCore.Coding.Live do
 
   defp event(%{stopping: true} = s, _), do: {:ok, s}
 
-  defp event(%{bound: false} = s, %{"type" => "bound", "native_id" => id} = ev) do
+  defp event(
+         %{bound: false, claim: nil, resume_cli: exe} = s,
+         %{"type" => "bound", "native_id" => id} = ev
+       )
+       when is_binary(exe) and id == s.c.native_id do
+    opts = Keyword.get(s.scope.opts, :vendor_opts, []) |> Keyword.put(:worker, s.stream.host)
+    sup = Keyword.get(s.scope.opts, :task_supervisor, FermixCore.TaskSupervisor)
+    pid = s.stream.pgid
+    job = Task.Supervisor.async_nolink(sup, fn -> ClaudeHost.claim(exe, id, pid, opts) end)
+    {:ok, %{s | claim: {job, ev}}}
+  end
+
+  defp event(%{bound: false, resume_cli: nil} = s, %{"type" => "bound", "native_id" => id} = ev) do
     with :ok <- authorized(s),
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
@@ -405,6 +429,27 @@ defmodule FermixCore.Coding.Live do
        do: {:end_turn, "failed", code}
 
   defp event(_, _), do: {:error, :unexpected_event}
+
+  defp verified(%{stopping: true} = s, _, _), do: {:noreply, s}
+  defp verified(%{outcome: outcome} = s, _, _) when not is_nil(outcome), do: {:noreply, s}
+
+  defp verified(s, ev, :ok) do
+    case event(%{s | resume_cli: nil}, ev) do
+      {:ok, next} -> {:noreply, next}
+      {:error, _reason} -> halt(s, "failed", "resume_unconfirmed")
+    end
+  end
+
+  defp verified(s, _, {:error, :external_writer}), do: halt(s, "failed", "external_writer")
+  defp verified(s, _, {:error, _reason}), do: halt(s, "failed", "resume_unconfirmed")
+
+  @impl true
+  def terminate(_, %{claim: {%Task{} = job, _}}) do
+    Task.shutdown(job, :brutal_kill)
+    :ok
+  end
+
+  def terminate(_, _), do: :ok
 
   defp capture_conclusion(s, %{"kind" => "reply", "phase" => "final", "text" => text}) do
     put_in(s.brief[:agent], BriefEvidence.excerpt(text))

@@ -58,6 +58,23 @@ defmodule FermixCore.Coding.SourcesTest do
     refute inspect(row) =~ "private prompt"
   end
 
+  test "busy and idle Claude processes still own the open session until the CLI releases it",
+       ctx do
+    File.write!(ctx.transcript, user(ctx))
+
+    for status <- ~w(busy idle running waiting active unknown) do
+      active = [%{"sessionId" => @id, "pid" => 321, "status" => status}]
+
+      assert {:ok, %{holder: "external"}} =
+               Sources.claude_entry(ctx.transcript, ctx.source, active, ctx.opts)
+    end
+
+    finished = [%{"sessionId" => @id, "status" => "stopped"}]
+
+    assert {:ok, %{holder: "unknown"}} =
+             Sources.claude_entry(ctx.transcript, ctx.source, finished, ctx.opts)
+  end
+
   test "a Claude header captures the latest real prompt ID, never a tool result, sidechain or prompt text",
        ctx do
     user = Jason.decode!(user(ctx))

@@ -15,7 +15,7 @@ defmodule FermixCore.Coding.WorkerManager do
   alias FermixCore.ProcessGroup
 
   @boot_ms 15_000
-  @type stream :: %{host: pid(), ref: reference(), generation: String.t()}
+  @type stream :: %{host: pid(), ref: reference(), generation: String.t(), pgid: pos_integer()}
   @type server :: GenServer.server()
 
   @doc "Without proof that the execution group is gone, its admission must remain fenced."
@@ -304,7 +304,7 @@ defmodule FermixCore.Coding.WorkerManager do
 
   defp event(state, id, %{pgid: nil} = op, %{"type" => "prepared", "pgid" => pgid})
        when is_integer(pgid) and pgid > 1 do
-    stream = %{host: self(), ref: op.ref, generation: state.generation}
+    stream = %{host: self(), ref: op.ref, generation: state.generation, pgid: pgid}
     GenServer.reply(op.from, {:prepared, stream, pgid, state.record})
     put_in(state.operations[id], %{op | pgid: pgid, from: nil})
   end

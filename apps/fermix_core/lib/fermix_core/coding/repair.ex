@@ -74,7 +74,7 @@ defmodule FermixCore.Coding.Repair do
     do: {:ok, %{changed: 0, reads: 0, after_file: cursor}}
 
   defp refresh(%{vendor: "claude"} = source, store, opts, files, cursor) do
-    results = for {file, _} <- files, do: Sources.claude_entry(file, source, [], opts)
+    results = for {file, _} <- files, do: Sources.claude_entry(file, source, :passive, opts)
     rows = for {:ok, row} <- results, do: row
     save(source, store, opts, rows, length(files), cursor)
   end

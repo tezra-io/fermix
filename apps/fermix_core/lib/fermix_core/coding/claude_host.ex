@@ -46,21 +46,44 @@ defmodule FermixCore.Coding.ClaudeHost do
 
   defp exclusive(%{native_id: id} = t, exe, opts) when is_binary(id) do
     with {:ok, _} <- Transcript.resolve(t, opts),
-         {:ok, spec} <- Native.setup("claude", exe, ~w(agents --json --all), opts),
-         {:ok, %{exit: 0, stdout: data, truncated?: false}} <-
-           Native.run(%{spec | max_output_bytes: 2_097_152}, opts),
-         {:ok, entries} when is_list(entries) <- Jason.decode(data),
-         false <- Enum.any?(entries, &busy?(&1, id)) do
-      :ok
+         {:ok, entries} <- agents(exe, opts) do
+      if Enum.any?(entries, &active?(&1, id)), do: {:error, :external_writer}, else: :ok
     else
-      _ -> {:error, :resume_unconfirmed}
+      {:error, _} -> {:error, :resume_unconfirmed}
     end
   end
 
-  defp busy?(%{"sessionId" => id, "status" => state}, id),
-    do: state not in ~w(stopped completed idle failed)
+  @doc "Claude can initialize twice on one ID. Verify the sole process again immediately before sending."
+  @spec claim(String.t(), String.t(), pos_integer(), keyword()) :: :ok | {:error, atom()}
+  def claim(exe, id, pid, opts)
+      when is_binary(exe) and is_binary(id) and is_integer(pid) and pid > 1 and is_list(opts) do
+    with {:ok, entries} <- agents(exe, opts) do
+      case Enum.filter(entries, &active?(&1, id)) do
+        [%{"pid" => ^pid}] -> :ok
+        [] -> {:error, :resume_unconfirmed}
+        _ -> {:error, :external_writer}
+      end
+    end
+  end
 
-  defp busy?(_, _), do: false
+  @spec active?(map(), String.t()) :: boolean()
+  def active?(%{"sessionId" => id} = entry, id) when is_binary(id),
+    do: entry["status"] not in ~w(stopped completed failed)
+
+  def active?(_, _), do: false
+
+  @spec agents(String.t(), keyword()) :: {:ok, [map()]} | {:error, :agent_list_unavailable}
+  def agents(exe, opts) when is_binary(exe) and is_list(opts) do
+    with {:ok, spec} <- Native.setup("claude", exe, ~w(agents --json --all), opts),
+         {:ok, %{exit: 0, stdout: data, truncated?: false}} <-
+           Native.run(%{spec | max_output_bytes: 2_097_152}, opts),
+         {:ok, entries} when is_list(entries) <- Jason.decode(data),
+         true <- Enum.all?(entries, &is_map/1) do
+      {:ok, entries}
+    else
+      _ -> {:error, :agent_list_unavailable}
+    end
+  end
 
   defp metadata(conn) do
     with {:ok, %{"models" => rows} = init, next} when is_list(rows) and length(rows) <= 100 <-

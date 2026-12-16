@@ -70,6 +70,19 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
   end
 
+  test "a passive Claude file notification cannot release an open terminal's workspace", ctx do
+    s = %{ctx.source | vendor: "claude"}
+    row = %{entry(1, ctx) | agent: "claude", holder: "external"}
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
+    passive = %{row | holder: nil, updated_at: 2}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [passive]})
+    assert {:ok, %{rows: [%{holder: "external"}]}} = catalog(ctx, {:list, s, %{}})
+    verified = %{passive | holder: "unknown"}
+    assert {:ok, 1} = catalog(ctx, {:page, s, [verified], nil, :complete})
+    assert {:ok, %{rows: [%{holder: "unknown"}]}} = catalog(ctx, {:list, s, %{}})
+  end
+
   test "file-only observations coalesce without claiming a known native turn or writer", ctx do
     s = ctx.source
     assert {:ok, :active} = catalog(ctx, {:activate, s})

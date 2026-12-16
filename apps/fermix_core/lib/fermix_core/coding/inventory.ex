@@ -189,14 +189,15 @@ defmodule FermixCore.Coding.Inventory do
 
   defp update_thread(conn, row, thread) do
     sql = """
-    UPDATE coding_threads SET observed_at=?,holder=CASE WHEN holder='managed' THEN holder ELSE ? END,
+    UPDATE coding_threads SET observed_at=?,holder=CASE
+      WHEN holder='managed' OR (holder='external' AND ?2 IS NULL) THEN holder ELSE COALESCE(?2,'unknown') END,
       source_path=COALESCE(?,source_path),fingerprint=?,model=COALESCE(?,model)
       WHERE thread_id=?
     """
 
     DB.execute(conn, sql, [
       row.updated_at,
-      row[:holder] || "unknown",
+      row[:holder],
       row[:source_path],
       Protocol.digest(row),
       row[:model],
