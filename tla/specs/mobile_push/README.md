@@ -1,5 +1,9 @@
 # mobile_push: how a reply reaches the owner's phones as a notification
 
+[Code notification recovery](../mobile_code_push/README.md) extends this
+model to independent per-turn delivery, revision corrections and replacement
+pairings. The chat cursor and Code receipt are independent.
+
 **A design spec, written before the code.** It models the push contract of M51
 (`docs/design/MILESTONE_51_ANDROID_COMPANION_APP.md`, decisions D20 to D22 and
 §10) for one profile, which is one chat on the phone:
