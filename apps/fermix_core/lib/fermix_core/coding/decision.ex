@@ -112,7 +112,15 @@ defmodule FermixCore.Coding.Decision do
           do: {Native.id(), value, word}
 
     labels = for {choice, _, word} <- options, do: %{id: choice, label: word}
-    view = %{field_id: id, label: label, options: labels, free_text: f["free_text"] == true}
+
+    view = %{
+      field_id: id,
+      label: label,
+      options: labels,
+      multiple: f["multiple"] == true,
+      free_text: f["free_text"] == true
+    }
+
     %{view: view, key: key, values: Map.new(options, fn {k, v, _} -> {k, v} end)}
   end
 
@@ -137,9 +145,8 @@ defmodule FermixCore.Coding.Decision do
     results =
       for f <- fields,
           entry = values[f.view.field_id],
-          is_binary(entry),
-          value = f.values[entry] || literal(f.view, entry),
-          is_binary(value),
+          value = selected(f, entry),
+          not is_nil(value),
           into: %{},
           do: {f.key, value}
 
@@ -147,6 +154,15 @@ defmodule FermixCore.Coding.Decision do
   end
 
   defp values(_, _, _), do: {:error, :answer_required}
+
+  defp selected(%{view: %{multiple: true}, values: opts}, list)
+       when is_list(list) and length(list) in 1..24 do
+    values = Enum.map(list, &Map.get(opts, &1))
+    if Enum.all?(values, &is_binary/1) and Enum.uniq(values) == values, do: values
+  end
+
+  defp selected(f, text) when is_binary(text), do: f.values[text] || literal(f.view, text)
+  defp selected(_, _), do: nil
 
   defp literal(%{free_text: true}, value), do: value
   defp literal(_, _), do: nil

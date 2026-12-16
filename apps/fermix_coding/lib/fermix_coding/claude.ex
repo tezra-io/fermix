@@ -1,0 +1,180 @@
+defmodule FermixCoding.Claude do
+  @moduledoc "A bidirectional Claude Code stream for a single new or explicitly resumed session."
+  @behaviour FermixCoding.Driver
+  alias FermixCoding.Claude.Approvals
+  alias FermixCoding.Driver
+
+  @impl true
+  def new(%{"cwd" => dir, "session_id" => id} = spec) when is_binary(id) and is_binary(dir) do
+    %{
+      dir: dir,
+      id: id,
+      stage: :cold,
+      open: nil,
+      turn: Driver.uuid(),
+      mode: get_in(spec, ["permissions", "mode"]),
+      model: spec["expected_model"],
+      pending: %{},
+      review: spec["review"] == true
+    }
+  end
+
+  @impl true
+  def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id})
+      when is_nil(id) or id == s.id do
+    key = Driver.token()
+    {:ok, %{s | stage: :opening, open: key}, [request(key, "initialize")]}
+  end
+
+  def control(%{stage: :bound} = s, %{"type" => "send", "text" => text} = cmd)
+      when is_binary(text) do
+    content = Map.get(cmd, "images", []) ++ [%{"type" => "text", "text" => text}]
+
+    user = %{
+      "type" => "user",
+      "uuid" => s.turn,
+      "message" => %{"role" => "user", "content" => content},
+      "parent_tool_use_id" => nil,
+      "origin" => %{"kind" => "human"}
+    }
+
+    {:ok, %{s | stage: :sent}, [{:write, user}]}
+  end
+
+  def control(s, %{"type" => "interrupt"}), do: {:ok, s, [request(Driver.token(), "interrupt")]}
+  def control(%{stage: :running} = s, %{"type" => "answer"} = msg), do: Approvals.answer(s, msg)
+  def control(_, _), do: {:error, :invalid_control}
+
+  defp request(key, subtype),
+    do:
+      {:write,
+       %{"type" => "control_request", "request_id" => key, "request" => %{"subtype" => subtype}}}
+
+  @impl true
+  def native(s, %{"session_id" => id}) when is_binary(id) and id != s.id,
+    do: {:error, :incompatible}
+
+  def native(%{stage: :opening, open: key} = s, %{
+        "type" => "control_response",
+        "response" => %{
+          "subtype" => "success",
+          "request_id" => key,
+          "response" => info
+        }
+      })
+      when is_map(info) do
+    mode = mode(info["current_permission_mode"])
+
+    if is_binary(mode) and (is_nil(s.mode) or mode == s.mode) and
+         supported?(info["claude_code_version"]) do
+      policy = %{"mode" => mode, "bash_sandbox" => info["sandbox_enabled"]}
+      event = %{"type" => "bound", "native_id" => s.id, "effective" => policy}
+      {:ok, %{s | stage: :bound, mode: mode}, [{:event, event}]}
+    else
+      {:error, :incompatible}
+    end
+  end
+
+  def native(%{stage: :opening}, %{"type" => "control_response"}), do: {:error, :incompatible}
+
+  def native(
+        %{stage: :sent} = s,
+        %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
+      )
+      when id == s.id and dir == s.dir do
+    if mode(m["permissionMode"]) == s.mode and (is_nil(s.model) or s.model == m["model"]) do
+      event = %{"type" => "started", "native_turn" => s.turn, "model" => m["model"]}
+      {:ok, %{s | stage: :running}, [{:event, event}]}
+    else
+      {:error, :incompatible}
+    end
+  end
+
+  def native(_, %{"type" => "system", "subtype" => "init"}), do: {:error, :incompatible}
+
+  def native(%{stage: :running} = s, %{"type" => "control_request"} = request) do
+    if s.review, do: {:error, :permission_denied}, else: Approvals.receive_request(s, request)
+  end
+
+  def native(_, %{"type" => "control_request"}), do: {:error, :unsupported_decision}
+
+  def native(s, %{"type" => "control_cancel_request", "request_id" => id}),
+    do: Approvals.resolve(s, :id, id)
+
+  def native(s, %{"type" => "result", "subtype" => kind, "session_id" => id} = m)
+      when id == s.id do
+    cond do
+      m["api_error_status"] in [401, 403] -> {:error, :signed_out}
+      kind == "success" and m["is_error"] == false -> finish(s, "completed")
+      m["stop_reason"] in ["interrupted", "cancelled"] -> finish(s, "interrupted")
+      true -> finish(s, "failed")
+    end
+  end
+
+  def native(s, %{"type" => "assistant", "message" => %{"content" => items}}) when is_list(items),
+    do: blocks(s, items)
+
+  def native(s, %{"type" => "user", "message" => %{"content" => items}}) when is_list(items) do
+    blocks(s, Enum.filter(items, &match?(%{"type" => "tool_result"}, &1)))
+  end
+
+  def native(s, %{
+        "type" => "stream_event",
+        "event" => %{"delta" => %{"type" => "text_delta", "text" => text}}
+      })
+      when is_binary(text),
+      do:
+        {:ok, s,
+         [Driver.item("reply", %{"phase" => "delta", "text" => Driver.text(text, 8_192)})]}
+
+  def native(s, %{"type" => "system", "subtype" => "compact_boundary"}),
+    do: {:ok, s, [Driver.item("compaction", %{})]}
+
+  def native(s, %{"type" => _}), do: {:ok, s, []}
+  def native(_, _), do: {:error, :invalid_native_frame}
+
+  defp finish(s, outcome),
+    do: {:ok, %{s | stage: :done}, [{:event, %{"type" => "result", "outcome" => outcome}}]}
+
+  defp blocks(s, items) when length(items) <= 256 do
+    {out, next} = Enum.map_reduce(items, s, &block/2)
+    {:ok, next, List.flatten(out)}
+  end
+
+  defp blocks(_, _), do: {:error, :frame_limit}
+
+  defp block(%{"type" => "text", "text" => text}, s),
+    do: {[Driver.item("reply", %{"phase" => "final", "text" => Driver.text(text, 8_192)})], s}
+
+  defp block(%{"type" => "tool_use", "name" => tool, "id" => id}, s) when is_binary(tool) do
+    kind =
+      cond do
+        tool == "Bash" -> "command"
+        tool in ~w(Write Edit MultiEdit NotebookEdit) -> "edit"
+        true -> "tool"
+      end
+
+    {[Driver.item(kind, %{"phase" => "started", "item_id" => id, "name" => tool})], s}
+  end
+
+  defp block(%{"type" => "tool_result", "tool_use_id" => id} = item, s) do
+    {:ok, next, closed} = Approvals.resolve(s, :use_id, id)
+    status = if item["is_error"], do: "failed", else: "completed"
+
+    {closed ++ [Driver.item("tool", %{"item_id" => id, "phase" => "final", "status" => status})],
+     next}
+  end
+
+  defp block(_, s), do: {[], s}
+
+  @spec mode(term()) :: String.t() | nil
+  def mode("default"), do: "manual"
+  def mode(value) when value in ["manual", "acceptEdits", "auto", "plan"], do: value
+  def mode(_), do: nil
+
+  @spec supported?(term()) :: boolean()
+  def supported?(version) when is_binary(version),
+    do: Regex.match?(~r/\A2\.1\.(34[6-9]|3[5-9]\d)\z/, version)
+
+  def supported?(_), do: false
+end

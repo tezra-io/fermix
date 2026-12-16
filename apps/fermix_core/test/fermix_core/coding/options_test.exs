@@ -54,6 +54,26 @@ defmodule FermixCore.Coding.OptionsTest do
     %{scope: s, task: t, req: req}
   end
 
+  defp agent(%{agent: "claude"}, _) do
+    {:ok,
+     %{
+       version: "2.1.348",
+       binary: "/bin/cat",
+       config: %{"mode" => "manual", "bash_sandbox" => nil},
+       auto: true,
+       default_model: "actual",
+       models: [
+         %{
+           model: "alias",
+           resolved: "actual",
+           label: "Model A",
+           efforts: ["medium"],
+           default: true
+         }
+       ]
+     }}
+  end
+
   defp agent(_, _) do
     {:ok,
      %{
@@ -63,6 +83,45 @@ defmodule FermixCore.Coding.OptionsTest do
        default_model: "alpha",
        models: [%{model: "alpha", label: "Model A", efforts: ["medium", "high"], default: true}]
      }}
+  end
+
+  test "Claude uses its own host-reported modes, keeps native permissions separate from the Bash sandbox, and never takes free-form flags",
+       ctx do
+    req = %{ctx.req | "agent" => "claude"}
+    task = %{ctx.task | agent: "claude"}
+    assert {:ok, view} = Options.describe(ctx.scope, req)
+
+    assert Enum.map(view.permissions, & &1.values["mode"]) == [
+             nil,
+             "manual",
+             "acceptEdits",
+             "auto",
+             "plan"
+           ]
+
+    choice = Enum.find(view.permissions, &(&1.values["mode"] == "auto"))
+
+    selected =
+      Map.merge(req, %{
+        "policy_revision" => view.policy_revision,
+        "permission_id" => choice.id,
+        "model_id" => hd(view.models).id
+      })
+
+    assert {:ok, plan} = Options.prepare(task, selected, ctx.scope)
+    assert plan.driver == "claude"
+    assert "--session-id" in plan.argv
+    assert "auto" in plan.argv and "stdio" in plan.argv
+    refute "--resume" in plan.argv
+    refute "--dangerously-skip-permissions" in plan.argv
+    assert plan.expected_model == "actual"
+
+    assert {:error, :invalid_permission} =
+             Options.prepare(
+               task,
+               %{selected | "permission_id" => "bypassPermissions"},
+               ctx.scope
+             )
   end
 
   test "a saved permission is a local account preference and never a CLI configuration edit",

@@ -24,3 +24,6 @@
 {"type":"coding_decision","coding_v":1,"request_id":"request_23","executor_id":"studio_02","binding_revision":1,"task_id":"task_id_01","decision_id":"decision_id_01"}
 {"type":"coding_options","coding_v":1,"request_id":"request_24","executor_id":"studio_02","binding_revision":1,"agent":"codex","account_id":"account_id_01","folder_id":"folder_id_01","task_id":"task_id_01"}
 {"type":"coding_permission","coding_v":1,"request_id":"request_25","executor_id":"studio_02","binding_revision":1,"expected_rev":0,"action_window":"action_window_01","agent":"codex","account_id":"account_id_01","folder_id":"folder_id_01","policy_revision":"policy_revision_01","permission_id":"permission_id_01"}
+{"type":"coding_login_begin","coding_v":1,"request_id":"request_26","executor_id":"studio_02","binding_revision":1,"expected_rev":0,"action_window":"action_window_01","agent":"codex","account_id":"account_id_01"}
+{"type":"coding_login_status","coding_v":1,"request_id":"request_27","executor_id":"studio_02","binding_revision":1,"login_id":"login_id_01","action_window":"action_window_01"}
+{"type":"coding_login_cancel","coding_v":1,"request_id":"request_28","executor_id":"studio_02","binding_revision":1,"expected_rev":1,"action_window":"action_window_01","login_id":"login_id_01"}

@@ -157,6 +157,21 @@ defmodule FermixCore.Coding.ServiceTest do
     refute_received {:discovery, _}
   end
 
+  test "a build with no qualified device login points at the host rather than offering a dead button",
+       ctx do
+    passive = fn vendor, _ ->
+      %{vendor: vendor, state: :signed_out, ready: false, recovery: :device_code}
+    end
+
+    opts = Keyword.merge(ctx.opts, passive: passive, check: passive)
+    assert {:ok, s, %{targets: [target]} = hello} = Service.open(ctx.identity, opts)
+    assert Enum.all?(target.agents, &(&1.recovery == :host))
+    first(s, hello)
+
+    assert {:ok, %{recovery: :host}} =
+             Service.call(s, request(s, "coding_check", %{"agent" => "codex"}))
+  end
+
   test "a failed sign-in check detaches the profile and blocks late discovery", ctx do
     {scope, hello} = open(ctx, ctx.identity)
     first(scope, hello)

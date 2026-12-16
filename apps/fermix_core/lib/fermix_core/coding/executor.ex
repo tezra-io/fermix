@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.Executor do
   @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
 
   alias FermixCore.Coding.Capacity
+  alias FermixCore.Coding.Challenge
   alias FermixCore.Coding.Execution
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.History
@@ -18,6 +19,8 @@ defmodule FermixCore.Coding.Executor do
       {:ok, Map.put(facts(scope, agents), :continued, true)}
     end
   end
+
+  def call(scope, %{"type" => "coding_login_" <> _} = req), do: Challenge.call(scope, req)
 
   def call(scope, %{"type" => "coding_check", "agent" => vendor}) do
     with {:ok, [agent]} <- activate(scope, [vendor]), do: {:ok, agent}
@@ -144,7 +147,7 @@ defmodule FermixCore.Coding.Executor do
   defp activate(scope, vendors) do
     check = Keyword.get(scope.opts, :check, &Host.check/2)
     opts = Keyword.get(scope.opts, :vendor_opts, [])
-    results = Enum.map(vendors, &check.(&1, opts))
+    results = Enum.map(vendors, fn v -> Challenge.surface(check.(v, opts), scope.opts) end)
 
     if scope.authorized?.() do
       Enum.reduce_while(results, {:ok, []}, fn info, {:ok, all} ->

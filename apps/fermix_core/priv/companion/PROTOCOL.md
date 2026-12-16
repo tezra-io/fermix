@@ -1808,3 +1808,20 @@ state before reporting success.
 `coding_read` names an exact notice revision. Pull again on reconnect.
 The primary acknowledges linked changes only after committing the whole
 contiguous prefix. An app cannot acknowledge that internal exchange.
+
+### Agent choices and login
+
+Read `coding_options` with the displayed folder, vendor and account,
+adding the task ID for a continuation. Return the exact `policy_revision`
+on a native Send. Use only the offered model, effort and permission IDs.
+A stale option or a different account requires a fresh preview. Saving
+`coding_permission` updates only that agent's future default on that host.
+An existing session keeps its effective policy. A question that permits
+multiple selections accepts an array of unique option IDs.
+
+Only `recovery = "device_code"` offers a device login. The qualified
+owner installation accepts `coding_login_begin`, `coding_login_status`
+and `coding_login_cancel` in one action window. Only the status request
+returns a challenge. Keep it in volatile memory and cancel on revocation.
+When recovery is `host`, direct the owner to the named computer and
+the vendor CLI. Never ask for credentials in a draft or chat.

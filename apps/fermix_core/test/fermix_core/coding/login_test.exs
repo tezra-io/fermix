@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.LoginTest do
   use ExUnit.Case, async: true
+  alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Login
   alias FermixCore.Coding.WorkerManager
   alias FermixTestSupport.SafeRm
@@ -62,6 +63,56 @@ defmodule FermixCore.Coding.LoginTest do
     assert :ok = Login.cancel(id, "phone", ctx.opts)
     assert_receive {:coding_login, ^id, {:error, :cancelled}}, 15_000
     assert File.read!(Path.join(ctx.home, "cancelled")) == "ok\n"
+  end
+
+  test "a companion can fetch and cancel only its own private device challenge across request processes",
+       ctx do
+    vendor(ctx, @url, @cancel)
+    active = :"coding_login_test_#{System.unique_integer([:positive])}"
+    registry = :"coding_login_events_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, name: active, keys: :unique})
+    start_supervised!({Registry, name: registry, keys: :duplicate})
+    sessions = start_supervised!({DynamicSupervisor, strategy: :one_for_one})
+
+    opts = [
+      active: active,
+      registry: registry,
+      sessions: sessions,
+      vendor_opts: ctx.opts,
+      device_login?: true
+    ]
+
+    s = %{
+      actor: "a",
+      device: "phone",
+      home: "h",
+      executor_id: "machine",
+      owner: "main",
+      opts: opts,
+      binding_revision: 3
+    }
+
+    start = %{"type" => "coding_login_begin", "action_window" => "window1", "agent" => "codex"}
+
+    assert {:ok, %{login_id: id}} =
+             Task.await(Task.async(fn -> Executor.call(s, start) end), 15_000)
+
+    read = %{"type" => "coding_login_status", "login_id" => id, "action_window" => "window1"}
+    assert {:error, :not_authorized} = Executor.call(%{s | actor: "other"}, read)
+    assert {:error, :not_authorized} = Executor.call(s, %{read | "action_window" => "other"})
+
+    assert {:ok, %{state: :challenge, url: @url, code: "ABCD-1234"} = challenge} =
+             Executor.call(s, read)
+
+    refute inspect(challenge) =~ "private_vendor_id"
+    cancel = %{read | "type" => "coding_login_cancel"}
+    assert {:error, :not_authorized} = Executor.call(%{s | device: "other"}, cancel)
+    assert {:ok, %{cancelled: true}} = Executor.call(s, cancel)
+    assert {:error, :not_authorized} = Executor.call(s, read)
+    assert {:error, :host_sign_in_required} = Executor.call(s, %{start | "agent" => "claude"})
+
+    assert {:error, :host_sign_in_required} =
+             Executor.call(%{s | opts: Keyword.put(opts, :device_login?, false)}, start)
   end
 
   test "an untrusted URL cannot reach a device", ctx do

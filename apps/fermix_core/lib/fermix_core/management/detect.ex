@@ -30,6 +30,7 @@ defmodule FermixCore.Management.Detect do
 
   alias FermixCore.Auth.AnthropicLogin
   alias FermixCore.Coding.Capacity
+  alias FermixCore.Coding.Challenge
   alias FermixCore.Coding.Host
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.SignIn
@@ -128,7 +129,11 @@ defmodule FermixCore.Management.Detect do
 
   defp coding_status(executor, agents, opts) do
     attrs = ~w(vendor ready state recovery account_id checked_at billing expires_at)a
-    public = Enum.map(agents, fn row -> row |> Map.take(attrs) |> public_fields() end)
+
+    public =
+      Enum.map(agents, fn row ->
+        row |> Challenge.surface(opts) |> Map.take(attrs) |> public_fields()
+      end)
 
     opts
     |> Keyword.get_lazy(:total_memory_bytes, &Capacity.total/0)

@@ -73,6 +73,12 @@ defmodule FermixCore.Coding.Protocol do
     end
   end
 
+  defp validate_revision(%{"type" => "coding_login_begin", "expected_rev" => n}) when n != 0,
+    do: {:error, :invalid_revision}
+
+  defp validate_revision(%{"type" => "coding_login_cancel", "expected_rev" => n}) when n != 1,
+    do: {:error, :invalid_revision}
+
   defp validate_revision(%{"type" => "coding_continue", "expected_rev" => n}) when n != 0,
     do: {:error, :invalid_revision}
 
@@ -84,11 +90,20 @@ defmodule FermixCore.Coding.Protocol do
   defp validate_revision(_), do: :ok
 
   defp answer?(%{"field_id" => id, "value" => value} = row) when map_size(row) == 2 do
-    is_binary(id) and Regex.match?(@id, id) and is_binary(value) and byte_size(value) in 1..2048 and
-      String.valid?(value) and not String.contains?(value, <<0>>)
+    is_binary(id) and Regex.match?(@id, id) and valid_answer?(value)
   end
 
   defp answer?(_), do: false
+
+  defp valid_answer?(list) when is_list(list) and length(list) in 1..24 do
+    Enum.all?(list, &(is_binary(&1) and Regex.match?(@id, &1))) and
+      length(list) == length(Enum.uniq(list))
+  end
+
+  defp valid_answer?(value),
+    do:
+      is_binary(value) and byte_size(value) in 1..2048 and String.valid?(value) and
+        not String.contains?(value, <<0>>)
 
   defp valid?({"coding_v", @version}), do: true
   defp valid?({"after_seq", n}), do: n in 0..9_007_199_254_740_991

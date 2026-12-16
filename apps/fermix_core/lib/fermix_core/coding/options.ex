@@ -198,6 +198,11 @@ defmodule FermixCore.Coding.Options do
     [%{} | allowed]
   end
 
+  defp choices("claude", host) do
+    modes = if host.auto, do: ~w(manual acceptEdits auto plan), else: ~w(manual acceptEdits plan)
+    [%{} | Enum.map(modes, &%{"mode" => &1})]
+  end
+
   defp choices(_, _), do: []
 
   defp option(key, values) do

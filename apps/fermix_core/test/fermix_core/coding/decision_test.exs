@@ -48,6 +48,35 @@ defmodule FermixCore.Coding.DecisionTest do
              )
   end
 
+  test "a multi-select native question accepts unique offered choices only", _ do
+    field =
+      hd(@question["fields"])
+      |> Map.merge(%{
+        "multiple" => true,
+        "options" => [
+          %{"label" => "First", "value" => "a"},
+          %{"label" => "Second", "value" => "b"}
+        ]
+      })
+
+    {:ok, card} = Decision.issue(%{@question | "fields" => [field]}, @r, "w1")
+    [f] = card.view.fields
+    assert f.multiple
+    values = Enum.map(f.options, & &1.id)
+
+    reply = fn items ->
+      Decision.answer(card, %{
+        "digest" => card.digest,
+        "choice_id" => hd(card.view.choices).id,
+        "answers" => [%{"field_id" => f.field_id, "value" => items}]
+      })
+    end
+
+    assert {:ok, %{answers: %{"provider-question" => ["a", "b"]}}} = reply.(values)
+    assert {:error, :invalid_answer} = reply.([hd(values), hd(values)])
+    assert {:error, :invalid_answer} = reply.(["not-offered"])
+  end
+
   test "several complete actions and a large stream fit a frame without truncated approval controls" do
     cards =
       for _n <- 1..4, into: %{} do

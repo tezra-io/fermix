@@ -3,6 +3,7 @@ defmodule FermixCoding.Stream do
   Bounded, line-oriented native codecs. Keep the unprojected frame and
   request handles in this VM. Only typed events can cross the private pipe.
   """
+  alias FermixCoding.Claude
   alias FermixCoding.Codex
   alias FermixCoding.Driver
 
@@ -10,6 +11,9 @@ defmodule FermixCoding.Stream do
   @type t :: %{codec: module(), state: map(), tail: binary()}
 
   @spec new(map()) :: t() | nil
+  def new(%{"driver" => "claude", "vendor" => "claude", "mode" => "interactive"} = spec),
+    do: %{codec: Claude, state: Claude.new(spec), tail: ""}
+
   def new(%{"driver" => "codex", "vendor" => "codex", "mode" => "interactive"} = spec),
     do: %{codec: Codex, state: Codex.new(spec), tail: ""}
 

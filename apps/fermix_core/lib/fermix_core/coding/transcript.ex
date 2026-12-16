@@ -4,11 +4,56 @@ defmodule FermixCore.Coding.Transcript do
   independent windows. Only explicit titles qualify for the session list.
   A prompt or the vendor's preview never becomes a title.
   """
+  alias FermixCore.Coding.Watcher
+  alias FermixCore.Sandbox.PathPolicy
   @window 65_536
   @filename ~r/\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\.jsonl\z/
 
   @spec name?(String.t()) :: boolean()
   def name?(name) when is_binary(name), do: Regex.match?(@filename, name)
+
+  @doc "Resolve an exact native session during the window before discovery has stored its path."
+  @spec resolve(map(), keyword()) :: {:ok, String.t()} | {:error, atom()}
+  def resolve(%{native_id: id, cwd: cwd} = task, opts)
+      when is_binary(id) and is_binary(cwd) and is_list(opts) do
+    source = source(opts)
+
+    with true <- name?(id <> ".jsonl"),
+         {:ok, path} <- location(source, task[:source_path], id),
+         {:ok, physical} <- Watcher.check(source, path),
+         {:ok, %{native_id: ^id, cwd: recorded}} <- header(physical),
+         {:ok, canonical} <- PathPolicy.resolve_links(recorded),
+         {:ok, ^canonical} <- PathPolicy.resolve_links(cwd) do
+      {:ok, physical}
+    else
+      _ -> {:error, :history_unavailable}
+    end
+  end
+
+  defp location(_, path, _) when is_binary(path), do: {:ok, path}
+
+  defp location(source, nil, id) do
+    with {:ok, dirs} when length(dirs) <= 2048 <- File.ls(source.dir) do
+      matches =
+        for dir <- dirs,
+            path = Path.join([source.dir, dir, id <> ".jsonl"]),
+            {:ok, %{type: :regular}} <- [File.lstat(path)],
+            do: path
+
+      case matches do
+        [path] -> {:ok, path}
+        _ -> {:error, :missing_or_ambiguous}
+      end
+    end
+  end
+
+  @spec source(keyword()) :: map()
+  def source(opts) when is_list(opts) do
+    case Keyword.fetch(opts, :claude_config_dir) do
+      {:ok, dir} -> %{vendor: "claude", dir: Path.join(dir, "projects")}
+      :error -> Watcher.source(%{vendor: "claude"})
+    end
+  end
 
   @spec header(String.t()) :: {:ok, map()} | {:error, term()}
   def header(path) when is_binary(path) do

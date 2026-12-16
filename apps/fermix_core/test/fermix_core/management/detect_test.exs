@@ -227,6 +227,7 @@ defmodule FermixCore.Management.DetectTest do
                "vendor" => "codex",
                "ready" => true,
                "account_id" => "acct_01",
+               "recovery" => "host",
                "billing" => "subscription"
              }
            ] = status["agents"]

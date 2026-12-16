@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.Provider do
   handles have already been resolved against the current account and
   project. There is no generic command operation on either app contract.
   """
+  alias FermixCoding.Claude
+  alias FermixCore.Coding.ClaudeHost
   alias FermixCore.Coding.CodexRPC
   alias FermixCore.Coding.Native
   alias FermixCore.Harness.Vendors
@@ -28,7 +30,14 @@ defmodule FermixCore.Coding.Provider do
   end
 
   defp supported("codex", "0.177." <> _ = v), do: {:ok, v}
+
+  defp supported("claude", v) do
+    if Claude.supported?(v), do: {:ok, v}, else: {:error, :unsupported_cli}
+  end
+
   defp supported(_, _), do: {:error, :unsupported_cli}
+
+  defp probe(%{agent: "claude"} = task, exe, opts), do: ClaudeHost.probe(task, exe, opts)
 
   defp probe(%{agent: "codex"} = task, exe, opts) do
     with {:ok, conn} <- CodexRPC.open(exe, opts) do
@@ -114,6 +123,10 @@ defmodule FermixCore.Coding.Provider do
   end
 
   @spec plan(map(), map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def plan(%{agent: "claude"} = task, host, selected, opts)
+      when is_map(host) and is_map(selected) and is_list(opts),
+      do: ClaudeHost.plan(task, host, selected, opts)
+
   def plan(%{agent: "codex"} = task, host, selected, opts)
       when is_map(host) and is_map(selected) and is_list(opts) do
     with {:ok, cli} <-

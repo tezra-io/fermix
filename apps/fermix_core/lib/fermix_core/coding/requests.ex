@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.Requests do
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
-  @safe ~w(executor_id revision task_id thread_id turn_id status accepted folder_id approved
+  @safe ~w(login_id cancelled executor_id revision task_id thread_id turn_id status accepted folder_id approved
     forgotten notice_id read_revision project_id decision_id source_revision spec_id review_id pinned archived)a
 
   @spec once(map(), map(), function()) :: {:ok, map()} | {:error, term()}
@@ -16,7 +16,8 @@ defmodule FermixCore.Coding.Requests do
   # account evidence and never reads an earlier device's check.
   def once(_s, %{"type" => "coding_continue"}, run) when is_function(run, 0), do: run.()
 
-  def once(s, %{"action_window" => _} = req, run) when is_map(s) and is_function(run, 0) do
+  def once(s, %{"action_window" => _, "expected_rev" => _} = req, run)
+      when is_map(s) and is_function(run, 0) do
     key = %{
       home: s.home,
       owner: s.owner,

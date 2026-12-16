@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.History do
   alias FermixCore.Coding.CodexRPC
   alias FermixCore.Coding.Items
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.Watcher
   alias FermixCore.Harness.Vendors
 
@@ -53,23 +54,20 @@ defmodule FermixCore.Coding.History do
         offset: index
       })
 
-  defp read(%{agent: "claude", source_path: path} = task, client, offset, opts)
-       when is_binary(path) do
-    source = claude_root(opts)
-
-    with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
-         {:ok, physical} <- Watcher.check(source, path),
-         true <- Path.basename(physical, ".jsonl") == task.native_id,
-         {:ok, io} <- :file.open(physical, [:binary, :read, :raw]) do
-      try do
-        read_file(io, task, client, offset, size)
-      after
-        :ok = :file.close(io)
-      end
-    else
-      _ -> {:error, :history_unavailable}
-    end
+  defp read(
+         %{agent: "claude", source_path: nil, native_id: id, cwd: cwd} = task,
+         client,
+         offset,
+         opts
+       )
+       when is_binary(id) and is_binary(cwd) do
+    with {:ok, path} <- Transcript.resolve(task, opts),
+         do: claude(task, path, client, offset, opts)
   end
+
+  defp read(%{agent: "claude", source_path: path} = task, client, offset, opts)
+       when is_binary(path),
+       do: claude(task, path, client, offset, opts)
 
   defp read(%{agent: "codex", native_id: id} = task, client, {cursor, skip}, opts)
        when is_binary(id) do
@@ -85,10 +83,20 @@ defmodule FermixCore.Coding.History do
 
   defp read(_, _, _, _), do: {:error, :history_unavailable}
 
-  defp claude_root(opts) do
-    case Keyword.fetch(opts, :claude_config_dir) do
-      {:ok, dir} -> %{vendor: "claude", dir: Path.join(dir, "projects")}
-      :error -> Watcher.source(%{vendor: "claude"})
+  defp claude(task, path, client, offset, opts) do
+    source = Transcript.source(opts)
+
+    with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
+         {:ok, physical} <- Watcher.check(source, path),
+         true <- Path.basename(physical, ".jsonl") == task.native_id,
+         {:ok, io} <- :file.open(physical, [:binary, :read, :raw]) do
+      try do
+        read_file(io, task, client, offset, size)
+      after
+        :ok = :file.close(io)
+      end
+    else
+      _ -> {:error, :history_unavailable}
     end
   end
 

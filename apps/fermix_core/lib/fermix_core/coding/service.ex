@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Service do
   """
 
   alias FermixCore.Coding.Capacity
+  alias FermixCore.Coding.Challenge
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Native
@@ -130,6 +131,7 @@ defmodule FermixCore.Coding.Service do
     agents =
       for vendor <- @agents do
         passive.(vendor, Keyword.get(scope.opts, :vendor_opts, []))
+        |> Challenge.surface(scope.opts)
         |> Map.take([:vendor, :state, :ready, :recovery])
       end
 

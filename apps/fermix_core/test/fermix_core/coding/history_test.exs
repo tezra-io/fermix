@@ -36,6 +36,26 @@ defmodule FermixCore.Coding.HistoryTest do
     assert [%{kind: "command", status: "completed"}] = Items.codex(command, :phone)
   end
 
+  test "a new managed thread can read its native transcript by exact id before the watcher has observed its filename",
+       ctx do
+    body =
+      Jason.encode!(%{
+        sessionId: @id,
+        cwd: ctx.root,
+        type: "assistant",
+        message: %{content: "Done"}
+      }) <> "\n"
+
+    File.write!(ctx.task.source_path, body)
+    task = Map.merge(ctx.task, %{source_path: nil, cwd: ctx.root})
+
+    assert {:ok, %{items: [%{kind: "reply", text: "Done"}]}} =
+             History.page(task, :phone, %{}, claude_config_dir: ctx.root)
+
+    assert {:error, _} =
+             History.page(%{task | cwd: "/different"}, :phone, %{}, claude_config_dir: ctx.root)
+  end
+
   test "Claude history pages do not forward thinking signatures, usage, hidden blocks or live handles",
        ctx do
     data = [

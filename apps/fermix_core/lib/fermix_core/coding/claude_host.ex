@@ -1,0 +1,154 @@
+defmodule FermixCore.Coding.ClaudeHost do
+  @moduledoc """
+  Ask Claude Code which account model choices and native mode apply on
+  the executor. The sessionless capability probe sends no user message.
+  """
+  alias FermixCoding.Claude
+  alias FermixCoding.Driver
+  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Probe
+  alias FermixCore.Coding.Transcript
+  alias FermixCore.Coding.WorkerManager
+
+  @argv ~w(-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages
+           --permission-prompt-tool stdio --permission-prompts host)
+
+  @spec probe(map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def probe(task, exe, opts) when is_map(task) and is_binary(exe) and is_list(opts) do
+    worker = Keyword.get(opts, :worker, WorkerManager)
+
+    with :ok <- exclusive(task, exe, opts),
+         {:ok, spec} <- Native.setup("claude", exe, @argv ++ ["--no-session-persistence"], opts),
+         inspect = %{spec | cwd: task.cwd, mode: "account", max_output_bytes: 8_388_608},
+         {:ok, stream} <- WorkerManager.start(inspect, worker) do
+      mon = Process.monitor(stream.host)
+
+      try do
+        metadata(%{stream: stream, monitor: mon, rest: ""})
+      after
+        Native.close(stream, mon)
+      end
+    end
+  end
+
+  defp exclusive(%{native_id: nil}, _, _), do: :ok
+
+  defp exclusive(%{native_id: id} = t, exe, opts) when is_binary(id) do
+    with {:ok, _} <- Transcript.resolve(t, opts),
+         {:ok, spec} <- Native.setup("claude", exe, ~w(agents --json --all), opts),
+         {:ok, %{exit: 0, stdout: data, truncated?: false}} <-
+           Native.run(%{spec | max_output_bytes: 2_097_152}, opts),
+         {:ok, entries} when is_list(entries) <- Jason.decode(data),
+         false <- Enum.any?(entries, &busy?(&1, id)) do
+      :ok
+    else
+      _ -> {:error, :resume_unconfirmed}
+    end
+  end
+
+  defp busy?(%{"sessionId" => id, "status" => state}, id),
+    do: state not in ~w(stopped completed idle failed)
+
+  defp busy?(_, _), do: false
+
+  defp metadata(conn) do
+    with {:ok, %{"models" => rows} = init, next} when is_list(rows) and length(rows) <= 100 <-
+           request(conn, "initialize"),
+         {:ok, %{"applied" => applied} = settings, _} when is_map(applied) <-
+           request(next, "get_settings"),
+         mode when is_binary(mode) <- Claude.mode(init["current_permission_mode"]) do
+      models =
+        for %{"value" => name, "displayName" => label} = m <- rows,
+            is_binary(name) and is_binary(label),
+            do: model(m)
+
+      auto = Enum.any?(rows, &(&1["supportsAutoMode"] == true))
+
+      config = %{
+        "mode" => mode,
+        "bash_sandbox" => init["sandbox_enabled"],
+        "model" => applied["model"],
+        "effort" => applied["effort"],
+        "settings" => settings["effective"]
+      }
+
+      {:ok, %{models: models, config: config, default_model: applied["model"], auto: auto}}
+    else
+      _ -> {:error, :unverified_cli}
+    end
+  end
+
+  defp model(m) do
+    efforts =
+      for name <- m["supportedEffortLevels"] || [],
+          name in ~w(low medium high xhigh max),
+          do: name
+
+    %{
+      model: m["value"],
+      resolved: m["resolvedModel"],
+      label: m["displayName"],
+      efforts: efforts,
+      default: m["value"] == "default"
+    }
+  end
+
+  defp request(conn, method) do
+    id = Native.id()
+    msg = %{type: "control_request", request_id: id, request: %{subtype: method}}
+
+    with :ok <- WorkerManager.input(conn.stream, Jason.encode!(msg) <> "\n") do
+      Probe.next(
+        conn,
+        fn
+          %{
+            "type" => "control_response",
+            "response" => %{"request_id" => ^id, "subtype" => "success", "response" => response}
+          } ->
+            {:done, response}
+
+          %{"type" => "control_response", "response" => %{"request_id" => ^id}} ->
+            {:error, :request_failed}
+
+          %{"type" => "control_request"} ->
+            {:error, :unavailable}
+
+          _ ->
+            :skip
+        end,
+        10_000
+      )
+    end
+  end
+
+  @spec plan(map(), map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def plan(task, host, selected, opts)
+      when is_map(task) and is_map(host) and is_map(selected) and is_list(opts) do
+    id = task.native_id || Driver.uuid()
+    session = if task.native_id, do: ["--resume", id], else: ["--session-id", id]
+    model = Enum.find(host.models, &(&1.model == selected.model))
+    expected = if model, do: model.resolved, else: selected.model
+
+    args =
+      @argv ++
+        session ++
+        flag("--model", selected.model) ++
+        flag("--effort", selected.effort) ++
+        flag("--permission-mode", selected.permissions["mode"])
+
+    with {:ok, cli} <- Native.plan("claude", host.binary, args, opts) do
+      attrs =
+        Map.merge(selected, %{
+          driver: "claude",
+          session_id: id,
+          cwd: task.cwd,
+          expected_model: expected
+        })
+
+      {:ok, Native.spec(cli, attrs)}
+    end
+  end
+
+  defp flag(_, nil), do: []
+  defp flag(name, value) when is_binary(value) and value != "", do: [name, value]
+end
