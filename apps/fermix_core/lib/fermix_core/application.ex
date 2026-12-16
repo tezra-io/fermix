@@ -656,6 +656,9 @@ defmodule FermixCore.Application do
       # The invocations the server waits on (M97 §6.1), primary-only: a
       # crash loses only its waiters' routing, and they time out.
       FermixCore.Computers.Calls,
+      # Primary-only. The local executor remains available without memory
+      # and without this optional background summarizer.
+      FermixCore.Coding.BriefScheduler,
       # The trip placer (M89 D13 B), primary-only: places the stops a trip
       # keeps waiting for a place search that could not run, when a Mac
       # that offers places connects (told by the registry above), at

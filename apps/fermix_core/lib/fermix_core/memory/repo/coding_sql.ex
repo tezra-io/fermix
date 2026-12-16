@@ -5,6 +5,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   read the inventory again after a crash without changing delivery ownership.
   """
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.BriefGrants
   alias FermixCore.Coding.Projects
   alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Schema
@@ -51,6 +52,8 @@ defmodule FermixCore.Memory.Repo.CodingSql do
       )
 
   @spec execute(term(), atom() | tuple(), String.t()) :: {:ok, term()} | {:error, term()}
+  def execute(conn, {:brief, op}, _file), do: BriefGrants.execute(conn, op)
+
   def execute(conn, {:projects, op}, _file), do: Projects.execute(conn, op)
 
   def execute(conn, {:route, op}, _file), do: Requests.execute(conn, op)
@@ -145,13 +148,16 @@ defmodule FermixCore.Memory.Repo.CodingSql do
 
   def execute(conn, {:grant_device, scope}, _file) do
     sql = """
-    INSERT INTO coding_devices(home,owner,device,executor_id,generation,continued_at)
-    VALUES(?,?,?,?,?,unixepoch())
+    INSERT INTO coding_devices(home,owner,device,executor_id,generation,continued_at,client,epoch,binding_revision)
+    VALUES(?,?,?,?,?,unixepoch(),?,?,?)
     ON CONFLICT(home,owner,device,executor_id) DO UPDATE SET generation=excluded.generation,
-      continued_at=excluded.continued_at WHERE generation!=excluded.generation
+      continued_at=excluded.continued_at,client=excluded.client,epoch=excluded.epoch,
+      binding_revision=excluded.binding_revision
+    WHERE generation!=excluded.generation OR epoch IS NOT excluded.epoch OR binding_revision IS NOT excluded.binding_revision
     """
 
-    with :ok <- DB.execute(conn, sql, device(scope)), do: {:ok, :granted}
+    data = device(scope) ++ [Atom.to_string(scope.client), scope.epoch, scope.binding_revision]
+    with :ok <- DB.execute(conn, sql, data), do: {:ok, :granted}
   end
 
   def execute(conn, {:device, scope}, _file) do

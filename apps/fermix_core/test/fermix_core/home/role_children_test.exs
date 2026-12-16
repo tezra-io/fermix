@@ -86,6 +86,18 @@ defmodule FermixCore.Home.RoleChildrenTest do
 
   defp tree(role), do: Enum.reject(full_tree(role), &(module(&1) in @host_decided))
 
+  test "only the serving primary schedules project summaries after its Repo starts" do
+    scheduler = FermixCore.Coding.BriefScheduler
+    primary = modules(full_tree(:primary))
+    assert scheduler in primary
+
+    assert Enum.find_index(primary, &(&1 == FermixCore.Memory.Repo)) <
+             Enum.find_index(primary, &(&1 == scheduler))
+
+    for role <- [:candidate, :device], do: refute(scheduler in modules(full_tree(role)))
+    refute scheduler in modules(command_tree(:primary))
+  end
+
   test "only serving daemons own the local execution subtree, outside the personal restart chain" do
     executor = FermixCore.Coding.Supervisor
 

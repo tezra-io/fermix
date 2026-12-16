@@ -3,6 +3,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   use ExUnit.Case, async: false
 
   alias FermixChannels.Test.TwoEngines
+  alias FermixCore.Coding.BriefBatch
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Folders
@@ -12,6 +13,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   alias FermixCore.Computers.Switches
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodeBriefs
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -48,7 +50,9 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       total_memory_bytes: 8_589_934_592
     ]
 
-    linked = [check: check, index: index, store: target] ++ common ++ driver
+    moment = start_supervised!({Agent, fn -> 1_800_000_000 end}, id: :time)
+    now = fn -> Agent.get(moment, & &1) end
+    linked = [brief_now: now, check: check, index: index, store: target] ++ common ++ driver
     e = TwoEngines.start!(switches: [:coding], coding: linked)
 
     opts =
@@ -73,6 +77,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     {:ok, id} = MachineStore.operation(:executor_id, server: target)
 
     %{
+      moment: moment,
       target: target,
       id: id,
       root: root,
@@ -259,6 +264,72 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert_receive {:native, source}, 10_000
     assert source.executor_id == ctx.id and source.home == scope.home
     {scope, read, source}
+  end
+
+  test "only the home summarizes new authorized evidence from the Mac and the Mac retains the result",
+       ctx do
+    test = self()
+
+    key = %{
+      provider: :openai,
+      model: "fixture",
+      auth_mode: :api_key,
+      base_url: "https://test.invalid"
+    }
+
+    opts =
+      Keyword.merge(ctx.opts,
+        brief_enabled?: fn -> true end,
+        brief_adapter: CodeBriefs,
+        brief_routes: fn -> {:ok, [{key, [recipient: test]}]} end,
+        brief_now: fn -> Agent.get(ctx.moment, & &1) end
+      )
+
+    {scope, read, source} = paired(%{ctx | opts: opts})
+    path = Path.join(ctx.root, "Checkout")
+    File.mkdir_p!(Path.join(path, ".git"))
+    assert {:ok, %{"folders" => rows}} = Service.call(scope, %{read | "type" => "coding_folders"})
+
+    assert %{"folder_id" => folder, "revision" => rev} =
+             Enum.find(rows, &(&1["name"] == "Checkout"))
+
+    grant =
+      Map.merge(read, %{
+        "type" => "coding_grant",
+        "request_id" => "allow",
+        "expected_rev" => rev,
+        "action_window" => scope.window,
+        "folder_id" => folder
+      })
+
+    assert {:ok, %{"project_id" => project}} = Service.call(scope, grant)
+    s = %{scope | executor_id: ctx.id, binding_revision: read["binding_revision"]}
+
+    c =
+      CodeBriefs.select(%{
+        s: s,
+        store: ctx.target,
+        project: project,
+        now: 1_800_000_000,
+        source: source,
+        dir: path,
+        folder: folder
+      })
+
+    :ok = CodeBriefs.observe(c, 1, "Wait for the March launch.")
+    Agent.update(ctx.moment, &(&1 + 400))
+    assert {:ok, %{calls: 1, saved: 1}} = BriefBatch.run(opts)
+    assert_received {:brief_call, _, _}
+    assert {:ok, %{rows: [%{"covered" => 1}]}} = CodeBriefs.call(c, "list")
+    assert {:ok, local} = Repo.coding(:store, server: scope.repo)
+
+    assert {:error, :brief_revoked} =
+             MachineStore.operation({:brief, s, project, 1, {:list, 1_800_000_401, ""}},
+               server: local
+             )
+
+    Agent.update(ctx.e.switch_agent, fn _ -> Switches.only([]) end)
+    assert {:error, _} = CodeBriefs.call(c, "list")
   end
 
   test "the VM routes only the named link, on the original executor and without a CLI", ctx do

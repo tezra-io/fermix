@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Service do
   No request on this path is a personal-agent message.
   """
 
+  alias FermixCore.Coding.Briefs
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Challenge
   alias FermixCore.Coding.Cutover
@@ -20,7 +21,9 @@ defmodule FermixCore.Coding.Service do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.AlwaysOn
   alias FermixCore.Home.ComputerName
+  alias FermixCore.Home.Epoch
   alias FermixCore.Memory.Repo
+  alias FermixCore.Setup.ConfigStore
 
   @window_s 86_400
   @agents ~w(codex claude)
@@ -47,6 +50,44 @@ defmodule FermixCore.Coding.Service do
   end
 
   def open(_identity, _opts), do: {:error, :not_authorized}
+
+  @doc "Revalidate a persisted Code binding without a connection, sign-in probe or new consent."
+  @spec resume(map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def resume(%{client: client, device: device, owner: "main"} = binding, opts)
+      when client in [:phone, :desktop] and is_binary(device) and is_list(opts) do
+    repo = Keyword.get(opts, :repo, Repo)
+
+    with :ok <- enabled(opts),
+         {:ok, home} when home == binding.home <- Repo.coding(:home_id, server: repo),
+         {:ok, epoch} when epoch == binding.epoch <- epoch(opts),
+         opts = Keyword.put(opts, :epoch, epoch),
+         local = local_executor(home, repo, opts),
+         s = new_scope(local, binding, repo, opts),
+         {:ok, target} <- restore(s, binding.executor_id),
+         true <-
+           target.binding_revision == binding.binding_revision and
+             target.generation == binding.generation,
+         :ok <- authorized(target, "background") do
+      {:ok, Map.put(target, :authorized?, fn -> permitted?(target) end)}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :stale_binding}
+    end
+  end
+
+  defp epoch(opts) do
+    case Keyword.fetch(opts, :epoch) do
+      {:ok, epoch} -> {:ok, epoch}
+      :error -> Epoch.read(ConfigStore.fermix_home())
+    end
+  end
+
+  defp restore(%{local_id: id} = s, id), do: {:ok, s}
+
+  defp restore(s, id) do
+    {routes, _, _} = Route.targets(s)
+    Route.select(Map.put(s, :routes, routes), id)
+  end
 
   defp enabled(opts) do
     if Keyword.get(opts, :enabled?, &Config.enabled?/0).(), do: :ok, else: {:error, :disabled}
@@ -160,6 +201,10 @@ defmodule FermixCore.Coding.Service do
          :ok <- authorized(scope, request["type"]) do
       Requests.once(scope, request, fn target -> route(target, request) end)
     end
+  end
+
+  defp route(scope, %{"type" => "coding_brief_" <> _} = req) do
+    Briefs.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
   end
 
   defp route(scope, %{"type" => op} = req)

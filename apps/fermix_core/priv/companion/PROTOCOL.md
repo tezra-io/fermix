@@ -1928,3 +1928,38 @@ reviewer, selected-file anchors where recognized, and a stale flag.
 Only a new, explicit continuation on the primary thread with a review
 ID, selected finding IDs and the owner’s instruction forwards current
 findings as quoted data.
+
+### Optional project summaries
+
+The home requires durable memory and **Share project summaries**. With
+either off, session browsing and execution remain available. A summary
+grant never gives the personal agent permission to run a CLI.
+
+Ask `coding_brief_options` for one executor and project. Show the route
+and recipient models and hosts, normal provider billing, daily and batch
+limits, spend and coverage before the owner selects `route_id`. Submit
+`coding_brief_select` with that handle and the returned revision, initially
+zero. Every project starts private. A recipient, endpoint or model change
+requires fresh consent. `coding_brief_exclude` revokes the grant. A pending
+erase on an offline computer prevents new summary calls. A revocation
+cannot recall text already delivered or sent to a provider.
+
+`coding_brief_list` pages the isolated `coding_task` category with
+`next_cursor`. Each row has a task ID, revision, last covered revision,
+change and publication times, source references and attributed facts.
+Show the gap for `pending`, `retry` and `failed` separately from `current`.
+Open the referenced task and turn through Code, never through personal
+memory search. `coding_brief_correct` replaces a task brief with an owner
+decision. `coding_brief_forget` deletes that task’s brief. Both use the
+brief revision. `coding_brief_backfill` requires an explicit task ID and
+its current task revision and covers that task alone. A correction or
+delete supersedes unfinished work. Briefs expire after 30 inactive days.
+
+The executor commits bounded, redacted evidence alongside the task. The
+primary makes at most one summary call at a time after five quiet minutes,
+for at most four tasks and 4,000 input tokens per batch and 12 calls per
+UTC day. Failed and uncertain calls count. Missing usage is shown as
+unreported. The model selects source IDs with no tools and no chat context.
+A single later retry covers a failed attempt. Recheck both the grant and
+source revision to publish. Only the private computer link carries this
+exchange. The companion cannot submit its own summary results.

@@ -122,6 +122,7 @@ defmodule FermixCore.Memory.Repo do
   @mobile_push_cursor_migration_version 78
   @coding_home_migration_version 79
   @coding_routes_version 80
+  @coding_sharing_version 81
   @sqlite_open_intent :readwritecreate
 
   # The home's requests about notes from every machine (M97 §8), all served by
@@ -4262,7 +4263,14 @@ defmodule FermixCore.Memory.Repo do
          }}
 
       :disabled ->
-        {:ok, %{enabled: false, conn: nil, database_path: database_path, history_carry: carry}}
+        {:ok,
+         %{
+           enabled: false,
+           conn: nil,
+           database_path: database_path,
+           history_carry: carry,
+           coding_store: Keyword.get(opts, :coding_store, FermixCore.Harness.MachineStore)
+         }}
 
       {:error, reason} ->
         {:stop, reason}
@@ -5328,9 +5336,24 @@ defmodule FermixCore.Memory.Repo do
   def handle_call({:coding, :store}, _from, %{coding_store: store} = state),
     do: {:reply, {:ok, store}, state}
 
+  # The primary owns routing, pairing and delivery even with personal
+  # memory off. An unused Code surface must not create a new database.
+  def handle_call({:coding, :present?}, _from, state) do
+    {:reply, {:ok, state.conn != nil or File.regular?(state.database_path)}, state}
+  end
+
+  def handle_call({:coding, operation}, _from, %{conn: nil} = state) do
+    case open_connection(true, state.database_path, state.history_carry) do
+      {:ok, conn} ->
+        {:reply, CodingSql.execute(conn, operation, state.database_path), %{state | conn: conn}}
+
+      {:error, reason} ->
+        {:reply, {:error, reason}, state}
+    end
+  end
+
   def handle_call({:coding, operation}, _from, state) do
-    reply = with_connection(state, &CodingSql.execute(&1, operation, state.database_path))
-    {:reply, reply, state}
+    {:reply, CodingSql.execute(state.conn, operation, state.database_path), state}
   end
 
   def handle_call({:admit_harness_run, attrs, executor_id}, _from, state) do
@@ -5739,8 +5762,23 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_phone_call_finished_migration(conn, versions),
          :ok <- apply_mobile_push_cursor_migration(conn, versions),
          :ok <- apply_coding_home_migration(conn, versions),
-         :ok <- apply_coding_routes_migration(conn, versions) do
+         :ok <- apply_coding_routes_migration(conn, versions),
+         :ok <- apply_coding_sharing_migration(conn, versions) do
       :ok
+    end
+  end
+
+  defp apply_coding_sharing_migration(conn, versions) do
+    if @coding_sharing_version in versions do
+      :ok
+    else
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        sql =
+          CodingSchema.sharing() <>
+            "INSERT INTO schema_migrations(version) VALUES (#{@coding_sharing_version});"
+
+        commit_migration(Sqlite3.execute(conn, sql), conn)
+      end
     end
   end
 

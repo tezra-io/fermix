@@ -4,6 +4,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   result or a receipt. Its lifetime never owns an executing provider.
   """
   @behaviour FermixCore.Computers.Capability
+  alias FermixCore.Coding.BriefLink
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Link
   alias FermixCore.Coding.Protocol
@@ -45,6 +46,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   def operation("coding_status"), do: "status"
   def operation("coding_cancel"), do: "cancel"
   def operation("coding_answer"), do: "answer"
+  def operation("coding_brief_sync"), do: "watch"
   def operation("coding_watch"), do: "watch"
 
   def operation(type)
@@ -61,9 +63,13 @@ defmodule FermixCore.Computers.Capabilities.Coding do
 
   def validate(_op, _args), do: invalid()
 
+  defp valid_operation?("watch", %{"type" => "coding_brief_sync"} = req),
+    do: BriefLink.valid?(req)
+
   defp valid_operation?("watch", req), do: Sync.valid?(req)
   defp valid_operation?(_, req), do: Protocol.validate(req) == :ok
 
+  defp dispatch(s, %{"type" => "coding_brief_sync"} = req), do: BriefLink.execute(s, req)
   defp dispatch(s, %{"type" => "coding_watch"} = req), do: Sync.watch(s, req)
   defp dispatch(s, req), do: Executor.call(s, req)
 

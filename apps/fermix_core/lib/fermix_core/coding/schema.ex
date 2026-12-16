@@ -289,6 +289,34 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec sharing() :: String.t()
+  def sharing do
+    """
+    ALTER TABLE coding_devices ADD COLUMN client TEXT;
+    ALTER TABLE coding_devices ADD COLUMN epoch INTEGER;
+    ALTER TABLE coding_devices ADD COLUMN binding_revision INTEGER;
+    CREATE TABLE coding_brief_projects (
+      home TEXT NOT NULL,owner TEXT NOT NULL,executor_id TEXT NOT NULL,project_id TEXT NOT NULL,
+      binding_revision INTEGER NOT NULL,generation INTEGER NOT NULL,route_id TEXT,
+      dirty INTEGER NOT NULL DEFAULT 1,checked INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(home,owner,executor_id,project_id)
+    );
+    CREATE TABLE coding_brief_calls (
+      id TEXT PRIMARY KEY,started INTEGER NOT NULL,input INTEGER,output INTEGER
+    );
+    CREATE INDEX coding_brief_day ON coding_brief_calls(started);
+    CREATE TRIGGER coding_brief_remove AFTER DELETE ON coding_projects BEGIN
+      UPDATE coding_brief_projects SET route_id=NULL,generation=generation+1,dirty=1
+      WHERE home=old.home AND owner=old.owner AND project_id=old.project_id AND route_id IS NOT NULL;
+    END;
+    CREATE TRIGGER coding_brief_destinations AFTER UPDATE OF destinations ON coding_projects
+    WHEN old.destinations!=new.destinations BEGIN
+      UPDATE coding_brief_projects SET route_id=NULL,generation=generation+1,dirty=1
+      WHERE home=old.home AND owner=old.owner AND project_id=old.project_id AND route_id IS NOT NULL;
+    END;
+    """
+  end
+
   @doc "A home ID exists independently of any healthy local execution machine."
   @spec routing() :: String.t()
   def routing do

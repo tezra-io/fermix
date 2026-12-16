@@ -15,6 +15,8 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Capabilities.MCP.OAuth.Grant, as: McpGrant
   alias FermixCore.Capabilities.MCP.Secrets, as: McpSecrets
   alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
+  alias FermixCore.Coding.Briefs
+  alias FermixCore.Coding.BriefScheduler
   alias FermixCore.Coding.Index, as: CodingIndex
   alias FermixCore.ComputerHistory.Config, as: ComputerHistoryConfig
   alias FermixCore.Computers.Switches, as: ComputerSwitches
@@ -842,6 +844,7 @@ defmodule FermixCore.Setup.ConfigStore do
     apply_open_loops_config(Keyword.get(persisted.fermix_core, :open_loops, []))
     apply_cues_config(Keyword.get(persisted.fermix_core, :cues, []))
     apply_memory_config(Keyword.get(persisted.fermix_core, :memory, []))
+    BriefScheduler.changed(Briefs.enabled?([]))
     apply_realtime_config(Keyword.get(persisted.fermix_core, :realtime, []))
     apply_phone_calls_config(Keyword.get(persisted.fermix_core, :phone_calls, []))
     apply_computer_use_config(Keyword.get(persisted.fermix_core, :computer_use, []))

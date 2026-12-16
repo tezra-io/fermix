@@ -84,6 +84,8 @@ defmodule FermixCore.Home.Role do
     {FermixCore.Temporal.DeliverySupervisor, "delivers a fired reminder to a channel"},
     {FermixCore.OpenLoops.Scheduler, "scans open loops and starts their check-ins"},
     {FermixCore.OpenLoops.CheckInSupervisor, "runs an open loop's check-in turn"},
+    {FermixCore.Coding.BriefScheduler,
+     "holds the project sharing grants and calls the selected model"},
     {FermixCore.Harness.Supervisor,
      "reconciles coding runs and delivers a finished one as a continuation turn"},
     {FermixCore.PhoneCalls.Supervisor,
