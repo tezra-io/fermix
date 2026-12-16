@@ -455,6 +455,7 @@ def test_a_cue_trial_that_does_not_settle_is_invalid(tmp_path, monkeypatch):
                                              case, "r1", 0, "cap_spec-c",
                                              checker.eval_root(home))
     assert trial.status == "incomplete" and not trial.valid and trace_id is None
+    assert trial.invalid["reason"] == "cue_unsettled"
 
 
 def test_a_door_that_refuses_makes_the_trial_invalid(tmp_path, monkeypatch):
@@ -462,12 +463,19 @@ def test_a_door_that_refuses_makes_the_trial_invalid(tmp_path, monkeypatch):
     case = _cue_suite_case(tmp_path / "suite")
 
     def refuse(*_a, **_k):
-        raise cue_drive.CueDriveError("the door on 127.0.0.1:45123 did not answer")
+        raise cue_drive.CueDriveError("the door on 127.0.0.1:45123 did not answer",
+                                      cue_drive.DOOR_UNREACHABLE)
 
     monkeypatch.setattr(cue_drive, "drive", refuse)
     trial, _trace, _models = rc._cue_trial(_cfg(home), None, SimpleNamespace(name="cap_spec"),
                                            case, "r1", 0, "cap_spec-c", checker.eval_root(home))
     assert trial.status == "not_running" and not trial.valid
+    assert trial.invalid["reason"] == "door_unreachable"
+
+
+def test_a_cue_drive_failure_is_one_of_its_kinds():
+    with pytest.raises(ValueError):
+        cue_drive.CueDriveError("the door is somewhere else", "elsewhere")
 
 
 def test_a_settled_cue_with_no_run_is_graded_by_its_checker(tmp_path, monkeypatch):

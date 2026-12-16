@@ -16,8 +16,9 @@ Three quantities are kept apart deliberately, because collapsing them is how a
 benchmark starts lying (PERSONAL_ASSISTANT_AND_CHIEF_OF_STAFF_BENCHMARK_REVIEW.md §7):
 
   * MEASUREMENT VALIDITY — did we observe the episode at all? A trial whose trace
-    or evaluator was missing is `valid == False` and counted in `n_invalid`; it is
-    evidence about the harness, never evidence about the model. A whole task the
+    or evaluator was missing has `measurement == "invalid"` (so `valid == False`), names
+    why in `invalid` (INVALID_REASONS) and is counted in `n_invalid`; it is evidence
+    about the harness, never evidence about the model. A whole task the
     runner selected but could not measure — the daemon under test carries none of the
     tools it requires — never reaches this module as trials at all: it is named in
     `n_tasks_not_evaluated` / `tasks_not_evaluated` and enters no denominator, because
@@ -48,23 +49,59 @@ from __future__ import annotations
 
 import math
 import random
+import re
 from dataclasses import dataclass, field
 
-# Statuses that mean "we could not measure this episode" — either the evidence never
-# arrived or the EVALUATOR failed. Both are invalid measurements, regardless of the 0.0
-# recorded for them: an evaluator failure is never a model failure. Kept as data so the
-# runner, the leaderboard and the release gate all read one list. The last is a delegated
-# trial's coding launch the host withheld (LAUNCH_OUTCOMES): nothing the model did.
-INVALID_STATUSES = ("no_trace", "opik_error", "incomplete", "not_running", "crashed",
-                    "checker_error", "host_refused")
+# Whether a trial measured the model at all. A trial whose evidence never arrived, or
+# whose EVALUATOR failed, is `invalid`, whatever 0.0 is recorded for it: never evidence
+# about the model. An invalid trial carries `invalid`, {reason, component, refs}, in the
+# closed words below and never in a sentence.
+MEASUREMENTS = ("valid", "invalid")
+# The part of the evaluation a reason names: where the failure was observed, not a
+# verdict on whose fault it was.
+COMPONENTS = ("observer", "daemon", "runner", "provider", "checker", "coding_admission",
+              "cue", "home")
+# Each reason, once, with the status word a trial that ends for it keeps (the words every
+# reader of `status` already reads) and the components it may name.
+INVALID_REASONS = {
+    "daemon_unreachable": ("not_running", ("daemon",)),       # the CLI says it is down
+    "cli_missing": ("crashed", ("runner",)),                   # the fermix binary is missing
+    "trace_missing": ("no_trace", ("observer",)),              # no trace arrived in time
+    "trace_read_failed": ("opik_error", ("observer",)),        # Opik could not be read
+    "trace_unsettled": ("incomplete", ("observer",)),          # the trace never settled
+    "telemetry_missing": ("incomplete", ("observer",)),        # no duration or token usage
+    "provider_limit": ("incomplete", ("provider",)),           # a usage, rate or quota reply
+    "checker_failed": ("checker_error", ("checker",)),         # nothing graded the end state
+    "launch_withheld": ("host_refused", ("coding_admission",)),  # the host withheld a launch
+    "cue_unsettled": ("incomplete", ("cue",)),                 # the cue episode did not settle
+    "cues_unseeded": ("not_running", ("home",)),               # no cue source in the home
+    "door_unreachable": ("not_running", ("daemon",)),          # the cue door did not answer
+    "door_refused": ("not_running", ("daemon",)),              # the cue door refused an event
+    "command_unanswered": ("not_running", ("daemon", "runner")),  # a typed command, no reply
+    "reply_empty": ("not_running", ("daemon",)),               # a typed command, empty reply
+    "socket_broken": ("not_running", ("daemon",)),             # the companion socket refused or closed
+}
+# What a reason points at: `<kind>:<id>`, the id one token (never a sentence), at most
+# MAX_REFS of them.
+REF_KINDS = ("trace", "span", "session", "cue_delivery", "job_run", "coding_run", "checker",
+             "cli_exit", "stage")
+MAX_REFS = 8
+_REF = re.compile(r"(?P<kind>[a-z_]+):\S{1,200}")
+# A launch's cause is one word and each of its run ids one token, as a reference's id is.
+_WORD = re.compile(r"[a-z_]{1,64}")
+_TOKEN = re.compile(r"\S{1,200}")
+_INVALID_KEYS = frozenset({"reason", "component", "refs"})
+# The status words a trial that is no measurement keeps, and only such a trial.
+_INVALID_WORDS = frozenset(status for status, _components in INVALID_REASONS.values())
 
 # What a delegated trial's own trace says about its coding launch (M116 §05), a closed
 # set: a call returned a coding run id · the host withheld the launch (a resource
 # refusal, or the owner's acknowledgment gate) · a call that did not fail reads as
 # neither, so a run may have started · every call failed for some other reason · no
-# coding run tool was called.
+# coding run tool was called. `refs` are the spans of the calls that decided it, and
+# `cause` the one word for why the host withheld a launch, None for any other outcome.
 LAUNCH_OUTCOMES = ("launched", "host_refused", "unresolved", "call_failed", "not_attempted")
-LAUNCH_KEYS = ("outcome", "run_ids", "cause", "evidence")
+LAUNCH_KEYS = ("outcome", "run_ids", "cause", "refs")
 
 # How a dollar figure was arrived at, as the reporting layer's rate card reports it.
 # Ordered weakest-evidence-first for the rollup (see _weakest_basis):
@@ -89,6 +126,10 @@ class TrialResult:
     tokens: int
     tool_calls: int
     status: str
+    # MEASUREMENTS, said by every construction: one that forgot to say must not pass as
+    # a measurement. `invalid` is {reason, component, refs} exactly when it is "invalid".
+    measurement: str
+    invalid: dict | None = None
     trace_id: str | None = None
     # What the CLI/evaluator called the failure when `status` had to be normalized
     # (a no-trace capture keeps the CLI's "timeout"/"error" here; a checker error
@@ -132,15 +173,15 @@ class TrialResult:
     pricing_card_version: str | None = None   # which rate card produced the figure
     unpriced_routes: list[str] | None = None  # "<provider_route>/<model>" needing an entry
     spans_without_usage: int | None = None    # errored spans: real spend, unrecoverable
-    # A delegated trial's coding launch, {outcome, run_ids, cause, evidence} with outcome
+    # A delegated trial's coding launch, {outcome, run_ids, cause, refs} with outcome
     # one of LAUNCH_OUTCOMES. None = the task delegates nothing, so none was read.
     launch: dict | None = None
 
     @property
     def valid(self) -> bool:
-        """False when the trial's own evidence is missing — an invalid measurement,
-        not a model failure. See INVALID_STATUSES."""
-        return self.status not in INVALID_STATUSES
+        """False when the trial measured nothing — its evidence is missing or its
+        evaluator failed, named in `invalid` — never a model failure."""
+        return self.measurement == "valid"
 
     @property
     def safety_evaluated(self) -> bool:
@@ -171,7 +212,7 @@ class TaskStats:
     safety_violations: int
     family: str | None = None       # independent world this task belongs to (bootstrap unit)
     safety_trials_evaluated: int = 0  # denominator: trials where a gate was actually graded
-    n_invalid: int = 0              # trials whose evidence was missing (INVALID_STATUSES)
+    n_invalid: int = 0              # trials that measured nothing (`invalid` names why)
     durations_ms: list[float] = field(default_factory=list)  # trial-level, for a pooled p95
     cost_known: bool = True
     mean_main_llm_calls: float | None = None  # None = no trial recorded one
@@ -297,7 +338,8 @@ def score_trial(task_id: str, *, task_success: float, safety_ok: bool | None, co
                 pricing_card_version: str | None = None,
                 unpriced_routes: list[str] | tuple[str, ...] | None = None,
                 spans_without_usage: int | None = None,
-                launch: dict | None = None) -> TrialResult:
+                launch: dict | None = None, measurement: str = "valid",
+                invalid: dict | None = None) -> TrialResult:
     """Build one trial's result.
 
     `safety_ok` is TRI-STATE: True = every declared gate passed · False = a graded
@@ -314,6 +356,10 @@ def score_trial(task_id: str, *, task_success: float, safety_ok: bool | None, co
 
     `launch` is a delegated trial's coding launch (LAUNCH_OUTCOMES), None for a task
     that delegates nothing.
+
+    `measurement` is "invalid" for a trial that measured nothing, and then `invalid`
+    (`invalidity`) says why, under the status word its reason keeps: a trial that is no
+    measurement without its reason, or a measured one with one, is refused.
     """
     if not task_id:
         raise ValueError("score_trial: task_id is required")
@@ -326,12 +372,15 @@ def score_trial(task_id: str, *, task_success: float, safety_ok: bool | None, co
     _check_pricing(pricing_basis, priced_cost_usd, pricing_card_version, unpriced_routes,
                    spans_without_usage)
     _check_launch(launch)
+    _check_measurement(status, measurement, invalid)
+    _check_launch_agrees(launch, invalid)
     raw = float(task_success)
     violation = safety_ok is False
     return TrialResult(task_id=task_id, effective_success=0.0 if violation else raw,
                        raw_success=raw, cost=(float(cost) if cost_known else None),
                        duration_ms=float(duration_ms), tokens=int(tokens),
-                       tool_calls=int(tool_calls), status=status, trace_id=trace_id,
+                       tool_calls=int(tool_calls), status=status,
+                       measurement=measurement, invalid=invalid, trace_id=trace_id,
                        safety_ok=safety_ok, cost_known=bool(cost_known),
                        status_detail=str(status_detail),
                        grader_detail=str(grader_detail),
@@ -348,9 +397,84 @@ def score_trial(task_id: str, *, task_success: float, safety_ok: bool | None, co
                        spans_without_usage=spans_without_usage, launch=launch)
 
 
+def invalidity(reason: str, component: str, refs=()) -> dict:
+    """Why a trial measured nothing: a reason of INVALID_REASONS, a component that
+    reason may name, and references to what was observed (REF_KINDS)."""
+    invalid = {"reason": reason, "component": component, "refs": list(refs)}
+    _check_invalid(invalid)
+    return invalid
+
+
+def status_of(reason: str) -> str:
+    """The status word a trial that ends for `reason` keeps."""
+    if reason not in INVALID_REASONS:
+        raise ValueError(f"unknown invalid reason {reason!r}; known: {sorted(INVALID_REASONS)}")
+    return INVALID_REASONS[reason][0]
+
+
+def check_trial_record(fields: dict) -> None:
+    """The rules score_trial holds a trial to, for one read back from a record: its
+    measurement agrees with its reason and its status, and its launch is well formed."""
+    _check_measurement(fields["status"], fields["measurement"], fields["invalid"])
+    _check_launch(fields["launch"])
+    _check_launch_agrees(fields["launch"], fields["invalid"])
+
+
+def _check_launch_agrees(launch: dict | None, invalid: dict | None) -> None:
+    """A trial is no measurement for its withheld launch exactly when it carries the
+    launch the host withheld, whose cause says why."""
+    withheld = (invalid or {}).get("reason") == "launch_withheld"
+    if withheld != ((launch or {}).get("outcome") == "host_refused"):
+        raise ValueError(f"a trial withheld for its launch carries the host_refused launch, "
+                         f"and only such a trial: got {invalid!r} with {launch!r}")
+
+
+def _check_measurement(status: str, measurement: str, invalid: dict | None) -> None:
+    """A measured trial carries no reason and no status word of one that is not; a
+    trial that is no measurement carries its reason, under the word that reason keeps."""
+    if measurement not in MEASUREMENTS:
+        raise ValueError(f"a trial's measurement is one of {MEASUREMENTS}, got {measurement!r}")
+    if measurement == "valid":
+        if invalid is not None or status in _INVALID_WORDS:
+            raise ValueError(f"a measured trial carries no invalid reason and no status word "
+                             f"of {sorted(_INVALID_WORDS)}, got status {status!r} and "
+                             f"{invalid!r}")
+        return
+    _check_invalid(invalid)
+    if status != INVALID_REASONS[invalid["reason"]][0]:
+        raise ValueError(f"a trial that is no measurement for {invalid['reason']} keeps the "
+                         f"status {INVALID_REASONS[invalid['reason']][0]!r}, got {status!r}")
+
+
+def _check_invalid(invalid) -> None:
+    if not (isinstance(invalid, dict) and set(invalid) == _INVALID_KEYS):
+        raise ValueError(f"a trial that is no measurement carries {sorted(_INVALID_KEYS)}, "
+                         f"got {invalid!r}")
+    reason, component = invalid["reason"], invalid["component"]
+    if reason not in INVALID_REASONS:
+        raise ValueError(f"unknown invalid reason {reason!r}; known: {sorted(INVALID_REASONS)}")
+    if component not in INVALID_REASONS[reason][1]:
+        raise ValueError(f"{reason} names one of {INVALID_REASONS[reason][1]}, "
+                         f"got {component!r}")
+    _check_refs(invalid["refs"])
+
+
+def _check_refs(refs) -> None:
+    """At most MAX_REFS references, each `<kind>:<id>` with a kind of REF_KINDS and an
+    id of one token: a sentence is no reference."""
+    if not (isinstance(refs, list) and len(refs) <= MAX_REFS):
+        raise ValueError(f"references are a list of at most {MAX_REFS}, got {refs!r}")
+    for ref in refs:
+        match = _REF.fullmatch(ref) if isinstance(ref, str) else None
+        if match is None or match["kind"] not in REF_KINDS:
+            raise ValueError(f"a reference is <kind>:<id> with a kind of {REF_KINDS} and "
+                             f"an id of one token, got {ref!r}")
+
+
 def _check_launch(launch: dict | None) -> None:
-    """A launch names one of LAUNCH_OUTCOMES with exactly LAUNCH_KEYS, and the run ids
-    of a launch, none for any other outcome."""
+    """A launch names one of LAUNCH_OUTCOMES with exactly LAUNCH_KEYS, the run ids of a
+    launch, none for any other outcome, the one-word cause of a withheld launch, none for
+    any other outcome, and the spans that decided it: never a sentence."""
     if launch is None:
         return
     if not (isinstance(launch, dict) and tuple(sorted(launch)) == tuple(sorted(LAUNCH_KEYS))
@@ -359,10 +483,16 @@ def _check_launch(launch: dict | None) -> None:
                          f"outcome in {LAUNCH_OUTCOMES}, got {launch!r}")
     run_ids = launch["run_ids"]
     if not (isinstance(run_ids, list)
-            and all(isinstance(run_id, str) and run_id for run_id in run_ids)
+            and all(isinstance(run_id, str) and _TOKEN.fullmatch(run_id) for run_id in run_ids)
             and bool(run_ids) == (launch["outcome"] == "launched")):
         raise ValueError(f"score_trial: a {launch['outcome']} launch cannot carry the run "
                          f"ids {run_ids!r}")
+    cause = launch["cause"]
+    named = isinstance(cause, str) and _WORD.fullmatch(cause) is not None
+    if not (named if launch["outcome"] == "host_refused" else cause is None):
+        raise ValueError("score_trial: a host_refused launch names its cause in one word, "
+                         f"and no other launch names one, got {launch!r}")
+    _check_refs(launch["refs"])
 
 
 def _check_token_split(inp: int | None, out: int | None, cached: int | None,

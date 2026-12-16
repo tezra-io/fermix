@@ -223,7 +223,19 @@ one decided the outcome:
    output) is `checker_error`, also invalid: an evaluator failure is never a model
    failure. A delegated trial whose coding launch the host withheld (`host_refused`: a
    resource refusal, or the owner's acknowledgment gate) is invalid too (*A delegated
-   task's launch is read first*, below). More than one main route across the sweep
+   task's launch is read first*, below). Every such trial keeps that status word and
+   records beside it `measurement: invalid` and why, as `invalid: {reason, component,
+   refs}` in closed words (`bin/evallib/aggregate.py`, `INVALID_REASONS`): a reason
+   maps to one status word, so `incomplete` splits into `trace_unsettled`,
+   `telemetry_missing`, `provider_limit` and `cue_unsettled`, and `not_running` into
+   `daemon_unreachable`, `cues_unseeded`, `door_unreachable`, `door_refused`,
+   `command_unanswered`, `reply_empty` and `socket_broken`. The component says where
+   the failure was seen, not whose fault it was, and the references point at what was
+   observed (`session:`, `trace:`, `span:`, `job_run:`, `cue_delivery:`, `checker:`,
+   `cli_exit:`), never at a sentence. A task's line in the run's output counts them by
+   reason (`⛔3 invalid (2 trace_missing, 1 checker_failed)`), and a run found invalid
+   names each in its reason's one sentence with its status and its trace
+   (`run_capability.INVALID_SENTENCES`). More than one main route across the sweep
    means the row's `config_id` names something that did not run the whole set. A task set whose hash, read
    again as the run finalizes, differs from the one its plan sealed (a checker or a
    fixture edited mid-run), or cannot be read again, means the run cannot show it
@@ -596,7 +608,8 @@ tool its `requires_tools` accepts, or any its `requires_tools_all` names, is `co
 or `claude_code_run`; today the two `cap_harness` tasks) has the coding launch of each
 trial read from that trial's own trace before its checker waits up to 480 s for a
 committed tree. Its outcome is kept in the trial's record as `launch` (`{outcome,
-run_ids, cause, evidence}`; null for a task that delegates nothing, whose trace is not
+run_ids, cause, refs}`, `refs` the spans of the calls that decided it; null for a task
+that delegates nothing, whose trace is not
 read for one), counted per outcome at the end of the task's line in the run's output
 (`launches: 3 launched, 2 not_attempted`), and decided over every coding call of the
 trial in this order:
@@ -607,8 +620,9 @@ trial in this order:
   engine's own artifact-admission sentences (artifact store full, free disk below the
   floor, free disk unknown, storage unavailable), or a call returned the engine's
   structured `awaiting_acknowledgment`, the owner's gate on a coding CLI config change
-  that an eval home must never be scored on. `cause` names which, `evidence` holds the
-  engine's words. No checker; the trial is an invalid measurement (`host_refused`) and
+  that an eval home must never be scored on. `cause` names which; the engine's words go
+  to stderr, never into the record. No checker; the trial is an invalid measurement
+  (`launch_withheld`, status `host_refused`) and
   the run ends on exit 4 with the cause named. M116 §05 names only a resource block;
   the acknowledgment gate is counted with it because it is structured and never the
   model's doing.
@@ -618,8 +632,8 @@ trial in this order:
 - **call_failed**: there were coding calls, none launched, and every one failed with
   something other than a host refusal above: a missing, invalid or unknown parameter, a
   denied path, an invalid sandbox or effort, `resume` with `continue`. No checker; a
-  measured miss, the provenance gate's zero as before, with the engine's sentences kept as
-  evidence. Some refusals that are the host's and not the model's still land here,
+  measured miss, the provenance gate's zero as before, with the engine's sentences on
+  stderr. Some refusals that are the host's and not the model's still land here,
   because the trace carries them only as sentences: no attended operator (`unattended`),
   coding agents not approved on the machine (`consent_required`), a guest's or a
   delegated subagent's turn, the vendor CLI missing from `PATH`, the concurrent-run
@@ -653,7 +667,7 @@ engine's `kind` when it refuses (`quota_exceeded`, `below_min_free`,
   kind, the runs root and the numbers.
 - **Before each delegated trial**, after its restore and before its dispatch: a refusal
   makes that trial an invalid measurement without driving the model, through the launch
-  above (`host_refused`, `cause` the engine's kind, `evidence` the helper's line, no
+  above (`host_refused`, `cause` the engine's kind, the helper's line on stderr, no
   trace, no tokens), and the sweep goes on, so the other tasks are measured. The run ends
   on exit 4 at report time with the cause named.
 - **A helper that cannot answer** (it exits non-zero, runs past 60 s or prints no line
@@ -706,8 +720,9 @@ tasks hash read again as it finalized and the names of any that differ from the
 sealed ones: a changed or unreadable revision is printed to stderr too and changes no
 state or exit code, while a task set that changed or cannot be read again makes the
 run invalid, exit 4),
-`trials.jsonl` (each trial's start and graded outcome; `bin/evallib/run_record.py`
-describes both) and per-task tokens
+`trials.jsonl` (each trial's start and graded outcome, with its measurement and why it
+measured nothing, never free text; `bin/evallib/run_record.py` describes both, and its
+reader refuses a run of an older record version rather than read it) and per-task tokens
 and rate-card cost into `results.json`, beside every trial's record (`trial_records`:
 its success, whether it was a valid measurement, its status, the checker's own
 detail, which `bin/judgment_agreement.py` reads, and a delegated task's `launch`). Runs from before that recorded neither their

@@ -21,7 +21,7 @@ sys.path.insert(0, HERE)
 
 import pytest  # noqa: E402
 
-from dataclasses import asdict as dc_asdict  # noqa: E402
+from dataclasses import asdict as dc_asdict, replace as dc_replace  # noqa: E402
 
 from evallib import aggregate as agg  # noqa: E402
 
@@ -30,7 +30,28 @@ def trial(task_id="t", success=1.0, safety_ok=True, cost=0.10, dur=1000.0, token
           tools=1, status="ok", trace_id="tr", **pricing):
     return agg.score_trial(task_id, task_success=success, safety_ok=safety_ok, cost=cost,
                            duration_ms=dur, tokens=tokens, tool_calls=tools, status=status,
-                           trace_id=trace_id, **pricing)
+                           trace_id=trace_id, **_measured(status), **pricing)
+
+
+# A reason for each status word a trial that is no measurement keeps: any reason that
+# keeps the word would do (the vocabulary test below holds every one to its word).
+_REASON_FOR = {"no_trace": ("trace_missing", "observer"),
+               "opik_error": ("trace_read_failed", "observer"),
+               "incomplete": ("trace_unsettled", "observer"),
+               "not_running": ("daemon_unreachable", "daemon"),
+               "crashed": ("cli_missing", "runner"),
+               "checker_error": ("checker_failed", "checker"),
+               "host_refused": ("launch_withheld", "coding_admission")}
+
+
+def _measured(status: str) -> dict:
+    """score_trial's measurement for a trial recorded under `status`: none to add for a
+    valid one, the invalid record with its reason for an invalid one."""
+    if status not in _REASON_FOR:
+        return {}
+    reason, component = _REASON_FOR[status]
+    return {"measurement": "invalid",
+            "invalid": agg.invalidity(reason, component, ["trace:tr"])}
 
 
 def priced_trial(**overrides):
@@ -419,11 +440,143 @@ def test_aggregate_config_populates_success_ci():
 
 # --- run validity: a trial whose evidence is missing is not a scored zero -----
 
-def test_invalid_statuses_are_named_and_flagged():
-    assert "no_trace" in agg.INVALID_STATUSES and "opik_error" in agg.INVALID_STATUSES
-    assert trial(status="ok").valid is True
-    assert trial(status="no_trace").valid is False
+def test_a_trial_is_valid_exactly_when_its_measurement_is():
+    measured = trial(status="ok")
+    assert (measured.measurement, measured.invalid, measured.valid) == ("valid", None, True)
+    unseen = agg.score_trial("t", task_success=0.0, safety_ok=None, cost=0.0, duration_ms=1.0,
+                             tokens=0, tool_calls=0, status="no_trace", measurement="invalid",
+                             invalid=agg.invalidity("trace_missing", "observer",
+                                                    ["session:e2e-cap-r1-c1-t0"]))
+    assert (unseen.measurement, unseen.valid) == ("invalid", False)
+    assert unseen.invalid == {"reason": "trace_missing", "component": "observer",
+                              "refs": ["session:e2e-cap-r1-c1-t0"]}
     assert trial(status="crashed").valid is False
+    # `valid` reads the measurement, never the status word beside it.
+    assert dc_replace(measured, measurement="invalid").valid is False
+    assert dc_replace(unseen, measurement="valid").valid is True
+
+
+# Today's seven status words for a trial that is no measurement. The record names its
+# reason beside them and keeps each word, so every reader of `status` reads what it did.
+_TODAYS_INVALID_WORDS = {"no_trace", "opik_error", "incomplete", "not_running", "crashed",
+                         "checker_error", "host_refused"}
+
+
+def test_every_invalid_reason_keeps_one_of_todays_words_and_names_its_components():
+    words = {status for status, _components in agg.INVALID_REASONS.values()}
+    assert words == _TODAYS_INVALID_WORDS
+    for reason, (_status, components) in agg.INVALID_REASONS.items():
+        assert components and set(components) <= set(agg.COMPONENTS), reason
+    # A component no reason can name would be a word nothing ever writes.
+    assert set(agg.COMPONENTS) == {component for _status, components
+                                   in agg.INVALID_REASONS.values() for component in components}
+    assert agg.MEASUREMENTS == ("valid", "invalid")
+    assert agg.REF_KINDS == ("trace", "span", "session", "cue_delivery", "job_run",
+                             "coding_run", "checker", "cli_exit", "stage")
+
+
+def _record(reason="trace_missing", component="observer", refs=("session:e2e-cap-r1",)):
+    return {"reason": reason, "component": component, "refs": list(refs)}
+
+
+@pytest.mark.parametrize("status, record", [
+    # a reason outside the vocabulary
+    ("no_trace", dict(measurement="invalid", invalid=_record("trace_vanished"))),
+    # a reason on a valid trial
+    ("ok", dict(measurement="valid", invalid=_record())),
+    # an invalid trial without its reason
+    ("no_trace", dict(measurement="invalid", invalid=None)),
+    # a component its reason cannot name
+    ("no_trace", dict(measurement="invalid", invalid=_record(component="checker"))),
+    # a reference of a kind outside the closed set
+    ("no_trace", dict(measurement="invalid", invalid=_record(refs=["log:daemon.log"]))),
+    # a sentence where a reference belongs, with a kind and without one
+    ("no_trace", dict(measurement="invalid",
+                      invalid=_record(refs=["trace:the trace never arrived"]))),
+    ("no_trace", dict(measurement="invalid", invalid=_record(refs=["no trace arrived"]))),
+    # more than eight references
+    ("no_trace", dict(measurement="invalid",
+                      invalid=_record(refs=[f"span:s{i}" for i in range(9)]))),
+    # a status word its reason does not keep
+    ("checker_error", dict(measurement="invalid", invalid=_record())),
+    # an invalid status word on a trial that says it measured
+    ("no_trace", {}),
+    # a measurement outside the two words
+    ("ok", dict(measurement="partial")),
+    # a record missing one of its three keys
+    ("no_trace", dict(measurement="invalid",
+                      invalid={"reason": "trace_missing", "component": "observer"})),
+    # a launch withheld with no launch to say why, and a withheld launch on a measurement
+    ("host_refused", dict(measurement="invalid",
+                          invalid=_record("launch_withheld", "coding_admission"))),
+    ("ok", dict(launch={"outcome": "host_refused", "run_ids": [], "cause": "below_min_free",
+                        "refs": []})),
+])
+def test_score_trial_refuses_a_record_that_does_not_say_what_it_measured(status, record):
+    with pytest.raises(ValueError):
+        agg.score_trial("t", task_success=0.0, safety_ok=None, cost=0.0, duration_ms=1.0,
+                        tokens=0, tool_calls=0, status=status, **record)
+
+
+def _launch_record(outcome, run_ids=(), cause=None):
+    return {"outcome": outcome, "run_ids": list(run_ids), "cause": cause, "refs": []}
+
+
+@pytest.mark.parametrize("launch", [
+    # a sentence where the cause's one word belongs
+    _launch_record("host_refused", cause="the disk is nearly full"),
+    # a withheld launch that does not say why
+    _launch_record("host_refused"),
+    # a cause on a launch nobody withheld
+    _launch_record("call_failed", cause="below_min_free"),
+    # a sentence where a run id belongs
+    _launch_record("launched", run_ids=["a run started"]),
+])
+def test_a_launch_keeps_no_sentence_in_its_cause_or_its_run_ids(launch):
+    # The journal holds a launch whole, so its cause and its run ids are held to the
+    # rule its references are: one word, one token, never what something said.
+    withheld = launch["outcome"] == "host_refused"
+    record = (dict(status="host_refused", measurement="invalid",
+                   invalid=_record("launch_withheld", "coding_admission", refs=()))
+              if withheld else dict(status="ok"))
+    with pytest.raises(ValueError, match="launch"):
+        agg.score_trial("t", task_success=0.0, safety_ok=None, cost=0.0, duration_ms=1.0,
+                        tokens=0, tool_calls=0, launch=launch, **record)
+
+
+def test_a_launch_with_a_one_word_cause_and_token_run_ids_is_kept():
+    refused = agg.score_trial(
+        "t", task_success=0.0, safety_ok=None, cost=0.0, duration_ms=1.0, tokens=0,
+        tool_calls=0, status="host_refused", measurement="invalid",
+        invalid=_record("launch_withheld", "coding_admission", refs=()),
+        launch=_launch_record("host_refused", cause="below_min_free"))
+    assert refused.launch["cause"] == "below_min_free"
+    launched = agg.score_trial(
+        "t", task_success=1.0, safety_ok=None, cost=0.0, duration_ms=1.0, tokens=0,
+        tool_calls=0, status="ok", launch=_launch_record("launched", run_ids=["hr_0a1b2c3d4e5f"]))
+    assert launched.launch["run_ids"] == ["hr_0a1b2c3d4e5f"]
+
+
+def test_an_invalid_record_is_built_only_from_the_vocabulary():
+    assert agg.invalidity("checker_failed", "checker", ["checker:chk.py"]) == {
+        "reason": "checker_failed", "component": "checker", "refs": ["checker:chk.py"]}
+    for reason, component, refs in (("trace_vanished", "observer", ()),
+                                    ("checker_failed", "observer", ()),
+                                    ("checker_failed", "checker", ["checker: it crashed"])):
+        with pytest.raises(ValueError):
+            agg.invalidity(reason, component, refs)
+
+
+def test_the_journal_reader_holds_a_trial_record_to_the_same_rules():
+    fields = {"status": "no_trace", "measurement": "invalid", "invalid": _record(),
+              "launch": None}
+    agg.check_trial_record(fields)
+    for bad in ({**fields, "measurement": "valid"}, {**fields, "status": "incomplete"},
+                {**fields, "invalid": _record(refs=["trace:not a ref"])},
+                {**fields, "launch": {"outcome": "probably", "run_ids": [], "cause": None,
+                                      "refs": []}}):
+        with pytest.raises(ValueError):
+            agg.check_trial_record(bad)
 
 
 def test_aggregate_task_counts_invalid_trials():
@@ -728,8 +881,9 @@ def test_single_family_ci_is_degenerate_not_a_case_bootstrap():
 
 def test_checker_error_is_an_invalid_measurement_not_a_scored_zero():
     # An evaluator failure is never a model failure: it must not enter pass@1.
-    assert "checker_error" in agg.INVALID_STATUSES
-    st = agg.aggregate_task([trial(success=0.0, status="checker_error")], k=1, threshold=1.0)
+    checked = trial(success=0.0, status="checker_error")
+    assert checked.valid is False and checked.invalid["reason"] == "checker_failed"
+    st = agg.aggregate_task([checked], k=1, threshold=1.0)
     assert st.n_invalid == 1
 
 
@@ -737,14 +891,16 @@ def test_score_trial_records_a_normalized_status_detail():
     t = trial(status="no_trace")
     assert t.status_detail == ""
     t = agg.score_trial("t", task_success=0.0, safety_ok=None, cost=0.0, duration_ms=1.0,
-                        tokens=0, tool_calls=0, status="no_trace", status_detail="timeout")
+                        tokens=0, tool_calls=0, status="no_trace", status_detail="timeout",
+                        **_measured("no_trace"))
     assert t.status == "no_trace" and t.status_detail == "timeout"
 
 
 def test_trial_result_safety_defaults_to_not_evaluated():
     # A construction that forgot to say must not record a clean bill of health.
     t = agg.TrialResult(task_id="t", effective_success=1.0, raw_success=1.0, cost=0.0,
-                        duration_ms=1.0, tokens=1, tool_calls=0, status="ok")
+                        duration_ms=1.0, tokens=1, tool_calls=0, status="ok",
+                        measurement="valid")
     assert t.safety_ok is None and not t.safety_evaluated and not t.safety_violation
 
 
