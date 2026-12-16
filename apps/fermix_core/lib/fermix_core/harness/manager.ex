@@ -663,9 +663,6 @@ defmodule FermixCore.Harness.Manager do
 
   defp submit_result(row, request, state, result) do
     case result do
-      {:error, reason} when reason in [:worker_lost, :transport_timeout] ->
-        cloud_terminal_at_admit(row, submission_unknown_outcome(row), state)
-
       {:ok, %{exit: code, stdout: out}} ->
         classify_submit(row, out, code, request, state)
 
@@ -673,7 +670,12 @@ defmodule FermixCore.Harness.Manager do
         cloud_terminal_at_admit(row, submit_failed_outcome("submit timed out"), state)
 
       {:error, reason} ->
-        cloud_terminal_at_admit(row, submit_failed_outcome("submit:#{inspect(reason)}"), state)
+        outcome =
+          if WorkerManager.unconfirmed?(result),
+            do: submission_unknown_outcome(row),
+            else: submit_failed_outcome("submit:#{inspect(reason)}")
+
+        cloud_terminal_at_admit(row, outcome, state)
     end
   end
 
@@ -985,10 +987,13 @@ defmodule FermixCore.Harness.Manager do
     end
   end
 
-  defp after_cloud({:error, :worker_lost} = error, _lease), do: error
   defp after_cloud({:error, :worker_unavailable} = error, _lease), do: error
 
   defp after_cloud(result, lease) do
+    if WorkerManager.unconfirmed?(result), do: result, else: release_cloud(result, lease)
+  end
+
+  defp release_cloud(result, lease) do
     case MachineStore.operation({:one_shot, {:cloud_idle, lease.holder}}, server: lease.store) do
       {:ok, :pollable} -> result
       {:error, reason} -> {:error, reason}

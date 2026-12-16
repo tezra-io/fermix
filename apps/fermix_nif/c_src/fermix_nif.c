@@ -42,7 +42,7 @@ static ERL_NIF_TERM mk_error(ErlNifEnv *env, ERL_NIF_TERM reason)
 // kill_pgid_nif(pgid, signal) -> :ok | {:error, reason}
 //
 // Callers reach this only through FermixNif.kill_pgid/2, whose guards have
-// already asserted pgid is a positive integer and signal is :sigterm/:sigkill.
+// already asserted pgid is a positive integer and signal is :sigterm/:sigkill or the zero-signal probe.
 // The validation here is defense-in-depth: a bad argument fails loud with
 // badarg rather than signalling the wrong target.
 static ERL_NIF_TERM kill_pgid_nif(ErlNifEnv *env, int argc,
@@ -69,6 +69,8 @@ static ERL_NIF_TERM kill_pgid_nif(ErlNifEnv *env, int argc,
         sig = SIGTERM;
     } else if (strcmp(sig_atom, "sigkill") == 0) {
         sig = SIGKILL;
+    } else if (strcmp(sig_atom, "check") == 0) {
+        sig = 0;
     } else {
         return enif_make_badarg(env);
     }

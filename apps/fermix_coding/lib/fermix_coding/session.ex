@@ -35,7 +35,11 @@ defmodule FermixCoding.Session do
       result: nil,
       timeout: spec["timeout_ms"],
       timer: nil,
-      stopping: nil
+      stopping: nil,
+      signal: &FermixNif.kill_pgid/2,
+      probe: &FermixNif.check_pgid/1,
+      check: nil,
+      checks_left: 3
     }
 
     {:ok, state, {:continue, {:prepare, spec}}}
@@ -128,16 +132,32 @@ defmodule FermixCoding.Session do
 
   def handle_info({port, {:exit_status, code}}, %{port: port} = state) do
     result = if state.stopping, do: %{"error" => state.stopping}, else: %{"exit" => code}
-    drain(%{reap(state) | result: result})
+    sweep(state, result)
+  end
+
+  def handle_info({:confirm_exit, ref}, %{check: ref} = state) when is_reference(ref) do
+    case state.probe.(state.pgid) do
+      {:error, :esrch} -> drained(state)
+      _still_present_or_denied -> verify_exit(state)
+    end
   end
 
   def handle_info(:timeout, state), do: stop_group(state, "timeout")
-  def handle_info(:kill, state), do: finish(state, %{"error" => state.stopping})
+  def handle_info(:kill, %{check: nil} = state), do: sweep(state, %{"error" => state.stopping})
   def handle_info(_other, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, state) do
-    reap(state)
+    if state.pgid && is_nil(state.check) do
+      close(state.port)
+
+      case state.signal.(state.pgid, :sigkill) do
+        :ok -> :ok
+        {:error, :esrch} -> :gone
+        {:error, reason} -> exit({:worker_cleanup, reason})
+      end
+    end
+
     :ok
   end
 
@@ -171,6 +191,8 @@ defmodule FermixCoding.Session do
 
   defp enqueue(queue, chunk), do: :queue.in(chunk, queue)
 
+  defp drain(%{check: ref} = state) when is_reference(ref), do: {:noreply, state}
+
   defp drain(%{stopping: stop, result: result} = state) when is_binary(stop) and is_map(result),
     do: finish(state, result)
 
@@ -194,42 +216,58 @@ defmodule FermixCoding.Session do
     end
   end
 
+  defp stop_group(%{check: ref} = state, _) when is_reference(ref), do: {:noreply, state}
   defp stop_group(%{stopping: reason} = state, _new) when is_binary(reason), do: {:noreply, state}
   defp stop_group(%{pgid: nil} = state, reason), do: finish(state, %{"error" => reason})
 
   defp stop_group(state, reason) do
-    signal(state.pgid, :sigterm)
-    Process.send_after(self(), :kill, 500)
+    # A failed graceful stop still requires the same final sweep.
+    case state.signal.(state.pgid, :sigterm) do
+      :ok -> Process.send_after(self(), :kill, 500)
+      {:error, _reason} -> send(self(), :kill)
+    end
+
     {:noreply, %{state | stopping: reason, pending: :queue.new()}}
   end
 
   defp finish(state, result) do
-    done = reap(state)
-
     message =
       Map.merge(result, %{"type" => "exit", "timeout_ms" => state.timeout, "bytes" => state.bytes})
 
     emit(state, message)
-    {:stop, :normal, done}
+    {:stop, :normal, state}
   end
 
   defp emit(state, msg), do: send(state.bridge, {:out, state.id, msg})
-  defp reap(%{pgid: nil} = state), do: state
 
-  defp reap(state) do
-    signal(state.pgid, :sigkill)
+  defp sweep(state, result) do
+    outcome = state.signal.(state.pgid, :sigkill)
     close(state.port)
     if is_reference(state.timer), do: Process.cancel_timer(state.timer)
-    %{state | pgid: nil, port: nil}
-  end
+    state = %{state | port: nil, result: result}
 
-  defp signal(pgid, sig) do
-    case FermixNif.kill_pgid(pgid, sig) do
-      :ok -> :ok
-      {:error, :esrch} -> :ok
-      {:error, reason} -> exit({:worker_cleanup, reason})
+    case outcome do
+      :ok -> drained(state)
+      {:error, :esrch} -> drained(state)
+      {:error, :eperm} -> verify_exit(state)
+      {:error, _reason} -> unconfirmed(state)
     end
   end
+
+  # Darwin can return EPERM as a dying group is reaped. Check for
+  # disappearance without ever sending another signal to a recycled ID.
+  defp verify_exit(%{checks_left: 0} = state), do: unconfirmed(state)
+
+  defp verify_exit(state) do
+    token = make_ref()
+    Process.send_after(self(), {:confirm_exit, token}, 20)
+    {:noreply, %{state | check: token, checks_left: state.checks_left - 1}}
+  end
+
+  defp drained(state), do: drain(%{state | pgid: nil, check: nil})
+  defp unconfirmed(state), do: finish(%{state | pgid: nil}, %{"error" => "cleanup_unconfirmed"})
+
+  defp close(nil), do: :closed
 
   defp close(port) do
     if Port.info(port), do: Port.close(port)

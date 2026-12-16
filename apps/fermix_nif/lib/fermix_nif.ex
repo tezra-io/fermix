@@ -53,8 +53,14 @@ defmodule FermixNif do
     kill_pgid_nif(pgid, signal)
   end
 
+  @doc "Check group presence without sending a signal. Only ESRCH proves absence."
+  @spec check_pgid(pos_integer()) ::
+          :ok | {:error, :esrch | :eperm | :einval | {:errno, integer()}}
+  def check_pgid(pgid) when is_integer(pgid) and pgid > 1 and pgid < 2_147_483_648,
+    do: kill_pgid_nif(pgid, :check)
+
   @doc false
-  @spec kill_pgid_nif(pos_integer(), :sigterm | :sigkill) ::
+  @spec kill_pgid_nif(pos_integer(), :sigterm | :sigkill | :check) ::
           :ok | {:error, :esrch | :eperm | :einval | {:errno, integer()}}
   def kill_pgid_nif(_pgid, _signal), do: :erlang.nif_error(:nif_not_loaded)
 

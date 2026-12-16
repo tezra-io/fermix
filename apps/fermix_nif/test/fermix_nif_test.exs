@@ -13,6 +13,15 @@ defmodule FermixNifTest do
   @absent_pgid 999_999_999
 
   describe "kill_pgid/2 signals a real process group" do
+    test "a presence probe sends no signal and can prove the group is gone" do
+      {_port, os_pid} = spawn_sleeper()
+      on_exit(fn -> liveness_gated_kill(os_pid) end)
+      assert await_group(os_pid) == :present
+      assert :ok = FermixNif.check_pgid(os_pid)
+      assert await_group(os_pid) == :present
+      assert {:error, :esrch} = FermixNif.check_pgid(@absent_pgid)
+    end
+
     test "SIGKILL reaps a live group and returns :ok" do
       {_port, os_pid} = spawn_sleeper()
       on_exit(fn -> liveness_gated_kill(os_pid) end)

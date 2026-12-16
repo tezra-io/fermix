@@ -77,7 +77,7 @@ defmodule FermixCore.Coding.Preset do
       result = Native.run(Map.put(cmd, :lease, lease), worker: worker)
 
       release =
-        if result in [{:error, :worker_lost}, {:error, :transport_timeout}],
+        if WorkerManager.unconfirmed?(result),
           do: :fence,
           else: :release
 

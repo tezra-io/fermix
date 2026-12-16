@@ -18,6 +18,12 @@ defmodule FermixCore.Coding.WorkerManager do
   @type stream :: %{host: pid(), ref: reference(), generation: String.t()}
   @type server :: GenServer.server()
 
+  @doc "Without proof that the execution group is gone, its admission must remain fenced."
+  @spec unconfirmed?(term()) :: boolean()
+  def unconfirmed?({:error, {:cleanup_unconfirmed, _}}), do: true
+  def unconfirmed?({:error, reason}) when reason in [:worker_lost, :transport_timeout], do: true
+  def unconfirmed?(_result), do: false
+
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -318,11 +324,16 @@ defmodule FermixCore.Coding.WorkerManager do
   defp event(state, id, op, %{"type" => "exit"} = msg) do
     result = finish(msg)
 
-    if result == {:error, :worker_lost} do
-      sweep(op)
-      complete(state, id, result)
-    else
-      record_exit(state, id, op, result)
+    cond do
+      msg["error"] == "cleanup_unconfirmed" ->
+        complete(state, id, {:error, {:cleanup_unconfirmed, :process_group}})
+
+      result == {:error, :worker_lost} ->
+        sweep(op)
+        complete(state, id, result)
+
+      true ->
+        record_exit(state, id, op, result)
     end
   end
 

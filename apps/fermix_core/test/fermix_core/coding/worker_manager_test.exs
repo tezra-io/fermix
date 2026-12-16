@@ -113,6 +113,13 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     refute_received {:command_host_data, _, _}
   end
 
+  test "an unconfirmed cleanup fences the operation even if the worker is still connected" do
+    assert WorkerManager.unconfirmed?({:error, {:cleanup_unconfirmed, :denied}})
+    assert WorkerManager.unconfirmed?({:error, :worker_lost})
+    refute WorkerManager.unconfirmed?({:error, :cancelled})
+    refute WorkerManager.unconfirmed?({:ok, %{exit: 0}})
+  end
+
   test "a non-reading owner loses only its own stream and normal commands still finish" do
     server = start_worker()
     assert {:ok, other} = WorkerManager.start(command("quiet"), server)
