@@ -340,12 +340,13 @@ stop_pidfile() {
 }
 
 down() {
-  # The keeper first (it stops its daemon, waiting 15 s for it), then a daemon a keeper
-  # killed outright left behind. The control socket goes only once nothing answers on it:
-  # a daemon this script did not start keeps its socket, and with it the probe every
-  # snapshot, restore and seed asks before it replaces anything.
+  # The keeper first (it lists what its daemon runs, stops it, waiting 15 s for it and 5 s
+  # after a SIGKILL, then ends what that left running: 44 s at most), then a daemon a
+  # keeper killed outright left behind. The control socket goes only once nothing answers
+  # on it: a daemon this script did not start keeps its socket, and with it the probe
+  # every snapshot, restore and seed asks before it replaces anything.
   log "stopping the keeper and its daemon"
-  stop_pidfile "$KEEPER_PIDFILE" 25
+  stop_pidfile "$KEEPER_PIDFILE" 50
   stop_pidfile "$PIDFILE" 15
   rm -f "$HOME_DIR/keeper.sock"
   # Whatever answers the control socket now, whoever started it (the keeper asks it).

@@ -221,8 +221,10 @@ one decided the outcome:
    no trace is `no_trace` with the CLI's word kept as detail. A checker that could
    not run (missing script, boundary error, timeout, spawn failure, unparseable
    output) is `checker_error`, also invalid: an evaluator failure is never a model
-   failure. More than one main route across the sweep means the row's `config_id`
-   names something that did not run the whole set. A task set whose hash, read
+   failure. A delegated trial whose coding launch the host withheld (`host_refused`: a
+   resource refusal, or the owner's acknowledgment gate) is invalid too (*A delegated
+   task's launch is read first*, below). More than one main route across the sweep
+   means the row's `config_id` names something that did not run the whole set. A task set whose hash, read
    again as the run finalizes, differs from the one its plan sealed (a checker or a
    fixture edited mid-run), or cannot be read again, means the run cannot show it
    measured what it planned. Any of these writes
@@ -241,8 +243,8 @@ one decided the outcome:
 | `0` | measurement valid, leaderboard written, release gate green — or not applicable: a soft-only (taste) selection such as `cap_response_quality` is a directional signal with no release verdict, and prints *"release gate: not applicable — soft taste axis"* |
 | `1` | the run's own record (`run.json`, `trials.jsonl`) or its invocation's could not be written (full or failing storage): the sweep stops where it stands, nothing after the last durable record is driven or scored, the run and its invocation read as unfinished, and there is no verdict |
 | `2` | usage / selection / argument refusal — nothing was driven |
-| `3` | preconditions (Opik or daemon down, a reset the keeper would refuse for a run that starts every trial from the eval home's snapshot, a trial's starting state that could not be put back before any trial had finished, the restore a run on the disposable home takes before it reads what it is planned on, or a registry that never held still after it), or no route served the sweep: no trace names a model, whatever `--config-id` says. The one exception is a selection every task of which reaches no model by design (typed owner commands, app drives with no `say`): it is reported on the `no-model` row and exits by its trials. A run with an invalid trial, or whose task set changed, is exit `4` first, whatever its traces name |
-| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, more than one route, a task set that changed while the run ran (its tasks hash, read again as it finalizes, differs from the one its plan sealed, or cannot be read again), a usage limit, invalidated auth, an unavailable judge, or a trial's starting state (the home's snapshot, the capabilities its run was planned on advertised again, a task's jobs and reminders) that could not be put back once a trial had finished. No leaderboard row. The first four kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score. A starting state not put back before any trial finished is interrupted the same way, on exit `3`: nothing was measured |
+| `3` | preconditions (Opik or daemon down, a reset the keeper would refuse for a run that starts every trial from the eval home's snapshot, the eval home's engine refusing coding launches, or its admission probe failing, before a sweep that holds a delegated task (*A delegated task's coding admission is asked first*, below), a trial's starting state that could not be put back before any trial had finished, the restore a run on the disposable home takes before it reads what it is planned on, or a registry that never held still after it), or no route served the sweep: no trace names a model, whatever `--config-id` says. The one exception is a selection every task of which reaches no model by design (typed owner commands, app drives with no `say`): it is reported on the `no-model` row and exits by its trials. A run with an invalid trial, or whose task set changed, is exit `4` first, whatever its traces name |
+| `4` | measurement INVALID — missing trace evidence, a checker/evaluator failure, a delegated trial's coding launch the host withheld (a resource refusal or the owner's acknowledgment gate), more than one route, a task set that changed while the run ran (its tasks hash, read again as it finalizes, differs from the one its plan sealed, or cannot be read again), a usage limit, invalidated auth, an unavailable judge, or a trial's starting state (the home's snapshot, the capabilities its run was planned on advertised again, a task's jobs and reminders, a coding admission probe that could not answer) that could not be put back once a trial had finished. No leaderboard row. The first five kinds are detected at report time and keep `results.invalid.json` + a banner-marked report for diagnosis; the abort kinds stop the sweep where it stood, print the reason to stderr and leave the run `interrupted` (its `run.json` names the reason and the trial it stopped on, its `trials.jsonl` keeps every trial that finished), because there is no completed set of outcomes to score. A starting state not put back before any trial finished is interrupted the same way, on exit `3`: nothing was measured |
 | `5` | measurement valid and recorded, release gate RED |
 
 The gate's targets are **initial** product targets pending calibration, declared
@@ -379,7 +381,27 @@ Under the hood (`bin/capability-daemon.sh` + `bin/seed_capability_home.py`) it:
    exit code. `up` hands the environment over ending in an `EVAL_KEEPER_ENV_END` entry and
    naming the home as `FERMIX_HOME`; a hand-over cut short or malformed is refused before
    anything starts. A reset's restore runs in a process group of its own, which its 60 s
-   bound, or a termination of the keeper, kills whole. Channels stay
+   bound, or a termination of the keeper, kills whole. Wherever the keeper stops its
+   daemon (a reset, the boot bound, its own termination for `down`), it then ends what
+   that daemon started and left running, and only that, and a reset restores nothing
+   until all of it is gone. The engine starts every OS process (a coding CLI, a shell
+   command, a tool server, the browser) through the BEAM's `erl_child_setup`, each in a
+   session and process group of its own. Its own graceful stop ends what its bookkeeping
+   reaches (a process group, a pid); what that misses, and everything once the BEAM is
+   SIGKILLed, runs on under init. So the keeper reads ownership from the running system: it lists every process (`/bin/ps -A -ww -o
+   pid=,ppid=,stat=,lstart=,command=`, the same on macOS and Linux) at most once a second
+   while its daemon runs and right before it signals it, and a process that was below
+   the daemon in a listing stays the daemon's by its pid and start second once its
+   parent is gone. It is signalled only while a listing taken just before names it as
+   that same process, so a pid another process has taken since is never signalled. What
+   outlived the daemon gets SIGTERM (and SIGCONT, without which a stopped one that
+   handles SIGTERM never acts on it), and SIGKILL if it still runs 2 s later; the log and the reset's reply name it by
+   pid and command, and the runners print that as one `WARNING` line for the trial. A
+   process that left the daemon's tree before any listing saw it in it (within a second
+   while the daemon runs), or that another service started for the engine (launchd,
+   systemd, a container runtime), is not the daemon's to the keeper. A listing takes
+   about 30 ms on a Mac running a thousand processes; a reset that finds nothing left
+   lists three times before its restore, about 0.1 s more. Channels stay
    *on* (no `--no-channels`) because the CLI-ask turn queue is
    `FermixChannels.Gateway.Queue`; the seeded home configures no channel, so no bot
    adapter actually polls. `--no-web` drops the Phoenix port entirely, so it never
@@ -390,12 +412,13 @@ Under the hood (`bin/capability-daemon.sh` + `bin/seed_capability_home.py`) it:
    field `fermix status` reads; apps/fermix_core/priv/management/PROTOCOL.md). Anything
    else in the meantime (nothing yet, an `unavailable` while the engine boots, a probe
    that times out) is not ready yet; only `READY_TIMEOUT` ends the wait, and the keeper
-   then stops the daemon it started and says so.
+   then stops the daemon it started, and what that left running, and says so.
 4. **Runs the preflight, then `bin/tier.sh capability` and
    `bin/tier.sh capability-private`**, each at the run id its invocation reserved, and on
    exit **stops the daemon it started** (SIGTERM the keeper, which SIGTERMs the BEAM,
-   SIGKILL fallback) and clears its socket; a daemon the script did not start is left
-   running, with its socket, and `down` says so on exit 3. The preflight checks each
+   SIGKILL fallback, then ends what the daemon left running) and clears its socket; a
+   daemon the script did not start is left running, with its socket, and `down` says so
+   on exit 3. The preflight checks each
    sweep, in sweep order, as it will run: `bin/tier.sh --check <tier>` with the sweep's
    own environment, so the runner's `--check` sees what the sweep would (the eval home's
    isolation settings, Opik and the daemon reachable, and for the judged private tier the
@@ -472,14 +495,20 @@ the same way. Each way out below is a sequence that works from the state it name
 | the daemon exports to another Opik project than the run reads | `check`, `reset`, `up` with that `FERMIX_CAP_PROJECT` | `down`, then `FERMIX_CAP_OPIK=1 FERMIX_CAP_PROJECT=<project> up` |
 | a reset failed: its restore failed or ran past 60 s, or the daemon it started exited during its boot or never answered as itself within `READY_TIMEOUT` (it says what it stopped, restored and started; `check` says the same until a start) | `reset`, then `up`, `check` | fix what `daemon.log` says, then `down` and `up` |
 | `up`'s daemon exited during its boot, or never answered as itself within `READY_TIMEOUT` (its keeper stopped it, and itself) | `up` (with the log's last lines) | fix what `daemon.log` says, then `up` |
+| a daemon that never answered as itself within `READY_TIMEOUT` could not be stopped either, it or what it had started (neither `up` nor `reset` then says that nothing runs for the home) | `up`, `reset`, then `check` | end what `daemon.log` names, then `down` and `up` |
+| a process the daemon started still ran 2 s after its SIGKILL, or the daemon itself 5 s after its own (another user's, or held by the kernel; nothing was restored and no daemon started; `check` says the same until a start) | `reset` (naming each pid and command), then `check` | once each has ended (`kill -KILL <pid>`), `down` and `up` |
+| no listing of the machine's processes could be had (`/bin/ps` missing, failing, past 5 s, unreadable, or not listing the keeper or its daemon) | `check`, `reset` before they stop anything; a `reset` that loses it while it stops says it stopped the daemon and restored nothing, which `check` repeats | `/bin/ps` working, then `check` (after a reset that stopped the daemon, `down` and `up`) |
 | the keeper closed the connection without an answer (it stopped) | `check`, `reset` | `down`, then `up` |
-| the keeper did not answer within 240 s (a reset may still be under way) | `check`, `reset` | `check` |
+| the keeper did not answer within 300 s (a reset may still be under way) | `check`, `reset` | `check` |
 
-The bounds derive from one: a client waits 240 s for its answer, and the worst reset fits
-inside it: the probe before it (5 s), the daemon's stop (15 s, then SIGKILL and 5 s), the
-restore (60 s, then its kill and 5 s), the boot (`READY_TIMEOUT`, at most 115 s; the
-keeper refuses more) with its last probe (5 s), and the stop of a daemon that never
-answered (20 s); the runners give the script 300 s. At its bound the client says so and
+The bounds derive from one: a client waits 300 s for its answer, and the worst reset fits
+inside it: the listing and the probe before it (5 s, 5 s), the daemon's stop (15 s, then
+SIGKILL and 5 s) and what it left running ended (2 s after SIGTERM, 2 s after SIGKILL,
+with up to four listings of 5 s), the restore (60 s, then its kill and 5 s), the boot
+(`READY_TIMEOUT`, at most 117 s; the keeper refuses more) with a listing and its last
+probe (5 s, 5 s), and the stop of a daemon that never answered (44 s); the runners give
+the script 360 s. A listing takes about 30 ms; its bound is far above that because one
+that runs past it refuses the reset, and a refused reset ends a sweep. At its bound the client says so and
 exits 3; the keeper finishes the request and serves on.
 
 `make capability-auto` scores the **current `~/.fermix-dev` primary** unless
@@ -562,6 +591,98 @@ than the selection, so the run's `tasks_hash` differs and it lands in its **own 
 never ranked against a full-set row; and if the registry cannot be read at all the sweep
 refuses on exit 3 rather than guessing either way.
 
+**A delegated task's launch is read first.** A task only a coding run can satisfy (every
+tool its `requires_tools` accepts, or any its `requires_tools_all` names, is `codex_run`
+or `claude_code_run`; today the two `cap_harness` tasks) has the coding launch of each
+trial read from that trial's own trace before its checker waits up to 480 s for a
+committed tree. Its outcome is kept in the trial's record as `launch` (`{outcome,
+run_ids, cause, evidence}`; null for a task that delegates nothing, whose trace is not
+read for one), counted per outcome at the end of the task's line in the run's output
+(`launches: 3 launched, 2 not_attempted`), and decided over every coding call of the
+trial in this order:
+
+- **launched**: a call returned a coding run id (every id kept). The checker runs as it
+  always has; a timeout is a measured miss that names its run.
+- **host_refused**: the host withheld the launch. Either a call failed with one of the
+  engine's own artifact-admission sentences (artifact store full, free disk below the
+  floor, free disk unknown, storage unavailable), or a call returned the engine's
+  structured `awaiting_acknowledgment`, the owner's gate on a coding CLI config change
+  that an eval home must never be scored on. `cause` names which, `evidence` holds the
+  engine's words. No checker; the trial is an invalid measurement (`host_refused`) and
+  the run ends on exit 4 with the cause named. M116 §05 names only a resource block;
+  the acknowledgment gate is counted with it because it is structured and never the
+  model's doing.
+- **unresolved**: a call that did not fail returned something that reads as neither (no
+  output captured, a status this runner does not know). A run may have started, so the
+  checker waits and its verdict stands: a valid trial, recorded as unresolved.
+- **call_failed**: there were coding calls, none launched, and every one failed with
+  something other than a host refusal above: a missing, invalid or unknown parameter, a
+  denied path, an invalid sandbox or effort, `resume` with `continue`. No checker; a
+  measured miss, the provenance gate's zero as before, with the engine's sentences kept as
+  evidence. Some refusals that are the host's and not the model's still land here,
+  because the trace carries them only as sentences: no attended operator (`unattended`),
+  coding agents not approved on the machine (`consent_required`), a guest's or a
+  delegated subagent's turn, the vendor CLI missing from `PATH`, the concurrent-run
+  limit, a locked workspace. They wait for the telemetry review M116 §05 asks for
+  before a structured field is added.
+- **not_attempted**: no coding run tool was called. A measured miss, with no checker and
+  so no wait.
+
+So nothing the model does wrong invalidates a run, and nothing the host withheld is
+scored. No structured field says a launch was refused for a resource, so those sentences
+are matched whole and exactly, and `bin/test_capability_runner.py` reads them, the launch
+result and the `awaiting_acknowledgment` status from where the engine defines them: an
+engine that changes one fails that test instead of silently turning host refusals into
+the model's misses.
+
+**A delegated task's coding admission is asked first.** Before a sweep that holds a
+delegated task, and again before each of its trials, the runner asks the eval home's
+engine whether it would admit a coding run, with `bin/coding_admission.exs`
+(`FERMIX_HOME=<eval home> mix run --no-start --no-compile`, as `bin/seed_state.exs` is
+run). The helper calls the engine's own `Harness.Artifacts.admission_check/1`, the gate
+the daemon's Manager puts every launch through, with the configuration that daemon booted
+with: `mix run` hydrates it from the home's `config.toml` and `machine.toml` through
+`config/runtime.exs`, as the daemon's boot does. It prints one JSON line: `admitted`, the
+engine's `kind` when it refuses (`quota_exceeded`, `below_min_free`,
+`free_space_unknown`), the runs root it checked, the limits it decided on (`quota_gb`,
+`min_free_gb`, as `Harness.Config` gives them) and the engine's own numbers for a refusal
+(`detail`). No sentence is matched and no threshold is written in the benchmark.
+
+- **Before the sweep**, once the planning restore has put the home back (the state every
+  trial starts from): a refusal is a precondition, exit 3 before any spend, naming the
+  kind, the runs root and the numbers.
+- **Before each delegated trial**, after its restore and before its dispatch: a refusal
+  makes that trial an invalid measurement without driving the model, through the launch
+  above (`host_refused`, `cause` the engine's kind, `evidence` the helper's line, no
+  trace, no tokens), and the sweep goes on, so the other tasks are measured. The run ends
+  on exit 4 at report time with the cause named.
+- **A helper that cannot answer** (it exits non-zero, runs past 60 s or prints no line
+  the runner can read) neither admits nor refuses. Before the sweep it is a precondition
+  that names the failure; before a trial it stops the run as a failed restore does
+  (`interrupted`: exit 3 when no trial had finished, exit 4 once one had).
+- **A selection with no delegated task** runs no probe. **A shared-home run** runs none
+  either, and says so: the helper boots the engine on the settings of the home it probes,
+  which must be a disposable eval home and never the development daemon's. A refusal
+  there is still read from the trial's trace. Today every public delegated task is a
+  `cap_harness` task (`isolated_mutation`, with a checker), so the public runs that hold
+  one (`make capability`, `make capability-auto`) are on the disposable home and probe;
+  `make capability-private` holds one only when its holdout does, and probes it when
+  that holdout puts the run on the disposable home.
+
+The helper and the daemon decide on the same things. The daemon's Manager calls
+`admission_check/1` with no option, so its runs root is `<FERMIX_HOME>/harness/runs` and
+its limits are `Harness.Config`'s. The helper adds only `supervised: false`: a
+`--no-start` VM has no `CommandHost` to run `df` under, and that is the engine's one-shot
+path, the one `fermix doctor` takes for the same call. A runs directory that does not
+exist yet (every trial starts from a snapshot with no `harness/`) is admitted by both
+when the home's disk has room: the engine counts an absent store as empty and asks `df`
+about the nearest folder that exists. `apps/fermix_core/test/fermix_core/harness/coding_admission_helper_test.exs`
+runs the helper for real on every CI leg: admitted on a fresh home, the home's own
+limits, and each refusal kind, made through the home's limits (one sparse file over the
+quota, a floor no disk meets) or a `df` that fails. Free space is read a moment before
+the dispatch, not reserved: a launch refused after the probe still reaches the trace and
+is read there.
+
 The leaderboard lives at `reports/capability/leaderboard.json` and is rendered by
 `make rank`, which also writes **`reports/capability/leaderboard.html`** (every sweep
 re-renders it too). Open that page rather than reading the markdown. It has three tabs:
@@ -588,8 +709,8 @@ run invalid, exit 4),
 `trials.jsonl` (each trial's start and graded outcome; `bin/evallib/run_record.py`
 describes both) and per-task tokens
 and rate-card cost into `results.json`, beside every trial's record (`trial_records`:
-its success, whether it was a valid measurement, its status and the checker's own
-detail, which `bin/judgment_agreement.py` reads). Runs from before that recorded neither their
+its success, whether it was a valid measurement, its status, the checker's own
+detail, which `bin/judgment_agreement.py` reads, and a delegated task's `launch`). Runs from before that recorded neither their
 commit nor per-task cost or time: the page places them on the `origin/dev` commit that
 was current when they started, marked "inferred", and shows "—" for what was never
 recorded.

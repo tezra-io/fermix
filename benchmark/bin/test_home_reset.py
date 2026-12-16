@@ -67,6 +67,11 @@ SCRIPT_TIMEOUT_S = 120
 # daemon's does (FermixChannels starts after FermixCore's control socket), and
 # FAKE_COMPANION_DELAY_S seconds later; it speaks just enough of the chat for one
 # `companion.drive`: the hello, `/new`, a history page, and a message that completes.
+# SIGUSR1 makes it start what an engine's port can leave running after the daemon is gone
+# (OUTLIVER, in the shape <home>/outliving names), and <home>/stubborn makes it ignore
+# SIGTERM, so only a SIGKILL ends it, or its own bound (the file's seconds); <home>/life
+# gives it that bound alone, so a test that fails before it stops its daemon leaves
+# nothing running for long.
 MIX_WRAPPER = r'''#!/bin/sh
 if [ "$1" = fermix.dev ]; then
   env -0 | python3 -c 'import hashlib, json, sys
@@ -77,7 +82,7 @@ fi
 exec python3 "$(dirname "$0")/mix.py" "$@"
 '''
 MIX_STUB = r'''#!/usr/bin/env python3
-import json, os, signal, socket, struct, sys, threading, time
+import json, os, signal, socket, struct, subprocess, sys, threading, time
 args = sys.argv[1:]
 if args[:1] == ["compile"]:
     sys.exit(0)
@@ -102,6 +107,14 @@ if os.environ.get("FAKE_DAEMON_WRITES", "1") == "1":
     with open(db, "a") as fh:
         fh.write("+written-by-the-daemon")
 print(f"fake daemon {os.getpid()} booted", flush=True)
+def leave_running(*_):
+    # A session of its own, as erl_child_setup gives every process the engine starts.
+    shape = open(os.path.join(home, "outliving")).read().strip()
+    outliver = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outliver.py")
+    subprocess.Popen([sys.executable, outliver, home, shape], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+signal.signal(signal.SIGUSR1, leave_running)
 path = os.path.join(home, "daemon.sock")
 companion_path = os.path.join(home, "companion.sock")
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -115,6 +128,15 @@ def stop(*_):
             os.remove(sock)
     sys.exit(0)
 signal.signal(signal.SIGTERM, stop)
+def ends_by_itself(name):
+    bound = threading.Timer(float(open(os.path.join(home, name)).read()), os._exit, (0,))
+    bound.daemon = True
+    bound.start()
+if os.path.exists(os.path.join(home, "life")):
+    ends_by_itself("life")
+if os.path.exists(os.path.join(home, "stubborn")):
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    ends_by_itself("stubborn")
 ENGINE = json.loads(__ENGINE__)
 unready = os.path.join(home, "unready-answers")
 UNREADY = [int(open(unready).read())] if os.path.exists(unready) else [0]
@@ -200,6 +222,58 @@ while True:
             continue                      # a client that went away first
     answered.set()
 '''
+# What an engine's port can leave running after its daemon is gone, in a session of its
+# own as erl_child_setup starts every one, in a shape: alone (a tool server, a coding
+# CLI), with a child in its process group, in a group of its own or in a session of its
+# own, ignoring SIGTERM, or stopped by SIGSTOP with a SIGTERM handler (a watchdog child of
+# its own then, which SIGKILLs it at its bound while it is still that child's parent).
+# Each writes its pid in <home>/outlivers/<role> once its shape holds and ends by itself
+# after OUTLIVER_LIFE_S, so a test that fails leaves nothing running for long.
+OUTLIVER_LIFE_S = 30
+OUTLIVER = r'''#!/usr/bin/env python3
+import os, signal, subprocess, sys, time
+home, shape = sys.argv[1], sys.argv[2]
+role = sys.argv[3] if len(sys.argv) > 3 else "child"
+marks = os.path.join(home, "outlivers")
+os.makedirs(marks, exist_ok=True)
+def mark():
+    with open(os.path.join(marks, role + ".part"), "w") as fh:
+        fh.write(str(os.getpid()))
+    os.replace(os.path.join(marks, role + ".part"), os.path.join(marks, role))
+def spawn(kid_role):
+    subprocess.Popen([sys.executable, __file__, home, shape, kid_role],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+if role == "watchdog":
+    parent = os.getppid()
+    mark()
+    time.sleep(__LIFE__)
+    if os.getppid() == parent:
+        os.kill(parent, signal.SIGKILL)
+    sys.exit(0)
+if role == "grandchild":
+    if shape == "own-group":
+        os.setpgid(0, 0)
+    if shape == "own-session":
+        os.setsid()
+    mark()
+    time.sleep(__LIFE__)
+    sys.exit(0)
+# SIGTERM as erl_child_setup leaves it, not as a stubborn daemon's SIG_IGN handed it down.
+# A stopped one handles it, as a server that cleans up does: a handled SIGTERM waits for a
+# SIGCONT, where the default action ends even a stopped process.
+signal.signal(signal.SIGTERM, signal.SIG_IGN if shape == "ignores-term" else signal.SIG_DFL)
+if shape == "stopped":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+if shape in ("same-group", "own-group", "own-session"):
+    spawn("grandchild")
+if shape == "stopped":
+    spawn("watchdog")
+mark()
+if shape == "stopped":
+    os.kill(os.getpid(), signal.SIGSTOP)
+time.sleep(__LIFE__)
+'''.replace("__LIFE__", str(OUTLIVER_LIFE_S))
 
 # The engine's control socket, read from the repo when the tests start: the management
 # goldens `protocol_contract_test.exs` holds the engine's code to, and the v0 methods
@@ -245,7 +319,7 @@ def scratch():
 def _install_stub(stub_dir: Path) -> Path:
     stub_dir.mkdir()
     stub = MIX_STUB.replace("__ENGINE__", repr(json.dumps(ENGINE)))
-    for name, body in (("mix", MIX_WRAPPER), ("mix.py", stub)):
+    for name, body in (("mix", MIX_WRAPPER), ("mix.py", stub), ("outliver.py", OUTLIVER)):
         (stub_dir / name).write_text(body)
         (stub_dir / name).chmod(0o755)
     return stub_dir
@@ -822,7 +896,7 @@ class _Answers:
     def answer(self, request):
         return {"ok": True, "op": request.get("op")}
 
-    def watch(self):
+    def tick(self):
         pass
 
 
@@ -939,6 +1013,14 @@ def test_the_runners_wait_for_the_script_past_the_keepers_own_bound(monkeypatch,
     assert "refused" in rc.reset_precondition_error(_cfg(tmp_path / "x-eval"))
     assert "refused" in rc.home_resetter(_cfg(tmp_path / "x-eval"))()
     assert len(bounds) == 2 and min(bounds) > keeper_mod.ANSWER_TIMEOUT_S
+
+
+def test_down_waits_for_the_keeper_past_the_longest_stop_it_can_make():
+    # `down` SIGKILLs a keeper still alive after this many seconds: at or under the
+    # keeper's worst stop, that would cut off a keeper still ending what its daemon left.
+    script = Path(keeper_mod.HERE, "capability-daemon.sh").read_text()
+    waits = re.findall(r'stop_pidfile "\$KEEPER_PIDFILE" (\d+)', script)
+    assert len(waits) == 1 and int(waits[0]) > keeper_mod._STOP_S
 
 
 @pytest.mark.parametrize("given, why", [
@@ -1184,6 +1266,504 @@ def test_a_termination_mid_restore_stops_every_process_it_started(scratch, monke
     child = int(started.read_text())
     assert _wait_for(lambda: not _alive(child)), "the restore's child outlived the keeper"
     assert not _still_writing(home)
+
+
+# --- a stop ends what its daemon started, and proves it, before anything is restored ---
+
+# The life of a daemon a test starts in process: far past any one test's, under load too.
+KEPT_LIFE_S = 120
+
+
+def _kept(scratch: Path, stubborn: float | None = None) -> tuple[Path, keeper_mod.Keeper]:
+    """The keeper in process, its daemon the stub, started on a seeded home; the daemon
+    ends by itself after KEPT_LIFE_S, whatever the test does."""
+    home = _seeded_home(scratch)
+    (home / "life").write_text(str(KEPT_LIFE_S))          # the snapshot keeps it
+    state.snapshot(str(home))
+    if stubborn is not None:
+        (home / "stubborn").write_text(str(stubborn))
+    env = {"PATH": os.environ["PATH"], "FERMIX_HOME": str(home), "FAKE_DAEMON_WRITES": "0"}
+    kept = keeper_mod.Keeper(str(home), str(scratch), ["mix", "fermix.dev"], 30.0, env)
+    kept.start("up")
+    return home, kept
+
+
+def _roles(shape: str) -> tuple[str, ...]:
+    if shape in ("alone", "ignores-term"):
+        return ("child",)
+    return ("child", "watchdog") if shape == "stopped" else ("child", "grandchild")
+
+
+def _left_running(home: Path, daemon: int, shape: str) -> dict[str, int]:
+    """The daemon `daemon` starts what outlives it, in `shape`; its pids once it holds."""
+    (home / "outliving").write_text(shape)
+    os.kill(daemon, signal.SIGUSR1)
+    marks = home / "outlivers"
+    assert _wait_for(lambda: all((marks / role).exists() for role in _roles(shape))), \
+        f"the stub never left a {shape} process running"
+    pids = {role: int((marks / role).read_text()) for role in _roles(shape)}
+    if shape == "stopped":
+        assert _wait_for(lambda: _state(pids["child"]).startswith("T"))
+    return pids
+
+
+def _state(pid: int) -> str:
+    return subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                          text=True).stdout.strip()
+
+
+def _sent(monkeypatch) -> list[tuple[int, int]]:
+    """Every signal the keeper sends from now on, and each still sent."""
+    sent: list[tuple[int, int]] = []
+    real = keeper_mod._signal
+
+    def recorded(pid: int, signum: int) -> None:
+        sent.append((pid, signum))
+        real(pid, signum)
+
+    monkeypatch.setattr(keeper_mod, "_signal", recorded)
+    return sent
+
+
+def _proc(pid: int, ppid: int, state: str = "S", started: str = "Wed Dec 16 09:00:00 2026"):
+    return keeper_mod.Proc(pid, ppid, state, started, f"invented {pid}")
+
+
+def test_one_listing_names_the_daemons_whole_tree_and_a_later_one_keeps_it_by_identity():
+    # 100 is the daemon; 101..104 a chain below it; 200 and 201 another tree; 0 is its own
+    # parent, as macOS lists the kernel.
+    first = {pid: _proc(pid, pid - 1) for pid in (101, 102, 103, 104)}
+    first.update({100: _proc(100, 1), 1: _proc(1, 0), 0: _proc(0, 0),
+                  200: _proc(200, 1), 201: _proc(201, 200)})
+    lineage = keeper_mod.Lineage()
+    assert set(lineage.see(first, 100)) == {101, 102, 103, 104}
+    # The daemon gone and 103 too: 101 and 104 under init now, and pid 103 another
+    # process's (another start, another parent).
+    later = {pid: proc for pid, proc in first.items() if pid != 100}
+    later[101] = later[101]._replace(ppid=1)
+    later[103] = _proc(103, 200, started="Wed Dec 16 09:00:07 2026")
+    later[104] = later[104]._replace(ppid=1)
+    assert set(lineage.see(later, None)) == {101, 102, 104}
+    # A zombie is ended already: nothing to signal or wait for.
+    later[104] = later[104]._replace(state="Z")
+    assert set(keeper_mod._running(lineage.see(later, None))) == {101, 102}
+
+
+def _patient(monkeypatch, term_wait: float = 30.0) -> None:
+    """Waits no busy runner reaches, for what the keeper ends: each returns once all is
+    gone, so a test never races the product's 2 s bounds."""
+    monkeypatch.setattr(keeper_mod, "OUTLIVED_TERM_WAIT_S", term_wait)
+    monkeypatch.setattr(keeper_mod, "OUTLIVED_KILL_WAIT_S", 30.0)
+
+
+SHAPES = ["alone", "same-group", "own-group", "own-session", "ignores-term", "stopped"]
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_reset_ends_and_names_what_its_daemon_left_running_before_it_restores(
+        scratch, fake_mix, monkeypatch, capsys, shape):
+    # A stopped daemon's tool server, coding CLI or browser ran on into the next trial's
+    # home: the reset signalled the daemon's pid alone, and nothing said so. Only what
+    # ignores SIGTERM waits out its (shortened) wait to get the SIGKILL.
+    _patient(monkeypatch, term_wait=0.5 if shape == "ignores-term" else 30.0)
+    home, kept = _kept(scratch)
+    try:
+        pids = _left_running(home, kept.child.pid, shape)
+        (home / "memory.db").write_text("what the trial left")
+        seen = []
+        restore = kept._restore
+
+        def restore_seeing():
+            seen.append({role: _alive(pid) for role, pid in pids.items()})
+            restore()
+
+        monkeypatch.setattr(kept, "_restore", restore_seeing)
+        sent = _sent(monkeypatch)
+        was = kept.child.pid
+        reply = kept.answer({"op": "reset"})
+        assert reply["ok"], reply
+        assert sorted(p["pid"] for p in reply["outlived"]) == sorted(pids.values())
+        assert all("outliver.py" in p["command"] for p in reply["outlived"])
+        assert seen == [{role: False for role in pids}]          # ended before the restore
+        assert not any(_alive(pid) for pid in pids.values())
+        assert (home / "memory.db").read_text() == "seeded rows" and kept.child.pid != was
+        # SIGTERM ends what does not ignore it, a stopped one too; SIGKILL only the rest.
+        killed = {pid for pid, signum in sent if signum == signal.SIGKILL}
+        assert killed == ({pids["child"]} if shape == "ignores-term" else set())
+        logged = capsys.readouterr().out                 # the keeper's log lines
+        assert all(f"pid {pid} (`" in logged for pid in pids.values())
+    finally:
+        kept.stop()
+
+
+def test_what_a_daemon_that_needed_the_sigkill_left_running_is_ended_too(
+        scratch, fake_mix, monkeypatch):
+    # A daemon whose own stop ran past STOP_WAIT_S ended by SIGKILL, every process it had
+    # started left behind it; the listing right before the signal is what names them.
+    monkeypatch.setattr(keeper_mod, "STOP_WAIT_S", 0.5)
+    _patient(monkeypatch)
+    home, kept = _kept(scratch, stubborn=OUTLIVER_LIFE_S)
+    try:
+        child = _left_running(home, kept.child.pid, "alone")["child"]
+        daemon = kept.child.pid
+        sent = _sent(monkeypatch)
+        reply = kept.answer({"op": "reset"})
+        assert reply["ok"], reply
+        assert (daemon, signal.SIGKILL) in sent
+        assert [p["pid"] for p in reply["outlived"]] == [child]
+        assert not _alive(daemon) and not _alive(child)
+    finally:
+        kept.stop()
+
+
+def test_what_a_daemon_that_died_by_itself_left_running_is_ended_by_the_next_reset(
+        scratch, fake_mix, monkeypatch):
+    # No stop to list before: the idle keeper's own listing, each LIST_EVERY_S, is what
+    # names what the daemon had started when it died.
+    _patient(monkeypatch)
+    home, kept = _kept(scratch)
+    try:
+        pids = _left_running(home, kept.child.pid, "same-group")
+        monkeypatch.setattr(keeper_mod, "LIST_EVERY_S", 0.0)
+        kept.tick()                                     # the idle keeper, once
+        dead = kept.child.pid
+        os.kill(dead, signal.SIGKILL)
+        assert _wait_for(lambda: kept.child.poll() is not None)
+        reply = kept.answer({"op": "reset"})
+        assert reply["ok"], reply
+        assert reply["revived"]["pid"] == dead
+        assert sorted(p["pid"] for p in reply["outlived"]) == sorted(pids.values())
+        assert not any(_alive(pid) for pid in pids.values())
+    finally:
+        kept.stop()
+
+
+def test_a_reset_whose_daemon_left_nothing_running_signals_the_daemon_alone(
+        scratch, fake_mix, monkeypatch, capsys):
+    home, kept = _kept(scratch)
+    try:
+        daemon = kept.child.pid
+        sent = _sent(monkeypatch)
+        reply = kept.answer({"op": "reset"})
+        assert reply["ok"] and reply["outlived"] == []
+        assert {pid for pid, _signum in sent} == {daemon}
+        assert "outlived" not in capsys.readouterr().out
+    finally:
+        kept.stop()
+
+
+def _withheld(real, child: int, how: str):
+    """`_signal` with what goes to `child` withheld: lost, as one the kernel holds, or
+    refused, as for another user's process."""
+    def signal_(pid: int, signum: int) -> None:
+        if pid != child:
+            real(pid, signum)
+        elif how == "refused":
+            raise PermissionError(1, "Operation not permitted")
+    return signal_
+
+
+@pytest.mark.parametrize("how", ["lost", "refused"])
+def test_what_cannot_be_ended_refuses_the_reset_and_check_repeats_it(
+        scratch, fake_mix, monkeypatch, how):
+    monkeypatch.setattr(keeper_mod, "OUTLIVED_TERM_WAIT_S", 0.2)
+    monkeypatch.setattr(keeper_mod, "OUTLIVED_KILL_WAIT_S", 0.3)
+    real = keeper_mod._signal
+    home, kept = _kept(scratch)
+    try:
+        child = _left_running(home, kept.child.pid, "alone")["child"]
+        monkeypatch.setattr(keeper_mod, "_signal", _withheld(real, child, how))
+        (home / "memory.db").write_text("what the trial left")
+        was, starts = kept.child.pid, len(_starts(home))
+        reply = kept.answer({"op": "reset"})
+        assert not reply["ok"]
+        said = reply["error"]
+        assert f"pid {child} (`" in said and "outliver.py" in said
+        assert "still running 0.2s after SIGTERM and 0.3s after SIGKILL" in said
+        assert ("which the OS would not let this keeper signal" in said) == (how == "refused")
+        assert "Nothing was restored and no daemon was started" in said
+        assert f"`kill -KILL {child}`" in said
+        assert said.endswith("run `capability-daemon.sh down` and `up`.")
+        assert (home / "memory.db").read_text() == "what the trial left"
+        assert len(_starts(home)) == starts and kept.child is None and not _alive(was)
+        assert _alive(child)
+        assert kept.answer({"op": "check"}) == {"ok": False, "error": said}
+    finally:
+        monkeypatch.setattr(keeper_mod, "_signal", real)
+        _patient(monkeypatch)
+        kept.stop()
+
+
+def test_a_daemon_that_outlives_its_sigkill_wait_is_never_restored_over(
+        scratch, fake_mix, monkeypatch):
+    # The daemon itself still runs after its SIGKILL's wait (the kernel holds it): the
+    # snapshot must not go back under it, nor a second daemon start beside it.
+    monkeypatch.setattr(keeper_mod, "STOP_WAIT_S", 0.3)
+    monkeypatch.setattr(keeper_mod, "KILL_WAIT_S", 0.3)
+    real = keeper_mod._signal
+    home, kept = _kept(scratch, stubborn=OUTLIVER_LIFE_S)
+    daemon = kept.child.pid
+    try:
+        monkeypatch.setattr(keeper_mod, "_signal", lambda pid, signum: None if (
+            pid == daemon and signum == signal.SIGKILL) else real(pid, signum))
+        (home / "memory.db").write_text("what the trial left")
+        starts = len(_starts(home))
+        reply = kept.answer({"op": "reset"})
+        assert not reply["ok"]
+        said = reply["error"]
+        assert f"the daemon itself (pid {daemon}) was still running" in said
+        assert "Nothing was restored and no daemon was started" in said
+        assert f"`kill -KILL {daemon}`" in said
+        assert (home / "memory.db").read_text() == "what the trial left"
+        assert len(_starts(home)) == starts and _alive(daemon)
+        assert (home / "daemon.pid").read_text().strip() == str(daemon)
+        assert kept.answer({"op": "check"}) == {"ok": False, "error": said}
+    finally:
+        monkeypatch.setattr(keeper_mod, "_signal", real)
+        monkeypatch.setattr(keeper_mod, "KILL_WAIT_S", 30.0)
+        kept.stop()
+
+
+def test_a_process_that_takes_a_recorded_pids_place_is_never_signalled(
+        scratch, fake_mix, monkeypatch):
+    # The listing after the stop shows another process at the pid the keeper recorded:
+    # another start second. It is not the daemon's, whatever its pid.
+    home, kept = _kept(scratch)
+    try:
+        child = _left_running(home, kept.child.pid, "alone")["child"]
+        kept.observe()
+        real = keeper_mod.list_processes
+
+        def relisted():
+            listing = real()
+            if kept.child is None and child in listing:
+                listing[child] = listing[child]._replace(started="Thu Jan 1 00:00:00 1970")
+            return listing
+
+        monkeypatch.setattr(keeper_mod, "list_processes", relisted)
+        sent = _sent(monkeypatch)
+        reply = kept.answer({"op": "reset"})
+        assert reply["ok"] and reply["outlived"] == []
+        assert child not in {pid for pid, _signum in sent} and _alive(child)
+    finally:
+        kept.stop()
+
+
+def _ps_stub(scratch: Path, body: str) -> str:
+    stub = scratch / "ps-stub"
+    stub.write_text("#!/bin/sh\n" + body + "\n")
+    stub.chmod(0o755)
+    return str(stub)
+
+
+LISTINGS = {
+    "missing": (None, "could not run"),
+    "failing": ('echo "ps: invented failure" >&2; exit 1', "exited 1: ps: invented failure"),
+    "garbled": ('echo "not a listing"', "printed a line this keeper cannot read"),
+    "blind": ('echo "1 0 Ss Mon Dec 14 23:54:26 2026 /sbin/init"', "and not this keeper"),
+    "partial": ('echo "$PPID 1 S Mon Dec 14 23:54:26 2026 the keeper"',
+                "does not hold the daemon"),
+    "slow": ("exec sleep 5", "did not finish within 0.5s"),
+}
+# The bound the slow listing above is held to; every other listing keeps the keeper's.
+SLOW_LIST_S = 0.5
+
+
+@pytest.mark.parametrize("listing", sorted(LISTINGS))
+def test_a_listing_that_cannot_be_had_refuses_check_and_reset_before_anything_stops(
+        scratch, fake_mix, monkeypatch, listing):
+    home, kept = _kept(scratch)
+    try:
+        body, why = LISTINGS[listing]
+        ps = str(scratch / "no-ps") if body is None else _ps_stub(scratch, body)
+        patient = keeper_mod.LIST_TIMEOUT_S
+        monkeypatch.setattr(keeper_mod, "PS", ps)
+        if listing == "slow":
+            monkeypatch.setattr(keeper_mod, "LIST_TIMEOUT_S", SLOW_LIST_S)
+        (home / "memory.db").write_text("what the trial left")
+        daemon, starts = kept.child.pid, len(_starts(home))
+        for op in ("check", "reset"):
+            reply = kept.answer({"op": op})
+            assert not reply["ok"], op
+            said = reply["error"]
+            assert "cannot list the processes on this machine" in said and why in said
+            assert "nothing was stopped or replaced" in said
+            assert said.endswith("run `capability-daemon.sh check`.")
+            assert "outlived" not in said and "kill -KILL" not in said
+        assert kept.child.pid == daemon and _alive(daemon) and len(_starts(home)) == starts
+        assert (home / "memory.db").read_text() == "what the trial left"
+        monkeypatch.setattr(keeper_mod, "PS", "/bin/ps")
+        monkeypatch.setattr(keeper_mod, "LIST_TIMEOUT_S", patient)
+        assert kept.answer({"op": "check"})["ok"]
+    finally:
+        monkeypatch.setattr(keeper_mod, "PS", "/bin/ps")
+        monkeypatch.setattr(keeper_mod, "LIST_TIMEOUT_S", patient)
+        kept.stop()
+
+
+def test_a_listing_that_fails_once_the_daemon_is_stopping_refuses_the_restore(
+        scratch, fake_mix, monkeypatch):
+    home, kept = _kept(scratch)
+    broken = scratch / "ps-broken"
+    try:
+        stub = _ps_stub(scratch, f'[ -e "{broken}" ] && {{ echo "ps: invented failure" >&2; '
+                                 f'exit 1; }}\nexec /bin/ps "$@"')
+        monkeypatch.setattr(keeper_mod, "PS", stub)
+        problem = kept.problem
+
+        def then_broken(project, answers):
+            said = problem(project, answers)
+            broken.write_text("")
+            return said
+
+        monkeypatch.setattr(kept, "problem", then_broken)
+        (home / "memory.db").write_text("what the trial left")
+        was, starts = kept.child.pid, len(_starts(home))
+        reply = kept.answer({"op": "reset"})
+        assert not reply["ok"]
+        said = reply["error"]
+        assert f"a reset stopped the daemon (pid {was}), and could not list" in said
+        assert "exited 1: ps: invented failure" in said
+        assert "Nothing was restored and no daemon was started" in said
+        assert said.endswith("lists every process, run `capability-daemon.sh down` and `up`.")
+        assert (home / "memory.db").read_text() == "what the trial left"
+        assert len(_starts(home)) == starts and not _alive(was)
+        assert kept.answer({"op": "check"}) == {"ok": False, "error": said}
+    finally:
+        broken.unlink(missing_ok=True)
+        kept.stop()
+
+
+def test_the_boot_bounds_stop_ends_what_the_daemon_left_running(
+        scratch, fake_mix, monkeypatch, capsys):
+    # The daemon answers only `unavailable`; it leaves a process running once it is up,
+    # and the boot bound expires only then, delivered by hand (at most 20 s from now).
+    import threading
+    _patient(monkeypatch)
+    home = _seeded_home(scratch)
+    state.snapshot(str(home))
+    (home / "unready-answers").write_text("1000000")
+    env = {"PATH": os.environ["PATH"], "FERMIX_HOME": str(home), "FAKE_DAEMON_WRITES": "0"}
+    kept = keeper_mod.Keeper(str(home), str(scratch), ["mix", "fermix.dev"], 30.0, env)
+    mark = home / "outlivers" / "child"
+    began = time.monotonic()
+
+    class _Clock:
+        @staticmethod
+        def monotonic():
+            now = time.monotonic()
+            return 0.0 if not mark.exists() and now - began < 20 else 1e12 + now - began
+
+        sleep = staticmethod(time.sleep)
+
+    def leave_running():
+        daemon = None
+        if _wait_for(lambda: (home / "daemon.sock").exists()):
+            daemon = kept.child
+        if daemon is not None:
+            (home / "outliving").write_text("alone")
+            os.kill(daemon.pid, signal.SIGUSR1)
+
+    trigger = threading.Thread(target=leave_running)
+    trigger.start()
+    monkeypatch.setattr(keeper_mod, "time", _Clock)
+    try:
+        with pytest.raises(keeper_mod.BootFailed, match="and was stopped"):
+            kept.start("up")
+    finally:
+        trigger.join(30)
+        kept.stop()
+    child = int(mark.read_text())
+    assert not _alive(child) and f"pid {child} (`" in capsys.readouterr().out
+
+
+def test_a_daemon_that_never_answered_and_could_not_be_stopped_is_not_called_stopped(
+        scratch, fake_mix, monkeypatch):
+    # The daemon answers only `unavailable`, so the boot bound expires whatever the load;
+    # the stop that bound runs then fails. The boot's failure says so, as its own kind.
+    home = _seeded_home(scratch)
+    (home / "life").write_text(str(KEPT_LIFE_S))
+    state.snapshot(str(home))
+    (home / "unready-answers").write_text("1000000")
+    env = {"PATH": os.environ["PATH"], "FERMIX_HOME": str(home), "FAKE_DAEMON_WRITES": "0"}
+    kept = keeper_mod.Keeper(str(home), str(scratch), ["mix", "fermix.dev"], 0.5, env)
+    real_stop = kept.stop
+
+    def unstoppable():
+        raise keeper_mod.Unended("the daemon itself (pid 7) was still running", [7])
+
+    monkeypatch.setattr(kept, "stop", unstoppable)
+    try:
+        with pytest.raises(keeper_mod.BootUnstopped,
+                           match="and stopping it failed: the daemon itself"):
+            kept.start("up")
+    finally:
+        monkeypatch.setattr(kept, "stop", real_stop)
+        kept.stop()
+
+
+UNSTOPPED = ("the daemon it started (pid 7) did not answer `hello` as itself within 90s "
+             "(last: nothing answered), and stopping it failed: the daemon itself (pid 7) "
+             "was still running")
+
+
+def test_a_reset_whose_new_daemon_could_not_be_stopped_never_says_nothing_runs(
+        scratch, fake_mix, monkeypatch):
+    home, kept = _kept(scratch)
+    real_start = kept.start
+
+    def unstopped(_why):
+        raise keeper_mod.BootUnstopped(UNSTOPPED)
+
+    try:
+        monkeypatch.setattr(kept, "start", unstopped)
+        reply = kept.answer({"op": "reset"})
+        assert not reply["ok"]
+        said = reply["error"]
+        assert UNSTOPPED in said and "Nothing runs" not in said
+        assert f"Not everything of that daemon is known to have ended for {home}" in said
+        assert said.endswith("end it, then run `capability-daemon.sh down` and `up`.")
+        assert kept.answer({"op": "check"}) == {"ok": False, "error": said}
+    finally:
+        monkeypatch.setattr(kept, "start", real_start)
+        kept.stop()
+
+
+def test_a_failed_up_says_nothing_runs_only_when_its_daemon_was_stopped():
+    stopped = keeper_mod._up_refusal(
+        keeper_mod.BootFailed("the daemon it started (pid 7) exited during its boot"),
+        "/h/x-eval")
+    assert "the keeper exits and nothing runs for /h/x-eval" in stopped
+    unstopped = keeper_mod._up_refusal(keeper_mod.BootUnstopped(UNSTOPPED), "/h/x-eval")
+    assert UNSTOPPED in unstopped and "nothing runs" not in unstopped
+    assert "Not everything of that daemon is known to have ended for /h/x-eval" in unstopped
+
+
+def test_the_runner_shows_what_a_reset_ended_once_and_nothing_when_nothing_was(
+        shared, capsys):
+    home = shared.home
+    if (home / "outlivers").exists():
+        safe_rm.rm_rf(str(home / "outlivers"), str(home))
+    pids = _left_running(home, _starts(home)[-1]["pid"], "same-group")
+    assert rc.home_resetter(_cfg(home))() is None
+    warned = [line for line in capsys.readouterr().err.splitlines() if "outlived" in line]
+    assert len(warned) == 1 and "WARNING" in warned[0], warned
+    assert all(f"pid {pid} (`" in warned[0] for pid in pids.values())
+    assert not any(_alive(pid) for pid in pids.values())
+    assert all(f"pid {pid} (`" in _log(home) for pid in pids.values())
+    assert rc.home_resetter(_cfg(home))() is None
+    assert "outlived" not in capsys.readouterr().err
+
+
+def test_down_ends_what_its_daemon_left_running(shared):
+    home = shared.home
+    if (home / "outlivers").exists():
+        safe_rm.rm_rf(str(home / "outlivers"), str(home))
+    pids = _left_running(home, _starts(home)[-1]["pid"], "own-session")
+    assert _script("down", home).returncode == 0
+    assert not any(_alive(pid) for pid in pids.values())
+    assert all(f"pid {pid} (`" in _log(home) for pid in pids.values())
+    assert shared.up().returncode == 0
 
 
 # --- a daemon dead under its keeper is said wherever it is found ----------------------
@@ -1533,7 +2113,7 @@ def test_ups_wait_says_its_keeper_stopped_whichever_way_the_race_went(scratch, c
 
 def test_a_keeper_that_stops_mid_request_is_told_from_a_slow_one(scratch):
     # A keeper that exited with the request unanswered used to be reported as one that
-    # had not answered in 240 s, with `check` as the way on: there is none to check.
+    # had not answered in 300 s, with `check` as the way on: there is none to check.
     home = scratch / "x-eval"
     home.mkdir()
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
