@@ -87,6 +87,35 @@ defmodule FermixCore.Harness.VendorConfigTest do
     end
   end
 
+  test "a partial skill tree or oversized setting cannot be used as a Code approval", %{
+    root: root
+  } do
+    root = PathPolicy.canonical_path(root)
+    write!(root, ".mcp.json", String.duplicate("x", 262_145))
+    assert {:error, :config_too_large} = VendorConfig.project(root, root)
+    write!(root, ".mcp.json", "{}")
+    assert {:ok, verified} = VendorConfig.project(root, root)
+    assert verified == VendorConfig.fingerprint([root], root)
+    write!(root, ".agents/a/b/c/d/e/f/g/h/i/SKILL.md", "x")
+    assert {:error, :config_too_large} = VendorConfig.project(root, root)
+  end
+
+  test "Code fingerprints only in-project links, including a linked settings directory", %{
+    root: root
+  } do
+    root = PathPolicy.canonical_path(root)
+    project = Path.join(root, "repo")
+    write!(project, "custom/hooks.json", "{}")
+    File.ln_s!("custom", Path.join(project, ".codex"))
+    assert {:ok, verified} = VendorConfig.project(project, project)
+    assert verified == VendorConfig.fingerprint([project], project)
+
+    assert {:error, :config_unverifiable} = VendorConfig.project(project, root)
+
+    File.ln_s!("..", Path.join(project, ".claude"))
+    assert {:error, :config_unverifiable} = VendorConfig.project(project, project)
+  end
+
   describe "changes/2" do
     test "a file planted during the run is a change from absent", %{root: root} do
       start = VendorConfig.fingerprint([root], root)

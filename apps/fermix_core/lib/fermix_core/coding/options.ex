@@ -214,10 +214,11 @@ defmodule FermixCore.Coding.Options do
     opts = Keyword.put(vendor_opts(s), :expected_account, t.account_id)
 
     with :ok <- ConfigReview.before_launch(s, t),
+         {:ok, files} <- VendorConfig.project(t.root, t.cwd),
          %{ready: true, account_id: id} = login when id == t.account_id <- check.(t.agent, opts),
          {:ok, host} <- inspect_agent.(Map.put(t, :cli_version, login[:version]), opts),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent, t.account_id}) do
-      {:ok, build(s, t, host, pref, rev)}
+      {:ok, build(s, t, host, pref, rev, files)}
     else
       {:error, reason} -> {:error, reason}
       %{ready: false, state: reason} -> {:error, reason}
@@ -225,7 +226,7 @@ defmodule FermixCore.Coding.Options do
     end
   end
 
-  defp build(s, t, host, pref, rev) do
+  defp build(s, t, host, pref, rev, files) do
     key =
       Protocol.digest(%{
         executor: s.executor_id,
@@ -243,7 +244,7 @@ defmodule FermixCore.Coding.Options do
         preference: rev,
         session: t.native_id,
         task_revision: t[:revision],
-        fingerprint: VendorConfig.fingerprint([t.root], t.cwd)
+        fingerprint: files
       })
 
     {source, selected} = selected(t, pref)

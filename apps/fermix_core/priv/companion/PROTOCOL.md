@@ -1893,6 +1893,9 @@ When a row has `configuration_pending` or an operation returns
 and whether it was created, modified or removed. No settings contents,
 credentials or machine paths are returned. Review the named files on
 the computer. An exact revert clears the warning on inspection.
+For `config_unverifiable` or `config_too_large`, resolve unreadable files,
+out-of-project links, or an incomplete scan on the host, then inspect again.
+The app cannot accept an incomplete fingerprint.
 
 For a change the owner trusts, send `coding_acknowledge` with the same
 folder and digest, the returned revision as `expected_rev`, a fresh

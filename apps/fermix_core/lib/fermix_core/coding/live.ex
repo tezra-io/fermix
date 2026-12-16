@@ -450,7 +450,7 @@ defmodule FermixCore.Coding.Live do
 
   defp authorized(s) do
     with :ok <- Folders.recheck(s.c, s.scope, s.scope.opts),
-         fingerprint = VendorConfig.fingerprint([s.c.root], s.c.cwd),
+         {:ok, fingerprint} <- VendorConfig.project(s.c.root, s.c.cwd),
          true <- Protocol.digest(fingerprint) == s.c.fingerprint,
          {:ok, %{approved: true, revision: rev}} <-
            MachineStore.operation(
@@ -479,10 +479,18 @@ defmodule FermixCore.Coding.Live do
     end
   end
 
+  # An incomplete comparison leaves the review pending, including after a crash.
+  defp final_config(c) do
+    case VendorConfig.project(c.root, c.cwd) do
+      {:ok, files} -> files
+      {:error, reason} -> {:unverified, reason}
+    end
+  end
+
   defp settle(s, outcome, reason) do
     release = if outcome == "unknown", do: :fence, else: :release
 
-    current = if release == :release, do: VendorConfig.fingerprint([s.c.root], s.c.cwd)
+    current = if release == :release, do: final_config(s.c)
 
     record =
       Map.merge(s.r, %{

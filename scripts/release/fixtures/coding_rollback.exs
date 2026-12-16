@@ -1,7 +1,7 @@
 defmodule Fermix.CodingRollback do
   @moduledoc "Packaged storage rehearsal run inside an isolated release eval."
   alias FermixCore.Coding.{Cutover, Journal, Protocol}
-  alias FermixCore.Harness.{Ledger, MachineStore}
+  alias FermixCore.Harness.{Config, Ledger, MachineStore, VendorConfig}
   alias FermixCore.Memory.Repo
   alias FermixCore.Setup.ConfigStore
 
@@ -130,7 +130,7 @@ defmodule Fermix.CodingRollback do
     {:ok, config} = ConfigStore.load_runtime_config(resolve_secrets: false)
 
     true =
-      FermixCore.Harness.Config.enabled?(config.fermix_core[:harness]) == (stage != "rollback")
+      Config.enabled?(config.fermix_core[:harness]) == (stage != "rollback")
   end
 
   # A drained host is taken out of service before changing the writer.
@@ -159,7 +159,7 @@ defmodule Fermix.CodingRollback do
 
     {:ok, :reaped} = machine(store, {:reaped, "thread", "lease", "worker", 12_345})
     File.write!(Path.join(c.cwd, ".mcp.json"), ~s({"mcpServers":{}}))
-    after_config = FermixCore.Harness.VendorConfig.fingerprint(c.roots, c.cwd)
+    after_config = VendorConfig.fingerprint(c.roots, c.cwd)
     finished = Map.put(r, :after_config, after_config)
     {:ok, _} = machine(store, {:turn, {:settle, finished, "completed", :release}})
     {:ok, 1} = Journal.flush(s, server: repo)

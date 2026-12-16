@@ -80,6 +80,56 @@ defmodule FermixCore.Harness.VendorConfig do
   end
 
   @doc """
+  A Code review must bind whole, readable files inside the approved checkout.
+  A size marker or a partial tree cannot identify the changes being accepted.
+  """
+  @spec project(String.t(), String.t() | [String.t()]) :: {:ok, fingerprint()} | {:error, atom()}
+  def project(root, cwd) when is_binary(root) and is_binary(cwd) do
+    case cwd_chain([root], cwd) do
+      [^root | _] = dirs -> project(root, dirs)
+      _ -> {:error, :config_unverifiable}
+    end
+  end
+
+  def project(root, dirs) when is_binary(root) and is_list(dirs) and length(dirs) <= 128 do
+    Enum.reduce_while(dirs, {:ok, %{}}, fn dir, {:ok, acc} ->
+      with true <- dir == root or under?(dir, root),
+           {:ok, ^dir} <- PathPolicy.resolve_links(dir),
+           {:ok, files} <- project_files(root, dir) do
+        {:cont, {:ok, Map.put(acc, dir, files)}}
+      else
+        {:error, :config_too_large} -> {:halt, {:error, :config_too_large}}
+        _ -> {:halt, {:error, :config_unverifiable}}
+      end
+    end)
+  end
+
+  def project(_, _), do: {:error, :config_too_large}
+
+  defp project_files(root, dir) do
+    Enum.reduce_while(entries(dir), {:ok, %{}}, fn
+      :limit, _ -> {:halt, {:error, :config_too_large}}
+      :unreadable, _ -> {:halt, {:error, :config_unverifiable}}
+      name, {:ok, acc} -> project_file(name, acc, root, dir)
+    end)
+  end
+
+  defp project_file(name, acc, root, dir) do
+    with true <- String.valid?(name),
+         {:ok, path} <- PathPolicy.resolve_links(Path.join(dir, name)),
+         true <- under?(path, root) do
+      case entry(path) do
+        nil -> {:cont, {:ok, acc}}
+        "sha256:" <> _ = digest -> {:cont, {:ok, Map.put(acc, name, digest)}}
+        "oversize" <> _ -> {:halt, {:error, :config_too_large}}
+        _ -> {:halt, {:error, :config_unverifiable}}
+      end
+    else
+      _ -> {:halt, {:error, :config_unverifiable}}
+    end
+  end
+
+  @doc """
   Re-fingerprints the directories of `start` and returns what changed since, per
   directory and relative path:
   `%{"before" => entry, "after" => entry, "commit_clears" => bool}`.
@@ -215,8 +265,11 @@ defmodule FermixCore.Harness.VendorConfig do
     |> Enum.filter(fn dir -> Enum.any?(lock_roots, &(dir == &1 or under?(dir, &1))) end)
   end
 
+  defp entries(dir), do: @files ++ Enum.flat_map(@trees, &tree_files(dir, &1))
+
   defp dir_fingerprint(dir) do
-    (@files ++ Enum.flat_map(@trees, &tree_files(dir, &1)))
+    entries(dir)
+    |> Enum.filter(&is_binary/1)
     |> Enum.map(fn rel -> {rel, entry(Path.join(dir, rel))} end)
     |> Enum.reject(fn {_rel, entry} -> is_nil(entry) end)
     |> Map.new()
@@ -227,7 +280,10 @@ defmodule FermixCore.Harness.VendorConfig do
   defp tree_files(root, tree), do: walk(root, [{tree, 0}], [], 0)
 
   defp walk(_root, [], files, _visits), do: Enum.reverse(files)
-  defp walk(_root, _queue, files, visits) when visits >= @tree_max_visits, do: Enum.reverse(files)
+  defp walk(_root, _queue, files, visits) when visits >= @tree_max_visits, do: [:limit | files]
+
+  defp walk(root, [{issue, _} | queue], files, visits) when is_atom(issue),
+    do: walk(root, queue, [issue | files], visits + 1)
 
   defp walk(root, [{rel, depth} | queue], files, visits) do
     case File.lstat(Path.join(root, rel)) do
@@ -237,17 +293,20 @@ defmodule FermixCore.Harness.VendorConfig do
       {:ok, _file_or_link} ->
         walk(root, queue, [rel | files], visits + 1)
 
-      {:error, _absent} ->
-        walk(root, queue, files, visits)
+      {:error, :enoent} ->
+        walk(root, queue, files, visits + 1)
+
+      {:error, _reason} ->
+        walk(root, queue, [:unreadable | files], visits + 1)
     end
   end
 
-  defp children(_root, _rel, depth) when depth >= @tree_max_depth, do: []
+  defp children(_root, _rel, depth) when depth >= @tree_max_depth, do: [{:limit, depth}]
 
   defp children(root, rel, depth) do
     case File.ls(Path.join(root, rel)) do
       {:ok, names} -> names |> Enum.sort() |> Enum.map(&{Path.join(rel, &1), depth + 1})
-      {:error, _unreadable} -> []
+      {:error, _unreadable} -> [{:unreadable, depth}]
     end
   end
 

@@ -85,13 +85,12 @@ defmodule FermixCore.Coding.Execution do
          true <- folder.approved,
          {:ok, %{folder_id: ^id} = confirmed} <- Folders.folder(folder.cwd, s, s.opts),
          :ok <- same_destination(task, confirmed, folder, s),
-         {:ok, profile} <- catalog(s, {:profile, s, task.agent, task.account_id}) do
+         {:ok, profile} <- catalog(s, {:profile, s, task.agent, task.account_id}),
+         {:ok, fingerprint} <- VendorConfig.project(confirmed.root, folder.cwd) do
       task =
         if is_nil(task.native_id) and is_nil(task.project_id),
           do: Map.merge(task, %{project_id: confirmed.project_id, inferred: true}),
           else: task
-
-      fingerprint = VendorConfig.fingerprint([confirmed.root], folder.cwd)
 
       {:ok,
        Map.merge(task, %{

@@ -63,6 +63,8 @@ defmodule FermixCore.Coding.Protocol do
     "stale_page" => "The list changed. Reload it from the first page.",
     "config_too_large" =>
       "Review the project settings on the execution computer and restore a verifiable configuration.",
+    "config_unverifiable" =>
+      "Check that startup files are readable and stay inside the approved project on this computer.",
     "vendor_config_changed" =>
       "Review the changed project startup settings before another coding agent can load them.",
     "stale_config" => "These startup settings changed again. Review the current changes.",

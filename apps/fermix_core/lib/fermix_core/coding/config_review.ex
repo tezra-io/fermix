@@ -78,11 +78,14 @@ defmodule FermixCore.Coding.ConfigReview do
   end
 
   defp summarize(s, folder, root, rows) do
-    current =
-      for %{"directory" => dir} <- rows,
-          into: %{},
-          do: {dir, VendorConfig.fingerprint([dir], dir)[dir]}
+    directories = rows |> Enum.map(& &1["directory"]) |> Enum.uniq()
 
+    with {:ok, current} <- VendorConfig.project(root, directories) do
+      review(s, folder, root, rows, current)
+    end
+  end
+
+  defp review(s, folder, root, rows, current) do
     changes = Enum.flat_map(rows, &changes(&1, current, root)) |> Enum.uniq() |> Enum.sort()
     principal = Map.take(s, [:actor, :owner, :home, :executor_id, :binding_revision])
 
@@ -178,7 +181,7 @@ defmodule FermixCore.Coding.ConfigReview do
   end
 
   defp compare([dir, json], r, :ok, conn) do
-    after_files = get_in(r, [:after_config, dir])
+    after_files = if is_map(r[:after_config]), do: r.after_config[dir]
 
     with {:ok, before} <- Jason.decode(json),
          :ok <- record(conn, [r.turn_id, dir], before, after_files) do

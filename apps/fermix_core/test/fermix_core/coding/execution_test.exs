@@ -264,6 +264,12 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:error, :stale_config} =
              Service.call(ctx.desktop, request(ctx.desktop, "acknowledge", params))
 
+    File.write!(config, String.duplicate("x", 300_000))
+    assert {:error, :config_too_large} = Service.call(ctx.phone, peek)
+
+    assert {:error, :config_too_large} =
+             Service.call(ctx.phone, request(ctx.phone, "acknowledge", params))
+
     File.write!(config, ~s({"mcpServers":{}}))
 
     assert {:error, :stale_config} =
@@ -282,6 +288,43 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert_receive {:coding_activity, _, ^next, :needs_input}, 15_000
     assert File.read!(Path.join(ctx.project, "starts")) == "opened\nopened\n"
+  end
+
+  test "unverifiable startup files never reach the CLI or a settings acknowledgement", ctx do
+    {first, grant} = draft(ctx.phone)
+    assert {:ok, _} = Service.call(ctx.phone, grant)
+    root = ctx.project
+    settings = Path.join(root, ".mcp.json")
+    outside = Path.join(Path.dirname(root), "outside.json")
+    File.write!(outside, "{}")
+    File.ln_s!(outside, settings)
+
+    options =
+      first
+      |> Map.take(~w(agent account_id folder_id))
+      |> then(&request(ctx.phone, "options", &1))
+
+    assert {:error, :config_unverifiable} = Service.call(ctx.phone, options)
+    assert {:error, :config_unverifiable} = Service.call(ctx.phone, first)
+    refute File.exists?(Path.join(root, "starts"))
+
+    File.rename!(settings, settings <> ".removed")
+    {_, r} = launch(ctx.phone)
+    File.ln_s!(outside, settings)
+
+    stop =
+      request(ctx.desktop, "cancel", %{
+        "turn_id" => r.turn_id,
+        "task_id" => r.task_id,
+        "expected_rev" => detail(ctx.desktop, r.task_id).revision
+      })
+
+    assert {:ok, _} = Service.call(ctx.desktop, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    peek = request(ctx.phone, "configuration", %{"folder_id" => first["folder_id"]})
+    assert {:error, :config_unverifiable} = Service.call(ctx.phone, peek)
+    File.rename!(settings, settings <> ".removed-again")
+    assert {:ok, %{pending: false}} = Service.call(ctx.phone, peek)
   end
 
   test "startup changes require an owner review before even a model or configuration probe runs",
