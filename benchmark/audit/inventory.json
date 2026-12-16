@@ -261,6 +261,10 @@
       "name": "claude_code_run",
       "family": "F21"
     },
+    "CodingBrief": {
+      "name": "coding_brief",
+      "family": "F21"
+    },
     "ListCodingRuns": {
       "name": "list_coding_runs",
       "family": "F21"
