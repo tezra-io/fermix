@@ -8,6 +8,8 @@ defmodule FermixCore.Coding.Protocol do
   nor the mobile hello-less paths (join, enrollment, move) opt into Code.
   """
 
+  alias FermixCore.Harness.Config
+
   @version 1
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
@@ -21,10 +23,10 @@ defmodule FermixCore.Coding.Protocol do
               {key, {required, Map.keys(fields) -- required}}
             end)
 
-  # The release step removes this restriction after the engine and app
-  # fixtures have been qualified together. Ordinary channels stay unchanged.
-  @spec available?() :: boolean()
-  def available?, do: false
+  @doc "Code follows the execution host's master switch, independent of chat and job consent."
+  @spec available?(keyword()) :: boolean()
+  def available?(opts \\ []) when is_list(opts),
+    do: Keyword.get(opts, :enabled?, &Config.enabled?/0).()
 
   @spec version() :: pos_integer()
   def version, do: @version

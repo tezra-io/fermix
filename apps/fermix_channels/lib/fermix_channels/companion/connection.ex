@@ -643,10 +643,10 @@ defmodule FermixChannels.Companion.Connection do
 
     case Protocol.negotiate(version, payload["min_protocol_version"]) do
       {:ok, ^version} ->
-        primary_hello(version, payload["primary_epoch"], %{}, state)
+        primary_hello(version, payload, %{}, state)
 
       {:ok, served} ->
-        primary_hello(served, payload["primary_epoch"], served_field(served), state)
+        primary_hello(served, payload, served_field(served), state)
 
       {:error, direction} ->
         refuse_version(direction, version, state)
@@ -665,14 +665,20 @@ defmodule FermixChannels.Companion.Connection do
 
   # The client's highest-seen epoch against the home's (moduledoc). The hello
   # names the engine's role, so a client compares a primary's epoch only.
-  defp primary_hello(version, theirs, served, state) do
+  defp primary_hello(version, payload, served, state) do
     role = engine_role(state)
     named = Map.put(served, "role", Atom.to_string(role))
 
     case state.primary_epoch.() do
-      {:ok, mine} -> epoch_hello(version, {role, mine}, {theirs, named}, state)
-      :absent -> join(version, named, state)
-      {:error, reason} -> refuse_unread_epoch(reason, state)
+      {:ok, mine} ->
+        view = CodeChannel.advertise(named, state, version, payload["caps"])
+        epoch_hello(version, {role, mine}, {payload["primary_epoch"], view}, state)
+
+      :absent ->
+        join(version, named, state)
+
+      {:error, reason} ->
+        refuse_unread_epoch(reason, state)
     end
   end
 

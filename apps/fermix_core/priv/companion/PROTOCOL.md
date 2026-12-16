@@ -1743,8 +1743,14 @@ daemon -> companion:  proposal_resolved { profile_id: "main", proposal_id: "cpr_
 ## First-party Code scope
 
 Both apps use the same companion 8 scope and Code revision 1, negotiated
-separately from the chat and list vocabularies. The engine withholds this
-capability until it can serve it. See `coding.schema.json` and
+separately from the chat and list vocabularies. On the normal desktop
+`client_hello` offer `caps.coding.version = 1` and optionally
+`caps.coding.notices_v = 1`. A primary that can serve Code echoes the
+supported selection on `server_hello`. A phone offers the same capability
+on the paired mobile 3 hello and reads its `hello_ack`. Omission means
+the client keeps its existing channels and sends no Code operations.
+This exchange starts no scan or provider. Open a separate Code stream
+on the same authenticated connection. See `coding.schema.json` and
 `fixtures/coding_requests.jsonl`. Each request names one advertised
 execution computer and binding revision. The connection supplies the owner,
 profile, origin and device identity. Apps send opaque folder and account

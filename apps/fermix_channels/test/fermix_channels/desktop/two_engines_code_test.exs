@@ -49,7 +49,6 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       os_home: root,
       home: Path.join(root, "private"),
       protected: [],
-      published?: true,
       total_memory_bytes: 8_589_934_592
     ]
 

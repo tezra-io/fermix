@@ -78,12 +78,11 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       repo: repo,
       index: index,
       registry: registry,
-      published?: true,
       passive: passive,
       check: check,
       computer_name: "Studio Mac",
       always_on?: false,
-      enabled?: fn -> true end
+      enabled?: fn -> ctx[:off] != true end
     ]
 
     pid = if ctx[:descendant], do: ParentProcess.os_pid(), else: String.to_integer(System.pid())
@@ -133,6 +132,42 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         coding_v: 1,
         protocol_version: version
       })
+
+  test "a current desktop can discover Code over its owner hello without opening a source", ctx do
+    msg = %{
+      type: "client_hello",
+      protocol_version: 8,
+      caps: %{coding: %{version: 1, notices_v: 1}}
+    }
+
+    assert %{
+             "type" => "server_hello",
+             "caps" => %{"coding" => %{"version" => 1, "notices_v" => 1}}
+           } = send_request(ctx, msg)
+
+    refute_received {:scan, _}
+  end
+
+  for {flag, payload} <- [
+        {:ordinary, %{protocol_version: 8}},
+        {:older, %{protocol_version: 7, caps: %{coding: %{version: 1}}}},
+        {:off, %{protocol_version: 8, caps: %{coding: %{version: 1}}}},
+        {:unknown, %{protocol_version: 8, caps: %{coding: %{version: 9}}}}
+      ] do
+    @tag off: flag == :off
+    test "desktop #{flag} chat hello has no unnegotiated Code capability", ctx do
+      msg = Map.put(unquote(Macro.escape(payload)), :type, "client_hello")
+      assert %{"type" => "server_hello"} = ack = send_request(ctx, msg)
+      refute get_in(ack, ["caps", "coding"])
+      refute_received {:scan, _}
+    end
+  end
+
+  @tag off: true
+  test "an owner cannot bypass the global operator switch through a direct Code stream", ctx do
+    assert %{"type" => "error"} = hello(ctx)
+    refute_received {:scan, _}
+  end
 
   test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",
        ctx do

@@ -85,7 +85,7 @@ defmodule FermixChannels.Companion.CodeDispatcher do
   defp drain(%{jobs: jobs} = s) when map_size(jobs) >= @concurrency, do: s
 
   defp drain(s) do
-    with true <- Keyword.get_lazy(s.opts, :published?, &Protocol.available?/0),
+    with true <- Protocol.available?(s.opts),
          {:ok, true} <- Repo.coding(:present?, server: s.repo),
          slots = @concurrency - map_size(s.jobs),
          {:ok, page} <- operation(s, {:claim, s.clock.(), slots}) do

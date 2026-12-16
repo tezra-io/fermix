@@ -7,7 +7,6 @@ defmodule FermixCore.Coding.Link do
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Protocol
   alias FermixCore.Computers.Switches
-  alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.DesktopLink
   alias FermixCore.Setup.ConfigStore
@@ -122,9 +121,7 @@ defmodule FermixCore.Coding.Link do
 
   @spec permitted?(keyword(), keyword()) :: boolean()
   def permitted?(switches, opts) when is_list(switches) and is_list(opts) do
-    Switches.on?(switches, :coding) and
-      Keyword.get_lazy(opts, :published?, &Protocol.available?/0) and
-      Keyword.get(opts, :enabled?, &Config.enabled?/0).()
+    Switches.on?(switches, :coding) and Protocol.available?(opts)
   end
 
   defp peer(home) do

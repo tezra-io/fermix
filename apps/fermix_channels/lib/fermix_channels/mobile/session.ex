@@ -1510,7 +1510,7 @@ defmodule FermixChannels.Mobile.Session do
   defp code_enabled?(hello, state) do
     session_kind(state) == :phone and
       CodingProtocol.offered?(hello["caps"], :mobile, state.negotiated_version) and
-      Map.get_lazy(state, :coding_published?, &CodingProtocol.available?/0)
+      CodingProtocol.available?()
   end
 
   defp notice_pairing(%{authenticated_device: %{code_notices: 1} = device}),

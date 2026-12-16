@@ -11,13 +11,39 @@ defmodule FermixChannels.Companion.CodeChannel do
 
   @in_flight 8
 
+  @doc "Capability discovery alone starts no store, watcher or provider."
+  @spec advertise(map(), map(), pos_integer(), term()) :: map()
+  def advertise(
+        %{"role" => "primary"} = hello,
+        %{caller: :independent, scope: :all, code_device: {:desktop, _}} = state,
+        version,
+        caps
+      )
+      when is_integer(version) do
+    if Protocol.offered?(caps, :companion, version) and Protocol.available?(state.coding_opts) and
+         state.move_in_progress.() == :none do
+      offer = %{"version" => Protocol.version()}
+
+      offer =
+        if get_in(caps, ["coding", "notices_v"]) == 1,
+          do: Map.put(offer, "notices_v", 1),
+          else: offer
+
+      Map.put(hello, "caps", %{"coding" => offer})
+    else
+      hello
+    end
+  end
+
+  def advertise(hello, _, _, _) when is_map(hello), do: hello
+
   @spec open(map(), pos_integer(), pos_integer(), term()) :: {:ok, map()} | {:error, term()}
   def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch, notices)
       when client in [:phone, :desktop] and is_binary(id) and version >= 8 and is_integer(epoch) do
     identity = %{device: id, client: client, role: :primary, owner: "main", caller: :independent}
     opts = Keyword.put(state.coding_opts, :epoch, epoch)
 
-    with true <- Keyword.get_lazy(opts, :published?, &Protocol.available?/0),
+    with true <- Protocol.available?(opts),
          {:ok, pairing} <- pairing(state, notices),
          {:ok, scope, hello} <-
            Service.open(identity, Keyword.put(opts, :notice_pairing, pairing)),

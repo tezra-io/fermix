@@ -68,6 +68,31 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  test "the shipped protocol can serve an owner without enabling automated delegation" do
+    assert Protocol.available?(enabled?: fn -> true end)
+    refute Protocol.available?(enabled?: fn -> false end)
+  end
+
+  test "the owner discovery exchange validates at the companion hello boundary" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+
+    entries =
+      dir
+      |> Path.join("fixtures/coding_capability.jsonl")
+      |> File.stream!()
+      |> Enum.map(&Jason.decode!/1)
+
+    [client, server] = entries
+    assert Protocol.offered?(client["caps"], :companion, client["protocol_version"])
+    assert client["caps"] == server["caps"]
+
+    for frame <- entries do
+      assert [] ==
+               FermixTestSupport.WireSchema.errors(frame, schema["$defs"][frame["type"]], schema)
+    end
+  end
+
   test "one explicit Code scope, never inferred from a chat or list channel" do
     caps = %{"coding" => %{"version" => 1}}
     assert Protocol.offered?(caps, :mobile, 3)

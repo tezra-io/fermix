@@ -99,7 +99,6 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     {driver, client, ack} =
       ready_phone_with_ack!(ctx,
         hello_ack_builder: nil,
-        coding_published?: true,
         update_device: update,
         test_hello_fields: %{"caps" => %{"coding" => %{"version" => 1, "notices_v" => 1}}}
       )
@@ -144,7 +143,6 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
     {driver, client, ack} =
       ready_phone_with_ack!(ctx,
         hello_ack_builder: nil,
-        coding_published?: true,
         test_hello_fields: %{"caps" => %{"coding" => %{"version" => 1}}}
       )
 
@@ -645,7 +643,6 @@ defmodule FermixChannels.Mobile.PhoneListChannelTest do
            registry: registry,
            computer_name: "Garden VM",
            always_on?: true,
-           published?: true,
            enabled?: fn -> true end,
            passive: fn vendor, _ -> %{vendor: vendor, state: :missing, ready: false} end
          ],

@@ -95,7 +95,7 @@ defmodule FermixCore.Coding.Service do
   end
 
   defp enabled(opts) do
-    if Keyword.get(opts, :enabled?, &Config.enabled?/0).(), do: :ok, else: {:error, :disabled}
+    if Protocol.available?(opts), do: :ok, else: {:error, :disabled}
   end
 
   defp name(opts) do

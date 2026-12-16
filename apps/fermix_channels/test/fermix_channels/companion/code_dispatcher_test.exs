@@ -30,7 +30,6 @@ defmodule FermixChannels.Companion.CodeDispatcherTest do
         name: nil,
         registry: registry,
         push: push,
-        published?: true,
         clock: fn -> Agent.get(now, & &1) end
       )
 
