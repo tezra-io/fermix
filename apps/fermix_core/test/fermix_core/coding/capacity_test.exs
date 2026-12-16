@@ -17,6 +17,64 @@ defmodule FermixCore.Coding.CapacityTest do
     end
   end
 
+  test "the Linux boot measurement uses a container's effective total even if meminfo is the VM's" do
+    files = %{
+      "/proc/meminfo" => "MemTotal: 8122268 kB\n",
+      "/proc/self/cgroup" => "0::/\n",
+      "/proc/self/mountinfo" => "146 145 0:41 / /sys/fs/cgroup ro - cgroup2 cgroup rw\n",
+      "/sys/fs/cgroup/memory.max" => "2147483648\n"
+    }
+
+    assert {:ok, bytes} = Capacity.linux(reader(files))
+    assert bytes == 2 * @gib
+    assert {:ok, 1} = Capacity.limit(bytes)
+
+    assert {:ok, total} =
+             Capacity.linux(reader(Map.put(files, "/sys/fs/cgroup/memory.max", "max\n")))
+
+    assert total == 8_122_268 * 1024
+
+    for invalid <- ["0\n", "unknown\n", {:error, :eacces}] do
+      assert {:error, :code_capacity_unavailable} =
+               Capacity.linux(reader(Map.put(files, "/sys/fs/cgroup/memory.max", invalid)))
+    end
+  end
+
+  test "parent limits apply to a system service in either cgroup hierarchy" do
+    base = %{
+      "/proc/meminfo" => "MemTotal: 16777216 kB\n",
+      "/proc/self/cgroup" => "0::/user.slice/fermix.service\n",
+      "/proc/self/mountinfo" => "1 0 0:2 / /cg rw - cgroup2 cgroup rw\n",
+      "/cg/user.slice/memory.max" => "4294967296\n",
+      "/cg/user.slice/fermix.service/memory.max" => "max"
+    }
+
+    assert {:ok, bytes} = Capacity.linux(reader(base))
+    assert bytes == 4 * @gib
+
+    legacy =
+      Map.merge(base, %{
+        "/proc/self/cgroup" => "8:cpu:/group\n7:memory:/group/service\n",
+        "/proc/self/mountinfo" => "1 0 0:9 /group /cg/memory rw - cgroup cgroup rw,memory\n",
+        "/cg/memory/service/memory.limit_in_bytes" => "8589934592\n"
+      })
+
+    assert {:ok, legacy_bytes} = Capacity.linux(reader(legacy))
+    assert legacy_bytes == 8 * @gib
+
+    assert {:error, :code_capacity_unavailable} =
+             Capacity.linux(reader(Map.put(base, "/proc/self/cgroup", "0::/../../foreign")))
+  end
+
+  defp reader(files) do
+    fn path ->
+      case Map.get(files, path, {:error, :enoent}) do
+        text when is_binary(text) -> {:ok, text}
+        error -> error
+      end
+    end
+  end
+
   test "read one boot value regardless of subsequent memory pressure and offer refreshes" do
     assert {:ok, bytes} =
              Capacity.parse(:linux, "MemTotal:        8388608 kB\nMemFree:        0 kB\n")
