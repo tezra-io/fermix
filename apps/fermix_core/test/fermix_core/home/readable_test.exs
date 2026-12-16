@@ -161,7 +161,12 @@ defmodule FermixCore.Home.ReadableTest do
     # default fills: the format stays. That engine never moves the cursor, so
     # a newer engine started after it may push the newest unread row of the
     # last day once more.
-    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..78)
+    # 79–84 (M61) add Code's home identity, routing, projects, brief grants,
+    # device permissions and notice receipts. The new triggers and indexes
+    # touch only those new tables. Older engines still read and write the
+    # same chat and harness columns. The machine settings and execution
+    # ledger stay on the computer, outside the portable home.
+    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..84)
     @manifest_keys ~w(created_at engine_version files format home_format home_root host links
                       primary_epoch)
     @entry_keys ~w(bytes mode path sha256)

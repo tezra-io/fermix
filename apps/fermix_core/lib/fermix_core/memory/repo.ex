@@ -5764,69 +5764,61 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_job_heal_card_migration(conn, versions),
          :ok <- apply_phone_call_finished_migration(conn, versions),
          :ok <- apply_mobile_push_cursor_migration(conn, versions),
-         :ok <- apply_coding_home_migration(conn, versions),
-         :ok <- apply_coding_routes_migration(conn, versions),
-         :ok <-
-           apply_coding_migration(
-             conn,
-             versions,
-             @coding_sharing_version,
-             &CodingSchema.sharing/0
-           ),
-         :ok <-
-           apply_coding_migration(conn, versions, @coding_recall_version, &CodingSchema.recall/0),
-         :ok <-
-           apply_coding_migration(
-             conn,
-             versions,
-             @coding_notifications_version,
-             &CodingSchema.notifications/0
-           ),
-         :ok <-
-           apply_coding_migration(
-             conn,
-             versions,
-             @coding_stop_routes_version,
-             &CodingSchema.stop_routes/0
-           ) do
+         :ok <- apply_coding_migration(conn, versions, @coding_home_migration_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_routes_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_sharing_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_recall_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_notifications_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_stop_routes_version) do
       :ok
     end
   end
 
-  defp apply_coding_migration(conn, versions, version, ddl) do
+  # A lost version row must never reassign a home, rewrite a receipt or
+  # advance the cursor that devices use to catch up after reconnecting.
+  defp apply_coding_migration(conn, versions, version) do
     if version in versions do
       :ok
     else
       with :ok <- Sqlite3.execute(conn, "BEGIN;") do
-        sql = ddl.() <> "INSERT INTO schema_migrations(version) VALUES (#{version});"
-        commit_migration(Sqlite3.execute(conn, sql), conn)
+        conn |> record_coding_migration(version) |> commit_migration(conn)
       end
     end
   end
 
-  defp apply_coding_routes_migration(conn, versions) do
-    if @coding_routes_version in versions do
-      :ok
-    else
-      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
-        result = CodingSql.install_routing(conn, @coding_routes_version)
-        commit_migration(result, conn)
-      end
+  defp record_coding_migration(conn, version) do
+    with :ok <- coding_step(conn, version) do
+      Sqlite3.execute(conn, "INSERT INTO schema_migrations(version) VALUES (#{version});")
     end
   end
 
-  defp apply_coding_home_migration(conn, versions) do
-    if @coding_home_migration_version in versions do
-      :ok
-    else
-      sql =
-        CodingSchema.home() <>
-          "INSERT INTO schema_migrations(version) VALUES (#{@coding_home_migration_version});"
+  defp coding_step(conn, @coding_home_migration_version),
+    do: Sqlite3.execute(conn, CodingSchema.home())
 
-      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
-        sql_result = Sqlite3.execute(conn, sql)
-        commit_migration(sql_result, conn)
-      end
+  defp coding_step(conn, @coding_routes_version), do: CodingSql.install_routing(conn)
+
+  defp coding_step(conn, @coding_sharing_version),
+    do: add_columns(conn, "coding_devices", CodingSchema.sharing_columns())
+
+  defp coding_step(conn, @coding_recall_version),
+    do: add_columns(conn, "coding_brief_projects", CodingSchema.recall_columns())
+
+  defp coding_step(conn, @coding_notifications_version) do
+    with {:ok, columns} <- table_columns(conn, "coding_devices"),
+         :ok <- install_coding_delivery(conn, columns),
+         {:ok, _} <- table_ddl(conn, "coding_notice_heads"),
+         do: :ok
+  end
+
+  defp coding_step(conn, @coding_stop_routes_version),
+    do: Sqlite3.execute(conn, CodingSchema.stop_routes())
+
+  defp install_coding_delivery(conn, columns) do
+    case {rebuild_state(conn, CodingSchema.delivery_rebuild()), "pairing" in columns} do
+      {:pending, false} -> Sqlite3.execute(conn, CodingSchema.notifications())
+      {:done, true} -> :ok
+      {{:error, reason}, _} -> {:error, reason}
+      _incomplete -> {:error, {:unexpected_columns, "coding_devices", columns}}
     end
   end
 

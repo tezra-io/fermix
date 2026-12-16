@@ -368,6 +368,18 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec delivery_rebuild() :: map()
+  def delivery_rebuild do
+    prior = ~w(notice_id revision device attempts next_attempt error accepted_at presented_at)
+
+    %{
+      table: "coding_notice_delivery",
+      marker: "REFERENCES coding_notices(notice_id)",
+      before: prior,
+      after: prior ++ ~w(pairing generation live_at lease lease_until)
+    }
+  end
+
   @spec notifications() :: String.t()
   def notifications do
     """
@@ -430,18 +442,26 @@ defmodule FermixCore.Coding.Schema do
     """
 
     """
-    CREATE INDEX coding_stops_by_executor ON coding_routes(home,owner,executor_id,created_at)
+    CREATE INDEX IF NOT EXISTS coding_stops_by_executor ON coding_routes(home,owner,executor_id,created_at)
       WHERE state='stop_pending';
-    CREATE TRIGGER coding_stop_unpair AFTER DELETE ON coding_devices BEGIN
+    CREATE TRIGGER IF NOT EXISTS coding_stop_unpair AFTER DELETE ON coding_devices BEGIN
       #{invalidate}
     END;
-    CREATE TRIGGER coding_stop_replace AFTER UPDATE ON coding_devices
+    CREATE TRIGGER IF NOT EXISTS coding_stop_replace AFTER UPDATE ON coding_devices
       WHEN new.pairing IS NOT old.pairing OR new.generation!=old.generation
         OR new.epoch IS NOT old.epoch OR new.binding_revision IS NOT old.binding_revision
     BEGIN
       #{invalidate}
     END;
     """
+  end
+
+  @spec recall_columns() :: map()
+  def recall_columns do
+    prior =
+      ~w(home owner executor_id project_id binding_revision generation route_id dirty checked)
+
+    %{before: prior, after: prior ++ ["recall_generation"], sql: recall()}
   end
 
   @spec recall() :: String.t()
@@ -456,6 +476,13 @@ defmodule FermixCore.Coding.Schema do
       WHERE home=new.home AND owner=new.owner AND executor_id=new.executor_id AND route_id IS NOT NULL;
     END;
     """
+  end
+
+  @spec sharing_columns() :: map()
+  def sharing_columns do
+    prior = ~w(home owner device executor_id generation continued_at)
+    shared = prior ++ ~w(client epoch binding_revision)
+    %{before: prior, after: shared, later: [shared ++ ["pairing"]], sql: sharing()}
   end
 
   @spec sharing() :: String.t()

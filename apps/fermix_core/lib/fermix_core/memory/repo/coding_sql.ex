@@ -33,13 +33,26 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     BEGIN SELECT RAISE(ABORT, 'immutable ledger snapshot'); END;
   """
 
-  @spec install_routing(term(), pos_integer()) :: :ok | {:error, term()}
-  def install_routing(conn, version) when is_integer(version) and version > 0 do
+  @spec install_routing(Sqlite3.db()) :: :ok | {:error, term()}
+  def install_routing(conn) when is_reference(conn) do
+    sql = """
+    SELECT name FROM sqlite_master WHERE type='table' AND name IN ('coding_home','coding_defaults')
+    ORDER BY name
+    """
+
+    case DB.query_all(conn, sql, []) do
+      {:ok, []} -> create_routing(conn)
+      {:ok, [["coding_defaults"], ["coding_home"]]} -> with {:ok, _} <- home_id(conn), do: :ok
+      {:ok, _partial} -> {:error, :incomplete_coding_routes}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp create_routing(conn) do
     with :ok <- Sqlite3.execute(conn, Schema.routing()),
          {:ok, rows} <-
-           DB.query_all(conn, "SELECT 1 FROM sqlite_master WHERE name='coding_ledger_fence'", []),
-         :ok <- adopt_home(conn, rows) do
-      DB.execute(conn, "INSERT INTO schema_migrations(version) VALUES (?)", [version])
+           DB.query_all(conn, "SELECT 1 FROM sqlite_master WHERE name='coding_ledger_fence'", []) do
+      adopt_home(conn, rows)
     end
   end
 
@@ -53,6 +66,14 @@ defmodule FermixCore.Memory.Repo.CodingSql do
         []
       )
 
+  defp home_id(conn) do
+    case DB.query_all(conn, "SELECT home FROM coding_home WHERE singleton=1", []) do
+      {:ok, [[home]]} when is_binary(home) and home != "" -> {:ok, home}
+      {:ok, _} -> {:error, :missing_home}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   @spec execute(term(), atom() | tuple(), String.t()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:brief, op}, _file), do: BriefGrants.execute(conn, op)
 
@@ -60,13 +81,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
 
   def execute(conn, {:route, op}, _file), do: Requests.execute(conn, op)
 
-  def execute(conn, :home_id, _file) do
-    case DB.query_all(conn, "SELECT home FROM coding_home", []) do
-      {:ok, [[home]]} when is_binary(home) -> {:ok, home}
-      {:ok, _} -> {:error, :missing_home}
-      {:error, reason} -> {:error, reason}
-    end
-  end
+  def execute(conn, :home_id, _file), do: home_id(conn)
 
   def execute(conn, {:row_info, scope, pairs}, _file)
       when is_list(pairs) and length(pairs) in 1..50 do
