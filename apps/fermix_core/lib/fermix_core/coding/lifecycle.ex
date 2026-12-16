@@ -200,11 +200,11 @@ defmodule FermixCore.Coding.Lifecycle do
     holder = if status == "unknown", do: "unknown", else: "idle"
 
     fail =
-      "UPDATE coding_turns SET failure=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
+      "UPDATE coding_turns SET failure=?,usage=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
 
     with :ok <- DB.execute(conn, expire, [r.turn_id]),
          :ok <- DB.execute(conn, thread, [holder, r.thread_id]) do
-      DB.execute(conn, fail, [r[:failure], r.turn_id])
+      DB.execute(conn, fail, [r[:failure], if(r[:usage], do: Jason.encode!(r.usage)), r.turn_id])
     end
   end
 

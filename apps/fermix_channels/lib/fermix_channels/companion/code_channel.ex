@@ -35,7 +35,7 @@ defmodule FermixChannels.Companion.CodeChannel do
 
     with {:ok, _} <- Registry.register(state.registry, {:code, scope.owner}, scope.actor),
          {:ok, _} <- Registry.register(registry, :clients, scope.device),
-         {:ok, _} <- Registry.register(registry, {:index, scope.home, scope.owner}, scope.device) do
+         {:ok, _} <- Registry.register(registry, {:index, scope.home, scope.owner}, scope.client) do
       :ok
     end
   end
@@ -89,6 +89,20 @@ defmodule FermixChannels.Companion.CodeChannel do
   def handle_info({:DOWN, ref, :process, _, _}, %{code: code} = state)
       when is_map_key(code.pending, ref),
       do: complete(state, ref, {:error, :operation_failed})
+
+  def handle_info({:coding_progress, host, task, seq}, %{code: code} = state) do
+    if MapSet.member?(code.opened, {host, task}) and Service.permitted?(code.scope, host) do
+      emit(state, %{
+        type: "coding_changed",
+        executor_id: host,
+        task_id: task,
+        seq: seq,
+        status: "progress"
+      })
+    else
+      {:noreply, state}
+    end
+  end
 
   def handle_info({:coding_activity, executor, task, status}, %{code: code} = state) do
     visible = status != :progress or MapSet.member?(code.opened, {executor, task})

@@ -209,6 +209,20 @@ defmodule FermixCoding.Codex do
     {:ok, %{s | stage: :done}, [{:event, %{"type" => "result", "outcome" => @status[outcome]}}]}
   end
 
+  defp notification(s, "thread/tokenUsage/updated", %{"tokenUsage" => %{"total" => totals}})
+       when is_map(totals) do
+    counts = %{
+      "scope" => "thread",
+      "input" => totals["inputTokens"],
+      "cached" => totals["cachedInputTokens"],
+      "output" => totals["outputTokens"],
+      "reasoning" => totals["reasoningOutputTokens"],
+      "total" => totals["totalTokens"]
+    }
+
+    {:ok, s, [Driver.item("usage", counts)]}
+  end
+
   defp notification(s, "item/agentMessage/delta", p), do: delta(s, "reply", p)
   defp notification(s, "item/reasoning/summaryTextDelta", p), do: delta(s, "summary", p)
   defp notification(s, "item/plan/delta", p), do: delta(s, "plan", p)
@@ -258,6 +272,9 @@ defmodule FermixCoding.Codex do
   end
 
   defp project(_, _), do: []
+
+  defp projected("reasoning", _, %{"phase" => "started"}),
+    do: [Driver.item("progress", %{"phase" => "thinking"})]
 
   defp projected(kind, item, %{"phase" => "final"} = tags)
        when kind in ["agentMessage", "plan"] do

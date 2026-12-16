@@ -190,6 +190,9 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @spec details() :: String.t()
+  def details, do: "ALTER TABLE coding_turns ADD COLUMN usage TEXT;"
+
   @home """
   CREATE TABLE IF NOT EXISTS coding_projects (
     home TEXT NOT NULL, owner TEXT NOT NULL, project_id TEXT NOT NULL, label TEXT NOT NULL,

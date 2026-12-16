@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.History do
   alias FermixCore.Harness.Vendors
 
   @window 524_288
-  @budget 44_000
+  @budget 28_000
   @spec page(map(), :phone | :desktop, map(), keyword()) :: {:ok, map()} | {:error, term()}
   def page(task, client, request, opts)
       when is_map(task) and client in [:phone, :desktop] and is_map(request) and is_list(opts) do

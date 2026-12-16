@@ -168,6 +168,13 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{accepted: true}} = Service.call(desktop, answer)
     assert_receive {:coding_activity, _, ^task, :completed}, 15_000
     assert %{pending: [], status: "completed"} = detail(desktop, task)
+
+    assert {:ok, %{turns: [%{usage: usage}]}} =
+             Service.call(desktop, request(desktop, "details", %{"task_id" => task}))
+
+    assert usage["output"] == 41 and usage["reasoning"] == 11
+    refute inspect(usage) =~ "secret"
+    refute Map.has_key?(detail(desktop, task), :usage)
     assert File.read!(Path.join(ctx.project, "starts")) == "opened\n"
 
     assert [%{"type" => "answer", "ref" => "link-1", "choice" => "yes"}] =

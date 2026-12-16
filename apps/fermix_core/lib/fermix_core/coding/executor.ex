@@ -79,6 +79,12 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
+  def call(scope, %{"type" => "coding_details", "task_id" => id} = req) do
+    with {:ok, t} <- task(scope, id),
+         do:
+           catalog(scope, {:details, t, Map.get(req, "after_seq", 0), Map.get(req, "limit", 25)})
+  end
+
   def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
     with {:ok, task} <- task(scope, id),
          do: History.page(task, scope.client, request, Keyword.get(scope.opts, :vendor_opts, []))

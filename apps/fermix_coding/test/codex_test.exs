@@ -83,6 +83,42 @@ defmodule FermixCoding.CodexTest do
              Codex.native(s, %{"id" => 2, "result" => @opened})
   end
 
+  test "native token snapshots preserve their scope and exclude private reasoning text" do
+    s = ready()
+
+    usage = %{
+      "total" => %{
+        "totalTokens" => 150,
+        "inputTokens" => 100,
+        "outputTokens" => 50,
+        "reasoningOutputTokens" => 30,
+        "cachedInputTokens" => 25
+      },
+      "last" => %{"outputTokens" => 12}
+    }
+
+    assert {:ok, _, [{:event, event}]} =
+             Codex.native(s, message("thread/tokenUsage/updated", %{"tokenUsage" => usage}))
+
+    assert %{
+             "kind" => "usage",
+             "scope" => "thread",
+             "output" => 50,
+             "reasoning" => 30,
+             "total" => 150
+           } = event
+
+    assert {:ok, _, [{:event, %{"phase" => "thinking"} = phase}]} =
+             Codex.native(
+               s,
+               message("item/started", %{
+                 "item" => %{"id" => "think", "type" => "reasoning", "content" => ["secret"]}
+               })
+             )
+
+    refute inspect(phase) =~ "secret"
+  end
+
   test "commands offer only native choices and relay an exact policy amendment without minting a denial" do
     s = ready()
 

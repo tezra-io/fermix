@@ -197,6 +197,29 @@ defmodule FermixCoding.ClaudeTest do
              })
   end
 
+  test "usage from the final result is a turn total and never double counts reasoning" do
+    {s, id} = running()
+
+    event = %{
+      "type" => "result",
+      "subtype" => "success",
+      "session_id" => id,
+      "is_error" => false,
+      "usage" => %{
+        "input_tokens" => 18,
+        "output_tokens" => 42,
+        "output_tokens_details" => %{"reasoning_tokens" => 20}
+      }
+    }
+
+    assert {:ok, _,
+            [
+              {:event,
+               %{"kind" => "usage", "scope" => "turn", "output" => 42, "reasoning" => 20}},
+              {:event, %{"type" => "result"}}
+            ]} = Claude.native(s, event)
+  end
+
   test "plan and accept edits are not interchangeable, and interruption uses the control stream" do
     {s, _, init} = opened("plan")
 

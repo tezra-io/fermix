@@ -1,0 +1,67 @@
+defmodule FermixCore.Coding.ActivityTest do
+  use ExUnit.Case, async: true
+  alias FermixCore.Coding.Activity
+
+  defp initial, do: %{seq: 0, items: [], cards: %{}, r: %{turn_id: "turn"}}
+  defp row(s, kind, attrs), do: Activity.append(s, Map.put(attrs, "kind", kind))
+
+  test "hidden events never consume a phone cursor or replace the public item" do
+    s = row(initial(), "reply", %{"text" => "first", "item_id" => "r1"})
+    assert %{seq: 1, items: [_]} = Activity.snapshot(s, :phone, 0)
+
+    burst =
+      Enum.reduce(1..250, s, fn i, a ->
+        a
+        |> row("summary", %{"text" => "summary-#{i}", "phase" => "delta", "item_id" => "summary"})
+        |> row("usage", %{"output" => i, "reasoning" => 42, "scope" => "thread"})
+        |> row("reasoning", %{"text" => "hidden", "signature" => "hidden"})
+      end)
+
+    assert %{seq: 1, items: [], resync: false} = Activity.snapshot(burst, :phone, 1)
+
+    visible =
+      row(burst, "command", %{
+        "text" => "private command",
+        "phase" => "started",
+        "item_id" => "cmd"
+      })
+
+    phone = Activity.snapshot(visible, :phone, 1)
+    assert %{seq: 2, items: [%{"kind" => "command", "seq" => 2}], resync: false} = phone
+    for secret <- ~w(hidden summary private reasoning usage), do: refute(inspect(phone) =~ secret)
+    desktop = Activity.snapshot(visible, :desktop, 0)
+    assert inspect(desktop) =~ "private command"
+    refute inspect(desktop) =~ "hidden"
+
+    assert [%{"output" => 250, "scope" => "thread"}] =
+             Enum.filter(desktop.items, &(&1["kind"] == "usage"))
+  end
+
+  test "delta bursts become one replaceable item, and the settled item replaces its partial" do
+    s =
+      Enum.reduce(1..25, initial(), fn _, s ->
+        row(s, "reply", %{"item_id" => "line", "phase" => "delta", "text" => "a"})
+      end)
+
+    assert [%{"text" => text, "phase" => "partial"}] = Activity.snapshot(s, :phone, 0).items
+    assert text == String.duplicate("a", 25)
+    final = row(s, "reply", %{"item_id" => "line", "phase" => "final", "text" => "done"})
+    assert [%{"text" => "done", "phase" => "final"}] = Activity.snapshot(final, :desktop, 0).items
+  end
+
+  test "slow subscribers resync at a bounded encoded size, with independent positions" do
+    s =
+      Enum.reduce(1..120, initial(), fn i, s ->
+        row(s, "reply", %{
+          "text" => String.duplicate("☀", 3100),
+          "item_id" => Integer.to_string(i)
+        })
+      end)
+
+    for client <- [:phone, :desktop] do
+      page = Activity.snapshot(s, client, 0)
+      assert page.resync and byte_size(Jason.encode!(page)) < 30_000
+      assert %{items: [], resync: false} = Activity.snapshot(s, client, page.seq)
+    end
+  end
+end

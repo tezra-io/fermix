@@ -215,6 +215,37 @@ defmodule FermixCore.Coding.Catalog do
     end
   end
 
+  def execute(conn, {:details, task, after_seq, limit}) when is_map(task) and limit in 1..50 do
+    sql = """
+    SELECT v.seq,v.turn_id,v.intent,h.role,h.vendor,v.status,v.requested_model,v.observed_model,
+      v.started_at,v.ended_at,v.failure,v.usage FROM coding_turns v JOIN coding_threads h ON h.thread_id=v.thread_id
+    WHERE v.task_id=? AND v.seq>? AND v.ended_at IS NOT NULL ORDER BY v.seq LIMIT ?
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [task.task_id, after_seq, min(limit, 25)]) do
+      turns =
+        for [seq, id, intent, role, vendor, status, asked, model, began, ended, failure, usage] <-
+              rows do
+          %{
+            seq: seq,
+            turn_id: id,
+            intent: intent,
+            role: role,
+            agent: vendor,
+            status: status,
+            requested_model: asked,
+            observed_model: model,
+            started_at: began,
+            ended_at: ended,
+            failure: failure,
+            usage: counts(usage)
+          }
+        end
+
+      {:ok, %{turns: turns, task_id: task.task_id, revision: task.revision}}
+    end
+  end
+
   def execute(conn, {:update, s, req}) when is_map(req) do
     sql = """
     UPDATE coding_tasks SET title=COALESCE(?1,title),pinned=COALESCE(?2,pinned),
@@ -247,6 +278,18 @@ defmodule FermixCore.Coding.Catalog do
   def execute(conn, {:list, s, query}) when is_map(query), do: Pages.page(conn, s, query)
   def execute(conn, {:open, s, id}) when is_binary(id), do: Pages.details(conn, s, id)
   def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
+
+  defp counts(nil), do: nil
+
+  defp counts(bytes) do
+    case Jason.decode(bytes) do
+      {:ok, data} when is_map(data) ->
+        Map.take(data, ~w(scope input output total reasoning cached))
+
+      _ ->
+        nil
+    end
+  end
 
   defp flag(nil), do: nil
   defp flag(true), do: 1

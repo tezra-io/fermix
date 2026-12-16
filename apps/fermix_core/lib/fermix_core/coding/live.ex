@@ -105,9 +105,10 @@ defmodule FermixCore.Coding.Live do
       prompt: req["text"],
       stream: nil,
       watch: nil,
-      seq: 0,
+      positions: %{},
+      usage: nil,
+      observed_at: nil,
       activity_tick: nil,
-      items: [],
       cards: %{},
       buffer: "",
       bound: false,
@@ -176,7 +177,9 @@ defmodule FermixCore.Coding.Live do
   end
 
   def handle_call({:view, client, cursor}, _, s),
-    do: {:reply, {:ok, Activity.snapshot(s, client, cursor)}, s}
+    do:
+      {:reply, {:ok, Map.put(Activity.snapshot(s, client, cursor), :observed_at, s.observed_at)},
+       s}
 
   def handle_call({:control, _, turn, _}, _, s) when turn != s.r.turn_id,
     do: {:reply, {:error, :wrong_turn}, s}
@@ -236,8 +239,8 @@ defmodule FermixCore.Coding.Live do
     do: settle(s, "unknown", "worker_lost")
 
   def handle_info(:activity, s) do
-    Activity.publish(s.scope, s.r, :progress)
-    {:noreply, %{s | activity_tick: nil}}
+    Activity.progress(s.scope, s.r, s.positions)
+    {:noreply, %{s | activity_tick: nil, positions: %{}}}
   end
 
   def handle_info(:stop_group, %{stopping: true, outcome: nil} = s),
@@ -288,10 +291,20 @@ defmodule FermixCore.Coding.Live do
     with {:ok, :observed} <- transition(s, {:observed, id, ev["model"]}), do: {:ok, s}
   end
 
-  defp event(%{bound: true} = s, %{"type" => "item"} = ev) do
-    tick = s.activity_tick || Process.send_after(self(), :activity, 350)
-    {:ok, Activity.append(%{s | activity_tick: tick}, ev)}
+  defp event(%{bound: true} = s, %{"type" => "item", "kind" => "usage", "scope" => scope} = ev)
+       when scope in ["thread", "turn"] do
+    counts =
+      for key <- ~w(input output cached reasoning total),
+          value = ev[key],
+          is_integer(value) and value >= 0,
+          into: %{"scope" => scope},
+          do: {key, value}
+
+    usage = Map.merge(counts, %{"kind" => "usage", "type" => "item"})
+    item(%{s | usage: counts}, usage)
   end
+
+  defp event(%{bound: true} = s, %{"type" => "item"} = ev), do: item(s, ev)
 
   defp event(%{bound: true} = s, %{"type" => "decision"} = ev) when map_size(s.cards) < 8 do
     with {:ok, card} <- Decision.issue(ev, s.r, s.stream.generation),
@@ -326,6 +339,19 @@ defmodule FermixCore.Coding.Live do
        do: {:end_turn, "failed", code}
 
   defp event(_, _), do: {:error, :unexpected_event}
+
+  defp item(s, ev) do
+    tick = s.activity_tick || Process.send_after(self(), :activity, 350)
+    updated = Activity.append(%{s | observed_at: System.system_time(:second)}, ev)
+
+    changed =
+      for role <- [:phone, :desktop],
+          Activity.position(s, role) != Activity.position(updated, role),
+          into: s.positions,
+          do: {role, Activity.position(updated, role)}
+
+    {:ok, %{updated | activity_tick: tick, positions: changed}}
+  end
 
   defp answer(s, actor, req) do
     with {:ok, card} <- Map.fetch(s.cards, req["decision_id"]),
@@ -385,7 +411,9 @@ defmodule FermixCore.Coding.Live do
   defp settle(s, outcome, reason) do
     release = if outcome == "unknown", do: :fence, else: :release
 
-    case operation(s, {:settle, Map.put(s.r, :failure, reason), outcome, release}) do
+    record = Map.merge(s.r, %{usage: s.usage, failure: reason})
+
+    case operation(s, {:settle, record, outcome, release}) do
       {:ok, _} ->
         :ok = Telemetry.finish(s.c.trace, outcome, reason)
         Activity.publish(s.scope, s.r, Map.fetch!(@outcomes, outcome))
@@ -394,6 +422,6 @@ defmodule FermixCore.Coding.Live do
         exit({:outcome_not_recorded, error})
     end
 
-    {:stop, :normal, %{s | cards: %{}, prompt: nil, items: []}}
+    {:stop, :normal, Map.drop(s, [:cards, :prompt, :phone, :desktop])}
   end
 end

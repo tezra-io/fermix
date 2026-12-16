@@ -105,11 +105,17 @@ defmodule FermixCoding.Claude do
       when id == s.id do
     cond do
       m["api_error_status"] in [401, 403] -> {:error, :signed_out}
-      kind == "success" and m["is_error"] == false -> finish(s, "completed")
-      m["stop_reason"] in ["interrupted", "cancelled"] -> finish(s, "interrupted")
-      true -> finish(s, "failed")
+      kind == "success" and m["is_error"] == false -> finish(s, "completed", m["usage"])
+      m["stop_reason"] in ["interrupted", "cancelled"] -> finish(s, "interrupted", m["usage"])
+      true -> finish(s, "failed", m["usage"])
     end
   end
+
+  def native(s, %{
+        "type" => "stream_event",
+        "event" => %{"type" => "content_block_start", "content_block" => %{"type" => "thinking"}}
+      }),
+      do: {:ok, s, [Driver.item("progress", %{"phase" => "thinking"})]}
 
   def native(s, %{"type" => "assistant", "message" => %{"content" => items}}) when is_list(items),
     do: blocks(s, items)
@@ -133,8 +139,24 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
 
-  defp finish(s, outcome),
-    do: {:ok, %{s | stage: :done}, [{:event, %{"type" => "result", "outcome" => outcome}}]}
+  defp finish(s, outcome, usage) do
+    done = {:event, %{"type" => "result", "outcome" => outcome}}
+    {:ok, %{s | stage: :done}, counts(usage) ++ [done]}
+  end
+
+  defp counts(%{"input_tokens" => input, "output_tokens" => output} = usage) do
+    counts = %{
+      "scope" => "turn",
+      "input" => input,
+      "output" => output,
+      "cached" => usage["cache_read_input_tokens"],
+      "reasoning" => get_in(usage, ["output_tokens_details", "reasoning_tokens"])
+    }
+
+    [Driver.item("usage", counts)]
+  end
+
+  defp counts(_), do: []
 
   defp blocks(s, items) when length(items) <= 256 do
     {out, next} = Enum.map_reduce(items, s, &block/2)

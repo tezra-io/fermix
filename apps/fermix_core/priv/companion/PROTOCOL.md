@@ -1841,3 +1841,19 @@ folder grant. The receipt preserves the project ID at creation.
 `coding_update` can change title, pin, archive or grouping on an idle
 task. Set `ungrouped` to true to clear its explicit assignment. Use
 the same task ID for filtered lists and All.
+
+### Stream positions and usage
+
+`coding_changed` with a progress position wakes an open reader. Pull
+`coding_live` after the last applied position. Positions belong to one
+turn and one display class. Never share them between phone and desktop.
+Replace a partial item with the same item ID, then replace it by its final
+form. On a gap, use the current view and an explicit history page. Only
+the desktop receives public summaries or live usage. No raw reasoning
+content or signature is forwarded.
+
+`coding_details` returns up to 25 settled turns in increasing sequence
+after `after_seq`. It includes requested and observed models, outcome,
+timestamps and the last reported usage snapshot, where available.
+`scope` identifies a whole thread or a turn. Reasoning counts are part of
+the output count when included by the provider. Do not add them again.

@@ -42,6 +42,7 @@ defmodule FermixTestSupport.CodingDriver do
     IFS= read -r answer
     printf '%s\n' "$answer" >> answers
     printf '%s\n' '{"type":"resolved","ref":"link-1"}'
+    printf '%s\n' '{"type":"item","kind":"usage","output":41,"reasoning":11,"scope":"turn","token":"secret"}'
     printf '%s\n' '{"type":"result","outcome":"completed","text":"Checked"}'
     """
 
