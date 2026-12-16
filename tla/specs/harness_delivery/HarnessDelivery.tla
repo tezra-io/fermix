@@ -21,6 +21,9 @@
 (*   (file reads, and a git status with a 5 s timeout where the config     *)
 (*   changed); the result is one more ledger field of that write, and      *)
 (*   the lease clock starts after it (manager.ex:1384-1396)                *)
+(*   The executor records an outstanding project setting in the same      *)
+(*   transaction as machine settlement. The owner's separate Code         *)
+(*   acknowledgement cannot clear a delivery lease or admit a chat turn.   *)
 (* - the owner's cancel of a TRACKED run, and /stop: for a framework       *)
 (*   origin they only choose the "text" hand-off; for a client-owned       *)
 (*   origin a tracking-stopped or depth-capped row, or one with no         *)
@@ -74,8 +77,8 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery.ex @ 0f5d932d2257
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/frozen_send.ex @ de266c7fa558
 \* SOURCE: apps/fermix_core/lib/fermix_core/delivery/continuation.ex @ c047f32f2360
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/one_shot.ex @ be7393856178
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ c60c8cdafa20
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/one_shot.ex @ 2b4c05efc8b5
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/ledger.ex @ bee38e1c4d68
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/memory_writeback.ex @ d85eb40385ad
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/supervisor.ex @ 125590025799
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/run_supervisor.ex @ 434b12f3182b
