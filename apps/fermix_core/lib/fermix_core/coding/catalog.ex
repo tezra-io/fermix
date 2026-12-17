@@ -324,12 +324,14 @@ defmodule FermixCore.Coding.Catalog do
     end
   end
 
+  # A session's time is when it last did something. A pin, a name, an
+  # archive or a project is the owner's filing: the revision tells clients.
   def execute(conn, {:update, s, req}) when is_map(req) do
     sql = """
     UPDATE coding_tasks SET title=COALESCE(?1,title),pinned=COALESCE(?2,pinned),
       archived=COALESCE(?3,archived),membership=CASE WHEN ?4=1 OR ?1 IS NOT NULL OR ?3 IS NOT NULL THEN 'manual' ELSE membership END,
-      project_id=CASE WHEN ?4=1 THEN ?5 ELSE project_id END, revision=revision+1,
-      updated_at=unixepoch() WHERE home=?6 AND owner=?7 AND task_id=?8 AND revision=?9
+      project_id=CASE WHEN ?4=1 THEN ?5 ELSE project_id END, revision=revision+1
+      WHERE home=?6 AND owner=?7 AND task_id=?8 AND revision=?9
       AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=?8 AND ended_at IS NULL)
       RETURNING task_id,project_id,revision
     """

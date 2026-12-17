@@ -71,6 +71,31 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
   end
 
+  test "a pin, rename, archive or move keeps a session's time and moves only its revision",
+       ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [entry(5, ctx)]})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:ok, %{rows: [%{task_id: id, updated_at: 5}]}} = catalog(ctx, {:list, s, %{}})
+
+    changes = [
+      %{"pinned" => true},
+      %{"title" => "Tip calculator"},
+      %{"archived" => true},
+      %{"archived" => false},
+      %{"ungrouped" => true}
+    ]
+
+    for change <- changes do
+      assert {:ok, %{revision: rev}} = catalog(ctx, {:open, s, id})
+      request = Map.merge(change, %{"task_id" => id, "expected_rev" => rev})
+      assert {:ok, _} = catalog(ctx, {:update, s, request})
+      assert {:ok, %{revision: next, updated_at: at}} = catalog(ctx, {:open, s, id})
+      assert {next, at} == {rev + 1, 5}
+    end
+  end
+
   test "Claude's interrupt lines after a turn open no turn of their own", ctx do
     s = %{ctx.source | vendor: "claude"}
     id = "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a02"
