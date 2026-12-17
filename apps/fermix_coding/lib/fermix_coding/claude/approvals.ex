@@ -210,7 +210,8 @@ defmodule FermixCoding.Claude.Approvals do
         "response" => %{"subtype" => "success", "request_id" => h.id, "response" => result}
       }
 
-      {:ok, put_in(s.pending[ref].answered, true), [{:write, packet}]}
+      next = %{s | stopped: s.stopped or value == :stop}
+      {:ok, put_in(next.pending[ref].answered, true), [{:write, packet}]}
     else
       _ -> {:error, :invalid_choice}
     end

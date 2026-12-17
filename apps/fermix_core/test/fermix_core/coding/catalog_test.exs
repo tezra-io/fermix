@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.CatalogTest do
 
   alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.Discovery
+  alias FermixCore.Coding.Transcript
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -68,6 +69,44 @@ defmodule FermixCore.Coding.CatalogTest do
     assert second.turn_ref != first.turn_ref and second.previous_ref == first.turn_ref
     assert {:ok, []} = MachineStore.operation({:journal, {:pending, s.home}}, server: ctx.store)
     assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+  end
+
+  test "Claude's interrupt lines after a turn open no turn of their own", ctx do
+    s = %{ctx.source | vendor: "claude"}
+    id = "1a2b3c4d-0001-4e5f-8a9b-0c1d2e3f4a02"
+    path = Path.join(ctx.folder, id <> ".jsonl")
+
+    line = fn uuid, content ->
+      message = %{role: "user", content: content}
+      row = %{type: "user", uuid: uuid, sessionId: id, cwd: ctx.folder, message: message}
+      Jason.encode!(row) <> "\n"
+    end
+
+    observe = fn n ->
+      assert {:ok, %{native_turn: turn}} = Transcript.header(path)
+      row = Map.put(%{entry(n, ctx) | agent: "claude", native_id: id}, :native_turn, turn)
+      assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
+      turn
+    end
+
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    File.write!(path, line.("prompt-1", "Fix the tip"))
+    assert observe.(1) == "prompt-1"
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
+    assert {:ok, %{turns: [%{turn_id: turn}]}} = catalog(ctx, {:details, task, 0, 10})
+
+    tool_stop = [%{type: "text", text: "[Request interrupted by user for tool use]"}]
+
+    File.write!(
+      path,
+      line.("stop-1", tool_stop) <> line.("stop-2", "[Request interrupted by user]"),
+      [:append]
+    )
+
+    seen = observe.(2)
+    assert {:ok, %{turns: [%{turn_id: ^turn}]}} = catalog(ctx, {:details, task, 0, 10})
+    assert seen == "prompt-1"
   end
 
   test "a passive Claude file notification cannot release an open terminal's workspace", ctx do

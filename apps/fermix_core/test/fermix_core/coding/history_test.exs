@@ -114,6 +114,27 @@ defmodule FermixCore.Coding.HistoryTest do
     end
   end
 
+  test "Claude's interrupt lines are not the owner's messages, and other bracketed text is" do
+    said = fn content ->
+      %{"type" => "user", "message" => %{"role" => "user", "content" => content}}
+    end
+
+    block = fn text -> %{"type" => "text", "text" => text} end
+
+    for marker <- ["[Request interrupted by user]", "[Request interrupted by user for tool use]"],
+        row <- [said.(marker), said.([block.(marker)])],
+        client <- [:phone, :desktop] do
+      assert Items.claude(row, client) == []
+    end
+
+    kept = said.([block.("[Request interrupted by user] and then go on")])
+
+    assert [%{kind: "user", text: "[Request interrupted by user] and then go on"}] =
+             Items.claude(kept, :phone)
+
+    assert [%{kind: "user", text: "[draft]"}] = Items.claude(said.("[draft]"), :desktop)
+  end
+
   test "Claude items keep opaque turn attribution across pages and changing speakers", ctx do
     rows = [
       %{type: "user", uuid: "user-1", message: %{content: "Question"}},

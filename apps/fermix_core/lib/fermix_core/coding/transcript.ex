@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Transcript do
   alias FermixCore.Sandbox.PathPolicy
   @window 65_536
   @filename ~r/\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\.jsonl\z/
+  @interrupts ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]
 
   @spec name?(String.t()) :: boolean()
   def name?(name) when is_binary(name), do: Regex.match?(@filename, name)
@@ -119,12 +120,21 @@ defmodule FermixCore.Coding.Transcript do
   def prompt?(%{"isSidechain" => true}), do: false
 
   def prompt?(%{"type" => "user", "message" => %{"content" => text}}) when is_binary(text),
-    do: true
+    do: not interrupt?(text)
 
-  def prompt?(%{"type" => "user", "message" => %{"content" => [%{"type" => "text"} | _]}}),
-    do: true
+  def prompt?(%{"type" => "user", "message" => %{"content" => [%{"type" => "text"} | _] = body}}),
+    do: not Enum.all?(body, &interrupt?/1)
 
   def prompt?(_), do: false
+
+  @doc """
+  The line Claude Code writes after an interrupt, in the owner's voice
+  though nobody typed it: neither a prompt nor a message to show.
+  """
+  @spec interrupt?(term()) :: boolean()
+  def interrupt?(%{"type" => "text", "text" => text}), do: text in @interrupts
+  def interrupt?(text) when is_binary(text), do: text in @interrupts
+  def interrupt?(_), do: false
 
   defp last_user(rows, id) do
     Enum.find_value(rows, fn row ->

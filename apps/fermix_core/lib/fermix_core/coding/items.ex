@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Items do
   activity before assigning any device-visible cursor. Neither raw reasoning
   nor opaque vendor metadata can pass through as an unknown item.
   """
+  alias FermixCore.Coding.Transcript
 
   @max_bytes 8_192
   @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall subAgentActivity webSearch imageView imageGeneration)
@@ -52,13 +53,18 @@ defmodule FermixCore.Coding.Items do
 
   def claude(_, _), do: []
 
-  defp content(body, role, audience) do
-    kind = if role == "assistant", do: "reply", else: "user"
+  defp content(body, "assistant", audience), do: parts(body, "reply", audience)
 
-    if is_list(body),
-      do: Enum.flat_map(body, &block(&1, kind, audience)),
-      else: text_item(kind, body)
-  end
+  defp content(body, "user", audience) when is_list(body),
+    do: parts(Enum.reject(body, &Transcript.interrupt?/1), "user", audience)
+
+  defp content(body, "user", audience),
+    do: if(Transcript.interrupt?(body), do: [], else: parts(body, "user", audience))
+
+  defp parts(body, kind, audience) when is_list(body),
+    do: Enum.flat_map(body, &block(&1, kind, audience))
+
+  defp parts(body, kind, _), do: text_item(kind, body)
 
   defp block(%{"type" => "text", "text" => text}, kind, _), do: text_item(kind, text)
 

@@ -520,6 +520,53 @@ defmodule FermixCoding.ClaudeTest do
     assert %{"tool" => "Write", "input" => ^odd} = Jason.decode!(raw["detail"])
   end
 
+  test "a turn stopped on request ends interrupted, and only a stop makes an error result one" do
+    {s, id} = running()
+
+    aborted = %{
+      "type" => "result",
+      "subtype" => "error_during_execution",
+      "is_error" => true,
+      "terminal_reason" => "aborted_tools",
+      "session_id" => id
+    }
+
+    outcome = fn s, result ->
+      assert {:ok, %{stage: :done}, [{:event, %{"type" => "result", "outcome" => word}}]} =
+               Claude.native(s, result)
+
+      word
+    end
+
+    assert outcome.(s, aborted) == "failed"
+    assert {:ok, stopping, [{:write, _}]} = Claude.control(s, %{"type" => "interrupt"})
+    assert outcome.(stopping, aborted) == "interrupted"
+    success = %{aborted | "subtype" => "success", "is_error" => false}
+    assert outcome.(stopping, success) == "completed"
+
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => "b1",
+      "input" => %{"command" => "make test"}
+    }
+
+    request = %{"type" => "control_request", "request_id" => "req", "request" => call}
+    assert {:ok, asking, [{:event, card}]} = Claude.native(s, request)
+    cancel = Enum.find(card["choices"], &(&1["kind"] == "cancel"))
+
+    answer = %{
+      "type" => "answer",
+      "ref" => card["ref"],
+      "choice" => cancel["id"],
+      "answers" => %{}
+    }
+
+    assert {:ok, denied, [{:write, reply}]} = Claude.control(asking, answer)
+    assert get_in(reply, ~w(response response interrupt)) == true
+    assert outcome.(denied, aborted) == "interrupted"
+  end
+
   test "a saved rule says in plain words where it applies" do
     {s, _} = running()
 

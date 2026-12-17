@@ -33,6 +33,7 @@ defmodule FermixCoding.Claude do
       model: spec["expected_model"],
       pending: %{},
       tools: %{},
+      stopped: false,
       review: spec["review"] == true
     }
   end
@@ -61,7 +62,9 @@ defmodule FermixCoding.Claude do
     end
   end
 
-  def control(s, %{"type" => "interrupt"}), do: {:ok, s, [request(Driver.token(), "interrupt")]}
+  def control(s, %{"type" => "interrupt"}),
+    do: {:ok, %{s | stopped: true}, [request(Driver.token(), "interrupt")]}
+
   def control(%{stage: :running} = s, %{"type" => "answer"} = msg), do: Approvals.answer(s, msg)
   def control(_, _), do: {:error, :invalid_control}
 
@@ -156,6 +159,8 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => "assistant", "api_error_status" => n}) when is_integer(n),
     do: {:ok, s, []}
 
+  # Claude ends a turn it was asked to stop with an error result
+  # (`error_during_execution`), so the stop asked of it names the outcome.
   def native(s, %{"type" => "result", "subtype" => kind, "session_id" => id} = m)
       when id == s.id do
     cond do
@@ -165,7 +170,7 @@ defmodule FermixCoding.Claude do
       kind == "success" and m["is_error"] == false ->
         finish(s, "completed", m["usage"])
 
-      m["stop_reason"] in ["interrupted", "cancelled"] ->
+      s.stopped or m["stop_reason"] in ["interrupted", "cancelled"] ->
         finish(s, "interrupted", m["usage"])
 
       true ->
