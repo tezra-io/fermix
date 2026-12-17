@@ -290,7 +290,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
   end
 
-  defp claude_resume(ctx, owners) do
+  defp claude_resume(ctx, owners, extra_opts \\ [], fields \\ %{}) do
     s = ctx.phone
     {_, grant} = draft(s)
     assert {:ok, _} = Service.call(s, grant)
@@ -332,16 +332,23 @@ defmodule FermixCore.Coding.ExecutionTest do
     end
 
     vendor = [home: host, user: "fixture", path: "/bin:/usr/bin", claude_config_dir: host]
-    opts = Keyword.merge(ctx.opts, vendor_opts: vendor, prepare: prepare)
+    opts = Keyword.merge(ctx.opts, [vendor_opts: vendor, prepare: prepare] ++ extra_opts)
     next = %{s | opts: opts}
 
     resume =
-      request(next, "turn", %{
-        "task_id" => task.task_id,
-        "expected_rev" => task.revision,
-        "intent" => "continue",
-        "text" => "Private follow-up"
-      })
+      request(
+        next,
+        "turn",
+        Map.merge(
+          %{
+            "task_id" => task.task_id,
+            "expected_rev" => task.revision,
+            "intent" => "continue",
+            "text" => "Private follow-up"
+          },
+          fields
+        )
+      )
 
     assert {:ok, %{task_id: id}} = Service.call(next, resume)
     {next, id}
@@ -518,6 +525,179 @@ defmodule FermixCore.Coding.ExecutionTest do
              read_requests(ctx.project, "sessions")
 
     assert length(read_requests(ctx.project, "sent")) == 2
+  end
+
+  # The owner's media store as Code sees it: each named file is copied into
+  # `dir` for one turn, as `MediaStore.materialize_attachment/2` does.
+  defp attaching(ctx, held) do
+    dir = Path.join(ctx.opts[:home], "copies")
+    File.mkdir_p!(dir)
+
+    copy = fn id ->
+      case Map.fetch(held, id) do
+        {:ok, {name, bytes}} ->
+          path = Path.join(dir, "#{id}-#{System.unique_integer([:positive])}.bin")
+          File.write!(path, bytes)
+          {:ok, %{attach_id: id, file_name: name, path: path}}
+
+        :error ->
+          {:error, :unknown_attachment}
+      end
+    end
+
+    {dir, [attachments: %{max_bytes: 20_971_520, copy: copy}]}
+  end
+
+  defp picture(w, h),
+    do:
+      <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", w::32, h::32, 8, 6, 0, 0, 0, 0::32, 0::32,
+        "IEND", 0::32>>
+
+  # The turn's process has exited and the store has settled its end.
+  defp ended(ctx, s, id) do
+    case Registry.lookup(ctx.opts[:active], {s.home, s.executor_id, s.owner, id}) do
+      [{pid, _}] ->
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, :process, ^pid, _}, 15_000
+
+      [] ->
+        :ok
+    end
+
+    assert {:ok, _} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+  end
+
+  test "only this computer's hello offers files, and only while a store is supplied", ctx do
+    who = %{device: "mac", client: :desktop, role: :primary, owner: "main", caller: :independent}
+    assert {:ok, _, %{targets: [target]}} = Service.open(who, ctx.opts)
+    refute Map.has_key?(target, :attachments)
+
+    {_, files} = attaching(ctx, %{})
+    assert {:ok, _, %{targets: [target]}} = Service.open(who, ctx.opts ++ files)
+    assert target.attachments == %{max_files: 8, max_bytes: 20_971_520}
+  end
+
+  test "Codex gets pictures as copies by path and other files named after the text, until the turn ends",
+       ctx do
+    held = %{"shot_01" => {"shot.png", picture(40, 30)}, "notes_02" => {"notes.txt", "remember"}}
+    {dir, files} = attaching(ctx, held)
+    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, files ++ [prepare: &renewing_driver/3])}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    req = Map.put(start, "attach_ids", ["shot_01", "notes_02"])
+    assert {:ok, %{task_id: id} = receipt} = Service.call(s, req)
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert [%{"method" => "turn/start", "params" => %{"input" => input}}] =
+             read_requests(ctx.project, "sent")
+
+    assert [%{"type" => "localImage", "path" => shot}, %{"type" => "text", "text" => text}] =
+             input
+
+    assert Path.dirname(shot) == dir and Path.extname(shot) == ".png"
+    assert [notes] = Path.wildcard(Path.join(dir, "notes_02-*.bin"))
+    assert text == "one confidential instruction\n\nAttached files:\n- notes.txt: #{notes}"
+
+    ended(ctx, s, id)
+    assert File.ls!(dir) == []
+
+    # The attach ids are part of the request: a retry returns its receipt,
+    # other files under the same request ID are a conflict.
+    assert {:ok, ^receipt} = Service.call(s, req)
+    assert {:error, :request_conflict} = Service.call(s, %{req | "attach_ids" => ["shot_01"]})
+    assert length(read_requests(ctx.project, "sent")) == 1
+  end
+
+  test "Claude gets each picture's bytes from the worker, beside its text", ctx do
+    bytes = picture(64, 48)
+    {dir, files} = attaching(ctx, %{"shot_01" => {"shot.png", bytes}})
+    {s, id} = claude_resume(ctx, "sole", files, %{"attach_ids" => ["shot_01"]})
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+
+    assert [
+             %{
+               "message" => %{
+                 "content" => [image, %{"type" => "text", "text" => "Private follow-up"}]
+               }
+             }
+           ] =
+             read_requests(ctx.project, "sent")
+
+    assert image == %{
+             "type" => "image",
+             "source" => %{
+               "type" => "base64",
+               "media_type" => "image/png",
+               "data" => Base.encode64(bytes)
+             }
+           }
+
+    ended(ctx, s, id)
+    assert File.ls!(dir) == []
+  end
+
+  test "a file the turn cannot take starts nothing, keeps no copy and says which and why", ctx do
+    held = %{
+      "shot_01" => {"shot.png", picture(40, 30)},
+      "spin_02" => {"spin.gif", FermixTestSupport.AttachmentFixtures.animated_gif()}
+    }
+
+    {dir, files} = attaching(ctx, held)
+    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, files)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    named = &Map.merge(start, %{"attach_ids" => &1, "request_id" => &2})
+
+    assert {:error, :attachment_missing} = Service.call(s, named.(~w(shot_01 gone_03), "gone"))
+
+    assert {:error, {:attachment_invalid, animation}} =
+             Service.call(s, named.(~w(shot_01 spin_02), "animated"))
+
+    assert animation ==
+             "Codex cannot take the animation “spin.gif”. Attach a still picture instead."
+
+    assert {:error, {:attachment_invalid, _}} =
+             Service.call(s, named.(~w(shot_01 shot_01), "twice"))
+
+    assert {:error, :attachments_unsupported} =
+             Service.call(ctx.phone, named.(["shot_01"], "no_store"))
+
+    assert File.ls!(dir) == []
+    assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
+    refute File.exists?(Path.join(ctx.project, "starts"))
+    assert {:ok, %{rows: []}} = Service.call(s, request(s, "list"))
+  end
+
+  test "a review and a steering message take no files", ctx do
+    {dir, files} = attaching(ctx, %{"shot_01" => {"shot.png", picture(4, 4)}})
+    s = %{ctx.phone | opts: Keyword.merge(ctx.opts, files)}
+
+    review =
+      request(s, "turn", %{
+        "intent" => "review_once",
+        "task_id" => "task_01",
+        "text" => "Review it",
+        "reviewer_id" => "claude",
+        "source_turn_id" => "turn_01",
+        "preview_id" => "preview_01",
+        "preview_digest" => "digest_01",
+        "expected_rev" => 1,
+        "attach_ids" => ["shot_01"]
+      })
+
+    assert {:error, :attachments_unsupported} = Service.call(s, review)
+
+    steer =
+      request(s, "steer", %{
+        "task_id" => "task_01",
+        "turn_id" => "turn_01",
+        "text" => "Also this",
+        "expected_rev" => 1,
+        "attach_ids" => ["shot_01"]
+      })
+
+    assert {:error, :unknown_field} = Service.call(s, steer)
+    assert File.ls!(dir) == []
   end
 
   defp read_requests(root, name) do

@@ -1,9 +1,11 @@
 defmodule FermixChannels.Companion.CodeChannelTest do
   use ExUnit.Case, async: true
   alias FermixChannels.Companion.Endpoint
+  alias FermixChannels.Companion.Inbox
   alias FermixChannels.Gateway
   alias FermixChannels.Gateway.Message
   alias FermixChannels.Gateway.Queue
+  alias FermixChannels.Mobile.MediaStore
   alias FermixCore.AgentLoop
   alias FermixCore.Agents.MainAgent
   alias FermixCore.Coding.Activity
@@ -110,7 +112,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       request_opts: [engine_role: %{role: :primary, primary: nil}],
       primary_epoch: fn -> {:ok, 3} end,
       move_in_progress: fn -> :none end,
-      coding: coding
+      coding: coding,
+      inbox: if(ctx[:inbox], do: inbox(home))
     ]
 
     opts = [
@@ -168,6 +171,19 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       os_home: home,
       home: Path.join(home, "private"),
       protected: []
+    )
+  end
+
+  # The owner's attachment inbox over a running media store, as chat has it.
+  defp inbox(home) do
+    store =
+      start_supervised!(
+        {MediaStore, name: nil, root: Path.join(home, "mobile"), max_media_bytes: 4_096},
+        id: :code_media
+      )
+
+    start_supervised!({Inbox, name: nil, dir: Path.join(home, "inbox"), store: store},
+      id: :code_inbox
     )
   end
 
@@ -359,6 +375,69 @@ defmodule FermixChannels.Companion.CodeChannelTest do
         coding_v: 1,
         protocol_version: version
       })
+
+  test "without the owner's media store the Code hello offers no files", ctx do
+    assert %{"type" => "coding_hello", "targets" => [target]} = hello(ctx)
+    refute Map.has_key?(target, "attachments")
+  end
+
+  @tag driven: true, inbox: true
+  test "files a turn cannot take are answered with a sentence and the stream stays open", ctx do
+    assert %{"targets" => [target], "action_window" => window} = hello(ctx)
+    assert target["attachments"] == %{"max_files" => 8, "max_bytes" => 4_096}
+
+    scope = %{
+      executor_id: target["executor_id"],
+      binding_revision: target["binding_revision"],
+      window: window
+    }
+
+    assert %{"continued" => true} = invoke(ctx, scope, "continue", %{"expected_rev" => 0})
+    %{"folders" => folders} = invoke(ctx, scope, "folders")
+    folder = Enum.find(folders, &(&1["name"] == "project"))
+    grant = %{"folder_id" => folder["folder_id"], "expected_rev" => folder["revision"]}
+    assert %{"approved" => true} = invoke(ctx, scope, "grant", grant)
+
+    start = %{
+      "text" => "Match this screenshot.",
+      "intent" => "start",
+      "agent" => "codex",
+      "account_id" => "work",
+      "folder_id" => folder["folder_id"],
+      "expected_rev" => 0,
+      "attach_ids" => ["shot_01"]
+    }
+
+    assert %{"code" => "attachment_missing", "message" => missing} =
+             refusal(ctx, scope, "turn", start)
+
+    assert missing == "Fermix no longer has a file this message names. Attach it again."
+
+    review = %{
+      "intent" => "review_once",
+      "task_id" => "task_01",
+      "text" => "Review it.",
+      "reviewer_id" => "claude",
+      "source_turn_id" => "turn_01",
+      "preview_id" => "preview_01",
+      "preview_digest" => "digest_01",
+      "expected_rev" => 1,
+      "attach_ids" => ["shot_01"]
+    }
+
+    assert %{"code" => "attachments_unsupported"} = refusal(ctx, scope, "turn", review)
+    assert %{"notices" => []} = invoke(ctx, scope, "inbox")
+    refute File.exists?(Path.join(ctx.home, "project/starts"))
+  end
+
+  defp refusal(ctx, scope, op, data) do
+    request = CodingDriver.request(scope, op, data)
+    :ok = :gen_tcp.send(ctx.socket, [Jason.encode!(request), "\n"])
+    {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 15_000)
+    id = request["request_id"]
+    assert %{"type" => "coding_error", "request_id" => ^id} = error = Jason.decode!(line)
+    error
+  end
 
   test "a current desktop can discover Code over its owner hello without opening a source", ctx do
     msg = %{

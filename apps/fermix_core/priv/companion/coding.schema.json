@@ -109,6 +109,18 @@
         "$ref": "#/$defs/file_id"
       }
     },
+    "attach_id": {
+      "type": "string",
+      "pattern": "^[0-9A-Za-z_-]{1,64}$"
+    },
+    "attach_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "$ref": "#/$defs/attach_id"
+      }
+    },
     "constraints": {
       "type": "string",
       "minLength": 1,
@@ -237,6 +249,9 @@
         "text": {
           "$ref": "#/$defs/text"
         },
+        "attach_ids": {
+          "$ref": "#/$defs/attach_ids"
+        },
         "project_id": {
           "$ref": "#/$defs/id"
         },
@@ -310,6 +325,9 @@
         },
         "text": {
           "$ref": "#/$defs/text"
+        },
+        "attach_ids": {
+          "$ref": "#/$defs/attach_ids"
         },
         "project_id": {
           "$ref": "#/$defs/id"
@@ -392,6 +410,9 @@
         },
         "text": {
           "$ref": "#/$defs/text"
+        },
+        "attach_ids": {
+          "$ref": "#/$defs/attach_ids"
         },
         "review_id": {
           "$ref": "#/$defs/id"

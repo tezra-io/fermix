@@ -1,5 +1,5 @@
 {"type":"client_hello","protocol_version":8,"scope":"code","coding_v":1}
-{"type":"coding_hello","coding_v":1,"primary_epoch":7,"targets":[{"executor_id":"studio_02","binding_revision":7,"name":"Studio Mac","continued":false,"online":true,"code_session_limit":4,"total_memory_bytes":8589934592,"agents":[{"vendor":"codex","ready":false,"state":"unverified"},{"vendor":"claude","ready":false,"state":"unverified"}]}],"default_agent":"codex","action_window":"w8","expires_at":1800000000}
+{"type":"coding_hello","coding_v":1,"primary_epoch":7,"targets":[{"executor_id":"studio_02","binding_revision":7,"name":"Studio Mac","continued":false,"online":true,"code_session_limit":4,"total_memory_bytes":8589934592,"attachments":{"max_files":8,"max_bytes":20971520},"agents":[{"vendor":"codex","ready":false,"state":"unverified"},{"vendor":"claude","ready":false,"state":"unverified"}]}],"default_agent":"codex","action_window":"w8","expires_at":1800000000}
 {"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_list","request_id":"r1"}
 {"type":"coding_error","coding_v":1,"code":"continue_required","request_id":"r1"}
 {"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_continue","request_id":"r2","expected_rev":0,"action_window":"w8"}
@@ -12,3 +12,7 @@
 {"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_grant","request_id":"r5","expected_rev":4,"action_window":"w8","folder_id":"folder_03"}
 {"type":"coding_result","coding_v":1,"request_id":"r5","result":{"approved":true,"folder_id":"folder_03","folder_revision":5,"project_id":"project_02","name":"Client work","worktree_name":"Accounts"}}
 {"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_open","request_id":"r6","task_id":"task_01"}
+{"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_turn","intent":"start","request_id":"r7","expected_rev":0,"action_window":"w8","agent":"codex","account_id":"a0","folder_id":"folder_03","text":"Match the layout in this screenshot.","attach_ids":["shot_01","notes_02"]}
+{"type":"coding_result","coding_v":1,"request_id":"r7","result":{"executor_id":"studio_02","task_id":"task_02","thread_id":"thread_02","turn_id":"turn_02","revision":1,"project_id":"project_02"}}
+{"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_turn","intent":"continue","request_id":"r8","expected_rev":2,"action_window":"w8","task_id":"task_02","text":"Check the log as well.","attach_ids":["log_03"]}
+{"type":"coding_error","coding_v":1,"code":"attachment_missing","message":"Fermix no longer has a file this message names. Attach it again.","request_id":"r8"}

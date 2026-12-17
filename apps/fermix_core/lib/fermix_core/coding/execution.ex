@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Execution do
   computer. The caller never supplies a command, path, identity or deadline.
   A receipt is durable before a temporary driver is started.
   """
+  alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Folders
@@ -39,8 +40,9 @@ defmodule FermixCore.Coding.Execution do
          :ok <- ConfigReview.before_launch(s, task),
          {:ok, task} <- Spec.link(s, task, req),
          {:ok, program} <- prepare(s, task, req),
-         true <- s.authorized?.() do
-      claim = claim(s, req, task, program, limit)
+         true <- s.authorized?.(),
+         {:ok, attached} <- Attachments.take(s, req, task.agent) do
+      claim = Map.put(claim(s, req, task, program, limit), :attached, attached)
       reserve(s, req, claim, program)
     else
       false -> {:error, :not_authorized}
@@ -176,17 +178,25 @@ defmodule FermixCore.Coding.Execution do
 
     case DynamicSupervisor.start_child(sup, {Live, {s, c.task_id, self()}}) do
       {:ok, pid} ->
-        with {:ok, receipt} <- Live.admit(pid, s, c, req, program),
-             do: {:ok, published(s, receipt)}
+        case Live.admit(pid, s, c, req, program) do
+          {:ok, receipt} -> {:ok, published(s, receipt)}
+          refused -> discard(c, refused)
+        end
 
       {:error, {:already_started, _}} ->
-        existing(s, req)
+        discard(c, existing(s, req))
 
       {:error, _reason} ->
-        {:error, :driver_unavailable}
+        discard(c, {:error, :driver_unavailable})
     end
   catch
-    :exit, {_, {GenServer, :call, _}} -> {:error, :outcome_unknown}
+    :exit, {_, {GenServer, :call, _}} -> discard(c, {:error, :outcome_unknown})
+  end
+
+  # Copies no turn took. A started turn removes its own when it ends.
+  defp discard(c, result) do
+    :ok = Attachments.release(c.attached)
+    result
   end
 
   defp existing(s, req) do

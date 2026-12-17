@@ -15,6 +15,13 @@ defmodule FermixCoding.Codex do
 
   def supported?(_), do: false
 
+  @doc """
+  What Codex takes as a picture: a still PNG, JPEG, GIF or WebP of any size,
+  which the app-server scales down itself. It cannot read an animation.
+  """
+  @spec image_limits() :: map()
+  def image_limits, do: %{animation: false}
+
   @impl true
   def new(%{"cwd" => dir} = spec) when is_binary(dir) do
     %{
@@ -48,19 +55,21 @@ defmodule FermixCoding.Codex do
 
   def control(%{stage: :bound} = s, %{"type" => "send", "text" => text} = cmd)
       when is_binary(text) do
-    args = %{
-      "threadId" => s.thread,
-      "input" => input(text, cmd),
-      "model" => s.model,
-      "effort" => s.effort
-    }
+    with {:ok, images} <- images(Map.get(cmd, "images", [])) do
+      args = %{
+        "threadId" => s.thread,
+        "input" => images ++ input(text),
+        "model" => s.model,
+        "effort" => s.effort
+      }
 
-    {:ok, %{s | stage: :sent}, [rpc(3, "turn/start", args)]}
+      {:ok, %{s | stage: :sent}, [rpc(3, "turn/start", args)]}
+    end
   end
 
   def control(%{stage: :running} = s, %{"type" => "steer", "text" => text})
       when is_binary(text) do
-    params = %{"threadId" => s.thread, "expectedTurnId" => s.turn, "input" => input(text, %{})}
+    params = %{"threadId" => s.thread, "expectedTurnId" => s.turn, "input" => input(text)}
     {:ok, %{s | counter: s.counter + 1}, [rpc(s.counter, "turn/steer", params)]}
   end
 
@@ -72,9 +81,20 @@ defmodule FermixCoding.Codex do
   def control(%{stage: :running} = s, %{"type" => "answer"} = cmd), do: Approvals.answer(s, cmd)
   def control(_, _), do: {:error, :invalid_control}
 
-  defp input(text, cmd) do
-    [%{"type" => "text", "text" => text, "text_elements" => []} | Map.get(cmd, "images", [])]
+  defp input(text), do: [%{"type" => "text", "text" => text, "text_elements" => []}]
+
+  # A picture is the absolute path of its stored copy; the app-server reads
+  # and resizes it itself.
+  defp images(entries) when is_list(entries) and length(entries) <= 8 do
+    if Enum.all?(entries, &image?/1),
+      do: {:ok, Enum.map(entries, &%{"type" => "localImage", "path" => &1["path"]})},
+      else: {:error, :invalid_control}
   end
+
+  defp images(_), do: {:error, :invalid_control}
+
+  defp image?(%{"path" => path}) when is_binary(path), do: Path.type(path) == :absolute
+  defp image?(_), do: false
 
   defp rpc(id, method, params),
     do:

@@ -1,0 +1,228 @@
+defmodule FermixCore.Coding.AttachmentsTest do
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+
+  alias FermixCore.Coding.Attachments
+  alias FermixTestSupport.AttachmentFixtures, as: Fixtures
+  alias FermixTestSupport.SafeRm
+
+  setup do
+    root = SafeRm.make_tmp_dir!("code-attach")
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    copies = Path.join(root, "copies")
+    File.mkdir_p!(copies)
+    %{copies: copies}
+  end
+
+  # The media store as a Code message sees it: each copy is a new file named
+  # for the type the client declared, as `materialize_attachment/2` makes it.
+  defp source(dir, held) do
+    copy = fn id ->
+      case Map.fetch(held, id) do
+        {:ok, {name, bytes}} ->
+          path = Path.join(dir, "#{id}-#{System.unique_integer([:positive])}.bin")
+          File.write!(path, bytes)
+          {:ok, %{attach_id: id, file_name: name, path: path}}
+
+        :error ->
+          {:error, :unknown_attachment}
+      end
+    end
+
+    %{max_bytes: 20_971_520, copy: copy}
+  end
+
+  defp scope(dir, held), do: %{opts: [attachments: source(dir, held)]}
+
+  defp turn(ids, intent \\ "start"),
+    do: %{"type" => "coding_turn", "intent" => intent, "attach_ids" => ids}
+
+  defp png(w, h, extra \\ <<>>),
+    do:
+      <<0x89, "PNG\r\n", 0x1A, "\n", 13::32, "IHDR", w::32, h::32, 8, 6, 0, 0, 0, 0::32,
+        extra::binary, 0::32, "IDAT", 0::32, 0::32, "IEND", 0::32>>
+
+  defp jpeg(w, h),
+    do:
+      <<0xFF, 0xD8, 0xFF, 0xE0, 16::16, "JFIF", 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xFF, 0xC0, 17::16,
+        8, h::16, w::16, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF, 0xD9>>
+
+  defp webp(w, h, flags \\ 0),
+    do:
+      <<"RIFF", 30::little-32, "WEBP", "VP8X", 10::little-32, flags, 0::24, w - 1::little-24,
+        h - 1::little-24>>
+
+  test "the hello offers files only while a store is supplied" do
+    assert Attachments.offer([]) == nil
+
+    assert Attachments.offer(attachments: source("/unused", %{})) == %{
+             max_files: 8,
+             max_bytes: 20_971_520
+           }
+  end
+
+  test "the home refuses files for a linked computer, a missing store, a review, a ninth or a repeat",
+       ctx do
+    s = scope(ctx.copies, %{})
+    assert :ok = Attachments.admit(s, %{"type" => "coding_turn", "intent" => "start"})
+    assert :ok = Attachments.admit(s, turn(~w(a b c)))
+
+    for {scope, req} <- [
+          {Map.put(s, :peer, %{device_id: "studio"}), turn(["a"])},
+          {%{opts: []}, turn(["a"])},
+          {s, turn(["a"], "review_once")}
+        ] do
+      assert {:error, :attachments_unsupported} = Attachments.admit(scope, req)
+    end
+
+    assert {:error,
+            {:attachment_invalid, "A message carries up to 8 files. Remove some and send again."}} =
+             Attachments.admit(s, turn(Enum.map(1..9, &"f#{&1}")))
+
+    assert {:error, {:attachment_invalid, sentence}} = Attachments.admit(s, turn(~w(a b a)))
+    assert sentence == "This message names the same file twice. Remove the copy and send again."
+  end
+
+  test "pictures are known by their bytes and their copies named for them", ctx do
+    held = %{
+      "shot" => {"shot.png", png(40, 30)},
+      "photo" => {"photo", jpeg(64, 48)},
+      "still" => {"still.gif", Fixtures.still_gif()},
+      "web" => {"web.webp", webp(20, 10)},
+      "report" => {"report.pdf", Fixtures.pdf()},
+      "raw" => {<<0xFF, 0xFE>>, "plain text"}
+    }
+
+    ids = ~w(shot photo still web report raw)
+    assert {:ok, nil} = Attachments.take(scope(ctx.copies, held), %{"intent" => "start"}, "codex")
+    assert {:ok, files} = Attachments.take(scope(ctx.copies, held), turn(ids), "codex")
+
+    assert Enum.map(files, & &1.image) ==
+             ["image/png", "image/jpeg", "image/gif", "image/webp", nil, nil]
+
+    assert Enum.map(files, &Path.extname(&1.path)) == ~w(.png .jpg .gif .webp .bin .bin)
+
+    assert Enum.map(files, & &1.name) == [
+             "shot.png",
+             "photo",
+             "still.gif",
+             "web.webp",
+             "report.pdf",
+             nil
+           ]
+
+    assert Enum.all?(files, &File.regular?(&1.path))
+    assert length(File.ls!(ctx.copies)) == 6
+
+    assert :ok = Attachments.release(files)
+    assert File.ls!(ctx.copies) == []
+    assert :ok = Attachments.release(files)
+  end
+
+  test "the send record carries pictures by path and names every other file after the text" do
+    picture = %{path: "/copies/a.png", name: "a.png", size: 120, image: "image/png"}
+    report = %{path: "/copies/r.pdf", name: "report.pdf", size: 40, image: nil}
+    nameless = %{path: "/copies/n.bin", name: nil, size: 4, image: nil}
+
+    assert Attachments.send("Fix it", nil) == %{type: "send", text: "Fix it"}
+
+    assert Attachments.send("Fix it", [picture]) == %{
+             type: "send",
+             text: "Fix it",
+             images: [%{path: "/copies/a.png", media_type: "image/png", bytes: 120}]
+           }
+
+    assert Attachments.send("Fix it", [report, picture, nameless]) == %{
+             type: "send",
+             text:
+               "Fix it\n\nAttached files:\n- report.pdf: /copies/r.pdf\n- File 2: /copies/n.bin",
+             images: [%{path: "/copies/a.png", media_type: "image/png", bytes: 120}]
+           }
+  end
+
+  test "each agent's picture limits are refused with a sentence and leave no copy", ctx do
+    big = png(10, 10, :binary.copy(<<0>>, 7_500_001))
+    part = png(10, 10, :binary.copy(<<0>>, 6_700_000))
+
+    held = %{
+      "spin" => {"spin.gif", Fixtures.animated_gif()},
+      "moving" => {"moving.png", png(10, 10, <<8::32, "acTL", 0::64>>)},
+      "frames" => {"frames.webp", webp(10, 10, 0x02)},
+      "wide" => {"wide.png", png(8_001, 10)},
+      "big" => {nil, big},
+      "a" => {"a.png", part},
+      "b" => {"b.png", part},
+      "c" => {"c.png", part},
+      "bad" => {"bad\nname.png", <<0x89, "PNG\r\n", 0x1A, "\n", "torn">>},
+      "fine" => {"fine.png", png(10, 10)}
+    }
+
+    s = scope(ctx.copies, held)
+
+    cases = [
+      {["fine", "spin"], "codex",
+       "Codex cannot take the animation “spin.gif”. Attach a still picture instead."},
+      {["moving"], "codex",
+       "Codex cannot take the animation “moving.png”. Attach a still picture instead."},
+      {["frames"], "codex",
+       "Codex cannot take the animation “frames.webp”. Attach a still picture instead."},
+      {["wide"], "claude",
+       "“wide.png” is too large for Claude: it takes pictures of up to 8000 pixels a side."},
+      {["big"], "claude",
+       "A picture is too large for Claude: it takes pictures of up to 7.5 MB."},
+      {["a", "b", "c"], "claude",
+       "These pictures are too large together for Claude: it takes up to 20 MB of pictures in one message."},
+      {["fine", "bad"], "codex", "Fermix could not read “bad name.png”. Attach it again."}
+    ]
+
+    for {ids, agent, sentence} <- cases do
+      assert {:error, {:attachment_invalid, ^sentence}} = Attachments.take(s, turn(ids), agent)
+      assert File.ls!(ctx.copies) == []
+    end
+
+    assert {:ok, [%{image: "image/gif"}]} = Attachments.take(s, turn(["spin"]), "claude")
+    assert {:ok, [%{image: "image/png"}]} = Attachments.take(s, turn(["wide"]), "codex")
+  end
+
+  test "a file the store no longer holds, a store that stopped or a failed copy starts nothing",
+       ctx do
+    held = %{"fine" => {"fine.png", png(10, 10)}}
+    s = scope(ctx.copies, held)
+    assert {:error, :attachment_missing} = Attachments.take(s, turn(~w(fine gone)), "codex")
+    assert File.ls!(ctx.copies) == []
+
+    {:ok, %{copy: copy}} = Keyword.fetch(s.opts, :attachments)
+
+    for {failure, reason} <- [
+          {fn _ -> {:error, :store_not_running} end, :attachments_unsupported},
+          {fn _ -> {:error, {:materialize_failed, :enospc}} end,
+           {:attachment_copy_failed, {:materialize_failed, :enospc}}},
+          {fn _ -> exit(:timeout) end, {:attachment_copy_failed, {:exit, :timeout}}}
+        ] do
+      second = fn
+        "fine" -> copy.("fine")
+        id -> failure.(id)
+      end
+
+      stopped = %{opts: [attachments: %{max_bytes: 1, copy: second}]}
+      assert {:error, ^reason} = Attachments.take(stopped, turn(~w(fine next)), "codex")
+      assert File.ls!(ctx.copies) == []
+    end
+
+    assert {:error, :attachments_unsupported} =
+             Attachments.take(%{opts: []}, turn(["fine"]), "codex")
+  end
+
+  test "a copy that cannot be removed is logged, not raised", ctx do
+    dir = Path.join(ctx.copies, "held")
+    File.mkdir_p!(Path.join(dir, "inside"))
+
+    log =
+      capture_log(fn ->
+        assert :ok = Attachments.release([%{path: dir, name: nil, size: 0, image: nil}])
+      end)
+
+    assert log =~ "Cannot remove a Code attachment copy"
+  end
+end

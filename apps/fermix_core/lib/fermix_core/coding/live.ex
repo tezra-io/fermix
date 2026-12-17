@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Live do
   """
   use GenServer, restart: :temporary
   alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.BriefEvidence
   alias FermixCore.Coding.ClaudeHost
   alias FermixCore.Coding.Decision
@@ -118,6 +119,7 @@ defmodule FermixCore.Coding.Live do
       |> Map.put(:opts, registry: registry)
       |> Map.put(:trace, c.trace)
       |> Map.put(:scratch, c[:scratch])
+      |> Map.put(:attached, c[:attached])
 
     claim = Map.put(c, :observe, observation)
 
@@ -131,6 +133,7 @@ defmodule FermixCore.Coding.Live do
 
   defp refuse(c, reply) do
     ReviewPolicy.release(c[:scratch])
+    :ok = Attachments.release(c[:attached])
     {:stop, :normal, reply, nil}
   end
 
@@ -383,7 +386,7 @@ defmodule FermixCore.Coding.Live do
          {:ok, :running} <-
            transition(s, {:bound, id, ev["model"], ev["model_provider"], ev["effective"]}),
          {:ok, text} <- instruction(s),
-         :ok <- input(s, %{type: "send", text: text}) do
+         :ok <- input(s, Attachments.send(text, s.c[:attached])) do
       Activity.publish(s.scope, s.r, :running)
       {:ok, %{s | bound: true, prompt: nil}}
     else
@@ -455,7 +458,7 @@ defmodule FermixCore.Coding.Live do
   end
 
   defp event(_, %{"type" => "error", "code" => code})
-       when code in ~w(signed_out external_writer permission_denied forbidden quota rate_limited context_full sandbox_unavailable model_unavailable provider_busy unsupported_decision incompatible native_error authentication_required),
+       when code in ~w(signed_out external_writer permission_denied forbidden quota rate_limited context_full sandbox_unavailable model_unavailable provider_busy unsupported_decision incompatible native_error authentication_required input_failed),
        do: {:end_turn, "failed", code}
 
   defp event(_, _), do: {:error, :unexpected_event}

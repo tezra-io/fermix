@@ -121,7 +121,10 @@ defmodule FermixCore.Coding.ProtocolTest do
   test "a restricted session grants its own folder and opens the same task without browsing" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_session.jsonl")
     frames = File.stream!(path) |> Enum.map(&Jason.decode!/1)
-    [list, page, grant, reply, open] = Enum.take(frames, -5)
+
+    [list, page, grant, reply, open] =
+      frames |> Enum.drop_while(&(&1["request_id"] != "r4")) |> Enum.take(5)
+
     assert [list["type"], grant["type"], open["type"]] == ~w(coding_list coding_grant coding_open)
     assert [row] = page["result"]["rows"]
     assert row["folder_name"] == "Client work"
@@ -285,6 +288,114 @@ defmodule FermixCore.Coding.ProtocolTest do
         ] do
       assert {:error, _} = Protocol.validate(Map.put(@start, field, value))
     end
+  end
+
+  test "a message names stored files by attach id, a turn that sends no message is answered" do
+    named = Map.put(@start, "attach_ids", ["shot_01", "notes_02"])
+    assert :ok = Protocol.validate(named)
+    assert Protocol.digest(named) != Protocol.digest(@start)
+    assert Protocol.digest(named) != Protocol.digest(%{named | "attach_ids" => ["shot_01"]})
+
+    # Count and repeats are refused by the home with a sentence, not by closing.
+    assert :ok = Protocol.validate(%{named | "attach_ids" => ~w(a a b c d e f g h)})
+
+    for bad <- [[], "shot_01", ["../shot"], [String.duplicate("a", 65)], List.duplicate("a", 65)] do
+      assert {:error, :invalid_field} = Protocol.validate(%{named | "attach_ids" => bad})
+    end
+
+    review = %{
+      @start
+      | "intent" => "review_once",
+        "expected_rev" => 2
+    }
+
+    review =
+      review
+      |> Map.drop(~w(agent account_id folder_id project_id))
+      |> Map.merge(%{
+        "task_id" => "task_01",
+        "reviewer_id" => "claude",
+        "source_turn_id" => "turn_01",
+        "preview_id" => "preview_01",
+        "preview_digest" => "digest_01"
+      })
+
+    assert :ok = Protocol.validate(review)
+    assert :ok = Protocol.validate(Map.put(review, "attach_ids", ["shot_01"]))
+    assert {:error, :invalid_field} = Protocol.validate(Map.put(review, "attach_ids", ["../x"]))
+    assert {:error, :unknown_field} = Protocol.validate(Map.put(review, "actor", "guest"))
+
+    steer = %{
+      "type" => "coding_steer",
+      "coding_v" => 1,
+      "request_id" => "r9",
+      "executor_id" => "studio_02",
+      "binding_revision" => 4,
+      "action_window" => "w8",
+      "expected_rev" => 2,
+      "task_id" => "task_01",
+      "turn_id" => "turn_01",
+      "text" => "Also this."
+    }
+
+    assert :ok = Protocol.validate(steer)
+    assert {:error, :unknown_field} = Protocol.validate(Map.put(steer, "attach_ids", ["shot_01"]))
+  end
+
+  test "a refused file is answered with its own sentence and no path" do
+    sentence = "Codex cannot take the animation “spin.gif”. Attach a still picture instead."
+
+    assert Protocol.error("r7", {:attachment_invalid, sentence}) == %{
+             type: "coding_error",
+             request_id: "r7",
+             code: "attachment_invalid",
+             message: sentence
+           }
+
+    assert %{code: "attachment_missing", message: missing} =
+             Protocol.error("r8", :attachment_missing)
+
+    assert missing == "Fermix no longer has a file this message names. Attach it again."
+
+    assert %{code: "attachments_unsupported", message: unsupported} =
+             Protocol.error("r9", :attachments_unsupported)
+
+    assert unsupported =~ "files"
+    assert %{code: "operation_failed"} = Protocol.error("r9", {:attachment_copy_failed, :enospc})
+  end
+
+  test "the session example names files on its own computer and answers a missing one" do
+    dir = Application.app_dir(:fermix_core, "priv/companion")
+    schema = dir |> Path.join("coding.schema.json") |> File.read!() |> Jason.decode!()
+
+    frames =
+      dir
+      |> Path.join("fixtures/coding_session.jsonl")
+      |> File.stream!()
+      |> Enum.map(&Jason.decode!/1)
+
+    [hello] = Enum.filter(frames, &(&1["type"] == "coding_hello"))
+    assert [%{"attachments" => %{"max_files" => 8, "max_bytes" => max}}] = hello["targets"]
+    assert is_integer(max) and max > 0
+
+    turns = Enum.filter(frames, &(&1["type"] == "coding_turn"))
+    assert Enum.map(turns, & &1["attach_ids"]) == [["shot_01", "notes_02"], ["log_03"]]
+
+    for turn <- turns do
+      assert :ok = Protocol.validate(turn)
+      assert [] == FermixTestSupport.WireSchema.errors(turn, schema, schema)
+    end
+
+    assert [] !=
+             FermixTestSupport.WireSchema.errors(
+               Map.put(hd(turns), "attach_ids", Enum.map(1..9, &"f#{&1}")),
+               schema,
+               schema
+             )
+
+    [missing] = Enum.filter(frames, &(&1["code"] == "attachment_missing"))
+    assert missing["request_id"] == List.last(turns)["request_id"]
+    assert missing["message"] == Protocol.error(nil, :attachment_missing).message
   end
 
   test "bounded catalog filters and opaque history cursors round trip" do

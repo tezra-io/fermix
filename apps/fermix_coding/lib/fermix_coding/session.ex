@@ -189,7 +189,8 @@ defmodule FermixCoding.Session do
            :signed_out,
            :permission_denied,
            :unsupported_decision,
-           :authentication_required
+           :authentication_required,
+           :input_failed
          ], do: reason, else: :native_error
 
     output(s, Jason.encode!(%{type: "error", code: code}) <> "\n")

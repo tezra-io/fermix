@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Service do
   """
 
   alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Briefs
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Challenge
@@ -143,7 +144,12 @@ defmodule FermixCore.Coding.Service do
 
   defp local_offer(scope, name) do
     with {:ok, continued} <- home(scope, {:device, scope}) do
-      {:ok, [Map.put(offer(scope, name), :continued, continued)], []}
+      target = Map.put(offer(scope, name), :continued, continued)
+
+      case Attachments.offer(scope.opts) do
+        nil -> {:ok, [target], []}
+        files -> {:ok, [Map.put(target, :attachments, files)], []}
+      end
     end
   end
 
@@ -231,7 +237,8 @@ defmodule FermixCore.Coding.Service do
          :ok <- validate_window(scope, request),
          {:ok, scope} <- Route.select(scope, request["executor_id"], authority(request["type"])),
          :ok <- target(scope, request),
-         :ok <- authorized(scope, request["type"]) do
+         :ok <- authorized(scope, request["type"]),
+         :ok <- Attachments.admit(scope, request) do
       Requests.once(scope, request, &perform(&1, request))
     end
   end

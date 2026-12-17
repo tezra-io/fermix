@@ -41,6 +41,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Admission
+  alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Binding
   alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Catalog
@@ -386,6 +387,7 @@ defmodule FermixCore.Harness.MachineStore do
       when is_map_key(observers, ref) do
     {{scope, r}, rest} = Map.pop(observers, ref)
     ReviewPolicy.release(scope[:scratch])
+    :ok = Attachments.release(scope[:attached])
     if reason != :normal, do: interrupted(state.conn, scope, r)
     {:noreply, Restart.after_commit(%{state | observers: rest})}
   end

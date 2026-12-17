@@ -1923,6 +1923,31 @@ A request with no usable answer ends visibly as unsupported.
 The primary acknowledges linked changes only after committing the whole
 contiguous prefix. An app cannot acknowledge that internal exchange.
 
+### Files with a message
+
+While the home's media store runs, the target for the home's own computer
+carries `attachments` with `max_files` (8) and `max_bytes`, the bound
+`server_hello.attachments` names. A linked computer never offers it.
+Hand each file to the home on the owner's chat stream (`attach_file`) and
+wait for `present`. Then list up to `max_files` distinct attach IDs in
+`attach_ids` on a `start`, `build` or `continue` turn. `text` stays
+required. The attach IDs are part of the request's identity. Steering
+carries text only.
+
+The executor copies and checks every file before the turn starts, and a
+refusal starts nothing. `attachments_unsupported`: this target, its
+store or this intent cannot take files. `attachment_missing`: the home
+no longer holds a named file, so attach it again. `attachment_invalid`:
+too many files, a repeat, or a file the chosen agent cannot take, named
+in `message`. Send again with a new request ID.
+
+A PNG, JPEG, GIF or WebP, recognized by its bytes, reaches the agent as
+a picture. Codex takes still pictures. Claude takes pictures of up to
+7.5 MB and 8,000 pixels a side, 20 MB in one message. Any other file is
+named after the message text with the path of the executor's copy. The
+copies last as long as the turn. An attach ID stays usable while the home
+keeps the file, so a later message can name it again.
+
 ### Changed project startup settings
 
 When a row has `configuration_pending` or an operation returns

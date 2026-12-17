@@ -78,6 +78,38 @@ defmodule FermixChannels.Companion.InboxTest do
     assert Inbox.offer(inbox) == {:error, :store_not_running}
   end
 
+  test "a Code message gets its own copy of a stored file, and nothing once it is gone", ctx do
+    store =
+      start_supervised!(
+        {MediaStore, name: nil, root: Path.join(ctx.root, "mobile"), max_media_bytes: 64},
+        id: :store
+      )
+
+    inbox = start_supervised!({Inbox, name: nil, dir: ctx.dir, store: store})
+    bytes = "notes for the agent"
+    File.write!(Path.join(ctx.dir, "notes_01"), bytes)
+    File.chmod!(Path.join(ctx.dir, "notes_01"), 0o600)
+
+    attachment = %{
+      "attach_id" => "notes_01",
+      "kind" => "file",
+      "mime" => "text/plain",
+      "size_bytes" => byte_size(bytes),
+      "sha256" => Base.encode16(:crypto.hash(:sha256, bytes), case: :lower),
+      "name" => "notes.txt"
+    }
+
+    assert {:ok, :present} = Inbox.take(inbox, attachment)
+    assert {:ok, %{path: first, file_name: "notes.txt"}} = Inbox.copy(inbox, "notes_01")
+    assert {:ok, %{path: second}} = Inbox.copy(inbox, "notes_01")
+    assert first != second
+    assert File.read!(first) == bytes and File.read!(second) == bytes
+    assert Inbox.copy(inbox, "other_02") == {:error, :unknown_attachment}
+
+    :ok = stop_supervised(:store)
+    assert Inbox.copy(inbox, "notes_01") == {:error, :store_not_running}
+  end
+
   test "every refusal has its sentence, sentence case with no exclamation or em dash" do
     sentences = %{
       :not_owner => "Only the owner's own Fermix app can attach files.",

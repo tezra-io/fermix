@@ -4,6 +4,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   dispatch, general RPC, proposal inbox or arbitrary command surface. The
   connection owns its socket and subscriptions, never a paid turn.
   """
+  alias FermixChannels.Companion.Inbox
   alias FermixCore.Coding.Alert
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Service
@@ -44,7 +45,7 @@ defmodule FermixChannels.Companion.CodeChannel do
   def open(%{caller: :independent, code_device: {client, id}} = state, version, epoch, notices)
       when client in [:phone, :desktop] and is_binary(id) and version >= 8 and is_integer(epoch) do
     identity = %{device: id, client: client, role: :primary, owner: "main", caller: :independent}
-    opts = Keyword.put(state.coding_opts, :epoch, epoch)
+    opts = state.coding_opts |> Keyword.put(:epoch, epoch) |> attachments(state)
 
     with true <- Protocol.available?(opts),
          {:ok, pairing} <- pairing(state, notices),
@@ -63,6 +64,20 @@ defmodule FermixChannels.Companion.CodeChannel do
   end
 
   def open(_, _, _, _), do: {:error, :not_authorized}
+
+  # Files a Code message names come from the owner's media store, the one
+  # the chat's attachments use, and only while it runs.
+  defp attachments(opts, %{inbox: nil}), do: opts
+
+  defp attachments(opts, %{inbox: inbox}) do
+    case Inbox.offer(inbox) do
+      {:ok, %{"max_bytes" => max}} ->
+        Keyword.put(opts, :attachments, %{max_bytes: max, copy: &Inbox.copy(inbox, &1)})
+
+      {:error, :store_not_running} ->
+        opts
+    end
+  end
 
   defp pairing(_, nil), do: {:ok, nil}
   defp pairing(%{code_device: {:desktop, id}}, 1), do: {:ok, Protocol.digest(%{desktop: id})}

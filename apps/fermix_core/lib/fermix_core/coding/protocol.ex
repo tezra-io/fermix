@@ -8,9 +8,11 @@ defmodule FermixCore.Coding.Protocol do
   nor the mobile hello-less paths (join, enrollment, move) opt into Code.
   """
 
+  alias FermixCore.Companion.Protocol, as: Companion
   alias FermixCore.Harness.Config
 
   @version 1
+  @attaching ~w(start build continue)
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
   @external_resource @schema
@@ -170,7 +172,12 @@ defmodule FermixCore.Coding.Protocol do
     "expired_action" => "Reconnect and check the existing receipt before starting a new action.",
     "frame_too_large" => "This result is too large to display. Open a smaller selection.",
     "directory_too_large" => "This folder has too many entries to list. Choose a smaller folder.",
-    "operation_failed" => "Code could not complete this request. Check the session status."
+    "operation_failed" => "Code could not complete this request. Check the session status.",
+    "attachments_unsupported" =>
+      "Code cannot take files with this message here. Remove them and send again.",
+    "attachment_missing" => "Fermix no longer has a file this message names. Attach it again.",
+    "attachment_invalid" =>
+      "Code cannot send one of these files to the coding agent. Remove it and send again."
   }
 
   @spec failure_message(String.t() | nil) :: String.t() | nil
@@ -193,6 +200,10 @@ defmodule FermixCore.Coding.Protocol do
       do: failure(id, code),
       else: error(id, :operation_failed)
   end
+
+  # The sentence names the file by the name the owner's app gave it.
+  def error(id, {:attachment_invalid, sentence}) when is_binary(sentence),
+    do: %{failure(id, "attachment_invalid") | message: sentence}
 
   def error(id, reason) when is_atom(reason), do: failure(id, Atom.to_string(reason))
   def error(id, _), do: error(id, :operation_failed)
@@ -218,6 +229,19 @@ defmodule FermixCore.Coding.Protocol do
 
   @doc "Check the closed vocabulary before looking up any handle or touching a store."
   @spec validate(term()) :: :ok | {:error, atom()}
+  # Files on a turn that sends no message are answered, not a broken
+  # request: the home refuses them (`Attachments.admit/2`).
+  def validate(%{"type" => "coding_turn", "intent" => intent, "attach_ids" => ids} = request)
+      when intent not in @attaching do
+    with :ok <- validate(Map.delete(request, "attach_ids")),
+         true <- valid?({"attach_ids", ids}) do
+      :ok
+    else
+      false -> {:error, :invalid_field}
+      error -> error
+    end
+  end
+
   def validate(%{"coding_v" => @version, "type" => type} = request) do
     case Map.fetch(@commands, {type, request["intent"]}) do
       :error -> {:error, :unknown_operation}
@@ -345,6 +369,12 @@ defmodule FermixCore.Coding.Protocol do
     do: Enum.uniq(ids) == ids and Enum.all?(ids, &valid?({"file_id", &1}))
 
   defp valid?({"files", _}), do: false
+
+  # Count and repeats are the home's checks, answered with a sentence.
+  defp valid?({"attach_ids", ids}) when is_list(ids) and length(ids) in 1..64,
+    do: Enum.all?(ids, &(is_binary(&1) and Companion.attach_id?(&1)))
+
+  defp valid?({"attach_ids", _}), do: false
 
   defp valid?({key, value}) when key in ["constraints", "test_excerpt"],
     do:

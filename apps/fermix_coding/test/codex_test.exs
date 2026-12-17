@@ -337,6 +337,35 @@ defmodule FermixCoding.CodexTest do
              Codex.native(s, message("item/reasoning/summaryTextDelta", %{"delta" => "progress"}))
   end
 
+  test "pictures go to Codex as the paths of their copies, before the text" do
+    {s, _} = init()
+    assert {:ok, s, _} = Codex.native(s, %{"id" => 2, "result" => @opened})
+    picture = %{"path" => "/copies/shot.png", "media_type" => "image/png", "bytes" => 10}
+
+    assert {:ok, _, [{:write, %{"method" => "turn/start", "params" => %{"input" => input}}}]} =
+             Codex.control(s, %{"type" => "send", "text" => "brief", "images" => [picture]})
+
+    assert input == [
+             %{"type" => "localImage", "path" => "/copies/shot.png"},
+             %{"type" => "text", "text" => "brief", "text_elements" => []}
+           ]
+
+    for bad <- [[%{"path" => "shot.png"}], [%{}], List.duplicate(picture, 9), "shot"] do
+      assert {:error, :invalid_control} =
+               Codex.control(s, %{"type" => "send", "text" => "brief", "images" => bad})
+    end
+  end
+
+  test "steering carries text only" do
+    s = ready()
+    picture = %{"path" => "/copies/shot.png", "media_type" => "image/png", "bytes" => 10}
+
+    assert {:ok, _, [{:write, %{"method" => "turn/steer", "params" => %{"input" => input}}}]} =
+             Codex.control(s, %{"type" => "steer", "text" => "short", "images" => [picture]})
+
+    assert input == [%{"type" => "text", "text" => "short", "text_elements" => []}]
+  end
+
   test "native turn ids constrain steering, interruption, file decisions and completion" do
     s = ready()
 

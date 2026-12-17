@@ -50,6 +50,37 @@ defmodule FermixCoding.ClaudeTest do
     {s, id}
   end
 
+  test "pictures go to Claude as Base64 blocks before the text, and only as read pictures" do
+    {s, _id, init} = opened("manual")
+    assert {:ok, s, [{:event, %{"type" => "bound"}}]} = Claude.native(s, init)
+    picture = %{"media_type" => "image/png", "data" => "iVBORw0KGgo="}
+
+    assert {:ok, _, [{:write, user}]} =
+             Claude.control(s, %{"type" => "send", "text" => "Go", "images" => [picture]})
+
+    assert user["message"]["content"] == [
+             %{
+               "type" => "image",
+               "source" => %{
+                 "type" => "base64",
+                 "media_type" => "image/png",
+                 "data" => "iVBORw0KGgo="
+               }
+             },
+             %{"type" => "text", "text" => "Go"}
+           ]
+
+    for bad <- [
+          [%{picture | "media_type" => "image/svg+xml"}],
+          [%{picture | "data" => ""}],
+          [%{"path" => "/copies/shot.png", "media_type" => "image/png", "bytes" => 10}],
+          List.duplicate(picture, 9)
+        ] do
+      assert {:error, :invalid_control} =
+               Claude.control(s, %{"type" => "send", "text" => "Go", "images" => bad})
+    end
+  end
+
   test "a large command is passed for a full denial-only projection without losing the negative choices" do
     {s, _} = running()
 

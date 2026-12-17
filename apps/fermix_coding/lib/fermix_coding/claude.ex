@@ -4,6 +4,23 @@ defmodule FermixCoding.Claude do
   alias FermixCoding.Claude.Approvals
   alias FermixCoding.Driver
 
+  # The Messages API's bounds for one picture: 10 MB once Base64-encoded
+  # (7,500,000 bytes encode to exactly 10,000,000) and 8,000 pixels a side.
+  # All pictures of one message together stay well under its request bound.
+  @image_bytes 7_500_000
+  @image_side 8_000
+  @images_bytes 20_000_000
+  @image_types ~w(image/png image/jpeg image/gif image/webp)
+
+  @doc """
+  What Claude takes as a picture: a PNG, JPEG, GIF or WebP of up to `bytes`
+  and `side` pixels a side, `total` bytes for every picture of one message,
+  and an animation, of which it reads the first frame.
+  """
+  @spec image_limits() :: map()
+  def image_limits,
+    do: %{bytes: @image_bytes, side: @image_side, total: @images_bytes, animation: true}
+
   @impl true
   def new(%{"cwd" => dir, "session_id" => id} = spec) when is_binary(id) and is_binary(dir) do
     %{
@@ -28,22 +45,45 @@ defmodule FermixCoding.Claude do
 
   def control(%{stage: :bound} = s, %{"type" => "send", "text" => text} = cmd)
       when is_binary(text) do
-    content = Map.get(cmd, "images", []) ++ [%{"type" => "text", "text" => text}]
+    with {:ok, images} <- images(Map.get(cmd, "images", [])) do
+      content = images ++ [%{"type" => "text", "text" => text}]
 
-    user = %{
-      "type" => "user",
-      "uuid" => s.turn,
-      "message" => %{"role" => "user", "content" => content},
-      "parent_tool_use_id" => nil,
-      "origin" => %{"kind" => "human"}
-    }
+      user = %{
+        "type" => "user",
+        "uuid" => s.turn,
+        "message" => %{"role" => "user", "content" => content},
+        "parent_tool_use_id" => nil,
+        "origin" => %{"kind" => "human"}
+      }
 
-    {:ok, %{s | stage: :sent}, [{:write, user}]}
+      {:ok, %{s | stage: :sent}, [{:write, user}]}
+    end
   end
 
   def control(s, %{"type" => "interrupt"}), do: {:ok, s, [request(Driver.token(), "interrupt")]}
   def control(%{stage: :running} = s, %{"type" => "answer"} = msg), do: Approvals.answer(s, msg)
   def control(_, _), do: {:error, :invalid_control}
+
+  # A picture arrives as its media type and its bytes in Base64, read by the
+  # worker from the stored copy the engine named (`FermixCoding.Stream`).
+  defp images(entries) when is_list(entries) and length(entries) <= 8 do
+    if Enum.all?(entries, &image?/1),
+      do: {:ok, Enum.map(entries, &image/1)},
+      else: {:error, :invalid_control}
+  end
+
+  defp images(_), do: {:error, :invalid_control}
+
+  defp image?(%{"media_type" => type, "data" => data}),
+    do: type in @image_types and is_binary(data) and data != ""
+
+  defp image?(_), do: false
+
+  defp image(%{"media_type" => type, "data" => data}),
+    do: %{
+      "type" => "image",
+      "source" => %{"type" => "base64", "media_type" => type, "data" => data}
+    }
 
   defp request(key, subtype),
     do:
