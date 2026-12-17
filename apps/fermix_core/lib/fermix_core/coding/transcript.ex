@@ -142,6 +142,11 @@ defmodule FermixCore.Coding.Transcript do
   def interrupt?(text) when is_binary(text), do: text in @interrupts
   def interrupt?(_), do: false
 
+  @doc "A reply Claude Code wrote itself, after a stop or for an API error. No model said it."
+  @spec synthetic?(term()) :: boolean()
+  def synthetic?(%{"type" => "assistant", "message" => %{"model" => "<synthetic>"}}), do: true
+  def synthetic?(_), do: false
+
   defp last_user(rows, id) do
     Enum.find_value(rows, fn row ->
       if row["sessionId"] == id and prompt?(row) and is_binary(row["uuid"]), do: row["uuid"]
@@ -173,8 +178,11 @@ defmodule FermixCore.Coding.Transcript do
 
   defp model(rows) do
     Enum.find_value(rows, fn
-      %{"message" => %{"model" => value}} when is_binary(value) -> label(value)
-      _ -> nil
+      %{"message" => %{"model" => value}} = row when is_binary(value) ->
+        if not synthetic?(row), do: label(value)
+
+      _ ->
+        nil
     end)
   end
 

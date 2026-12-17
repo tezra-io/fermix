@@ -43,7 +43,7 @@ defmodule FermixCore.Coding.Items do
 
   def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience)
       when role in ["user", "assistant"] do
-    if row["isMeta"] == true or row["isSidechain"] == true,
+    if row["isMeta"] == true or row["isSidechain"] == true or Transcript.synthetic?(row),
       do: [],
       else: content(body, role, audience)
   end

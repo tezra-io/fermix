@@ -207,6 +207,35 @@ defmodule FermixCore.Coding.HistoryTest do
     refute Base.url_decode64!(cursor, padding: false) =~ "user-1"
   end
 
+  test "a reply Claude Code wrote itself is not the model's, and an API error still warns", ctx do
+    said = fn model, extra ->
+      message = %{model: model, content: [%{type: "text", text: "No response requested."}]}
+      Map.merge(%{type: "assistant", message: message}, extra)
+    end
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Question"}},
+      said.("claude-test", %{uuid: "reply-1"}),
+      %{type: "user", uuid: "stop", message: %{content: "[Request interrupted by user]"}},
+      said.("<synthetic>", %{uuid: "own-1"})
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+    assert {:ok, %{model: "claude-test"}} = Transcript.header(ctx.task.source_path)
+    decoded = &Jason.decode!(Jason.encode!(&1))
+
+    for client <- [:phone, :desktop] do
+      assert {:ok, %{items: [%{kind: "user"}, %{kind: "reply"}]}} =
+               History.page(ctx.task, client, %{}, ctx.opts)
+
+      assert Items.claude(decoded.(said.("<synthetic>", %{})), client) == []
+      failed = decoded.(said.("<synthetic>", %{isApiErrorMessage: true}))
+      assert [%{kind: "warning", status: "failed"}] = Items.claude(failed, client)
+      assert [%{kind: "reply"}] = Items.claude(decoded.(said.("synthetic", %{})), client)
+    end
+  end
+
   test "a prompt that shows its pictures before its words opens its own turn", ctx do
     picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
     words = %{type: "text", text: "This one"}
