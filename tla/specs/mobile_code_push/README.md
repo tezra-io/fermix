@@ -12,16 +12,23 @@ selecting the sender. A waiting socket alone cannot satisfy delivery. Only
 the engine's work has weak fairness. A platform can drop every push, so the
 inbox can remain unread even after the attempts end.
 
-The five mechanism checks each remove one protection. The witnesses cover a
-retry after a lost answer and an unread correction. The lease models one task
+The six mechanism checks each remove one protection. The witnesses cover a
+retry after a lost answer, an unread correction and an unread notice whose
+verification attempts ended before a transport could be selected. The lease models one task
 on one phone. Native client display and vendor execution are outside this model.
 
 ## Checks
 
-The base check enumerated 1,875 distinct states with two turns, one permitted
-crash and three attempts per revision. The larger local run enumerated
-10,026 distinct states with three turns, two crashes and four attempts.
-All five mechanism checks failed their target property when their named
-protection was disabled, and both witnesses were reachable in both runs.
-The larger cap is a model parameter only. The engine limit stays at three.
+The base check enumerated 5,937 distinct states with two turns, one permitted
+crash, three preflight deferrals and three transport attempts per revision.
+The larger local run enumerated 41,874 distinct states with three turns,
+two crashes and four of each attempt. The larger limits apply only to the model.
+
+All six mechanism checks failed their target property with that protection
+disabled. All three witnesses were reachable at both sizes. With
+`BoundDeferrals` off, the verifier can keep leasing and deferring an unread
+notice forever. With the limit on, a third failed preflight ends scheduled
+delivery for that revision. It leaves the inbox entry unread and spends
+no transport attempt. A verified correction starts a fresh pair of budgets.
+
 These bounded checks make no claim about delivery by an operating system.
