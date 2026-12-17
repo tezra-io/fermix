@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.HistoryTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.History
   alias FermixCore.Coding.Items
+  alias FermixCore.Coding.Transcript
   alias FermixTestSupport.SafeRm
 
   @id "70000000-0000-4000-8000-000000000001"
@@ -157,6 +158,34 @@ defmodule FermixCore.Coding.HistoryTest do
     refute key == next
     refute inspect([key, next]) =~ "user-"
     refute Base.url_decode64!(cursor, padding: false) =~ "user-1"
+  end
+
+  test "a prompt that shows its pictures before its words opens its own turn", ctx do
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
+    words = %{type: "text", text: "This one"}
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Question"}},
+      %{type: "assistant", uuid: "reply-1", message: %{content: "Answer"}},
+      %{type: "user", uuid: "user-2", message: %{content: [picture, words]}},
+      %{type: "assistant", uuid: "reply-2", message: %{content: "Seen"}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+
+    assert {:ok, %{items: [asked, answer, shown, seen]}} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+
+    assert %{kind: "user", text: "This one"} = shown
+    assert asked.turn_ref == answer.turn_ref
+    assert shown.turn_ref == seen.turn_ref and shown.turn_ref != answer.turn_ref
+    assert {:ok, %{native_turn: "user-2"}} = Transcript.header(ctx.task.source_path)
+
+    only = %{"type" => "user", "message" => %{"content" => [%{"type" => "image"}]}}
+    refute Transcript.prompt?(only)
+    reply = %{"type" => "tool_result", "tool_use_id" => "call"}
+    refute Transcript.prompt?(put_in(only, ["message", "content"], [%{"type" => "image"}, reply]))
   end
 
   test "a page token belongs to one grant, revision and display class", ctx do

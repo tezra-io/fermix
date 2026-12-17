@@ -125,6 +125,12 @@ defmodule FermixCore.Coding.Transcript do
   def prompt?(%{"type" => "user", "message" => %{"content" => [%{"type" => "text"} | _] = body}}),
     do: not Enum.all?(body, &interrupt?/1)
 
+  # Fermix's driver sends a turn's pictures before its words.
+  def prompt?(%{"type" => "user", "message" => %{"content" => [%{"type" => "image"} | _]}} = row) do
+    words = &Enum.drop_while(&1, fn block -> match?(%{"type" => "image"}, block) end)
+    row |> update_in(["message", "content"], words) |> prompt?()
+  end
+
   def prompt?(_), do: false
 
   @doc """
