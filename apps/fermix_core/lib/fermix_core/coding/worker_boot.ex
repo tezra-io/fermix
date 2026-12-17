@@ -7,7 +7,6 @@ defmodule FermixCore.Coding.WorkerBoot do
   alias FermixCoding.Wire
   alias FermixCore.BuildInfo
 
-  @apps FermixCoding.Boot.applications() -- [:kernel, :stdlib, :compiler, :crypto]
   @started FermixCoding.Boot.applications() |> Enum.map(&Atom.to_string/1) |> Enum.sort()
   @source_build Mix.env() in [:dev, :test]
 
@@ -91,7 +90,8 @@ defmodule FermixCore.Coding.WorkerBoot do
 
   if @source_build do
     defp arguments(_root) do
-      dirs = Enum.map(@apps, &Application.app_dir(&1, "ebin"))
+      apps = FermixCoding.Boot.applications() -- [:kernel, :stdlib, :compiler, :crypto]
+      dirs = Enum.map(apps, &Application.app_dir(&1, "ebin"))
       {:ok, ["-boot", "start_clean", "-pa" | dirs]}
     end
   else
