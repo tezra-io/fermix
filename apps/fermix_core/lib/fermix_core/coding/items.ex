@@ -76,19 +76,23 @@ defmodule FermixCore.Coding.Items do
         _ -> "tool"
       end
 
-    item = %{kind: kind, name: limit(name, 128), status: "observed"}
+    item = call(%{kind: kind, name: limit(name, 128), status: "observed"}, use["id"])
     if audience == :desktop, do: [Map.merge(item, facts(name, use["input"]))], else: [item]
   end
 
-  defp block(%{"type" => "tool_result"} = block, _, _),
-    do: [
-      %{
-        kind: "tool_result",
-        status: if(block["is_error"] == true, do: "failed", else: "completed")
-      }
-    ]
+  defp block(%{"type" => "tool_result"} = block, _, _) do
+    status = if block["is_error"] == true, do: "failed", else: "completed"
+    [call(%{kind: "tool_result", status: status}, block["tool_use_id"])]
+  end
 
   defp block(_, _, _), do: []
+
+  # Calls made in one message answer in any order. A result names its call
+  # as the live view's item_id does, so a client can pair the two.
+  defp call(item, id) when is_binary(id) and byte_size(id) in 1..128,
+    do: Map.put(item, :item_id, id)
+
+  defp call(item, _), do: item
 
   # The desktop reads what a step ran or changed, as Codex's command carries.
   defp facts("Bash", %{"command" => command}) when is_binary(command),

@@ -100,19 +100,66 @@ defmodule FermixCore.Coding.HistoryTest do
     notebook = use.("NotebookEdit", %{"notebook_path" => "/project/a.ipynb"})
 
     assert Items.claude(bash, :desktop) == [
-             %{kind: "command", name: "Bash", status: "observed", command: "mix test"}
+             %{
+               kind: "command",
+               name: "Bash",
+               status: "observed",
+               command: "mix test",
+               item_id: "u1"
+             }
            ]
 
     assert Items.claude(edit, :desktop) == [
-             %{kind: "files", name: "Edit", status: "observed", files: ["tip.ex"], count: 1}
+             %{
+               kind: "files",
+               name: "Edit",
+               status: "observed",
+               files: ["tip.ex"],
+               count: 1,
+               item_id: "u1"
+             }
            ]
 
     assert [%{files: ["a.ipynb"], count: 1}] = Items.claude(notebook, :desktop)
 
     for {row, name} <- [{bash, "Bash"}, {edit, "Edit"}, {notebook, "NotebookEdit"}] do
       assert [%{name: ^name, status: "observed"} = phone] = Items.claude(row, :phone)
-      assert Map.keys(phone) |> Enum.sort() == [:kind, :name, :status]
+      assert Map.keys(phone) |> Enum.sort() == [:item_id, :kind, :name, :status]
     end
+  end
+
+  test "a Claude step and its result carry the call's ID, so calls made together pair up" do
+    call = &%{"type" => "tool_use", "id" => &1, "name" => &2, "input" => &3}
+    result = &%{"type" => "tool_result", "tool_use_id" => &1, "is_error" => &2}
+    asked = &%{"type" => "assistant", "message" => %{"content" => &1}}
+    answered = &%{"type" => "user", "message" => %{"content" => &1}}
+    edit = call.("call-edit", "Edit", %{"file_path" => "/project/tip.py"})
+    test = call.("call-test", "Bash", %{"command" => "pytest"})
+
+    for client <- [:phone, :desktop] do
+      assert [%{kind: "files", item_id: "call-edit"}, %{kind: "command", item_id: "call-test"}] =
+               Items.claude(asked.([edit, test]), client)
+
+      assert [
+               %{kind: "tool_result", item_id: "call-edit", status: "completed"},
+               %{kind: "tool_result", item_id: "call-test", status: "failed"}
+             ] =
+               Items.claude(
+                 answered.([result.("call-edit", false), result.("call-test", true)]),
+                 client
+               )
+    end
+
+    edge = String.duplicate("x", 128)
+
+    for id <- [nil, "", 7, edge <> "x"], client <- [:phone, :desktop] do
+      assert [step] = Items.claude(asked.([call.(id, "Bash", %{})]), client)
+      assert [reply] = Items.claude(answered.([result.(id, false)]), client)
+      refute Map.has_key?(step, :item_id) or Map.has_key?(reply, :item_id)
+    end
+
+    assert [%{item_id: ^edge}] = Items.claude(asked.([call.(edge, "Bash", %{})]), :phone)
+    assert [%{item_id: ^edge}] = Items.claude(answered.([result.(edge, false)]), :phone)
   end
 
   test "Claude's interrupt lines are not the owner's messages, and other bracketed text is" do
