@@ -345,7 +345,9 @@ defmodule FermixCore.Coding.ServiceTest do
     {mac, other} = open(ctx, %{ctx.identity | client: :desktop, device: "mac"})
     first(phone, hello)
     assert_receive {:discovery, s}
-    {:ok, record} = Folders.folder(ctx.project, s, ctx.opts)
+    cwd = Path.join(ctx.project, "Client work")
+    File.mkdir_p!(cwd)
+    {:ok, record} = Folders.folder(cwd, s, ctx.opts)
 
     row =
       Map.merge(record, %{
@@ -365,7 +367,7 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, %{rows: [task]}} = Service.call(phone, request(phone, "coding_list"))
     assert task.restricted
     assert task.restriction == "access_required"
-    assert task.folder_name == "source"
+    assert task.folder_name == "Client work"
     refute inspect(task) =~ ctx.project
     assert task.allowed_actions == ~w(grant forget)
     assert task.observed_at == 100
@@ -386,11 +388,15 @@ defmodule FermixCore.Coding.ServiceTest do
     grant =
       request(mac, "coding_grant", %{
         "folder_id" => task.folder_id,
-        "expected_rev" => 1,
+        "expected_rev" => task.folder_revision,
         "action_window" => other.action_window
       })
 
-    assert {:ok, %{approved: true}} = Service.call(mac, grant)
+    assert {:ok, %{approved: true} = approved} = Service.call(mac, grant)
+    assert approved.name == task.folder_name
+    assert approved.folder_revision == task.folder_revision + 1
+    destination = request(phone, "coding_destination", %{"folder_id" => task.folder_id})
+    assert {:ok, ^approved} = Service.call(phone, destination)
     assert {:ok, %{task_id: _, holder: "external"} = detail} = Service.call(mac, open_task)
     assert detail.folder_id == task.folder_id
     assert detail.project_label == "source"

@@ -129,6 +129,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert grant["expected_rev"] == row["folder_revision"]
     assert grant["folder_id"] == row["folder_id"]
     assert reply["result"]["approved"] == true
+    assert reply["result"]["name"] == row["folder_name"]
     assert reply["result"]["folder_id"] == row["folder_id"]
     assert reply["result"]["folder_revision"] == grant["expected_rev"] + 1
     assert open["task_id"] == row["task_id"]

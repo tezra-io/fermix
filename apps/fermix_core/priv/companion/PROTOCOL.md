@@ -1795,7 +1795,10 @@ for this owner and home until revoked. Only explicit confirmation sends
 after a matching approved reply with the next revision may the app open
 the still-selected task on the same binding. Never replay an uncertain
 grant, create a new task or send a turn. A stale grant requires fresh
-metadata and a new decision.
+metadata and a new decision. In both `coding_grant` and `coding_destination`
+replies, `name` identifies the approved working folder. When it sits below
+the checkout root, `worktree_name` supplies the suggested project label.
+The project label never identifies the scope of an approval.
 
 A linked computer can reconnect before its current permissions arrive.
 On `executor_unavailable`, preserve the draft and any outstanding receipt.

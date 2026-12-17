@@ -294,14 +294,17 @@ defmodule FermixCore.Coding.Executor do
   defp destination(scope, id) do
     with {:ok, %{approved: true} = r} <- catalog(scope, {:folder, scope, id}),
          {:ok, %{folder_id: ^id} = physical} <- Folders.folder(r.cwd, scope, scope.opts) do
-      {:ok,
-       %{
-         approved: true,
-         folder_id: id,
-         folder_revision: r.revision,
-         project_id: physical.project_id,
-         name: Path.basename(physical.root)
-       }}
+      destination = %{
+        approved: true,
+        folder_id: id,
+        folder_revision: r.revision,
+        project_id: physical.project_id,
+        name: Path.basename(physical.cwd)
+      }
+
+      if physical.cwd == physical.root,
+        do: {:ok, destination},
+        else: {:ok, Map.put(destination, :worktree_name, Path.basename(physical.root))}
     else
       {:ok, _} -> {:error, :access_required}
       {:error, reason} -> {:error, reason}

@@ -39,7 +39,7 @@ defmodule FermixCore.Coding.Projects do
   defp home(s, op), do: Repo.coding({:projects, op}, server: s.repo)
 
   defp normalize(row) do
-    for key <- ~w(project_id name folder_revision folder_id)a,
+    for key <- ~w(project_id name worktree_name folder_revision folder_id)a,
         into: %{},
         do: {key, Map.get(row, key, row[Atom.to_string(key)])}
   end
@@ -67,9 +67,14 @@ defmodule FermixCore.Coding.Projects do
   def execute(conn, {:discover, s, %{project_id: id} = folder}) do
     DB.in_transaction(conn, fn ->
       case project(conn, s, id) do
-        {:error, :project_unavailable} -> insert(conn, s, id, folder.name, folder)
-        {:ok, p} -> attach(conn, s, p, folder, false)
-        {:error, reason} -> {:error, reason}
+        {:error, :project_unavailable} ->
+          insert(conn, s, id, folder.worktree_name || folder.name, folder)
+
+        {:ok, p} ->
+          attach(conn, s, p, folder, false)
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end)
   end
