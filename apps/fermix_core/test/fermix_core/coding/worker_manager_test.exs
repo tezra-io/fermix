@@ -1,19 +1,39 @@
 defmodule FermixCore.Coding.WorkerManagerTest do
   use ExUnit.Case, async: true
 
+  alias FermixCoding.Wire
   alias FermixCore.BuildInfo
   alias FermixCore.Coding.WorkerBoot
   alias FermixCore.Coding.WorkerManager
+  alias FermixCore.Harness.MachineStore
+  alias FermixTestSupport.CodingStore
 
   defp start_worker(opts \\ []) do
-    start_supervised!(
-      {WorkerManager, Keyword.merge([name: nil, record_group: fn _, _, _ -> :ok end], opts)}
-    )
+    start_supervised!({WorkerManager, Keyword.merge([name: nil], opts)})
   end
 
   defp command(id, args \\ []) do
+    store = CodingStore.start!()
+
+    claim = %{
+      actor: "owner",
+      source: :code,
+      roots: [],
+      home: "test",
+      generation: id,
+      holder: id,
+      request_id: id,
+      action: "start",
+      expected_rev: 0,
+      digest: id,
+      limit: 1
+    }
+
+    assert {:ok, {:new, ^id}} = MachineStore.operation({:reserve, claim}, server: store)
+
     %{
       id: id,
+      lease: %{holder: id, generation: id, store: store},
       vendor: "codex",
       mode: "interactive",
       source: "code",
@@ -51,6 +71,57 @@ defmodule FermixCore.Coding.WorkerManagerTest do
       assert {:error, :worker_mismatch} =
                WorkerBoot.verify(Map.merge(good, fields), identity.build_id)
     end
+  end
+
+  test "a failed spawn is a confirmed operation failure and does not lose the other session" do
+    worker = start_worker()
+    assert {:ok, other} = WorkerManager.start(command("open"), worker)
+    assert {:error, :launch_failed} = WorkerManager.start(command("bad-argument", [512]), worker)
+    assert %{active: 1, status: :ready} = WorkerManager.status(worker)
+    assert :ok = WorkerManager.cancel(other)
+    ref = other.ref
+    assert_receive {:command_host_exit, ^ref, {:error, :cancelled}}, 10_000
+  end
+
+  test "worker exits distinguish a verified child cleanup from an unconfirmed session crash" do
+    for reason <-
+          ~w(input_stalled port_closed invalid_input launch_failed invalid_launch start_failed)a do
+      assert {:error, ^reason} = Wire.exit_result(%{"error" => Atom.to_string(reason)})
+    end
+
+    for code <- ~w(session_lost cleanup_unconfirmed unrecognized) do
+      assert WorkerManager.unconfirmed?(Wire.exit_result(%{"error" => code}))
+    end
+
+    assert {:ok, %{truncated?: true}} = Wire.exit_result(%{"error" => "output_limit"})
+  end
+
+  test "a blocked writer bounds pending input but preserves credit, cancellation and other operations" do
+    worker = start_worker()
+    assert {:ok, %{ref: ref} = a} = WorkerManager.start(command("first"), worker)
+    assert {:ok, %{ref: other} = b} = WorkerManager.start(command("other"), worker)
+    assert :ok = WorkerManager.input(b, "before\n")
+    assert_receive {:command_host_data, ^other, "before\n"}, 10_000
+    assert %{writer: writer} = :sys.get_state(worker)
+    :ok = :sys.suspend(writer)
+
+    try do
+      data = :binary.copy("x", 600_000)
+      assert :ok = WorkerManager.input(a, data)
+      assert :ok = WorkerManager.input(a, data)
+      assert {:error, :backpressure} = WorkerManager.input(a, data)
+      assert :ok = WorkerManager.ack(b)
+      assert :ok = WorkerManager.cancel(a)
+      assert %{active: 2, status: :ready} = WorkerManager.status(worker)
+    after
+      :ok = :sys.resume(writer)
+    end
+
+    assert_receive {:command_host_exit, ^ref, {:error, reason}}, 15_000
+    assert reason in [:cancelled, :input_stalled]
+    assert :ok = WorkerManager.input(b, "after\n")
+    assert_receive {:command_host_data, ^other, "after\n"}, 10_000
+    assert :ok = WorkerManager.cancel(b)
   end
 
   test "a real second BEAM starts on demand, coalesces callers and exits after the last client" do
@@ -145,8 +216,10 @@ defmodule FermixCore.Coding.WorkerManagerTest do
 
     clients =
       for id <- ["a", "b"] do
+        spec = command(id)
+
         Task.async(fn ->
-          {:ok, stream} = WorkerManager.start(command(id), target)
+          {:ok, stream} = WorkerManager.start(spec, target)
           send(test_pid, {:attached, self(), stream})
 
           receive do
@@ -173,19 +246,22 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     end
   end
 
+  test "an injected acknowledgement cannot dispatch interactive work without a real claim" do
+    target = start_worker(record_group: fn _, _, _ -> :ok end)
+
+    assert {:error, :missing_reservation} =
+             WorkerManager.start(Map.delete(command("unsafe"), :lease), target)
+  end
+
   test "the CLI never sees input unless its process group was recorded" do
-    parent = self()
+    target = start_worker()
+    spec = command("locked")
+    stale = put_in(spec.lease.generation, "old")
+    assert {:error, :stale_generation} = WorkerManager.start(stale, target)
 
-    record = fn _lease, gen, group ->
-      send(parent, {:record, gen, group})
-      {:error, :stale_generation}
-    end
+    assert {:ok, %{count: 1}} =
+             MachineStore.operation(:restart_snapshot, server: spec.lease.store)
 
-    target = start_worker(record_group: record)
-    spec = Map.put(command("locked"), :lease, %{holder: "locked", generation: "old"})
-    assert {:error, :stale_generation} = WorkerManager.start(spec, target)
-    assert_receive {:record, gen, group}
-    assert is_binary(gen) and group > 1
     refute_received {:command_host_data, _, _}
   end
 
@@ -242,6 +318,14 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert %{status: :suspended} = WorkerManager.status(target)
     assert {:error, :worker_unavailable} = WorkerManager.start(command("second"), target)
     refute_received {:command_host_exit, ^ref, _}
+
+    assert %{budget_timer: {_, token}} = :sys.get_state(target)
+    send(target, {:renew_budget, make_ref()})
+    assert %{status: :suspended} = WorkerManager.status(target)
+    send(target, {:renew_budget, token})
+    assert %{status: :stopped, active: 0} = WorkerManager.status(target)
+    assert {:ok, fresh} = WorkerManager.start(command("fresh-request"), target)
+    assert :ok = WorkerManager.cancel(fresh)
   end
 
   test "a command finishes with its own output and inherited secrets absent" do

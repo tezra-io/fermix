@@ -45,9 +45,10 @@ defmodule FermixCore.Coding.Live do
     do: call(s, task, {:question, id})
 
   @spec start_link(tuple()) :: GenServer.on_start()
-  def start_link({scope, r, _, _} = args) when is_map(scope) and is_map(r) do
-    name = {:via, Registry, {registry(scope), key(scope, r.task_id)}}
-    GenServer.start_link(__MODULE__, args, name: name)
+  def start_link({scope, task, caller})
+      when is_map(scope) and is_binary(task) and is_pid(caller) do
+    name = {:via, Registry, {registry(scope), key(scope, task)}}
+    GenServer.start_link(__MODULE__, caller, name: name)
   end
 
   @spec view(map(), String.t(), non_neg_integer()) :: {:ok, map()} | {:error, term()}
@@ -78,14 +79,25 @@ defmodule FermixCore.Coding.Live do
   defp key(s, id), do: {s.home, s.executor_id, s.owner, id}
 
   @impl true
-  def init({scope, c, req, program}) do
+  def init(caller) do
     Process.flag(:sensitive, true)
+    {:ok, {:waiting, caller, Process.monitor(caller)}}
+  end
+
+  # The child has returned to DynamicSupervisor before touching the
+  # checkout or waiting for the ledger. An abandoned start cannot linger.
+  @spec admit(pid(), map(), map(), map(), map()) :: {:ok, map()} | {:error, term()}
+  def admit(pid, scope, claim, request, program)
+      when is_pid(pid) and is_map(scope) and is_map(claim) and is_map(request) and is_map(program),
+      do: GenServer.call(pid, {:admit, scope, claim, request, program}, :infinity)
+
+  defp begin(scope, c, req, program) do
     registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
     {:ok, _} = Registry.register(registry, :managed_turns, {scope.home, c.folder_id})
 
     case environment(c, program) do
       {:ok, c, program} -> own(scope, c, req, program, registry)
-      {:error, why} -> {:stop, {:rejected, why}}
+      {:error, why} -> {:stop, :normal, {:error, why}, nil}
     end
   end
 
@@ -111,15 +123,15 @@ defmodule FermixCore.Coding.Live do
 
     case MachineStore.operation({:turn, {:begin, claim}}, server: scope.store) do
       {:ok, {:new, r}} -> initialized(scope, r, c, req, program)
-      {:ok, {:duplicate, r}} -> refuse(c, {:duplicate, r})
-      {:error, {:workspace_locked, _}} -> refuse(c, {:rejected, :workspace_locked})
-      {:error, reason} -> refuse(c, {:rejected, reason})
+      {:ok, {:duplicate, r}} -> refuse(c, {:ok, r})
+      {:error, {:workspace_locked, _}} -> refuse(c, {:error, :workspace_locked})
+      {:error, reason} -> refuse(c, {:error, reason})
     end
   end
 
-  defp refuse(c, why) do
+  defp refuse(c, reply) do
     ReviewPolicy.release(c[:scratch])
-    {:stop, why}
+    {:stop, :normal, reply, nil}
   end
 
   defp instruction(%{c: %{forward: _}} = s), do: Review.instruction(s.scope, s.c, s.prompt)
@@ -157,7 +169,7 @@ defmodule FermixCore.Coding.Live do
       reason: nil
     }
 
-    {:ok, state, {:continue, {:launch, program}}}
+    {:reply, {:ok, r}, state, {:continue, {:launch, program}}}
   end
 
   @impl true
@@ -207,6 +219,13 @@ defmodule FermixCore.Coding.Live do
   end
 
   @impl true
+  def handle_call({:admit, scope, c, request, program}, {caller, _}, {:waiting, caller, ref}) do
+    Process.demonitor(ref, [:flush])
+    begin(scope, c, request, program)
+  end
+
+  def handle_call(_, _, {:waiting, _, _} = state), do: {:reply, {:error, :inactive}, state}
+
   def handle_call({:question, id}, _, s) do
     case s.cards[id] do
       %{answered: true} -> {:reply, {:error, :already_resolved}, s}
@@ -275,6 +294,9 @@ defmodule FermixCore.Coding.Live do
   end
 
   @impl true
+  def handle_info({:DOWN, ref, :process, pid, _}, {:waiting, pid, ref} = state),
+    do: {:stop, :normal, state}
+
   def handle_info({ref, result}, %{claim: {%Task{ref: ref}, ev}} = s) do
     Process.demonitor(ref, [:flush])
     verified(%{s | claim: nil}, ev, result)
@@ -310,8 +332,11 @@ defmodule FermixCore.Coding.Live do
   def handle_info(:stop_group, %{stopping: true, outcome: nil} = s),
     do: halt(s, "interrupted", "owner_stop")
 
-  def handle_info(:revoked, s), do: halt(s, "interrupted", "access_revoked")
-  def handle_info(:answer_failed, s), do: halt(s, "failed", "answer_unconfirmed")
+  def handle_info(:revoked, %{outcome: nil} = s), do: halt(s, "interrupted", "access_revoked")
+
+  def handle_info(:answer_failed, %{outcome: nil} = s),
+    do: halt(s, "failed", "answer_unconfirmed")
+
   def handle_info(_other, s), do: {:noreply, s}
 
   defp decode(s, data) do
@@ -361,6 +386,8 @@ defmodule FermixCore.Coding.Live do
          :ok <- input(s, %{type: "send", text: text}) do
       Activity.publish(s.scope, s.r, :running)
       {:ok, %{s | bound: true, prompt: nil}}
+    else
+      {:error, reason} -> {:end_turn, "failed", bind_failure(reason)}
     end
   end
 
@@ -396,6 +423,9 @@ defmodule FermixCore.Coding.Live do
   defp event(%{c: %{action: "review_once"}}, %{"type" => "decision"}),
     do: {:end_turn, "failed", "review_not_isolated"}
 
+  defp event(%{bound: true, cards: cards}, %{"type" => "decision"}) when map_size(cards) >= 8,
+    do: {:end_turn, "failed", "too_many_decisions"}
+
   defp event(%{bound: true} = s, %{"type" => "decision"} = ev) when map_size(s.cards) < 8 do
     with {:ok, card} <- Decision.issue(ev, s.r, s.stream.generation),
          false <- Enum.any?(s.cards, fn {_, c} -> c.ref == card.ref end),
@@ -430,12 +460,26 @@ defmodule FermixCore.Coding.Live do
 
   defp event(_, _), do: {:error, :unexpected_event}
 
+  defp bind_failure(reason)
+       when reason in [
+              :access_changed,
+              :stale_spec,
+              :binding_mismatch,
+              :stale_preview,
+              :invalid_finding
+            ],
+       do: Atom.to_string(reason)
+
+  defp bind_failure(:invalid_transition), do: "invalid_event"
+  defp bind_failure(_), do: "input_failed"
+
   defp verified(%{stopping: true} = s, _, _), do: {:noreply, s}
   defp verified(%{outcome: outcome} = s, _, _) when not is_nil(outcome), do: {:noreply, s}
 
   defp verified(s, ev, :ok) do
     case event(%{s | resume_cli: nil}, ev) do
       {:ok, next} -> {:noreply, next}
+      {:end_turn, result, reason} -> halt(s, result, reason)
       {:error, _reason} -> halt(s, "failed", "resume_unconfirmed")
     end
   end

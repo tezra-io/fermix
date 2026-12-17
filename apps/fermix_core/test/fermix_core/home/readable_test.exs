@@ -166,7 +166,7 @@ defmodule FermixCore.Home.ReadableTest do
     # touch only those new tables. Older engines still read and write the
     # same chat and harness columns. The machine settings and execution
     # ledger stay on the computer, outside the portable home.
-    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..84)
+    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..85)
     @manifest_keys ~w(created_at engine_version files format home_format home_root host links
                       primary_epoch)
     @entry_keys ~w(bytes mode path sha256)

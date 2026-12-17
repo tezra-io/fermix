@@ -3,6 +3,9 @@ defmodule FermixCore.Harness.IdentityTest do
   # so these tests mutate it and restore it (env_test.exs idiom).
   use ExUnit.Case, async: false
 
+  alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Transcript
+  alias FermixCore.Coding.Watcher
   alias FermixCore.Harness.Identity
 
   setup do
@@ -101,6 +104,34 @@ defmodule FermixCore.Harness.IdentityTest do
 
       assert Identity.vendor_config_env("claude") == %{"CLAUDE_CONFIG_DIR" => "/env/claude"}
       assert Identity.vendor_config_env("codex") == %{"CODEX_HOME" => "/env/codex"}
+    end
+
+    test "nil and empty options resolve the same profile for execution, watches and history" do
+      System.put_env("CLAUDE_CONFIG_DIR", "/env/claude")
+      System.put_env("CODEX_HOME", "/env/codex")
+
+      for unset <- [nil, ""] do
+        opts = [
+          home: "/profile",
+          user: "test",
+          path: "/bin",
+          claude_config_dir: unset,
+          codex_home: unset
+        ]
+
+        assert %{dir: "/env/claude/projects"} = Transcript.source(opts)
+        assert %{dir: "/env/codex"} = Watcher.source(%{vendor: "codex"}, opts)
+        assert {:ok, plan} = Native.plan("claude", "/bin/false", [], opts)
+        assert plan.env["CLAUDE_CONFIG_DIR"] == "/env/claude"
+      end
+    end
+
+    test "the default profile resolves file paths without inventing a keychain override" do
+      opts = [home: "/fixture", user: "test", path: "/bin"]
+      assert %{dir: "/fixture/.claude/projects"} = Transcript.source(opts)
+      assert %{dir: "/fixture/.codex"} = Watcher.source(%{vendor: "codex"}, opts)
+      assert {:ok, plan} = Native.plan("claude", "/bin/false", [], opts)
+      refute Map.has_key?(plan.env, "CLAUDE_CONFIG_DIR")
     end
 
     test "an empty value is not a config dir" do

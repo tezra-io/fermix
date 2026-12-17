@@ -61,6 +61,7 @@ defmodule FermixCore.Harness.Manager do
   require Logger
 
   alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Delivery.Continuation, as: DeliveryContinuation
   alias FermixCore.Harness.Adapters.CodexCloud
@@ -432,7 +433,7 @@ defmodule FermixCore.Harness.Manager do
   end
 
   defp clear_vendor_config(row, state) do
-    case Ledger.clear_vendor_config(row.id, server: state.repo) do
+    case Ledger.clear_vendor_config(row.id, server: state.repo, resolution: :reverted) do
       {:ok, _row} -> {:cont, :ok}
       {:error, reason} -> {:halt, {:error, reason}}
     end
@@ -994,7 +995,9 @@ defmodule FermixCore.Harness.Manager do
   end
 
   defp release_cloud(result, lease) do
-    case MachineStore.operation({:one_shot, {:cloud_idle, lease.holder}}, server: lease.store) do
+    case MachineStore.operation({:one_shot, lease.executor_id, {:cloud_idle, lease.holder}},
+           server: lease.store
+         ) do
       {:ok, :pollable} -> result
       {:error, reason} -> {:error, reason}
     end
@@ -1583,11 +1586,29 @@ defmodule FermixCore.Harness.Manager do
   # --- Reconciliation + GC ------------------------------------------------
 
   defp reconcile(state) do
-    with :ok <- Ledger.recover_pending(server: state.repo),
-         {:ok, rows} <- Ledger.active_runs(server: state.repo) do
-      Enum.reduce(rows, state, &reconcile_row/2)
-    else
-      {:error, reason} -> log_reconcile_scan_error(reason, state)
+    opts = [server: state.repo]
+
+    case Ledger.recover_pending(opts) do
+      :ok -> :ok
+      {:error, reason} -> log_reconcile_scan_error({:pending, reason}, state)
+    end
+
+    case Ledger.active_runs(opts) do
+      {:ok, []} ->
+        state
+
+      {:ok, rows} ->
+        next = Enum.reduce(rows, state, &reconcile_row/2)
+        # Terminalizing interrupted runs can fence a group after executor boot.
+        with {:ok, store} <- Repo.coding(:store, opts),
+             {:ok, _} <- Recovery.writers(store, state.group_check) do
+          next
+        else
+          {:error, reason} -> log_reconcile_scan_error({:writers, reason}, next)
+        end
+
+      {:error, reason} ->
+        log_reconcile_scan_error(reason, state)
     end
   end
 
@@ -1755,6 +1776,7 @@ defmodule FermixCore.Harness.Manager do
       cloud_status_timeout_ms:
         Keyword.get(opts, :cloud_status_timeout_ms, @cloud_status_timeout_ms),
       default_find_executable: Keyword.get(opts, :find_executable, &System.find_executable/1),
+      group_check: Keyword.get(opts, :group_check, &FermixNif.check_pgid/1),
       home: Keyword.get(opts, :home),
       path: Keyword.get(opts, :path),
       user: Keyword.get(opts, :user),

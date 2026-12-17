@@ -12,7 +12,6 @@ defmodule FermixCore.Coding.Stops do
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
   @batch 32
-  @uncertain [:executor_offline, :executor_unavailable, :outcome_unknown]
 
   @spec intent(map(), map()) :: map() | nil
   def intent(%{peer: _} = s, %{"type" => "coding_cancel"} = req) do
@@ -68,10 +67,14 @@ defmodule FermixCore.Coding.Stops do
 
   def send_request(%{peer: _} = s, %{stop: stop} = k) do
     case forward(s, k, stop.request) do
-      {:ok, {:confirmed, receipt}} -> {:ok, receipt}
-      {:ok, {:rejected, reason}} -> {:error, reason}
-      {:error, why} when why in @uncertain -> {:ok, stop.receipt}
-      {:error, reason} -> {:error, reason}
+      {:ok, {:confirmed, receipt}} ->
+        {:ok, receipt}
+
+      {:ok, {:rejected, reason}} ->
+        {:error, reason}
+
+      {:error, reason} = error ->
+        if Protocol.uncertain?(reason), do: {:ok, stop.receipt}, else: error
     end
   end
 
@@ -118,10 +121,8 @@ defmodule FermixCore.Coding.Stops do
     home(s, {:finish, s, k, {:confirmed, result}})
   end
 
-  defp confirm(_, _, {:error, why}) when why in @uncertain, do: {:error, why}
-
-  defp confirm(s, k, {:error, why}) do
-    home(s, {:finish, s, k, {:rejected, why}})
+  defp confirm(s, k, {:error, why} = error) do
+    if Protocol.uncertain?(why), do: error, else: home(s, {:finish, s, k, {:rejected, why}})
   end
 
   defp confirm(_, _, _), do: {:error, :outcome_unknown}

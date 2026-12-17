@@ -102,10 +102,7 @@ defmodule FermixCore.Coding.Requests do
   end
 
   defp complete(s, k, {:error, reason} = outcome) do
-    state =
-      if reason in [:outcome_unknown, :executor_offline, :executor_unavailable, :worker_lost],
-        do: "unknown",
-        else: "rejected"
+    state = if Protocol.uncertain?(reason), do: "unknown", else: "rejected"
 
     with {:ok, :recorded} <- home(s, {:error, k, state}) do
       if k.operation == "coding_turn" and state == "unknown" and Map.has_key?(s, :peer),
@@ -143,7 +140,11 @@ defmodule FermixCore.Coding.Requests do
       s.owner
     ]
 
-    with :ok <- DB.execute(conn, sql, args), do: {:ok, :checked}
+    case DB.execute_changes(conn, sql, args) do
+      {:ok, 1} -> {:ok, :checked}
+      {:ok, 0} -> check_accepted(conn, s, id, receipt)
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   def execute(conn, {:finished, k, row}) do
@@ -168,6 +169,34 @@ defmodule FermixCore.Coding.Requests do
     """
 
     save(conn, sql, [state], k)
+  end
+
+  # A second client or the original request can have confirmed it first.
+  # Never turn a missing, rejected or differently bound route into success.
+  defp check_accepted(conn, s, id, receipt) do
+    sql = """
+    SELECT 1 FROM coding_routes
+    WHERE home=? AND actor=? AND request_id=? AND executor_id=? AND owner=?
+      AND origin='coding_turn' AND state='accepted' AND task_id=? AND turn_id=?
+      AND json_extract(destination,'$.receipt.thread_id') IS ?
+    """
+
+    args = [
+      s.home,
+      s.actor,
+      id,
+      s.executor_id,
+      s.owner,
+      receipt["task_id"],
+      receipt["turn_id"],
+      receipt["thread_id"]
+    ]
+
+    case DB.query_all(conn, sql, args) do
+      {:ok, [[1]]} -> {:ok, :checked}
+      {:ok, []} -> {:error, :invalid_receipt}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp claim(conn, k) do

@@ -90,6 +90,22 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
     assert {:ok, %{changes: []}} = Service.call(p, request(p, "events", %{"after_seq" => cursor}))
   end
 
+  test "deferred authorization checks are bounded separately and never mark a notice read", %{
+    p: p
+  } do
+    publish(p, 1)
+
+    for now <- [1_000, 31_000, 61_000] do
+      assert {:ok, [%{attempts: 0} = d]} = delivery(p, {:claim, now, 20})
+      assert {:ok, :recorded} = delivery(p, {:finish, d, :deferred, now})
+    end
+
+    assert {:ok, []} = delivery(p, {:claim, 500_000, 20})
+
+    assert {:ok, %{notices: [%{read_revision: 0, alert: "exhausted"}]}} =
+             Service.call(p, request(p, "inbox"))
+  end
+
   test "record the send before transport, respect hints, survive a lost reply and cap attempts",
        %{p: p} do
     publish(p, 1)
@@ -124,7 +140,7 @@ defmodule FermixCore.Coding.NoticeDeliveryTest do
     publish(replacement, 2)
     assert {:ok, [next]} = delivery(p, {:claim, 100_000, 20})
     assert next.turn_id == "turn2" and next.pairing == "different-pair"
-    assert :ok = Service.revoke(replacement)
+    assert :ok = Service.revoke(replacement.device, replacement.opts)
     assert {:error, :stale_delivery} = delivery(p, {:attempt, next, 100_001})
   end
 

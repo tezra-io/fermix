@@ -10,6 +10,7 @@ Use this reference for direct coding work from compatible Fermix phone and deskt
 - Install the supported CLI on the execution computer and sign in under the OS account running Fermix. A desktop app alone, a key alone or the personal agent's ChatGPT sign-in cannot replace that CLI and its own login. Check the reported account, workspace and billing method. API billing and a subscription are separate.
 - Check the agent on the named computer. A missing program, an unverified login, denied access, rate limiting and a spending limit call for different actions. When prompted for host sign-in, use the provider on that computer and then **Check again**. Claude Code sign-in requires that host. Only offer a Codex device flow if the engine explicitly advertises it. Keep any challenge in the initiating app. Never request a credential, password or verification code in chat.
 - A known approaching deadline or confirmed sign-out can raise a login alert. Login duration depends on the provider and account. A different account requires confirmation and cannot resume the original account's work. Rechecking a login never sends a failed prompt again.
+- An interrupted verification or an unavailable coding worker pauses checks and preserves the existing account. Wait for the computer to recover and check again. A new sign-in cannot repair a worker outage.
 
 ## Starting and following work
 
@@ -18,6 +19,8 @@ Use this reference for direct coding work from compatible Fermix phone and deskt
 The selected computer keeps the session index and turn references. The CLI holds its native history. A session shows its computer, provider, project, last observation and unread results. Code groups related work by repository or by a project chosen by the owner. A project can have several approved destinations. Starting from a project preserves membership. Renaming or regrouping a session leaves the checkout in place.
 
 Fermix observes authorized session directories after first use, including while the apps are closed. A light repair pass checks metadata every fifteen minutes. An unchanged pass runs no CLI. Refresh when observation is delayed. A missing CLI can leave an unavailable entry. Forgetting Fermix metadata leaves the provider's own history intact.
+
+When live coverage is incomplete, refresh before assuming a terminal session is missing. If a folder is too large to list safely, choose a narrower approved folder on that computer.
 
 Terminal and IDE sessions can be watch-only. A saved ID does not grant control of a running process. Answer where the request originated unless Code presents a live card. If a terminal owns the session, finish or release it there first. A matched result can verify how an observed turn ended. A file change alone cannot.
 
@@ -50,6 +53,6 @@ Capacity is per execution computer, one Code slot per full 2 GiB of total memory
 
 **Share project summaries** (`code_briefs`) requires durable memory, selected projects and an approved summarizer and personal model route. It works independently of delegation. New projects remain private. Only short filtered source statements reach the summarizer. The home tracks up to twelve summary calls per day. A task's dated source trail belongs to the separate `coding_task` category on its computer for up to thirty inactive days.
 
-On an authenticated private owner turn in a phone or desktop app, a relevant project mention or outstanding decision can bring up to two dated updates. The read-only `coding_brief` tool can look up shared summaries. It cannot read transcripts or authorize actions. Keep owner decisions, agent reports and observed outcomes distinct. A completed turn alone proves neither testing nor deployment. Only the requesting app receives the private answer live. History, alerts and later conversation carry a private marker.
+On an authenticated private owner turn in a phone or desktop app, a question about a named project or an outstanding decision can bring up to two dated updates. A project name in unrelated conversation is insufficient. The read-only `coding_brief` tool can look up shared summaries. It cannot read transcripts or authorize actions. Keep owner decisions, agent reports and observed outcomes distinct. A completed turn alone proves neither testing nor deployment. Only the requesting app receives the private answer live. History, alerts and later conversation carry a private marker.
 
 Use Code to correct or forget a summary, exclude a project or explicitly cover earlier work. A new change invalidates stale summaries. Revoking sharing stops new calls and removes derived records as each computer reconnects. It cannot recall data already displayed or sent. Guests, other channels, delegated agents, calls and scheduled runs cannot use this category.

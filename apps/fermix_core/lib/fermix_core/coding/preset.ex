@@ -76,12 +76,8 @@ defmodule FermixCore.Coding.Preset do
     with {:ok, {:new, ^id}} <- MachineStore.operation({:reserve, claim}, server: home.store) do
       result = Native.run(Map.put(cmd, :lease, lease), worker: worker)
 
-      release =
-        if WorkerManager.unconfirmed?(result),
-          do: :fence,
-          else: :release
-
-      with {:ok, _} <- MachineStore.operation({release, id, id}, server: home.store), do: result
+      with {:ok, _} <- MachineStore.operation({:finish_preset, id, id}, server: home.store),
+           do: result
     end
   end
 end

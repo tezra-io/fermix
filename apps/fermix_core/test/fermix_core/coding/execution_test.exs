@@ -3,9 +3,11 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Files
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Live
   alias FermixCore.Coding.Service
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.CommandRunner
+  alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Memory.Repo
@@ -72,6 +74,76 @@ defmodule FermixCore.Coding.ExecutionTest do
     %{phone: phone, desktop: desktop, project: project, opts: opts, store: store}
   end
 
+  test "a live child starts without waiting for the shared SQL writer and exits if not admitted",
+       ctx do
+    supervisor = ctx.opts[:sessions]
+    parent = self()
+
+    admission =
+      Task.async(fn ->
+        assert {:ok, child} =
+                 DynamicSupervisor.start_child(supervisor, {Live, {ctx.phone, "pending", self()}})
+
+        send(parent, {:pending, child})
+
+        receive do
+          :cancel -> :ok
+        after
+          15_000 -> flunk("unreleased admission")
+        end
+      end)
+
+    assert_receive {:pending, child}, 10_000
+    ref = Process.monitor(child)
+    assert {:monitored_by, owners} = Process.info(admission.pid, :monitored_by)
+    assert child in owners
+    assert %{active: 1} = DynamicSupervisor.count_children(supervisor)
+    send(admission.pid, :cancel)
+    assert :ok = Task.await(admission)
+    assert_receive {:DOWN, ^ref, :process, ^child, :normal}
+    assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
+  end
+
+  test "a late revocation or answer failure cannot overwrite a terminal outcome", ctx do
+    stream = %{host: ctx.opts[:worker], ref: make_ref()}
+    done = %{stream: stream, outcome: "completed", reason: nil}
+
+    for message <- [:revoked, :answer_failed] do
+      assert {:noreply, ^done} = Live.handle_info(message, done)
+    end
+  end
+
+  test "valid native events preserve access and pending decision failures", ctx do
+    ref = make_ref()
+    stream = %{host: ctx.opts[:worker], ref: ref}
+    missing = Path.join(ctx.project, "gone")
+    claim = %{root: missing, cwd: missing, folder_id: "gone"}
+
+    state = %{
+      stream: stream,
+      scope: ctx.phone,
+      c: claim,
+      buffer: "",
+      resume_cli: nil,
+      bound: false,
+      stopping: false,
+      outcome: nil,
+      reason: nil,
+      cards: %{}
+    }
+
+    bound = Jason.encode!(%{type: "bound", native_id: "thread"}) <> "\n"
+
+    assert {:noreply, %{reason: "access_changed"}} =
+             Live.handle_info({:command_host_data, ref, bound}, state)
+
+    full = %{state | bound: true, cards: Map.new(1..8, &{&1, %{}})}
+    ninth = Jason.encode!(%{type: "decision", ref: "ninth"}) <> "\n"
+
+    assert {:noreply, %{reason: "too_many_decisions"}} =
+             Live.handle_info({:command_host_data, ref, ninth}, full)
+  end
+
   defp client(kind, opts) do
     who = %{
       device: Atom.to_string(kind),
@@ -135,6 +207,32 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
     refute File.exists?(Path.join(ctx.project, "starts"))
+  end
+
+  test "the launch check uses the selected worker and rejects account drift before preparing a driver",
+       ctx do
+    {req, grant} = draft(ctx.phone)
+    assert {:ok, _} = Service.call(ctx.phone, grant)
+    expected = ctx.opts[:worker]
+    parent = self()
+
+    check = fn "codex", opts ->
+      send(parent, {:verified, opts[:worker], opts[:expected_account]})
+      %{ready: true, account_id: "changed"}
+    end
+
+    s = %{
+      ctx.phone
+      | opts:
+          Keyword.merge(ctx.opts,
+            check: check,
+            prepare: fn _, _, _ -> flunk("driver prepared under another account") end
+          )
+    }
+
+    assert {:error, :account_changed} = Service.call(s, req)
+    assert_received {:verified, ^expected, "userA"}
+    assert %{status: :stopped} = WorkerManager.status(expected)
   end
 
   test "one cannot switch profiles under a currently running provider", ctx do
@@ -487,6 +585,43 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:error, :inactive} = Service.call(s, preview)
   end
 
+  test "an approved one-shot change does not ask again when the next launch comes from chat",
+       ctx do
+    {draft, grant} = draft(ctx.phone)
+    assert {:ok, _} = Service.call(ctx.phone, grant)
+    opts = [server: ctx.phone.repo, epoch: 1]
+
+    attrs = %{
+      vendor: "codex",
+      rail: "local",
+      status: "starting",
+      cwd: ctx.project,
+      worktree_root: ctx.project,
+      lock_roots: [ctx.project],
+      artifacts_dir: ctx.project,
+      origin_kind: "chat",
+      origin_session_id: "main",
+      delivery_mode: "reply"
+    }
+
+    {:ok, run} = Ledger.admit(attrs, opts)
+    file = ".mcp.json"
+    File.write!(Path.join(ctx.project, file), ~s({"mcpServers":{}}))
+    delta = %{"before" => nil, "after" => "changed", "commit_clears" => false}
+    changes = %{ctx.project => %{file => delta}}
+
+    assert {:ok, _} =
+             Ledger.terminalize(run.id, "completed", %{vendor_config_changes: changes}, opts)
+
+    assert {:ok, [_]} = Ledger.unresolved_vendor_config(opts)
+    folder = draft["folder_id"]
+    read = request(ctx.phone, "configuration", %{"folder_id" => folder})
+    assert {:ok, %{digest: digest, revision: rev, pending: true}} = Service.call(ctx.phone, read)
+    decision = %{"folder_id" => folder, "expected_rev" => rev, "digest" => digest}
+    assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "acknowledge", decision))
+    assert {:ok, []} = Ledger.unresolved_vendor_config(opts)
+  end
+
   test "a startup configuration change blocks every new provider until its exact digest is approved",
        ctx do
     {first, r} = launch(ctx.phone)
@@ -684,7 +819,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{task_id: task, status: "needs_input"}} = Service.call(s, lookup)
     assert task == receipt.task_id
     assert {:ok, %{rows: [%{task_id: ^task}]}} = Service.call(s, request(s, "list"))
-    assert :ok = Service.revoke(s)
+    assert :ok = Service.revoke(s.device, s.opts)
     desktop = ctx.desktop
     assert %{pending: [card], revision: rev} = detail(desktop, task)
     assert card.detail == "make test"
@@ -839,16 +974,37 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute File.exists?(Path.join(ctx.project, "answers"))
   end
 
+  test "the home revokes pairing and pending consent even when discovery is down", ctx do
+    s = ctx.phone
+    {:ok, _} = Registry.register(ctx.opts[:registry], :clients, s.device)
+    assert :ok = stop_supervised(Index)
+    assert {:ok, :pending} = Repo.coding({:begin_continue, s, "late"}, server: s.repo)
+    assert :ok = Service.revoke(s.device, s.opts)
+    assert_receive :coding_revoked
+    refute Service.permitted?(s)
+    assert Service.permitted?(ctx.desktop)
+    assert {:error, :not_authorized} = Repo.coding({:grant_device, s, "late"}, server: s.repo)
+  end
+
+  test "disabling Code interrupts its managed worker even when discovery is down", ctx do
+    {_, r} = launch(ctx.phone)
+    task = r.task_id
+    assert :ok = stop_supervised(Index)
+    assert :ok = Service.disable(ctx.opts)
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+    refute File.exists?(Path.join(ctx.project, "answers"))
+  end
+
   test "explicit pairing revocation clears the device only, then disabling Code stops new observation and writers",
        ctx do
     {_, r} = launch(ctx.phone)
     index = ctx.opts[:index]
-    GenServer.cast(index, {:revoke_device, ctx.phone.device})
+    assert :ok = Service.revoke(ctx.phone.device, ctx.opts)
     assert map_size(Index.status(index)) > 0
     refute Service.permitted?(ctx.phone)
     assert Service.permitted?(ctx.desktop)
     assert %{status: "needs_input"} = detail(ctx.desktop, r.task_id)
-    GenServer.cast(index, :disabled)
+    assert :ok = Service.disable(ctx.opts)
     assert Index.status(index) == %{}
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
     refute File.exists?(Path.join(ctx.project, "answers"))
@@ -1512,12 +1668,16 @@ defmodule FermixCore.Coding.ExecutionTest do
     File.write!(code, "staged\n")
     git(ctx.project, ~w(add -- logic.txt))
     File.write!(code, "working copy\n")
+    File.write!(Path.join(ctx.project, "test_logic.txt"), "test the empty branch\n")
     File.write!(Path.join(ctx.project, "other.txt"), "excluded other file")
     scope = review_client(ctx, provider)
     preview = preview_request(scope, r, provider)
     assert {:ok, view} = Service.call(scope, preview)
     assert view.instruction == "Check the implementation."
-    assert [%{name: "logic.txt", staged: true, unstaged: true}] = view.files
+
+    assert [%{name: "logic.txt", staged: true, unstaged: true}, %{name: "test_logic.txt"}] =
+             view.files
+
     refute inspect(view) =~ "excluded other file"
 
     confirm =
@@ -1548,7 +1708,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       IFS= read -r prompt
       case "$prompt" in *"excluded other file"*|*"session-A"*|*"confidential"*) exit 3 ;; esac
       case "$prompt" in *"working copy"*) ;; *) exit 4 ;; esac
-      echo '{"type":"item","kind":"reply","text":"logic.txt:1 check the empty branch","phase":"final"}'
+      echo '{"type":"item","kind":"reply","text":"test_logic.txt:1 check the empty branch of logic.txt:1","phase":"final"}'
       echo '{"type":"result","outcome":"completed"}'
       """
 
@@ -1600,6 +1760,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     task = %{"task_id" => r.task_id}
     {:ok, %{files: files}} = Service.call(s, request(s, "files", task))
     file = Enum.find(files, &(&1.name == "logic.txt"))
+    test_file = Enum.find(files, &(&1.name == "test_logic.txt"))
 
     {:ok, opts} =
       Service.call(
@@ -1620,7 +1781,7 @@ defmodule FermixCore.Coding.ExecutionTest do
       "model_id" => hd(opts.models).id,
       "policy_revision" => opts.policy_revision,
       "text" => "Check the implementation.",
-      "files" => [file.file_id]
+      "files" => [file.file_id, test_file.file_id]
     })
   end
 
@@ -1688,7 +1849,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{data: block, done: true, sha256: sha}} = Service.call(s, op)
     bytes = Base.decode64!(block)
     assert Files.sha256(bytes) == sha
-    assert %{"files" => [item]} = Jason.decode!(bytes)
+
+    assert %{"files" => [item, %{"name" => "test_logic.txt", "untracked" => true}]} =
+             Jason.decode!(bytes)
+
     assert item["staged_diff"] =~ "+staged"
     assert item["unstaged_diff"] =~ "+working copy"
     refute bytes =~ "excluded other file"
@@ -1705,7 +1869,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     desktop = ctx.desktop
     lookup = request(desktop, "findings", %{"task_id" => id, "review_id" => child})
 
-    assert {:ok, %{findings: [%{anchor: %{file: "logic.txt", line: 1}} = item]}} =
+    assert {:ok, %{findings: [%{anchor: %{file: "test_logic.txt", line: 1}} = item]}} =
              Service.call(desktop, lookup)
 
     attrs = %{

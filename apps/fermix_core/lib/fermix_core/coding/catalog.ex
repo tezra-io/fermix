@@ -188,10 +188,14 @@ defmodule FermixCore.Coding.Catalog do
       revision=excluded.revision WHERE revision=?6
     """
 
-    case DB.execute_changes(conn, sql, [s.home, s.owner, v, account, Jason.encode!(choice), rev]) do
-      {:ok, 1} -> {:ok, %{revision: rev + 1}}
-      {:ok, _} -> {:error, :stale_options}
-      {:error, reason} -> {:error, reason}
+    with {:ok, encoded} <- Jason.encode(choice) do
+      case DB.execute_changes(conn, sql, [s.home, s.owner, v, account, encoded, rev]) do
+        {:ok, 1} -> {:ok, %{revision: rev + 1}}
+        {:ok, _} -> {:error, :stale_options}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:error, _} -> {:error, :invalid_permission}
     end
   end
 

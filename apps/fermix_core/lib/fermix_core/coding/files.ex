@@ -15,7 +15,7 @@ defmodule FermixCore.Coding.Files do
 
     with {:ok, ctx} <- Reference.context(s, task),
          {:ok, dir, path} <- directory(ctx, task, req["directory_id"], s.opts),
-         {:ok, entries} <- File.ls(path),
+         {:ok, entries} <- FermixNif.directory_names(path),
          names = entries |> Enum.filter(&visible?/1) |> Enum.sort(),
          digest = sha256(:erlang.term_to_binary({dir, names})),
          {:ok, index} <- offset(ctx, digest, req["cursor"]) do

@@ -62,6 +62,24 @@ defmodule FermixCoding.CodexTest do
     }
   end
 
+  test "a verified native handshake accepts both qualified CLI families and rejects impostors" do
+    assert {:ok, state, _} =
+             Codex.control(Codex.new(@specimen), %{"type" => "open", "native_id" => nil})
+
+    for v <- ["0.177.4", "0.178.0"] do
+      assert {:ok, _, [_, {:write, %{"method" => "thread/start"}}]} =
+               Codex.native(state, %{
+                 "id" => 1,
+                 "result" => %{"userAgent" => "fermix/#{v} (Mac OS)"}
+               })
+    end
+
+    for agent <- ["fermix/0.179.0", "other/0.178.0", "fermix/0.178.0bad"] do
+      assert {:error, :incompatible} =
+               Codex.native(state, %{"id" => 1, "result" => %{"userAgent" => agent}})
+    end
+  end
+
   test "only a terminal Codex error classifies a login, a policy block or a usage failure" do
     s = ready()
 
@@ -72,6 +90,7 @@ defmodule FermixCoding.CodexTest do
       {%{"responseTooManyFailedAttempts" => %{"httpStatusCode" => 429}}, "rate_limited"},
       {"usageLimitExceeded", "quota"},
       {"sessionBudgetExceeded", "quota"},
+      {"gatewaySpendLimitExceeded", "quota"},
       {"rateLimitExceeded", "rate_limited"},
       {"contextWindowExceeded", "context_full"},
       {"sandboxError", "sandbox_unavailable"},

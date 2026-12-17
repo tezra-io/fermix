@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Provider do
   project. There is no generic command operation on either app contract.
   """
   alias FermixCoding.Claude
+  alias FermixCoding.Codex
   alias FermixCore.Coding.ClaudeHost
   alias FermixCore.Coding.CodexRPC
   alias FermixCore.Coding.Native
@@ -24,10 +25,11 @@ defmodule FermixCore.Coding.Provider do
   def inspect_agent(_, _), do: {:error, :unverified_cli}
 
   @spec release(String.t(), String.t(), keyword()) ::
-          {:ok, String.t()} | {:error, :unverified_cli | {:unsupported_cli, String.t()}}
+          {:ok, String.t()}
+          | {:error, :unverified_cli | :worker_unavailable | {:unsupported_cli, String.t()}}
   def release(agent, exe, opts)
       when agent in ~w(codex claude) and is_binary(exe) and is_list(opts) do
-    with line when is_binary(line) <- Vendors.version(agent, exe, opts),
+    with {:ok, line} <- Vendors.probe_version(agent, exe, opts),
          true <- String.valid?(line),
          [version] <- Regex.run(~r/\b\d{1,5}\.\d{1,5}\.\d{1,5}\b/, line) do
       case supported(agent, version) do
@@ -35,11 +37,15 @@ defmodule FermixCore.Coding.Provider do
         {:error, :unsupported_cli} -> {:error, {:unsupported_cli, version}}
       end
     else
+      {:error, :unverified_cli} -> {:error, :unverified_cli}
+      {:error, _reason} -> {:error, :worker_unavailable}
       _ -> {:error, :unverified_cli}
     end
   end
 
-  defp supported("codex", "0.177." <> _ = v), do: {:ok, v}
+  defp supported("codex", v) do
+    if Codex.supported?(v), do: {:ok, v}, else: {:error, :unsupported_cli}
+  end
 
   defp supported("claude", v) do
     if Claude.supported?(v), do: {:ok, v}, else: {:error, :unsupported_cli}

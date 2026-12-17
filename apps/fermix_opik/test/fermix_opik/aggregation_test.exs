@@ -2303,9 +2303,31 @@ defmodule FermixOpik.AggregationTest do
     refute Map.has_key?(trace, :thread_id)
   end
 
+  test "a Code root whose owner disappeared is flushed once without imposing a live timeout" do
+    owner = Task.async(fn -> :done end)
+    assert :done = Task.await(owner)
+    ref = Process.monitor(owner.pid)
+    assert_receive {:DOWN, ^ref, :process, _, _}
+
+    event = %{
+      rail: "code",
+      session_id: "harness_code_lost",
+      run_id: "code_lost",
+      vendor: "codex",
+      code_owner: owner.pid
+    }
+
+    {state, []} = run([{[:fermix, :harness, :run_start], %{}, event}])
+    assert {state, [result]} = Aggregation.sweep(state, 604_800_000_000)
+    assert result.trace.name == "code:codex"
+    refute inspect(result) =~ "code_owner"
+    assert {_, []} = Aggregation.sweep(state, 604_801_000_000)
+  end
+
   test "the Code root stays open while awaiting a decision and omits any caller content" do
     event = %{
       rail: "code",
+      code_owner: self(),
       session_id: "harness_code_123",
       run_id: "code_123",
       origin_kind: "review",

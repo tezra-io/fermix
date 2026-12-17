@@ -8,11 +8,12 @@ defmodule FermixCore.Coding.Watcher do
   alias FermixCore.Harness.Identity
   alias FermixCore.Sandbox.PathPolicy
 
-  @spec source(map()) :: map()
-  def source(%{dir: dir} = s) when is_binary(dir), do: s
+  @spec source(map(), keyword()) :: map()
+  def source(s, opts \\ [])
+  def source(%{dir: dir} = s, _) when is_binary(dir) and dir != "", do: s
 
-  def source(%{vendor: vendor} = s) when vendor in ["codex", "claude"] do
-    profile = Identity.vendor_config_dir(vendor) || Path.join(System.user_home!(), "." <> vendor)
+  def source(%{vendor: vendor} = s, opts) when vendor in ["codex", "claude"] and is_list(opts) do
+    profile = Identity.profile_dir(vendor, opts)
     dir = if vendor == "claude", do: Path.join(profile, "projects"), else: profile
     Map.put(s, :dir, dir)
   end
@@ -46,8 +47,9 @@ defmodule FermixCore.Coding.Watcher do
     Enum.each(ports, fn port -> if Port.info(port), do: Port.close(port) end)
   end
 
-  @spec hint(map(), String.t()) :: {:ok, String.t()} | :ready | :overflow | :ignore
+  @spec hint(map(), String.t()) :: {:ok, String.t()} | :ready | :limited | :overflow | :ignore
   def hint(source, "!ready") when is_map(source), do: :ready
+  def hint(source, "!limited") when is_map(source), do: :limited
   def hint(source, "!overflow") when is_map(source), do: :overflow
 
   def hint(source, line) when is_map(source) and is_binary(line) do

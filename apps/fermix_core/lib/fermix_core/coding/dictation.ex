@@ -229,8 +229,8 @@ defmodule FermixCore.Coding.Dictation do
   def handle_info({:DOWN, ref, :process, _, _}, %{job: %{ref: ref}} = s),
     do: finish(s, {:error, :transcription_failed})
 
-  def handle_info(what, s) when what in [:expire, :coding_revoked],
-    do: {:stop, :normal, cancel(s, :upload_closed)}
+  def handle_info(:coding_revoked, s), do: {:stop, :normal, cancel(s, :not_authorized)}
+  def handle_info(:expire, s), do: {:stop, :normal, cancel(s, :upload_closed)}
 
   def handle_info(_msg, s), do: {:noreply, s}
 

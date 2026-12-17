@@ -178,14 +178,25 @@ defmodule FermixCore.Harness.Vendors do
 
   def version(vendor, binary, opts)
       when vendor in @vendors and is_binary(binary) and is_list(opts) do
+    case probe_version(vendor, binary, opts) do
+      {:ok, line} -> line
+      {:error, _reason} -> nil
+    end
+  end
+
+  @spec probe_version(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def probe_version(vendor, binary, opts)
+      when vendor in @vendors and is_binary(binary) and is_list(opts) do
     timeout = Keyword.get(opts, :version_timeout_ms, @version_timeout_ms)
 
     with {:ok, spec} <-
            Native.setup(vendor, binary, ["--version"], Keyword.put(opts, :timeout_ms, timeout)),
-         {:ok, %{exit: 0, stdout: out, truncated?: false}} <- Native.run(spec, opts) do
-      first_line(out)
+         {:ok, %{exit: 0, stdout: out, truncated?: false}} <- Native.run(spec, opts),
+         line when is_binary(line) <- first_line(out) do
+      {:ok, line}
     else
-      _probe_failed -> nil
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :unverified_cli}
     end
   end
 
@@ -299,17 +310,8 @@ defmodule FermixCore.Harness.Vendors do
   # use: an operator who exports `CODEX_HOME`/`CLAUDE_CONFIG_DIR` keeps credentials
   # somewhere Fermix's own config never names, and reporting on the default while
   # running against theirs is how readiness comes out green on a host that refuses.
-  defp codex_home(opts) do
-    Keyword.get(opts, :codex_home) || Identity.vendor_config_dir("codex") ||
-      Path.join(home(), ".codex")
-  end
-
-  defp claude_config_dir(opts) do
-    Keyword.get(opts, :claude_config_dir) || Identity.vendor_config_dir("claude") ||
-      Path.join(home(), ".claude")
-  end
-
-  defp home, do: System.user_home!()
+  defp codex_home(opts), do: Identity.profile_dir("codex", opts)
+  defp claude_config_dir(opts), do: Identity.profile_dir("claude", opts)
 
   defp find_executable(opts), do: Keyword.get(opts, :find_executable, &System.find_executable/1)
 end

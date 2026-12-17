@@ -27,7 +27,11 @@ defmodule FermixCore.Coding.BriefRecall do
          {:ok, work} <- Briefs.home(opts, :work),
          [_ | _] = grants <- Enum.filter(work, &permitted?(&1, routes)) do
       share = %{grants: grants, opts: opts, channel: ctx.channel, session: ctx.session_id}
-      inject(Map.put(ctx, :brief_scope, share), UntrustedContent.owner_text(msg))
+
+      ctx
+      |> Map.put(:brief_scope, share)
+      |> Map.put(:private_provider_options, &__MODULE__.provider_options/3)
+      |> inject(UntrustedContent.owner_text(msg))
     else
       _ -> {nil, ctx}
     end
@@ -146,10 +150,33 @@ defmodule FermixCore.Coding.BriefRecall do
 
     projects
     |> Enum.take(4)
-    |> Enum.flat_map(&rows(&1, share.opts, mode))
+    |> fetch_rows(share.opts, mode)
     |> Enum.sort_by(&elem(&1, 0), :desc)
     |> Enum.take(limit)
     |> Enum.map_join("\n", &elem(&1, 1))
+  end
+
+  # The four reads share a wall-clock budget. An unavailable computer
+  # cannot stall personal chat behind its normal remote request timeout.
+  defp fetch_rows([], _, _), do: []
+
+  defp fetch_rows(projects, opts, mode) do
+    supervisor = Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor)
+
+    supervisor
+    |> Task.Supervisor.async_stream_nolink(projects, &rows(&1, opts, mode),
+      max_concurrency: 4,
+      timeout: 1_500,
+      on_timeout: :kill_task
+    )
+    |> Enum.flat_map(fn
+      {:ok, rows} ->
+        rows
+
+      {:exit, _} ->
+        Logger.warning("A project brief was unavailable within the owner turn budget")
+        []
+    end)
   end
 
   defp pending_question?(text) do
@@ -192,9 +219,19 @@ defmodule FermixCore.Coding.BriefRecall do
       String.length(name) < 3 ->
         false
 
+      String.trim(query) != name and not project_question?(query) ->
+        false
+
       true ->
         Regex.match?(~r/(?:^|[^\p{L}\p{N}])#{Regex.escape(name)}(?:$|[^\p{L}\p{N}])/u, query)
     end
+  end
+
+  defp project_question?(text) do
+    Regex.match?(
+      ~r/\b(projects?|coding|code (tasks?|sessions?|reviews?|updates?)|builds?|commits?|pull requests?|what (?:did (?:we|i) decide|changed)|where did .{1,128} land)\b/u,
+      text
+    )
   end
 
   defp rows({binding, g}, opts, mode) do

@@ -22,8 +22,10 @@ defmodule FermixCore.Memory.RepoCodingMigrationTest do
     with_db(c.path, fn conn ->
       receipt = receipt(conn)
 
-      for key <- Enum.to_list(79..84) ++ [:all] do
-        filter = if key == :all, do: "BETWEEN 79 AND 84", else: "=#{key}"
+      assert 85 in all
+
+      for key <- Enum.to_list(79..85) ++ [:all] do
+        filter = if key == :all, do: "BETWEEN 79 AND 85", else: "=#{key}"
         :ok = Sqlite3.execute(conn, "DELETE FROM schema_migrations WHERE version #{filter}")
         assert :ok = Repo.migrate(server: c.repo)
         assert {:ok, ^all} = Repo.migration_versions(server: c.repo)
@@ -35,6 +37,48 @@ defmodule FermixCore.Memory.RepoCodingMigrationTest do
     end)
 
     assert {:ok, :recorded} = delivery(p, {:finish, d, :accepted, 1_002})
+  end
+
+  test "a prior delivery lease upgrades in place and counts deferrals independently", %{
+    c: c,
+    p: p,
+    attempted: d
+  } do
+    with_db(c.path, fn conn ->
+      prior = receipt(conn)
+
+      assert :ok =
+               Sqlite3.execute(conn, """
+               ALTER TABLE coding_notice_delivery DROP COLUMN deferrals;
+               DELETE FROM schema_migrations WHERE version=85;
+               """)
+
+      assert :ok = Repo.migrate(server: c.repo)
+      assert receipt(conn) == prior
+      assert {:ok, [[0]]} = DB.query_all(conn, "SELECT deferrals FROM coding_notice_delivery", [])
+      assert {:ok, :recorded} = delivery(p, {:finish, d, :deferred, 1_002})
+
+      assert {:ok, [[1, 1]]} =
+               DB.query_all(conn, "SELECT attempts,deferrals FROM coding_notice_delivery", [])
+    end)
+  end
+
+  test "an invalid deferral counter cannot be certified by column name alone", %{c: c} do
+    with_db(c.path, fn conn ->
+      prior = receipt(conn)
+
+      assert :ok =
+               Sqlite3.execute(conn, """
+               ALTER TABLE coding_notice_delivery DROP COLUMN deferrals;
+               ALTER TABLE coding_notice_delivery ADD COLUMN deferrals TEXT;
+               DELETE FROM schema_migrations WHERE version=85;
+               """)
+
+      assert {:error, :invalid_deferral_counter} = Repo.migrate(server: c.repo)
+      assert {:ok, vs} = Repo.migration_versions(server: c.repo)
+      refute 85 in vs
+      assert receipt(conn) == prior
+    end)
   end
 
   test "the receipt migration refuses an unfamiliar shape without stamping it or losing data", %{

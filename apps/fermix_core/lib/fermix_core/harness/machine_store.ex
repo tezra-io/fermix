@@ -8,7 +8,7 @@ defmodule FermixCore.Harness.MachineStore do
   file is mode 0600 in a 0700 folder, in WAL mode with a 5 s `busy_timeout`,
   and each schema version is recorded in the transaction that applies it.
 
-  Version 2 stores the executor identity, one-shot execution state and Code
+  The current schema stores the executor identity, one-shot execution state and Code
   session references. Both modes reserve their capacity and canonical write
   roots in one transaction. Only the primary stores delivery destinations.
 
@@ -49,6 +49,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.LoginStatus
   alias FermixCore.Coding.OneShot
+  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.Restart
   alias FermixCore.Coding.ReviewPolicy
   alias FermixCore.Coding.Telemetry, as: CodingTelemetry
@@ -103,18 +104,23 @@ defmodule FermixCore.Harness.MachineStore do
          do: call({:sql, :operation, [{:reserve, %{claim | roots: roots}}]}, opts)
   end
 
-  def operation({:turn, {:begin, %{vendor_config: before} = claim}}, opts) when is_list(opts) do
-    with {:ok, roots} <- Workspace.physical_roots(claim.roots),
+  def operation({:turn, {:begin, %{vendor_config: before, roots: paths} = claim}}, opts)
+      when is_list(opts) do
+    with {:ok, roots} <- Workspace.physical_roots(paths),
          {:ok, entries} <- ConfigReview.physical(before) do
       canonical = %{claim | roots: roots, vendor_config: entries}
       call({:sql, :operation, [{:turn, {:begin, canonical}}]}, opts)
     end
   end
 
-  def operation({:one_shot, {:finish, id, status, result, changes}}, opts)
+  def operation({:one_shot, executor, {:finish, id, status, result, changes}}, opts)
       when is_map(changes) and is_list(opts) do
     with {:ok, entries} <- ConfigReview.physical(changes),
-         do: call({:sql, :operation, [{:one_shot, {:finish, id, status, result, entries}}]}, opts)
+         do:
+           call(
+             {:sql, :operation, [{:one_shot, executor, {:finish, id, status, result, entries}}]},
+             opts
+           )
   end
 
   def operation({:config_review, {:pending, root}}, opts)
@@ -186,9 +192,36 @@ defmodule FermixCore.Harness.MachineStore do
   def init(opts) do
     file = Keyword.get_lazy(opts, :path, fn -> path(ConfigStore.fermix_home()) end)
 
-    if Keyword.get_lazy(opts, :open?, fn -> File.exists?(file) or agent_can_run?() end),
-      do: {:ok, opened(file)},
-      else: {:ok, %{conn: nil, path: file, status: :absent}}
+    state = %{conn: nil, path: file, status: :absent}
+
+    cond do
+      not Keyword.get_lazy(opts, :open?, fn -> File.exists?(file) or agent_can_run?() end) ->
+        {:ok, state}
+
+      opts[:recover] ->
+        {:ok, state, {:continue, :recover}}
+
+      true ->
+        {:ok, opened(file)}
+    end
+  end
+
+  @impl true
+  def handle_continue(:recover, %{path: file}) do
+    state = opened(file)
+
+    with %{status: :open, conn: conn} <- state,
+         {:ok, _} <- Turn.execute(conn, :recover),
+         {:ok, _} <- Recovery.boot(conn) do
+      {:noreply, state}
+    else
+      %{status: {:unavailable, _, _}} ->
+        {:noreply, state}
+
+      {:error, reason} ->
+        Logger.error("Coding recovery failed; admission is closed: #{inspect(reason)}")
+        {:noreply, %{state | status: {:unavailable, file, {:recovery, reason}}}}
+    end
   end
 
   # A store that does not open (a full disk, a damaged file, a folder that
@@ -256,6 +289,22 @@ defmodule FermixCore.Harness.MachineStore do
       ),
       do: {:reply, {:error, {:store_unavailable, reason}}, state}
 
+  def handle_call({:sql, :operation, [:placement]}, _from, state) do
+    # The executor's epoch belongs to the home containing device/coding.db.
+    root = state.path |> Path.dirname() |> Path.dirname()
+
+    result =
+      with true <- path(root) == state.path,
+           {:ok, id} <- Sql.executor_id(state.conn) do
+        {:ok, %{executor_id: id, root: root}}
+      else
+        false -> {:error, :invalid_machine_path}
+        {:error, reason} -> {:error, reason}
+      end
+
+    {:reply, result, state}
+  end
+
   def handle_call({:sql, :operation, [op]}, {pid, _}, state) do
     result =
       if Map.has_key?(state, :drain) and launching?(op),
@@ -290,11 +339,48 @@ defmodule FermixCore.Harness.MachineStore do
     Map.update(state, :observers, %{ref => {scope, r}}, &Map.put(&1, ref, {scope, r}))
   end
 
+  defp observe(
+         state,
+         pid,
+         {:reserve, %{action: "preset", source: :one_shot} = c},
+         {:ok, {:new, id}}
+       ) do
+    ref = Process.monitor(pid)
+    owners = Map.get(state, :presets, %{})
+    Map.put(state, :presets, Map.put(owners, ref, {:finish_preset, id, c.generation}))
+  end
+
+  defp observe(%{presets: owners} = state, _, {:finish_preset, _, _} = op, {:ok, _}) do
+    case Enum.find(owners, fn {_ref, entry} -> entry == op end) do
+      {ref, _} ->
+        Process.demonitor(ref, [:flush])
+        %{state | presets: Map.delete(owners, ref)}
+
+      nil ->
+        state
+    end
+  end
+
   defp observe(state, _, _, _), do: state
 
   @impl true
   def handle_info({:DOWN, ref, :process, _, _}, %{drain: %{watch: ref}} = state),
     do: {:noreply, Map.delete(state, :drain)}
+
+  def handle_info({:DOWN, ref, :process, _, _}, %{presets: owners} = state)
+      when is_map_key(owners, ref) do
+    {finish, rest} = Map.pop(owners, ref)
+
+    case Admission.execute(state.conn, finish) do
+      {:ok, _} ->
+        :settled
+
+      {:error, reason} ->
+        Logger.error("Could not settle interrupted coding preset: #{inspect(reason)}")
+    end
+
+    {:noreply, Restart.after_commit(%{state | presets: rest})}
+  end
 
   def handle_info({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)
       when is_map_key(observers, ref) do
@@ -325,7 +411,7 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp launching?({:turn, {:begin, _}}), do: true
   defp launching?({:reserve, _}), do: true
-  defp launching?({:one_shot, {:start, _, _}}), do: true
+  defp launching?({:one_shot, _, {:start, _, _}}), do: true
   defp launching?(_), do: false
 
   defp execute(conn, {:binding, op}), do: Binding.execute(conn, op)
@@ -349,9 +435,25 @@ defmodule FermixCore.Harness.MachineStore do
     do: Cutover.import_runs(conn, plan)
 
   defp execute(conn, :adopt), do: OneShot.execute(conn, :adopt)
-  defp execute(conn, {:one_shot, op}), do: OneShot.execute(conn, op)
+
+  defp execute(conn, {:one_shot, executor, op}) when is_binary(executor) do
+    case Sql.executor_id(conn) do
+      {:ok, ^executor} -> OneShot.execute(conn, op)
+      {:ok, _} -> {:error, :executor_changed}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp execute(conn, {:transfer, _, _} = op), do: OneShot.execute(conn, op)
-  defp execute(conn, op), do: Admission.execute(conn, op)
+  defp execute(conn, :fences), do: Admission.execute(conn, :fences)
+  defp execute(conn, {:reserve, _} = op), do: Admission.execute(conn, op)
+  defp execute(conn, {:dispatch, _, _, _, _} = op), do: Admission.execute(conn, op)
+  defp execute(conn, {:reaped, _, _, _, _} = op), do: Admission.execute(conn, op)
+
+  defp execute(conn, {kind, _, _} = op) when kind in [:release, :fence, :idle, :finish_preset],
+    do: Admission.execute(conn, op)
+
+  defp execute(_conn, _op), do: {:error, :unknown_operation}
 
   @impl true
   def terminate(_reason, %{conn: nil}), do: :ok

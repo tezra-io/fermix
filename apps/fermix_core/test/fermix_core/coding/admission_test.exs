@@ -2,6 +2,9 @@ defmodule FermixCore.Coding.AdmissionTest do
   use ExUnit.Case, async: true
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Recovery
+  alias FermixCore.Coding.RestartGuard
+  alias FermixCore.Coding.Supervisor, as: CodingSupervisor
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
 
@@ -14,6 +17,51 @@ defmodule FermixCore.Coding.AdmissionTest do
   end
 
   defp exec(store, op), do: MachineStore.operation(op, server: store)
+
+  defmodule IsolatedSupervisor do
+    def start_link(opts) do
+      case Agent.get_and_update(opts[:attempts], &{&1, &1 + 1}) do
+        0 -> {:error, :shutdown}
+        _ -> Supervisor.start_link([], strategy: :one_for_one)
+      end
+    end
+  end
+
+  test "an exhausted local supervisor retries only when its own cooldown ends", %{store: store} do
+    attempts = start_supervised!({Agent, fn -> 0 end})
+    guard = start_supervised!({RestartGuard, {IsolatedSupervisor, attempts: attempts}})
+    assert %{retry: token} = :sys.get_state(guard)
+    send(guard, {:retry, make_ref()})
+    assert %{retry: ^token} = :sys.get_state(guard)
+    assert {:ok, {:new, _}} = exec(store, {:reserve, run("job", :one_shot, "/repo")})
+    send(guard, {:retry, token})
+    assert %{child: pid} = :sys.get_state(guard)
+    assert [] = Supervisor.which_children(pid)
+    send(guard, {:retry, token})
+    assert %{child: ^pid} = :sys.get_state(guard)
+    assert Agent.get(attempts, & &1) == 2
+    assert {:ok, %{count: 1}} = exec(store, :restart_snapshot)
+  end
+
+  test "the execution ledger precedes its dependents and discovery has its own restart budget" do
+    assert {:ok, {%{strategy: :rest_for_one}, [store | rest]}} = CodingSupervisor.init([])
+    assert store.id == MachineStore
+    assert %{restart: :permanent} = Supervisor.child_spec(CodingSupervisor, [])
+    index = Enum.find(rest, &(&1.id == FermixCore.Coding.Index))
+    refute match?({FermixCore.Coding.Index, :start_link, _}, index.start)
+  end
+
+  test "a supervised writer recovers a lost preset before the first admission", ctx do
+    preset = run("first", :one_shot, "/repo", %{action: "preset"})
+    assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, preset})
+    :ok = stop_supervised(MachineStore)
+
+    s =
+      start_supervised!({MachineStore, name: nil, path: ctx.db_path, open?: true, recover: true})
+
+    assert {:ok, %{count: 0}} = exec(s, :restart_snapshot)
+    assert {:ok, {:new, _}} = exec(s, {:reserve, run("next", :code, "/repo")})
+  end
 
   defp run(id, source, root, overrides \\ %{}) do
     Map.merge(
@@ -53,6 +101,62 @@ defmodule FermixCore.Coding.AdmissionTest do
     after
       :ok = Sqlite3.close(conn)
     end
+  end
+
+  test "a preset caller lost during dispatch wakes the restart and fences its exact group", %{
+    store: s
+  } do
+    parent = self()
+    claim = run("preset", :one_shot, "/repo", %{action: "preset"})
+
+    task =
+      Task.async(fn ->
+        assert {:ok, {:new, "preset"}} = exec(s, {:reserve, claim})
+        assert {:ok, :dispatching} = exec(s, {:dispatch, "preset", "boot_1", "worker", 321})
+        send(parent, {:launched, self()})
+
+        receive do
+          :finish -> :done
+        after
+          15_000 -> flunk("preset was not stopped")
+        end
+      end)
+
+    pid = task.pid
+    assert_receive {:launched, ^pid}, 10_000
+    assert {:ok, %{revision: rev, count: 1}} = exec(s, :restart_snapshot)
+    assert {:ok, :deferred} = exec(s, {:restart, :defer, rev, self()})
+    Task.shutdown(task, :brutal_kill)
+    assert_receive {:coding_drained, ^rev}
+    assert {:ok, [["preset", "boot_1", "worker", 321]]} = exec(s, :fences)
+    assert {:ok, :cancelled} = exec(s, {:restart, :cancel, rev, self()})
+    assert {:error, {:workspace_locked, _}} = exec(s, {:reserve, run("other", :code, "/repo")})
+    assert {:ok, :released} = exec(s, {:reaped, "preset", "boot_1", "worker", 321})
+    assert {:ok, {:new, "other"}} = exec(s, {:reserve, run("other", :code, "/repo")})
+  end
+
+  test "boot recovers legacy preset claims only after proof that the process group is gone",
+       ctx do
+    preset = run("legacy", :one_shot, "/repo", %{action: "preset"})
+    assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, preset})
+    assert {:ok, :dispatching} = exec(ctx.store, {:dispatch, "legacy", "boot_1", "w", 42})
+    :ok = stop_supervised(MachineStore)
+    s = start_supervised!({MachineStore, name: nil, path: ctx.db_path, open?: true})
+    assert {:ok, _} = exec(s, {:turn, :recover})
+    assert {:ok, %{held: 1, released: 0}} = Recovery.writers(s, fn 42 -> :ok end)
+    assert {:ok, %{held: 0, released: 1}} = Recovery.writers(s, fn 42 -> {:error, :esrch} end)
+    assert {:ok, %{count: 0}} = exec(s, :restart_snapshot)
+    assert {:ok, {:new, _}} = exec(s, {:reserve, run("next", :code, "/repo")})
+  end
+
+  test "a settled preset drops its owner monitor even when the caller lives on", %{store: s} do
+    preset = run("fast", :one_shot, "/repo", %{action: "preset"})
+    assert {:ok, {:new, _}} = exec(s, {:reserve, preset})
+    assert {:monitors, monitors} = Process.info(s, :monitors)
+    assert {:process, self()} in monitors
+    assert {:ok, :released} = exec(s, {:finish_preset, "fast", "boot_1"})
+    assert {:monitors, remaining} = Process.info(s, :monitors)
+    refute {:process, self()} in remaining
   end
 
   test "chat, Code and jobs share canonical roots but have independent capacity", %{store: s} do
@@ -142,17 +246,29 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {:new, "other"}} = exec(s, {:reserve, other})
   end
 
-  test "idle frees roots only, release requires the matching generation", %{store: s} do
+  test "an idle owner is released on demand only after its group is gone", %{store: s} do
     a = run("a", :code, "/repo")
     b = run("b", :code, "/new")
     assert {:ok, {:new, _}} = exec(s, {:reserve, a})
     assert {:ok, :idle} = exec(s, {:idle, "a", "boot_1"})
     assert {:ok, {:new, _}} = exec(s, {:reserve, run("x", :one_shot, "/repo")})
     assert {:error, {:workspace_locked, "/repo"}} = exec(s, {:reserve, %{b | roots: ["/repo"]}})
-    assert {:ok, {:unload, "a", "boot_1"}} = exec(s, {:reserve, b})
-    assert {:error, :code_capacity_full} = exec(s, {:reserve, b})
-    assert {:error, :stale_generation} = exec(s, {:release, "a", "old"})
-    assert {:ok, :released} = exec(s, {:release, "a", "boot_1"})
     assert {:ok, {:new, "b"}} = exec(s, {:reserve, b})
+    assert {:error, :stale_generation} = exec(s, {:release, "a", "old"})
+    assert {:error, :stale_generation} = exec(s, {:release, "a", "boot_1"})
+    assert {:error, :code_capacity_full} = exec(s, {:reserve, run("c", :code, "/third")})
+    assert {:ok, {:duplicate, "b"}} = exec(s, {:reserve, b})
+  end
+
+  test "an invalid operation cannot crash the machine writer or erase a held checkout", %{
+    store: s
+  } do
+    assert {:ok, {:new, _}} = exec(s, {:reserve, run("a", :code, "/busy")})
+
+    assert {:error, :invalid_claim} =
+             exec(s, {:turn, {:begin, %{action: "start", source: :code, roots: ["/busy"]}}})
+
+    assert {:error, :unknown_operation} = exec(s, {:unmapped, %{"value" => "bad"}})
+    assert {:error, {:workspace_locked, _}} = exec(s, {:reserve, run("b", :one_shot, "/busy")})
   end
 end

@@ -454,6 +454,7 @@ defmodule FermixOpik.Aggregation do
         ctx = %{
           parent_session: nil,
           kind: if(meta[:rail] == "code", do: :code, else: :harness),
+          code_owner: meta[:code_owner],
           name: Map.get(meta, :vendor) || Map.get(meta, :agent),
           input: unless(meta[:rail] == "code", do: Map.get(meta, :input)),
           max_duration_ms: Map.get(meta, :max_duration_ms),
@@ -1653,9 +1654,10 @@ defmodule FermixOpik.Aggregation do
     %{state | closed_sessions: kept}
   end
 
-  # A pending human answer can take days. The monitored owner supplies
-  # the end event. The usual drain still closes open roots at shutdown.
-  defp stale?(%{sweep_floor_mono: :owner}, _now, _ttl), do: false
+  # A live owner may wait days. Only apply the ordinary idle grace once
+  # that local process has disappeared without its terminal event.
+  defp stale?(%{sweep_floor_mono: {:owner, pid}} = acc, now, ttl),
+    do: now - acc.last_seen_mono > ttl * 1000 and not Process.alive?(pid)
 
   defp stale?(%{sweep_floor_mono: floor}, now_mono, _ttl_ms) when is_integer(floor),
     do: now_mono > floor
@@ -1879,7 +1881,8 @@ defmodule FermixOpik.Aggregation do
   # only force-close once it is past the point where it could still be alive
   # (its max duration + grace). Roots without a max duration (main turns,
   # subagents, realtime) get `nil` and fall back to the idle TTL.
-  defp sweep_floor(%{kind: :code}), do: :owner
+  defp sweep_floor(%{kind: :code, code_owner: pid}) when is_pid(pid) and node(pid) == node(),
+    do: {:owner, pid}
 
   defp sweep_floor(ctx) do
     case Map.get(ctx, :max_duration_ms) do

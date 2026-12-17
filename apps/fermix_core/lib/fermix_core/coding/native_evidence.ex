@@ -69,21 +69,7 @@ defmodule FermixCore.Coding.NativeEvidence do
 
   def read(_, _, _), do: {:error, :missing_transcript}
 
-  defp source(vendor, opts) do
-    case Keyword.fetch(opts, :dir) do
-      {:ok, dir} when is_binary(dir) -> %{vendor: vendor, dir: dir}
-      :error -> profile(vendor, opts)
-    end
-  end
-
-  defp profile("codex", opts) do
-    case Keyword.fetch(opts, :codex_home) do
-      {:ok, dir} -> %{vendor: "codex", dir: dir}
-      :error -> Watcher.source(%{vendor: "codex"})
-    end
-  end
-
-  defp profile("claude", opts), do: Transcript.source(opts)
+  defp source(vendor, opts), do: Watcher.source(%{vendor: vendor, dir: opts[:dir]}, opts)
 
   defp stable({:ok, later}, stat) do
     same = [:inode, :size, :mtime, :ctime, :major_device]

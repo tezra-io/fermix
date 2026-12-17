@@ -2445,6 +2445,7 @@ defmodule FermixCore.Management.ProtocolContractTest do
 
     seams = [
       server_restart: name,
+      coding_store: FermixTestSupport.CodingStore.start!(),
       restart_hold: fn -> nil end,
       restarts_itself: true,
       restart: fn -> :ok end

@@ -144,9 +144,14 @@ defmodule FermixCore.Management.Lifecycle do
   def handle_info({:coding_drained, rev}, state),
     do: {:noreply, %{state | coding: CodeRestart.drained(state.coding, rev)}}
 
+  def handle_info({:DOWN, ref, :process, _, _}, %{coding: %{pending: %{monitor: ref}}} = state) do
+    Logger.warning("Deferred restart cancelled because the coding ledger restarted")
+    {:noreply, %{state | coding: CodeRestart.clear(state.coding)}}
+  end
+
   def handle_info({:coding_restart_failed, _reason}, state) do
     Logger.error("A deferred restart lost its coding hold")
-    {:noreply, put_in(state.coding.pending, nil)}
+    {:noreply, %{state | coding: CodeRestart.clear(state.coding)}}
   end
 
   def handle_info({:lease_expired, _stale_lease_id}, state), do: {:noreply, state}

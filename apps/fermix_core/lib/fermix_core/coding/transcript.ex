@@ -48,12 +48,7 @@ defmodule FermixCore.Coding.Transcript do
   end
 
   @spec source(keyword()) :: map()
-  def source(opts) when is_list(opts) do
-    case Keyword.fetch(opts, :claude_config_dir) do
-      {:ok, dir} -> %{vendor: "claude", dir: Path.join(dir, "projects")}
-      :error -> Watcher.source(%{vendor: "claude"})
-    end
-  end
+  def source(opts) when is_list(opts), do: Watcher.source(%{vendor: "claude"}, opts)
 
   @spec header(String.t()) :: {:ok, map()} | {:error, term()}
   def header(path) when is_binary(path) do

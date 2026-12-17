@@ -93,6 +93,9 @@ defmodule FermixCore.Coding.Host do
 
       {:error, :unverified_cli} ->
         unavailable(v, :unverified)
+
+      {:error, :worker_unavailable} ->
+        unavailable(v, :worker_unavailable)
     end
   end
 
@@ -103,6 +106,8 @@ defmodule FermixCore.Coding.Host do
          {:ok, %{} = info} <- Jason.decode(data) do
       claude(info, exit, opts)
     else
+      {:error, %Jason.DecodeError{}} -> unavailable("claude", :unverified)
+      {:error, _reason} -> unavailable("claude", :worker_unavailable)
       _ -> unavailable("claude", :unverified)
     end
   end
@@ -111,7 +116,7 @@ defmodule FermixCore.Coding.Host do
     Native.with_manager(opts, fn worker ->
       case CodexRPC.open(program, Keyword.put(opts, :worker, worker)) do
         {:ok, conn} -> read_account(conn, opts)
-        {:error, _} -> unavailable("codex", :unverified)
+        {:error, _} -> unavailable("codex", :worker_unavailable)
       end
     end)
   end
@@ -119,9 +124,9 @@ defmodule FermixCore.Coding.Host do
   defp read_account(conn, opts) do
     result = CodexRPC.call(conn, 2, "account/read", %{refreshToken: false})
 
-    case CodexRPC.close(conn) do
-      :ok -> codex(result, opts)
-      {:error, _} -> unavailable("codex", :unverified)
+    case {result, CodexRPC.close(conn)} do
+      {{:ok, _, _}, :ok} -> codex(result, opts)
+      _ -> unavailable("codex", :worker_unavailable)
     end
   end
 
@@ -247,14 +252,17 @@ defmodule FermixCore.Coding.Host do
   defp masked_email(_), do: nil
 
   defp profile(vendor, opts) do
-    key = if vendor == "codex", do: :codex_home, else: :claude_config_dir
-    dir = Keyword.get_lazy(opts, key, fn -> Identity.vendor_config_dir(vendor) end)
+    dir = Identity.vendor_config_dir(vendor, opts)
     {Keyword.get_lazy(opts, :home, &System.user_home!/0), dir}
   end
 
   defp unavailable(vendor, state) do
     action =
-      if state in [:missing, :not_permitted, :unsupported_cli], do: :host, else: recovery(vendor)
+      cond do
+        state in [:missing, :not_permitted, :unsupported_cli] -> :host
+        state in [:unverified, :worker_unavailable] -> nil
+        true -> recovery(vendor)
+      end
 
     %{vendor: vendor, state: state, ready: false, recovery: action}
   end

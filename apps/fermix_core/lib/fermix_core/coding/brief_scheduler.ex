@@ -23,7 +23,13 @@ defmodule FermixCore.Coding.BriefScheduler do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
-    s = %{opts: opts, job: nil, timer: nil, enabled: Briefs.enabled?(opts)}
+    registry = Keyword.get(opts, :registry, FermixCore.Coding.Registry)
+
+    if is_atom(registry) and Process.whereis(registry) != nil do
+      {:ok, _} = Registry.register(registry, :code_follow, nil)
+    end
+
+    s = %{opts: opts, job: nil, timer: nil, enabled: Briefs.enabled?(opts), retry: false}
     {:ok, s, {:continue, :boot}}
   end
 
@@ -40,6 +46,11 @@ defmodule FermixCore.Coding.BriefScheduler do
   def handle_cast({:sharing, true}, s), do: {:noreply, %{s | enabled: true}}
 
   @impl true
+  # Link and permission changes can race the previous delivery. Coalesce
+  # them so that a reconnect during a failed attempt is not lost.
+  def handle_info(:reconcile, %{enabled: false, job: nil} = s), do: {:noreply, erase(s)}
+  def handle_info(:reconcile, %{enabled: false} = s), do: {:noreply, %{s | retry: true}}
+
   def handle_info(:sweep, %{enabled: true, job: nil} = s),
     do: {:noreply, start(%{s | timer: nil})}
 
@@ -59,6 +70,7 @@ defmodule FermixCore.Coding.BriefScheduler do
   @impl true
   def terminate(_, s), do: cancel(s)
 
+  defp arm(%{enabled: false, retry: true} = s), do: erase(s)
   defp arm(%{enabled: true} = s), do: %{s | timer: Process.send_after(self(), :sweep, @interval)}
   defp arm(s), do: s
 
@@ -76,13 +88,12 @@ defmodule FermixCore.Coding.BriefScheduler do
 
   defp erase(s) do
     cancel(s)
-    opts = Keyword.put(s.opts, :brief_enabled?, fn -> false end)
-    repo = Keyword.get(opts, :repo, Repo)
-    s = %{s | timer: nil, job: nil}
+    repo = Keyword.get(s.opts, :repo, Repo)
+    s = %{s | timer: nil, job: nil, retry: false}
 
     case Repo.coding(:present?, server: repo) do
       {:ok, true} ->
-        revoke(s, opts)
+        revoke(s, s.opts)
 
       {:ok, false} ->
         s
@@ -96,7 +107,7 @@ defmodule FermixCore.Coding.BriefScheduler do
   defp revoke(s, opts) do
     with {:ok, _} <- Briefs.home(opts, :revoke),
          {:ok, work} <- Briefs.home(opts, :work) do
-      if work == [], do: s, else: %{s | job: Task.async(fn -> BriefBatch.run(opts) end)}
+      if work == [], do: s, else: %{s | job: Task.async(fn -> BriefBatch.withdrawals(opts) end)}
     else
       {:error, _reason} ->
         Logger.error("Could not invalidate Code project grants")
@@ -111,5 +122,9 @@ defmodule FermixCore.Coding.BriefScheduler do
   end
 
   defp report({:ok, %{errors: 0}}), do: :ok
+
+  defp report({:ok, %{reasons: reasons}}) when is_map(reasons),
+    do: Logger.warning("Code brief coverage is incomplete (#{inspect(reasons)})")
+
   defp report(_), do: Logger.warning("Code brief coverage is incomplete")
 end

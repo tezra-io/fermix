@@ -5,6 +5,7 @@ defmodule FermixCore.Harness.LedgerTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.Harness.Ledger
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
   alias FermixCore.Memory.Repo
 
@@ -418,9 +419,13 @@ defmodule FermixCore.Harness.LedgerTest do
     assert {:ok, [%{id: id}]} = Ledger.unresolved_vendor_config(server: repo)
     assert id == run.id
 
+    assert {:ok, store} = Repo.coding(:store, server: repo)
+    pending = {:config_review, {:pending, "/repo"}}
+    assert {:ok, [%{"operation" => ^id}]} = MachineStore.operation(pending, server: store)
     assert {:ok, cleared} = Ledger.clear_vendor_config(run.id, server: repo)
     assert %DateTime{} = cleared.vendor_config_cleared_at
     assert {:ok, []} = Ledger.unresolved_vendor_config(server: repo)
+    assert {:ok, []} = MachineStore.operation(pending, server: store)
   end
 
   test "clearing an unknown run is not_found", %{repo: repo} do

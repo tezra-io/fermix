@@ -56,12 +56,45 @@ defmodule FermixCore.Coding.Admission do
   def execute(conn, {:reserve, claim}) when is_map(claim),
     do: DB.in_transaction(conn, fn -> reserve(conn, claim) end)
 
+  def execute(conn, {:finish_preset, holder, generation})
+      when is_binary(holder) and is_binary(generation) do
+    DB.in_transaction(conn, fn ->
+      sql = """
+      UPDATE coding_requests SET phase='settled'
+      WHERE action='preset' AND holder=? AND generation=? AND phase!='settled'
+      """
+
+      with {:ok, 1} <- DB.execute_changes(conn, sql, [holder, generation]) do
+        retire(conn, :release, holder, generation)
+      else
+        {:ok, 0} -> {:error, :stale_generation}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
+  end
+
   def execute(conn, {op, holder, generation})
       when op in [:release, :idle, :fence] and is_binary(holder) and is_binary(generation) do
     DB.in_transaction(conn, fn -> retire(conn, op, holder, generation) end)
   end
 
   def execute(_conn, _operation), do: {:error, :unknown_operation}
+
+  @doc "Include presets left by a previous process in the boot-time group presence check."
+  @spec recover_presets(term()) :: :ok | {:error, term()}
+  def recover_presets(conn) do
+    fence = """
+    UPDATE coding_reservations AS g SET state='fenced'
+    WHERE g.source='one_shot' AND EXISTS (
+      SELECT 1 FROM coding_requests r WHERE r.holder=g.holder
+        AND r.generation=g.generation AND r.action='preset')
+    """
+
+    settle =
+      "UPDATE coding_requests SET phase='settled' WHERE action='preset' AND phase!='settled'"
+
+    with :ok <- DB.execute(conn, fence, []), do: DB.execute(conn, settle, [])
+  end
 
   defp reaped(conn, holder, token, worker, pgid) do
     sql = """
@@ -213,22 +246,26 @@ defmodule FermixCore.Coding.Admission do
     case DB.query_all(conn, sql, [Atom.to_string(claim.source)]) do
       {:ok, [[n]]} when n < claim.limit -> :ok
       {:ok, _rows} when claim.source == :one_shot -> {:error, :max_active}
-      {:ok, _rows} -> displace(conn)
+      {:ok, [[n]]} -> reclaim(conn, n - claim.limit + 1)
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp displace(conn) do
+  # The current drivers exit at settlement. An idle ledger slot can only
+  # be reclaimed after its worker and group have both been cleared. This
+  # frees the exact number needed within the new admission transaction.
+  defp reclaim(conn, needed) do
     sql = """
-    UPDATE coding_reservations SET state='releasing' WHERE holder=(
-      SELECT holder FROM coding_reservations WHERE source='code' AND state='idle'
-      ORDER BY updated_at, holder LIMIT 1
-    ) RETURNING holder, generation
+    DELETE FROM coding_reservations WHERE rowid IN (
+      SELECT rowid FROM coding_reservations WHERE source='code'
+        AND state IN ('idle','releasing') AND process_group IS NULL AND worker_generation IS NULL
+      ORDER BY updated_at, holder LIMIT ?
+    )
     """
 
-    case DB.query_all(conn, sql, []) do
-      {:ok, []} -> {:error, :code_capacity_full}
-      {:ok, [[id, gen]]} -> {:ok, {:unload, id, gen}}
+    case DB.execute_changes(conn, sql, [needed]) do
+      {:ok, ^needed} -> :ok
+      {:ok, _} -> {:error, :code_capacity_full}
       {:error, reason} -> {:error, reason}
     end
   end

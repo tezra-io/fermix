@@ -108,6 +108,17 @@ defmodule FermixCore.Coding.HostTest do
     assert %{state: :forbidden, ready: false} = Host.check("claude", ctx.opts)
   end
 
+  test "worker loss on a Codex check does not ask an owner to sign in again", ctx do
+    stub(ctx, "codex", "exit 0\n")
+    worker = ctx.opts[:worker]
+    monitor = Process.monitor(worker)
+    GenServer.stop(worker)
+    assert_receive {:DOWN, ^monitor, :process, ^worker, _}
+
+    assert %{state: :worker_unavailable, ready: false, recovery: nil} =
+             Host.check("codex", ctx.opts)
+  end
+
   test "a missing CLI and a login file alone are never reported ready", ctx do
     assert %{state: :missing, ready: false} = Host.check("claude", ctx.opts)
     stub(ctx, "claude", "exit 1\n")
@@ -141,6 +152,24 @@ exit 1
              Host.check("claude", [expected_account: "other"] ++ ctx.opts)
 
     assert %{account_id: ^id} = Host.check("claude", ctx.opts)
+  end
+
+  test "the qualified Codex update reaches its own account probe", ctx do
+    file = Path.join(ctx.home, "codex")
+
+    File.write!(file, ~S"""
+    #!/bin/sh
+    if [ "$1" = --version ]; then echo 'codex-cli 0.178.0'; exit 0; fi
+    IFS= read -r _init
+    echo '{"id":1,"result":{"userAgent":"fermix/0.178.0"}}'
+    IFS= read -r _ready
+    IFS= read -r _query
+    echo '{"id":2,"result":{"account":null}}'
+    IFS= read -r _close
+    """)
+
+    File.chmod!(file, 0o700)
+    assert %{state: :signed_out, version: "0.178.0"} = Host.check("codex", ctx.opts)
   end
 
   test "an unsupported binary never sees an account query and a passive check never starts it",

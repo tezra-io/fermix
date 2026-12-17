@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.BriefsTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.BriefBatch
+  alias FermixCore.Coding.Briefs
   alias FermixCore.Coding.BriefScheduler
   alias FermixCore.Coding.Service
   alias FermixCore.Memory.Repo
@@ -20,6 +21,14 @@ defmodule FermixCore.Coding.BriefsTest do
       :ok = Keyword.fetch!(opts, :revoke).()
       {:ok, %{content: ~s({"sources":[]})}}
     end
+  end
+
+  test "a device leaving an unused home never creates the memory database", c do
+    path = Path.join(c.dir, "no-code.db")
+    repo = start_supervised!({Repo, name: nil, enabled: false, database_path: path}, id: :empty)
+    assert :ok = Service.revoke("removed", repo: repo, registry: nil)
+    assert {:ok, false} = Repo.coding(:present?, server: repo)
+    refute File.exists?(path)
   end
 
   test "a home with durable memory disabled still serves Code, without enabling personal storage",
@@ -87,6 +96,45 @@ defmodule FermixCore.Coding.BriefsTest do
     BriefScheduler.changed(false, scheduler)
     assert_receive {:DOWN, ^ref, :process, ^pid, _}
     assert %{timer: nil} = :sys.get_state(scheduler)
+  end
+
+  test "a computer coming back after sharing is off still receives the queued erasure", c do
+    c = select(c)
+    owner = self()
+    restored = start_supervised!({Agent, fn -> false end})
+
+    online = fn ->
+      if Agent.get(restored, & &1) do
+        true
+      else
+        send(owner, {:online_check, self()})
+
+        receive do
+          {:online, answer} -> answer
+        after
+          10_000 -> flunk("missing availability answer")
+        end
+      end
+    end
+
+    opts = Keyword.merge(c.opts, name: nil, enabled?: online, brief_enabled?: fn -> false end)
+    scheduler = start_supervised!({BriefScheduler, opts})
+    assert_receive {:online_check, first}
+    ref = Process.monitor(first)
+    send(first, {:online, false})
+    assert_receive {:DOWN, ^ref, :process, ^first, _}
+
+    assert {:ok, [{_, %{route_id: nil, dirty: true}}]} =
+             Briefs.home(opts, :work)
+
+    send(scheduler, :reconcile)
+    assert_receive {:online_check, second}
+    ref = Process.monitor(second)
+    Agent.update(restored, fn _ -> true end)
+    send(second, {:online, true})
+    assert_receive {:DOWN, ^ref, :process, ^second, _}, 10_000
+    assert {:ok, []} = Briefs.home(opts, :work)
+    refute_received {:brief_call, _, _}
   end
 
   test "using Code never spends on a summary, sharing requires a project and a named route", c do
@@ -163,6 +211,21 @@ defmodule FermixCore.Coding.BriefsTest do
     assert {:ok, %{calls: 0}} = BriefBatch.run(opts)
   end
 
+  defmodule RejectedSummary do
+    def chat(_, [], _), do: {:error, {:remote, "private provider text"}}
+  end
+
+  test "coverage reports a safe failure category without exposing provider text", c do
+    c = select(c)
+    observe(c, 1)
+    opts = Keyword.put(at(c, 400), :brief_adapter, RejectedSummary)
+
+    assert {:ok, %{calls: 1, saved: 0, errors: 1, reasons: %{summary_failed: 1}} = state} =
+             BriefBatch.run(opts)
+
+    refute inspect(state) =~ "private provider text"
+  end
+
   defmodule LostCall do
     def chat(_, [], _), do: exit(:lost_answer)
   end
@@ -185,7 +248,9 @@ defmodule FermixCore.Coding.BriefsTest do
     opts = at(c, 600) |> Keyword.put(:brief_adapter, BadSummary)
 
     for n <- 1..3 do
-      assert {:ok, %{calls: 4, saved: 0}} = BriefBatch.run(opts)
+      assert {:ok, %{calls: 4, saved: 0, errors: 4, reasons: %{invalid_summary: 4}}} =
+               BriefBatch.run(opts)
+
       assert {:ok, %{spent: %{calls: spent}}} = call(c, "list")
       assert spent == 4 * n
     end
@@ -224,7 +289,7 @@ defmodule FermixCore.Coding.BriefsTest do
     assert {:error, :brief_revoked} = call(c, "list")
     assert {:ok, %{calls: 0}} = BriefBatch.run(at(c, 600))
     assert {:ok, %{enabled: false, revision: 2}} = call(c, "options")
-    assert :ok = Service.revoke(c.s)
+    assert :ok = Service.revoke(c.s.device, c.s.opts)
     assert {:error, :continue_required} = call(c, "options")
   end
 

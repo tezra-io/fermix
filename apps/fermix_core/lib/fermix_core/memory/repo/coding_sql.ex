@@ -144,7 +144,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   def execute(conn, {:claim_run, context, claim}, _file) do
     sql = """
     INSERT INTO coding_routes(home,owner,actor,request_id,executor_id,origin,digest,
-      run_id,state,created_at) VALUES(?,'owner',?,?,?,'one_shot',?,?,'pending',unixepoch())
+      run_id,state,created_at) VALUES(?,'main',?,?,?,'one_shot',?,?,'pending',unixepoch())
     ON CONFLICT(home,actor,request_id) DO NOTHING
     """
 
@@ -169,15 +169,20 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     with :ok <- DB.execute(conn, sql, [id]), do: {:ok, :rejected}
   end
 
-  def execute(conn, :pending_runs, _file) do
-    DB.query_all(
-      conn,
-      """
-      SELECT run_id,executor_id FROM coding_routes
-      WHERE origin='one_shot' AND state='pending' ORDER BY created_at,run_id LIMIT 129
-      """,
-      []
-    )
+  def execute(conn, :pending_run_count, _file) do
+    sql = "SELECT COUNT(*) FROM coding_routes WHERE origin='one_shot' AND state='pending'"
+    with {:ok, [[n]]} <- DB.query_all(conn, sql, []), do: {:ok, n}
+  end
+
+  def execute(conn, {:pending_runs, executor, limit}, _file)
+      when is_binary(executor) and limit in 1..128 do
+    sql = """
+    SELECT run_id FROM coding_routes
+    WHERE origin='one_shot' AND state='pending' AND executor_id=?
+    ORDER BY created_at,run_id LIMIT ?
+    """
+
+    DB.query_all(conn, sql, [executor, limit])
   end
 
   def execute(conn, {:sync_cursor, s}, _file) do
@@ -229,21 +234,36 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   def execute(conn, {:notices, home, owner, after_seq}, _file),
     do: CodingNotices.page(conn, home, owner, after_seq)
 
-  def execute(conn, {:grant_device, scope}, _file) do
-    sql = """
-    INSERT INTO coding_devices(home,owner,device,executor_id,generation,continued_at,client,epoch,binding_revision,pairing)
-    VALUES(?,?,?,?,?,unixepoch(),?,?,?,?)
-    ON CONFLICT(home,owner,device,executor_id) DO UPDATE SET generation=excluded.generation,
-      continued_at=excluded.continued_at,client=excluded.client,epoch=excluded.epoch,
-      binding_revision=excluded.binding_revision,pairing=excluded.pairing
-    WHERE generation!=excluded.generation OR epoch IS NOT excluded.epoch OR binding_revision IS NOT excluded.binding_revision OR pairing IS NOT excluded.pairing
-    """
+  # A pending check must not appear in device grants or subscriptions. One
+  # ticket per device and target, invalidated by revocation or a Repo restart.
+  def execute(conn, {:begin_continue, s, token}, _file) when is_binary(token) do
+    sql = "INSERT OR REPLACE INTO temp.code_checks(device,executor,token) VALUES(?,?,?)"
 
-    data =
-      device(scope) ++
-        [Atom.to_string(scope.client), scope.epoch, scope.binding_revision, scope[:pairing]]
+    with :ok <- checks(conn),
+         :ok <- DB.execute(conn, sql, [s.device, s.executor_id, token]),
+         do: {:ok, :pending}
+  end
 
-    with :ok <- DB.execute(conn, sql, data), do: {:ok, :granted}
+  def execute(conn, {:continuing, s, token}, _file) when is_binary(token) do
+    sql = "SELECT 1 FROM temp.code_checks WHERE device=? AND executor=? AND token=?"
+
+    with :ok <- checks(conn),
+         {:ok, rows} <- DB.query_all(conn, sql, [s.device, s.executor_id, token]),
+         do: {:ok, rows == [[1]]}
+  end
+
+  def execute(conn, {:grant_device, scope, token}, _file) when is_binary(token) do
+    DB.in_transaction(conn, fn ->
+      sql = "DELETE FROM temp.code_checks WHERE device=? AND executor=? AND token=?"
+
+      with :ok <- checks(conn),
+           {:ok, 1} <- DB.execute_changes(conn, sql, [scope.device, scope.executor_id, token]) do
+        grant(conn, scope)
+      else
+        {:ok, 0} -> {:error, :not_authorized}
+        {:error, reason} -> {:error, reason}
+      end
+    end)
   end
 
   def execute(conn, {:device, scope}, _file) do
@@ -259,20 +279,44 @@ defmodule FermixCore.Memory.Repo.CodingSql do
 
   def execute(conn, {:revoke_all, device}, _file) when is_binary(device) do
     DB.in_transaction(conn, fn ->
-      with :ok <- DB.execute(conn, "DELETE FROM coding_devices WHERE device=?", [device]),
+      with :ok <- checks(conn),
+           :ok <- DB.execute(conn, "DELETE FROM temp.code_checks WHERE device=?", [device]),
+           :ok <- DB.execute(conn, "DELETE FROM coding_devices WHERE device=?", [device]),
            :ok <- DB.execute(conn, "DELETE FROM coding_notice_delivery WHERE device=?", [device]),
            do: {:ok, :revoked}
     end)
   end
 
-  def execute(conn, {:revoke_device, scope}, _file) do
-    sql =
-      "DELETE FROM coding_devices WHERE home=? AND owner=? AND device=? AND executor_id=? AND generation=?"
+  def execute(_conn, _operation, _file), do: {:error, :unknown_operation}
 
-    with :ok <- DB.execute(conn, sql, device(scope)), do: {:ok, :revoked}
+  defp checks(conn) do
+    DB.execute(
+      conn,
+      """
+      CREATE TEMP TABLE IF NOT EXISTS code_checks(
+        device TEXT NOT NULL, executor TEXT NOT NULL, token TEXT NOT NULL, PRIMARY KEY(device,executor)
+      )
+      """,
+      []
+    )
   end
 
-  def execute(_conn, _operation, _file), do: {:error, :unknown_operation}
+  defp grant(conn, scope) do
+    sql = """
+    INSERT INTO coding_devices(home,owner,device,executor_id,generation,continued_at,client,epoch,binding_revision,pairing)
+    VALUES(?,?,?,?,?,unixepoch(),?,?,?,?)
+    ON CONFLICT(home,owner,device,executor_id) DO UPDATE SET generation=excluded.generation,
+      continued_at=excluded.continued_at,client=excluded.client,epoch=excluded.epoch,
+      binding_revision=excluded.binding_revision,pairing=excluded.pairing
+    WHERE generation!=excluded.generation OR epoch IS NOT excluded.epoch OR binding_revision IS NOT excluded.binding_revision OR pairing IS NOT excluded.pairing
+    """
+
+    data =
+      device(scope) ++
+        [Atom.to_string(scope.client), scope.epoch, scope.binding_revision, scope[:pairing]]
+
+    with :ok <- DB.execute(conn, sql, data), do: {:ok, :granted}
+  end
 
   defp preference(conn, scope) do
     sql = "SELECT executor_id,revision FROM coding_defaults WHERE home=? AND owner=?"
@@ -299,6 +343,47 @@ defmodule FermixCore.Memory.Repo.CodingSql do
 
   defp device(scope),
     do: [scope.home, scope.owner, scope.device, scope.executor_id, scope.generation]
+
+  @doc "Look up a published one-shot route without re-opening the import on every event."
+  @spec run_route(term(), String.t(), GenServer.server()) ::
+          {:ok, :import_required | map()} | {:error, term()}
+  def run_route(conn, id, store) when is_binary(id) do
+    marker = "SELECT 1 FROM sqlite_master WHERE name='coding_ledger_fence'"
+
+    case DB.query_all(conn, marker, []) do
+      {:ok, []} -> {:ok, :import_required}
+      {:ok, [[1]]} -> published_run(conn, id, store)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp published_run(conn, id, store) do
+    sql = """
+    SELECT f.phase,r.home,r.executor_id FROM coding_ledger_fence f
+    LEFT JOIN coding_routes r ON r.run_id=? AND r.origin='one_shot' AND r.state!='pending'
+    WHERE f.singleton=1 LIMIT 2
+    """
+
+    case DB.query_all(conn, sql, [id]) do
+      {:ok, [["copying", _, _]]} ->
+        {:ok, :import_required}
+
+      {:ok, [["committed", nil, nil]]} ->
+        {:error, :not_found}
+
+      {:ok, [["committed", home, executor]]} when is_binary(executor) ->
+        {:ok, %{home: home, executor_id: executor, store: store}}
+
+      {:ok, []} ->
+        {:error, :missing_ledger_marker}
+
+      {:ok, _} ->
+        {:error, :ledger_inventory_mismatch}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
 
   @spec project_run(term(), String.t(), String.t(), String.t()) :: :ok | {:error, term()}
   def project_run(conn, id, executor, status)
@@ -336,7 +421,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
       """
       INSERT INTO coding_routes(home,owner,actor,request_id,executor_id,origin,digest,
         run_id,state,created_at)
-      SELECT source_id,'owner',lineage,id,executor_id,'one_shot','legacy',id,status,unixepoch()
+      SELECT source_id,'main',lineage,id,executor_id,'one_shot','legacy',id,status,unixepoch()
       FROM coding_legacy_runs CROSS JOIN coding_ledger_fence
       """,
       []

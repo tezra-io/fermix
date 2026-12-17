@@ -1031,6 +1031,45 @@ defmodule FermixCore.Harness.ManagerTest do
   end
 
   describe "boot reconciliation" do
+    test "an unreachable pending destination does not hide other interrupted runs", ctx do
+      id = seed_active_run(ctx.repo, ctx.workspace)
+      opts = [server: ctx.repo]
+      context = %{executor_id: "remote", home: "foreign"}
+      claim = %{actor: "owner", request_id: "other", digest: "other", holder: "other"}
+      assert {:ok, :claimed} = Repo.coding({:claim_run, context, claim}, opts)
+      assert {:ok, store} = Repo.coding(:store, opts)
+
+      assert {:ok, :dispatching} =
+               MachineStore.operation({:dispatch, id, id, "previous", 777}, server: store)
+
+      manager =
+        start_manager(ctx, timer_enabled: true, group_check: fn 777 -> {:error, :esrch} end)
+
+      _ = :sys.get_state(manager)
+      assert {:ok, %{status: "interrupted"}} = Ledger.get(id, opts)
+      assert {:ok, []} = MachineStore.operation(:fences, server: store)
+    end
+
+    test "boot rechecks the group of a run fenced during reconciliation", ctx do
+      id = seed_active_run(ctx.repo, ctx.workspace)
+      assert {:ok, store} = Repo.coding(:store, server: ctx.repo)
+
+      assert {:ok, :dispatching} =
+               MachineStore.operation({:dispatch, id, id, "previous", 778}, server: store)
+
+      parent = self()
+
+      group_check = fn pgid ->
+        send(parent, {:probe, pgid})
+        {:error, :esrch}
+      end
+
+      manager = start_manager(ctx, timer_enabled: true, group_check: group_check)
+      _ = :sys.get_state(manager)
+      assert_received {:probe, 778}
+      assert {:ok, []} = MachineStore.operation(:fences, server: store)
+    end
+
     test "finalizes interrupted with resume guidance and delivers", ctx do
       run_id = seed_active_run(ctx.repo, ctx.workspace)
 

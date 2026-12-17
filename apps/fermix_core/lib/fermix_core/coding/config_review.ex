@@ -17,8 +17,8 @@ defmodule FermixCore.Coding.ConfigReview do
   @limit 128
   @matching """
   FROM coding_config_reviews c
-  WHERE state IN ('pending','watching') AND (?1='code' OR source='code') AND EXISTS (
-    SELECT 1 FROM json_each(?2) p WHERE c.directory=p.value
+  WHERE state IN ('pending','watching') AND EXISTS (
+    SELECT 1 FROM json_each(?1) p WHERE c.directory=p.value
        OR substr(c.directory,1,length(p.value)+1)=p.value||'/' OR p.value='/'
   )
   """
@@ -154,7 +154,7 @@ defmodule FermixCore.Coding.ConfigReview do
   @doc "Inside the same transaction as the reservation for either path."
   @spec eligible(term(), map()) :: :ok | {:error, term()}
   def eligible(conn, %{source: source, roots: roots}) when source in [:one_shot, :code] do
-    with {:ok, rows} <- pending(conn, Atom.to_string(source), roots), do: guard(rows)
+    with {:ok, rows} <- pending(conn, roots), do: guard(rows)
   end
 
   @spec watch(term(), map()) :: :ok | {:error, term()}
@@ -222,7 +222,29 @@ defmodule FermixCore.Coding.ConfigReview do
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:pending, root}) when is_binary(root) do
-    with :ok <- Admission.quiescent(conn, root), do: pending(conn, "code", [root])
+    with :ok <- Admission.quiescent(conn, root), do: pending(conn, [root])
+  end
+
+  def execute(conn, {:resolve_run, id, state})
+      when is_binary(id) and state in [:accepted, :reverted] do
+    sql = """
+    UPDATE coding_config_reviews SET state=?,baseline=NULL,actor='main',decision='harness',
+      resolved_at=unixepoch() WHERE source='one_shot' AND operation=? AND state='pending'
+    """
+
+    DB.execute_changes(conn, sql, [Atom.to_string(state), id])
+  end
+
+  def execute(conn, {:resolved_runs, ids}) when is_list(ids) do
+    sql = """
+    SELECT operation FROM coding_config_reviews
+    WHERE source='one_shot' AND operation IN (SELECT value FROM json_each(?))
+    GROUP BY operation HAVING MIN(state IN ('accepted','reverted'))=1
+    """
+
+    with {:ok, json} <- Jason.encode(ids),
+         {:ok, rows} <- DB.query_all(conn, sql, [json]),
+         do: {:ok, MapSet.new(rows, fn [operation] -> operation end)}
   end
 
   def execute(conn, {:accept, s, root, rows, view}) when is_binary(root) and is_list(rows) do
@@ -240,15 +262,14 @@ defmodule FermixCore.Coding.ConfigReview do
     end)
   end
 
-  defp pending(conn, source, roots) do
+  defp pending(conn, roots) do
     sql =
       "SELECT source,operation,directory,baseline,state " <>
-        @matching <> " ORDER BY directory,source,operation LIMIT ?3"
+        @matching <> " ORDER BY directory,source,operation LIMIT ?2"
 
-    case DB.query_all(conn, sql, [source, Jason.encode!(roots), @limit + 1]) do
-      {:ok, rows} when length(rows) <= @limit -> decode(rows)
-      {:ok, _} -> {:error, :config_too_large}
-      {:error, why} -> {:error, why}
+    with {:ok, json} <- Jason.encode(roots),
+         {:ok, rows} <- DB.query_all(conn, sql, [json, @limit + 1]) do
+      if length(rows) <= @limit, do: decode(rows), else: {:error, :config_too_large}
     end
   end
 

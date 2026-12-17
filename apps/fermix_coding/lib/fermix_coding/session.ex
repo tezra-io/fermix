@@ -281,7 +281,7 @@ defmodule FermixCoding.Session do
 
   defp finish(state, result) do
     message =
-      Map.merge(result, %{"type" => "exit", "timeout_ms" => state.timeout, "bytes" => state.bytes})
+      Wire.exit_frame(Map.merge(result, %{"timeout_ms" => state.timeout, "bytes" => state.bytes}))
 
     emit(state, message)
     {:stop, :normal, state}

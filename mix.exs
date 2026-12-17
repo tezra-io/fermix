@@ -1,10 +1,6 @@
 defmodule Fermix.MixProject do
   use Mix.Project
 
-  alias FermixCore.Release.AppEngineManifest
-  alias FermixCore.Release.IrohHelper
-  alias FermixCore.Release.SipHelper
-
   def project do
     [
       apps_path: "apps",
@@ -242,14 +238,14 @@ defmodule Fermix.MixProject do
   @spec place_app_engine_helpers(Mix.Release.t()) :: Mix.Release.t()
   def place_app_engine_helpers(release) do
     release
-    |> IrohHelper.place_in_release()
-    |> SipHelper.place_in_release()
+    |> FermixCore.Release.IrohHelper.place_in_release()
+    |> FermixCore.Release.SipHelper.place_in_release()
   end
 
   @doc false
   @spec write_app_engine_manifest(Mix.Release.t()) :: Mix.Release.t()
   def write_app_engine_manifest(release) do
-    case AppEngineManifest.write(release.path) do
+    case FermixCore.Release.AppEngineManifest.write(release.path) do
       {:ok, _manifest} ->
         release
 
@@ -262,19 +258,7 @@ defmodule Fermix.MixProject do
   @spec coding_boot(Mix.Release.t()) :: Mix.Release.t()
   def coding_boot(%Mix.Release{} = release) do
     # Shared ERTS, independent boot script. No runtime.exs or personal OTP tree.
-    apps = [
-      :kernel,
-      :stdlib,
-      :compiler,
-      :elixir,
-      :logger,
-      :crypto,
-      :jason,
-      :fermix_nif,
-      :fermix_coding
-    ]
-
-    modes = Enum.map(apps, &{&1, :permanent})
+    modes = Enum.map(FermixCoding.Boot.applications(), &{&1, :permanent})
     %{release | boot_scripts: Map.put(release.boot_scripts, :coding, modes)}
   end
 

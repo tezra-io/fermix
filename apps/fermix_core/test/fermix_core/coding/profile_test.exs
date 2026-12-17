@@ -38,6 +38,17 @@ defmodule FermixCore.Coding.ProfileTest do
     %{store: store, s: s, entry: entry, root: root}
   end
 
+  test "a failed sign-in probe pauses the existing source until the same account verifies", c do
+    index = restore(c, fn -> exit(:shutdown) end)
+    assert_receive {:checked, "work"}
+    assert_receive {:reported, {:error, _}}
+    assert {:ok, [%{account_id: "work"}]} = call(c.store, :sources)
+    assert {:error, :account_checking} = call(c.store, {:open, c.s, c.entry.task_id})
+    refute_received :watching
+    assert :ok = Index.activate(c.s, index)
+    assert {:ok, %{title: "Owner session"}} = call(c.store, {:open, c.s, c.entry.task_id})
+  end
+
   test "a replaced account cannot resume discovery or read the old owner's provider rows", c do
     i = restore(c, fn -> %{ready: true, account_id: "other"} end)
     assert_receive {:checked, "work"}

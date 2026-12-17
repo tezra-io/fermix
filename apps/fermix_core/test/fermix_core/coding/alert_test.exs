@@ -83,7 +83,7 @@ defmodule FermixCore.Coding.AlertTest do
              )
 
     assert :stale = Alert.deliver(a, p.opts)
-    :ok = Service.revoke(p)
+    :ok = Service.revoke(p.device, p.opts)
     assert :stale = Alert.deliver(b, p.opts)
     refute_received {:push, _}
   end

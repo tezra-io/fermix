@@ -20,7 +20,8 @@ enum { STOP = 0, WAIT = 1, REBUILD = 2, FAILED = 3 };
 struct observer {
     int fd;
     unsigned entries;
-    char *paths[MAX_DIRS];
+    int limited;
+    char *paths[MAX_DIRS + 1]; /* Linux watch descriptors start at 1. */
 };
 
 static int join(char *path, const char *base, const char *entry) {
@@ -38,7 +39,11 @@ static int subscribe(struct observer *s, int dir, const char *path) {
     unsigned mask = IN_ONLYDIR | IN_CLOSE_WRITE | IN_CREATE | IN_MODIFY |
                     IN_DELETE | IN_MOVE | IN_MOVE_SELF | IN_DELETE_SELF;
     int wd = inotify_add_watch(s->fd, file, mask);
-    if (wd < 0 || wd >= MAX_DIRS || s->paths[wd]) return -1;
+    if (wd < 0 && errno != ENOSPC) return -1;
+    if (wd < 0 || wd > MAX_DIRS || s->paths[wd]) {
+        s->limited = 1;
+        return 1;
+    }
     s->paths[wd] = strdup(path);
     return s->paths[wd] ? 0 : -1;
 }
@@ -52,12 +57,19 @@ static int children(struct observer *s, DIR *dir, const char *base, int depth) {
         errno = 0;
         entry = readdir(dir);
         if (!entry) return errno ? -1 : 0;
-        if (++s->entries > MAX_ENTRIES) return -1;
+        if (++s->entries > MAX_ENTRIES) {
+            s->limited = 1;
+            return 1;
+        }
         const char *name = entry->d_name;
         if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
         if (entry->d_type != DT_DIR && entry->d_type != DT_UNKNOWN) continue;
-        if (join(path, base, name) < 0) return -1;
-        if (tree(s, dirfd(dir), name, path, depth - 1) < 0) return -1;
+        if (join(path, base, name) < 0) {
+            s->limited = 1;
+            continue;
+        }
+        int result = tree(s, dirfd(dir), name, path, depth - 1);
+        if (result != 0) return result;
     }
 }
 
@@ -80,7 +92,7 @@ static int tree(struct observer *s, int parent, const char *name, const char *pa
 static int notify(struct observer *s, const struct inotify_event *e) {
     if (e->mask & (IN_Q_OVERFLOW | IN_IGNORED | IN_MOVE_SELF | IN_DELETE_SELF | IN_ISDIR))
         return REBUILD;
-    if (e->wd < 0 || e->wd >= MAX_DIRS || !s->paths[e->wd]) return REBUILD;
+    if (e->wd < 0 || e->wd > MAX_DIRS || !s->paths[e->wd]) return REBUILD;
     if (!e->len) return WAIT;
     size_t n = strlen(e->name);
     if (n <= 6 || strcmp(e->name + n - 6, ".jsonl")) return WAIT;
@@ -106,7 +118,7 @@ static int events(struct observer *s) {
 
 static void release(struct observer *s) {
     if (s->fd >= 0) close(s->fd);
-    for (int i = 0; i < MAX_DIRS; i++) {
+    for (int i = 0; i <= MAX_DIRS; i++) {
         free(s->paths[i]);
         s->paths[i] = NULL;
     }
@@ -115,12 +127,15 @@ static void release(struct observer *s) {
 static int observe(struct observer *s, int argc, char **argv, const char *signal) {
     s->fd = inotify_init1(IN_CLOEXEC);
     s->entries = 0;
+    s->limited = 0;
     if (s->fd < 0) return FAILED;
     for (int i = 1; i < argc; ++i) {
         if (*argv[i] != '/' || strpbrk(argv[i], "\n\r\t")) return FAILED;
-        if (tree(s, AT_FDCWD, argv[i], argv[i], MAX_DEPTH) < 0) return FAILED;
+        int result = tree(s, AT_FDCWD, argv[i], argv[i], MAX_DEPTH);
+        if (result < 0) return FAILED;
+        if (result > 0) break;
     }
-    if (puts(signal) == EOF || fflush(stdout)) return FAILED;
+    if (puts(s->limited ? "!limited" : signal) == EOF || fflush(stdout)) return FAILED;
     struct pollfd fds[2] = {{STDIN_FILENO, POLLIN, 0}, {s->fd, POLLIN, 0}};
     int status = WAIT;
     while (status == WAIT) {

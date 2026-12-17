@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.CutoverTest do
   alias FermixCore.Coding.OneShot
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Home.Epoch
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.KeptSql, as: DB
   alias FermixTestSupport.SafeRm
@@ -120,6 +121,44 @@ defmodule FermixCore.Coding.CutoverTest do
              MachineStore.operation({:reserve, claim}, server: ctx.store)
   end
 
+  test "cutover reads the repository's own epoch and a claimed run keeps its executor", ctx do
+    home = Path.dirname(ctx.db)
+    assert :ok = Epoch.write(home, 17)
+    opts = [server: ctx.repo]
+    assert {:ok, _} = Ledger.admit(attrs("held"), opts)
+
+    with_conn(ctx.db, fn conn ->
+      assert {:ok, [[17]]} = DB.query_all(conn, "SELECT epoch FROM coding_ledger_fence", [])
+
+      assert {:ok, [["main"]]} =
+               DB.query_all(conn, "SELECT owner FROM coding_routes WHERE run_id='held'", [])
+    end)
+
+    File.write!(Epoch.path(home), "broken")
+    assert {:error, {:invalid_epoch, _, _}} = Ledger.admit(attrs("other"), opts)
+    assert {:ok, _} = Ledger.record_session("held", "original", opts)
+    assert {:ok, _} = Ledger.mark_running("held", opts)
+    assert {:ok, _} = Ledger.terminalize("held", "completed", %{}, opts)
+  end
+
+  test "a foreign receipt cannot redirect a live one-shot operation to this computer", ctx do
+    opts = [server: ctx.repo]
+    assert {:ok, _} = Ledger.admit(attrs("held"), opts)
+
+    with_conn(ctx.db, fn conn ->
+      assert :ok =
+               DB.execute(
+                 conn,
+                 "UPDATE coding_routes SET executor_id='other' WHERE run_id='held'",
+                 []
+               )
+    end)
+
+    assert {:error, :executor_changed} = Ledger.record_session("held", "misdirected", opts)
+    assert {:error, :executor_changed} = Ledger.terminalize("held", "completed", %{}, opts)
+    assert {:ok, %{vendor_session_id: nil, status: "starting"}} = Ledger.get("held", opts)
+  end
+
   test "only the originating chat can resume a completed one-shot thread after adoption", ctx do
     opts = [server: ctx.repo]
     assert {:ok, _} = Ledger.admit(attrs("chat1"), opts)
@@ -229,6 +268,31 @@ defmodule FermixCore.Coding.CutoverTest do
     assert {:ok, [%{id: "busy"}]} = Ledger.active_runs(server: ctx.repo)
   end
 
+  test "pending recovery pages past 128 claims without taking another executor's claims", ctx do
+    opts = [server: ctx.repo, epoch: 1]
+    assert {:ok, context} = Cutover.ensure(opts)
+    other = %{context | executor_id: "foreign"}
+
+    for n <- 0..138 do
+      key = "pending-#{n}"
+      source = if n == 0, do: other, else: context
+      claim = OneShot.claim(attrs(key), context.home, 1)
+      assert {:ok, :claimed} = Repo.coding({:claim_run, source, claim}, opts)
+    end
+
+    assert :ok = Ledger.recover_pending(opts)
+    assert :ok = Ledger.recover_pending(opts)
+
+    with_conn(ctx.db, fn conn ->
+      assert {:ok, [["pending-0", "foreign"]]} =
+               DB.query_all(
+                 conn,
+                 "SELECT run_id,executor_id FROM coding_routes WHERE state='pending'",
+                 []
+               )
+    end)
+  end
+
   test "restart settles an undispatched reservation and leaves no stale writer", ctx do
     opts = [server: ctx.repo]
     assert {:ok, context} = Cutover.ensure(opts)
@@ -237,7 +301,9 @@ defmodule FermixCore.Coding.CutoverTest do
     assert {:ok, :claimed} = Repo.coding({:claim_run, context, claim}, opts)
 
     assert {:ok, :reserved} =
-             MachineStore.operation({:one_shot, {:start, a, claim}}, server: ctx.store)
+             MachineStore.operation({:one_shot, context.executor_id, {:start, a, claim}},
+               server: ctx.store
+             )
 
     assert {:error, {:workspace_locked, _}} = Ledger.admit(attrs("before"), opts)
     assert :ok = Ledger.recover_pending(opts)

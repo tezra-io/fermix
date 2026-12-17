@@ -17,7 +17,7 @@ defmodule FermixCore.Coding.Folders do
     limit = min(32, Map.get(request, "limit", 32))
 
     with {:ok, root} <- directory(scope, request["parent_id"]),
-         {:ok, names} <- File.ls(root),
+         {:ok, names} <- FermixNif.directory_names(root),
          sorted = Enum.sort(names),
          {:ok, start} <- page_start(root, sorted, request["cursor"]),
          candidates = Enum.slice(sorted, start, limit),

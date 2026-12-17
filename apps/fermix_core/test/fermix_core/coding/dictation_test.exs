@@ -187,7 +187,7 @@ defmodule FermixCore.Coding.DictationTest do
     {_, finish} = upload(s, wav())
     task = Task.async(fn -> Service.call(s, finish) end)
     assert_receive {:audio, pid, path, _}, 10_000
-    :ok = Service.revoke(s)
+    :ok = Service.revoke(s.device, s.opts)
     send(pid, :done)
     assert {:error, :not_authorized} = Task.await(task, 10_000)
     refute File.exists?(path)

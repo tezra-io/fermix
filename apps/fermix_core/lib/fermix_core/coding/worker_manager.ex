@@ -9,12 +9,14 @@ defmodule FermixCore.Coding.WorkerManager do
   require Logger
 
   alias FermixCoding.Wire
+  alias FermixCoding.Writer
   alias FermixCore.BuildInfo
   alias FermixCore.Coding.WorkerBoot
   alias FermixCore.Harness.MachineStore
   alias FermixCore.ProcessGroup
 
   @boot_ms 15_000
+  @budget_window_ms 60_000
   @type stream :: %{host: pid(), ref: reference(), generation: String.t(), pgid: pos_integer()}
   @type server :: GenServer.server()
 
@@ -32,15 +34,15 @@ defmodule FermixCore.Coding.WorkerManager do
   def start(spec, server \\ __MODULE__) when is_map(spec) do
     {lease, launch} = Map.pop(spec, :lease)
 
-    with {:prepared, stream, pgid, record} <- call(server, {:launch, launch, lease}) do
-      authorize(stream, pgid, record, lease, launch)
+    with {:prepared, stream, pgid} <- call(server, {:launch, launch, lease}) do
+      authorize(stream, pgid, lease, launch)
     end
   end
 
   # This call happens in the operation owner. The manager continues routing
   # other sessions while the machine transaction records the process group.
-  defp authorize(stream, pgid, record, lease, launch) do
-    with :ok <- record.(lease || launch.mode, stream.generation, pgid),
+  defp authorize(stream, pgid, lease, launch) do
+    with :ok <- record_group(lease || launch.mode, stream.generation, pgid),
          :ok <- call(stream.host, {:dispatch, stream.ref}) do
       {:ok, stream}
     else
@@ -95,12 +97,15 @@ defmodule FermixCore.Coding.WorkerManager do
     {:ok,
      %{
        port: nil,
-       record: Keyword.get(opts, :record_group, &record_group/3),
+       writer: nil,
+       queued: 0,
        stage: :stopped,
        generation: nil,
        pid: nil,
        apps: [],
        budget: Keyword.get(opts, :restart_budget, 3),
+       budget_max: Keyword.get(opts, :restart_budget, 3),
+       budget_timer: nil,
        timer: nil,
        build: Keyword.get(opts, :expected_build, BuildInfo.identity().build_id),
        operations: %{},
@@ -145,13 +150,32 @@ defmodule FermixCore.Coding.WorkerManager do
 
   @impl true
   def handle_cast({:ack, ref, 1}, state) do
-    case Map.fetch(state.refs, ref) do
-      {:ok, id} -> {:noreply, send_or_lose(state, id, %{"type" => "ack"})}
-      :error -> {:noreply, state}
+    id = state.refs[ref]
+
+    case state.operations[id] do
+      %{outstanding: n} when n > 0 ->
+        next = put_in(state.operations[id].outstanding, n - 1)
+        {:noreply, enqueue_control(next, id, "ack")}
+
+      _ ->
+        {:noreply, state}
     end
   end
 
   @impl true
+  def handle_info({:written, writer, n}, %{writer: writer} = state)
+      when is_pid(writer) and is_integer(n) and n > 0 and n <= state.queued,
+      do: {:noreply, %{state | queued: state.queued - n}}
+
+  def handle_info({:EXIT, pid, _}, %{writer: pid} = state) when is_pid(pid),
+    do: {:noreply, lost(state, :worker_lost)}
+
+  def handle_info({:renew_budget, token}, %{budget_timer: {timer, token}} = state) do
+    Process.cancel_timer(timer)
+    stage = if state.stage == :suspended, do: :stopped, else: state.stage
+    {:noreply, %{state | budget: state.budget_max, budget_timer: nil, stage: stage}}
+  end
+
   def handle_info({port, {:data, data}}, %{port: port} = state) when is_port(port) do
     case Wire.decode(data) do
       {:ok, message} -> {:noreply, incoming(state, message)}
@@ -225,8 +249,15 @@ defmodule FermixCore.Coding.WorkerManager do
 
   defp ensure_worker(%{port: nil} = state) do
     with {:ok, port} <- WorkerBoot.open() do
-      timer = Process.send_after(self(), {:boot_deadline, port}, @boot_ms)
-      {:ok, %{state | port: port, stage: :booting, timer: timer}}
+      case Writer.start_link(port) do
+        {:ok, writer} ->
+          timer = Process.send_after(self(), {:boot_deadline, port}, @boot_ms)
+          {:ok, %{state | port: port, writer: writer, stage: :booting, timer: timer}}
+
+        {:error, reason} ->
+          Port.close(port)
+          {:error, {:writer_failed, reason}}
+      end
     end
   end
 
@@ -242,7 +273,9 @@ defmodule FermixCore.Coding.WorkerManager do
       pgid: nil,
       spec: spec,
       lease: lease,
-      pending_exit: nil
+      pending_exit: nil,
+      cancelled: false,
+      outstanding: 0
     }
 
     state = %{
@@ -258,7 +291,7 @@ defmodule FermixCore.Coding.WorkerManager do
     op = state.operations[id]
 
     case transmit(state, id, %{"type" => "start", "spec" => op.spec}) do
-      :ok -> put_in(state.operations[id].spec, nil)
+      {:ok, next} -> put_in(next.operations[id].spec, nil)
       {:error, reason} -> complete(state, id, {:error, reason})
     end
   end
@@ -267,8 +300,17 @@ defmodule FermixCore.Coding.WorkerManager do
     id = Map.get(state.refs, ref)
 
     case state.operations[id] do
-      %{owner: ^owner, from: nil} -> {:reply, transmit(state, id, msg), state}
-      _ -> {:reply, {:error, :stale_operation}, state}
+      %{owner: ^owner, from: nil} when msg == %{"type" => "cancel"} ->
+        {:reply, :ok, cancel_once(state, id)}
+
+      %{owner: ^owner, from: nil, cancelled: false} ->
+        case transmit(state, id, msg) do
+          {:ok, next} -> {:reply, :ok, next}
+          {:error, _} = error -> {:reply, error, state}
+        end
+
+      _ ->
+        {:reply, {:error, :stale_operation}, state}
     end
   end
 
@@ -305,16 +347,16 @@ defmodule FermixCore.Coding.WorkerManager do
   defp event(state, id, %{pgid: nil} = op, %{"type" => "prepared", "pgid" => pgid})
        when is_integer(pgid) and pgid > 1 do
     stream = %{host: self(), ref: op.ref, generation: state.generation, pgid: pgid}
-    GenServer.reply(op.from, {:prepared, stream, pgid, state.record})
+    GenServer.reply(op.from, {:prepared, stream, pgid})
     put_in(state.operations[id], %{op | pgid: pgid, from: nil})
   end
 
-  defp event(state, _id, %{from: nil} = op, %{"type" => "data", "data" => encoded})
+  defp event(state, id, %{from: nil} = op, %{"type" => "data", "data" => encoded})
        when is_binary(encoded) do
     case Base.decode64(encoded) do
       {:ok, bytes} ->
         send(op.owner, {:command_host_data, op.ref, bytes})
-        state
+        put_in(state.operations[id].outstanding, op.outstanding + 1)
 
       :error ->
         lost(state, :worker_lost)
@@ -322,37 +364,13 @@ defmodule FermixCore.Coding.WorkerManager do
   end
 
   defp event(state, id, op, %{"type" => "exit"} = msg) do
-    result = finish(msg)
-
-    cond do
-      msg["error"] == "cleanup_unconfirmed" ->
-        complete(state, id, {:error, {:cleanup_unconfirmed, :process_group}})
-
-      result == {:error, :worker_lost} ->
-        sweep(op)
-        complete(state, id, result)
-
-      true ->
-        record_exit(state, id, op, result)
+    case Wire.exit_result(msg) do
+      {:error, {:cleanup_unconfirmed, _}} = uncertain -> complete(state, id, uncertain)
+      result -> record_exit(state, id, op, result)
     end
   end
 
   defp event(state, _id, _op, _msg), do: lost(state, :worker_lost)
-
-  defp finish(%{"exit" => code}) when is_integer(code),
-    do: {:ok, %{exit: code, truncated?: false}}
-
-  defp finish(%{"error" => "output_limit"}), do: {:ok, %{exit: nil, truncated?: true}}
-  defp finish(%{"error" => "cancelled"}), do: {:error, :cancelled}
-  defp finish(%{"error" => "cli_unavailable"}), do: {:error, :cli_unavailable}
-
-  defp finish(%{"error" => "subscriber_stalled", "bytes" => n}) when is_integer(n),
-    do: {:error, {:subscriber_stalled, n}}
-
-  defp finish(%{"error" => "timeout", "timeout_ms" => ms}) when is_integer(ms),
-    do: {:error, {:timeout, ms}}
-
-  defp finish(_), do: {:error, :worker_lost}
 
   defp record_exit(
          state,
@@ -400,17 +418,38 @@ defmodule FermixCore.Coding.WorkerManager do
   defp deliver(op, result), do: GenServer.reply(op.from, result)
 
   defp owner_lost(%{stage: :booting} = state, id), do: complete(state, id, {:error, :cancelled})
-  defp owner_lost(state, id), do: send_or_lose(state, id, %{"type" => "cancel"})
+  defp owner_lost(state, id), do: cancel_once(state, id)
 
-  defp send_or_lose(state, id, msg) do
-    case transmit(state, id, msg) do
-      :ok -> state
-      {:error, _reason} -> lost(state, :worker_lost)
+  defp cancel_once(state, id) do
+    if state.operations[id].cancelled do
+      state
+    else
+      state |> put_in([:operations, id, :cancelled], true) |> enqueue_control(id, "cancel")
+    end
+  end
+
+  # Only one cancel per operation and one credit per delivered chunk. These
+  # bounded control frames must still drain a saturated data window.
+  defp enqueue_control(state, id, type) do
+    case transmit(state, id, %{"type" => type}) do
+      {:ok, next} -> next
+      {:error, reason} -> lost(state, reason)
     end
   end
 
   defp transmit(state, id, msg) do
-    Wire.send_frame(state.port, Map.merge(msg, %{"generation" => state.generation, "id" => id}))
+    frame = Map.merge(msg, %{"generation" => state.generation, "id" => id})
+
+    with {:ok, bytes} <- Wire.encode(frame) do
+      total = state.queued + byte_size(bytes)
+
+      if msg["type"] in ["start", "input"] and total > 2 * Wire.max_frame() do
+        {:error, :backpressure}
+      else
+        GenServer.cast(state.writer, {:write, self(), bytes})
+        {:ok, %{state | queued: total}}
+      end
+    end
   end
 
   defp lost(state, reason) do
@@ -422,14 +461,38 @@ defmodule FermixCore.Coding.WorkerManager do
 
     stopped = shutdown(%{state | operations: %{}, refs: %{}})
     budget = state.budget - 1
-    %{stopped | stage: if(budget <= 0, do: :suspended, else: :stopped), budget: budget}
+    timer = state.budget_timer || renew_budget()
+    stage = if budget <= 0, do: :suspended, else: :stopped
+
+    Logger.warning(
+      "Coding worker #{stage}: #{inspect(reason)}; #{map_size(state.operations)} operations interrupted"
+    )
+
+    %{stopped | stage: stage, budget: budget, budget_timer: timer}
+  end
+
+  defp renew_budget do
+    token = make_ref()
+    {Process.send_after(self(), {:renew_budget, token}, @budget_window_ms), token}
   end
 
   defp shutdown(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
+    if is_pid(state.writer), do: Process.exit(state.writer, :shutdown)
     if is_port(state.port) and Port.info(state.port), do: Port.close(state.port)
     Enum.each(state.operations, fn {_, op} -> sweep(op) end)
-    %{state | port: nil, stage: :stopped, generation: nil, pid: nil, timer: nil, apps: []}
+
+    %{
+      state
+      | port: nil,
+        writer: nil,
+        queued: 0,
+        stage: :stopped,
+        generation: nil,
+        pid: nil,
+        timer: nil,
+        apps: []
+    }
   end
 
   defp sweep(%{pending_exit: {_, _}}), do: :ok

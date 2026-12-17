@@ -247,6 +247,34 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     )
   end
 
+  test "a lost Continue cannot grant the phone access to a linked executor", ctx do
+    assert {:ok, scope, hello} = Service.open(ctx.identity, ctx.opts)
+    target = Enum.find(hello.targets, &(&1.executor_id == ctx.id))
+    lost = fn _, _, _, _, _, _ -> {:error, :connection_lost} end
+    disconnected = %{scope | opts: Keyword.put(scope.opts, :invoke, lost)}
+
+    read = %{
+      "coding_v" => 1,
+      "executor_id" => ctx.id,
+      "binding_revision" => target.binding_revision,
+      "type" => "coding_list",
+      "request_id" => "read"
+    }
+
+    operation =
+      Map.merge(read, %{
+        "type" => "coding_continue",
+        "request_id" => "first",
+        "action_window" => scope.window,
+        "expected_rev" => 0
+      })
+
+    assert {:error, :executor_unavailable} = Service.call(disconnected, operation)
+    assert {:error, :continue_required} = Service.call(scope, read)
+    assert {:ok, _, reopened} = Service.open(ctx.identity, ctx.opts)
+    refute Enum.find(reopened.targets, &(&1.executor_id == ctx.id)).continued
+  end
+
   defp paired(ctx) do
     assert {:ok, scope, hello} = Service.open(ctx.identity, ctx.opts)
     assert hello.always_on_executor_id == scope.local_id
@@ -506,10 +534,13 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
   defp start_request(scope, _read, send_op, nil), do: Service.call(scope, send_op)
 
-  defp start_request(scope, read, send_op, true) do
+  defp start_request(scope, read, send_op, mode) when mode in [true, :reported] do
     drop = fn peer, cap, "start", args, actor, opts ->
-      assert {:ok, _} = Computers.call(peer, cap, "start", args, actor, opts)
-      {:error, :lost_after_accept}
+      assert {:ok, response} = Computers.call(peer, cap, "start", args, actor, opts)
+
+      if mode == :reported,
+        do: {:ok, %{response | result: %{"error" => "outcome_unknown"}}},
+        else: {:error, :lost_after_accept}
     end
 
     lost = %{scope | opts: Keyword.put(scope.opts, :invoke, drop)}
@@ -521,6 +552,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     status = Map.merge(read, %{"type" => "coding_status", "original_request_id" => "send"})
     assert {:ok, %{"turn_id" => turn} = view} = Service.call(scope, status)
+    assert {:ok, %{"turn_id" => ^turn}} = Service.call(scope, status)
     never_start_again = fn _, _, _, _, _, _ -> flunk("duplicate dispatch") end
     duplicate = %{scope | opts: Keyword.put(scope.opts, :invoke, never_start_again)}
     assert {:ok, %{turn_id: ^turn} = saved} = Service.call(duplicate, send_op)
@@ -531,6 +563,14 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   @tag execution: true, lose_start: true
   test "checking a lost start reply restores the durable receipt without resending the instruction",
        ctx do
+    {s, stop, _, _, project} = stop_linked(ctx)
+    assert {:ok, _} = Service.call(s, stop)
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+    assert File.read!(Path.join(project, "starts")) == "opened\n"
+  end
+
+  @tag execution: true, lose_start: :reported
+  test "a linked unknown result stays reconcilable without a second launch", ctx do
     {s, stop, _, _, project} = stop_linked(ctx)
     assert {:ok, _} = Service.call(s, stop)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000

@@ -65,7 +65,7 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   alias FermixChannels.Mobile.DeviceStore
   alias FermixChannels.Mobile.Iroh.Helper
   alias FermixChannels.Telemetry
-  alias FermixCore.Coding.Index, as: CodingIndex
+  alias FermixCore.Coding.Service, as: CodingService
 
   @type device_id :: String.t()
   @type profile_id :: String.t()
@@ -203,7 +203,7 @@ defmodule FermixChannels.Mobile.DeviceRegistry do
   @doc false
   @spec revoke_requests(String.t()) :: :ok
   def revoke_requests(device) when is_binary(device) and device != "" do
-    :ok = CodingIndex.notify({:revoke_device, device})
+    :ok = CodingService.revoke(device)
     Turns.revoke_device(Turns, device)
   end
 

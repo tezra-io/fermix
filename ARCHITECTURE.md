@@ -1588,6 +1588,10 @@ same checkout locks. `Memory.Repo` keeps the home route, continuation and
 delivery projection. `Coding.Cutover` freezes the legacy inventory and
 verifies the machine commit before enabling admission. Rollback requires
 the compatibility reader that honors the fence and preserves `code_briefs`.
+New work verifies the executor and its import marker against this home's
+epoch. For an admitted run, the home looks up its original executor and the
+machine checks that identity inside its writer before recording the session,
+progress or outcome. This path needs no new admission or epoch file read.
 The first use of Code narrows chat resume to an exact, untransferred thread
 in the originating chat or scheduled job.
 
@@ -1595,6 +1599,12 @@ in the originating chat or scheduled job.
 
 `FermixCore.Coding.Supervisor` lives in the daemon ahead of the home Repo
 and personal agent. Primary and linked computers share this local runtime.
+Its first child, `MachineStore`, finishes recovery in `handle_continue`
+before answering calls. A writer failure restarts its dependents under
+`:rest_for_one`, so a stale lease or monitor cannot authorize another turn.
+Discovery has a separate restart budget. `Coding.RestartGuard` gives an
+exhausted subtree a local cooldown and starts its infrastructure again
+without restarting chat. Losing discovery alone leaves running work intact.
 The private `WorkerManager` opens the packaged `erlexec` on demand with
 `coding.boot`, verifies the build and watches each operation owner. Only
 `fermix_coding` and its small dependency set start in that VM. Distribution
@@ -1608,8 +1618,22 @@ can start a fresh worker without resubmitting the original request.
 
 The child reports its process group before the engine allows the CLI to
 start. A temporary session owns its command, flow-control window and exit.
+The engine and worker each serialize outbound frames through a single
+writer. Backpressure bounds new input while acknowledgements and cancellation
+can still drain. A confirmed exit retires its group. An unconfirmed cleanup
+keeps the reservation until reconciliation proves the workspace is free.
 Only one-shot work and probes accept deadlines. Loss of the pipe ends the
 worker and requires reconciliation. No supervisor retries a paid turn.
+
+The primary owns app consent, request receipts, project destinations and
+the notification inbox. It records consent only after the selected executor
+accepts Continue. `Coding.Route` sends a linked request over the existing
+computer connection. `Coding.Requests` preserves an uncertain result until
+the original executor can answer a status query. On the execution computer
+`Coding.Index` tracks CLI history and `Coding.Live` owns the interactive
+turn. Disconnecting a subscriber leaves that turn running. Private project
+summaries recheck their recipients on each provider attempt. The capability's
+`private_result?` flag excludes that content from telemetry and compaction.
 
 ### `FermixCore.Plugins` and MCP
 
@@ -2824,10 +2848,12 @@ HTTP and UI boundary over core APIs.
 
 ### `apps/fermix_nif`
 
-Native helpers, built with `elixir_make`. The NIF exports one function,
-`FermixNif.kill_pgid/2` (`kill(-pgid, signal)`), called only through
-`FermixCore.ProcessGroup` by `CommandHost`, `CommandRunner`, the local speech
-sidecar, and meetings. The app also builds `disclaim`, a macOS-only exec shim: a
+Native helpers are built with `elixir_make`. The NIF exposes process-group
+signalling and existence checks, terminal echo control and a bounded
+directory listing on a dirty I/O scheduler. Code uses the latter for folder
+and file browsing. On Linux, `fermix_watch` reports session directory changes
+and explicitly reports partial coverage if inotify cannot watch the full tree.
+The app also builds `disclaim`, a macOS-only exec shim. A
 process spawned through it becomes its own TCC "responsible process" instead of
 inheriting the daemon's. Chrome and the meetings sign-in and sidecar launch
 through it, `fermix doctor` checks it, and CI cross-compiles it.

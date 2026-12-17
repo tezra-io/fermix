@@ -79,8 +79,8 @@ LANDLOCK_SRC = c_src/fermix_landlock.c
 LANDLOCK_BIN = $(PREFIX)/fermix_landlock
 LANDLOCK_CFLAGS = -std=c99 -O2 -Wall -Wextra -Werror
 
-# A private inotify port for the CLI session stores. The same cross
-# target and strict flags apply to both Linux executables.
+# The private inotify port uses the same cross target as the Landlock shim.
+# The release and CI compile this listener for size and strip it.
 WATCH_SRC = c_src/fermix_watch.c
 WATCH_BIN = $(PREFIX)/fermix_watch
 WATCH_CFLAGS = -std=c99 -Os -s -Wall -Wextra -Werror

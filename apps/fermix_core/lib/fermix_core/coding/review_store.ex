@@ -52,15 +52,24 @@ defmodule FermixCore.Coding.ReviewStore do
   end
 
   defp anchor(text, manifest) do
-    Enum.find_value(manifest, fn %{"name" => file} ->
-      pattern = Regex.compile!(Regex.escape(file) <> ":([1-9][0-9]{0,7})\\b")
+    Regex.scan(~r/:([1-9][0-9]{0,7})\b/, text, return: :index)
+    |> Enum.find_value(fn [{at, _}, {start, len}] ->
+      prefix = binary_part(text, 0, at)
 
-      case Regex.run(pattern, text) do
-        [_, line] -> %{file: file, line: String.to_integer(line)}
-        _ -> nil
+      with %{"name" => file} <- Enum.find(manifest, &cited?(prefix, &1["name"])) do
+        %{file: file, line: String.to_integer(binary_part(text, start, len))}
       end
     end)
   end
+
+  defp cited?(prefix, name) when is_binary(name) and name != "" do
+    offset = byte_size(prefix) - byte_size(name)
+
+    String.ends_with?(prefix, name) and
+      (offset == 0 or :binary.at(prefix, offset - 1) in ~c" \t\n\r`'\"([<")
+  end
+
+  defp cited?(_, _), do: false
 
   defp severity(text) do
     case Regex.run(~r/\[(P[0-3])\]/, text) do

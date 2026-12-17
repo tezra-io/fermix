@@ -78,7 +78,7 @@ defmodule FermixCore.Home.ServerRestart do
   @typedoc "What a request brings: the hold now, the restart, and whether it comes back."
   @type world :: %{
           hold: (-> RestartHold.hold() | nil),
-          restart: (-> :ok),
+          restart: (-> :ok | {:error, term()}),
           restarts_itself: boolean()
         }
 
@@ -222,17 +222,15 @@ defmodule FermixCore.Home.ServerRestart do
   end
 
   defp restart_now(world, why) do
-    Logger.info("home restart: restarting now, as a computer asked (#{why})")
-
     case world.restart.() do
       :ok ->
-        :ok
+        Logger.info("home restart: restarting now, as a computer asked (#{why})")
+        {:ok, %{"when" => "now", "wait_s" => 0, "sentence" => @now_sentence}}
 
       other ->
         Logger.error("home restart: the restart answered #{inspect(other)}, not :ok")
+        unavailable(@not_running_sentence)
     end
-
-    {:ok, %{"when" => "now", "wait_s" => 0, "sentence" => @now_sentence}}
   end
 
   # The live hold's wait, never past the request's ten minutes.

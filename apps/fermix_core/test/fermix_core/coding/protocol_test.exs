@@ -2,6 +2,9 @@ defmodule FermixCore.Coding.ProtocolTest do
   use ExUnit.Case, async: true
 
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Route
+  alias FermixCore.Computers.Capabilities.Coding
+  alias FermixCore.Computers.Outcome
 
   @start %{
     "type" => "coding_turn",
@@ -18,6 +21,58 @@ defmodule FermixCore.Coding.ProtocolTest do
     "project_id" => "t21",
     "text" => "Run the tests."
   }
+
+  test "pure discovery and evidence reads do not enter the linked change journal" do
+    for read <- ~w(files preview blob details options decision review_options review_evidence
+                    findings spec_files spec_read configuration destination projects brief_options
+                    brief_list events notice inbox list history live folders children changes) do
+      op = Coding.operation("coding_" <> read)
+      assert op == "read", read
+      refute Coding.recorded?(op, %{})
+    end
+
+    for write <- ~w(turn answer cancel dictation_chunk grant rebind project_create) do
+      assert Coding.effect?(Coding.operation("coding_" <> write))
+    end
+  end
+
+  test "a timed-out writer cannot be reported as a definite rejection or a sign-in problem" do
+    assert Protocol.uncertain?({:store_unavailable, :timeout})
+    assert Protocol.error("r", {:store_unavailable, :timeout}).code == "outcome_unknown"
+    assert Protocol.error("r", {:store_unavailable, :not_running}).code == "store_unavailable"
+    assert Protocol.error("r", {:store_unavailable, "secret path"}).code == "store_unavailable"
+    refute inspect(Protocol.error("r", {:store_unavailable, "secret path"})) =~ "secret path"
+    assert Protocol.uncertain?({:linked, "outcome_unknown"})
+    refute Protocol.uncertain?({:linked, "executor_busy"})
+  end
+
+  test "a linked timeout distinguishes reads from effects and preserves an explicit busy refusal" do
+    timeout = %Outcome{status: :timed_out, computer: "computer"}
+    assert {:error, :outcome_unknown} = invoke(timeout, "coding_turn")
+    assert {:error, :executor_timeout} = invoke(timeout, "coding_history")
+    busy = %{timeout | status: :refused, refusal: :busy}
+    assert {:error, :executor_busy} = invoke(busy, "coding_turn")
+    assert {:error, :link_denied} = invoke(%{busy | refusal: :off}, "coding_history")
+
+    assert {:error, :executor_unavailable} =
+             invoke(%{busy | computer: "wrong", refusal: :off}, "coding_history")
+  end
+
+  defp invoke(result, op) do
+    call = fn _, _, _, _, _, _ -> {:error, result} end
+
+    scope = %{
+      peer: %{device_id: "computer"},
+      actor: "owner",
+      client: :phone,
+      epoch: 1,
+      home: "home",
+      device: "phone",
+      opts: [invoke: call]
+    }
+
+    Route.call(scope, %{"type" => op})
+  end
 
   test "an unavailable executor has actionable copy distinct from an offline computer" do
     %{code: "executor_unavailable", message: message} =

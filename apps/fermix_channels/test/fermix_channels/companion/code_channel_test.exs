@@ -675,7 +675,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     }
 
     assert {:ok, scope, _} = Service.open(identity, [epoch: 3] ++ ctx.opts)
-    assert :ok = Service.revoke(scope)
+    # Invalidate the durable grant in flight without relying on the socket
+    # close event to suppress the late answer.
+    assert {:ok, :revoked} = Repo.coding({:revoke_all, scope.device}, server: scope.repo)
     send(pid, :finish)
     assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
     assert %{"type" => "coding_error", "code" => "not_authorized"} = Jason.decode!(line)

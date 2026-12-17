@@ -93,23 +93,31 @@ defmodule FermixCore.Harness.Ledger do
   """
   @spec recover_pending(keyword()) :: :ok | {:error, term()}
   def recover_pending(opts) when is_list(opts) do
-    case Repo.coding(:pending_runs, opts) do
-      {:ok, []} -> :ok
-      {:ok, rows} when length(rows) > 128 -> {:error, :too_many_pending_runs}
-      {:ok, rows} -> recover_rows(rows, opts)
-      {:error, reason} -> {:error, reason}
+    case Repo.coding(:pending_run_count, opts) do
+      {:ok, 0} ->
+        :ok
+
+      {:ok, count} ->
+        with {:ok, context} <- Cutover.ensure(opts), do: recover_rows(count, context, opts)
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  defp recover_rows(rows, opts) do
-    with {:ok, context} <- Cutover.ensure(opts) do
-      Enum.reduce_while(rows, :ok, fn row, :ok ->
-        recover_row(row, context, opts)
-      end)
+  # Successful rows leave the pending set. Bound the scan by its initial
+  # size, and leave claims owned by other computers with those computers.
+  defp recover_rows(0, _, _), do: :ok
+
+  defp recover_rows(remaining, context, opts) do
+    with {:ok, rows} <-
+           Repo.coding({:pending_runs, context.executor_id, min(remaining, 128)}, opts),
+         :ok <- Enum.reduce_while(rows, :ok, fn [id], :ok -> recover_row(id, context, opts) end) do
+      if rows == [], do: :ok, else: recover_rows(remaining - length(rows), context, opts)
     end
   end
 
-  defp recover_row([id, executor], %{executor_id: executor} = context, opts) do
+  defp recover_row(id, context, opts) do
     case machine(context, {:finish, id, "blocked", "not_dispatched"}) do
       {:ok, {:recorded, "blocked"}} -> discard_pending(id, opts)
       {:error, :not_found} -> discard_pending(id, opts)
@@ -117,8 +125,6 @@ defmodule FermixCore.Harness.Ledger do
       {:ok, _other} -> {:halt, {:error, :unexpected_outcome}}
     end
   end
-
-  defp recover_row(_row, _context, _opts), do: {:halt, {:error, :executor_changed}}
 
   defp discard_pending(id, opts) do
     case Repo.coding({:reject_run, id}, opts) do
@@ -129,8 +135,8 @@ defmodule FermixCore.Harness.Ledger do
 
   @spec lease(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def lease(run_id, opts) when is_binary(run_id) and is_list(opts) do
-    with {:ok, store} <- Repo.coding(:store, opts) do
-      {:ok, %{holder: run_id, generation: run_id, store: store}}
+    with {:ok, context} <- Cutover.for_run(run_id, opts) do
+      {:ok, Map.merge(context, %{holder: run_id, generation: run_id})}
     end
   end
 
@@ -142,7 +148,8 @@ defmodule FermixCore.Harness.Ledger do
     with {:ok, context} <- Cutover.ensure(opts), do: machine(context, {:resume, attrs, ref})
   end
 
-  defp machine(context, op), do: MachineStore.operation({:one_shot, op}, server: context.store)
+  defp machine(context, op),
+    do: MachineStore.operation({:one_shot, context.executor_id, op}, server: context.store)
 
   @doc """
   Terminalizes a run, releasing its workspace locks. `fields` carries the
@@ -159,7 +166,7 @@ defmodule FermixCore.Harness.Ledger do
   def terminalize(id, status, fields \\ %{}, opts \\ [])
       when is_binary(id) and is_binary(status) and is_map(fields) and is_list(opts) do
     if status in @terminal_statuses do
-      with {:ok, context} <- Cutover.ensure(opts),
+      with {:ok, context} <- Cutover.for_run(id, opts),
            {:ok, {:recorded, actual}} <-
              machine(
                context,
@@ -211,7 +218,14 @@ defmodule FermixCore.Harness.Ledger do
   """
   @spec unresolved_vendor_config(keyword()) :: {:ok, [map()]} | {:error, term()}
   def unresolved_vendor_config(opts \\ []) when is_list(opts) do
-    Repo.unresolved_harness_vendor_config(opts)
+    # The home row supplies the chat notification. Code can already have
+    # reviewed the same change on this executor. Never infer acceptance
+    # from a missing machine row or another computer's copy.
+    with {:ok, [_ | _] = rows} <- Repo.unresolved_harness_vendor_config(opts),
+         {:ok, ctx} <- Cutover.ensure(opts),
+         {:ok, done} <- config(ctx, {:resolved_runs, Enum.map(rows, & &1.id)}) do
+      {:ok, Enum.reject(rows, &MapSet.member?(done, &1.id))}
+    end
   end
 
   @doc """
@@ -221,8 +235,16 @@ defmodule FermixCore.Harness.Ledger do
   @spec clear_vendor_config(String.t(), keyword()) ::
           {:ok, map()} | {:error, :not_found | term()}
   def clear_vendor_config(id, opts \\ []) when is_binary(id) and is_list(opts) do
-    Repo.update_harness_run(id, %{vendor_config_cleared_at: DateTime.utc_now()}, opts)
+    decision = Keyword.get(opts, :resolution, :accepted)
+
+    with {:ok, _run} <- get(id, opts),
+         {:ok, ctx} <- Cutover.ensure(opts),
+         {:ok, _} <- config(ctx, {:resolve_run, id, decision}) do
+      Repo.update_harness_run(id, %{vendor_config_cleared_at: DateTime.utc_now()}, opts)
+    end
   end
+
+  defp config(ctx, op), do: MachineStore.operation({:config_review, op}, server: ctx.store)
 
   @doc """
   Records the vendor session id once the harness reports it (resume handle).
@@ -231,7 +253,7 @@ defmodule FermixCore.Harness.Ledger do
           {:ok, map()} | {:error, :not_found | term()}
   def record_session(id, vendor_session_id, opts \\ [])
       when is_binary(id) and is_binary(vendor_session_id) and is_list(opts) do
-    with {:ok, context} <- Cutover.ensure(opts),
+    with {:ok, context} <- Cutover.for_run(id, opts),
          {:ok, :recorded} <- machine(context, {:session, id, vendor_session_id}) do
       Repo.update_harness_run(id, %{vendor_session_id: vendor_session_id}, opts)
     end
@@ -245,7 +267,7 @@ defmodule FermixCore.Harness.Ledger do
   """
   @spec mark_running(String.t(), keyword()) :: {:ok, map()} | {:error, :not_found | term()}
   def mark_running(id, opts \\ []) when is_binary(id) and is_list(opts) do
-    with {:ok, context} <- Cutover.ensure(opts),
+    with {:ok, context} <- Cutover.for_run(id, opts),
          {:ok, :recorded} <- machine(context, {:progress, id, "running"}) do
       Repo.mark_harness_run_running(id, opts)
     end
@@ -273,7 +295,7 @@ defmodule FermixCore.Harness.Ledger do
           {:ok, map()} | {:error, :not_found | term()}
   def mark_polling(id, fields, opts \\ [])
       when is_binary(id) and is_map(fields) and map_size(fields) > 0 and is_list(opts) do
-    with {:ok, context} <- Cutover.ensure(opts),
+    with {:ok, context} <- Cutover.for_run(id, opts),
          {:ok, :recorded} <- machine(context, {:progress, id, "polling"}) do
       Repo.promote_harness_run_polling(id, fields, opts)
     end

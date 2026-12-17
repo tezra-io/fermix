@@ -42,10 +42,7 @@ defmodule FermixCore.Coding.ReviewPolicy do
   end
 
   def settings("codex", opts) when is_list(opts) do
-    profile =
-      Keyword.get_lazy(opts, :codex_home, fn ->
-        Identity.vendor_config_dir("codex") || Path.join(System.user_home!(), ".codex")
-      end)
+    profile = Identity.profile_dir("codex", opts)
 
     with true <- clear?(profile),
          {:ok, config} <- config(profile),

@@ -11,9 +11,10 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
   @lease_ms 45_000
   @present_ms 5_000
   @attempts 3
+  @deferrals 3
   @claim """
   SELECT n.home,n.owner,n.executor_id,n.task_id,n.turn_id,n.kind,n.subject,n.notice_id,
-    n.revision,d.device,d.generation,d.pairing,d.attempts,d.live_at,a.client,a.epoch,a.binding_revision
+    n.revision,d.device,d.generation,d.pairing,d.attempts,d.live_at,a.client,a.epoch,a.binding_revision,d.deferrals
   FROM coding_notice_delivery d JOIN coding_notices n ON n.notice_id=d.notice_id AND n.revision=d.revision
   JOIN coding_devices a ON a.device=d.device AND a.owner=n.owner AND a.home=n.home
     AND a.executor_id=n.executor_id AND a.pairing=d.pairing AND a.generation=d.generation
@@ -104,10 +105,11 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
 
     sql = """
     UPDATE coding_notice_delivery SET next_attempt=?,live_at=?,accepted_at=?,error=?,
-      lease=NULL,lease_until=NULL WHERE #{@held}
+      deferrals=deferrals+?,lease=NULL,lease_until=NULL WHERE #{@held}
     """
 
-    update(conn, sql, [next, live, accepted, reason] ++ key(d, now), :recorded)
+    deferred = if outcome == :deferred, do: 1, else: 0
+    update(conn, sql, [next, live, accepted, reason, deferred] ++ key(d, now), :recorded)
   end
 
   def execute(conn, {:presented, s, id, rev, now})
@@ -178,7 +180,8 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
          live,
          client,
          epoch,
-         binding
+         binding,
+         deferrals
        ]) do
     %{
       home: home,
@@ -194,6 +197,7 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
       generation: gen,
       pairing: pair,
       attempts: attempts,
+      deferrals: deferrals,
       live_at: live,
       client: if(client == "phone", do: :phone, else: :desktop),
       epoch: epoch,
@@ -224,6 +228,11 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
     backoff = if d.attempts <= 1, do: 2_000, else: 10_000
     {now + max(ms, backoff), d.live_at, nil, "retrying"}
   end
+
+  # An unreachable executor cannot be queried indefinitely. These are
+  # verification failures, separate from actual transport attempts.
+  defp receipt(:deferred, d, _now) when d.deferrals + 1 >= @deferrals,
+    do: {nil, d.live_at, nil, "exhausted"}
 
   defp receipt(:deferred, d, now), do: {now + 30_000, d.live_at, nil, "delayed"}
 

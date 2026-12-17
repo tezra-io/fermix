@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.WatcherTest do
   test "overflow and startup are distinct from a file hint", ctx do
     assert :ready = Watcher.hint(ctx.source, "!ready")
     assert :overflow = Watcher.hint(ctx.source, "!overflow")
+    assert :limited = Watcher.hint(ctx.source, "!limited")
     assert :ignore = Watcher.hint(ctx.source, Path.join(ctx.root, "private.jsonl"))
     assert :ignore = Watcher.hint(ctx.source, Path.join(ctx.source.dir, "not-a-session"))
   end
@@ -25,6 +26,23 @@ defmodule FermixCore.Coding.WatcherTest do
   end
 
   if match?({:unix, :linux}, :os.type()) do
+    test "one unrepresentable folder reports incomplete coverage and preserves other watches",
+         ctx do
+      File.mkdir!(Path.join(ctx.source.dir, "invalid\nname"))
+      folder = Path.join(ctx.source.dir, "valid")
+      File.mkdir!(folder)
+      assert {:ok, [port]} = Watcher.open(ctx.source)
+
+      try do
+        assert_receive {^port, {:data, {:eol, "!limited"}}}, 10_000
+        file = Path.join(folder, "still-here.jsonl")
+        File.write!(file, "{}\n")
+        assert_receive {^port, {:data, {:eol, ^file}}}, 10_000
+      after
+        :ok = Watcher.close([port])
+      end
+    end
+
     test "the bundled Linux observer follows new nested stores, then stops when its port closes",
          ctx do
       assert {:ok, [port]} = Watcher.open(ctx.source)

@@ -189,6 +189,7 @@ defmodule FermixCore.Management.Home do
   alias FermixCore.Computers.Computer
   alias FermixCore.ComputerUse.Seat
   alias FermixCore.Cues.Config, as: CuesConfig
+  alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.AlwaysOn
   alias FermixCore.Home.Candidate
   alias FermixCore.Home.ChangedFromComputer
@@ -212,6 +213,7 @@ defmodule FermixCore.Management.Home do
   alias FermixCore.Home.Snapshot.Status
   alias FermixCore.Home.StatusWatch
   alias FermixCore.Home.UnreadableFiles
+  alias FermixCore.Management.CodeRestart
   alias FermixCore.Management.HomeMove
   alias FermixCore.Management.HomeSummary
   alias FermixCore.Management.Jobs
@@ -593,9 +595,12 @@ defmodule FermixCore.Management.Home do
   """
   @spec restart(keyword()) :: ServerRestart.answer()
   def restart(opts \\ []) when is_list(opts) do
+    store = Keyword.get(opts, :coding_store, MachineStore)
+    restart = Keyword.get(opts, :restart, &Lifecycle.restart_self/0)
+
     ServerRestart.request(Keyword.get(opts, :server_restart, ServerRestart), %{
       hold: Keyword.get(opts, :restart_hold, fn -> current_restart_hold(opts) end),
-      restart: Keyword.get(opts, :restart, &Lifecycle.restart_self/0),
+      restart: fn -> CodeRestart.when_idle(store, restart) end,
       restarts_itself: Keyword.get_lazy(opts, :restarts_itself, &Lifecycle.restarts_itself?/0)
     })
   end

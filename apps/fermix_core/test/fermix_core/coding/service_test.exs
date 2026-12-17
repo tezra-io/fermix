@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.ServiceTest do
 
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Service
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
@@ -77,6 +78,23 @@ defmodule FermixCore.Coding.ServiceTest do
     %{opts: opts, identity: identity, store: machine, project: project}
   end
 
+  test "discovery distinguishes a missing committed ledger from an unavailable machine", ctx do
+    opts = Keyword.put(ctx.opts, :computers, fn -> {:ok, []} end)
+    assert {:ok, _, %{targets: [_]}} = Service.open(ctx.identity, opts)
+    %{path: path} = :sys.get_state(ctx.store)
+    {:ok, conn} = Exqlite.Sqlite3.open(path, mode: :readwrite)
+
+    try do
+      assert :ok = Exqlite.Sqlite3.execute(conn, "DELETE FROM coding_ledger_imports")
+    after
+      assert :ok = Exqlite.Sqlite3.close(conn)
+    end
+
+    assert {:ok, _, hello} = Service.open(ctx.identity, opts)
+    assert hello.targets == []
+    assert hello.unavailable == [%{name: "Garden VM", reason: :missing_committed_ledger}]
+  end
+
   defp open(ctx, identity) do
     assert {:ok, scope, hello} = Service.open(identity, ctx.opts)
     assert hello.always_on_executor_id == scope.executor_id
@@ -104,6 +122,23 @@ defmodule FermixCore.Coding.ServiceTest do
       })
 
     assert {:ok, %{continued: true}} = Service.call(scope, op)
+  end
+
+  test "status cannot manufacture a receipt for a missing or rejected route", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    linked = Map.put(scope, :peer, %{connected: true})
+
+    send_op =
+      request(scope, "coding_turn", %{"expected_rev" => 0, "action_window" => scope.window})
+
+    status = request(scope, "coding_status", %{"original_request_id" => send_op["request_id"]})
+    receipt = %{"executor_id" => scope.executor_id, "task_id" => "task", "turn_id" => "turn"}
+    lookup = fn _ -> {:ok, receipt} end
+
+    assert {:error, :invalid_receipt} = Requests.once(linked, status, lookup)
+    assert {:error, :forbidden} = Requests.once(linked, send_op, fn _ -> {:error, :forbidden} end)
+    assert {:error, :invalid_receipt} = Requests.once(linked, status, lookup)
   end
 
   test "a suggested Always On VM is distinct from an explicitly saved destination", ctx do
@@ -365,7 +400,7 @@ defmodule FermixCore.Coding.ServiceTest do
     refute "answer" in detail.allowed_actions
     refute Map.has_key?(detail, :native_id)
     refute inspect(detail) =~ ctx.project
-    assert :ok = Service.revoke(mac)
+    assert :ok = Service.revoke(mac.device, mac.opts)
     assert {:error, :continue_required} = Service.call(mac, open_task)
     assert {:ok, %{rows: [_]}} = Service.call(phone, request(phone, "coding_list"))
   end

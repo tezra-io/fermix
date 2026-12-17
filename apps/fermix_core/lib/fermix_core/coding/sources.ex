@@ -216,7 +216,8 @@ defmodule FermixCore.Coding.Sources do
       {:ok, names} ->
         files =
           names
-          |> Enum.sort()
+          # The cursor is a path. Include its separator when sorting prefix siblings.
+          |> Enum.sort_by(&(&1 <> "/"))
           |> Stream.flat_map(&project_files(dir, &1))
           |> Stream.filter(&(is_nil(cursor) or &1 > cursor))
           |> Enum.take(51)

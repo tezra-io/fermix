@@ -126,6 +126,7 @@ defmodule FermixCore.Memory.Repo do
   @coding_recall_version 82
   @coding_notifications_version 83
   @coding_stop_routes_version 84
+  @coding_deferral_version 85
   @sqlite_open_intent :readwritecreate
 
   # The home's requests about notes from every machine (M97 §8), all served by
@@ -3180,6 +3181,15 @@ defmodule FermixCore.Memory.Repo do
     call({:coding, operation}, Keyword.put(opts, :on_timeout, :error))
   end
 
+  @doc "Queue withdrawal in the same writer as Continue. Never block the device registry on SQLite."
+  @spec revoke_coding_device(GenServer.server(), String.t()) :: :ok
+  def revoke_coding_device(server, device) when is_binary(device) and device != "" do
+    case GenServer.whereis(server) do
+      nil -> Logger.error("The home writer is unavailable for Code device withdrawal")
+      pid -> GenServer.cast(pid, {:revoke_coding_device, device})
+    end
+  end
+
   @doc "Publish a reserved one-shot run to the home delivery projection."
   @spec admit_harness_run(harness_run_attrs(), String.t(), keyword()) ::
           {:ok, harness_run_row()} | {:error, term()}
@@ -4293,6 +4303,22 @@ defmodule FermixCore.Memory.Repo do
     end
   end
 
+  @impl true
+  def handle_cast({:revoke_coding_device, device}, state) when is_binary(device) do
+    if coding_present?(state) do
+      case serve_coding(state, {:revoke_all, device}) do
+        {{:ok, :revoked}, next} ->
+          {:noreply, next}
+
+        {{:error, reason}, next} ->
+          Logger.error("Could not withdraw Code access at the home: #{inspect(reason, limit: 3)}")
+          {:noreply, next}
+      end
+    else
+      {:noreply, state}
+    end
+  end
+
   # A request `call/2` sends with `skip_when_late: true` carries its caller's
   # deadline. One whose deadline has passed when the Repo reaches it is not
   # run: its caller has stopped waiting and said skipping it is safe, so running
@@ -5339,24 +5365,20 @@ defmodule FermixCore.Memory.Repo do
   def handle_call({:coding, :store}, _from, %{coding_store: store} = state),
     do: {:reply, {:ok, store}, state}
 
+  def handle_call({:coding, {:run_route, id}}, _from, state) when is_binary(id) do
+    result = with_connection(state, &CodingSql.run_route(&1, id, state.coding_store))
+    {:reply, result, state}
+  end
+
   # The primary owns routing, pairing and delivery even with personal
   # memory off. An unused Code surface must not create a new database.
   def handle_call({:coding, :present?}, _from, state) do
-    {:reply, {:ok, state.conn != nil or File.regular?(state.database_path)}, state}
-  end
-
-  def handle_call({:coding, operation}, _from, %{conn: nil} = state) do
-    case open_connection(true, state.database_path, state.history_carry) do
-      {:ok, conn} ->
-        {:reply, CodingSql.execute(conn, operation, state.database_path), %{state | conn: conn}}
-
-      {:error, reason} ->
-        {:reply, {:error, reason}, state}
-    end
+    {:reply, {:ok, coding_present?(state)}, state}
   end
 
   def handle_call({:coding, operation}, _from, state) do
-    {:reply, CodingSql.execute(state.conn, operation, state.database_path), state}
+    {result, next} = serve_coding(state, operation)
+    {:reply, result, next}
   end
 
   def handle_call({:admit_harness_run, attrs, executor_id}, _from, state) do
@@ -5682,6 +5704,21 @@ defmodule FermixCore.Memory.Repo do
     )
   end
 
+  defp coding_present?(state), do: state.conn != nil or File.regular?(state.database_path)
+
+  defp serve_coding(%{conn: nil} = state, operation) do
+    case open_connection(true, state.database_path, state.history_carry) do
+      {:ok, conn} ->
+        {CodingSql.execute(conn, operation, state.database_path), %{state | conn: conn}}
+
+      {:error, reason} ->
+        {{:error, reason}, state}
+    end
+  end
+
+  defp serve_coding(state, operation),
+    do: {CodingSql.execute(state.conn, operation, state.database_path), state}
+
   defp with_connection(%{enabled: false}, _fun), do: {:error, :disabled}
   defp with_connection(%{conn: conn}, fun), do: fun.(conn)
 
@@ -5769,7 +5806,8 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_coding_migration(conn, versions, @coding_sharing_version),
          :ok <- apply_coding_migration(conn, versions, @coding_recall_version),
          :ok <- apply_coding_migration(conn, versions, @coding_notifications_version),
-         :ok <- apply_coding_migration(conn, versions, @coding_stop_routes_version) do
+         :ok <- apply_coding_migration(conn, versions, @coding_stop_routes_version),
+         :ok <- apply_coding_migration(conn, versions, @coding_deferral_version) do
       :ok
     end
   end
@@ -5812,6 +5850,21 @@ defmodule FermixCore.Memory.Repo do
 
   defp coding_step(conn, @coding_stop_routes_version),
     do: Sqlite3.execute(conn, CodingSchema.stop_routes())
+
+  defp coding_step(conn, @coding_deferral_version) do
+    counter = """
+    SELECT type,"notnull",dflt_value FROM pragma_table_info('coding_notice_delivery')
+    WHERE name='deferrals'
+    """
+
+    with :ok <- add_columns(conn, "coding_notice_delivery", CodingSchema.deferral_columns()),
+         {:ok, [["INTEGER", 1, "0"]]} <- query_all(conn, counter, []) do
+      :ok
+    else
+      {:ok, _} -> {:error, :invalid_deferral_counter}
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
   defp install_coding_delivery(conn, columns) do
     case {rebuild_state(conn, CodingSchema.delivery_rebuild()), "pairing" in columns} do

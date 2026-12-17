@@ -31,31 +31,33 @@ defmodule FermixCore.Coding.Lifecycle do
 
   def authority(_conn, _claim), do: {:error, :access_required}
 
+  defguardp optional_text(value) when is_binary(value) or is_nil(value)
+
   @spec transition(term(), map(), tuple() | atom()) :: {:ok, term()} | {:error, term()}
   def transition(conn, r, {:bound, native, model, origin, policy})
-      when is_binary(native) and byte_size(native) in 1..256 do
+      when is_binary(native) and byte_size(native) in 1..256 and
+             optional_text(model) and optional_text(origin) and (is_map(policy) or is_nil(policy)) do
     sql = """
     UPDATE coding_threads SET native_id=?,model=COALESCE(?,model),model_provider=COALESCE(?,model_provider),
       effective=?,mode=COALESCE(?,mode),holder='managed',observed_at=unixepoch() WHERE thread_id=? AND task_id=?
       AND (native_id IS NULL OR native_id=?) AND (model_provider IS NULL OR ? IS NULL OR model_provider=?)
     """
 
-    effective = if is_map(policy), do: Jason.encode!(policy)
-
-    args = [
-      native,
-      model,
-      origin,
-      effective,
-      policy["mode"] || policy["sandbox"],
-      r.thread_id,
-      r.task_id,
-      native,
-      origin,
-      origin
-    ]
-
-    with :ok <- one(conn, sql, args, :binding_mismatch),
+    with {:ok, effective} <- metadata(policy),
+         mode when optional_text(mode) <- policy["mode"] || policy["sandbox"],
+         args = [
+           native,
+           model,
+           origin,
+           effective,
+           mode,
+           r.thread_id,
+           r.task_id,
+           native,
+           origin,
+           origin
+         ],
+         :ok <- one(conn, sql, args, :binding_mismatch),
          :ok <-
            DB.execute(
              conn,
@@ -64,11 +66,14 @@ defmodule FermixCore.Coding.Lifecycle do
            ),
          :ok <- phase(conn, r, ["dispatching"], "running", "running") do
       {:ok, :running}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid_transition}
     end
   end
 
   def transition(conn, r, {:observed, turn, model})
-      when is_binary(turn) and byte_size(turn) in 1..256 do
+      when is_binary(turn) and byte_size(turn) in 1..256 and optional_text(model) do
     cursor = Segments.reference(r.task_id, turn)
 
     sql =
@@ -249,11 +254,23 @@ defmodule FermixCore.Coding.Lifecycle do
     fail =
       "UPDATE coding_turns SET failure=?,usage=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
 
-    with :ok <- DB.execute(conn, expire, [r.turn_id]),
+    with {:ok, usage} <- metadata(r[:usage]),
+         :ok <- DB.execute(conn, expire, [r.turn_id]),
          :ok <- DB.execute(conn, thread, [holder, r.thread_id]) do
-      DB.execute(conn, fail, [r[:failure], if(r[:usage], do: Jason.encode!(r.usage)), r.turn_id])
+      DB.execute(conn, fail, [r[:failure], usage, r.turn_id])
     end
   end
+
+  defp metadata(nil), do: {:ok, nil}
+
+  defp metadata(value) when is_map(value) do
+    case Jason.encode(value) do
+      {:ok, encoded} -> {:ok, encoded}
+      {:error, _} -> {:error, :invalid_transition}
+    end
+  end
+
+  defp metadata(_), do: {:error, :invalid_transition}
 
   defp one(conn, sql, args, error) do
     case DB.execute_changes(conn, sql, args) do

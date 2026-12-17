@@ -35,7 +35,8 @@ defmodule FermixTestSupport.CodeNotices do
     id = %{role: :primary, caller: :independent, owner: "main", client: kind, device: device}
     opts = Keyword.put(c.opts, :notice_pairing, binding)
     assert {:ok, s, _} = Service.open(id, opts)
-    assert {:ok, :granted} = home(c, {:grant_device, s})
+    assert {:ok, :pending} = home(c, {:begin_continue, s, s.window})
+    assert {:ok, :granted} = home(c, {:grant_device, s, s.window})
     s
   end
 

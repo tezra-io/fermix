@@ -23,20 +23,40 @@ defmodule FermixCore.Management.CodeRestart do
     }
   end
 
+  @doc "A server restart takes the same admission hold as a committed idle restart."
+  @spec when_idle(GenServer.server(), (-> :ok | {:error, term()})) :: :ok | {:error, term()}
+  def when_idle(store, restart) when not is_nil(store) and is_function(restart, 0) do
+    c = new(coding_store: store)
+
+    with {:lease, held} <- prepare(c, :ordinary) do
+      case restart.() do
+        :ok ->
+          :ok
+
+        error ->
+          release(c, held)
+          error
+      end
+    end
+  end
+
   @spec prepare(map(), :ordinary | :preview | {atom(), String.t()}) ::
           {:lease, term()} | {:ok, map(), map()} | {:error, :busy}
   def prepare(%{store: nil}, mode) when mode in [:ordinary, :preview], do: {:lease, nil}
 
   def prepare(%{pending: %{revision: rev} = p} = c, {:cancel, rev}) do
-    with :ok <- cancel(c, p), do: {:ok, %{"status" => "cancelled"}, %{c | pending: nil}}
+    with :ok <- cancel(c, p), do: {:ok, %{"status" => "cancelled"}, clear(c)}
   end
 
   def prepare(%{pending: %{} = p} = c, :preview), do: {:ok, deferred(p), c}
 
   def prepare(%{pending: nil, store: store} = c, mode) when not is_nil(store) do
-    case MachineStore.operation(:restart_snapshot, server: store) do
-      {:ok, view} -> decide(c, mode, view)
-      {:error, _reason} -> {:error, :busy}
+    with pid when is_pid(pid) <- GenServer.whereis(store),
+         {:ok, view} <- MachineStore.operation(:restart_snapshot, server: pid) do
+      decide(c, mode, Map.put(view, :store, pid))
+    else
+      nil -> unavailable(:not_running)
+      {:error, reason} -> unavailable(reason)
     end
   end
 
@@ -57,7 +77,16 @@ defmodule FermixCore.Management.CodeRestart do
 
   defp decide(c, {:defer, r}, %{revision: r, count: n} = view) when n > 0 do
     if can_restart?(c) do
-      with :ok <- reserve(c, :defer, r), do: {:ok, deferred(view), %{c | pending: view}}
+      monitor = Process.monitor(view.store)
+
+      case reserve(view, :defer, r) do
+        :ok ->
+          {:ok, deferred(view), %{c | pending: Map.put(view, :monitor, monitor)}}
+
+        error ->
+          Process.demonitor(monitor, [:flush])
+          error
+      end
     else
       {:error, :busy}
     end
@@ -72,35 +101,43 @@ defmodule FermixCore.Management.CodeRestart do
   defp can_restart?(%{can_restart?: nil}), do: Lifecycle.restarts_itself?()
   defp can_restart?(c), do: c.can_restart?
 
-  defp hold(c, v, interrupt?) do
-    with :ok <- reserve(c, :hold, v.revision),
-         do: {:lease, %{revision: v.revision, interrupt?: interrupt?}}
+  defp hold(_c, v, interrupt?) do
+    with :ok <- reserve(v, :hold, v.revision),
+         do: {:lease, %{revision: v.revision, interrupt?: interrupt?, store: v.store}}
   end
 
   @spec commit(map(), map() | nil) :: :ok | {:error, :busy}
   def commit(_c, nil), do: :ok
 
-  def commit(c, %{interrupt?: true, revision: rev}) do
-    with :ok <- reserve(c, :now, rev), do: c.interrupt.()
+  def commit(c, %{interrupt?: true, revision: rev} = held) do
+    with :ok <- reserve(held, :now, rev), do: c.interrupt.()
   end
 
-  def commit(c, %{revision: rev}), do: reserve(c, :hold, rev)
+  def commit(_c, %{revision: rev} = held), do: reserve(held, :hold, rev)
 
   @spec cancel(map(), map() | nil) :: :ok | {:error, :busy}
   def cancel(_, nil), do: :ok
-  def cancel(c, %{revision: rev}), do: reserve(c, :cancel, rev)
+  def cancel(_c, %{revision: rev} = held), do: reserve(held, :cancel, rev)
+
+  @spec clear(map()) :: map()
+  def clear(%{pending: nil} = c), do: c
+
+  def clear(%{pending: %{monitor: ref}} = c) do
+    Process.demonitor(ref, [:flush])
+    %{c | pending: nil}
+  end
 
   @spec drained(map(), String.t()) :: map()
   def drained(%{pending: %{revision: rev}} = c, rev) do
-    with true <- can_restart?(c),
+    with true <- Process.alive?(c.pending.store) and can_restart?(c),
          :ok <- c.phone_check.(),
          :ok <- c.restart.() do
-      %{c | pending: nil}
+      clear(c)
     else
       _ ->
         Logger.warning("The deferred coding restart is no longer safe")
         release(c, c.pending)
-        %{c | pending: nil}
+        clear(c)
     end
   end
 
@@ -119,6 +156,14 @@ defmodule FermixCore.Management.CodeRestart do
       {:ok, _} -> :ok
       {:error, _} -> {:error, :busy}
     end
+  end
+
+  defp unavailable(reason) do
+    Logger.warning(
+      "Restart held because the coding ledger could not be checked: #{inspect(reason)}"
+    )
+
+    {:error, :busy}
   end
 
   defp interrupt do

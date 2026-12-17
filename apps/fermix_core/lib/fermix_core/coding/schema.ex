@@ -371,12 +371,25 @@ defmodule FermixCore.Coding.Schema do
   @spec delivery_rebuild() :: map()
   def delivery_rebuild do
     prior = ~w(notice_id revision device attempts next_attempt error accepted_at presented_at)
+    paired = prior ++ ~w(pairing generation live_at lease lease_until)
 
     %{
       table: "coding_notice_delivery",
       marker: "REFERENCES coding_notices(notice_id)",
       before: prior,
-      after: prior ++ ~w(pairing generation live_at lease lease_until)
+      after: paired,
+      later: [paired ++ ["deferrals"]]
+    }
+  end
+
+  @spec deferral_columns() :: map()
+  def deferral_columns do
+    prior = delivery_rebuild().after
+
+    %{
+      before: prior,
+      after: prior ++ ["deferrals"],
+      sql: "ALTER TABLE coding_notice_delivery ADD COLUMN deferrals INTEGER NOT NULL DEFAULT 0"
     }
   end
 

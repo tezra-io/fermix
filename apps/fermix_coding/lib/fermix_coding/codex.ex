@@ -8,6 +8,13 @@ defmodule FermixCoding.Codex do
   @status %{"completed" => "completed", "interrupted" => "interrupted", "failed" => "failed"}
   @client %{"name" => "fermix", "title" => "Fermix", "version" => "1"}
 
+  @doc "Shared version gate for the CLI probe and native app-server handshake."
+  @spec supported?(term()) :: boolean()
+  def supported?(version) when is_binary(version),
+    do: Regex.match?(~r/\A0\.(177|178)\.\d+\z/, version)
+
+  def supported?(_), do: false
+
   @impl true
   def new(%{"cwd" => dir} = spec) when is_binary(dir) do
     %{
@@ -87,10 +94,11 @@ defmodule FermixCoding.Codex do
 
   def native(%{stage: :init} = s, %{"id" => 1, "result" => %{"userAgent" => agent}})
       when is_binary(agent) do
-    if Regex.match?(~r/\Afermix\/0\.177\.\d+\b/, agent) do
+    with ["fermix/" <> version | _] <- String.split(agent, " ", parts: 2),
+         true <- supported?(version) do
       {:ok, %{s | stage: :opening}, [{:write, %{"method" => "initialized"}}, open(s)]}
     else
-      {:error, :incompatible}
+      _ -> {:error, :incompatible}
     end
   end
 
@@ -284,7 +292,7 @@ defmodule FermixCoding.Codex do
   defp reason("serverOverloaded"), do: :provider_busy
 
   defp reason(value)
-       when value in ~w(sessionBudgetExceeded usageLimitExceeded apiKeySpendLimitExceeded projectSpendLimitExceeded organizationSpendLimitExceeded),
+       when value in ~w(sessionBudgetExceeded usageLimitExceeded apiKeySpendLimitExceeded projectSpendLimitExceeded organizationSpendLimitExceeded gatewaySpendLimitExceeded),
        do: :quota
 
   defp reason(info) when is_map(info) and map_size(info) == 1 do

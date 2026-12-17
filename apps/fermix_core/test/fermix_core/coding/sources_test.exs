@@ -38,6 +38,37 @@ defmodule FermixCore.Coding.SourcesTest do
         message: %{content: "entire private prompt"}
       }) <> "\n"
 
+  test "directory enumeration refuses an oversized page source without partial results or links",
+       ctx do
+    root = ctx.project
+    File.write!(Path.join(root, "file"), "")
+    assert {:error, :directory_too_large} = FermixNif.directory_names(root, 1)
+    assert {:ok, names} = FermixNif.directory_names(root, 2)
+    assert Enum.sort(names) == [".git", "file"]
+    alias_path = Path.join(root, "alias")
+    File.ln_s!(root, alias_path)
+    assert {:error, _} = FermixNif.directory_names(alias_path, 10)
+    assert {:error, :invalid_directory} = FermixNif.directory_names(root <> "\0other", 10)
+    assert {:error, :enoent} = FermixNif.directory_names(Path.join(root, "gone"), 10)
+  end
+
+  test "a page inside a Claude project cannot skip a project with a shared prefix", ctx do
+    expected =
+      for n <- 1..52 do
+        project = if n == 52, do: "-work-fermix-macos", else: "-work-fermix"
+        dir = Path.join(ctx.source.dir, project)
+        File.mkdir_p!(dir)
+        id = "11111111-2222-4333-8444-" <> String.pad_leading(to_string(n), 12, "0")
+        File.write!(Path.join(dir, id <> ".jsonl"), String.replace(user(ctx), @id, id))
+        id
+      end
+
+    assert {:ok, first, cursor} = Sources.claude_page(ctx.source, nil, [], ctx.opts)
+    assert length(first) == 50 and is_binary(cursor)
+    assert {:ok, second, nil} = Sources.claude_page(ctx.source, cursor, [], ctx.opts)
+    assert Enum.sort(Enum.map(first ++ second, & &1.native_id)) == expected
+  end
+
   test "a partial transcript is pending, never used to infer a private title", ctx do
     File.write!(ctx.transcript, "{\"type\":\"us")
     assert {:error, :partial} = Transcript.header(ctx.transcript)

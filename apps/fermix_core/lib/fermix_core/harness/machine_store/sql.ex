@@ -5,10 +5,11 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   `:ok`, `{:ok, value}` or `{:error, reason}`; none raises on what the
   database says.
 
-  Schema v1 holds one table, `coding_agent_marks`: one row per coding agent
-  whose last run here failed to sign in (M98 D10), with the stat of the
-  agent's sign-in file when it was marked (its size, mtime and inode, never
-  its bytes) so a later check can tell the file changed.
+  The original `coding_agent_marks` table holds sign-in file metadata
+  (size, mtime and inode, never the file contents). The ordered migrations
+  below also own the executor identity, workspace reservations, native
+  session index, turns, decision receipts and machine-local project evidence.
+  The home stores the separate routing and delivery projection.
   """
 
   import FermixCore.Memory.Repo.KeptSql, only: [execute: 3, query_all: 3]

@@ -150,7 +150,8 @@ defmodule Fermix.CodingRollback do
     folder = %{folder_id: "folder", project_id: "project", cwd: c.cwd}
     {:ok, [_]} = machine(store, {:catalog, {:folders, source, [folder]}})
     {:ok, :approved} = machine(store, {:catalog, {:grant, source, "folder", 1}})
-    {:ok, :granted} = Repo.coding({:grant_device, s}, server: repo)
+    {:ok, :pending} = Repo.coding({:begin_continue, s, "fixture"}, server: repo)
+    {:ok, :granted} = Repo.coding({:grant_device, s, "fixture"}, server: repo)
     {:ok, {:new, r}} = machine(store, {:turn, {:begin, c}})
     {:ok, :dispatching} = machine(store, {:dispatch, "thread", "lease", "worker", 12_345})
 

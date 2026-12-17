@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Recovery do
   identity. Only an absent group or a previously recorded reap releases
   the same reservation generation. This never changes the turn outcome.
   """
+  alias FermixCore.Coding.Admission
   alias FermixCore.Coding.NativeEvidence
   alias FermixCore.Harness.MachineStore
 
@@ -59,13 +60,21 @@ defmodule FermixCore.Coding.Recovery do
 
   @spec writers(GenServer.server(), function()) :: {:ok, map()} | {:error, term()}
   def writers(store, check \\ &FermixNif.check_pgid/1) when is_function(check, 1) do
-    with {:ok, rows} <- MachineStore.operation(:fences, server: store) do
-      Enum.reduce_while(rows, {:ok, %{released: 0, held: 0}}, &recover(&1, &2, store, check))
+    reconcile(fn op -> MachineStore.operation(op, server: store) end, check)
+  end
+
+  @doc "Called in the writer's boot continuation before opening admission."
+  @spec boot(term()) :: {:ok, map()} | {:error, term()}
+  def boot(conn), do: reconcile(&Admission.execute(conn, &1), &FermixNif.check_pgid/1)
+
+  defp reconcile(execute, check) do
+    with {:ok, rows} <- execute.(:fences) do
+      Enum.reduce_while(rows, {:ok, %{released: 0, held: 0}}, &recover(&1, &2, execute, check))
     end
   end
 
-  defp recover(row, {:ok, counts}, store, check) do
-    case proof(row, store, check) do
+  defp recover(row, {:ok, counts}, execute, check) do
+    case proof(row, execute, check) do
       {:ok, :released} -> {:cont, {:ok, %{counts | released: counts.released + 1}}}
       :present -> {:cont, {:ok, %{counts | held: counts.held + 1}}}
       {:error, :stale_generation} -> {:cont, {:ok, counts}}
@@ -73,15 +82,15 @@ defmodule FermixCore.Coding.Recovery do
     end
   end
 
-  defp proof([holder, gen, nil, nil], store, _) do
-    MachineStore.operation({:release, holder, gen}, server: store)
+  defp proof([holder, gen, nil, nil], execute, _) do
+    execute.({:release, holder, gen})
   end
 
-  defp proof([holder, gen, worker, pgid], store, check)
+  defp proof([holder, gen, worker, pgid], execute, check)
        when is_binary(worker) and pgid in 2..2_147_483_647 do
     case check.(pgid) do
       {:error, :esrch} ->
-        MachineStore.operation({:reaped, holder, gen, worker, pgid}, server: store)
+        execute.({:reaped, holder, gen, worker, pgid})
 
       :ok ->
         :present

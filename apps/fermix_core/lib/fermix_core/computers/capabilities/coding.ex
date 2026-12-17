@@ -49,11 +49,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   def operation("coding_brief_sync"), do: "watch"
   def operation("coding_watch"), do: "watch"
 
-  def operation(type)
-      when type in ~w(coding_open coding_close coding_rule_preview coding_history coding_children coding_changes coding_list coding_live coding_folders),
-      do: "read"
-
-  def operation("coding_" <> _), do: "change"
+  def operation("coding_" <> _ = type), do: if(Protocol.read?(type), do: "read", else: "change")
 
   @impl true
   def validate(op, %{"request" => %{"type" => type} = req} = args) when is_binary(type) do
@@ -103,11 +99,8 @@ defmodule FermixCore.Computers.Capabilities.Coding do
       {:error, {:stale_revision, rev}} ->
         {:ok, %{"error" => "stale_revision", "revision" => rev}, nil}
 
-      {:error, {:workspace_locked, _}} ->
-        {:ok, %{"error" => "workspace_locked"}, nil}
-
-      {:error, reason} when is_atom(reason) ->
-        {:ok, %{"error" => Atom.to_string(reason)}, nil}
+      {:error, reason} ->
+        {:ok, %{"error" => Protocol.error(nil, reason).code}, nil}
 
       _ ->
         {:refused, :off, "Code access could not be verified."}

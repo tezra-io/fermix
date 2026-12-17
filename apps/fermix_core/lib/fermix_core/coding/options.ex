@@ -208,21 +208,30 @@ defmodule FermixCore.Coding.Options do
     end
   end
 
+  @doc "Verify the current CLI login on the same worker and profile used to prepare the launch."
+  @spec account(map(), map()) :: {:ok, map(), keyword()} | {:error, term()}
+  def account(%{opts: options} = s, %{account_id: id, agent: agent})
+      when is_binary(agent) and is_binary(id) and is_list(options) do
+    check = Keyword.get(options, :check, &Host.check/2)
+    opts = Keyword.put(vendor_opts(s), :expected_account, id)
+
+    case check.(agent, opts) do
+      %{ready: true, account_id: ^id} = login -> {:ok, login, opts}
+      %{ready: false, state: reason} -> {:error, reason}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :account_changed}
+    end
+  end
+
   defp look(s, t) do
     inspect_agent = Keyword.get(s.opts, :inspect_agent, &Provider.inspect_agent/2)
-    check = Keyword.get(s.opts, :check, &Host.check/2)
-    opts = Keyword.put(vendor_opts(s), :expected_account, t.account_id)
 
     with :ok <- ConfigReview.before_launch(s, t),
          {:ok, files} <- VendorConfig.project(t.root, t.cwd),
-         %{ready: true, account_id: id} = login when id == t.account_id <- check.(t.agent, opts),
+         {:ok, login, opts} <- account(s, t),
          {:ok, host} <- inspect_agent.(Map.put(t, :cli_version, login[:version]), opts),
          {:ok, {pref, rev}} <- catalog(s, {:preference, s, t.agent, t.account_id}) do
       {:ok, build(s, t, host, pref, rev, files)}
-    else
-      {:error, reason} -> {:error, reason}
-      %{ready: false, state: reason} -> {:error, reason}
-      _ -> {:error, :account_changed}
     end
   end
 

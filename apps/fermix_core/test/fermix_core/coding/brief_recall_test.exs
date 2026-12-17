@@ -85,6 +85,37 @@ defmodule FermixCore.Coding.BriefRecallTest do
              )
   end
 
+  test "a shared label in an ordinary personal request does not disable tools or expose a brief",
+       c do
+    for text <- [
+          "Remind me to ask for late checkout.",
+          "Buy some milk at checkout.",
+          "When is hotel checkout?"
+        ] do
+      assert {nil, ctx} = BriefRecall.prepare(%{c.msg | content: text}, c.ctx, c.opts)
+      refute BriefRecall.exposed?(ctx)
+      assert CodingBrief.advertise?(ctx)
+    end
+  end
+
+  test "brief reads run with their own deadline outside the owner turn", c do
+    owner = self()
+
+    assert {note, _} =
+             BriefRecall.prepare(
+               c.msg,
+               c.ctx,
+               Keyword.put(c.opts, :enabled?, fn ->
+                 send(owner, {:lookup_pid, self()})
+                 true
+               end)
+             )
+
+    assert note =~ "Delay the rollout."
+    assert_receive {:lookup_pid, pid}
+    refute pid == owner
+  end
+
   test "the note is bounded and attributed, unrelated questions get no note and no outside content",
        c do
     assert {note, ctx} = BriefRecall.prepare(c.msg, c.ctx, c.opts)
@@ -99,6 +130,11 @@ defmodule FermixCore.Coding.BriefRecallTest do
     assert CodingBrief.advertise?(unrelated)
     capability = Builtin.from_tool_module(CodingBrief)
     assert capability.policy_class == :read_only
+    assert capability.metadata.private_result?
+    assert Builtin.private_result?("coding_brief")
+    refute Builtin.private_result?("memory_recall")
+    refute Builtin.private_turn?(unrelated)
+    assert Builtin.private_turn?(ctx)
     assert UntrustedContent.external?(capability)
     assert UntrustedContent.outside_source(capability) == {:tool, "coding_brief"}
     assert {:ok, %{success: true, output: text}} = CodingBrief.execute(%{}, unrelated)

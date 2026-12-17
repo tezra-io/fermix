@@ -7,8 +7,8 @@ defmodule FermixCore.Coding.WorkerBoot do
   alias FermixCoding.Wire
   alias FermixCore.BuildInfo
 
-  @apps ~w(elixir logger jason fermix_coding fermix_nif)a
-  @started Enum.sort(~w(kernel stdlib compiler crypto) ++ Enum.map(@apps, &Atom.to_string/1))
+  @apps FermixCoding.Boot.applications() -- [:kernel, :stdlib, :compiler, :crypto]
+  @started FermixCoding.Boot.applications() |> Enum.map(&Atom.to_string/1) |> Enum.sort()
   @source_build Mix.env() in [:dev, :test]
 
   @spec open() :: {:ok, port()} | {:error, atom()}
@@ -81,6 +81,7 @@ defmodule FermixCore.Coding.WorkerBoot do
       :use_stdio,
       :hide,
       packet: 4,
+      busy_limits_port: {Wire.max_frame(), 2 * Wire.max_frame()},
       args: argv,
       env: Wire.environment(env)
     ]

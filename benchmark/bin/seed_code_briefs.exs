@@ -73,7 +73,8 @@ defmodule SeedCodeBriefs do
       ]
 
       {:ok, scope, _} = Service.open(identity, opts)
-      {:ok, :granted} = Repo.coding({:grant_device, scope}, server: repo)
+      {:ok, :pending} = Repo.coding({:begin_continue, scope, scope.window}, server: repo)
+      {:ok, :granted} = Repo.coding({:grant_device, scope, scope.window}, server: repo)
       project(scope, home)
     after
       GenServer.stop(repo)

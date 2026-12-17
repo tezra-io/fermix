@@ -16,11 +16,11 @@ defmodule FermixCore.AgentLoop do
   alias FermixCore.Agents.ToolResultDigest
   alias FermixCore.Agents.ToolResultStore
   alias FermixCore.Capabilities.Advertisement
+  alias FermixCore.Capabilities.Builtin
   alias FermixCore.Capabilities.Capability
   alias FermixCore.Capabilities.Deferral
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Capabilities.UntrustedContent
-  alias FermixCore.Coding.BriefRecall
   alias FermixCore.ComputerUse
   alias FermixCore.Memory.CompactionConfig
   alias FermixCore.Memory.Config
@@ -570,13 +570,21 @@ defmodule FermixCore.AgentLoop do
     end
   end
 
+  defp provider_options(context, route, opts) do
+    case {Builtin.private_turn?(context), context[:private_provider_options]} do
+      {false, _} -> {:ok, opts}
+      {true, check} when is_function(check, 3) -> check.(context, route, opts)
+      {true, _} -> {:error, :private_scope_missing}
+    end
+  end
+
   defp initial_attempt(state) do
     fn route ->
       bound = bind_route(state, route)
 
       with :ok <- ensure_parts_capable(bound),
            {:ok, opts} <-
-             BriefRecall.provider_options(bound.context, bound.route_key, bound.adapter_opts),
+             provider_options(bound.context, bound.route_key, bound.adapter_opts),
            {:ok, turn} <-
              bound.adapter.chat(bound.messages, bound.capabilities, opts) do
         {:ok, {turn, bound}}
@@ -814,7 +822,7 @@ defmodule FermixCore.AgentLoop do
         emit_activity(state, :provider_start)
 
         with {:ok, opts} <-
-               BriefRecall.provider_options(state.context, state.route_key, adapter_opts),
+               provider_options(state.context, state.route_key, adapter_opts),
              do: state.adapter.continue(provider_state, tool_results, opts)
       end,
       eligible?: fn _reason -> false end,
@@ -933,7 +941,7 @@ defmodule FermixCore.AgentLoop do
     state.store
     |> ToolResultStore.index()
     |> Enum.filter(fn meta ->
-      meta.tool_name != "coding_brief" and meta.bytes > ToolResultDigest.target_bytes() and
+      not Builtin.private_result?(meta.tool_name) and meta.bytes > ToolResultDigest.target_bytes() and
         not Map.has_key?(state.substitutions, meta.call_id) and
         not MapSet.member?(state.not_compressible, meta.call_id) and
         predicate.(meta)
@@ -1499,9 +1507,8 @@ defmodule FermixCore.AgentLoop do
     }
   end
 
-  defp invoke_capability(name, arguments, %{context: %{brief_scope: _} = ctx} = state)
-       when name != "coding_brief" do
-    if BriefRecall.exposed?(ctx) do
+  defp invoke_capability(name, arguments, %{context: ctx} = state) do
+    if Builtin.private_turn?(ctx) and not Builtin.private_result?(name) do
       trace_unexecuted(
         name,
         arguments,
@@ -1512,8 +1519,6 @@ defmodule FermixCore.AgentLoop do
       dispatch_by_name(name, arguments, state)
     end
   end
-
-  defp invoke_capability(name, arguments, state), do: dispatch_by_name(name, arguments, state)
 
   defp dispatch_by_name(name, arguments, state) do
     if capability_allowed?(name, state.allowed_tools) do

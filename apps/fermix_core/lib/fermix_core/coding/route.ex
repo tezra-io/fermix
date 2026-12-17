@@ -141,26 +141,38 @@ defmodule FermixCore.Coding.Route do
     opts = Keyword.put(Keyword.get(s.opts, :call_opts, []), :epoch, s.epoch)
     call = Keyword.get(s.opts, :invoke, &Computers.call/6)
     op = Coding.operation(req["type"])
-    result(call.(peer, Coding, op, args, %__MODULE__{actor: s.actor}, opts), peer.device_id)
+    outcome = call.(peer, Coding, op, args, %__MODULE__{actor: s.actor}, opts)
+    result(outcome, peer.device_id, op)
   end
 
   def call(scope, req) when is_map(scope) and is_map(req), do: Coding.local(scope, req)
 
-  defp result({:ok, %Outcome{computer: device, result: %{"result" => view}}}, device)
+  defp result({:error, %Outcome{computer: other}}, device, _)
+       when not is_nil(other) and other != device,
+       do: {:error, :executor_unavailable}
+
+  defp result({:error, %Outcome{status: :timed_out}}, _, op) do
+    if Coding.effect?(op), do: {:error, :outcome_unknown}, else: {:error, :executor_timeout}
+  end
+
+  defp result({:error, %Outcome{refusal: :busy}}, _, _), do: {:error, :executor_busy}
+  defp result({:error, %Outcome{refusal: :off}}, _, _), do: {:error, :link_denied}
+  defp result({:error, %Outcome{status: :unknown}}, _, _), do: {:error, :outcome_unknown}
+  defp result({:error, %Outcome{refusal: :stale_epoch}}, _, _), do: {:error, :stale_epoch}
+
+  defp result({:ok, %Outcome{computer: device, result: %{"result" => view}}}, device, _)
        when is_map(view), do: {:ok, view}
 
   defp result(
          {:ok,
           %Outcome{computer: device, result: %{"error" => "stale_revision", "revision" => rev}}},
-         device
+         device,
+         _
        )
        when is_integer(rev), do: {:error, {:stale_revision, rev}}
 
-  defp result({:ok, %Outcome{computer: device, result: %{"error" => code}}}, device)
+  defp result({:ok, %Outcome{computer: device, result: %{"error" => code}}}, device, _)
        when is_binary(code) and byte_size(code) <= 64, do: {:error, {:linked, code}}
 
-  defp result({:error, %Outcome{refusal: :off}}, _), do: {:error, :link_denied}
-  defp result({:error, %Outcome{status: :unknown}}, _), do: {:error, :outcome_unknown}
-  defp result({:error, %Outcome{refusal: :stale_epoch}}, _), do: {:error, :stale_epoch}
-  defp result(_, _), do: {:error, :executor_unavailable}
+  defp result(_, _, _), do: {:error, :executor_unavailable}
 end

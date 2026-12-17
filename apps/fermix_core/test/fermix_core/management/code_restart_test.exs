@@ -1,6 +1,8 @@
 defmodule FermixCore.Management.CodeRestartTest do
   use ExUnit.Case, async: true
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Home.ServerRestart
+  alias FermixCore.Management.Home
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Management.Router
   alias FermixTestSupport.CodingStore
@@ -94,6 +96,43 @@ defmodule FermixCore.Management.CodeRestartTest do
     assert {:ok, %{"status" => "cancelled"}} = decide(c, "cancel", new)
     refute_received :shutdown
     refute_received :interrupted
+  end
+
+  test "server restart takes an atomic hold even when the first status reported idle", c do
+    waiter = start_supervised!({ServerRestart, name: nil})
+    parent = self()
+
+    opts = [
+      server_restart: waiter,
+      coding_store: c.store,
+      restarts_itself: true,
+      restart_hold: fn -> nil end,
+      restart: fn ->
+        send(parent, :server_restart)
+        :ok
+      end
+    ]
+
+    assert {:ok, _} = reserve(c, "racing")
+    assert {:error, {:unavailable, _, _}} = Home.restart(opts)
+    refute_received :server_restart
+    assert {:ok, _} = release(c, "racing")
+    assert {:ok, %{"when" => "now"}} = Home.restart(opts)
+    assert_received :server_restart
+    assert {:error, :restart_pending} = reserve(c, "late")
+  end
+
+  test "losing the store cancels a deferral instead of leaving a phantom restart", c do
+    assert {:ok, _} = reserve(c, "a")
+    assert {:ok, %{"revision" => rev}} = request(c, %{"coding_v" => 1})
+    assert {:ok, %{"status" => "deferred"}} = decide(c, "defer", rev)
+    assert {:monitored_by, watchers} = Process.info(c.store, :monitored_by)
+    assert c.server in watchers
+    GenServer.stop(c.store)
+    assert {:error, :busy, _} = request(c, %{"coding_v" => 1})
+    send(c.server, {:coding_drained, rev})
+    _ = :sys.get_state(c.server)
+    refute_received :restarted
   end
 
   test "an owner deferral has no short lease, holds new admissions and remains cancellable", c do

@@ -6,6 +6,14 @@ defmodule FermixCoding.Wire do
   """
   @revision 1
   @max 1_048_576
+  @exits Map.new(
+           ~w(cancelled cli_unavailable input_stalled port_closed invalid_input launch_failed
+                    invalid_launch start_failed)a,
+           &{Atom.to_string(&1), &1}
+         )
+
+  @spec max_frame() :: pos_integer()
+  def max_frame, do: @max
 
   @spec encode(map()) :: {:ok, binary()} | {:error, atom()}
   def encode(message) when is_map(message) do
@@ -30,14 +38,41 @@ defmodule FermixCoding.Wire do
 
   def decode(_data), do: {:error, :invalid_frame}
 
-  @spec send_frame(port(), map()) :: :ok | {:error, atom()}
-  def send_frame(port, frame) when is_port(port) and is_map(frame) do
-    with {:ok, data} <- encode(frame) do
-      if :erlang.port_command(port, data, [:nosuspend]), do: :ok, else: {:error, :backpressure}
+  @spec exit_frame(map()) :: map()
+  def exit_frame(result) when is_map(result) do
+    case exit_result(result) do
+      {:error, {:cleanup_unconfirmed, :invalid_exit}} ->
+        %{"type" => "exit", "error" => "cleanup_unconfirmed"}
+
+      _known ->
+        Map.put(result, "type", "exit")
     end
-  rescue
-    ArgumentError -> {:error, :port_closed}
   end
+
+  @doc "An exit is proof of cleanup only for a known, completed worker path."
+  @spec exit_result(map()) :: {:ok, map()} | {:error, term()}
+  def exit_result(%{"exit" => code} = frame)
+      when is_integer(code) and not is_map_key(frame, "error"),
+      do: {:ok, %{exit: code, truncated?: false}}
+
+  def exit_result(%{"error" => reason}) when is_map_key(@exits, reason),
+    do: {:error, Map.fetch!(@exits, reason)}
+
+  def exit_result(%{"error" => "output_limit"}), do: {:ok, %{exit: nil, truncated?: true}}
+
+  def exit_result(%{"error" => "subscriber_stalled", "bytes" => n}) when is_integer(n) and n >= 0,
+    do: {:error, {:subscriber_stalled, n}}
+
+  def exit_result(%{"error" => "timeout", "timeout_ms" => n}) when is_integer(n) and n > 0,
+    do: {:error, {:timeout, n}}
+
+  def exit_result(%{"error" => "cleanup_unconfirmed"}),
+    do: {:error, {:cleanup_unconfirmed, :process_group}}
+
+  def exit_result(%{"error" => "session_lost"}),
+    do: {:error, {:cleanup_unconfirmed, :session_lost}}
+
+  def exit_result(_frame), do: {:error, {:cleanup_unconfirmed, :invalid_exit}}
 
   @doc "Port options remove the parent's environment including provider secrets."
   @spec environment(map()) :: [{charlist(), charlist() | false}]

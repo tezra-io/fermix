@@ -11,31 +11,50 @@ defmodule FermixCore.Coding.Cutover do
   alias FermixCore.Home.Epoch
   alias FermixCore.Memory.Repo
   alias FermixCore.Memory.Repo.KeptSql, as: DB
-  alias FermixCore.Setup.ConfigStore
 
   @type context :: %{store: GenServer.server(), executor_id: String.t(), home: String.t()}
 
   @spec ensure(keyword()) :: {:ok, context()} | {:error, term()}
   def ensure(opts \\ []) when is_list(opts) do
     with {:ok, store} <- Repo.coding(:store, opts),
-         {:ok, id} <- MachineStore.operation(:executor_id, server: store),
-         {:ok, epoch} <- epoch(opts),
+         {:ok, %{executor_id: id, root: root}} <-
+           MachineStore.operation(:placement, server: store),
+         {:ok, epoch} <- epoch(opts, root),
          {:ok, plan} <- Repo.coding({:prepare, id, epoch}, opts),
          :ok <- confirm(store, plan, opts) do
       {:ok, %{store: store, executor_id: id, home: plan.source}}
     end
   end
 
-  defp epoch(opts) do
-    case Keyword.fetch(opts, :epoch) do
-      {:ok, epoch} when is_integer(epoch) and epoch > 0 -> {:ok, epoch}
-      {:ok, _} -> {:error, :invalid_epoch}
-      :error -> read_epoch()
+  @doc "A published run keeps its recorded executor, including during a home move."
+  @spec for_run(String.t(), keyword()) :: {:ok, context()} | {:error, term()}
+  def for_run(id, opts) when is_binary(id) and is_list(opts) do
+    case Repo.coding({:run_route, id}, opts) do
+      {:ok, :import_required} ->
+        with {:ok, _} <- ensure(opts), do: published(id, opts)
+
+      result ->
+        result
     end
   end
 
-  defp read_epoch do
-    case Epoch.read(ConfigStore.fermix_home()) do
+  defp published(id, opts) do
+    case Repo.coding({:run_route, id}, opts) do
+      {:ok, :import_required} -> {:error, :missing_committed_ledger}
+      result -> result
+    end
+  end
+
+  defp epoch(opts, root) do
+    case Keyword.fetch(opts, :epoch) do
+      {:ok, epoch} when is_integer(epoch) and epoch > 0 -> {:ok, epoch}
+      {:ok, _} -> {:error, :invalid_epoch}
+      :error -> read_epoch(root)
+    end
+  end
+
+  defp read_epoch(root) do
+    case Epoch.read(root) do
       # A never-booted test or pre-pairing home has no peer epoch.
       :absent -> {:ok, 0}
       other -> other

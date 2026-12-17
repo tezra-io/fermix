@@ -17,7 +17,7 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.Capabilities.MCP.Supervisor, as: McpSupervisor
   alias FermixCore.Coding.Briefs
   alias FermixCore.Coding.BriefScheduler
-  alias FermixCore.Coding.Index, as: CodingIndex
+  alias FermixCore.Coding.Service, as: CodingService
   alias FermixCore.ComputerHistory.Config, as: ComputerHistoryConfig
   alias FermixCore.Computers.Switches, as: ComputerSwitches
   alias FermixCore.ComputerUse.Config, as: ComputerUseConfig
@@ -1818,7 +1818,7 @@ defmodule FermixCore.Setup.ConfigStore do
   # complete intended state (same rationale as routing/computer_use).
   defp apply_harness_config(harness_config) do
     Application.put_env(:fermix_core, :harness, harness_config)
-    unless HarnessConfig.enabled?(harness_config), do: CodingIndex.notify(:disabled)
+    unless HarnessConfig.enabled?(harness_config), do: CodingService.disable()
     :ok
   end
 

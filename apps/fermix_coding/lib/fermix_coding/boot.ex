@@ -4,6 +4,11 @@ defmodule FermixCoding.Boot do
   @build System.get_env("FERMIX_BUILD_ID")
   @source System.get_env("FERMIX_BUILD_SOURCE_COMMIT")
 
+  @doc "Applications in the isolated worker release and its authenticated startup report."
+  @spec applications() :: [atom()]
+  def applications,
+    do: ~w(kernel stdlib compiler elixir logger crypto jason fermix_nif fermix_coding)a
+
   @spec __mix_recompile__?() :: boolean()
   def __mix_recompile__? do
     System.get_env("FERMIX_BUILD_ID") != @build or

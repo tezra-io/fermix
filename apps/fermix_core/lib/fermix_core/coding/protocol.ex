@@ -23,6 +23,24 @@ defmodule FermixCore.Coding.Protocol do
               {key, {required, Map.keys(fields) -- required}}
             end)
 
+  # Most reads are identified by the absence of a mutation revision in
+  # the contract. Probes, consumed login results and uploads also change state.
+  @reads for {{type, _}, {fields, _}} <- @commands,
+             "expected_rev" not in fields,
+             type not in ~w(coding_check coding_refresh coding_login_status coding_dictation_chunk coding_release),
+             into: MapSet.new(),
+             do: type
+
+  @spec read?(String.t()) :: boolean()
+  def read?(type) when is_binary(type), do: type == "coding_rule_preview" or type in @reads
+
+  @uncertain ~w(outcome_unknown executor_offline executor_unavailable worker_lost answer_unconfirmed stop_unconfirmed)
+  @spec uncertain?(term()) :: boolean()
+  def uncertain?({:store_unavailable, :timeout}), do: true
+  def uncertain?({:linked, code}) when is_binary(code), do: code in @uncertain
+  def uncertain?(reason) when is_atom(reason), do: Atom.to_string(reason) in @uncertain
+  def uncertain?(_), do: false
+
   @doc "Code follows the execution host's master switch, independent of chat and job consent."
   @spec available?(keyword()) :: boolean()
   def available?(opts \\ []) when is_list(opts),
@@ -67,6 +85,17 @@ defmodule FermixCore.Coding.Protocol do
       "The provider could not serve the request. Check the last result before retrying.",
     "owner_stop" => "You stopped this turn. Check for partial changes before continuing.",
     "access_revoked" => "Code access was withdrawn. Check permissions on the execution computer.",
+    "access_changed" => "The project or its access changed before the prompt could be sent.",
+    "stale_spec" =>
+      "The approved specification changed. Review the current file before building.",
+    "binding_mismatch" =>
+      "The CLI opened a different session. Check the original session before resuming.",
+    "too_many_decisions" =>
+      "Too many requests are waiting for an answer. Check the native session.",
+    "input_failed" =>
+      "The coding agent could not receive the prompt. Check the session before retrying.",
+    "invalid_finding" =>
+      "The selected review findings changed. Reopen the review before sending.",
     "worker_lost" =>
       "Fermix lost contact with the coding worker. Check the native session before continuing.",
     "stop_unconfirmed" => "Fermix could not confirm the stop. Check the original computer.",
@@ -122,6 +151,13 @@ defmodule FermixCore.Coding.Protocol do
     "executor_offline" => "This computer is offline. Keep the draft until it reconnects.",
     "executor_unavailable" =>
       "Code is unavailable on this computer. Keep the draft and check the original session after reconnecting.",
+    "executor_timeout" => "The computer did not answer in time. Refresh the original view.",
+    "executor_busy" =>
+      "This computer could not start the request while it was busy. Check the current session.",
+    "store_unavailable" =>
+      "The coding database is unavailable on this computer. Check the engine before continuing.",
+    "driver_unavailable" =>
+      "The coding session could not start on this computer. Check the engine.",
     "worker_unavailable" =>
       "The coding worker is unavailable on this computer. Check the engine installation.",
     "previously_rejected" =>
@@ -133,6 +169,7 @@ defmodule FermixCore.Coding.Protocol do
     "already_resolved" => "This request was already answered. Refresh the session.",
     "expired_action" => "Reconnect and check the existing receipt before starting a new action.",
     "frame_too_large" => "This result is too large to display. Open a smaller selection.",
+    "directory_too_large" => "This folder has too many entries to list. Choose a smaller folder.",
     "operation_failed" => "Code could not complete this request. Check the session status."
   }
 
@@ -148,6 +185,8 @@ defmodule FermixCore.Coding.Protocol do
     do: Map.put(error(id, :stale_revision), :revision, n)
 
   def error(id, {:workspace_locked, _}), do: error(id, :workspace_locked)
+  def error(id, {:store_unavailable, :timeout}), do: error(id, :outcome_unknown)
+  def error(id, {:store_unavailable, _}), do: error(id, :store_unavailable)
 
   def error(id, {:linked, code}) when is_binary(code) do
     if Regex.match?(~r/\A[a-z][a-z0-9_]{0,63}\z/, code),

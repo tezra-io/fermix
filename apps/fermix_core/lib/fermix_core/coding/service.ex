@@ -13,6 +13,8 @@ defmodule FermixCore.Coding.Service do
   alias FermixCore.Coding.Dictation
   alias FermixCore.Coding.Follow
   alias FermixCore.Coding.Host
+  alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Live
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Projects
   alias FermixCore.Coding.Protocol
@@ -117,8 +119,27 @@ defmodule FermixCore.Coding.Service do
     end
   end
 
-  defp local_offer(%{local_id: nil}, name),
-    do: {:ok, [], [%{name: name, reason: :store_unavailable}]}
+  defp local_offer(%{local_id: nil, local_error: reason}, name) do
+    # A raw SQLite or filesystem reason can contain private host paths.
+    safe =
+      case reason do
+        code
+        when code in [
+               :home_changed,
+               :executor_changed,
+               :missing_committed_ledger,
+               :ledger_inventory_mismatch,
+               :missing_ledger_marker,
+               :invalid_epoch
+             ] ->
+          code
+
+        _ ->
+          :store_unavailable
+      end
+
+    {:ok, [], [%{name: name, reason: safe}]}
+  end
 
   defp local_offer(scope, name) do
     with {:ok, continued} <- home(scope, {:device, scope}) do
@@ -215,6 +236,31 @@ defmodule FermixCore.Coding.Service do
     end
   end
 
+  # Continue itself authorizes this one activation. The durable grant is
+  # published only after the chosen computer has acknowledged the binding.
+  defp perform(s, %{"type" => "coding_continue"} = request) do
+    token = Native.id()
+
+    check = fn ->
+      enabled(s.opts) == :ok and home(s, {:continuing, s, token}) == {:ok, true}
+    end
+
+    with {:ok, :pending} <- home(s, {:begin_continue, s, token}),
+         {:ok, view} <- Route.call(Map.put(s, :authorized?, check), request),
+         true <- (view[:continued] || view["continued"]) == true,
+         :ok <- enabled(s.opts),
+         :ok <- validate_window(s, request),
+         {:ok, current} <- Route.select(s, s.executor_id),
+         :ok <- target(current, request),
+         {:ok, :granted} <- home(current, {:grant_device, current, token}) do
+      :ok = Activity.signal(s.opts, :code_follow, :reconcile)
+      {:ok, view}
+    else
+      false -> {:error, :invalid_receipt}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp perform(s, request) do
     with {:ok, view} <- route(s, request) do
       :ok = announce(s, request["type"])
@@ -248,11 +294,8 @@ defmodule FermixCore.Coding.Service do
       {:ok, n} ->
         {:ok, n >= 100}
 
-      {:error, why} when why in [:executor_offline, :executor_unavailable, :outcome_unknown] ->
-        {:ok, true}
-
-      {:error, why} ->
-        {:error, why}
+      {:error, why} = error ->
+        if Protocol.uncertain?(why), do: {:ok, true}, else: error
     end
   end
 
@@ -353,9 +396,32 @@ defmodule FermixCore.Coding.Service do
     end)
   end
 
-  @spec revoke(map()) :: :ok | {:error, term()}
-  def revoke(%{repo: _} = scope) do
-    with {:ok, :revoked} <- home(scope, {:revoke_device, scope}), do: :ok
+  @doc "Withdraw the pairing at its home. The trust store has already removed the device."
+  @spec revoke(String.t(), keyword()) :: :ok
+  def revoke(device, opts \\ []) when is_binary(device) and device != "" and is_list(opts) do
+    :ok = Repo.revoke_coding_device(Keyword.get(opts, :repo, Repo), device)
+    disconnect(Keyword.get(opts, :registry, FermixCore.Coding.Registry), device)
+  end
+
+  @doc "Disabling the feature also stops managed turns while session discovery is unavailable."
+  @spec disable(keyword()) :: :ok
+  def disable(opts \\ []) when is_list(opts) do
+    registry = Keyword.get(opts, :registry, FermixCore.Coding.Registry)
+    :ok = disconnect(registry, :all)
+    :ok = Live.revoke(registry, :all)
+    GenServer.cast(Keyword.get(opts, :index, Index), :disabled)
+  end
+
+  defp disconnect(registry, device) do
+    if registry && Process.whereis(registry) do
+      Registry.dispatch(registry, :clients, &close_clients(&1, device))
+    end
+
+    :ok
+  end
+
+  defp close_clients(entries, device) do
+    for {pid, id} <- entries, device == :all or device == id, do: send(pid, :coding_revoked)
   end
 
   @spec permitted?(map()) :: boolean()
@@ -394,11 +460,7 @@ defmodule FermixCore.Coding.Service do
     end
   end
 
-  defp authorized(scope, "coding_continue") do
-    with {:ok, :granted} <- home(scope, {:grant_device, scope}) do
-      Activity.signal(scope.opts, :code_follow, :reconcile)
-    end
-  end
+  defp authorized(_scope, "coding_continue"), do: :ok
 
   defp authorized(scope, _type) do
     case home(scope, {:device, scope}) do

@@ -25,8 +25,17 @@ defmodule FermixCore.Coding.BriefBatch do
   def run(opts) when is_list(opts) do
     with :ok <- privacy(opts),
          {:ok, work} <- Briefs.home(opts, :work) do
-      state = %{calls: 0, saved: 0, bytes: 0, errors: 0}
+      state = %{calls: 0, saved: 0, bytes: 0, errors: 0, reasons: %{}}
       {:ok, Enum.reduce(work, state, &project(&1, opts, &2))}
+    end
+  end
+
+  @doc "Deliver pending withdrawals only, without selecting a new route or invoking a model."
+  @spec withdrawals(keyword()) :: {:ok, map()} | {:error, term()}
+  def withdrawals(opts) when is_list(opts) do
+    with {:ok, work} <- Briefs.home(opts, :work) do
+      dirty = Enum.filter(work, fn {_, grant} -> grant.dirty and is_nil(grant.route_id) end)
+      {:ok, Enum.reduce(dirty, %{calls: 0, errors: 0, reasons: %{}}, &project(&1, opts, &2))}
     end
   end
 
@@ -48,7 +57,7 @@ defmodule FermixCore.Coding.BriefBatch do
         state
       end
     else
-      {:error, _reason} -> error(state)
+      {:error, _reason} -> error(state, :sync_failed)
     end
   end
 
@@ -59,7 +68,7 @@ defmodule FermixCore.Coding.BriefBatch do
            BriefLink.call(s, g, "pending") do
       Enum.reduce_while(jobs, state, fn job, acc -> process(s, g, job, acc) end)
     else
-      _ -> error(state)
+      _ -> error(state, :pending_unavailable)
     end
   end
 
@@ -81,14 +90,20 @@ defmodule FermixCore.Coding.BriefBatch do
       result = summarize(s.opts, route, id, messages)
       {:cont, publish(s, g, job, result, charged)}
     else
-      {:error, :already_charged} -> {:cont, commit(s, g, job, [], acc)}
+      {:error, :already_charged} -> {:cont, commit(s, g, job, {:error, :already_charged}, acc)}
       {:error, reason} when reason in [:batch_full, :budget_or_permission_changed] -> {:halt, acc}
-      _ -> {:cont, error(acc)}
+      {:error, :invalid_evidence} -> {:cont, error(acc, :invalid_evidence)}
+      _ -> {:cont, error(acc, :reservation_failed)}
     end
   end
 
   defp key(job), do: Map.take(job, ~w(task_id revision stamp))
-  defp error(acc), do: %{acc | errors: acc.errors + 1}
+  # Only closed local categories leave the sweep. Never include a prompt,
+  # host path, project identifier or provider diagnostic in a log.
+  defp error(acc, kind) do
+    reasons = Map.update(acc.reasons, kind, 1, &(&1 + 1))
+    %{acc | errors: acc.errors + 1, reasons: reasons}
+  end
 
   # Byte accounting is conservative for byte-tokenizing models. Do not
   # rely on the English-only approximation of four characters per token.
@@ -160,7 +175,7 @@ defmodule FermixCore.Coding.BriefBatch do
          {:ok, _} <- Briefs.resolve(s.opts, g.route_id) do
       commit(s, g, job, selection(job, result), acc)
     else
-      _ -> error(acc)
+      _ -> error(acc, :route_changed)
     end
   end
 
@@ -169,26 +184,26 @@ defmodule FermixCore.Coding.BriefBatch do
 
     if Enum.all?(ids, &Map.has_key?(sources, &1)),
       do: Enum.map(ids, &Map.take(sources[&1], ~w(id kind text))),
-      else: []
+      else: {:error, :invalid_summary}
   end
 
-  defp selection(_, _), do: []
+  defp selection(_, {:error, _} = error), do: error
 
-  defp commit(s, g, job, [], acc) do
+  defp commit(s, g, job, {:error, category}, acc) do
     case BriefLink.call(s, g, "failure", key(job)) do
       {:ok, %{"status" => "failed"}} ->
-        error(acc)
+        error(acc, category)
 
       _ ->
         Logger.warning("Code brief coverage could not be recorded")
-        error(acc)
+        error(acc, :failure_not_recorded)
     end
   end
 
   defp commit(s, g, job, facts, acc) do
     case BriefLink.call(s, g, "save", Map.put(key(job), "facts", facts)) do
       {:ok, %{"status" => "saved"}} -> %{acc | saved: acc.saved + 1}
-      _ -> error(acc)
+      _ -> error(acc, :save_failed)
     end
   end
 end

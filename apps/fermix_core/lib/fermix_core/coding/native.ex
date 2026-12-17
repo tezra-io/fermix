@@ -19,19 +19,12 @@ defmodule FermixCore.Coding.Native do
     home = Keyword.get_lazy(opts, :home, &System.user_home!/0)
     path = Keyword.get_lazy(opts, :path, fn -> System.get_env("PATH") end)
     user = Keyword.get_lazy(opts, :user, &Identity.username/0)
-    Env.build(executable, args, profile(vendor, opts), home: home, path: path, user: user)
-  end
 
-  defp profile(vendor, opts) do
-    {key, env} =
-      if vendor == "codex",
-        do: {:codex_home, "CODEX_HOME"},
-        else: {:claude_config_dir, "CLAUDE_CONFIG_DIR"}
-
-    case Keyword.get(opts, key) do
-      nil -> Identity.vendor_config_env(vendor)
-      dir when is_binary(dir) and dir != "" -> %{env => dir}
-    end
+    Env.build(executable, args, Identity.vendor_config_env(vendor, opts),
+      home: home,
+      path: path,
+      user: user
+    )
   end
 
   @spec spec(Env.built(), map()) :: map()

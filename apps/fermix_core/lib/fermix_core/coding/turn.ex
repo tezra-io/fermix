@@ -15,14 +15,27 @@ defmodule FermixCore.Coding.Turn do
   @outcomes ~w(completed failed interrupted unknown)
 
   @spec execute(term(), tuple() | :recover) :: {:ok, term()} | {:error, term()}
-  def execute(conn, {:begin, %{source: :code, roots: [_ | _], action: action} = claim})
-      when action in ~w(start build continue review_once) do
-    DB.in_transaction(conn, fn -> begin_turn(conn, claim) end)
+  def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})
+      when action in ~w(start build continue review_once) and is_binary(root) do
+    fields = ~w(home owner actor request_id generation holder digest task_id turn_id
+                folder_id cwd profile agent account_id)a
+
+    with true <- Enum.all?(fields, &is_binary(claim[&1])),
+         true <- is_integer(claim[:expected_rev]) and is_integer(claim[:folder_revision]),
+         {:ok, permissions} <- Jason.encode(claim[:permissions] || %{}) do
+      DB.in_transaction(conn, fn ->
+        begin_turn(conn, Map.put(claim, :requested_policy, permissions))
+      end)
+    else
+      _invalid -> {:error, :invalid_claim}
+    end
   end
+
+  def execute(_, {:begin, _}), do: {:error, :invalid_claim}
 
   def execute(conn, {:settle, receipt, result, release})
       when is_map(receipt) and result in @outcomes and release in [:release, :idle, :fence] do
-    DB.in_transaction(conn, fn -> settle(conn, receipt, result, release) end)
+    transaction(conn, receipt, fn -> settle(conn, receipt, result, release) end)
   end
 
   def execute(conn, {:receipt, home, actor, id})
@@ -42,11 +55,19 @@ defmodule FermixCore.Coding.Turn do
   end
 
   def execute(conn, {:transition, r, event}) when is_map(r),
-    do: DB.in_transaction(conn, fn -> Lifecycle.transition(conn, r, event) end)
+    do: transaction(conn, r, fn -> Lifecycle.transition(conn, r, event) end)
 
   def execute(conn, :recover), do: DB.in_transaction(conn, fn -> recover(conn) end)
 
   def execute(_conn, _op), do: {:error, :invalid_turn}
+
+  defp transaction(conn, receipt, operation) do
+    fields = ~w(home actor request_id task_id thread_id turn_id generation action)a
+
+    if Enum.all?(fields, &is_binary(receipt[&1])),
+      do: DB.in_transaction(conn, operation),
+      else: {:error, :invalid_turn}
+  end
 
   # Only on a full executor boot, before driver admission. An OS pid
   # persisted by a previous boot is never sufficient proof of ownership.
@@ -58,7 +79,8 @@ defmodule FermixCore.Coding.Turn do
     ORDER BY t.started_at, t.turn_id
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, []) do
+    with :ok <- Admission.recover_presets(conn),
+         {:ok, rows} <- DB.query_all(conn, sql, []) do
       Enum.reduce_while(rows, {:ok, 0}, fn row, {:ok, n} -> recover_row(conn, row, n) end)
     end
   end
@@ -132,14 +154,14 @@ defmodule FermixCore.Coding.Turn do
 
   defp check_task(conn, %{action: "review_once"} = c), do: ReviewStore.check(conn, c)
 
-  defp check_task(conn, c) do
+  defp check_task(conn, %{roots: [root | _]} = c) do
     sql = """
     SELECT t.revision,t.primary_thread,h.vendor,h.account_id,t.worktree_root,t.folder_id
     FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
     WHERE t.home=? AND t.owner=? AND t.task_id=?
     """
 
-    binding = [c.expected_rev, c.holder, c.agent, c.account_id, hd(c.roots), c.folder_id]
+    binding = [c.expected_rev, c.holder, c.agent, c.account_id, root, c.folder_id]
 
     case DB.query_all(conn, sql, [c.home, c.owner, c.task_id]) do
       {:ok, [[rev | _]]} when rev != c.expected_rev ->
@@ -159,7 +181,7 @@ defmodule FermixCore.Coding.Turn do
     end
   end
 
-  defp bind_task(conn, %{expected_rev: 0} = c) do
+  defp bind_task(conn, %{expected_rev: 0, roots: [root | _]} = c) do
     sql = """
     INSERT INTO coding_tasks(task_id,home,owner,folder_id,worktree_root,title,primary_thread,
       project_id,membership,revision,source_task,source_revision,artifact_id,purpose,updated_at)
@@ -178,8 +200,8 @@ defmodule FermixCore.Coding.Turn do
       c.home,
       c.owner,
       c.folder_id,
-      hd(c.roots),
-      c.title,
+      root,
+      c[:title],
       c.holder,
       c[:project_id],
       membership,
@@ -243,7 +265,7 @@ defmodule FermixCore.Coding.Turn do
       c[:source_turn_id],
       c[:base],
       c[:fingerprint],
-      Jason.encode!(c[:permissions] || %{}),
+      c.requested_policy,
       c[:effort],
       c.holder,
       c.task_id

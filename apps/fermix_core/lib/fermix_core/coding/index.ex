@@ -20,7 +20,6 @@ defmodule FermixCore.Coding.Index do
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.Role
-  alias FermixCore.Memory.Repo
 
   @repair_ms 15 * 60_000
   @coalesce_ms 200
@@ -28,12 +27,6 @@ defmodule FermixCore.Coding.Index do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts),
     do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
-
-  @spec notify(:disabled | {:revoke_device, String.t()}) :: :ok
-  def notify(event) when event == :disabled or elem(event, 0) == :revoke_device do
-    if pid = Process.whereis(__MODULE__), do: GenServer.cast(pid, event)
-    :ok
-  end
 
   @spec activate(map(), GenServer.server()) :: :ok | {:error, term()}
   def activate(source, server \\ __MODULE__) when is_map(source),
@@ -71,7 +64,6 @@ defmodule FermixCore.Coding.Index do
       tasks: %{},
       timer: nil,
       store: Keyword.get(opts, :store, MachineStore),
-      repo: Keyword.get(opts, :repo, Repo),
       enabled?: Keyword.get(opts, :enabled?, &Config.enabled?/0),
       registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry),
       watch: Keyword.get(opts, :watch, &Watcher.open/1),
@@ -152,20 +144,7 @@ defmodule FermixCore.Coding.Index do
   end
 
   @impl true
-  def handle_cast({:revoke_device, device}, state) when is_binary(device) do
-    disconnect(state.registry, device)
-
-    case Repo.coding({:revoke_all, device}, server: state.repo) do
-      {:ok, :revoked} -> :revoked
-      {:error, reason} -> Logger.error("Could not withdraw Code access: #{inspect(reason)}")
-    end
-
-    {:noreply, state}
-  end
-
   def handle_cast(:disabled, state) do
-    disconnect(state.registry, :all)
-    :ok = Live.revoke(state.registry, :all)
     {:noreply, Enum.reduce(Map.keys(state.sources), state, &detach(&2, &1))}
   end
 
@@ -241,27 +220,9 @@ defmodule FermixCore.Coding.Index do
     Enum.each(state.sources, fn {_k, item} -> release(item) end)
   end
 
-  defp disconnect(registry, device) do
-    if registry && Process.whereis(registry) do
-      Registry.dispatch(registry, :clients, &close_clients(&1, device))
-    end
-  end
-
-  defp close_clients(entries, device) do
-    for {pid, id} <- entries, device == :all or device == id, do: send(pid, :coding_revoked)
-  end
-
   defp key(s), do: {s.home, s.owner, s.vendor}
 
-  defp source(%{dir: _} = s, _opts), do: s
-
-  defp source(s, opts) do
-    case {s.vendor, opts[:codex_home], opts[:claude_config_dir]} do
-      {"codex", dir, _} when is_binary(dir) -> Map.put(s, :dir, dir)
-      {"claude", _, dir} when is_binary(dir) -> Map.put(s, :dir, Path.join(dir, "projects"))
-      _ -> Watcher.source(s)
-    end
-  end
+  defp source(s, opts), do: Watcher.source(s, opts)
 
   # Pause the old generation before any file watch or scan. The CLI status
   # call runs off the observer, which can still revoke it or serve a request.
@@ -314,6 +275,7 @@ defmodule FermixCore.Coding.Index do
 
   defp checked(state, s, %{ready: true}), do: reject(state, s, :account_changed)
   defp checked(state, s, %{state: reason}), do: reject(state, s, reason)
+  defp checked(state, s, {:error, reason}), do: reject(state, s, reason)
   defp checked(state, s, _), do: reject(state, s, :unverified)
 
   defp reject(state, s, reason) do
@@ -329,6 +291,12 @@ defmodule FermixCore.Coding.Index do
   end
 
   defp suspend_profile(state, s, :missing), do: catalog(state, {:pause, s, :missing})
+
+  # A failed probe proves nothing about account ownership. Keep the binding
+  # and any queued brief work inaccessible until identity can be verified.
+  defp suspend_profile(state, s, reason)
+       when reason not in [:account_changed, :signed_out, :expired, :not_permitted],
+       do: catalog(state, {:pause, s, :checking})
 
   defp suspend_profile(state, s, reason) do
     with {:ok, :revoked} = result <- catalog(state, {:revoke, Map.put(s, :suspended, reason)}) do
@@ -404,6 +372,12 @@ defmodule FermixCore.Coding.Index do
   end
 
   defp file_event(state, _k, :ignore), do: state
+
+  defp file_event(state, k, :limited) do
+    # Keep the valid hints. Never represent partial watch coverage as live.
+    state = put_in(state.sources[k].watching, :limited)
+    file_event(state, k, :overflow)
+  end
 
   defp file_event(state, k, :overflow) do
     item = state.sources[k]

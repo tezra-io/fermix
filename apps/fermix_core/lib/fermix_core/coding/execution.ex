@@ -7,7 +7,6 @@ defmodule FermixCore.Coding.Execution do
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Host
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Options
@@ -133,16 +132,6 @@ defmodule FermixCore.Coding.Execution do
 
   # The isolated reviewer already verified the account and its tool-free
   # profile. Running an ordinary probe here could start a user's MCP server.
-  defp account(s, task) do
-    opts = Keyword.put(Keyword.get(s.opts, :vendor_opts, []), :expected_account, task.account_id)
-
-    case Keyword.get(s.opts, :check, &Host.check/2).(task.agent, opts) do
-      %{ready: true, account_id: id} when id == task.account_id -> :ok
-      %{ready: true} -> {:error, :account_changed}
-      %{state: reason} -> {:error, reason}
-    end
-  end
-
   defp prepare(s, %{review: %{program: program}} = task, req) do
     case Keyword.fetch(s.opts, :prepare) do
       {:ok, build} -> build.(task, req, s.opts)
@@ -153,7 +142,7 @@ defmodule FermixCore.Coding.Execution do
   defp prepare(s, task, req) do
     case Keyword.fetch(s.opts, :prepare) do
       {:ok, build} ->
-        with :ok <- account(s, task), do: build.(task, req, s.opts)
+        with {:ok, _, _} <- Options.account(s, task), do: build.(task, req, s.opts)
 
       :error ->
         Options.prepare(task, req, s)
@@ -185,26 +174,13 @@ defmodule FermixCore.Coding.Execution do
   defp reserve(s, req, c, program) do
     sup = Keyword.get(s.opts, :sessions, FermixCore.Coding.Sessions)
 
-    case DynamicSupervisor.start_child(sup, {Live, {s, c, req, program}}) do
-      {:ok, _pid} ->
-        receipt = %{
-          task_id: c.task_id,
-          thread_id: c.holder,
-          turn_id: c.turn_id,
-          project_id: c[:project_id],
-          revision: c.expected_rev + 1
-        }
-
-        {:ok, published(s, Map.put(receipt, :action, c.action))}
+    case DynamicSupervisor.start_child(sup, {Live, {s, c.task_id, self()}}) do
+      {:ok, pid} ->
+        with {:ok, receipt} <- Live.admit(pid, s, c, req, program),
+             do: {:ok, published(s, receipt)}
 
       {:error, {:already_started, _}} ->
         existing(s, req)
-
-      {:error, {:rejected, reason}} ->
-        {:error, reason}
-
-      {:error, {:duplicate, r}} ->
-        {:ok, published(s, r)}
 
       {:error, _reason} ->
         {:error, :driver_unavailable}

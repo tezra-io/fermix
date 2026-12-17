@@ -37,7 +37,7 @@ defmodule FermixCoding.Bridge do
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
     case Enum.find(state.sessions, fn {_id, {_, watch}} -> watch == ref end) do
-      {id, _} -> reply(state, id, %{"type" => "exit", "error" => "session_lost"})
+      {id, _} -> reply(state, id, Wire.exit_frame(%{"error" => "session_lost"}))
       nil -> {:noreply, state}
     end
   end
@@ -54,11 +54,9 @@ defmodule FermixCoding.Bridge do
         {:noreply, %{state | sessions: sessions}}
 
       {:error, _} ->
-        reply(state, id, %{"type" => "exit", "error" => "start_failed"})
+        reply(state, id, Wire.exit_frame(%{"error" => "start_failed"}))
     end
   end
-
-  defp route(state, %{"type" => "shutdown"}, _id), do: shutdown(state)
 
   defp route(state, message, id) do
     case Map.fetch(state.sessions, id) do

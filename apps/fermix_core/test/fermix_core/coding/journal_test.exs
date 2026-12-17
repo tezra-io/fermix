@@ -74,6 +74,47 @@ defmodule FermixCore.Coding.JournalTest do
 
   defp machine(ctx, op), do: MachineStore.operation(op, server: ctx.store)
 
+  test "malformed provider metadata cannot take down the machine or partially change a turn",
+       ctx do
+    assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
+
+    assert {:ok, :dispatching} =
+             machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+
+    change = fn op -> machine(ctx, {:turn, {:transition, r, op}}) end
+
+    assert {:error, :invalid_transition} =
+             change.({:bound, "native", nil, nil, %{"mode" => self()}})
+
+    assert {:error, :invalid_transition} = change.({:bound, "native", nil, nil, %{"mode" => []}})
+
+    assert {:error, :invalid_turn} =
+             machine(ctx, {:turn, {:transition, %{}, {:observed, "event", nil}}})
+
+    assert {:ok, :running} = change.({:bound, "native", nil, nil, %{}})
+
+    assert {:error, :invalid_transition} =
+             machine(
+               ctx,
+               {:turn, {:settle, Map.put(r, :usage, %{tokens: self()}), "completed", :release}}
+             )
+
+    assert {:ok, "running"} = machine(ctx, {:turn, {:state, r}})
+    assert {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+
+    assert {:ok, %{outcome: "completed"}} =
+             machine(ctx, {:turn, {:settle, r, "completed", :release}})
+  end
+
+  test "a malformed preference leaves the writer and the selected default unchanged", ctx do
+    save = fn choice ->
+      machine(ctx, {:catalog, {:save_preference, ctx.claim, "codex", "account", 0, choice}})
+    end
+
+    assert {:error, :invalid_permission} = save.(%{"sandbox" => self()})
+    assert {:ok, %{revision: 1}} = save.(%{"sandbox" => "read-only"})
+  end
+
   test "accepting Stop withdraws live questions before the worker reports its outcome", ctx do
     assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
 
