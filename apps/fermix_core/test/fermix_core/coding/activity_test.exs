@@ -49,6 +49,20 @@ defmodule FermixCore.Coding.ActivityTest do
     assert [%{"text" => "done", "phase" => "final"}] = Activity.snapshot(final, :desktop, 0).items
   end
 
+  test "a step's file names reach only the desktop, as its command does" do
+    facts = %{"item_id" => "r1", "name" => "Read", "files" => ["notes.md"], "count" => 1}
+    s = row(initial(), "tool", Map.put(facts, "phase", "started"))
+    s = row(s, "tool", Map.merge(facts, %{"phase" => "final", "status" => "completed"}))
+
+    assert [%{"name" => "Read", "files" => ["notes.md"], "phase" => "final"}] =
+             Activity.snapshot(s, :desktop, 0).items
+
+    assert [%{"name" => "Read", "phase" => "final"} = phone] =
+             Activity.snapshot(s, :phone, 0).items
+
+    refute inspect(phone) =~ "notes.md"
+  end
+
   test "slow subscribers resync at a bounded encoded size, with independent positions" do
     s =
       Enum.reduce(1..120, initial(), fn i, s ->

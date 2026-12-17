@@ -88,6 +88,32 @@ defmodule FermixCore.Coding.HistoryTest do
     end
   end
 
+  test "a Claude step names its command and its file on the desktop only" do
+    use = fn name, input ->
+      block = %{"type" => "tool_use", "id" => "u1", "name" => name, "input" => input}
+      %{"type" => "assistant", "message" => %{"content" => [block]}}
+    end
+
+    bash = use.("Bash", %{"command" => "mix test", "description" => @secret})
+    edit = use.("Edit", %{"file_path" => "/project/src/tip.ex", "old_string" => @secret})
+    notebook = use.("NotebookEdit", %{"notebook_path" => "/project/a.ipynb"})
+
+    assert Items.claude(bash, :desktop) == [
+             %{kind: "command", name: "Bash", status: "observed", command: "mix test"}
+           ]
+
+    assert Items.claude(edit, :desktop) == [
+             %{kind: "files", name: "Edit", status: "observed", files: ["tip.ex"], count: 1}
+           ]
+
+    assert [%{files: ["a.ipynb"], count: 1}] = Items.claude(notebook, :desktop)
+
+    for {row, name} <- [{bash, "Bash"}, {edit, "Edit"}, {notebook, "NotebookEdit"}] do
+      assert [%{name: ^name, status: "observed"} = phone] = Items.claude(row, :phone)
+      assert Map.keys(phone) |> Enum.sort() == [:kind, :name, :status]
+    end
+  end
+
   test "Claude items keep opaque turn attribution across pages and changing speakers", ctx do
     rows = [
       %{type: "user", uuid: "user-1", message: %{content: "Question"}},

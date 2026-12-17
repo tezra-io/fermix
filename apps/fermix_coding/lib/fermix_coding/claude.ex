@@ -32,6 +32,7 @@ defmodule FermixCoding.Claude do
       mode: get_in(spec, ["permissions", "mode"]),
       model: spec["expected_model"],
       pending: %{},
+      tools: %{},
       review: spec["review"] == true
     }
   end
@@ -229,26 +230,50 @@ defmodule FermixCoding.Claude do
   defp block(%{"type" => "text", "text" => text}, s),
     do: {[Driver.item("reply", %{"phase" => "final", "text" => Driver.text(text, 8_192)})], s}
 
-  defp block(%{"type" => "tool_use", "name" => tool, "id" => id}, s) when is_binary(tool) do
-    kind =
-      cond do
-        tool == "Bash" -> "command"
-        tool in ~w(Write Edit MultiEdit NotebookEdit) -> "edit"
-        true -> "tool"
-      end
-
-    {[Driver.item(kind, %{"phase" => "started", "item_id" => id, "name" => tool})], s}
+  # A step's result names neither its tool nor its input, and the live view
+  # replaces an item by kind and id, so the result repeats what its call said.
+  defp block(%{"type" => "tool_use", "name" => tool, "id" => id} = item, s)
+       when is_binary(tool) do
+    {kind, facts} = step(tool, item["input"])
+    facts = Map.put(facts, "name", tool)
+    event = Driver.item(kind, Map.merge(facts, %{"phase" => "started", "item_id" => id}))
+    {[event], remember(s, id, {kind, facts})}
   end
 
   defp block(%{"type" => "tool_result", "tool_use_id" => id} = item, s) do
     {:ok, next, closed} = Approvals.resolve(s, :use_id, id)
     status = if item["is_error"], do: "failed", else: "completed"
-
-    {closed ++ [Driver.item("tool", %{"item_id" => id, "phase" => "final", "status" => status})],
-     next}
+    {kind, facts} = Map.get(next.tools, id, {"tool", %{}})
+    fields = Map.merge(facts, %{"item_id" => id, "phase" => "final", "status" => status})
+    {closed ++ [Driver.item(kind, fields)], %{next | tools: Map.delete(next.tools, id)}}
   end
 
   defp block(_, s), do: {[], s}
+
+  defp remember(s, id, step) when is_binary(id) and map_size(s.tools) < 64,
+    do: put_in(s.tools[id], step)
+
+  defp remember(s, _, _), do: s
+
+  # What a person reads on a step: the command a Bash call runs, and the file
+  # an edit or a read names, as Codex's command and file change items carry.
+  defp step("Bash", %{"command" => command}) when is_binary(command),
+    do: {"command", %{"text" => Driver.text(command, 256)}}
+
+  defp step("Bash", _), do: {"command", %{}}
+  defp step("NotebookEdit", input), do: {"edit", file(input, "notebook_path")}
+
+  defp step(tool, input) when tool in ~w(Write Edit MultiEdit),
+    do: {"edit", file(input, "file_path")}
+
+  defp step(_, input), do: {"tool", file(input, "file_path")}
+
+  defp file(input, key) do
+    case input do
+      %{^key => path} when is_binary(path) -> %{"files" => [Path.basename(path)], "count" => 1}
+      _ -> %{}
+    end
+  end
 
   @spec mode(term()) :: String.t() | nil
   def mode("default"), do: "manual"

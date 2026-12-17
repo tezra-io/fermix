@@ -25,7 +25,9 @@ defmodule FermixCore.Coding.Activity do
   defp mobile(stream, %{"kind" => "command"} = item),
     do: record(stream, Map.drop(item, ["text", "files"]))
 
-  defp mobile(stream, %{"kind" => "edit"} = item), do: record(stream, Map.delete(item, "files"))
+  defp mobile(stream, %{"kind" => kind} = item) when kind in ["edit", "tool"],
+    do: record(stream, Map.delete(item, "files"))
+
   defp mobile(stream, item), do: record(stream, item)
 
   defp record(stream, item) do

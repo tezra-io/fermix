@@ -353,4 +353,194 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, _, [{:write, %{"request" => %{"subtype" => "interrupt"}}}]} =
              Claude.control(s, %{"type" => "interrupt"})
   end
+
+  defp step(s, id, use_id, tool, input) do
+    use = %{"type" => "tool_use", "id" => use_id, "name" => tool, "input" => input}
+    message = %{"type" => "assistant", "session_id" => id, "message" => %{"content" => [use]}}
+    assert {:ok, s, [{:event, started}]} = Claude.native(s, message)
+    {s, started}
+  end
+
+  defp result(s, id, use_id, error?) do
+    block = %{"type" => "tool_result", "tool_use_id" => use_id, "content" => "ok"}
+    content = [Map.put(block, "is_error", error?)]
+    message = %{"type" => "user", "session_id" => id, "message" => %{"content" => content}}
+    assert {:ok, s, [{:event, final}]} = Claude.native(s, message)
+    {s, final}
+  end
+
+  test "a Bash step names its command when it starts and when its result arrives" do
+    {s, id} = running()
+    input = %{"command" => "python3 -m unittest -v test_tip", "description" => "Run the tests"}
+    {s, started} = step(s, id, "b1", "Bash", input)
+    {_, final} = result(s, id, "b1", false)
+
+    for item <- [started, final] do
+      assert %{"kind" => "command", "item_id" => "b1", "name" => "Bash"} = item
+      assert item["text"] == "python3 -m unittest -v test_tip"
+    end
+
+    assert started["phase"] == "started" and not Map.has_key?(started, "status")
+    assert final["phase"] == "final" and final["status"] == "completed"
+  end
+
+  test "an edit names its file under the same kind from start to result" do
+    {s, id} = running()
+    input = %{"file_path" => "/project/src/tip.py", "old_string" => "a", "new_string" => "b"}
+    {s, started} = step(s, id, "e1", "Edit", input)
+    {_, final} = result(s, id, "e1", true)
+
+    for item <- [started, final] do
+      assert %{"kind" => "edit", "item_id" => "e1", "name" => "Edit"} = item
+      assert item["files"] == ["tip.py"] and item["count"] == 1
+    end
+
+    assert final["status"] == "failed"
+    refute inspect([started, final]) =~ "/project/src"
+  end
+
+  test "a read keeps its name and file on its result, and an unknown result stays a bare tool" do
+    {s, id} = running()
+    {s, started} = step(s, id, "r1", "Read", %{"file_path" => "/project/README.md"})
+    {s, final} = result(s, id, "r1", false)
+
+    for item <- [started, final] do
+      assert %{"kind" => "tool", "item_id" => "r1", "name" => "Read", "count" => 1} = item
+      assert item["files"] == ["README.md"]
+    end
+
+    {_, unknown} = result(s, id, "r1", false)
+
+    assert unknown == %{
+             "type" => "item",
+             "kind" => "tool",
+             "item_id" => "r1",
+             "phase" => "final",
+             "status" => "completed"
+           }
+  end
+
+  test "open steps are remembered up to a bound, and a result past it stays a bare tool" do
+    {s, id} = running()
+
+    s =
+      Enum.reduce(1..65, s, fn n, s ->
+        {s, _} = step(s, id, "c#{n}", "Bash", %{"command" => "echo #{n}"})
+        s
+      end)
+
+    {s, first} = result(s, id, "c1", false)
+    assert %{"kind" => "command", "text" => "echo 1"} = first
+    {_, past} = result(s, id, "c65", false)
+    assert %{"kind" => "tool", "item_id" => "c65"} = past
+    refute Map.has_key?(past, "name")
+  end
+
+  defp card(s, tool, input, suggestions \\ []) do
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => tool,
+      "tool_use_id" => "use-" <> tool,
+      "input" => input,
+      "decision_reason" => "Needs approval",
+      "permission_suggestions" => suggestions
+    }
+
+    request = %{"type" => "control_request", "request_id" => "req", "request" => call}
+    assert {:ok, _, [{:event, card}]} = Claude.native(s, request)
+    card
+  end
+
+  test "a command card reads as its description over the exact command" do
+    {s, _} = running()
+    command = "python3 -m unittest -v test_tip"
+
+    described = card(s, "Bash", %{"command" => command, "description" => "Run the tip tests"})
+    assert {described["title"], described["detail"]} == {"Run the tip tests", command}
+
+    long = String.duplicate("a", 121)
+
+    for input <- [%{"command" => command}, %{"command" => command, "description" => long}] do
+      shown = card(s, "Bash", input)
+      assert {shown["title"], shown["detail"]} == {"Run a command", command}
+    end
+
+    unsandboxed = %{"command" => command, "dangerouslyDisableSandbox" => true}
+    raw = card(s, "Bash", unsandboxed)
+    assert raw["title"] == "Bash"
+    assert Jason.decode!(raw["detail"])["input"] == unsandboxed
+  end
+
+  test "an edit card shows the path, the old lines and the new lines" do
+    {s, _} = running()
+
+    edit = %{
+      "file_path" => "/project/src/tip.py",
+      "old_string" => "def tip(x):\n    return x",
+      "new_string" => "def tip(x):\n    return x * 0.2"
+    }
+
+    shown = card(s, "Edit", edit)
+    assert {shown["kind"], shown["title"]} == {"edit", "Edit tip.py"}
+
+    assert shown["detail"] ==
+             "/project/src/tip.py\n- def tip(x):\n-     return x\n+ def tip(x):\n+     return x * 0.2"
+
+    every = card(s, "Edit", Map.put(edit, "replace_all", true))
+    assert String.ends_with?(every["detail"], "\n+     return x * 0.2\nReplace every match")
+
+    multi = %{
+      "file_path" => "/project/a.txt",
+      "edits" => [
+        %{"old_string" => "one", "new_string" => "1"},
+        %{"old_string" => "two", "new_string" => "2", "replace_all" => true}
+      ]
+    }
+
+    shown = card(s, "MultiEdit", multi)
+    assert shown["title"] == "Edit a.txt"
+    assert shown["detail"] == "/project/a.txt\n- one\n+ 1\n\n- two\n+ 2\nReplace every match"
+  end
+
+  test "a write card shows the path and the whole content, and an odd shape stays raw" do
+    {s, _} = running()
+    write = card(s, "Write", %{"file_path" => "/project/notes.md", "content" => "# Notes\nHi\n"})
+
+    assert {write["title"], write["detail"]} ==
+             {"Write notes.md", "/project/notes.md\n\n# Notes\nHi\n"}
+
+    notebook =
+      card(s, "NotebookEdit", %{"notebook_path" => "/p/a.ipynb", "new_source" => "x = 1"})
+
+    assert {notebook["title"], notebook["detail"]} == {"Edit a.ipynb", "/p/a.ipynb\n+ x = 1"}
+
+    odd = %{"file_path" => "/project/notes.md", "content" => 42}
+    raw = card(s, "Write", odd)
+    assert raw["title"] == "Write"
+    assert %{"tool" => "Write", "input" => ^odd} = Jason.decode!(raw["detail"])
+  end
+
+  test "a saved rule says in plain words where it applies" do
+    {s, _} = running()
+
+    labels =
+      for dst <- ~w(localSettings projectSettings userSettings session) do
+        rule = %{
+          "type" => "addRules",
+          "behavior" => "allow",
+          "destination" => dst,
+          "rules" => [%{"toolName" => "Bash", "ruleContent" => "make test"}]
+        }
+
+        shown = card(s, "Bash", %{"command" => "make test"}, [rule])
+        Enum.at(shown["choices"], 1)["label"]
+      end
+
+    assert labels == [
+             "Always allow make test in this project",
+             "Always allow make test in this project for everyone",
+             "Always allow make test in all your projects",
+             "Allow make test for this session"
+           ]
+  end
 end

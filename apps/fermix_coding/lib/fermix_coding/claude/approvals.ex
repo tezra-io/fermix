@@ -64,6 +64,16 @@ defmodule FermixCoding.Claude.Approvals do
         do: @deny,
         else: options
 
+    {title, detail} =
+      case readable(tool, input) do
+        {:ok, title, detail} -> {title, detail}
+        :error -> {tool, raw(tool, input, call, updates)}
+      end
+
+    {:ok, kind(tool), %{title: title, detail: detail, choices: permitted}, []}
+  end
+
+  defp raw(tool, input, call, updates) do
     detail = %{
       "tool" => tool,
       "input" => input,
@@ -71,9 +81,65 @@ defmodule FermixCoding.Claude.Approvals do
       "rules" => Enum.map(updates, &elem(&1, 2))
     }
 
-    {:ok, kind(tool),
-     %{title: tool, detail: Jason.encode!(detail, pretty: true), choices: permitted}, []}
+    Jason.encode!(detail, pretty: true)
   end
+
+  # A readable card shows the whole action. An input with a key its form
+  # does not show, such as a sandbox switch, keeps the raw form instead.
+  defp readable("Bash", %{"command" => command} = input) when is_binary(command) do
+    if only?(input, ~w(command description)),
+      do: {:ok, command_title(input["description"]), command},
+      else: :error
+  end
+
+  defp readable("Write", %{"file_path" => path, "content" => text} = input)
+       when is_binary(path) and is_binary(text) and map_size(input) == 2,
+       do: {:ok, "Write " <> Path.basename(path), path <> "\n\n" <> text}
+
+  defp readable("Edit", %{"file_path" => path} = input) when is_binary(path) do
+    case change(Map.delete(input, "file_path")) do
+      {:ok, lines} -> {:ok, "Edit " <> Path.basename(path), path <> "\n" <> lines}
+      :error -> :error
+    end
+  end
+
+  defp readable("MultiEdit", %{"file_path" => path, "edits" => edits} = input)
+       when is_binary(path) and is_list(edits) and length(edits) in 1..64 and
+              map_size(input) == 2 do
+    changes = Enum.map(edits, &change/1)
+
+    if Enum.all?(changes, &match?({:ok, _}, &1)),
+      do:
+        {:ok, "Edit " <> Path.basename(path),
+         path <> "\n" <> Enum.map_join(changes, "\n\n", &elem(&1, 1))},
+      else: :error
+  end
+
+  defp readable("NotebookEdit", %{"notebook_path" => path, "new_source" => text} = input)
+       when is_binary(path) and is_binary(text) and map_size(input) == 2,
+       do: {:ok, "Edit " <> Path.basename(path), path <> "\n" <> prefixed("+ ", text)}
+
+  defp readable(_, _), do: :error
+
+  defp command_title(text) when is_binary(text) and byte_size(text) in 1..120, do: text
+  defp command_title(_), do: "Run a command"
+
+  defp change(%{"old_string" => old, "new_string" => new} = edit)
+       when is_binary(old) and is_binary(new) do
+    every = Map.get(edit, "replace_all", false)
+
+    if only?(edit, ~w(old_string new_string replace_all)) and is_boolean(every) do
+      note = if every, do: ["Replace every match"], else: []
+      {:ok, Enum.join([prefixed("- ", old), prefixed("+ ", new) | note], "\n")}
+    else
+      :error
+    end
+  end
+
+  defp change(_), do: :error
+
+  defp prefixed(mark, text), do: text |> String.split("\n") |> Enum.map_join("\n", &(mark <> &1))
+  defp only?(input, keys), do: Enum.all?(Map.keys(input), &(&1 in keys))
 
   defp kind("Bash"), do: "command"
   defp kind(tool) when tool in ~w(Write Edit MultiEdit NotebookEdit), do: "edit"
@@ -108,16 +174,18 @@ defmodule FermixCoding.Claude.Approvals do
     do: {"allow_session", "Allow #{rule} for this session", update}
 
   defp suggestion(tool, rule, dst, update) do
-    impact =
+    {where, impact} =
       case dst do
         "localSettings" ->
-          "Allow matching calls for you in future sessions in this project."
+          {"in this project", "Allow matching calls for you in future sessions in this project."}
 
         "projectSettings" ->
-          "Allow matching calls in this project. Shared project settings can affect other contributors."
+          {"in this project for everyone",
+           "Allow matching calls in this project. Shared project settings can affect other contributors."}
 
         "userSettings" ->
-          "Allow matching calls in future sessions across this user's projects."
+          {"in all your projects",
+           "Allow matching calls in future sessions across this user's projects."}
       end
 
     details = %{
@@ -127,7 +195,7 @@ defmodule FermixCoding.Claude.Approvals do
       "revoke" => "Remove the matching rule in Claude Code permissions at the same scope."
     }
 
-    {"save_rule", "Save #{rule} in #{dst}", update, details}
+    {"save_rule", "Always allow #{rule} #{where}", update, details}
   end
 
   @spec answer(map(), map()) :: Driver.reply()

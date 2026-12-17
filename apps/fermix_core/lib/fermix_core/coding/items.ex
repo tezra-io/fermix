@@ -11,8 +11,8 @@ defmodule FermixCore.Coding.Items do
   @spec codex(map(), :phone | :desktop) :: [map()]
   def codex(%{"type" => "agentMessage", "text" => text}, _), do: text_item("reply", text)
 
-  def codex(%{"type" => "userMessage", "content" => blocks}, _) when is_list(blocks),
-    do: Enum.flat_map(blocks, &block(&1, "user"))
+  def codex(%{"type" => "userMessage", "content" => blocks}, audience) when is_list(blocks),
+    do: Enum.flat_map(blocks, &block(&1, "user", audience))
 
   def codex(%{"type" => "reasoning", "summary" => summary}, :desktop) when is_list(summary),
     do: Enum.flat_map(summary, &text_item("summary", &1))
@@ -40,9 +40,11 @@ defmodule FermixCore.Coding.Items do
   def claude(%{"type" => "assistant", "isApiErrorMessage" => true}, _),
     do: [%{kind: "warning", status: "failed"}]
 
-  def claude(%{"type" => role, "message" => %{"content" => body}} = row, _)
+  def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience)
       when role in ["user", "assistant"] do
-    if row["isMeta"] == true or row["isSidechain"] == true, do: [], else: content(body, role)
+    if row["isMeta"] == true or row["isSidechain"] == true,
+      do: [],
+      else: content(body, role, audience)
   end
 
   def claude(%{"type" => "system", "subtype" => "compact_boundary"}, _),
@@ -50,14 +52,17 @@ defmodule FermixCore.Coding.Items do
 
   def claude(_, _), do: []
 
-  defp content(body, role) do
+  defp content(body, role, audience) do
     kind = if role == "assistant", do: "reply", else: "user"
-    if is_list(body), do: Enum.flat_map(body, &block(&1, kind)), else: text_item(kind, body)
+
+    if is_list(body),
+      do: Enum.flat_map(body, &block(&1, kind, audience)),
+      else: text_item(kind, body)
   end
 
-  defp block(%{"type" => "text", "text" => text}, kind), do: text_item(kind, text)
+  defp block(%{"type" => "text", "text" => text}, kind, _), do: text_item(kind, text)
 
-  defp block(%{"type" => "tool_use", "name" => name}, _) when is_binary(name) do
+  defp block(%{"type" => "tool_use", "name" => name} = use, _, audience) when is_binary(name) do
     kind =
       case name do
         "Bash" -> "command"
@@ -65,10 +70,11 @@ defmodule FermixCore.Coding.Items do
         _ -> "tool"
       end
 
-    [%{kind: kind, name: limit(name, 128), status: "observed"}]
+    item = %{kind: kind, name: limit(name, 128), status: "observed"}
+    if audience == :desktop, do: [Map.merge(item, facts(name, use["input"]))], else: [item]
   end
 
-  defp block(%{"type" => "tool_result"} = block, _),
+  defp block(%{"type" => "tool_result"} = block, _, _),
     do: [
       %{
         kind: "tool_result",
@@ -76,7 +82,25 @@ defmodule FermixCore.Coding.Items do
       }
     ]
 
-  defp block(_, _), do: []
+  defp block(_, _, _), do: []
+
+  # The desktop reads what a step ran or changed, as Codex's command carries.
+  defp facts("Bash", %{"command" => command}) when is_binary(command),
+    do: %{command: limit(command, 2048)}
+
+  defp facts("NotebookEdit", input), do: file(input, "notebook_path")
+
+  defp facts(name, input) when name in ["Write", "Edit", "MultiEdit"],
+    do: file(input, "file_path")
+
+  defp facts(_, _), do: %{}
+
+  defp file(input, key) do
+    case input do
+      %{^key => path} when is_binary(path) -> %{files: [Path.basename(path)], count: 1}
+      _ -> %{}
+    end
+  end
 
   defp status(value) when value in ~w(inProgress completed failed declined canceled), do: value
   defp status(_), do: "observed"
