@@ -124,6 +124,37 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{cursor: nil}} = catalog(ctx, {:progress, s})
   end
 
+  test "restricted rows name only the working folder on the first page and in changes", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, %{change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
+    row = %{entry(1, ctx) | cwd: Path.join([ctx.folder, "private-parent", "Client work"])}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
+    assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
+    assert {:ok, %{rows: [^task]}} = catalog(ctx, {:changes, s, cursor, 50})
+    assert %{folder_name: "Client work", folder_id: "folder", folder_revision: 1} = task
+    refute inspect(task) =~ "private-parent"
+    assert {:error, :access_required} = catalog(ctx, {:open, s, task.task_id})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, task.folder_id, task.folder_revision})
+    assert {:ok, %{rows: [open]}} = catalog(ctx, {:list, s, %{}})
+    refute Map.has_key?(open, :folder_name)
+    assert {:ok, :revoked} = catalog(ctx, {:ungrant, s, task.folder_id, open.folder_revision})
+
+    assert {:error, :stale_folder} =
+             catalog(ctx, {:grant, s, task.folder_id, task.folder_revision})
+  end
+
+  test "a folder name with misleading direction controls cannot label an approval", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    row = %{entry(1, ctx) | cwd: Path.join(ctx.folder, "private\u202Ename")}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
+    assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
+    assert task.restricted
+    refute Map.has_key?(task, :folder_name)
+    refute "grant" in task.allowed_actions
+  end
+
   test "new account is gated, duplicate discovery is a no-op, no title or root grants content",
        ctx do
     s = ctx.source

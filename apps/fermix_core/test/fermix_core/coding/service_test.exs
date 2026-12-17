@@ -365,6 +365,8 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, %{rows: [task]}} = Service.call(phone, request(phone, "coding_list"))
     assert task.restricted
     assert task.restriction == "access_required"
+    assert task.folder_name == "source"
+    refute inspect(task) =~ ctx.project
     assert task.allowed_actions == ~w(grant forget)
     assert task.observed_at == 100
     assert task.unread_count == 0

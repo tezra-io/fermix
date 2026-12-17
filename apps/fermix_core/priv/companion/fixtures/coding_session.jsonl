@@ -7,3 +7,8 @@
 {"type":"coding_changed","coding_v":1,"executor_id":"studio_02"}
 {"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_list","request_id":"r3"}
 {"type":"coding_result","coding_v":1,"request_id":"r3","result":{"executor_id":"studio_02","revision":2,"next_cursor":null,"rows":[]}}
+{"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_list","request_id":"r4"}
+{"type":"coding_result","coding_v":1,"request_id":"r4","result":{"executor_id":"studio_02","revision":3,"next_cursor":null,"rows":[{"task_id":"task_01","revision":1,"title":"Check totals","agent":"codex","source":"cli","status":"external","holder":"external","folder_id":"folder_03","folder_revision":4,"folder_name":"Client work","restricted":true,"restriction":"access_required","allowed_actions":["grant","forget"]}]}}
+{"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_grant","request_id":"r5","expected_rev":4,"action_window":"w8","folder_id":"folder_03"}
+{"type":"coding_result","coding_v":1,"request_id":"r5","result":{"approved":true,"folder_id":"folder_03","folder_revision":5,"project_id":"project_02","name":"Accounts"}}
+{"coding_v":1,"executor_id":"studio_02","binding_revision":7,"type":"coding_open","request_id":"r6","task_id":"task_01"}

@@ -35,7 +35,7 @@ defmodule FermixCore.Coding.Pages do
   """
 
   @select """
-    SELECT t.task_id,t.revision,t.title,t.folder_id,t.project_id,t.updated_at,t.pinned,t.archived,
+    SELECT t.task_id,t.revision,t.title,t.folder_id,r.root,t.project_id,t.updated_at,t.pinned,t.archived,
       h.vendor,h.model,h.source,h.holder,CASE WHEN s.coverage='missing' THEN 0 ELSE r.approved END,
       CASE WHEN s.coverage='missing' THEN 'unavailable' WHEN v.status='observed' THEN h.holder ELSE v.status END,#{@attributes}
     #{@tables}
@@ -211,6 +211,7 @@ defmodule FermixCore.Coding.Pages do
          rev,
          title,
          folder,
+         cwd,
          project,
          updated,
          pinned,
@@ -241,7 +242,24 @@ defmodule FermixCore.Coding.Pages do
       },
       attrs
     )
+    |> approval_label(cwd)
   end
+
+  # Show the folder being granted, which can be below the project root.
+  # Neither the path nor a project/title supplied by the agent is a label.
+  defp approval_label(%{restriction: "access_required"} = row, cwd) do
+    with "/" <> _ <- cwd,
+         name = Path.basename(cwd),
+         true <- byte_size(name) in 1..255 and String.valid?(name),
+         true <- String.trim(name) not in ["", ".", "..", "/"],
+         false <- Regex.match?(~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, name) do
+      Map.put(row, :folder_name, name)
+    else
+      _ -> %{row | allowed_actions: ~w(forget)}
+    end
+  end
+
+  defp approval_label(row, _), do: row
 
   defp annotate(fields, attrs) do
     {resumable, data} = Map.pop(Map.new(Enum.zip(@attribute_keys, attrs)), :resumable)

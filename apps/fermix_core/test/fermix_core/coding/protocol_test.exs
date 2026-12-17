@@ -118,6 +118,28 @@ defmodule FermixCore.Coding.ProtocolTest do
              Protocol.encode_event(put_in(frame.result.text, String.duplicate("\n", 16_384)))
   end
 
+  test "a restricted session grants its own folder and opens the same task without browsing" do
+    path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_session.jsonl")
+    frames = File.stream!(path) |> Enum.map(&Jason.decode!/1)
+    [list, page, grant, reply, open] = Enum.take(frames, -5)
+    assert [list["type"], grant["type"], open["type"]] == ~w(coding_list coding_grant coding_open)
+    assert [row] = page["result"]["rows"]
+    assert row["folder_name"] == "Client work"
+    assert row["allowed_actions"] == ~w(grant forget)
+    assert grant["expected_rev"] == row["folder_revision"]
+    assert grant["folder_id"] == row["folder_id"]
+    assert reply["result"]["approved"] == true
+    assert reply["result"]["folder_id"] == row["folder_id"]
+    assert reply["result"]["folder_revision"] == grant["expected_rev"] + 1
+    assert open["task_id"] == row["task_id"]
+
+    for req <- [list, grant, open] do
+      assert :ok = Protocol.validate(req)
+      assert req["executor_id"] == page["result"]["executor_id"]
+      refute Map.has_key?(req, "folder_name")
+    end
+  end
+
   test "a queued Stop has a stable receipt and a separate terminal result" do
     path = Application.app_dir(:fermix_core, "priv/companion/fixtures/coding_stop.jsonl")
     [stop, pending, query, outcome] = File.stream!(path) |> Enum.map(&Jason.decode!/1)

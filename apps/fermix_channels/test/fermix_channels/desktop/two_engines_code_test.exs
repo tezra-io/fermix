@@ -429,6 +429,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
              MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}}, store)
 
     assert {:ok, %{"rows" => [^task]}} = Service.call(scope, read)
+    assert task["folder_name"] == "checkout"
     refute inspect(task) =~ project
     assert {:ok, %{rows: []}} = Executor.call(scope, Map.put(read, "executor_id", scope.local_id))
     assert {:error, :stale_binding} = Service.call(scope, Map.put(read, "binding_revision", 1))

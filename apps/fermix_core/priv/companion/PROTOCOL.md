@@ -1781,6 +1781,22 @@ original `request_id`. Limit each stream to eight outstanding calls.
 The example exchange in `fixtures/coding_session.jsonl` uses fictitious
 identifiers. An app can receive changes between any two replies.
 
+For an existing session, show the access question in the selected session.
+Rows in `coding_list`, `coding_changes` and `coding_rows` offering `grant` include
+`folder_name`, the final component of the working directory on the executor.
+It can differ from the project name. Show it with the computer and session
+title. Never infer a folder from a title, browse for it, or send its name
+as authority. If the name is missing or unsafe, withhold the inline action.
+
+Explain that access covers Code sessions in this folder on that computer
+for this owner and home until revoked. Only explicit confirmation sends
+`coding_grant` with that row's `folder_id` and `folder_revision` as
+`expected_rev`. The executor rechecks the directory and revision. Only
+after a matching approved reply with the next revision may the app open
+the still-selected task on the same binding. Never replay an uncertain
+grant, create a new task or send a turn. A stale grant requires fresh
+metadata and a new decision.
+
 A linked computer can reconnect before its current permissions arrive.
 On `executor_unavailable`, preserve the draft and any outstanding receipt.
 After the computer advertises Code again, check `coding_status` with the
