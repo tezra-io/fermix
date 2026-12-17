@@ -84,7 +84,7 @@ defmodule FermixCore.Coding.SourcesTest do
 
     assert {:ok, %{title: "Check retries"}} = Transcript.header(ctx.transcript)
     assert {:ok, [row], nil} = Sources.claude_page(ctx.source, nil, [], ctx.opts)
-    assert row.holder == "unknown"
+    assert row.holder == "idle"
     assert row.source == "cli"
     refute inspect(row) =~ "private prompt"
   end
@@ -102,8 +102,11 @@ defmodule FermixCore.Coding.SourcesTest do
 
     finished = [%{"sessionId" => @id, "status" => "stopped"}]
 
-    assert {:ok, %{holder: "unknown"}} =
+    assert {:ok, %{holder: "idle"}} =
              Sources.claude_entry(ctx.transcript, ctx.source, finished, ctx.opts)
+
+    assert {:ok, %{holder: nil}} =
+             Sources.claude_entry(ctx.transcript, ctx.source, :passive, ctx.opts)
   end
 
   test "a Claude header captures the latest real prompt ID, never a tool result, sidechain or prompt text",

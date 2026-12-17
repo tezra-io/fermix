@@ -5,6 +5,8 @@ defmodule FermixCore.Coding.JournalTest do
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Recovery
+  alias FermixCore.Coding.Sources
+  alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
@@ -252,6 +254,102 @@ defmodule FermixCore.Coding.JournalTest do
     assert outside.previous_ref == managed.turn_ref and is_binary(managed.turn_ref)
     refute inspect([managed, outside]) =~ "owned-turn"
     assert external > completed
+  end
+
+  @session "5f0c1d2e-3a4b-4c5d-8e6f-7a8b9c0d1e2f"
+  @prompt "6a7b8c9d-0e1f-4a2b-9c3d-4e5f6a7b8c9d"
+
+  defp claude_turn(ctx) do
+    c = %{ctx.claim | agent: "claude"}
+
+    source = %{
+      home: c.home,
+      owner: "owner",
+      vendor: "claude",
+      account_id: "account",
+      generation: "profile"
+    }
+
+    {:ok, :active} = machine(ctx, {:catalog, {:activate, source}})
+    {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, c}})
+    {:ok, :dispatching} = machine(ctx, {:dispatch, r.thread_id, r.generation, "worker", 123})
+    bound = {:bound, @session, "selected", "anthropic", %{}}
+    {:ok, :running} = machine(ctx, {:turn, {:transition, r, bound}})
+    {:ok, :observed} = machine(ctx, {:turn, {:transition, r, {:observed, @prompt, "confirmed"}}})
+    {:ok, :reaped} = machine(ctx, {:reaped, r.thread_id, r.generation, "worker", 123})
+    {:ok, _} = machine(ctx, {:turn, {:settle, r, "completed", :release}})
+    {source, fn -> machine(ctx, {:catalog, {:open, source, c.task_id}}) end}
+  end
+
+  # Claude Code writes Fermix's picture before the words, then more output
+  # than either header window holds, so a rescan cannot read the prompt.
+  defp claude_transcript(ctx) do
+    path = Path.join(ctx.root, @session <> ".jsonl")
+    row = &Jason.encode!(Map.merge(%{sessionId: @session, cwd: ctx.root}, &1))
+    data = String.duplicate("A", 100_000)
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: data}}
+    words = %{type: "text", text: "Round the tip"}
+    said = &%{role: "assistant", model: "claude-test", content: [%{type: "text", text: &1}]}
+
+    rows = [
+      row.(%{type: "queue-operation"}),
+      row.(%{type: "user", uuid: @prompt, message: %{role: "user", content: [picture, words]}}),
+      row.(%{type: "assistant", uuid: "reply-1", message: said.(String.duplicate("b", 70_000))}),
+      row.(%{type: "assistant", uuid: "reply-2", message: said.("Done")})
+    ]
+
+    File.write!(path, Enum.map(rows, &[&1, "\n"]))
+    path
+  end
+
+  defp can_continue?({:ok, %{allowed_actions: actions}}), do: "turn" in actions
+
+  test "a Claude session Fermix drove takes its next turn after a rescan that cannot read its prompt",
+       ctx do
+    {source, open} = claude_turn(ctx)
+    assert {:ok, %{holder: "idle", revision: ended}} = open.()
+    path = claude_transcript(ctx)
+    assert {:ok, %{native_turn: nil}} = Transcript.header(path)
+    scan = &Sources.claude_entry(path, source, &1, [])
+
+    assert {:ok, released} = scan.([%{"sessionId" => @session, "status" => "stopped"}])
+    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [released], nil, :complete}})
+    assert {:ok, %{holder: "idle", revision: revision} = task} = state = open.()
+    assert can_continue?(state) and revision > ended
+
+    assert {:ok, %{turns: [%{intent: "start"}]}} =
+             machine(ctx, {:catalog, {:details, task, 0, 10}})
+
+    terminal = [%{"sessionId" => @session, "pid" => 9, "status" => "idle"}]
+    assert {:ok, held} = scan.(terminal)
+    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [held], nil, :complete}})
+    assert {:ok, %{holder: "external"}} = state = open.()
+    refute can_continue?(state)
+  end
+
+  test "a passive notice leaves a driven Claude session unverified until a rescan sees no process",
+       ctx do
+    {source, open} = claude_turn(ctx)
+
+    seen = %{
+      native_id: @session,
+      updated_at: 200,
+      source_path: Path.join(ctx.root, @session <> ".jsonl"),
+      source: "automation",
+      cwd: ctx.root,
+      root: ctx.root,
+      folder_id: "folder"
+    }
+
+    assert {:ok, 1} = machine(ctx, {:catalog, {:delta, source, [seen]}})
+    assert {:ok, %{holder: "unknown", restriction: "verification_required"}} = state = open.()
+    refute can_continue?(state)
+    assert {:ok, %{revision: unverified}} = state
+
+    verified = Map.merge(seen, %{native_turn: @prompt, holder: "idle", updated_at: 201})
+    assert {:ok, 1} = machine(ctx, {:catalog, {:page, source, [verified], nil, :complete}})
+    assert {:ok, %{holder: "idle", revision: revision}} = state = open.()
+    assert can_continue?(state) and revision > unverified
   end
 
   test "a crash before comparing settings leaves an admission check on the machine", ctx do

@@ -159,11 +159,20 @@ defmodule FermixCore.Coding.Inventory do
            :ok <- Segments.observe(conn, task, thread, row) do
         update_task(conn, row, task, role)
       else
-        {:ok, 1} -> {:ok, 0}
+        {:ok, 1} -> released(conn, row, task, thread)
         {:error, why} -> {:error, why}
       end
     end
   end
+
+  # The latest native turn is Fermix's own and the provider saw no process
+  # holding the session, so a passive notice's doubt no longer applies.
+  defp released(conn, %{holder: "idle"}, task, thread) do
+    sql = "UPDATE coding_threads SET holder='idle' WHERE thread_id=? AND holder='unknown'"
+    with {:ok, 1} <- DB.execute_changes(conn, sql, [thread]), do: bump(conn, task)
+  end
+
+  defp released(_conn, _row, _task, _thread), do: {:ok, 0}
 
   # A watcher can see a provider's file before or after the driver's
   # terminal event. Only the driver owns its turn, policy and model.
