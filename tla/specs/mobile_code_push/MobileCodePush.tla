@@ -21,7 +21,7 @@
 (* model. The execution journal, protocol and relay have separate tests.   *)
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 35d3d43ff53f
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ fd082b06d26f
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ dbd714d1d6fa
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/schema.ex#notifications,deferral_columns @ 95472554b7af
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/alert.ex @ 92729452be8a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/code_dispatcher.ex @ 8aba3323dcc1
