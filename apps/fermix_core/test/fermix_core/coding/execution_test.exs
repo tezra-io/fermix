@@ -1328,6 +1328,49 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
   end
 
+  test "a list hears that a turn started running, and Stop still takes the receipt's revision",
+       ctx do
+    # The worker binds only after the test has read the list of a starting turn.
+    script = ~S"""
+    set -eu
+    IFS= read -r open
+    n=0
+    until [ -e go ]; do
+      n=$((n + 1))
+      [ "$n" -le 1200 ] || exit 1
+      sleep 0.05
+    done
+    echo '{"type":"bound","native_id":"thread-r"}'
+    IFS= read -r prompt
+    IFS= read -r stop
+    echo '{"type":"result","outcome":"interrupted"}'
+    """
+
+    make = fn task, _, _ ->
+      {:ok, %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}, interrupt: true}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, r} = Service.call(s, draft)
+    assert {:ok, %{rows: [starting], change_cursor: cursor}} = Service.call(s, request(s, "list"))
+    assert starting.status in ~w(reserved dispatching) and starting.revision == r.revision
+    File.write!(Path.join(ctx.project, "go"), "")
+    assert_receive {:coding_activity, _, _, :running}, 15_000
+
+    assert {:ok, %{rows: [running], removed: []}} =
+             Service.call(s, request(s, "changes", %{"cursor" => cursor}))
+
+    assert {running.task_id, running.status, running.revision} ==
+             {r.task_id, "running", r.revision}
+
+    assert "steer" in running.allowed_actions
+    attrs = %{"turn_id" => r.turn_id, "task_id" => r.task_id, "expected_rev" => r.revision}
+    assert {:ok, %{status: "stopping"}} = Service.call(s, request(s, "cancel", attrs))
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+  end
+
   # Positions arrive coalesced; wait for the one that covers `seq`.
   defp progressed(task, seq) do
     Enum.reduce_while(1..8, nil, fn _, _ ->

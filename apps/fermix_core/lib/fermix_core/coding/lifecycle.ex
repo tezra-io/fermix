@@ -64,7 +64,8 @@ defmodule FermixCore.Coding.Lifecycle do
              "UPDATE coding_turns SET effective_policy=?,observed_model=? WHERE turn_id=?",
              [effective, model, r.turn_id]
            ),
-         :ok <- phase(conn, r, ["dispatching"], "running", "running") do
+         :ok <- phase(conn, r, ["dispatching"], "running", "running"),
+         :ok <- running_row(conn, r) do
       {:ok, :running}
     else
       {:error, reason} -> {:error, reason}
@@ -206,6 +207,14 @@ defmodule FermixCore.Coding.Lifecycle do
            one(conn, claim, [status, r.turn_id, r.generation, r.request_id], :stale_generation) do
       one(conn, group, [lease, r.thread_id, r.generation], :stale_generation)
     end
+  end
+
+  # A list learns of the running status from the row change this write
+  # records. The revision stays: Stop and Steer name the revision of the
+  # row or receipt the owner saw, and starting work changes neither.
+  defp running_row(conn, r) do
+    sql = "UPDATE coding_tasks SET revision=revision WHERE task_id=?"
+    one(conn, sql, [r.task_id], :not_found)
   end
 
   defp change(conn, r, id, kind) do
