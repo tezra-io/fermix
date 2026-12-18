@@ -398,8 +398,7 @@ defmodule FermixCoding.Codex do
     [Driver.item("edit", Map.merge(fields, Calls.codex(item, dir)))]
   end
 
-  defp projected("contextCompaction", _, tags, _),
-    do: [Driver.item("tool", Map.put(tags, "name", "contextCompaction"))]
+  defp projected("contextCompaction", _, tags, _), do: [Driver.item("compaction", tags)]
 
   defp projected(kind, item, tags, dir)
        when kind in ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration) do

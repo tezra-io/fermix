@@ -418,6 +418,18 @@ defmodule FermixCoding.CodexTest do
     end
   end
 
+  test "a live compaction is a compaction, as history shows it, never a tool" do
+    s = ready()
+    item = %{"id" => "cmp", "type" => "contextCompaction"}
+
+    for method <- ["item/started", "item/completed"] do
+      assert {:ok, _, [{:event, %{"kind" => "compaction", "item_id" => "cmp"} = event}]} =
+               Codex.native(s, message(method, %{"item" => item}))
+
+      refute Map.has_key?(event, "name")
+    end
+  end
+
   test "steering carries text only" do
     s = ready()
     picture = %{"path" => "/copies/shot.png", "media_type" => "image/png", "bytes" => 10}

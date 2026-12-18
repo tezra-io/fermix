@@ -2122,7 +2122,8 @@ otherwise the step's subject (a search pattern or query, a web host, a
 command's first line, or the files it touched). A file is named relative
 to the session's folder, or by its name alone when it lies outside, so no
 folder above the session's is named for it. The phone receives no
-`summary`.
+`summary`. A compaction of the agent's context is a `compaction` item,
+live and in history, from either agent, and is not a call.
 
 `scope` identifies a whole thread or a turn. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.
