@@ -104,10 +104,13 @@ defmodule FermixChannels.Companion.InboxTest do
     assert {:ok, %{path: second}} = Inbox.copy(inbox, "notes_01")
     assert first != second
     assert File.read!(first) == bytes and File.read!(second) == bytes
+    assert {:ok, copies} = Inbox.copies(inbox)
+    assert Path.dirname(first) == copies and Path.dirname(second) == copies
     assert Inbox.copy(inbox, "other_02") == {:error, :unknown_attachment}
 
     :ok = stop_supervised(:store)
     assert Inbox.copy(inbox, "notes_01") == {:error, :store_not_running}
+    assert Inbox.copies(inbox) == {:error, :store_not_running}
   end
 
   test "every refusal has its sentence, sentence case with no exclamation or em dash" do

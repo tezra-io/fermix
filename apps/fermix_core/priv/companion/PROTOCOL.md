@@ -2085,6 +2085,12 @@ a damaged or oversized record. Continue while a cursor is present,
 including after a gap or an empty page. Reload on `stale_page`.
 `history_unavailable` means the original history cannot be verified.
 `partial_history` asks the client to refresh after the next native write.
+A `user` item can carry `attachments`, the files its message carried in
+order, each `{kind: "picture" | "file", name}`: pictures first and without
+a name, then files by the name the app gave them, or `File 2` for one sent
+nameless. The block Fermix added after the words to name its copies is
+taken out of `text`, and no path is sent. A message of pictures alone is a
+`user` item with empty `text`.
 
 `scope` identifies a whole thread or a turn. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.

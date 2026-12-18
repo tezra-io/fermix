@@ -70,12 +70,12 @@ defmodule FermixChannels.Companion.CodeChannel do
   defp attachments(opts, %{inbox: nil}), do: opts
 
   defp attachments(opts, %{inbox: inbox}) do
-    case Inbox.offer(inbox) do
-      {:ok, %{"max_bytes" => max}} ->
-        Keyword.put(opts, :attachments, %{max_bytes: max, copy: &Inbox.copy(inbox, &1)})
-
-      {:error, :store_not_running} ->
-        opts
+    with {:ok, %{"max_bytes" => max}} <- Inbox.offer(inbox),
+         {:ok, copies} <- Inbox.copies(inbox) do
+      source = %{max_bytes: max, copy: &Inbox.copy(inbox, &1), copies: copies}
+      Keyword.put(opts, :attachments, source)
+    else
+      {:error, :store_not_running} -> opts
     end
   end
 

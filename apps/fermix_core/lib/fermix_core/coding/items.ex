@@ -5,23 +5,32 @@ defmodule FermixCore.Coding.Items do
   nor opaque vendor metadata can pass through as an unknown item.
   """
   alias FermixCoding.Codex
+  alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Transcript
 
   @max_bytes 8_192
   @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall subAgentActivity webSearch imageView imageGeneration)
 
-  @spec codex(map(), :phone | :desktop) :: [map()]
-  def codex(%{"type" => "agentMessage", "text" => text}, _), do: text_item("reply", text)
+  @doc """
+  `copies` is the folder Fermix copies a message's files into, when it is
+  known: only a block naming copies there is Fermix's own and taken out.
+  """
+  @spec codex(map(), :phone | :desktop, String.t() | nil) :: [map()]
+  def codex(item, audience, copies \\ nil)
 
-  def codex(%{"type" => "userMessage", "content" => blocks}, audience) when is_list(blocks),
-    do: Enum.flat_map(blocks, &block(&1, "user", audience))
+  def codex(%{"type" => "agentMessage", "text" => text}, _, _), do: text_item("reply", text)
 
-  def codex(%{"type" => "reasoning", "summary" => summary}, :desktop) when is_list(summary),
-    do: Enum.flat_map(summary, &text_item("summary", &1))
+  def codex(%{"type" => "userMessage", "content" => blocks}, audience, copies)
+      when is_list(blocks),
+      do: owner(blocks, audience, copies)
 
-  def codex(%{"type" => "plan", "text" => text}, _), do: text_item("plan", text)
+  def codex(%{"type" => "reasoning", "summary" => summary}, :desktop, _)
+      when is_list(summary),
+      do: Enum.flat_map(summary, &text_item("summary", &1))
 
-  def codex(%{"type" => "commandExecution"} = item, audience) do
+  def codex(%{"type" => "plan", "text" => text}, _, _), do: text_item("plan", text)
+
+  def codex(%{"type" => "commandExecution"} = item, audience, _) do
     summary = %{kind: "command", status: status(item["status"])}
 
     if audience == :desktop and is_binary(item["command"]),
@@ -29,38 +38,71 @@ defmodule FermixCore.Coding.Items do
       else: [summary]
   end
 
-  def codex(%{"type" => "fileChange", "changes" => changes} = item, _) when is_list(changes),
-    do: [%{kind: "files", count: length(changes), status: status(item["status"])}]
+  def codex(%{"type" => "fileChange", "changes" => changes} = item, _, _)
+      when is_list(changes),
+      do: [%{kind: "files", count: length(changes), status: status(item["status"])}]
 
-  def codex(%{"type" => name} = item, _) when name in @tool_items,
+  def codex(%{"type" => name} = item, _, _) when name in @tool_items,
     do: [%{kind: "tool", name: name, status: status(item["status"])}]
 
-  def codex(%{"type" => "contextCompaction"}, _), do: [%{kind: "compaction"}]
-  def codex(_unknown, _audience), do: []
+  def codex(%{"type" => "contextCompaction"}, _, _), do: [%{kind: "compaction"}]
+  def codex(_unknown, _audience, _copies), do: []
 
-  @spec claude(map(), :phone | :desktop) :: [map()]
-  def claude(%{"type" => "assistant", "isApiErrorMessage" => true}, _),
+  @spec claude(map(), :phone | :desktop, String.t() | nil) :: [map()]
+  def claude(row, audience, copies \\ nil)
+
+  def claude(%{"type" => "assistant", "isApiErrorMessage" => true}, _, _),
     do: [%{kind: "warning", status: "failed"}]
 
-  def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience)
+  def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience, copies)
       when role in ["user", "assistant"] do
     if row["isMeta"] == true or row["isSidechain"] == true or Transcript.synthetic?(row),
       do: [],
-      else: content(body, role, audience)
+      else: content(body, role, audience, copies)
   end
 
-  def claude(%{"type" => "system", "subtype" => "compact_boundary"}, _),
+  def claude(%{"type" => "system", "subtype" => "compact_boundary"}, _, _),
     do: [%{kind: "compaction"}]
 
-  def claude(_, _), do: []
+  def claude(_, _, _), do: []
 
-  defp content(body, "assistant", audience), do: parts(body, "reply", audience)
+  defp content(body, "assistant", audience, _), do: parts(body, "reply", audience)
 
-  defp content(body, "user", audience) when is_list(body),
-    do: parts(Enum.reject(body, &Transcript.interrupt?/1), "user", audience)
+  defp content(body, "user", audience, copies) when is_list(body),
+    do: owner(Enum.reject(body, &Transcript.interrupt?/1), audience, copies)
 
-  defp content(body, "user", audience),
-    do: if(Transcript.interrupt?(body), do: [], else: parts(body, "user", audience))
+  defp content(body, "user", audience, copies),
+    do: if(Transcript.interrupt?(body), do: [], else: owner([body], audience, copies))
+
+  # The owner's words, then the files the message carried as chips on its
+  # last words: each picture by kind, since the agent keeps no name for it,
+  # then each file named in the block Fermix added after the words.
+  defp owner(blocks, audience, copies) do
+    pictures = for block <- blocks, picture?(block), do: %{kind: "picture"}
+    {items, files} = Enum.flat_map_reduce(blocks, [], &said(&1, &2, audience, copies))
+    chips(items, pictures ++ files)
+  end
+
+  defp said(text, files, _, copies) when is_binary(text), do: words(text, files, copies)
+  defp said(%{"type" => "text", "text" => text}, files, _, copies), do: words(text, files, copies)
+  defp said(block, files, audience, _), do: {block(block, "user", audience), files}
+
+  defp words(text, files, copies) do
+    {shown, named} = Attachments.detach(text, copies)
+    {text_item("user", shown), files ++ Enum.map(named, &%{kind: "file", name: &1})}
+  end
+
+  defp picture?(%{"type" => type}), do: type in ~w(image localImage)
+  defp picture?(_), do: false
+
+  defp chips(items, []), do: items
+
+  defp chips(items, chips) do
+    case Enum.find_index(Enum.reverse(items), &(&1.kind == "user")) do
+      nil -> items ++ [%{kind: "user", text: "", attachments: chips}]
+      n -> List.update_at(items, length(items) - 1 - n, &Map.put(&1, :attachments, chips))
+    end
+  end
 
   defp parts(body, kind, audience) when is_list(body),
     do: Enum.flat_map(body, &block(&1, kind, audience))

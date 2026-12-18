@@ -288,6 +288,78 @@ defmodule FermixCore.Coding.HistoryTest do
     refute Transcript.prompt?(put_in(only, ["message", "content"], [%{"type" => "image"}, reply]))
   end
 
+  test "the owner's message shows its files as chips, never the block or path Fermix added",
+       ctx do
+    copies = Path.join(ctx.root, "materialized")
+
+    sent =
+      "Say what app it shows\n\nAttached files:\n- notes.txt: #{copies}/a1.txt\n- File 2: #{copies}/b2"
+
+    typed =
+      "Keep this\n\nAttached files:\n- notes.txt: #{copies}/a1.txt\n- plan: /elsewhere/plan.md"
+
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
+
+    rows = [
+      %{
+        type: "user",
+        uuid: "user-1",
+        message: %{content: [picture, %{type: "text", text: sent}]}
+      },
+      %{type: "assistant", uuid: "reply-1", message: %{content: "Seen"}},
+      %{type: "user", uuid: "user-2", message: %{content: typed}},
+      %{type: "user", uuid: "user-3", message: %{content: [picture, picture]}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+    opts = Keyword.put(ctx.opts, :copies, copies)
+
+    assert {:ok, %{items: [asked, _seen, kept, shown]}} =
+             History.page(ctx.task, :phone, %{}, opts)
+
+    assert %{kind: "user", text: "Say what app it shows"} = asked
+
+    assert asked.attachments == [
+             %{kind: "picture"},
+             %{kind: "file", name: "notes.txt"},
+             %{kind: "file", name: "File 2"}
+           ]
+
+    assert %{kind: "user", text: ^typed} = kept
+    refute Map.has_key?(kept, :attachments)
+
+    assert %{kind: "user", text: "", attachments: [%{kind: "picture"}, %{kind: "picture"}]} =
+             shown
+
+    refute inspect([asked, shown]) =~ copies
+
+    assert {:ok, %{items: [%{text: ^sent} = plain | _]}} =
+             History.page(ctx.task, :phone, %{}, ctx.opts)
+
+    assert plain.attachments == [%{kind: "picture"}]
+  end
+
+  test "a Codex message lists its pictures and the files Fermix named after it" do
+    copies = "/copies"
+    text = "Check these\n\nAttached files:\n- notes.txt: /copies/n1.txt"
+
+    message = %{
+      "type" => "userMessage",
+      "content" => [
+        %{"type" => "text", "text" => text},
+        %{"type" => "localImage", "path" => "/copies/p1.png"},
+        %{"type" => "image", "url" => "data:image/png;base64,AAAA"}
+      ]
+    }
+
+    assert [%{kind: "user", text: "Check these", attachments: chips}] =
+             Items.codex(message, :desktop, copies)
+
+    assert chips == [%{kind: "picture"}, %{kind: "picture"}, %{kind: "file", name: "notes.txt"}]
+    refute inspect(chips) =~ "/copies"
+  end
+
   test "a page token belongs to one grant, revision and display class", ctx do
     File.write!(ctx.task.source_path, assistant("First") <> assistant("Second"))
 

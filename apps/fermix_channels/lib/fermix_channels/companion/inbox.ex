@@ -98,6 +98,14 @@ defmodule FermixChannels.Companion.Inbox do
     do: GenServer.call(server, {:copy, attach_id}, @call_timeout_ms)
 
   @doc """
+  The folder `copy/2` puts copies in, while the store runs: history reads
+  back the names Fermix gave copies there, never the paths.
+  """
+  @spec copies(GenServer.server()) :: {:ok, String.t()} | {:error, :store_not_running}
+  def copies(server) when not is_nil(server),
+    do: GenServer.call(server, :copies, @call_timeout_ms)
+
+  @doc """
   The engine's sentence for why an `attach_file` was refused, at most 512
   bytes, in the words a person reads in the chat.
   """
@@ -178,6 +186,8 @@ defmodule FermixChannels.Companion.Inbox do
   def handle_call({:copy, attach_id}, _from, state),
     do: {:reply, copy_attachment(attach_id, state.store), state}
 
+  def handle_call(:copies, _from, state), do: {:reply, copies_dir(state.store), state}
+
   def handle_call({:discard, attach_id}, _from, state) do
     :ok = remove_named(attach_id, state)
     {:reply, :ok, state}
@@ -222,6 +232,12 @@ defmodule FermixChannels.Companion.Inbox do
 
   defp copy_attachment(attach_id, store) do
     with :ok <- store_running(store), do: MediaStore.materialize_attachment(store, attach_id)
+  catch
+    :exit, {:noproc, {GenServer, :call, _args}} -> {:error, :store_not_running}
+  end
+
+  defp copies_dir(store) do
+    with :ok <- store_running(store), do: {:ok, MediaStore.copies_dir(store)}
   catch
     :exit, {:noproc, {GenServer, :call, _args}} -> {:error, :store_not_running}
   end

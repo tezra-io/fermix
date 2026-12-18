@@ -16,7 +16,7 @@ defmodule FermixCore.Coding.History do
   def page(task, client, request, opts)
       when is_map(task) and client in [:phone, :desktop] and is_map(request) and is_list(opts) do
     with {:ok, ref} when is_map(ref) <- Keyword.fetch(opts, :reference),
-         task = Map.merge(task, %{reference: ref, audience: client}),
+         task = Map.merge(task, %{reference: ref, audience: client, copies: opts[:copies]}),
          {:ok, offset, part} <- cursor(task, request["cursor"]),
          {:ok, items} <- read(task, client, offset, opts) do
       slice(items, task, Map.get(request, "limit", 50), part)
@@ -56,7 +56,9 @@ defmodule FermixCore.Coding.History do
 
   defp project(task, client, row, position) do
     items =
-      if task.agent == "claude", do: Items.claude(row, client), else: Items.codex(row, client)
+      if task.agent == "claude",
+        do: Items.claude(row, client, task.copies),
+        else: Items.codex(row, client, task.copies)
 
     case {task.reference, items, output_bytes(row)} do
       {%{} = ctx, [entry], {item, bytes}} ->

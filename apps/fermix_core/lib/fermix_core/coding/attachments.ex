@@ -26,6 +26,7 @@ defmodule FermixCore.Coding.Attachments do
   alias FermixCore.Attachments.GifFrame
 
   @max_files 8
+  @block "\n\nAttached files:\n"
   @attaching ~w(start build continue)
   @agents %{"claude" => "Claude", "codex" => "Codex"}
   @extensions %{
@@ -354,8 +355,43 @@ defmodule FermixCore.Coding.Attachments do
       |> Enum.with_index(1)
       |> Enum.map(fn {file, n} -> "- #{file.name || "File #{n}"}: #{file.path}" end)
 
-    "\n\nAttached files:\n" <> Enum.join(lines, "\n")
+    @block <> Enum.join(lines, "\n")
   end
+
+  @doc """
+  The owner's words and the file names of the block `send/2` added after
+  them, read back from history. The block is Fermix's own only when every
+  line names a copy directly in `copies`, the folder copies are made in;
+  otherwise, or with no folder known, the text is the owner's as it stands.
+  """
+  @spec detach(String.t(), String.t() | nil) :: {String.t(), [String.t()]}
+  def detach(text, nil) when is_binary(text), do: {text, []}
+
+  def detach(text, "/" <> _ = copies) when is_binary(text) do
+    with [_ | _] = found <- :binary.matches(text, @block),
+         {at, size} = List.last(found),
+         lines = String.split(binary_part(text, at + size, byte_size(text) - at - size), "\n"),
+         names = Enum.map(lines, &copy_name(&1, ": " <> copies <> "/")),
+         false <- nil in names do
+      {binary_part(text, 0, at), names}
+    else
+      _ -> {text, []}
+    end
+  end
+
+  defp copy_name("- " <> line, separator) do
+    with [_ | _] = found <- :binary.matches(line, separator),
+         {at, size} = List.last(found),
+         name = binary_part(line, 0, at),
+         file = binary_part(line, at + size, byte_size(line) - at - size),
+         true <- name != "" and file != "" and not String.contains?(file, "/") do
+      name
+    else
+      _ -> nil
+    end
+  end
+
+  defp copy_name(_line, _separator), do: nil
 
   @doc "Remove a turn's copies. A copy already gone is not an error."
   @spec release([file()] | nil) :: :ok

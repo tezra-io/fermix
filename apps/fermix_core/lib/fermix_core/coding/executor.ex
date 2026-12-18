@@ -137,7 +137,7 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
     with {:ok, task} <- task(scope, id), {:ok, context} <- Reference.context(scope, task) do
       opts = Keyword.put(Keyword.get(scope.opts, :vendor_opts, []), :reference, context)
-      History.page(task, scope.client, request, opts)
+      History.page(task, scope.client, request, Keyword.put(opts, :copies, copies(scope.opts)))
     end
   end
 
@@ -368,6 +368,14 @@ defmodule FermixCore.Coding.Executor do
     }
 
     Index.activate(source, Keyword.get(scope.opts, :index, Index))
+  end
+
+  # The folder a message's files are copied into, only where the store runs.
+  defp copies(opts) do
+    case Keyword.get(opts, :attachments) do
+      %{copies: "/" <> _ = dir} -> dir
+      _ -> nil
+    end
   end
 
   defp catalog(scope, op), do: MachineStore.operation({:catalog, op}, server: scope.store)

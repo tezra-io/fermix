@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.ServiceTest do
   alias FermixCore.Coding.Service
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixCore.Sandbox.PathPolicy
   alias FermixTestSupport.CodeNotices
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -353,6 +354,52 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
     assert {:ok, %{rows: [%{task_id: id}]}} = Service.call(scope, request(scope, "coding_list"))
     {scope, s, id}
+  end
+
+  test "history shows a message's files by name only where the Code channel names its copies",
+       ctx do
+    claude = fn
+      "claude", _ -> %{vendor: "claude", ready: true, state: :ready, account_id: "account"}
+      "codex", _ -> %{vendor: "codex", ready: false, state: :missing}
+    end
+
+    config = Path.join(Path.dirname(ctx.project), "claude-config")
+    copies = Path.join(Path.dirname(ctx.project), "materialized")
+    id = "70000000-0000-4000-8000-000000000002"
+    file = Path.join([config, "projects", "source", id <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(file))
+    text = "Read the notes\n\nAttached files:\n- notes.txt: #{copies}/n1.txt"
+    {:ok, cwd} = PathPolicy.resolve_links(ctx.project)
+    line = %{type: "user", uuid: "user-1", sessionId: id, cwd: cwd, message: %{content: text}}
+    File.write!(file, Jason.encode!(line) <> "\n")
+
+    source = %{max_bytes: 64, copy: fn _ -> {:error, :unused} end, copies: copies}
+    opts = Keyword.merge(ctx.opts, check: claude, vendor_opts: [claude_config_dir: config])
+    {scope, hello} = open(%{ctx | opts: Keyword.put(opts, :attachments, source)}, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, %{vendor: "claude"} = s}
+    {:ok, record} = Folders.folder(ctx.project, s, opts)
+    fields = %{agent: "claude", native_id: id, source: "cli", updated_at: 100, holder: "idle"}
+    row = Map.merge(record, Map.put(fields, :source_path, file))
+
+    assert {:ok, 1} =
+             MachineStore.operation({:catalog, {:page, s, [row], nil, :complete}},
+               server: ctx.store
+             )
+
+    assert {:ok, %{rows: [task]}} = Service.call(scope, request(scope, "coding_list"))
+
+    grant = %{"folder_id" => task.folder_id, "expected_rev" => task.folder_revision}
+    grant = Map.put(grant, "action_window", hello.action_window)
+    assert {:ok, %{approved: true}} = Service.call(scope, request(scope, "coding_grant", grant))
+    read = request(scope, "coding_history", %{"task_id" => task.task_id})
+    assert {:ok, %{items: [said]}} = Service.call(scope, read)
+
+    assert %{
+             kind: "user",
+             text: "Read the notes",
+             attachments: [%{kind: "file", name: "notes.txt"}]
+           } = said
   end
 
   test "a session's title is known for a notice exactly while its list shows the session", ctx do
