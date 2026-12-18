@@ -22,6 +22,15 @@ defmodule FermixCore.Coding.Activity do
 
   def append(s, _) when is_map(s), do: s
 
+  @doc """
+  Add items a tail read from native history to one client's stream. Each
+  is already shaped as that client's history page shows it, so only its
+  keys become the stream's.
+  """
+  @spec trail(map(), [map()]) :: map()
+  def trail(%{seq: _, floor: _, items: _} = stream, items) when is_list(items),
+    do: Enum.reduce(items, stream, &record(&2, Map.new(&1, fn {k, v} -> {to_string(k), v} end)))
+
   defp mobile(stream, %{"kind" => kind}) when kind in ["usage", "summary"], do: stream
 
   # A phone reads what kind of call ran, never its command, files or words.

@@ -12,6 +12,8 @@ defmodule FermixCore.Coding.History do
 
   @window 524_288
   @budget 28_000
+  @anchor 4_194_304
+  @type position :: {non_neg_integer(), String.t() | nil | :discard}
   @spec page(map(), :phone | :desktop, map(), keyword()) :: {:ok, map()} | {:error, term()}
   def page(task, client, request, opts)
       when is_map(task) and client in [:phone, :desktop] and is_map(request) and is_list(opts) do
@@ -47,6 +49,86 @@ defmodule FermixCore.Coding.History do
     end
   end
 
+  @doc """
+  Where a tail on a Claude session starts: after the last whole line of
+  its transcript, in the turn its last prompt opened, and the transcript's
+  checked path, which the tail reads from then on. The prompt is looked
+  for in the last 4 MiB only; past that the tail starts outside any turn.
+  """
+  @spec anchor(map(), keyword()) :: {:ok, position(), String.t()} | {:error, term()}
+  def anchor(%{agent: "claude", task_id: id} = task, opts) when is_binary(id) and is_list(opts) do
+    transcript(task, opts, &ending(&1, &2, &3, task))
+  end
+
+  defp ending(_io, 0, path, _task), do: {:ok, {0, nil}, path}
+
+  defp ending(io, size, path, task) do
+    start = max(size - @anchor, 0)
+
+    with {:ok, data} <- pread(io, start, size - start),
+         {:ok, position} <- last_turn(data, start, task),
+         do: {:ok, position, path}
+  end
+
+  @doc """
+  What a Claude session wrote after `position`, each item as this
+  client's history page shows it, and the position after the last whole
+  line read: one bounded read, from a position `anchor/2` or an earlier
+  read gave. A line still being written waits for the next read.
+  """
+  @spec since(map(), :phone | :desktop, position(), keyword()) ::
+          {:ok, [map()], position()} | {:error, term()}
+  def since(%{agent: "claude"} = task, client, {offset, _} = position, opts)
+      when client in [:phone, :desktop] and is_integer(offset) and offset >= 0 and is_list(opts) do
+    with {:ok, ref} when is_map(ref) <- Keyword.fetch(opts, :reference) do
+      task = Map.merge(task, %{reference: ref, audience: client, copies: opts[:copies]})
+      transcript(task, opts, fn io, size, _ -> tail(io, task, client, position, size) end)
+    else
+      _ -> {:error, :invalid_reference}
+    end
+  end
+
+  defp tail(_fd, _, _, {offset, _}, size) when offset > size, do: {:error, :stale_page}
+  defp tail(_fd, _, _, {offset, _} = position, size) when offset == size, do: {:ok, [], position}
+
+  defp tail(fd, task, client, {offset, group} = position, size) do
+    with {:ok, data} <- pread(fd, offset, min(size - offset, @window)) do
+      case window(data, offset, size, task, client, group) do
+        {:ok, {entries, next}} ->
+          {:ok, next_position} = position("claude", next)
+          {:ok, Enum.flat_map(entries, &elem(&1, 1)), next_position}
+
+        {:error, :partial_history} ->
+          {:ok, [], position}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end
+  end
+
+  # The end is after the last newline. Lines are read back from there to
+  # the last prompt; the first line of a cut read is not whole.
+  defp last_turn(data, start, task) do
+    lines = :binary.split(data, "\n", [:global])
+    ending = start + byte_size(data) - byte_size(List.last(lines))
+    whole = if start > 0, do: lines |> Enum.drop(1) |> Enum.drop(-1), else: Enum.drop(lines, -1)
+
+    if start > 0 and length(lines) == 1,
+      do: {:error, :item_too_large},
+      else: {:ok, {ending, whole |> Enum.reverse() |> Enum.find_value(&prompt(&1, task))}}
+  end
+
+  defp prompt(line, task) do
+    case Jason.decode(line) do
+      {:ok, %{"sessionId" => id} = row} when id == task.native_id ->
+        if Transcript.prompt?(row), do: Segments.reference(task.task_id, row["uuid"])
+
+      _ ->
+        nil
+    end
+  end
+
   defp project(_, {:output, id, hash}, row, _) do
     case output_bytes(row) do
       {^id, bytes} -> if Files.sha256(bytes) == hash, do: [bytes], else: []
@@ -55,10 +137,14 @@ defmodule FermixCore.Coding.History do
   end
 
   defp project(task, client, row, position) do
+    place = %{copies: task.copies, dir: task.cwd}
+
     items =
       if task.agent == "claude",
-        do: Items.claude(row, client, %{copies: task.copies, dir: task.cwd}),
-        else: Items.codex(row, client, %{copies: task.copies, dir: task.cwd})
+        do: Items.claude(row, client, place),
+        else: Items.codex(row, client, place)
+
+    items = Items.identified(items, task, row)
 
     case {task.reference, items, output_bytes(row)} do
       {%{} = ctx, [entry], {item, bytes}} ->
@@ -145,20 +231,8 @@ defmodule FermixCore.Coding.History do
     })
   end
 
-  defp read(
-         %{agent: "claude", source_path: nil, native_id: id, cwd: cwd} = task,
-         client,
-         offset,
-         opts
-       )
-       when is_binary(id) and is_binary(cwd) do
-    with {:ok, path} <- Transcript.resolve(task, opts),
-         do: claude(task, path, client, offset, opts)
-  end
-
-  defp read(%{agent: "claude", source_path: path} = task, client, offset, opts)
-       when is_binary(path),
-       do: claude(task, path, client, offset, opts)
+  defp read(%{agent: "claude"} = task, client, offset, opts),
+    do: transcript(task, opts, fn io, size, _ -> read_file(io, task, client, offset, size) end)
 
   defp read(%{agent: "codex", native_id: id} = task, client, {cursor, skip}, opts)
        when is_binary(id) do
@@ -174,15 +248,18 @@ defmodule FermixCore.Coding.History do
 
   defp read(_, _, _, _), do: {:error, :history_unavailable}
 
-  defp claude(task, path, client, offset, opts) do
+  # Open a Claude session's own transcript under the approved profile and
+  # hand it, with its size and checked path, to one read.
+  defp transcript(task, opts, read) do
     source = Transcript.source(opts)
 
-    with {:ok, %{type: :regular, size: size}} <- File.lstat(path),
+    with {:ok, path} <- path(task, opts),
+         {:ok, %{type: :regular, size: size}} <- File.lstat(path),
          {:ok, physical} <- Watcher.check(source, path),
          true <- Path.basename(physical, ".jsonl") == task.native_id,
          {:ok, io} <- :file.open(physical, [:binary, :read, :raw]) do
       try do
-        read_file(io, task, client, offset, size)
+        read.(io, size, physical)
       after
         :ok = :file.close(io)
       end
@@ -191,13 +268,29 @@ defmodule FermixCore.Coding.History do
     end
   end
 
+  defp path(%{source_path: nil, native_id: id, cwd: cwd} = task, opts)
+       when is_binary(id) and is_binary(cwd),
+       do: Transcript.resolve(task, opts)
+
+  defp path(%{source_path: path}, _) when is_binary(path), do: {:ok, path}
+  defp path(_, _), do: {:error, :history_unavailable}
+
   defp read_file(_fd, _, _, {offset, _}, size) when offset > size, do: {:error, :stale_page}
   defp read_file(_fd, _, _, {offset, _}, size) when offset == size, do: {:ok, {[], nil}}
 
   defp read_file(fd, task, client, {offset, group}, size) do
-    with {:ok, data} <- :file.pread(fd, offset, min(size - offset, @window)) do
-      window(data, offset, size, task, client, group)
-    else
+    with {:ok, data} <- pread(fd, offset, min(size - offset, @window)) do
+      data |> window(offset, size, task, client, group) |> ended(size)
+    end
+  end
+
+  # A page that read to the end has no next page; a tail reads on from there.
+  defp ended({:ok, {entries, [size, _]}}, size), do: {:ok, {entries, nil}}
+  defp ended(result, _size), do: result
+
+  defp pread(fd, offset, length) do
+    case :file.pread(fd, offset, length) do
+      {:ok, data} -> {:ok, data}
       _ -> {:error, :history_unavailable}
     end
   end
@@ -210,8 +303,7 @@ defmodule FermixCore.Coding.History do
         window(rest, offset + byte_size(prefix) + 1, size, task, client, nil)
 
       [_] ->
-        {:ok,
-         {[], if(offset + byte_size(data) < size, do: [offset + byte_size(data), "discard"])}}
+        {:ok, {[], [offset + byte_size(data), "discard"]}}
     end
   end
 
@@ -225,10 +317,10 @@ defmodule FermixCore.Coding.History do
 
     cond do
       records != [] ->
-        native_page(records, task, client, group, if(after_line < size, do: after_line))
+        native_page(records, task, client, group, after_line)
 
       offset == size ->
-        {:ok, {[], nil}}
+        {:ok, {[], [offset, group]}}
 
       offset + byte_size(data) == size ->
         {:error, :partial_history}
@@ -257,7 +349,7 @@ defmodule FermixCore.Coding.History do
         end
       end)
 
-    {:ok, {Enum.reverse(entries), if(after_line, do: [after_line, last])}}
+    {:ok, {Enum.reverse(entries), [after_line, last]}}
   end
 
   defp invalid(position, {entries, group}) do

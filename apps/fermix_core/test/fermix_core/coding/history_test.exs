@@ -511,6 +511,74 @@ defmodule FermixCore.Coding.HistoryTest do
             }} = History.page(ctx.task, :phone, %{}, ctx.opts)
   end
 
+  test "every item a row gives has an ID that stays the same each time the row is read" do
+    task = %{agent: "claude", task_id: "t"}
+    call = %{"type" => "tool_use", "id" => "call-1", "name" => "Bash", "input" => %{}}
+    text = %{"type" => "text", "text" => "Looking"}
+    row = %{"uuid" => "row-1", "type" => "assistant", "message" => %{"content" => [text, call]}}
+    items = Items.identified(Items.claude(row, :desktop), task, row)
+    assert [%{kind: "reply", item_id: reply}, %{kind: "command", item_id: "call-1"}] = items
+    assert byte_size(reply) == 43
+    assert Items.identified(Items.claude(row, :desktop), task, row) == items
+    other = Items.identified(Items.claude(row, :desktop), %{task | task_id: "u"}, row)
+    refute hd(other).item_id == reply
+
+    thinking = %{"type" => "reasoning", "id" => "rs_1", "summary" => ["One", "Two"]}
+    codex = %{agent: "codex", task_id: "t"}
+
+    assert [%{item_id: "rs_1"}, %{item_id: "rs_1:1"}] =
+             Items.identified(Items.codex(thinking, :desktop), codex, thinking)
+
+    reply = %{"type" => "agentMessage", "id" => "msg_1", "text" => "Done"}
+    assert [%{item_id: "msg_1"}] = Items.identified(Items.codex(reply, :phone), codex, reply)
+  end
+
+  test "a tail starts after the last whole line, in the turn of the last prompt, and reads on as history does",
+       ctx do
+    prompt = row("u1", %{type: "user", message: %{content: "Fix the rounding"}})
+
+    File.write!(
+      ctx.task.source_path,
+      prompt <> row("a1", assistant_body("Looking")) <> ~s({"partial)
+    )
+
+    whole = byte_size(prompt) + byte_size(row("a1", assistant_body("Looking")))
+    assert {:ok, {^whole, turn}, path} = History.anchor(ctx.task, ctx.opts)
+    assert Path.basename(path) == @id <> ".jsonl"
+    assert is_binary(turn)
+
+    File.write!(ctx.task.source_path, prompt <> row("a1", assistant_body("Looking")))
+    File.write!(ctx.task.source_path, row("a2", assistant_body("Done")) <> ~s({"half), [:append])
+
+    assert {:ok, [done], {after_done, ^turn}} =
+             History.since(ctx.task, :desktop, {whole, turn}, ctx.opts)
+
+    assert %{kind: "reply", text: "Done", turn_ref: ^turn, item_id: id} = done
+
+    assert {:ok, [], {^after_done, ^turn}} =
+             History.since(ctx.task, :desktop, {after_done, turn}, ctx.opts)
+
+    File.write!(
+      ctx.task.source_path,
+      ~s(" : 1}\n) <> row("u2", %{type: "user", message: %{content: "Next"}}),
+      [:append]
+    )
+
+    assert {:ok, [%{kind: "user", turn_ref: next}], _} =
+             History.since(ctx.task, :phone, {after_done, turn}, ctx.opts)
+
+    refute next == turn
+    assert {:ok, %{items: page}} = History.page(ctx.task, :desktop, %{}, ctx.opts)
+    assert Enum.find(page, &(&1[:text] == "Done")) == done
+    assert Enum.find(page, &(&1[:item_id] == id)) == done
+  end
+
+  defp row(uuid, body),
+    do: Jason.encode!(Map.merge(body, %{sessionId: @id, uuid: uuid})) <> "\n"
+
+  defp assistant_body(text),
+    do: %{type: "assistant", message: %{content: [%{type: "text", text: text}]}}
+
   defp assistant(content) do
     Jason.encode!(%{sessionId: @id, type: "assistant", message: %{content: content}}) <> "\n"
   end

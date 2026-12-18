@@ -1348,6 +1348,52 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert leases == %{}
   end
 
+  test "an open Claude session's new lines reach coding_live under history's IDs until Close",
+       ctx do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    profile = Path.join(ctx.opts[:os_home], "claude-profile")
+    native = "70000000-0000-4000-8000-0000000000b2"
+    path = Path.join([profile, "projects", "work", native <> ".jsonl"])
+    File.mkdir_p!(Path.dirname(path))
+    line = &(Jason.encode!(Map.merge(&2, %{sessionId: native, uuid: &1})) <> "\n")
+    File.write!(path, line.("u1", %{type: "user", message: %{content: "Fix the rounding"}}))
+    fields = %{native_id: native, agent: "claude", source: "cli", holder: "external"}
+    record = Map.merge(folder, Map.merge(fields, %{updated_at: 1, source_path: path}))
+    page = {:catalog, {:page, source, [record], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    s = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: profile)}
+    assert {:ok, %{rows: [%{task_id: id}]}} = Service.call(s, request(s, "list"))
+    assert %{tail: true} = detail(s, id)
+    key = {:tail, s.home, s.executor_id, s.owner, s.actor, id}
+    assert [{tail, _}] = Registry.lookup(ctx.opts[:active], key)
+
+    done = %{type: "assistant", message: %{content: [%{type: "text", text: "Done"}]}}
+    File.write!(path, line.("a1", done), [:append])
+    {token, _} = :sys.get_state(tail).tick
+    send(tail, {:tick, token})
+    :sys.get_state(tail)
+    live = request(s, "live", %{"task_id" => id, "after_seq" => 0})
+
+    assert {:ok, %{items: [%{"kind" => "reply", "text" => "Done", "item_id" => item}], seq: 1}} =
+             Service.call(s, live)
+
+    assert {:ok, %{items: history}} = Service.call(s, request(s, "history", %{"task_id" => id}))
+    assert Enum.any?(history, &(&1[:item_id] == item and &1[:text] == "Done"))
+
+    ref = Process.monitor(tail)
+    assert {:ok, _} = Service.call(s, request(s, "close", %{"task_id" => id}))
+    assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
+    elsewhere = Path.join(ctx.opts[:os_home], "other-profile")
+    File.mkdir_p!(Path.join(elsewhere, "projects"))
+    unread = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: elsewhere)}
+    refute Map.has_key?(detail(unread, id), :tail)
+  end
+
   test "a native turn closes its own private trace and never attaches content", ctx do
     {_, r} = launch(ctx.phone)
     session = "harness_code_" <> r.turn_id

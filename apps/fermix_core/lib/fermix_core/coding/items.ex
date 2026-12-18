@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Items do
   alias FermixCoding.Checklist
   alias FermixCoding.Codex
   alias FermixCore.Coding.Attachments
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Transcript
 
   @max_bytes 8_192
@@ -55,6 +56,30 @@ defmodule FermixCore.Coding.Items do
 
   def codex(%{"type" => "contextCompaction"}, _, _), do: [%{kind: "compaction"}]
   def codex(_unknown, _audience, _place), do: []
+
+  @doc """
+  Every item a native row gives carries an ID, so a tail on the session
+  repeats the one its history gives: a call keeps its own, any other Claude
+  item a digest of its task, row and place in the row, and a Codex item the
+  ID Codex gave it, numbered after the first when one item gives several.
+  """
+  @spec identified([map()], map(), map()) :: [map()]
+  def identified(items, %{agent: "claude", task_id: task}, %{"uuid" => row})
+      when is_list(items) and is_binary(task) and is_binary(row) do
+    for {item, n} <- Enum.with_index(items),
+        do:
+          Map.put_new_lazy(item, :item_id, fn ->
+            Protocol.digest(%{task: task, row: row, part: n})
+          end)
+  end
+
+  def identified(items, %{agent: "codex"}, %{"id" => id})
+      when is_list(items) and is_binary(id) and byte_size(id) in 1..120 do
+    for {item, n} <- Enum.with_index(items),
+        do: Map.put_new(item, :item_id, if(n == 0, do: id, else: "#{id}:#{n}"))
+  end
+
+  def identified(items, task, row) when is_list(items) and is_map(task) and is_map(row), do: items
 
   @spec claude(map(), :phone | :desktop, map()) :: [map()]
   def claude(row, audience, place \\ %{})

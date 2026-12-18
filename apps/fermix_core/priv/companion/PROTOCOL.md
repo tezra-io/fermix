@@ -1835,6 +1835,20 @@ opens and every five seconds while it stays open, that is until
 writing. It still offers `turn` as a try, and an accepted try clears it.
 A computer whose engine publishes no `activity` leaves it out.
 
+A `coding_open` answer carries `tail: true` when the computer follows the
+session's new items for this app: a Claude session whose transcript it can
+read, while Fermix runs no turn on it. Until `coding_close`, or ten minutes
+after this app's last `coding_open`, `coding_live` or `coding_history`,
+each item another app such as a terminal writes there comes on
+`coding_live`, with `turn_id` null, shaped as `coding_history` gives it,
+with the same `item_id` and `turn_ref`; a progress signal wakes the
+reader. An item can come both from history and on `coding_live` near the
+moment of opening: keep the one history gave. With `tail`, take a row
+change for the open session as a row update only, and read history again
+on `resync` or when a Fermix turn starts or ends, after which the tail
+starts again after that turn. Without `tail`, read history again on a
+change.
+
 Use `allowed_actions` to render the current controls. `restriction` explains
 blocked actions. Opening or following a row grants no launch authority.
 `verification_required` means native status must be checked through
@@ -2111,6 +2125,9 @@ a name, then files by the name the app gave them, or `File 2` for one sent
 nameless. The block Fermix added after the words to name its copies is
 taken out of `text`, and no path is sent. A message of pictures alone is a
 `user` item with empty `text`.
+Every history item carries an `item_id`: a call keeps its own, a Codex
+item the ID Codex gave it, and any other item an opaque ID that is the
+same on every read. Key an item by `kind` and `item_id`.
 
 A call item (`command`, `files` or `tool`), in `coding_history` and on
 `coding_live` alike, carries `category`, what kind of step it was: `run`,

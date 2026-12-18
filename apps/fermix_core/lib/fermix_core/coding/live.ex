@@ -60,6 +60,10 @@ defmodule FermixCore.Coding.Live do
     end
   end
 
+  @doc "Whether Fermix runs a turn on this task now."
+  @spec active?(map(), String.t()) :: boolean()
+  def active?(s, id) when is_binary(id), do: Registry.lookup(registry(s), key(s, id)) != []
+
   @spec control(map(), map()) :: {:ok, map()} | {:error, term()}
   def control(s, %{"task_id" => task, "turn_id" => turn} = req)
       when is_binary(task) and is_binary(turn) do

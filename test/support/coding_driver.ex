@@ -15,12 +15,20 @@ defmodule FermixTestSupport.CodingDriver do
         Supervisor.child_spec({DynamicSupervisor, strategy: :one_for_one}, id: make_ref())
       )
 
+    tails =
+      start_supervised!(
+        Supervisor.child_spec({DynamicSupervisor, strategy: :one_for_one, max_children: 64},
+          id: make_ref()
+        )
+      )
+
     worker = start_supervised!({WorkerManager, name: nil})
 
     [
       registry: registry,
       active: active,
       sessions: sessions,
+      tails: tails,
       worker: worker,
       prepare: &prepare/3,
       total_memory_bytes: 2_147_483_648

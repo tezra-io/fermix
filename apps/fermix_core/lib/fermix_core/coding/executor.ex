@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.Executor do
   @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
+  require Logger
 
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Challenge
@@ -19,6 +20,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Review
   alias FermixCore.Coding.Shown
   alias FermixCore.Coding.Spec
+  alias FermixCore.Coding.Tail
   alias FermixCore.Harness.MachineStore
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
@@ -135,8 +137,8 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
     with {:ok, task} <- task(scope, id), {:ok, context} <- Reference.context(scope, task) do
       :ok = shown(scope, task, &Shown.renew/3)
-      opts = Keyword.put(Keyword.get(scope.opts, :vendor_opts, []), :reference, context)
-      History.page(task, scope.client, request, Keyword.put(opts, :copies, copies(scope.opts)))
+      :ok = Tail.renew(scope, id)
+      History.page(task, scope.client, request, history_opts(scope, context))
     end
   end
 
@@ -146,7 +148,7 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_open", "task_id" => id}) do
     with {:ok, task} <- task(scope, id),
-         {:ok, activity} <- Live.view(scope, id, 0) do
+         {:ok, activity} <- live(scope, id, 0) do
       view =
         Map.take(task, [
           :task_id,
@@ -192,6 +194,7 @@ defmodule FermixCore.Coding.Executor do
 
       :ok = shown(scope, task, &Shown.open/3)
       view = Map.put(view, :failure_message, Protocol.failure_message(view.failure))
+      view = if tailed(scope, task), do: Map.put(view, :tail, true), else: view
       activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
       {:ok, Map.merge(view, activity) |> Map.put(:executor_id, scope.executor_id)}
     end
@@ -219,6 +222,7 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_close", "task_id" => id}) do
     :ok = Shown.close(Keyword.get(scope.opts, :shown, Shown), scope, id)
+    :ok = Tail.close(scope, id)
     with :ok <- Preview.close(scope, id), do: {:ok, %{closed: id, executor_id: scope.executor_id}}
   end
 
@@ -234,7 +238,8 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_live", "task_id" => id} = request) do
     with {:ok, task} <- task(scope, id) do
       :ok = shown(scope, task, &Shown.renew/3)
-      Live.view(scope, id, Map.get(request, "after_seq", 0))
+      :ok = Tail.renew(scope, id)
+      live(scope, id, Map.get(request, "after_seq", 0))
     end
   end
 
@@ -390,4 +395,33 @@ defmodule FermixCore.Coding.Executor do
     do: lease.(Keyword.get(scope.opts, :shown, Shown), scope, id)
 
   defp shown(_scope, _task, _lease), do: :ok
+
+  # A Fermix turn's own view while one runs, otherwise the app's tail.
+  defp live(scope, id, after_seq) do
+    if Live.active?(scope, id),
+      do: Live.view(scope, id, after_seq),
+      else: Tail.view(scope, id, after_seq)
+  end
+
+  # New items of a Claude session reach the app on coding_live while it has
+  # the session open. Without a tail, the app reads history again instead.
+  defp tailed(scope, %{agent: "claude"} = task) do
+    with {:ok, context} <- Reference.context(scope, task),
+         :ok <- Tail.open(scope, task, history_opts(scope, context)) do
+      true
+    else
+      {:error, reason} ->
+        Logger.debug("Code does not follow this session's new items: #{inspect(reason)}")
+        false
+    end
+  end
+
+  defp tailed(_scope, _task), do: false
+
+  defp history_opts(scope, context) do
+    scope.opts
+    |> Keyword.get(:vendor_opts, [])
+    |> Keyword.put(:reference, context)
+    |> Keyword.put(:copies, copies(scope.opts))
+  end
 end
