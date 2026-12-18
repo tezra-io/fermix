@@ -4,8 +4,8 @@ defmodule FermixCore.Coding.Items do
   activity before assigning any device-visible cursor. Neither raw reasoning
   nor opaque vendor metadata can pass through as an unknown item.
   """
-  alias FermixCore.Coding.Transcript
   alias FermixCoding.Codex
+  alias FermixCore.Coding.Transcript
 
   @max_bytes 8_192
   @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall subAgentActivity webSearch imageView imageGeneration)
