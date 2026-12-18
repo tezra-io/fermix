@@ -13,7 +13,16 @@ defmodule FermixCore.Coding.HistoryTest do
     dir = Path.join(root, "projects/project")
     File.mkdir_p!(dir)
     file = Path.join(dir, @id <> ".jsonl")
-    task = %{task_id: "t", account_id: "me", native_id: @id, agent: "claude", source_path: file}
+
+    task = %{
+      task_id: "t",
+      account_id: "me",
+      native_id: @id,
+      agent: "claude",
+      source_path: file,
+      cwd: nil
+    }
+
     key = %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
     %{task: task, root: root, opts: [claude_config_dir: root, reference: key]}
   end
@@ -119,7 +128,7 @@ defmodule FermixCore.Coding.HistoryTest do
       %{"type" => "assistant", "message" => %{"content" => [block]}}
     end
 
-    bash = use.("Bash", %{"command" => "mix test", "description" => @secret})
+    bash = use.("Bash", %{"command" => "mix test", "description" => "Run the suite"})
     edit = use.("Edit", %{"file_path" => "/project/src/tip.ex", "old_string" => @secret})
     notebook = use.("NotebookEdit", %{"notebook_path" => "/project/a.ipynb"})
 
@@ -129,7 +138,9 @@ defmodule FermixCore.Coding.HistoryTest do
                name: "Bash",
                status: "observed",
                command: "mix test",
-               item_id: "u1"
+               item_id: "u1",
+               category: "run",
+               summary: "Run the suite"
              }
            ]
 
@@ -140,7 +151,9 @@ defmodule FermixCore.Coding.HistoryTest do
                status: "observed",
                files: ["tip.ex"],
                count: 1,
-               item_id: "u1"
+               item_id: "u1",
+               category: "edit",
+               summary: "tip.ex"
              }
            ]
 
@@ -148,7 +161,7 @@ defmodule FermixCore.Coding.HistoryTest do
 
     for {row, name} <- [{bash, "Bash"}, {edit, "Edit"}, {notebook, "NotebookEdit"}] do
       assert [%{name: ^name, status: "observed"} = phone] = Items.claude(row, :phone)
-      assert Map.keys(phone) |> Enum.sort() == [:item_id, :kind, :name, :status]
+      assert Map.keys(phone) |> Enum.sort() == [:category, :item_id, :kind, :name, :status]
     end
   end
 
@@ -184,6 +197,44 @@ defmodule FermixCore.Coding.HistoryTest do
 
     assert [%{item_id: ^edge}] = Items.claude(asked.([call.(edge, "Bash", %{})]), :phone)
     assert [%{item_id: ^edge}] = Items.claude(answered.([result.(edge, false)]), :phone)
+  end
+
+  test "a step says what it did: its words for the desktop, its category for every app" do
+    use = fn name, input ->
+      call = %{"type" => "tool_use", "id" => "c1", "name" => name, "input" => input}
+      %{"type" => "assistant", "message" => %{"content" => [call]}}
+    end
+
+    place = %{dir: "/project"}
+    bash = use.("Bash", %{"command" => "pytest -q", "description" => "Run the tests"})
+
+    assert [%{kind: "command", category: "run", summary: "Run the tests"}] =
+             Items.claude(bash, :desktop, place)
+
+    for {client, step} <- [phone: Items.claude(bash, :phone, place)] do
+      assert [%{category: "run"} = shown] = step, "#{client}"
+      refute Map.has_key?(shown, :summary)
+    end
+
+    read = use.("Read", %{"file_path" => "/project/src/tip.py"})
+    assert [%{category: "read", summary: "src/tip.py"}] = Items.claude(read, :desktop, place)
+    mcp = use.("mcp__github__list_pulls", %{"state" => "open"})
+
+    for client <- [:phone, :desktop] do
+      assert [%{category: "mcp", server: "github"}] = Items.claude(mcp, client, place)
+    end
+
+    pulls = %{"type" => "mcpToolCall", "server" => "github", "tool" => "list_pulls"}
+
+    assert [%{kind: "tool", category: "mcp", server: "github", summary: "list_pulls"}] =
+             Items.codex(Map.put(pulls, "status", "completed"), :desktop, place)
+
+    change = %{"type" => "fileChange", "changes" => [%{"path" => "/project/src/tip.py"}]}
+
+    assert [%{kind: "files", category: "edit", summary: "src/tip.py"}] =
+             Items.codex(change, :desktop, place)
+
+    refute inspect(Items.codex(change, :phone, place)) =~ "tip.py"
   end
 
   test "Claude's interrupt lines are not the owner's messages, and other bracketed text is" do
@@ -354,7 +405,7 @@ defmodule FermixCore.Coding.HistoryTest do
     }
 
     assert [%{kind: "user", text: "Check these", attachments: chips}] =
-             Items.codex(message, :desktop, copies)
+             Items.codex(message, :desktop, %{copies: copies})
 
     assert chips == [%{kind: "picture"}, %{kind: "picture"}, %{kind: "file", name: "notes.txt"}]
     refute inspect(chips) =~ "/copies"

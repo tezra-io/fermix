@@ -2108,6 +2108,18 @@ nameless. The block Fermix added after the words to name its copies is
 taken out of `text`, and no path is sent. A message of pictures alone is a
 `user` item with empty `text`.
 
+A call item (`command`, `files` or `tool`), in `coding_history` and on
+`coding_live` alike, carries `category`, what kind of step it was: `run`,
+`edit`, `read`, `search`, `web`, `mcp`, `plan`, `subagent` or `other`.
+Count by it and treat any other value as `other`. An MCP call carries
+`server`, the tool's server. The desktop also receives `summary`, at most
+160 bytes: the agent's own short phrase for the step where it gave one,
+otherwise the step's subject (a search pattern or query, a web host, a
+command's first line, or the files it touched). A file is named relative
+to the session's folder, or by its name alone when it lies outside, so no
+folder above the session's is named for it. The phone receives no
+`summary`.
+
 `scope` identifies a whole thread or a turn. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.
 

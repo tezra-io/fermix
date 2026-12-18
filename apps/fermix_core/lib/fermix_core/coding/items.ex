@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.Items do
   activity before assigning any device-visible cursor. Neither raw reasoning
   nor opaque vendor metadata can pass through as an unknown item.
   """
+  alias FermixCoding.Calls
   alias FermixCoding.Codex
   alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Transcript
@@ -12,17 +13,19 @@ defmodule FermixCore.Coding.Items do
   @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall subAgentActivity webSearch imageView imageGeneration)
 
   @doc """
-  `copies` is the folder Fermix copies a message's files into, when it is
-  known: only a block naming copies there is Fermix's own and taken out.
+  `place` names the session folder (`dir`), from which a call names its
+  files, and the folder Fermix copies a message's files into (`copies`),
+  when they are known: only a block naming copies there is Fermix's own
+  and taken out.
   """
-  @spec codex(map(), :phone | :desktop, String.t() | nil) :: [map()]
-  def codex(item, audience, copies \\ nil)
+  @spec codex(map(), :phone | :desktop, map()) :: [map()]
+  def codex(item, audience, place \\ %{})
 
   def codex(%{"type" => "agentMessage", "text" => text}, _, _), do: text_item("reply", text)
 
-  def codex(%{"type" => "userMessage", "content" => blocks}, audience, copies)
+  def codex(%{"type" => "userMessage", "content" => blocks}, audience, place)
       when is_list(blocks),
-      do: owner(blocks, audience, copies)
+      do: owner(blocks, audience, place[:copies])
 
   def codex(%{"type" => "reasoning", "summary" => summary}, :desktop, _)
       when is_list(summary),
@@ -30,35 +33,39 @@ defmodule FermixCore.Coding.Items do
 
   def codex(%{"type" => "plan", "text" => text}, _, _), do: text_item("plan", text)
 
-  def codex(%{"type" => "commandExecution"} = item, audience, _) do
-    summary = %{kind: "command", status: status(item["status"])}
+  def codex(%{"type" => "commandExecution"} = item, audience, place) do
+    step = described(%{kind: "command", status: status(item["status"])}, item, audience, place)
 
     if audience == :desktop and is_binary(item["command"]),
-      do: [Map.put(summary, :command, limit(Codex.shown_command(item["command"]), 2048))],
-      else: [summary]
+      do: [Map.put(step, :command, limit(Codex.shown_command(item["command"]), 2048))],
+      else: [step]
   end
 
-  def codex(%{"type" => "fileChange", "changes" => changes} = item, _, _)
-      when is_list(changes),
-      do: [%{kind: "files", count: length(changes), status: status(item["status"])}]
+  def codex(%{"type" => "fileChange", "changes" => changes} = item, audience, place)
+      when is_list(changes) do
+    step = %{kind: "files", count: length(changes), status: status(item["status"])}
+    [described(step, item, audience, place)]
+  end
 
-  def codex(%{"type" => name} = item, _, _) when name in @tool_items,
-    do: [%{kind: "tool", name: name, status: status(item["status"])}]
+  def codex(%{"type" => name} = item, audience, place) when name in @tool_items do
+    step = %{kind: "tool", name: name, status: status(item["status"])}
+    [described(step, item, audience, place)]
+  end
 
   def codex(%{"type" => "contextCompaction"}, _, _), do: [%{kind: "compaction"}]
-  def codex(_unknown, _audience, _copies), do: []
+  def codex(_unknown, _audience, _place), do: []
 
-  @spec claude(map(), :phone | :desktop, String.t() | nil) :: [map()]
-  def claude(row, audience, copies \\ nil)
+  @spec claude(map(), :phone | :desktop, map()) :: [map()]
+  def claude(row, audience, place \\ %{})
 
   def claude(%{"type" => "assistant", "isApiErrorMessage" => true}, _, _),
     do: [%{kind: "warning", status: "failed"}]
 
-  def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience, copies)
+  def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience, place)
       when role in ["user", "assistant"] do
     if row["isMeta"] == true or row["isSidechain"] == true or Transcript.synthetic?(row),
       do: [],
-      else: content(body, role, audience, copies)
+      else: content(body, role, audience, place)
   end
 
   def claude(%{"type" => "system", "subtype" => "compact_boundary"}, _, _),
@@ -66,13 +73,13 @@ defmodule FermixCore.Coding.Items do
 
   def claude(_, _, _), do: []
 
-  defp content(body, "assistant", audience, _), do: parts(body, "reply", audience)
+  defp content(body, "assistant", audience, place), do: parts(body, "reply", audience, place)
 
-  defp content(body, "user", audience, copies) when is_list(body),
-    do: owner(Enum.reject(body, &Transcript.interrupt?/1), audience, copies)
+  defp content(body, "user", audience, place) when is_list(body),
+    do: owner(Enum.reject(body, &Transcript.interrupt?/1), audience, place[:copies])
 
-  defp content(body, "user", audience, copies),
-    do: if(Transcript.interrupt?(body), do: [], else: owner([body], audience, copies))
+  defp content(body, "user", audience, place),
+    do: if(Transcript.interrupt?(body), do: [], else: owner([body], audience, place[:copies]))
 
   # The owner's words, then the files the message carried as chips on its
   # last words: each picture by kind, since the agent keeps no name for it,
@@ -85,7 +92,7 @@ defmodule FermixCore.Coding.Items do
 
   defp said(text, files, _, copies) when is_binary(text), do: words(text, files, copies)
   defp said(%{"type" => "text", "text" => text}, files, _, copies), do: words(text, files, copies)
-  defp said(block, files, audience, _), do: {block(block, "user", audience), files}
+  defp said(block, files, audience, _), do: {block(block, "user", audience, %{}), files}
 
   defp words(text, files, copies) do
     {shown, named} = Attachments.detach(text, copies)
@@ -104,14 +111,15 @@ defmodule FermixCore.Coding.Items do
     end
   end
 
-  defp parts(body, kind, audience) when is_list(body),
-    do: Enum.flat_map(body, &block(&1, kind, audience))
+  defp parts(body, kind, audience, place) when is_list(body),
+    do: Enum.flat_map(body, &block(&1, kind, audience, place))
 
-  defp parts(body, kind, _), do: text_item(kind, body)
+  defp parts(body, kind, _, _), do: text_item(kind, body)
 
-  defp block(%{"type" => "text", "text" => text}, kind, _), do: text_item(kind, text)
+  defp block(%{"type" => "text", "text" => text}, kind, _, _), do: text_item(kind, text)
 
-  defp block(%{"type" => "tool_use", "name" => name} = use, _, audience) when is_binary(name) do
+  defp block(%{"type" => "tool_use", "name" => name} = use, _, audience, place)
+       when is_binary(name) do
     kind =
       case name do
         "Bash" -> "command"
@@ -119,16 +127,32 @@ defmodule FermixCore.Coding.Items do
         _ -> "tool"
       end
 
-    item = call(%{kind: kind, name: limit(name, 128), status: "observed"}, use["id"])
+    words = Calls.claude(name, use["input"], place[:dir])
+    step = %{kind: kind, name: limit(name, 128), status: "observed"}
+    item = step |> call(use["id"]) |> said_as(words, audience)
     if audience == :desktop, do: [Map.merge(item, facts(name, use["input"]))], else: [item]
   end
 
-  defp block(%{"type" => "tool_result"} = block, _, _) do
+  defp block(%{"type" => "tool_result"} = block, _, _, _) do
     status = if block["is_error"] == true, do: "failed", else: "completed"
     [call(%{kind: "tool_result", status: status}, block["tool_use_id"])]
   end
 
-  defp block(_, _, _), do: []
+  defp block(_, _, _, _), do: []
+
+  defp described(step, item, audience, place),
+    do: said_as(step, Calls.codex(item, place[:dir]), audience)
+
+  # Every app counts a call by its category and server. Only the desktop
+  # reads what it ran, so only the desktop gets its words.
+  defp said_as(step, words, audience) do
+    shown = if audience == :desktop, do: words, else: Map.delete(words, "summary")
+    Map.merge(step, Map.new(shown, fn {key, value} -> {field(key), value} end))
+  end
+
+  defp field("category"), do: :category
+  defp field("summary"), do: :summary
+  defp field("server"), do: :server
 
   # Calls made in one message answer in any order. A result names its call
   # as the live view's item_id does, so a client can pair the two.

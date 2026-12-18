@@ -384,6 +384,22 @@ defmodule FermixCoding.ClaudeTest do
     assert final["phase"] == "final" and final["status"] == "completed"
   end
 
+  test "a call says what it did in the agent's words, from its start to its result" do
+    {s, id} = running()
+    bash = %{"command" => "python3 -m unittest -q", "description" => "Run the tests"}
+    {s, started} = step(s, id, "b1", "Bash", bash)
+    {s, final} = result(s, id, "b1", false)
+
+    for item <- [started, final] do
+      assert %{"category" => "run", "summary" => "Run the tests"} = item
+    end
+
+    {s, read} = step(s, id, "r1", "Read", %{"file_path" => "/project/src/tip.py"})
+    assert %{"category" => "read", "summary" => "src/tip.py"} = read
+    {_, mcp} = step(s, id, "m1", "mcp__github__list_pulls", %{"state" => "open"})
+    assert %{"category" => "mcp", "server" => "github", "summary" => "list_pulls"} = mcp
+  end
+
   test "an edit names its file under the same kind from start to result" do
     {s, id} = running()
     input = %{"file_path" => "/project/src/tip.py", "old_string" => "a", "new_string" => "b"}

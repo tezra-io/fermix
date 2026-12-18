@@ -381,6 +381,43 @@ defmodule FermixCoding.CodexTest do
     assert live.("/bin/zsh -lc 'mix test' ; true") == "/bin/zsh -lc 'mix test' ; true"
   end
 
+  test "a live call carries its category and subject, and an MCP call its server" do
+    s = ready()
+
+    read = %{
+      "id" => "cat",
+      "type" => "commandExecution",
+      "command" => "/bin/zsh -lc 'cat src/tip.py'",
+      "commandActions" => [
+        %{
+          "type" => "read",
+          "command" => "cat src/tip.py",
+          "name" => "tip.py",
+          "path" => "/checkout/src/tip.py"
+        }
+      ],
+      "status" => "inProgress"
+    }
+
+    mcp = %{
+      "id" => "gh",
+      "type" => "mcpToolCall",
+      "server" => "github",
+      "tool" => "list_pulls",
+      "status" => "inProgress"
+    }
+
+    for {item, words} <- [
+          {read, %{"category" => "read", "summary" => "src/tip.py"}},
+          {mcp, %{"category" => "mcp", "server" => "github", "summary" => "list_pulls"}}
+        ] do
+      assert {:ok, _, [{:event, event}]} =
+               Codex.native(s, message("item/started", %{"item" => item}))
+
+      assert Map.take(event, Map.keys(words)) == words
+    end
+  end
+
   test "steering carries text only" do
     s = ready()
     picture = %{"path" => "/copies/shot.png", "media_type" => "image/png", "bytes" => 10}

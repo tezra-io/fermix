@@ -57,8 +57,8 @@ defmodule FermixCore.Coding.History do
   defp project(task, client, row, position) do
     items =
       if task.agent == "claude",
-        do: Items.claude(row, client, task.copies),
-        else: Items.codex(row, client, task.copies)
+        do: Items.claude(row, client, %{copies: task.copies, dir: task.cwd}),
+        else: Items.codex(row, client, %{copies: task.copies, dir: task.cwd})
 
     case {task.reference, items, output_bytes(row)} do
       {%{} = ctx, [entry], {item, bytes}} ->

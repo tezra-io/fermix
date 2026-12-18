@@ -1,6 +1,7 @@
 defmodule FermixCoding.Codex do
   @moduledoc "One app-server connection. No user input until the engine commits the returned native thread id."
   @behaviour FermixCoding.Driver
+  alias FermixCoding.Calls
   alias FermixCoding.Codex.Approvals
   alias FermixCoding.Driver
 
@@ -297,7 +298,7 @@ defmodule FermixCoding.Codex do
   defp notification(s, method, %{"item" => item})
        when method in ["item/started", "item/completed"] do
     state = patches(s, item, method)
-    view = project(item, method)
+    view = project(item, method, s.cwd)
     {:ok, state, view}
   end
 
@@ -366,38 +367,45 @@ defmodule FermixCoding.Codex do
   defp patches(s, %{"id" => id}, "item/completed"), do: %{s | patches: Map.delete(s.patches, id)}
   defp patches(s, _, _), do: s
 
-  defp project(%{"id" => id, "type" => kind} = item, method) do
+  defp project(%{"id" => id, "type" => kind} = item, method, dir) do
     phase = if method == "item/completed", do: "final", else: "started"
     tags = %{"item_id" => id, "phase" => phase, "status" => item["status"]}
-    projected(kind, item, tags)
+    projected(kind, item, tags, dir)
   end
 
-  defp project(_, _), do: []
+  defp project(_, _, _), do: []
 
-  defp projected("reasoning", _, %{"phase" => "started"}),
+  defp projected("reasoning", _, %{"phase" => "started"}, _),
     do: [Driver.item("progress", %{"phase" => "thinking"})]
 
-  defp projected(kind, item, %{"phase" => "final"} = tags)
+  defp projected(kind, item, %{"phase" => "final"} = tags, _)
        when kind in ["agentMessage", "plan"] do
     name = if kind == "plan", do: "plan", else: "reply"
     [Driver.item(name, Map.put(tags, "text", Driver.text(item["text"], 8_192)))]
   end
 
-  defp projected("commandExecution", item, tags) do
+  defp projected("commandExecution", item, tags, dir) do
     text = if is_binary(item["command"]), do: shown_command(item["command"]), else: ""
-    [Driver.item("command", Map.put(tags, "text", Driver.text(text, 256)))]
+    fields = Map.merge(tags, Calls.codex(item, dir))
+    [Driver.item("command", Map.put(fields, "text", Driver.text(text, 256)))]
   end
 
-  defp projected("fileChange", %{"changes" => changes}, tags) when is_list(changes) do
+  defp projected("fileChange", %{"changes" => changes} = item, tags, dir) when is_list(changes) do
     names =
       for %{"path" => path} <- Enum.take(changes, 32), is_binary(path), do: Path.basename(path)
 
-    [Driver.item("edit", Map.merge(tags, %{"files" => names, "count" => length(changes)}))]
+    fields = Map.merge(tags, %{"files" => names, "count" => length(changes)})
+    [Driver.item("edit", Map.merge(fields, Calls.codex(item, dir)))]
   end
 
-  defp projected(kind, _, tags)
-       when kind in ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration contextCompaction),
-       do: [Driver.item("tool", Map.put(tags, "name", kind))]
+  defp projected("contextCompaction", _, tags, _),
+    do: [Driver.item("tool", Map.put(tags, "name", "contextCompaction"))]
 
-  defp projected(_, _, _), do: []
+  defp projected(kind, item, tags, dir)
+       when kind in ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration) do
+    fields = Map.merge(tags, Calls.codex(item, dir))
+    [Driver.item("tool", Map.put(fields, "name", kind))]
+  end
+
+  defp projected(_, _, _, _), do: []
 end

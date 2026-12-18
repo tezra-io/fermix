@@ -1,6 +1,7 @@
 defmodule FermixCoding.Claude do
   @moduledoc "A bidirectional Claude Code stream for a single new or explicitly resumed session."
   @behaviour FermixCoding.Driver
+  alias FermixCoding.Calls
   alias FermixCoding.Claude.Approvals
   alias FermixCoding.Driver
 
@@ -240,7 +241,7 @@ defmodule FermixCoding.Claude do
   defp block(%{"type" => "tool_use", "name" => tool, "id" => id} = item, s)
        when is_binary(tool) do
     {kind, facts} = step(tool, item["input"])
-    facts = Map.put(facts, "name", tool)
+    facts = facts |> Map.put("name", tool) |> Map.merge(Calls.claude(tool, item["input"], s.dir))
     event = Driver.item(kind, Map.merge(facts, %{"phase" => "started", "item_id" => id}))
     {[event], remember(s, id, {kind, facts})}
   end

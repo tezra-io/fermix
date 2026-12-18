@@ -77,6 +77,20 @@ defmodule FermixCore.Coding.ActivityTest do
     refute inspect(phone) =~ "notes.md"
   end
 
+  test "a call's words reach only the desktop, its category and server every app" do
+    words = %{"category" => "mcp", "server" => "github", "summary" => "list_pulls"}
+    facts = Map.merge(words, %{"item_id" => "m1", "name" => "mcp__github__list_pulls"})
+    s = row(initial(), "tool", Map.put(facts, "phase", "started"))
+    run = %{"item_id" => "b1", "category" => "run", "summary" => "Run the tests"}
+    s = row(s, "command", Map.put(run, "phase", "started"))
+    desktop = Activity.snapshot(s, :desktop, 0).items
+    assert Enum.map(desktop, & &1["summary"]) |> Enum.sort() == ["Run the tests", "list_pulls"]
+    phone = Activity.snapshot(s, :phone, 0).items
+    assert Enum.map(phone, & &1["category"]) |> Enum.sort() == ["mcp", "run"]
+    assert Enum.any?(phone, &(&1["server"] == "github"))
+    refute Enum.any?(phone, &Map.has_key?(&1, "summary"))
+  end
+
   test "slow subscribers resync at a bounded encoded size, with independent positions" do
     s =
       Enum.reduce(1..120, initial(), fn i, s ->

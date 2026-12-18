@@ -8,7 +8,8 @@ defmodule FermixCore.Coding.Activity do
   @budget 28_000
   @empty %{seq: 0, floor: 0, items: []}
   @kinds ~w(progress plan tool command edit reply warning usage summary attachment compaction user)
-  @fields ~w(kind text item_id phase status name files count total input output cached reasoning scope estimate digest)
+  @fields ~w(kind text item_id phase status name files count total input output cached reasoning scope estimate digest
+              category summary server)
 
   @spec append(map(), map()) :: map()
   def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do
@@ -22,11 +23,12 @@ defmodule FermixCore.Coding.Activity do
 
   defp mobile(stream, %{"kind" => kind}) when kind in ["usage", "summary"], do: stream
 
+  # A phone reads what kind of call ran, never its command, files or words.
   defp mobile(stream, %{"kind" => "command"} = item),
-    do: record(stream, Map.drop(item, ["text", "files"]))
+    do: record(stream, Map.drop(item, ["text", "files", "summary"]))
 
   defp mobile(stream, %{"kind" => kind} = item) when kind in ["edit", "tool"],
-    do: record(stream, Map.delete(item, "files"))
+    do: record(stream, Map.drop(item, ["files", "summary"]))
 
   defp mobile(stream, item), do: record(stream, item)
 
