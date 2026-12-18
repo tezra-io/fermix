@@ -338,9 +338,9 @@ defmodule FermixCore.Coding.Pages do
   # Codex reports no hold by another app, only a refused resume, so a
   # Codex session it marked can still try a turn. Claude's list is exact.
   defp actions(%{holder: "external", agent: "codex"}, _),
-    do: {"external_writer", ~w(open history notify turn)}
+    do: {"external_writer", ~w(open history notify turn fork)}
 
-  defp actions(%{holder: "external"}, _), do: {"external_writer", ~w(open history notify)}
+  defp actions(%{holder: "external"}, _), do: {"external_writer", ~w(open history notify fork)}
 
   defp actions(%{status: "unknown", last_result: "unknown"}, _),
     do: {"outcome_unknown", ~w(open history)}
@@ -350,7 +350,7 @@ defmodule FermixCore.Coding.Pages do
   defp actions(%{holder: "unknown"}, _),
     do: {"verification_required", ~w(open history options update forget)}
 
-  defp actions(_, _), do: {nil, ~w(open history options turn update forget)}
+  defp actions(_, _), do: {nil, ~w(open history options turn fork update forget)}
 
   @spec children(term(), map(), String.t(), String.t() | nil, pos_integer()) ::
           {:ok, map()} | {:error, term()}

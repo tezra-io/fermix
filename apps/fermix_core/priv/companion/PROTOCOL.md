@@ -1914,6 +1914,15 @@ explain it. A `stale_revision` also returns the current `revision`.
 
 On Send use the `coding_turn` variant for the intent. Store the receipt's
 `executor_id`, `task_id`, `thread_id`, `turn_id` and `revision`.
+`intent: "fork"` names a session whose `allowed_actions` include `fork`,
+with its `task_id` and current revision as `expected_rev`, and the
+settings `coding_options` gives for it, which it answers for a session
+another app holds as well. Its turn starts a new session on
+the same computer, folder and agent from a copy of that session's native
+history, and leaves the source as it was, even while another app holds
+it. Never while Fermix runs a turn there: that is `turn_active`. The
+receipt names the new session, whose row carries the source's title,
+`purpose: "fork"` and `source_task`.
 `coding_status` names the original request. An unknown result must be
 reconciled on that same computer. No transport retry can launch a new turn.
 Losing the link or dismissing the composer does not stop work.

@@ -16,7 +16,7 @@ defmodule FermixCore.Coding.Turn do
 
   @spec execute(term(), tuple() | :recover) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})
-      when action in ~w(start build continue review_once) and is_binary(root) do
+      when action in ~w(start build continue fork review_once) and is_binary(root) do
     fields = ~w(home owner actor request_id generation holder digest task_id turn_id
                 folder_id cwd profile agent account_id)a
 
@@ -149,8 +149,9 @@ defmodule FermixCore.Coding.Turn do
     end
   end
 
-  defp check_task(_conn, %{action: action, expected_rev: 0}) when action in ["start", "build"],
-    do: :ok
+  defp check_task(_conn, %{action: action, expected_rev: 0})
+       when action in ["start", "build", "fork"],
+       do: :ok
 
   defp check_task(conn, %{action: "review_once"} = c), do: ReviewStore.check(conn, c)
 

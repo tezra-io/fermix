@@ -472,6 +472,69 @@
           "$ref": "#/$defs/id"
         },
         "intent": {
+          "const": "fork"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "text": {
+          "$ref": "#/$defs/text"
+        },
+        "attach_ids": {
+          "$ref": "#/$defs/attach_ids"
+        },
+        "model_id": {
+          "$ref": "#/$defs/id"
+        },
+        "effort_id": {
+          "$ref": "#/$defs/id"
+        },
+        "permission_id": {
+          "$ref": "#/$defs/id"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "type",
+        "coding_v",
+        "request_id",
+        "executor_id",
+        "binding_revision",
+        "expected_rev",
+        "action_window",
+        "intent",
+        "task_id",
+        "text"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "coding_turn"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "request_id": {
+          "$ref": "#/$defs/id"
+        },
+        "executor_id": {
+          "$ref": "#/$defs/id"
+        },
+        "binding_revision": {
+          "$ref": "#/$defs/rev"
+        },
+        "expected_rev": {
+          "$ref": "#/$defs/rev"
+        },
+        "action_window": {
+          "$ref": "#/$defs/id"
+        },
+        "intent": {
           "const": "review_once"
         },
         "task_id": {

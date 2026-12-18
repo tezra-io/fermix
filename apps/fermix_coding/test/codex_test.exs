@@ -62,6 +62,36 @@ defmodule FermixCoding.CodexTest do
     }
   end
 
+  test "a fork opens a new thread from the source's history and binds only that thread" do
+    s = Codex.new(@specimen)
+
+    assert {:ok, s, [_init]} =
+             Codex.control(s, %{"type" => "open", "native_id" => nil, "fork_of" => "thread-S"})
+
+    assert {:ok, s, [_, {:write, %{"id" => 2, "method" => "thread/fork", "params" => params}}]} =
+             Codex.native(s, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.178.0"}})
+
+    assert %{"threadId" => "thread-S", "cwd" => "/checkout", "sandbox" => "workspace-write"} =
+             params
+
+    assert params["excludeTurns"] == true
+    forked = put_in(@opened, ["thread", "forkedFromId"], "thread-S")
+
+    assert {:ok, _, [{:event, %{"type" => "bound", "native_id" => "thread-A"}}]} =
+             Codex.native(s, %{"id" => 2, "result" => forked})
+
+    for other <- [@opened, put_in(@opened, ["thread", "forkedFromId"], "thread-X")] do
+      assert {:error, :incompatible} = Codex.native(s, %{"id" => 2, "result" => other})
+    end
+
+    assert {:error, :invalid_control} =
+             Codex.control(Codex.new(@specimen), %{
+               "type" => "open",
+               "native_id" => "thread-S",
+               "fork_of" => "thread-S"
+             })
+  end
+
   test "a verified native handshake accepts both qualified CLI families and rejects impostors" do
     assert {:ok, state, _} =
              Codex.control(Codex.new(@specimen), %{"type" => "open", "native_id" => nil})

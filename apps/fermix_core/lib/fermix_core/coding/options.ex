@@ -182,7 +182,7 @@ defmodule FermixCore.Coding.Options do
          true <-
            task.agent == req["agent"] and task.account_id == req["account_id"] and
              task.folder_id == req["folder_id"],
-         true <- task.holder not in ["external", "managed"],
+         true <- task.holder != "managed",
          :ok <- Folders.recheck(task, s, s.opts),
          {:ok, folder} <- catalog(s, {:folder, s, task.folder_id}) do
       {:ok, Map.put(task, :folder_revision, folder.revision)}
@@ -251,7 +251,7 @@ defmodule FermixCore.Coding.Options do
         models: host.models,
         review: get_in(t, [:review_policy, :digest]),
         preference: rev,
-        session: t.native_id,
+        session: t.native_id || t[:fork_of],
         task_revision: t[:revision],
         fingerprint: files
       })
@@ -288,6 +288,9 @@ defmodule FermixCore.Coding.Options do
 
     %{view: view, host: host, models: models, preserve: t[:model]}
   end
+
+  defp selected(%{native_id: nil, fork_of: native} = t, pref) when is_binary(native),
+    do: selected(%{t | native_id: native}, pref)
 
   defp selected(%{native_id: native} = t, _) when is_binary(native) do
     values = Map.take(t[:effective] || %{}, ~w(approval reviewer sandbox mode))

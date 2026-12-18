@@ -224,8 +224,8 @@ defmodule FermixCore.Coding.CatalogTest do
       assert %{activity: "open_elsewhere", restriction: "external_writer"} = row
     end
 
-    assert by["codex"].allowed_actions == ~w(open history notify turn)
-    assert by["claude"].allowed_actions == ~w(open history notify)
+    assert by["codex"].allowed_actions == ~w(open history notify turn fork)
+    assert by["claude"].allowed_actions == ~w(open history notify fork)
     assert {:ok, %{activity: "open_elsewhere"}} = catalog(ctx, {:open, c, by["claude"].task_id})
   end
 

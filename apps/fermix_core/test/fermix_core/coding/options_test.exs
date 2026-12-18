@@ -313,6 +313,30 @@ defmodule FermixCore.Coding.OptionsTest do
     assert plan.driver == "codex"
   end
 
+  test "a session another app holds offers its choices for a fork, which keeps them", ctx do
+    catalog = fn op -> MachineStore.operation({:catalog, op}, server: ctx.scope.store) end
+    source = Map.merge(ctx.scope, %{vendor: "codex", account_id: "acct", generation: "profile"})
+
+    held =
+      Map.merge(ctx.task, %{native_id: "held", source: "cli", holder: "external", updated_at: 10})
+
+    assert {:ok, :active} = catalog.({:activate, source})
+    assert {:ok, 1} = catalog.({:page, source, [held], nil, :complete})
+    assert {:ok, %{rows: [row]}} = catalog.({:list, source, %{}})
+    assert {:ok, t} = catalog.({:open, source, row.task_id})
+    assert {:ok, view} = Options.describe(ctx.scope, Map.put(ctx.req, "task_id", row.task_id))
+    assert view.source == "session"
+
+    fork = Map.merge(t, %{task_id: "fork", native_id: nil, fork_of: "held"})
+
+    attrs = %{
+      "policy_revision" => view.policy_revision,
+      "permission_id" => hd(view.permissions).id
+    }
+
+    assert {:ok, %{driver: "codex"}} = Options.prepare(fork, attrs, ctx.scope)
+  end
+
   test "a saved permission is a local account preference and never a CLI configuration edit",
        ctx do
     assert {:ok, view} = Options.describe(ctx.scope, ctx.req)

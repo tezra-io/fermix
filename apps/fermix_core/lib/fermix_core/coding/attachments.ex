@@ -27,7 +27,7 @@ defmodule FermixCore.Coding.Attachments do
 
   @max_files 8
   @block "\n\nAttached files:\n"
-  @attaching ~w(start build continue)
+  @attaching ~w(start build continue fork)
   @agents %{"claude" => "Claude", "codex" => "Codex"}
   @extensions %{
     "image/png" => ".png",

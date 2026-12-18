@@ -50,6 +50,7 @@ defmodule FermixCoding.Codex do
       effort: spec["effort"],
       provider: spec["model_provider"],
       requested: nil,
+      fork_of: nil,
       thread: nil,
       turn: nil,
       stage: :cold,
@@ -61,16 +62,15 @@ defmodule FermixCoding.Codex do
   end
 
   @impl true
-  def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id})
-      when is_nil(id) or is_binary(id) do
-    call =
-      rpc(1, "initialize", %{
-        "clientInfo" => @client,
-        "capabilities" => %{"experimentalApi" => true}
-      })
+  # A fork names the thread it copies and opens no thread of its own.
+  def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => nil, "fork_of" => source})
+      when is_binary(source),
+      do: initialize(s, nil, source)
 
-    {:ok, %{s | stage: :init, requested: id}, [call]}
-  end
+  def control(%{stage: :cold} = s, %{"type" => "open", "native_id" => id} = open)
+      when (is_nil(id) or is_binary(id)) and
+             (not is_map_key(open, "fork_of") or :erlang.map_get("fork_of", open) == nil),
+      do: initialize(s, id, nil)
 
   def control(%{stage: :bound} = s, %{"type" => "send", "text" => text} = cmd)
       when is_binary(text) do
@@ -99,6 +99,16 @@ defmodule FermixCoding.Codex do
 
   def control(%{stage: :running} = s, %{"type" => "answer"} = cmd), do: Approvals.answer(s, cmd)
   def control(_, _), do: {:error, :invalid_control}
+
+  defp initialize(s, id, source) do
+    call =
+      rpc(1, "initialize", %{
+        "clientInfo" => @client,
+        "capabilities" => %{"experimentalApi" => true}
+      })
+
+    {:ok, %{s | stage: :init, requested: id, fork_of: source}, [call]}
+  end
 
   defp input(text), do: [%{"type" => "text", "text" => text, "text_elements" => []}]
 
@@ -147,6 +157,7 @@ defmodule FermixCoding.Codex do
       })
       when is_binary(id) and byte_size(id) > 0 do
     with true <- is_nil(s.requested) or id == s.requested,
+         true <- is_nil(s.fork_of) or thread["forkedFromId"] == s.fork_of,
          true <-
            not s.review or
              (thread["ephemeral"] == true and result["instructionSources"] in [nil, []]),
@@ -212,6 +223,13 @@ defmodule FermixCoding.Codex do
           2,
           "thread/resume",
           Map.merge(params, %{"threadId" => s.requested, "excludeTurns" => true})
+        )
+
+      s.fork_of ->
+        rpc(
+          2,
+          "thread/fork",
+          Map.merge(params, %{"threadId" => s.fork_of, "excludeTurns" => true})
         )
 
       s.review ->

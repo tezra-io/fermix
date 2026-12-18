@@ -12,7 +12,7 @@ defmodule FermixCore.Coding.Protocol do
   alias FermixCore.Harness.Config
 
   @version 1
-  @attaching ~w(start build continue)
+  @attaching ~w(start build continue fork)
   @id ~r/\A[A-Za-z0-9_-][A-Za-z0-9_.:-]{0,127}\z/
   @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
   @external_resource @schema

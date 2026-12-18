@@ -462,7 +462,75 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{rows: [%{activity: "needs_answer"}]}} =
              Service.call(ctx.phone, request(ctx.phone, "list"))
 
-    assert %{activity: "needs_answer", needs_input: true} = detail(ctx.phone, id)
+    assert %{activity: "needs_answer", needs_input: true} = view = detail(ctx.phone, id)
+    refute "fork" in view.allowed_actions
+  end
+
+  # Codex opens the first session with thread/start and a fork with
+  # thread/fork, then runs one turn that completes.
+  defp forking_driver(task, _, _) do
+    script = ~S"""
+    set -eu
+    IFS= read -r setup
+    echo '{"id":1,"result":{"userAgent":"fermix/0.178.0"}}'
+    IFS= read -r initialized
+    IFS= read -r start
+    printf '%s\n' "$start" >> sessions
+    case "$start" in
+      *thread/fork*) thread=forked-native ;;
+      *) thread=first-native ;;
+    esac
+    printf '{"id":2,"result":{"thread":{"id":"%s","forkedFromId":"first-native"},"cwd":"%s","approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"},"model":"gpt","modelProvider":"openai"}}\n' "$thread" "$PWD"
+    IFS= read -r turn
+    printf '%s\n' "$turn" >> sent
+    printf '{"id":3,"result":{"turn":{"id":"turn-%s"}}}\n' "$thread"
+    printf '{"method":"turn/completed","params":{"threadId":"%s","turn":{"id":"turn-%s","status":"completed"}}}\n' "$thread" "$thread"
+    """
+
+    {:ok, %{program: "/bin/sh", driver: "codex", argv: ["-c", script], cwd: task.cwd, env: %{}}}
+  end
+
+  test "a fork starts a new session from the original's history and leaves the original as it was",
+       ctx do
+    parent = self()
+
+    prepare = fn task, req, opts ->
+      send(parent, {:prepared, task})
+      forking_driver(task, req, opts)
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, prepare)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{task_id: id}} = Service.call(s, start)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    ended(ctx, s, id)
+    source = detail(s, id)
+    assert "fork" in source.allowed_actions
+
+    fields = %{
+      "intent" => "fork",
+      "task_id" => id,
+      "expected_rev" => source.revision,
+      "text" => "Try it the other way"
+    }
+
+    stale = request(s, "turn", %{fields | "expected_rev" => source.revision + 1})
+    assert {:error, {:stale_revision, _}} = Service.call(s, stale)
+    assert {:ok, %{task_id: fork, revision: 1}} = Service.call(s, request(s, "turn", fields))
+    refute fork == id
+    assert_receive {:prepared, %{task_id: ^fork, native_id: nil, fork_of: "first-native"}}
+    assert_receive {:coding_activity, _, ^fork, :completed}, 15_000
+    ended(ctx, s, fork)
+
+    assert [_, %{"method" => "thread/fork", "params" => %{"threadId" => "first-native"}}] =
+             read_requests(ctx.project, "sessions")
+
+    assert %{revision: rev, title: title} = detail(s, id)
+    assert rev == source.revision and title == source.title
+    assert %{agent: "codex", title: ^title, folder_id: folder} = forked = detail(s, fork)
+    assert folder == source.folder_id
+    assert %{purpose: "fork", source_task: ^id} = forked
   end
 
   test "a provider policy refusal fails exactly once without opening an account incident", ctx do

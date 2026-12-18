@@ -75,9 +75,33 @@ defmodule FermixCore.Coding.Execution do
     end
   end
 
+  # A fork is the first turn of a new session that starts from a copy of
+  # the source's native history, which another app may still hold.
+  defp target(s, %{"intent" => "fork", "task_id" => id, "expected_rev" => rev}) do
+    with {:ok, source} <- catalog(s, {:open, s, id}) do
+      cond do
+        source.revision != rev -> {:error, {:stale_revision, source.revision}}
+        source.holder == "managed" -> {:error, :turn_active}
+        is_nil(source.native_id) -> {:error, :missing_native_session}
+        true -> {:ok, fork(source)}
+      end
+    end
+  end
+
   defp target(s, %{"intent" => "review_once"} = req), do: Review.confirm(s, req)
 
   defp target(_s, _), do: {:error, :unsupported_operation}
+
+  defp fork(source) do
+    Map.merge(source, %{
+      task_id: Native.id(),
+      thread_id: Native.id(),
+      native_id: nil,
+      fork_of: source.native_id,
+      source_task: source.task_id,
+      source_revision: source.revision
+    })
+  end
 
   defp location(s, task) do
     id = task.folder_id
@@ -164,7 +188,7 @@ defmodule FermixCore.Coding.Execution do
       action: req["intent"],
       digest: Protocol.digest(req),
       limit: limit,
-      expected_rev: req["expected_rev"],
+      expected_rev: if(req["intent"] == "fork", do: 0, else: req["expected_rev"]),
       turn_id: Native.id(),
       model: program[:model] || task[:model],
       permissions: program[:permissions],

@@ -200,7 +200,14 @@ defmodule FermixCore.Coding.Live do
 
     with :ok <- authorized(s), {:ok, stream} <- WorkerManager.start(spec(s, program), worker) do
       next = %{s | stream: stream, watch: Process.monitor(stream.host)}
-      open = %{type: "open", native_id: s.c.native_id, model: s.c.model, mode: s.c.mode}
+
+      open = %{
+        type: "open",
+        native_id: s.c.native_id,
+        fork_of: s.c[:fork_of],
+        model: s.c.model,
+        mode: s.c.mode
+      }
 
       case input(next, open) do
         :ok -> {:noreply, next}

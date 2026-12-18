@@ -172,7 +172,7 @@ defmodule FermixCore.Coding.ClaudeHost do
   def plan(task, host, selected, opts)
       when is_map(task) and is_map(host) and is_map(selected) and is_list(opts) do
     id = task.native_id || Driver.uuid()
-    session = if task.native_id, do: ["--resume", id], else: ["--session-id", id]
+    session = session(task, id)
     model = Enum.find(host.models, &(&1.model == selected.model))
     expected = if model, do: model.resolved, else: selected.model
 
@@ -195,6 +195,15 @@ defmodule FermixCore.Coding.ClaudeHost do
       {:ok, Native.spec(cli, attrs)}
     end
   end
+
+  # A fork copies the source's history into a new session of its own ID
+  # and leaves the source as it was, even while another app holds it.
+  defp session(%{native_id: id}, id) when is_binary(id), do: ["--resume", id]
+
+  defp session(%{fork_of: source}, id) when is_binary(source),
+    do: ["--resume", source, "--fork-session", "--session-id", id]
+
+  defp session(_, id), do: ["--session-id", id]
 
   defp flag(_, nil), do: []
   defp flag(name, value) when is_binary(value) and value != "", do: [name, value]
