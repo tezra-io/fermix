@@ -270,6 +270,9 @@ defmodule FermixCore.Coding.Pages do
       attrs
     )
     |> place(folder, cwd)
+    # The store's own word decides the actions and the state above; the
+    # apps read `activity` and `last_result`, never it.
+    |> Map.delete(:status)
   end
 
   # Every row names its working folder, which can be below the project

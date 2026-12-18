@@ -395,22 +395,29 @@ defmodule FermixCore.Coding.HistoryTest do
              History.page(ctx.task, :phone, %{"subagent" => "toolu_missing"}, ctx.opts)
   end
 
-  test "a Codex helper's history is its own thread, found among its session's helpers" do
+  test "a Codex helper's history is its own thread among its session's, read from its ask" do
     home = SafeRm.make_tmp_dir!("code-helper")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     child = %{"id" => "child-1", "parentThreadId" => "parent-thread"}
     elsewhere = %{"id" => "child-2", "parentThreadId" => "another"}
 
-    turn = %{
-      "id" => "turn-9",
+    said =
+      &%{"type" => "userMessage", "id" => &1, "content" => [%{"type" => "text", "text" => &2}]}
+
+    first = %{
+      "id" => "turn-1",
       "items" => [
+        said.("u1", "Count the files"),
         %{"type" => "agentMessage", "id" => "m1", "text" => "Counting"},
         %{"type" => "commandExecution", "id" => "c1", "command" => "ls", "status" => "completed"}
       ]
     }
 
+    later = %{"id" => "turn-2", "items" => [said.("u2", "Now the folders")]}
     list = Jason.encode!(%{"data" => [elsewhere, child], "nextCursor" => nil})
-    turns = Jason.encode!(%{"data" => [turn], "nextCursor" => nil})
+    # Codex lists turns in the direction asked, newest first by default.
+    oldest = Jason.encode!(%{"data" => [first, later], "nextCursor" => nil})
+    newest = Jason.encode!(%{"data" => [later, first], "nextCursor" => nil})
     stub = Path.join(home, "codex")
 
     File.write!(stub, """
@@ -424,7 +431,12 @@ defmodule FermixCore.Coding.HistoryTest do
       printf '%s\\n' "$line" >> "$HOME/requests"
       case "$line" in
         *'"thread/list"'*) echo '{"id":4,"result":#{list}}' ;;
-        *'"thread/turns/list"'*) echo '{"id":3,"result":#{turns}}' ;;
+        *'"thread/turns/list"'*)
+          case "$line" in
+            *'"sortDirection":"asc"'*) echo '{"id":3,"result":#{oldest}}' ;;
+            *) echo '{"id":3,"result":#{newest}}' ;;
+          esac
+          ;;
         *) exit 1 ;;
       esac
     done
@@ -448,7 +460,13 @@ defmodule FermixCore.Coding.HistoryTest do
     assert {:ok, %{items: items, next_cursor: nil}} =
              History.page(task, :desktop, helper, opts)
 
-    assert [%{kind: "reply", text: "Counting"}, %{kind: "command", item_id: "c1"}] = items
+    assert [
+             %{kind: "user", text: "Count the files"},
+             %{kind: "reply", text: "Counting"},
+             %{kind: "command", item_id: "c1"},
+             %{kind: "user", text: "Now the folders"}
+           ] = items
+
     refute Enum.any?(items, &Map.has_key?(&1, :turn_ref))
     requests = File.read!(Path.join(home, "requests")) |> String.split("\n", trim: true)
     [listed, read] = Enum.map(requests, &Jason.decode!/1)
@@ -456,7 +474,10 @@ defmodule FermixCore.Coding.HistoryTest do
     assert %{"method" => "thread/list", "params" => %{"parentThreadId" => "parent-thread"}} =
              listed
 
-    assert %{"method" => "thread/turns/list", "params" => %{"threadId" => "child-1"}} = read
+    assert %{"method" => "thread/turns/list", "params" => %{"threadId" => "child-1"} = params} =
+             read
+
+    assert params["sortDirection"] == "asc"
 
     assert {:error, :history_unavailable} =
              History.page(

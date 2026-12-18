@@ -188,7 +188,6 @@ defmodule FermixCore.Coding.Executor do
           :purpose,
           :source,
           :holder,
-          :status,
           :activity
         ])
 

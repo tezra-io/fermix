@@ -453,7 +453,8 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = %{s | opts: Keyword.put(s.opts, :prepare, &renewing_driver/3)}
     assert {:ok, _} = Service.call(s, again.("accepted", detail(s, id).revision))
     assert_receive {:coding_activity, _, ^id, :completed}, 15_000
-    assert %{holder: "idle", activity: "idle"} = detail(s, id)
+    assert %{holder: "idle", activity: "idle"} = opened = detail(s, id)
+    refute Map.has_key?(opened, :status)
   end
 
   test "a turn waiting for the owner reads needs an answer on its row and page", ctx do
@@ -619,7 +620,10 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, %{task_id: id, thread_id: thread} = original} = Service.call(s, draft)
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
-    assert %{status: "failed", failure: "signed_out", failure_message: message} = detail(s, id)
+
+    assert %{last_result: "failed", failure: "signed_out", failure_message: message} =
+             detail(s, id)
+
     refute message =~ "private"
     assert {:ok, %{notices: rows}} = Service.call(s, request(s, "inbox"))
     assert Enum.sort(Enum.map(rows, & &1.kind)) == ["failed", "login"]
@@ -636,7 +640,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     sent = Path.join(ctx.project, "sent")
     assert length(File.read!(sent) |> String.split("\n", trim: true)) == 1
 
-    assert %{status: "failed", revision: rev} = detail(s, id)
+    assert %{last_result: "failed", revision: rev} = detail(s, id)
 
     resume =
       request(s, "turn", %{
@@ -1124,7 +1128,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, %{accepted: true}} = Service.call(ctx.desktop, answer)
     assert_receive {:coding_activity, _, ^task, :completed}, 15_000
     assert_receive :safe_to_restart
-    assert %{status: "completed", pending: []} = detail(ctx.desktop, task)
+    assert %{last_result: "completed", pending: []} = detail(ctx.desktop, task)
   end
 
   test "a dropped receipt recovers the same turn and a second app answers its only live request",
@@ -1161,7 +1165,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert {:ok, %{accepted: true}} = Service.call(desktop, answer)
     assert_receive {:coding_activity, _, ^task, :completed}, 15_000
-    assert %{pending: [], status: "completed"} = detail(desktop, task)
+    assert %{pending: [], last_result: "completed"} = detail(desktop, task)
 
     assert {:ok, %{turns: [%{usage: usage}]}} =
              Service.call(desktop, request(desktop, "details", %{"task_id" => task}))
@@ -1300,7 +1304,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     Process.exit(pid, :kill)
     assert_receive {:coding_activity, _, _, :unknown}, 15_000
-    assert %{status: "unknown", pending: []} = detail(ctx.desktop, r.task_id)
+    assert %{last_result: "unknown", pending: []} = detail(ctx.desktop, r.task_id)
 
     old =
       request(ctx.desktop, "answer", %{
@@ -1385,7 +1389,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert map_size(Index.status(index)) > 0
     refute Service.permitted?(ctx.phone)
     assert Service.permitted?(ctx.desktop)
-    assert %{status: "needs_input"} = detail(ctx.desktop, r.task_id)
+    assert %{activity: "needs_answer"} = detail(ctx.desktop, r.task_id)
     assert :ok = Service.disable(ctx.opts)
     assert Index.status(index) == %{}
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
@@ -1652,14 +1656,16 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert {:ok, _} = Service.call(s, grant)
     assert {:ok, r} = Service.call(s, draft)
     assert {:ok, %{rows: [starting], change_cursor: cursor}} = Service.call(s, request(s, "list"))
-    assert starting.status in ~w(reserved dispatching) and starting.revision == r.revision
+    # A starting turn reads running too; only a Codex turn under way takes steering.
+    assert starting.activity == "running" and starting.revision == r.revision
+    refute "steer" in starting.allowed_actions
     File.write!(Path.join(ctx.project, "go"), "")
     assert_receive {:coding_activity, _, _, :running}, 15_000
 
     assert {:ok, %{rows: [running], removed: []}} =
              Service.call(s, request(s, "changes", %{"cursor" => cursor}))
 
-    assert {running.task_id, running.status, running.revision} ==
+    assert {running.task_id, running.activity, running.revision} ==
              {r.task_id, "running", r.revision}
 
     assert "steer" in running.allowed_actions
@@ -2512,7 +2518,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert {:ok, %{status: "stopping"}} = Service.call(s, stop)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    assert %{status: "interrupted", pending: []} = detail(s, r.task_id)
+    assert %{last_result: "stopped", pending: []} = detail(s, r.task_id)
     assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: ctx.store)
     assert %{status: :stopped} = WorkerManager.status(ctx.opts[:worker])
   end

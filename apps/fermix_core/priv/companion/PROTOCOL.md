@@ -1814,7 +1814,7 @@ original request ID. Never resend a start or approval automatically.
 
 List and open rows identify the execution `folder_id` and `folder_revision`,
 task `revision`, `project_id`, `project_label` and `project_revision`,
-`agent`, `source`, `holder`, `status`, `activity`, `observed_at`, `updated_at`,
+`agent`, `source`, `holder`, `activity`, `observed_at`, `updated_at`,
 `selected_model`, `effective_model`, `active_turn_id`, `active_agent`,
 `needs_input`, `last_result`, `unread_count`, `children` and latest
 `review_id`. The home attaches the current project label and unread count.
@@ -2226,9 +2226,9 @@ it has no `calls`.
 `coding_history` with `subagent`, the `item_id` of a `subagent` item,
 reads that helper's own steps and words, from either agent and in the
 same items: a Claude Code helper's own transcript, a Codex helper's own
-thread. They carry no `turn_ref`, and a Claude helper's first `user` item
-is what its agent asked of it. Its `next_cursor` reads on only in that
-helper's history. A helper this computer cannot find, such as one whose
+thread. They carry no `turn_ref` and come in the order the helper ran, so
+its first `user` item is what its agent asked of it. Its `next_cursor`
+reads on only in that helper's history. A helper this computer cannot find, such as one whose
 agent kept no history for it, is `history_unavailable`.
 
 `scope` identifies a whole thread or a turn. Reasoning counts are part of

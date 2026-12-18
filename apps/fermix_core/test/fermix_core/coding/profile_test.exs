@@ -74,7 +74,7 @@ defmodule FermixCore.Coding.ProfileTest do
     assert_receive {:reported, {:error, :missing}}
     assert Index.status(i) == %{}
 
-    assert {:ok, %{rows: [%{status: "unavailable", restricted: true} = entry]}} =
+    assert {:ok, %{rows: [%{restriction: "missing_cli", restricted: true} = entry]}} =
              call(c.store, {:list, c.s, %{}})
 
     assert {:error, :cli_unavailable} = call(c.store, {:open, c.s, entry.task_id})

@@ -495,7 +495,7 @@ defmodule FermixCore.Coding.History do
     params = %{
       "threadId" => task.native_id,
       "limit" => 3,
-      "sortDirection" => "desc",
+      "sortDirection" => direction(task),
       "itemsView" => "full",
       "cursor" => cursor
     }
@@ -522,6 +522,12 @@ defmodule FermixCore.Coding.History do
       _ -> {:error, :history_unavailable}
     end
   end
+
+  # A session's turns come newest first and the app groups them by
+  # `turn_ref`. A helper's carry none, so they come in the order they ran,
+  # as a Claude helper's transcript reads, its ask first.
+  defp direction(%{helper: use}) when is_binary(use), do: "asc"
+  defp direction(_task), do: "desc"
 
   defp codex_thread(conn, %{helper: use, native_id: id}) when is_binary(use),
     do: helper_thread(conn, id, use, nil, 0)

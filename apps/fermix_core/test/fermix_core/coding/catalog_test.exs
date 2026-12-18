@@ -61,7 +61,9 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
     assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
-    assert task.status == "external" and task.last_result == nil
+    assert task.activity == "open_elsewhere" and task.last_result == nil
+    # The store's own word never reaches an app.
+    refute Map.has_key?(task, :status)
     refute task.active_turn_id
     assert {:ok, %{turns: [first]}} = catalog(ctx, {:details, task, 0, 10})
     assert first.intent == "external" and first.source == "cli" and first.status == "observed"
