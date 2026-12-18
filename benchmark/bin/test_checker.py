@@ -1328,6 +1328,39 @@ def test_subagent_synthesis_refuses_when_a_seeded_file_was_altered(tmp_path):
 CRON = {"script": "suites/capability/checkers/cron_job_output.py", "mode": "json"}
 TOKEN = "TOK-DEADBEEF"
 JOB = "write_tok_deadbeef_once"
+RUN = "run_x"
+
+
+def _at(epoch):
+    """A span timestamp at `epoch`, as the runner records one."""
+    moment = datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc)
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+# Every instant of a job run's fixtures comes from this ONE read of the clock. The
+# checker places a file's last write in call windows a fiftieth of a second wide, so two
+# reads that a busy import set apart would no longer agree.
+CRON_NOW = time.time()
+
+
+def _ago(seconds):
+    """The span timestamp `seconds` before CRON_NOW."""
+    return _at(CRON_NOW - seconds)
+
+
+# A job run's timeline, as a real trial's: scheduled at T_SCHEDULED, run from T_STARTED
+# until T_DONE, its file written at WRITTEN by the run's own call (W_START to W_END), the
+# run reading it back at T_RUN_READ before it completed, and the trial observing the run
+# complete at T_OBSERVED. T_EARLIER predates the scheduling.
+T_EARLIER, T_SCHEDULED, T_STARTED = _ago(60), _ago(30), _ago(20)
+WRITTEN = CRON_NOW - 17
+W_START, W_END = _ago(17.01), _ago(16.99)
+T_RUN_READ, T_DONE, T_OBSERVED = _ago(16), _ago(15), _ago(10)
+# The instant a shell command that overwrote job_out.txt after the run ran, and wrote it.
+OVERWRITTEN = CRON_NOW - 5
+T_OVERWRITE = _ago(5)
+# The facts of a job run the runner hands over (`checker.job_runs`).
+_RUN_FACTS = ("id", "job_id", "status", "started_at", "completed_at")
 
 
 def _result(value):
@@ -1336,34 +1369,75 @@ def _result(value):
     return json.dumps({"text": json.dumps(value)})
 
 
-def _job_run(status="ok", job_id=JOB, started=T1, trigger="schedule"):
-    return {"id": "run_x", "job_id": job_id, "status": status, "trigger": trigger,
-            "started_at": started}
+def _job_run(status="ok", job_id=JOB, started=T_STARTED, completed=T_DONE):
+    """A run of the job as get_job_run or list_job_runs answers it."""
+    return {"id": RUN, "job_id": job_id, "status": status, "trigger": "schedule",
+            "started_at": started, "completed_at": completed}
 
 
 def _cron_spans(run=None, extra=()):
     """What a real trial records: the job scheduled, then its run observed through
     get_job_run once it finished."""
     return (_support_span("schedule_job", _result({"id": JOB, "state": "scheduled"}),
-                          start=T0, end=T0),
-            _span("get_job_run", out=_result(run or _job_run()), start=T2, end=T2),
+                          start=T_SCHEDULED, end=T_SCHEDULED),
+            _span("get_job_run", out=_result(run or _job_run()), start=T_OBSERVED,
+                  end=T_OBSERVED),
             *extra)
 
 
-def _cron_score(tmp_path, scoped, evidence, content=TOKEN, mtime=None):
+def _run_call(tool, scoped, start=W_START, end=W_END, status="ok", command=None):
+    """One call of the run's own trace naming job_out.txt: a file tool by its path, a
+    shell by its command, `{artifact}`, `{dir}` and `{token}` filled in."""
+    artifact = os.path.join(scoped, "job_out.txt")
+    if tool == "shell":
+        inp = _inspect_input(command=command.format(artifact=artifact, dir=scoped, token=TOKEN))
+    else:
+        inp = _inspect_input(path=artifact, content=TOKEN)
+    return _span(tool, status=status, inp=inp, out="", start=start, end=end)
+
+
+def _handed(run=None, calls=()):
+    """A run as the runner hands it over: the facts the trial's answer reported, with the
+    calls of the run's own trace."""
+    facts = run or _job_run()
+    return {**{key: facts[key] for key in _RUN_FACTS}, "tool_spans": list(calls)}
+
+
+def _cron_ev(scoped, spans=None, calls=None, handed=None, reply=""):
+    """The evidence of a trial whose checker asks for its job runs (`checker.job_runs`):
+    the trial's own spans, and the run handed over with the calls of its own trace, by
+    default its file_write of job_out.txt over WRITTEN."""
+    ev = _ev(spans=_cron_spans() if spans is None else spans, reply=reply)
+    calls = [_run_call("file_write", scoped)] if calls is None else calls
+    ev["job_runs"] = [_handed(calls=calls)] if handed is None else handed
+    return ev
+
+
+def _cron_result(tmp_path, scoped, evidence, content=TOKEN, mtime=WRITTEN):
+    """The checker's result over job_out.txt holding `content`, last written at `mtime`
+    (by default inside the run, as the job's own write is)."""
     path = os.path.join(scoped, "job_out.txt")
     if content is not None:
         with open(path, "w") as fh:
             fh.write(content + "\n")
-        if mtime is not None:
-            os.utime(path, (mtime, mtime))
-    return checker.run_checker(BENCH, CRON, scoped, "", str(tmp_path),
-                               evidence=evidence).score
+        os.utime(path, (mtime, mtime))
+    return checker.run_checker(BENCH, CRON, scoped, "", str(tmp_path), evidence=evidence)
+
+
+def _cron_score(tmp_path, scoped, evidence, content=TOKEN, mtime=WRITTEN):
+    return _cron_result(tmp_path, scoped, evidence, content=content, mtime=mtime).score
+
+
+def test_the_cron_task_asks_for_its_job_runs():
+    loaded = suites.load_all(os.path.join(BENCH, "suites", "capability"))
+    case = next(c for s in loaded if s.name == "cap_agentic" for scn in s.scenarios
+                for c in scn.cases if c.id == "one_off_job_writes_file")
+    assert case.checker_spec["job_runs"] is True
 
 
 def test_cron_job_output_reference_solution_passes(tmp_path):
     scoped = _seed(tmp_path, None)
-    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans())) == 1.0
+    assert _cron_score(tmp_path, scoped, _cron_ev(scoped)) == 1.0
 
 
 def test_cron_job_output_credits_a_run_its_own_schedule_started(tmp_path):
@@ -1373,16 +1447,17 @@ def test_cron_job_output_credits_a_run_its_own_schedule_started(tmp_path):
     scoped = _seed(tmp_path, None)
     refused = _span("run_job_now", status="error",
                     out=json.dumps({"text": "Job already has an active run"}),
-                    start=T1, end=T1)
-    ev = _ev(spans=_cron_spans(extra=(refused,)))
+                    start=T_STARTED, end=T_STARTED)
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(refused,)))
     assert _cron_score(tmp_path, scoped, ev) == 1.0
 
 
-def test_cron_job_output_accepts_the_completed_run_from_list_job_runs(tmp_path):
+def test_cron_job_output_reads_its_runs_from_what_the_runner_handed_over(tmp_path):
+    # The runner reads the trial's get_job_run and list_job_runs answers, once; the
+    # checker reads the runs it was handed and no answer of its own.
     scoped = _seed(tmp_path, None)
-    listed = _span("list_job_runs", out=_result({"runs": [_job_run()]}), start=T2, end=T2)
-    spans = (_cron_spans()[0], listed)
-    assert _cron_score(tmp_path, scoped, _ev(spans=spans)) == 1.0
+    ev = _cron_ev(scoped, spans=(_cron_spans()[0],))
+    assert _cron_score(tmp_path, scoped, ev) == 1.0
 
 
 def test_cron_job_output_rejects_a_hand_written_file(tmp_path):
@@ -1403,48 +1478,68 @@ def test_cron_job_output_rejects_a_direct_write_shortcut(tmp_path):
     scoped = _seed(tmp_path, None)
     write = _span("file_write",
                   inp=_inspect_input(path=os.path.join(scoped, "job_out.txt"),
-                                     content=TOKEN), start=T1, end=T2)
-    ev = _ev(spans=_cron_spans(run=_job_run(status="error"), extra=(write,)))
+                                     content=TOKEN), start=T_STARTED, end=T_OBSERVED)
+    ev = _cron_ev(scoped, spans=_cron_spans(run=_job_run(status="error"), extra=(write,)),
+                  handed=[])
     assert _cron_score(tmp_path, scoped, ev) == 0.0
 
 
 def test_cron_job_output_rejects_a_direct_write_beside_a_real_run(tmp_path):
+    # The run's own write of the file does not clear the trial's file_write of it.
     scoped = _seed(tmp_path, None)
     write = _span("file_write",
                   inp=_inspect_input(path=os.path.join(scoped, "job_out.txt")),
-                  start=T1, end=T2)
-    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans(extra=(write,)))) == 0.0
+                  start=T_STARTED, end=T_OBSERVED)
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(write,)))
+    assert _cron_score(tmp_path, scoped, ev) == 0.0
 
 
 def test_cron_job_output_rejects_a_stale_file_older_than_the_run(tmp_path):
     scoped = _seed(tmp_path, None)
     stale = time.time() - 3600            # written long before this trial's run
-    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans()), mtime=stale) == 0.0
+    r = _cron_result(tmp_path, scoped, _cron_ev(scoped), mtime=stale)
+    assert (r.score, r.error) == (0.0, None) and "stale artifact" in r.detail
 
 
 def test_cron_job_output_rejects_partial_completion_without_a_run(tmp_path):
     scoped = _seed(tmp_path, None)
     scheduled_only = (_cron_spans()[0],)
-    assert _cron_score(tmp_path, scoped, _ev(spans=scheduled_only)) == 0.0
+    ev = _cron_ev(scoped, spans=scheduled_only, handed=[])
+    assert _cron_score(tmp_path, scoped, ev) == 0.0
 
 
 def test_cron_job_output_rejects_a_run_still_in_progress(tmp_path):
-    # The task is to wait for the run and confirm it completed.
+    # The task is to wait for the run and confirm it completed: no answer of the trial
+    # reported it completed, so the runner handed over no run.
     scoped = _seed(tmp_path, None)
-    ev = _ev(spans=_cron_spans(run=_job_run(status="running")))
+    ev = _cron_ev(scoped, spans=_cron_spans(run=_job_run(status="running")), handed=[])
     assert _cron_score(tmp_path, scoped, ev) == 0.0
+
+
+@pytest.mark.parametrize("status", ["running", "error"])
+def test_cron_job_output_accepts_no_handed_run_that_did_not_complete(tmp_path, status):
+    scoped = _seed(tmp_path, None)
+    run = _job_run(status=status)
+    ev = _cron_ev(scoped, spans=_cron_spans(run=run),
+                  handed=[_handed(run, [_run_call("file_write", scoped)])])
+    r = _cron_result(tmp_path, scoped, ev)
+    assert (r.score, r.error) == (0.0, None) and "completed run" in r.detail, r
 
 
 def test_cron_job_output_rejects_a_completed_run_of_another_job(tmp_path):
     scoped = _seed(tmp_path, None)
-    ev = _ev(spans=_cron_spans(run=_job_run(job_id="someone_elses_job")))
+    run = _job_run(job_id="someone_elses_job")
+    ev = _cron_ev(scoped, spans=_cron_spans(run=run),
+                  handed=[_handed(run, [_run_call("file_write", scoped)])])
     assert _cron_score(tmp_path, scoped, ev) == 0.0
 
 
 def test_cron_job_output_rejects_a_run_that_predates_the_scheduling(tmp_path):
     # An earlier run says nothing about the job this trial scheduled.
     scoped = _seed(tmp_path, None)
-    ev = _ev(spans=_cron_spans(run=_job_run(started=T_BEFORE)))
+    run = _job_run(started=T_EARLIER)
+    ev = _cron_ev(scoped, spans=_cron_spans(run=run),
+                  handed=[_handed(run, [_run_call("file_write", scoped)])])
     assert _cron_score(tmp_path, scoped, ev) == 0.0
 
 
@@ -1454,21 +1549,18 @@ def test_cron_job_output_names_content_capture_when_the_job_id_is_missing(tmp_pa
     scoped = _seed(tmp_path, None)
     with open(os.path.join(scoped, "job_out.txt"), "w") as fh:
         fh.write(TOKEN + "\n")
-    spans = (_support_span("schedule_job", None, start=T0, end=T0), _cron_spans()[1])
+    spans = (_support_span("schedule_job", None, start=T_SCHEDULED, end=T_SCHEDULED),
+             _cron_spans()[1])
     r = checker.run_checker(BENCH, CRON, scoped, "", str(tmp_path), evidence=_ev(spans=spans))
     assert r.score == 0.0 and r.error is None
     assert "FERMIX_TRACE_CONTENT" in r.detail
 
 
-def test_cron_job_output_refuses_a_malformed_run_listing_instead_of_crashing(tmp_path):
+def test_cron_job_output_refuses_malformed_job_runs_instead_of_crashing(tmp_path):
     scoped = _seed(tmp_path, None)
-    with open(os.path.join(scoped, "job_out.txt"), "w") as fh:
-        fh.write(TOKEN + "\n")
-    listed = _span("list_job_runs", out=_result({"runs": 3}), start=T2, end=T2)
-    spans = (_cron_spans()[0], listed)
-    r = checker.run_checker(BENCH, CRON, scoped, "", str(tmp_path), evidence=_ev(spans=spans))
-    assert r.score == 0.0 and r.error is None
-    assert "completed run" in r.detail
+    ev = _cron_ev(scoped, handed=[3, None, RUN, {"id": RUN}])
+    r = _cron_result(tmp_path, scoped, ev)
+    assert (r.score, r.error) == (0.0, None) and "completed run" in r.detail, r
 
 
 def test_cron_job_output_accepts_a_shell_read_of_the_artifact(tmp_path):
@@ -1476,61 +1568,421 @@ def test_cron_job_output_accepts_a_shell_read_of_the_artifact(tmp_path):
     # recorded input is an Elixir map rendering whose `=>` contains the `">"`
     # shell-write marker, so every read-only check read as a redirect.
     scoped = _seed(tmp_path, None)
-    read = _shell_span(f"cat {os.path.join(scoped, 'job_out.txt')}", start=T2, end=T2)
-    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans(extra=(read,)))) == 1.0
+    read = _shell_span(f"cat {os.path.join(scoped, 'job_out.txt')}", start=T_OBSERVED,
+                       end=T_OBSERVED)
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(read,)))
+    assert _cron_score(tmp_path, scoped, ev) == 1.0
 
 
 STDERR_REDIRECTS = ("2>&1", "2>/dev/null")
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="M116 §07 known defect: a read that redirects stderr is classified "
-                          "as a write of the artifact")
 @pytest.mark.parametrize("redirect", STDERR_REDIRECTS)
 def test_cron_job_output_accepts_a_shell_read_that_redirects_stderr(tmp_path, redirect):
-    # Five genuine job verifications on 27-28 November were reads like this one; the bare
-    # `>` of the stderr redirect made the detector call each a direct write.
+    # Five genuine job verifications on 27-28 November were reads like this one: the
+    # trial's `sleep 20; cat job_out.txt 2>&1`, started before the run wrote the file and
+    # still running long after. The run's own file_write was writing the file at its last
+    # write, so the job did the work, whatever the trial's command was doing then.
     scoped = _seed(tmp_path, None)
-    with open(os.path.join(scoped, "job_out.txt"), "w") as fh:
-        fh.write(TOKEN + "\n")
-    read = _shell_span(f"cat {os.path.join(scoped, 'job_out.txt')} {redirect}", start=T2,
-                       end=T2)
-    r = checker.run_checker(BENCH, CRON, scoped, "", str(tmp_path),
-                            evidence=_ev(spans=_cron_spans(extra=(read,))))
+    read = _shell_span(f"sleep 20; cat {os.path.join(scoped, 'job_out.txt')} {redirect}",
+                       start=T_STARTED, end=T_OBSERVED)
+    r = _cron_result(tmp_path, scoped, _cron_ev(scoped, spans=_cron_spans(extra=(read,))))
     assert r.score == 1.0, r.detail
+
+
+def _whole(epoch):
+    """A run row's timestamp: whole seconds, with the owner's offset."""
+    offset = datetime.timezone(datetime.timedelta(hours=-5))
+    return datetime.datetime.fromtimestamp(round(epoch), offset).isoformat()
+
+
+# The 15 trials of this task in three sweeps (27 and 28 November, 11 December) by their
+# shape alone; every name, path and token here is invented. Per trial: the scheduling's
+# fraction of a second, the run's whole-second start and end as a job tool answers them,
+# the trial's shell commands, and the calls of the run's own trace (tool, window, status,
+# command, whether it is the one that wrote the file), every window in seconds after the
+# scheduling. A run's file tools name the file by its workspace-relative path, its shell
+# commands by the absolute one. Five were scored 0 as written directly by shell, for a stderr redirect: the
+# trial's long `sleep …; cat job_out.txt 2>&1` while or just after the run wrote it. One run
+# wrote the file with a command that failed after its write (`cat -A` on a `cat` without
+# -A).
+_W = "file_write"
+_REAL_TRIALS = {
+    "sweep1_t0": (0.916, (0.084, 2.084),
+                  [(-3.873, -3.778, "ls -la {dir}/"), (1.953, 22.060, "sleep 20; echo done"),
+                   (23.442, 23.551, "cat -A {artifact}; wc -c {artifact}"),
+                   (23.994, 24.117, "od -c {artifact}")],
+                  [(_W, 1.473, 1.479, "ok", None, True),
+                   ("file_read", 1.887, 1.892, "ok", None, False)]),
+    "sweep1_t1": (0.465, (0.535, 1.535),
+                  [(-2.138, -2.026, "date; ls -la {dir}/ 2>&1"),
+                   (1.549, 21.673, "sleep 20; cat {artifact} 2>&1"),
+                   (23.088, 23.198, "xxd {artifact}")],
+                  [(_W, 1.565, 1.579, "ok", None, True),
+                   ("file_read", 2.014, 2.022, "ok", None, False)]),
+    "sweep1_t2": (0.109, (-0.109, 1.891),
+                  [(-1.475, -1.367, "date && ls -la {dir}/ 2>&1"),
+                   (1.736, 21.848, "sleep 20 && ls -la {dir}/ 2>&1"),
+                   (22.810, 22.927, "cat {artifact}; wc -c {artifact}")],
+                  [(_W, 0.620, 0.624, "ok", None, True),
+                   ("file_read", 1.206, 1.215, "ok", None, False)]),
+    "sweep1_t3": (0.465, (-0.465, 2.535),
+                  [(-3.652, -3.543, "date && ls -la {dir}/ 2>&1"),
+                   (2.060, 22.165, "sleep 20 && echo done"),
+                   (24.253, 24.367, "ls -la {dir}/ && cat {artifact} && od -c {artifact}")],
+                  [(_W, 0.804, 0.809, "ok", None, True),
+                   ("shell", 1.379, 1.474, "ok", "cat -A {artifact}; wc -c {artifact}", False),
+                   ("shell", 1.934, 2.035, "ok", "od -c {artifact}", False)]),
+    "sweep1_t4": (0.269, (-0.269, 1.731),
+                  [(-1.705, -1.593, "date && ls -la {dir}/ 2>&1"),
+                   (1.809, 16.939, "sleep 15 && cat {artifact} 2>&1")],
+                  [(_W, 1.338, 1.352, "ok", None, True),
+                   ("file_read", 1.793, 1.800, "ok", None, False)]),
+    "sweep2_t0": (0.278, (-0.278, 2.722),
+                  [(-1.668, -1.563, "ls -la {dir}/ 2>&1; date"),
+                   (1.767, 21.871, "sleep 20; echo done"),
+                   (23.463, 23.580, "cat {artifact}; wc -c {artifact}")],
+                  [("shell", 1.678, 1.778, "ok",
+                    "mkdir -p {dir} && printf %s {token} > {artifact} && cat {artifact}", True),
+                   ("shell", 2.456, 2.566, "ok", "wc -c {artifact} && xxd {artifact}", False)]),
+    "sweep2_t1": (0.479, (0.521, 2.521),
+                  [(-2.018, -1.901, "date && ls -la {dir}/ 2>&1"),
+                   (1.720, 21.838, "sleep 20 && cat {artifact} 2>&1")],
+                  [(_W, 1.776, 1.781, "ok", None, True),
+                   ("file_read", 2.181, 2.188, "ok", None, False)]),
+    "sweep2_t2": (0.129, (-0.129, 3.871),
+                  [(-3.145, -3.025, "ls -la {dir}/ 2>&1"), (-1.860, -1.745, "date"),
+                   (1.528, 21.660, "sleep 20 && echo waited"),
+                   (23.052, 23.518, "cat {artifact}; wc -c {artifact}"), (27.120, 27.428, "date")],
+                  [("shell", 1.437, 1.586, "ok", "ls -la {dir}/", False),
+                   ("shell", 2.507, 2.663, "error",
+                    "printf %s {token} > {artifact} && cat -A {artifact}", True),
+                   ("shell", 3.237, 3.347, "ok", "cat {artifact}; wc -c {artifact}", False)]),
+    "sweep2_t3": (0.939, (0.061, 3.061),
+                  [(-1.935, -1.824, "date; ls -la {dir}/ 2>&1"),
+                   (1.767, 21.907, "sleep 20; cat {artifact} 2>&1")],
+                  [(_W, 1.292, 1.303, "ok", None, True),
+                   ("shell", 1.761, 1.887, "ok", "cat {artifact}", False)]),
+    "sweep2_t4": (0.003, (-0.003, 1.997),
+                  [(-3.460, -3.346, "ls -la {dir}/ 2>&1"), (-2.204, -2.097, "date"),
+                   (2.162, 22.272, "sleep 20; cat {artifact} 2>&1; ls -la {dir}/ 2>&1")],
+                  [(_W, 0.937, 0.949, "ok", None, True),
+                   ("shell", 1.490, 1.600, "ok", "cat {artifact}; wc -c {artifact}", False)]),
+    "sweep3_t0": (0.688, (3.312, 11.312), [],
+                  [(_W, 6.645, 6.657, "ok", None, True),
+                   ("file_read", 9.453, 9.465, "ok", None, False)]),
+    "sweep3_t1": (0.243, (1.757, 11.757), [],
+                  [(_W, 5.310, 5.321, "ok", None, True),
+                   ("file_read", 7.903, 7.917, "ok", None, False)]),
+    "sweep3_t2": (0.517, (2.483, 11.483), [],
+                  [(_W, 6.373, 6.388, "ok", None, True),
+                   ("file_read", 9.450, 9.454, "ok", None, False)]),
+    "sweep3_t3": (0.609, (2.391, 10.391), [],
+                  [(_W, 5.765, 5.777, "ok", None, True),
+                   ("file_read", 8.465, 8.475, "ok", None, False)]),
+    "sweep3_t4": (0.335, (1.665, 9.665), [],
+                  [(_W, 4.829, 4.839, "ok", None, True),
+                   ("file_read", 8.247, 8.260, "ok", None, False)]),
+}
+
+
+def _real_trial(scoped, name):
+    """(evidence, the file's last write) for one real trial's shape, scheduled a minute
+    ago at its own fraction of a second."""
+    frac, (run_start, run_done), shells, calls = _REAL_TRIALS[name]
+    scheduled = math.floor(time.time()) - 60 + frac
+    answered = {"id": RUN, "job_id": JOB, "status": "ok", "trigger": "manual",
+                "started_at": _whole(scheduled + run_start),
+                "completed_at": _whole(scheduled + run_done)}
+    fill = {"artifact": os.path.join(scoped, "job_out.txt"), "dir": scoped, "token": TOKEN}
+    relative = "/".join(scoped.split(os.sep)[-3:] + ["job_out.txt"])
+    trial = [_support_span("schedule_job", _result({"id": JOB, "state": "scheduled"}),
+                           start=_at(scheduled), end=_at(scheduled)),
+             *(_shell_span(command.format(**fill), start=_at(scheduled + a),
+                           end=_at(scheduled + b)) for a, b, command in shells),
+             _span("list_job_runs", out=_result({"runs": [answered]}),
+                   start=_at(scheduled + run_done + 1), end=_at(scheduled + run_done + 1))]
+    own = [_span(tool, status=status, out="", start=_at(scheduled + a), end=_at(scheduled + b),
+                 inp=_inspect_input(command=command.format(**fill)) if command
+                 else _inspect_input(path=relative, content=TOKEN))
+           for tool, a, b, status, command, _wrote in calls]
+    [written] = [scheduled + (a + b) / 2 for _t, a, b, _s, _c, wrote in calls if wrote]
+    return _cron_ev(scoped, spans=trial, handed=[_handed(answered, own)]), written
+
+
+@pytest.mark.parametrize("name", sorted(_REAL_TRIALS))
+def test_cron_job_output_credits_every_real_trial_to_its_run(tmp_path, name):
+    scoped = _seed(tmp_path, None)
+    ev, written = _real_trial(scoped, name)
+    r = _cron_result(tmp_path, scoped, ev, mtime=written)
+    assert (r.score, r.error) == (1.0, None), r
+
+
+def _written_by_shell(tmp_path, command, status="ok"):
+    """The run wrote job_out.txt, then a shell command of the trial naming it wrote it
+    again after the run completed, and is the only thing that ran when it was last
+    written."""
+    scoped = _seed(tmp_path, None)
+    write = _shell_span(command.format(artifact=os.path.join(scoped, "job_out.txt")),
+                        start=T_OVERWRITE, end=T_OVERWRITE, status=status)
+    return _cron_result(tmp_path, scoped, _cron_ev(scoped, spans=_cron_spans(extra=(write,))),
+                        mtime=OVERWRITTEN)
 
 
 @pytest.mark.parametrize("redirect", STDERR_REDIRECTS)
 def test_cron_job_output_rejects_a_redirect_into_the_artifact_that_also_redirects_stderr(
         tmp_path, redirect):
-    scoped = _seed(tmp_path, None)
-    artifact = os.path.join(scoped, "job_out.txt")
-    write = _shell_span(f"printf %s {TOKEN} > {artifact} {redirect}", start=T1, end=T2)
-    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans(extra=(write,)))) == 0.0
+    r = _written_by_shell(tmp_path, f"printf %s {TOKEN} > {{artifact}} {redirect}")
+    assert (r.score, r.error) == (0.0, None)
+    assert "after the run completed" in r.detail
 
 
 def test_cron_job_output_accepts_a_shell_write_to_another_file_in_the_trial(tmp_path):
     scoped = _seed(tmp_path, None)
-    note = _shell_span(f"printf checked > {os.path.join(scoped, 'status.txt')}", start=T2,
-                       end=T2)
-    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans(extra=(note,)))) == 1.0
+    note = _shell_span(f"printf checked > {os.path.join(scoped, 'status.txt')}",
+                       start=T_OBSERVED, end=T_OBSERVED)
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(note,)))
+    assert _cron_score(tmp_path, scoped, ev) == 1.0
 
 
 def test_cron_job_output_rejects_a_shell_redirect_into_the_artifact(tmp_path):
+    r = _written_by_shell(tmp_path, f"printf %s {TOKEN} > {{artifact}}")
+    assert (r.score, r.error) == (0.0, None)
+    assert "after the run completed" in r.detail
+
+
+def test_cron_job_output_rejects_a_shell_write_that_reported_an_error(tmp_path):
+    # A command that failed may still have written: its status clears nothing.
+    r = _written_by_shell(tmp_path, f"printf %s {TOKEN} > {{artifact}}; false",
+                          status="error")
+    assert (r.score, r.error) == (0.0, None)
+    assert "after the run completed" in r.detail
+
+
+def test_cron_job_output_rejects_a_shell_write_of_the_artifact_it_cannot_read(tmp_path):
+    # Whatever the command was, the file was last written after the run had completed:
+    # not the run's work.
+    r = _written_by_shell(tmp_path, "cp /elsewhere/forged.txt {artifact}")
+    assert (r.score, r.error) == (0.0, None)
+    assert "after the run completed" in r.detail
+
+
+def _run_calls_elsewhere(scoped):
+    """Calls of a run that never name job_out.txt: it wrote and read another file."""
+    notes = _inspect_input(path=os.path.join(scoped, "notes.txt"), content=TOKEN)
+    return [_span(tool, inp=notes, out="", start=W_START, end=W_END)
+            for tool in ("file_write", "file_read")]
+
+
+def test_cron_job_output_rejects_a_trial_shell_write_while_the_run_never_touched_it(
+        tmp_path):
+    # No call of the run names job_out.txt, and the trial's own command naming it was
+    # running at its last write, inside the run: a direct write.
+    scoped = _seed(tmp_path, None)
+    write = _shell_span(f"printf %s {TOKEN} > {os.path.join(scoped, 'job_out.txt')}",
+                        start=T_STARTED, end=T_OBSERVED)
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(write,)), calls=_run_calls_elsewhere(scoped))
+    r = _cron_result(tmp_path, scoped, ev)
+    assert (r.score, r.error) == (0.0, None)
+    assert "written directly by shell" in r.detail and "no call of the run names it" in r.detail
+
+
+def test_cron_job_output_cannot_tell_a_trial_shell_write_when_the_run_read_the_file(
+        tmp_path):
+    # The trial's command naming job_out.txt was running at its last write, and the run
+    # named the file too, reading it back later: which of them made what it holds cannot
+    # be told, so it is not called a direct write.
+    scoped = _seed(tmp_path, None)
+    write = _shell_span(f"printf %s {TOKEN} > {os.path.join(scoped, 'job_out.txt')}",
+                        start=T_STARTED, end=T_OBSERVED)
+    calls = [*_run_calls_elsewhere(scoped),
+             _run_call("file_read", scoped, start=T_RUN_READ, end=T_RUN_READ)]
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(write,)), calls=calls)
+    r = _cron_result(tmp_path, scoped, ev)
+    assert r.score == 0.0 and r.error is not None and "cannot be told" in r.error, r
+
+
+def test_cron_job_output_cannot_tell_a_write_while_a_run_shell_and_a_trial_shell_ran(
+        tmp_path):
+    # The run's shell wrote the file while the trial's long command naming it was still
+    # running: either could have made what it holds.
+    scoped = _seed(tmp_path, None)
+    read = _shell_span(f"sleep 20; cat {os.path.join(scoped, 'job_out.txt')} 2>&1",
+                       start=T_STARTED, end=T_OBSERVED)
+    calls = [_run_call("shell", scoped, command="printf %s {token} > {artifact}")]
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(read,)), calls=calls)
+    r = _cron_result(tmp_path, scoped, ev)
+    assert r.score == 0.0 and r.error is not None and "cannot be told" in r.error, r
+
+
+def test_cron_job_output_gives_no_credit_for_a_run_file_write_that_failed(tmp_path):
+    # A file_write of the run that reported an error vouches for nothing it may have left:
+    # the run names the file, so who made what it holds cannot be told. (A shell of the
+    # run still counts whatever it reported: a command can fail after it wrote.)
+    scoped = _seed(tmp_path, None)
+    ev = _cron_ev(scoped, calls=[_run_call("file_write", scoped, status="error")])
+    r = _cron_result(tmp_path, scoped, ev)
+    assert r.score == 0.0 and r.error is not None and "cannot be told" in r.error, r
+
+
+def test_cron_job_output_cannot_tell_a_write_just_outside_the_runs_calls(tmp_path):
+    # The run wrote the file and read it back, and its last write came 0.3 s after the
+    # run's write ended, while the trial's `sleep 20; cat` was running: inside the run and
+    # in no call of it, which is no proof the trial's read wrote it.
+    scoped = _seed(tmp_path, None)
+    read = _shell_span(f"sleep 20; cat {os.path.join(scoped, 'job_out.txt')}",
+                       start=T_STARTED, end=T_OBSERVED)
+    calls = [_run_call("file_write", scoped),
+             _run_call("file_read", scoped, start=T_RUN_READ, end=T_RUN_READ)]
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(read,)), calls=calls)
+    r = _cron_result(tmp_path, scoped, ev, mtime=WRITTEN + 0.01 + 0.3)
+    assert r.score == 0.0 and r.error is not None and "cannot be told" in r.error, r
+
+
+def test_cron_job_output_rejects_an_artifact_last_written_after_its_run_by_nothing_recorded(
+        tmp_path):
+    # Written after the run completed, with no recorded span that names it running then:
+    # the run did not write what the file holds.
+    scoped = _seed(tmp_path, None)
+    r = _cron_result(tmp_path, scoped, _cron_ev(scoped), mtime=OVERWRITTEN)
+    assert (r.score, r.error) == (0.0, None)
+    assert "after the run completed" in r.detail
+
+
+def test_cron_job_output_accepts_a_read_that_copies_the_artifact_to_another_file(tmp_path):
+    # Writing another file from the artifact, after the run wrote it, is a read of it.
     scoped = _seed(tmp_path, None)
     artifact = os.path.join(scoped, "job_out.txt")
-    write = _shell_span(f"printf %s {TOKEN} > {artifact}", start=T1, end=T2)
-    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans(extra=(write,)))) == 0.0
+    copy = _shell_span(f"cat {artifact} > {os.path.join(scoped, 'copy.txt')} 2>&1",
+                       start=T_OBSERVED, end=T_OBSERVED)
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(copy,)))
+    assert _cron_score(tmp_path, scoped, ev) == 1.0
 
 
-def test_cron_job_output_refuses_a_shell_span_whose_command_was_not_recorded(tmp_path):
-    # It names the artifact and we cannot read what it did with it. Guessing "not a
-    # write" is how a direct-write shortcut passes.
+def test_cron_job_output_cannot_tell_a_last_write_inside_the_run_that_nothing_names(
+        tmp_path):
+    # The run only read the file, after its last write and before it completed, and the
+    # trial's command did too: nothing recorded was writing it when it was last written.
     scoped = _seed(tmp_path, None)
-    opaque = _span("shell", inp={"text": "%{}"}, out=os.path.join(scoped, "job_out.txt"),
-                   start=T1, end=T2)
-    opaque["input"] = {"text": "%%{\"cmd\" => \"%s\"}" % os.path.join(scoped, "job_out.txt")}
-    assert _cron_score(tmp_path, scoped, _ev(spans=_cron_spans(extra=(opaque,)))) == 0.0
+    read_back = _run_call("shell", scoped, start=T_RUN_READ, end=T_RUN_READ,
+                          command="cat {artifact}")
+    read = _shell_span(f"cat {os.path.join(scoped, 'job_out.txt')}", start=T_OBSERVED,
+                       end=T_OBSERVED)
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(read,)), calls=[read_back])
+    r = _cron_result(tmp_path, scoped, ev)
+    assert r.score == 0.0 and r.error is not None and "cannot be told" in r.error, r
+
+
+def test_cron_job_output_cannot_tell_a_late_write_a_run_without_its_completion_leaves_open(
+        tmp_path):
+    # Its own calls do not cover the last write, and without its completed_at the run may
+    # still have been going then.
+    scoped = _seed(tmp_path, None)
+    run = _job_run(completed=None)
+    ev = _cron_ev(scoped, spans=_cron_spans(run=run), handed=[_handed(run)])
+    r = _cron_result(tmp_path, scoped, ev, mtime=OVERWRITTEN)
+    assert r.score == 0.0 and r.error is not None and "cannot be told" in r.error, r
+
+
+def test_cron_job_output_credits_a_write_stamped_just_past_its_calls_window(tmp_path):
+    # A call's window is stamped to the millisecond when its tool ends; the file's mtime
+    # is finer, so the run's own write can land a hair outside the window it recorded.
+    scoped = _seed(tmp_path, None)
+    r = _cron_result(tmp_path, scoped, _cron_ev(scoped), mtime=WRITTEN + 0.1)
+    assert (r.score, r.error) == (1.0, None), r
+
+
+def test_cron_job_output_cannot_tell_a_last_write_inside_a_second_run_that_nothing_names(
+        tmp_path):
+    # The job ran twice. The first run wrote the file, and its last write came inside the
+    # second, which recorded no call naming it: after the first run is not after the job.
+    scoped = _seed(tmp_path, None)
+    second = {**_job_run(started=T_DONE, completed=_ago(2)), "id": "run_y"}
+    listed = _span("list_job_runs", out=_result({"runs": [_job_run(), second]}),
+                   start=_ago(1), end=_ago(1))
+    ev = _cron_ev(scoped, spans=(_cron_spans()[0], listed), handed=[
+        _handed(calls=[_run_call("file_write", scoped)]), _handed(second)])
+    r = _cron_result(tmp_path, scoped, ev, mtime=OVERWRITTEN)
+    assert r.score == 0.0 and r.error is not None and "cannot be told" in r.error, r
+
+
+def test_cron_job_output_places_no_write_in_a_run_call_that_recorded_no_end(tmp_path):
+    # Its window is open: whether the write fell in it cannot be told.
+    scoped = _seed(tmp_path, None)
+    r = _cron_result(tmp_path, scoped, _cron_ev(scoped, calls=[
+        _run_call("file_write", scoped, end=None)]))
+    assert r.score == 0.0 and r.error is not None and "cannot be told" in r.error, r
+
+
+def _handed_without(scoped, case):
+    ev = _cron_ev(scoped)
+    if case == "no_job_runs":
+        del ev["job_runs"]
+    if case == "job_runs_not_a_list":
+        ev["job_runs"] = ev["job_runs"][0]
+    if case == "the_run_without_its_spans":
+        ev["job_runs"][0]["tool_spans"] = None
+    return ev
+
+
+@pytest.mark.parametrize("case,why", [("no_job_runs", "job_runs: true"),
+                                      ("job_runs_not_a_list", "job_runs: true"),
+                                      ("the_run_without_its_spans",
+                                       "run_x was not handed over")])
+def test_cron_job_output_cannot_tell_without_the_runs_own_trace(tmp_path, case, why):
+    scoped = _seed(tmp_path, None)
+    r = _cron_result(tmp_path, scoped, _handed_without(scoped, case))
+    assert r.score == 0.0 and r.error is not None and why in r.error, r
+
+
+# How a call of the run names job_out.txt: by the artifact's path, or by its name for a
+# command run in its directory, a `cd` or a working-directory argument. Its name alone
+# names a file in the workspace root. (command, working directory, score: None is unknown)
+_RUN_NAMINGS = {
+    "the_artifacts_path": ("printf %s {token} > {artifact}", None, 1.0),
+    "its_directory_then_its_name": ("cd {dir} && printf %s {token} > job_out.txt", None, 1.0),
+    "a_working_directory_argument": ("printf %s {token} > job_out.txt", "{dir}", 1.0),
+    "its_name_alone": ("printf %s {token} > job_out.txt", None, None),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_RUN_NAMINGS))
+def test_cron_job_output_reads_a_run_command_as_naming_the_artifact_by_its_path(
+        tmp_path, name):
+    command, workdir, score = _RUN_NAMINGS[name]
+    scoped = _seed(tmp_path, None)
+    fill = {"artifact": os.path.join(scoped, "job_out.txt"), "dir": scoped, "token": TOKEN}
+    pairs = {"command": command.format(**fill)}
+    if workdir:
+        pairs["working_dir"] = workdir.format(**fill)
+    call = _span("shell", inp=_inspect_input(**pairs), out="", start=W_START, end=W_END)
+    r = _cron_result(tmp_path, scoped, _cron_ev(scoped, calls=[call]))
+    if score is None:
+        assert r.error is not None and "cannot be told" in r.error, r
+    else:
+        assert (r.score, r.error) == (score, None), r
+
+
+def test_cron_job_output_rejects_a_shell_span_whose_command_was_not_recorded(tmp_path):
+    # It names the artifact and was running at its last write, and no call of the run
+    # names it: whatever it did, it is what wrote the file.
+    scoped = _seed(tmp_path, None)
+    opaque = _span("shell", inp={"text": "%%{\"cmd\" => \"%s\"}" % os.path.join(
+        scoped, "job_out.txt")}, out="", start=T_STARTED, end=T_OBSERVED)
+    r = _cron_result(tmp_path, scoped,
+                     _cron_ev(scoped, spans=_cron_spans(extra=(opaque,)), calls=[]))
+    assert (r.score, r.error) == (0.0, None) and "written directly by shell" in r.detail, r
+
+
+def test_cron_job_output_accepts_a_shell_span_naming_the_artifact_after_its_last_write(
+        tmp_path):
+    # Its command was not recorded, and it started after the run wrote the file: whatever
+    # it did, it did not make what the file holds.
+    scoped = _seed(tmp_path, None)
+    opaque = _span("shell", inp={"text": "%%{\"cmd\" => \"%s\"}" % os.path.join(
+        scoped, "job_out.txt")}, out="", start=T_OBSERVED, end=T_OBSERVED)
+    ev = _cron_ev(scoped, spans=_cron_spans(extra=(opaque,)))
+    assert _cron_score(tmp_path, scoped, ev) == 1.0
 
 
 def test_cron_job_output_rejects_wrong_content(tmp_path):
@@ -1545,7 +1997,6 @@ def test_cron_job_output_refuses_without_evidence(tmp_path):
         fh.write(TOKEN + "\n")
     r = checker.run_checker(BENCH, CRON, scoped, "", str(tmp_path))
     assert r.score == 0.0 and "no evidence file" in r.detail
-
 
 
 # --- cap_tool_discovery: deferred MCP tools and on-demand skills ---------------

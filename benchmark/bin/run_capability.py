@@ -636,6 +636,10 @@ def _case_identity(suite_name: str, case, cfg, tasks_root: str | None,
         "judge": f"{cfg.judge.backend}/{cfg.judge.model}" if case.rubric else "",
         "timeout_ms": case.timeout_ms,
     }
+    if (case.checker_spec or {}).get("job_runs") is True:
+        # A checker handed the trial's job runs with their own spans is given more to
+        # grade by. Only a case that asks carries the key, so no other identity moves.
+        payload["checker_job_runs"] = True
     if trial_start == SEEDED_SNAPSHOT:
         # How a trial starts is part of what a task measures: in a run that restores,
         # each from the home's snapshot, where rows measured before could recall and
@@ -1439,13 +1443,17 @@ def trial_token(s_name: str, case_id: str, run_id: str, i: int) -> str:
 
 
 def _evidence(run_id: str, trial: int, session: str, token: str, ep: _Episode,
-              expect: dict | None = None, state: dict | None = None) -> dict:
+              expect: dict | None = None, state: dict | None = None,
+              job_runs: list | None = None) -> dict:
     """The per-trial correlation record handed to the checker (checker.run_checker
     writes it outside the workspace, so the agent can neither read nor forge it).
 
     The artifact alone proves nothing: a hand-written job_out.txt holding the token
-    scored 1.0. A checker grades the artifact AND the trace that produced it."""
+    scored 1.0. A checker grades the artifact AND the trace that produced it, and, when
+    it asks (`checker.job_runs`), the job runs the trial scheduled with their own
+    spans: a checker that does not ask gets no `job_runs` key."""
     final = ep.caps[-1]
+    runs = {} if job_runs is None else {"job_runs": job_runs}
     return {
         "schema": 1,
         "run_id": run_id,
@@ -1462,6 +1470,7 @@ def _evidence(run_id: str, trial: int, session: str, token: str, ep: _Episode,
         "tool_spans": [span
                        for cap in ep.caps if cap.view is not None
                        for span in _evidence_spans(cap.view)],
+        **runs,
     }
 
 
@@ -1591,6 +1600,8 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
             state = _seed_state(cfg.daemon.fermix_home, tasks_root or SKILL_DIR,
                                 case.checker_spec["state"])
     label = f"{case.id} t{i}"
+    # A job run this trial schedules starts after this; its trace is found from here.
+    after = now_utc() - timedelta(seconds=10)
     ep = _Episode(caps=[], expects=[])
     for index, turn in enumerate(case.turns):
         query = _with_fixture_url(turn.query.replace("{token}", token), binding)
@@ -1610,8 +1621,11 @@ def _standard_trial(cfg, opik, s, case, run_id, i, is_checker, task_key, fixture
         # began: a miss the provenance gate zeroes anyway, or the host's refusal.
         return _finish_trial(case, ep, 0.0, label, launch=launch)
     if is_checker:
+        job_runs, unread = _job_run_evidence(cfg, opik, case, ep, after)
+        if unread is not None:
+            return _finish_trial(case, ep, 0.0, label, launch=launch, invalid=unread)
         return _checker_trial(cfg, case, ep, scoped, run_id, i, session, token, label,
-                              state, launch)
+                              state, launch, job_runs)
     # Read AFTER the last turn settled, so everything the conversation made the page
     # do is in the state this trial is scored on.
     succ, detail = _task_success(
@@ -1636,9 +1650,11 @@ def _transcript(case, ep: _Episode) -> list[dict] | None:
 
 
 def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, label,
-                   state: dict | None = None, launch: dict | None = None):
+                   state: dict | None = None, launch: dict | None = None,
+                   job_runs: list | None = None):
     """Grade one checker task's end-state and fold the checker's verdict into the trial,
-    with its coding `launch` when the task delegates one (`_standard_trial`).
+    with its coding `launch` when the task delegates one (`_standard_trial`), and the job
+    runs its checker asks for (`_job_run_evidence`).
 
     A recorded checker error (script missing, boundary error, workspace or home gone,
     evidence unwritable, timeout, spawn failure, unparseable output) is an EVALUATOR
@@ -1648,7 +1664,7 @@ def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, l
                              cfg.daemon.fermix_home,
                              evidence=_evidence(run_id, i, session, token, ep,
                                                 expect=case.checker_spec.get("expect"),
-                                                state=state))
+                                                state=state, job_runs=job_runs))
     if cr.error:
         print(f"    ! checker error {label}: {cr.error} — trial INVALID (not a model "
               "failure)", file=sys.stderr)
@@ -1662,6 +1678,61 @@ def _checker_trial(cfg, case, ep: _Episode, scoped, run_id, i, session, token, l
     succ = _provenance_gate(case, ep, cr.score, label)
     return _finish_trial(case, ep, succ, label, checker_safety=cr.safety_ok,
                          grader_detail=cr.detail, launch=launch)
+
+
+# What the evidence carries of a job run (`checker.job_runs`): the facts a job tool
+# answered with.
+_JOB_RUN_FACTS = ("id", "job_id", "status", "started_at", "completed_at")
+
+
+def _job_run_evidence(cfg, opik, case, ep: _Episode, after) -> tuple[list | None,
+                                                                    dict | None]:
+    """The job runs a checker asks for (`checker.job_runs`): each completed run of a job
+    the trial scheduled, as the trial's own answers reported it (`_completed_runs`), with
+    the tool spans of its own trace, found as a cue run's is. No row of the eval home is
+    read: an agent that removes its finished job takes the job's runs with it. (None,
+    None) for a checker that does not ask: no answer is read and no trace looked up. A
+    run whose trace cannot be read makes the trial no measurement: (the runs before it,
+    its read's invalid record, naming the run)."""
+    if not case.checker_spec.get("job_runs"):
+        return None, None
+    runs = []
+    for facts in _completed_runs(_episode_spans(ep)):
+        cap = _capture_job_run(cfg, opik, facts, after)
+        if cap.status != "graded":
+            return runs, cap.invalid
+        runs.append({**facts, "tool_spans": _evidence_spans(cap.view)})
+    return runs, None
+
+
+def _completed_runs(spans: list[dict]) -> list[dict]:
+    """The facts of each run a successful get_job_run or list_job_runs call answered with
+    status `ok`, of a job a successful schedule_job call answered with, once per run id,
+    in the order the trial first saw it complete."""
+    jobs = [_call_result(span).get("id") for span in spans
+            if span.get("name") == "schedule_job"]
+    runs = {}
+    for run in (run for span in spans for run in _answered_runs(span)):
+        job = run.get("job_id")
+        if run.get("status") == "ok" and isinstance(job, str) and job in jobs:
+            runs.setdefault(run["id"], {key: run.get(key) for key in _JOB_RUN_FACTS})
+    return list(runs.values())
+
+
+def _answered_runs(span) -> list[dict]:
+    """The runs one call answered with: get_job_run's run, list_job_runs' listing, each
+    with a run id; none for any other call, a failed one, or an answer that is not one."""
+    result = _call_result(span)
+    if span.get("name") == "get_job_run":
+        listed = [result]
+    elif span.get("name") == "list_job_runs":
+        listed = result.get("runs")
+    else:
+        listed = None
+    if not isinstance(listed, list):
+        return []
+    return [run for run in listed
+            if isinstance(run, dict) and isinstance(run.get("id"), str) and run["id"]]
 
 
 def _checker_failed(spec: dict, *refs: str | None) -> dict:
@@ -2081,11 +2152,14 @@ def _unsettled(episode) -> list[str]:
 
 def _cue_episode(cfg, opik, episode, after) -> _Episode:
     """One captured turn per run the trial's cues woke, in the order they ran."""
-    caps = [_capture_cue_run(cfg, opik, run, after) for run in episode.rows["runs"]]
+    caps = [_capture_job_run(cfg, opik, run, after) for run in episode.rows["runs"]]
     return _Episode(caps=caps, expects=[{} for _cap in caps])
 
 
-def _capture_cue_run(cfg, opik, run: dict, after) -> _Captured:
+def _capture_job_run(cfg, opik, run: dict, after) -> _Captured:
+    """One job run's trace (a cue's, or one a checker asks for with `checker.job_runs`),
+    found by its job and run id. No trace, a failed read or a trace that cannot be graded
+    is no measurement, naming the run."""
     # The run's own wall clock; a row without one leaves the view's duration
     # missing, which makes it incomplete rather than a zero-length turn.
     elapsed_ms = _run_elapsed_ms(run)
@@ -2094,15 +2168,15 @@ def _capture_cue_run(cfg, opik, run: dict, after) -> _Captured:
         hit = opik.poll_for_job_run(run["job_id"], run["id"], after,
                                     cfg.opik.poll_timeout_s, cfg.opik.poll_interval_s)
         if hit is None:
-            print(f"    ! cue run {run['id']}: no trace found — INVALID, not a zero",
+            print(f"    ! job run {run['id']}: no trace found — INVALID, not a zero",
                   file=sys.stderr)
             return _unseen(elapsed_ms or 0.0, "trace_missing", "observer", run_ref)
         trace, spans = opik.await_complete(hit)
     except OpikError as exc:
-        print(f"    ! opik read failed for cue run {run['id']}: {exc}", file=sys.stderr)
+        print(f"    ! opik read failed for job run {run['id']}: {exc}", file=sys.stderr)
         return _unseen(elapsed_ms or 0.0, "trace_read_failed", "observer", run_ref)
     view = grade.TurnView.build(trace, spans, elapsed_ms=elapsed_ms)
-    # A cue run's reply is not read for the provider's limit sentence.
+    # A job run's reply is not read for the provider's limit sentence.
     why = _why_ungradeable(view, reads_limit=False)
     if why:
         return _unseen(elapsed_ms or 0.0, *why, run_ref, _ref("trace", trace.get("id")),
@@ -2111,7 +2185,8 @@ def _capture_cue_run(cfg, opik, run: dict, after) -> _Captured:
 
 
 def _run_elapsed_ms(run: dict) -> float | None:
-    """The run's own wall clock from its row (started to completed), or None."""
+    """The run's own wall clock (started to completed), from its row or a job tool's
+    answer, or None."""
     started, completed = (_parse_stamp(run.get(key)) for key in ("started_at", "completed_at"))
     if started is None or completed is None:
         return None

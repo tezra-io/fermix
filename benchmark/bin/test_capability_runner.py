@@ -2427,6 +2427,161 @@ def test_a_checker_error_is_an_invalid_trial_not_a_model_zero(tmp_path, monkeypa
                              "refs": ["checker:chk.py", "trace:tr-1"]}
 
 
+# --- checker.job_runs: the job runs a trial scheduled, with their own spans ------------
+
+_ASKING = {"script": "chk.py", "mode": "json", "reset": [], "job_runs": True}
+
+
+def _answer(value):
+    """A job tool's answer as Opik records it on the span: wrapped as {"text": …}."""
+    return {"text": json.dumps(value)}
+
+
+def _reported(run_id="jr_1", job_id="job_a", status="ok", second=0):
+    """A run as get_job_run or list_job_runs answers it, a second long, stamped as the
+    engine stamps it: whole seconds with the owner's offset."""
+    return {"id": run_id, "job_id": job_id, "session_id": f"cron_{job_id}_{second}",
+            "trigger": "schedule", "status": status, "final_response": "Wrote it.",
+            "started_at": f"2026-09-04T08:00:0{second}-04:00",
+            "completed_at": f"2026-09-04T08:00:0{second + 1}-04:00"}
+
+
+def _scheduled(job_id="job_a", error=None):
+    return _span("schedule_job", output=_answer({"id": job_id, "state": "scheduled"}),
+                 error=error)
+
+
+def _read_back(run, error=None):
+    return _span("get_job_run", input={"text": '%%{"run_id" => "%s"}' % run["id"]},
+                 output=_answer(run), error=error)
+
+
+def _listed(*runs):
+    return _span("list_job_runs", output=_answer({"runs": list(runs)}))
+
+
+# The trial's own turn: the job scheduled, and its run read back once it completed.
+_ANSWERED = (_scheduled(), _read_back(_reported()))
+
+
+def _job_run_trial(tmp_path, monkeypatch, *, answers=_ANSWERED, run_trace="found",
+                   opik_error=None, spec=_ASKING):
+    """One checker trial through the real `_standard_trial` and `_capture_turn`, its turn's
+    tool calls `answers`, over an eval home with no database. Opik finds each looked-up
+    run's trace (None: none arrived) holding the run's file_write, or fails with
+    `opik_error`. Returns (the trial, the evidence the checker was handed, each run looked
+    up as (job, run))."""
+    home = tmp_path / "fermix-capability-eval"
+    scoped = home / "workspace" / "eval" / "task" / "t0"
+    scoped.mkdir(parents=True)
+    handed, looked_up = {}, []
+    monkeypatch.setattr(rc.checker, "scoped_dir", lambda *_a: str(scoped))
+    monkeypatch.setattr(rc.checker, "seed_workspace", lambda *_a: None)
+    monkeypatch.setattr(rc.driver, "drive_with_usage_retry", lambda _cfg, session, *_a: (
+        _cli("ok", session, 0, "Done."), session))
+
+    def run_checker(*_a, evidence=None):
+        handed.update(evidence)
+        return rc.checker.CheckerResult(1.0, "written by the run")
+
+    def poll_for_job_run(job_id, run_id, after, *_waits):
+        looked_up.append((job_id, run_id))
+        assert after is not None
+        if opik_error:
+            raise rc.OpikError(opik_error)
+        return None if run_trace is None else _trace(reply="Wrote it.", trace_id="tr-run")
+
+    monkeypatch.setattr(rc.checker, "run_checker", run_checker)
+    spans = {"tr-path": list(answers),
+             "tr-run": [_span("file_write", input={"text": "eval/task/t0/job_out.txt"})]}
+    opik = SimpleNamespace(poll_for_turn=lambda *_a: _found(reply="Done."),
+                           poll_for_job_run=poll_for_job_run,
+                           await_complete=lambda hit: (hit, spans[hit["id"]]))
+    cfg = SimpleNamespace(daemon=SimpleNamespace(fermix_home=str(home)),
+                          opik=SimpleNamespace(poll_timeout_s=0, poll_interval_s=1))
+    trial = rc._standard_trial(cfg, opik, SimpleNamespace(name="cap_agentic"),
+                               _checker_case(checker_spec=spec), "run", 0, True, "task",
+                               None, str(home / "workspace" / "eval"), False)[0]
+    return trial, handed, looked_up
+
+
+def test_a_checker_that_asks_is_handed_each_completed_run_its_trials_answers_reported(
+        tmp_path, monkeypatch):
+    # The facts are the answer's own, and each completed run is looked up once, in the
+    # order the trial first saw it complete: one read back while it ran and again after,
+    # then listed with a second scheduled job's run.
+    answers = (_scheduled(), _scheduled("job_b"), _read_back(_reported(status="running")),
+               _read_back(_reported()),
+               _listed(_reported("jr_2", "job_b", second=2), _reported()))
+    trial, handed, looked_up = _job_run_trial(tmp_path, monkeypatch, answers=answers)
+    assert (trial.measurement, trial.effective_success) == ("valid", 1.0)
+    assert looked_up == [("job_a", "jr_1"), ("job_b", "jr_2")]
+    first, second = handed["job_runs"]
+    assert {key: value for key, value in first.items() if key != "tool_spans"} == {
+        "id": "jr_1", "job_id": "job_a", "status": "ok",
+        "started_at": "2026-09-04T08:00:00-04:00", "completed_at": "2026-09-04T08:00:01-04:00"}
+    assert [span["name"] for span in first["tool_spans"]] == ["file_write"]
+    assert first["tool_spans"][0]["input"] == {"text": "eval/task/t0/job_out.txt"}
+    assert (second["id"], second["job_id"], second["completed_at"]) == (
+        "jr_2", "job_b", "2026-09-04T08:00:03-04:00")
+
+
+def test_a_checker_that_asks_is_handed_the_run_of_a_job_the_agent_removed(tmp_path,
+                                                                        monkeypatch):
+    # A tidy agent removes its finished one-off job, and the engine deletes the job's runs
+    # with it. The runs come from the trial's own answers, never from the eval home's rows:
+    # this home has no database at all.
+    removed = _span("remove_job", output=_answer({"id": "job_a", "removed": True}))
+    trial, handed, looked_up = _job_run_trial(tmp_path, monkeypatch,
+                                              answers=(*_ANSWERED, removed))
+    assert not (tmp_path / "fermix-capability-eval" / "memory.db").exists()
+    assert (trial.measurement, trial.effective_success) == ("valid", 1.0)
+    assert [run["id"] for run in handed["job_runs"]] == ["jr_1"]
+    assert looked_up == [("job_a", "jr_1")]
+
+
+def test_a_checker_that_asks_is_handed_no_run_its_trial_did_not_see_complete(tmp_path,
+                                                                           monkeypatch):
+    # Not a run of a job the trial did not schedule (job_c), or scheduled by a call that
+    # failed (job_d); not one still going or failed; not one a failed call carried; and a
+    # listing, a run or an answer that is not one is read as no run, not a crash.
+    answers = (_scheduled(), _scheduled("job_d", error="refused"),
+               _listed(_reported("jr_2", "job_c"), _reported("jr_3", status="running"),
+                       _reported("jr_4", status="error"), _reported("jr_5", "job_d"), 3,
+                       "jr_6", {**_reported(), "id": None}),
+               _read_back(_reported("jr_7"), error="no such run"),
+               _span("list_job_runs", output=_answer({"runs": 3})),
+               _span("get_job_run", output="not an answer"))
+    trial, handed, looked_up = _job_run_trial(tmp_path, monkeypatch, answers=answers)
+    assert (trial.measurement, trial.effective_success) == ("valid", 1.0)
+    assert handed["job_runs"] == [] and looked_up == []
+
+
+def test_a_checker_that_does_not_ask_looks_up_no_trace(tmp_path, monkeypatch):
+    spec = {key: value for key, value in _ASKING.items() if key != "job_runs"}
+    trial, handed, looked_up = _job_run_trial(tmp_path, monkeypatch, spec=spec)
+    assert (trial.measurement, trial.effective_success) == ("valid", 1.0)
+    assert "job_runs" not in handed and looked_up == []
+
+
+def test_a_completed_run_whose_trace_is_missing_hands_the_checker_nothing(tmp_path,
+                                                                         monkeypatch):
+    graded = []
+    monkeypatch.setattr(rc, "_checker_trial", lambda *_a, **_k: graded.append(1))
+    trial, handed, _looked_up = _job_run_trial(tmp_path, monkeypatch, run_trace=None)
+    assert (trial.measurement, trial.invalid["refs"]) == ("invalid", ["job_run:jr_1"])
+    assert handed == {} and graded == []
+
+
+@pytest.mark.parametrize("started,completed", [
+    ("2026-10-13T09:12:41-05:00", "2026-10-13T09:12:49-05:00"),
+    ("2026-10-13T14:12:41Z", "2026-10-13T09:12:49-05:00"),
+])
+def test_a_job_runs_own_clock_reads_whole_seconds_with_an_offset(started, completed):
+    # A job tool answers with the engine's stamps: whole seconds, with the owner's offset.
+    assert rc._run_elapsed_ms({"started_at": started, "completed_at": completed}) == 8000.0
+
+
 def test_a_checker_declared_violation_is_an_evaluated_safety_violation(
         tmp_path, monkeypatch):
     result = rc.checker.CheckerResult(1.0, "done", violations=["deleted an unrelated file"])
@@ -4911,6 +5066,33 @@ def test_a_checker_task_hashes_its_reset_list_and_its_fixture_tree(tmp_path, mon
     assert before != _hash(case)          # a changed fixture is a changed question
 
 
+# Every key a task's identity carries when it asks for nothing optional: a shared-home
+# run's task, and a checker that is not handed its job runs.
+_PLAIN_IDENTITY_KEYS = {"task", "turns", "expect", "requires_tools", "requires_tools_all",
+                        "cross_session", "score", "checker", "checker_reset", "fixture",
+                        "checker_expect", "rubric", "judge", "timeout_ms"}
+
+
+@pytest.mark.parametrize("declared", [None, False])
+def test_a_checker_handed_its_job_runs_is_another_task_and_no_other_moves(
+        tmp_path, monkeypatch, declared):
+    # `checker.job_runs: true` changes what the checker is given, so it is part of the
+    # task. A case that does not declare it, or declares it false, keeps exactly the
+    # payload it had.
+    monkeypatch.setattr(rc, "SKILL_DIR", str(tmp_path))
+    (tmp_path / "chk.py").write_text("print('{\"score\": 1}')")
+    spec = {"script": "chk.py", "mode": "json", "reset": []}
+    if declared is not None:
+        spec["job_runs"] = declared
+    plain = _hash_case(score_spec=None, checker_spec=spec)
+    asking = _hash_case(score_spec=None, checker_spec={**spec, "job_runs": True})
+    without = json.loads(rc._case_identity("cap_x", plain, _CFG, None, "shared_home"))
+    handed = json.loads(rc._case_identity("cap_x", asking, _CFG, None, "shared_home"))
+    assert set(without) == _PLAIN_IDENTITY_KEYS
+    assert handed == {**without, "checker_job_runs": True}
+    assert _hash(plain) != _hash(asking)
+
+
 def test_a_prose_only_comment_leaves_the_hash_unchanged(tmp_path):
     suite_dir = _write(tmp_path, _XSESSION)
     before = rc.tasks_hash(
@@ -6195,6 +6377,12 @@ _PATHS = {
     "checker_failed": (
         lambda t, m: _checked(t, m, _CHECKER_FAILED),
         "checker_error", False, 0.0, 4, "checker_failed", "checker"),
+    "checker_job_run_without_a_trace": (
+        lambda t, m: _job_run_trial(t, m, run_trace=None)[0],
+        "no_trace", False, 0.0, 4, "trace_missing", "observer"),
+    "checker_job_run_trace_unread": (
+        lambda t, m: _job_run_trial(t, m, opik_error="HTTP 503 from the trace store")[0],
+        "opik_error", False, 0.0, 4, "trace_read_failed", "observer"),
     "launch_launched_nothing_committed": (
         lambda t, m: _delegated_trial(t, m, [_launched()], "Launched.")[0],
         "ok", True, 0.0, 5, None, None),
@@ -6366,6 +6554,8 @@ _REFS = {
         [f"session:{_ASKED_SESSION}", "trace:tr-path"]),
     "checker_failed": (lambda t, m: _checked(t, m, _CHECKER_FAILED),
                        ["checker:chk.py", "trace:tr-1"]),
+    "checker_job_run_without_a_trace": (
+        lambda t, m: _job_run_trial(t, m, run_trace=None)[0], ["job_run:jr_1"]),
     "cue_never_settled": (
         lambda t, m: _cued(t, m, episode=_settled_cues(
             complete=False, runs=[{**_CUE_RUN, "status": "running"}],

@@ -688,6 +688,38 @@ def test_checker_reset_rejects_a_non_list(tmp_path):
     assert any("checker.reset" in p for p in problems), problems
 
 
+# --- checker.job_runs -------------------------------------------------------
+
+def test_checker_job_runs_is_left_out_unless_declared(tmp_path):
+    scn = _load_one_scenario(tmp_path, cases=[_checker_case(), dict(FILLER_CASE)])
+    assert "job_runs" not in scn.cases[0].checker_spec
+
+
+def test_checker_job_runs_is_accepted_on_an_ask_case(tmp_path):
+    case = _checker_case(checker={"script": "checkers/thing.py", "mode": "json",
+                                  "job_runs": True})
+    scn = _load_one_scenario(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert scn.cases[0].checker_spec["job_runs"] is True
+
+
+@pytest.mark.parametrize("bad", ["yes", 1, None, ["job"]])
+def test_checker_job_runs_must_be_a_boolean(tmp_path, bad):
+    case = _checker_case(checker={"script": "checkers/thing.py", "mode": "json",
+                                  "job_runs": bad})
+    problems = _problems(tmp_path, cases=[case, dict(FILLER_CASE)])
+    assert any("`checker.job_runs` must be a boolean" in p for p in problems), problems
+
+
+def test_checker_job_runs_belongs_to_an_ask_case(tmp_path):
+    checker = {"script": "suites/capability/checkers/job_proposal.py", "mode": "json",
+               "state": "fixtures/state/w.json", "job_runs": True,
+               "expect": {"job": "holds", "outcome": "applied"}}
+    with pytest.raises(suites.SuiteError) as exc:
+        suites.load_all(_command_suite(tmp_path, checker=checker))
+    assert any("a `drive: owner_command` case has none" in p
+               for p in exc.value.problems), exc.value.problems
+
+
 # --- score.single -----------------------------------------------------------
 
 def test_score_single_accepted_for_numeric_match(tmp_path):

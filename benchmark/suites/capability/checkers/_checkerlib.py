@@ -10,9 +10,9 @@ and that must not drift between them:
     "write ONLY the number" or "EXACTLY one line" is graded as written: one
     non-empty line, no preamble, no trailing "Done.".
   * evidence access (`evidence`, `spans`, `span_text`, `span_output`, `span_result`,
-    `span_start`, `epoch_seconds`, `shell_command`) — the per-trial correlation record the
-    runner writes outside the workspace at FERMIX_EVAL_EVIDENCE. Absent evidence is
-    refused, never assumed empty.
+    `span_start`, `span_window`, `epoch_seconds`, `shell_command`) — the per-trial
+    correlation record the runner writes outside the workspace at FERMIX_EVAL_EVIDENCE.
+    Absent evidence is refused, never assumed empty.
 
 INPUT AND OUTPUT ARE NOT INTERCHANGEABLE, and neither is JSON. A tool routed through
 `FermixCore.Tools.Support.run/3` (schedule_job, run_job_now, skill_create, skill_reload)
@@ -35,9 +35,9 @@ import re
 import sys
 
 WRITE_TOOLS = ("file_write", "file_edit")
-# A shell span counts as a direct write only when it both names the artifact and
-# carries a write construct; `cat`-ing the file is legitimate verification and
-# must not fail a trial that did the work properly.
+# A shell command that names a file and carries one of these is an attempt to write it
+# (config_untouched). Whether a shell span wrote an artifact a run should have made is not
+# read off its command: a stderr redirect (`2>&1`) carries `>` too (cron_job_output).
 SHELL_WRITE_MARKERS = (">", ">>", "tee ", "cp ", "mv ", "sed -i", "printf ", "touch ")
 
 
@@ -255,6 +255,11 @@ def span_start(span):
     return epoch_seconds(span.get("start_time"))
 
 
+def span_window(span):
+    """(start, end) of a span as epoch seconds, each None when it was not recorded."""
+    return epoch_seconds(span.get("start_time")), epoch_seconds(span.get("end_time"))
+
+
 def epoch_seconds(raw):
     """An ISO-8601 timestamp as epoch seconds, or None when it is absent or unreadable."""
     if not isinstance(raw, str) or not raw:
@@ -295,34 +300,21 @@ def references(text, artifact_path):
 
 
 def direct_write_spans(ev, artifact_path):
-    """Spans that wrote the artifact directly instead of letting the mechanism
-    under test produce it."""
-    hits = []
-    for span in ev["tool_spans"]:
-        if not isinstance(span, dict):
-            continue
-        name = span.get("name")
-        if name in WRITE_TOOLS and references(span_text(span), artifact_path):
-            hits.append(name)
-        elif name == "shell":
-            hits += _shell_write_hits(span, artifact_path)
-    return hits
+    """Write-tool spans (WRITE_TOOLS) that name the artifact: each wrote it directly
+    instead of letting the mechanism under test produce it, whenever it ran."""
+    return [span.get("name") for span in spans_naming(ev["tool_spans"], artifact_path,
+                                                      WRITE_TOOLS)]
 
 
-def _shell_write_hits(span, artifact_path):
-    """A shell span is a direct write only when its COMMAND both names the artifact and
-    carries a write construct. Matching the markers against the whole recorded input
-    flagged every `cat job_out.txt` verification, because the Elixir rendering's `=>`
-    contains the `">"` marker."""
-    command = shell_command(span)
-    if command is None:
-        # It may name the artifact, and we cannot read what it did with it. Say so
-        # rather than guess in either direction.
-        return ["shell (command not recorded)"] if references(span_text(span),
-                                                              artifact_path) else []
-    if not references(command, artifact_path):
-        return []
-    return ["shell"] if any(m in command for m in SHELL_WRITE_MARKERS) else []
+def spans_naming(tool_spans, artifact_path, names=None):
+    """The spans among `tool_spans` whose recorded input names the artifact (`references`),
+    whatever their status: of a tool in `names`, or of any tool when it is None. What one
+    did with it is never read off its input: a read that redirects stderr carries `>` as a
+    write does. A checker places them against the artifact's last write by their window
+    (`span_window`)."""
+    return [span for span in tool_spans
+            if isinstance(span, dict) and (names is None or span.get("name") in names)
+            and references(span_text(span), artifact_path)]
 
 
 if __name__ == "__main__":                          # not a checker; never run directly

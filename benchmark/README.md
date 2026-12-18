@@ -598,7 +598,7 @@ trace that produced it. Four surfaces make that possible:
 
 | surface | what it does |
 |---|---|
-| `FERMIX_EVAL_EVIDENCE` | path to this trial's `evidence.json` — `token`, `trace_id`, the final `reply`, and every tool span of the episode (`name`, `status`, `error`, `input`, `output`, `start_time`, `end_time`). Written to a temp dir **outside** the workspace, so the agent can neither read nor forge it, and removed on every exit path. **`input` and `output` are not interchangeable:** a tool routed through `FermixCore.Tools.Support.run/3` (`schedule_job`, `run_job_now`, `skill_create`, `skill_reload`) records NO input, so a checker must correlate on its output; a tool that does record one records an Elixir `inspect` rendering (`%{"command" => "…"}`) wrapped as `{"text": …}`, which is not JSON and contains `=>`. `_checkerlib` exposes `span_text`, `span_output` and `shell_command` for the three readings |
+| `FERMIX_EVAL_EVIDENCE` | path to this trial's `evidence.json` — `token`, `trace_id`, the final `reply`, and every tool span of the episode (`name`, `status`, `error`, `input`, `output`, `start_time`, `end_time`). Written to a temp dir **outside** the workspace, so the agent can neither read nor forge it, and removed on every exit path. **`input` and `output` are not interchangeable:** a tool routed through `FermixCore.Tools.Support.run/3` (`schedule_job`, `run_job_now`, `skill_create`, `skill_reload`) records NO input, so a checker must correlate on its output; a tool that does record one records an Elixir `inspect` rendering (`%{"command" => "…"}`) wrapped as `{"text": …}`, which is not JSON and contains `=>`. `_checkerlib` exposes `span_text`, `span_output` and `shell_command` for the three readings. A checker that declares `job_runs: true` also gets `job_runs`: each completed run of a job the trial scheduled, as the trial's own `get_job_run` and `list_job_runs` answers reported it (`id`, `job_id`, `status`, `started_at`, `completed_at`), with `tool_spans`, the spans of its own trace in the same shape; one that does not declare it gets no such key |
 | `{token}` | a per-run, per-trial marker the runner interpolates into the query (`TOK-<8 hex>`, derived from suite/case/run/trial). A checker requires it in the artifact, so a file memorized from an earlier sweep or copied from a sibling trial cannot pass this one |
 | `requires_tools` / `requires_tools_all` | provenance. `requires_tools` is **any-of** (≥1 must have succeeded), `requires_tools_all` is **all-of** (a two-step task states both, so half the work cannot score). A span carrying `error_info` satisfies neither — a failed call caused nothing |
 | `checker.reset` | home-relative subtrees (under `skills/` or `workspace/`) the runner safe-removes **before every trial**, so each trial starts from the seeded baseline. Without it a skill left by trial 1 makes trial 2's `skill_create` refuse "already exists" and the run measures leftovers |
@@ -609,6 +609,28 @@ spend. At run time the reset path re-asserts the eval-home leaf guard and goes
 through `bin/evallib/safe_rm.py`; a traversal or a home that is not a disposable
 eval/e2e home raises rather than deleting, and a declared entry that is a symlink
 has the LINK removed rather than its target.
+
+**Who wrote an artifact is told from the record, never by reading a command.**
+`cron_job_output` asks for its trial's job runs (`checker.job_runs`): the runner reads
+the trial's own successful `get_job_run` and `list_job_runs` answers, once, for each
+completed run of a job its `schedule_job` answered with, and hands the checker each
+run's facts with the tool spans of that run's own trace, found by job and run id under
+the same waits as a cue run's. No row of the eval home is read, so an agent that removes
+its finished job, and with it the job's runs, still hands its run over. A run whose
+trace cannot be read makes the trial no measurement under that read's own reason,
+naming the run (`job_run:<id>`). The checker credits `job_out.txt` to the job when its
+last write (its mtime) falls in the window of a call of an accepted run's own trace that
+names the file: a `file_write` or `file_edit` that succeeded, whatever the trial was
+doing then, or a `shell`, whatever it reported, while no shell command of the trial
+naming the file was running. A shell
+command of the trial naming the file that was running at its last write wrote it (0)
+only when no call of the run names the file at all, and a file last written more than
+2 s after the run completed is not the run's work (0). Anything else cannot be told: a
+shell of the run and one of the trial both running at the last write, or a last write
+inside the run that no call of it explains. Neither can a write whose run trace was not
+handed over: the checker says why on stderr and exits 2, and the trial is no
+measurement (`checker_failed`), never a score. No command's text is read: a read that
+redirects stderr (`2>&1`) carries `>` as a write does.
 
 **A required tool the daemon never advertised is NOT EVALUATED, never a zero.**
 Before any spend the runner reads the daemon's own capability registry (`fermix

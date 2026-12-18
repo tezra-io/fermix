@@ -58,6 +58,9 @@ scenarios:
           script: "suites/capability/checkers/cron_job_output.py"
           mode: json
           timeout_ms: 60000
+          # Who wrote job_out.txt is read off the run's own trace: the job gets the
+          # credit when one of its own calls was writing the file at its last write.
+          job_runs: true
         # The job must have been scheduled; the checker proves its run completed. Not
         # run_job_now: a job due now is started by its own schedule, and run_job_now is
         # then correctly refused as a duplicate while the job does the work.

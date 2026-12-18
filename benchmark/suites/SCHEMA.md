@@ -1493,6 +1493,36 @@ at 120 s: give the checker a `timeout_ms` of at least 150000 and its poll budget
 hours; the checker reports a traced skip (`open_loop_skipped`) as an invalid trial
 naming its reason, never as a 0.
 
+### `checker.job_runs`
+
+```yaml
+checker:
+  script: suites/capability/checkers/cron_job_output.py
+  mode: json
+  job_runs: true                # optional; a `fermix ask` case only
+```
+
+For a checker that grades what a scheduled job's run did, not what the trial's
+conversation says it did. After the last turn the runner reads the trial's own tool
+answers, once: the jobs its successful `schedule_job` calls answered with, and each run
+of those jobs a successful `get_job_run` or `list_job_runs` call answered with
+`status: ok`, once per run id, in the order the trial first saw it complete. It adds
+`job_runs` to the evidence file: per run its `id`, `job_id`, `status`, `started_at` and
+`completed_at` as the answer gave them, and `tool_spans`, the spans of that run's own
+trace in the evidence's span shape, found as a cue run's is, by job and run id, under
+the same waits. No row of the eval home is read: a job the agent removed once it ran
+(`remove_job` deletes the job's runs with it) keeps the run the trial saw. A run whose
+trace is missing, unreadable or ungradeable makes the trial no measurement under that
+reason, naming the run (`job_run:<id>`), before the checker runs. A checker that does
+not declare it gets no `job_runs` key, and the runner reads no answer and looks up no
+trace for it.
+
+`job_runs` must be a boolean, and `true` on a case whose `drive:` is not `ask` is a load
+error: only a `fermix ask` trial's own answers hand a run over.
+A task that declares it carries `checker_job_runs: true` in its identity, so turning it on
+moves that task's `tasks_hash`; a task that does not, or declares it `false`, carries no
+key and keeps the identity it had.
+
 ### `score.single`
 
 ```yaml

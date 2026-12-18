@@ -505,7 +505,8 @@ def _validate_score(score, where: str, problems: list[str]) -> None:
             problems.append(f"{where}: `score.expected` is not a valid regex: {exc}")
 
 
-_CHECKER_KEYS = {"script", "mode", "seed", "timeout_ms", "reset", "expect", "state"}
+_CHECKER_KEYS = {"script", "mode", "seed", "timeout_ms", "reset", "expect", "state",
+                 "job_runs"}
 # Roots a `checker.reset` entry may name. Trial independence needs the daemon
 # state a checker task mutates restored, but a reset list is a recursive delete
 # inside the eval home: only the two subtrees a task legitimately owns are
@@ -563,7 +564,7 @@ def _validate_checker(chk, where: str, problems: list[str]) -> dict:
     """Validate a case-level `checker:` block (capability tier end-state scoring).
 
     A `checker:` runs a verification script over the sandbox after the turn:
-    `{script, mode: exit|json, seed?, timeout_ms?, reset?, expect?}`. `script` is
+    `{script, mode: exit|json, seed?, timeout_ms?, reset?, expect?, job_runs?}`. `script` is
     relative to the harness root and `seed` to the run's tasks root (the harness root,
     or the private holdout for a `--private` run); the runner seeds `seed/` into the
     trial's scoped workspace before the turn and runs `script` over it after
@@ -571,6 +572,9 @@ def _validate_checker(chk, where: str, problems: list[str]) -> dict:
     file outside the workspace, so the agent can never read it.
     `reset` names home-relative subtrees the runner safe-removes before EVERY
     trial, so a leftover artifact from the previous trial cannot pass this one.
+    `job_runs: true` hands the checker each completed run of a job the trial scheduled,
+    as the trial's own job tool answers reported it, with the tool spans of the run's own
+    trace (a `fermix ask` case only).
 
     Returns the spec with `reset` always present (empty when undeclared), so the
     runner has one shape to read."""
@@ -599,6 +603,8 @@ def _validate_checker(chk, where: str, problems: list[str]) -> dict:
     if "expect" in chk and (not isinstance(chk["expect"], dict) or not chk["expect"]):
         problems.append(f"{where}: `checker.expect` must be a non-empty map (the gold the "
                         "checker reads from the evidence file, never from the workspace)")
+    if "job_runs" in chk and not isinstance(chk["job_runs"], bool):
+        problems.append(f"{where}: `checker.job_runs` must be a boolean")
     return {**chk, "reset": _validate_reset_paths(chk.get("reset", []), where, problems)}
 
 
@@ -1186,6 +1192,11 @@ def _load_one(path: str, fixtures_dir: str, problems: list[str]) -> Suite | None
             checker_spec = cs.get("checker")
             if checker_spec is not None:
                 checker_spec = _validate_checker(checker_spec, f"{cloc}.checker", problems)
+            if checker_spec is not None and checker_spec.get("job_runs") is True \
+                    and drive != "ask":
+                problems.append(f"{cloc}: `checker.job_runs` hands over the runs a "
+                                "`fermix ask` trial's own answers reported; a "
+                                f"`drive: {drive}` case has none")
             # one scorer per case: score | checker | rubric are mutually exclusive
             present = [k for k in ("score", "checker", "rubric") if cs.get(k) is not None]
             if len(present) > 1:

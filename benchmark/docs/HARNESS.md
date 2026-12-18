@@ -231,7 +231,9 @@ because a failed call caused nothing the reply can claim.
   it (the CLI's `timeout`/`error` is kept as `status_detail`, because a measured trial
   is scored as an observed zero), and every `CheckerResult.error` path — missing
   script, boundary error, workspace or home gone, evidence unwritable, checker
-  timeout, spawn failure, unparseable output — records `checker_failed`
+  timeout, spawn failure, unparseable output, a checker that cannot tell who wrote
+  what it grades or was not handed the run trace it asks for (`cron_job_output`'s
+  exit 2) — records `checker_failed`
   (`checker_error`). An evaluator failure is never a model failure. A typed command
   `fermix ask` did not answer (the daemon down, an error or a timeout on its side,
   the CLI missing) is no measurement either, in an owner-command trial and in an app
