@@ -12,7 +12,10 @@ defmodule FermixCore.Coding.Tail do
   the tail starts again after the file's end. Close, or ten minutes
   without a read from that app, ends it. A read runs in a process of its
   own, one at a time, so the tail answers its app while a vendor read
-  takes its time.
+  takes its time. A tail that ends on its lease or on a read it cannot
+  make leaves the registry and then tells the app with a row change
+  (`tail_ended`), so the app's next `coding_live` finds no tail and the app
+  opens the session again. Close ends a tail without one.
   """
   use GenServer, restart: :temporary
   require Logger
@@ -44,6 +47,15 @@ defmodule FermixCore.Coding.Tail do
   @doc "The app read the session again, which keeps its tail."
   @spec renew(map(), String.t()) :: :ok
   def renew(scope, id) when is_binary(id), do: cast(scope, id, :renew)
+
+  @doc "The app read the session's live view: keep its tail, and say whether one runs."
+  @spec kept?(map(), String.t()) :: boolean()
+  def kept?(scope, id) when is_binary(id) do
+    case Registry.lookup(active(scope), key(scope, id)) do
+      [{pid, _}] -> keep(pid) == :ok
+      [] -> false
+    end
+  end
 
   @spec close(map(), String.t()) :: :ok
   def close(scope, id) when is_binary(id), do: cast(scope, id, :close)
@@ -147,7 +159,7 @@ defmodule FermixCore.Coding.Tail do
 
     case step(state, state.now.()) do
       {:ok, next} -> {:noreply, arm(next)}
-      :expired -> {:stop, :normal, state}
+      :expired -> {:stop, :normal, gone(state)}
       {:error, reason} -> ended(state, reason)
     end
   end
@@ -212,15 +224,22 @@ defmodule FermixCore.Coding.Tail do
 
   defp took(_state, _kind, {:error, reason}), do: {:error, reason}
 
-  # The app finds no tail and reads the session's history again.
   defp ended(state, reason) do
     log_end(reason)
-    {:stop, :normal, state}
+    {:stop, :normal, gone(state)}
   end
 
   defp ended(state, reason, reply) do
     log_end(reason)
-    {:stop, :normal, reply, state}
+    {:stop, :normal, reply, gone(state)}
+  end
+
+  # Out of the registry first, so the app that hears of the end finds no
+  # tail, reads its history again and opens a new one.
+  defp gone(%{scope: scope, task: %{task_id: id}} = state) do
+    :ok = Registry.unregister(active(scope), key(scope, id))
+    :ok = Activity.announce(scope, {:coding_activity, scope.executor_id, id, :tail_ended})
+    state
   end
 
   defp log_end(reason),

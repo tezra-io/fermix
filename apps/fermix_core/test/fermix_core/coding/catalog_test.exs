@@ -179,6 +179,24 @@ defmodule FermixCore.Coding.CatalogTest do
     assert Pages.activity(Map.merge(turn, %{status: "running", written: true})) == "running"
   end
 
+  test "a child thread's status is a step's, never the store's own word" do
+    for {status, word} <- [
+          {"reserved", "running"},
+          {"dispatching", "running"},
+          {"running", "running"},
+          {"needs_input", "running"},
+          {"stopping", "running"},
+          {"completed", "completed"},
+          {"failed", "failed"},
+          {"interrupted", "stopped"},
+          {"unknown", nil},
+          {"observed", nil},
+          {nil, nil}
+        ] do
+      assert Pages.child_status(status) == word
+    end
+  end
+
   test "a session another app wrote to in the last minute reads open elsewhere until a row change ends the minute",
        ctx do
     s = ctx.source
@@ -495,6 +513,8 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{children: [%{role: "helper", agent: "codex"} = link]}} =
              catalog(ctx, {:children, s, task.task_id, nil, 5})
 
+    # Fermix ran no turn there, so nothing says how the thread stands.
+    refute Map.has_key?(link, :status)
     refute inspect(link) =~ "native_20"
     refute inspect(link) =~ ctx.folder
     assert {:ok, :forgotten} = catalog(ctx, {:forget, s, task.task_id, task.revision})

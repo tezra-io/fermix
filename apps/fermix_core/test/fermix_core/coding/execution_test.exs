@@ -1506,7 +1506,12 @@ defmodule FermixCore.Coding.ExecutionTest do
     :sys.get_state(tail)
     live = request(s, "live", %{"task_id" => id, "after_seq" => 0})
 
-    assert {:ok, %{items: [%{"kind" => "reply", "text" => "Done", "item_id" => item}], seq: 1}} =
+    assert {:ok,
+            %{
+              items: [%{"kind" => "reply", "text" => "Done", "item_id" => item}],
+              seq: 1,
+              tail: true
+            }} =
              Service.call(s, live)
 
     assert {:ok, %{items: history}} = Service.call(s, request(s, "history", %{"task_id" => id}))
@@ -1515,6 +1520,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     ref = Process.monitor(tail)
     assert {:ok, _} = Service.call(s, request(s, "close", %{"task_id" => id}))
     assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
+    assert {:ok, %{tail: false}} = Service.call(s, live)
     elsewhere = Path.join(ctx.opts[:os_home], "other-profile")
     File.mkdir_p!(Path.join(elsewhere, "projects"))
     unread = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: elsewhere)}

@@ -207,9 +207,12 @@ defmodule FermixCore.Coding.Sync do
     Activity.progress(s, %{task_id: task}, counters)
   end
 
+  # A turn's words, and a tail's end, which asks the app to open the
+  # session again.
+  @relayed ~w(running resolved needs_input stopping completed interrupted failed unknown tail_ended)
+
   defp relay(s, %{"kind" => "activity", "task" => task, "status" => status})
-       when is_binary(task) and
-              status in ~w(running resolved needs_input stopping completed interrupted failed unknown) do
+       when is_binary(task) and status in @relayed do
     Activity.announce(s, {:coding_activity, s.executor_id, task, status})
   end
 

@@ -235,11 +235,15 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, _} <- task(scope, task), do: Live.question(scope, task, id)
   end
 
+  # `tail` says whether this app's tail runs, paused or not, so an app whose
+  # tail ended opens the session again.
   def call(scope, %{"type" => "coding_live", "task_id" => id} = request) do
     with {:ok, task} <- task(scope, id) do
       :ok = shown(scope, task, &Shown.renew/3)
-      :ok = Tail.renew(scope, id)
-      live(scope, id, Map.get(request, "after_seq", 0))
+      tail = Tail.kept?(scope, id)
+
+      with {:ok, view} <- live(scope, id, Map.get(request, "after_seq", 0)),
+           do: {:ok, Map.put(view, :tail, tail)}
     end
   end
 

@@ -79,6 +79,8 @@ defmodule FermixCore.Coding.TailTest do
     File.write!(ctx.path, row("a2", reply("Fermix's own turn")), [:append])
     tick(tail)
     refute_received {:coding_progress, _, _, _}
+    # A tail waiting on Fermix's turn still runs: the app keeps it.
+    assert Tail.kept?(ctx.scope, "t1")
 
     Agent.get(turn, fn _ -> Registry.unregister(ctx.active, key) end)
     tick(tail)
@@ -91,10 +93,12 @@ defmodule FermixCore.Coding.TailTest do
     assert {:ok, %{items: [%{"text" => "After"}], seq: 2}} = Tail.view(ctx.scope, "t1", 1)
   end
 
-  test "Close or ten minutes without a read end the tail, and its view is then empty", ctx do
+  test "Close or ten minutes without a read end the tail, and only the lapse tells the app",
+       ctx do
     assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
     tail = tail(ctx)
     ref = Process.monitor(tail)
+    assert Tail.kept?(ctx.scope, "t1")
     Agent.update(ctx.clock, fn _ -> 599_000 end)
     :ok = Tail.renew(ctx.scope, "t1")
     :sys.get_state(tail)
@@ -103,7 +107,11 @@ defmodule FermixCore.Coding.TailTest do
     assert Process.alive?(tail)
     Agent.update(ctx.clock, fn _ -> 1_200_000 end)
     send(tail, {:tick, elem(:sys.get_state(tail).tick, 0)})
+    # The app hears of the end only once it can find no tail.
+    assert_receive {:coding_activity, "lab", "t1", :tail_ended}
+    assert Registry.lookup(ctx.active, {:tail, "home", "lab", "main", "desk", "t1"}) == []
     assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
+    refute Tail.kept?(ctx.scope, "t1")
     assert {:ok, %{items: [], seq: 0, resync: true}} = Tail.view(ctx.scope, "t1", 3)
 
     assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
@@ -111,6 +119,19 @@ defmodule FermixCore.Coding.TailTest do
     ref = Process.monitor(again)
     :ok = Tail.close(ctx.scope, "t1")
     assert_receive {:DOWN, ^ref, :process, ^again, :normal}
+    refute_received {:coding_activity, _, _, :tail_ended}
+  end
+
+  @tag :capture_log
+  test "a tail that can no longer read its session ends and tells the app", ctx do
+    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    tail = tail(ctx)
+    ref = Process.monitor(tail)
+    File.rename!(ctx.path, ctx.path <> ".moved")
+    send(tail, {:tick, elem(:sys.get_state(tail).tick, 0)})
+    assert_receive {:coding_activity, "lab", "t1", :tail_ended}
+    assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
+    refute Tail.kept?(ctx.scope, "t1")
   end
 
   test "a session with no transcript to read has no tail", ctx do

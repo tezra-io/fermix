@@ -1866,10 +1866,15 @@ when it ends, and again whole when it changes. An item can come both from
 history and on `coding_live` near the moment of opening: keep the one
 history gave, and lay a `subagent` end over its start as in history.
 With `tail`, take a row
-change for the open session as a row update only, and read history again
-on `resync` or when a Fermix turn starts or ends, after which the tail
-starts again after that turn. Without `tail`, read history again on a
-change.
+change for the open session as a row update and a `coding_live` pull, and
+read history again on `resync` or when a Fermix turn starts or ends, after
+which the tail starts again after that turn. Every `coding_live` answer
+carries `tail`, true while this app's tail runs, also while it waits on a
+Fermix turn. A tail that ends other than by `coding_close`, at its lease or
+on a read the computer cannot make, sends a row change for the session
+(`coding_changed` with `status` `tail_ended`) once it is gone, so the pull
+answers `tail: false`: open the session again, which starts a new tail.
+Without `tail`, read history again on a change.
 
 Use `allowed_actions` to render the current controls. `restriction` explains
 blocked actions. Opening or following a row grants no launch authority.
@@ -1881,7 +1886,9 @@ it: only `forget` is offered, and opening it answers `folder_unavailable`.
 A live request still requires its
 current card and exact allowed choice. `coding_children` uses the task ID
 and an optional cursor and limit to page opaque `thread_id` references with
-role, agent, source, model, holder, observation and latest state.
+role, agent, source, model, holder, observation and latest state. A
+child's `status` reads as a step's: `running`, `completed`, `failed` or
+`stopped`, absent when Fermix ran no turn there or its end is unknown.
 A thread a Codex session ran for itself with no parent named, such as its
 approval reviewer, is neither a row nor a child. A review
 thread ID selects the corresponding `coding_findings`. Do not create

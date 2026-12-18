@@ -429,8 +429,32 @@ defmodule FermixCore.Coding.Pages do
 
   defp child(row) do
     keys = ~w(thread_id role agent source holder observed_at model source_turn_id status)a
-    Map.new(Enum.zip(keys, row))
+    fields = Map.new(Enum.zip(keys, row))
+
+    case child_status(fields.status) do
+      nil -> Map.delete(fields, :status)
+      status -> %{fields | status: status}
+    end
   end
+
+  @child_status %{
+    "reserved" => "running",
+    "dispatching" => "running",
+    "running" => "running",
+    "needs_input" => "running",
+    "stopping" => "running",
+    "completed" => "completed",
+    "failed" => "failed",
+    "interrupted" => "stopped"
+  }
+
+  @doc """
+  A child thread's status, read as a step's: its turn while it goes is
+  running, and a turn with no known end, or no turn, has none.
+  """
+  @spec child_status(String.t() | nil) :: String.t() | nil
+  def child_status(status) when is_binary(status) or is_nil(status),
+    do: Map.get(@child_status, status)
 
   @doc "Local lookup only. Native IDs, paths and handles never form the companion response."
   @spec details(term(), map(), String.t()) :: {:ok, map()} | {:error, term()}
