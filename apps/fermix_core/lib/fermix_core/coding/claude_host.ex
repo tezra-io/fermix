@@ -66,11 +66,23 @@ defmodule FermixCore.Coding.ClaudeHost do
     end
   end
 
+  # An interactive session reports its `status` and a background one its
+  # `state`; `--all` also lists background sessions that have finished.
+  @finished ~w(stopped completed failed)
+
   @spec active?(map(), String.t()) :: boolean()
   def active?(%{"sessionId" => id} = entry, id) when is_binary(id),
-    do: entry["status"] not in ~w(stopped completed failed)
+    do: entry["status"] not in @finished and entry["state"] not in @finished
 
   def active?(_, _), do: false
+
+  @doc "The sessions a live Claude Code process holds on this computer."
+  @spec held(String.t(), keyword()) :: {:ok, [String.t()]} | {:error, :agent_list_unavailable}
+  def held(exe, opts) when is_binary(exe) and is_list(opts) do
+    with {:ok, entries} <- agents(exe, opts) do
+      {:ok, for(%{"sessionId" => id} = e <- entries, active?(e, id), uniq: true, do: id)}
+    end
+  end
 
   @spec agents(String.t(), keyword()) :: {:ok, [map()]} | {:error, :agent_list_unavailable}
   def agents(exe, opts) when is_binary(exe) and is_list(opts) do

@@ -4,6 +4,7 @@ defmodule FermixCore.Coding.CatalogTest do
   alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.Discovery
   alias FermixCore.Coding.Folders
+  alias FermixCore.Coding.Pages
   alias FermixCore.Coding.Transcript
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
@@ -151,6 +152,81 @@ defmodule FermixCore.Coding.CatalogTest do
     verified = %{passive | holder: "unknown"}
     assert {:ok, 1} = catalog(ctx, {:page, s, [verified], nil, :complete})
     assert {:ok, %{rows: [%{holder: "unknown"}]}} = catalog(ctx, {:list, s, %{}})
+  end
+
+  test "a session has one state: a turn Fermix runs, then another app's hold, then idle" do
+    turn = %{active_turn_id: "turn", holder: "external"}
+
+    for {status, word} <- [
+          {"reserved", "starting"},
+          {"dispatching", "starting"},
+          {"running", "running"},
+          {"stopping", "stopping"},
+          {"needs_input", "needs_answer"}
+        ] do
+      assert Pages.activity(Map.put(turn, :status, status)) == word
+    end
+
+    ended = %{active_turn_id: nil, status: "completed"}
+    assert Pages.activity(Map.put(ended, :holder, "external")) == "open_elsewhere"
+
+    for holder <- ~w(idle unknown managed) do
+      assert Pages.activity(Map.put(ended, :holder, holder)) == "idle"
+    end
+  end
+
+  test "Claude's live list moves a hold both ways, never Codex's, a doubt or one just ended",
+       ctx do
+    s = %{ctx.source | vendor: "claude"}
+    claude = &%{entry(&1, ctx) | agent: "claude", holder: &2}
+    rows = [claude.(1, "external"), claude.(2, "idle"), claude.(3, "unknown")]
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, :active} = catalog(ctx, {:activate, ctx.source})
+    assert {:ok, 3} = catalog(ctx, {:page, s, rows, nil, :complete})
+    codex = %{entry(5, ctx) | holder: "external"}
+    assert {:ok, 1} = catalog(ctx, {:page, ctx.source, [codex], nil, :complete})
+    assert {:ok, %{change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
+    state = fn -> Map.new(list(ctx, s), &{&1.updated_at, {&1.holder, &1.activity}}) end
+    open = {"external", "open_elsewhere"}
+    free = {"idle", "idle"}
+    doubt = {"unknown", "idle"}
+    assert state.() == %{1 => open, 2 => free, 3 => doubt, 5 => open}
+
+    later = System.os_time(:second) + 60
+    assert {:ok, moved} = catalog(ctx, {:holders, s, ~w(native_2 native_3 native_5), later})
+    assert length(moved) == 2
+    assert state.() == %{1 => free, 2 => open, 3 => doubt, 5 => open}
+    assert {:ok, %{rows: changed}} = catalog(ctx, {:changes, s, cursor, 50})
+    assert changed |> Enum.map(& &1.updated_at) |> Enum.sort() == [1, 2]
+    assert {:ok, []} = catalog(ctx, {:holders, s, ["native_2"], later})
+
+    seen = Map.merge(claude.(2, nil), %{native_turn: "outside-turn", updated_at: 4})
+    assert {:ok, _} = catalog(ctx, {:delta, s, [seen]})
+    now = System.os_time(:second)
+    assert {:ok, []} = catalog(ctx, {:holders, s, [], now - 60})
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, [], now + 60})
+    assert %{4 => ^free} = state.()
+  end
+
+  test "a Codex session marked open elsewhere still offers a turn as a try, a Claude one does not",
+       ctx do
+    c = %{ctx.source | vendor: "claude"}
+    assert {:ok, :active} = catalog(ctx, {:activate, ctx.source})
+    assert {:ok, :active} = catalog(ctx, {:activate, c})
+    codex = %{entry(1, ctx) | holder: "external"}
+    claude = %{entry(2, ctx) | agent: "claude", holder: "external"}
+    assert {:ok, 1} = catalog(ctx, {:page, ctx.source, [codex], nil, :complete})
+    assert {:ok, 1} = catalog(ctx, {:page, c, [claude], nil, :complete})
+    assert {:ok, :approved} = catalog(ctx, {:grant, ctx.source, "folder", 1})
+    by = Map.new(list(ctx, ctx.source), &{&1.agent, &1})
+
+    for {_, row} <- by do
+      assert %{activity: "open_elsewhere", restriction: "external_writer"} = row
+    end
+
+    assert by["codex"].allowed_actions == ~w(open history notify turn)
+    assert by["claude"].allowed_actions == ~w(open history notify)
+    assert {:ok, %{activity: "open_elsewhere"}} = catalog(ctx, {:open, c, by["claude"].task_id})
   end
 
   test "file-only observations coalesce without claiming a known native turn or writer", ctx do

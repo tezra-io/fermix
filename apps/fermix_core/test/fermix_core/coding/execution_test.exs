@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Shown
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.Ledger
@@ -403,7 +404,7 @@ defmodule FermixCore.Coding.ExecutionTest do
              read_requests(ctx.project, "sent")
   end
 
-  test "native refusal before resuming leaves a terminal-owned session watch-only without a prompt",
+  test "a Codex session another app writes stays open elsewhere until a later try is accepted",
        ctx do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &renewing_driver/3)}
     {start, grant} = draft(s)
@@ -438,13 +439,30 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert {:ok, _} = Service.call(s, resume)
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
-
-    assert %{holder: "external", failure: "external_writer", allowed_actions: actions} =
-             detail(s, id)
-
-    refute "turn" in actions
-    assert {:error, :external_writer} = Service.call(s, Map.put(resume, "request_id", "blocked"))
+    ended(ctx, s, id)
+    held = %{holder: "external", failure: "external_writer", activity: "open_elsewhere"}
+    assert ^held = Map.take(detail(s, id), Map.keys(held))
+    assert "turn" in detail(s, id).allowed_actions
+    again = fn r, rev -> Map.merge(resume, %{"request_id" => r, "expected_rev" => rev}) end
+    assert {:ok, _} = Service.call(s, again.("again", detail(s, id).revision))
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    ended(ctx, s, id)
+    assert ^held = Map.take(detail(s, id), Map.keys(held))
     assert length(read_requests(ctx.project, "sent")) == 1
+
+    s = %{s | opts: Keyword.put(s.opts, :prepare, &renewing_driver/3)}
+    assert {:ok, _} = Service.call(s, again.("accepted", detail(s, id).revision))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{holder: "idle", activity: "idle"} = detail(s, id)
+  end
+
+  test "a turn waiting for the owner reads needs an answer on its row and page", ctx do
+    {_, %{task_id: id}} = launch(ctx.phone)
+
+    assert {:ok, %{rows: [%{activity: "needs_answer"}]}} =
+             Service.call(ctx.phone, request(ctx.phone, "list"))
+
+    assert %{activity: "needs_answer", needs_input: true} = detail(ctx.phone, id)
   end
 
   test "a provider policy refusal fails exactly once without opening an account incident", ctx do
@@ -1285,6 +1303,49 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert {:error, {:workspace_locked, _}} =
              MachineStore.operation({:reserve, once}, server: ctx.store)
+  end
+
+  test "opening a Claude session reads who holds it, at once and until Close", ctx do
+    s = ctx.phone
+    {_, grant} = draft(s)
+    {:ok, _} = Service.call(s, grant)
+    {:ok, rows} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(rows, &(&1.vendor == "claude"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+    fields = %{native_id: "outside", agent: "claude", source: "cli", holder: "external"}
+    record = Map.merge(folder, Map.put(fields, :updated_at, 1))
+    page = {:catalog, {:page, source, [record], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    test = self()
+
+    shown =
+      start_supervised!(
+        {Shown,
+         name: nil,
+         store: ctx.store,
+         registry: ctx.opts[:registry],
+         task_supervisor: start_supervised!(Task.Supervisor),
+         list: fn ->
+           send(test, {:listed, self()})
+           {:ok, []}
+         end,
+         every_ms: 600_000}
+      )
+
+    s = %{s | opts: Keyword.put(s.opts, :shown, shown)}
+
+    assert {:ok, %{rows: [%{task_id: id, activity: "open_elsewhere"}]}} =
+             Service.call(s, request(s, "list"))
+
+    assert %{activity: "open_elsewhere"} = detail(s, id)
+    assert_receive {:listed, reader}
+    ref = Process.monitor(reader)
+    assert_receive {:DOWN, ^ref, :process, ^reader, _}
+    assert %{holder: "idle", activity: "idle"} = detail(s, id)
+    assert_receive {:listed, _}
+    assert {:ok, _} = Service.call(s, request(s, "close", %{"task_id" => id}))
+    assert %{leases: leases} = :sys.get_state(shown)
+    assert leases == %{}
   end
 
   test "a native turn closes its own private trace and never attaches content", ctx do

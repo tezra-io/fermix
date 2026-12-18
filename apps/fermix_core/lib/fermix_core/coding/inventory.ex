@@ -303,6 +303,37 @@ defmodule FermixCore.Coding.Inventory do
          do: DB.execute(conn, "DELETE FROM coding_helpers" <> where, params)
   end
 
+  @doc """
+  Claude Code's live list decides who holds each Claude session Fermix is
+  not running: a listed one is open in another app, any other is free. A
+  session with a turn in flight, or one that ended since the list was
+  read, keeps its hold until the next read. Returns the tasks it moved.
+  """
+  @spec holders(term(), map(), [String.t()], integer()) :: {:ok, [String.t()]} | {:error, term()}
+  def holders(conn, s, live, read_at) when is_map(s) and is_list(live) and is_integer(read_at) do
+    held =
+      "CASE WHEN native_id IN (SELECT value FROM json_each(?3)) THEN 'external' ELSE 'idle' END"
+
+    sql = """
+    UPDATE coding_threads SET holder=#{held}
+    WHERE vendor='claude' AND role='primary' AND native_id IS NOT NULL
+      AND holder IN ('idle','external') AND holder!=#{held}
+      AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2)
+      AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=coding_threads.task_id
+        AND (v.ended_at IS NULL OR v.ended_at>=?4))
+    RETURNING task_id
+    """
+
+    bump =
+      "UPDATE coding_tasks SET revision=revision+1 WHERE task_id IN (SELECT value FROM json_each(?))"
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, Jason.encode!(live), read_at]),
+         ids = Enum.map(rows, &hd/1),
+         :ok <- DB.execute(conn, bump, [Jason.encode!(ids)]) do
+      {:ok, ids}
+    end
+  end
+
   @doc "Remove a session and keep it from coming back. Runs inside the caller's transaction."
   @spec forget(term(), map(), String.t(), integer()) :: {:ok, :forgotten} | {:error, term()}
   def forget(conn, s, id, revision) when is_map(s) and is_binary(id) and is_integer(revision) do

@@ -109,6 +109,19 @@ defmodule FermixCore.Coding.SourcesTest do
              Sources.claude_entry(ctx.transcript, ctx.source, :passive, ctx.opts)
   end
 
+  test "a background Claude session holds the session until it finishes", ctx do
+    File.write!(ctx.transcript, user(ctx))
+    entry = &[%{"sessionId" => @id, "kind" => "background", "state" => &1}]
+
+    assert {:ok, %{holder: "external"}} =
+             Sources.claude_entry(ctx.transcript, ctx.source, entry.("blocked"), ctx.opts)
+
+    for state <- ~w(completed failed stopped) do
+      assert {:ok, %{holder: "idle"}} =
+               Sources.claude_entry(ctx.transcript, ctx.source, entry.(state), ctx.opts)
+    end
+  end
+
   test "a Claude header captures the latest real prompt ID, never a tool result, sidechain or prompt text",
        ctx do
     user = Jason.decode!(user(ctx))

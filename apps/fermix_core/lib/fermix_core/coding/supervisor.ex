@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Supervisor do
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Login
   alias FermixCore.Coding.RestartGuard
+  alias FermixCore.Coding.Shown
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore
 
@@ -30,7 +31,7 @@ defmodule FermixCore.Coding.Supervisor do
 
   @impl true
   def init([:discovery]) do
-    Supervisor.init([Index], strategy: :one_for_one, max_restarts: 3, max_seconds: 60)
+    Supervisor.init([Index, Shown], strategy: :one_for_one, max_restarts: 3, max_seconds: 60)
   end
 
   @impl true

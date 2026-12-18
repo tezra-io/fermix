@@ -67,7 +67,7 @@ defmodule FermixCore.Coding.Execution do
   defp target(s, %{"intent" => "continue", "task_id" => id} = req) do
     with {:ok, task} <- catalog(s, {:open, s, id}) do
       cond do
-        task.holder == "external" -> {:error, :external_writer}
+        task.holder == "external" and task.agent != "codex" -> {:error, :external_writer}
         task.holder == "managed" -> {:error, :turn_active}
         is_nil(task.native_id) -> {:error, :missing_native_session}
         true -> Review.selection_for_send(s, task, req)

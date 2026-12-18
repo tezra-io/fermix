@@ -1814,7 +1814,7 @@ original request ID. Never resend a start or approval automatically.
 
 List and open rows identify the execution `folder_id` and `folder_revision`,
 task `revision`, `project_id`, `project_label` and `project_revision`,
-`agent`, `source`, `holder`, `status`, `observed_at`, `updated_at`,
+`agent`, `source`, `holder`, `status`, `activity`, `observed_at`, `updated_at`,
 `selected_model`, `effective_model`, `active_turn_id`, `active_agent`,
 `needs_input`, `last_result`, `unread_count`, `children` and latest
 `review_id`. The home attaches the current project label and unread count.
@@ -1822,6 +1822,18 @@ The primary model stays attached to the task even during review. Unknown
 observations and handles are null. Pages carry `coverage` for each source
 with its agent, state and last observation in Unix seconds. A page can end
 early at the byte limit. Follow `next_cursor` until null.
+
+`activity` is the session's one state. While Fermix runs a turn it is
+`starting`, `running`, `stopping` or `needs_answer`; otherwise it is
+`open_elsewhere` while another app holds the session, else `idle`. An outcome
+is never an activity: `last_result` reports it. A Claude session's hold
+follows Claude Code's live list, which the computer reads when the session
+opens and every five seconds while it stays open, that is until
+`coding_close` or ten minutes after its last `coding_open`, `coding_live` or
+`coding_history`; a change arrives as a row change. A Codex session is
+`open_elsewhere` only after Codex refused a resume because another app was
+writing. It still offers `turn` as a try, and an accepted try clears it.
+A computer whose engine publishes no `activity` leaves it out.
 
 Use `allowed_actions` to render the current controls. `restriction` explains
 blocked actions. Opening or following a row grants no launch authority.

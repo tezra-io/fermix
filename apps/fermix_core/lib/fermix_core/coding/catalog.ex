@@ -157,6 +157,10 @@ defmodule FermixCore.Coding.Catalog do
     end
   end
 
+  def execute(conn, {:holders, s, live, read_at}) when is_list(live) and is_integer(read_at) do
+    DB.in_transaction(conn, fn -> Inventory.holders(conn, s, live, read_at) end)
+  end
+
   def execute(conn, {:forget, scope, id, revision}) when is_binary(id) and is_integer(revision) do
     DB.in_transaction(conn, fn -> Inventory.forget(conn, scope, id, revision) end)
   end

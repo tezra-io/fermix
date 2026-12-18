@@ -40,8 +40,8 @@ defmodule FermixCore.Coding.ConfigReview do
   def physical(_), do: {:error, :config_too_large}
 
   @spec before_launch(map(), map()) :: :ok | {:error, term()}
-  def before_launch(s, %{root: root}) when is_map(s) and is_binary(root) do
-    with {:ok, records} <- command(s, {:pending, root}), do: guard(records)
+  def before_launch(s, %{root: root} = task) when is_map(s) and is_binary(root) do
+    with {:ok, records} <- command(s, {:pending, root, task[:thread_id]}), do: guard(records)
   end
 
   defp guard([]), do: :ok
@@ -221,8 +221,10 @@ defmodule FermixCore.Coding.ConfigReview do
   end
 
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
-  def execute(conn, {:pending, root}) when is_binary(root) do
-    with :ok <- Admission.quiescent(conn, root), do: pending(conn, [root])
+  def execute(conn, {:pending, root}), do: execute(conn, {:pending, root, nil})
+
+  def execute(conn, {:pending, root, thread}) when is_binary(root) do
+    with :ok <- Admission.quiescent(conn, root, thread), do: pending(conn, [root])
   end
 
   def execute(conn, {:resolve_run, id, state})

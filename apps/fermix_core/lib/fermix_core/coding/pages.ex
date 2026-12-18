@@ -299,9 +299,31 @@ defmodule FermixCore.Coding.Pages do
     Map.merge(merged, %{
       restriction: reason,
       allowed_actions: actions,
-      needs_input: merged.status == "needs_input"
+      needs_input: merged.status == "needs_input",
+      activity: activity(merged)
     })
   end
+
+  @turn_activity %{
+    "reserved" => "starting",
+    "dispatching" => "starting",
+    "running" => "running",
+    "stopping" => "stopping",
+    "needs_input" => "needs_answer"
+  }
+
+  @doc """
+  The one state a session is in. A turn Fermix runs comes first, then
+  another app's hold, then idle, so no two apply. An outcome is a result,
+  never a state.
+  """
+  @spec activity(map()) :: String.t()
+  def activity(%{active_turn_id: id, status: status})
+      when is_binary(id) and is_map_key(@turn_activity, status),
+      do: Map.fetch!(@turn_activity, status)
+
+  def activity(%{holder: "external"}), do: "open_elsewhere"
+  def activity(row) when is_map(row), do: "idle"
 
   defp actions(%{status: "unavailable"}, _), do: {"missing_cli", ~w(forget)}
   defp actions(%{restricted: true}, _), do: {"access_required", ~w(grant forget)}
@@ -312,6 +334,11 @@ defmodule FermixCore.Coding.Pages do
 
   defp actions(%{configuration_pending: true}, _),
     do: {"vendor_config_changed", ~w(open configuration)}
+
+  # Codex reports no hold by another app, only a refused resume, so a
+  # Codex session it marked can still try a turn. Claude's list is exact.
+  defp actions(%{holder: "external", agent: "codex"}, _),
+    do: {"external_writer", ~w(open history notify turn)}
 
   defp actions(%{holder: "external"}, _), do: {"external_writer", ~w(open history notify)}
 

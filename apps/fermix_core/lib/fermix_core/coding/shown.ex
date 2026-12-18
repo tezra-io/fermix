@@ -1,0 +1,169 @@
+defmodule FermixCore.Coding.Shown do
+  @moduledoc """
+  Claude sessions the owner has open in Code on this computer. Claude Code
+  lists every session a live process holds here, so while one is open the
+  engine reads that list when it opens and every few seconds after, and
+  each Claude session's hold follows it. Reading a session renews its
+  lease; Close or an expired lease ends the reads. Codex lists no session
+  another app holds, so only a refused resume marks one. The list is read
+  off this process.
+  """
+  use GenServer
+  require Logger
+
+  alias FermixCore.Coding.Activity
+  alias FermixCore.Coding.ClaudeHost
+  alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.Vendors
+
+  @every_ms 5_000
+  @lease_ms 600_000
+  @most 64
+
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) when is_list(opts),
+    do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  @doc "The owner opened this Claude session: read the list now and while it stays open."
+  @spec open(GenServer.server(), map(), String.t()) :: :ok
+  def open(server, scope, id) when is_binary(id),
+    do: GenServer.cast(server, {:lease, key(scope), id, :read})
+
+  @doc "The owner read this Claude session again, which keeps it open."
+  @spec renew(GenServer.server(), map(), String.t()) :: :ok
+  def renew(server, scope, id) when is_binary(id),
+    do: GenServer.cast(server, {:lease, key(scope), id, :keep})
+
+  @spec close(GenServer.server(), map(), String.t()) :: :ok
+  def close(server, scope, id) when is_binary(id),
+    do: GenServer.cast(server, {:close, key(scope), id})
+
+  defp key(%{home: h, owner: o, executor_id: e}) when is_binary(h) and is_binary(o),
+    do: {h, o, e}
+
+  @impl true
+  def init(opts) do
+    vendor = Keyword.get(opts, :vendor_opts, [])
+
+    {:ok,
+     %{
+       leases: %{},
+       read: nil,
+       again: false,
+       tick: nil,
+       failure: nil,
+       store: Keyword.get(opts, :store, MachineStore),
+       registry: Keyword.get(opts, :registry, FermixCore.Coding.Registry),
+       task_supervisor: Keyword.get(opts, :task_supervisor, FermixCore.TaskSupervisor),
+       list: Keyword.get(opts, :list, fn -> held(vendor) end),
+       now: Keyword.get(opts, :now, fn -> System.monotonic_time(:millisecond) end),
+       every_ms: Keyword.get(opts, :every_ms, @every_ms)
+     }}
+  end
+
+  @impl true
+  def handle_cast({:lease, scope, id, mode}, state) do
+    leases = Map.put(bounded(state.leases, {scope, id}), {scope, id}, state.now.() + @lease_ms)
+    state = arm(%{state | leases: leases})
+    {:noreply, if(mode == :read, do: read(state), else: state)}
+  end
+
+  def handle_cast({:close, scope, id}, state),
+    do: {:noreply, %{state | leases: Map.delete(state.leases, {scope, id})}}
+
+  @impl true
+  def handle_info({:tick, token}, %{tick: {token, _}} = state) do
+    now = state.now.()
+    leases = Map.filter(state.leases, fn {_, until} -> until > now end)
+    {:noreply, %{state | leases: leases, tick: nil} |> arm() |> read()}
+  end
+
+  def handle_info({ref, result}, %{read: %Task{ref: ref}} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, finished(state, result)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _, reason}, %{read: %Task{ref: ref}} = state),
+    do: {:noreply, finished(state, {:error, {:reader_stopped, reason}})}
+
+  def handle_info(_other, state), do: {:noreply, state}
+
+  # The fullest case is eight open sessions on each of a few apps. Past
+  # the cap, the session read longest ago stops being read.
+  defp bounded(leases, key) when map_size(leases) < @most or is_map_key(leases, key), do: leases
+
+  defp bounded(leases, _key) do
+    {oldest, _} = Enum.min_by(leases, fn {_, until} -> until end)
+    Map.delete(leases, oldest)
+  end
+
+  defp arm(%{tick: nil, leases: leases} = state) when map_size(leases) > 0 do
+    token = make_ref()
+    %{state | tick: {token, Process.send_after(self(), {:tick, token}, state.every_ms)}}
+  end
+
+  defp arm(state), do: state
+
+  defp read(%{leases: leases} = state) when map_size(leases) == 0, do: state
+  defp read(%{read: %Task{}} = state), do: %{state | again: true}
+
+  defp read(state) do
+    scopes = state.leases |> Map.keys() |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+    %{list: list, store: store, registry: registry} = state
+
+    task =
+      Task.Supervisor.async_nolink(state.task_supervisor, fn ->
+        apply_list(scopes, list, store, registry)
+      end)
+
+    %{state | read: task, again: false}
+  end
+
+  defp finished(state, result) do
+    state = %{state | read: nil} |> report(result)
+    if state.again, do: read(state), else: state
+  end
+
+  # A failure is logged once when it starts and once when it ends.
+  defp report(%{failure: failure} = state, {:error, failure}), do: state
+
+  defp report(state, {:error, reason}) do
+    Logger.warning("Code cannot read Claude Code's live sessions: #{inspect(reason)}")
+    %{state | failure: reason}
+  end
+
+  defp report(%{failure: nil} = state, :ok), do: state
+
+  defp report(state, :ok) do
+    Logger.info("Code reads Claude Code's live sessions again")
+    %{state | failure: nil}
+  end
+
+  defp apply_list(scopes, list, store, registry) do
+    read_at = System.os_time(:second)
+
+    with {:ok, live} <- list.() do
+      Enum.reduce_while(scopes, :ok, fn scope, :ok ->
+        apply_scope(scope, {live, read_at}, store, registry)
+      end)
+    end
+  end
+
+  # A moved hold reaches every list on this scope as a row change.
+  defp apply_scope({home, owner, executor}, {live, read_at}, store, registry) do
+    op = {:catalog, {:holders, %{home: home, owner: owner}, live, read_at}}
+
+    case MachineStore.operation(op, server: store) do
+      {:ok, []} -> {:cont, :ok}
+      {:ok, _moved} -> {:cont, signal(registry, home, owner, executor)}
+      {:error, reason} -> {:halt, {:error, reason}}
+    end
+  end
+
+  defp signal(registry, home, owner, executor),
+    do: Activity.signal([registry: registry], {:index, home, owner}, {:coding_index, executor})
+
+  defp held(opts) do
+    with {:ok, exe} <- Vendors.binary("claude", opts), do: ClaudeHost.held(exe, opts)
+  end
+end

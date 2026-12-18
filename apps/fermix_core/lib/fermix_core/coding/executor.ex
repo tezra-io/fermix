@@ -17,6 +17,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.Reference
   alias FermixCore.Coding.Review
+  alias FermixCore.Coding.Shown
   alias FermixCore.Coding.Spec
   alias FermixCore.Harness.MachineStore
 
@@ -133,6 +134,7 @@ defmodule FermixCore.Coding.Executor do
 
   def call(scope, %{"type" => "coding_history", "task_id" => id} = request) do
     with {:ok, task} <- task(scope, id), {:ok, context} <- Reference.context(scope, task) do
+      :ok = shown(scope, task, &Shown.renew/3)
       opts = Keyword.put(Keyword.get(scope.opts, :vendor_opts, []), :reference, context)
       History.page(task, scope.client, request, Keyword.put(opts, :copies, copies(scope.opts)))
     end
@@ -184,9 +186,11 @@ defmodule FermixCore.Coding.Executor do
           :purpose,
           :source,
           :holder,
-          :status
+          :status,
+          :activity
         ])
 
+      :ok = shown(scope, task, &Shown.open/3)
       view = Map.put(view, :failure_message, Protocol.failure_message(view.failure))
       activity = Map.reject(activity, fn {_, v} -> is_nil(v) end)
       {:ok, Map.merge(view, activity) |> Map.put(:executor_id, scope.executor_id)}
@@ -214,6 +218,7 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_close", "task_id" => id}) do
+    :ok = Shown.close(Keyword.get(scope.opts, :shown, Shown), scope, id)
     with :ok <- Preview.close(scope, id), do: {:ok, %{closed: id, executor_id: scope.executor_id}}
   end
 
@@ -227,7 +232,10 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_live", "task_id" => id} = request) do
-    with {:ok, _} <- task(scope, id), do: Live.view(scope, id, Map.get(request, "after_seq", 0))
+    with {:ok, task} <- task(scope, id) do
+      :ok = shown(scope, task, &Shown.renew/3)
+      Live.view(scope, id, Map.get(request, "after_seq", 0))
+    end
   end
 
   def call(scope, %{"type" => "coding_status", "original_request_id" => id}),
@@ -376,4 +384,10 @@ defmodule FermixCore.Coding.Executor do
   end
 
   defp catalog(scope, op), do: MachineStore.operation({:catalog, op}, server: scope.store)
+
+  # Only Claude Code lists who holds a session, so only its sessions are read.
+  defp shown(scope, %{agent: "claude", task_id: id}, lease),
+    do: lease.(Keyword.get(scope.opts, :shown, Shown), scope, id)
+
+  defp shown(_scope, _task, _lease), do: :ok
 end

@@ -154,7 +154,7 @@ defmodule FermixCore.Coding.Admission do
   def reserve(conn, claim) when is_map(claim) do
     with :ok <- valid(claim),
          :new <- receipt(conn, claim),
-         :ok <- unlocked(conn, claim.roots),
+         :ok <- unlocked(conn, claim.roots, claim.holder),
          :ok <- ConfigReview.eligible(conn, claim),
          :ok <- capacity(conn, claim),
          :ok <- occupy(conn, claim),
@@ -195,26 +195,33 @@ defmodule FermixCore.Coding.Admission do
     end
   end
 
-  @doc "A configuration approval must wait until earlier checkout writers have actually exited."
-  @spec quiescent(term(), String.t()) :: :ok | {:error, :workspace_locked | term()}
-  def quiescent(conn, root) when is_binary(root) do
-    case unlocked(conn, [root]) do
+  @doc """
+  A configuration approval must wait until earlier checkout writers have
+  actually exited. A launch names its own thread, whose hold is no lock.
+  """
+  @spec quiescent(term(), String.t(), String.t() | nil) ::
+          :ok | {:error, :workspace_locked | term()}
+  def quiescent(conn, root, thread) when is_binary(root) do
+    case unlocked(conn, [root], thread) do
       {:error, {:workspace_locked, _}} -> {:error, :workspace_locked}
       result -> result
     end
   end
 
-  defp unlocked(_conn, []), do: :ok
+  defp unlocked(_conn, [], _thread), do: :ok
 
-  defp unlocked(conn, roots) do
+  # A Codex session another app may hold can still try its own turn:
+  # Codex refuses the resume if that app is writing. Every other session
+  # in the checkout waits.
+  defp unlocked(conn, roots, thread) do
     sql = """
     SELECT root FROM coding_writes
     UNION SELECT t.worktree_root FROM coding_threads h JOIN coding_tasks t ON t.task_id=h.task_id
       JOIN coding_sources s ON s.home=t.home AND s.owner=t.owner AND s.vendor=h.vendor AND s.account_id=h.account_id
-      WHERE h.holder='external'
+      WHERE h.holder='external' AND h.thread_id IS NOT ?
     """
 
-    with {:ok, rows} <- DB.query_all(conn, sql, []) do
+    with {:ok, rows} <- DB.query_all(conn, sql, [thread]) do
       case Enum.find(roots, &conflict?(&1, rows)) do
         nil -> :ok
         root -> {:error, {:workspace_locked, root}}
