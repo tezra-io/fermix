@@ -22,6 +22,23 @@ defmodule FermixCoding.Codex do
   @spec image_limits() :: map()
   def image_limits, do: %{animation: false}
 
+  @shells ~w(/bin/zsh /bin/bash /bin/sh /usr/bin/zsh /usr/bin/bash /usr/bin/sh
+             /usr/local/bin/zsh /usr/local/bin/bash /opt/homebrew/bin/zsh /opt/homebrew/bin/bash)
+
+  @doc """
+  A command as Codex's own interface shows it. Codex runs a script as
+  `<shell> -lc '<script>'`; when the script holds no single quote, that
+  quoting is exact and the script alone is the command. Any other text is
+  returned as it came, never re-parsed.
+  """
+  @spec shown_command(String.t()) :: String.t()
+  def shown_command(command) when is_binary(command) do
+    case Regex.run(~r/\A(\S+) -lc '([^']+)'\z/, command, capture: :all_but_first) do
+      [shell, script] when shell in @shells -> script
+      _ -> command
+    end
+  end
+
   @impl true
   def new(%{"cwd" => dir} = spec) when is_binary(dir) do
     %{
@@ -366,8 +383,10 @@ defmodule FermixCoding.Codex do
     [Driver.item(name, Map.put(tags, "text", Driver.text(item["text"], 8_192)))]
   end
 
-  defp projected("commandExecution", item, tags),
-    do: [Driver.item("command", Map.put(tags, "text", Driver.text(item["command"], 256)))]
+  defp projected("commandExecution", item, tags) do
+    text = if is_binary(item["command"]), do: shown_command(item["command"]), else: ""
+    [Driver.item("command", Map.put(tags, "text", Driver.text(text, 256)))]
+  end
 
   defp projected("fileChange", %{"changes" => changes}, tags) when is_list(changes) do
     names =

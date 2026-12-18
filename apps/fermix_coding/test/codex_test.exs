@@ -356,6 +356,31 @@ defmodule FermixCoding.CodexTest do
     end
   end
 
+  test "a live command reads as Codex shows it only when its shell wrapper is exact" do
+    s = ready()
+
+    live = fn command ->
+      item = %{
+        "id" => "run",
+        "type" => "commandExecution",
+        "command" => command,
+        "commandActions" => [%{"type" => "unknown", "command" => "mix test"}],
+        "status" => "inProgress"
+      }
+
+      assert {:ok, _, [{:event, %{"kind" => "command", "text" => text}}]} =
+               Codex.native(s, message("item/started", %{"item" => item}))
+
+      text
+    end
+
+    assert live.("/bin/zsh -lc 'mix test'") == "mix test"
+    long = String.duplicate("a", 300)
+    assert live.("/bin/zsh -lc 'echo #{long}'") == String.slice("echo " <> long, 0, 256)
+    assert live.(~s(/bin/zsh -lc "mix test")) == ~s(/bin/zsh -lc "mix test")
+    assert live.("/bin/zsh -lc 'mix test' ; true") == "/bin/zsh -lc 'mix test' ; true"
+  end
+
   test "steering carries text only" do
     s = ready()
     picture = %{"path" => "/copies/shot.png", "media_type" => "image/png", "bytes" => 10}

@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Items do
   nor opaque vendor metadata can pass through as an unknown item.
   """
   alias FermixCore.Coding.Transcript
+  alias FermixCoding.Codex
 
   @max_bytes 8_192
   @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall subAgentActivity webSearch imageView imageGeneration)
@@ -24,7 +25,7 @@ defmodule FermixCore.Coding.Items do
     summary = %{kind: "command", status: status(item["status"])}
 
     if audience == :desktop and is_binary(item["command"]),
-      do: [Map.put(summary, :command, limit(item["command"], 2048))],
+      do: [Map.put(summary, :command, limit(Codex.shown_command(item["command"]), 2048))],
       else: [summary]
   end
 

@@ -38,6 +38,30 @@ defmodule FermixCore.Coding.HistoryTest do
     assert [%{kind: "command", status: "completed"}] = Items.codex(command, :phone)
   end
 
+  test "a Codex command reads as Codex shows it only when its shell wrapper is exact" do
+    shown = fn text ->
+      item = %{"type" => "commandExecution", "status" => "completed", "command" => text}
+      [%{command: command}] = Items.codex(item, :desktop)
+      command
+    end
+
+    inner = "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -q"
+    assert shown.("/bin/zsh -lc '#{inner}'") == inner
+    assert shown.("/bin/bash -lc 'make test\n  && make lint'") == "make test\n  && make lint"
+
+    for kept <- [
+          "/bin/zsh -lc 'echo '\\''hi'\\'''",
+          ~s(/bin/zsh -lc "echo hi"),
+          "/tmp/zsh -lc 'echo hi'",
+          "/bin/zsh -c 'echo hi'",
+          "/bin/zsh -lc 'echo hi' && rm x",
+          "/bin/zsh -lc ''",
+          "mix test"
+        ] do
+      assert shown.(kept) == kept
+    end
+  end
+
   test "a new managed thread can read its native transcript by exact id before the watcher has observed its filename",
        ctx do
     body =
