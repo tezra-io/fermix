@@ -322,6 +322,151 @@ defmodule FermixCore.Coding.HistoryTest do
     assert [] = Items.codex(activity.("interacted"), :phone)
   end
 
+  test "a Claude helper's history is its own transcript, and its cursor reads on only there",
+       ctx do
+    row = fn fields ->
+      Jason.encode!(Map.merge(%{sessionId: @id, timestamp: "2026-12-18T04:29:36.955Z"}, fields)) <>
+        "\n"
+    end
+
+    call = %{type: "tool_use", id: "toolu_helper", name: "Agent", input: %{description: "Count"}}
+
+    File.write!(ctx.task.source_path, [
+      row.(%{type: "user", uuid: "u1", message: %{content: "Go"}}),
+      row.(%{type: "assistant", uuid: "u2", message: %{content: [call]}})
+    ])
+
+    helpers = Path.join([Path.dirname(ctx.task.source_path), @id, "subagents"])
+    File.mkdir_p!(helpers)
+    own = fn agent, fields -> row.(Map.merge(%{isSidechain: true, agentId: agent}, fields)) end
+    other = "a0000000000000000"
+    File.write!(Path.join(helpers, "agent-#{other}.meta.json"), ~s({"toolUseId":"toolu_other"}))
+    said = %{type: "assistant", uuid: "o1", message: %{content: "Not this one"}}
+    File.write!(Path.join(helpers, "agent-#{other}.jsonl"), own.(other, said))
+    agent = "ac01fdca62921d2ad"
+    meta = ~s({"agentType":"Explore","toolUseId":"toolu_helper"})
+    File.write!(Path.join(helpers, "agent-#{agent}.meta.json"), meta)
+    ls = %{type: "tool_use", id: "toolu_ls", name: "Bash", input: %{command: "ls"}}
+
+    File.write!(Path.join(helpers, "agent-#{agent}.jsonl"), [
+      own.(agent, %{type: "user", uuid: "s1", message: %{content: "Count the files"}}),
+      own.(agent, %{type: "assistant", uuid: "s2", message: %{content: [ls]}}),
+      own.(agent, %{
+        type: "user",
+        uuid: "s3",
+        message: %{content: [%{type: "tool_result", tool_use_id: "toolu_ls", content: "a b"}]}
+      }),
+      own.(agent, %{type: "assistant", uuid: "s4", message: %{content: "Two files"}})
+    ])
+
+    helper = %{"subagent" => "toolu_helper"}
+
+    assert {:ok, %{items: items, next_cursor: nil}} =
+             History.page(ctx.task, :desktop, helper, ctx.opts)
+
+    assert [
+             %{kind: "user", text: "Count the files"},
+             %{kind: "command", item_id: "toolu_ls", command: "ls"},
+             %{kind: "tool_result", item_id: "toolu_ls", status: "completed"},
+             %{kind: "reply", text: "Two files"}
+           ] = items
+
+    refute Enum.any?(items, &Map.has_key?(&1, :turn_ref))
+    assert %{output_id: out} = Enum.at(items, 2)
+    key = ctx.opts[:reference]
+    assert {:ok, %{bytes: "a b"}} = History.output(ctx.task, key, out, ctx.opts)
+
+    assert {:ok, %{items: [%{kind: "user", turn_ref: _}, %{kind: "subagent"}]}} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+
+    first = Map.put(helper, "limit", 1)
+    assert {:ok, %{next_cursor: cursor}} = History.page(ctx.task, :phone, first, ctx.opts)
+    next = Map.put(first, "cursor", cursor)
+    assert {:ok, %{items: [%{kind: "command"}]}} = History.page(ctx.task, :phone, next, ctx.opts)
+    assert {:error, :stale_page} = History.page(ctx.task, :phone, %{"cursor" => cursor}, ctx.opts)
+
+    assert {:error, :stale_page} =
+             History.page(ctx.task, :phone, %{next | "subagent" => "toolu_other"}, ctx.opts)
+
+    assert {:ok, %{items: [%{kind: "reply", text: "Not this one"}]}} =
+             History.page(ctx.task, :phone, %{"subagent" => "toolu_other"}, ctx.opts)
+
+    assert {:error, :history_unavailable} =
+             History.page(ctx.task, :phone, %{"subagent" => "toolu_missing"}, ctx.opts)
+  end
+
+  test "a Codex helper's history is its own thread, found among its session's helpers" do
+    home = SafeRm.make_tmp_dir!("code-helper")
+    on_exit(fn -> SafeRm.rm_rf!(home) end)
+    child = %{"id" => "child-1", "parentThreadId" => "parent-thread"}
+    elsewhere = %{"id" => "child-2", "parentThreadId" => "another"}
+
+    turn = %{
+      "id" => "turn-9",
+      "items" => [
+        %{"type" => "agentMessage", "id" => "m1", "text" => "Counting"},
+        %{"type" => "commandExecution", "id" => "c1", "command" => "ls", "status" => "completed"}
+      ]
+    }
+
+    list = Jason.encode!(%{"data" => [elsewhere, child], "nextCursor" => nil})
+    turns = Jason.encode!(%{"data" => [turn], "nextCursor" => nil})
+    stub = Path.join(home, "codex")
+
+    File.write!(stub, """
+    #!/bin/sh
+    set -eu
+    if [ "$1" = --version ]; then echo 'codex-cli 0.178.0'; exit 0; fi
+    IFS= read -r initialize
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}'
+    IFS= read -r initialized
+    while IFS= read -r line; do
+      printf '%s\\n' "$line" >> "$HOME/requests"
+      case "$line" in
+        *'"thread/list"'*) echo '{"id":4,"result":#{list}}' ;;
+        *'"thread/turns/list"'*) echo '{"id":3,"result":#{turns}}' ;;
+        *) exit 1 ;;
+      esac
+    done
+    """)
+
+    File.chmod!(stub, 0o700)
+
+    opts = [
+      worker: start_supervised!({FermixCore.Coding.WorkerManager, name: nil}),
+      home: home,
+      user: "owner",
+      path: "/bin:/usr/bin",
+      find_executable: fn name -> if name == "codex", do: stub end,
+      codex_home: Path.join(home, "codex-state"),
+      reference: %{key: :crypto.strong_rand_bytes(32), aad: "one-owner"}
+    ]
+
+    task = %{task_id: "t", account_id: "me", native_id: "parent-thread", agent: "codex", cwd: nil}
+    helper = %{"subagent" => FermixCoding.Codex.helper_id("child-1")}
+
+    assert {:ok, %{items: items, next_cursor: nil}} =
+             History.page(task, :desktop, helper, opts)
+
+    assert [%{kind: "reply", text: "Counting"}, %{kind: "command", item_id: "c1"}] = items
+    refute Enum.any?(items, &Map.has_key?(&1, :turn_ref))
+    requests = File.read!(Path.join(home, "requests")) |> String.split("\n", trim: true)
+    [listed, read] = Enum.map(requests, &Jason.decode!/1)
+
+    assert %{"method" => "thread/list", "params" => %{"parentThreadId" => "parent-thread"}} =
+             listed
+
+    assert %{"method" => "thread/turns/list", "params" => %{"threadId" => "child-1"}} = read
+
+    assert {:error, :history_unavailable} =
+             History.page(
+               task,
+               :desktop,
+               %{"subagent" => FermixCoding.Codex.helper_id("child-2")},
+               opts
+             )
+  end
+
   test "a Claude step and its result carry the call's ID, so calls made together pair up" do
     call = &%{"type" => "tool_use", "id" => &1, "name" => &2, "input" => &3}
     result = &%{"type" => "tool_result", "tool_use_id" => &1, "is_error" => &2}

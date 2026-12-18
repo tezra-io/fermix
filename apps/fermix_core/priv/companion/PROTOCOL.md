@@ -2202,6 +2202,14 @@ reports a helper's end only as completed or interrupted, so a Codex helper
 never ends `failed`, and its own steps only while it runs, so in history
 it has no `calls`.
 
+`coding_history` with `subagent`, the `item_id` of a `subagent` item,
+reads that helper's own steps and words, from either agent and in the
+same items: a Claude Code helper's own transcript, a Codex helper's own
+thread. They carry no `turn_ref`, and a Claude helper's first `user` item
+is what its agent asked of it. Its `next_cursor` reads on only in that
+helper's history. A helper this computer cannot find, such as one whose
+agent kept no history for it, is `history_unavailable`.
+
 `scope` identifies a whole thread or a turn. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.
 

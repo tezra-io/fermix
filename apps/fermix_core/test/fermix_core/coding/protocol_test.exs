@@ -434,6 +434,8 @@ defmodule FermixCore.Coding.ProtocolTest do
       })
 
     assert :ok = Protocol.validate(history)
+    assert :ok = Protocol.validate(Map.put(history, "subagent", "toolu_01FjfUsCvcWJdYC7VzPPMJJN"))
+    assert {:error, :invalid_field} = Protocol.validate(Map.put(history, "subagent", "../a"))
 
     assert {:error, :invalid_field} =
              Protocol.validate(Map.put(history, "cursor", String.duplicate("a", 1025)))

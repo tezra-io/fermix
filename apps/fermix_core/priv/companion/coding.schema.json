@@ -986,6 +986,9 @@
         "cursor": {
           "$ref": "#/$defs/cursor"
         },
+        "subagent": {
+          "$ref": "#/$defs/id"
+        },
         "limit": {
           "$ref": "#/$defs/limit"
         }

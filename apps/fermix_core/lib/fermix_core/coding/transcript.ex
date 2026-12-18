@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Transcript do
   @window 65_536
   @filename ~r/\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\.jsonl\z/
   @interrupts ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]
+  @helper_meta ~r/\Aagent-(a[0-9a-f]{16})\.meta\.json\z/
   @report_head ~r/\A<task-notification>\s*<task-id>a[0-9a-f]{16}<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]{1,128})<\/tool-use-id>\s*(?:<output-file>[^<]*<\/output-file>\s*)?<status>([a-z]{1,16})<\/status>/
   @report_tail ~r/(?:<usage>((?:(?!<\/?usage>).)*)<\/usage>\s*)?<\/task-notification>\s*\z/s
   @reported %{
@@ -150,6 +151,40 @@ defmodule FermixCore.Coding.Transcript do
   def interrupt?(%{"type" => "text", "text" => text}), do: text in @interrupts
   def interrupt?(text) when is_binary(text), do: text in @interrupts
   def interrupt?(_), do: false
+
+  @doc """
+  A helper's own transcript beside its session's. Claude Code keeps each in
+  `<session>/subagents/agent-<id>.jsonl`, with a meta file naming the call
+  that started it; exactly one must name the call.
+  """
+  @spec helper(String.t(), String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, :history_unavailable}
+  def helper(session, id, use) when is_binary(session) and is_binary(id) and is_binary(use) do
+    dir = Path.join([Path.dirname(session), id, "subagents"])
+
+    with {:ok, names} when length(names) <= 1024 <- File.ls(dir),
+         [agent] <-
+           for(
+             name <- names,
+             [agent] <- [Regex.run(@helper_meta, name, capture: :all_but_first)],
+             started?(Path.join(dir, name), use),
+             do: agent
+           ) do
+      {:ok, Path.join(dir, "agent-#{agent}.jsonl")}
+    else
+      _ -> {:error, :history_unavailable}
+    end
+  end
+
+  defp started?(meta, use) do
+    with {:ok, %{type: :regular, size: size}} when size <= 16_384 <- File.lstat(meta),
+         {:ok, body} <- File.read(meta),
+         {:ok, %{"toolUseId" => ^use}} <- Jason.decode(body) do
+      true
+    else
+      _ -> false
+    end
+  end
 
   @doc "A row's ISO 8601 `timestamp` in Unix seconds, nil when it has none."
   @spec time(term()) :: integer() | nil

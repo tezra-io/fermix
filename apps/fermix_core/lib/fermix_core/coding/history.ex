@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.History do
   @moduledoc "Read a bounded native page on demand. This interface has no launch or approval actions."
+  alias FermixCoding.Codex
   alias FermixCore.Coding.CodexRPC
   alias FermixCore.Coding.Files
   alias FermixCore.Coding.Items
@@ -11,6 +12,7 @@ defmodule FermixCore.Coding.History do
   alias FermixCore.Harness.Vendors
 
   @window 524_288
+  @helper_pages 4
   @budget 28_000
   @anchor 4_194_304
   @type position :: {non_neg_integer(), String.t() | nil | :discard}
@@ -18,7 +20,13 @@ defmodule FermixCore.Coding.History do
   def page(task, client, request, opts)
       when is_map(task) and client in [:phone, :desktop] and is_map(request) and is_list(opts) do
     with {:ok, ref} when is_map(ref) <- Keyword.fetch(opts, :reference),
-         task = Map.merge(task, %{reference: ref, audience: client, copies: opts[:copies]}),
+         task =
+           Map.merge(task, %{
+             reference: ref,
+             audience: client,
+             copies: opts[:copies],
+             helper: request["subagent"]
+           }),
          {:ok, offset, part} <- cursor(task, request["cursor"]),
          {:ok, items} <- read(task, client, offset, opts) do
       slice(items, task, Map.get(request, "limit", 50), part)
@@ -32,7 +40,9 @@ defmodule FermixCore.Coding.History do
   @spec output(map(), map(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def output(task, ctx, id, opts)
       when is_map(task) and is_map(ctx) and is_binary(id) and is_list(opts) do
-    with {:ok, %{"position" => source, "item" => item, "sha" => hash}} <- Reference.open(ctx, id),
+    with {:ok, %{"position" => source, "item" => item, "sha" => hash} = ref} <-
+           Reference.open(ctx, id),
+         task = Map.put(task, :helper, ref["helper"]),
          {:ok, offset} <- position(task.agent, source),
          {:ok, {entries, _}} <- read(task, {:output, item, hash}, offset, opts),
          [{_, [bytes]} | _] when is_binary(bytes) <- entries do
@@ -148,7 +158,8 @@ defmodule FermixCore.Coding.History do
 
     case {task.reference, items, output_bytes(row)} do
       {%{} = ctx, [entry], {item, bytes}} ->
-        id = Reference.issue(ctx, %{position: position, item: item, sha: Files.sha256(bytes)})
+        shown = %{position: position, item: item, sha: Files.sha256(bytes), helper: task[:helper]}
+        id = Reference.issue(ctx, shown)
         if byte_size(id) <= 2048, do: [Map.put(entry, :output_id, id)], else: [entry]
 
       _ ->
@@ -227,7 +238,8 @@ defmodule FermixCore.Coding.History do
       id: task.native_id,
       task: task.task_id,
       rev: task[:revision],
-      client: task.audience
+      client: task.audience,
+      helper: task[:helper]
     })
   end
 
@@ -248,18 +260,19 @@ defmodule FermixCore.Coding.History do
 
   defp read(_, _, _, _), do: {:error, :history_unavailable}
 
-  # Open a Claude session's own transcript under the approved profile and
-  # hand it, with its size and checked path, to one read.
+  # Open a Claude session's own transcript, or a helper's beside it, under
+  # the approved profile and hand it, with its size and checked path, to
+  # one read.
   defp transcript(task, opts, read) do
     source = Transcript.source(opts)
 
     with {:ok, path} <- path(task, opts),
-         {:ok, %{type: :regular, size: size}} <- File.lstat(path),
-         {:ok, physical} <- Watcher.check(source, path),
-         true <- Path.basename(physical, ".jsonl") == task.native_id,
-         {:ok, io} <- :file.open(physical, [:binary, :read, :raw]) do
+         {:ok, session} <- checked(source, path, task.native_id),
+         {:ok, file} <- own(task, source, session),
+         {:ok, %{type: :regular, size: size}} <- File.lstat(file),
+         {:ok, io} <- :file.open(file, [:binary, :read, :raw]) do
       try do
-        read.(io, size, physical)
+        read.(io, size, file)
       after
         :ok = :file.close(io)
       end
@@ -267,6 +280,23 @@ defmodule FermixCore.Coding.History do
       _ -> {:error, :history_unavailable}
     end
   end
+
+  defp checked(source, path, name) do
+    with {:ok, %{type: :regular}} <- File.lstat(path),
+         {:ok, physical} <- Watcher.check(source, path),
+         true <- Path.basename(physical, ".jsonl") == name do
+      {:ok, physical}
+    else
+      _ -> {:error, :history_unavailable}
+    end
+  end
+
+  defp own(%{helper: use, native_id: id}, source, session) when is_binary(use) do
+    with {:ok, file} <- Transcript.helper(session, id, use),
+         do: checked(source, file, Path.basename(file, ".jsonl"))
+  end
+
+  defp own(_, _, session), do: {:ok, session}
 
   defp path(%{source_path: nil, native_id: id, cwd: cwd} = task, opts)
        when is_binary(id) and is_binary(cwd),
@@ -357,9 +387,14 @@ defmodule FermixCore.Coding.History do
     {[{[position, group], [gap]} | entries], nil}
   end
 
+  # A helper's rows are its own line, outside its session's turns.
   defp native_entry(task, client, position, row, {entries, group}) do
-    current =
-      if Transcript.prompt?(row), do: Segments.reference(task.task_id, row["uuid"]), else: group
+    {row, current} =
+      cond do
+        is_binary(task[:helper]) -> {Map.delete(row, "isSidechain"), nil}
+        Transcript.prompt?(row) -> {row, Segments.reference(task.task_id, row["uuid"])}
+        true -> {row, group}
+      end
 
     case project(task, client, row, position) do
       [] -> {entries, current}
@@ -380,17 +415,16 @@ defmodule FermixCore.Coding.History do
       "cursor" => cursor
     }
 
-    with {:ok, %{"thread" => %{"id" => id}}, next} when id == task.native_id <-
-           CodexRPC.call(conn, 2, "thread/read", %{threadId: task.native_id, includeTurns: false}),
+    with {:ok, thread, next} <- codex_thread(conn, task),
          {:ok, %{"data" => turns} = page, _} when is_list(turns) <-
-           CodexRPC.call(next, 3, "thread/turns/list", params) do
+           CodexRPC.call(next, 3, "thread/turns/list", %{params | "threadId" => thread}) do
       entries =
         for %{"items" => items} = turn <- turns,
             is_list(items),
             item <- items,
             projected = project(task, client, item, [cursor, 0]),
             projected != [],
-            do: attribute(projected, client, Segments.reference(task.task_id, turn["id"]))
+            do: attribute(projected, client, codex_turn(task, turn["id"]))
 
       numbered =
         entries
@@ -403,6 +437,46 @@ defmodule FermixCore.Coding.History do
       _ -> {:error, :history_unavailable}
     end
   end
+
+  defp codex_thread(conn, %{helper: use, native_id: id}) when is_binary(use),
+    do: helper_thread(conn, id, use, nil, 0)
+
+  defp codex_thread(conn, %{native_id: id}) do
+    case CodexRPC.call(conn, 2, "thread/read", %{threadId: id, includeTurns: false}) do
+      {:ok, %{"thread" => %{"id" => ^id}}, next} -> {:ok, id, next}
+      _ -> {:error, :history_unavailable}
+    end
+  end
+
+  # A Codex helper is a thread its session spawned, named by a digest of
+  # its ID, looked for among the session's helpers a page at a time.
+  defp helper_thread(_conn, _id, _use, _cursor, @helper_pages), do: {:error, :history_unavailable}
+
+  defp helper_thread(conn, id, use, cursor, n) do
+    params = %{parentThreadId: id, limit: 100, cursor: cursor}
+
+    with {:ok, %{"data" => threads} = page, next} when is_list(threads) <-
+           CodexRPC.call(conn, 4 + n, "thread/list", params) do
+      found = Enum.find(threads, &helper?(&1, id, use))
+      more = page["nextCursor"]
+
+      cond do
+        found -> {:ok, found["id"], next}
+        is_binary(more) -> helper_thread(next, id, use, more, n + 1)
+        true -> {:error, :history_unavailable}
+      end
+    else
+      _ -> {:error, :history_unavailable}
+    end
+  end
+
+  defp helper?(%{"id" => thread, "parentThreadId" => id}, id, use) when is_binary(thread),
+    do: Codex.helper_id(thread) == use
+
+  defp helper?(_, _, _), do: false
+
+  defp codex_turn(%{helper: use}, _) when is_binary(use), do: nil
+  defp codex_turn(task, turn), do: Segments.reference(task.task_id, turn)
 
   defp slice({entries, next}, task, limit, part) do
     {items, _, cursor} =
