@@ -1848,7 +1848,9 @@ A Claude turn that hands work to a helper in the background stays
 a turn of its own that Fermix counts as part of the same one; a stop ends it
 without waiting. A helper's own steps are not the agent's: they never come
 on `coding_live`, and the report Claude Code writes to the agent in the
-owner's voice is not a `user` item in `coding_history`.
+owner's voice is not a `user` item in `coding_history`. A helper's own
+question or approval, from either agent, comes as the turn's, and the
+turn waits on it as on the agent's.
 A computer whose engine publishes no `activity` leaves it out.
 
 A `coding_open` answer carries `tail: true` when the computer follows the
@@ -1862,7 +1864,8 @@ with the same `item_id` and `turn_ref`; a progress signal wakes the
 reader. Codex writes a step once it has finished, so a Codex step comes
 when it ends, and again whole when it changes. An item can come both from
 history and on `coding_live` near the moment of opening: keep the one
-history gave. With `tail`, take a row
+history gave, and lay a `subagent` end over its start as in history.
+With `tail`, take a row
 change for the open session as a row update only, and read history again
 on `resync` or when a Fermix turn starts or ends, after which the tail
 starts again after that turn. Without `tail`, read history again on a
@@ -1934,8 +1937,8 @@ another app holds as well. Its turn starts a new session on
 the same computer, folder and agent from a copy of that session's native
 history, and leaves the source as it was, even while another app holds
 it. Never while Fermix runs a turn there: that is `turn_active`. The
-receipt names the new session, whose row carries the source's title,
-`purpose: "fork"` and `source_task`.
+receipt names the new session, whose row carries the source's title and
+whose `coding_open` answer carries `purpose: "fork"` and `source_task`.
 `coding_status` names the original request. An unknown result must be
 reconciled on that same computer. No transport retry can launch a new turn.
 Losing the link or dismissing the composer does not stop work.
@@ -2155,15 +2158,20 @@ taken out of `text`, and no path is sent. A message of pictures alone is a
 `user` item with empty `text`.
 Every history item carries an `item_id`: a call keeps its own, a Codex
 item the ID Codex gave it, and any other item an opaque ID that is the
-same on every read. Key an item by `kind` and `item_id`.
+same on every read. Key an item by `kind` and `item_id`; only a helper's
+start and end share both (see `subagent` below).
 
-A call item (`command`, `files` or `tool`), in `coding_history` and on
-`coding_live` alike, carries `category`, what kind of step it was: `run`,
+A call item (`command`, `files` or `tool`; a file change is `edit` on
+`coding_live`), in `coding_history` and on `coding_live` alike, carries
+`category`, what kind of step it was: `run`,
 `edit`, `read`, `search`, `web`, `mcp`, `plan`, `subagent` or `other`.
 Count by it and treat any other value as `other`. Its `status` is
 `running`, `completed`, `failed`, `declined` or `stopped`, and is absent
 while the step's result is not known, such as a Claude call in history
-before its result. An MCP call carries
+before its result. That result is a `tool_result` item of its own in
+Claude history, under the call's `item_id`, with `status` `completed` or
+`failed`: draw it as the call's status. A helper whose call fails before
+the helper starts ends there, with no `subagent` end. An MCP call carries
 `server`, the tool's server. The desktop also receives `summary`, at most
 160 bytes: the agent's own short phrase for the step where it gave one,
 otherwise the step's subject (a search pattern or query, a web host, a
@@ -2192,7 +2200,8 @@ the agent gave one, at most 64 characters; `started_at` and, once it ends,
 `ended_at`, both in Unix seconds; and `calls`, the steps the helper took,
 where known. The desktop also receives `summary`, the agent's own phrase
 for the helper's task. On `coding_live` it is one item from start to end,
-each update whole: `status` is `running` while it works, then `completed`,
+each update whole: `status` is `running` while it works (absent on a
+tail, which shapes it as history does), then `completed`,
 `failed` or `stopped`. When a turn ends with a helper still working, as
 after a stop, its live item gets no last update; history has the rest. In
 `coding_history` a helper is two `subagent` items with one `item_id`,

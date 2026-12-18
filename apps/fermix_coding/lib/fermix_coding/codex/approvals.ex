@@ -12,8 +12,7 @@ defmodule FermixCoding.Codex.Approvals do
   def receive_request(s, %{"id" => id, "method" => method, "params" => params})
       when is_map(params) and
              (is_binary(id) or is_integer(id)) and map_size(s.pending) < 8 do
-    with true <-
-           params["threadId"] == s.thread and params["turnId"] == s.turn and is_binary(s.turn),
+    with true <- asker?(s, params),
          false <- Enum.any?(s.pending, fn {_, h} -> h.id == id end),
          {:ok, kind, info, fields} <- describe(method, params, s),
          true <- info.choices != [] do
@@ -25,6 +24,13 @@ defmodule FermixCoding.Codex.Approvals do
   end
 
   def receive_request(_, _), do: {:error, :unsupported_decision}
+
+  # This turn asks on its own thread, and a helper it started on the
+  # helper's thread, in a turn of the helper's own.
+  defp asker?(s, %{"threadId" => thread, "turnId" => turn}) when is_binary(turn),
+    do: (thread == s.thread and turn == s.turn) or is_map_key(s.helpers, thread)
+
+  defp asker?(_s, _params), do: false
 
   defp describe(@command, %{"command" => cmd} = p, _s)
        when is_binary(cmd) and byte_size(cmd) > 0 do

@@ -41,7 +41,7 @@ The worker runs under the engine's OS account and can reach files accessible to 
 
 ## Long-running turns and results
 
-Closing an app leaves an accepted turn running. There is no Fermix wall-clock limit for interactive work. Native provider retries leave it in progress. A question can wait for the owner. A Claude Code turn that hands work to a helper agent in the background keeps running until Claude has the helper's report and has answered it. Check the original receipt on the selected computer if Send loses its reply. Never send a duplicate to recover it.
+Closing an app leaves an accepted turn running. There is no Fermix wall-clock limit for interactive work. Native provider retries leave it in progress. A question can wait for the owner. A Claude Code turn that hands work to a helper agent in the background keeps running until Claude has the helper's report and has answered it. A helper's own questions and approvals come to the owner as the turn's, from either agent. Check the original receipt on the selected computer if Send loses its reply. Never send a duplicate to recover it.
 
 The home keeps an inbox for each computer. An alert can report a live decision, a login problem or the result of a turn or review. A compatible phone can receive an encrypted generic alert when there is no live display receipt within five seconds. Push can be delayed, repeated or dropped. Reopen Code to catch up. Reading a result clears that revision across devices. A display receipt neither answers a question nor marks the result read. **Notify when finished** on an external turn requires verifiable native evidence and grants no control.
 

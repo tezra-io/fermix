@@ -123,7 +123,7 @@ defmodule FermixCore.Coding.History do
       when client in [:phone, :desktop] and is_integer(offset) and is_map(seen) and is_list(opts) do
     with {:ok, %{size: size}} <- File.lstat(path),
          {:ok, items} <- recent(task, client, opts) do
-      {:ok, Enum.reject(items, &(seen[shown_key(&1)] == shown_digest(&1))), {size, seen(items)}}
+      {:ok, Enum.reject(items, &shown?(seen, &1)), {size, seen(items)}}
     end
   end
 
@@ -150,9 +150,11 @@ defmodule FermixCore.Coding.History do
     end
   end
 
-  # An output handle is sealed anew on every read, so it never counts as
-  # a change.
-  defp seen(items), do: Map.new(items, &{shown_key(&1), shown_digest(&1)})
+  # A helper's start and end share a kind and ID, so each key keeps every
+  # form it was shown in. An output handle is sealed anew on every read,
+  # so it never counts as a change.
+  defp seen(items), do: Enum.group_by(items, &shown_key/1, &shown_digest/1)
+  defp shown?(seen, item), do: shown_digest(item) in Map.get(seen, shown_key(item), [])
   defp shown_key(item), do: {item[:kind], item[:item_id]}
   defp shown_digest(item), do: :erlang.phash2(Map.delete(item, :output_id))
 

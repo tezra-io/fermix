@@ -265,14 +265,19 @@ defmodule FermixCoding.Codex do
       when thread == s.thread,
       do: notification(s, method, params)
 
-  # A helper's own steps arrive on its own thread: each one it finishes counts.
+  # A helper's own steps arrive on its own thread: each one it finishes
+  # counts, and a file change it starts is kept for its approval card.
+  def native(s, %{"method" => "item/started", "params" => %{"threadId" => thread, "item" => item}})
+      when is_map_key(s.helpers, thread) and is_map(item),
+      do: {:ok, patches(s, item, "item/started"), []}
+
   def native(s, %{
         "method" => "item/completed",
-        "params" => %{"threadId" => thread, "item" => %{"type" => type}}
+        "params" => %{"threadId" => thread, "item" => %{"type" => type} = item}
       })
       when is_map_key(s.helpers, thread) and type in @calls do
     facts = Map.update!(s.helpers[thread], "calls", &(&1 + 1))
-    {:ok, put_in(s.helpers[thread], facts), [running(facts)]}
+    {:ok, put_in(patches(s, item, "item/completed").helpers[thread], facts), [running(facts)]}
   end
 
   def native(s, %{"method" => _}), do: {:ok, s, []}

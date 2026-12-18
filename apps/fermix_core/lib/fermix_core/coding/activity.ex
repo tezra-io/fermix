@@ -94,6 +94,12 @@ defmodule FermixCore.Coding.Activity do
     end
   end
 
+  # History gives a helper's start and its end as two items under one ID,
+  # so the end a tail reads lays its fields over the start's. A live
+  # update is whole, so laying it over changes nothing.
+  defp coalesce(%{"kind" => "subagent"} = item, %{"kind" => "subagent"} = old),
+    do: Map.merge(old, item)
+
   defp coalesce(item, _old), do: item
 
   @spec position(map(), :phone | :desktop) :: non_neg_integer()

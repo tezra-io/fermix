@@ -10,7 +10,9 @@ defmodule FermixCore.Coding.Tail do
   keeps the items that changed. `coding_live` serves them. While Fermix
   runs a turn there, that turn's own view serves the session; once it ends
   the tail starts again after the file's end. Close, or ten minutes
-  without a read from that app, ends it.
+  without a read from that app, ends it. A read runs in a process of its
+  own, one at a time, so the tail answers its app while a vendor read
+  takes its time.
   """
   use GenServer, restart: :temporary
   require Logger
@@ -108,7 +110,8 @@ defmodule FermixCore.Coding.Tail do
       now: now,
       until: now.() + @lease_ms,
       every_ms: Keyword.get(opts, :every_ms, @every_ms),
-      tick: nil
+      tick: nil,
+      reading: nil
     }
 
     {:ok, arm(state)}
@@ -127,6 +130,17 @@ defmodule FermixCore.Coding.Tail do
     {:reply, {:ok, Activity.snapshot(view, state.scope.client, after_seq)}, state}
   end
 
+  # The reader hands its result over and waits for it to be taken, so a
+  # read is over only once the tail holds what it found.
+  def handle_call({:read, kind, result}, {pid, _}, %{reading: {pid, monitor, kind}} = state) do
+    Process.demonitor(monitor, [:flush])
+
+    case took(%{state | reading: nil}, kind, result) do
+      {:ok, next} -> {:reply, :ok, next}
+      {:error, reason} -> ended(state, reason, :ok)
+    end
+  end
+
   @impl true
   def handle_info({:tick, token}, %{tick: {token, _}} = state) do
     state = %{state | tick: nil}
@@ -138,56 +152,79 @@ defmodule FermixCore.Coding.Tail do
     end
   end
 
+  def handle_info({:DOWN, monitor, :process, _, reason}, %{reading: {_, monitor, _}} = state),
+    do: ended(state, {:reader_down, reason})
+
   def handle_info(_other, state), do: {:noreply, state}
 
   defp step(state, now) do
     cond do
       now > state.until -> :expired
+      state.reading -> {:ok, state}
       Live.active?(state.scope, state.task.task_id) -> {:ok, %{state | paused: true}}
-      state.paused -> resume(state)
+      state.paused -> {:ok, reading(state, :resume)}
       true -> grown(state)
-    end
-  end
-
-  # A Fermix turn wrote the transcript meanwhile and the app reads its
-  # history again: start after the end, and send any older position to it.
-  defp resume(state) do
-    with {:ok, position, _path} <- History.anchor(state.task, state.scope.client, state.opts) do
-      stream = %{state.stream | floor: state.stream.seq, items: []}
-      {:ok, %{state | position: position, stream: stream, paused: false}}
     end
   end
 
   defp grown(%{position: {offset, _}} = state) do
     case File.lstat(state.path) do
       {:ok, %{size: size}} when size == offset -> {:ok, state}
-      {:ok, _} -> read(state)
+      {:ok, _} -> {:ok, reading(state, :read)}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp read(state) do
-    %{scope: scope, task: task} = state
+  defp reading(state, kind) do
+    %{task: task, scope: %{client: client}, position: position, opts: opts} = state
+    tail = self()
 
-    case History.since(task, scope.client, state.position, state.opts) do
-      {:ok, [], position} ->
-        {:ok, %{state | position: position}}
+    {pid, monitor} =
+      spawn_monitor(fn -> hand(tail, kind, fetch(kind, task, client, position, opts)) end)
 
-      {:ok, items, position} ->
-        stream = Activity.trail(state.stream, items)
-        :ok = Activity.progress(scope, %{task_id: task.task_id}, %{scope.client => stream.seq})
-        {:ok, %{state | position: position, stream: stream}}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
+    %{state | reading: {pid, monitor, kind}}
   end
+
+  defp fetch(:resume, task, client, _position, opts), do: History.anchor(task, client, opts)
+  defp fetch(:read, task, client, position, opts), do: History.since(task, client, position, opts)
+
+  defp hand(tail, kind, result) do
+    GenServer.call(tail, {:read, kind, result}, :infinity)
+  catch
+    # The tail ended meanwhile, and nothing waits for this read.
+    :exit, {_, {GenServer, :call, _}} -> :ok
+  end
+
+  # A Fermix turn wrote the session meanwhile and the app reads its
+  # history again: start after the end, and send any older position to it.
+  defp took(state, :resume, {:ok, position, _path}) do
+    stream = %{state.stream | floor: state.stream.seq, items: []}
+    {:ok, %{state | position: position, stream: stream, paused: false}}
+  end
+
+  defp took(state, :read, {:ok, [], position}), do: {:ok, %{state | position: position}}
+
+  defp took(%{scope: scope, task: task} = state, :read, {:ok, items, position}) do
+    stream = Activity.trail(state.stream, items)
+    :ok = Activity.progress(scope, %{task_id: task.task_id}, %{scope.client => stream.seq})
+    {:ok, %{state | position: position, stream: stream}}
+  end
+
+  defp took(_state, _kind, {:error, reason}), do: {:error, reason}
 
   # The app finds no tail and reads the session's history again.
   defp ended(state, reason) do
-    Logger.warning("Code stopped following a session's new items: #{inspect(reason)}")
+    log_end(reason)
     {:stop, :normal, state}
   end
+
+  defp ended(state, reason, reply) do
+    log_end(reason)
+    {:stop, :normal, reply, state}
+  end
+
+  defp log_end(reason),
+    do: Logger.warning("Code stopped following a session's new items: #{inspect(reason)}")
 
   defp arm(state) do
     token = make_ref()

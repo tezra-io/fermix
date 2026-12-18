@@ -41,8 +41,8 @@ defmodule FermixCore.Coding.Supervisor do
       {Registry, keys: :unique, name: FermixCore.Coding.Active},
       {Registry, keys: :duplicate, name: FermixCore.Coding.Registry},
       {DynamicSupervisor, strategy: :one_for_one, name: FermixCore.Coding.Sessions},
-      # One tail per app and open Claude session; past the cap an app reads
-      # history again instead.
+      # One tail per app and open Claude or Codex session; past the cap an
+      # app reads history again instead.
       {DynamicSupervisor,
        strategy: :one_for_one, name: FermixCore.Coding.Tails, max_children: 64},
       WorkerManager,

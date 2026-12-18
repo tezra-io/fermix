@@ -190,14 +190,16 @@ defmodule FermixCore.Coding.Index do
     case catalog(state, {:lapse, state.lapsed_at, now}) do
       {:ok, scopes} ->
         Enum.each(scopes, &state.report.(&1, {:ok, %{changed: &1.changed, outcomes: 0}}))
+        {:noreply, watch_writes(%{state | lapse: nil, lapsed_at: now})}
 
+      # The next end covers this one's minutes too.
       {:error, reason} ->
         Logger.warning(
           "Cannot end the minute of a Code session's outside writes: #{inspect(reason)}"
         )
-    end
 
-    {:noreply, watch_writes(%{state | lapse: nil, lapsed_at: now})}
+        {:noreply, watch_writes(%{state | lapse: nil})}
+    end
   end
 
   def handle_info({:scan, k, token}, state) do

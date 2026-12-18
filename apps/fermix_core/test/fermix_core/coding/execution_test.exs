@@ -533,6 +533,30 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert %{purpose: "fork", source_task: ^id} = forked
   end
 
+  test "a fork of a build names the build as its source, never the build's spec", ctx do
+    {_design, attrs, _} = spec(ctx)
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &forking_driver/3)}
+    build = %{attrs | "agent" => "codex"}
+    assert {:ok, %{task_id: id}} = Service.call(s, request(s, "turn", build))
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    ended(ctx, s, id)
+    source = detail(s, id)
+    assert %{purpose: "build", spec_id: spec} = source
+    assert is_binary(spec)
+
+    fields = %{
+      "intent" => "fork",
+      "task_id" => id,
+      "expected_rev" => source.revision,
+      "text" => "Try it the other way"
+    }
+
+    assert {:ok, %{task_id: fork}} = Service.call(s, request(s, "turn", fields))
+    assert_receive {:coding_activity, _, ^fork, :completed}, 15_000
+    ended(ctx, s, fork)
+    assert %{purpose: "fork", source_task: ^id, spec_id: nil} = detail(s, fork)
+  end
+
   test "the agent's own writes just after a Fermix turn ends are not another app's", ctx do
     s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &forking_driver/3)}
     {start, grant} = draft(s)

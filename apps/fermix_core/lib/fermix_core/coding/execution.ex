@@ -92,6 +92,8 @@ defmodule FermixCore.Coding.Execution do
 
   defp target(_s, _), do: {:error, :unsupported_operation}
 
+  # A fork is built from its source's history, never from the spec its
+  # source was built from.
   defp fork(source) do
     Map.merge(source, %{
       task_id: Native.id(),
@@ -99,7 +101,8 @@ defmodule FermixCore.Coding.Execution do
       native_id: nil,
       fork_of: source.native_id,
       source_task: source.task_id,
-      source_revision: source.revision
+      source_revision: source.revision,
+      spec_id: nil
     })
   end
 

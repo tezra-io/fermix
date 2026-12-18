@@ -737,6 +737,36 @@ defmodule FermixCoding.ClaudeTest do
     assert {:ok, _, [{:write, %{"type" => "control_response"}}]} = Claude.control(asking, answer)
   end
 
+  test "a plan the owner lets go on leaves plan mode, so Claude's follow-up stays in the turn" do
+    for {kind, outcome} <- [{"allow_once", :ok}, {"deny", :error}] do
+      {s, id} = running("plan")
+      assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+
+      call = %{
+        "subtype" => "can_use_tool",
+        "tool_name" => "ExitPlanMode",
+        "tool_use_id" => "use-plan",
+        "input" => %{"plan" => "Write the file"}
+      }
+
+      request = %{"type" => "control_request", "request_id" => "req", "request" => call}
+      assert {:ok, asking, [{:event, card}]} = Claude.native(s, request)
+      choice = Enum.find(card["choices"], &(&1["kind"] == kind))
+
+      answer = %{
+        "type" => "answer",
+        "ref" => card["ref"],
+        "choice" => choice["id"],
+        "answers" => %{}
+      }
+
+      assert {:ok, s, [{:write, _}]} = Claude.control(asking, answer)
+      assert {:ok, s, []} = Claude.native(s, answered(id, 30))
+      assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+      assert elem(Claude.native(s, follow_up(id)), 0) == outcome
+    end
+  end
+
   test "only a background helper of the main agent holds the turn" do
     for extra <- [
           %{"is_backgrounded" => false},

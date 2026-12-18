@@ -18,7 +18,7 @@ defmodule FermixCoding.Claude.Approvals do
              is_binary(use_id) and is_map(input) and map_size(s.pending) < 8 do
     with false <- Enum.any?(s.pending, fn {_, h} -> h.id == id or h.use_id == use_id end),
          {:ok, kind, info, fields} <- describe(tool, input, call) do
-      handle = %{id: id, use_id: use_id, input: input}
+      handle = %{id: id, use_id: use_id, input: input, tool: tool}
       {card, pending} = Driver.question(kind, info, handle, fields)
       {:ok, put_in(s.pending[pending.ref], pending), [{:event, card}]}
     else
@@ -210,7 +210,7 @@ defmodule FermixCoding.Claude.Approvals do
         "response" => %{"subtype" => "success", "request_id" => h.id, "response" => result}
       }
 
-      next = %{s | stopped: s.stopped or value == :stop}
+      next = %{s | stopped: s.stopped or value == :stop, mode: mode_after(s.mode, h.tool, value)}
       {:ok, put_in(next.pending[ref].answered, true), [{:write, packet}]}
     else
       _ -> {:error, :invalid_choice}
@@ -218,6 +218,11 @@ defmodule FermixCoding.Claude.Approvals do
   end
 
   def answer(_, _), do: {:error, :invalid_choice}
+
+  # Claude Code leaves plan mode for its default once its plan is allowed,
+  # and its next turn in this one reports that mode.
+  defp mode_after("plan", "ExitPlanMode", :allow), do: "manual"
+  defp mode_after(mode, _tool, _value), do: mode
 
   defp reply(input, :submit, answers) when map_size(answers) > 0,
     do: {:ok, allow(Map.put(input, "answers", answers))}

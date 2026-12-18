@@ -466,6 +466,60 @@ defmodule FermixCoding.CodexTest do
     assert {:ok, _, []} = Codex.native(s, child)
   end
 
+  test "a helper the agent started asks on its own thread, and only a known helper can" do
+    s = ready()
+
+    started = %{
+      "type" => "subAgentActivity",
+      "id" => "call_started",
+      "kind" => "started",
+      "agentThreadId" => "child-1",
+      "agentPath" => "/root/count",
+      "startedAtMs" => 1_797_568_449_066
+    }
+
+    ask = fn thread ->
+      %{
+        "id" => 21,
+        "method" => "item/commandExecution/requestApproval",
+        "params" => %{
+          "threadId" => thread,
+          "turnId" => "child-turn",
+          "itemId" => "i",
+          "command" => "touch out.txt",
+          "availableDecisions" => ["accept", "decline"]
+        }
+      }
+    end
+
+    assert {:error, :unsupported_decision} = Codex.native(s, ask.("child-1"))
+    assert {:ok, s, [_]} = Codex.native(s, message("item/started", %{"item" => started}))
+    assert {:error, :unsupported_decision} = Codex.native(s, ask.("child-2"))
+    assert {:ok, s, [{:event, card}]} = Codex.native(s, ask.("child-1"))
+    assert card["detail"] =~ "touch out.txt"
+    allow = Enum.find(card["choices"], &(&1["kind"] == "allow_once"))
+    reply = %{"type" => "answer", "ref" => card["ref"], "choice" => allow["id"], "answers" => %{}}
+
+    assert {:ok, _, [{:write, %{"id" => 21, "result" => %{"decision" => "accept"}}}]} =
+             Codex.control(s, reply)
+
+    change = %{"id" => "f1", "type" => "fileChange", "changes" => [%{"path" => "out.txt"}]}
+    step = %{"threadId" => "child-1", "turnId" => "child-turn", "item" => change}
+    assert {:ok, s, []} = Codex.native(s, %{"method" => "item/started", "params" => step})
+
+    edit = %{
+      "id" => 22,
+      "method" => "item/fileChange/requestApproval",
+      "params" => %{"threadId" => "child-1", "turnId" => "child-turn", "itemId" => "f1"}
+    }
+
+    assert {:ok, s, [{:event, card}]} = Codex.native(s, edit)
+    assert card["detail"] =~ "out.txt"
+    assert Enum.any?(card["choices"], &(&1["kind"] == "allow_once"))
+    assert {:ok, s, [_]} = Codex.native(s, %{"method" => "item/completed", "params" => step})
+    assert s.patches == %{}
+  end
+
   test "a live step's status is one of Code's words, and absent when Codex gives none it knows" do
     s = ready()
 

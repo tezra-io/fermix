@@ -162,6 +162,24 @@ defmodule FermixCore.Coding.ActivityTest do
     end
   end
 
+  test "a helper's end a tail read from history lays its fields over the start's" do
+    start = %{
+      kind: "subagent",
+      item_id: "a1",
+      category: "subagent",
+      summary: "Find the parser",
+      started_at: 100
+    }
+
+    stream = Activity.trail(%{seq: 0, floor: 0, items: []}, [start])
+    stream = Activity.trail(stream, [%{kind: "subagent", item_id: "a1", status: "completed"}])
+
+    assert %{seq: 2, items: [helper]} = stream
+
+    assert %{"summary" => "Find the parser", "started_at" => 100, "status" => "completed"} =
+             helper
+  end
+
   test "slow subscribers resync at a bounded encoded size, with independent positions" do
     s =
       Enum.reduce(1..120, initial(), fn i, s ->

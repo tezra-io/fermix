@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.IndexTest do
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
+  import ExUnit.CaptureLog
 
   setup do
     root = SafeRm.make_tmp_dir!("code-file-index")
@@ -136,6 +137,30 @@ defmodule FermixCore.Coding.IndexTest do
     assert_receive {:reported, ^scope, {:ok, %{changed: 1, outcomes: 0}}}
     assert [%{revision: next}] = list(ctx)
     assert next == revision + 1
+  end
+
+  test "a minute's end the store could not take stays for the next end to cover", ctx do
+    s = ctx.source
+    assert :ok = Index.activate(s, ctx.index)
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
+    File.write!(file(ctx), initial(ctx))
+    Index.hint(ctx.index, s, file(ctx))
+    assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
+    assert [%{updated_at: written}] = list(ctx)
+    assert %{lapse: {token, _}, lapsed_at: since} = :sys.get_state(ctx.index)
+
+    gone = :"code_store_#{System.unique_integer([:positive])}"
+    :sys.replace_state(ctx.index, &%{&1 | store: gone})
+    Agent.update(ctx.clock, fn _ -> written + 60 end)
+
+    log =
+      capture_log(fn ->
+        send(ctx.index, {:lapse, token})
+        assert %{lapse: nil, lapsed_at: ^since} = :sys.get_state(ctx.index)
+      end)
+
+    assert log =~ "outside writes"
+    refute_received {:reported, _, _}
   end
 
   test "a corrupt header never hides a valid row or fabricates a new one", ctx do

@@ -123,17 +123,8 @@ defmodule FermixCore.Coding.TailTest do
 
   test "a Codex session's steps reach its live view as each finishes, under its history's IDs",
        ctx do
-    home = Path.join(ctx.path, "../../../codex-home") |> Path.expand()
-    rollout = Path.join([home, ".codex", "sessions", "2026", "12", "18", "rollout-x.jsonl"])
-    File.mkdir_p!(Path.dirname(rollout))
-    File.write!(rollout, ~s({"type":"session_meta"}\n))
-
-    asked = %{
-      "type" => "userMessage",
-      "id" => "u1",
-      "content" => [%{"type" => "text", "text" => "Count"}]
-    }
-
+    {task, opts, turns} = codex(ctx)
+    asked = asked()
     said = %{"type" => "agentMessage", "id" => "m1", "text" => "Counting"}
 
     ran = %{
@@ -143,12 +134,100 @@ defmodule FermixCore.Coding.TailTest do
       "status" => "completed"
     }
 
-    # Another app-server reads a turn still running elsewhere as interrupted.
-    turns = fn items ->
-      %{"data" => [%{"id" => "turn-1", "status" => "interrupted", "items" => items}]}
-    end
+    turns.([asked, said])
+    assert :ok = Tail.open(ctx.scope, task, opts)
+    tail = tail(ctx)
+    tick(tail)
+    assert {:ok, %{items: [], seq: 0}} = Tail.view(ctx.scope, "t1", 0)
 
-    File.write!(Path.join(home, "turns.json"), Jason.encode!(turns.([asked, said])))
+    turns.([asked, said, ran])
+    tick(tail)
+    assert_receive {:coding_progress, "lab", "t1", 1}
+    assert {:ok, %{items: [item], seq: 1}} = Tail.view(ctx.scope, "t1", 0)
+
+    assert %{"kind" => "command", "item_id" => "c1", "status" => "completed", "turn_ref" => turn} =
+             item
+
+    assert {:ok, %{items: page}} = History.page(task, :desktop, %{}, opts)
+    assert %{turn_ref: ^turn} = Enum.find(page, &(&1[:item_id] == "c1"))
+
+    turns.([asked, said, ran])
+    tick(tail)
+    refute_received {:coding_progress, _, _, _}
+    assert {:ok, %{items: [], seq: 1}} = Tail.view(ctx.scope, "t1", 1)
+  end
+
+  test "a Codex helper agent comes once as it starts and once as it ends, drawn as one", ctx do
+    {task, opts, turns} = codex(ctx)
+    asked = asked()
+    started = helper("started", 1_797_568_449_066)
+    ended = helper("completed", 1_797_568_460_066)
+    said = %{"type" => "agentMessage", "id" => "m1", "text" => "Counted"}
+
+    turns.([asked])
+    assert :ok = Tail.open(ctx.scope, task, opts)
+    tail = tail(ctx)
+
+    turns.([asked, started])
+    tick(tail)
+    assert_receive {:coding_progress, "lab", "t1", 1}
+
+    turns.([asked, started, ended])
+    tick(tail)
+    assert_receive {:coding_progress, "lab", "t1", 2}
+    assert {:ok, %{items: [item], seq: 2}} = Tail.view(ctx.scope, "t1", 0)
+
+    assert %{
+             "kind" => "subagent",
+             "category" => "subagent",
+             "role" => "count",
+             "started_at" => 1_797_568_449,
+             "status" => "completed",
+             "ended_at" => 1_797_568_460
+           } = item
+
+    turns.([asked, started, ended, said])
+    tick(tail)
+    assert_receive {:coding_progress, "lab", "t1", 3}
+    assert {:ok, %{items: [%{"kind" => "reply"}], seq: 3}} = Tail.view(ctx.scope, "t1", 2)
+  end
+
+  test "a tail answers its app while a Codex read waits on the vendor", ctx do
+    {task, opts, turns} = codex(ctx)
+    asked = asked()
+    said = %{"type" => "agentMessage", "id" => "m1", "text" => "Counting"}
+    turns.([asked])
+    assert :ok = Tail.open(ctx.scope, task, opts)
+    tail = tail(ctx)
+    turns.([asked, said])
+    tick(tail)
+    assert_receive {:coding_progress, "lab", "t1", 1}
+
+    home = Keyword.fetch!(opts, :home)
+    File.write!(Path.join(home, "hold"), "")
+    turns.([asked, said, helper("started", 1_797_568_449_066)])
+    {token, _timer} = :sys.get_state(tail).tick
+    send(tail, {:tick, token})
+
+    assert {:ok, %{items: [%{"kind" => "reply"}], seq: 1}} = Tail.view(ctx.scope, "t1", 0)
+    assert :ok = Tail.open(ctx.scope, task, opts)
+    assert tail(ctx) == tail
+    assert {reader, _monitor, :read} = :sys.get_state(tail).reading
+
+    ref = Process.monitor(reader)
+    File.write!(Path.join(home, "go"), "")
+    assert_receive {:DOWN, ^ref, :process, ^reader, :normal}, 10_000
+    assert_receive {:coding_progress, "lab", "t1", 2}
+  end
+
+  # A Codex session in a home of its own, read by a stand-in app-server.
+  # `turns` sets what its newest turn holds and grows the rollout. The
+  # stand-in answers a read only once `go` exists while `hold` does.
+  defp codex(ctx) do
+    home = Path.join(ctx.path, "../../../codex-home") |> Path.expand()
+    rollout = Path.join([home, ".codex", "sessions", "2026", "12", "18", "rollout-x.jsonl"])
+    File.mkdir_p!(Path.dirname(rollout))
+    File.write!(rollout, ~s({"type":"session_meta"}\n))
     stub = Path.join(home, "codex")
 
     File.write!(stub, """
@@ -161,7 +240,13 @@ defmodule FermixCore.Coding.TailTest do
       echo "$line" >> "$HOME/requests"
       case "$line" in
         *'"thread/read"'*) echo '{"id":2,"result":{"thread":{"id":"thread-1"}}}' ;;
-        *'"thread/turns/list"'*) printf '{"id":3,"result":%s}\\n' "$(cat "$HOME/turns.json")" ;;
+        *'"thread/turns/list"'*)
+          i=0
+          while [ -e "$HOME/hold" ] && [ ! -e "$HOME/go" ] && [ $i -lt 1500 ]; do
+            sleep 0.01
+            i=$((i + 1))
+          done
+          printf '{"id":3,"result":%s}\\n' "$(cat "$HOME/turns.json")" ;;
         *) exit 1 ;;
       esac
     done
@@ -179,28 +264,33 @@ defmodule FermixCore.Coding.TailTest do
           find_executable: fn name -> if name == "codex", do: stub end
         ]
 
+    # Another app-server reads a turn still running elsewhere as interrupted.
+    turns = fn items ->
+      turn = %{"id" => "turn-1", "status" => "interrupted", "items" => items}
+      File.write!(Path.join(home, "turns.json"), Jason.encode!(%{"data" => [turn]}))
+      File.write!(rollout, ~s({"type":"response_item"}\n), [:append])
+    end
+
     task = %{agent: "codex", task_id: "t1", native_id: "thread-1", cwd: nil, source_path: rollout}
-    assert :ok = Tail.open(ctx.scope, task, opts)
-    tail = tail(ctx)
-    tick(tail)
-    assert {:ok, %{items: [], seq: 0}} = Tail.view(ctx.scope, "t1", 0)
+    {task, opts, turns}
+  end
 
-    File.write!(Path.join(home, "turns.json"), Jason.encode!(turns.([asked, said, ran])))
-    File.write!(rollout, ~s({"type":"response_item"}\n), [:append])
-    tick(tail)
-    assert_receive {:coding_progress, "lab", "t1", 1}
-    assert {:ok, %{items: [item], seq: 1}} = Tail.view(ctx.scope, "t1", 0)
+  defp asked,
+    do: %{
+      "type" => "userMessage",
+      "id" => "u1",
+      "content" => [%{"type" => "text", "text" => "Count"}]
+    }
 
-    assert %{"kind" => "command", "item_id" => "c1", "status" => "completed", "turn_ref" => turn} =
-             item
-
-    assert {:ok, %{items: page}} = History.page(task, :desktop, %{}, opts)
-    assert %{turn_ref: ^turn} = Enum.find(page, &(&1[:item_id] == "c1"))
-
-    File.write!(rollout, ~s({"type":"event_msg"}\n), [:append])
-    tick(tail)
-    refute_received {:coding_progress, _, _, _}
-    assert {:ok, %{items: [], seq: 1}} = Tail.view(ctx.scope, "t1", 1)
+  defp helper(kind, at) do
+    %{
+      "type" => "subAgentActivity",
+      "id" => "call_#{kind}",
+      "kind" => kind,
+      "agentThreadId" => "child-1",
+      "agentPath" => "/root/count",
+      "startedAtMs" => at
+    }
   end
 
   defp tail(ctx) do
@@ -209,10 +299,17 @@ defmodule FermixCore.Coding.TailTest do
   end
 
   # The tick's timer never fires in a test; deliver it by hand, then wait
-  # for the tail to have handled it.
+  # for the tail to have handled it and the read it started, which hands
+  # the tail its result before it ends.
   defp tick(tail) do
     {token, _timer} = :sys.get_state(tail).tick
     send(tail, {:tick, token})
+
+    with {reader, _monitor, _kind} <- :sys.get_state(tail).reading do
+      ref = Process.monitor(reader)
+      assert_receive {:DOWN, ^ref, :process, ^reader, _}, 10_000
+    end
+
     :sys.get_state(tail)
   end
 
