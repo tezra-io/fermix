@@ -879,7 +879,7 @@ defmodule FermixCore.Coding.HistoryTest do
     )
 
     whole = byte_size(prompt) + byte_size(row("a1", assistant_body("Looking")))
-    assert {:ok, {^whole, turn}, path} = History.anchor(ctx.task, ctx.opts)
+    assert {:ok, {^whole, turn}, path} = History.anchor(ctx.task, :desktop, ctx.opts)
     assert Path.basename(path) == @id <> ".jsonl"
     assert is_binary(turn)
 

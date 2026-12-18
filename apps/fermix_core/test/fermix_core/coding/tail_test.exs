@@ -116,8 +116,91 @@ defmodule FermixCore.Coding.TailTest do
   test "a session with no transcript to read has no tail", ctx do
     missing = %{ctx.task | source_path: Path.join(Path.dirname(ctx.path), "other.jsonl")}
     assert {:error, :history_unavailable} = Tail.open(ctx.scope, missing, ctx.opts)
-    assert {:error, :unsupported} = Tail.open(ctx.scope, %{ctx.task | agent: "codex"}, ctx.opts)
+    codex = %{ctx.task | agent: "codex", source_path: Path.join(ctx.path, "../missing.jsonl")}
+    assert {:error, :history_unavailable} = Tail.open(ctx.scope, codex, ctx.opts)
     assert Registry.select(ctx.active, [{{:"$1", :_, :_}, [], [:"$1"]}]) == []
+  end
+
+  test "a Codex session's steps reach its live view as each finishes, under its history's IDs",
+       ctx do
+    home = Path.join(ctx.path, "../../../codex-home") |> Path.expand()
+    rollout = Path.join([home, ".codex", "sessions", "2026", "12", "18", "rollout-x.jsonl"])
+    File.mkdir_p!(Path.dirname(rollout))
+    File.write!(rollout, ~s({"type":"session_meta"}\n))
+
+    asked = %{
+      "type" => "userMessage",
+      "id" => "u1",
+      "content" => [%{"type" => "text", "text" => "Count"}]
+    }
+
+    said = %{"type" => "agentMessage", "id" => "m1", "text" => "Counting"}
+
+    ran = %{
+      "type" => "commandExecution",
+      "id" => "c1",
+      "command" => "ls",
+      "status" => "completed"
+    }
+
+    # Another app-server reads a turn still running elsewhere as interrupted.
+    turns = fn items ->
+      %{"data" => [%{"id" => "turn-1", "status" => "interrupted", "items" => items}]}
+    end
+
+    File.write!(Path.join(home, "turns.json"), Jason.encode!(turns.([asked, said])))
+    stub = Path.join(home, "codex")
+
+    File.write!(stub, """
+    #!/bin/sh
+    set -eu
+    IFS= read -r initialize
+    echo '{"id":1,"result":{"userAgent":"codex-cli/0.178.0"}}'
+    IFS= read -r initialized
+    while IFS= read -r line; do
+      echo "$line" >> "$HOME/requests"
+      case "$line" in
+        *'"thread/read"'*) echo '{"id":2,"result":{"thread":{"id":"thread-1"}}}' ;;
+        *'"thread/turns/list"'*) printf '{"id":3,"result":%s}\\n' "$(cat "$HOME/turns.json")" ;;
+        *) exit 1 ;;
+      esac
+    done
+    """)
+
+    File.chmod!(stub, 0o700)
+
+    opts =
+      ctx.opts ++
+        [
+          worker: start_supervised!({FermixCore.Coding.WorkerManager, name: nil}),
+          home: home,
+          user: "owner",
+          path: "/bin:/usr/bin",
+          find_executable: fn name -> if name == "codex", do: stub end
+        ]
+
+    task = %{agent: "codex", task_id: "t1", native_id: "thread-1", cwd: nil, source_path: rollout}
+    assert :ok = Tail.open(ctx.scope, task, opts)
+    tail = tail(ctx)
+    tick(tail)
+    assert {:ok, %{items: [], seq: 0}} = Tail.view(ctx.scope, "t1", 0)
+
+    File.write!(Path.join(home, "turns.json"), Jason.encode!(turns.([asked, said, ran])))
+    File.write!(rollout, ~s({"type":"response_item"}\n), [:append])
+    tick(tail)
+    assert_receive {:coding_progress, "lab", "t1", 1}
+    assert {:ok, %{items: [item], seq: 1}} = Tail.view(ctx.scope, "t1", 0)
+
+    assert %{"kind" => "command", "item_id" => "c1", "status" => "completed", "turn_ref" => turn} =
+             item
+
+    assert {:ok, %{items: page}} = History.page(task, :desktop, %{}, opts)
+    assert %{turn_ref: ^turn} = Enum.find(page, &(&1[:item_id] == "c1"))
+
+    File.write!(rollout, ~s({"type":"event_msg"}\n), [:append])
+    tick(tail)
+    refute_received {:coding_progress, _, _, _}
+    assert {:ok, %{items: [], seq: 1}} = Tail.view(ctx.scope, "t1", 1)
   end
 
   defp tail(ctx) do

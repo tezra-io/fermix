@@ -1852,14 +1852,17 @@ owner's voice is not a `user` item in `coding_history`.
 A computer whose engine publishes no `activity` leaves it out.
 
 A `coding_open` answer carries `tail: true` when the computer follows the
-session's new items for this app: a Claude session whose transcript it can
-read, while Fermix runs no turn on it. Until `coding_close`, or ten minutes
+session's new items for this app: a Claude session whose transcript or a
+Codex session whose rollout it can read, while Fermix runs no turn on it.
+Until `coding_close`, or ten minutes
 after this app's last `coding_open`, `coding_live` or `coding_history`,
 each item another app such as a terminal writes there comes on
 `coding_live`, with `turn_id` null, shaped as `coding_history` gives it,
 with the same `item_id` and `turn_ref`; a progress signal wakes the
-reader. An item can come both from history and on `coding_live` near the
-moment of opening: keep the one history gave. With `tail`, take a row
+reader. Codex writes a step once it has finished, so a Codex step comes
+when it ends, and again whole when it changes. An item can come both from
+history and on `coding_live` near the moment of opening: keep the one
+history gave. With `tail`, take a row
 change for the open session as a row update only, and read history again
 on `resync` or when a Fermix turn starts or ends, after which the tail
 starts again after that turn. Without `tail`, read history again on a

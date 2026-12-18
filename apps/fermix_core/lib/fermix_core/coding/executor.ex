@@ -403,9 +403,9 @@ defmodule FermixCore.Coding.Executor do
       else: Tail.view(scope, id, after_seq)
   end
 
-  # New items of a Claude session reach the app on coding_live while it has
-  # the session open. Without a tail, the app reads history again instead.
-  defp tailed(scope, %{agent: "claude"} = task) do
+  # New items of a session reach the app on coding_live while it has the
+  # session open. Without a tail, the app reads history again instead.
+  defp tailed(scope, %{agent: agent} = task) when agent in ["claude", "codex"] do
     with {:ok, context} <- Reference.context(scope, task),
          :ok <- Tail.open(scope, task, history_opts(scope, context)) do
       true

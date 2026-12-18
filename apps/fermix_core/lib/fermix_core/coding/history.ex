@@ -15,7 +15,7 @@ defmodule FermixCore.Coding.History do
   @helper_pages 4
   @budget 28_000
   @anchor 4_194_304
-  @type position :: {non_neg_integer(), String.t() | nil | :discard}
+  @type position :: {non_neg_integer(), String.t() | nil | :discard | map()}
   @spec page(map(), :phone | :desktop, map(), keyword()) :: {:ok, map()} | {:error, term()}
   def page(task, client, request, opts)
       when is_map(task) and client in [:phone, :desktop] and is_map(request) and is_list(opts) do
@@ -60,15 +60,32 @@ defmodule FermixCore.Coding.History do
   end
 
   @doc """
-  Where a tail on a Claude session starts: after the last whole line of
-  its transcript, in the turn its last prompt opened, and the transcript's
-  checked path, which the tail reads from then on. The prompt is looked
-  for in the last 4 MiB only; past that the tail starts outside any turn.
+  Where a tail on a session starts, and the checked path of the file it
+  watches from then on. A Claude tail starts after the last whole line of
+  the transcript, in the turn its last prompt opened; the prompt is looked
+  for in the last 4 MiB only, and past that the tail starts outside any
+  turn. A Codex tail starts at the end of the rollout, the file Codex
+  appends to as each step finishes, having seen what its newest turns
+  hold for this client.
   """
-  @spec anchor(map(), keyword()) :: {:ok, position(), String.t()} | {:error, term()}
-  def anchor(%{agent: "claude", task_id: id} = task, opts) when is_binary(id) and is_list(opts) do
+  @spec anchor(map(), :phone | :desktop, keyword()) ::
+          {:ok, position(), String.t()} | {:error, term()}
+  def anchor(%{agent: "claude", task_id: id} = task, client, opts)
+      when is_binary(id) and client in [:phone, :desktop] and is_list(opts) do
     transcript(task, opts, &ending(&1, &2, &3, task))
   end
+
+  def anchor(%{agent: "codex", source_path: path} = task, client, opts)
+      when is_binary(path) and client in [:phone, :desktop] and is_list(opts) do
+    with {:ok, rollout} <- rollout(path, opts),
+         {:ok, %{size: size}} <- File.lstat(rollout),
+         {:ok, items} <- recent(task, client, opts) do
+      {:ok, {size, seen(items)}, rollout}
+    end
+  end
+
+  def anchor(task, client, opts) when is_map(task) and is_atom(client) and is_list(opts),
+    do: {:error, :history_unavailable}
 
   defp ending(_io, 0, path, _task), do: {:ok, {0, nil}, path}
 
@@ -81,10 +98,12 @@ defmodule FermixCore.Coding.History do
   end
 
   @doc """
-  What a Claude session wrote after `position`, each item as this
-  client's history page shows it, and the position after the last whole
-  line read: one bounded read, from a position `anchor/2` or an earlier
-  read gave. A line still being written waits for the next read.
+  What a session wrote after `position`, each item as this client's
+  history page shows it, and the position to read on from, which
+  `anchor/3` or an earlier read gave. A Claude read is one bounded read to
+  the last whole line, and a line still being written waits for the next
+  read. A Codex read takes the newest turns again and keeps the items
+  that changed since the last one.
   """
   @spec since(map(), :phone | :desktop, position(), keyword()) ::
           {:ok, [map()], position()} | {:error, term()}
@@ -97,6 +116,45 @@ defmodule FermixCore.Coding.History do
       _ -> {:error, :invalid_reference}
     end
   end
+
+  # Another app-server reads a turn still running elsewhere as
+  # interrupted, so a Codex read keeps a turn's items, never its status.
+  def since(%{agent: "codex", source_path: path} = task, client, {offset, seen}, opts)
+      when client in [:phone, :desktop] and is_integer(offset) and is_map(seen) and is_list(opts) do
+    with {:ok, %{size: size}} <- File.lstat(path),
+         {:ok, items} <- recent(task, client, opts) do
+      {:ok, Enum.reject(items, &(seen[shown_key(&1)] == shown_digest(&1))), {size, seen(items)}}
+    end
+  end
+
+  defp rollout(path, opts) do
+    with {:ok, physical} <- Watcher.check(Watcher.source(%{vendor: "codex"}, opts), path),
+         {:ok, %{type: :regular}} <- File.lstat(physical) do
+      {:ok, physical}
+    else
+      _ -> {:error, :history_unavailable}
+    end
+  end
+
+  # A Codex session's newest turns, oldest first, each item as this
+  # client's history page shows it.
+  defp recent(task, client, opts) do
+    with {:ok, ref} when is_map(ref) <- Keyword.fetch(opts, :reference),
+         task = Map.merge(task, %{reference: ref, audience: client, copies: opts[:copies]}),
+         {:ok, {entries, _}} <- read(task, client, {nil, 0}, opts) do
+      turns = entries |> Enum.flat_map(&elem(&1, 1)) |> Enum.chunk_by(& &1[:turn_ref])
+      {:ok, turns |> Enum.reverse() |> Enum.concat()}
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid_reference}
+    end
+  end
+
+  # An output handle is sealed anew on every read, so it never counts as
+  # a change.
+  defp seen(items), do: Map.new(items, &{shown_key(&1), shown_digest(&1)})
+  defp shown_key(item), do: {item[:kind], item[:item_id]}
+  defp shown_digest(item), do: :erlang.phash2(Map.delete(item, :output_id))
 
   defp tail(_fd, _, _, {offset, _}, size) when offset > size, do: {:error, :stale_page}
   defp tail(_fd, _, _, {offset, _} = position, size) when offset == size, do: {:ok, [], position}

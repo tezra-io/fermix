@@ -1,13 +1,15 @@
 defmodule FermixCore.Coding.Tail do
   @moduledoc """
-  New items of a Claude session, for one app that has it open in Code while
-  Fermix runs no turn on it: what another app such as a terminal writes
-  there. It starts after the last whole line of the session's transcript
-  when the app opens the session, and each second the file has grown it
-  reads on, shaping every item as that app's history page does, under the
-  same item ID and turn. `coding_live` serves them. While Fermix runs a
-  turn there, that turn's own view serves the session; once it ends the
-  tail starts again after the transcript's end. Close, or ten minutes
+  New items of a Claude or Codex session, for one app that has it open in
+  Code while Fermix runs no turn on it: what another app such as a
+  terminal writes there. It starts at the end of the session's file (a
+  Claude transcript, a Codex rollout) when the app opens the session, and
+  each second the file has grown it reads on, shaping every item as that
+  app's history page does, under the same item ID and turn. A Claude tail
+  reads the lines added; a Codex tail reads the newest turns again and
+  keeps the items that changed. `coding_live` serves them. While Fermix
+  runs a turn there, that turn's own view serves the session; once it ends
+  the tail starts again after the file's end. Close, or ten minutes
   without a read from that app, ends it.
   """
   use GenServer, restart: :temporary
@@ -22,12 +24,12 @@ defmodule FermixCore.Coding.Tail do
   @empty %{seq: 0, floor: 0, items: []}
 
   @doc """
-  Start the app's tail on this Claude session, or keep the one it has.
-  `opts` are the history options: the vendor's, `reference` and `copies`.
+  Start the app's tail on this session, or keep the one it has. `opts`
+  are the history options: the vendor's, `reference` and `copies`.
   """
   @spec open(map(), map(), keyword()) :: :ok | {:error, term()}
-  def open(scope, %{agent: "claude", task_id: id} = task, opts)
-      when is_binary(id) and is_list(opts) do
+  def open(scope, %{agent: agent, task_id: id} = task, opts)
+      when agent in ["claude", "codex"] and is_binary(id) and is_list(opts) do
     case Registry.lookup(active(scope), key(scope, id)) do
       [{pid, _}] -> with :gone <- keep(pid), do: start(scope, task, opts)
       [] -> start(scope, task, opts)
@@ -61,7 +63,7 @@ defmodule FermixCore.Coding.Tail do
     do: GenServer.start_link(__MODULE__, args, name: via(scope, task.task_id))
 
   defp start(scope, task, opts) do
-    with {:ok, position, path} <- History.anchor(task, opts),
+    with {:ok, position, path} <- History.anchor(task, scope.client, opts),
          {:error, {:already_started, pid}} <- child(scope, {scope, task, opts, position, path}),
          :gone <- keep(pid),
          do: {:error, :tail_ending}
@@ -150,7 +152,7 @@ defmodule FermixCore.Coding.Tail do
   # A Fermix turn wrote the transcript meanwhile and the app reads its
   # history again: start after the end, and send any older position to it.
   defp resume(state) do
-    with {:ok, position, _path} <- History.anchor(state.task, state.opts) do
+    with {:ok, position, _path} <- History.anchor(state.task, state.scope.client, state.opts) do
       stream = %{state.stream | floor: state.stream.seq, items: []}
       {:ok, %{state | position: position, stream: stream, paused: false}}
     end
