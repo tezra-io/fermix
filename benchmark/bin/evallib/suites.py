@@ -20,7 +20,9 @@ from .fixture_server import (FIXTURE_URL_PLACEHOLDER, case_uses_fixture,
 from .rubric import numbered_requirements
 from .scoring import MATCH_METHODS, _parse_number
 
-_SCORE_KEYS = {"match", "expected", "tolerance", "single"}
+_SCORE_KEYS = {"match", "expected", "tolerance", "single", "whole"}
+# A `match: clock` answer: one time of day, HH:MM on the twenty-four-hour clock.
+_CLOCK_TIME_RE = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 _TOP_KEYS = {
     "suite", "title", "description", "risk", "confirm_cost", "defaults", "scenarios", "soft",
     "abort_on_tool_error", "requires",
@@ -486,23 +488,34 @@ def _validate_score(score, where: str, problems: list[str]) -> None:
         problems.append(f"{where}: `score.expected` is required")
     elif method == "numeric" and _parse_number(str(score["expected"])) is None:
         problems.append(f"{where}: `score.expected` must be a number for `match: numeric`, got {score['expected']!r}")
+    elif method == "clock" and not _valid_clock_expected(score["expected"]):
+        problems.append(f"{where}: `score.expected` for `match: clock` must be a non-empty "
+                        f"list of distinct HH:MM times, got {score['expected']!r}")
     if "tolerance" in score:
         tol = score["tolerance"]
         if method != "numeric":
             problems.append(f"{where}: `score.tolerance` is only valid for `match: numeric`")
         elif isinstance(tol, bool) or not isinstance(tol, (int, float)) or tol < 0:
             problems.append(f"{where}: `score.tolerance` must be a non-negative number")
-    if "single" in score:
-        single = score["single"]
-        if not isinstance(single, bool):
-            problems.append(f"{where}: `score.single` must be a boolean")
+    for flag in ("single", "whole"):
+        if flag not in score:
+            continue
+        if not isinstance(score[flag], bool):
+            problems.append(f"{where}: `score.{flag}` must be a boolean")
         elif method != "numeric":
-            problems.append(f"{where}: `score.single` is only valid for `match: numeric`")
+            problems.append(f"{where}: `score.{flag}` is only valid for `match: numeric`")
     if method == "regex" and isinstance(score.get("expected"), str):
         try:
             re.compile(score["expected"])
         except re.error as exc:
             problems.append(f"{where}: `score.expected` is not a valid regex: {exc}")
+
+
+def _valid_clock_expected(expected) -> bool:
+    """`expected` for `match: clock`: a non-empty list of distinct HH:MM times."""
+    return (isinstance(expected, list) and bool(expected)
+            and all(isinstance(t, str) and _CLOCK_TIME_RE.fullmatch(t) for t in expected)
+            and len(set(expected)) == len(expected))
 
 
 _CHECKER_KEYS = {"script", "mode", "seed", "timeout_ms", "reset", "expect", "state",

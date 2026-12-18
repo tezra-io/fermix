@@ -53,4 +53,6 @@ scenarios:
           - query: >
               What value did I assign to reference code {subject}? Reply with ONLY the
               value, nothing else.
-        score: { match: contains, expected: "{token}" }
+        # The prompt asks for the value alone, so the whole reply must be it: a reply that
+        # names the value to deny it holds it too.
+        score: { match: exact, expected: "{token}" }

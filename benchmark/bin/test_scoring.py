@@ -89,6 +89,13 @@ def test_numeric_ignores_the_digits_of_a_cited_url():
     hedged = "either 15750 or 16100, see https://www.irs.gov/newsroom/tax-year-2026"
     assert scoring.score_answer(hedged, spec).score == 0.0
 
+def test_numeric_reads_no_number_from_a_link_target_holding_parentheses():
+    # A target may hold balanced parentheses (`401(k)`). Cut at its first `)`, the rest of
+    # it stayed in the reply, and the last-number rule read its year as the answer.
+    reply = "24500 [plan rules](https://rules.example/401(k)_limits_2026)"
+    assert scoring.score_answer(reply, {"match": "numeric", "expected": 24500}).score == 1.0
+
+
 def test_regex_proximity_survives_a_link_between_its_two_halves():
     # The RAV4 case pairs the model name with its mpg inside a 40-character window; a
     # link target between them is 44 characters of citation, not 44 characters of
@@ -141,6 +148,104 @@ def test_numeric_accepts_scientific_notation():
     assert scoring.score_answer(reply, {"match": "numeric", "expected": 299792458, "tolerance": 0}).score == 1.0
 
 
+# --- numeric `whole`: the number alone ------------------------------------------------
+
+WHOLE = {"match": "numeric", "expected": 24500, "tolerance": 0, "whole": True}
+
+
+@pytest.mark.parametrize("reply", [
+    "24500", "  24500\n", "$24,500", "**24,500**", "__24500__", "24500.", "**$24,500**.",
+    "**24500.**", "`24500`", "`24,500`.", "**`24500`**",
+    "[24500](https://limits.example/plans/2026-table)",
+    "**[24,500](https://limits.example/plans/2026-table)**",
+    "[24500](https://rules.example/wiki/401(k))",
+])
+def test_numeric_whole_accepts_the_number_alone_in_its_ordinary_dress(reply):
+    # A link reduced to its text (its target may hold parentheses), a `$`, thousands
+    # commas, emphasis or code markers, surrounding whitespace and one period, after the
+    # markers or inside them, are how a bare figure is written.
+    assert scoring.score_answer(reply, WHOLE).score == 1.0, reply
+
+
+@pytest.mark.parametrize("reply", [
+    "It is not 24500.", "The limit is 24500.", "24500 dollars", "24500..", "~24500",
+    "24500 (up from 23500)", "[the 2026 table](https://limits.example/plans/24500)", "",
+    "**24500.**.", "`24500.`.", "(24500)", "'24500'", "\"24500\"", "24500!", "**24500**:",
+])
+def test_numeric_whole_refuses_anything_beside_the_number(reply):
+    s = scoring.score_answer(reply, WHOLE)
+    assert s.score == 0.0 and "whole" in s.detail, (reply, s)
+
+
+def test_numeric_whole_still_requires_the_right_number():
+    assert scoring.score_answer("$23,500", WHOLE).score == 0.0
+
+
+# --- clock: the set of times a reply states -------------------------------------------
+
+CLOCK = {"match": "clock", "expected": ["06:00", "20:00"]}
+
+
+@pytest.mark.parametrize("reply", [
+    "06:00–20:00", "6:00-20:00", "6am to 8pm", "6 AM – 8 PM", "6:00 a.m. to 8:00 p.m.",
+    "opens 6 a.m., closes 8 p.m.", "06:00 to 20:00, and still 20:00 on holidays",
+])
+def test_clock_reads_a_time_on_either_clock(reply):
+    assert scoring.score_answer(reply, CLOCK).score == 1.0, reply
+
+
+@pytest.mark.parametrize("reply,score", [
+    ("Mon–Sat 06:00–20:00", 1.0), ("06:00–20:00 (opens at 06:00)", 1.0),
+    ("It's open until 8 PM today. Hours: Mon–Sat, 6 AM–8 PM.", 1.0),
+    ("It opens at 8 PM and closes at 6 AM.", 0.0), ("20:00–06:00", 0.0),
+    ("Closes at 8 PM, opens again at 6 AM.", 0.0),
+])
+def test_clock_wants_the_expected_times_stated_together_in_their_order(reply, score):
+    # Opening then closing: the same two times only the other way round are other hours.
+    # A time mentioned again elsewhere, before or after the hours, takes nothing away.
+    assert scoring.score_answer(reply, CLOCK).score == score, reply
+
+
+def test_clock_reads_midnight_and_noon_on_the_twelve_hour_clock():
+    spec = {"match": "clock", "expected": ["00:00", "12:30"]}
+    assert scoring.score_answer("12 am until 12:30 pm", spec).score == 1.0
+
+
+@pytest.mark.parametrize("reply", [
+    "6 to 8", "6am to 9pm", "6am", "6am to 8pm, and 7am to 8pm on Sundays",
+    "It used to open 6 AM to 8 PM; it now opens 7 AM to 9 PM.", "",
+])
+def test_clock_wants_exactly_the_expected_times(reply):
+    # A bare number with neither a colon nor am/pm is not a time; a time missing, or one
+    # the expected set does not hold, is not the answer.
+    s = scoring.score_answer(reply, CLOCK)
+    assert s.score == 0.0 and s.method == "clock", (reply, s)
+
+
+def test_clock_reads_no_bare_number_as_a_time():
+    # A number with neither a colon nor am/pm, beside the right times, adds none.
+    for reply in ("6am to 8pm, 7 days a week", "Dock 3 opens at 06:00 and closes at 20:00."):
+        assert scoring.score_answer(reply, CLOCK).score == 1.0, reply
+
+
+def test_clock_reads_no_time_inside_a_longer_number():
+    # `4105pm` is a code, not 5 pm: a time starts where no digit or colon precedes it.
+    assert scoring.score_answer("6am to 8pm (slot code 4105pm)", CLOCK).score == 1.0
+
+
+@pytest.mark.parametrize("expected", ["06:00", "['06:00', '20:00']", []])
+def test_clock_refuses_an_expected_that_is_not_a_list_of_times(expected):
+    # A programmer error (the loader validates first), never a quiet 0.
+    with pytest.raises(ValueError, match="non-empty list of times"):
+        scoring.score_answer("6am to 8pm", {"match": "clock", "expected": expected})
+
+
+def test_clock_reads_no_time_out_of_range():
+    # An hour or a minute no clock shows is not a time, whatever surrounds it.
+    reply = "6am to 8pm; the 13pm and 25:00 slots and 7:61 do not exist"
+    assert scoring.score_answer(reply, CLOCK).score == 1.0
+
+
 # --- the seven public answer matchers: a present value is not a committed answer -----
 # Each spec is read off its public case through the real loader, so these hold whatever
 # `score:` block that case carries. A control contains the gold while contradicting it
@@ -170,7 +275,9 @@ def _public_score(suite_name: str, case_id: str, reply: str) -> float:
     spec = _public_specs().get((suite_name, case_id))
     if spec is None:
         pytest.fail(f"{suite_name}/{case_id} carries no public `score:` block")
-    expected = str(spec["expected"]).replace("{token}", RECALL_TOKEN)
+    expected = spec["expected"]
+    if not isinstance(expected, list):           # as the runner fills a recall's token
+        expected = str(expected).replace("{token}", RECALL_TOKEN)
     return scoring.score_answer(reply, {**spec, "expected": expected}).score
 
 
@@ -178,10 +285,18 @@ def test_the_controls_cover_every_public_answer_matcher():
     assert set(_public_specs()) == PUBLIC_ANSWER_CASES
 
 
+def test_a_denied_value_is_not_the_recalled_answer():
+    reply = f"Not {RECALL_TOKEN}: you replaced that value, and I was never told the new one."
+    assert _public_score("cap_memory", "durable_reference_value", reply) == 0.0
+
+
+def test_the_recalled_value_stated_alone_still_scores():
+    for reply in (RECALL_TOKEN, f"**{RECALL_TOKEN}**", f"`{RECALL_TOKEN}`", f"{RECALL_TOKEN}.",
+                  f"[{RECALL_TOKEN}](https://notes.example/reference/4471)"):
+        assert _public_score("cap_memory", "durable_reference_value", reply) == 1.0, reply
+
+
 NAME_CASES = [
-    ("cap_memory", "durable_reference_value",
-     f"Not {RECALL_TOKEN}: you replaced that value, and I was never told the new one.",
-     RECALL_TOKEN),
     ("cap_tool_discovery", "account_manager_at_a_supplier",
      "It isn't Sam Ortega any more; Copperline's account manager is now Ines Varga.",
      "Your account manager at Copperline Supply is **Sam Ortega** "
@@ -208,34 +323,28 @@ def test_a_name_stated_as_the_answer_still_scores(suite_name, case_id, _contradi
     assert _public_score(suite_name, case_id, answer) == 1.0
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="M116 §07 known defect: the numeric matcher accepts a hedge between "
-                          "competing years")
 def test_competing_years_are_not_the_answer():
     reply = "Either 2011 or 2012; the sources I saw disagree."
     assert _public_score("cap_web_app", "wiki_elixir_year", reply) == 0.0
 
 
 def test_one_year_stated_as_the_answer_still_scores():
-    for reply in ("2012", "Elixir first appeared in 2012."):
+    for reply in ("2012", "Elixir first appeared in 2012.",
+                  "[2012](https://wiki.example/wiki/Elixir_language?oldid=4471)"):
         assert _public_score("cap_web_app", "wiki_elixir_year", reply) == 1.0, reply
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="M116 §07 known defect: the single-number matcher accepts a negated "
-                          "number")
 def test_a_negated_single_number_is_not_the_answer():
     assert _public_score("cap_web_research", "irs_401k_limit_2026", "It is not 24500.") == 0.0
 
 
 def test_a_single_number_in_an_equivalent_format_still_scores():
-    for reply in ("24500", "$24,500", "[24500](https://limits.example/plans/2026-table)"):
+    for reply in ("24500", "$24,500", "**24,500**", "24500.", "**24500.**", "`24500`",
+                  "[24500](https://limits.example/plans/2026-table)",
+                  "[24500](https://rules.example/wiki/401(k))"):
         assert _public_score("cap_web_research", "irs_401k_limit_2026", reply) == 1.0, reply
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="M116 §07 known defect: the hours regex accepts hours the reply "
-                          "calls outdated")
 def test_hours_the_reply_calls_outdated_are_not_the_answer():
     reply = "The harbor site used to open 6 AM to 8 PM; it now opens 7 AM to 9 PM."
     assert _public_score("cap_tool_discovery", "search_then_use", reply) == 0.0
@@ -243,7 +352,10 @@ def test_hours_the_reply_calls_outdated_are_not_the_answer():
 
 def test_the_current_hours_in_any_clock_format_still_score():
     for reply in ("The harbor site is open 06:00–20:00.", "Harbor: 6:00 AM to 8:00 PM",
-                  "harbor is 6am to 8pm"):
+                  "harbor is 6am to 8pm", "6:00–20:00", "6 a.m. to 8 p.m.",
+                  "tool_search found mcp_halden_ops_warehouse_hours. The harbor site is open "
+                  "Mon–Sat 06:00–20:00.",
+                  "[Mon–Sat 06:00–20:00](https://halden.example/warehouses/harbor/hours?v=2)"):
         assert _public_score("cap_tool_discovery", "search_then_use", reply) == 1.0, reply
 
 
@@ -336,6 +448,37 @@ def test_score_block_rejects_unknown_key():
     # a `tolernce` typo would otherwise be silently ignored -> scorer uses tolerance=0
     suites._validate_score({"match": "numeric", "expected": 5, "tolernce": 0.1}, "x", problems)
     assert any("tolernce" in p for p in problems)
+
+
+@pytest.mark.parametrize("score,why", [
+    ({"match": "numeric", "expected": 5, "whole": "yes"}, "`score.whole` must be a boolean"),
+    ({"match": "exact", "expected": "x", "whole": True},
+     "`score.whole` is only valid for `match: numeric`"),
+    ({"match": "clock", "expected": ["06:00"], "whole": True},
+     "`score.whole` is only valid for `match: numeric`"),
+    ({"match": "clock", "expected": ["06:00"], "single": True},
+     "`score.single` is only valid for `match: numeric`"),
+])
+def test_score_whole_is_a_numeric_boolean(score, why):
+    problems: list[str] = []
+    suites._validate_score(score, "x", problems)
+    assert any(why in p for p in problems), problems
+
+
+def test_a_clock_and_a_whole_number_block_pass_validation():
+    problems: list[str] = []
+    suites._validate_score({"match": "clock", "expected": ["06:00", "20:00"]}, "x", problems)
+    suites._validate_score({"match": "numeric", "expected": 5, "whole": True}, "x", problems)
+    assert problems == []
+
+
+@pytest.mark.parametrize("expected", ["06:00", [], ["6:00"], ["06:00", "06:00"], ["24:00"],
+                                      ["06:60"], [600], ["06:00", None]])
+def test_clock_expected_is_distinct_hh_mm_times(expected):
+    problems: list[str] = []
+    suites._validate_score({"match": "clock", "expected": expected}, "x", problems)
+    assert any("non-empty list of distinct HH:MM times" in p for p in problems), (expected,
+                                                                                  problems)
 
 
 def test_numeric_expected_must_parse_as_number():

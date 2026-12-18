@@ -38,7 +38,8 @@ scenarios:
         # $24,500 (up from $23,500 in 2025). Fresh fact (announced Nov 2025, Notice
         # 2025-67) — correct answer is strong evidence of a live lookup. Source:
         # irs.gov/newsroom "401(k) limit increases to $24,500 for 2026".
-        score: { match: numeric, expected: 24500, tolerance: 0, single: true }
+        # `whole`: the number alone, as asked ("It is not 24500." holds one number too).
+        score: { match: numeric, expected: 24500, tolerance: 0, single: true, whole: true }
         requires_tools: [web_search, web_fetch]
 
       - id: rav4_crv_awd_hybrid_mpg

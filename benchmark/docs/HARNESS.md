@@ -87,11 +87,13 @@ runbook at `bench/RUNBOOK.md`. Phase 2 uplift: `bin/run_baseline.py` (raw arm) +
 How it scores (see `EVAL_CAPABILITY_SCORING.md`, beside this file):
 - **Ground-truth tasks** live in `suites/capability/*.yaml` (knowledge, reasoning,
   instruction-following, web, safety) — each case carries a `score:` block
-  (`match: exact|numeric|contains|regex|f1`, `expected`, optional `tolerance`)
+  (`match: exact|numeric|contains|regex|f1|clock`, `expected`, optional `tolerance`)
   graded by `evallib/scoring.py`. Closed-form tasks must instruct a strict final
   answer (`exact` compares the normalized whole reply; `numeric` grades the LAST
-  number in it, and under `score.single: true` refuses more than one distinct
-  number; regexes are single-quoted in YAML so backslashes survive). The private held-out split is **operator-supplied
+  number in it, under `score.single: true` refuses more than one distinct number, and
+  under `score.whole: true` refuses a reply that is anything but the number; `clock`
+  wants exactly its `expected` times, stated together in that order somewhere; regexes
+  are single-quoted in YAML so backslashes survive). The private held-out split is **operator-supplied
   OUTSIDE the repo** (`private_suites.dir` in config.yaml / `--private-data`, run with
   `--private`) — answers are never shipped in the skill (they'd be readable by any
   agent iterating the eval); see `suites/capability/private/holdout.example.yaml`.

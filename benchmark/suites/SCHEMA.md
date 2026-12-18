@@ -1535,6 +1535,41 @@ candidate figures, or shows its arithmetic and never commits, is not a correct
 answer that happens to be verbose — plain `numeric` would credit it for
 containing the expected value somewhere.
 
+### `score.whole`
+
+```yaml
+score: { match: numeric, expected: 24500, single: true, whole: true }
+```
+
+Valid only for `match: numeric`, and a boolean. With it, the reply must be the number
+**alone**, or the trial scores 0: a sentence around one number can still deny it ("It is
+not 24500."). A Markdown link is reduced to its text first (its target is a citation,
+removed before any matcher reads the reply, balanced parentheses in it included, as in
+`…/wiki/401(k)`); then a `$`, thousands commas, emphasis or code markers (`*`, `_`,
+`` ` ``), surrounding whitespace and one period, after the markers or inside them, are
+allowed, so `24500`, `$24,500`, `**24,500**`, `` `24500` ``, `24500.`, `**24500.**` and
+`[24500](<source page>)` all score; anything else around the number scores 0.
+Use it where the prompt asks for the bare figure.
+
+### `match: clock`
+
+```yaml
+score: { match: clock, expected: ["06:00", "20:00"] }
+```
+
+The reply must state exactly the `expected` times, and state them together, in the
+`expected` order, somewhere: a time missing, one beside them (hours the reply calls
+outdated, another day's hours), or the same times only the other way round ("opens at
+8 PM and closes at 6 AM", `20:00–06:00`) scores 0. A time mentioned again elsewhere
+takes nothing away (`06:00–20:00 (opens at 06:00)`, "open until 8 PM today; hours
+6 AM to 8 PM"), so list `expected` in the order the answer gives them, opening before
+closing. A time is read on the twelve-hour
+clock with am or pm (`6am`, `6 AM`, `6:00 a.m.`, `12 am` is 00:00) or on the
+twenty-four-hour clock with its colon (`06:00`, `6:00`, `20:00`); a bare number with
+neither a colon nor am/pm is not a time, and neither is an hour or minute no clock shows
+(`13pm`, `25:00`). `expected` must be a non-empty list of distinct
+`HH:MM` times (`00:00` to `23:59`); `tolerance`, `single` and `whole` do not apply.
+
 ### Multi-turn capability cases
 
 A capability case may declare several turns. The runner drives every turn of a

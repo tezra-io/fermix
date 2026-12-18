@@ -1548,6 +1548,18 @@ def test_cross_session_accepts_native_prompt_injected_memory(monkeypatch):
     assert trial.effective_success == 1.0
 
 
+def test_a_cross_session_recall_graded_by_clock_keeps_its_list_of_times(monkeypatch):
+    # The trial's token is substituted into a text answer; a clock's times carry none and
+    # stay a list, or the recall could not be graded at all.
+    case = _xsession_case(score_spec={"match": "clock", "expected": ["06:00", "20:00"]})
+    captures = iter([_captured(reply="stored", spans=[_span("memory_store")]),
+                     _captured(reply="It opens at 6am and closes at 8pm.")])
+    monkeypatch.setattr(rc, "_capture_turn", lambda *_args: next(captures))
+    trial, _trace_id, _models = rc._cross_session_trial(
+        SimpleNamespace(), None, SimpleNamespace(name="cap_memory"), case, "run", 0)
+    assert trial.effective_success == 1.0
+
+
 def test_cross_session_accounts_for_the_store_turn_too(monkeypatch):
     # The store turn is real work the model was paid for: its tokens, cost and
     # wall time belong in the trial, or a two-turn task reports as a one-turn one.

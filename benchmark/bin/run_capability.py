@@ -2090,8 +2090,10 @@ def _recall_score(case, reply: str, token: str, binding, label: str) -> float:
         if not verdict.passed:
             print(f"    · {label}: fixture_state: {verdict.detail}", file=sys.stderr)
         return 1.0 if verdict.passed else 0.0
-    spec = {**case.score_spec, "expected": str(case.score_spec["expected"]).replace("{token}", token)}
-    return scoring.score_answer(reply, spec).score
+    expected = case.score_spec["expected"]
+    if not isinstance(expected, list):           # a clock's times carry no token
+        expected = str(expected).replace("{token}", token)
+    return scoring.score_answer(reply, {**case.score_spec, "expected": expected}).score
 
 
 # --- drive: cue ---------------------------------------------------------------------
