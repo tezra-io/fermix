@@ -400,6 +400,33 @@ defmodule FermixCoding.ClaudeTest do
     assert %{"category" => "mcp", "server" => "github", "summary" => "list_pulls"} = mcp
   end
 
+  test "the agent's todo list arrives as the turn's one checklist, after its call" do
+    {s, id} = running()
+    todos = [%{"content" => "Fix rounding", "status" => "in_progress", "activeForm" => "Fixing"}]
+
+    use = %{
+      "type" => "tool_use",
+      "id" => "t1",
+      "name" => "TodoWrite",
+      "input" => %{"todos" => todos}
+    }
+
+    message = %{"type" => "assistant", "session_id" => id, "message" => %{"content" => [use]}}
+    assert {:ok, s, [{:event, call}, {:event, checklist}]} = Claude.native(s, message)
+    assert %{"kind" => "tool", "item_id" => "t1", "category" => "plan"} = call
+
+    assert %{
+             "kind" => "checklist",
+             "item_id" => "checklist",
+             "phase" => "final",
+             "steps" => [%{"text" => "Fix rounding", "state" => "running"}],
+             "count" => 1
+           } = checklist
+
+    assert {_, %{"kind" => "tool", "item_id" => "t1", "status" => "completed"}} =
+             result(s, id, "t1", false)
+  end
+
   test "an edit names its file under the same kind from start to result" do
     {s, id} = running()
     input = %{"file_path" => "/project/src/tip.py", "old_string" => "a", "new_string" => "b"}

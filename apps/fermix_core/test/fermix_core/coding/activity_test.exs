@@ -86,6 +86,23 @@ defmodule FermixCore.Coding.ActivityTest do
     end
   end
 
+  test "a rewritten checklist replaces the turn's one checklist where it was first written" do
+    first = [%{"text" => "Fix rounding", "state" => "running"}]
+    done = [%{"text" => "Fix rounding", "state" => "done"}]
+    list = &%{"item_id" => "checklist", "steps" => &1, "count" => 1, "phase" => "final"}
+    s = row(initial(), "checklist", list.(first))
+    s = row(s, "command", %{"item_id" => "c1", "phase" => "started"})
+    s = row(s, "checklist", list.(done))
+
+    for client <- [:phone, :desktop] do
+      assert [
+               %{"kind" => "checklist", "steps" => ^done, "count" => 1, "seq" => 3},
+               %{"kind" => "command"}
+             ] =
+               Activity.snapshot(s, client, 0).items
+    end
+  end
+
   test "a step's file names reach only the desktop, as its command does" do
     facts = %{"item_id" => "r1", "name" => "Read", "files" => ["notes.md"], "count" => 1}
     s = row(initial(), "tool", Map.put(facts, "phase", "started"))

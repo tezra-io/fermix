@@ -237,6 +237,37 @@ defmodule FermixCore.Coding.HistoryTest do
     refute inspect(Items.codex(change, :phone, place)) =~ "tip.py"
   end
 
+  test "Claude's todo list shows as the turn's checklist right after its call, on every app" do
+    todos = [
+      %{"content" => "Fix rounding", "status" => "completed"},
+      %{"content" => "Run the tests", "status" => "pending"}
+    ]
+
+    use = %{
+      "type" => "tool_use",
+      "id" => "t1",
+      "name" => "TodoWrite",
+      "input" => %{"todos" => todos}
+    }
+
+    row = %{"type" => "assistant", "message" => %{"content" => [use]}}
+
+    for client <- [:phone, :desktop] do
+      assert [
+               %{kind: "tool", item_id: "t1", category: "plan"},
+               %{
+                 kind: "checklist",
+                 item_id: "checklist",
+                 count: 2,
+                 steps: [
+                   %{"text" => "Fix rounding", "state" => "done"},
+                   %{"text" => "Run the tests", "state" => "pending"}
+                 ]
+               }
+             ] = Items.claude(row, client)
+    end
+  end
+
   test "Claude's interrupt lines are not the owner's messages, and other bracketed text is" do
     said = fn content ->
       %{"type" => "user", "message" => %{"role" => "user", "content" => content}}

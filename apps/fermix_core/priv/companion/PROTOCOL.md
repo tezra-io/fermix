@@ -2125,6 +2125,18 @@ folder above the session's is named for it. The phone receives no
 `summary`. A compaction of the agent's context is a `compaction` item,
 live and in history, from either agent, and is not a call.
 
+The agent's own checklist for a turn (Claude Code's todo list, Codex's
+turn plan) is a `checklist` item with `steps`, each `{text, state}` with
+`state` `pending`, `running` or `done`, and `count`, the number of steps;
+`steps` holds at most the first 40, each `text` at most 160 bytes. Its
+`item_id` is always `checklist`, and its turn scopes it: on `coding_live`
+each rewrite replaces it where it was first written, and in
+`coding_history` key it by `turn_ref` and `item_id` and draw the newest
+at the place of the first. A Claude checklist follows the todo call,
+whose `category` is `plan`, in history and live. Codex keeps no copy of
+its checklist, so it appears only on `coding_live`. Both apps receive
+it. `plan` stays Codex's written plan, with `text`.
+
 `scope` identifies a whole thread or a turn. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.
 

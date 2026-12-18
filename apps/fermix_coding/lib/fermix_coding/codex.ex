@@ -2,6 +2,7 @@ defmodule FermixCoding.Codex do
   @moduledoc "One app-server connection. No user input until the engine commits the returned native thread id."
   @behaviour FermixCoding.Driver
   alias FermixCoding.Calls
+  alias FermixCoding.Checklist
   alias FermixCoding.Codex.Approvals
   alias FermixCoding.Driver
 
@@ -289,6 +290,13 @@ defmodule FermixCoding.Codex do
     }
 
     {:ok, s, [Driver.item("usage", counts)]}
+  end
+
+  defp notification(s, "turn/plan/updated", %{"plan" => plan}) do
+    case Checklist.codex(plan) do
+      {:ok, fields} -> {:ok, s, [Driver.item("checklist", Map.put(fields, "phase", "final"))]}
+      :none -> {:ok, s, []}
+    end
   end
 
   defp notification(s, "item/agentMessage/delta", p), do: delta(s, "reply", p)

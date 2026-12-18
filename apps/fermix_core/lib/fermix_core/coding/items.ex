@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.Items do
   nor opaque vendor metadata can pass through as an unknown item.
   """
   alias FermixCoding.Calls
+  alias FermixCoding.Checklist
   alias FermixCoding.Codex
   alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Transcript
@@ -130,7 +131,8 @@ defmodule FermixCore.Coding.Items do
     words = Calls.claude(name, use["input"], place[:dir])
     step = %{kind: kind, name: limit(name, 128), status: "observed"}
     item = step |> call(use["id"]) |> said_as(words, audience)
-    if audience == :desktop, do: [Map.merge(item, facts(name, use["input"]))], else: [item]
+    shown = if audience == :desktop, do: Map.merge(item, facts(name, use["input"])), else: item
+    [shown | checklist(name, use["input"])]
   end
 
   defp block(%{"type" => "tool_result"} = block, _, _, _) do
@@ -139,6 +141,25 @@ defmodule FermixCore.Coding.Items do
   end
 
   defp block(_, _, _, _), do: []
+
+  defp checklist("TodoWrite", input) do
+    case Checklist.claude(input) do
+      {:ok, fields} ->
+        [
+          %{
+            kind: "checklist",
+            item_id: fields["item_id"],
+            steps: fields["steps"],
+            count: fields["count"]
+          }
+        ]
+
+      :none ->
+        []
+    end
+  end
+
+  defp checklist(_, _), do: []
 
   defp described(step, item, audience, place),
     do: said_as(step, Calls.codex(item, place[:dir]), audience)

@@ -2,6 +2,7 @@ defmodule FermixCoding.Claude do
   @moduledoc "A bidirectional Claude Code stream for a single new or explicitly resumed session."
   @behaviour FermixCoding.Driver
   alias FermixCoding.Calls
+  alias FermixCoding.Checklist
   alias FermixCoding.Claude.Approvals
   alias FermixCoding.Driver
 
@@ -243,7 +244,7 @@ defmodule FermixCoding.Claude do
     {kind, facts} = step(tool, item["input"])
     facts = facts |> Map.put("name", tool) |> Map.merge(Calls.claude(tool, item["input"], s.dir))
     event = Driver.item(kind, Map.merge(facts, %{"phase" => "started", "item_id" => id}))
-    {[event], remember(s, id, {kind, facts})}
+    {[event | checklist(tool, item["input"])], remember(s, id, {kind, facts})}
   end
 
   defp block(%{"type" => "tool_result", "tool_use_id" => id} = item, s) do
@@ -255,6 +256,15 @@ defmodule FermixCoding.Claude do
   end
 
   defp block(_, s), do: {[], s}
+
+  defp checklist("TodoWrite", input) do
+    case Checklist.claude(input) do
+      {:ok, fields} -> [Driver.item("checklist", Map.put(fields, "phase", "final"))]
+      :none -> []
+    end
+  end
+
+  defp checklist(_, _), do: []
 
   defp remember(s, id, step) when is_binary(id) and map_size(s.tools) < 64,
     do: put_in(s.tools[id], step)

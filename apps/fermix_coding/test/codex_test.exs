@@ -430,6 +430,36 @@ defmodule FermixCoding.CodexTest do
     end
   end
 
+  test "the turn's plan arrives as its one checklist, and another turn's plan not at all" do
+    s = ready()
+
+    plan = [
+      %{"step" => "Read the parser", "status" => "completed"},
+      %{"step" => "Fix rounding", "status" => "inProgress"}
+    ]
+
+    assert {:ok, _, [{:event, checklist}]} =
+             Codex.native(
+               s,
+               message("turn/plan/updated", %{"plan" => plan, "explanation" => "Why"})
+             )
+
+    assert checklist == %{
+             "type" => "item",
+             "kind" => "checklist",
+             "item_id" => "checklist",
+             "phase" => "final",
+             "count" => 2,
+             "steps" => [
+               %{"text" => "Read the parser", "state" => "done"},
+               %{"text" => "Fix rounding", "state" => "running"}
+             ]
+           }
+
+    other = message("turn/plan/updated", %{"plan" => plan, "turnId" => "turn-0"})
+    assert {:ok, _, []} = Codex.native(s, other)
+  end
+
   test "steering carries text only" do
     s = ready()
     picture = %{"path" => "/copies/shot.png", "media_type" => "image/png", "bytes" => 10}

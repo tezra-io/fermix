@@ -146,7 +146,9 @@ defmodule FermixCoding.Calls do
 
   defp first_line(_), do: nil
 
-  defp limit(text) when is_binary(text) do
+  @doc "Text trimmed and cut to 160 bytes at a whole character; nil when blank or not text."
+  @spec limit(term()) :: String.t() | nil
+  def limit(text) when is_binary(text) do
     text = String.trim(text)
 
     cond do
@@ -156,7 +158,7 @@ defmodule FermixCoding.Calls do
     end
   end
 
-  defp limit(_), do: nil
+  def limit(_), do: nil
 
   defp cut(text) do
     case :unicode.characters_to_binary(binary_part(text, 0, @max_bytes)) do

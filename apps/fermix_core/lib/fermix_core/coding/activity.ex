@@ -7,10 +7,10 @@ defmodule FermixCore.Coding.Activity do
   @window 48
   @budget 28_000
   @empty %{seq: 0, floor: 0, items: []}
-  @kinds ~w(progress plan tool command edit reply warning usage summary attachment compaction user)
+  @kinds ~w(progress plan checklist tool command edit reply warning usage summary attachment compaction user)
   @status ~w(usage progress)
   @fields ~w(kind text item_id phase status name files count total input output cached reasoning scope estimate digest
-              category summary server)
+              category summary server steps)
 
   @spec append(map(), map()) :: map()
   def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do
