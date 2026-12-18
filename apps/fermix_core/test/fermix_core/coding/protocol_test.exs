@@ -95,6 +95,12 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert Protocol.failure_message(nil) == nil
   end
 
+  test "a folder no grant can cover says so rather than failing generically" do
+    message = Protocol.error("r", :folder_unavailable).message
+    refute message == Protocol.error("r", :operation_failed).message
+    refute message == Protocol.error("r", :access_required).message
+  end
+
   test "missing native history offers a recovery specific to that gap" do
     refute Protocol.error("r", :history_unavailable).message ==
              Protocol.error("r", :operation_failed).message

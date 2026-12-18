@@ -1782,11 +1782,14 @@ The example exchange in `fixtures/coding_session.jsonl` uses fictitious
 identifiers. An app can receive changes between any two replies.
 
 For an existing session, show the access question in the selected session.
-Rows in `coding_list`, `coding_changes` and `coding_rows` offering `grant` include
-`folder_name`, the final component of the working directory on the executor.
-It can differ from the project name. Show it with the computer and session
-title. Never infer a folder from a title, browse for it, or send its name
-as authority. If the name is missing or unsafe, withhold the inline action.
+Rows in `coding_list`, `coding_changes` and `coding_rows`, granted or not, and
+the `coding_open` reply include `folder_name`, the final component of the
+working directory on the executor, whenever that name is safe to show; a row
+offering `grant` always has it. It can differ from the project name. Where no
+`project_label` applies, show it as the session's place rather than the agent.
+Show it with the computer and session title in the access question. Never
+infer a folder from a title, browse for it, or send its name as authority.
+If the name is missing or unsafe, withhold the inline action.
 
 Explain that access covers Code sessions in this folder on that computer
 for this owner and home until revoked. Only explicit confirmation sends
@@ -1819,10 +1822,14 @@ early at the byte limit. Follow `next_cursor` until null.
 Use `allowed_actions` to render the current controls. `restriction` explains
 blocked actions. Opening or following a row grants no launch authority.
 `verification_required` means native status must be checked through
-`coding_options` before continuing. A live request still requires its
+`coding_options` before continuing. `folder_unavailable` means the working
+directory is gone from that computer or is one Code never opens, such as the
+home folder itself, so no grant can cover it and only `forget` is offered. A live request still requires its
 current card and exact allowed choice. `coding_children` uses the task ID
 and an optional cursor and limit to page opaque `thread_id` references with
-role, agent, source, model, holder, observation and latest state. A review
+role, agent, source, model, holder, observation and latest state.
+A thread a Codex session ran for itself with no parent named, such as its
+approval reviewer, is neither a row nor a child. A review
 thread ID selects the corresponding `coding_findings`. Do not create
 sidebar sessions from these rows.
 

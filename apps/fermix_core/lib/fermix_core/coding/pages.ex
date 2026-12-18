@@ -1,5 +1,6 @@
 defmodule FermixCore.Coding.Pages do
   @moduledoc "Owner and profile scoped list pages. A change invalidates an old cursor explicitly."
+  alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Protocol
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
@@ -257,24 +258,38 @@ defmodule FermixCore.Coding.Pages do
       },
       attrs
     )
-    |> approval_label(cwd)
+    |> place(folder, cwd)
   end
 
-  # Show the folder being granted, which can be below the project root.
-  # Neither the path nor a project/title supplied by the agent is a label.
-  defp approval_label(%{restriction: "access_required"} = row, cwd) do
-    with "/" <> _ <- cwd,
-         name = Path.basename(cwd),
-         true <- byte_size(name) in 1..255 and String.valid?(name),
-         true <- String.trim(name) not in ["", ".", "..", "/"],
-         false <- Regex.match?(~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, name) do
-      Map.put(row, :folder_name, name)
-    else
-      _ -> %{row | allowed_actions: ~w(forget)}
-    end
+  # Every row names its working folder, which can be below the project
+  # root: the app shows it where no project label applies, and an access
+  # question names the folder it covers. Neither the path nor a project or
+  # title supplied by the agent is a label. No grant can cover a folder
+  # that is gone or one Code never opens, nor one without a safe name.
+  defp place(row, folder, cwd) do
+    name = folder_name(cwd)
+    row = if name, do: Map.put(row, :folder_name, name), else: row
+    gate(row, name, is_binary(cwd) and folder == Folders.unavailable(cwd))
   end
 
-  defp approval_label(row, _), do: row
+  defp gate(%{restriction: "access_required"} = row, _name, true),
+    do: %{row | restriction: "folder_unavailable", allowed_actions: ~w(forget)}
+
+  defp gate(%{restriction: "access_required"} = row, nil, _),
+    do: %{row | allowed_actions: ~w(forget)}
+
+  defp gate(row, _name, _unavailable), do: row
+
+  defp folder_name("/" <> _ = cwd) do
+    name = Path.basename(cwd)
+
+    if byte_size(name) in 1..255 and String.valid?(name) and
+         String.trim(name) not in ["", ".", "..", "/"] and
+         not Regex.match?(~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, name),
+       do: name
+  end
+
+  defp folder_name(_cwd), do: nil
 
   defp annotate(fields, attrs) do
     {resumable, data} = Map.pop(Map.new(Enum.zip(@attribute_keys, attrs)), :resumable)
@@ -367,6 +382,7 @@ defmodule FermixCore.Coding.Pages do
 
     {values, attrs} = Enum.split(row, length(keys))
     fields = annotate(Map.new(Enum.zip(keys, values)), attrs)
+    fields = place(fields, fields.folder_id, fields.cwd)
     fields = Map.put(fields, :notify_when_finished, is_binary(fields.notify_turn))
 
     case fields.effective && Jason.decode(fields.effective) do

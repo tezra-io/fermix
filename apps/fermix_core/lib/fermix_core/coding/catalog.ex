@@ -7,7 +7,6 @@ defmodule FermixCore.Coding.Catalog do
 
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Inventory
-  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.LoginStatus
   alias FermixCore.Coding.NativeOutcomes
   alias FermixCore.Coding.Pages
@@ -159,7 +158,7 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   def execute(conn, {:forget, scope, id, revision}) when is_binary(id) and is_integer(revision) do
-    DB.in_transaction(conn, fn -> forget(conn, scope, id, revision) end)
+    DB.in_transaction(conn, fn -> Inventory.forget(conn, scope, id, revision) end)
   end
 
   def execute(conn, {:preference, s, v, account})
@@ -416,43 +415,6 @@ defmodule FermixCore.Coding.Catalog do
     case DB.execute_changes(conn, sql, args ++ binding_key(s)) do
       {:ok, 1} -> {:ok, :updated}
       {:ok, 0} -> {:error, :not_authorized}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp forget(conn, s, id, revision) do
-    sql = """
-    INSERT OR IGNORE INTO coding_suppressed(home,owner,vendor,account_id,native_id)
-    SELECT t.home,t.owner,h.vendor,h.account_id,h.native_id FROM coding_tasks t
-    JOIN coding_threads h ON h.task_id=t.task_id
-    WHERE t.home=? AND t.owner=? AND t.task_id=? AND t.revision=? AND h.native_id IS NOT NULL
-    """
-
-    params = [s.home, s.owner, id, revision]
-
-    delete = """
-    DELETE FROM coding_tasks WHERE home=? AND owner=? AND task_id=? AND revision=?
-      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=? AND ended_at IS NULL)
-    """
-
-    with :ok <- DB.execute(conn, sql, params),
-         {:ok, 1} <- DB.execute_changes(conn, delete, params ++ [id]),
-         :ok <-
-           DB.execute(conn, "DELETE FROM coding_briefs WHERE owner=? AND task_id=?", [s.owner, id]),
-         {:ok, _} <-
-           Journal.append(conn, %{
-             home: s.home,
-             owner: s.owner,
-             task_id: id,
-             turn_id: nil,
-             subject: "forgotten",
-             kind: "forgotten",
-             outcome: nil,
-             revision: revision + 1
-           }) do
-      {:ok, :forgotten}
-    else
-      {:ok, 0} -> {:error, :stale_or_active}
       {:error, reason} -> {:error, reason}
     end
   end

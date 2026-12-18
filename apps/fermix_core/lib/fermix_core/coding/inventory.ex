@@ -1,6 +1,7 @@
 defmodule FermixCore.Coding.Inventory do
   @moduledoc false
   alias FermixCore.Coding.BriefStore
+  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Segments
@@ -33,6 +34,10 @@ defmodule FermixCore.Coding.Inventory do
   end
 
   def mark(_conn, _s, _row), do: :ok
+
+  defp observe(conn, s, %{source: "subAgent" <> _, parent_id: nil, native_id: id})
+       when is_binary(id),
+       do: withdraw(conn, s, id)
 
   defp observe(conn, s, %{native_id: id, updated_at: at, source: source} = row)
        when is_binary(id) and byte_size(id) in 1..256 and is_integer(at) and is_binary(source) do
@@ -67,6 +72,28 @@ defmodule FermixCore.Coding.Inventory do
       {:ok, [[nil | _]]} -> {:ok, :suppressed}
       {:ok, [[task, thread, stamp, role]]} -> {:ok, {:known, task, thread, stamp, role}}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # A thread the vendor ran for a session, such as Codex's approval
+  # reviewer, with no parent to sit under is not a session of its own.
+  # Withdraw one listed before; never one Fermix has run a turn on.
+  defp withdraw(conn, s, id) do
+    sql = """
+    SELECT t.task_id,t.revision FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+    WHERE t.home=? AND t.owner=? AND h.vendor=? AND h.account_id=? AND h.native_id=?
+      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=t.task_id AND intent!='external')
+    """
+
+    case DB.query_all(conn, sql, [s.home, s.owner, s.vendor, s.account_id, id]) do
+      {:ok, []} ->
+        {:ok, 0}
+
+      {:ok, [[task, revision]]} ->
+        with {:ok, :forgotten} <- forget(conn, s, task, revision), do: {:ok, 1}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -270,6 +297,45 @@ defmodule FermixCore.Coding.Inventory do
 
     with :ok <- DB.execute(conn, sql <> where, [task | params]),
          do: DB.execute(conn, "DELETE FROM coding_helpers" <> where, params)
+  end
+
+  @doc "Remove a session and keep it from coming back. Runs inside the caller's transaction."
+  @spec forget(term(), map(), String.t(), integer()) :: {:ok, :forgotten} | {:error, term()}
+  def forget(conn, s, id, revision) when is_map(s) and is_binary(id) and is_integer(revision) do
+    sql = """
+    INSERT OR IGNORE INTO coding_suppressed(home,owner,vendor,account_id,native_id)
+    SELECT t.home,t.owner,h.vendor,h.account_id,h.native_id FROM coding_tasks t
+    JOIN coding_threads h ON h.task_id=t.task_id
+    WHERE t.home=? AND t.owner=? AND t.task_id=? AND t.revision=? AND h.native_id IS NOT NULL
+    """
+
+    params = [s.home, s.owner, id, revision]
+
+    delete = """
+    DELETE FROM coding_tasks WHERE home=? AND owner=? AND task_id=? AND revision=?
+      AND NOT EXISTS(SELECT 1 FROM coding_turns WHERE task_id=? AND ended_at IS NULL)
+    """
+
+    with :ok <- DB.execute(conn, sql, params),
+         {:ok, 1} <- DB.execute_changes(conn, delete, params ++ [id]),
+         :ok <-
+           DB.execute(conn, "DELETE FROM coding_briefs WHERE owner=? AND task_id=?", [s.owner, id]),
+         {:ok, _} <-
+           Journal.append(conn, %{
+             home: s.home,
+             owner: s.owner,
+             task_id: id,
+             turn_id: nil,
+             subject: "forgotten",
+             kind: "forgotten",
+             outcome: nil,
+             revision: revision + 1
+           }) do
+      {:ok, :forgotten}
+    else
+      {:ok, 0} -> {:error, :stale_or_active}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   defp bump(conn, id),

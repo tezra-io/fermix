@@ -8,7 +8,6 @@ defmodule FermixCore.Coding.Sources do
   alias FermixCore.Coding.Discovery
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.NativeEvidence
-  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.Watcher
   alias FermixCore.Harness.Vendors
@@ -152,7 +151,7 @@ defmodule FermixCore.Coding.Sources do
         _ -> "unknown"
       end
 
-    origin = if row["source"] in @kinds, do: row["source"], else: "unknown"
+    {origin, parent} = origin(row["source"])
 
     Map.merge(location, %{
       native_id: id,
@@ -160,7 +159,7 @@ defmodule FermixCore.Coding.Sources do
       updated_at: at,
       title: label(row["name"]),
       source: origin,
-      parent_id: label(row["parentThreadId"]),
+      parent_id: label(row["parentThreadId"]) || label(parent),
       agent: "codex",
       model: label(row["model"]),
       model_provider: label(row["modelProvider"]),
@@ -171,6 +170,18 @@ defmodule FermixCore.Coding.Sources do
   end
 
   defp codex(_row, _, _, _), do: :invalid
+
+  # A thread a session started for itself names its kind, and a spawned
+  # one its parent, inside an object; only plain kinds are strings.
+  defp origin(kind) when kind in ~w(cli vscode exec appServer unknown), do: {kind, nil}
+  defp origin(%{"subAgent" => "review"}), do: {"subAgentReview", nil}
+  defp origin(%{"subAgent" => "compact"}), do: {"subAgentCompact", nil}
+
+  defp origin(%{"subAgent" => %{"thread_spawn" => %{"parent_thread_id" => parent}}}),
+    do: {"subAgentThreadSpawn", parent}
+
+  defp origin(%{"subAgent" => _}), do: {"subAgentOther", nil}
+  defp origin(_), do: {"unknown", nil}
 
   defp latest_turn(turns) when is_list(turns) do
     case List.last(turns) do
@@ -271,7 +282,7 @@ defmodule FermixCore.Coding.Sources do
         folder
 
       {:error, _reason} ->
-        %{folder_id: Protocol.digest(%{missing: cwd}), root: cwd, cwd: cwd, project_id: nil}
+        %{folder_id: Folders.unavailable(cwd), root: cwd, cwd: cwd, project_id: nil}
     end
   end
 

@@ -448,6 +448,7 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, ^approved} = Service.call(phone, destination)
     assert {:ok, %{task_id: _, holder: "external"} = detail} = Service.call(mac, open_task)
     assert detail.folder_id == task.folder_id
+    assert detail.folder_name == "Client work"
     assert detail.project_label == "source"
     assert detail.restriction == "external_writer"
     assert detail.observed_at == 100

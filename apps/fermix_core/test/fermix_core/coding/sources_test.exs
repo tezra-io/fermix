@@ -174,6 +174,28 @@ defmodule FermixCore.Coding.SourcesTest do
              Sources.codex_page(source, archived, %{"data" => data}, ctx.opts)
   end
 
+  test "a Codex helper thread keeps its kind and the parent its source names", ctx do
+    source = %{ctx.source | vendor: "codex"}
+    params = Sources.codex_params(nil)
+    base = %{"cwd" => ctx.project, "updatedAt" => 1}
+    spawn = %{"thread_spawn" => %{"parent_thread_id" => "parent-1", "depth" => 1}}
+
+    data = [
+      Map.merge(base, %{"id" => "a", "source" => %{"subAgent" => %{"other" => "guardian"}}}),
+      Map.merge(base, %{"id" => "b", "source" => %{"subAgent" => spawn}}),
+      Map.merge(base, %{"id" => "c", "source" => %{"subAgent" => "review"}}),
+      Map.merge(base, %{"id" => "d", "source" => %{"custom" => "atlas"}})
+    ]
+
+    assert {:ok, [guardian, spawned, review, custom], _} =
+             Sources.codex_page(source, params, %{"data" => data}, ctx.opts)
+
+    assert %{source: "subAgentOther", parent_id: nil} = guardian
+    assert %{source: "subAgentThreadSpawn", parent_id: "parent-1"} = spawned
+    assert %{source: "subAgentReview", parent_id: nil} = review
+    assert %{source: "unknown", parent_id: nil} = custom
+  end
+
   test "a corrupt Codex row does not bury good sessions or lose their repair stamps", ctx do
     source = %{ctx.source | vendor: "codex"}
     file = Path.join(source.dir, "sessions/2026/01/04/rollout-#{@id}.jsonl")

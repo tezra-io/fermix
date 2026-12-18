@@ -22,7 +22,7 @@ The selected computer keeps the session index and turn references. The CLI holds
 
 Fermix observes authorized session directories after first use, including while the apps are closed. A light repair pass checks metadata every fifteen minutes. An unchanged pass runs no CLI. Refresh when observation is delayed. A missing CLI can leave an unavailable entry. Forgetting Fermix metadata leaves the provider's own history intact.
 
-When live coverage is incomplete, refresh before assuming a terminal session is missing. If a folder is too large to list safely, choose a narrower approved folder on that computer.
+When live coverage is incomplete, refresh before assuming a terminal session is missing. If a folder is too large to list safely, choose a narrower approved folder on that computer. A session whose folder is gone from its computer, or is one Code never opens such as the home folder itself, cannot be approved; Forget removes it from the list. Threads Codex runs for a session by itself, such as its approval reviewer, are not listed as sessions.
 
 Terminal and IDE sessions can be watch-only. A saved ID does not grant control of a running process. Answer where the request originated unless Code presents a live card. If a terminal owns the session, finish or release it there first. A matched result can verify how an observed turn ended. A file change alone cannot.
 

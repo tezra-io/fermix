@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.CatalogTest do
 
   alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.Discovery
+  alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Transcript
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
@@ -188,7 +189,8 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{cursor: nil}} = catalog(ctx, {:progress, s})
   end
 
-  test "restricted rows name only the working folder on the first page and in changes", ctx do
+  test "every row names only its working folder, granted or not, on pages, changes and open",
+       ctx do
     s = ctx.source
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     assert {:ok, %{change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
@@ -201,7 +203,8 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:error, :access_required} = catalog(ctx, {:open, s, task.task_id})
     assert {:ok, :approved} = catalog(ctx, {:grant, s, task.folder_id, task.folder_revision})
     assert {:ok, %{rows: [open]}} = catalog(ctx, {:list, s, %{}})
-    refute Map.has_key?(open, :folder_name)
+    assert open.folder_name == "Client work"
+    assert {:ok, %{folder_name: "Client work"}} = catalog(ctx, {:open, s, task.task_id})
     assert {:ok, :revoked} = catalog(ctx, {:ungrant, s, task.folder_id, open.folder_revision})
 
     assert {:error, :stale_folder} =
@@ -217,6 +220,19 @@ defmodule FermixCore.Coding.CatalogTest do
     assert task.restricted
     refute Map.has_key?(task, :folder_name)
     refute "grant" in task.allowed_actions
+  end
+
+  test "a folder Code cannot use is named but never offered a grant", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    gone = Path.join(ctx.folder, "Client work")
+    row = %{entry(1, ctx) | cwd: gone, root: gone, project_id: nil}
+    row = %{row | folder_id: Folders.unavailable(gone)}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
+    assert {:ok, %{rows: [task]}} = catalog(ctx, {:list, s, %{}})
+    assert task.restricted and task.folder_name == "Client work"
+    assert task.restriction == "folder_unavailable"
+    assert task.allowed_actions == ~w(forget)
   end
 
   test "new account is gated, duplicate discovery is a no-op, no title or root grants content",
@@ -316,6 +332,25 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, :forgotten} = catalog(ctx, {:forget, s, task.task_id, task.revision})
     assert {:ok, 0} = catalog(ctx, {:page, s, [parent, child], nil, :complete})
     assert {:ok, %{rows: []}} = catalog(ctx, {:list, s, %{}})
+  end
+
+  test "a vendor's helper thread with no parent is no session, and one listed before is withdrawn",
+       ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    assert {:ok, 2} = catalog(ctx, {:page, s, [entry(1, ctx), entry(2, ctx)], nil, :complete})
+    assert {:ok, %{rows: [_, listed], change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
+    helper = Map.merge(entry(1, ctx), %{source: "subAgentOther", parent_id: nil, updated_at: 3})
+    fresh = Map.merge(entry(4, ctx), %{source: "subAgentReview", parent_id: nil})
+    assert {:ok, 1} = catalog(ctx, {:page, s, [helper, fresh], nil, :complete})
+    assert {:ok, %{rows: [kept]}} = catalog(ctx, {:list, s, %{}})
+    refute kept.task_id == listed.task_id
+
+    assert {:ok, %{rows: [], removed: [%{task_id: gone}]}} =
+             catalog(ctx, {:changes, s, cursor, 50})
+
+    assert gone == listed.task_id
+    assert {:ok, 0} = catalog(ctx, {:page, s, [helper, fresh], nil, :complete})
   end
 
   test "the row cursor coalesces updates, includes a tombstone and never crosses a binding",

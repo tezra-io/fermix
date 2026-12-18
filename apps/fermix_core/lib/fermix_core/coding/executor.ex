@@ -155,6 +155,7 @@ defmodule FermixCore.Coding.Executor do
           :title,
           :folder_id,
           :folder_revision,
+          :folder_name,
           :project_id,
           :selected_model,
           :model_state,

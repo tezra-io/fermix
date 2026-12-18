@@ -95,6 +95,10 @@ defmodule FermixCore.Coding.Folders do
 
   def folder(_, _, _), do: {:error, :invalid_folder}
 
+  @doc "The handle of a working directory no grant can cover: gone, or one Code never opens."
+  @spec unavailable(String.t()) :: String.t()
+  def unavailable(cwd) when is_binary(cwd), do: Protocol.digest(%{missing: cwd})
+
   @spec recheck(map(), map(), keyword()) :: :ok | {:error, term()}
   def recheck(%{root: root, cwd: cwd, folder_id: id}, scope, opts)
       when is_map(scope) and is_list(opts) do
