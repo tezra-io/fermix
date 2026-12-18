@@ -2210,6 +2210,10 @@ exchange in `fixtures/coding_notices.jsonl` shows both receipts.
 `notice_cursor` for that execution computer. `delayed` means the home has
 a verified view but the source has more to sync or is offline. The inbox
 remains available while that computer has an active grant in the home.
+A notice from `coding_inbox`, `coding_events` or `coding_notice` can carry
+`title`, its session's current title as the list shows it. Only a session
+on the home's own computer has one, and a page leaves out the titles that
+would not fit in its line.
 
 Subscribe before the first pull. Read `coding_events` with `after_seq` and
 `limit`. Hold `through_seq` from its first page until `more` is false, using

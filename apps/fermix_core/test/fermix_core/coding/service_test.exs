@@ -3,10 +3,12 @@ defmodule FermixCore.Coding.ServiceTest do
 
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Index
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Service
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CodeNotices
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
 
@@ -337,6 +339,53 @@ defmodule FermixCore.Coding.ServiceTest do
 
     assert {:error, :not_authorized} =
              MachineStore.operation({:catalog, {:page, s, [], nil, :complete}}, server: ctx.store)
+  end
+
+  # One discovered session with this title on the scope's own computer.
+  defp session(ctx, title) do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    assert_receive {:discovery, s}
+    {:ok, record} = Folders.folder(ctx.project, s, ctx.opts)
+    fields = %{agent: "codex", native_id: "thread", source: "cli", updated_at: 100}
+    row = Map.merge(record, Map.merge(fields, %{holder: "idle", title: title}))
+    page = {:catalog, {:page, s, [row], nil, :complete}}
+    assert {:ok, 1} = MachineStore.operation(page, server: ctx.store)
+    assert {:ok, %{rows: [%{task_id: id}]}} = Service.call(scope, request(scope, "coding_list"))
+    {scope, s, id}
+  end
+
+  test "a session's title is known for a notice exactly while its list shows the session", ctx do
+    {scope, s, id} = session(ctx, "Feature")
+    titles = {:catalog, {:titles, s, [id, "unknown"]}}
+    assert {:ok, %{^id => "Feature"} = known} = MachineStore.operation(titles, server: ctx.store)
+    assert map_size(known) == 1
+
+    paused = {:catalog, {:pause, s, :checking}}
+    assert {:ok, :paused} = MachineStore.operation(paused, server: ctx.store)
+    assert {:ok, %{rows: []}} = Service.call(scope, request(scope, "coding_list"))
+    assert {:ok, %{}} == MachineStore.operation(titles, server: ctx.store)
+  end
+
+  test "titles fill an inbox page in order and never push it past one Code line", ctx do
+    long = String.duplicate("🌿", 160)
+    {scope, _, id} = session(ctx, long)
+
+    for seq <- 1..50 do
+      change = CodeNotices.event(scope, seq, task: id, turn: "turn#{seq}")
+
+      assert {:ok, :accepted} =
+               Repo.coding({:change, scope.executor_id, change}, server: scope.repo)
+    end
+
+    inbox = request(scope, "coding_inbox", %{"limit" => 50})
+    assert {:ok, %{notices: notices} = page} = Service.call(scope, inbox)
+    assert length(notices) == 50
+    {named, rest} = Enum.split_while(notices, &Map.has_key?(&1, :title))
+    assert named != [] and rest != []
+    assert Enum.all?(named, &(&1.title == long))
+    refute Enum.any?(rest, &Map.has_key?(&1, :title))
+    assert {:ok, _} = Protocol.encode_event(%{type: "coding_result", result: page})
   end
 
   test "first use belongs to one device and one target and metadata cannot authorize content",

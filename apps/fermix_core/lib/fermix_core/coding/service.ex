@@ -33,6 +33,8 @@ defmodule FermixCore.Coding.Service do
 
   @window_s 86_400
   @agents ~w(codex claude)
+  # A Code line is at most 32 KiB; leave the envelope its room.
+  @notice_budget 28_000
 
   @spec open(map(), keyword()) :: {:ok, map(), map()} | {:error, term()}
   def open(identity, opts \\ [])
@@ -327,15 +329,23 @@ defmodule FermixCore.Coding.Service do
 
     with {:ok, delayed} <- refresh_notices(scope),
          {:ok, rows} <- home(scope, op),
+         {:ok, rows} <- titled(scope, rows),
          {:ok, cursor} <- home(scope, {:head, scope}),
          {:ok, unread} <- home(scope, {:delivery, {:unread, scope}}),
          do: {:ok, %{notices: rows, notice_cursor: cursor, delayed: delayed, unread: unread}}
   end
 
-  defp route(scope, %{"type" => "coding_events"} = req), do: home(scope, {:events, scope, req})
+  defp route(scope, %{"type" => "coding_events"} = req) do
+    with {:ok, page} <- home(scope, {:events, scope, req}),
+         {:ok, changes} <- titled(scope, page.changes),
+         do: {:ok, %{page | changes: changes}}
+  end
 
-  defp route(scope, %{"type" => "coding_notice", "notice_id" => id}),
-    do: home(scope, {:notice, scope, id})
+  defp route(scope, %{"type" => "coding_notice", "notice_id" => id}) do
+    with {:ok, notice} <- home(scope, {:notice, scope, id}),
+         {:ok, [named]} <- titled(scope, [notice]),
+         do: {:ok, named}
+  end
 
   defp route(scope, %{"type" => "coding_presented", "notice_id" => id, "expected_rev" => rev}) do
     op = {:presented, scope, id, rev, System.system_time(:millisecond)}
@@ -401,6 +411,35 @@ defmodule FermixCore.Coding.Service do
     Enum.reduce(Map.fetch!(info, id), row, fn {key, value}, acc ->
       Map.put(acc, Atom.to_string(key), value)
     end)
+  end
+
+  # A notice names its session only when that session is this computer's
+  # own and its list would show it. A linked computer's titles never come
+  # to the home. Titles fill the page in order while it fits its budget.
+  defp titled(_s, []), do: {:ok, []}
+
+  defp titled(%{local_id: id, executor_id: id, store: store} = s, notices)
+       when is_binary(id) and not is_map_key(s, :peer) do
+    ids = notices |> Enum.map(& &1.task_id) |> Enum.uniq()
+
+    with {:ok, titles} <- MachineStore.operation({:catalog, {:titles, s, ids}}, server: store) do
+      base = byte_size(Jason.encode!(notices))
+      {named, _} = Enum.map_reduce(notices, base, &name_notice(&1, titles[&1.task_id], &2))
+      {:ok, named}
+    end
+  end
+
+  defp titled(_s, notices), do: {:ok, notices}
+
+  defp name_notice(notice, nil, bytes), do: {notice, bytes}
+
+  defp name_notice(notice, title, bytes) do
+    # `{"title":…}` is one byte longer than the `,"title":…` it adds.
+    total = bytes + byte_size(Jason.encode!(%{title: title})) - 1
+
+    if total <= @notice_budget,
+      do: {Map.put(notice, :title, title), total},
+      else: {notice, bytes}
   end
 
   @doc "Withdraw the pairing at its home. The trust store has already removed the device."

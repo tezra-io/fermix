@@ -153,6 +153,21 @@ defmodule FermixCore.Coding.Pages do
     end
   end
 
+  @doc "The titles the owner's list shows for these tasks. A task the list hides has none."
+  @spec titles(term(), map(), [String.t()]) ::
+          {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def titles(conn, s, ids) when is_map(s) and is_list(ids) and length(ids) <= 100 do
+    sql = """
+    SELECT t.task_id,t.title #{@tables}
+    WHERE t.home=? AND t.owner=? AND s.coverage!='checking' AND t.title IS NOT NULL
+      AND t.task_id IN (SELECT value FROM json_each(?))
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [s.home, s.owner, Jason.encode!(ids)]) do
+      {:ok, Map.new(rows, fn [id, title] -> {id, title} end)}
+    end
+  end
+
   defp rows(conn, scope, query, offset, limit) do
     sql = """
     #{@select}

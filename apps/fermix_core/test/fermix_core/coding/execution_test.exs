@@ -1082,6 +1082,37 @@ defmodule FermixCore.Coding.ExecutionTest do
              Service.call(ctx.phone, request(ctx.phone, "inbox"))
   end
 
+  test "a notice names its session as the list does, and only this computer's own sessions",
+       ctx do
+    {_, r} = launch(ctx.phone)
+    task = r.task_id
+    stop = %{"turn_id" => r.turn_id, "task_id" => task}
+    revision = fn -> detail(ctx.phone, task).revision end
+
+    assert {:ok, _} =
+             Service.call(
+               ctx.phone,
+               request(ctx.phone, "cancel", Map.put(stop, "expected_rev", revision.()))
+             )
+
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+    name = %{"task_id" => task, "expected_rev" => revision.(), "title" => "Checkout fix"}
+    assert {:ok, _} = Service.call(ctx.phone, request(ctx.phone, "update", name))
+    d = ctx.desktop
+
+    assert {:ok, %{notices: [notice]}} = Service.call(d, request(d, "inbox"))
+    assert {notice.task_id, notice.kind, notice.title} == {task, "interrupted", "Checkout fix"}
+    assert {:ok, %{changes: [_ | _] = changes}} = Service.call(d, request(d, "events"))
+    assert Enum.all?(changes, &(&1.task_id == task and &1.title == "Checkout fix"))
+    fetch = request(d, "notice", %{"notice_id" => notice.notice_id})
+    assert {:ok, %{title: "Checkout fix"}} = Service.call(d, fetch)
+
+    linked = Map.put(d, :peer, %{connected: false})
+    assert {:ok, %{notices: [elsewhere]}} = Service.call(linked, request(linked, "inbox"))
+    assert elsewhere.notice_id == notice.notice_id
+    refute Map.has_key?(elsewhere, :title)
+  end
+
   test "an answer race has one winner and no outcome or request can be replayed as a second write",
        ctx do
     {_, r} = launch(ctx.phone)
