@@ -102,12 +102,9 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_folders"} = request), do: Folders.page(scope, request)
 
   def call(scope, %{"type" => "coding_ungrant", "folder_id" => id, "expected_rev" => rev}) do
-    with {:ok, :revoked} <- catalog(scope, {:ungrant, scope, id, rev}) do
-      Live.revoke(
-        Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry),
-        {scope.home, id}
-      )
-
+    with {:ok, {:revoked, lost}} <- catalog(scope, {:ungrant, scope, id, rev}) do
+      registry = Keyword.get(scope.opts, :registry, FermixCore.Coding.Registry)
+      Enum.each(lost, &Live.revoke(registry, {scope.home, &1}))
       {:ok, %{folder_id: id, approved: false}}
     end
   end

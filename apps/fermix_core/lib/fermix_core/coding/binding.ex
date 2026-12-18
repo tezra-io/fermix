@@ -47,7 +47,7 @@ defmodule FermixCore.Coding.Binding do
          :ok <-
            DB.execute(
              conn,
-             "UPDATE coding_project_roots SET approved=0,revision=revision+1 WHERE approved=1",
+             "UPDATE coding_project_roots SET approved=0,granted=0,revision=revision+1 WHERE approved=1",
              []
            ) do
       {:ok, :revoked}

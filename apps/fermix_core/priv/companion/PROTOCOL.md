@@ -1791,8 +1791,12 @@ Show it with the computer and session title in the access question. Never
 infer a folder from a title, browse for it, or send its name as authority.
 If the name is missing or unsafe, withhold the inline action.
 
-Explain that access covers Code sessions in this folder on that computer
-for this owner and home until revoked. Only explicit confirmation sends
+Explain that access covers Code sessions in this folder and every folder
+inside it, on that computer for this owner and home, until revoked. A row
+or `coding_folders` entry such a grant covers is already approved, including
+one found later. Removing a grant takes back every folder no other grant
+still covers. `coding_ungrant` on a folder covered by a grant on a folder
+around it answers `access_inherited`: remove access on that folder instead. Only explicit confirmation sends
 `coding_grant` with that row's `folder_id` and `folder_revision` as
 `expected_rev`. The executor rechecks the directory and revision. Only
 after a matching approved reply with the next revision may the app open

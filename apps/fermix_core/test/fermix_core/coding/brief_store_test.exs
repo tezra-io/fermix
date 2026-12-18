@@ -93,7 +93,7 @@ defmodule FermixCore.Coding.BriefStoreTest do
     assert {:ok, %{rows: [row]}} = catalog(c, {:list, c.source, %{}})
     assert {:ok, :queued} = brief(c, {:backfill, row.task_id, row.revision, 250})
     assert {:ok, [job]} = brief(c, {:pending, 550})
-    assert {:ok, :revoked} = catalog(c, {:ungrant, c.source, "folder", 2})
+    assert {:ok, {:revoked, ["folder"]}} = catalog(c, {:ungrant, c.source, "folder", 2})
     assert {:ok, []} = brief(c, {:list, 600, ""})
     assert {:error, :stale_brief} = brief(c, {:save, job, facts(job), 600})
     assert {:ok, :approved} = catalog(c, {:grant, c.source, "folder", 3})

@@ -149,6 +149,23 @@ defmodule FermixCore.Coding.Schema do
     """
   end
 
+  @doc """
+  A grant covers its folder and every folder inside it. `granted` records
+  the owner's grant; `approved` is that coverage, so every reader keeps one
+  column and a change of coverage moves each covered folder's revision.
+  """
+  @spec folder_grants() :: String.t()
+  def folder_grants do
+    """
+    ALTER TABLE coding_project_roots ADD COLUMN granted INTEGER NOT NULL DEFAULT 0;
+    UPDATE coding_project_roots SET granted=approved;
+    UPDATE coding_project_roots SET approved=1,revision=revision+1
+    WHERE approved=0 AND EXISTS(SELECT 1 FROM coding_project_roots g
+      WHERE g.home=coding_project_roots.home AND g.owner=coding_project_roots.owner AND g.granted=1
+        AND substr(coding_project_roots.root,1,length(g.root)+1)=g.root||'/');
+    """
+  end
+
   @spec login_status() :: String.t()
   def login_status do
     """

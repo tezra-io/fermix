@@ -120,13 +120,17 @@ defmodule FermixCore.Coding.Inventory do
     end
   end
 
-  defp folder(conn, s, row) do
+  @doc "Record a working folder once. A grant on a folder that contains it covers it at once."
+  @spec folder(term(), map(), map()) :: :ok | {:error, term()}
+  def folder(conn, s, %{folder_id: id, cwd: cwd} = row) when is_binary(id) and is_binary(cwd) do
     sql = """
-    INSERT INTO coding_project_roots(home,owner,folder_id,project_id,root,revision)
-    VALUES(?,?,?,?,?,1) ON CONFLICT(home,owner,folder_id) DO NOTHING
+    INSERT INTO coding_project_roots(home,owner,folder_id,project_id,root,revision,approved)
+    SELECT ?1,?2,?3,?4,?5,1,EXISTS(SELECT 1 FROM coding_project_roots g
+      WHERE g.home=?1 AND g.owner=?2 AND g.granted=1 AND substr(?5,1,length(g.root)+1)=g.root||'/')
+    WHERE true ON CONFLICT(home,owner,folder_id) DO NOTHING
     """
 
-    DB.execute(conn, sql, [s.home, s.owner, row.folder_id, row[:project_id], row.cwd])
+    DB.execute(conn, sql, [s.home, s.owner, id, row[:project_id], cwd])
   end
 
   defp insert_task(conn, s, row, task, thread) do

@@ -64,6 +64,8 @@ defmodule FermixCore.Coding.Protocol do
     "continue_required" => "Choose Continue on this computer to see its Code sessions.",
     "not_authorized" => "Code access changed. Check this device and reconnect.",
     "access_required" => "Approve this project folder on the selected computer first.",
+    "access_inherited" =>
+      "Access to this folder comes from a folder that contains it. Remove access there.",
     "folder_unavailable" =>
       "This session's folder is gone from that computer or is one Code never opens, such as the home folder.",
     "account_checking" =>

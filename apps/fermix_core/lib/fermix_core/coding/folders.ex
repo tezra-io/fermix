@@ -1,7 +1,8 @@
 defmodule FermixCore.Coding.Folders do
   @moduledoc """
   Code directory identity is local to one executor. A repository is a
-  grouping hint. An approved physical folder is a separate execution grant.
+  grouping hint. A grant on a physical folder covers it and every folder
+  inside it, for execution as for reading.
   No personal-agent workspace or shell allowlist grants Code access.
   """
 

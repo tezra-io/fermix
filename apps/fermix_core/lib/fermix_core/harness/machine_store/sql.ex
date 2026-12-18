@@ -31,7 +31,8 @@ defmodule FermixCore.Harness.MachineStore.Sql do
     {12, &Schema.native_outcomes/0},
     {13, &Schema.row_changes/0},
     {14, &Schema.login_status/0},
-    {15, &Schema.config_reviews/0}
+    {15, &Schema.config_reviews/0},
+    {16, &Schema.folder_grants/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
 

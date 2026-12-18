@@ -5,6 +5,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
   use ExUnit.Case, async: true
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Schema
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
 
@@ -30,7 +31,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..15)
+      assert versions(ctx.path) == Enum.to_list(1..16)
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -41,8 +42,34 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..15)
+      assert versions(ctx.path) == Enum.to_list(1..16)
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
+    end
+
+    test "a grant made before folder grants covers the folders inside it, for its owner only" do
+      {:ok, conn} = Sqlite3.open(":memory:")
+
+      try do
+        assert :ok =
+                 Sqlite3.execute(conn, """
+                 CREATE TABLE coding_project_roots(home TEXT,owner TEXT,folder_id TEXT,root TEXT,
+                   revision INTEGER,approved INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(home,owner,folder_id));
+                 INSERT INTO coding_project_roots VALUES('h','o','a','/w',2,1),('h','o','b','/w/app',1,0),
+                   ('h','o','c','/w-b',1,0),('h','x','d','/w/app',1,0);
+                 """)
+
+        assert :ok = Sqlite3.execute(conn, Schema.folder_grants())
+
+        sql =
+          "SELECT folder_id,approved,granted,revision FROM coding_project_roots ORDER BY folder_id"
+
+        {:ok, stmt} = Sqlite3.prepare(conn, sql)
+        {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
+        :ok = Sqlite3.release(conn, stmt)
+        assert rows == [["a", 1, 1, 2], ["b", 1, 0, 2], ["c", 0, 0, 1], ["d", 0, 0, 1]]
+      after
+        :ok = Sqlite3.close(conn)
+      end
     end
 
     test "unknown versions block writes and preserve every recorded migration", ctx do

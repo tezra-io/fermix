@@ -30,6 +30,11 @@ defmodule FermixCore.Coding.CatalogTest do
 
   defp catalog(ctx, op), do: MachineStore.operation({:catalog, op}, server: ctx.store)
 
+  defp list(ctx, s) do
+    assert {:ok, %{rows: rows}} = catalog(ctx, {:list, s, %{}})
+    rows
+  end
+
   defp entry(n, ctx) do
     %{
       native_id: "native_#{n}",
@@ -205,10 +210,52 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{rows: [open]}} = catalog(ctx, {:list, s, %{}})
     assert open.folder_name == "Client work"
     assert {:ok, %{folder_name: "Client work"}} = catalog(ctx, {:open, s, task.task_id})
-    assert {:ok, :revoked} = catalog(ctx, {:ungrant, s, task.folder_id, open.folder_revision})
+
+    assert {:ok, {:revoked, [_]}} =
+             catalog(ctx, {:ungrant, s, task.folder_id, open.folder_revision})
 
     assert {:error, :stale_folder} =
              catalog(ctx, {:grant, s, task.folder_id, task.folder_revision})
+  end
+
+  test "a grant covers every folder inside it, known now or found later, until it is removed",
+       ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    at = fn n, id, cwd -> %{entry(n, ctx) | folder_id: id, cwd: cwd} end
+    inner = Path.join(ctx.folder, "apps")
+
+    rows = [
+      at.(1, "folder", ctx.folder),
+      at.(2, "inner", inner),
+      at.(3, "beside", ctx.folder <> "-b")
+    ]
+
+    assert {:ok, 3} = catalog(ctx, {:delta, s, rows})
+
+    restricted = fn ->
+      for r <- list(ctx, s), r.restricted, into: MapSet.new(), do: r.folder_id
+    end
+
+    assert restricted.() == MapSet.new(~w(folder inner beside))
+
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    assert restricted.() == MapSet.new(~w(beside))
+    deep = at.(4, "deep", Path.join(inner, "lib"))
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [deep]})
+    assert restricted.() == MapSet.new(~w(beside))
+    assert {:ok, %{approved: true, revision: 2} = held} = catalog(ctx, {:folder, s, "inner"})
+    assert {:error, :access_inherited} = catalog(ctx, {:ungrant, s, "inner", held.revision})
+
+    assert {:ok, %{revision: rev}} = catalog(ctx, {:folder, s, "folder"})
+    assert {:ok, {:revoked, lost}} = catalog(ctx, {:ungrant, s, "folder", rev})
+    assert MapSet.new(lost) == MapSet.new(~w(folder inner deep))
+    assert restricted.() == MapSet.new(~w(folder inner deep beside))
+
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "inner", 3})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", rev + 1})
+    assert {:ok, {:revoked, ["folder"]}} = catalog(ctx, {:ungrant, s, "folder", rev + 2})
+    assert restricted.() == MapSet.new(~w(folder beside))
   end
 
   test "a folder name with misleading direction controls cannot label an approval", ctx do

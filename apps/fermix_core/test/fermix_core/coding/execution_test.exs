@@ -1185,6 +1185,32 @@ defmodule FermixCore.Coding.ExecutionTest do
     refute File.exists?(Path.join(ctx.project, "answers"))
   end
 
+  test "a grant covers a folder inside it, and removing it stops a turn waiting there", ctx do
+    s = ctx.phone
+    File.mkdir_p!(Path.join(ctx.project, "app"))
+    {_, grant} = draft(s)
+    assert {:ok, %{approved: true, folder_id: work}} = Service.call(s, grant)
+    browse = request(s, "folders", %{"parent_id" => work})
+
+    assert {:ok, %{folders: [%{name: "app", folder_id: app, approved: true}]}} =
+             Service.call(s, browse)
+
+    start = %{
+      "text" => "one confidential instruction",
+      "intent" => "start",
+      "agent" => "codex",
+      "account_id" => "userA",
+      "folder_id" => app,
+      "expected_rev" => 0
+    }
+
+    assert {:ok, %{task_id: task}} = Service.call(s, request(s, "turn", start))
+    assert_receive {:coding_activity, _, ^task, :needs_input}, 15_000
+    op = request(s, "ungrant", %{"folder_id" => work, "expected_rev" => 2})
+    assert {:ok, %{approved: false}} = Service.call(s, op)
+    assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
+  end
+
   test "the home revokes pairing and pending consent even when discovery is down", ctx do
     s = ctx.phone
     {:ok, _} = Registry.register(ctx.opts[:registry], :clients, s.device)

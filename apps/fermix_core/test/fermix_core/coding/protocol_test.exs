@@ -101,6 +101,11 @@ defmodule FermixCore.Coding.ProtocolTest do
     refute message == Protocol.error("r", :access_required).message
   end
 
+  test "access held through an enclosing folder says where to remove it" do
+    message = Protocol.error("r", :access_inherited).message
+    refute message == Protocol.error("r", :operation_failed).message
+  end
+
   test "missing native history offers a recovery specific to that gap" do
     refute Protocol.error("r", :history_unavailable).message ==
              Protocol.error("r", :operation_failed).message

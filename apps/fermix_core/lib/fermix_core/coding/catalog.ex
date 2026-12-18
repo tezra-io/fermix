@@ -220,16 +220,7 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   def execute(conn, {:ungrant, s, id, rev}) when is_binary(id) and is_integer(rev) do
-    sql = """
-    UPDATE coding_project_roots SET approved=0,revision=revision+1
-    WHERE home=? AND owner=? AND folder_id=? AND revision=?
-    """
-
-    case DB.execute_changes(conn, sql, [s.home, s.owner, id, rev]) do
-      {:ok, 1} -> {:ok, :revoked}
-      {:ok, 0} -> {:error, :stale_folder}
-      {:error, reason} -> {:error, reason}
-    end
+    DB.in_transaction(conn, fn -> ungrant(conn, s, id, rev) end)
   end
 
   def execute(conn, {:folder, s, id}) when is_binary(id) do
@@ -252,16 +243,7 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   def execute(conn, {:grant, s, id, rev}) when is_binary(id) and is_integer(rev) do
-    sql = """
-    UPDATE coding_project_roots SET approved=1,revision=revision+1
-    WHERE home=? AND owner=? AND folder_id=? AND revision=?
-    """
-
-    case DB.execute_changes(conn, sql, [s.home, s.owner, id, rev]) do
-      {:ok, 1} -> {:ok, :approved}
-      {:ok, 0} -> {:error, :stale_folder}
-      {:error, reason} -> {:error, reason}
-    end
+    DB.in_transaction(conn, fn -> grant(conn, s, id, rev) end)
   end
 
   def execute(conn, {:details, task, after_seq, limit}) when is_map(task) and limit in 1..50 do
@@ -390,15 +372,8 @@ defmodule FermixCore.Coding.Catalog do
   end
 
   defp folders(conn, s, records) do
-    sql = """
-    INSERT INTO coding_project_roots(home,owner,folder_id,project_id,root,revision)
-    VALUES(?,?,?,?,?,1) ON CONFLICT(home,owner,folder_id) DO NOTHING
-    """
-
     Enum.reduce_while(records, {:ok, []}, fn row, {:ok, rows} ->
-      params = [s.home, s.owner, row.folder_id, row.project_id, row.cwd]
-
-      with :ok <- DB.execute(conn, sql, params),
+      with :ok <- Inventory.folder(conn, s, row),
            {:ok, folder} <- execute(conn, {:folder, s, row.folder_id}) do
         view = folder |> Map.delete(:cwd) |> Map.put(:name, Path.basename(row.cwd))
         {:cont, {:ok, [view | rows]}}
@@ -406,6 +381,69 @@ defmodule FermixCore.Coding.Catalog do
         {:error, reason} -> {:halt, {:error, reason}}
       end
     end)
+  end
+
+  # A grant covers its folder and every folder inside it, found now or later.
+  defp grant(conn, s, id, rev) do
+    sql = """
+    UPDATE coding_project_roots SET granted=1,approved=1,revision=revision+1
+    WHERE home=? AND owner=? AND folder_id=? AND revision=? RETURNING root
+    """
+
+    cover = """
+    UPDATE coding_project_roots SET approved=1,revision=revision+1
+    WHERE home=?1 AND owner=?2 AND approved=0 AND substr(root,1,length(?3)+1)=?3||'/'
+    """
+
+    case DB.query_all(conn, sql, [s.home, s.owner, id, rev]) do
+      {:ok, [[root]]} ->
+        with :ok <- DB.execute(conn, cover, [s.home, s.owner, root]), do: {:ok, :approved}
+
+      {:ok, []} ->
+        {:error, :stale_folder}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Removing a grant takes back every folder no other grant still covers,
+  # and names them so their running work stops. A folder covered by a grant
+  # on a folder around it is revoked there.
+  defp ungrant(conn, s, id, rev) do
+    sql = """
+    SELECT c.root,c.approved,EXISTS(SELECT 1 FROM coding_project_roots g
+      WHERE g.home=c.home AND g.owner=c.owner AND g.granted=1 AND substr(c.root,1,length(g.root)+1)=g.root||'/')
+    FROM coding_project_roots c WHERE c.home=? AND c.owner=? AND c.folder_id=? AND c.revision=?
+    """
+
+    case DB.query_all(conn, sql, [s.home, s.owner, id, rev]) do
+      {:ok, [[_, _, 1]]} -> {:error, :access_inherited}
+      {:ok, [[root, approved, 0]]} -> withdraw(conn, s, id, root, approved == 1)
+      {:ok, []} -> {:error, :stale_folder}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp withdraw(conn, s, id, root, held) do
+    own = """
+    UPDATE coding_project_roots SET granted=0,approved=0,revision=revision+1
+    WHERE home=? AND owner=? AND folder_id=?
+    """
+
+    inside = """
+    UPDATE coding_project_roots SET approved=0,revision=revision+1
+    WHERE home=?1 AND owner=?2 AND approved=1 AND granted=0 AND substr(root,1,length(?3)+1)=?3||'/'
+      AND NOT EXISTS(SELECT 1 FROM coding_project_roots g WHERE g.home=?1 AND g.owner=?2 AND g.granted=1
+        AND substr(coding_project_roots.root,1,length(g.root)+1)=g.root||'/')
+    RETURNING folder_id
+    """
+
+    with :ok <- DB.execute(conn, own, [s.home, s.owner, id]),
+         {:ok, rows} <- DB.query_all(conn, inside, [s.home, s.owner, root]) do
+      lost = List.flatten(rows)
+      {:ok, {:revoked, if(held, do: [id | lost], else: lost)}}
+    end
   end
 
   defp update_source(conn, s, sets, args) do
