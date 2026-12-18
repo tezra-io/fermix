@@ -411,6 +411,61 @@ defmodule FermixCoding.CodexTest do
     assert live.("/bin/zsh -lc 'mix test' ; true") == "/bin/zsh -lc 'mix test' ; true"
   end
 
+  test "a helper is one subagent item from its start to its end, counting its own calls" do
+    s = ready()
+
+    activity = fn kind, at ->
+      %{
+        "type" => "subAgentActivity",
+        "id" => "call_#{kind}",
+        "kind" => kind,
+        "agentThreadId" => "child-1",
+        "agentPath" => "/root/count",
+        "startedAtMs" => at
+      }
+    end
+
+    id = Codex.helper_id("child-1")
+    assert id != "child-1" and id == Codex.helper_id("child-1")
+    started = message("item/started", %{"item" => activity.("started", 1_797_568_449_066)})
+    assert {:ok, s, [{:event, first}]} = Codex.native(s, started)
+
+    assert %{"kind" => "subagent", "item_id" => ^id, "status" => "running", "role" => "count"} =
+             first
+
+    assert %{"started_at" => 1_797_568_449, "calls" => 0, "category" => "subagent"} = first
+    assert {:ok, s, []} = Codex.native(s, %{started | "method" => "item/completed"})
+
+    call = %{
+      "id" => "c1",
+      "type" => "commandExecution",
+      "command" => "ls",
+      "status" => "completed"
+    }
+
+    child = %{
+      "method" => "item/completed",
+      "params" => %{"threadId" => "child-1", "turnId" => "t9", "item" => call}
+    }
+
+    assert {:ok, s, [{:event, %{"calls" => 1, "status" => "running"} = counted}]} =
+             Codex.native(s, child)
+
+    assert Map.drop(counted, ["calls"]) == Map.drop(first, ["calls"])
+    said = %{"id" => "m1", "type" => "agentMessage", "text" => "3"}
+    assert {:ok, s, []} = Codex.native(s, put_in(child, ["params", "item"], said))
+
+    ended = message("item/started", %{"item" => activity.("completed", 1_797_568_452_687)})
+    assert {:ok, s, [{:event, last}]} = Codex.native(s, ended)
+
+    assert %{"item_id" => ^id, "status" => "completed", "ended_at" => 1_797_568_452, "calls" => 1} =
+             last
+
+    assert %{"started_at" => 1_797_568_449, "phase" => "final"} = last
+    assert {:ok, s, []} = Codex.native(s, %{ended | "method" => "item/completed"})
+    assert {:ok, _, []} = Codex.native(s, child)
+  end
+
   test "a live step's status is one of Code's words, and absent when Codex gives none it knows" do
     s = ready()
 

@@ -7,10 +7,10 @@ defmodule FermixCore.Coding.Activity do
   @window 48
   @budget 28_000
   @empty %{seq: 0, floor: 0, items: []}
-  @kinds ~w(progress plan checklist tool command edit reply warning usage summary attachment compaction user)
+  @kinds ~w(progress plan checklist tool command edit subagent reply warning usage summary attachment compaction user)
   @status ~w(usage progress)
   @fields ~w(kind text item_id phase status name files count total input output cached reasoning scope estimate digest
-              category summary server steps)
+              category summary server steps role started_at ended_at calls)
 
   @spec append(map(), map()) :: map()
   def append(s, %{"kind" => kind} = event) when is_map(s) and kind in @kinds do
@@ -37,7 +37,7 @@ defmodule FermixCore.Coding.Activity do
   defp mobile(stream, %{"kind" => "command"} = item),
     do: record(stream, Map.drop(item, ["text", "files", "summary"]))
 
-  defp mobile(stream, %{"kind" => kind} = item) when kind in ["edit", "tool"],
+  defp mobile(stream, %{"kind" => kind} = item) when kind in ["edit", "tool", "subagent"],
     do: record(stream, Map.drop(item, ["files", "summary"]))
 
   defp mobile(stream, item), do: record(stream, item)

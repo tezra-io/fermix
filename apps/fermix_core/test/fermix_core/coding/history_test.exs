@@ -178,6 +178,150 @@ defmodule FermixCore.Coding.HistoryTest do
     end
   end
 
+  defp report(task, use, status, calls) do
+    usage = "<usage><subagent_tokens>9</subagent_tokens><tool_uses>#{calls}</tool_uses></usage>"
+
+    "<task-notification>\n<task-id>#{task}</task-id>\n<tool-use-id>#{use}</tool-use-id>\n" <>
+      "<status>#{status}</status>\n<summary>Agent \"Count\" finished</summary>\n" <>
+      "<result><tool_uses>99</tool_uses></result>\n#{usage}\n</task-notification>"
+  end
+
+  test "a Claude helper shows where it started and again where it ended, as one subagent" do
+    input = %{
+      "description" => "Find the parser",
+      "subagent_type" => "Explore",
+      "prompt" => @secret
+    }
+
+    call = %{"type" => "tool_use", "id" => "a1", "name" => "Agent", "input" => input}
+
+    start = %{
+      "type" => "assistant",
+      "timestamp" => "2026-12-18T04:29:36.955Z",
+      "message" => %{"content" => [call]}
+    }
+
+    assert [first] = Items.claude(start, :desktop)
+    assert %{kind: "subagent", item_id: "a1", role: "Explore", category: "subagent"} = first
+    assert %{summary: "Find the parser", started_at: 1_797_568_176} = first
+    refute Map.has_key?(first, :status)
+    assert [phone] = Items.claude(start, :phone)
+    refute Map.has_key?(phone, :summary) or inspect(phone) =~ @secret
+
+    answer = fn result ->
+      block = %{"type" => "tool_result", "tool_use_id" => "a1", "content" => "launched"}
+
+      %{
+        "type" => "user",
+        "timestamp" => "2026-12-18T04:30:36.000Z",
+        "toolUseResult" => result,
+        "message" => %{"content" => [block]}
+      }
+    end
+
+    assert [] = Items.claude(answer.(%{"status" => "async_launched", "agentId" => "a0"}), :phone)
+
+    waited = %{
+      "status" => "completed",
+      "agentId" => "a0",
+      "agentType" => "Explore",
+      "totalToolUseCount" => 5
+    }
+
+    assert [ended] = Items.claude(answer.(waited), :phone)
+
+    assert ended == %{
+             kind: "subagent",
+             item_id: "a1",
+             status: "completed",
+             role: "Explore",
+             calls: 5,
+             ended_at: 1_797_568_236
+           }
+
+    row = fn text ->
+      %{
+        "type" => "user",
+        "timestamp" => "2026-12-18T04:31:00.000Z",
+        "origin" => %{"kind" => "task-notification"},
+        "message" => %{"content" => text}
+      }
+    end
+
+    assert [
+             %{
+               kind: "subagent",
+               item_id: "a1",
+               status: "stopped",
+               calls: 4,
+               ended_at: 1_797_568_260
+             }
+           ] =
+             Items.claude(row.(report("a0123456789abcdef", "a1", "killed", 4)), :desktop)
+
+    queued = %{
+      "type" => "attachment",
+      "timestamp" => "2026-12-18T04:31:00.000Z",
+      "attachment" => %{
+        "type" => "queued_command",
+        "origin" => %{"kind" => "task-notification"},
+        "prompt" => report("a0123456789abcdef", "a1", "completed", 2)
+      }
+    }
+
+    assert [%{kind: "subagent", item_id: "a1", status: "completed", calls: 2}] =
+             Items.claude(queued, :phone)
+
+    bare =
+      String.replace(
+        report("a0123456789abcdef", "a1", "stopped", 2),
+        ~r/<usage>.*<\/usage>\n/,
+        ""
+      )
+
+    assert [%{status: "stopped"} = unknown] = Items.claude(row.(bare), :phone)
+    refute Map.has_key?(unknown, :calls)
+    assert [] = Items.claude(row.(report("b0123456789abcdef", "a1", "completed", 2)), :phone)
+
+    assert [] =
+             Items.claude(
+               row.(
+                 String.replace(
+                   report("a0123456789abcdef", "a1", "completed", 2),
+                   "<tool-use-id>a1</tool-use-id>\n",
+                   ""
+                 )
+               ),
+               :phone
+             )
+  end
+
+  test "a Codex helper's start and end share one ID and name the helper, never its thread" do
+    activity = fn kind ->
+      %{
+        "type" => "subAgentActivity",
+        "id" => "call_#{kind}",
+        "kind" => kind,
+        "agentThreadId" => "child-1",
+        "agentPath" => "/root/count",
+        "startedAtMs" => 1_797_568_449_066
+      }
+    end
+
+    id = FermixCoding.Codex.helper_id("child-1")
+
+    assert [%{kind: "subagent", item_id: ^id, role: "count", started_at: 1_797_568_449} = first] =
+             Items.codex(activity.("started"), :desktop)
+
+    refute Map.has_key?(first, :status) or inspect(first) =~ "child-1"
+
+    assert [%{item_id: ^id, status: "completed", ended_at: 1_797_568_449}] =
+             Items.codex(activity.("completed"), :phone)
+
+    assert [%{item_id: ^id, status: "stopped"}] = Items.codex(activity.("interrupted"), :phone)
+    assert [] = Items.codex(activity.("interacted"), :phone)
+  end
+
   test "a Claude step and its result carry the call's ID, so calls made together pair up" do
     call = &%{"type" => "tool_use", "id" => &1, "name" => &2, "input" => &3}
     result = &%{"type" => "tool_result", "tool_use_id" => &1, "is_error" => &2}

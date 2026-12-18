@@ -777,6 +777,88 @@ defmodule FermixCoding.ClaudeTest do
     assert {:error, :incompatible} = Claude.native(s, follow_up(id))
   end
 
+  defp launched(s, id, use_id, answer) do
+    block = %{"type" => "tool_result", "tool_use_id" => use_id, "content" => "launched"}
+
+    message = %{
+      "type" => "user",
+      "session_id" => id,
+      "message" => %{"content" => [block]},
+      "tool_use_result" => answer
+    }
+
+    Claude.native(s, message)
+  end
+
+  test "a helper is one subagent item from its call to its report, counting its calls" do
+    {s, id} = running()
+
+    input = %{
+      "description" => "Find the parser",
+      "subagent_type" => "Explore",
+      "prompt" => "Look"
+    }
+
+    {s, started} = step(s, id, "a1", "Agent", input)
+
+    assert %{"kind" => "subagent", "item_id" => "a1", "status" => "running", "role" => "Explore"} =
+             started
+
+    assert %{"category" => "subagent", "summary" => "Find the parser"} = started
+    assert is_integer(started["started_at"])
+    refute Map.has_key?(started, "name")
+
+    assert {:ok, s, []} =
+             launched(s, id, "a1", %{"status" => "async_launched", "isAsync" => true})
+
+    assert {:ok, s, []} = Claude.native(s, helper(id, "h1", %{"tool_use_id" => "a1"}))
+    progress = %{"usage" => %{"tool_uses" => 3}}
+    frame = Map.merge(helper(id, "h1", %{"tool_use_id" => "a1"}), progress)
+    frame = %{frame | "subtype" => "task_progress"}
+    assert {:ok, s, [{:event, counted}]} = Claude.native(s, frame)
+    assert Map.drop(counted, ["calls"]) == started
+    assert counted["calls"] == 3
+
+    report =
+      Map.merge(reported(id, "h1"), %{"tool_use_id" => "a1", "usage" => %{"tool_uses" => 4}})
+
+    assert {:ok, _, [{:event, ended}]} = Claude.native(s, report)
+
+    assert %{"kind" => "subagent", "item_id" => "a1", "status" => "completed", "calls" => 4} =
+             ended
+
+    assert %{"role" => "Explore", "started_at" => at, "phase" => "final"} = ended
+    assert at == started["started_at"] and is_integer(ended["ended_at"])
+  end
+
+  test "a helper the agent waited for ends with its result, and a stopped one reads stopped" do
+    {s, id} = running()
+    {s, _} = step(s, id, "a1", "Task", %{"description" => "Count", "subagent_type" => "count"})
+    answer = %{"status" => "completed", "totalToolUseCount" => 5, "agentId" => "a0"}
+    assert {:ok, s, [{:event, done}]} = launched(s, id, "a1", answer)
+
+    assert %{"kind" => "subagent", "status" => "completed", "calls" => 5, "role" => "count"} =
+             done
+
+    {s, _} = step(s, id, "a2", "Agent", %{"description" => "Count"})
+    block = %{"type" => "tool_result", "tool_use_id" => "a2", "is_error" => true}
+    message = %{"type" => "user", "session_id" => id, "message" => %{"content" => [block]}}
+
+    assert {:ok, s, [{:event, %{"status" => "failed", "item_id" => "a2"} = failed}]} =
+             Claude.native(s, message)
+
+    refute Map.has_key?(failed, "role")
+    {s, _} = step(s, id, "a3", "Agent", %{"description" => "Wait"})
+    assert {:ok, s, []} = launched(s, id, "a3", %{"status" => "async_launched"})
+    report = Map.merge(reported(id, "h3"), %{"tool_use_id" => "a3", "status" => "killed"})
+
+    assert {:ok, s, [{:event, %{"status" => "stopped", "item_id" => "a3"}}]} =
+             Claude.native(s, report)
+
+    other = Map.merge(reported(id, "h4"), %{"tool_use_id" => "nobody"})
+    assert {:ok, _, []} = Claude.native(s, other)
+  end
+
   test "a helper's own calls and words stay off the main agent's stream" do
     {s, id} = running()
     own = %{"parent_tool_use_id" => "use-h1", "session_id" => id}

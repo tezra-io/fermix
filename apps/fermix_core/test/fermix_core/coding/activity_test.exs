@@ -131,6 +131,37 @@ defmodule FermixCore.Coding.ActivityTest do
     refute Enum.any?(phone, &Map.has_key?(&1, "summary"))
   end
 
+  test "a helper is one item on both apps, updated in place, and its words reach only the desktop" do
+    facts = %{
+      "item_id" => "a1",
+      "category" => "subagent",
+      "summary" => "Find the parser",
+      "role" => "Explore",
+      "status" => "running",
+      "started_at" => 100,
+      "phase" => "started"
+    }
+
+    s = row(initial(), "subagent", facts)
+    s = row(s, "reply", %{"item_id" => "r1", "phase" => "final", "text" => "Waiting"})
+
+    s =
+      row(
+        s,
+        "subagent",
+        Map.merge(facts, %{"status" => "completed", "ended_at" => 160, "calls" => 4})
+      )
+
+    for role <- [:phone, :desktop] do
+      items = Activity.snapshot(s, role, 0).items
+      assert [helper] = Enum.filter(items, &(&1["kind"] == "subagent"))
+      assert length(items) == 2
+      assert %{"kind" => "subagent", "role" => "Explore", "status" => "completed"} = helper
+      assert %{"started_at" => 100, "ended_at" => 160, "calls" => 4} = helper
+      assert Map.has_key?(helper, "summary") == (role == :desktop)
+    end
+  end
+
   test "slow subscribers resync at a bounded encoded size, with independent positions" do
     s =
       Enum.reduce(1..120, initial(), fn i, s ->

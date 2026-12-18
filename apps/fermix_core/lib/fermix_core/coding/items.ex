@@ -12,7 +12,15 @@ defmodule FermixCore.Coding.Items do
   alias FermixCore.Coding.Transcript
 
   @max_bytes 8_192
-  @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall subAgentActivity webSearch imageView imageGeneration)
+  @tool_items ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration)
+  @helper_calls ~w(Agent Task)
+  @helper_fields %{
+    "item_id" => :item_id,
+    "role" => :role,
+    "started_at" => :started_at,
+    "status" => :status,
+    "ended_at" => :ended_at
+  }
 
   @doc """
   `place` names the session folder (`dir`), from which a call names its
@@ -47,6 +55,16 @@ defmodule FermixCore.Coding.Items do
       when is_list(changes) do
     step = status(%{kind: "files", count: length(changes)}, item["status"])
     [described(step, item, audience, place)]
+  end
+
+  # A helper's start and its end are two items under one ID, named for the
+  # helper and never for its thread.
+  def codex(%{"type" => "subAgentActivity"} = item, audience, place) do
+    case Codex.activity(item) do
+      {:started, _, fields} -> [described(helper(fields), item, audience, place)]
+      {:ended, _, fields} -> [helper(fields)]
+      nil -> []
+    end
   end
 
   def codex(%{"type" => name} = item, audience, place) when name in @tool_items do
@@ -88,14 +106,49 @@ defmodule FermixCore.Coding.Items do
     do: [%{kind: "warning", status: "failed"}]
 
   # Claude Code writes a background helper's report to the agent in the
-  # owner's voice, though nobody typed it.
+  # owner's voice, though nobody typed it: a user row once the turn has
+  # ended, or a queued attachment while it runs. Only its end is shown.
+  def claude(
+        %{"origin" => %{"kind" => "task-notification"}, "message" => %{"content" => text}} = row,
+        _,
+        _
+      ),
+      do: reported(text, row)
+
   def claude(%{"origin" => %{"kind" => "task-notification"}}, _, _), do: []
+
+  def claude(
+        %{
+          "type" => "attachment",
+          "attachment" => %{
+            "type" => "queued_command",
+            "origin" => %{"kind" => "task-notification"},
+            "prompt" => text
+          }
+        } = row,
+        _,
+        _
+      ),
+      do: reported(text, row)
+
+  # A helper's call answers when its helper ends, or at once with
+  # `async_launched` when it runs in the background and reports later.
+  def claude(
+        %{
+          "type" => "user",
+          "toolUseResult" => %{"agentId" => _} = answer,
+          "message" => %{"content" => [%{"type" => "tool_result", "tool_use_id" => id} = result]}
+        } = row,
+        _,
+        _
+      ),
+      do: if(row["isSidechain"] == true, do: [], else: answered(id, result, answer, row))
 
   def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience, place)
       when role in ["user", "assistant"] do
     if row["isMeta"] == true or row["isSidechain"] == true or Transcript.synthetic?(row),
       do: [],
-      else: content(body, role, audience, place)
+      else: content(body, role, audience, Map.put(place, :at, Transcript.time(row["timestamp"])))
   end
 
   def claude(%{"type" => "system", "subtype" => "compact_boundary"}, _, _),
@@ -148,6 +201,16 @@ defmodule FermixCore.Coding.Items do
 
   defp block(%{"type" => "text", "text" => text}, kind, _, _), do: text_item(kind, text)
 
+  # A helper is a subagent item from its call, whose result or report ends
+  # it under the call's ID.
+  defp block(%{"type" => "tool_use", "name" => name} = use, _, audience, place)
+       when name in @helper_calls do
+    input = if is_map(use["input"]), do: use["input"], else: %{}
+    step = Map.merge(%{kind: "subagent"}, role(input["subagent_type"]))
+    started = if is_integer(place[:at]), do: Map.put(step, :started_at, place[:at]), else: step
+    [started |> call(use["id"]) |> said_as(Calls.claude(name, input, place[:dir]), audience)]
+  end
+
   defp block(%{"type" => "tool_use", "name" => name} = use, _, audience, place)
        when is_binary(name) do
     kind =
@@ -170,6 +233,38 @@ defmodule FermixCore.Coding.Items do
   end
 
   defp block(_, _, _, _), do: []
+
+  defp answered(id, result, answer, row) do
+    status = if result["is_error"] == true, do: "failed", else: "completed"
+
+    if answer["status"] == "async_launched",
+      do: [],
+      else: [
+        Map.merge(ended(id, status, answer["totalToolUseCount"], row), role(answer["agentType"]))
+      ]
+  end
+
+  defp reported(text, row) do
+    case Transcript.report(text) do
+      {:ok, %{use: id, status: status, calls: calls}} -> [ended(id, status, calls, row)]
+      :none -> []
+    end
+  end
+
+  defp ended(id, status, calls, row) do
+    %{kind: "subagent", status: status}
+    |> call(id)
+    |> Map.merge(%{calls: calls, ended_at: Transcript.time(row["timestamp"])})
+    |> Map.reject(fn {_, value} -> is_nil(value) end)
+  end
+
+  defp role(type) when is_binary(type) and type != "", do: %{role: String.slice(type, 0, 64)}
+  defp role(_), do: %{}
+
+  defp helper(fields) do
+    Map.new(fields, fn {key, value} -> {Map.fetch!(@helper_fields, key), value} end)
+    |> Map.put(:kind, "subagent")
+  end
 
   defp checklist("TodoWrite", input) do
     case Checklist.claude(input) do

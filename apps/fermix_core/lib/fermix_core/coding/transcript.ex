@@ -9,6 +9,14 @@ defmodule FermixCore.Coding.Transcript do
   @window 65_536
   @filename ~r/\A[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}\.jsonl\z/
   @interrupts ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]
+  @report_head ~r/\A<task-notification>\s*<task-id>a[0-9a-f]{16}<\/task-id>\s*<tool-use-id>([A-Za-z0-9_-]{1,128})<\/tool-use-id>\s*(?:<output-file>[^<]*<\/output-file>\s*)?<status>([a-z]{1,16})<\/status>/
+  @report_tail ~r/(?:<usage>((?:(?!<\/?usage>).)*)<\/usage>\s*)?<\/task-notification>\s*\z/s
+  @reported %{
+    "completed" => "completed",
+    "failed" => "failed",
+    "killed" => "stopped",
+    "stopped" => "stopped"
+  }
 
   @spec name?(String.t()) :: boolean()
   def name?(name) when is_binary(name), do: Regex.match?(@filename, name)
@@ -142,6 +150,47 @@ defmodule FermixCore.Coding.Transcript do
   def interrupt?(%{"type" => "text", "text" => text}), do: text in @interrupts
   def interrupt?(text) when is_binary(text), do: text in @interrupts
   def interrupt?(_), do: false
+
+  @doc "A row's ISO 8601 `timestamp` in Unix seconds, nil when it has none."
+  @spec time(term()) :: integer() | nil
+  def time(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, at, _} -> DateTime.to_unix(at)
+      {:error, _} -> nil
+    end
+  end
+
+  def time(_), do: nil
+
+  @doc """
+  A background helper's report, as Claude Code writes it to the session:
+  its task, the call that started it and its status come first, and its
+  usage last, after the helper's own words, which can quote anything. Only
+  an agent's report qualifies; a background command's names a task of
+  another kind.
+  """
+  @spec report(term()) :: {:ok, map()} | :none
+  def report(text) when is_binary(text) do
+    with [use, status] <- Regex.run(@report_head, text, capture: :all_but_first),
+         true <- is_map_key(@reported, status),
+         usage when is_list(usage) <- Regex.run(@report_tail, text, capture: :all_but_first) do
+      {:ok, %{use: use, status: @reported[status], calls: calls(usage)}}
+    else
+      _ -> :none
+    end
+  end
+
+  def report(_), do: :none
+
+  # A report without its usage still ends the helper, with no count.
+  defp calls([usage]) do
+    case Regex.run(~r/<tool_uses>(\d{1,9})<\/tool_uses>/, usage, capture: :all_but_first) do
+      [n] -> String.to_integer(n)
+      nil -> nil
+    end
+  end
+
+  defp calls([]), do: nil
 
   @doc "A reply Claude Code wrote itself, after a stop or for an API error. No model said it."
   @spec synthetic?(term()) :: boolean()

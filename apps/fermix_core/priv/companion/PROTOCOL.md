@@ -2182,6 +2182,26 @@ whose `category` is `plan`, in history and live. Codex keeps no copy of
 its checklist, so it appears only on `coding_live`. Both apps receive
 it. `plan` stays Codex's written plan, with `text`.
 
+A helper agent the agent starts (a Claude Code `Agent` call, a Codex
+subagent) is a `subagent` item, live and in history, from either agent.
+It carries `category` `subagent`; `role`, the helper's type or name where
+the agent gave one, at most 64 characters; `started_at` and, once it ends,
+`ended_at`, both in Unix seconds; and `calls`, the steps the helper took,
+where known. The desktop also receives `summary`, the agent's own phrase
+for the helper's task. On `coding_live` it is one item from start to end,
+each update whole: `status` is `running` while it works, then `completed`,
+`failed` or `stopped`. When a turn ends with a helper still working, as
+after a stop, its live item gets no last update; history has the rest. In
+`coding_history` a helper is two `subagent` items with one `item_id`,
+which can fall in different turns: its start, without `status`, where the
+agent called it, and its end, with `status`, `ended_at` and, where known,
+`calls` and `role`, where its result or report came. Key them by
+`item_id`, draw them as one at the start's place with the end's fields
+over the start's, and show a start with no end without a status. Codex
+reports a helper's end only as completed or interrupted, so a Codex helper
+never ends `failed`, and its own steps only while it runs, so in history
+it has no `calls`.
+
 `scope` identifies a whole thread or a turn. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.
 

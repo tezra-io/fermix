@@ -19,9 +19,55 @@ defmodule FermixCoding.Codex do
     "interrupted" => "stopped"
   }
 
+  @tools ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration)
+  @calls ["commandExecution", "fileChange" | @tools]
+
   @doc "A Codex step's status in Code's words, nil for one Code does not know."
   @spec step_status(term()) :: String.t() | nil
   def step_status(status), do: Map.get(@steps, status)
+
+  @doc "A helper's item ID: a digest of its thread, so no thread ID reaches an app."
+  @spec helper_id(String.t()) :: String.t()
+  def helper_id(thread) when is_binary(thread),
+    do: Base.url_encode64(binary_part(:crypto.hash(:sha256, thread), 0, 16), padding: false)
+
+  @doc """
+  What a helper's activity item says of it, keyed by the helper's thread:
+  its start, or its end in Code's words. Nil for any other item, including
+  a message the agent sent a helper already running.
+  """
+  @spec activity(map()) :: {:started | :ended, String.t(), map()} | nil
+  def activity(%{"type" => "subAgentActivity", "kind" => kind, "agentThreadId" => thread} = item)
+      when kind in ~w(started completed interrupted) and is_binary(thread) and
+             byte_size(thread) in 1..128 do
+    at = item["startedAtMs"]
+    time = if is_integer(at) and at > 0, do: div(at, 1000)
+
+    fields =
+      Map.merge(
+        %{"item_id" => helper_id(thread), "role" => role(item["agentPath"])},
+        moment(kind, time)
+      )
+
+    {if(kind == "started", do: :started, else: :ended), thread,
+     Map.reject(fields, &is_nil(elem(&1, 1)))}
+  end
+
+  def activity(_), do: nil
+
+  defp moment("started", at), do: %{"started_at" => at}
+  defp moment("completed", at), do: %{"status" => "completed", "ended_at" => at}
+  defp moment("interrupted", at), do: %{"status" => "stopped", "ended_at" => at}
+
+  # The helper's name is the last part of its path, as `/root/count`.
+  defp role(path) when is_binary(path) do
+    case Path.basename(path) do
+      "" -> nil
+      name -> String.slice(name, 0, 64)
+    end
+  end
+
+  defp role(_), do: nil
 
   @doc "Shared version gate for the CLI probe and native app-server handshake."
   @spec supported?(term()) :: boolean()
@@ -69,6 +115,7 @@ defmodule FermixCoding.Codex do
       stage: :cold,
       pending: %{},
       patches: %{},
+      helpers: %{},
       counter: 4,
       review: spec["review"] == true
     }
@@ -218,6 +265,16 @@ defmodule FermixCoding.Codex do
       when thread == s.thread,
       do: notification(s, method, params)
 
+  # A helper's own steps arrive on its own thread: each one it finishes counts.
+  def native(s, %{
+        "method" => "item/completed",
+        "params" => %{"threadId" => thread, "item" => %{"type" => type}}
+      })
+      when is_map_key(s.helpers, thread) and type in @calls do
+    facts = Map.update!(s.helpers[thread], "calls", &(&1 + 1))
+    {:ok, put_in(s.helpers[thread], facts), [running(facts)]}
+  end
+
   def native(s, %{"method" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
 
@@ -334,6 +391,10 @@ defmodule FermixCoding.Codex do
   defp notification(s, "item/reasoning/summaryTextDelta", p), do: delta(s, "summary", p)
   defp notification(s, "item/plan/delta", p), do: delta(s, "plan", p)
 
+  defp notification(s, method, %{"item" => %{"type" => "subAgentActivity"} = item})
+       when method in ["item/started", "item/completed"],
+       do: helper(s, activity(item))
+
   defp notification(s, method, %{"item" => item})
        when method in ["item/started", "item/completed"] do
     state = patches(s, item, method)
@@ -384,6 +445,29 @@ defmodule FermixCoding.Codex do
   end
 
   defp reason(_), do: :native_error
+
+  # A helper is one item from its start to its end. Codex sends each
+  # activity as started and again as completed; the first one says it.
+  defp helper(s, {:started, thread, fields})
+       when not is_map_key(s.helpers, thread) and map_size(s.helpers) < 64 do
+    facts =
+      fields
+      |> Map.merge(Calls.codex(%{"type" => "subAgentActivity"}, s.cwd))
+      |> Map.put("calls", 0)
+
+    {:ok, put_in(s.helpers[thread], facts), [running(facts)]}
+  end
+
+  defp helper(s, {:ended, thread, fields}) when is_map_key(s.helpers, thread) do
+    {facts, helpers} = Map.pop(s.helpers, thread)
+    ended = facts |> Map.merge(fields) |> Map.put("phase", "final")
+    {:ok, %{s | helpers: helpers}, [Driver.item("subagent", ended)]}
+  end
+
+  defp helper(s, _), do: {:ok, s, []}
+
+  defp running(facts),
+    do: Driver.item("subagent", Map.merge(facts, %{"phase" => "started", "status" => "running"}))
 
   defp delta(s, kind, %{"delta" => text} = p) when is_binary(text) do
     {:ok, s,
@@ -440,8 +524,7 @@ defmodule FermixCoding.Codex do
 
   defp projected("contextCompaction", _, tags, _), do: [Driver.item("compaction", tags)]
 
-  defp projected(kind, item, tags, dir)
-       when kind in ~w(mcpToolCall dynamicToolCall collabAgentToolCall webSearch imageView imageGeneration) do
+  defp projected(kind, item, tags, dir) when kind in @tools do
     fields = Map.merge(tags, Calls.codex(item, dir))
     [Driver.item("tool", Map.put(fields, "name", kind))]
   end
