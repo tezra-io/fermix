@@ -370,6 +370,40 @@ defmodule FermixCore.Coding.HistoryTest do
     refute Transcript.prompt?(put_in(only, ["message", "content"], [%{"type" => "image"}, reply]))
   end
 
+  test "a helper's report is not the owner's, and Claude's answer to it stays in the owner's turn",
+       ctx do
+    agent = %{type: "tool_use", id: "use-h1", name: "Agent", input: %{description: "Count"}}
+    launched = %{type: "tool_result", tool_use_id: "use-h1", content: "Async agent launched"}
+
+    report =
+      "<task-notification>\n<task-id>h1</task-id>\n<status>completed</status>\n</task-notification>"
+
+    rows = [
+      %{type: "user", uuid: "user-1", message: %{content: "Count the files"}},
+      %{type: "assistant", uuid: "call-1", message: %{content: [agent]}},
+      %{type: "user", uuid: "launch-1", message: %{content: [launched]}},
+      %{type: "assistant", uuid: "reply-1", message: %{content: "It is counting."}},
+      %{
+        type: "user",
+        uuid: "report-1",
+        origin: %{kind: "task-notification", producer: "session-task"},
+        message: %{content: report}
+      },
+      %{type: "assistant", uuid: "reply-2", message: %{content: "Two files."}}
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: ctx.root})) <> "\n")
+    File.write!(ctx.task.source_path, Enum.map_join(rows, "", line))
+
+    assert {:ok, %{items: items}} = History.page(ctx.task, :desktop, %{}, ctx.opts)
+    assert [%{kind: "user", text: "Count the files"} | _] = items
+    assert [%{text: "Two files."} | _] = Enum.reverse(items)
+    assert Enum.count(items, &(&1.kind == "user")) == 1
+    assert items |> Enum.map(& &1.turn_ref) |> Enum.uniq() |> length() == 1
+    refute inspect(items) =~ "task-notification"
+    assert {:ok, %{native_turn: "user-1"}} = Transcript.header(ctx.task.source_path)
+  end
+
   test "the owner's message shows its files as chips, never the block or path Fermix added",
        ctx do
     copies = Path.join(ctx.root, "materialized")

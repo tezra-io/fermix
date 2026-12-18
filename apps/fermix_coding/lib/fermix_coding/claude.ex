@@ -13,6 +13,7 @@ defmodule FermixCoding.Claude do
   @image_side 8_000
   @images_bytes 20_000_000
   @image_types ~w(image/png image/jpeg image/gif image/webp)
+  @follow_ups 8
 
   @doc """
   What Claude takes as a picture: a PNG, JPEG, GIF or WebP of up to `bytes`
@@ -36,7 +37,10 @@ defmodule FermixCoding.Claude do
       pending: %{},
       tools: %{},
       stopped: false,
-      review: spec["review"] == true
+      review: spec["review"] == true,
+      helpers: MapSet.new(),
+      held: 0,
+      usage: nil
     }
   end
 
@@ -67,7 +71,9 @@ defmodule FermixCoding.Claude do
   def control(s, %{"type" => "interrupt"}),
     do: {:ok, %{s | stopped: true}, [request(Driver.token(), "interrupt")]}
 
-  def control(%{stage: :running} = s, %{"type" => "answer"} = msg), do: Approvals.answer(s, msg)
+  def control(%{stage: stage} = s, %{"type" => "answer"} = msg) when stage in [:running, :held],
+    do: Approvals.answer(s, msg)
+
   def control(_, _), do: {:error, :invalid_control}
 
   # A picture arrives as its media type and its bytes in Base64, read by the
@@ -139,9 +145,22 @@ defmodule FermixCoding.Claude do
     end
   end
 
+  # Claude Code answers a helper's report in a turn of its own on the same
+  # session, which is still this Fermix turn.
+  def native(
+        %{stage: :held} = s,
+        %{"type" => "system", "subtype" => "init", "session_id" => id, "cwd" => dir} = m
+      )
+      when id == s.id and dir == s.dir do
+    if mode(m["permissionMode"]) == s.mode and (is_nil(s.model) or s.model == m["model"]),
+      do: {:ok, %{s | stage: :running}, []},
+      else: {:error, :incompatible}
+  end
+
   def native(_, %{"type" => "system", "subtype" => "init"}), do: {:error, :incompatible}
 
-  def native(%{stage: :running} = s, %{"type" => "control_request"} = request) do
+  def native(%{stage: stage} = s, %{"type" => "control_request"} = request)
+      when stage in [:running, :held] do
     if s.review, do: {:error, :permission_denied}, else: Approvals.receive_request(s, request)
   end
 
@@ -149,6 +168,24 @@ defmodule FermixCoding.Claude do
 
   def native(s, %{"type" => "control_cancel_request", "request_id" => id}),
     do: Approvals.resolve(s, :id, id)
+
+  # A helper's own calls and words are its own, read from its transcript
+  # on demand, never the main agent's.
+  def native(s, %{"parent_tool_use_id" => use}) when is_binary(use), do: {:ok, s, []}
+
+  def native(s, %{
+        "type" => "system",
+        "subtype" => "task_started",
+        "task_id" => task,
+        "task_type" => "local_agent",
+        "is_backgrounded" => true,
+        "spawn_depth" => 1
+      })
+      when is_binary(task) and map_size(s.helpers) < 64,
+      do: {:ok, %{s | helpers: MapSet.put(s.helpers, task)}, []}
+
+  def native(s, %{"type" => "system", "subtype" => "task_notification", "task_id" => task}),
+    do: {:ok, %{s | helpers: MapSet.delete(s.helpers, task)}, []}
 
   def native(s, %{"type" => "system", "subtype" => "api_retry"}),
     do: {:ok, s, [Driver.item("progress", %{"phase" => "retry"})]}
@@ -170,7 +207,7 @@ defmodule FermixCoding.Claude do
         Driver.failed(s, Driver.http_error(m["api_error_status"]))
 
       kind == "success" and m["is_error"] == false ->
-        finish(s, "completed", m["usage"])
+        settle(s, m)
 
       s.stopped or m["stop_reason"] in ["interrupted", "cancelled"] ->
         finish(s, "interrupted", m["usage"])
@@ -208,10 +245,45 @@ defmodule FermixCoding.Claude do
   def native(s, %{"type" => _}), do: {:ok, s, []}
   def native(_, _), do: {:error, :invalid_native_frame}
 
+  # Claude Code reports a helper started in the background after its call
+  # has answered, then answers the report in a turn of its own. The Fermix
+  # turn waits for that answer while a helper runs or a report is queued,
+  # for at most @follow_ups such turns, unless the owner asked to stop.
+  defp settle(s, m) do
+    waiting = MapSet.size(s.helpers) > 0 or (m["queued_turn_count"] || 0) > 0
+
+    if waiting and not s.stopped and s.held < @follow_ups,
+      do: {:ok, %{s | stage: :held, held: s.held + 1, usage: added(s.usage, m["usage"])}, []},
+      else: finish(s, "completed", m["usage"])
+  end
+
   defp finish(s, outcome, usage) do
     done = {:event, %{"type" => "result", "outcome" => outcome}}
-    {:ok, %{s | stage: :done}, counts(usage) ++ [done]}
+    {:ok, %{s | stage: :done}, counts(added(s.usage, usage)) ++ [done]}
   end
+
+  # Each result counts its own turn's tokens.
+  defp added(nil, usage), do: usage
+  defp added(usage, nil), do: usage
+
+  defp added(earlier, usage) when is_map(earlier) and is_map(usage) do
+    sum = fn key -> sum(earlier[key], usage[key]) end
+    reasoning = ["output_tokens_details", "reasoning_tokens"]
+
+    %{
+      "input_tokens" => sum.("input_tokens"),
+      "output_tokens" => sum.("output_tokens"),
+      "cache_read_input_tokens" => sum.("cache_read_input_tokens"),
+      "output_tokens_details" => %{
+        "reasoning_tokens" => sum(get_in(earlier, reasoning), get_in(usage, reasoning))
+      }
+    }
+  end
+
+  defp sum(a, b) when is_integer(a) and is_integer(b), do: a + b
+  defp sum(a, nil), do: a
+  defp sum(nil, b), do: b
+  defp sum(_, _), do: nil
 
   defp counts(%{"input_tokens" => input, "output_tokens" => output} = usage) do
     counts = %{

@@ -633,4 +633,163 @@ defmodule FermixCoding.ClaudeTest do
              "Allow make test for this session"
            ]
   end
+
+  # Claude Code starts a helper in the background unless the model asks
+  # otherwise, answers the call at once and reports on it later.
+  defp helper(id, task, extra \\ %{}) do
+    Map.merge(
+      %{
+        "type" => "system",
+        "subtype" => "task_started",
+        "session_id" => id,
+        "task_id" => task,
+        "tool_use_id" => "use-" <> task,
+        "task_type" => "local_agent",
+        "is_backgrounded" => true,
+        "spawn_depth" => 1
+      },
+      extra
+    )
+  end
+
+  defp reported(id, task),
+    do: %{
+      "type" => "system",
+      "subtype" => "task_notification",
+      "session_id" => id,
+      "task_id" => task,
+      "status" => "completed"
+    }
+
+  defp answered(id, output, extra \\ %{}) do
+    Map.merge(
+      %{
+        "type" => "result",
+        "subtype" => "success",
+        "is_error" => false,
+        "session_id" => id,
+        "queued_turn_count" => 0,
+        "usage" => %{"input_tokens" => 10, "output_tokens" => output}
+      },
+      extra
+    )
+  end
+
+  defp follow_up(id),
+    do: %{
+      "type" => "system",
+      "subtype" => "init",
+      "cwd" => "/project",
+      "session_id" => id,
+      "permissionMode" => "default",
+      "model" => "actual"
+    }
+
+  test "a turn that started a helper ends once Claude has answered the helper's report" do
+    {s, id} = running()
+    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = Claude.native(s, answered(id, 30))
+    assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+    assert {:ok, s, []} = Claude.native(s, follow_up(id))
+
+    assert {:ok, %{stage: :done},
+            [
+              {:event, %{"kind" => "usage", "input" => 20, "output" => 34}},
+              {:event, %{"type" => "result", "outcome" => "completed"}}
+            ]} = Claude.native(s, answered(id, 4))
+  end
+
+  test "a report Claude has queued holds the turn, and one it took in during the turn does not" do
+    {s, id} = running()
+    assert {:ok, s, []} = Claude.native(s, answered(id, 30, %{"queued_turn_count" => 1}))
+    assert {:ok, s, []} = Claude.native(s, follow_up(id))
+    assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(s, answered(id, 4))
+
+    {s, id} = running()
+    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
+    assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
+  end
+
+  test "a helper can ask, and be answered, while the turn waits on it" do
+    {s, id} = running()
+    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, s, []} = Claude.native(s, answered(id, 30))
+
+    call = %{
+      "subtype" => "can_use_tool",
+      "tool_name" => "Bash",
+      "tool_use_id" => "b9",
+      "input" => %{"command" => "ls"}
+    }
+
+    request = %{"type" => "control_request", "request_id" => "req", "request" => call}
+    assert {:ok, asking, [{:event, card}]} = Claude.native(s, request)
+    allow = Enum.find(card["choices"], &(&1["kind"] == "allow_once"))
+
+    answer = %{
+      "type" => "answer",
+      "ref" => card["ref"],
+      "choice" => allow["id"],
+      "answers" => %{}
+    }
+
+    assert {:ok, _, [{:write, %{"type" => "control_response"}}]} = Claude.control(asking, answer)
+  end
+
+  test "only a background helper of the main agent holds the turn" do
+    for extra <- [
+          %{"is_backgrounded" => false},
+          %{"spawn_depth" => 2},
+          %{"task_type" => "local_bash"}
+        ] do
+      {s, id} = running()
+      assert {:ok, s, []} = Claude.native(s, helper(id, "h1", extra))
+      assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(s, answered(id, 30))
+    end
+  end
+
+  test "a stop, a failure or the follow-up bound ends the turn though a helper still runs" do
+    {s, id} = running()
+    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, stopping, [{:write, _}]} = Claude.control(s, %{"type" => "interrupt"})
+
+    assert {:ok, %{stage: :done}, [_, {:event, %{"outcome" => "completed"}}]} =
+             Claude.native(stopping, answered(id, 30))
+
+    failed = answered(id, 30, %{"subtype" => "error_max_turns", "is_error" => true})
+
+    assert {:ok, %{stage: :done}, [_, {:event, %{"outcome" => "failed"}}]} =
+             Claude.native(s, failed)
+
+    queued = answered(id, 1, %{"queued_turn_count" => 1})
+
+    held =
+      Enum.reduce(1..8, s, fn _, s ->
+        assert {:ok, s, []} = Claude.native(s, queued)
+        assert {:ok, s, []} = Claude.native(s, follow_up(id))
+        s
+      end)
+
+    assert {:ok, %{stage: :done}, [{:event, %{"output" => 9}}, {:event, _}]} =
+             Claude.native(held, queued)
+
+    assert {:error, :incompatible} = Claude.native(s, follow_up(id))
+  end
+
+  test "a helper's own calls and words stay off the main agent's stream" do
+    {s, id} = running()
+    own = %{"parent_tool_use_id" => "use-h1", "session_id" => id}
+    call = %{"type" => "tool_use", "id" => "b9", "name" => "Bash", "input" => %{}}
+    said = %{"type" => "text", "text" => "2"}
+    result = %{"type" => "tool_result", "tool_use_id" => "b9", "content" => "a.txt"}
+
+    for frame <- [
+          Map.merge(own, %{"type" => "assistant", "message" => %{"content" => [call]}}),
+          Map.merge(own, %{"type" => "assistant", "message" => %{"content" => [said]}}),
+          Map.merge(own, %{"type" => "user", "message" => %{"content" => [result]}})
+        ] do
+      assert {:ok, ^s, []} = Claude.native(s, frame)
+    end
+  end
 end

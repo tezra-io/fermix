@@ -87,6 +87,10 @@ defmodule FermixCore.Coding.Items do
   def claude(%{"type" => "assistant", "isApiErrorMessage" => true}, _, _),
     do: [%{kind: "warning", status: "failed"}]
 
+  # Claude Code writes a background helper's report to the agent in the
+  # owner's voice, though nobody typed it.
+  def claude(%{"origin" => %{"kind" => "task-notification"}}, _, _), do: []
+
   def claude(%{"type" => role, "message" => %{"content" => body}} = row, audience, place)
       when role in ["user", "assistant"] do
     if row["isMeta"] == true or row["isSidechain"] == true or Transcript.synthetic?(row),

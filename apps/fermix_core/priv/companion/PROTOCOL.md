@@ -1833,6 +1833,12 @@ opens and every five seconds while it stays open, that is until
 `coding_history`; a change arrives as a row change. A Codex session is
 `open_elsewhere` only after Codex refused a resume because another app was
 writing. It still offers `turn` as a try, and an accepted try clears it.
+A Claude turn that hands work to a helper in the background stays
+`running` until Claude has answered the helper's report, which it does in
+a turn of its own that Fermix counts as part of the same one; a stop ends it
+without waiting. A helper's own steps are not the agent's: they never come
+on `coding_live`, and the report Claude Code writes to the agent in the
+owner's voice is not a `user` item in `coding_history`.
 A computer whose engine publishes no `activity` leaves it out.
 
 A `coding_open` answer carries `tail: true` when the computer follows the
