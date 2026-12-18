@@ -49,6 +49,20 @@ defmodule FermixCore.Coding.ActivityTest do
     assert [%{"text" => "done", "phase" => "final"}] = Activity.snapshot(final, :desktop, 0).items
   end
 
+  test "a steering message keeps its place on both streams and the next answer follows it" do
+    s = row(initial(), "reply", %{"text" => "Looking", "phase" => "delta"})
+    s = row(s, "user", %{"text" => "also test"})
+    s = row(s, "reply", %{"text" => "Also testing", "phase" => "final", "item_id" => "a2"})
+
+    for client <- [:phone, :desktop] do
+      assert [{"reply", "Looking", 1}, {"user", "also test", 2}, {"reply", "Also testing", 3}] ==
+               Enum.map(
+                 Activity.snapshot(s, client, 0).items,
+                 &{&1["kind"], &1["text"], &1["seq"]}
+               )
+    end
+  end
+
   test "a step's file names reach only the desktop, as its command does" do
     facts = %{"item_id" => "r1", "name" => "Read", "files" => ["notes.md"], "count" => 1}
     s = row(initial(), "tool", Map.put(facts, "phase", "started"))

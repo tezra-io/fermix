@@ -1879,7 +1879,8 @@ Losing the link or dismissing the composer does not stop work.
 Pull `coding_live` with `after_seq`. On `resync`, reopen the native history
 and current live view. There are at most eight followed tasks per stream.
 A progress signal is a hint and carries no tool output. The phone never
-receives public reasoning summaries or usage events.
+receives public reasoning summaries or usage events. An accepted steering
+message appears in the live view as a `user` item at the point it was sent.
 
 `pending` holds live cards. If a card says `must_open`, fetch
 `coding_decision` using its ID before offering a response. Use only the

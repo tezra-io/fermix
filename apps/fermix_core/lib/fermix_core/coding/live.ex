@@ -288,8 +288,9 @@ defmodule FermixCore.Coding.Live do
     with true <- s.c.agent == "codex" and s.bound and s.cards == %{},
          :ok <- authorized(s),
          {:ok, :current} <- transition(s, {:steer, req["expected_rev"]}),
-         :ok <- input(s, %{type: "steer", text: req["text"]}) do
-      {:reply, {:ok, %{accepted: true}}, s}
+         :ok <- input(s, %{type: "steer", text: req["text"]}),
+         {:ok, next} <- item(s, %{"kind" => "user", "text" => req["text"]}) do
+      {:reply, {:ok, %{accepted: true}}, next}
     else
       false -> {:reply, {:error, :steering_unavailable}, s}
       {:error, reason} -> {:reply, {:error, reason}, s}
@@ -420,6 +421,9 @@ defmodule FermixCore.Coding.Live do
       do: item(%{s | finding: text}, ev),
       else: {:end_turn, "failed", "review_too_large"}
   end
+
+  # The owner's own words enter the live view only through an accepted Steer.
+  defp event(%{bound: true} = s, %{"type" => "item", "kind" => "user"}), do: {:ok, s}
 
   defp event(%{bound: true} = s, %{"type" => "item"} = ev), do: item(s, ev)
 

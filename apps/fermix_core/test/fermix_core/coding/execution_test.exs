@@ -1286,6 +1286,57 @@ defmodule FermixCore.Coding.ExecutionTest do
              |> Enum.map(&Jason.decode!/1)
   end
 
+  test "an accepted steering message shows in the live view where it was sent, on both apps",
+       ctx do
+    script = ~S"""
+    set -eu
+    IFS= read -r open
+    echo '{"type":"bound","native_id":"thread-s"}'
+    IFS= read -r prompt
+    echo '{"type":"item","kind":"reply","item_id":"a1","phase":"final","text":"Looking"}'
+    IFS= read -r steer
+    echo '{"type":"item","kind":"user","text":"not the owner"}'
+    echo '{"type":"item","kind":"reply","item_id":"a2","phase":"final","text":"Also testing"}'
+    IFS= read -r stop
+    echo '{"type":"result","outcome":"interrupted"}'
+    """
+
+    make = fn task, _, _ ->
+      {:ok, %{program: "/bin/sh", argv: ["-c", script], cwd: task.cwd, env: %{}, interrupt: true}}
+    end
+
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, make)}
+    {:ok, _} = Registry.register(ctx.opts[:registry], {:index, s.home, s.owner}, :desktop)
+    {draft, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, r} = Service.call(s, draft)
+    progressed(r.task_id, 1)
+    attrs = %{"turn_id" => r.turn_id, "task_id" => r.task_id, "expected_rev" => r.revision}
+    steer = request(s, "steer", Map.put(attrs, "text", "also test"))
+    assert {:ok, %{accepted: true}} = Service.call(s, steer)
+    progressed(r.task_id, 3)
+
+    for app <- [ctx.phone, ctx.desktop] do
+      live = request(app, "live", %{"task_id" => r.task_id, "after_seq" => 0})
+      assert {:ok, %{items: items}} = Service.call(app, live)
+
+      assert [{"reply", "Looking", 1}, {"user", "also test", 2}, {"reply", "Also testing", 3}] ==
+               Enum.map(items, &{&1["kind"], &1["text"], &1["seq"]})
+    end
+
+    assert {:ok, _} = Service.call(s, request(s, "cancel", attrs))
+    assert_receive {:coding_activity, _, _, :interrupted}, 15_000
+  end
+
+  # Positions arrive coalesced; wait for the one that covers `seq`.
+  defp progressed(task, seq) do
+    Enum.reduce_while(1..8, nil, fn _, _ ->
+      assert_receive {:coding_progress, _, ^task, at}, 15_000
+      if at >= seq, do: {:halt, at}, else: {:cont, at}
+    end)
+    |> then(&assert(&1 >= seq))
+  end
+
   defp project(ctx) do
     s = ctx.phone
     {turn, grant} = draft(s)
