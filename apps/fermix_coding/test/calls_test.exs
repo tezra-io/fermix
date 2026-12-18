@@ -62,7 +62,9 @@ defmodule FermixCoding.CallsTest do
           "/Users/someone/.ssh/config",
           @dir <> "/../other/config",
           "../../config",
-          @dir <> "-b/config"
+          @dir <> "-b/config",
+          "~/.ssh/config",
+          "~someone/.ssh/config"
         ] do
       assert Calls.claude("Read", %{"file_path" => path}, @dir)["summary"] == "config"
     end

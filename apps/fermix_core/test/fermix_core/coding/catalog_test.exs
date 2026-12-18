@@ -389,6 +389,20 @@ defmodule FermixCore.Coding.CatalogTest do
     assert task.allowed_actions == ~w(forget)
   end
 
+  test "a folder Code cannot use stays unusable inside a granted folder", ctx do
+    s = ctx.source
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    gone = Path.join(ctx.folder, "Client work")
+    row = %{entry(2, ctx) | cwd: gone, root: gone, project_id: nil}
+    row = %{row | folder_id: Folders.unavailable(gone)}
+    assert {:ok, 2} = catalog(ctx, {:delta, s, [entry(1, ctx), row]})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+    task = Enum.find(list(ctx, s), &(&1[:folder_name] == "Client work"))
+    assert task.restriction == "folder_unavailable"
+    assert task.allowed_actions == ~w(forget)
+    assert {:error, :folder_unavailable} = catalog(ctx, {:open, s, task.task_id})
+  end
+
   test "new account is gated, duplicate discovery is a no-op, no title or root grants content",
        ctx do
     s = ctx.source

@@ -154,18 +154,21 @@ defmodule FermixChannels.Companion.Connection do
   The hello tells the owner's connection (`:independent`) where to hand the
   daemon a file, `attachments: {dir, max_bytes}`, read from
   `Companion.Inbox` (`:inbox`) while the media store runs; any other
-  connection, a connection with no inbox (`nil`, as a desktop's tunnel on the
-  primary is started, since the app is on another computer) and a hello
-  while the store is down get none. Every hello carries `commands`, the slash
-  commands of `Gateway.Commands.Registry.catalog/0`, the phone's list.
+  connection, a connection with no inbox (`nil`), one that takes no files
+  (`takes_files: false`, as a tunnel on the primary is started, since the
+  app is on another computer, though Code still reads the inbox's copies
+  folder) and a hello while the store is down get none. Every hello
+  carries `commands`, the slash commands of
+  `Gateway.Commands.Registry.catalog/0`, the phone's list.
 
   An `attach_file` from a version 7 owner's connection is served in the step
   that read it, as a grant is: the inbox reads the file into the media store
   and removes it, and the answer is `attach_status` (`present`) or
   `error: request_failed` with the inbox's sentence and the `attach_id`. From
   any other connection it is refused the same way and its file removed
-  unread, and with no inbox it is refused too (an engine in the device role
-  refuses it as every write, naming the `attach_id`). A `msg` that names an
+  unread, and with no inbox or no intake it is refused too (an engine in
+  the device role refuses it as every write, naming the `attach_id`). A
+  `msg` that names an
   attachment is taken only from a
   version 7 owner's connection, and refused `attachments_unsupported` (and the
   connection closed) from any other; one whose attachment the store no longer
@@ -303,8 +306,10 @@ defmodule FermixChannels.Companion.Connection do
       # The grants server, and the module that speaks to it (a test's stand-in).
       media_grants: Keyword.get(opts, :media_grants, MediaGrants),
       media_grants_module: Keyword.get(opts, :media_grants_module, MediaGrants),
-      # The attachment inbox (version 7), nil for none.
+      # The attachment inbox (version 7), nil for none, and whether this
+      # app hands it files: an app on another computer does not.
       inbox: Keyword.get(opts, :inbox),
+      takes_files: Keyword.get(opts, :takes_files, true),
       proposal_opts: Keyword.get(opts, :proposal_opts, []),
       # The Always On watch a version 6 connection subscribes to.
       status_watch: Keyword.get(opts, :status_watch, StatusWatch),
@@ -721,7 +726,8 @@ defmodule FermixChannels.Companion.Connection do
 
   # The inbox and the largest file it takes, for the owner's connection alone
   # and only while the store runs (moduledoc).
-  defp offer_attachments(hello, %{caller: :independent, inbox: inbox}) when inbox != nil do
+  defp offer_attachments(hello, %{caller: :independent, inbox: inbox, takes_files: true})
+       when inbox != nil do
     case Inbox.offer(inbox) do
       {:ok, offer} -> Map.put(hello, "attachments", offer)
       {:error, :store_not_running} -> hello
@@ -913,9 +919,11 @@ defmodule FermixChannels.Companion.Connection do
   end
 
   defp take_attachment(_payload, %{inbox: nil}), do: {:error, :no_inbox}
+  defp take_attachment(_payload, %{takes_files: false}), do: {:error, :no_inbox}
   defp take_attachment(payload, state), do: Inbox.take(state.inbox, payload)
 
   defp discard_attachment(_attach_id, %{inbox: nil}), do: :ok
+  defp discard_attachment(_attach_id, %{takes_files: false}), do: :ok
   defp discard_attachment(attach_id, state), do: Inbox.discard(state.inbox, attach_id)
 
   defp attachment_answer({:ok, :present}, id),

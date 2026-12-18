@@ -6,8 +6,10 @@ defmodule FermixCore.Coding.Attachments do
   attachment, and names it by its attach id. Only this home's own computer
   takes them, and only for a turn that sends a message (`start`, `build`,
   `continue`): the connection supplies the source in its options
-  (`attachments: %{max_bytes: n, copy: fun}`), present only while the store
-  runs, and a linked computer has none.
+  (`attachments: %{max_bytes: n, copy: fun, copies: dir}`), present only
+  while the store runs, and a linked computer has none. An app on another
+  computer gets `copies` alone, the folder history names copies from, and
+  hands in no files.
 
   Before a turn starts, every named file is copied out of the store, read and
   checked against what the chosen agent takes. A picture (PNG, JPEG, GIF or

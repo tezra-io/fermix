@@ -18,9 +18,11 @@ defmodule FermixChannels.Desktop.CompanionPump do
   trust: the trust the desktop's own `companion.sock` gave the one process it
   carries, the owner's app, which the desktop placed with the same resolver
   before it opened the channel. Nothing else crosses the tunnel. The one
-  option it changes is the attachment inbox, which it starts the connection
-  without: the app writes its files on the desktop, where the primary's inbox
-  is not, so the hello offers no attachments (companion protocol 7).
+  option it changes is file intake, which it starts the connection without
+  (`takes_files: false`): the app writes its files on the desktop, where the
+  primary's inbox is not, so the hello offers no attachments (companion
+  protocol 7). The inbox stays, so Code history still knows the names of
+  the store's copies and never sends their paths.
 
   A phone's list channel (`kind: :phone`, M85 E4) changes three more: the
   connection serves the lists scope (`scope: :lists`), its edits are made via
@@ -252,7 +254,8 @@ defmodule FermixChannels.Desktop.CompanionPump do
   # inbox is not on, so the connection offers it no attachments.
   defp start_connection(supervisor, connection_opts, server) do
     spec =
-      {Connection, connection_opts |> Keyword.put(:socket, server) |> Keyword.put(:inbox, nil)}
+      {Connection,
+       connection_opts |> Keyword.put(:socket, server) |> Keyword.put(:takes_files, false)}
 
     with {:ok, connection} <- DynamicSupervisor.start_child(supervisor, spec),
          :ok <- hand_over(server, connection, supervisor) do

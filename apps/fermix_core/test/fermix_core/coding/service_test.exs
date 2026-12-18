@@ -407,6 +407,8 @@ defmodule FermixCore.Coding.ServiceTest do
     titles = {:catalog, {:titles, s, [id, "unknown"]}}
     assert {:ok, %{^id => "Feature"} = known} = MachineStore.operation(titles, server: ctx.store)
     assert map_size(known) == 1
+    many = {:catalog, {:titles, s, Enum.map(1..101, &"task-#{&1}")}}
+    assert {:error, :invalid_field} = MachineStore.operation(many, server: ctx.store)
 
     paused = {:catalog, {:pause, s, :checking}}
     assert {:ok, :paused} = MachineStore.operation(paused, server: ctx.store)

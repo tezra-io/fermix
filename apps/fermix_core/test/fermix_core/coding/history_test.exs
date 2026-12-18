@@ -817,18 +817,45 @@ defmodule FermixCore.Coding.HistoryTest do
     assert Enum.map(a ++ b ++ c, &String.first(&1.text)) == ~w(1 2 3 4 5 L)
   end
 
-  test "an oversized native line leaves a gap and later records remain reachable", ctx do
-    huge = assistant(String.duplicate(@secret, 36_000))
-    assert byte_size(huge) > 524_288
+  test "a message longer than one read, such as one carrying a picture, is read whole", ctx do
+    data = Base.encode64(:crypto.strong_rand_bytes(600_000))
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: data}}
+    content = [picture, %{type: "text", text: "What is this?"}]
+    row = %{sessionId: @id, type: "user", uuid: "user-1", message: %{content: content}}
+    asked = Jason.encode!(row) <> "\n"
+    assert byte_size(asked) > 524_288
+    File.write!(ctx.task.source_path, asked <> assistant("A chart"))
+
+    # The long line takes a page of its own; the reply comes on the next.
+    assert {:ok, %{items: [user], next_cursor: token}} =
+             History.page(ctx.task, :phone, %{}, ctx.opts)
+
+    assert {:ok, %{items: [reply], next_cursor: nil}} =
+             History.page(ctx.task, :phone, %{"cursor" => token}, ctx.opts)
+
+    assert %{kind: "user", text: "What is this?", attachments: [%{kind: "picture"}]} = user
+    assert %{kind: "reply", text: "A chart"} = reply
+  end
+
+  test "a line past the longest a read takes leaves a gap and later records remain reachable",
+       ctx do
+    huge = assistant(String.duplicate(@secret, 1_200_000))
+    assert byte_size(huge) > 16_777_216
     File.write!(ctx.task.source_path, huge <> assistant("Still visible"))
 
     assert {:ok, %{items: [%{kind: "gap", reason: "item_too_large"}], next_cursor: token}} =
              History.page(ctx.task, :phone, %{}, ctx.opts)
 
-    assert is_binary(token)
+    # The rest of the line is skipped one read at a time, on empty pages.
+    assert [%{text: "Still visible"}] = follow(ctx, token, 10)
+  end
 
-    assert {:ok, %{items: [%{text: "Still visible"}], next_cursor: nil}} =
-             History.page(ctx.task, :phone, %{"cursor" => token}, ctx.opts)
+  # An app's paging: on through empty pages while a cursor is present.
+  defp follow(ctx, token, pages) when is_binary(token) and pages > 0 do
+    case History.page(ctx.task, :phone, %{"cursor" => token}, ctx.opts) do
+      {:ok, %{items: [], next_cursor: next}} when is_binary(next) -> follow(ctx, next, pages - 1)
+      {:ok, %{items: items, next_cursor: nil}} -> items
+    end
   end
 
   test "invalid and over-budget entries leave visible gaps without losing later content", ctx do

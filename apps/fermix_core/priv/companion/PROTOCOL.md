@@ -1876,7 +1876,9 @@ blocked actions. Opening or following a row grants no launch authority.
 `verification_required` means native status must be checked through
 `coding_options` before continuing. `folder_unavailable` means the working
 directory is gone from that computer or is one Code never opens, such as the
-home folder itself, so no grant can cover it and only `forget` is offered. A live request still requires its
+home folder itself, so no grant can cover it, not even one on a folder around
+it: only `forget` is offered, and opening it answers `folder_unavailable`.
+A live request still requires its
 current card and exact allowed choice. `coding_children` uses the task ID
 and an optional cursor and limit to page opaque `thread_id` references with
 role, agent, source, model, holder, observation and latest state.

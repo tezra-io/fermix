@@ -276,14 +276,15 @@ defmodule FermixCore.Coding.Pages do
   # root: the app shows it where no project label applies, and an access
   # question names the folder it covers. Neither the path nor a project or
   # title supplied by the agent is a label. No grant can cover a folder
-  # that is gone or one Code never opens, nor one without a safe name.
+  # that is gone or one Code never opens, even a grant on a folder around
+  # it, nor one without a safe name.
   defp place(row, folder, cwd) do
     name = folder_name(cwd)
     row = if name, do: Map.put(row, :folder_name, name), else: row
     gate(row, name, is_binary(cwd) and folder == Folders.unavailable(cwd))
   end
 
-  defp gate(%{restriction: "access_required"} = row, _name, true),
+  defp gate(row, _name, true),
     do: %{row | restriction: "folder_unavailable", allowed_actions: ~w(forget)}
 
   defp gate(%{restriction: "access_required"} = row, nil, _),
@@ -445,12 +446,15 @@ defmodule FermixCore.Coding.Pages do
     case DB.query_all(conn, sql, [scope.home, scope.owner, id]) do
       {:ok, [["checking" | _]]} -> {:error, :account_checking}
       {:ok, [["missing" | _]]} -> {:error, :cli_unavailable}
-      {:ok, [[_, 1 | row]]} -> {:ok, details_map(row)}
-      {:ok, [_]} -> {:error, :access_required}
+      {:ok, [[_, approved | row]]} -> opened(details_map(row), approved)
       {:ok, []} -> {:error, :not_authorized}
       {:error, reason} -> {:error, reason}
     end
   end
+
+  defp opened(%{restriction: "folder_unavailable"}, _approved), do: {:error, :folder_unavailable}
+  defp opened(fields, 1), do: {:ok, fields}
+  defp opened(_fields, _approved), do: {:error, :access_required}
 
   defp details_map(row) do
     keys =

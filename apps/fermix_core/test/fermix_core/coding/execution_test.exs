@@ -731,8 +731,10 @@ defmodule FermixCore.Coding.ExecutionTest do
              input
 
     assert Path.dirname(shot) == dir and Path.extname(shot) == ".png"
-    assert [notes] = Path.wildcard(Path.join(dir, "notes_02-*.bin"))
-    assert text == "one confidential instruction\n\nAttached files:\n- notes.txt: #{notes}"
+    # The turn has ended and may already have removed its copies: the path
+    # comes from the text, never from the folder.
+    assert "one confidential instruction\n\nAttached files:\n- notes.txt: " <> notes = text
+    assert Path.dirname(notes) == dir and Path.basename(notes) =~ ~r/\Anotes_02-\d+\.bin\z/
 
     ended(ctx, s, id)
     assert File.ls!(dir) == []

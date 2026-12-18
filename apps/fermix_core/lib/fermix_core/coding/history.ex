@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.History do
   alias FermixCore.Harness.Vendors
 
   @window 524_288
+  @line_cap 16_777_216
   @helper_pages 4
   @budget 28_000
   @anchor 4_194_304
@@ -163,7 +164,7 @@ defmodule FermixCore.Coding.History do
 
   defp tail(fd, task, client, {offset, group} = position, size) do
     with {:ok, data} <- pread(fd, offset, min(size - offset, @window)) do
-      case window(data, offset, size, task, client, group) do
+      case data |> window(offset, size, task, client, group) |> whole(fd, size, task, client) do
         {:ok, {entries, next}} ->
           {:ok, next_position} = position("claude", next)
           {:ok, Enum.flat_map(entries, &elem(&1, 1)), next_position}
@@ -370,9 +371,33 @@ defmodule FermixCore.Coding.History do
 
   defp read_file(fd, task, client, {offset, group}, size) do
     with {:ok, data} <- pread(fd, offset, min(size - offset, @window)) do
-      data |> window(offset, size, task, client, group) |> ended(size)
+      data
+      |> window(offset, size, task, client, group)
+      |> whole(fd, size, task, client)
+      |> ended(size)
     end
   end
+
+  # A line longer than one read, such as a message carrying pictures, is
+  # read whole up to a bound. Past it, the line is a gap and the next read
+  # starts after it.
+  defp whole({:long, offset, group}, fd, size, task, client) do
+    with {:ok, data} <- pread(fd, offset, min(size - offset, @line_cap)) do
+      case :binary.split(data, "\n") do
+        [line, _] ->
+          native_page([{offset, line}], task, client, group, offset + byte_size(line) + 1)
+
+        [_] when offset + byte_size(data) == size ->
+          {:error, :partial_history}
+
+        [_] ->
+          gap = %{kind: "gap", reason: "item_too_large"}
+          {:ok, {[{[offset, group], [gap]}], [offset + @line_cap, "discard"]}}
+      end
+    end
+  end
+
+  defp whole(result, _fd, _size, _task, _client), do: result
 
   # A page that read to the end has no next page; a tail reads on from there.
   defp ended({:ok, {entries, [size, _]}}, size), do: {:ok, {entries, nil}}
@@ -385,8 +410,9 @@ defmodule FermixCore.Coding.History do
     end
   end
 
-  # One bounded read per page. Never decode the middle of a record or
-  # skip later replies because one JSON line exceeded the read budget.
+  # One bounded read per page, and one more for a line longer than it.
+  # Never decode the middle of a record or skip later replies because one
+  # JSON line exceeded the read budget.
   defp window(data, offset, size, task, client, :discard) do
     case :binary.split(data, "\n") do
       [prefix, rest] ->
@@ -419,8 +445,7 @@ defmodule FermixCore.Coding.History do
         {:ok, {[], [offset, group]}}
 
       true ->
-        gap = %{kind: "gap", reason: "item_too_large"}
-        {:ok, {[{[offset, group], [gap]}], [offset + @window, "discard"]}}
+        {:long, offset, group}
     end
   end
 

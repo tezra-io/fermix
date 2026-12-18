@@ -66,18 +66,24 @@ defmodule FermixChannels.Companion.CodeChannel do
   def open(_, _, _, _), do: {:error, :not_authorized}
 
   # Files a Code message names come from the owner's media store, the one
-  # the chat's attachments use, and only while it runs.
+  # the chat's attachments use, and only while it runs. History reads the
+  # names of the store's copies on every channel, so no app is sent their
+  # paths, though only an app on this computer hands it files.
   defp attachments(opts, %{inbox: nil}), do: opts
 
-  defp attachments(opts, %{inbox: inbox}) do
+  defp attachments(opts, %{inbox: inbox} = state) do
     with {:ok, %{"max_bytes" => max}} <- Inbox.offer(inbox),
          {:ok, copies} <- Inbox.copies(inbox) do
-      source = %{max_bytes: max, copy: &Inbox.copy(inbox, &1), copies: copies}
-      Keyword.put(opts, :attachments, source)
+      Keyword.put(opts, :attachments, intake(state, inbox, max, copies))
     else
       {:error, :store_not_running} -> opts
     end
   end
+
+  defp intake(%{takes_files: true}, inbox, max, copies),
+    do: %{max_bytes: max, copy: &Inbox.copy(inbox, &1), copies: copies}
+
+  defp intake(%{takes_files: false}, _inbox, _max, copies), do: %{copies: copies}
 
   defp pairing(_, nil), do: {:ok, nil}
   defp pairing(%{code_device: {:desktop, id}}, 1), do: {:ok, Protocol.digest(%{desktop: id})}

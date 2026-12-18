@@ -113,7 +113,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
       primary_epoch: fn -> {:ok, 3} end,
       move_in_progress: fn -> :none end,
       coding: coding,
-      inbox: if(ctx[:inbox], do: inbox(home))
+      inbox: if(ctx[:inbox], do: inbox(home)),
+      takes_files: ctx[:takes_files] != false
     ]
 
     opts = [
@@ -379,6 +380,19 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   test "without the owner's media store the Code hello offers no files", ctx do
     assert %{"type" => "coding_hello", "targets" => [target]} = hello(ctx)
     refute Map.has_key?(target, "attachments")
+  end
+
+  # A phone's or a linked desktop's channel: the computer runs the inbox,
+  # but the app's files are elsewhere.
+  @tag inbox: true, takes_files: false
+  test "an app that hands the computer no files is offered none, yet its history knows the copies",
+       ctx do
+    assert %{"type" => "coding_hello", "targets" => [target]} = hello(ctx)
+    refute Map.has_key?(target, "attachments")
+    [{_, connection, _, _}] = DynamicSupervisor.which_children(ctx.connections)
+    %{code: %{scope: scope}} = :sys.get_state(connection)
+    copies = Path.join([ctx.home, "mobile", "materialized"])
+    assert Keyword.fetch!(scope.opts, :attachments) == %{copies: copies}
   end
 
   @tag driven: true, inbox: true

@@ -108,8 +108,8 @@ defmodule FermixCoding.Calls do
 
   # A path inside the session folder is named from it; any other path by
   # its last name only. A relative path is taken as already inside unless
-  # it climbs out. An absolute path is read with its `..` resolved, as
-  # text: the file system is never asked.
+  # it climbs out or starts at a home (`~`). An absolute path is read with
+  # its `..` resolved, as text: the file system is never asked.
   defp named(path, dir) when is_binary(path) and path != "" do
     cond do
       Path.type(path) != :absolute -> inside(path)
@@ -127,6 +127,8 @@ defmodule FermixCoding.Calls do
       do: Path.relative_to(path, dir),
       else: Path.basename(path)
   end
+
+  defp inside("~" <> _ = path), do: Path.basename(path)
 
   defp inside(path) do
     if ".." in Path.split(path), do: Path.basename(path), else: path

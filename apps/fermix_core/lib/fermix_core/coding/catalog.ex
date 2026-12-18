@@ -354,7 +354,11 @@ defmodule FermixCore.Coding.Catalog do
 
   def execute(conn, {:list, s, query}) when is_map(query), do: Pages.page(conn, s, query)
   def execute(conn, {:open, s, id}) when is_binary(id), do: Pages.details(conn, s, id)
-  def execute(conn, {:titles, s, ids}) when is_list(ids), do: Pages.titles(conn, s, ids)
+
+  def execute(conn, {:titles, s, ids}) when is_list(ids) and length(ids) <= 100,
+    do: Pages.titles(conn, s, ids)
+
+  def execute(_conn, {:titles, _s, ids}) when is_list(ids), do: {:error, :invalid_field}
   def execute(_conn, _op), do: {:error, :invalid_catalog_operation}
 
   defp counts(nil), do: nil
