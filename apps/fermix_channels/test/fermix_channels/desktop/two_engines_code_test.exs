@@ -760,10 +760,10 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert first == "cancel" and actor == s.actor
     assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
 
-    assert {:ok, %{notices: [%{kind: "interrupted", turn_id: ^turn}]}} =
+    assert {:ok, %{notices: [%{kind: "stopped", turn_id: ^turn}]}} =
              Service.call(watched, inbox)
 
-    assert {:ok, %{status: "interrupted", turn_id: ^turn}} = Service.call(watched, lookup)
+    assert {:ok, %{status: "stopped", turn_id: ^turn}} = Service.call(watched, lookup)
     refute_received {:sent_to_link, "cancel", _}
     assert File.read!(Path.join(project, "starts")) == "opened\n"
   end
@@ -791,9 +791,9 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert_receive {:stop_sent, sender}, 10_000
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    assert {:ok, %{notices: [%{kind: "interrupted"}]}} = Service.call(s, inbox)
+    assert {:ok, %{notices: [%{kind: "stopped"}]}} = Service.call(s, inbox)
     send(sender, :release_stop_reply)
-    assert {:ok, %{status: "interrupted"} = receipt} = Task.await(slow, 10_000)
+    assert {:ok, %{status: "stopped"} = receipt} = Task.await(slow, 10_000)
     assert {:ok, ^receipt} = Service.call(s, stop)
   end
 
@@ -881,7 +881,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert op == "cancel" and actor == phone.actor
     assert_receive {:following, 3, _}, 15_000
 
-    assert {:ok, [%{kind: "interrupted", turn_id: turn}]} =
+    assert {:ok, [%{kind: "stopped", turn_id: turn}]} =
              Repo.coding({:notices, phone.home, "main", 0}, server: repo)
 
     assert turn == stop["turn_id"]
@@ -900,8 +900,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     drop_reply = %{s | opts: Keyword.put(s.opts, :invoke, invoke)}
     assert {:ok, %{status: "stop_pending"}} = Service.call(drop_reply, stop)
     assert_receive {:coding_activity, _, _, :interrupted}, 15_000
-    assert {:ok, %{notices: [%{kind: "interrupted"}]}} = Service.call(s, inbox)
-    assert {:ok, %{status: "interrupted"}} = Service.call(s, lookup)
+    assert {:ok, %{notices: [%{kind: "stopped"}]}} = Service.call(s, inbox)
+    assert {:ok, %{status: "stopped"}} = Service.call(s, lookup)
     assert File.read!(Path.join(project, "starts")) == "opened\n"
   end
 
@@ -1032,7 +1032,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, _} = Service.call(scope, cancel)
     assert_receive {:coding_cursor, ^host, 3}, 15_000
     assert {:ok, [result]} = Repo.coding({:notices, scope.home, "main", 0}, server: scope.repo)
-    assert result.kind == "interrupted" and result.turn_id == r["turn_id"]
+    assert result.kind == "stopped" and result.turn_id == r["turn_id"]
     assert_receive {:following, 3, _}, 10_000
 
     assert {:ok, []} =

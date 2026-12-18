@@ -42,11 +42,14 @@ defmodule FermixCore.Coding.IndexTest do
       Discovery.batch(s, server, &Sources.claude_page(s, &1, [], options))
     end
 
+    clock = start_supervised!({Agent, fn -> System.os_time(:second) end})
+
     index =
       start_supervised!(
         {Index,
          [
            name: nil,
+           clock: fn -> Agent.get(clock, & &1) end,
            store: store,
            watch: watch,
            report: report,
@@ -57,7 +60,7 @@ defmodule FermixCore.Coding.IndexTest do
          ]}
       )
 
-    %{index: index, source: source, project: project, store: store, opts: opts}
+    %{index: index, source: source, project: project, store: store, opts: opts, clock: clock}
   end
 
   @id "10101010-2345-4789-b010-111111111111"
@@ -113,6 +116,26 @@ defmodule FermixCore.Coding.IndexTest do
     assert list(ctx) == []
     Index.hint(ctx.index, s, file(ctx))
     assert Index.status(ctx.index) == %{}
+  end
+
+  test "a session another app wrote to changes its row again when that minute ends", ctx do
+    s = ctx.source
+    assert :ok = Index.activate(s, ctx.index)
+    assert_receive {:reported, ^s, {:ok, %{changed: 0}}}
+    assert %{lapse: nil} = :sys.get_state(ctx.index)
+    File.write!(file(ctx), initial(ctx))
+    Index.hint(ctx.index, s, file(ctx))
+    assert_receive {:reported, ^s, {:ok, %{changed: 1}}}, 10_000
+    assert [%{updated_at: written, activity: "open_elsewhere", revision: revision}] = list(ctx)
+    assert %{lapse: {token, _}} = :sys.get_state(ctx.index)
+
+    Agent.update(ctx.clock, fn _ -> written + 60 end)
+    send(ctx.index, {:lapse, token})
+    assert %{lapse: nil} = :sys.get_state(ctx.index)
+    scope = %{home: "h", owner: "owner", executor_id: s.executor_id, changed: 1}
+    assert_receive {:reported, ^scope, {:ok, %{changed: 1, outcomes: 0}}}
+    assert [%{revision: next}] = list(ctx)
+    assert next == revision + 1
   end
 
   test "a corrupt header never hides a valid row or fabricates a new one", ctx do

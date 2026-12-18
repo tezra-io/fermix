@@ -184,6 +184,15 @@ defmodule FermixCore.Coding.Protocol do
       "Code cannot send one of these files to the coding agent. Remove it and send again."
   }
 
+  @doc """
+  A turn's outcome as the apps read it. The engine records a turn stopped by
+  the owner, by revoked access or before it was sent as `interrupted`; the
+  apps read every one of them as `stopped`.
+  """
+  @spec outcome(String.t() | nil) :: String.t() | nil
+  def outcome("interrupted"), do: "stopped"
+  def outcome(status) when is_binary(status) or is_nil(status), do: status
+
   @spec failure_message(String.t() | nil) :: String.t() | nil
   def failure_message(nil), do: nil
 

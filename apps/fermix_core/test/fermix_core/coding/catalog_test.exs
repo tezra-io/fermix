@@ -158,8 +158,8 @@ defmodule FermixCore.Coding.CatalogTest do
     turn = %{active_turn_id: "turn", holder: "external"}
 
     for {status, word} <- [
-          {"reserved", "starting"},
-          {"dispatching", "starting"},
+          {"reserved", "running"},
+          {"dispatching", "running"},
           {"running", "running"},
           {"stopping", "stopping"},
           {"needs_input", "needs_answer"}
@@ -173,6 +173,37 @@ defmodule FermixCore.Coding.CatalogTest do
     for holder <- ~w(idle unknown managed) do
       assert Pages.activity(Map.put(ended, :holder, holder)) == "idle"
     end
+
+    written = Map.merge(ended, %{holder: "idle", written: true})
+    assert Pages.activity(written) == "open_elsewhere"
+    assert Pages.activity(Map.merge(turn, %{status: "running", written: true})) == "running"
+  end
+
+  test "a session another app wrote to in the last minute reads open elsewhere until a row change ends the minute",
+       ctx do
+    s = ctx.source
+    now = System.os_time(:second)
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+    rows = [%{entry(1, ctx) | updated_at: now - 5}, %{entry(2, ctx) | updated_at: now - 600}]
+    assert {:ok, 2} = catalog(ctx, {:page, s, rows, nil, :complete})
+    assert {:ok, %{rows: listed, change_cursor: cursor}} = catalog(ctx, {:list, s, %{}})
+
+    assert Map.new(listed, &{&1.updated_at, &1.activity}) == %{
+             (now - 5) => "open_elsewhere",
+             (now - 600) => "idle"
+           }
+
+    refute Enum.any?(listed, &Map.has_key?(&1, :written))
+
+    due = now - 5 + 60
+    assert {:ok, ^due} = catalog(ctx, {:writes, now})
+    assert {:ok, []} = catalog(ctx, {:lapse, now, due - 1})
+    ended = %{home: "home1", owner: "owner", executor_id: s.executor_id, changed: 1}
+    assert {:ok, [^ended]} = catalog(ctx, {:lapse, due - 1, due})
+    assert {:ok, []} = catalog(ctx, {:lapse, due, due + 30})
+    assert {:ok, nil} = catalog(ctx, {:writes, due})
+    assert {:ok, %{rows: [changed]}} = catalog(ctx, {:changes, s, cursor, 50})
+    assert changed.updated_at == now - 5
   end
 
   test "Claude's live list moves a hold both ways, never Codex's, a doubt or one just ended",

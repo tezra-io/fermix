@@ -234,7 +234,7 @@ defmodule FermixCore.Coding.Execution do
   @spec status(map(), String.t()) :: {:ok, map()} | {:error, term()}
   def status(scope, id) when is_binary(id) do
     with {:ok, r} <- receipt(scope, id), {:ok, status} <- operation(scope, {:state, r}) do
-      {:ok, Map.put(published(scope, r), :status, status)}
+      {:ok, Map.put(published(scope, r), :status, Protocol.outcome(status))}
     end
   end
 

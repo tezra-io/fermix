@@ -36,7 +36,7 @@ defmodule FermixCore.Coding.Items do
   def codex(%{"type" => "plan", "text" => text}, _, _), do: text_item("plan", text)
 
   def codex(%{"type" => "commandExecution"} = item, audience, place) do
-    step = described(%{kind: "command", status: status(item["status"])}, item, audience, place)
+    step = described(status(%{kind: "command"}, item["status"]), item, audience, place)
 
     if audience == :desktop and is_binary(item["command"]),
       do: [Map.put(step, :command, limit(Codex.shown_command(item["command"]), 2048))],
@@ -45,12 +45,12 @@ defmodule FermixCore.Coding.Items do
 
   def codex(%{"type" => "fileChange", "changes" => changes} = item, audience, place)
       when is_list(changes) do
-    step = %{kind: "files", count: length(changes), status: status(item["status"])}
+    step = status(%{kind: "files", count: length(changes)}, item["status"])
     [described(step, item, audience, place)]
   end
 
   def codex(%{"type" => name} = item, audience, place) when name in @tool_items do
-    step = %{kind: "tool", name: name, status: status(item["status"])}
+    step = status(%{kind: "tool", name: name}, item["status"])
     [described(step, item, audience, place)]
   end
 
@@ -158,7 +158,7 @@ defmodule FermixCore.Coding.Items do
       end
 
     words = Calls.claude(name, use["input"], place[:dir])
-    step = %{kind: kind, name: limit(name, 128), status: "observed"}
+    step = %{kind: kind, name: limit(name, 128)}
     item = step |> call(use["id"]) |> said_as(words, audience)
     shown = if audience == :desktop, do: Map.merge(item, facts(name, use["input"])), else: item
     [shown | checklist(name, use["input"])]
@@ -229,8 +229,12 @@ defmodule FermixCore.Coding.Items do
     end
   end
 
-  defp status(value) when value in ~w(inProgress completed failed declined canceled), do: value
-  defp status(_), do: "observed"
+  defp status(step, native) do
+    case Codex.step_status(native) do
+      nil -> step
+      status -> Map.put(step, :status, status)
+    end
+  end
 
   defp text_item(kind, text) when is_binary(text) and byte_size(text) > 0 do
     item = %{kind: kind, text: limit(text, @max_bytes)}

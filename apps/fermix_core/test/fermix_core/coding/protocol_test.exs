@@ -162,7 +162,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert :ok = Protocol.validate(query)
     assert stop["request_id"] == query["original_request_id"]
     assert pending["result"]["status"] == "stop_pending"
-    assert outcome["result"]["status"] == "interrupted"
+    assert outcome["result"]["status"] == "stopped"
 
     for key <- ~w(task_id turn_id executor_id) do
       assert stop[key] == pending["result"][key]

@@ -116,7 +116,7 @@ defmodule FermixCore.Coding.Stops do
   end
 
   defp confirm(s, k, {:ok, %{"status" => status}})
-       when status in ~w(stopping completed failed interrupted unknown) do
+       when status in ~w(stopping completed failed stopped unknown) do
     result = %{k.stop.receipt | status: status}
     home(s, {:finish, s, k, {:confirmed, result}})
   end
@@ -195,7 +195,13 @@ defmodule FermixCore.Coding.Stops do
         {:error, :previously_rejected}
 
       {:ok, [[_, task, turn, status]]} ->
-        {:ok, %{executor_id: s.executor_id, task_id: task, turn_id: turn, status: status}}
+        {:ok,
+         %{
+           executor_id: s.executor_id,
+           task_id: task,
+           turn_id: turn,
+           status: Protocol.outcome(status)
+         }}
 
       {:error, reason} ->
         {:error, reason}

@@ -398,7 +398,7 @@ defmodule FermixCoding.CodexTest do
         "status" => "inProgress"
       }
 
-      assert {:ok, _, [{:event, %{"kind" => "command", "text" => text}}]} =
+      assert {:ok, _, [{:event, %{"kind" => "command", "text" => text, "status" => "running"}}]} =
                Codex.native(s, message("item/started", %{"item" => item}))
 
       text
@@ -409,6 +409,27 @@ defmodule FermixCoding.CodexTest do
     assert live.("/bin/zsh -lc 'echo #{long}'") == String.slice("echo " <> long, 0, 256)
     assert live.(~s(/bin/zsh -lc "mix test")) == ~s(/bin/zsh -lc "mix test")
     assert live.("/bin/zsh -lc 'mix test' ; true") == "/bin/zsh -lc 'mix test' ; true"
+  end
+
+  test "a live step's status is one of Code's words, and absent when Codex gives none it knows" do
+    s = ready()
+
+    final = fn status ->
+      item = %{"id" => "run", "type" => "commandExecution", "command" => "ls", "status" => status}
+
+      assert {:ok, _, [{:event, %{"kind" => "command"} = event}]} =
+               Codex.native(s, message("item/completed", %{"item" => item}))
+
+      event["status"]
+    end
+
+    assert final.("completed") == "completed"
+    assert final.("failed") == "failed"
+    assert final.("declined") == "declined"
+    assert final.("canceled") == "stopped"
+    assert final.("interrupted") == "stopped"
+    assert final.("succeeded") == nil
+    assert final.(nil) == nil
   end
 
   test "a live call carries its category and subject, and an MCP call its server" do
@@ -481,7 +502,7 @@ defmodule FermixCoding.CodexTest do
              "phase" => "final",
              "count" => 2,
              "steps" => [
-               %{"text" => "Read the parser", "state" => "done"},
+               %{"text" => "Read the parser", "state" => "completed"},
                %{"text" => "Fix rounding", "state" => "running"}
              ]
            }

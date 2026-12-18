@@ -315,7 +315,8 @@ defmodule FermixCoding.Claude do
        when is_binary(tool) do
     {kind, facts} = step(tool, item["input"])
     facts = facts |> Map.put("name", tool) |> Map.merge(Calls.claude(tool, item["input"], s.dir))
-    event = Driver.item(kind, Map.merge(facts, %{"phase" => "started", "item_id" => id}))
+    started = %{"phase" => "started", "item_id" => id, "status" => "running"}
+    event = Driver.item(kind, Map.merge(facts, started))
     {[event | checklist(tool, item["input"])], remember(s, id, {kind, facts})}
   end
 

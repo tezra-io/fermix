@@ -88,7 +88,7 @@ defmodule FermixCore.Coding.ActivityTest do
 
   test "a rewritten checklist replaces the turn's one checklist where it was first written" do
     first = [%{"text" => "Fix rounding", "state" => "running"}]
-    done = [%{"text" => "Fix rounding", "state" => "done"}]
+    done = [%{"text" => "Fix rounding", "state" => "completed"}]
     list = &%{"item_id" => "checklist", "steps" => &1, "count" => 1, "phase" => "final"}
     s = row(initial(), "checklist", list.(first))
     s = row(s, "command", %{"item_id" => "c1", "phase" => "started"})

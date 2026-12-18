@@ -2,15 +2,15 @@ defmodule FermixCoding.Checklist do
   @moduledoc """
   The agent's own checklist for a turn, from Claude Code's TodoWrite list or
   Codex's turn plan: one `checklist` item whose steps each say `pending`,
-  `running` or `done`. Each list the agent writes replaces the one before,
+  `running` or `completed`. Each list the agent writes replaces the one before,
   so the item's id is fixed and its turn scopes it. History and the live
   view both build the item here.
   """
   alias FermixCoding.Calls
 
   @most 40
-  @claude %{"pending" => "pending", "in_progress" => "running", "completed" => "done"}
-  @codex %{"pending" => "pending", "inProgress" => "running", "completed" => "done"}
+  @claude %{"pending" => "pending", "in_progress" => "running", "completed" => "completed"}
+  @codex %{"pending" => "pending", "inProgress" => "running", "completed" => "completed"}
 
   @doc "A TodoWrite call's input."
   @spec claude(term()) :: {:ok, map()} | :none

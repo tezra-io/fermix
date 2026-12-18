@@ -3,6 +3,8 @@ defmodule FermixCore.Coding.Index do
   One observer per execution computer. It owns native watches and the
   maintenance clock, never a provider session. Subscribe before scanning,
   coalesce hints by source and run at most one bounded batch per source.
+  A session another app wrote to reads as open elsewhere for a minute, so
+  one timer ends the earliest such minute with a row change.
   """
   use GenServer
   require Logger
@@ -55,8 +57,12 @@ defmodule FermixCore.Coding.Index do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
+    clock = Keyword.get(opts, :clock, fn -> System.os_time(:second) end)
 
     state = %{
+      clock: clock,
+      lapse: nil,
+      lapsed_at: clock.(),
       linked?:
         Keyword.get_lazy(opts, :linked?, fn -> match?(%{role: :device}, Role.booted()) end),
       sources: %{},
@@ -87,7 +93,8 @@ defmodule FermixCore.Coding.Index do
             do: Enum.filter(sources, &Link.eligible?(&1, state.store)),
             else: sources
 
-        {:noreply, Enum.reduce(eligible, state, &verify(&2, source(&1, state.opts)))}
+        state = Enum.reduce(eligible, state, &verify(&2, source(&1, state.opts)))
+        {:noreply, watch_writes(state)}
 
       false ->
         {:noreply, state}
@@ -176,6 +183,22 @@ defmodule FermixCore.Coding.Index do
 
   @impl true
   def handle_info(:repair, state), do: {:noreply, repair_all(%{state | timer: nil}) |> arm()}
+
+  def handle_info({:lapse, token}, %{lapse: {token, _}} = state) do
+    now = state.clock.()
+
+    case catalog(state, {:lapse, state.lapsed_at, now}) do
+      {:ok, scopes} ->
+        Enum.each(scopes, &state.report.(&1, {:ok, %{changed: &1.changed, outcomes: 0}}))
+
+      {:error, reason} ->
+        Logger.warning(
+          "Cannot end the minute of a Code session's outside writes: #{inspect(reason)}"
+        )
+    end
+
+    {:noreply, watch_writes(%{state | lapse: nil, lapsed_at: now})}
+  end
 
   def handle_info({:scan, k, token}, state) do
     case state.sources[k] do
@@ -499,8 +522,36 @@ defmodule FermixCore.Coding.Index do
 
       true ->
         state.report.(item.source, result)
-        schedule(state, k, progress(item, result))
+        state |> schedule(k, progress(item, result)) |> written(result)
     end
+  end
+
+  defp written(state, {:ok, %{changed: n}}) when n > 0, do: watch_writes(state)
+  defp written(state, _), do: state
+
+  defp watch_writes(state) do
+    case catalog(state, {:writes, state.clock.()}) do
+      {:ok, nil} ->
+        state
+
+      {:ok, due} ->
+        lapse_at(state, due)
+
+      {:error, reason} ->
+        Logger.warning("Cannot follow Code sessions' outside writes: #{inspect(reason)}")
+        state
+    end
+  end
+
+  defp lapse_at(%{lapse: {_, timer}} = state, due) do
+    Process.cancel_timer(timer)
+    lapse_at(%{state | lapse: nil}, due)
+  end
+
+  defp lapse_at(state, due) do
+    token = make_ref()
+    wait = max(due - state.clock.(), 0) * 1_000
+    %{state | lapse: {token, Process.send_after(self(), {:lapse, token}, wait)}}
   end
 
   defp progress(item, {:ok, data}) do

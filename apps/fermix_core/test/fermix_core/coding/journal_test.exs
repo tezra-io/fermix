@@ -440,7 +440,7 @@ defmodule FermixCore.Coding.JournalTest do
              Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
 
     assert notice.turn_id == "turn"
-    assert notice.kind == "interrupted"
+    assert notice.kind == "stopped"
     assert {:ok, []} = Repo.coding({:notices, ctx.context.home, "other", 0}, server: ctx.repo)
 
     assert {:error, :already_terminal} =
@@ -567,7 +567,7 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, %{count: 0}} = machine(ctx, :restart_snapshot)
     assert {:ok, 1} = Journal.flush(ctx.context, server: ctx.repo)
 
-    assert {:ok, [%{kind: "interrupted"}]} =
+    assert {:ok, [%{kind: "stopped"}]} =
              Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
   end
 

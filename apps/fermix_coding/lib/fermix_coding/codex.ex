@@ -10,6 +10,19 @@ defmodule FermixCoding.Codex do
   @status %{"completed" => "completed", "interrupted" => "interrupted", "failed" => "failed"}
   @client %{"name" => "fermix", "title" => "Fermix", "version" => "1"}
 
+  @steps %{
+    "inProgress" => "running",
+    "completed" => "completed",
+    "failed" => "failed",
+    "declined" => "declined",
+    "canceled" => "stopped",
+    "interrupted" => "stopped"
+  }
+
+  @doc "A Codex step's status in Code's words, nil for one Code does not know."
+  @spec step_status(term()) :: String.t() | nil
+  def step_status(status), do: Map.get(@steps, status)
+
   @doc "Shared version gate for the CLI probe and native app-server handshake."
   @spec supported?(term()) :: boolean()
   def supported?(version) when is_binary(version),
@@ -395,8 +408,9 @@ defmodule FermixCoding.Codex do
 
   defp project(%{"id" => id, "type" => kind} = item, method, dir) do
     phase = if method == "item/completed", do: "final", else: "started"
-    tags = %{"item_id" => id, "phase" => phase, "status" => item["status"]}
-    projected(kind, item, tags, dir)
+    tags = %{"item_id" => id, "phase" => phase}
+    status = step_status(item["status"])
+    projected(kind, item, if(status, do: Map.put(tags, "status", status), else: tags), dir)
   end
 
   defp project(_, _, _), do: []

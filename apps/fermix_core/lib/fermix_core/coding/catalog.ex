@@ -157,6 +157,12 @@ defmodule FermixCore.Coding.Catalog do
     end
   end
 
+  def execute(conn, {:writes, now}) when is_integer(now), do: Pages.writes(conn, now)
+
+  def execute(conn, {:lapse, since, now}) when is_integer(since) and is_integer(now) do
+    DB.in_transaction(conn, fn -> Pages.lapse(conn, since, now) end)
+  end
+
   def execute(conn, {:holders, s, live, read_at}) when is_list(live) and is_integer(read_at) do
     DB.in_transaction(conn, fn -> Inventory.holders(conn, s, live, read_at) end)
   end
@@ -289,7 +295,7 @@ defmodule FermixCore.Coding.Catalog do
             intent: intent,
             role: role,
             agent: vendor,
-            status: status,
+            status: Protocol.outcome(status),
             requested_model: asked,
             observed_model: model,
             started_at: began,

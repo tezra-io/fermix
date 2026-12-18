@@ -1824,9 +1824,19 @@ with its agent, state and last observation in Unix seconds. A page can end
 early at the byte limit. Follow `next_cursor` until null.
 
 `activity` is the session's one state. While Fermix runs a turn it is
-`starting`, `running`, `stopping` or `needs_answer`; otherwise it is
-`open_elsewhere` while another app holds the session, else `idle`. An outcome
-is never an activity: `last_result` reports it. A Claude session's hold
+`running`, `stopping` or `needs_answer`; otherwise it is `open_elsewhere`
+while another app holds the session or wrote to it in the last minute,
+else `idle`. A write counts when the session's native file grew more than
+five seconds after Fermix's own last turn there ended, since the agent
+writes a few rows after its own result, and the row changes again when
+that minute ends. A session another app keeps idle at its prompt writes
+nothing, so it reads `idle` unless a hold below marks it. An outcome
+is never an activity: `last_result` reports it. A turn's outcome, in
+`last_result`, a `coding_details` entry's `status`, the `status` of a
+`coding_status` or `coding_cancel` answer and a result notice's `kind`, is
+`completed`, `failed`, `stopped` (the owner stopped it, revoked access
+ended it or it stopped before it was sent) or `unknown`, when the computer
+lost track of how it ended. A Claude session's hold
 follows Claude Code's live list, which the computer reads when the session
 opens and every five seconds while it stays open, that is until
 `coding_close` or ten minutes after its last `coding_open`, `coding_live` or
@@ -2147,7 +2157,10 @@ same on every read. Key an item by `kind` and `item_id`.
 A call item (`command`, `files` or `tool`), in `coding_history` and on
 `coding_live` alike, carries `category`, what kind of step it was: `run`,
 `edit`, `read`, `search`, `web`, `mcp`, `plan`, `subagent` or `other`.
-Count by it and treat any other value as `other`. An MCP call carries
+Count by it and treat any other value as `other`. Its `status` is
+`running`, `completed`, `failed`, `declined` or `stopped`, and is absent
+while the step's result is not known, such as a Claude call in history
+before its result. An MCP call carries
 `server`, the tool's server. The desktop also receives `summary`, at most
 160 bytes: the agent's own short phrase for the step where it gave one,
 otherwise the step's subject (a search pattern or query, a web host, a
@@ -2159,7 +2172,7 @@ live and in history, from either agent, and is not a call.
 
 The agent's own checklist for a turn (Claude Code's todo list, Codex's
 turn plan) is a `checklist` item with `steps`, each `{text, state}` with
-`state` `pending`, `running` or `done`, and `count`, the number of steps;
+`state` `pending`, `running` or `completed`, and `count`, the number of steps;
 `steps` holds at most the first 40, each `text` at most 160 bytes. Its
 `item_id` is always `checklist`, and its turn scopes it: on `coding_live`
 each rewrite replaces it where it was first written, and in

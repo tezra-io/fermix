@@ -533,6 +533,32 @@ defmodule FermixCore.Coding.ExecutionTest do
     assert %{purpose: "fork", source_task: ^id} = forked
   end
 
+  test "the agent's own writes just after a Fermix turn ends are not another app's", ctx do
+    s = %{ctx.phone | opts: Keyword.put(ctx.opts, :prepare, &forking_driver/3)}
+    {start, grant} = draft(s)
+    assert {:ok, _} = Service.call(s, grant)
+    assert {:ok, %{task_id: id}} = Service.call(s, start)
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    ended(ctx, s, id)
+
+    assert {:ok, %{turns: [%{ended_at: at}]}} =
+             Service.call(s, request(s, "details", %{"task_id" => id}))
+
+    {:ok, sources} = MachineStore.operation({:catalog, :sources}, server: ctx.store)
+    source = Enum.find(sources, &(&1.vendor == "codex"))
+    {:ok, folder} = Folders.folder(ctx.project, source, ctx.opts)
+
+    write = fn time ->
+      fields = %{native_id: "first-native", agent: "codex", source: "cli", updated_at: time}
+      delta = {:catalog, {:delta, source, [Map.merge(folder, fields)]}}
+      assert {:ok, 1} = MachineStore.operation(delta, server: ctx.store)
+      detail(s, id).activity
+    end
+
+    assert write.(at + 2) == "idle"
+    assert write.(at + 6) == "open_elsewhere"
+  end
+
   test "a provider policy refusal fails exactly once without opening an account incident", ctx do
     prepare = fn task, req, opts ->
       {:ok, %{argv: ["-c", script]} = plan} = renewing_driver(task, req, opts)
@@ -1150,7 +1176,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert_receive {:coding_activity, _, ^task, :interrupted}, 15_000
 
-    assert {:ok, %{notices: [%{kind: "interrupted", read_revision: 0} = finished]}} =
+    assert {:ok, %{notices: [%{kind: "stopped", read_revision: 0} = finished]}} =
              Service.call(ctx.desktop, inbox)
 
     assert finished.notice_id != waiting.notice_id
@@ -1170,7 +1196,7 @@ defmodule FermixCore.Coding.ExecutionTest do
 
   test "a notice names its session as the list does, and only this computer's own sessions",
        ctx do
-    {_, r} = launch(ctx.phone)
+    {start, r} = launch(ctx.phone)
     task = r.task_id
     stop = %{"turn_id" => r.turn_id, "task_id" => task}
     revision = fn -> detail(ctx.phone, task).revision end
@@ -1187,7 +1213,14 @@ defmodule FermixCore.Coding.ExecutionTest do
     d = ctx.desktop
 
     assert {:ok, %{notices: [notice]}} = Service.call(d, request(d, "inbox"))
-    assert {notice.task_id, notice.kind, notice.title} == {task, "interrupted", "Checkout fix"}
+    assert {notice.task_id, notice.kind, notice.title} == {task, "stopped", "Checkout fix"}
+    assert %{last_result: "stopped"} = detail(ctx.phone, task)
+    details = request(d, "details", %{"task_id" => task})
+    assert {:ok, %{turns: [%{status: "stopped"}]}} = Service.call(d, details)
+    lookup = request(ctx.phone, "status", %{"original_request_id" => start["request_id"]})
+    assert {:ok, %{status: "stopped"}} = Service.call(ctx.phone, lookup)
+    again = request(ctx.phone, "cancel", Map.put(stop, "expected_rev", revision.()))
+    assert {:ok, %{status: "stopped"}} = Service.call(ctx.phone, again)
     assert {:ok, %{changes: [_ | _] = changes}} = Service.call(d, request(d, "events"))
     assert Enum.all?(changes, &(&1.task_id == task and &1.title == "Checkout fix"))
     fetch = request(d, "notice", %{"notice_id" => notice.notice_id})

@@ -16,7 +16,7 @@ defmodule FermixCoding.ChecklistTest do
     ]
 
     steps = [
-      %{"text" => "Read the parser", "state" => "done"},
+      %{"text" => "Read the parser", "state" => "completed"},
       %{"text" => "Fix rounding", "state" => "running"},
       %{"text" => "Run the tests", "state" => "pending"}
     ]

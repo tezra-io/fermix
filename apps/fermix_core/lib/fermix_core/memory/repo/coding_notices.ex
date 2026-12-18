@@ -244,7 +244,7 @@ defmodule FermixCore.Memory.Repo.CodingNotices do
       task_id: task,
       turn_id: turn,
       subject: subject,
-      kind: kind,
+      kind: Protocol.outcome(kind),
       revision: rev,
       read_revision: read,
       withdrawn: withdrawn == 1,

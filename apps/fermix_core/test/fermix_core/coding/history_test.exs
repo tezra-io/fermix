@@ -45,6 +45,21 @@ defmodule FermixCore.Coding.HistoryTest do
 
     refute inspect(Items.codex(command, :phone)) =~ @secret
     assert [%{kind: "command", status: "completed"}] = Items.codex(command, :phone)
+
+    for {native, shown} <- [
+          {"inProgress", "running"},
+          {"failed", "failed"},
+          {"declined", "declined"},
+          {"canceled", "stopped"},
+          {"interrupted", "stopped"}
+        ] do
+      assert [%{status: ^shown}] = Items.codex(%{command | "status" => native}, :phone)
+    end
+
+    for native <- [nil, "succeeded", 7] do
+      assert [item] = Items.codex(%{command | "status" => native}, :phone)
+      refute Map.has_key?(item, :status)
+    end
   end
 
   test "a Codex command reads as Codex shows it only when its shell wrapper is exact" do
@@ -136,7 +151,6 @@ defmodule FermixCore.Coding.HistoryTest do
              %{
                kind: "command",
                name: "Bash",
-               status: "observed",
                command: "mix test",
                item_id: "u1",
                category: "run",
@@ -148,7 +162,6 @@ defmodule FermixCore.Coding.HistoryTest do
              %{
                kind: "files",
                name: "Edit",
-               status: "observed",
                files: ["tip.ex"],
                count: 1,
                item_id: "u1",
@@ -160,8 +173,8 @@ defmodule FermixCore.Coding.HistoryTest do
     assert [%{files: ["a.ipynb"], count: 1}] = Items.claude(notebook, :desktop)
 
     for {row, name} <- [{bash, "Bash"}, {edit, "Edit"}, {notebook, "NotebookEdit"}] do
-      assert [%{name: ^name, status: "observed"} = phone] = Items.claude(row, :phone)
-      assert Map.keys(phone) |> Enum.sort() == [:category, :item_id, :kind, :name, :status]
+      assert [%{name: ^name} = phone] = Items.claude(row, :phone)
+      assert Map.keys(phone) |> Enum.sort() == [:category, :item_id, :kind, :name]
     end
   end
 
@@ -260,7 +273,7 @@ defmodule FermixCore.Coding.HistoryTest do
                  item_id: "checklist",
                  count: 2,
                  steps: [
-                   %{"text" => "Fix rounding", "state" => "done"},
+                   %{"text" => "Fix rounding", "state" => "completed"},
                    %{"text" => "Run the tests", "state" => "pending"}
                  ]
                }

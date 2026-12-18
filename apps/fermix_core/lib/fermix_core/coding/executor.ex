@@ -254,7 +254,7 @@ defmodule FermixCore.Coding.Executor do
     with {:ok, _} <- task(scope, id) do
       case MachineStore.operation({:turn, {:state, ref}}, server: scope.store) do
         {:ok, status} when status in ~w(stopping completed failed interrupted unknown) ->
-          {:ok, %{status: status}}
+          {:ok, %{status: Protocol.outcome(status)}}
 
         {:ok, _} ->
           Live.control(scope, req)

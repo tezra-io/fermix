@@ -4,6 +4,16 @@ defmodule FermixCore.Coding.Pages do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
+  # Another app wrote to a session in the last minute: its native file
+  # grew more than a few seconds after Fermix's own last turn there ended,
+  # since the agent itself writes a few rows after its result.
+  @written_s 60
+  @own_tail_s 5
+  @written """
+    h.observed_at>?-#{@written_s} AND h.observed_at>COALESCE((SELECT MAX(x.ended_at) FROM coding_turns x
+      WHERE x.task_id=t.task_id AND x.intent!='external'),0)+#{@own_tail_s}
+  """
+
   # The last turn may be a review. Never present its model as the one
   # selected on the primary thread or let a nested review replace its owner.
   @attributes """
@@ -19,10 +29,11 @@ defmodule FermixCore.Coding.Pages do
     CASE WHEN v.ended_at IS NULL THEN a.vendor END, h.native_id IS NOT NULL,
     (SELECT COUNT(*) FROM coding_threads x WHERE x.task_id=t.task_id AND x.role!='primary'),
     EXISTS (SELECT 1 FROM coding_config_reviews g WHERE g.state='pending' AND
-      (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/'))
+      (g.directory=t.worktree_root OR substr(g.directory,1,length(t.worktree_root)+1)=t.worktree_root||'/')),
+    #{String.replace(@written, "?", "unixepoch()")}
   """
   @attribute_keys ~w(folder_revision observed_at selected_model effective_model model_state last_result review_id
-    active_turn_id active_agent resumable children configuration_pending)a
+    active_turn_id active_agent resumable children configuration_pending written)a
 
   @tables """
   FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
@@ -293,20 +304,22 @@ defmodule FermixCore.Coding.Pages do
 
   defp annotate(fields, attrs) do
     {resumable, data} = Map.pop(Map.new(Enum.zip(@attribute_keys, attrs)), :resumable)
+    {written, data} = Map.pop(data, :written)
     merged = Map.merge(fields, %{data | configuration_pending: data.configuration_pending == 1})
     {reason, actions} = actions(merged, resumable)
 
     Map.merge(merged, %{
+      last_result: Protocol.outcome(merged.last_result),
       restriction: reason,
       allowed_actions: actions,
       needs_input: merged.status == "needs_input",
-      activity: activity(merged)
+      activity: activity(Map.put(merged, :written, written == 1))
     })
   end
 
   @turn_activity %{
-    "reserved" => "starting",
-    "dispatching" => "starting",
+    "reserved" => "running",
+    "dispatching" => "running",
     "running" => "running",
     "stopping" => "stopping",
     "needs_input" => "needs_answer"
@@ -314,8 +327,8 @@ defmodule FermixCore.Coding.Pages do
 
   @doc """
   The one state a session is in. A turn Fermix runs comes first, then
-  another app's hold, then idle, so no two apply. An outcome is a result,
-  never a state.
+  another app's hold or its write in the last minute, then idle, so no two
+  apply. An outcome is a result, never a state.
   """
   @spec activity(map()) :: String.t()
   def activity(%{active_turn_id: id, status: status})
@@ -323,7 +336,44 @@ defmodule FermixCore.Coding.Pages do
       do: Map.fetch!(@turn_activity, status)
 
   def activity(%{holder: "external"}), do: "open_elsewhere"
+  def activity(%{written: true}), do: "open_elsewhere"
   def activity(row) when is_map(row), do: "idle"
+
+  @doc "When the earliest minute of another app's writes now open ends, nil when none is open."
+  @spec writes(term(), integer()) :: {:ok, integer() | nil} | {:error, term()}
+  def writes(conn, now) when is_integer(now) do
+    sql = """
+    SELECT MIN(h.observed_at)+#{@written_s} FROM coding_tasks t
+      JOIN coding_threads h ON h.thread_id=t.primary_thread WHERE #{@written}
+    """
+
+    with {:ok, [[due]]} <- DB.query_all(conn, sql, [now]), do: {:ok, due}
+  end
+
+  @doc """
+  End the minutes that closed after `since` and by `now` with a row change,
+  never on a session Fermix is running a turn on, whose row that turn moves.
+  Runs inside the caller's transaction.
+  """
+  @spec lapse(term(), integer(), integer()) :: {:ok, [map()]} | {:error, term()}
+  def lapse(conn, since, now) when is_integer(since) and is_integer(now) do
+    sql = """
+    UPDATE coding_tasks SET revision=revision+1 WHERE task_id IN (
+      SELECT t.task_id FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
+      WHERE #{@written} AND h.observed_at<=?-#{@written_s}
+        AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL))
+    RETURNING home,owner
+    """
+
+    with {:ok, rows} <- DB.query_all(conn, sql, [since, now]),
+         {:ok, [[executor]]} <- DB.query_all(conn, "SELECT executor_id FROM coding_executor", []) do
+      scopes =
+        for {[home, owner], n} <- Enum.frequencies(rows),
+            do: %{home: home, owner: owner, executor_id: executor, changed: n}
+
+      {:ok, scopes}
+    end
+  end
 
   defp actions(%{status: "unavailable"}, _), do: {"missing_cli", ~w(forget)}
   defp actions(%{restricted: true}, _), do: {"access_required", ~w(grant forget)}

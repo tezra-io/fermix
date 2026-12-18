@@ -380,7 +380,7 @@ defmodule FermixCoding.ClaudeTest do
       assert item["text"] == "python3 -m unittest -v test_tip"
     end
 
-    assert started["phase"] == "started" and not Map.has_key?(started, "status")
+    assert started["phase"] == "started" and started["status"] == "running"
     assert final["phase"] == "final" and final["status"] == "completed"
   end
 
