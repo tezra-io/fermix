@@ -63,6 +63,29 @@ defmodule FermixCore.Coding.ActivityTest do
     end
   end
 
+  test "a step that finishes late keeps the place it started in, on a reload and after it" do
+    s = row(initial(), "command", %{"item_id" => "c1", "phase" => "started"})
+    s = row(s, "progress", %{"phase" => "thinking"})
+    s = row(s, "reply", %{"item_id" => "r1", "text" => "Still testing", "phase" => "final"})
+    s = row(s, "command", %{"item_id" => "c1", "phase" => "final", "status" => "completed"})
+    s = row(s, "progress", %{"phase" => "thinking"})
+
+    for client <- [:phone, :desktop] do
+      shown = &{&1["kind"], &1["item_id"], &1["seq"]}
+      reload = Activity.snapshot(s, client, 0)
+
+      assert [{"command", "c1", 4}, {"reply", "r1", 3}, {"progress", nil, 5}] ==
+               Enum.map(reload.items, shown)
+
+      assert %{
+               seq: 5,
+               resync: false,
+               items: [%{"status" => "completed"}, %{"kind" => "progress"}]
+             } =
+               Activity.snapshot(s, client, 3)
+    end
+  end
+
   test "a step's file names reach only the desktop, as its command does" do
     facts = %{"item_id" => "r1", "name" => "Read", "files" => ["notes.md"], "count" => 1}
     s = row(initial(), "tool", Map.put(facts, "phase", "started"))

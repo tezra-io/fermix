@@ -2079,7 +2079,11 @@ the same task ID for filtered lists and All.
 `coding_live` after the last applied position. Positions belong to one
 turn and one display class. Never share them between phone and desktop.
 Replace a partial item with the same item ID, then replace it by its final
-form. On a gap, use the current view and an explicit history page. Only
+form. Items come in the order they first appeared: a step updated later
+keeps its place and takes a new `seq`, its latest change, so draw items in
+the order they come, never sorted by `seq`. `usage` and `progress` say how
+the turn stands now and move to the end when they change. On a gap, use
+the current view and an explicit history page. Only
 the desktop receives public summaries or live usage. No raw reasoning
 content or signature is forwarded.
 

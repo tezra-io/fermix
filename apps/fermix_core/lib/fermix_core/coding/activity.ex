@@ -8,6 +8,7 @@ defmodule FermixCore.Coding.Activity do
   @budget 28_000
   @empty %{seq: 0, floor: 0, items: []}
   @kinds ~w(progress plan tool command edit reply warning usage summary attachment compaction user)
+  @status ~w(usage progress)
   @fields ~w(kind text item_id phase status name files count total input output cached reasoning scope estimate digest
               category summary server)
 
@@ -32,41 +33,45 @@ defmodule FermixCore.Coding.Activity do
 
   defp mobile(stream, item), do: record(stream, item)
 
+  # Items are kept newest first, in the order they first appeared: an
+  # updated step keeps its place and takes a new `seq`, so a reload draws
+  # it where it started. Usage and progress say how the turn stands now,
+  # so each moves to the newest place.
   defp record(stream, item) do
     seq = stream.seq + 1
-    {old, rest} = replace(stream.items, item)
-    merged = coalesce(item, old) |> Map.put("seq", seq)
 
-    row =
-      if byte_size(Jason.encode!(merged)) > 16_384,
-        do: %{"kind" => "gap", "seq" => seq},
-        else: merged
-
-    {items, dropped} = Enum.split([row | rest], @window)
-
-    floor =
-      case dropped do
-        [] -> stream.floor
-        [last] -> max(stream.floor, last["seq"])
+    items =
+      case Enum.find_index(stream.items, &same?(&1, item)) do
+        nil -> [settled(item, nil, seq) | stream.items]
+        at -> placed(stream.items, at, item, seq)
       end
 
-    %{seq: seq, items: items, floor: floor}
+    {kept, dropped} = Enum.split(items, @window)
+    floor = Enum.reduce(dropped, stream.floor, &max(&1["seq"], &2))
+    %{seq: seq, items: kept, floor: floor}
   end
 
-  defp replace(items, %{"kind" => kind} = row) do
+  defp placed(items, at, %{"kind" => kind} = item, seq) when kind in @status do
+    {old, rest} = List.pop_at(items, at)
+    [settled(item, old, seq) | rest]
+  end
+
+  defp placed(items, at, item, seq), do: List.update_at(items, at, &settled(item, &1, seq))
+
+  defp settled(item, old, seq) do
+    merged = coalesce(item, old) |> Map.put("seq", seq)
+
+    if byte_size(Jason.encode!(merged)) > 16_384,
+      do: %{"kind" => "gap", "seq" => seq},
+      else: merged
+  end
+
+  defp same?(candidate, %{"kind" => kind} = row) do
     key = row["item_id"]
 
-    same = fn candidate ->
-      candidate["kind"] == kind and
-        (kind in ["usage", "progress"] or
-           (is_binary(key) and candidate["item_id"] == key) or
-           (kind == "reply" and is_nil(key) and candidate["phase"] == "partial"))
-    end
-
-    case Enum.split_with(items, same) do
-      {[old | _], other} -> {old, other}
-      {[], other} -> {nil, other}
-    end
+    candidate["kind"] == kind and
+      (kind in @status or (is_binary(key) and candidate["item_id"] == key) or
+         (kind == "reply" and is_nil(key) and candidate["phase"] == "partial"))
   end
 
   defp coalesce(%{"phase" => "delta", "text" => text} = item, old) when is_binary(text) do
@@ -90,7 +95,7 @@ defmodule FermixCore.Coding.Activity do
   def snapshot(s, client, after_seq)
       when client in [:phone, :desktop] and is_integer(after_seq) and after_seq >= 0 do
     stream = Map.get(s, client, @empty)
-    rows = Enum.take_while(stream.items, &(&1["seq"] > after_seq))
+    rows = Enum.filter(stream.items, &(&1["seq"] > after_seq))
     cards = for {_, c} <- s.cards, not Map.get(c, :answered, false), do: c.view
     pending = headers(cards)
     {visible, _} = Enum.reduce_while(rows, {[], byte_size(Jason.encode!(pending))}, &add/2)
