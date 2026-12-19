@@ -128,7 +128,7 @@ defmodule FermixCoding.Claude do
     mode = mode(info["current_permission_mode"])
 
     if is_binary(mode) and (is_nil(s.mode) or mode == s.mode) and
-         supported?(info["claude_code_version"]) do
+         is_binary(info["claude_code_version"]) do
       policy = %{"mode" => mode, "bash_sandbox" => info["sandbox_enabled"]}
       event = %{"type" => "bound", "native_id" => s.id, "effective" => policy}
       {:ok, %{s | stage: :bound, mode: mode}, [{:event, event}]}
@@ -447,10 +447,4 @@ defmodule FermixCoding.Claude do
   def mode("default"), do: "manual"
   def mode(value) when value in ["manual", "acceptEdits", "auto", "plan"], do: value
   def mode(_), do: nil
-
-  @spec supported?(term()) :: boolean()
-  def supported?(version) when is_binary(version),
-    do: Regex.match?(~r/\A2\.1\.(34[6-9]|3[5-9]\d)\z/, version)
-
-  def supported?(_), do: false
 end

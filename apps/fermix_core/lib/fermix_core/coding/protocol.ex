@@ -73,8 +73,6 @@ defmodule FermixCore.Coding.Protocol do
     "account_changed" =>
       "The CLI login changed. Verify the account on this computer before continuing.",
     "cli_unavailable" => "Install the coding CLI on the selected computer and check again.",
-    "unsupported_cli" =>
-      "This CLI version is not supported. Check the installation on the selected computer.",
     "expired" => "Renew the CLI sign-in on the selected computer and check again.",
     "authentication_required" =>
       "Check the CLI account on the selected computer before resuming.",

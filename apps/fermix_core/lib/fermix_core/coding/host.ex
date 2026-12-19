@@ -88,9 +88,6 @@ defmodule FermixCore.Coding.Host do
       {:ok, version} ->
         Map.put(verify(v, program, opts), :version, version)
 
-      {:error, {:unsupported_cli, version}} ->
-        Map.put(unavailable(v, :unsupported_cli), :version, version)
-
       {:error, :unverified_cli} ->
         unavailable(v, :unverified)
 
@@ -259,7 +256,7 @@ defmodule FermixCore.Coding.Host do
   defp unavailable(vendor, state) do
     action =
       cond do
-        state in [:missing, :not_permitted, :unsupported_cli] -> :host
+        state in [:missing, :not_permitted] -> :host
         state in [:unverified, :worker_unavailable] -> nil
         true -> recovery(vendor)
       end

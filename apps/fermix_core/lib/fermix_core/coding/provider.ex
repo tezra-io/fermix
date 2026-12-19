@@ -4,8 +4,6 @@ defmodule FermixCore.Coding.Provider do
   handles have already been resolved against the current account and
   project. There is no generic command operation on either app contract.
   """
-  alias FermixCoding.Claude
-  alias FermixCoding.Codex
   alias FermixCore.Coding.ClaudeHost
   alias FermixCore.Coding.CodexRPC
   alias FermixCore.Coding.Native
@@ -13,10 +11,9 @@ defmodule FermixCore.Coding.Provider do
   alias FermixCore.Harness.Vendors
 
   @spec inspect_agent(map(), keyword()) :: {:ok, map()} | {:error, term()}
-  def inspect_agent(%{cli_version: version} = task, opts)
-      when is_binary(version) and is_list(opts) do
-    with {:ok, ^version} <- supported(task.agent, version),
-         {:ok, exe} <- Vendors.binary(task.agent, opts),
+  def inspect_agent(%{agent: agent, cli_version: version} = task, opts)
+      when agent in ~w(codex claude) and is_binary(version) and is_list(opts) do
+    with {:ok, exe} <- Vendors.binary(agent, opts),
          {:ok, info} <- probe(task, exe, opts) do
       {:ok, Map.merge(info, %{version: version, binary: exe})}
     end
@@ -24,34 +21,24 @@ defmodule FermixCore.Coding.Provider do
 
   def inspect_agent(_, _), do: {:error, :unverified_cli}
 
+  @doc """
+  The installed release, for display. Fermix sets no version limit: the CLI is
+  the user's own install and updates on its own.
+  """
   @spec release(String.t(), String.t(), keyword()) ::
-          {:ok, String.t()}
-          | {:error, :unverified_cli | :worker_unavailable | {:unsupported_cli, String.t()}}
+          {:ok, String.t()} | {:error, :unverified_cli | :worker_unavailable}
   def release(agent, exe, opts)
       when agent in ~w(codex claude) and is_binary(exe) and is_list(opts) do
     with {:ok, line} <- Vendors.probe_version(agent, exe, opts),
          true <- String.valid?(line),
          [version] <- Regex.run(~r/\b\d{1,5}\.\d{1,5}\.\d{1,5}\b/, line) do
-      case supported(agent, version) do
-        {:ok, _} = result -> result
-        {:error, :unsupported_cli} -> {:error, {:unsupported_cli, version}}
-      end
+      {:ok, version}
     else
       {:error, :unverified_cli} -> {:error, :unverified_cli}
       {:error, _reason} -> {:error, :worker_unavailable}
       _ -> {:error, :unverified_cli}
     end
   end
-
-  defp supported("codex", v) do
-    if Codex.supported?(v), do: {:ok, v}, else: {:error, :unsupported_cli}
-  end
-
-  defp supported("claude", v) do
-    if Claude.supported?(v), do: {:ok, v}, else: {:error, :unsupported_cli}
-  end
-
-  defp supported(_, _), do: {:error, :unsupported_cli}
 
   defp probe(%{agent: "claude"} = task, exe, opts), do: ClaudeHost.probe(task, exe, opts)
 

@@ -69,13 +69,6 @@ defmodule FermixCoding.Codex do
 
   defp role(_), do: nil
 
-  @doc "Shared version gate for the CLI probe and native app-server handshake."
-  @spec supported?(term()) :: boolean()
-  def supported?(version) when is_binary(version),
-    do: Regex.match?(~r/\A0\.(177|178)\.\d+\z/, version)
-
-  def supported?(_), do: false
-
   @doc """
   What Codex takes as a picture: a still PNG, JPEG, GIF or WebP of any size,
   which the app-server scales down itself. It cannot read an animation.
@@ -203,12 +196,11 @@ defmodule FermixCoding.Codex do
 
   def native(%{stage: :init} = s, %{"id" => 1, "result" => %{"userAgent" => agent}})
       when is_binary(agent) do
-    with ["fermix/" <> version | _] <- String.split(agent, " ", parts: 2),
-         true <- supported?(version) do
-      {:ok, %{s | stage: :opening}, [{:write, %{"method" => "initialized"}}, open(s)]}
-    else
-      _ -> {:error, :incompatible}
-    end
+    # Any release is taken: the CLI is the user's own install, updated on its
+    # own. A frame this driver cannot read fails the turn as `incompatible`.
+    if String.starts_with?(agent, "fermix/"),
+      do: {:ok, %{s | stage: :opening}, [{:write, %{"method" => "initialized"}}, open(s)]},
+      else: {:error, :incompatible}
   end
 
   def native(%{stage: :opening} = s, %{

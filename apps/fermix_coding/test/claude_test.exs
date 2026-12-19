@@ -50,6 +50,17 @@ defmodule FermixCoding.ClaudeTest do
     {s, id}
   end
 
+  test "any Claude release binds, and a reply naming no release does not" do
+    {s, id, init} = opened("manual")
+    newer = put_in(init, ~w(response response claude_code_version), "2.2.0")
+
+    assert {:ok, _, [{:event, %{"type" => "bound", "native_id" => ^id}}]} =
+             Claude.native(s, newer)
+
+    nameless = update_in(init, ~w(response response), &Map.delete(&1, "claude_code_version"))
+    assert {:error, :incompatible} = Claude.native(s, nameless)
+  end
+
   test "pictures go to Claude as Base64 blocks before the text, and only as read pictures" do
     {s, _id, init} = opened("manual")
     assert {:ok, s, [{:event, %{"type" => "bound"}}]} = Claude.native(s, init)

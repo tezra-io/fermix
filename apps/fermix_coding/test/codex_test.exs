@@ -92,11 +92,11 @@ defmodule FermixCoding.CodexTest do
              })
   end
 
-  test "a verified native handshake accepts both qualified CLI families and rejects impostors" do
+  test "a native handshake accepts any Codex release and rejects another client" do
     assert {:ok, state, _} =
              Codex.control(Codex.new(@specimen), %{"type" => "open", "native_id" => nil})
 
-    for v <- ["0.177.4", "0.178.0"] do
+    for v <- ["0.177.4", "0.178.0", "0.179.0", "1.2.3"] do
       assert {:ok, _, [_, {:write, %{"method" => "thread/start"}}]} =
                Codex.native(state, %{
                  "id" => 1,
@@ -104,7 +104,7 @@ defmodule FermixCoding.CodexTest do
                })
     end
 
-    for agent <- ["fermix/0.179.0", "other/0.178.0", "fermix/0.178.0bad"] do
+    for agent <- ["other/0.178.0", "codex-cli/0.179.0"] do
       assert {:error, :incompatible} =
                Codex.native(state, %{"id" => 1, "result" => %{"userAgent" => agent}})
     end

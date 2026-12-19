@@ -2078,9 +2078,10 @@ A review returns a fixed read-only policy. On a task, `model_state` is
 `pending`, `confirmed` or `unknown`. A selected alias and a resolved model
 can differ. Only the provider's observed model establishes confirmation.
 
-An explicit `coding_check` reports the qualified version and, when
-known, a workspace or masked account label. `unsupported_cli` requires
-a compatible CLI on that computer. If the CLI switched accounts,
+An explicit `coding_check` reports the installed version and, when
+known, a workspace or masked account label. Fermix sets no version
+limit: any installed release is offered, and one whose replies Fermix
+cannot read fails its turn as `incompatible`. If the CLI switched accounts,
 `account_changed` with a proposed `account_id` and `account_revision`
 pauses discovery. Confirm the new account and billing method before
 `coding_rebind` with that account and revision. A different sign-in, a

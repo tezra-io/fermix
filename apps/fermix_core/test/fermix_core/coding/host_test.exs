@@ -154,7 +154,7 @@ exit 1
     assert %{account_id: ^id} = Host.check("claude", ctx.opts)
   end
 
-  test "the qualified Codex update reaches its own account probe", ctx do
+  test "a Codex update reaches its own account probe", ctx do
     file = Path.join(ctx.home, "codex")
 
     File.write!(file, ~S"""
@@ -172,8 +172,7 @@ exit 1
     assert %{state: :signed_out, version: "0.178.0"} = Host.check("codex", ctx.opts)
   end
 
-  test "an unsupported binary never sees an account query and a passive check never starts it",
-       ctx do
+  test "any installed release is checked, and a passive check never starts it", ctx do
     exe = Path.join(ctx.home, "codex")
 
     File.write!(exe, ~S"""
@@ -184,15 +183,19 @@ exit 1
       echo 'probed' >> "$HOME/log"
       exit 0
     fi
-    echo 'unexpected' >> "$HOME/log"
-    exit 1
+    IFS= read -r _init
+    echo '{"id":1,"result":{"userAgent":"fermix/9.0.1"}}'
+    IFS= read -r _ready
+    IFS= read -r _query
+    echo '{"id":2,"result":{"account":null}}'
+    IFS= read -r _close
     """)
 
     File.chmod!(exe, 0o700)
     assert %{ready: false} = Host.passive("codex", ctx.opts)
     refute File.exists?(Path.join(ctx.home, "log"))
 
-    assert %{ready: false, version: "9.0.1", state: :unsupported_cli, recovery: :host} =
+    assert %{ready: false, version: "9.0.1", state: :signed_out} =
              view =
              Host.check("codex", ctx.opts)
 

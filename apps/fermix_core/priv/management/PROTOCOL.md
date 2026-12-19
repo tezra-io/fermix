@@ -3022,8 +3022,8 @@ unavailable. The extra `coding` result contains the checked account handles,
 a workspace or masked account label where known, installed CLI version,
 billing type, supported recovery method, evidence timestamp and the
 execution computer's measured memory and limit. A failed memory read
-yields `code_capacity_unavailable`. An unqualified release returns
-`unsupported_cli` and cannot be selected to run a task. A login file is only evidence of a
+yields `code_capacity_unavailable`. Fermix sets no version limit on an
+installed CLI and no longer sends `unsupported_cli`. A login file is only evidence of a
 saved profile. Only successful native checks clear corresponding sign-out
 marks. Installation remains a prerequisite on the named computer. No
 installer URL, command, bearer token or login challenge is accepted here.
