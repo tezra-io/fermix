@@ -35,6 +35,25 @@ defmodule FermixCore.Coding.Home.Service do
   # A Code line is at most 32 KiB; leave the envelope its room.
   @notice_budget 28_000
 
+  # Picked out of the contract's request types (`Protocol.types/0`), which
+  # `Protocol.subset!/1` checks as this module compiles: the requests that
+  # change a session's place in the list, the ones that change which
+  # folders, grants or projects the list shows, the ones the home answers
+  # itself, and the project requests the home records.
+  @index_changes Protocol.subset!(~w(coding_update coding_notify coding_forget))
+  @refreshes Protocol.subset!(
+               ~w(coding_grant coding_ungrant coding_acknowledge coding_rebind coding_project_attach
+                  coding_project_detach coding_project_rename coding_project_remove)
+             )
+  @home_answers Protocol.subset!(
+                  ~w(coding_inbox coding_events coding_notice coding_read coding_presented
+                     coding_status coding_cancel)
+                )
+  @project_requests Protocol.subset!(
+                      ~w(coding_grant coding_projects coding_project_create coding_project_rename
+                         coding_project_attach coding_project_detach coding_project_remove)
+                    )
+
   @spec open(map(), keyword()) :: {:ok, map(), map()} | {:error, term()}
   def open(identity, opts \\ [])
 
@@ -278,18 +297,15 @@ defmodule FermixCore.Coding.Home.Service do
     end
   end
 
-  defp announce(s, type) when type in ~w(coding_update coding_notify coding_forget),
+  defp announce(s, type) when type in @index_changes,
     do: Activity.announce(s, {:coding_index, s.executor_id})
 
-  defp announce(s, type)
-       when type in ~w(coding_grant coding_ungrant coding_acknowledge coding_rebind coding_project_attach coding_project_detach coding_project_rename coding_project_remove),
-       do: Activity.announce(s, {:coding_refresh, s.executor_id})
+  defp announce(s, type) when type in @refreshes,
+    do: Activity.announce(s, {:coding_refresh, s.executor_id})
 
   defp announce(_, _), do: :ok
 
-  defp authority(type)
-       when type in ~w(coding_inbox coding_events coding_notice coding_read coding_presented coding_status coding_cancel),
-       do: :home
+  defp authority(type) when type in @home_answers, do: :home
 
   defp authority(_), do: :executor
 
@@ -313,8 +329,7 @@ defmodule FermixCore.Coding.Home.Service do
     Briefs.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
   end
 
-  defp route(scope, %{"type" => op} = req)
-       when op in ~w(coding_grant coding_projects coding_project_create coding_project_rename coding_project_attach coding_project_detach coding_project_remove) do
+  defp route(scope, %{"type" => op} = req) when op in @project_requests do
     Projects.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), req)
   end
 

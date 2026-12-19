@@ -9,6 +9,7 @@ defmodule FermixCore.Coding.Store.Stops do
   alias FermixCore.StoreSql, as: DB
 
   @batch 32
+  @outcome_kinds Enum.map_join(Protocol.outcomes(), ",", &"'#{&1}'")
 
   @doc "The most queued Stops one drain delivers."
   @spec batch() :: pos_integer()
@@ -98,7 +99,7 @@ defmodule FermixCore.Coding.Store.Stops do
     SELECT r.state,r.task_id,r.turn_id,coalesce(n.kind,json_extract(r.destination,'$.receipt.status'))
     FROM coding_routes r LEFT JOIN coding_notices n
       ON n.home=r.home AND n.owner=r.owner AND n.executor_id=r.executor_id
-      AND n.task_id=r.task_id AND n.turn_id=r.turn_id AND n.kind IN ('completed','failed','interrupted','unknown')
+      AND n.task_id=r.task_id AND n.turn_id=r.turn_id AND n.kind IN (#{@outcome_kinds})
     WHERE r.home=? AND r.actor=? AND r.request_id=? AND r.owner=? AND r.executor_id=?
       AND r.origin='coding_cancel' AND r.turn_id IS NOT NULL
     """

@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.Store.Turn do
   """
   require Logger
 
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.ConfigReview
@@ -14,7 +15,7 @@ defmodule FermixCore.Coding.Store.Turn do
   alias FermixCore.Coding.Store.ReviewStore
   alias FermixCore.StoreSql, as: DB
 
-  @outcomes ~w(completed failed interrupted unknown)
+  @outcomes Protocol.outcomes()
 
   @spec execute(term(), tuple() | :recover) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:begin, %{source: :code, roots: [root | _], action: action} = claim})

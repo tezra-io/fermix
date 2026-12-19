@@ -1,6 +1,9 @@
 defmodule FermixCore.Coding.Telemetry do
   @moduledoc "One content-free harness trace per interactive turn, including a review."
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Telemetry, as: HarnessTelemetry
+
+  @outcomes Protocol.outcomes()
 
   @doc "A post-commit point, correlated by an opaque notice ID and revision."
   @spec notice(map(), atom()) :: :ok
@@ -35,7 +38,7 @@ defmodule FermixCore.Coding.Telemetry do
 
   @spec finish(map(), String.t(), String.t() | nil) :: :ok
   def finish(%{rail: "code"} = run, status, reason)
-      when status in ~w(completed failed interrupted unknown) do
+      when status in @outcomes do
     record = Map.merge(run, %{completed_at: DateTime.utc_now(), status: status, reason: reason})
 
     if status == "completed",

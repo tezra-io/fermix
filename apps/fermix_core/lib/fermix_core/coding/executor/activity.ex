@@ -3,6 +3,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   require Logger
   alias FermixCoding.Items
   alias FermixCore.Coding.Home.Sync
+  alias FermixCore.Coding.Protocol
 
   @window 48
   @budget 28_000
@@ -11,6 +12,9 @@ defmodule FermixCore.Coding.Executor.Activity do
              compaction user gap)
   @status ~w(usage progress)
   @calls ~w(command files tool subagent)
+  # A status after which the journal is drained to a home on this computer:
+  # a question, its answer, a stop, and every outcome a turn settles with.
+  @drained [:needs_input, :resolved, :stopping | Map.values(Protocol.outcome_statuses())]
   @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope estimate
               digest category summary server steps role started_at ended_at calls command reason truncated)
 
@@ -210,16 +214,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   @spec publish(map(), map(), atom()) :: :ok
   def publish(scope, receipt, status)
       when is_map(scope) and is_map(receipt) and is_atom(status) do
-    if scope[:repo] &&
-         status in [
-           :needs_input,
-           :resolved,
-           :stopping,
-           :completed,
-           :failed,
-           :interrupted,
-           :unknown
-         ] do
+    if scope[:repo] && status in @drained do
       flush(scope)
     end
 

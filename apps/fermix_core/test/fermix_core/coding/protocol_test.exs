@@ -24,6 +24,28 @@ defmodule FermixCore.Coding.ProtocolTest do
     "text" => "Run the tests."
   }
 
+  test "the request types are the contract's, and a list naming another type is refused" do
+    types = Protocol.types()
+    assert "coding_turn" in types and "coding_inbox" in types
+    assert types == types |> Enum.uniq() |> Enum.sort()
+    assert Protocol.subset!(~w(coding_list coding_turn)) == ~w(coding_list coding_turn)
+
+    assert_raise ArgumentError, ~r/coding_lsit/, fn ->
+      Protocol.subset!(~w(coding_list coding_lsit))
+    end
+  end
+
+  test "a turn settles with one of four outcomes, each announced as its own status" do
+    assert Protocol.outcomes() == ~w(completed failed interrupted unknown)
+
+    assert Protocol.outcome_statuses() == %{
+             "completed" => :completed,
+             "failed" => :failed,
+             "interrupted" => :interrupted,
+             "unknown" => :unknown
+           }
+  end
+
   test "pure discovery and evidence reads do not enter the linked change journal" do
     for read <- ~w(files preview blob details options decision review_options review_evidence
                     findings spec_files spec_read configuration destination projects brief_options

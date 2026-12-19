@@ -52,6 +52,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Executor.BootIdentity
   alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Home.Follow
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Admission
   alias FermixCore.Coding.Store.Binding
   alias FermixCore.Coding.Store.BriefStore
@@ -74,12 +75,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Timeouts
 
   @compiled_env Mix.env()
-  @outcomes %{
-    "completed" => :completed,
-    "failed" => :failed,
-    "interrupted" => :interrupted,
-    "unknown" => :unknown
-  }
+  @outcomes Protocol.outcome_statuses()
   @file_name "coding.db"
   @vendors ~w(codex claude)
 

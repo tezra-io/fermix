@@ -14,6 +14,9 @@ defmodule FermixCore.Coding.Home.Stops do
   alias FermixCore.Memory.Repo
 
   @batch Store.Stops.batch()
+  # What the computer answers a Stop with: stopping, or the outcome the turn
+  # settled with as the apps read it.
+  @confirmed ["stopping" | Enum.map(Protocol.outcomes(), &Protocol.outcome/1)]
 
   @spec intent(map(), map()) :: map() | nil
   def intent(%{peer: _} = s, %{"type" => "coding_cancel"} = req) do
@@ -87,7 +90,7 @@ defmodule FermixCore.Coding.Home.Stops do
   end
 
   defp confirm(s, k, {:ok, %{"status" => status}})
-       when status in ~w(stopping completed failed stopped unknown) do
+       when status in @confirmed do
     result = %{k.stop.receipt | status: status}
     home(s, {:finish, s, k, {:confirmed, result}})
   end

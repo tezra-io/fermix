@@ -17,6 +17,9 @@ defmodule FermixCore.Coding.Home.Sync do
 
   @fields ~w(home owner kind task_id turn_id subject revision outcome seq event_id)a
   @max_signals Executor.Sync.max_signals()
+  @outcomes Protocol.outcomes()
+  # A turn's words: its live statuses, then the outcomes it settles with.
+  @relayed ~w(running resolved needs_input stopping) ++ @outcomes
 
   @spec actionable(map(), map()) :: {:ok, boolean()} | {:error, term()}
   def actionable(%{peer: %{connected: false}}, %{kind: kind}) when kind in ~w(request login),
@@ -36,7 +39,7 @@ defmodule FermixCore.Coding.Home.Sync do
     end
   end
 
-  def actionable(_, %{kind: kind}) when kind in ~w(completed failed interrupted unknown),
+  def actionable(_, %{kind: kind}) when kind in @outcomes,
     do: {:ok, true}
 
   @doc """
@@ -127,9 +130,6 @@ defmodule FermixCore.Coding.Home.Sync do
       _ -> :quiet
     end
   end
-
-  # A turn's words.
-  @relayed ~w(running resolved needs_input stopping completed interrupted failed unknown)
 
   defp relay(s, %{"kind" => "activity", "task" => task, "status" => status})
        when is_binary(task) and status in @relayed do

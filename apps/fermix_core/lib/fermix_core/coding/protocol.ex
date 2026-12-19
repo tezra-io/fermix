@@ -25,6 +25,37 @@ defmodule FermixCore.Coding.Protocol do
               {key, {required, Map.keys(fields) -- required}}
             end)
 
+  @types @commands |> Map.keys() |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort()
+
+  @doc "Every request type the contract defines."
+  @spec types() :: [String.t(), ...]
+  def types, do: @types
+
+  @doc """
+  `types` unchanged when every one is a request type of the contract. A list
+  that picks some request types out, such as the ones the home answers
+  itself, passes through this where it is defined, so a type outside the
+  contract fails the build.
+  """
+  @spec subset!([String.t()]) :: [String.t()]
+  def subset!(types) when is_list(types) do
+    case types -- @types do
+      [] -> types
+      unknown -> raise ArgumentError, "not a Code request type: #{Enum.join(unknown, ", ")}"
+    end
+  end
+
+  # The outcomes a turn settles with; `Coding.Store.Turn` records one.
+  @outcomes ~w(completed failed interrupted unknown)a
+
+  @doc "The outcomes a turn settles with, as the ledger and the journal spell them."
+  @spec outcomes() :: [String.t(), ...]
+  def outcomes, do: Enum.map(@outcomes, &Atom.to_string/1)
+
+  @doc "Each outcome with the status `Coding.Executor.Activity.publish/3` announces for it."
+  @spec outcome_statuses() :: %{String.t() => atom()}
+  def outcome_statuses, do: Map.new(@outcomes, &{Atom.to_string(&1), &1})
+
   # Most reads are identified by the absence of a mutation revision in
   # the contract. Probes, consumed login results and uploads also change state.
   @reads for {{type, _}, {fields, _}} <- @commands,

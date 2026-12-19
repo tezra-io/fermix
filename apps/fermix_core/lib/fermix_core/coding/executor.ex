@@ -24,6 +24,17 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.MachineStore
 
+  # Families of the contract's request types (`Protocol.types/0`), each
+  # answered by one module; `Protocol.subset!/1` checks them as this module
+  # compiles.
+  @review_requests Protocol.subset!(
+                     ~w(coding_review_options coding_review_preview coding_review_evidence
+                        coding_findings)
+                   )
+  @config_requests Protocol.subset!(~w(coding_configuration coding_acknowledge))
+  @spec_requests Protocol.subset!(~w(coding_spec_files coding_spec_read coding_approve_spec))
+  @controls Protocol.subset!(~w(coding_steer coding_rule_preview coding_answer))
+
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
   def call(scope, %{"type" => "coding_continue"}) do
     with {:ok, agents} <- activate(scope, ~w(codex claude)) do
@@ -86,12 +97,11 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => op, "task_id" => id} = req)
-      when op in ~w(coding_review_options coding_review_preview coding_review_evidence coding_findings) do
+      when op in @review_requests do
     with {:ok, t} <- task(scope, id), do: Review.call(scope, t, req)
   end
 
-  def call(s, %{"type" => op} = req) when op in ["coding_configuration", "coding_acknowledge"],
-    do: ConfigReview.call(s, req)
+  def call(s, %{"type" => op} = req) when op in @config_requests, do: ConfigReview.call(s, req)
 
   def call(scope, %{"type" => "coding_options"} = req), do: Options.describe(scope, req)
   def call(scope, %{"type" => "coding_permission"} = req), do: Options.save(scope, req)
@@ -199,9 +209,7 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
-  def call(scope, %{"type" => op} = req)
-      when op in ~w(coding_spec_files coding_spec_read coding_approve_spec),
-      do: Spec.call(scope, req)
+  def call(scope, %{"type" => op} = req) when op in @spec_requests, do: Spec.call(scope, req)
 
   def call(scope, %{"type" => "coding_files", "task_id" => id} = req) do
     with {:ok, t} <- task(scope, id), do: Files.page(scope, t, req)
@@ -271,8 +279,7 @@ defmodule FermixCore.Coding.Executor do
     end
   end
 
-  def call(scope, %{"type" => type, "task_id" => id} = request)
-      when type in ~w(coding_steer coding_rule_preview coding_answer) do
+  def call(scope, %{"type" => type, "task_id" => id} = request) when type in @controls do
     with {:ok, _} <- task(scope, id), do: Live.control(scope, request)
   end
 

@@ -11,6 +11,12 @@ defmodule FermixCore.Coding.Home.Requests do
   alias FermixCore.Coding.Store
   alias FermixCore.Memory.Repo
 
+  # Picked out of the contract's request types (`Protocol.types/0`), which
+  # `Protocol.subset!/1` checks as this module compiles: the requests a
+  # repeat must run again, and the ones that name a project destination.
+  @repeated Protocol.subset!(~w(coding_read coding_presented coding_rule_preview))
+  @selecting Protocol.subset!(~w(coding_turn coding_update coding_approve_spec))
+
   @spec once(map(), map(), function()) :: {:ok, map()} | {:error, term()}
   # The consent row is itself a unique claim. Reopening it returns current
   # account evidence and never reads an earlier device's check.
@@ -19,8 +25,7 @@ defmodule FermixCore.Coding.Home.Requests do
   # Reads and presentation are idempotent by notice revision. Even a
   # repeated request must see a correction or withdrawal since its reply.
   def once(s, %{"type" => op}, run)
-      when op in ["coding_read", "coding_presented", "coding_rule_preview"] and
-             is_function(run, 1),
+      when op in @repeated and is_function(run, 1),
       do: run.(s)
 
   # The original computer's receipt settles a route the home left claimed
@@ -96,9 +101,8 @@ defmodule FermixCore.Coding.Home.Requests do
   defp reconcile(_, _, {:error, reason}), do: {:error, reason}
   defp reconcile(_, _, _), do: {:error, :invalid_receipt}
 
-  defp selection(%{"type" => op} = req)
-       when op in ["coding_turn", "coding_update", "coding_approve_spec"],
-       do: Map.take(req, ~w(project_id project_revision folder_id))
+  defp selection(%{"type" => op} = req) when op in @selecting,
+    do: Map.take(req, ~w(project_id project_revision folder_id))
 
   defp selection(_), do: nil
 

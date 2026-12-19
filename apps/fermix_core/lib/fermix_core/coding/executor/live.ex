@@ -35,12 +35,7 @@ defmodule FermixCore.Coding.Executor.Live do
   @handshake_ms 90_000
   # How long a session stays loaded after its turn, with nothing running.
   @retain_ms 600_000
-  @outcomes %{
-    "completed" => :completed,
-    "interrupted" => :interrupted,
-    "unknown" => :unknown,
-    "failed" => :failed
-  }
+  @outcomes Protocol.outcome_statuses()
 
   @spec revoke(atom() | nil, :all | {String.t(), String.t()}) :: :ok
   def revoke(registry, match) when is_atom(registry) do
