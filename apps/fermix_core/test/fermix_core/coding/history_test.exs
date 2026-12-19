@@ -881,6 +881,113 @@ defmodule FermixCore.Coding.HistoryTest do
     end
   end
 
+  # The golden history reply is the page History gives for this transcript,
+  # so the example an app builds its decoder from is the engine's own.
+  test "the golden history reply is the page History gives for its transcript", ctx do
+    golden =
+      Path.expand("../../../priv/companion/fixtures/coding_replies.jsonl", __DIR__)
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+      |> Enum.find(&(&1["request_id"] == "r3"))
+
+    task = %{ctx.task | task_id: golden["result"]["task_id"]}
+    use = fn id, name, input -> %{type: "tool_use", id: id, name: name, input: input} end
+    at = &"2026-12-18T09:0#{&1}:00Z"
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: "AAAA"}}
+    asked = "Match the totals to the ledger\n\nAttached files:\n- ledger.csv: /copies/l1.csv"
+
+    todos = [
+      %{content: "Read the ledger", status: "completed"},
+      %{content: "Fix the totals", status: "in_progress"}
+    ]
+
+    rows = [
+      %{type: "user", uuid: "u-1", message: %{content: [picture, %{type: "text", text: asked}]}},
+      %{
+        type: "assistant",
+        uuid: "a-1",
+        message: %{content: [%{type: "text", text: "Reading the ledger first."}]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-2",
+        message: %{
+          content: [
+            use.("call_03", "Bash", %{
+              command: "python3 totals.py",
+              description: "Run the totals script"
+            })
+          ]
+        }
+      },
+      %{
+        type: "user",
+        uuid: "u-2",
+        message: %{content: [%{type: "tool_result", tool_use_id: "call_03", is_error: false}]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-3",
+        message: %{content: [use.("call_04", "Edit", %{file_path: "/project/totals.py"})]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-4",
+        message: %{content: [use.("call_05", "WebSearch", %{query: "ledger rounding rules"})]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-5",
+        timestamp: at.(1),
+        message: %{
+          content: [
+            use.("call_06", "Agent", %{description: "Check the totals", subagent_type: "auditor"})
+          ]
+        }
+      },
+      %{
+        type: "user",
+        uuid: "u-3",
+        timestamp: at.(2),
+        toolUseResult: %{
+          agentId: "a1b2",
+          agentType: "auditor",
+          status: "completed",
+          totalToolUseCount: 4
+        },
+        message: %{content: [%{type: "tool_result", tool_use_id: "call_06", is_error: false}]}
+      },
+      %{
+        type: "assistant",
+        uuid: "a-6",
+        message: %{content: [use.("call_07", "TodoWrite", %{todos: todos})]}
+      },
+      %{type: "system", subtype: "compact_boundary", uuid: "s-1"},
+      %{
+        type: "assistant",
+        uuid: "a-7",
+        error: "authentication_failed",
+        isApiErrorMessage: true,
+        message: %{
+          model: "<synthetic>",
+          content: [
+            %{
+              type: "text",
+              text: "Failed to authenticate: OAuth session expired and could not be refreshed"
+            }
+          ]
+        }
+      }
+    ]
+
+    line = &(Jason.encode!(Map.merge(&1, %{sessionId: @id, cwd: "/project"})) <> "\n")
+    File.write!(task.source_path, Enum.map_join(rows, "", line) <> "{broken\n")
+    opts = Keyword.put(ctx.opts, :copies, "/copies")
+    assert {:ok, %{items: items}} = History.page(task, :desktop, %{}, opts)
+    assert golden["result"]["items"] == items |> Jason.encode!() |> Jason.decode!()
+  end
+
   test "a Codex message lists its pictures and the files Fermix named after it" do
     copies = "/copies"
     text = "Check these\n\nAttached files:\n- notes.txt: /copies/n1.txt"

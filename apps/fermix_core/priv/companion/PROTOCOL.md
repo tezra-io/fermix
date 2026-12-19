@@ -1828,12 +1828,15 @@ came from; a helper's row from `coding_children` keeps it. `holder` is one
 of `managed`, `external`, `idle` and `unknown`; read the hold from
 `activity` and `restriction`, which carry it as well. `coding.schema.json`
 holds the shape of a row (`coding_row`), an item (`coding_item`, its
-`kind` one of `coding_item_kind`), coverage and the list, rows, open,
-history, live and details replies, with a golden reply for each in
-`fixtures/coding_replies.jsonl`. Every history item, a `gap` included,
-carries an `item_id`. A live item (`coding_live_item`, in a `coding_live`
-or `coding_open` answer) is an item as history gives it, with its `seq`;
-a `progress` or `usage` item, or a reply still streaming, has no `item_id`.
+`kind` one of `coding_item_kind`, each kind with fields of its own and no
+others), coverage and the list, rows, open, history, live and details
+replies, with a golden reply for each in `fixtures/coding_replies.jsonl`;
+the history reply is the page the engine gives for a Claude Code
+transcript. Every history item, a `gap` included, carries an `item_id`. A
+live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
+is an item as history gives it, with its `seq`; a `progress` or `usage`
+item, a reply still streaming, or a `gap` in place of such a reply, has no
+`item_id`.
 The primary model stays attached to the task even during review. Unknown
 observations and handles are null. Pages carry `coverage` for each source
 with its agent, state and last observation in Unix seconds. An
@@ -2286,7 +2289,13 @@ the same task ID for filtered lists and All.
 `coding_live` after the last applied position. Positions belong to one
 turn and one display class. Never share them between phone and desktop.
 Replace a partial item with the same item ID, then replace it by its final
-form. A reply Claude streams is a partial `reply` with no `item_id`, which
+form. An item from a Fermix turn carries `phase`: `started` when a call, a
+helper or a Codex item begins, `partial` while a reply, plan or summary
+streams, and `final` once it is whole; an item a tail read carries none.
+A `progress` item's `phase` says what the turn is doing instead:
+`thinking`, `retry` when the agent's request to its provider failed and it
+tries again, or `auth_recovery_started` and then `auth_recovery_completed`
+while Codex renews its sign-in. A reply Claude streams is a partial `reply` with no `item_id`, which
 the reply's final form, with its `item_id`, replaces; an item that comes
 after the owner's accepted steer is a new one. A partial reply keeps its
 first 12,288 bytes: past them it carries `truncated: true` and the same
@@ -2314,7 +2323,8 @@ Use `coding_history` with `next_cursor` from the same device, display
 class and folder grant. A cursor names a place in the session's history,
 not a revision: a session another app is writing pages on from where it
 was, and its new items come at the end. A page can contain a `gap` for
-a damaged or oversized record. Continue while a cursor is present,
+a damaged or oversized record, with `reason` `invalid_record` or
+`item_too_large`. Continue while a cursor is present,
 including after a gap or an empty page. Reload on `stale_page`, which a
 cursor gets once its history is no longer the one it was read from: a
 Claude transcript written anew, or a Codex turn newer turns have pushed
@@ -2330,6 +2340,9 @@ a name, then files by the name the app gave them, or `File 2` for one sent
 nameless. The block Fermix added after the words to name its copies is
 taken out of `text`, and no path is sent. A message of pictures alone is a
 `user` item with empty `text`.
+The `text` of a `user`, `reply`, `plan` or `summary` item is at most 8,192
+bytes: a longer one is cut at a whole character and carries
+`truncated: true`, live and in history, and no request returns the rest.
 Every history item carries an `item_id`: a call keeps its own, a Codex
 item the ID Codex gave it, and any other item an opaque ID that is the
 same on every read. Key an item by `kind` and `item_id`; only a helper's
@@ -2339,7 +2352,9 @@ item `coding_history` gives for the same record: the same `kind`,
 `item_id`, `turn_ref` and fields, so an app can keep what it followed live
 once the turn ends. A live item can also carry `phase` and `seq`, a Claude
 call its `status` (below) and a Codex helper its `calls`, which history
-does not keep. Only history carries a command's `output_id`, and only
+does not keep. Only history, and a tail, which reads it, carry an
+`output_id`, the handle to a step's output: on a Codex `command`, and on
+the `tool_result` that answers a Claude call. Only
 history shows the owner's own message as a `user` item; on `coding_live`
 only an accepted steer is one. A line the agent wrote too long to read at
 all is a live `gap` with an `item_id` of its own, which history names by
@@ -2378,7 +2393,12 @@ to keep, with `reason` `item_too_large` and that item's `item_id` and
 from Claude Code's own tag, and `vendor_message`, Claude Code's own words for
 it (one line of at most 500 bytes), each only where Claude Code gave one. A
 warning read from history or a tail raises no notice and no push. A helper whose call fails before
-the helper starts ends there, with no `subagent` end. An MCP call carries
+the helper starts ends there, with no `subagent` end. A Claude call also
+carries `name`, Claude Code's own name for the tool (such as `Bash`,
+`Edit` or an MCP tool's full name), at most 128 bytes; a Codex `tool`
+carries the kind of Codex item it is (`mcpToolCall`, `dynamicToolCall`,
+`collabAgentToolCall`, `webSearch`, `imageView` or `imageGeneration`).
+Count by `category`, not by `name`. An MCP call carries
 `server`, the tool's server. The desktop also receives `summary`, at most
 160 bytes: the agent's own short phrase for the step where it gave one,
 otherwise the step's subject (a search pattern or query, a web host, a
@@ -2430,7 +2450,10 @@ its first `user` item is what its agent asked of it. Its `next_cursor`
 reads on only in that helper's history. A helper this computer cannot find, such as one whose
 agent kept no history for it, is `history_unavailable`.
 
-`scope` identifies a whole thread or a turn. Reasoning counts are part of
+A `usage` item, which only the desktop receives, carries `scope`, which
+identifies a whole thread (`thread`) or a turn (`turn`), and the token
+counts `input`, `output`, `cached`, `reasoning` and `total`, each null
+where the agent gave none; Claude Code gives no `total`. Reasoning counts are part of
 the output count when included by the provider. Do not add them again.
 
 ### Code dictation

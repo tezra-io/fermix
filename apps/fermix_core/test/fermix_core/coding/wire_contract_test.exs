@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.WireContractTest do
   use ExUnit.Case, async: true
 
   alias FermixCoding.Claude
+  alias FermixCoding.Codex
+  alias FermixCoding.Items
   alias FermixCore.Coding.Executor.Activity
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
@@ -253,6 +255,188 @@ defmodule FermixCore.Coding.WireContractTest do
 
     refute errors(%{"kind" => "edit", "seq" => 1}, "coding_live_item") == []
     refute errors(%{"kind" => "reply", "text" => "no place"}, "coding_live_item") == []
+  end
+
+  # Each kind's fields are its own: an item holds to the contract only with
+  # fields its kind names, so a renamed or retired field fails here.
+  test "each item kind has closed fields of its own, and a field the contract does not name is refused" do
+    retired = %{
+      "kind" => "command",
+      "item_id" => "call_03",
+      "status" => "completed",
+      "text" => "Run the totals script"
+    }
+
+    refute errors(retired, "coding_item") == []
+    refute errors(Map.put(retired, "seq", 1), "coding_live_item") == []
+    items = reply("r3")["result"]["items"]
+
+    assert ~w(user reply command tool_result files tool subagent checklist compaction warning gap) --
+             Enum.map(items, & &1["kind"]) == []
+
+    for %{"kind" => kind} = item <- items do
+      assert errors(item, "coding_item") == [], kind
+      refute errors(Map.put(item, "detail", "x"), "coding_item") == [], kind
+      live = Map.put(item, "seq", 1)
+      assert errors(live, "coding_live_item") == [], kind
+      refute errors(Map.put(live, "detail", "x"), "coding_live_item") == [], kind
+    end
+
+    said = %{"kind" => "reply", "item_id" => "r", "text" => "Done"}
+    refute errors(Map.put(said, "command", "ls"), "coding_item") == []
+    refute errors(Map.put(said, "phase", "final"), "coding_item") == []
+    gap = %{"kind" => "gap", "item_id" => "g", "reason" => "invalid_record"}
+    assert errors(gap, "coding_item") == []
+    refute errors(%{gap | "reason" => "unreadable"}, "coding_item") == []
+
+    for phase <- ~w(thinking retry auth_recovery_started auth_recovery_completed),
+        do:
+          assert(
+            errors(%{"kind" => "progress", "seq" => 1, "phase" => phase}, "coding_live_item") ==
+              []
+          )
+
+    refute errors(%{"kind" => "progress", "seq" => 1, "phase" => "final"}, "coding_live_item") ==
+             []
+
+    refute errors(%{"kind" => "progress", "item_id" => "p", "phase" => "retry"}, "coding_item") ==
+             []
+
+    usage = %{"kind" => "usage", "seq" => 1, "scope" => "turn", "input" => 3, "cached" => nil}
+    assert errors(usage, "coding_live_item") == []
+    refute errors(Map.put(usage, "words", 3), "coding_live_item") == []
+
+    refute errors(%{"kind" => "command", "seq" => 1, "category" => "run"}, "coding_live_item") ==
+             []
+
+    assert FermixCoding.Calls.categories() -- enum("coding_call_category") == []
+    assert enum("coding_call_category") -- FermixCoding.Calls.categories() == []
+  end
+
+  test "the items Codex gives, in history and live, hold to the item schemas" do
+    native = [
+      %{
+        "type" => "userMessage",
+        "id" => "u1",
+        "content" => [
+          %{"type" => "text", "text" => "Check the totals"},
+          %{"type" => "localImage", "path" => "/copies/p1.png"}
+        ]
+      },
+      %{"type" => "agentMessage", "id" => "m1", "text" => "Checking."},
+      %{"type" => "reasoning", "id" => "r1", "summary" => ["Reading", "Comparing sums"]},
+      %{"type" => "plan", "id" => "p1", "text" => "Read, then fix"},
+      %{
+        "type" => "commandExecution",
+        "id" => "c1",
+        "command" => "python3 totals.py",
+        "status" => "completed"
+      },
+      %{
+        "type" => "fileChange",
+        "id" => "f1",
+        "status" => "completed",
+        "changes" => [%{"path" => "/project/totals.py"}]
+      },
+      %{
+        "type" => "mcpToolCall",
+        "id" => "t1",
+        "server" => "ledger",
+        "tool" => "lookup",
+        "status" => "completed"
+      },
+      %{"type" => "webSearch", "id" => "w1", "query" => "rounding rules"},
+      helper("s1", "started", 1_797_000_000_000),
+      helper("s2", "completed", 1_797_000_060_000),
+      %{"type" => "contextCompaction", "id" => "k1"}
+    ]
+
+    for audience <- [:phone, :desktop],
+        item <- native,
+        shown <- Items.codex(item, audience, %{dir: "/project", copies: "/copies"}) do
+      assert errors(wire(Map.put(shown, :turn_ref, "t1")), "coding_item") == [], inspect(shown)
+    end
+
+    on = &%{"method" => &1, "params" => Map.merge(%{"threadId" => "thread-A"}, &2)}
+    done = &on.("item/completed", %{"item" => &1})
+
+    notifications = [
+      on.("item/started", %{"item" => %{"type" => "reasoning", "id" => "r1"}}),
+      on.("item/reasoning/summaryTextDelta", %{"itemId" => "r1", "delta" => "Reading"}),
+      on.("item/agentMessage/delta", %{"itemId" => "m1", "delta" => "Check"}),
+      on.("item/plan/delta", %{"itemId" => "p1", "delta" => "Read"}),
+      on.("turn/plan/updated", %{"plan" => [%{"step" => "Read", "status" => "inProgress"}]}),
+      on.("item/started", %{"item" => %{Enum.at(native, 4) | "status" => "inProgress"}}),
+      done.(Enum.at(native, 4)),
+      done.(Enum.at(native, 5)),
+      done.(Enum.at(native, 6)),
+      on.("item/started", %{"item" => Enum.at(native, 8)}),
+      %{
+        "method" => "item/completed",
+        "params" => %{"threadId" => "child-1", "item" => Enum.at(native, 4)}
+      },
+      on.("item/started", %{"item" => Enum.at(native, 9)}),
+      done.(Enum.at(native, 10)),
+      on.("error", %{"willRetry" => true, "error" => %{"message" => "Reconnecting"}}),
+      on.("modelProvider/authRecoveryStarted", %{}),
+      on.("modelProvider/authRecoveryCompleted", %{}),
+      on.("thread/tokenUsage/updated", %{
+        "tokenUsage" => %{"total" => %{"inputTokens" => 9, "outputTokens" => 2}}
+      })
+    ]
+
+    {events, _} =
+      Enum.flat_map_reduce(notifications, codex_turn(), fn frame, s ->
+        assert {:ok, next, out} = Codex.native(s, frame)
+        {for({:event, e} <- out, do: e), next}
+      end)
+
+    view = Enum.reduce(events, %{}, &Activity.append(&2, &1))
+
+    for client <- [:phone, :desktop] do
+      items = view |> Map.merge(%{cards: %{}, r: %{turn_id: "t"}}) |> Activity.snapshot(client, 0)
+
+      for item <- items.items,
+          do: assert(errors(wire(item), "coding_live_item") == [], inspect(item))
+    end
+
+    kinds = Activity.snapshot(Map.merge(view, %{cards: %{}, r: %{turn_id: "t"}}), :desktop, 0)
+
+    assert ~w(progress summary reply plan checklist command files tool subagent compaction usage) --
+             Enum.map(kinds.items, & &1["kind"]) == []
+  end
+
+  defp helper(id, kind, at) do
+    %{
+      "type" => "subAgentActivity",
+      "id" => id,
+      "kind" => kind,
+      "agentThreadId" => "child-1",
+      "agentPath" => "/root/auditor",
+      "startedAtMs" => at
+    }
+  end
+
+  # A Codex turn running on its thread, as the driver binds one.
+  defp codex_turn do
+    policy = %{"sandbox" => "workspace-write", "reviewer" => "user", "approval" => "on-request"}
+    s = Codex.new(%{"cwd" => "/project", "permissions" => policy})
+    {:ok, s, _} = Codex.control(s, %{"type" => "open", "native_id" => nil})
+    {:ok, s, _} = Codex.native(s, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.179.0"}})
+
+    opened = %{
+      "thread" => %{"id" => "thread-A", "status" => %{"type" => "idle"}},
+      "cwd" => "/project",
+      "model" => "gpt-test",
+      "approvalPolicy" => "on-request",
+      "approvalsReviewer" => "user",
+      "sandbox" => %{"type" => "workspaceWrite", "networkAccess" => false, "writableRoots" => []}
+    }
+
+    {:ok, s, [{:event, %{"type" => "bound"}}]} = Codex.native(s, %{"id" => 2, "result" => opened})
+    {:ok, s, _} = Codex.control(s, %{"type" => "send", "text" => "Check the totals"})
+    {:ok, s, _} = Codex.native(s, %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-1"}}})
+    s
   end
 
   test "the rows in the session fixture hold to the row schema" do

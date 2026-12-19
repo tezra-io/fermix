@@ -9,6 +9,11 @@ defmodule FermixCoding.Calls do
   """
 
   @max_bytes 160
+  @categories ~w(run edit read search web mcp plan subagent other)
+
+  @doc "Every `category` a call is counted under."
+  @spec categories() :: [String.t(), ...]
+  def categories, do: @categories
 
   @doc "A Claude Code tool call, by its tool name and input."
   @spec claude(String.t(), term(), String.t() | nil) :: %{String.t() => String.t()}
@@ -99,7 +104,7 @@ defmodule FermixCoding.Calls do
     end
   end
 
-  defp words(category, subject) do
+  defp words(category, subject) when category in @categories do
     case limit(subject) do
       nil -> %{"category" => category}
       text -> %{"category" => category, "summary" => text}
