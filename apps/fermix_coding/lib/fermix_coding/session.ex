@@ -88,8 +88,13 @@ defmodule FermixCoding.Session do
         _duplex -> @gate <> " 2>/dev/null"
       end
 
-    {executable, argv} = Wire.command("/bin/sh", ["-c", gate, "coding", program | args])
+    case Wire.command("/bin/sh", ["-c", gate, "coding", program | args]) do
+      {:ok, executable, argv} -> open_group(executable, argv, dir, env, mode)
+      {:error, :unsupported_platform} -> {:error, "unsupported_platform"}
+    end
+  end
 
+  defp open_group(executable, argv, dir, env, mode) do
     opts = [
       :binary,
       :exit_status,

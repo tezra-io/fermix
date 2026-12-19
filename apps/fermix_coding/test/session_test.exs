@@ -43,6 +43,14 @@ defmodule FermixCoding.SessionTest do
     refute Port.info(port)
   end
 
+  test "a platform the worker has no launch for is refused by name" do
+    assert {:error, :unsupported_platform} =
+             FermixCoding.Wire.command("/bin/sh", ["-c", "true"], {:unix, :freebsd})
+
+    assert {:ok, "/bin/sh", ["-c", "true"]} =
+             FermixCoding.Wire.command("/bin/sh", ["-c", "true"], {:unix, :linux})
+  end
+
   test "an unconfirmed group remains fenced and never produces a successful exit" do
     state = Map.put(stopped(), :probe, fn _ -> {:error, :eperm} end)
     assert {:noreply, state} = Session.handle_info(:kill, state)

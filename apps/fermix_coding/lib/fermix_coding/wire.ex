@@ -8,7 +8,7 @@ defmodule FermixCoding.Wire do
   @max 1_048_576
   @exits Map.new(
            ~w(cancelled cli_unavailable input_stalled port_closed invalid_input launch_failed
-                    invalid_launch start_failed)a,
+                    invalid_launch start_failed unsupported_platform)a,
            &{Atom.to_string(&1), &1}
          )
 
@@ -141,11 +141,18 @@ defmodule FermixCoding.Wire do
     Enum.map(env, fn {k, v} -> {String.to_charlist(k), String.to_charlist(v)} end) ++ remove
   end
 
-  @spec command(String.t(), [String.t()]) :: {String.t(), [String.t()]}
-  def command(program, args) when is_binary(program) and is_list(args) do
-    case :os.type() do
-      {:unix, :darwin} -> {Application.app_dir(:fermix_nif, "priv/disclaim"), [program | args]}
-      {:unix, :linux} -> {program, args}
+  @spec command(String.t(), [String.t()], {atom(), atom()}) ::
+          {:ok, String.t(), [String.t()]} | {:error, :unsupported_platform}
+  def command(program, args, os \\ :os.type()) when is_binary(program) and is_list(args) do
+    case os do
+      {:unix, :darwin} ->
+        {:ok, Application.app_dir(:fermix_nif, "priv/disclaim"), [program | args]}
+
+      {:unix, :linux} ->
+        {:ok, program, args}
+
+      _other ->
+        {:error, :unsupported_platform}
     end
   end
 end

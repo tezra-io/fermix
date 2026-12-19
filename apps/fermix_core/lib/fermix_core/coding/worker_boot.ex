@@ -72,8 +72,13 @@ defmodule FermixCore.Coding.WorkerBoot do
         "none"
       ] ++ boot ++ ["-s", "Elixir.FermixCoding.Boot", "main"]
 
-    {binary, argv} = Wire.command(Path.join(dir, "erlexec"), args)
+    case Wire.command(Path.join(dir, "erlexec"), args) do
+      {:ok, binary, argv} -> open_port(binary, argv, env)
+      {:error, :unsupported_platform} = refused -> refused
+    end
+  end
 
+  defp open_port(binary, argv, env) do
     opts = [
       :binary,
       :exit_status,
