@@ -95,7 +95,7 @@ defmodule FermixCore.Coding.Protocol do
                       stale_preview invalid_finding open_failed handshake_timeout invalid_event
                       answer_unconfirmed resume_unconfirmed review_too_large review_not_isolated
                       too_many_decisions pending_decision stop_unconfirmed worker_lost
-                      transport_timeout worker_unavailable operation_failed)
+                      transport_timeout worker_unavailable store_unavailable operation_failed)
   @failures Enum.uniq(
               FermixCoding.Wire.failures() ++ FermixCoding.Wire.reasons() ++ @engine_failures
             )

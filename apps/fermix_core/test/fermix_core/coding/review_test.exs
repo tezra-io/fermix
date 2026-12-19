@@ -135,6 +135,56 @@ defmodule FermixCore.Coding.ReviewTest do
     assert ReviewSnapshot.capture(s, t, Map.put(req, "spec_id", "s1")) == {:error, @fault}
   end
 
+  # A stored review is stale when its commit moved or a reviewed file
+  # changed; a checkout git cannot read, or a file the computer cannot
+  # read, is that fault, never a stale review.
+  test "a stored review names a git or file fault; only a moved commit or file is stale", ctx do
+    {dir, s, t, file} = reviewed_checkout(ctx)
+    {:ok, snapshot} = ReviewSnapshot.capture(s, t, %{"files" => [file], "text" => "Check."})
+    manifest = Enum.map(snapshot.files, &Map.new(&1, fn {k, v} -> {Atom.to_string(k), v} end))
+    row = %{base: snapshot.base, manifest: manifest, findings: [%{id: "f1", text: "Retry."}]}
+    s = %{s | store: CatalogStub.start!(fn {:review, {:read, _, "r1"}} -> {:ok, row} end)}
+    findings = %{"type" => "coding_findings", "review_id" => "r1"}
+    send = %{"review_id" => "r1", "finding_ids" => ["f1"]}
+
+    assert {:ok, %{stale: false}} = Review.call(s, t, findings)
+    assert {:ok, %{forward: {"r1", ["f1"]}}} = Review.selection_for_send(s, t, send)
+
+    assert Review.call(s, gone(ctx), findings) == {:error, :no_commit}
+    assert Review.selection_for_send(s, gone(ctx), send) == {:error, :no_commit}
+
+    path = Path.join(dir, "notes.txt")
+    File.chmod!(path, 0o000)
+    on_exit(fn -> File.chmod(path, 0o644) end)
+    assert Review.call(s, t, findings) == {:error, :eacces}
+    forward = Map.put(t, :forward, {"r1", ["f1"]})
+    assert Review.instruction(s, forward, "Fix.") == {:error, :eacces}
+
+    File.chmod!(path, 0o644)
+    File.write!(path, "The retry waits twice.\n")
+    assert {:ok, %{stale: true}} = Review.call(s, t, findings)
+    assert Review.selection_for_send(s, t, send) == {:error, :invalid_finding}
+  end
+
+  defp reviewed_checkout(ctx) do
+    File.mkdir_p!(Path.join(ctx.root, "repo"))
+    {:ok, dir} = PathPolicy.resolve_links(Path.join(ctx.root, "repo"))
+    File.write!(Path.join(dir, "notes.txt"), "The retry waits.\n")
+    git(dir, ~w(init -q))
+    git(dir, ~w(add notes.txt))
+    git(dir, ~w(-c user.name=Fixture -c user.email=fixture@example.test commit -q -m init))
+
+    s =
+      scope(ctx, fn
+        :seal_key -> {:ok, "seal"}
+        {:folder, _, "f1"} -> {:ok, %{approved: true, revision: 1, cwd: dir}}
+      end)
+
+    t = %{gone(ctx) | root: dir, cwd: dir}
+    {:ok, %{files: [%{file_id: file}]}} = Files.page(s, t, %{})
+    {dir, s, t, file}
+  end
+
   defp git(dir, args) do
     opts = [
       cwd: dir,

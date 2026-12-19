@@ -2212,8 +2212,9 @@ each `coding_details` entry and on a `warning` item: one of the words
 below (`coding_failure` in `coding.schema.json`), with `failure_message`,
 its sentence, beside it. A stopped turn says who stopped it
 (`owner_stop`, `access_revoked`), and an `unknown` one what the computer
-lost (`worker_lost`, `cleanup_unconfirmed`, `stop_unconfirmed`). No other
-word is sent: a reason the computer has no word for arrives as
+lost (`worker_lost`, `cleanup_unconfirmed`, `stop_unconfirmed`). A turn
+whose access the computer's coding database could not check fails
+`store_unavailable`, never `access_changed`. No other word is sent: a reason the computer has no word for arrives as
 `operation_failed`, and the computer's log names it. That holds for a turn
 recorded before this list too: a stored word the list does not name is
 read as `operation_failed`. Choose the icon and
@@ -2264,6 +2265,7 @@ also raises a sign-in notice.
 | `cancelled` | The work was cancelled before it finished. Check the execution computer before trying again. |  |
 | `worker_lost` | Fermix lost contact with the coding worker. Check the native session before continuing. |  |
 | `worker_unavailable` | The coding worker is unavailable on this computer. Check the engine installation. |  |
+| `store_unavailable` | The coding database is unavailable on this computer. Check the engine before continuing. |  |
 | `transport_timeout` | The coding worker stopped answering, so Fermix stopped it. Check the native session before continuing. |  |
 | `cleanup_unconfirmed` | Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing. |  |
 | `stop_unconfirmed` | Fermix could not confirm the stop. Check the original computer. |  |

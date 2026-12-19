@@ -86,20 +86,38 @@ defmodule FermixCore.Coding.Executor.ReviewSnapshot do
     if Regex.match?(@secret, value), do: {:error, :sensitive_evidence}, else: :ok
   end
 
-  @spec stale?(map(), map(), map()) :: boolean()
-  def stale?(s, t, r) when is_map(s) and is_map(t) and is_map(r) do
-    Checkout.head(t.root) != {:ok, r.base} or Enum.any?(r.manifest, &changed?(s, t, r.base, &1))
-  end
-
-  defp changed?(s, t, base, %{"name" => name, "sha256" => digest} = stored) do
-    with {:ok, bytes} <- Files.verified(s, t, name, digest),
-         file = %{relative: name, bytes: bytes, size: byte_size(bytes), sha256: digest},
-         {:ok, current} <- Checkout.evidence(t, file, base) do
-      stored != Map.new(metadata(current), fn {k, v} -> {Atom.to_string(k), v} end)
-    else
-      _ -> true
+  @doc """
+  Whether a stored review is stale: its commit moved or a reviewed file
+  changed. A git or file fault keeps its own code, never reads as stale.
+  """
+  @spec stale(map(), map(), map()) :: {:ok, boolean()} | {:error, term()}
+  def stale(s, t, r) when is_map(s) and is_map(t) and is_map(r) do
+    case Checkout.head(t.root) do
+      {:ok, base} when base == r.base -> any_changed(s, t, base, r.manifest)
+      {:ok, _moved} -> {:ok, true}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  defp changed?(_, _, _, _), do: true
+  defp any_changed(s, t, base, manifest) do
+    Enum.reduce_while(manifest, {:ok, false}, fn stored, unchanged ->
+      case changed(s, t, base, stored) do
+        {:ok, false} -> {:cont, unchanged}
+        answer -> {:halt, answer}
+      end
+    end)
+  end
+
+  defp changed(s, t, base, %{"name" => name, "sha256" => digest} = stored) do
+    with {:ok, bytes} <- Files.verified(s, t, name, digest),
+         file = %{relative: name, bytes: bytes, size: byte_size(bytes), sha256: digest},
+         {:ok, current} <- Checkout.evidence(t, file, base) do
+      {:ok, stored != Map.new(metadata(current), fn {k, v} -> {Atom.to_string(k), v} end)}
+    else
+      {:error, :file_changed} -> {:ok, true}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp changed(_, _, _, _), do: {:ok, true}
 end

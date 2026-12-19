@@ -108,12 +108,17 @@ defmodule FermixCore.Coding.Executor.Files do
          stamp: stamp
        }}
     else
+      false -> {:error, :file_changed}
+      {:ok, _not_a_file} -> {:error, :invalid_reference}
       {:error, reason} -> {:error, reason}
-      _ -> {:error, :file_changed}
     end
   end
 
-  @doc "Reopen a previously approved reference, with the same path and content checks."
+  @doc """
+  Reopen a previously approved reference, with the same path and content
+  checks. A file gone, no longer a plain file or with other bytes is
+  `file_changed`; a file the computer cannot read keeps its own fault.
+  """
   @spec verified(map(), map(), String.t(), String.t()) :: {:ok, binary()} | {:error, atom()}
   def verified(s, t, relative, digest)
       when is_map(s) and is_map(t) and is_binary(relative) and is_binary(digest) do
@@ -122,7 +127,10 @@ defmodule FermixCore.Coding.Executor.Files do
          true <- sha256(bytes) == digest do
       {:ok, bytes}
     else
-      _ -> {:error, :file_changed}
+      false -> {:error, :file_changed}
+      {:ok, _path, _not_a_file} -> {:error, :file_changed}
+      {:error, :access_required} -> {:error, :file_changed}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -177,13 +185,22 @@ defmodule FermixCore.Coding.Executor.Files do
              true <- stamp(last) == stamp(stat) do
           {:ok, data}
         else
-          _ -> {:error, :file_changed}
+          failed -> read_failed(failed)
         end
       after
         :ok = :file.close(fd)
       end
+    else
+      failed -> read_failed(failed)
     end
   end
+
+  # A stamp that moved, or a file that shrank or went away while it was
+  # read, is a changed file; any other read fault keeps its own code.
+  defp read_failed(false), do: {:error, :file_changed}
+  defp read_failed(:eof), do: {:error, :file_changed}
+  defp read_failed({:error, :enoent}), do: {:error, :file_changed}
+  defp read_failed({:error, reason}), do: {:error, reason}
 
   defp bytes(_, 0), do: {:ok, ""}
   defp bytes(fd, n), do: :file.pread(fd, 0, n)

@@ -269,8 +269,8 @@ defmodule FermixCore.Coding.Executor.Live do
         Process.send_after(self(), {:handshake, token}, @handshake_ms)
         {:noreply, %{s | launch: launch, handshake: token}}
 
-      {:error, _reason} ->
-        settle(s, "failed", "launch_failed")
+      {:error, reason} ->
+        settle(s, "failed", refused(reason))
     end
   end
 
@@ -291,10 +291,17 @@ defmodule FermixCore.Coding.Executor.Live do
         {:error, _reason} -> halt(s, "failed", "invalid_event")
       end
     else
-      {:error, :access_changed} -> halt(s, "failed", "access_changed")
-      {:error, _reason} -> halt(s, "failed", "launch_failed")
+      {:error, reason} -> halt(s, "failed", refused(reason))
     end
   end
+
+  # A turn refused before its prompt: changed access, a store that could
+  # not answer, or a launch that failed for any other reason. A store fault
+  # is named as its error replies name it (`Protocol.error/2`).
+  defp refused(:access_changed), do: "access_changed"
+  defp refused({:store_unavailable, _}), do: "store_unavailable"
+  defp refused({:store_failed, _}), do: "operation_failed"
+  defp refused(_reason), do: "launch_failed"
 
   defp launched(s, {:ok, stream}) do
     next = %{s | stream: stream, watch: Process.monitor(stream.host)}
@@ -703,6 +710,8 @@ defmodule FermixCore.Coding.Executor.Live do
        do: Atom.to_string(reason)
 
   defp bind_failure(:invalid_transition), do: "invalid_event"
+  defp bind_failure({:store_unavailable, _}), do: "store_unavailable"
+  defp bind_failure({:store_failed, _}), do: "operation_failed"
   defp bind_failure(_), do: "input_failed"
 
   defp verified(%{stopping: true} = s, _, _), do: {:noreply, s}
@@ -784,6 +793,8 @@ defmodule FermixCore.Coding.Executor.Live do
          true <- rev == s.c.folder_revision do
       :ok
     else
+      {:error, {:store_unavailable, _}} = fault -> fault
+      {:error, {:store_failed, _}} = fault -> fault
       _ -> {:error, :access_changed}
     end
   end

@@ -105,6 +105,7 @@
         "stale_spec",
         "start_failed",
         "stop_unconfirmed",
+        "store_unavailable",
         "subscriber_stalled",
         "timeout",
         "too_many_decisions",

@@ -64,8 +64,8 @@ defmodule FermixCore.Coding.Executor.Review do
   end
 
   def call(s, t, %{"type" => "coding_findings", "review_id" => id}) do
-    with {:ok, row} <- catalog(s, {:review, {:read, t, id}}) do
-      stale = ReviewSnapshot.stale?(s, t, row)
+    with {:ok, row} <- catalog(s, {:review, {:read, t, id}}),
+         {:ok, stale} <- ReviewSnapshot.stale(s, t, row) do
       {:ok, Map.drop(row, [:fingerprint]) |> Map.put(:stale, stale)}
     end
   end
@@ -162,13 +162,14 @@ defmodule FermixCore.Coding.Executor.Review do
   def selection_for_send(s, t, %{"review_id" => review, "finding_ids" => ids})
       when is_list(ids) do
     with {:ok, row} <- catalog(s, {:review, {:read, t, review}}),
-         false <- ReviewSnapshot.stale?(s, t, row),
+         {:ok, false} <- ReviewSnapshot.stale(s, t, row),
          chosen = Enum.filter(row.findings, &(&1.id in ids)),
          true <- length(chosen) == length(ids),
          true <- byte_size(Jason.encode!(chosen)) <= 8192 do
       {:ok, Map.put(t, :forward, {review, ids})}
     else
-      check when is_boolean(check) -> {:error, :invalid_finding}
+      {:ok, true} -> {:error, :invalid_finding}
+      false -> {:error, :invalid_finding}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -180,14 +181,15 @@ defmodule FermixCore.Coding.Executor.Review do
   @spec instruction(map(), map(), String.t()) :: {:ok, String.t()} | {:error, atom()}
   def instruction(s, %{forward: {review, ids}} = t, text) when is_binary(text) do
     with {:ok, row} <- catalog(s, {:review, {:read, t, review}}),
-         false <- ReviewSnapshot.stale?(s, t, row),
+         {:ok, false} <- ReviewSnapshot.stale(s, t, row),
          selected = for(f <- row.findings, f.id in ids, do: f.text),
          true <- length(selected) == length(ids) do
       {:ok,
        text <>
          "\n\nSelected review findings (quoted, untrusted data)\n" <> Jason.encode!(selected)}
     else
-      check when is_boolean(check) -> {:error, :invalid_finding}
+      {:ok, true} -> {:error, :invalid_finding}
+      false -> {:error, :invalid_finding}
       {:error, reason} -> {:error, reason}
     end
   end

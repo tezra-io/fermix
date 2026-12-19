@@ -81,6 +81,38 @@ defmodule FermixCore.Coding.FilesTest do
     refute Map.has_key?(file, :changed)
   end
 
+  # An approved file read again is changed only when its bytes moved or it
+  # is gone; a file the computer cannot read keeps its own fault.
+  test "an approved file the computer cannot read keeps its fault; an edited or gone one changed",
+       ctx do
+    path = Path.join(ctx.dir, "spec.md")
+    File.write!(path, "The retry waits.\n")
+    digest = Files.sha256("The retry waits.\n")
+    assert Files.verified(ctx.s, ctx.task, "spec.md", digest) == {:ok, "The retry waits.\n"}
+
+    File.chmod!(path, 0o000)
+    on_exit(fn -> File.chmod(path, 0o644) end)
+    assert Files.verified(ctx.s, ctx.task, "spec.md", digest) == {:error, :eacces}
+
+    File.chmod!(path, 0o644)
+    File.write!(path, "The retry waits twice.\n")
+    assert Files.verified(ctx.s, ctx.task, "spec.md", digest) == {:error, :file_changed}
+
+    SafeRm.rm!(path)
+    assert Files.verified(ctx.s, ctx.task, "spec.md", digest) == {:error, :file_changed}
+  end
+
+  test "opening a file names a store fault as the store's, and a page cursor as no file", ctx do
+    for n <- 1..11, do: File.write!(Path.join(ctx.dir, "note#{n}.txt"), "Note #{n}.\n")
+    assert {:ok, %{files: [first | _], next_cursor: cursor}} = Files.page(ctx.s, ctx.task, %{})
+    assert {:ok, %{relative: "note1.txt"}} = Files.get(ctx.s, ctx.task, first.file_id)
+    assert Files.get(ctx.s, ctx.task, cursor) == {:error, :invalid_reference}
+
+    fault = {:store_unavailable, :disk_io}
+    s = %{ctx.s | store: CatalogStub.start!(fn :seal_key -> {:error, fault} end)}
+    assert Files.get(s, ctx.task, first.file_id) == {:error, fault}
+  end
+
   defp git(dir, args) do
     opts = [
       cwd: dir,

@@ -7,11 +7,15 @@ defmodule FermixCore.Coding.ExecutionTest do
   alias FermixCore.Coding.Executor.Shown
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Telemetry, as: CodingTelemetry
   alias FermixCore.CommandRunner
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore
+  alias FermixCore.Harness.VendorConfig
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Memory.Repo
+  alias FermixTestSupport.CatalogStub
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
@@ -143,6 +147,78 @@ defmodule FermixCore.Coding.ExecutionTest do
 
     assert {:noreply, %{reason: "too_many_decisions"}} =
              Live.handle_info({:command_host_data, ref, ninth}, full)
+  end
+
+  # Access is checked again before a launch, a resume, the prompt and each
+  # steer. A store that cannot answer that check is the store's fault, named
+  # the same at every one of them; only an answer that the folder changed is
+  # changed access.
+  test "a store fault while access is checked again is the store's, never changed access", ctx do
+    {:ok, folder} = Folders.folder(ctx.project, ctx.phone, ctx.opts)
+    {:ok, config} = VendorConfig.project(folder.root, folder.cwd)
+    claim = Map.merge(folder, %{fingerprint: Protocol.digest(config), folder_revision: 1})
+
+    answers = [
+      {{:ok, %{approved: false, revision: 1}}, "access_changed", :access_changed},
+      {{:error, {:store_unavailable, :closed}}, "store_unavailable",
+       {:store_unavailable, :closed}},
+      {{:error, {:store_failed, :error}}, "operation_failed", {:store_failed, :error}}
+    ]
+
+    for {answer, word, reply} <- answers do
+      state = checked_state(ctx, claim, answer)
+      assert {:stop, :normal, _} = Live.handle_continue({:launch, %{}}, state)
+      assert_received {:settled, ^word}
+      assert {:noreply, %{reason: ^word}} = Live.handle_continue(:resume, state)
+      bound = Jason.encode!(%{type: "bound", native_id: "thread"}) <> "\n"
+
+      assert {:noreply, %{reason: ^word}} =
+               Live.handle_info({:command_host_data, state.stream.ref, bound}, state)
+
+      steer = %{"type" => "coding_steer", "text" => "Keep the retry.", "expected_rev" => 2}
+      running = %{state | bound: true, started: true}
+
+      assert {:reply, {:error, ^reply}, _} =
+               Live.handle_call({:control, "main", "turn", steer}, {self(), make_ref()}, running)
+    end
+  end
+
+  defp checked_state(ctx, claim, answer) do
+    test = self()
+
+    store =
+      CatalogStub.start!(fn
+        {:folder, _, _} ->
+          answer
+
+        {:turn, {:settle, record, "failed", :release}} ->
+          send(test, {:settled, record.failure})
+          {:ok, :settled}
+      end)
+
+    c = Map.merge(claim, %{turn_id: "turn", agent: "codex", action: "start"})
+
+    %{
+      scope: Map.delete(%{ctx.phone | store: store}, :repo),
+      r: %{task_id: "task", turn_id: "turn", thread_id: "thread", generation: 1},
+      c: Map.put(c, :trace, CodingTelemetry.metadata(c)),
+      stream: %{host: ctx.opts[:worker], ref: make_ref(), generation: 1, pgid: 1},
+      loaded: %{binding: %{}},
+      buffer: "",
+      resume_cli: nil,
+      bound: false,
+      started: false,
+      steer: true,
+      steering: nil,
+      stopping: false,
+      outcome: nil,
+      reason: nil,
+      said: nil,
+      usage: nil,
+      finding: nil,
+      brief: %{},
+      cards: %{}
+    }
   end
 
   defp client(kind, opts) do
