@@ -618,6 +618,31 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       assert left == [{:refuse, path, ["primary"], [{"primary", true}]}]
     end
 
+    # This build's decoder splits a table header on every dot, quoted or not,
+    # so a later release's `[fermix_core.providers."or.chard"]` reads here as
+    # another table and the record's path finds nothing. A refusal whose key
+    # this build cannot find is not run without: the newer Fermix saw the
+    # key. An entry recorded off for a table it cannot see changes nothing.
+    test "a recorded refusal this build cannot find in the file still stops it" do
+      text = ~S"""
+      [fermix_core.settings]
+      generation = 3
+      requires = [{path = ["fermix_core", "providers", "or.chard"], key = "primary", action = "refuse"}, {path = ["fermix_core", "voice", "or.chard"], key = "lantern", action = "off", switch = "enabled"}]
+
+      [fermix_core.providers."or.chard"]
+      primary = true
+      """
+
+      {_known, left} = SettingsGeneration.known(ConfigStore.decode(text), 2, @registry)
+      unseen = {:refuse, ["fermix_core", "providers", "or.chard"], ["primary"], []}
+      assert unseen in left
+      assert Enum.filter(left, &match?({:refuse, _path, _keys, _pairs}, &1)) == [unseen]
+
+      assert SettingsGeneration.notice("config.toml", 3, [unseen]) =~
+               ~s([fermix_core.providers."or.chard"] primary (recorded by the newer Fermix, ) <>
+                 "and not found in the file as this one reads it)"
+    end
+
     test "a key this build knows is unaffected, and a file of its own generation reads whole" do
       document = recorded_voice([%{voice_entry("refuse") | "key" => "rate"}])
       {known, left} = SettingsGeneration.known(document, 2, voice_registry())

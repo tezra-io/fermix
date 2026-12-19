@@ -145,9 +145,11 @@ generation and store floors its data satisfy, and to no older one.
   "primary", action = "refuse"}`, or `action = "off"` with `switch` beside it).
   An engine that reads a file stamped above its generation applies each entry
   for a key it does not know, names it once and writes the entry, as it was
-  written, and the key back when it saves. An action word it does not know
-  reads as refuse and a field it does not know is ignored, so a later
-  generation can add either; an entry missing its `path`, `key` or `action`, or
+  written, and the key back when it saves; a refusal recorded for a key it
+  cannot find in the file (its decoder splits a table header on every dot,
+  quoted or not) stops the boot too. An action word it does not know reads
+  as refuse and a field it does not know is ignored, so a later generation
+  can add either; an entry missing its `path`, `key` or `action`, or
   holding one of the wrong type, stops the boot naming the record. This form
   is frozen with generation 2, as every reader of it is. A provider table
   marked `primary = true` is one such entry. The registry copy carries every

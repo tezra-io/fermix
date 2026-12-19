@@ -48,8 +48,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
   A build reading a newer file applies each entry for a key it does not
   know, names it once and puts both back on save: off where it knows the
   switch, a refusal where it does not or where the action is one it cannot
-  read. A field it does not know is ignored, so a later generation can add
-  one; an entry without a `path` of strings, a `key` or an `action`, or an
+  read. A refusal recorded for a key it cannot find in the file (a table
+  name its decoder reads another way, such as a quoted one with a dot)
+  stops the boot too, as the newer Fermix saw the key. A field it does not
+  know is ignored, so a later generation can add one; an entry without a `path` of strings, a `key` or an `action`, or an
   `off` without its `switch`, cannot be read, and stops the boot naming the
   record. A switch chosen on this build drops its entry, so the section runs
   as chosen.
@@ -208,7 +210,8 @@ defmodule FermixCore.Setup.SettingsGeneration do
   # The keys and tables `registry` does not hold, each as the file's record
   # says, then the values `guards` withhold from what is left; a table
   # withheld whole is named alone, not beside a key of its own this build
-  # does not know.
+  # does not know. Then each refusal the record holds for a key this build
+  # cannot find.
   defp withheld(document, registry, guards) do
     record = record(document)
 
@@ -219,8 +222,21 @@ defmodule FermixCore.Setup.SettingsGeneration do
     tables = for {:table, path} <- refused, do: path
 
     Enum.reject(unknown, fn entry -> Enum.any?(tables, &inside?(entry_path(entry), &1)) end) ++
-      refused
+      refused ++ unseen(record, document)
   end
+
+  # A refusal recorded for a key no table of the file holds as this build
+  # reads it (a table name it reads another way, or the key edited out since
+  # the newer Fermix wrote the record): that Fermix saw the key, so this one
+  # does not run without it. An entry recorded off changes nothing here, as
+  # a table this build cannot see does not run.
+  defp unseen(record, document) do
+    for {path, key, :refuse, _fields} <- record,
+        not Enum.any?(tables_at(document, path, []), &held?(&1, key)),
+        do: {:refuse, path, [key], []}
+  end
+
+  defp held?({_path, table}, key), do: match?({:ok, _value}, value_of(table, key))
 
   defp entry_path({:key, path, key}), do: path ++ [key]
   defp entry_path({:table, path}), do: path
@@ -485,6 +501,11 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp named({:key, path, key}), do: "[#{Enum.join(path, ".")}] #{key}"
   defp named({:table, path}), do: "[#{Enum.join(path, ".")}]"
 
+  defp named({:refuse, path, [key], []}),
+    do:
+      "#{table_name(path)} #{key} (recorded by the newer Fermix, and not found in the file " <>
+        "as this one reads it)"
+
   defp named({:refuse, path, keys, pairs}), do: named({:values, path, keys, pairs, []})
 
   defp named({:off, path, key, _switch}),
@@ -642,6 +663,9 @@ defmodule FermixCore.Setup.SettingsGeneration do
         "#{field_name(name)} = #{toml(value)}"
       end) <> "}"
   end
+
+  # A table's TOML name, each segment a dot or a space would misread quoted.
+  defp table_name(path), do: "[" <> Enum.map_join(path, ".", &field_name/1) <> "]"
 
   defp field_name(name) do
     if Regex.match?(~r/\A[A-Za-z0-9_-]+\z/, name), do: name, else: Jason.encode!(name)
