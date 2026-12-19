@@ -44,7 +44,7 @@ defmodule FermixCore.StoreSql do
 
       {:error, rollback_error} ->
         Logger.error(
-          "Kept-thing transaction rollback failed: #{inspect(rollback_error)} " <>
+          "Store transaction rollback failed: #{inspect(rollback_error)} " <>
             "(original error: #{inspect(reason)})"
         )
 
