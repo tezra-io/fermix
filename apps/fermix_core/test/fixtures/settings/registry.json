@@ -739,6 +739,62 @@
           }
         }
       ],
+      "fermix_core.cues.mandates.*": [
+        {
+          "withholds": [
+            "mode"
+          ],
+          "accepts": {
+            "mode": {
+              "exact": [
+                "approve",
+                "auto"
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.cues.sources.*": [
+        {
+          "withholds": "table",
+          "accepts": {
+            "algorithm": {
+              "exact": [
+                "sha1",
+                "sha256",
+                "sha512"
+              ]
+            },
+            "id": {
+              "exact": [
+                "content_hash"
+              ]
+            },
+            "kind": {
+              "exact": [
+                "feed",
+                "local_push",
+                "stream",
+                "webhook"
+              ]
+            },
+            "preset": {
+              "exact": [
+                "github",
+                "rss",
+                "x_accounts"
+              ]
+            },
+            "verify": {
+              "exact": [
+                "hmac",
+                "shared_secret",
+                "standard_webhooks"
+              ]
+            }
+          }
+        }
+      ],
       "fermix_core.harness": [
         {
           "withholds": [
@@ -1220,6 +1276,32 @@
               "exact": [
                 "all",
                 "selected"
+              ]
+            }
+          }
+        }
+      ],
+      "sandbox.env.*": [
+        {
+          "withholds": "table",
+          "accepts": {
+            "source": {
+              "exact": [
+                "command",
+                "env"
+              ]
+            }
+          }
+        }
+      ],
+      "sandbox.env.sources.*": [
+        {
+          "withholds": "table",
+          "accepts": {
+            "source": {
+              "exact": [
+                "command",
+                "env"
               ]
             }
           }

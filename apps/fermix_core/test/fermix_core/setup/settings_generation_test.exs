@@ -3,6 +3,7 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
 
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Home.Archive.ConfigText
+  alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.SettingsGeneration
   alias FermixCore.Setup.SettingsRegistry
 
@@ -313,6 +314,63 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
                left.(%{"engine" => "orchard", "voice" => "reed"})
     end
 
+    # A table that cannot run without the value is withheld whole, named
+    # once, with no key of its own this build does not know named beside it,
+    # and put back whole where the render has none; its siblings stay.
+    test "a guard on a table withholds the table whole, under any name a wildcard matches" do
+      registry = Map.put(@registry, ["fermix_core", "sources", "*"], ["kind", "url"])
+
+      guards = %{
+        ["fermix_core", "sources", "*"] => [{:table, %{"kind" => {:exact, ["feed"]}}}]
+      }
+
+      document = %{
+        "fermix_core" => %{
+          "settings" => %{"generation" => 3},
+          "sources" => %{
+            "orchard" => %{"kind" => "pigeon", "url" => "u", "lantern" => "kept"},
+            "meadow" => %{"kind" => "feed", "url" => "m"}
+          }
+        }
+      }
+
+      {known, left} = SettingsGeneration.known(document, 2, registry, guards)
+      assert left == [{:table, ["fermix_core", "sources", "orchard"]}]
+      assert known["fermix_core"]["sources"] == %{"meadow" => %{"kind" => "feed", "url" => "m"}}
+
+      own = put_in(document, ["fermix_core", "settings", "generation"], 2)
+      assert SettingsGeneration.known(own, 2, registry, guards) == {own, []}
+
+      previous = """
+      [fermix_core.settings]
+      generation = 3
+
+      [fermix_core.sources.orchard]
+      kind = "pigeon"
+      url = "u"
+      lantern = "kept"
+      """
+
+      rendered = "[fermix_core.sources.meadow]\nkind = \"feed\"\nurl = \"m\"\n"
+
+      carried =
+        SettingsGeneration.carried(
+          rendered,
+          previous,
+          document,
+          &unread_baseline/0,
+          2,
+          registry,
+          guards
+        )
+
+      assert ConfigText.value(carried, "fermix_core.sources.orchard", "lantern") ==
+               {:ok, ~s("kept")}
+
+      assert ConfigText.value(carried, "fermix_core.sources.meadow", "kind") == {:ok, ~s("feed")}
+      assert length(ConfigText.tables(carried, "fermix_core.sources.orchard")) == 1
+    end
+
     # Keys checked against each other: one refused withholds them all, so
     # none is checked against a default it was not written for, and they
     # come back together, a key the newer file did not hold left out.
@@ -462,6 +520,25 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     end
   end
 
+  # A guard on keys neither file holds would never reach the registry, and
+  # its value would stop the boot as if it had none.
+  test "every guard checks keys one of the settings files holds" do
+    held =
+      for file <- SettingsRegistry.files(),
+          {path, guards} <- SettingsRegistry.guards(file),
+          {withholds, domains} <- guards,
+          do: {Enum.join(path, "."), withholds, Enum.sort(Map.keys(domains))}
+
+    for {table, guards} <- ConfigStore.settings_guards(), {withholds, domains} <- guards do
+      withholds = if withholds == :table, do: :table, else: Enum.sort(withholds)
+
+      declared =
+        {table, withholds, domains |> Map.keys() |> Enum.map(&to_string/1) |> Enum.sort()}
+
+      assert declared in held, "#{inspect(declared)} is in neither file's registry"
+    end
+  end
+
   # The gate that keeps the generation honest: a key or table added to or
   # removed from a section's own list changes the registry, and an older
   # build would then refuse a file this one writes, or read a newer file's
@@ -510,6 +587,8 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     |> Enum.sort()
     |> Jason.OrderedObject.new()
   end
+
+  defp guard_json({:table, domains}), do: guard_json({"table", domains})
 
   defp guard_json({withholds, domains}) do
     accepts =

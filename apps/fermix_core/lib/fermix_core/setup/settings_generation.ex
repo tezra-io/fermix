@@ -68,11 +68,13 @@ defmodule FermixCore.Setup.SettingsGeneration do
           | {:each, domain()}
           | {:by, String.t(), term(), %{term() => domain()}}
   @typedoc """
-  A guard on one table: the keys a value it refuses withholds, together, and
-  the domain of each key it checks. Keys checked against each other are one
-  guard, so none is checked against a default it was not written for.
+  A guard on one table: what a value it refuses withholds, and the domain of
+  each key it checks. Keys checked against each other are one guard,
+  withheld together, so none is checked against a default it was not
+  written for; `:table` withholds the whole table (a source that cannot run
+  without the value), and `"*"` in the table's path stands for any name.
   """
-  @type guard :: {[String.t(), ...], %{String.t() => domain()}}
+  @type guard :: {[String.t(), ...] | :table, %{String.t() => domain()}}
   @type guards :: %{[String.t()] => [guard()]}
 
   @doc "This build's settings generation."
@@ -139,28 +141,55 @@ defmodule FermixCore.Setup.SettingsGeneration do
   end
 
   # The keys and tables `registry` does not hold, then the values `guards`
-  # withhold from what is left.
+  # withhold from what is left; a table withheld whole is named alone, not
+  # beside a key of its own this build does not know.
   defp withheld(document, registry, guards) do
     unknown = unknown(document, registry)
-    unknown ++ refused(Enum.reduce(unknown, document, &without/2), guards)
+    refused = refused(Enum.reduce(unknown, document, &without/2), guards)
+    tables = for {:table, path} <- refused, do: path
+
+    Enum.reject(unknown, fn entry -> Enum.any?(tables, &inside?(entry_path(entry), &1)) end) ++
+      refused
   end
+
+  defp entry_path({:key, path, key}), do: path ++ [key]
+  defp entry_path({:table, path}), do: path
+
+  defp inside?(path, table), do: Enum.take(path, length(table)) == table
 
   @doc """
   Every value of a decoded settings file that a guard in `guards` refuses,
-  as what that guard withholds: each key it names that the table holds.
+  as what that guard withholds: each key it names that the table holds, or,
+  for a guard that withholds its table, the table.
   """
   @spec refused(map(), guards()) :: [entry()]
   def refused(document, guards) when is_map(document) and is_map(guards) do
-    for {path, table_guards} <- Enum.sort(guards),
-        %{} = table <- [table_at(document, path)],
-        {keys, domains} <- table_guards,
-        refuses?(table, domains),
-        do: {:values, path, Enum.sort(keys), held(table, keys)}
+    for {pattern, table_guards} <- Enum.sort(guards),
+        {path, table} <- tables_at(document, pattern, []),
+        entry <- withheld_from(path, table, table_guards),
+        uniq: true,
+        do: entry
   end
 
-  defp table_at(table, []), do: table
-  defp table_at(%{} = table, [name | rest]), do: table_at(Map.get(table, name), rest)
-  defp table_at(_not_a_table, _path), do: nil
+  # Each table `pattern` names in the document, `"*"` any name, with its path.
+  defp tables_at(%{} = table, [], path), do: [{Enum.reverse(path), table}]
+
+  defp tables_at(%{} = table, ["*" | rest], path),
+    do: Enum.flat_map(Enum.sort(table), fn {name, sub} -> tables_at(sub, rest, [name | path]) end)
+
+  defp tables_at(%{} = table, [name | rest], path),
+    do: tables_at(Map.get(table, name), rest, [name | path])
+
+  defp tables_at(_not_a_table, _pattern, _path), do: []
+
+  defp withheld_from(path, table, guards) do
+    refusing = for {_withholds, domains} = guard <- guards, refuses?(table, domains), do: guard
+
+    if Enum.any?(refusing, &match?({:table, _domains}, &1)),
+      do: [{:table, path}],
+      else:
+        for({keys, _domains} <- refusing, do: {:values, path, Enum.sort(keys), held(table, keys)})
+  end
 
   defp refuses?(table, domains) do
     Enum.any?(domains, fn {key, domain} ->

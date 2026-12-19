@@ -4405,6 +4405,77 @@ defmodule FermixCore.Setup.ConfigStoreTest do
                {:ok, ~s("orchard_voice")}
     end
 
+    # A cue source whose kind this build refuses, or an env source whose
+    # source it does not know, does not run: the whole table is withheld,
+    # named once, and put back on save, while the other sources run.
+    test "a source a guard refuses is withheld whole while the others run", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "config.toml"), """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [fermix_core.cues]
+      enabled = true
+
+      [fermix_core.cues.sources.orchard-wire]
+      kind = "carrier_pigeon"
+      url = "https://feeds.example.net/orchard"
+      lantern = "kept"
+
+      [fermix_core.cues.sources.meadow-notes]
+      preset = "rss"
+      url = "https://example.org/meadow.atom"
+      interval = 300
+
+      [fermix_core.cues.mandates.orchard-issues]
+      job = "orchard_watch_7c2d"
+      mode = "delegate"
+      """)
+
+      File.write!(Path.join(home, "machine.toml"), """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [sandbox.env.orchard_token]
+      source = "keychain"
+      name = "ORCHARD_TOKEN"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      cues = loaded.fermix_core[:cues]
+      assert Map.keys(cues[:sources]) == ["meadow-notes"]
+      assert cues[:mandates]["orchard-issues"] == [job: "orchard_watch_7c2d"]
+      assert loaded.sandbox.env.sources == %{}
+
+      {_boot_log, log} = boot_and_say()
+
+      assert log =~
+               ~s(keeps them in the file: [fermix_core.cues.mandates.orchard-issues] ) <>
+                 ~s(mode = "delegate", [fermix_core.cues.sources.orchard-wire].),
+             log
+
+      assert log =~ "keeps them in the file: [sandbox.env.orchard_token].", log
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      config = File.read!(Path.join(home, "config.toml"))
+      machine = File.read!(Path.join(home, "machine.toml"))
+      wire = "fermix_core.cues.sources.orchard-wire"
+      assert ConfigText.value(config, wire, "kind") == {:ok, ~s("carrier_pigeon")}
+      assert ConfigText.value(config, wire, "lantern") == {:ok, ~s("kept")}
+      assert length(ConfigText.tables(config, wire)) == 1
+
+      assert ConfigText.value(config, "fermix_core.cues.sources.meadow-notes", "preset") ==
+               {:ok, ~s("rss")}
+
+      assert ConfigText.value(config, "fermix_core.cues.mandates.orchard-issues", "mode") ==
+               {:ok, ~s("delegate")}
+
+      assert ConfigText.value(machine, "sandbox.env.orchard_token", "source") ==
+               {:ok, ~s("keychain")}
+    end
+
     # Each kind of guard (a list, keys checked together, a table) withholds
     # only from a newer file: in one of this build's own it refuses as before.
     test "a file of this build's own still refuses each kind of guard's value", %{home: home} do
@@ -4565,7 +4636,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   defp own_generation_refusals do
     [
       {"fermix_core.computer_history", ~s(remote_summaries = ["openai", "orchard"])},
-      {"fermix_core.realtime", ~s(engine = "orchard_live")}
+      {"fermix_core.realtime", ~s(engine = "orchard_live")},
+      {"fermix_core.cues.sources.orchard-wire", ~s(kind = "carrier_pigeon")}
     ]
   end
 

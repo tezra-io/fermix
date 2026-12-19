@@ -8,6 +8,7 @@ defmodule FermixCore.Sandbox.Config do
 
   @modes ~w(strict standard open)a
   @env_modes ~w(selected all)a
+  @source_types ~w(env command)a
   @command_profiles ~w(bare assistant extended)a
   @sandbox_keys ~w(mode home os_home workspace_root allowed_roots blocked_roots)
   @env_keys ~w(mode allow deny)
@@ -138,15 +139,20 @@ defmodule FermixCore.Sandbox.Config do
   @doc """
   The guards on the section's values (`Setup.ConfigStore.settings_guards/0`),
   by table, each the list its reader refuses any other value by; a newer
-  file's value outside one runs at the narrowest, the default. `[sandbox]
+  file's value outside one runs at the narrowest, the default, and an env
+  source whose `source` this build does not know supplies nothing. `[sandbox]
   mode` has none: its default is not the narrowest, so running without a
   newer mode could loosen the sandbox the owner chose, and that file is
   refused instead.
   """
   @spec settings_guards() :: %{String.t() => [SettingsGeneration.guard()]}
   def settings_guards do
+    source = [{:table, %{"source" => {:exact, names(@source_types)}}}]
+
     %{
       "sandbox.env" => [{["mode"], %{"mode" => {:exact, names(@env_modes)}}}],
+      "sandbox.env.*" => source,
+      "sandbox.env.sources.*" => source,
       "sandbox.commands" => [{["profile"], %{"profile" => {:exact, names(@command_profiles)}}}]
     }
   end
@@ -246,7 +252,7 @@ defmodule FermixCore.Sandbox.Config do
   end
 
   defp normalize_source(source) when is_map(source) or is_list(source) do
-    source_type = enum_value(value(source, "source", :source, :env), [:env, :command], :source)
+    source_type = enum_value(value(source, "source", :source, :env), @source_types, :source)
 
     %{
       source: source_type,

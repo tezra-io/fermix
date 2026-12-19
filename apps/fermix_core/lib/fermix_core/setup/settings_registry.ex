@@ -86,12 +86,18 @@ defmodule FermixCore.Setup.SettingsRegistry do
   end
 
   defp held?({withholds, domains}, keys),
-    do: Enum.all?(withholds ++ Map.keys(domains), &(to_string(&1) in keys))
+    do: Enum.all?(withheld_keys(withholds) ++ Map.keys(domains), &(to_string(&1) in keys))
+
+  defp withheld_keys(:table), do: []
+  defp withheld_keys(keys), do: keys
 
   defp guard_strings({withholds, domains}),
     do:
-      {strings(withholds),
+      {withheld_strings(withholds),
        Map.new(domains, fn {key, domain} -> {to_string(key), domain_sorted(domain)} end)}
+
+  defp withheld_strings(:table), do: :table
+  defp withheld_strings(keys), do: strings(keys)
 
   defp domain_sorted(:any), do: :any
   defp domain_sorted({:each, domain}), do: {:each, domain_sorted(domain)}
