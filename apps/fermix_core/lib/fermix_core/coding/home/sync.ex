@@ -93,9 +93,14 @@ defmodule FermixCore.Coding.Home.Sync do
     end
   end
 
+  # A Stop its computer does not take is logged by `Stops.drain/1` when it
+  # starts failing and when it is answered, not here at every exchange.
   defp stops(s) do
     case Stops.drain(s) do
       :ok ->
+        :ok
+
+      {:error, {:undelivered, _}} ->
         :ok
 
       {:error, reason} ->

@@ -2,8 +2,8 @@ defmodule FermixCore.Coding.Store.Stops do
   @moduledoc """
   The queued Stops `Memory.Repo` keeps with their routes, run in its own
   process: queue a Stop in the request claim, list the ones waiting for a
-  computer, and record the first durable decision. The home's side, which
-  sends and delivers them, is `Coding.Home.Stops`.
+  computer, mark one it did not take, and record the first durable decision.
+  The home's side, which sends and delivers them, is `Coding.Home.Stops`.
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.StoreSql, as: DB
@@ -90,6 +90,22 @@ defmodule FermixCore.Coding.Store.Stops do
          ]) do
       {:ok, 1} -> {:ok, decision}
       {:ok, 0} -> settled(conn, s, k.id)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # Marks a queued Stop its computer did not take, once: `true` only the
+  # first time, so the home logs when it starts failing and not at every
+  # exchange. The decision `:finish` records replaces the mark.
+  def execute(conn, {:undelivered, s, k}) do
+    sql = """
+    UPDATE coding_routes SET destination=json_set(destination,'$.undelivered',1)
+    WHERE home=? AND actor=? AND request_id=? AND digest=? AND executor_id=? AND state='stop_pending'
+      AND json_extract(destination,'$.undelivered') IS NULL
+    """
+
+    case DB.execute_changes(conn, sql, [s.home, k.actor, k.id, k.digest, s.executor_id]) do
+      {:ok, changed} -> {:ok, changed == 1}
       {:error, reason} -> {:error, reason}
     end
   end

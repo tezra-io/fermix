@@ -12,6 +12,7 @@ defmodule FermixCore.Coding.Home.Stops do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store
   alias FermixCore.Memory.Repo
+  require Logger
 
   @batch Store.Stops.batch()
   # What the computer answers a Stop with: stopping, or the outcome the turn
@@ -53,6 +54,12 @@ defmodule FermixCore.Coding.Home.Stops do
     end
   end
 
+  @doc """
+  Delivers the queued Stops, oldest first, and stops at the first one its
+  computer does not take. That one answers `{:error, {:undelivered, reason}}`
+  and is logged here when it starts failing and again when it is answered,
+  never at every exchange in between.
+  """
   @spec drain(map()) :: :ok | {:error, term()}
   def drain(%{peer: _} = s) do
     with {:ok, rows} <- home(s, {:pending, s}),
@@ -61,7 +68,21 @@ defmodule FermixCore.Coding.Home.Stops do
     end
   end
 
-  defp deliver(s, [actor, id, digest, data, device, client, generation, pairing], :ok) do
+  defp deliver(s, [actor, id, digest, data | _] = row, :ok) do
+    queued = Jason.decode(data)
+
+    case send_queued(s, row, queued) do
+      {:ok, decision} ->
+        :ok = answered(s, queued, decision)
+        {:cont, :ok}
+
+      {:error, reason} ->
+        :ok = undelivered(s, %{actor: actor, id: id, digest: digest}, reason)
+        {:halt, {:error, {:undelivered, reason}}}
+    end
+  end
+
+  defp send_queued(s, [actor, id, digest, _, device, client, generation, pairing], queued) do
     binding =
       Map.merge(Map.take(s, [:home, :owner, :executor_id, :binding_revision, :epoch]), %{
         device: device,
@@ -70,19 +91,44 @@ defmodule FermixCore.Coding.Home.Stops do
         generation: generation
       })
 
-    with {:ok, %{"request" => %{"type" => "coding_cancel", "request_id" => ^id} = req}} <-
-           Jason.decode(data),
+    with {:ok, %{"request" => %{"type" => "coding_cancel", "request_id" => ^id} = req}} <- queued,
          :ok <- Protocol.validate(req),
          true <- Protocol.digest(req) == digest and req["executor_id"] == s.executor_id,
-         {:ok, %{actor: ^actor} = target} <- Service.resume(binding, s.opts),
-         key = %{id: id, digest: digest, stop: intent(target, req)},
-         {:ok, _decision} <- forward(target, key, req) do
-      {:cont, :ok}
+         {:ok, %{actor: ^actor} = target} <- Service.resume(binding, s.opts) do
+      forward(target, %{id: id, digest: digest, stop: intent(target, req)}, req)
     else
-      {:error, reason} -> {:halt, {:error, reason}}
-      _ -> {:halt, {:error, :invalid_receipt}}
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid_receipt}
     end
   end
+
+  defp undelivered(s, k, reason) do
+    case home(s, {:undelivered, s, k}) do
+      {:ok, true} ->
+        Logger.warning(
+          "coding: a queued Stop for #{s.executor_id} is not delivered yet: #{inspect(reason)}. " <>
+            "It is tried again at every exchange and logged again once it is answered."
+        )
+
+      {:ok, false} ->
+        :ok
+
+      {:error, why} ->
+        Logger.warning(
+          "coding: a queued Stop for #{s.executor_id} is not delivered yet: #{inspect(reason)}, " <>
+            "and the store did not record that: #{inspect(why)}"
+        )
+    end
+  end
+
+  defp answered(s, {:ok, %{"undelivered" => 1}}, decision) do
+    Logger.warning(
+      "coding: the queued Stop for #{s.executor_id} that was not delivered is answered: " <>
+        inspect(decision)
+    )
+  end
+
+  defp answered(_, _, _), do: :ok
 
   defp forward(s, k, req) do
     if Service.permitted?(s),

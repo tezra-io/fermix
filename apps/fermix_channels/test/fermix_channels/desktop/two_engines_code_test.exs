@@ -957,6 +957,15 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
 
     assert_received :stop_unanswered
     assert log =~ "a queued Stop for #{inbox["executor_id"]} is not delivered yet"
+
+    # Logged when it starts failing and when it ends, not at every exchange.
+    again = capture_log(fn -> assert {:ok, _} = Service.call(stuck, inbox) end)
+    assert_received :stop_unanswered
+    refute again =~ "queued Stop"
+    ended = capture_log(fn -> assert {:ok, _} = Service.call(next, inbox) end)
+
+    assert ended =~
+             "the queued Stop for #{inbox["executor_id"]} that was not delivered is answered"
   end
 
   @tag execution: true
