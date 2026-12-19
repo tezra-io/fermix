@@ -363,6 +363,82 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert_receive {:command_host_exit, ^ref, {:ok, %{exit: 0}}}, 10_000
   end
 
+  # Freezes the worker VM: it keeps its pipes and answers nothing.
+  defp freeze_worker(target) do
+    %{port: port} = :sys.get_state(target)
+    {:os_pid, pid} = Port.info(port, :os_pid)
+
+    on_exit(fn ->
+      System.cmd("kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
+    end)
+
+    assert {_, 0} = System.cmd("kill", ["-STOP", Integer.to_string(pid)])
+    pid
+  end
+
+  defp gone?(pid, tries \\ 500)
+  defp gone?(_pid, 0), do: false
+
+  defp gone?(pid, tries) do
+    case FermixNif.check_pgid(pid) do
+      {:error, :esrch} ->
+        true
+
+      _present ->
+        # sleep: the OS sends no event when a process group is reaped
+        Process.sleep(20)
+        gone?(pid, tries - 1)
+    end
+  end
+
+  test "a worker that stops answering a launch is lost at its bound and its VM killed" do
+    target = start_worker(restart_budget: 2)
+    assert {:ok, %{ref: running}} = WorkerManager.start(command("running"), target)
+    pid = freeze_worker(target)
+
+    launch = WorkerManager.request(command("stalled"), target)
+    %{operations: %{"stalled" => %{deadline: {_, token}}}} = :sys.get_state(target)
+    send(target, {:deadline, "stalled", token})
+
+    assert_receive {:command_host_exit, ^running, {:error, :transport_timeout}}, 10_000
+    reply = :gen_server.receive_response(launch.request, 10_000)
+    assert {:reply, {:error, :transport_timeout}} = reply
+
+    assert %{exiting: exiting} = :sys.get_state(target)
+    assert [{exit_token, ^pid}] = Map.to_list(exiting)
+    send(target, {:worker_exit, exit_token})
+    assert gone?(pid)
+  end
+
+  test "a cancel the worker never confirms is lost at its bound" do
+    target = start_worker(restart_budget: 2)
+    assert {:ok, %{ref: ref} = stream} = WorkerManager.start(command("silent-stop"), target)
+    freeze_worker(target)
+    assert :ok = WorkerManager.cancel(stream)
+    %{operations: %{"silent-stop" => %{deadline: {_, token}}}} = :sys.get_state(target)
+    send(target, {:deadline, "silent-stop", token})
+    assert_receive {:command_host_exit, ^ref, {:error, :transport_timeout}}, 10_000
+  end
+
+  test "a one-shot command's exit is awaited one cancel bound past its own limit" do
+    target = start_worker()
+
+    spec =
+      Map.merge(command("bounded"), %{
+        program: "/bin/sleep",
+        argv: ["30"],
+        mode: "one_shot",
+        source: "chat",
+        timeout_ms: 60_000
+      })
+
+    assert {:ok, %{ref: ref} = stream} = WorkerManager.start(spec, target)
+    %{operations: %{"bounded" => %{deadline: {timer, _}}}} = :sys.get_state(target)
+    assert Process.read_timer(timer) in 60_001..70_000
+    assert :ok = WorkerManager.cancel(stream)
+    assert_receive {:command_host_exit, ^ref, {:error, :cancelled}}, 10_000
+  end
+
   test "a command finishes with its own output and inherited secrets absent" do
     target = start_worker()
     spec = %{command("probe") | program: "/usr/bin/env", mode: "probe", source: "setup"}

@@ -15,10 +15,21 @@ defmodule FermixCore.Coding.WorkerManager do
   alias FermixCore.Harness.MachineStore
   alias FermixCore.ProcessGroup
 
+  # Every wait on the worker has its own bound. A worker that misses one
+  # is lost: each operation gets a definite answer and the process is killed.
   @boot_ms 15_000
+  @prepare_ms 10_000
+  @cancel_ms 10_000
+  @exit_ms 5_000
+  # How long a store may take to acknowledge a reaped process group.
+  @reap_ms 15_000
+  # Client bounds on the manager itself, which never blocks in a callback.
+  @call_ms 5_000
+  @launch_ms @boot_ms + @prepare_ms + @call_ms
   @budget_window_ms 60_000
   @type stream :: %{host: pid(), ref: reference(), generation: String.t(), pgid: pos_integer()}
   @type server :: GenServer.server()
+  @type launch :: %{request: :gen_server.request_id(), lease: map() | nil, mode: String.t()}
 
   @doc "Without proof that the execution group is gone, its admission must remain fenced."
   @spec unconfirmed?(term()) :: boolean()
@@ -32,17 +43,43 @@ defmodule FermixCore.Coding.WorkerManager do
 
   @spec start(map(), server()) :: {:ok, stream()} | {:error, term()}
   def start(spec, server \\ __MODULE__) when is_map(spec) do
+    launch = request(spec, server)
+    launch.request |> :gen_server.receive_response(@launch_ms) |> prepared(launch)
+  end
+
+  @doc """
+  Asks for a launch without waiting for it. The caller owns the operation
+  and passes each message it receives to `launched/2` until one answers.
+  """
+  @spec request(map(), server()) :: launch()
+  def request(%{mode: mode} = spec, server \\ __MODULE__) when is_binary(mode) do
     {lease, launch} = Map.pop(spec, :lease)
 
-    with {:prepared, stream, pgid} <- call(server, {:launch, launch, lease}) do
-      authorize(stream, pgid, lease, launch)
+    %{
+      request: :gen_server.send_request(server, {:launch, launch, lease}),
+      lease: lease,
+      mode: mode
+    }
+  end
+
+  @doc "The outcome of a requested launch if `message` answers it, else `:no_reply`."
+  @spec launched(term(), launch()) :: {:ok, stream()} | {:error, term()} | :no_reply
+  def launched(message, %{request: request} = launch) do
+    case :gen_server.check_response(message, request) do
+      :no_reply -> :no_reply
+      response -> prepared(response, launch)
     end
   end
 
+  defp prepared({:reply, {:prepared, stream, pgid}}, launch), do: authorize(stream, pgid, launch)
+  defp prepared({:reply, {:error, _} = error}, _launch), do: error
+  defp prepared({:error, {_reason, _server}}, _launch), do: {:error, :worker_unavailable}
+  defp prepared(:timeout, _launch), do: {:error, :transport_timeout}
+
   # This call happens in the operation owner. The manager continues routing
   # other sessions while the machine transaction records the process group.
-  defp authorize(stream, pgid, lease, launch) do
-    with :ok <- record_group(lease || launch.mode, stream.generation, pgid),
+  defp authorize(stream, pgid, launch) do
+    with :ok <- record_group(launch.lease || launch.mode, stream.generation, pgid),
          :ok <- call(stream.host, {:dispatch, stream.ref}) do
       {:ok, stream}
     else
@@ -83,8 +120,9 @@ defmodule FermixCore.Coding.WorkerManager do
     do: GenServer.cast(host, {:ack, ref, 1})
 
   defp call(server, message) do
-    GenServer.call(server, message, :infinity)
+    GenServer.call(server, message, @call_ms)
   catch
+    :exit, {:timeout, {GenServer, :call, _}} -> {:error, :transport_timeout}
     :exit, {_reason, {GenServer, :call, _}} -> {:error, :worker_unavailable}
   end
 
@@ -109,7 +147,8 @@ defmodule FermixCore.Coding.WorkerManager do
        timer: nil,
        build: Keyword.get(opts, :expected_build, BuildInfo.identity().build_id),
        operations: %{},
-       refs: %{}
+       refs: %{},
+       exiting: %{}
      }}
   end
 
@@ -201,10 +240,25 @@ defmodule FermixCore.Coding.WorkerManager do
 
   def handle_info({:reaped, ref, ack}, state), do: {:noreply, after_exit(state, ref, ack)}
 
+  def handle_info({:deadline, id, token}, state) do
+    case state.operations[id] do
+      %{deadline: {_timer, ^token}} -> {:noreply, lost(state, :transport_timeout)}
+      _ -> {:noreply, state}
+    end
+  end
+
+  def handle_info({:worker_exit, token}, state) do
+    {pid, exiting} = Map.pop(state.exiting, token)
+    if pid, do: ProcessGroup.signal(pid, :sigkill)
+    {:noreply, %{state | exiting: exiting}}
+  end
+
   def handle_info(_msg, state), do: {:noreply, state}
 
+  # Nothing is left to wait for the worker to read its end of input.
   @impl true
   def terminate(_reason, state) do
+    if is_port(state.port), do: kill_worker(state.port)
     shutdown(state)
     :ok
   end
@@ -274,6 +328,8 @@ defmodule FermixCore.Coding.WorkerManager do
       spec: spec,
       lease: lease,
       pending_exit: nil,
+      deadline: nil,
+      limit: spec[:timeout_ms],
       cancelled: false,
       outstanding: 0
     }
@@ -291,8 +347,33 @@ defmodule FermixCore.Coding.WorkerManager do
     op = state.operations[id]
 
     case transmit(state, id, %{"type" => "start", "spec" => op.spec}) do
-      {:ok, next} -> put_in(next.operations[id].spec, nil)
+      {:ok, next} -> next |> put_in([:operations, id, :spec], nil) |> arm(id, @prepare_ms)
       {:error, reason} -> complete(state, id, {:error, reason})
+    end
+  end
+
+  # One deadline per operation, for the phase it is in now. It ends in loss.
+  defp arm(state, id, ms) do
+    case state.operations[id] do
+      nil ->
+        state
+
+      op ->
+        state = disarm(state, id)
+        token = make_ref()
+        timer = Process.send_after(self(), {:deadline, id, token}, ms)
+        put_in(state.operations[id], %{op | deadline: {timer, token}})
+    end
+  end
+
+  defp disarm(state, id) do
+    case state.operations[id] do
+      %{deadline: {timer, _token}} = op ->
+        Process.cancel_timer(timer)
+        put_in(state.operations[id], %{op | deadline: nil})
+
+      _ ->
+        state
     end
   end
 
@@ -305,7 +386,7 @@ defmodule FermixCore.Coding.WorkerManager do
 
       %{owner: ^owner, from: nil, cancelled: false} ->
         case transmit(state, id, msg) do
-          {:ok, next} -> {:reply, :ok, next}
+          {:ok, next} -> {:reply, :ok, dispatched(next, id, msg)}
           {:error, _} = error -> {:reply, error, state}
         end
 
@@ -313,6 +394,17 @@ defmodule FermixCore.Coding.WorkerManager do
         {:reply, {:error, :stale_operation}, state}
     end
   end
+
+  # The worker bounds a one-shot command. The engine waits one cancel's
+  # bound beyond that for its exit.
+  defp dispatched(state, id, %{"type" => "dispatch"}) do
+    case state.operations[id] do
+      %{limit: ms} when is_integer(ms) -> arm(state, id, ms + @cancel_ms)
+      _ -> state
+    end
+  end
+
+  defp dispatched(state, _id, _msg), do: state
 
   defp incoming(%{stage: :booting} = state, msg) do
     case WorkerBoot.verify(msg, state.build) do
@@ -349,7 +441,7 @@ defmodule FermixCore.Coding.WorkerManager do
        when is_integer(pgid) and pgid > 1 do
     stream = %{host: self(), ref: op.ref, generation: state.generation, pgid: pgid}
     GenServer.reply(op.from, {:prepared, stream, pgid})
-    put_in(state.operations[id], %{op | pgid: pgid, from: nil})
+    state |> put_in([:operations, id], %{op | pgid: pgid, from: nil}) |> disarm(id)
   end
 
   defp event(state, id, %{from: nil} = op, %{"type" => "data", "data" => encoded})
@@ -382,8 +474,8 @@ defmodule FermixCore.Coding.WorkerManager do
        when is_integer(pgid) do
     operation = {:reaped, holder, token, state.generation, pgid}
     GenServer.cast(store, {:reaped, self(), ref, operation})
-    timer = Process.send_after(self(), {:reaped, ref, {:error, :missing_ack}}, @boot_ms)
-    put_in(state.operations[id].pending_exit, {timer, result})
+    timer = Process.send_after(self(), {:reaped, ref, {:error, :missing_ack}}, @reap_ms)
+    state |> disarm(id) |> put_in([:operations, id, :pending_exit], {timer, result})
   end
 
   defp record_exit(state, id, _op, result), do: complete(state, id, result)
@@ -405,7 +497,7 @@ defmodule FermixCore.Coding.WorkerManager do
   defp acknowledged({:error, reason}, _), do: {:error, {:cleanup_unconfirmed, reason}}
 
   defp complete(state, id, result) do
-    {op, rest} = Map.pop(state.operations, id)
+    {op, rest} = Map.pop(disarm(state, id).operations, id)
     Process.demonitor(op.ref, [:flush])
     state = %{state | operations: rest, refs: Map.delete(state.refs, op.ref)}
     next = if rest == %{}, do: shutdown(state), else: state
@@ -432,7 +524,10 @@ defmodule FermixCore.Coding.WorkerManager do
     if state.operations[id].cancelled do
       state
     else
-      state |> put_in([:operations, id, :cancelled], true) |> enqueue_control(id, "cancel")
+      state
+      |> put_in([:operations, id, :cancelled], true)
+      |> enqueue_control(id, "cancel")
+      |> arm(id, @cancel_ms)
     end
   end
 
@@ -467,6 +562,7 @@ defmodule FermixCore.Coding.WorkerManager do
 
     for {_id, op} <- interrupted do
       Process.demonitor(op.ref, [:flush])
+      if op.deadline, do: Process.cancel_timer(elem(op.deadline, 0))
       sweep(op)
       deliver(op, {:error, reason})
     end
@@ -497,12 +593,13 @@ defmodule FermixCore.Coding.WorkerManager do
   defp shutdown(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
     if is_pid(state.writer), do: Process.exit(state.writer, :shutdown)
-    if is_port(state.port) and Port.info(state.port), do: Port.close(state.port)
+    exiting = close_worker(state.port, state.exiting)
     Enum.each(state.operations, fn {_, op} -> sweep(op) end)
 
     %{
       state
       | port: nil,
+        exiting: exiting,
         writer: nil,
         queued: 0,
         stage: :stopped,
@@ -511,6 +608,30 @@ defmodule FermixCore.Coding.WorkerManager do
         timer: nil,
         apps: []
     }
+  end
+
+  # The worker ends when it reads the end of its input. One that has not
+  # within the bound is killed: a stopped or wedged VM reads nothing.
+  defp close_worker(port, exiting) when is_port(port) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, pid} ->
+        Port.close(port)
+        token = make_ref()
+        Process.send_after(self(), {:worker_exit, token}, @exit_ms)
+        Map.put(exiting, token, pid)
+
+      nil ->
+        exiting
+    end
+  end
+
+  defp close_worker(_port, exiting), do: exiting
+
+  defp kill_worker(port) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, pid} -> ProcessGroup.signal(pid, :sigkill)
+      nil -> :ok
+    end
   end
 
   defp sweep(%{pending_exit: {_, _}}), do: :ok
