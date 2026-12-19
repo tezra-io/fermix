@@ -5,10 +5,13 @@
 # ///
 """Rehearse a rollback to the target release and back, on one synthetic home.
 
-The target seeds the home, the candidate upgrades it, the target takes it back
-and saves a setting, and the candidate starts on it twice more. Neither a
-settings stamp nor a store floor may go down, and no coding record may change
-(docs/RELEASING.md, Rollback).
+The target seeds the home, the candidate upgrades it, the target takes it back,
+and the candidate starts on it twice more. The target must open each device
+store exactly when it knows every floor in it and refuse it by floor otherwise,
+refuse a one-shot run while it cannot read the coding ledger, write a message
+the candidate reads back, and save a setting. No settings stamp may go down, no
+store may lose a floor, and no coding record may change (docs/RELEASING.md,
+Rollback).
 """
 
 import argparse
@@ -127,13 +130,18 @@ def never_lowered(before: dict, after: dict) -> None:
 
 
 def receipt(stage: str, output: str) -> tuple[str, ...]:
-    # The target may predate Code, so it reports its build alone.
-    shape = r"([0-9a-f]{40})" if stage == "rollback" else r"([0-9a-f]{40}) (\S+) (\S+)"
-    matches = re.findall(rf"^verified-{stage} {shape}$", output, re.M)
+    # The target may predate Code: it reports its build and what it did with the coding store.
+    rest = r"coding\.db=(opened|refused:\d+)" if stage == "rollback" else r"(\S+) (\S+)"
+    matches = re.findall(rf"^verified-{stage} ([0-9a-f]{{40}}) {rest}$", output, re.M)
     if len(matches) != 1:
         raise ValueError(f"expected a single receipt for {stage}")
-    found = matches[0]
-    return found if isinstance(found, tuple) else (found,)
+    return matches[0]
+
+
+def unexpected_errors(output: str) -> list[str]:
+    """Error lines, less the refusal the target expected and said in its own words."""
+    said = re.findall(r"^rollback-refusal (.+)$", output, re.M)
+    return [line for line in output.splitlines() if "[error]" in line and not any(s in line for s in said)]
 
 
 def compare(commits: list[str], records: list[tuple]) -> None:
@@ -156,7 +164,7 @@ def run(root: Path, binary: Path, stage: str) -> str:
         [str(binary.resolve(strict=True)), "eval", EVAL, str(fixture), stage],
         env=env, cwd=root, text=True, capture_output=True, check=False, timeout=120,
     )
-    if call.returncode or call.stderr or "[error]" in call.stdout:
+    if call.returncode or call.stderr or unexpected_errors(call.stdout):
         raise ValueError(f"stage {stage} failed\n{call.stderr[-2400:]}\n{call.stdout[-1200:]}")
     return call.stdout
 
@@ -170,11 +178,13 @@ def rehearse(root: Path, old: Path, reader: Path, candidate: Path, target: dict)
 
     if run(root, old, "seed").strip() != "baseline-ready " + target["commit"]:
         raise ValueError(f"the seed must run on the rollback target {target['tag']}")
-    builds, records, seen = [], [], None
+    builds, records, seen, outcome = [], [], None, None
     stages = [("upgrade", candidate), ("rollback", reader)] + [("forward", candidate)] * 2
     for stage, binary in stages:
         build, *identity = receipt(stage, run(root, binary, stage))
         builds.append(build)
+        if stage == "rollback":
+            outcome, identity = identity[0], [None, None]
         home = root / "home"
         found = marks(home)
         if seen is None:
@@ -182,10 +192,13 @@ def rehearse(root: Path, old: Path, reader: Path, candidate: Path, target: dict)
         else:
             never_lowered(seen, found)
         seen = found
-        executor, notice = identity if identity else (None, None)
+        executor, notice = identity
         records.append((executor, notice, snapshot(home / "memory.db"), snapshot(home / "device/coding.db")))
     compare(builds, records)
-    print(f"Verified candidate {builds[0]} with target {target['tag']} ({builds[1]}) and two forward starts")
+    print(
+        f"Verified candidate {builds[0]} with target {target['tag']} ({builds[1]}, coding.db {outcome}) "
+        "and two forward starts"
+    )
 
 
 if __name__ == "__main__":

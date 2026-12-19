@@ -42,10 +42,21 @@ class RollbackTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             drill.compare(["a" * 40] * 4, [CANDIDATE, TARGET, CANDIDATE, CANDIDATE])
 
-    def test_the_target_reports_its_build_alone(self):
-        self.assertEqual(drill.receipt("rollback", "verified-rollback " + "b" * 40 + "\n"), ("b" * 40,))
-        with self.assertRaises(ValueError):
-            drill.receipt("rollback", "verified-rollback " + "b" * 40 + " computer notice\n")
+    def test_the_target_reports_its_build_and_what_it_did_with_the_coding_store(self):
+        for outcome in ("opened", "refused:2"):
+            said = f"verified-rollback {'b' * 40} coding.db={outcome}\n"
+            self.assertEqual(drill.receipt("rollback", said), ("b" * 40, outcome))
+        for said in ("b" * 40, "b" * 40 + " computer notice", "b" * 40 + " coding.db=refused"):
+            with self.subTest(said=said), self.assertRaises(ValueError):
+                drill.receipt("rollback", f"verified-rollback {said}\n")
+
+    def test_only_the_refusal_the_target_expected_in_its_own_words_is_an_allowed_error(self):
+        said = "coding.db was last opened by a newer Fermix: reading it needs migration 2."
+        logged = f"10:00:00.000 [error] coding agents: Code is unavailable here. {said} (/h/coding.db)"
+        other = "10:00:01.000 [error] memory.db did not open"
+        self.assertEqual(drill.unexpected_errors(f"{logged}\nrollback-refusal {said}\n"), [])
+        self.assertEqual(drill.unexpected_errors(f"{logged}\n"), [logged])
+        self.assertEqual(drill.unexpected_errors(f"{logged}\n{other}\nrollback-refusal {said}\n"), [other])
 
     def test_the_same_labels_on_another_execution_host_do_not_pass(self):
         commits = ["a" * 40, "b" * 40, "a" * 40, "a" * 40]

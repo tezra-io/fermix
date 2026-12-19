@@ -129,8 +129,16 @@ generation and store floors its data satisfy, and to no older one.
   in its own `rollback-rehearsal` job, which `stage-release` waits on: it seeds a
   home with the target's published app engine (its checksum and signature checked
   against the target's tag), starts the candidate on it, rolls back to the
-  target, which saves a setting, and starts the candidate twice more. It refuses a
-  stamp that went down, a floor a store lost, a newer setting the target did not
+  target, and starts the candidate twice more. The target's step
+  (`fixtures/coding_target.exs`) reads `coding.db`'s and `history.db`'s floors
+  with plain SQL, never through the target's own store code, and requires the
+  target to open each store exactly when it knows every floor in it and to refuse
+  it by the lowest floor it does not know otherwise. While it refuses `coding.db`
+  it must refuse a one-shot run with that store's refusal; a target from before
+  Code's ledger move must also refuse one on a computer whose `coding.db` it can
+  open, because `memory.db` holds Code's ledger fence. It then writes a message,
+  which the candidate must read back, and saves a setting. The rehearsal refuses
+  a stamp that went down, a floor a store lost, a newer setting the target did not
   write back, and any change to the coding records. A target file that names no
   release fails the run, unless it says the candidate is the first floor-aware
   release; the job then checks that claim against the code instead of rehearsing

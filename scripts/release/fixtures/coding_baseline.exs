@@ -20,7 +20,8 @@ File.write!(Path.join(root, "machine.toml"), "[fermix_core.harness]\napproved = 
 # Every engine that records keeps device/history.db beside the coding store.
 {:ok, history} = Spool.open(Spool.path(root))
 :ok = Sqlite3.close(history)
-{:ok, store} = MachineStore.start_link(name: nil, path: file, open?: true)
+# The coding store runs under its own name, as at boot, where the ledger finds it.
+{:ok, store} = MachineStore.start_link(path: file, open?: true)
 
 try do
   {:ok, repo} =

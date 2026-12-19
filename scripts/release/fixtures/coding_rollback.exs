@@ -102,6 +102,7 @@ defmodule Fermix.CodingRollback do
       machine(store, {:catalog, {:open, scope, "task"}})
 
     verify_guards(store, root, turn)
+    verify_message(stage, repo)
     switch_after_verification(stage)
 
     IO.puts(
@@ -128,6 +129,20 @@ defmodule Fermix.CodingRollback do
              digest: "different"
          }}
       )
+  end
+
+  # What the target wrote while it held the home comes back here.
+  defp verify_message(stage, repo) do
+    selector = %{
+      agent_id: "main",
+      channel: "rehearsal",
+      chat_id: "rollback",
+      thread_scope: "main"
+    }
+
+    {:ok, rows} = Repo.get_messages(selector, server: repo)
+    written = if stage == "forward", do: ["Saved by the rollback target"], else: []
+    ^written = Enum.map(rows, & &1.content)
   end
 
   defp verify_switch do
