@@ -161,26 +161,28 @@ defmodule FermixCore.Coding.NativeTurnTest do
     frames = refused_frames()
     assert [%{"subtype" => "api_retry"}, %{"error" => "authentication_failed"}, _] = frames
     receipt = start(ctx, "claude", [:handshake, :started | Enum.map(frames, &{:frame, &1})])
-    id = receipt.task_id
+    id = receipt["task_id"]
     assert_receive {:coding_activity, _, ^id, :failed}, 15_000
 
-    assert %{last_result: "failed", failure: "signed_out", failure_message: sentence} =
+    assert %{"last_result" => "failed", "failure" => "signed_out", "failure_message" => sentence} =
              detail(ctx, id)
 
     assert sentence == Protocol.failure_message("signed_out")
-    assert detail(ctx, id).vendor_message == words
+    assert detail(ctx, id)["vendor_message"] == words
 
-    assert {:ok, %{turns: [turn]}} =
+    assert {:ok, %{"turns" => [turn]}} =
              Service.call(ctx.s, request(ctx.s, "details", %{"task_id" => id}))
 
-    assert turn.vendor_message == words
-    assert {:ok, %{notices: rows}} = Service.call(ctx.s, request(ctx.s, "inbox"))
-    assert Enum.sort(Enum.map(rows, & &1.kind)) == ["failed", "login"]
+    assert turn["vendor_message"] == words
+    assert {:ok, %{"notices" => rows}} = Service.call(ctx.s, request(ctx.s, "inbox"))
+    assert Enum.sort(Enum.map(rows, & &1["kind"])) == ["failed", "login"]
     refute inspect(rows) =~ "OAuth"
     assert length(lines(ctx, "sent")) == 1
     check = request(ctx.s, "check", %{"agent" => "claude"})
-    assert {:ok, %{ready: true}} = Service.call(ctx.s, check)
-    assert {:ok, %{notices: [%{kind: "failed"}]}} = Service.call(ctx.s, request(ctx.s, "inbox"))
+    assert {:ok, %{"ready" => true}} = Service.call(ctx.s, check)
+
+    assert {:ok, %{"notices" => [%{"kind" => "failed"}]}} =
+             Service.call(ctx.s, request(ctx.s, "inbox"))
   end
 
   test "a Claude helper's approved step resolves its card and the turn completes", ctx do
