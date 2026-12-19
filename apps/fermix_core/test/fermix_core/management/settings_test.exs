@@ -43,6 +43,7 @@ defmodule FermixCore.Management.SettingsTest do
     :memory,
     :skill_curation,
     :open_loops,
+    :trace_retention,
     :realtime,
     :transcription,
     :meetings,

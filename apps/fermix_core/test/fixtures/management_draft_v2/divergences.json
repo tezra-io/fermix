@@ -3947,6 +3947,12 @@
       "field": "rows:open_loops_enabled",
       "kind": "engine_only",
       "why": "Open loops run unless they are switched off, so the switch that turns them off joins About you beside the skill-curation toggle. The draft predates it; it is an ordinary toggle row the pane renders through the descriptor form with no Swift work."
+    },
+    {
+      "method": "settings.get:traces",
+      "field": "rows:trace_retention_keep_all",
+      "kind": "engine_only",
+      "why": "Trace keeps 14 days and at most 1 GiB unless the owner switches that off, so the switch that keeps every trace gets a Traces section of its own in the memory pane, after Memory. The draft predates it; it is an ordinary toggle row the pane renders through the descriptor form with no Swift work."
     }
   ]
 }

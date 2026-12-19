@@ -1729,6 +1729,18 @@ Notes that the shapes alone do not carry:
   stays in the store it was saved to and is read back from there, and `fermix
   setup --migrate-secrets` is what moves them. `secret.set` refusing a locked
   keyring (`secret_store_failed`, reason `locked`) is unchanged.
+- **`traces` keeps every trace when the owner asks.** Section `traces`, title
+  Traces, under pane `memory` right after `memory`, publishes one toggle,
+  `trace_retention_keep_all` ("Keep every trace"), recorded as
+  `[fermix_core.trace_retention] keep_all`. Off, the default, Fermix keeps 14
+  days of traces and at most 1 GiB; on, it removes none and the store grows
+  until the owner deletes days. The footer says both, with the bounds the
+  engine holds; on an Always On server it adds that the switch also keeps the
+  text of prompts and replies, which is otherwise removed after about a day.
+  The row carries `restart: false`: every hourly retention pass reads the
+  switch, so the next one honours it. It is the home's section, not this
+  machine's, so a linked computer lists the server's and its write goes to the
+  server.
 - **The sandbox section publishes one row per environment variable name.**
   After `sandbox_env_allow` come the allowed names in allow-list order, then
   the names Fermix still stores but no longer allows, sorted. Each row's key is

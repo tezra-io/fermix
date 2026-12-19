@@ -40,6 +40,7 @@ defmodule FermixCore.Management.Settings do
   alias FermixCore.Management.Settings.Source
   alias FermixCore.Management.Settings.ThisComputer
   alias FermixCore.Management.Settings.Tools
+  alias FermixCore.Management.Settings.Traces
   alias FermixCore.Management.Settings.Voice
   alias FermixCore.Meetings.Config, as: MeetingsConfig
   alias FermixCore.PhoneCalls.Config, as: PhoneCallsConfig
@@ -55,6 +56,8 @@ defmodule FermixCore.Management.Settings do
   @families [
     Providers,
     Assistant,
+    # Right after Assistant, whose Memory section it follows in the memory pane.
+    Traces,
     Channels,
     Mobile,
     CuesSection,
@@ -641,6 +644,10 @@ defmodule FermixCore.Management.Settings do
 
   defp family_rows(ThisComputer, section, snapshot, opts),
     do: ThisComputer.rows(section, snapshot, Keyword.take(opts, [:macos?]))
+
+  # The switch's footer says more on an Always On server, which a test names.
+  defp family_rows(Traces, section, snapshot, opts),
+    do: Traces.rows(section, snapshot, Keyword.take(opts, [:server_primary?]))
 
   # The status row reads the call records, the call manager and the clock,
   # which a test names (`:phone_calls`).

@@ -521,7 +521,9 @@ reminders, coding runs, meetings and calls as they were.
   there, the logs (10 MB, five files) and the traces: the prompts, replies,
   tool input and output and shell commands in them are kept about a day
   (through the previous UTC day) on a server, the rest of each record (when,
-  which model, tokens, errors, ids) 14 days and at most 1 GiB. Fermix adds no
+  which model, tokens, errors, ids) 14 days and at most 1 GiB. Keep every
+  trace (Settings > Memory > Traces) keeps all of it, the prompts and replies
+  included, until the owner deletes it. Fermix adds no
   disk encryption on the server: one that restarts on its own would need the
   key on the same disk, so it would protect little. The hosting provider can
   technically read the server's disk, so turn on two-factor sign-in for the

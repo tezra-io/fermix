@@ -126,6 +126,7 @@ defmodule FermixCore.Setup.Wizard do
           | {:communication_style, String.t()}
           | {:skill_curation_enabled, boolean() | String.t()}
           | {:open_loops_enabled, boolean() | String.t()}
+          | {:trace_retention_keep_all, boolean() | String.t()}
 
   @setup_secret_paths SecretPaths.by_answer_key()
 
@@ -878,6 +879,7 @@ defmodule FermixCore.Setup.Wizard do
       |> put_personalization(answers)
       |> put_skill_curation_enabled(Keyword.get(answers, :skill_curation_enabled))
       |> put_open_loops_enabled(Keyword.get(answers, :open_loops_enabled))
+      |> put_trace_retention_keep_all(Keyword.get(answers, :trace_retention_keep_all))
       |> put_bot_name(answers)
       |> ensure_sandbox_env_sources(answers)
 
@@ -2747,6 +2749,27 @@ defmodule FermixCore.Setup.Wizard do
     fermix_core = Map.get(snapshot, :fermix_core, [])
     open_loops = fermix_core |> Keyword.get(:open_loops, []) |> Keyword.delete(key)
     Map.put(snapshot, :fermix_core, Keyword.put(fermix_core, :open_loops, open_loops))
+  end
+
+  # `[fermix_core.trace_retention] keep_all` defaults to false, so its rule is
+  # open loops' mirrored: turning it on writes `keep_all = true`; turning it
+  # off writes NOTHING (the key is removed and the default applies). An absent
+  # or blank answer preserves the existing state. Only the settings door sends
+  # it; setup asks nothing about it.
+  defp put_trace_retention_keep_all(snapshot, answer) do
+    fermix_core = Map.get(snapshot, :fermix_core, [])
+    block = Keyword.get(fermix_core, :trace_retention, [])
+
+    case normalize_realtime_bool(answer, :trace_retention_keep_all) do
+      nil -> snapshot
+      true -> put_trace_retention(snapshot, Keyword.put(block, :keep_all, true))
+      false -> put_trace_retention(snapshot, Keyword.delete(block, :keep_all))
+    end
+  end
+
+  defp put_trace_retention(snapshot, block) do
+    fermix_core = Map.get(snapshot, :fermix_core, [])
+    Map.put(snapshot, :fermix_core, Keyword.put(fermix_core, :trace_retention, block))
   end
 
   defp put_acp_config(snapshot, answers) do

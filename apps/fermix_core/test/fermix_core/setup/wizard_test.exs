@@ -64,6 +64,7 @@ defmodule FermixCore.Setup.WizardTest do
     agent = Application.get_env(:fermix_core, :agent, [])
     realtime = Application.get_env(:fermix_core, :realtime, [])
     open_loops = Application.fetch_env(:fermix_core, :open_loops)
+    trace_retention = Application.fetch_env(:fermix_core, :trace_retention)
     secret_writer = Application.get_env(:fermix_core, :secret_writer)
     fermix_home = System.get_env("FERMIX_HOME")
     tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-wizard")
@@ -119,6 +120,7 @@ defmodule FermixCore.Setup.WizardTest do
       Application.put_env(:fermix_core, :agent, agent)
       Application.put_env(:fermix_core, :realtime, realtime)
       restore_env(:fermix_core, :open_loops, open_loops)
+      restore_env(:fermix_core, :trace_retention, trace_retention)
       restore_secret_writer(secret_writer)
       FermixTestSupport.SecretWriterStub.reset()
 
@@ -952,6 +954,86 @@ defmodule FermixCore.Setup.WizardTest do
 
     assert {:ok, persisted} = ConfigStore.load_runtime_config()
     assert Keyword.get(persisted.fermix_core, :open_loops) == [enabled: false]
+  end
+
+  # `[fermix_core.trace_retention] keep_all` is off unless the file says so, so
+  # turning it on writes the key and turning it off removes it; the settings
+  # door is the one writer, and setup asks nothing about it.
+  test "save_answers writes trace_retention keep_all on true and removes it on false" do
+    tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-trace-retention")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+
+    System.put_env("FERMIX_HOME", tmp_home)
+    Application.put_env(:fermix_core, :providers, [])
+    Application.put_env(:fermix_core, :trace_retention, [])
+    Application.delete_env(:fermix_channels, :telegram)
+    start_memory_repo!()
+
+    assert {:ok, _} =
+             Wizard.report().wizard
+             |> Wizard.save_answers(
+               provider: "openai",
+               openai_api_key: "sk-x",
+               trace_retention_keep_all: true
+             )
+
+    assert {:ok, kept} = ConfigStore.load_runtime_config()
+    assert Keyword.get(kept.fermix_core, :trace_retention) == [keep_all: true]
+
+    assert File.read!(Path.join(tmp_home, "config.toml")) =~
+             "[fermix_core.trace_retention]\nkeep_all = true"
+
+    assert {:ok, _} =
+             Wizard.report().wizard |> Wizard.save_answers(trace_retention_keep_all: false)
+
+    assert {:ok, bounded} = ConfigStore.load_runtime_config()
+    assert Keyword.get(bounded.fermix_core, :trace_retention) == []
+    refute File.read!(Path.join(tmp_home, "config.toml")) =~ "[fermix_core.trace_retention]"
+  end
+
+  test "a blank or absent trace_retention answer writes nothing and keeps the current state" do
+    tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-trace-retention-preserve")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+
+    System.put_env("FERMIX_HOME", tmp_home)
+    Application.put_env(:fermix_core, :providers, [])
+    Application.put_env(:fermix_core, :trace_retention, [])
+    Application.delete_env(:fermix_channels, :telegram)
+    start_memory_repo!()
+
+    assert {:ok, _} =
+             Wizard.report().wizard
+             |> Wizard.save_answers(
+               provider: "openai",
+               openai_api_key: "sk-x",
+               trace_retention_keep_all: ""
+             )
+
+    refute File.read!(Path.join(tmp_home, "config.toml")) =~ "[fermix_core.trace_retention]"
+
+    assert {:ok, _} =
+             Wizard.report().wizard |> Wizard.save_answers(trace_retention_keep_all: true)
+
+    assert {:ok, _} = Wizard.report().wizard |> Wizard.save_answers(trace_retention_keep_all: "")
+    assert {:ok, _} = Wizard.report().wizard |> Wizard.save_answers(anthropic_api_key: "sk-ant")
+
+    assert {:ok, persisted} = ConfigStore.load_runtime_config()
+    assert Keyword.get(persisted.fermix_core, :trace_retention) == [keep_all: true]
+  end
+
+  test "a trace_retention answer that is no switch's is refused" do
+    tmp_home = FermixTestSupport.SafeRm.make_tmp_dir!("setup-trace-retention-refused")
+    on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+
+    System.put_env("FERMIX_HOME", tmp_home)
+    Application.put_env(:fermix_core, :providers, [])
+    start_memory_repo!()
+
+    assert_raise ArgumentError, ~r/trace_retention_keep_all/, fn ->
+      Wizard.report().wizard |> Wizard.save_answers(trace_retention_keep_all: "forever")
+    end
+
+    refute File.exists?(Path.join(tmp_home, "config.toml"))
   end
 
   # M106 §8: the skill-curation question names where proposals arrive: the

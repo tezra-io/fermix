@@ -836,7 +836,11 @@ starts and every hour, after closing the files of earlier days, it removes whole
 day folders older than 14 days, then the oldest until the rest fit in 1 GiB, at
 most 32 a pass, never today's or a later day's, and nothing but a folder named as
 a date that holds only `.jsonl` files (and hidden ones).
-The bounds are constants, not settings. On an Always On server (M75 L20;
+The bounds are constants, not settings; what the owner sets is whether they hold:
+with `[fermix_core.trace_retention] keep_all = true` (`Trace.RetentionConfig`,
+the memory pane's Traces section) each pass still closes earlier days' files and
+plans the next, and removes nothing, bodies included. `Trace` reads it through an
+injected reader at every pass, so it needs no restart. On an Always On server (M75 L20;
 `Home.AlwaysOn`: the primary of a home that moved or was restored onto a host
 running the Linux package with no Fermix app, decided at boot) `Trace` starts
 with `separate_bodies: true` and writes a record that carries a body

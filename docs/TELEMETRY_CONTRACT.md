@@ -2272,7 +2272,9 @@ a `0700` `FERMIX_HOME` and the Opik instance is local, so the privacy argument
 for a lean default does not apply, and a trace missing the request and the
 response cannot answer the questions traces exist for. The cost is disk — a
 busy day's `tool_exec.jsonl` runs to tens of MB with content on, and
-`FermixCore.Trace.Retention` keeps 14 days and at most 1 GiB. The test env pins
+`FermixCore.Trace.Retention` keeps 14 days and at most 1 GiB, unless the owner
+turns on Keep every trace (`[fermix_core.trace_retention] keep_all`), which
+removes nothing, bodies included. The test env pins
 it off (`config/test.exs`) so every content assertion in the suite establishes
 its own precondition.
 
@@ -2282,7 +2284,7 @@ always-on `command`). An Always On server's disk is
 one its hosting provider can read, so there `Trace` writes those fields to the
 day's `<type>.bodies.jsonl`, kept about a day (through the previous UTC day),
 and the rest of the row to
-`<type>.jsonl`, kept 14 (M75 L20). A body under any other name stays with its
+`<type>.jsonl`, kept 14 (M75 L20); Keep every trace keeps both. A body under any other name stays with its
 row for 14 days on the server: add the name to `body_keys/0` (and the
 `observability` self-knowledge reference) rather than inventing one.
 

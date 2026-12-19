@@ -77,6 +77,7 @@ defmodule FermixCore.Management.CopyTest do
   alias FermixCore.Management.Settings.CodingMachine
   alias FermixCore.Management.Settings.PhoneCalls, as: PhoneCallsSection
   alias FermixCore.Management.Settings.ThisComputer
+  alias FermixCore.Management.Settings.Traces
   alias FermixCore.PhoneCalls.Report, as: PhoneCallReport
   alias FermixCore.Providers.DecisionModel
   alias FermixCore.Providers.Descriptor
@@ -1219,6 +1220,15 @@ defmodule FermixCore.Management.CopyTest do
 
       for text <- CodingMachine.sentences(),
           do: assert_owner_words(text, :prose, [], "harness_machine")
+    end
+
+    # The Traces switch says more on an Always On server, where it keeps the
+    # text of prompts and replies too, so both footers are held to the rules.
+    test "the Traces switch obeys the rules on an Always On server and elsewhere" do
+      for server? <- [false, true],
+          row <- Traces.rows("traces", %{}, server_primary?: server?),
+          {field, text} <- [label: row["label"], footer: row["footer"]],
+          do: assert_owner_words(text, :prose, [], "traces #{field} server: #{server?}")
     end
 
     # M98 D10: what `setup.detect` and `coding_agents.check` say about this

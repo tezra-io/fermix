@@ -18,7 +18,11 @@ defmodule FermixCore.Trace.Retention do
       #{div(@max_bytes, 1_073_741_824)} GiB;
     * at most #{@max_removals} days in one pass; the next pass carries on.
 
-  The bounds are internal constants (`limits/0`), not settings. A pass never
+  The bounds are internal constants (`limits/0`), not settings. What the owner
+  can set is whether they hold at all: with `[fermix_core.trace_retention]
+  keep_all = true` (`FermixCore.Trace.RetentionConfig`) `Trace` runs no pass
+  of this module, neither `prune/3` nor `prune_bodies/3`, and the store grows
+  until the owner removes days. A pass never
   removes today's folder, which holds the files `Trace` has open, nor a day
   after today (a clock set back), nor anything but a day of traces: a
   directory, never a link, named exactly as an ISO date and holding only

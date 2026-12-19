@@ -49,6 +49,7 @@ defmodule FermixCore.Setup.ConfigStore do
   alias FermixCore.SkillCuration.Config, as: SkillCurationConfig
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
   alias FermixCore.Tools.PlaceSearch.Config, as: PlaceSearchConfig
+  alias FermixCore.Trace.RetentionConfig, as: TraceRetentionConfig
   alias FermixCore.Transcription.Registry, as: TranscriptionRegistry
 
   require Logger
@@ -154,6 +155,7 @@ defmodule FermixCore.Setup.ConfigStore do
         browser: Application.get_env(:fermix_core, :browser, []),
         skill_curation: Application.get_env(:fermix_core, :skill_curation, []),
         open_loops: Application.get_env(:fermix_core, :open_loops, []),
+        trace_retention: Application.get_env(:fermix_core, :trace_retention, []),
         cues: Application.get_env(:fermix_core, :cues, []),
         memory: Application.get_env(:fermix_core, :memory, []),
         realtime: Application.get_env(:fermix_core, :realtime, []),
@@ -839,6 +841,7 @@ defmodule FermixCore.Setup.ConfigStore do
     apply_browser_config(Keyword.get(persisted.fermix_core, :browser, []))
     apply_skill_curation_config(Keyword.get(persisted.fermix_core, :skill_curation, []))
     apply_open_loops_config(Keyword.get(persisted.fermix_core, :open_loops, []))
+    apply_trace_retention_config(Keyword.get(persisted.fermix_core, :trace_retention, []))
     apply_cues_config(Keyword.get(persisted.fermix_core, :cues, []))
     apply_memory_config(Keyword.get(persisted.fermix_core, :memory, []))
     apply_realtime_config(Keyword.get(persisted.fermix_core, :realtime, []))
@@ -1208,6 +1211,11 @@ defmodule FermixCore.Setup.ConfigStore do
           |> Map.get(:fermix_core, [])
           |> Keyword.get(:open_loops, [])
           |> normalize_open_loops(),
+        trace_retention:
+          snapshot
+          |> Map.get(:fermix_core, [])
+          |> Keyword.get(:trace_retention, [])
+          |> normalize_trace_retention(),
         cues:
           snapshot
           |> Map.get(:fermix_core, [])
@@ -1451,6 +1459,7 @@ defmodule FermixCore.Setup.ConfigStore do
         browser: [],
         skill_curation: [],
         open_loops: [],
+        trace_retention: [],
         cues: [],
         memory: [],
         realtime: [],
@@ -1837,6 +1846,13 @@ defmodule FermixCore.Setup.ConfigStore do
     :ok
   end
 
+  # Replace (not merge), same rationale as harness. Trace reads it at its next
+  # retention pass, so the switch is in force without a restart.
+  defp apply_trace_retention_config(trace_retention_config) do
+    Application.put_env(:fermix_core, :trace_retention, trace_retention_config)
+    :ok
+  end
+
   # Replace (not merge): the section has no compile-time baseline. Re-normalized
   # on the way in, because the persisted snapshot holds `to_keyword/1`'s
   # spellings and application environment holds `normalize/1`'s atoms, on
@@ -2017,6 +2033,7 @@ defmodule FermixCore.Setup.ConfigStore do
     harness = Keyword.get(fermix_core, :harness, [])
     skill_curation = Keyword.get(fermix_core, :skill_curation, [])
     open_loops = Keyword.get(fermix_core, :open_loops, [])
+    trace_retention = Keyword.get(fermix_core, :trace_retention, [])
     cues = Keyword.get(fermix_core, :cues, [])
     memory = Keyword.get(fermix_core, :memory, [])
     realtime = Keyword.get(fermix_core, :realtime, [])
@@ -2068,6 +2085,7 @@ defmodule FermixCore.Setup.ConfigStore do
       # The browser's keys are all this computer's, in machine.toml (M97 D28d).
       render_section(["fermix_core", "skill_curation"], skill_curation),
       render_section(["fermix_core", "open_loops"], open_loops),
+      render_section(["fermix_core", "trace_retention"], trace_retention),
       render_cues(cues),
       render_section(["fermix_core", "memory"], memory),
       render_section(["fermix_core", "realtime"], realtime),
@@ -2524,6 +2542,8 @@ defmodule FermixCore.Setup.ConfigStore do
       skill_curation:
         normalize_skill_curation(get_in(document, ["fermix_core", "skill_curation"])),
       open_loops: normalize_open_loops(get_in(document, ["fermix_core", "open_loops"])),
+      trace_retention:
+        normalize_trace_retention(get_in(document, ["fermix_core", "trace_retention"])),
       cues: normalize_cues(get_in(document, ["fermix_core", "cues"])),
       memory: normalize_memory(get_in(document, ["fermix_core", "memory"])),
       realtime: normalize_realtime(get_in(document, ["fermix_core", "realtime"])),
@@ -3666,6 +3686,38 @@ defmodule FermixCore.Setup.ConfigStore do
 
       Allowed keys: #{Enum.map_join(OpenLoopsConfig.config_keys(), ", ", &Atom.to_string/1)}.
       Check-in timing and caps are internal constants, not config.
+      Remove or fix the key(s); the daemon will not boot until this is fixed.
+      """
+    end
+  end
+
+  # `[fermix_core.trace_retention]`, wired as open loops is: value validation
+  # lives in TraceRetentionConfig.normalize (fail-loud per key); unknown keys
+  # are rejected here at the parse boundary.
+  defp normalize_trace_retention(config) do
+    validate_trace_retention_section_keys!(config)
+    TraceRetentionConfig.normalize(config)
+  end
+
+  defp validate_trace_retention_section_keys!(nil), do: :ok
+
+  defp validate_trace_retention_section_keys!(config) when is_map(config) or is_list(config) do
+    allowed = MapSet.new(TraceRetentionConfig.config_keys(), &Atom.to_string/1)
+
+    unknown =
+      config
+      |> section_keys()
+      |> Enum.reject(&MapSet.member?(allowed, &1))
+      |> Enum.sort()
+
+    if unknown == [] do
+      :ok
+    else
+      raise ArgumentError, """
+      config.toml [fermix_core.trace_retention] has unknown key(s): #{Enum.join(unknown, ", ")}.
+
+      Allowed keys: #{Enum.map_join(TraceRetentionConfig.config_keys(), ", ", &Atom.to_string/1)}.
+      The store's bounds (days and size) are internal constants, not config.
       Remove or fix the key(s); the daemon will not boot until this is fixed.
       """
     end

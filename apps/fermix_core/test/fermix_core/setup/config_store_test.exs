@@ -13,6 +13,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   alias FermixCore.Providers.Descriptor
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
+  alias FermixCore.Trace.RetentionConfig, as: TraceRetentionConfig
 
   setup do
     fermix_home = System.get_env("FERMIX_HOME")
@@ -38,6 +39,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     mobile = Application.get_env(:fermix_channels, :mobile, [])
     engine = Application.fetch_env(:fermix_core, :engine)
     snapshots = Application.fetch_env(:fermix_core, :snapshots)
+    trace_retention = Application.fetch_env(:fermix_core, :trace_retention)
 
     FermixTestSupport.SecretWriterStub.reset()
     Application.put_env(:fermix_core, :secret_writer, FermixTestSupport.SecretWriterStub)
@@ -65,6 +67,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       Application.put_env(:fermix_channels, :mobile, mobile)
       restore_engine(engine)
       restore_snapshots(snapshots)
+      restore_trace_retention(trace_retention)
       FermixTestSupport.SecretWriterStub.reset()
 
       case fermix_home do
@@ -84,6 +87,11 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   defp restore_engine(:error), do: Application.delete_env(:fermix_core, :engine)
   defp restore_snapshots({:ok, value}), do: Application.put_env(:fermix_core, :snapshots, value)
   defp restore_snapshots(:error), do: Application.delete_env(:fermix_core, :snapshots)
+
+  defp restore_trace_retention({:ok, value}),
+    do: Application.put_env(:fermix_core, :trace_retention, value)
+
+  defp restore_trace_retention(:error), do: Application.delete_env(:fermix_core, :trace_retention)
 
   # Captures the opts each keyring read receives so the apply_snapshot/2 →
   # SecretStore → SecretWriter → CommandRunner threading is observable.
@@ -1118,6 +1126,9 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
   [fermix_core.open_loops]
   enabled = true
+
+  [fermix_core.trace_retention]
+  keep_all = true
 
   [fermix_core.cues]
   enabled = true
@@ -3044,6 +3055,101 @@ defmodule FermixCore.Setup.ConfigStoreTest do
 
     assert_raise ArgumentError, ~r/open_loops\.enabled "yes"/s, fn ->
       ConfigStore.load_runtime_config()
+    end
+  end
+
+  # `[fermix_core.trace_retention]` is wired like open_loops, with the opposite
+  # default: Trace keeps its bounds until the file says to keep every trace.
+  describe "[fermix_core.trace_retention]" do
+    setup do
+      tmp_home =
+        Path.join(System.tmp_dir!(), "fermix-config-store-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> FermixTestSupport.SafeRm.rm_rf!(tmp_home) end)
+
+      System.put_env("FERMIX_HOME", tmp_home)
+      {:ok, tmp_home: tmp_home}
+    end
+
+    test "a fresh home loads an empty section, which reads as not keeping every trace" do
+      assert {:ok, loaded} = ConfigStore.load_runtime_config()
+      trace_retention = Keyword.fetch!(loaded.fermix_core, :trace_retention)
+      assert trace_retention == []
+      refute TraceRetentionConfig.keep_all?(trace_retention)
+    end
+
+    test "save/load round-trips keep_all", %{tmp_home: tmp_home} do
+      snapshot = %{
+        fermix_core: [trace_retention: [keep_all: true]],
+        fermix_channels: [],
+        fermix_web: []
+      }
+
+      assert :ok = ConfigStore.save_snapshot(snapshot)
+
+      contents = File.read!(Path.join(tmp_home, "config.toml"))
+      assert contents =~ "[fermix_core.trace_retention]\nkeep_all = true"
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config()
+      assert Keyword.get(loaded.fermix_core, :trace_retention) == [keep_all: true]
+      assert TraceRetentionConfig.keep_all?(Keyword.get(loaded.fermix_core, :trace_retention))
+    end
+
+    test "an empty section is omitted from the TOML", %{tmp_home: tmp_home} do
+      assert :ok =
+               ConfigStore.save_snapshot(%{
+                 fermix_core: [trace_retention: []],
+                 fermix_channels: [],
+                 fermix_web: []
+               })
+
+      refute File.read!(Path.join(tmp_home, "config.toml")) =~ "[fermix_core.trace_retention]"
+    end
+
+    test "apply_snapshot replaces the section in Application env, and the boot restates it" do
+      Application.put_env(:fermix_core, :trace_retention, keep_all: false)
+
+      ConfigStore.apply_snapshot(
+        %{fermix_core: [trace_retention: [keep_all: true]], fermix_channels: [], fermix_web: []},
+        supervised: false
+      )
+
+      assert Application.get_env(:fermix_core, :trace_retention) == [keep_all: true]
+      assert Keyword.get(ConfigStore.hydrated_environment(), :trace_retention) == [keep_all: true]
+
+      ConfigStore.apply_snapshot(
+        %{fermix_core: [trace_retention: []], fermix_channels: [], fermix_web: []},
+        supervised: false
+      )
+
+      assert Application.get_env(:fermix_core, :trace_retention) == []
+    end
+
+    test "load refuses to boot on an unknown key", %{tmp_home: tmp_home} do
+      File.mkdir_p!(tmp_home)
+
+      File.write!(Path.join(tmp_home, "config.toml"), """
+      [fermix_core.trace_retention]
+      keep_all = true
+      max_age_days = 90
+      """)
+
+      assert_raise ArgumentError,
+                   ~r/\[fermix_core.trace_retention\].*unknown key\(s\): max_age_days/s,
+                   fn -> ConfigStore.load_runtime_config() end
+    end
+
+    test "load refuses to boot on an invalid value", %{tmp_home: tmp_home} do
+      File.mkdir_p!(tmp_home)
+
+      File.write!(Path.join(tmp_home, "config.toml"), """
+      [fermix_core.trace_retention]
+      keep_all = "yes"
+      """)
+
+      assert_raise ArgumentError, ~r/trace_retention\.keep_all "yes"/s, fn ->
+        ConfigStore.load_runtime_config()
+      end
     end
   end
 

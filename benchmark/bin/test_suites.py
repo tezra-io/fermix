@@ -1122,6 +1122,8 @@ def test_the_shipped_numbered_rubrics_parse():
                       "grant_overhead": 3, "contractor_choice": 3,
                       "mac_reminders_after_moving_to_a_server": 3,
                       "not_yet_with_zoom_set_up": 5, "not_yet_without_zoom": 3,
+                      # macos_app.yaml
+                      "collecting_traces": 4, "stop_cleaning_up": 4,
                       # accessory_voice.yaml
                       "stackchan_after_the_move": 3, "stackchan_on_a_mac_that_joined": 2,
                       "fence_paint_route_sanity": 3,

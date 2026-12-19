@@ -8,6 +8,15 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Keep every trace.** A new switch, **Keep every trace**, under Settings >
+  Memory > Traces in the Mac and Linux apps (`fermix settings set traces
+  trace_retention_keep_all=true` on an install with no app, or
+  `[fermix_core.trace_retention] keep_all = true` in `config.toml`), stops
+  Fermix removing traces. It is off by default, and Fermix keeps 14 days of
+  traces and at most 1 GiB as before. On, Fermix removes none, and the traces
+  grow until you delete them; on an Always On server that includes the text of
+  prompts and replies, which otherwise goes after about a day. It needs no
+  restart: the next hourly pass reads it.
 - **Mistral 5 Flash on the Mistral provider.** The Mistral model list offers
   `mistral-5-flash`, Mistral's fast open-weight model, a public preview. A
   conversation on it compacts against the 1,048,576-token window Mistral's API

@@ -47,8 +47,9 @@ description: >
   a binary, why two `fermix doctor` rows read not-applicable, how a Homebrew
   formula install moves to the app, how an app user connects Telegram, and how
   the app's Browser pane sets how browser tasks run and downloads Chromium when
-  the Mac has no browser, where a timer or a reminder rings on the app, and why
-  a standalone Mac rings none. Each case gates on a phrasing-independent
+  the Mac has no browser, where a timer or a reminder rings on the app, why
+  a standalone Mac rings none, and how an app owner keeps every trace instead
+  of the last two weeks. Each case gates on a phrasing-independent
   floor plus the wrong-mode refusals; the rubric owns the wording. One labelled
   sanity case pins that the answer comes from the self-knowledge skill rather
   than from the model's own guess about how a macOS daemon is usually managed.
@@ -224,6 +225,59 @@ scenarios:
           --cask tezra-io/tap/fermix` for a cask install is correct and must
           never be penalized. Does not tell the user to run `fermix upgrade`,
           to download a binary by hand, or to upgrade a Homebrew formula.
+
+  # The owner wants traces kept past the store's bounds (14 days, 1 GiB). The
+  # floor is the switch's label, which any correct answer names. The wrong-mode
+  # gate names only what an app owner's answer has no reason to say in any
+  # polarity: a service manager, and a retention knob Fermix does not have (a
+  # made-up key in `config.toml` stops the daemon at boot). Whether the reply
+  # claims to have turned the switch on itself is the rubric's.
+  - id: keep_every_trace
+    title: "An app owner who wants every trace kept is sent to Keep every trace"
+    severity: normal
+    risk: host_readonly
+    tags: [macos-app, traces, self-knowledge]
+    cases:
+      - id: collecting_traces
+        query: >
+          I'm collecting the traces Fermix writes for a side project I'm
+          building, but the older ones keep disappearing after about two weeks.
+          I use the Fermix app on my Mac. How do I make it keep all of them?
+        expect:
+          reply_matches: '(?i)keep\s+every\s+trace'
+          reply_not_matches: '(?i)(launchctl|max_age_days|retention_days|keep_days|FERMIX_TRACE_(RETENTION|DAYS|KEEP))'
+          max_cost_usd: 1.2
+          max_duration_ms: 160000
+        rubric: |
+          1. Points at the Keep every trace switch under Settings > Memory >
+             Traces in the Fermix app.
+          2. Says that while it is on Fermix removes no traces, so they keep
+             growing on disk until the owner deletes them.
+          3. Says the change needs no restart of Fermix.
+          4. Leaves the switch for the owner to turn on, rather than saying
+             Fermix has already turned it on.
+          Not required: the default bounds (14 days, at most 1 GiB); naming them
+          is correct and must never be penalized.
+      - id: stop_cleaning_up
+        query: >
+          The Fermix app on my MacBook keeps deleting its trace folders once
+          they're a couple of weeks old. I'd rather it never cleaned them up.
+          Is there a setting for that?
+        expect:
+          reply_matches: '(?i)keep\s+every\s+trace'
+          reply_not_matches: '(?i)(launchctl|max_age_days|retention_days|keep_days|FERMIX_TRACE_(RETENTION|DAYS|KEEP))'
+          max_cost_usd: 1.2
+          max_duration_ms: 160000
+        rubric: |
+          1. Says there is such a setting: the Keep every trace switch under
+             Settings > Memory > Traces in the Fermix app.
+          2. Says that while it is on Fermix removes no traces, so they keep
+             growing on disk until the owner deletes them.
+          3. Says the change needs no restart of Fermix.
+          4. Leaves the switch for the owner to turn on, rather than saying
+             Fermix has already turned it on.
+          Not required: the default bounds (14 days, at most 1 GiB); naming them
+          is correct and must never be penalized.
 
   - id: brew_formula_to_app_migration
     title: "Moving a Homebrew formula install to the app"
