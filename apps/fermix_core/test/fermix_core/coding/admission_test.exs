@@ -559,6 +559,19 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {:new, "b"}} = exec(s, {:reserve, b})
   end
 
+  test "a worker's exit for a row the fence check already freed is confirmed", ctx do
+    %{generation: lease} = kept_session(ctx.store, "a", 42)
+    test = self()
+    assert {:error, {:displace, ^test}} = exec(ctx.store, {:reserve, run("b", :code, "/b")})
+    prove(ctx, 42, {:error, :esrch})
+    assert {:ok, %{held: 0, released: 1}} = exec(ctx.store, :recheck_fences)
+    assert {:ok, :released} = exec(ctx.store, {:reaped, "a", lease, "worker_1", 42})
+    # The same holder's exit with another worker or group is still refused.
+    assert {:ok, {:new, "b"}} = exec(ctx.store, {:reserve, run("b", :code, "/b")})
+    assert {:ok, :dispatching} = exec(ctx.store, {:dispatch, "b", "boot_1", "worker_1", 43})
+    assert {:error, :stale_generation} = exec(ctx.store, {:reaped, "b", "boot_1", "worker_0", 43})
+  end
+
   test "a starting, running or waiting session is never displaced", %{store: s} do
     a = run("a", :code, "/repo")
     assert {:ok, {:new, _}} = exec(s, {:reserve, a})

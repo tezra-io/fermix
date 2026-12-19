@@ -157,10 +157,23 @@ defmodule FermixCore.Coding.Store.Admission do
         {:ok, :reaped}
 
       {:ok, []} ->
-        {:error, :stale_generation}
+        gone(conn, holder, token)
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # An exit for a lease whose row is gone (the fence check proved its group
+  # gone first) is confirmed: nothing of it counts. A row of that lease
+  # recording another worker or group refuses it.
+  defp gone(conn, holder, token) do
+    sql = "SELECT 1 FROM coding_reservations WHERE holder=? AND generation=?"
+
+    case DB.query_all(conn, sql, [holder, token]) do
+      {:ok, []} -> {:ok, :released}
+      {:ok, _row} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
     end
   end
 

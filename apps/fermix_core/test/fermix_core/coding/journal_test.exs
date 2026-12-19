@@ -550,8 +550,11 @@ defmodule FermixCore.Coding.JournalTest do
     assert {:ok, [%{outcome: "unknown"}]} = machine(c, {:journal, {:pending, c.claim.home}})
     assert {:ok, {:new, _}} = machine(c, {:turn, {:begin, next}})
 
-    assert {:error, :stale_generation} =
-             machine(c, {:reaped, r.thread_id, r.generation, "previous", 222})
+    # A late exit for the freed lease is confirmed and changes nothing.
+    assert {:ok, :released} = machine(c, {:reaped, r.thread_id, r.generation, "previous", 222})
+    assert {:ok, "unknown"} = machine(c, {:turn, {:state, r}})
+    third = %{next | holder: "third", task_id: "third", turn_id: "third", request_id: "req3"}
+    assert {:error, {:workspace_locked, _}} = machine(c, {:turn, {:begin, third}})
   end
 
   test "native completion can correct an unknown outcome only after its writer is gone", c do
