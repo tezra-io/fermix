@@ -565,7 +565,10 @@ defmodule FermixCore.Coding.NativeTurnTest do
     ref = Process.monitor(pid)
     Process.exit(pid, :kill)
     assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
-    assert {:ok, [[^thread, _, _, ^pgid]]} = MachineStore.operation(:fences, server: ctx.s.store)
+
+    assert {:ok, [[^thread, _, _, ^pgid, "test-boot"]]} =
+             MachineStore.operation(:fences, server: ctx.s.store)
+
     :ok = :sys.resume(worker)
   end
 
