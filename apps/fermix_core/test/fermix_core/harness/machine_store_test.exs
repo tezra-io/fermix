@@ -4,7 +4,10 @@ defmodule FermixCore.Harness.MachineStoreTest do
   # what starts after it (AGENTS.md "Cascade roots").
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.OneShot
   alias FermixCore.Coding.Schema
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
@@ -200,6 +203,58 @@ defmodule FermixCore.Harness.MachineStoreTest do
       end
 
       assert [{:after, ^after_pid, _, _}, {:store, ^store, _, _}] = Supervisor.which_children(sup)
+    end
+  end
+
+  describe "an operation that raises" do
+    test "is answered store_failed and rolled back, and nothing after the store stops", ctx do
+      children = [
+        %{
+          id: :store,
+          start: {MachineStore, :start_link, [[name: nil, path: ctx.path, open?: true]]}
+        },
+        %{id: :after, start: {Agent, :start_link, [fn -> :after end]}}
+      ]
+
+      sup =
+        start_supervised!(%{
+          id: :parent,
+          start: {Supervisor, :start_link, [children, [strategy: :rest_for_one]]},
+          type: :supervisor
+        })
+
+      assert [{:after, after_pid, _, _}, {:store, store, _, _}] = Supervisor.which_children(sup)
+      assert {:ok, executor} = MachineStore.operation(:executor_id, server: store)
+
+      run = %{
+        id: "hr_0a1b2c3d4e5f",
+        vendor: "codex",
+        status: "starting",
+        worktree_root: ctx.home,
+        lock_roots: [ctx.home]
+      }
+
+      claim = OneShot.claim(run, "invented-home", 2)
+
+      # A run without its vendor raises inside the admission transaction, after
+      # the reservation and its receipt were written.
+      broken = {:one_shot, executor, {:start, Map.delete(run, :vendor), claim}}
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:store_failed, :error}} =
+                   MachineStore.operation(broken, server: store)
+        end)
+
+      assert length(String.split(log, "coding store: one_shot.start raised")) == 2
+      assert [{:after, ^after_pid, _, _}, {:store, ^store, _, _}] = Supervisor.which_children(sup)
+
+      # Nothing the raise interrupted was kept, and the writer is not left
+      # inside the open transaction: the same run is admitted afresh.
+      assert {:ok, %{count: 0}} = MachineStore.operation(:restart_snapshot, server: store)
+
+      assert {:ok, :reserved} =
+               MachineStore.operation({:one_shot, executor, {:start, run, claim}}, server: store)
     end
   end
 

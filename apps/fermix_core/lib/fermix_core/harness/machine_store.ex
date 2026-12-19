@@ -16,8 +16,10 @@ defmodule FermixCore.Harness.MachineStore do
   `Coding.Supervisor` (the Manager reads it at boot), the
   `ComputerHistory.Spool` shape. It never raises on its input or its I/O
   (AGENTS.md "Cascade roots"): a store that does not open stays up, logs why
-  once and answers every request `{:error, {:store_unavailable, reason}}`.
-  Where no agent can run there is no file (`status/1` is `:absent`): a read
+  once and answers every request `{:error, {:store_unavailable, reason}}`,
+  and a request that raises anyway is answered
+  `{:error, {:store_failed, kind}}`, logged once, with any transaction it
+  left open rolled back. Where no agent can run there is no file (`status/1` is `:absent`): a read
   finds no mark, a delete has nothing to delete, and a mark answers
   `{:error, :no_coding_agent}`.
 
@@ -214,12 +216,8 @@ defmodule FermixCore.Harness.MachineStore do
   def handle_continue(:recover, %{path: file}) do
     state = opened(file)
 
-    with %{status: :open, conn: conn} <- state,
-         {:ok, _} <- Turn.execute(conn, :recover),
-         {:ok, _} <- Recovery.boot(conn) do
-      {:noreply, state}
-    else
-      %{status: {:unavailable, _, _}} ->
+    case guarded(state.conn, :recover, fn -> recover(state) end) do
+      :ok ->
         {:noreply, state}
 
       {:error, reason} ->
@@ -227,6 +225,14 @@ defmodule FermixCore.Harness.MachineStore do
         {:noreply, %{state | status: {:unavailable, file, {:recovery, reason}}}}
     end
   end
+
+  defp recover(%{status: :open, conn: conn}) do
+    with {:ok, _} <- Turn.execute(conn, :recover),
+         {:ok, _} <- Recovery.boot(conn),
+         do: :ok
+  end
+
+  defp recover(%{status: {:unavailable, _, _}}), do: :ok
 
   # A store that does not open (a full disk, a damaged file, a folder that
   # cannot be made) never stops the engine or the children after this one:
@@ -247,53 +253,60 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   @impl true
-  def handle_call(:status, _from, state), do: {:reply, state.status, state}
+  def handle_call(request, from, state) do
+    case guarded(state.conn, request, fn -> serve(request, from, state) end) do
+      {:error, {:store_failed, _}} = failed -> {:reply, failed, state}
+      reply -> reply
+    end
+  end
 
-  def handle_call({:sql, :operation, [:restart_snapshot]}, _from, %{status: :absent} = state),
+  defp serve(:status, _from, state), do: {:reply, state.status, state}
+
+  defp serve({:sql, :operation, [:restart_snapshot]}, _from, %{status: :absent} = state),
     do: {:reply, Restart.snapshot(nil), state}
 
-  def handle_call(
-        {:sql, :operation, [{:restart, choice, revision, pid}]},
-        _from,
-        %{status: status} = state
-      )
-      when status in [:open, :absent] do
+  defp serve(
+         {:sql, :operation, [{:restart, choice, revision, pid}]},
+         _from,
+         %{status: status} = state
+       )
+       when status in [:open, :absent] do
     {result, state} = Restart.decide(state, choice, revision, pid)
     {:reply, result, state}
   end
 
-  def handle_call(
-        {:sql, :operation, [:activate_store]},
-        _from,
-        %{status: :absent, drain: _} = state
-      ),
-      do: {:reply, {:error, :restart_pending}, state}
+  defp serve(
+         {:sql, :operation, [:activate_store]},
+         _from,
+         %{status: :absent, drain: _} = state
+       ),
+       do: {:reply, {:error, :restart_pending}, state}
 
-  def handle_call({:sql, :operation, [:activate_store]}, _from, %{status: :absent} = state) do
+  defp serve({:sql, :operation, [:activate_store]}, _from, %{status: :absent} = state) do
     opened = opened(state.path)
     {:reply, activation(opened.status), opened}
   end
 
-  def handle_call({:sql, :operation, [:activate_store]}, _from, state),
+  defp serve({:sql, :operation, [:activate_store]}, _from, state),
     do: {:reply, activation(state.status), state}
 
-  def handle_call({:sql, :marks, []}, _from, %{status: :absent} = state),
+  defp serve({:sql, :marks, []}, _from, %{status: :absent} = state),
     do: {:reply, {:ok, %{}}, state}
 
-  def handle_call({:sql, :delete_marks, _vendors}, _from, %{status: :absent} = state),
+  defp serve({:sql, :delete_marks, _vendors}, _from, %{status: :absent} = state),
     do: {:reply, :ok, state}
 
-  def handle_call({:sql, _function, _args}, _from, %{status: :absent} = state),
+  defp serve({:sql, _function, _args}, _from, %{status: :absent} = state),
     do: {:reply, {:error, :no_coding_agent}, state}
 
-  def handle_call(
-        {:sql, _function, _args},
-        _from,
-        %{status: {:unavailable, _file, reason}} = state
-      ),
-      do: {:reply, {:error, {:store_unavailable, reason}}, state}
+  defp serve(
+         {:sql, _function, _args},
+         _from,
+         %{status: {:unavailable, _file, reason}} = state
+       ),
+       do: {:reply, {:error, {:store_unavailable, reason}}, state}
 
-  def handle_call({:sql, :operation, [:placement]}, _from, state) do
+  defp serve({:sql, :operation, [:placement]}, _from, state) do
     # The executor's epoch belongs to the home containing device/coding.db.
     root = state.path |> Path.dirname() |> Path.dirname()
 
@@ -309,7 +322,7 @@ defmodule FermixCore.Harness.MachineStore do
     {:reply, result, state}
   end
 
-  def handle_call({:sql, :operation, [op]}, {pid, _}, state) do
+  defp serve({:sql, :operation, [op]}, {pid, _}, state) do
     result =
       if Map.has_key?(state, :drain) and launching?(op),
         do: {:error, :restart_pending},
@@ -319,21 +332,28 @@ defmodule FermixCore.Harness.MachineStore do
     {:reply, result, Restart.after_commit(tracked)}
   end
 
-  def handle_call({:sql, function, args}, _from, state),
+  defp serve({:sql, function, args}, _from, state),
     do: {:reply, apply(Sql, function, [state.conn | args]), state}
 
+  # The manager waits for this answer, a failed one included.
   @impl true
   def handle_cast({:reaped, manager, ref, operation}, state)
       when is_pid(manager) and is_reference(ref) do
-    result =
-      case state.status do
-        :open -> Admission.execute(state.conn, operation)
-        _ -> {:error, :store_unavailable}
-      end
+    case guarded(state.conn, operation, fn -> reap(state, operation) end) do
+      {:error, {:store_failed, _}} = failed ->
+        send(manager, {:reaped, ref, failed})
+        {:noreply, state}
 
-    send(manager, {:reaped, ref, result})
-    {:noreply, Restart.after_commit(state)}
+      {result, next} ->
+        send(manager, {:reaped, ref, result})
+        {:noreply, next}
+    end
   end
+
+  defp reap(%{status: :open} = state, operation),
+    do: {Admission.execute(state.conn, operation), Restart.after_commit(state)}
+
+  defp reap(state, _operation), do: {{:error, :store_unavailable}, state}
 
   # Register the monitor in the same serialized call as the receipt. Even
   # a caller killed before reading its reply is accounted for. Normal exit
@@ -368,11 +388,18 @@ defmodule FermixCore.Harness.MachineStore do
   defp observe(state, _, _, _), do: state
 
   @impl true
-  def handle_info({:DOWN, ref, :process, _, _}, %{drain: %{watch: ref}} = state),
+  def handle_info(message, state) do
+    case guarded(state.conn, message, fn -> notice(message, state) end) do
+      {:error, {:store_failed, _}} -> {:noreply, state}
+      reply -> reply
+    end
+  end
+
+  defp notice({:DOWN, ref, :process, _, _}, %{drain: %{watch: ref}} = state),
     do: {:noreply, Map.delete(state, :drain)}
 
-  def handle_info({:DOWN, ref, :process, _, _}, %{presets: owners} = state)
-      when is_map_key(owners, ref) do
+  defp notice({:DOWN, ref, :process, _, _}, %{presets: owners} = state)
+       when is_map_key(owners, ref) do
     {finish, rest} = Map.pop(owners, ref)
 
     case Admission.execute(state.conn, finish) do
@@ -386,8 +413,8 @@ defmodule FermixCore.Harness.MachineStore do
     {:noreply, Restart.after_commit(%{state | presets: rest})}
   end
 
-  def handle_info({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)
-      when is_map_key(observers, ref) do
+  defp notice({:DOWN, ref, :process, _, reason}, %{observers: observers} = state)
+       when is_map_key(observers, ref) do
     {{scope, r}, rest} = Map.pop(observers, ref)
     ReviewPolicy.release(scope[:scratch])
     :ok = Attachments.release(scope[:attached])
@@ -395,7 +422,7 @@ defmodule FermixCore.Harness.MachineStore do
     {:noreply, Restart.after_commit(%{state | observers: rest})}
   end
 
-  def handle_info(_other, state), do: {:noreply, state}
+  defp notice(_other, state), do: {:noreply, state}
 
   defp interrupted(conn, scope, r) do
     case Turn.execute(conn, {:settle, r, "unknown", :fence}) do
@@ -553,6 +580,72 @@ defmodule FermixCore.Harness.MachineStore do
     do: Enum.all?(stat, fn {key, value} -> is_binary(key) and is_integer(value) end)
 
   defp stat_shape?(_other), do: false
+
+  # One raise inside a request must not end this process, the first child of
+  # `Coding.Supervisor`'s `:rest_for_one` tree, and with it every session
+  # after it (AGENTS.md "Cascade roots"). The request is answered
+  # `{:error, {:store_failed, kind}}` and logged once, a transaction it left
+  # open is rolled back, and the process keeps the state it had before it.
+  # The log names the request and where it raised, never a value it held.
+  defp guarded(conn, request, serve) do
+    serve.()
+  catch
+    kind, reason ->
+      stack = __STACKTRACE__
+
+      Logger.error(
+        "coding store: #{label(request)} raised #{culprit(kind, reason, stack)}" <>
+          "#{raised_at(stack)}; answered store_failed"
+      )
+
+      :ok = roll_back(conn)
+      {:error, {:store_failed, kind}}
+  end
+
+  defp label({:sql, :operation, [op]}), do: label(op)
+  defp label({:sql, function, _args}) when is_atom(function), do: function
+  defp label({:DOWN, _ref, :process, _pid, _reason}), do: :owner_exit
+  defp label(op) when is_atom(op), do: op
+
+  defp label(op) when is_tuple(op) and tuple_size(op) > 0 and is_atom(elem(op, 0)) do
+    inner = Enum.find(Tuple.to_list(op), &(is_tuple(&1) and tuple_size(&1) > 0))
+
+    if inner && is_atom(elem(inner, 0)),
+      do: "#{elem(op, 0)}.#{elem(inner, 0)}",
+      else: elem(op, 0)
+  end
+
+  defp label(_request), do: :request
+
+  defp culprit(:error, reason, stack),
+    do: inspect(Exception.normalize(:error, reason, stack).__struct__)
+
+  defp culprit(kind, _reason, _stack), do: "(#{kind})"
+
+  defp raised_at([{module, function, arity, location} | _]) do
+    arity = if is_list(arity), do: length(arity), else: arity
+    file = location |> Keyword.get(:file, ~c"") |> to_string() |> Path.basename()
+    " in #{Exception.format_mfa(module, function, arity)} (#{file}:#{location[:line]})"
+  end
+
+  defp raised_at(_stack), do: ""
+
+  defp roll_back(nil), do: :ok
+
+  # As `KeptSql.in_transaction/2` does, a failed ROLLBACK is logged.
+  defp roll_back(conn) do
+    case Sqlite3.transaction_status(conn) do
+      {:ok, :idle} -> :ok
+      {:ok, :transaction} -> rolled_back(Sqlite3.execute(conn, "ROLLBACK;"))
+    end
+  end
+
+  defp rolled_back(:ok), do: :ok
+
+  defp rolled_back({:error, reason}) do
+    Logger.error("coding store: rolling back after a raise failed: #{inspect(reason)}")
+    :ok
+  end
 
   # Every call to the store process is made here: one that does not answer in
   # time, is not running, or stops during the call is answered unavailable,
