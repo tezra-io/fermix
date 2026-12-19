@@ -490,5 +490,158 @@
         "timeout_ms"
       ]
     }
+  },
+  "values": {
+    "config.toml": {
+      "fermix_channels.discord": {
+        "streaming": {
+          "exact": [
+            "block",
+            "draft",
+            "off"
+          ]
+        }
+      },
+      "fermix_channels.imessage": {
+        "streaming": {
+          "exact": [
+            "block",
+            "off"
+          ]
+        }
+      },
+      "fermix_channels.mobile": {
+        "mode": {
+          "exact": [
+            "listener"
+          ]
+        },
+        "streaming": {
+          "exact": [
+            "block",
+            "draft",
+            "off"
+          ]
+        }
+      },
+      "fermix_channels.mobile.push": {
+        "environment": {
+          "exact": [
+            "development",
+            "production"
+          ]
+        }
+      },
+      "fermix_channels.signal": {
+        "streaming": {
+          "exact": [
+            "block",
+            "draft",
+            "off"
+          ]
+        }
+      },
+      "fermix_channels.slack": {
+        "mode": {
+          "exact": [
+            "socket",
+            "webhook"
+          ]
+        },
+        "streaming": {
+          "exact": [
+            "block",
+            "draft",
+            "off"
+          ]
+        }
+      },
+      "fermix_channels.telegram": {
+        "streaming": {
+          "exact": [
+            "block",
+            "draft",
+            "off"
+          ]
+        }
+      },
+      "fermix_channels.whatsapp": {
+        "streaming": {
+          "exact": [
+            "block",
+            "draft",
+            "off"
+          ]
+        }
+      },
+      "fermix_core.agent": {
+        "provider": {
+          "exact": [
+            "anthropic",
+            "mistral",
+            "ollama",
+            "openai",
+            "openai_codex",
+            "openrouter",
+            "venice",
+            "vercel",
+            "xai"
+          ]
+        }
+      },
+      "fermix_core.compaction": {
+        "reasoning_effort": {
+          "folded": [
+            "high",
+            "low",
+            "max",
+            "medium",
+            "none",
+            "xhigh"
+          ]
+        }
+      },
+      "fermix_core.meetings": {
+        "transcription_backend": {
+          "folded": [
+            "",
+            "deepgram",
+            "local",
+            "openai",
+            "xai"
+          ]
+        }
+      },
+      "fermix_core.tools.generate_image": {
+        "backend": {
+          "folded": [
+            "google",
+            "openai",
+            "openai_codex",
+            "xai"
+          ]
+        }
+      },
+      "fermix_core.tools.place_search": {
+        "backend": {
+          "folded": [
+            "apple_maps",
+            "brave",
+            "computer"
+          ]
+        }
+      },
+      "fermix_core.transcription": {
+        "backend": {
+          "folded": [
+            "deepgram",
+            "local",
+            "openai",
+            "xai"
+          ]
+        }
+      }
+    },
+    "machine.toml": {}
   }
 }

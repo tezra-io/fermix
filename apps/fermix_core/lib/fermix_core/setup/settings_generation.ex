@@ -15,9 +15,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
   build's own: a key it does not know is a typo, and the section's validator
   refuses it as it always did. A file stamped above it was saved by a newer
   Fermix: every key and table `Setup.SettingsRegistry` does not hold for that
-  file is taken out before any validator sees it, and the engine runs on
-  what it knows. The
-  boot read names what it left, once, at warning (`notice/3`,
+  file is taken out before any validator sees it, and so is every value a
+  guard that stops the boot would refuse (a provider, a backend, a mode it
+  does not know: `SettingsRegistry.values/1`), and the engine runs on what it
+  knows. The boot read names what it left, once, at warning (`notice/3`,
   `ConfigStore.say_retired_settings/0`).
 
   **Saving.** What a newer Fermix wrote stays in the file: a save renders the
@@ -26,8 +27,9 @@ defmodule FermixCore.Setup.SettingsGeneration do
   the render has none. A rollback followed by an upgrade back loses nothing.
 
   **Raising it.** By one, in the change that adds or removes a key or table
-  of the registry; `settings_generation_test.exs` fails until it is raised and
-  its copy of the registry is written again.
+  of the registry, or a value one of its guards accepts;
+  `settings_generation_test.exs` fails until it is raised and its copy of the
+  registry is written again.
   """
 
   alias FermixCore.Home.Archive.ConfigText
@@ -40,7 +42,16 @@ defmodule FermixCore.Setup.SettingsGeneration do
   @stamp_section Enum.join(@stamp_table, ".")
   @stamp_key "generation"
 
-  @type entry :: {:key, [String.t()], String.t()} | {:table, [String.t()]}
+  @type entry ::
+          {:key, [String.t()], String.t()}
+          | {:table, [String.t()]}
+          | {:value, [String.t()], String.t(), term()}
+  @typedoc """
+  The values one key's guard accepts: as written, or `:folded`, trimmed and
+  lowercased first.
+  """
+  @type domain :: {:exact | :folded, [String.t()]}
+  @type values :: %{[String.t()] => %{String.t() => domain()}}
 
   @doc "This build's settings generation."
   @spec generation() :: pos_integer()
@@ -79,21 +90,57 @@ defmodule FermixCore.Setup.SettingsGeneration do
   @spec known(map(), String.t()) :: {map(), [entry()]}
   def known(document, file) when is_map(document) and is_binary(file) do
     if stamp(document) > @generation,
-      do: known(document, @generation, SettingsRegistry.tables(file)),
+      do:
+        known(
+          document,
+          @generation,
+          SettingsRegistry.tables(file),
+          SettingsRegistry.values(file)
+        ),
       else: {document, []}
   end
 
-  @doc "`known/2` for a build of `generation` that knows `registry`, one file's."
-  @spec known(map(), pos_integer(), SettingsRegistry.t()) :: {map(), [entry()]}
-  def known(document, generation, registry)
-      when is_map(document) and is_integer(generation) and is_map(registry) do
+  @doc """
+  `known/2` for a build of `generation` that knows `registry` and `values`,
+  one file's: the keys and tables it does not know, then the values its
+  guards refuse.
+  """
+  @spec known(map(), pos_integer(), SettingsRegistry.t(), values()) :: {map(), [entry()]}
+  def known(document, generation, registry, values \\ %{})
+      when is_map(document) and is_integer(generation) and is_map(registry) and is_map(values) do
     if stamp(document) > generation do
       entries = unknown(document, registry)
-      {Enum.reduce(entries, document, &without/2), entries}
+      document = Enum.reduce(entries, document, &without/2)
+      refused = refused(document, values)
+      {Enum.reduce(refused, document, &without/2), entries ++ refused}
     else
       {document, []}
     end
   end
+
+  @doc "Every value of a decoded settings file that its guard in `values` refuses."
+  @spec refused(map(), values()) :: [entry()]
+  def refused(document, values) when is_map(document) and is_map(values) do
+    for {path, domains} <- Enum.sort(values),
+        {key, domain} <- Enum.sort(domains),
+        {:ok, value} <- [fetch_value(document, path, key)],
+        not accepts?(domain, value),
+        do: {:value, path, key, value}
+  end
+
+  defp fetch_value(table, [], key) when is_map(table), do: Map.fetch(table, key)
+
+  defp fetch_value(table, [name | rest], key) when is_map(table),
+    do: fetch_value(Map.get(table, name), rest, key)
+
+  defp fetch_value(_not_a_table, _path, _key), do: :error
+
+  defp accepts?({:exact, accepted}, value), do: value in accepted
+
+  defp accepts?({:folded, accepted}, value) when is_binary(value),
+    do: String.downcase(String.trim(value)) in accepted
+
+  defp accepts?({:folded, _accepted}, _value), do: false
 
   @doc "Every key and table of a decoded settings file that `registry` does not hold."
   @spec unknown(map(), SettingsRegistry.t()) :: [entry()]
@@ -147,6 +194,7 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp prefix?(_short, _long), do: false
 
   defp without({:key, path, key}, document), do: delete_at(document, path, key)
+  defp without({:value, path, key, _value}, document), do: delete_at(document, path, key)
 
   defp without({:table, path}, document) do
     {parent, [name]} = Enum.split(path, -1)
@@ -173,6 +221,7 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp named({:key, [], key}), do: key
   defp named({:key, path, key}), do: "[#{Enum.join(path, ".")}] #{key}"
   defp named({:table, path}), do: "[#{Enum.join(path, ".")}]"
+  defp named({:value, path, key, value}), do: named({:key, path, key}) <> " = #{inspect(value)}"
 
   @doc """
   `rendered`, a settings file this build just rendered, `file` by name, with
@@ -187,17 +236,30 @@ defmodule FermixCore.Setup.SettingsGeneration do
   def carried(rendered, previous, old, file)
       when is_binary(rendered) and is_binary(previous) and is_map(old) and is_binary(file) do
     if stamp(old) > @generation,
-      do: carried(rendered, previous, old, @generation, SettingsRegistry.tables(file)),
+      do:
+        carried(
+          rendered,
+          previous,
+          old,
+          @generation,
+          SettingsRegistry.tables(file),
+          SettingsRegistry.values(file)
+        ),
       else: stamp_first(rendered, stamp_for(old, @generation))
   end
 
-  @doc "`carried/4` for a build of `generation` that knows `registry`, one file's."
-  @spec carried(String.t(), String.t(), map(), pos_integer(), SettingsRegistry.t()) ::
+  @doc """
+  `carried/4` for a build of `generation` that knows `registry` and
+  `values`, one file's: a value its guards refuse is put back as a key it
+  does not know is.
+  """
+  @spec carried(String.t(), String.t(), map(), pos_integer(), SettingsRegistry.t(), values()) ::
           String.t()
-  def carried(rendered, previous, old, generation, registry)
+  def carried(rendered, previous, old, generation, registry, values \\ %{})
       when is_binary(rendered) and is_binary(previous) and is_map(old) and
-             is_integer(generation) and is_map(registry) do
-    entries = if stamp(old) > generation, do: unknown(old, registry), else: []
+             is_integer(generation) and is_map(registry) and is_map(values) do
+    entries =
+      if stamp(old) > generation, do: unknown(old, registry) ++ refused(old, values), else: []
 
     entries
     |> Enum.reduce(rendered, &put_back(&1, &2, previous))
@@ -247,6 +309,9 @@ defmodule FermixCore.Setup.SettingsGeneration do
       _kept -> text
     end
   end
+
+  defp put_back({:value, path, key, _value}, text, previous),
+    do: put_back({:key, path, key}, text, previous)
 
   defp put_back({:table, path}, text, previous) do
     table = Enum.join(path, ".")

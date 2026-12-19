@@ -4249,6 +4249,42 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       refute File.read!(Path.join(home, "config.toml")) =~ "default_vendor"
     end
 
+    # A value a newer Fermix accepts and this build's guard refuses (a new
+    # provider, backend, mode or streaming kind) is an unknown key's equal: the
+    # boot runs without it, names it once, and a save puts it back. A file of
+    # this build's own still refuses it.
+    test "a value a guard refuses runs without it, is named once and comes back on save", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "config.toml"), refused_values_toml(newer))
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:agent] == [name: "Juniper"]
+      refute Keyword.has_key?(loaded.fermix_core[:transcription] || [], :backend)
+
+      {_boot_log, log} = boot_and_say()
+      assert occurrences(log, "config.toml was saved by a newer Fermix") == 1, log
+
+      for named <- refused_values() do
+        assert log =~ named, log
+      end
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      config = File.read!(Path.join(home, "config.toml"))
+
+      for {table, key, raw} <- refused_raw() do
+        assert ConfigText.value(config, table, key) == {:ok, raw}, "#{table} #{key}\n#{config}"
+      end
+
+      generation = SettingsGeneration.generation()
+      File.write!(Path.join(home, "config.toml"), refused_values_toml(generation))
+
+      assert_raise ArgumentError, ~r/"orchard/, fn ->
+        ConfigStore.load_runtime_config(resolve_secrets: false)
+      end
+    end
+
     test "a port write keeps the newer file's own tables instead of refusing them", %{
       home: home,
       newer: newer
@@ -4309,6 +4345,39 @@ defmodule FermixCore.Setup.ConfigStoreTest do
         assert ConfigText.value(text, "fermix_core.settings", "generation") == {:ok, generation}
       end
     end
+  end
+
+  # One value each value guard refuses, as the file holds it.
+  defp refused_raw do
+    [
+      {"fermix_core.agent", "provider", ~s("orchard")},
+      {"fermix_core.transcription", "backend", ~s("orchard-ear")},
+      {"fermix_core.meetings", "transcription_backend", ~s("orchard-ear")},
+      {"fermix_core.tools.generate_image", "backend", ~s("orchard-paint")},
+      {"fermix_core.tools.place_search", "backend", ~s("orchard-maps")},
+      {"fermix_core.compaction", "reasoning_effort", ~s("orchard")},
+      {"fermix_channels.slack", "mode", ~s("orchard")},
+      {"fermix_channels.telegram", "streaming", ~s("orchard")},
+      {"fermix_channels.imessage", "streaming", ~s("draft")},
+      {"fermix_channels.mobile", "mode", ~s("orchard")},
+      {"fermix_channels.mobile.push", "environment", ~s("orchard")}
+    ]
+  end
+
+  defp refused_values do
+    for {table, key, raw} <- refused_raw(), do: "[#{table}] #{key} = #{raw}"
+  end
+
+  defp refused_values_toml(generation) do
+    tables =
+      [{"fermix_core.agent", "name", ~s("Juniper")} | refused_raw()]
+      |> Enum.group_by(&elem(&1, 0))
+      |> Enum.sort()
+      |> Enum.map_join("\n", fn {table, rows} ->
+        "[#{table}]\n" <> Enum.map_join(rows, "", fn {_t, key, raw} -> "#{key} = #{raw}\n" end)
+      end)
+
+    "[fermix_core.settings]\ngeneration = #{generation}\n\n" <> tables
   end
 
   defp newer_config_toml(generation) do

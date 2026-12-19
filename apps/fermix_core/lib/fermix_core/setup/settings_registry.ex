@@ -14,11 +14,13 @@ defmodule FermixCore.Setup.SettingsRegistry do
   holds whole, the keys of a home table it holds (with that table's retired
   keys, which either file may still carry) and the stamp, and `config.toml`
   every other table and key. A key moved from one file to the other moves
-  both.
+  both. Beside the keys, `values/1` holds the values each guard that stops
+  the boot accepts (`ConfigStore.settings_values/0`), so a newer file's value
+  this build would refuse is left out as an unknown key is.
 
   `settings_generation_test.exs` holds this against a checked-in copy beside
-  the settings generation, so a key added or removed without raising the
-  generation fails there.
+  the settings generation, so a key, or a value a guard accepts, added or
+  removed without raising the generation fails there.
   """
 
   alias FermixCore.Accessories.Config, as: AccessoriesConfig
@@ -60,6 +62,31 @@ defmodule FermixCore.Setup.SettingsRegistry do
     |> Map.new(fn {path, keys} -> {path, strings(keys)} end)
     |> placed(file, MachineFile.placement())
     |> Map.new(fn {path, keys} -> {String.split(path, "."), keys} end)
+  end
+
+  @doc """
+  The values each key's guard accepts in `file` (`ConfigStore.settings_values/0`),
+  by table path and key, for the keys the file holds: a value outside them
+  in a newer file is left out as an unknown key is.
+  """
+  @spec values(String.t()) :: SettingsGeneration.values()
+  def values(file) when file in @files do
+    tables = tables(file)
+
+    for {table, domains} <- ConfigStore.settings_values(),
+        path = String.split(table, "."),
+        keys = Map.get(tables, path),
+        is_list(keys),
+        held = held_values(domains, keys),
+        held != %{},
+        into: %{},
+        do: {path, held}
+  end
+
+  defp held_values(domains, keys) do
+    for {key, {kind, accepted}} <- domains, to_string(key) in keys, into: %{} do
+      {to_string(key), {kind, accepted |> Enum.uniq() |> Enum.sort()}}
+    end
   end
 
   # `config.toml`: every table but those the machine file holds whole, and no

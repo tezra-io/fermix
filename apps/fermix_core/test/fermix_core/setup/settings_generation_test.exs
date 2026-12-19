@@ -176,6 +176,65 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     end
   end
 
+  # A value a guard refuses is, in a newer file, what an unknown key is: the
+  # engine runs without it, names it once and puts it back on save. In a file
+  # of this build's own the guard still refuses it.
+  describe "values a guard refuses" do
+    @values %{
+      ["fermix_core", "agent"] => %{"provider" => {:exact, ["anthropic", "openai"]}},
+      ["fermix_core", "transcription"] => %{"backend" => {:folded, ["", "whisper"]}}
+    }
+
+    test "a newer file runs without a value its guard refuses, and names it with its value" do
+      document = %{
+        "fermix_core" => %{
+          "settings" => %{"generation" => 3},
+          "agent" => %{"name" => "Juniper", "provider" => "orchard"},
+          "transcription" => %{"backend" => " Whisper "}
+        }
+      }
+
+      registry = Map.put(@registry, ["fermix_core", "transcription"], ["backend"])
+      {known, left} = SettingsGeneration.known(document, 2, registry, @values)
+
+      assert left == [{:value, ["fermix_core", "agent"], "provider", "orchard"}]
+      assert known["fermix_core"]["agent"] == %{"name" => "Juniper"}
+      assert known["fermix_core"]["transcription"] == %{"backend" => " Whisper "}
+
+      assert SettingsGeneration.notice("config.toml", 3, left) =~
+               ~s(keeps them in the file: [fermix_core.agent] provider = "orchard".)
+
+      own = put_in(document, ["fermix_core", "settings", "generation"], 2)
+      assert SettingsGeneration.known(own, 2, registry, @values) == {own, []}
+    end
+
+    test "a save puts the refused value back where the render has none, and keeps a chosen one" do
+      previous = """
+      [fermix_core.settings]
+      generation = 3
+
+      [fermix_core.agent]
+      name = "Juniper"
+      provider = "orchard"
+      """
+
+      old = %{
+        "fermix_core" => %{
+          "settings" => %{"generation" => 3},
+          "agent" => %{"name" => "Juniper", "provider" => "orchard"}
+        }
+      }
+
+      rendered = "[fermix_core.agent]\nname = \"Juniper\"\n"
+      carried = SettingsGeneration.carried(rendered, previous, old, 2, @registry, @values)
+      assert ConfigText.value(carried, "fermix_core.agent", "provider") == {:ok, ~s("orchard")}
+
+      chosen = rendered <> "provider = \"openai\"\n"
+      carried = SettingsGeneration.carried(chosen, previous, old, 2, @registry, @values)
+      assert ConfigText.value(carried, "fermix_core.agent", "provider") == {:ok, ~s("openai")}
+    end
+  end
+
   describe "stamped/3" do
     test "writes the larger of the build's generation and the file's, every other line kept" do
       text = "# kept\n[fermix_core.agent]\nname = \"Rowan\"\n"
@@ -259,24 +318,44 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
             do: {file, registry_json(SettingsRegistry.tables(file))}
       )
 
+    values =
+      Jason.OrderedObject.new(
+        for file <- SettingsRegistry.files(),
+            do: {file, values_json(SettingsRegistry.values(file))}
+      )
+
     snapshot = @snapshot |> File.read!() |> Jason.decode!()
 
     assert snapshot == %{
              "generation" => SettingsGeneration.generation(),
-             "files" => Jason.decode!(Jason.encode!(registry))
+             "files" => Jason.decode!(Jason.encode!(registry)),
+             "values" => Jason.decode!(Jason.encode!(values))
            },
            """
            The settings registry changed without the settings generation.
            Raise @generation in FermixCore.Setup.SettingsGeneration by one, then write
            #{Path.relative_to_cwd(@snapshot)} again with:
 
-           #{Jason.encode!(Jason.OrderedObject.new([{"generation", SettingsGeneration.generation() + 1}, {"files", registry}]), pretty: true)}
+           #{Jason.encode!(Jason.OrderedObject.new([{"generation", SettingsGeneration.generation() + 1}, {"files", registry}, {"values", values}]), pretty: true)}
            """
   end
 
   defp registry_json(tables) do
     tables
     |> Enum.map(fn {path, keys} -> {Enum.join(path, "."), keys_json(keys)} end)
+    |> Enum.sort()
+    |> Jason.OrderedObject.new()
+  end
+
+  defp values_json(values) do
+    values
+    |> Enum.map(fn {path, domains} ->
+      {Enum.join(path, "."),
+       domains
+       |> Enum.map(fn {key, {kind, accepted}} -> {key, %{Atom.to_string(kind) => accepted}} end)
+       |> Enum.sort()
+       |> Jason.OrderedObject.new()}
+    end)
     |> Enum.sort()
     |> Jason.OrderedObject.new()
   end

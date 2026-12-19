@@ -91,6 +91,14 @@ defmodule FermixCore.Setup.ConfigStore do
   @always_on ~w(fermix_core always_on)
   # The iMessage key an earlier build wrote, refused by name (`normalize_imessage/1`).
   @imessage_posture :posture
+  # The values each value guard accepts (`settings_values/0`): a channel's
+  # streaming opt-in, the one iMessage refuses, Slack's and the phone
+  # channel's modes, and the push environment.
+  @streaming_values ~w(off draft block)
+  @imessage_streaming_refused "draft"
+  @slack_modes ~w(webhook socket)
+  @mobile_modes ~w(listener)
+  @push_environments ~w(development production)
 
   # What a writer that re-renders the file from its own parse says when the
   # file carries a section the renderer would drop.
@@ -3815,8 +3823,7 @@ defmodule FermixCore.Setup.ConfigStore do
   # live snapshot renders the same spelling back; refuses anything else by name.
   defp normalize_slack_mode(nil), do: nil
   defp normalize_slack_mode(mode) when mode in [:webhook, :socket], do: mode
-  defp normalize_slack_mode("webhook"), do: :webhook
-  defp normalize_slack_mode("socket"), do: :socket
+  defp normalize_slack_mode(mode) when mode in @slack_modes, do: String.to_existing_atom(mode)
 
   defp normalize_slack_mode(other) do
     raise ArgumentError,
@@ -3962,7 +3969,7 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   defp validate_imessage!(fields) do
-    if Keyword.get(fields, :streaming) == "draft" do
+    if Keyword.get(fields, :streaming) == @imessage_streaming_refused do
       raise ArgumentError,
             "fermix_channels.imessage.streaming \"draft\" is not supported: iMessage " <>
               "cannot edit a sent message; expected \"block\" or \"off\""
@@ -4119,7 +4126,10 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   defp normalize_mobile_mode(nil), do: nil
-  defp normalize_mobile_mode(value) when value in [:listener, "listener"], do: :listener
+  defp normalize_mobile_mode(:listener), do: :listener
+
+  defp normalize_mobile_mode(value) when value in @mobile_modes,
+    do: String.to_existing_atom(value)
 
   defp normalize_mobile_mode(value) do
     raise ArgumentError, "invalid mobile.mode #{inspect(value)}; expected listener"
@@ -4127,8 +4137,7 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_mobile_environment(nil), do: nil
 
-  defp normalize_mobile_environment(value) when value in ["development", "production"],
-    do: value
+  defp normalize_mobile_environment(value) when value in @push_environments, do: value
 
   defp normalize_mobile_environment(value) do
     raise ArgumentError,
@@ -4165,7 +4174,7 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   defp normalize_streaming(nil), do: nil
-  defp normalize_streaming(value) when value in ["off", "draft", "block"], do: value
+  defp normalize_streaming(value) when value in @streaming_values, do: value
 
   defp normalize_streaming(value) do
     raise ArgumentError,
@@ -4246,6 +4255,56 @@ defmodule FermixCore.Setup.ConfigStore do
       "fermix_channels.mobile.push" => @mobile_push_keys,
       "fermix_web" => Keyword.keys(web_fields()),
       "mcp" => :any
+    }
+  end
+
+  @doc """
+  The values a key's guard accepts, for each key whose reader refuses any
+  other value and stops the boot (`Setup.SettingsRegistry`): each the list
+  that guard reads, `{:folded, list}` where the guard trims and lowercases a
+  value first (blank among them where blank means unset), `{:exact, list}`
+  otherwise. Every chat channel that takes a streaming opt-in has the
+  streaming guard; iMessage refuses one kind of it.
+
+  Not here, each because running without the value is worse than stopping:
+  `[fermix_core] secret_store`, since a secret written to a store nobody
+  chose is a secret nobody finds (`normalize_secret_store/1`).
+  """
+  @spec settings_values() :: %{String.t() => %{atom() => SettingsGeneration.domain()}}
+  def settings_values do
+    streaming =
+      for {table, keys} <- settings_keys(),
+          String.starts_with?(table, "fermix_channels."),
+          is_list(keys) and Enum.any?(keys, &(to_string(&1) == "streaming")),
+          into: %{},
+          do: {table, %{streaming: {:exact, @streaming_values}}}
+
+    streaming
+    |> Map.merge(guarded_values(), fn _table, a, b -> Map.merge(a, b) end)
+    |> Map.update!("fermix_channels.imessage", fn domains ->
+      Map.put(domains, :streaming, {:exact, @streaming_values -- [@imessage_streaming_refused]})
+    end)
+  end
+
+  defp guarded_values do
+    backends = transcription_backend_names()
+
+    %{
+      "fermix_core.agent" => %{provider: {:exact, Enum.map(Descriptor.ids(), &Atom.to_string/1)}},
+      "fermix_core.transcription" => %{backend: {:folded, backends}},
+      "fermix_core.meetings" => %{transcription_backend: {:folded, ["" | backends]}},
+      "fermix_core.tools.generate_image" => %{
+        backend: {:folded, image_backend_names() ++ @retired_image_backends}
+      },
+      "fermix_core.tools.place_search" => %{
+        backend: {:folded, Enum.map(PlaceSearchConfig.backends(), &Atom.to_string/1)}
+      },
+      "fermix_core.compaction" => %{
+        reasoning_effort: {:folded, Enum.map(ReasoningEffort.levels(), &Atom.to_string/1)}
+      },
+      "fermix_channels.slack" => %{mode: {:exact, @slack_modes}},
+      "fermix_channels.mobile" => %{mode: {:exact, @mobile_modes}},
+      "fermix_channels.mobile.push" => %{environment: {:exact, @push_environments}}
     }
   end
 end
