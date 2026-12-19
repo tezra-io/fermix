@@ -14,9 +14,13 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixTestSupport.CodingDriver
   alias FermixTestSupport.CodingStore
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.WireSchema
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
 
   @session CodingDriver.claude_session()
+  @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+          |> File.read!()
+          |> Jason.decode!()
 
   defmodule Relay do
     @moduledoc """
@@ -499,7 +503,12 @@ defmodule FermixCore.Coding.NativeTurnTest do
   test "a steer is shown as the owner's words only once Codex takes it", ctx do
     taken = %{"id" => 4, "result" => %{"turnId" => "turn-A"}}
     assert {receipt, {:ok, %{"accepted" => true}}} = steered(ctx, taken)
-    assert [%{"text" => "Also check the log"}] = live_items(ctx, receipt["task_id"])
+    assert [%{"text" => "Also check the log"} = said] = live_items(ctx, receipt["task_id"])
+    # Codex names the message only later, on an item of its own, so the
+    # steer comes live without an ID and history's item replaces it.
+    said = said |> Jason.encode!() |> Jason.decode!()
+    refute Map.has_key?(said, "item_id")
+    assert WireSchema.errors(said, WireSchema.ref("coding_live_item"), @schema) == []
     stop(ctx, receipt)
   end
 

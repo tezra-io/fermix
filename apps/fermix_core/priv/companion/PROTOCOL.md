@@ -1835,8 +1835,8 @@ the history reply is the page the engine gives for a Claude Code
 transcript. Every history item, a `gap` included, carries an `item_id`. A
 live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
 is an item as history gives it, with its `seq`; a `progress` or `usage`
-item, a reply still streaming, or a `gap` in place of such a reply, has no
-`item_id`.
+item, a reply still streaming, a `gap` in place of such a reply, or the
+`user` item of an accepted steer, has no `item_id`.
 The primary model stays attached to the task even during review. Unknown
 observations and handles are null. Pages carry `coverage` for each source
 with its agent, state and last observation in Unix seconds. An
@@ -2022,7 +2022,10 @@ Pull `coding_live` with `after_seq`. On `resync`, reopen the native history
 and current live view. There are at most eight followed tasks per stream.
 A progress signal is a hint and carries no tool output. The phone never
 receives public reasoning summaries or usage events. An accepted steering
-message appears in the live view as a `user` item at the point it was sent.
+message appears in the live view as a `user` item at the point it was sent,
+with no `item_id`: Codex names the message only later, so history's `user`
+item for it, which has one, replaces it when the app reads history again,
+and two steers are two items.
 The reply to `coding_steer` waits for the agent: `accepted` means the agent
 took the message, and `steering_unavailable` means it never read it, so the
 live view shows no `user` item for it.

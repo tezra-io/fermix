@@ -1323,7 +1323,6 @@
           "required": [
             "kind",
             "seq",
-            "item_id",
             "text"
           ],
           "properties": {
