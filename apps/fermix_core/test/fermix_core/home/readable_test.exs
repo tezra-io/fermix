@@ -166,7 +166,11 @@ defmodule FermixCore.Home.ReadableTest do
     # touch only those new tables. Older engines still read and write the
     # same chat and harness columns. The machine settings and execution
     # ledger stay on the computer, outside the portable home.
-    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..85)
+    # 86 (WP5, the store's floor) adds a one-row table an engine at this
+    # format never reads. Its floor is 0 until a migration declares one, and a
+    # migration that does is one an older engine cannot read: it raises the
+    # format as well as the floor.
+    @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..86)
     @manifest_keys ~w(created_at engine_version files format home_format home_root host links
                       primary_epoch)
     @entry_keys ~w(bytes mode path sha256)

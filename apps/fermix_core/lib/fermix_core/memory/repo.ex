@@ -40,6 +40,7 @@ defmodule FermixCore.Memory.Repo do
   alias FermixCore.Memory.Repo.TripsSql
   alias FermixCore.Memory.Repo.VoiceCallsSql
   alias FermixCore.Memory.Scope
+  alias FermixCore.Memory.StoreFloor
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Timeouts
 
@@ -127,6 +128,20 @@ defmodule FermixCore.Memory.Repo do
   @coding_notifications_version 83
   @coding_stop_routes_version 84
   @coding_deferral_version 85
+  @store_floor_migration_version 86
+
+  # Every migration's floor (`StoreFloor`): the migration an engine must know
+  # to read this store once it ran, or 0 when an older engine reads past it.
+  # A new migration adds its row here (`store_floor_test.exs` fails on one
+  # recorded without it). 1-78 ran before stores had a floor, and every engine
+  # that checks a floor knows them all, so a floor naming one would refuse no
+  # engine. 86 makes the floor table itself, which no older engine reads.
+  @migration_floors Map.new(
+                      Enum.to_list(1..39) ++
+                        [41, 42, 43] ++ Enum.to_list(45..78) ++ [@store_floor_migration_version],
+                      &{&1, 0}
+                    )
+  @known_migrations @migration_floors |> Map.keys() |> Enum.sort()
   @sqlite_open_intent :readwritecreate
 
   # Every read of a table names its columns, in the order its row reader takes
@@ -4264,6 +4279,10 @@ defmodule FermixCore.Memory.Repo do
     call(:migration_versions, opts)
   end
 
+  @doc "Each migration this engine knows, with the floor it sets (`StoreFloor`)."
+  @spec migration_floors() :: %{pos_integer() => non_neg_integer()}
+  def migration_floors, do: @migration_floors
+
   @doc """
   Serves one cue request (M60) with the SQL module that owns it: `CuesSql`,
   `CuesWatchersSql`, `CuesFilterSql`, `CuesRunsSql`, `CuesDeliveriesSql` or
@@ -5722,6 +5741,7 @@ defmodule FermixCore.Memory.Repo do
     with :ok <- ensure_database_dir(database_path),
          {:ok, copied?} <- copy_test_template(database_path),
          {:ok, conn} <- Sqlite3.open(database_path, sqlite_open_opts(@sqlite_open_intent)),
+         :ok <- refuse_newer_store(conn, database_path),
          :ok <- configure_connection(conn),
          :ok <- renew_copied_token(conn, copied?),
          :ok <- run_migrations(conn, carry) do
@@ -5773,6 +5793,32 @@ defmodule FermixCore.Memory.Repo do
     [mode: :readwrite]
   end
 
+  # Before anything is written, journal mode included: a store whose floor
+  # names a migration this engine does not know was left by a newer engine and
+  # is refused by name (`StoreFloor`). Its connection is closed and the Repo
+  # does not start, so the engine does not boot on it.
+  defp refuse_newer_store(conn, database_path) do
+    case StoreFloor.check(conn, "memory.db", @known_migrations) do
+      :ok ->
+        :ok
+
+      {:error, {:store_too_new, _store, _floor} = refusal} ->
+        Logger.error("#{StoreFloor.sentence(refusal)} (#{database_path})")
+        closed_after(conn, refusal)
+
+      {:error, reason} ->
+        Logger.error("memory store #{database_path}: its floor did not read: #{inspect(reason)}")
+        closed_after(conn, reason)
+    end
+  end
+
+  defp closed_after(conn, reason) do
+    case Sqlite3.close(conn) do
+      :ok -> {:error, reason}
+      {:error, close} -> {:error, {reason, {:close, close}}}
+    end
+  end
+
   defp ensure_database_dir(":memory:"), do: :ok
 
   # `File.mkdir_p/1` asks the VM's one file server twice for every folder
@@ -5811,6 +5857,8 @@ defmodule FermixCore.Memory.Repo do
   defp run_migrations(conn, carry) do
     with :ok <- ensure_schema_migrations_table(conn),
          {:ok, versions} <- migration_versions_for_conn(conn),
+         :ok <- apply_store_floor_migration(conn, versions),
+         :ok <- StoreFloor.raise_to(conn, StoreFloor.required(@migration_floors)),
          :ok <- apply_base_migration(conn, versions),
          :ok <- apply_fts_migration(conn, versions),
          :ok <- apply_resource_migration(conn, versions),
@@ -5895,6 +5943,30 @@ defmodule FermixCore.Memory.Repo do
          :ok <- apply_coding_migration(conn, versions, @coding_stop_routes_version),
          :ok <- apply_coding_migration(conn, versions, @coding_deferral_version) do
       :ok
+    end
+  end
+
+  # The store's floor (`StoreFloor`), with its version in one transaction. It
+  # runs first and the floor is raised to what this engine's migrations set
+  # before any of them runs: a run cut short leaves a floor too high for an
+  # older engine, which refuses the store until this engine finishes the run,
+  # never one too low for a migration already applied.
+  defp apply_store_floor_migration(conn, versions) do
+    if @store_floor_migration_version in versions do
+      :ok
+    else
+      with :ok <- Sqlite3.execute(conn, "BEGIN;") do
+        conn |> store_floor_step() |> commit_migration(conn)
+      end
+    end
+  end
+
+  defp store_floor_step(conn) do
+    with :ok <- Sqlite3.execute(conn, StoreFloor.schema()) do
+      Sqlite3.execute(
+        conn,
+        "INSERT INTO schema_migrations(version) VALUES (#{@store_floor_migration_version});"
+      )
     end
   end
 
