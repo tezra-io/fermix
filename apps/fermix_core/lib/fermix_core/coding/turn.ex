@@ -25,9 +25,11 @@ defmodule FermixCore.Coding.Turn do
     with true <- Enum.all?(fields, &is_binary(claim[&1])),
          true <- is_integer(claim[:expected_rev]) and is_integer(claim[:folder_revision]),
          {:ok, permissions} <- Jason.encode(claim[:permissions] || %{}) do
-      DB.in_transaction(conn, fn ->
+      conn
+      |> DB.in_transaction(fn ->
         begin_turn(conn, Map.put(claim, :requested_policy, permissions))
       end)
+      |> Admission.displacing(conn)
     else
       _invalid -> {:error, :invalid_claim}
     end
@@ -93,7 +95,9 @@ defmodule FermixCore.Coding.Turn do
   end
 
   defp presets(conn) do
-    with :ok <- Admission.recover_presets(conn), do: {:ok, :fenced}
+    with :ok <- Admission.recover_presets(conn),
+         :ok <- Admission.recover_retained(conn),
+         do: {:ok, :fenced}
   end
 
   defp recovered?(conn, [home, actor, id, phase]) do

@@ -29,13 +29,14 @@ defmodule FermixCore.Coding.Admission do
           limit: pos_integer()
         }
 
+  # A releasing session's turns have all settled: it was idle when marked.
   @spec execute(term(), tuple() | :fences) :: {:ok, term()} | {:error, term()}
   def execute(conn, :fences) do
     sql = """
     SELECT g.holder,g.generation,g.worker_generation,g.process_group,g.boot_id
     FROM coding_reservations g
-    WHERE g.state='fenced' AND EXISTS(SELECT 1 FROM coding_requests r
-      WHERE r.holder=g.holder AND r.generation=g.generation AND r.phase='settled')
+    WHERE g.state='releasing' OR (g.state='fenced' AND EXISTS(SELECT 1 FROM coding_requests r
+      WHERE r.holder=g.holder AND r.generation=g.generation AND r.phase='settled'))
     ORDER BY g.updated_at,g.holder
     """
 
@@ -59,7 +60,11 @@ defmodule FermixCore.Coding.Admission do
   end
 
   def execute(conn, {:reserve, claim}) when is_map(claim),
-    do: DB.in_transaction(conn, fn -> reserve(conn, claim) end)
+    do: conn |> DB.in_transaction(fn -> reserve(conn, claim) end) |> displacing(conn)
+
+  def execute(conn, {:releasing, holder, generation})
+      when is_binary(holder) and is_binary(generation),
+      do: DB.in_transaction(conn, fn -> releasing(conn, holder, generation) end)
 
   def execute(conn, {:finish_preset, holder, generation})
       when is_binary(holder) and is_binary(generation) do
@@ -85,6 +90,41 @@ defmodule FermixCore.Coding.Admission do
 
   def execute(_conn, _operation), do: {:error, :unknown_operation}
 
+  @doc """
+  After an admission at the limit has rolled back, in the same call of the
+  store: the idle session it named is marked releasing, still counted, and
+  its owner unloads it outside the transaction. Its slot frees only once
+  the worker confirms the exit of that session's own process group.
+  """
+  @spec displacing({:ok, term()} | {:error, term()}, term()) :: {:ok, term()} | {:error, term()}
+  def displacing({:error, {:displace, holder, generation}}, conn) do
+    case DB.in_transaction(conn, fn -> releasing(conn, holder, generation) end) do
+      {:ok, :releasing} -> {:error, {:displace, holder, generation}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  def displacing(result, _conn), do: result
+
+  @doc "After a full executor boot no session stays loaded: each one left is released by proof."
+  @spec recover_retained(term()) :: :ok | {:error, term()}
+  def recover_retained(conn),
+    do:
+      DB.execute(conn, "UPDATE coding_reservations SET state='releasing' WHERE state='idle'", [])
+
+  defp releasing(conn, holder, generation) do
+    sql = """
+    UPDATE coding_reservations SET state='releasing',updated_at=unixepoch()
+    WHERE holder=? AND generation=? AND state IN ('idle','releasing')
+    """
+
+    case DB.execute_changes(conn, sql, [holder, generation]) do
+      {:ok, 1} -> {:ok, :releasing}
+      {:ok, 0} -> {:error, :stale_generation}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   @doc "Include presets left by a previous process in the boot-time group presence check."
   @spec recover_presets(term()) :: :ok | {:error, term()}
   def recover_presets(conn) do
@@ -109,17 +149,27 @@ defmodule FermixCore.Coding.Admission do
     """
 
     case DB.query_all(conn, sql, [holder, token, worker, pgid]) do
-      {:ok, [["fenced"]]} -> retire(conn, :release, holder, token)
-      {:ok, [[_state]]} -> {:ok, :reaped}
-      {:ok, []} -> {:error, :stale_generation}
-      {:error, reason} -> {:error, reason}
+      {:ok, [[state]]} when state in ["fenced", "idle", "releasing"] ->
+        retire(conn, :release, holder, token)
+
+      {:ok, [[_state]]} ->
+        {:ok, :reaped}
+
+      {:ok, []} ->
+        {:error, :stale_generation}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
+  # A retained session's next turn runs on the process group its lease
+  # already recorded, from the same worker generation.
   defp record_dispatch(conn, holder, generation, worker, pgid, boot) do
     sql = """
-    UPDATE coding_reservations SET process_group=?,worker_generation=?,boot_id=?,state='running'
-    WHERE holder=? AND generation=? AND state='starting' AND process_group IS NULL
+    UPDATE coding_reservations SET process_group=?1,worker_generation=?2,boot_id=?3,state='running'
+    WHERE holder=?4 AND generation=?5 AND state='starting'
+      AND (process_group IS NULL OR (process_group=?1 AND worker_generation=?2))
     """
 
     case DB.execute_changes(conn, sql, [pgid, worker, boot, holder, generation]) do
@@ -258,26 +308,25 @@ defmodule FermixCore.Coding.Admission do
     case DB.query_all(conn, sql, [Atom.to_string(claim.source)]) do
       {:ok, [[n]]} when n < claim.limit -> :ok
       {:ok, _rows} when claim.source == :one_shot -> {:error, :max_active}
-      {:ok, [[n]]} -> reclaim(conn, n - claim.limit + 1)
+      {:ok, _rows} -> displace(conn, claim)
       {:error, reason} -> {:error, reason}
     end
   end
 
-  # The current drivers exit at settlement. An idle ledger slot can only
-  # be reclaimed after its worker and group have both been cleared. This
-  # frees the exact number needed within the new admission transaction.
-  defp reclaim(conn, needed) do
+  # At the limit the longest idle Code session can give up its slot, once
+  # per Send; a starting, running, waiting, stopping or releasing one never
+  # does. The caller marks it releasing after this transaction rolls back.
+  defp displace(_conn, %{displace: false}), do: {:error, :code_capacity_full}
+
+  defp displace(conn, _claim) do
     sql = """
-    DELETE FROM coding_reservations WHERE rowid IN (
-      SELECT rowid FROM coding_reservations WHERE source='code'
-        AND state IN ('idle','releasing') AND process_group IS NULL AND worker_generation IS NULL
-      ORDER BY updated_at, holder LIMIT ?
-    )
+    SELECT holder,generation FROM coding_reservations WHERE source='code' AND state='idle'
+    ORDER BY updated_at,holder LIMIT 1
     """
 
-    case DB.execute_changes(conn, sql, [needed]) do
-      {:ok, ^needed} -> :ok
-      {:ok, _} -> {:error, :code_capacity_full}
+    case DB.query_all(conn, sql, []) do
+      {:ok, [[holder, generation]]} -> {:error, {:displace, holder, generation}}
+      {:ok, []} -> {:error, :code_capacity_full}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -328,7 +377,11 @@ defmodule FermixCore.Coding.Admission do
     ])
   end
 
-  @doc "Release only the original generation. Idle frees its roots but retains its slot."
+  @doc """
+  Release only the original generation. Idle frees its roots but keeps its
+  slot and its loaded process group; a turn whose CLI already exited
+  leaves nothing loaded and is released.
+  """
   @spec retire(term(), :release | :idle | :fence, String.t(), String.t()) ::
           {:ok, atom()} | {:error, term()}
   def retire(conn, op, holder, generation)
@@ -338,7 +391,9 @@ defmodule FermixCore.Coding.Admission do
     sql = "SELECT process_group FROM coding_reservations WHERE holder=? AND generation=?"
 
     case DB.query_all(conn, sql, [holder, generation]) do
+      {:ok, [[nil]]} when op == :idle -> retire_owned(conn, :release, holder, generation)
       {:ok, [[nil]]} -> retire_owned(conn, op, holder, generation)
+      {:ok, [[_group]]} when op == :idle -> retire_owned(conn, :idle, holder, generation)
       {:ok, [[_group]]} -> retire_owned(conn, :fence, holder, generation)
       {:ok, []} -> {:error, :stale_generation}
       {:error, reason} -> {:error, reason}
@@ -360,9 +415,7 @@ defmodule FermixCore.Coding.Admission do
   defp retirement(:release), do: {"DELETE FROM coding_reservations", :released}
 
   defp retirement(:idle),
-    do:
-      {"UPDATE coding_reservations SET state='idle', process_group=NULL,worker_generation=NULL, updated_at=unixepoch()",
-       :idle}
+    do: {"UPDATE coding_reservations SET state='idle', updated_at=unixepoch()", :idle}
 
   defp retirement(:fence), do: {"UPDATE coding_reservations SET state='fenced'", :fenced}
 

@@ -366,7 +366,7 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, :deferred} = exec(s, {:restart, :defer, both.revision, self()})
     assert {:ok, :released} = exec(s, {:release, "b", "boot_1"})
     refute_received {:coding_drained, _}
-    assert {:ok, :idle} = exec(s, {:idle, "a", "boot_1"})
+    assert {:ok, :released} = exec(s, {:idle, "a", "boot_1"})
     assert_receive {:coding_drained, revision}
     assert revision == both.revision
     assert {:error, :restart_pending} = exec(s, {:reserve, b})
@@ -400,18 +400,84 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {:new, "other"}} = exec(s, {:reserve, other})
   end
 
-  test "an idle owner is released on demand only after its group is gone", %{store: s} do
+  test "a retained session keeps its slot and its process but no roots, and its next turn reuses both",
+       %{store: s} do
+    a = run("a", :code, "/repo")
+    assert {:ok, {:new, _}} = exec(s, {:reserve, a})
+    assert {:ok, :dispatching} = exec(s, {:dispatch, "a", "boot_1", "worker_1", 321})
+    assert {:ok, :idle} = exec(s, {:idle, "a", "boot_1"})
+    assert {:ok, {:new, "x"}} = exec(s, {:reserve, run("x", :one_shot, "/repo")})
+    assert {:ok, :released} = exec(s, {:release, "x", "boot_1"})
+    full = run("c", :code, "/c", %{displace: false})
+    assert {:error, :code_capacity_full} = exec(s, {:reserve, full})
+
+    next = %{a | request_id: "request_a2", digest: "digest_a2"}
+    assert {:ok, {:new, "a"}} = exec(s, {:reserve, next})
+
+    assert {:error, {:workspace_locked, "/repo"}} =
+             exec(s, {:reserve, run("y", :one_shot, "/repo")})
+
+    assert {:error, :stale_generation} = exec(s, {:dispatch, "a", "boot_1", "worker_2", 999})
+    assert {:ok, :dispatching} = exec(s, {:dispatch, "a", "boot_1", "worker_1", 321})
+
+    # A turn whose CLI already exited leaves nothing loaded.
+    assert {:ok, :reaped} = exec(s, {:reaped, "a", "boot_1", "worker_1", 321})
+    assert {:ok, :released} = exec(s, {:idle, "a", "boot_1"})
+    assert {:ok, {:new, "c"}} = exec(s, {:reserve, full})
+  end
+
+  test "at the limit an idle session is marked releasing and its slot reassigned only once its exact group is gone",
+       %{store: s} do
     a = run("a", :code, "/repo")
     b = run("b", :code, "/new")
     assert {:ok, {:new, _}} = exec(s, {:reserve, a})
+    assert {:ok, :dispatching} = exec(s, {:dispatch, "a", "boot_1", "worker_1", 321})
     assert {:ok, :idle} = exec(s, {:idle, "a", "boot_1"})
-    assert {:ok, {:new, _}} = exec(s, {:reserve, run("x", :one_shot, "/repo")})
-    assert {:error, {:workspace_locked, "/repo"}} = exec(s, {:reserve, %{b | roots: ["/repo"]}})
+
+    # Roots are checked before any session is displaced.
+    assert {:ok, {:new, "o"}} = exec(s, {:reserve, run("o", :one_shot, "/new")})
+    assert {:error, {:workspace_locked, "/new"}} = exec(s, {:reserve, b})
+    assert {:ok, :released} = exec(s, {:release, "o", "boot_1"})
+
+    assert {:error, {:displace, "a", "boot_1"}} = exec(s, {:reserve, b})
+    assert {:error, :code_capacity_full} = exec(s, {:reserve, b})
+    assert {:error, :stale_generation} = exec(s, {:reaped, "a", "boot_1", "worker_0", 321})
+    assert {:error, :code_capacity_full} = exec(s, {:reserve, b})
+    assert {:ok, :released} = exec(s, {:reaped, "a", "boot_1", "worker_1", 321})
     assert {:ok, {:new, "b"}} = exec(s, {:reserve, b})
-    assert {:error, :stale_generation} = exec(s, {:release, "a", "old"})
-    assert {:error, :stale_generation} = exec(s, {:release, "a", "boot_1"})
-    assert {:error, :code_capacity_full} = exec(s, {:reserve, run("c", :code, "/third")})
-    assert {:ok, {:duplicate, "b"}} = exec(s, {:reserve, b})
+  end
+
+  test "a starting, running or waiting session is never displaced", %{store: s} do
+    a = run("a", :code, "/repo")
+    assert {:ok, {:new, _}} = exec(s, {:reserve, a})
+    assert {:error, :code_capacity_full} = exec(s, {:reserve, run("b", :code, "/b")})
+    assert {:ok, :dispatching} = exec(s, {:dispatch, "a", "boot_1", "worker_1", 321})
+    assert {:error, :code_capacity_full} = exec(s, {:reserve, run("b", :code, "/b")})
+  end
+
+  test "a retained or releasing session left by a crash is settled by the fence check", ctx do
+    for {id, pgid} <- [{"a", 42}, {"b", 43}] do
+      claim = run(id, :code, "/" <> id, %{limit: 2})
+      assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, claim})
+      assert {:ok, :dispatching} = exec(ctx.store, {:dispatch, id, "boot_1", "worker_1", pgid})
+      assert {:ok, :idle} = exec(ctx.store, {:idle, id, "boot_1"})
+    end
+
+    assert {:ok, :releasing} = exec(ctx.store, {:releasing, "b", "boot_1"})
+    :ok = stop_supervised(MachineStore)
+
+    s =
+      start_supervised!(
+        {MachineStore, name: nil, path: ctx.db_path, open?: true, group_check: ctx.check}
+      )
+
+    assert {:ok, _} = exec(s, {:turn, :recover})
+    assert {:ok, %{held: 2, released: 0}} = exec(s, :recheck_fences)
+    claim = run("c", :code, "/c", %{limit: 2})
+    assert {:error, :code_capacity_full} = exec(s, {:reserve, claim})
+    prove(ctx, 42, {:error, :esrch})
+    assert {:ok, %{held: 1, released: 1}} = exec(s, :recheck_fences)
+    assert {:ok, {:new, "c"}} = exec(s, {:reserve, claim})
   end
 
   test "an invalid operation cannot crash the machine writer or erase a held checkout", %{
