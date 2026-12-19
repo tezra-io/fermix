@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.ExternalCompletionTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.Folders
+  alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Home.Service
-  alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodeBriefs
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]
@@ -49,14 +49,14 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     assert {:ok, %{notify_when_finished: true}} =
              Service.call(c.s, request(c.s, "open", %{"task_id" => c.task.task_id}))
 
-    assert {:ok, 0} = Recovery.refresh(c.source, c.store)
+    assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
 
     observe_change(c, %{
       type: "event_msg",
       payload: %{type: "task_complete", turn_id: "other", completed_at: 8}
     })
 
-    assert {:ok, 0} = Recovery.refresh(c.source, c.store)
+    assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
     assert {:ok, %{notices: []}} = Service.call(c.s, request(c.s, "inbox"))
 
     observe_change(c, %{
@@ -64,8 +64,8 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
       payload: %{type: "task_complete", turn_id: "turn-native", completed_at: 9}
     })
 
-    assert {:ok, 1} = Recovery.refresh(c.source, c.store)
-    assert {:ok, 0} = Recovery.refresh(c.source, c.store)
+    assert {:ok, 1} = NativeOutcomes.refresh(c.source, c.store)
+    assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
 
     assert {:ok, %{notices: [%{kind: "completed"} = n]}} =
              Service.call(c.s, request(c.s, "inbox"))
@@ -110,7 +110,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
       }
     })
 
-    assert {:ok, 1} = Recovery.refresh(view.source, view.store)
+    assert {:ok, 1} = NativeOutcomes.refresh(view.source, view.store)
 
     assert {:ok, %{notices: [%{kind: "failed"} = result]}} =
              Service.call(view.s, request(view.s, "inbox"))
@@ -129,7 +129,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
       payload: %{type: "task_complete", turn_id: "turn-native", completed_at: 9}
     })
 
-    assert {:ok, 0} = Recovery.refresh(c.source, c.store)
+    assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
     assert {:ok, %{notices: []}} = Service.call(c.s, request(c.s, "inbox"))
   end
 
@@ -147,7 +147,7 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
       payload: %{type: "task_complete", turn_id: "turn-native", completed_at: 9}
     })
 
-    assert {:ok, 0} = Recovery.refresh(c.source, c.store)
+    assert {:ok, 0} = NativeOutcomes.refresh(c.source, c.store)
     assert {:ok, %{notices: []}} = Service.call(c.s, request(c.s, "inbox"))
   end
 

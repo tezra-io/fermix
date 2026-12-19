@@ -4,13 +4,13 @@ defmodule FermixCore.Coding.JournalTest do
   import ExUnit.CaptureLog
 
   alias Exqlite.Sqlite3
+  alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Sync
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace
@@ -598,11 +598,11 @@ defmodule FermixCore.Coding.JournalTest do
 
     # The turn's own write changes nothing the row shows.
     assert {:ok, 0} = machine(c, {:catalog, {:delta, s, [row]}})
-    assert {:ok, 0} = Recovery.refresh(s, c.store)
+    assert {:ok, 0} = NativeOutcomes.refresh(s, c.store)
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
-    assert {:ok, 1} = Recovery.refresh(s, c.store)
-    assert {:ok, 0} = Recovery.refresh(s, c.store)
+    assert {:ok, 1} = NativeOutcomes.refresh(s, c.store)
+    assert {:ok, 0} = NativeOutcomes.refresh(s, c.store)
     assert {:ok, 1} = Sync.flush(c.context, server: c.repo)
     assert {:ok, [%{kind: "completed"} = finished]} = inbox.()
     assert finished.notice_id == before.notice_id and finished.revision > before.revision

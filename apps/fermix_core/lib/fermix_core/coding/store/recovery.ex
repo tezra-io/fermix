@@ -20,9 +20,7 @@ defmodule FermixCore.Coding.Store.Recovery do
   """
   require Logger
 
-  alias FermixCore.Coding.Executor.NativeEvidence
   alias FermixCore.Coding.Store.Admission
-  alias FermixCore.Harness.MachineStore
 
   @first_ms 1_000
   @cap_ms 60_000
@@ -33,56 +31,6 @@ defmodule FermixCore.Coding.Store.Recovery do
           failed: %{optional({String.t(), String.t()}) => term()},
           left: [list()]
         }
-
-  @spec notify(map(), map(), map()) :: {:ok, map()} | {:error, term()}
-  def notify(s, t, %{"notify_when_finished" => on, "expected_rev" => rev})
-      when is_map(s) and is_map(t) do
-    with true <- rev == t.revision,
-         {:ok, turn} <- selected(t, on, Keyword.get(s.opts, :vendor_opts, [])),
-         true <- s.authorized?.() do
-      op(s.store, {:notify, s, t, turn})
-    else
-      false when rev != t.revision -> {:error, {:stale_revision, t.revision}}
-      false -> {:error, :not_authorized}
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp selected(_, false, _), do: {:ok, nil}
-
-  defp selected(t, true, opts) do
-    with true <- t.holder in ["external", "unknown"],
-         true <- t.source in ["cli", "vscode", "ide", "appServer", "exec"],
-         {:ok, %{outcome: :running, native_turn: id}} <- NativeEvidence.read(t, nil, opts) do
-      {:ok, id}
-    else
-      _ -> {:error, :no_live_external_turn}
-    end
-  end
-
-  @spec refresh(map(), GenServer.server()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def refresh(%{dir: path} = s, store) when is_binary(path) do
-    with {:ok, rows} <- op(store, {:pending, s}) do
-      Enum.reduce_while(rows, {:ok, 0}, &refresh_one(&1, &2, s, store))
-    end
-  end
-
-  defp refresh_one(row, {:ok, total}, s, store) do
-    when_seen = row.native_turn || row.notify_turn
-
-    outcome =
-      case NativeEvidence.read(row, when_seen, dir: s.dir) do
-        {:ok, %{native_turn: ^when_seen, outcome: status}} when is_binary(status) -> status
-        _ -> nil
-      end
-
-    case op(store, {:observed, s, row, outcome}) do
-      {:ok, n} -> {:cont, {:ok, total + n}}
-      {:error, reason} -> {:halt, {:error, reason}}
-    end
-  end
-
-  defp op(store, op), do: MachineStore.operation({:catalog, {:outcomes, op}}, server: store)
 
   @doc "The schedule a store starts with: no fence known, nothing armed."
   @spec idle() :: map()

@@ -13,11 +13,11 @@ defmodule FermixCore.Coding.Executor.Index do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Link
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Executor.Repair
   alias FermixCore.Coding.Executor.Sources
   alias FermixCore.Coding.Executor.Watcher
   alias FermixCore.Coding.Home.Follow
-  alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Computers.Switches
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
@@ -795,7 +795,7 @@ defmodule FermixCore.Coding.Executor.Index do
     do: MachineStore.operation({:catalog, operation}, server: state.store)
 
   defp reconcile({:ok, data}, source, store) do
-    with {:ok, n} <- Recovery.refresh(source, store),
+    with {:ok, n} <- NativeOutcomes.refresh(source, store),
          do: {:ok, Map.update(data, :changed, n, &(&1 + n)) |> Map.put(:outcomes, n)}
   end
 

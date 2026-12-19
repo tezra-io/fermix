@@ -13,6 +13,7 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
+  alias FermixCore.Coding.Executor.NativeOutcomes
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Preview
   alias FermixCore.Coding.Executor.Reference
@@ -21,7 +22,6 @@ defmodule FermixCore.Coding.Executor do
   alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Executor.Tail
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Harness.MachineStore
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
@@ -144,7 +144,7 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_notify", "task_id" => id} = req) do
-    with {:ok, t} <- task(scope, id), do: Recovery.notify(scope, t, req)
+    with {:ok, t} <- task(scope, id), do: NativeOutcomes.notify(scope, t, req)
   end
 
   def call(scope, %{"type" => "coding_open", "task_id" => id}) do
