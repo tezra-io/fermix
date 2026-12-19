@@ -100,7 +100,7 @@
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/home/move_worker.ex @ b07d6b9515a7
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/home/candidate.ex @ d93c30ee7062
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/home/move_responder.ex @ 834af9c6f6cb
-\* SOURCE: apps/fermix_core/lib/fermix_core/home/candidate/activation.ex @ f7e445093ddd
+\* SOURCE: apps/fermix_core/lib/fermix_core/home/candidate/activation.ex @ 3cb14703080f
 \* SOURCE: apps/fermix_core/lib/fermix_core/home/candidate.ex#prepare_return,returnable,return_checks,returnable_engine,returnable_home,linked_and_still,no_move_here,replaceable_return,present?,remove @ 1c0fff782879
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/desktop/device_supervisor.ex#children,dial_children,start_candidate,stop_candidate,start_candidate_subtree,candidate_spec @ a88690ba7d95
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/home/link.ex#start_return,stop_return @ c80b94d3aa36

@@ -119,9 +119,9 @@
 
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/supervisor.ex @ f285311fdd3c
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/executor/restart_guard.ex @ 44bdc1db5f0e
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ b17949805126
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ 5ca56fed8dcf
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/turn.ex#recover,recover_row @ 636d6a91ea24
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex#pass,reconcile,recover @ d1c27d31ff49
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/recovery.ex#pass,reconcile,recover @ 2884bf9e313b
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 518198c51a75
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,code_dispatch,call_row_sweep @ 442695dd7fa7
