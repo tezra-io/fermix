@@ -478,14 +478,14 @@ defmodule FermixChannels.Companion.Requests do
 
   # A still uploaded with `poster_of` is the poster frame of the video it names
   # in the same message, not an attachment of its own (M67).
-  defp poster?(attachment), do: is_binary(value(attachment, :poster_of))
+  defp poster?(attachment), do: is_binary(Map.get(attachment, :poster_of))
 
   # A poster naming no attachment of this message would be dropped unseen, so
   # the message is refused instead.
   defp posters_paired(posters, attachments) do
-    ids = MapSet.new(attachments, &value(&1, :attach_id))
+    ids = MapSet.new(attachments, & &1.attach_id)
 
-    if Enum.all?(posters, &MapSet.member?(ids, value(&1, :poster_of))),
+    if Enum.all?(posters, &MapSet.member?(ids, &1.poster_of)),
       do: :ok,
       else: {:error, {:invalid_field, "poster_of"}}
   end
@@ -805,15 +805,15 @@ defmodule FermixChannels.Companion.Requests do
   # The phone declares; the gateway's attachment pipeline names the kind from
   # the bytes and treats the phone's `kind` as a hint (M67).
   defp gateway_attachment(attachment, posters) do
-    attach_id = value(attachment, :attach_id)
+    attach_id = attachment.attach_id
 
     %{
       file_id: attach_id,
-      hint: attachment |> value(:kind) |> hint(),
-      mime_type: value(attachment, :mime_type),
-      size_bytes: value(attachment, :size_bytes),
-      file_name: value(attachment, :file_name),
-      poster: posters |> Enum.find(&(value(&1, :poster_of) == attach_id)) |> poster()
+      hint: hint(attachment.kind),
+      mime_type: attachment.mime_type,
+      size_bytes: attachment.size_bytes,
+      file_name: Map.get(attachment, :file_name),
+      poster: posters |> Enum.find(&(&1.poster_of == attach_id)) |> poster()
     }
   end
 
@@ -821,20 +821,20 @@ defmodule FermixChannels.Companion.Requests do
 
   defp poster(still) do
     %{
-      file_id: value(still, :attach_id),
-      mime_type: value(still, :mime_type),
-      size_bytes: value(still, :size_bytes)
+      file_id: still.attach_id,
+      mime_type: still.mime_type,
+      size_bytes: still.size_bytes
     }
   end
 
   defp timeline_ref(attachment) do
     %{
-      "ref" => value(attachment, :ref),
-      "kind" => attachment |> value(:kind) |> timeline_kind(),
-      "mime" => value(attachment, :mime_type),
-      "size_bytes" => value(attachment, :size_bytes)
+      "ref" => attachment.ref,
+      "kind" => timeline_kind(attachment.kind),
+      "mime" => attachment.mime_type,
+      "size_bytes" => attachment.size_bytes
     }
-    |> maybe_put("filename", value(attachment, :file_name))
+    |> maybe_put("filename", Map.get(attachment, :file_name))
   end
 
   # `voice` is a recording the owner made in the app: the `:voice` hint a
@@ -937,5 +937,4 @@ defmodule FermixChannels.Companion.Requests do
 
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
-  defp value(map, key), do: Map.get(map, key) || Map.get(map, Atom.to_string(key))
 end
