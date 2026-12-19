@@ -10,6 +10,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   alias FermixCore.Agents.MainAgent
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Alert
+  alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Execution
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Service
@@ -103,6 +104,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     coding = if ctx[:driven], do: execution(home, coding, test, ctx[:misroute]), else: coding
     # The live-list reads a session's Close ends reach the test instead.
     coding = if ctx[:shown], do: Keyword.put(coding, :shown, test), else: coding
+    # The media store lives in the Code home, as the engine's does.
+    coding =
+      if ctx[:inbox], do: Keyword.put(coding, :home, Path.join(home, "private")), else: coding
 
     pid = if ctx[:descendant], do: ParentProcess.os_pid(), else: String.to_integer(System.pid())
 
@@ -181,7 +185,8 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   defp inbox(home) do
     store =
       start_supervised!(
-        {MediaStore, name: nil, root: Path.join(home, "mobile"), max_media_bytes: 4_096},
+        {MediaStore,
+         name: nil, root: Path.join([home, "private", "mobile"]), max_media_bytes: 4_096},
         id: :code_media
       )
 
@@ -392,9 +397,10 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     assert %{"type" => "coding_hello", "targets" => [target]} = hello(ctx)
     refute Map.has_key?(target, "attachments")
     [{_, connection, _, _}] = DynamicSupervisor.which_children(ctx.connections)
-    %{code: %{scope: scope}} = :sys.get_state(connection)
-    copies = Path.join([ctx.home, "mobile", "materialized"])
-    assert Keyword.fetch!(scope.opts, :attachments) == %{copies: copies}
+    %{code: %{scope: scope}, inbox: inbox} = :sys.get_state(connection)
+    refute Keyword.has_key?(scope.opts, :attachments)
+    %{store: store} = :sys.get_state(inbox)
+    assert Attachments.copies_dir(scope.opts) == MediaStore.copies_dir(store)
   end
 
   @tag driven: true, inbox: true

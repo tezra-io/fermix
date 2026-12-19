@@ -385,15 +385,16 @@ defmodule FermixCore.Coding.ServiceTest do
     {scope, s, id}
   end
 
-  test "history shows a message's files by name only where the Code channel names its copies",
-       ctx do
+  # The copies folder is the computer's own, so the owner's words read the
+  # same with no media store running and on an app that hands in no files.
+  test "history shows a message's files by name, never the block Fermix added", ctx do
     claude = fn
       "claude", _ -> %{vendor: "claude", ready: true, state: :ready, account_id: "account"}
       "codex", _ -> %{vendor: "codex", ready: false, state: :missing}
     end
 
     config = Path.join(Path.dirname(ctx.project), "claude-config")
-    copies = Path.join(Path.dirname(ctx.project), "materialized")
+    copies = Path.join([Keyword.fetch!(ctx.opts, :home), "mobile", "materialized"])
     id = "70000000-0000-4000-8000-000000000002"
     file = Path.join([config, "projects", "source", id <> ".jsonl"])
     File.mkdir_p!(Path.dirname(file))
@@ -402,9 +403,8 @@ defmodule FermixCore.Coding.ServiceTest do
     line = %{type: "user", uuid: "user-1", sessionId: id, cwd: cwd, message: %{content: text}}
     File.write!(file, Jason.encode!(line) <> "\n")
 
-    source = %{max_bytes: 64, copy: fn _ -> {:error, :unused} end, copies: copies}
     opts = Keyword.merge(ctx.opts, check: claude, vendor_opts: [claude_config_dir: config])
-    {scope, hello} = open(%{ctx | opts: Keyword.put(opts, :attachments, source)}, ctx.identity)
+    {scope, hello} = open(%{ctx | opts: opts}, ctx.identity)
     first(scope, hello)
     assert_receive {:discovery, %{vendor: "claude"} = s}
     {:ok, record} = Folders.folder(ctx.project, s, opts)

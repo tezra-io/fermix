@@ -6,10 +6,11 @@ defmodule FermixCore.Coding.Attachments do
   attachment, and names it by its attach id. Only this home's own computer
   takes them, and only for a turn that sends a message (`start`, `build`,
   `continue`): the connection supplies the source in its options
-  (`attachments: %{max_bytes: n, copy: fun, copies: dir}`), present only
-  while the store runs, and a linked computer has none. An app on another
-  computer gets `copies` alone, the folder history names copies from, and
-  hands in no files.
+  (`attachments: %{max_bytes: n, copy: fun}`), present only while the
+  store runs, and a linked computer has none. An app on another computer
+  hands in no files. The folder the store copies files into is this
+  computer's own (`copies_dir/1`), so history reads its names back the
+  same on every app, whether or not the store runs.
 
   Before a turn starts, every named file is copied out of the store, read and
   checked against what the chosen agent takes. A picture (PNG, JPEG, GIF or
@@ -26,6 +27,7 @@ defmodule FermixCore.Coding.Attachments do
   require Logger
 
   alias FermixCore.Attachments.GifFrame
+  alias FermixCore.Setup.ConfigStore
 
   @max_files 8
   @block "\n\nAttached files:\n"
@@ -359,6 +361,20 @@ defmodule FermixCore.Coding.Attachments do
 
     @block <> Enum.join(lines, "\n")
   end
+
+  @doc """
+  The folder the home's media store copies a message's files into, under
+  this computer's Fermix home (`opts[:home]`): the media store's
+  `<home>/mobile` root, its `materialized` folder.
+  """
+  @spec copies_dir(keyword()) :: String.t()
+  def copies_dir(opts) when is_list(opts),
+    do:
+      Path.join([
+        Keyword.get_lazy(opts, :home, &ConfigStore.fermix_home/0),
+        "mobile",
+        "materialized"
+      ])
 
   @doc """
   The owner's words and the file names of the block `send/2` added after

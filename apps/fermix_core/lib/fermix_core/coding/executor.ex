@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.Executor do
   @moduledoc "Operations on one authorized execution computer, reached locally or through its home."
   require Logger
 
+  alias FermixCore.Coding.Attachments
   alias FermixCore.Coding.Capacity
   alias FermixCore.Coding.Challenge
   alias FermixCore.Coding.ConfigReview
@@ -383,14 +384,6 @@ defmodule FermixCore.Coding.Executor do
     Index.activate(source, Keyword.get(scope.opts, :index, Index))
   end
 
-  # The folder a message's files are copied into, only where the store runs.
-  defp copies(opts) do
-    case Keyword.get(opts, :attachments) do
-      %{copies: "/" <> _ = dir} -> dir
-      _ -> nil
-    end
-  end
-
   defp catalog(scope, op), do: MachineStore.operation({:catalog, op}, server: scope.store)
 
   # Only Claude Code lists who holds a session, so only its sessions are read.
@@ -425,6 +418,6 @@ defmodule FermixCore.Coding.Executor do
     scope.opts
     |> Keyword.get(:vendor_opts, [])
     |> Keyword.put(:reference, context)
-    |> Keyword.put(:copies, copies(scope.opts))
+    |> Keyword.put(:copies, Attachments.copies_dir(scope.opts))
   end
 end
