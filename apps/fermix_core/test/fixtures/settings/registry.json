@@ -1,5 +1,5 @@
 {
-  "generation": 1,
+  "generation": 2,
   "tables": {
     "fermix_channels.accessories": [
       "enabled"
@@ -111,6 +111,7 @@
     ],
     "fermix_core.computer": [
       "browser",
+      "coding",
       "computer_use",
       "enabled",
       "files_and_shell",
@@ -203,6 +204,7 @@
       "cloud_enabled",
       "cloud_poll_max_minutes",
       "cloud_poll_seconds",
+      "code_briefs",
       "codex_home",
       "default_timeout_minutes",
       "default_vendor",

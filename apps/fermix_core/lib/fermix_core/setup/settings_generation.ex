@@ -32,7 +32,9 @@ defmodule FermixCore.Setup.SettingsGeneration do
   alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Setup.SettingsRegistry
 
-  @generation 1
+  # 1: the first floor-aware release. 2: Code (M61) adds `code_briefs` to
+  # `[fermix_core.harness]` and `coding` to `[fermix_core.computer]`.
+  @generation 2
   @stamp_table ["fermix_core", "settings"]
   @stamp_section Enum.join(@stamp_table, ".")
   @stamp_key "generation"

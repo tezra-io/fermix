@@ -140,6 +140,34 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     end
   end
 
+  # Code's own keys: a file this build writes with them is stamped above the
+  # generation before Code, so a build of that generation runs without them
+  # instead of refusing the file as a typo.
+  test "a build of the generation before Code runs without Code's keys rather than refusing them" do
+    before =
+      SettingsRegistry.tables()
+      |> Map.update!(["fermix_core", "harness"], &(&1 -- ["code_briefs"]))
+      |> Map.update!(["fermix_core", "computer"], &(&1 -- ["coding"]))
+
+    document = %{
+      "fermix_core" => %{
+        "settings" => %{"generation" => SettingsGeneration.generation()},
+        "harness" => %{"approved" => true, "code_briefs" => true},
+        "computer" => %{"enabled" => true, "coding" => true}
+      }
+    }
+
+    {known, left} = SettingsGeneration.known(document, 1, before)
+
+    assert left == [
+             {:key, ["fermix_core", "computer"], "coding"},
+             {:key, ["fermix_core", "harness"], "code_briefs"}
+           ]
+
+    assert known["fermix_core"]["harness"] == %{"approved" => true}
+    assert known["fermix_core"]["computer"] == %{"enabled" => true}
+  end
+
   # The gate that keeps the generation honest: a key or table added to or
   # removed from a section's own list changes the registry, and an older
   # build would then refuse a file this one writes, or read a newer file's
