@@ -1788,7 +1788,9 @@ current revision on `coding_grant`. A terminal-owned session is watch-only.
 A malformed frame closes the stream. An operation error carries the
 original `request_id`. Limit each stream to eight outstanding calls.
 The example exchange in `fixtures/coding_session.jsonl` uses fictitious
-identifiers. An app can receive changes between any two replies.
+identifiers. An app can receive changes between any two replies. Every frame
+in the `fixtures/coding_*.jsonl` exchanges whose kind `coding.schema.json`
+describes, and every reply whose request names a result schema, holds to it.
 
 For an existing session, show the access question in the selected session.
 Rows in `coding_list`, `coding_changes` and `coding_rows`, granted or not, and

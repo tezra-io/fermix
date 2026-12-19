@@ -36,6 +36,11 @@ defmodule FermixCore.Coding.WireContractTest do
     "r17" => "coding_decision_card"
   }
   @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
+  @companion @priv |> Path.join("protocol.schema.json") |> File.read!() |> Jason.decode!()
+  # The server frames the contract names after their type, and the replies
+  # whose schema is not named after their request.
+  @frame_defs ~w(coding_hello coding_changed coding_error coding_rows)
+  @reply_defs %{"coding_decision" => "coding_decision_card", "coding_notice" => "coding_notice"}
 
   defp frames(name) do
     @priv
@@ -53,6 +58,44 @@ defmodule FermixCore.Coding.WireContractTest do
   defp enum(name), do: get_in(@schema, ["$defs", name, "enum"]) || []
 
   defp reply(id), do: Enum.find(frames("coding_replies.jsonl"), &(&1["request_id"] == id))
+
+  defp example_files do
+    @priv
+    |> Path.join("fixtures")
+    |> File.ls!()
+    |> Enum.filter(&(String.starts_with?(&1, "coding_") and String.ends_with?(&1, ".jsonl")))
+    |> Enum.sort()
+  end
+
+  # The request type of each request id in one example exchange.
+  defp requests(frames) do
+    types = for %{"properties" => %{"type" => %{"const" => t}}} <- @schema["oneOf"], do: t
+    for %{"request_id" => id, "type" => t} <- frames, t in types, into: %{}, do: {id, t}
+  end
+
+  # What an example frame holds to: the value, its schema and the schema's
+  # root, or the word naming a frame the contract gives no schema. A reply
+  # holds its result to it. The golden replies have no requests beside
+  # them: their ids name their schemas.
+  defp example_schema("coding_replies.jsonl", %{"type" => "coding_result"} = frame, _),
+    do: {frame["result"], WireSchema.ref(@replies[frame["request_id"]]), @schema}
+
+  defp example_schema(_, %{"type" => "coding_result", "request_id" => id} = frame, requests) do
+    name = Map.get(@reply_defs, requests[id], "#{requests[id]}_result")
+
+    if Map.has_key?(@schema["$defs"], name),
+      do: {frame["result"], WireSchema.ref(name), @schema},
+      else: "coding_result to #{requests[id]}"
+  end
+
+  defp example_schema(_, %{"type" => type} = frame, requests) do
+    cond do
+      type in @frame_defs -> {frame, WireSchema.ref(type), @schema}
+      type in ~w(client_hello server_hello) -> {frame, @companion["$defs"][type], @companion}
+      Map.has_key?(requests, frame["request_id"]) -> {frame, @schema, @schema}
+      true -> type
+    end
+  end
 
   # PROTOCOL.md's table of turn failures: each word with its sentence, and
   # whether it is an account issue.
@@ -87,6 +130,41 @@ defmodule FermixCore.Coding.WireContractTest do
     said = &Map.put(opened, "vendor_message", String.duplicate("é", &1))
     assert errors(said.(250), "coding_open_result") == []
     refute errors(said.(251), "coding_open_result") == []
+  end
+
+  # The apps read the example exchanges as what the engine sends, so every
+  # frame in them whose kind has a schema holds to it: a server frame by
+  # its type, a request by the root, a reply by its request's type, a
+  # hello by the companion protocol. What has none is named here, so a new
+  # kind of frame is a choice, never a silent pass.
+  test "every frame of a known kind in the example exchanges holds to its schema" do
+    checked =
+      for name <- example_files(),
+          exchange <- [frames(name)],
+          requests = requests(exchange),
+          frame <- exchange,
+          do: {name, frame, example_schema(name, frame, requests)}
+
+    for {name, frame, {value, schema, root}} <- checked do
+      faults = WireSchema.errors(value, schema, root)
+      assert faults == [], "#{name}: #{inspect(faults)} in #{inspect(frame)}"
+    end
+
+    held = for {name, %{"type" => type}, {_, _, _}} <- checked, uniq: true, do: {name, type}
+    assert {"coding_session.jsonl", "coding_hello"} in held
+    assert {"coding_session.jsonl", "coding_result"} in held
+
+    assert Enum.sort(for {_, _, word} when is_binary(word) <- checked, uniq: true, do: word) ==
+             [
+               "coding_inbox_changed",
+               "coding_notice",
+               "coding_result to coding_cancel",
+               "coding_result to coding_continue",
+               "coding_result to coding_grant",
+               "coding_result to coding_presented",
+               "coding_result to coding_read",
+               "coding_result to coding_turn"
+             ]
   end
 
   # The words the apps branch on are the code's own: a word the engine can
