@@ -660,3 +660,15 @@ verdict moves.
   which the spec already writes as the reported `result`; its write and
   hand-off are unchanged, and `ReconcileFindsDeadRuns` still speaks of the
   `interrupted` that reconciliation writes.
+
+## Re-read for a run typed by its adapter (2026-12-19)
+
+The sign-in round staled the `run.ex` pin, pinned whole. `Run.classify_sign_in/3`
+(cited in the M98 re-read above) and the adapters' `signed_out?/1` are gone: a
+failed run's reason now comes from the `:failure` its adapter's `extract/1`
+names on an event, kept on the Run's state and read in `from_outcome/3` when
+the process exits (Claude Code's structured signals for `ClaudeHeadless`, its
+words for `CodexExec`, the one source `codex exec` gives). That is still the
+reported `result` and reason the spec writes; the terminal write, the
+hand-off, the sign-in mark after it and the lease are unchanged, so no check's
+setup or verdict moves.
