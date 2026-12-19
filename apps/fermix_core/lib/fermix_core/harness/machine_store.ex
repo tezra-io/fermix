@@ -52,6 +52,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Cutover
+  alias FermixCore.Coding.Follow
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.LoginStatus
   alias FermixCore.Coding.OneShot
@@ -459,12 +460,14 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp notice(_other, state), do: {:noreply, state}
 
+  # No owner is left to flush the journal to a home on this computer, so
+  # the home is asked to pull it now, as for any outcome recorded here.
   defp abandoned(conn, scope, r) do
     case Turn.execute(conn, {:abandon, r}) do
       {:ok, {result, _change}} ->
         CodingTelemetry.finish(scope.trace, result, "owner_lost")
         if Process.whereis(scope.opts[:registry]), do: Activity.publish(scope, r, outcome(result))
-        :ok
+        Follow.reconcile(scope.opts)
 
       {:error, :already_terminal} ->
         :ok

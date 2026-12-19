@@ -653,6 +653,44 @@ defmodule FermixCore.Coding.JournalTest do
     end
   end
 
+  # No owner is left to flush the journal, and a home on this computer
+  # holds no standing watch for an activity to wake.
+  test "an outcome the store records for a lost owner asks the home to pull it at once", ctx do
+    registry = :"code_owner_pull_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, :code_follow, nil)
+
+    observe = %{
+      executor_id: ctx.context.executor_id,
+      home: ctx.context.home,
+      owner: "owner",
+      opts: [registry: registry],
+      trace: Telemetry.metadata(ctx.claim),
+      scratch: nil,
+      attached: nil
+    }
+
+    test = self()
+
+    owner =
+      spawn(fn ->
+        begun = machine(ctx, {:turn, {:begin, Map.put(ctx.claim, :observe, observe)}})
+        send(test, {:begun, begun})
+
+        receive do
+          :end -> :ok
+        end
+      end)
+
+    assert_receive {:begun, {:ok, {:new, _r}}}
+    Process.exit(owner, :kill)
+    assert_receive :reconcile
+    assert {:ok, 1} = Journal.flush(ctx.context, server: ctx.repo)
+
+    assert {:ok, [%{kind: "stopped"}]} =
+             Repo.coding({:notices, ctx.context.home, "owner", 0}, server: ctx.repo)
+  end
+
   test "a pre-dispatch failure never acquires a fence or repeats launch on restart", ctx do
     assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
     assert {:ok, 1} = machine(ctx, {:turn, :recover})
