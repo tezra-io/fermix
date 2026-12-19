@@ -4546,6 +4546,54 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       end
     end
 
+    # A newer provider's table that names itself the primary is the agent
+    # provider chosen another way: run without it, turns would go to the
+    # fallback (`PrimaryConfig`: the agent provider, else :openai), so it
+    # stops the boot by name, as a newer agent provider does. One that is
+    # not the primary is withheld and put back as before, and a file of this
+    # build's own reads as it always has.
+    test "a newer provider's table that is the primary still stops the boot", %{
+      home: home,
+      newer: newer
+    } do
+      config = Path.join(home, "config.toml")
+      primary = "[fermix_core.providers.orchard]\nprimary = true\ndefault_model = \"orchard-1\"\n"
+
+      write = fn generation, table ->
+        File.write!(config, "[fermix_core.settings]\ngeneration = #{generation}\n\n" <> table)
+      end
+
+      load = fn -> refusal(fn -> ConfigStore.load_runtime_config(resolve_secrets: false) end) end
+
+      write.(newer, primary)
+
+      case load.() do
+        {:refused, message} ->
+          assert message =~ "[fermix_core.providers.orchard]", message
+
+        {:ok, loaded} ->
+          core = loaded.fermix_core
+
+          flunk(
+            "runs turns on #{inspect(PrimaryConfig.primary_in(core[:providers], core[:agent]))}"
+          )
+      end
+
+      write.(newer, String.replace(primary, "primary = true\n", ""))
+      assert {:ok, loaded} = load.()
+      assert :ok = ConfigStore.save_snapshot(loaded)
+
+      assert ConfigText.value(
+               File.read!(config),
+               "fermix_core.providers.orchard",
+               "default_model"
+             ) ==
+               {:ok, ~s("orchard-1")}
+
+      write.(SettingsGeneration.generation(), primary)
+      assert {:ok, _loaded} = load.()
+    end
+
     # A withheld choice with no state for none and no switch would run on
     # this build's default: turns on the default provider, voice notes on
     # the default backend, place searches on the backend the home picks. A

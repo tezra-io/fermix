@@ -306,9 +306,28 @@ defmodule FermixCore.Setup.ConfigStore do
   # none), which only the boot read keeps.
   defp known_document(contents, file) do
     document = decode_document(contents)
-    {known, left} = SettingsGeneration.known(document, file)
+    {known, left} = known(document, file)
     {known, SettingsGeneration.notice(file, SettingsGeneration.stamp(document), left)}
   end
+
+  # `SettingsGeneration.known/2`, refusing a newer file whose provider table
+  # this build does not know names itself the primary: that is the agent
+  # provider chosen another way, and without it turns would go to the
+  # fallback `PrimaryConfig` reads, so it stops the boot by name, as a newer
+  # agent provider does (`raise_unknown_agent_provider!/1`).
+  defp known(document, file) do
+    {known, left} = SettingsGeneration.known(document, file)
+
+    case Enum.find(left, &primary_provider_table?(&1, document)) do
+      nil -> {known, left}
+      {:table, [_core, _providers, name]} -> raise_unknown_primary_provider!(name)
+    end
+  end
+
+  defp primary_provider_table?({:table, ["fermix_core", "providers", _name] = path}, document),
+    do: get_in(document, path ++ ["primary"]) == true
+
+  defp primary_provider_table?(_entry, _document), do: false
 
   defp read_settings(file) do
     case File.read(file) do
@@ -2555,7 +2574,7 @@ defmodule FermixCore.Setup.ConfigStore do
   # reader that names nothing it leaves out (the boot read does,
   # `known_document/2`).
   defp known_table(contents, file) do
-    {known, _left} = contents |> decode_document() |> SettingsGeneration.known(file)
+    {known, _left} = contents |> decode_document() |> known(file)
     known
   end
 
@@ -3545,6 +3564,15 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   defp normalize_provider(value), do: raise_unknown_agent_provider!(value)
+
+  defp raise_unknown_primary_provider!(name) do
+    raise ArgumentError,
+          "config.toml [fermix_core.providers.#{name}] is the primary provider, and this " <>
+            "build does not know it; expected one of " <>
+            "#{Enum.map_join(Descriptor.ids(), ", ", &Atom.to_string/1)}. " <>
+            "Mark one of those primary instead, or go back to the newer Fermix; the daemon " <>
+            "will not boot until this is fixed."
+  end
 
   defp raise_unknown_agent_provider!(value) do
     raise ArgumentError,

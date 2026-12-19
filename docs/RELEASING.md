@@ -107,8 +107,9 @@ generation and store floors its data satisfy, and to no older one.
   withholds them all, one a cue source cannot run without withholds that
   source, one whose default would widen what is shared or where data goes runs
   its section with its own switch off, and one with neither a switch nor a
-  state where nothing is chosen (an agent provider, a transcription or place
-  search backend, an env source) still stops the boot. The boot's
+  state where nothing is chosen (a chat provider, as the agent's or in a
+  provider table marked primary, a transcription or place search backend, an
+  env source) still stops the boot. The boot's
   move of keys between the two files changes nothing while either is stamped
   above the engine's generation. The registry is kept per file, with the values
   each guard accepts, so a change that adds or removes a settings key, moves one
