@@ -1,0 +1,426 @@
+--------------------------- MODULE CodingCapacity ---------------------------
+(***************************************************************************)
+(* Code slots on one execution computer (M61 "Capacity" and "When a       *)
+(* session counts"): the coding_reservations ledger in the machine store, *)
+(* each task's live owner (Coding.Live), the Send that admits a session    *)
+(* (Coding.Execution), and the worker that holds each session's CLI        *)
+(* process group (Coding.WorkerManager).                                   *)
+(*                                                                         *)
+(* A session whose turn completed with nothing running stays loaded and    *)
+(* idle, holding its slot and no write roots, until a follow-up reuses it, *)
+(* its idle time runs out, access is revoked, or a Send at the limit       *)
+(* displaces it. Displacement marks it releasing in the ledger, its owner  *)
+(* unloads it outside the transaction, and the slot frees only on the      *)
+(* worker's confirmation for the same lease and worker generation, or on   *)
+(* the fence check's proof that its process group is gone.                 *)
+(*                                                                         *)
+(* Not modelled:                                                           *)
+(*  - write roots and the workspace lock: an idle row holds none, and the  *)
+(*    roots check runs before a displacement in the same transaction       *)
+(*    (admission.ex capacity/2); admission_test covers it;                 *)
+(*  - one-shot (chat and job) reservations: their own count;               *)
+(*  - a running turn whose worker dies: Live settles it unknown and the    *)
+(*    ledger fences it, which holds roots but no slot. That path predates  *)
+(*    retention; WorkerDies is enabled only while no turn runs or waits,   *)
+(*    which is the "worker that dies mid-release" this spec is about;      *)
+(*  - the launch's own steps (begin, launch, handshake, bind) are folded   *)
+(*    into Admit: the row counts from the begin's commit on, before any    *)
+(*    process exists;                                                      *)
+(*  - a follow-up's begin racing its process's exit: FollowUp needs a live *)
+(*    process (a dead one's exit stops the owner first, or the replayed    *)
+(*    send fails and the turn settles released);                           *)
+(*  - process-group id reuse: the fence check then holds a row longer,     *)
+(*    which is safe.                                                       *)
+(*                                                                         *)
+(* One step = one indivisible thing in the code: one store transaction,   *)
+(* one GenServer callback, or one effect at the platform.                  *)
+(***************************************************************************)
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/admission.ex @ 0
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/live.ex @ 0
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/execution.ex @ 0
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex @ 0
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/recovery.ex @ 0
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/worker_manager.ex @ 0
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/codex.ex @ 0
+\* SOURCE: apps/fermix_coding/lib/fermix_coding/claude.ex @ 0
+EXTENDS Naturals, FiniteSets
+
+CONSTANTS
+  Sessions,           \* tasks whose Sends compete for the slots
+  Limit,              \* code_session_limit of this computer
+  MaxLease,           \* cold starts per session (each takes a new lease)
+  MaxGen,             \* worker generations (each restart is a new one)
+  None,
+  \* Environment switches.
+  OwnersCanStop,      \* the owner's Stop while a decision waits
+  WorkerCanDie,       \* the worker BEAM dies while sessions are kept or unloading
+  ProcessesCanExit,   \* a kept CLI exits on its own
+  AccessCanBeRevoked, \* revoke, coding off or a sign-out (Live.revoke, Live.release)
+  \* Mechanism switches: TRUE is the code.
+  CountUnderLock,       \* admission counts and inserts in one store transaction (admission.ex:289-300)
+  IdleOnly,             \* only an idle Code row is displaced (admission.ex:314)
+  RetainOnlyQuiet,      \* only a completed turn with nothing running and no card is kept (live.ex:668, codex.ex:563, claude.ex:332)
+  AckMatchesGeneration, \* the worker's exit releases a row only for its lease, worker generation and group (admission.ex:139)
+  ReleaseByProof,       \* an unload or a lost owner never deletes a row: confirmation or the fence check frees it (live.ex:972, machine_store.ex:491)
+  ExpiryTimer,          \* a kept session's idle timer (live.ex:36, :943)
+  FenceCheck            \* the fence check releases a releasing row whose group is gone (recovery.ex:92, :212)
+
+VARIABLES
+  ledger,    \* coding_reservations row per session: "none" | "busy" (starting, running, waiting, stopping) | "idle" | "releasing"
+  lease,     \* the row's generation column: the lease of the latest cold start, 0 before any
+  rowgen,    \* worker generation recorded with the row's process group
+  owner,     \* the task's Live: "none" | "running" | "waiting" | "idle" | "unloading"
+  asking,    \* a decision card is pending in the session
+  alive,     \* the session's CLI process group exists
+  pgen,      \* worker generation the process was launched in
+  plea,      \* lease the process was launched on
+  send,      \* a Send of the task: "none" | "read" (counted, not inserted) | "wait" (for a displaced owner) | "retry"
+  seen,      \* the count a non-atomic admission read
+  victim,    \* the session a waiting Send displaced
+  unloadReq, \* a displacement asked this owner to unload ({:unload, generation})
+  acks,      \* the worker's confirmed exits on their way to the store: <<session, lease, worker generation>>
+  wgen,      \* the running worker's generation
+  wup,       \* a worker runs
+  reused     \* a follow-up has run in a kept process (for the witness)
+
+vars == <<ledger, lease, rowgen, owner, asking, alive, pgen, plea, send, seen, victim,
+          unloadReq, acks, wgen, wup, reused>>
+
+Counted == {s \in Sessions : ledger[s] \in {"busy", "idle", "releasing"}}
+Room == Cardinality(Counted) < Limit
+Displaceable(s) ==
+  {t \in Sessions \ {s} :
+     IF IdleOnly THEN ledger[t] = "idle" ELSE ledger[t] \in {"busy", "idle"}}
+
+TypeOK ==
+  /\ ledger \in [Sessions -> {"none", "busy", "idle", "releasing"}]
+  /\ lease \in [Sessions -> 0..MaxLease]
+  /\ rowgen \in [Sessions -> 0..MaxGen]
+  /\ owner \in [Sessions -> {"none", "running", "waiting", "idle", "unloading"}]
+  /\ asking \in [Sessions -> BOOLEAN]
+  /\ alive \in [Sessions -> BOOLEAN]
+  /\ pgen \in [Sessions -> 0..MaxGen]
+  /\ plea \in [Sessions -> 0..MaxLease]
+  /\ send \in [Sessions -> {"none", "read", "wait", "retry"}]
+  /\ seen \in [Sessions -> 0..Cardinality(Sessions)]
+  /\ victim \in [Sessions -> Sessions \cup {None}]
+  /\ unloadReq \in [Sessions -> BOOLEAN]
+  /\ acks \subseteq (Sessions \X (0..MaxLease) \X (0..MaxGen))
+  /\ wgen \in 1..MaxGen
+  /\ wup \in BOOLEAN
+  /\ reused \in BOOLEAN
+
+Init ==
+  /\ ledger = [s \in Sessions |-> "none"]
+  /\ lease = [s \in Sessions |-> 0]
+  /\ rowgen = [s \in Sessions |-> 0]
+  /\ owner = [s \in Sessions |-> "none"]
+  /\ asking = [s \in Sessions |-> FALSE]
+  /\ alive = [s \in Sessions |-> FALSE]
+  /\ pgen = [s \in Sessions |-> 0]
+  /\ plea = [s \in Sessions |-> 0]
+  /\ send = [s \in Sessions |-> "none"]
+  /\ seen = [s \in Sessions |-> 0]
+  /\ victim = [s \in Sessions |-> None]
+  /\ unloadReq = [s \in Sessions |-> FALSE]
+  /\ acks = {}
+  /\ wgen = 1
+  /\ wup = TRUE
+  /\ reused = FALSE
+
+(* A Send of task s may begin a cold start: nothing of it is loaded.      *)
+CanStart(s) ==
+  /\ send[s] \in {"none", "retry"}
+  /\ owner[s] = "none" /\ ledger[s] = "none" /\ lease[s] < MaxLease
+  /\ wup
+
+(* The begin's commit and the launch: a new lease, a process in the       *)
+(* running worker's generation, its group recorded (Execution.launch,      *)
+(* Live.begin, WorkerManager.authorize).                                   *)
+Grant(s) ==
+  /\ ledger' = [ledger EXCEPT ![s] = "busy"]
+  /\ lease' = [lease EXCEPT ![s] = @ + 1]
+  /\ rowgen' = [rowgen EXCEPT ![s] = wgen]
+  /\ owner' = [owner EXCEPT ![s] = "running"]
+  /\ alive' = [alive EXCEPT ![s] = TRUE]
+  /\ pgen' = [pgen EXCEPT ![s] = wgen]
+  /\ plea' = [plea EXCEPT ![s] = lease[s] + 1]
+  /\ send' = [send EXCEPT ![s] = "none"]
+  /\ unloadReq' = [unloadReq EXCEPT ![s] = FALSE]
+  /\ UNCHANGED <<asking, seen, victim, acks, wgen, wup, reused>>
+
+(* At the limit, once per Send: the transaction rolls back and, in the    *)
+(* same store call, one idle session is marked releasing, still counted;  *)
+(* its owner is asked to unload it and the Send waits for that owner to   *)
+(* end (Admission.displacing, admission.ex:95; Execution.displaced and     *)
+(* retry, execution.ex:290, :59).                                          *)
+Displace(s) ==
+  /\ send[s] # "retry"
+  /\ \E t \in Displaceable(s) :
+       /\ ledger' = [ledger EXCEPT ![t] = "releasing"]
+       /\ unloadReq' = [unloadReq EXCEPT ![t] = TRUE]
+       /\ victim' = [victim EXCEPT ![s] = t]
+       /\ send' = [send EXCEPT ![s] = "wait"]
+  /\ UNCHANGED <<lease, rowgen, owner, asking, alive, pgen, plea, seen, acks, wgen, wup, reused>>
+
+(* No slot and nothing to displace, or the Send's second admission:       *)
+(* code_capacity_full.                                                     *)
+Refuse(s) ==
+  /\ send[s] = "retry" \/ Displaceable(s) = {}
+  /\ send' = [send EXCEPT ![s] = "none"]
+  /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, alive, pgen, plea, seen, victim,
+                 unloadReq, acks, wgen, wup, reused>>
+
+Full(s) == Displace(s) \/ Refuse(s)
+
+(* Admission.execute({:reserve, claim}): count and insert in one          *)
+(* transaction of the store's one writer.                                  *)
+Admit(s) ==
+  /\ CountUnderLock
+  /\ CanStart(s)
+  /\ IF Room THEN Grant(s) ELSE Full(s)
+
+(* With CountUnderLock off: a fresh Send's count and insert are two steps. *)
+ReadCount(s) ==
+  /\ ~CountUnderLock
+  /\ CanStart(s) /\ send[s] = "none"
+  /\ send' = [send EXCEPT ![s] = "read"]
+  /\ seen' = [seen EXCEPT ![s] = Cardinality(Counted)]
+  /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, alive, pgen, plea, victim, unloadReq,
+                 acks, wgen, wup, reused>>
+
+Insert(s) ==
+  /\ send[s] = "read"
+  /\ owner[s] = "none" /\ ledger[s] = "none" /\ wup
+  /\ IF seen[s] < Limit THEN Grant(s) ELSE Full(s)
+
+(* The displaced owner ended: the Send is admitted once more, displacing  *)
+(* nothing (Execution.retry and unloaded?, execution.ex:59, :65).          *)
+WaitDone(s) ==
+  /\ send[s] = "wait" /\ owner[victim[s]] = "none"
+  /\ send' = [send EXCEPT ![s] = "retry"]
+  /\ victim' = [victim EXCEPT ![s] = None]
+  /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, alive, pgen, plea, seen, unloadReq,
+                 acks, wgen, wup, reused>>
+
+(* The Send's 30 s bound on that wait (execution.ex:21): code_capacity_full. *)
+GiveUp(s) ==
+  /\ send[s] = "wait"
+  /\ send' = [send EXCEPT ![s] = "none"]
+  /\ victim' = [victim EXCEPT ![s] = None]
+  /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, alive, pgen, plea, seen, unloadReq,
+                 acks, wgen, wup, reused>>
+
+(* A follow-up with the choices the session was loaded with: the same     *)
+(* lease and process (Execution.reuse, Live.follow and :resume,            *)
+(* live.ex:918, :295). A releasing row refuses it (holder_busy).           *)
+FollowUp(s) ==
+  /\ send[s] = "none"
+  /\ owner[s] = "idle" /\ ledger[s] = "idle" /\ alive[s] /\ ~unloadReq[s]
+  /\ owner' = [owner EXCEPT ![s] = "running"]
+  /\ ledger' = [ledger EXCEPT ![s] = "busy"]
+  /\ reused' = TRUE
+  /\ UNCHANGED <<lease, rowgen, asking, alive, pgen, plea, send, seen, victim, unloadReq,
+                 acks, wgen, wup>>
+
+Ask(s) ==
+  /\ owner[s] = "running"
+  /\ owner' = [owner EXCEPT ![s] = "waiting"]
+  /\ asking' = [asking EXCEPT ![s] = TRUE]
+  /\ UNCHANGED <<ledger, lease, rowgen, alive, pgen, plea, send, seen, victim, unloadReq,
+                 acks, wgen, wup, reused>>
+
+Answer(s) ==
+  /\ owner[s] = "waiting"
+  /\ owner' = [owner EXCEPT ![s] = "running"]
+  /\ asking' = [asking EXCEPT ![s] = FALSE]
+  /\ UNCHANGED <<ledger, lease, rowgen, alive, pgen, plea, send, seen, victim, unloadReq,
+                 acks, wgen, wup, reused>>
+
+(* The turn completed with nothing running: the outcome is recorded with  *)
+(* the row kept idle (Live.retain, live.ex:871; Admission.retire(:idle)). *)
+EndIdle(s) ==
+  /\ alive[s]
+  /\ IF RetainOnlyQuiet THEN owner[s] = "running" ELSE owner[s] \in {"running", "waiting"}
+  /\ owner' = [owner EXCEPT ![s] = "idle"]
+  /\ ledger' = [ledger EXCEPT ![s] = IF @ = "busy" THEN "idle" ELSE @]
+  /\ UNCHANGED <<lease, rowgen, asking, alive, pgen, plea, send, seen, victim, unloadReq,
+                 acks, wgen, wup, reused>>
+
+(* Any other end of a turn (failed, stopped, or completed with work still *)
+(* running): the CLI exits, the worker confirms it, and the settle        *)
+(* releases the row. The owner's Stop of a waiting turn is one.            *)
+EndTurn(s) ==
+  /\ \/ owner[s] = "running"
+     \/ OwnersCanStop /\ owner[s] = "waiting"
+  /\ owner' = [owner EXCEPT ![s] = "none"]
+  /\ asking' = [asking EXCEPT ![s] = FALSE]
+  /\ alive' = [alive EXCEPT ![s] = FALSE]
+  /\ ledger' = [ledger EXCEPT ![s] = "none"]
+  /\ UNCHANGED <<lease, rowgen, pgen, plea, send, seen, victim, unloadReq, acks, wgen, wup, reused>>
+
+(* Live.unload (live.ex:972): the owner asks the worker to end the group. *)
+Unload(s) ==
+  /\ owner' = [owner EXCEPT ![s] = "unloading"]
+  /\ unloadReq' = [unloadReq EXCEPT ![s] = FALSE]
+  /\ ledger' = IF ReleaseByProof THEN ledger ELSE [ledger EXCEPT ![s] = "none"]
+  /\ UNCHANGED <<lease, rowgen, asking, alive, pgen, plea, send, seen, victim, acks, wgen, wup,
+                 reused>>
+
+Expire(s) == ExpiryTimer /\ owner[s] = "idle" /\ Unload(s)
+Displaced(s) == owner[s] = "idle" /\ unloadReq[s] /\ Unload(s)
+Revoked(s) == AccessCanBeRevoked /\ owner[s] = "idle" /\ Unload(s)
+
+(* The worker kills the group and casts its confirmed exit, with the      *)
+(* operation's lease and its own generation (record_exit,                  *)
+(* worker_manager.ex:468).                                                 *)
+Kill(s) ==
+  /\ owner[s] = "unloading" /\ alive[s] /\ wup /\ pgen[s] = wgen
+  /\ alive' = [alive EXCEPT ![s] = FALSE]
+  /\ acks' = acks \cup {<<s, plea[s], pgen[s]>>}
+  /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, pgen, plea, send, seen, victim, unloadReq,
+                 wgen, wup, reused>>
+
+(* A kept CLI ends on its own; the worker confirms it the same way.       *)
+ProcExit(s) ==
+  /\ ProcessesCanExit
+  /\ owner[s] = "idle" /\ alive[s] /\ wup /\ pgen[s] = wgen
+  /\ alive' = [alive EXCEPT ![s] = FALSE]
+  /\ acks' = acks \cup {<<s, plea[s], pgen[s]>>}
+  /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, pgen, plea, send, seen, victim, unloadReq,
+                 wgen, wup, reused>>
+
+(* Admission.execute({:reaped, ...}) (admission.ex:139): it may arrive    *)
+(* late, after a worker restart and a new lease on the same holder.        *)
+StoreReap(a) ==
+  /\ a \in acks
+  /\ LET s == a[1]
+         matches == IF AckMatchesGeneration THEN lease[s] = a[2] /\ rowgen[s] = a[3] ELSE TRUE
+     IN ledger' = IF matches /\ ledger[s] \in {"idle", "releasing"}
+                    THEN [ledger EXCEPT ![s] = "none"] ELSE ledger
+  /\ acks' = acks \ {a}
+  /\ UNCHANGED <<lease, rowgen, owner, asking, alive, pgen, plea, send, seen, victim, unloadReq,
+                 wgen, wup, reused>>
+
+(* The manager answers the owner only after the store took its exit; the  *)
+(* owner then ends (Live.kept, live.ex:953).                               *)
+OwnerExit(s) ==
+  /\ owner[s] \in {"idle", "unloading"} /\ ~alive[s] /\ wup /\ pgen[s] = wgen
+  /\ \A a \in acks : a[1] # s
+  /\ owner' = [owner EXCEPT ![s] = "none"]
+  /\ UNCHANGED <<ledger, lease, rowgen, asking, alive, pgen, plea, send, seen, victim, unloadReq,
+                 acks, wgen, wup, reused>>
+
+(* The owner's worker died: it ends unconfirmed, and the store's watch on *)
+(* a kept session's owner marks its row releasing, still counted           *)
+(* (machine_store.ex:491).                                                 *)
+OwnerLost(s) ==
+  /\ owner[s] \in {"idle", "unloading"} /\ (~wup \/ pgen[s] # wgen)
+  /\ owner' = [owner EXCEPT ![s] = "none"]
+  /\ ledger' = IF ledger[s] \in {"idle", "releasing"}
+                 THEN [ledger EXCEPT ![s] = IF ReleaseByProof THEN "releasing" ELSE "none"]
+                 ELSE ledger
+  /\ UNCHANGED <<lease, rowgen, asking, alive, pgen, plea, send, seen, victim, unloadReq, acks,
+                 wgen, wup, reused>>
+
+(* The worker BEAM dies; each of its groups may outlive it. Casts it sent *)
+(* before dying still reach the store.                                     *)
+WorkerDies ==
+  /\ WorkerCanDie /\ wup /\ wgen < MaxGen
+  /\ \A s \in Sessions : owner[s] \notin {"running", "waiting"}
+  /\ wup' = FALSE
+  /\ \E dead \in SUBSET {s \in Sessions : alive[s] /\ pgen[s] = wgen} :
+       alive' = [s \in Sessions |-> IF s \in dead THEN FALSE ELSE alive[s]]
+  /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, pgen, plea, send, seen, victim, unloadReq,
+                 acks, wgen, reused>>
+
+WorkerRestart ==
+  /\ ~wup
+  /\ wup' = TRUE
+  /\ wgen' = wgen + 1
+  /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, alive, pgen, plea, send, seen, victim,
+                 unloadReq, acks, reused>>
+
+(* A group that outlived its worker ends later, unseen by any worker.     *)
+OrphanEnds(s) ==
+  /\ WorkerCanDie
+  /\ alive[s] /\ (~wup \/ pgen[s] # wgen)
+  /\ alive' = [alive EXCEPT ![s] = FALSE]
+  /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, pgen, plea, send, seen, victim, unloadReq,
+                 acks, wgen, wup, reused>>
+
+(* Recovery.pass (recovery.ex:92): a releasing row whose group is gone   *)
+(* (check_pgid: esrch, :212) is released; a present group stays held.      *)
+Fence(s) ==
+  /\ FenceCheck
+  /\ ledger[s] = "releasing" /\ ~alive[s]
+  /\ ledger' = [ledger EXCEPT ![s] = "none"]
+  /\ UNCHANGED <<lease, rowgen, owner, asking, alive, pgen, plea, send, seen, victim, unloadReq,
+                 acks, wgen, wup, reused>>
+
+(* Every Send has been answered, every owner has ended, every exit has   *)
+(* reached the store, and each session has used its cold starts or holds  *)
+(* a releasing row, which stays counted until it is proven gone.           *)
+Done ==
+  /\ \A s \in Sessions :
+       /\ owner[s] = "none" /\ send[s] = "none"
+       /\ ledger[s] = "releasing" \/ (lease[s] = MaxLease /\ ledger[s] = "none")
+  /\ acks = {} /\ wup
+
+Next ==
+  \/ \E s \in Sessions :
+       \/ Admit(s) \/ ReadCount(s) \/ Insert(s) \/ WaitDone(s) \/ GiveUp(s)
+       \/ FollowUp(s) \/ Ask(s) \/ Answer(s) \/ EndIdle(s) \/ EndTurn(s)
+       \/ Expire(s) \/ Displaced(s) \/ Revoked(s) \/ Kill(s) \/ ProcExit(s)
+       \/ OwnerExit(s) \/ OwnerLost(s) \/ OrphanEnds(s) \/ Fence(s)
+  \/ \E a \in acks : StoreReap(a)
+  \/ WorkerDies \/ WorkerRestart
+  \/ Done /\ UNCHANGED vars
+
+(* Fairness only on what Fermix itself drives: the owner's timer and its  *)
+(* callbacks, the worker, the store and its fence check.                   *)
+Fairness ==
+  /\ \A s \in Sessions :
+       /\ WF_vars(Expire(s)) /\ WF_vars(Displaced(s)) /\ WF_vars(Kill(s))
+       /\ WF_vars(OwnerExit(s)) /\ WF_vars(OwnerLost(s)) /\ WF_vars(Fence(s))
+  /\ \A a \in Sessions \X (0..MaxLease) \X (0..MaxGen) : WF_vars(StoreReap(a))
+  /\ WF_vars(WorkerRestart)
+
+Spec == Init /\ [][Next]_vars /\ Fairness
+
+---------------------------------------------------------------------------
+(* "Each execution computer gets one Code session per full 2 GB of total *)
+(* memory" and "starting, running, waiting, stopping, idle and releasing  *)
+(* each count once" (design, Capacity; coding_reservations).               *)
+CountedWithinLimit == Cardinality(Counted) <= Limit
+
+(* "Never ... kill a running agent"; "a waiting decision is never idle"   *)
+(* (design, At the limit; When a session counts): a session whose turn    *)
+(* runs or waits for an answer is never idle or releasing.                 *)
+ActiveNeverDisplaced ==
+  \A s \in Sessions : (owner[s] \in {"running", "waiting"} \/ asking[s]) => ledger[s] = "busy"
+
+(* "Confirm release against the same worker generation before reassigning *)
+(* its slot. An uncertain release stays counted until reconciled": every  *)
+(* CLI group that exists holds a counted row, so a stale or uncertain     *)
+(* release never frees a slot another session then takes.                  *)
+LiveProcessesCounted == \A s \in Sessions : alive[s] => ledger[s] \in {"busy", "idle", "releasing"}
+
+(* "Count a retained agent as idle until unloaded ... The retention timer *)
+(* never limits active work": every idle session is eventually reused or  *)
+(* unloads.                                                                *)
+IdleEventuallyLeaves == \A s \in Sessions : (ledger[s] = "idle") ~> (ledger[s] # "idle")
+
+(* "An uncertain release stays counted until reconciled": a releasing    *)
+(* row whose group is gone is eventually released.                         *)
+ReleasingEventuallyFreed ==
+  \A s \in Sessions : (ledger[s] = "releasing" /\ ~alive[s]) ~> (ledger[s] = "none")
+
+---------------------------------------------------------------------------
+(* Witnesses: each is "the scenario never happens"; TLC breaking it shows *)
+(* the scenario is reachable.                                              *)
+Witness_Displacement == \A s \in Sessions : send[s] # "wait"
+Witness_Reuse == ~reused
+Witness_LateAck == ~\E a \in acks : lease[a[1]] > a[2]
+Witness_WorkerDiesMidRelease == ~\E s \in Sessions : owner[s] = "unloading" /\ ~wup
+=============================================================================
