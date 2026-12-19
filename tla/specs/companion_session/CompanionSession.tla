@@ -232,10 +232,10 @@
 (***************************************************************************)
 \* SOURCE: apps/fermix_core/priv/companion/PROTOCOL.md @ f42a44d297a6
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/requests.ex#request,cancel,claim_and_run,acquire_and_run,run_started,ingest_span,settle_after_ingest,settle_unless_handed_off,handoff_settlement,fail_attempt,report_failure,settle_failed,append_user,after_user_append,settle_inline,ingest_gateway,approval_resolution_fn,history,fit_page,cut_page,take_within,accepted_event,history_event,emit,best_effort_emit @ 7334f4e244c8
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/turns.ex @ 41a786b527fc
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/turns.ex @ 3822d86df4a9
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/output.ex#text_done,turn_error,row,timeline_message,approval,approval_resolved,persist_text,persist_output,complete_request,fail_request @ aa75387dbdd3
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/connection.ex#handle_info,dispatch,hello,join,send_pending_approvals,write_pending_approval,write_event,send_event,transport,request_failure_reporter,announce_user_row,request_opts,read_opts,sink @ 25027e9eb113
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/fanout.ex @ b06a3e0ccaad
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/fanout.ex @ 83fe16be2399
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/approvals.ex @ 966a4d450761
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/endpoint.ex#@max_clients,accept_connection,start_connection,hand_over @ c9885a5286f1
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/channels/companion.ex#broadcast,dispatch,build_text_reply,build_turn_result,send_approval,send_message,write_call_row,announce_written,message,build_raw_stream_callback,every_client_reads? @ 9e72f8095d08

@@ -20,11 +20,11 @@
 (* Multiple devices, lock screens and provider outcomes are outside this   *)
 (* model. The execution journal, protocol and relay have separate tests.   *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 35d3d43ff53f
-\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ dbd714d1d6fa
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_delivery.ex @ 4a70dd62e82c
+\* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/coding_notices.ex @ df0a7349da6e
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/store/schema.ex#notifications,deferral_columns @ 95472554b7af
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/alert.ex @ 92729452be8a
-\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/code_dispatcher.ex @ 8aba3323dcc1
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/home/alert.ex @ 2c48f2ce7384
+\* SOURCE: apps/fermix_channels/lib/fermix_channels/companion/code_dispatcher.ex @ 44c62a898f21
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push.ex#notify_code,pairing,deliver_code,code_apns,routes @ 3a10a3546959
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay.ex#send_once,attempt_once,prepare,request,classify,classify_answer @ 9b24a8aacd3b
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/mobile/push_relay_leg.ex#code,code_result,timed_send,subscription @ 3a9b23d0c3e7
