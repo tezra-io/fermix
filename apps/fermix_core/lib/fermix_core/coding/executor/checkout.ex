@@ -157,6 +157,11 @@ defmodule FermixCore.Coding.Executor.Checkout do
     end
   end
 
+  @doc """
+  The bytes of `path` at commit `rev`, empty when the commit lacks it. A
+  revision that names no commit, or a path outside the checkout, has no
+  version to compare with (`diff_unavailable`); a Git fault keeps its code.
+  """
   @spec version(map(), String.t(), String.t()) :: {:ok, binary()} | {:error, term()}
   def version(t, path, rev) when is_map(t) and is_binary(path) and is_binary(rev) do
     name = Path.relative_to(Path.join(t.cwd, path), t.root)
@@ -165,7 +170,8 @@ defmodule FermixCore.Coding.Executor.Checkout do
          {:ok, entry} <- git(t.root, ["ls-tree", "-z", rev, "--", name]) do
       object(t.root, entry)
     else
-      _ -> {:error, :diff_unavailable}
+      false -> {:error, :diff_unavailable}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -191,7 +197,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   end
 
   defp run_git(root, args) do
-    with {:ok, binary} <- executable("git") do
+    with {:ok, binary} <- executable("git", :git_unavailable) do
       case CommandRunner.run(binary, @git ++ args, options(root)) do
         {:ok, %{exit: 0, truncated?: false, stdout: data}} -> {:ok, data}
         {:ok, %{truncated?: true}} -> {:error, :file_too_large}
@@ -206,9 +212,11 @@ defmodule FermixCore.Coding.Executor.Checkout do
     {:error, :git_unavailable}
   end
 
-  defp executable(tool) do
+  # A computer without Git cannot read the checkout (`git_unavailable`); one
+  # without `diff` cannot compare (`diff_unavailable`).
+  defp executable(tool, missing) do
     case System.find_executable(tool) do
-      nil -> {:error, :diff_unavailable}
+      nil -> {:error, missing}
       exe -> {:ok, exe}
     end
   end
@@ -221,7 +229,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   defp compare(old, new, rel) do
     dir = Path.join(System.tmp_dir!(), "fermix-diff-" <> Protocol.id())
 
-    with {:ok, exe} <- executable("diff"), :ok <- File.mkdir(dir) do
+    with {:ok, exe} <- executable("diff", :diff_unavailable), :ok <- File.mkdir(dir) do
       try do
         with :ok <- File.chmod(dir, 0o700),
              :ok <- File.write(Path.join(dir, "before"), old, [:exclusive]),
