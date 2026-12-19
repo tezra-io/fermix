@@ -263,12 +263,16 @@ defmodule FermixCore.Coding.Store.Lifecycle do
   Who may hold the session once its turn settled. `ending` is what the
   settle did with the session's row: a fenced row's process may still hold
   the session, whatever the turn's outcome, until the fence check proves its
-  group gone.
+  group gone. That holds before the CLI bound the session too, so a fenced
+  ending marks any holder but another app's `unknown`; an unfenced one frees
+  only Fermix's own hold.
   """
   @spec hold(term(), map(), :released | :idle | :fenced) :: :ok | {:error, term()}
   def hold(conn, r, ending) when is_map(r) and ending in [:released, :idle, :fenced] do
-    sql =
-      "UPDATE coding_threads SET holder=?1 WHERE thread_id=?2 AND (holder='managed' OR ?1='external')"
+    sql = """
+    UPDATE coding_threads SET holder=?1 WHERE thread_id=?2
+      AND (holder='managed' OR ?1='external' OR (?1='unknown' AND holder<>'external'))
+    """
 
     holder =
       cond do

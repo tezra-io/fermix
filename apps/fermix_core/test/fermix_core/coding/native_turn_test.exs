@@ -966,6 +966,44 @@ defmodule FermixCore.Coding.NativeTurnTest do
     :ok = :sys.resume(ctx.s.opts[:worker])
   end
 
+  # An idle session started cold again is not held by Fermix until the CLI
+  # binds it. An agent that fails before that, with its end unconfirmed,
+  # still leaves a process that may hold the session.
+  test "a turn that fails before its session is bound, its cleanup unconfirmed, leaves its holder unknown",
+       ctx do
+    {id, kept} = retained(ctx, resident())
+    %{rest: {:idle, token}} = :sys.get_state(kept)
+    unloaded = Process.monitor(kept)
+    send(kept, {:expire, token})
+    assert_receive {:DOWN, ^unloaded, :process, ^kept, :normal}, 15_000
+    assert %{"holder" => "idle", "revision" => rev} = detail(ctx, id)
+
+    # The new owner records its process group as its launch is answered;
+    # once it has served the test after that, it holds its stream.
+    dispatch? = &match?({:sql, :operation, [{:dispatch, _, _, _, _}]}, &1)
+    relay = start_supervised!({Relay, {ctx.s.store, self(), [{:hold, dispatch?}]}})
+    relayed = %{ctx | s: %{ctx.s | store: relay}}
+    fields = %{"intent" => "continue", "task_id" => id, "expected_rev" => rev}
+    assert {:ok, _} = turn(relayed, "codex", [{:read, "init"}, {:read, "rest"}], fields)
+    assert_receive {:held, ^relay, from, request}, 15_000
+    {owner, _} = owner(ctx, id)
+    send(relay, {:deliver, from, request})
+    assert %{stream: %{ref: _}, bound: false} = :sys.get_state(owner)
+    {pid, ref, thread} = hosted(ctx, id)
+    words = "no rollout found for thread id thread-A"
+    reports(pid, ref, %{"type" => "error", "code" => "native_error", "vendor_message" => words})
+    assert_receive {:"$gen_call", from, {:cancel, ^ref}}, 15_000
+    GenServer.reply(from, :ok)
+    send(pid, {:command_host_exit, ref, {:error, {:cleanup_unconfirmed, :process_group}}})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{"last_result" => "failed", "failure" => "native_error", "holder" => "unknown"} =
+             detail(ctx, id)
+
+    assert fenced?(ctx, thread)
+    :ok = :sys.resume(ctx.s.opts[:worker])
+  end
+
   test "a Stop while the worker is still starting is answered at once and ends the turn", ctx do
     worker = ctx.s.opts[:worker]
     :ok = :sys.suspend(worker)
