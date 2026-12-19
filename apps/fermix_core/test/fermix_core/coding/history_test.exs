@@ -1076,6 +1076,29 @@ defmodule FermixCore.Coding.HistoryTest do
     assert Enum.find(page, &(&1[:item_id] == id)) == done
   end
 
+  test "a history page ends before a line the agent is still writing, and a tail shows it once whole",
+       ctx do
+    prompt = row("u1", %{type: "user", message: %{content: "Fix the rounding"}})
+    File.write!(ctx.task.source_path, ~s({"half))
+
+    assert {:ok, %{items: [], next_cursor: nil}} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+
+    File.write!(ctx.task.source_path, prompt <> ~s({"half))
+    assert {:ok, {at, turn}, _} = History.anchor(ctx.task, :desktop, ctx.opts)
+
+    assert {:ok, %{items: [%{kind: "user"}], next_cursor: cursor}} =
+             History.page(ctx.task, :desktop, %{}, ctx.opts)
+
+    assert {:ok, %{items: [], next_cursor: nil}} =
+             History.page(ctx.task, :desktop, %{"cursor" => cursor}, ctx.opts)
+
+    File.write!(ctx.task.source_path, prompt <> row("a1", assistant_body("Done")))
+
+    assert {:ok, [%{kind: "reply", text: "Done"}], _} =
+             History.since(ctx.task, :desktop, {at, turn}, ctx.opts)
+  end
+
   defp row(uuid, body),
     do: Jason.encode!(Map.merge(body, %{sessionId: @id, uuid: uuid})) <> "\n"
 

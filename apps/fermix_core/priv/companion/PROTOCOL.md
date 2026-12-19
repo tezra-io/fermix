@@ -2212,7 +2212,10 @@ cursor gets once its history is no longer the one it was read from: a
 Claude transcript written anew, or a Codex turn newer turns have pushed
 past reach.
 `history_unavailable` means the original history cannot be verified.
-`partial_history` asks the client to refresh after the next native write.
+A page that reaches a line the agent is still writing ends before it,
+with no `next_cursor`, and the live tail shows that line once it is
+whole. An earlier engine answered `partial_history` there instead, which
+asks the client to refresh after the next native write.
 A `user` item can carry `attachments`, the files its message carried in
 order, each `{kind: "picture" | "file", name}`: pictures first and without
 a name, then files by the name the app gave them, or `File 2` for one sent

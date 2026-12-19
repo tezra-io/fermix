@@ -426,7 +426,10 @@ defmodule FermixCore.Coding.History do
   defp whole(result, _fd, _size, _task, _client), do: result
 
   # A page that read to the end has no next page; a tail reads on from there.
+  # So has a page that met only a line the agent is still writing: the
+  # tail starts after the last whole line and shows it once it is whole.
   defp ended({:ok, {entries, [size, _]}}, size), do: {:ok, {entries, nil}}
+  defp ended({:error, :partial_history}, _size), do: {:ok, {[], nil}}
   defp ended(result, _size), do: result
 
   defp pread(fd, offset, length) do
