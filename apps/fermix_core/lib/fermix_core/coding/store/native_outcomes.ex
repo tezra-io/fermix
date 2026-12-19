@@ -1,13 +1,13 @@
-defmodule FermixCore.Coding.NativeOutcomes do
+defmodule FermixCore.Coding.Store.NativeOutcomes do
   @moduledoc """
   Watches belong to the executor and are pinned to a single native turn.
   They never acquire an execution slot. A resumed observation corrects
   the matching receipt rather than creating a second task.
   """
-  alias FermixCore.Coding.BriefStore
-  alias FermixCore.Coding.Journal
-  alias FermixCore.Coding.Pages
-  alias FermixCore.Coding.Segments
+  alias FermixCore.Coding.Store.BriefStore
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
 
   @pending """

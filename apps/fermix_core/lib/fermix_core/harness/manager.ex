@@ -1697,7 +1697,7 @@ defmodule FermixCore.Harness.Manager do
         state
 
       # Terminalizing an interrupted run can fence its group after executor
-      # boot; the store checks that fence on its own (`Coding.Recovery`).
+      # boot; the store checks that fence on its own (`Coding.Store.Recovery`).
       {:ok, rows} ->
         Enum.reduce(rows, state, &reconcile_row/2)
 

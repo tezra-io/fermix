@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Admission do
+defmodule FermixCore.Coding.Store.Admission do
   @moduledoc """
   The machine's only admission decision. Call from Harness.MachineStore.
   The holder identifies a resident thread or a one-shot run. Request IDs
@@ -9,7 +9,7 @@ defmodule FermixCore.Coding.Admission do
   survive lost connections. Only proof of exit releases a fenced writer.
   """
 
-  alias FermixCore.Coding.ConfigReview
+  alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.StoreSql, as: DB
 
   @type claim :: %{

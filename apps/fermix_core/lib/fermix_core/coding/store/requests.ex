@@ -1,12 +1,12 @@
-defmodule FermixCore.Coding.Requests do
+defmodule FermixCore.Coding.Store.Requests do
   @moduledoc """
   The primary claims one request before any effect can cross the link.
   Only stable, non-content receipt fields are kept. An uncertain send can
   be inspected on the original machine. It is never dispatched a second time.
   """
-  alias FermixCore.Coding.Projects
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Stops
+  alias FermixCore.Coding.Store.Projects
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB
 

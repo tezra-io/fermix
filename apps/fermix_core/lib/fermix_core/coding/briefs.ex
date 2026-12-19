@@ -5,9 +5,9 @@ defmodule FermixCore.Coding.Briefs do
   A changed route needs a new decision, even for the same provider name.
   """
 
-  alias FermixCore.Coding.BriefGrants
   alias FermixCore.Coding.BriefLink
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.BriefGrants
   alias FermixCore.Harness.Config
   alias FermixCore.Memory
   alias FermixCore.Memory.Repo

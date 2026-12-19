@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Segments do
+defmodule FermixCore.Coding.Store.Segments do
   @moduledoc """
   References into native history. Only the executor stores native IDs.
   A header can identify a turn. A file stamp can mark an interval, never

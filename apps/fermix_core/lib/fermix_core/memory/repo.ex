@@ -9,7 +9,7 @@ defmodule FermixCore.Memory.Repo do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Agents.IterationLimits
-  alias FermixCore.Coding.Schema, as: CodingSchema
+  alias FermixCore.Coding.Store.Schema, as: CodingSchema
   alias FermixCore.ComputerHistory.Spool
   alias FermixCore.Home.Candidate
   alias FermixCore.Jobs.HealDecision

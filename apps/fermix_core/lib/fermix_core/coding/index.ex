@@ -14,9 +14,9 @@ defmodule FermixCore.Coding.Index do
   alias FermixCore.Coding.Host
   alias FermixCore.Coding.Link
   alias FermixCore.Coding.Live
-  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.Repair
   alias FermixCore.Coding.Sources
+  alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Coding.Watcher
   alias FermixCore.Computers.Switches
   alias FermixCore.Harness.Config

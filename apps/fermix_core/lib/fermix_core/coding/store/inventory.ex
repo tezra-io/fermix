@@ -1,12 +1,12 @@
-defmodule FermixCore.Coding.Inventory do
+defmodule FermixCore.Coding.Store.Inventory do
   @moduledoc false
-  alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Native
-  alias FermixCore.Coding.Pages
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Segments
+  alias FermixCore.Coding.Store.BriefStore
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
 
   # A session that keeps growing moves its row's time at most this often.

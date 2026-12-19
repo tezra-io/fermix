@@ -5,10 +5,10 @@ defmodule FermixCore.Coding.JournalTest do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Cutover
-  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.Sources
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.WorkerManager

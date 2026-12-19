@@ -8,7 +8,7 @@ defmodule FermixCore.Harness.ManagerTest do
   import ExUnit.CaptureLog
 
   alias FermixCore.Coding.Cutover
-  alias FermixCore.Coding.OneShot
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.Adapters.ClaudeHeadless
   alias FermixCore.Harness.Adapters.CodexExec

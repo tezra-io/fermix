@@ -1,12 +1,12 @@
-defmodule FermixCore.Coding.Lifecycle do
+defmodule FermixCore.Coding.Store.Lifecycle do
   @moduledoc """
   Machine writer transitions. A card is a reference to a live worker request.
   Only its digest, generation and resolution are durable. Restart never
   reconstructs a handle or sends an answer from saved history.
   """
-  alias FermixCore.Coding.BriefStore
-  alias FermixCore.Coding.Journal
-  alias FermixCore.Coding.Segments
+  alias FermixCore.Coding.Store.BriefStore
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.StoreSql, as: DB
 
   @spec authority(term(), map()) :: :ok | {:error, term()}

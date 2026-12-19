@@ -21,8 +21,8 @@ defmodule FermixCore.Coding.Live do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Review
   alias FermixCore.Coding.ReviewPolicy
-  alias FermixCore.Coding.Segments
   alias FermixCore.Coding.Spec
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.MachineStore

@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Recovery do
+defmodule FermixCore.Coding.Store.Recovery do
   @moduledoc """
   Check an interrupted writer's group without signalling a persisted OS
   identity. Only an absent group or a previously recorded reap releases
@@ -20,8 +20,8 @@ defmodule FermixCore.Coding.Recovery do
   """
   require Logger
 
-  alias FermixCore.Coding.Admission
   alias FermixCore.Coding.NativeEvidence
+  alias FermixCore.Coding.Store.Admission
   alias FermixCore.Harness.MachineStore
 
   @first_ms 1_000

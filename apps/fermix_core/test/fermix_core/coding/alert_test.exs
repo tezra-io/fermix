@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.AlertTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Alert
-  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Store.Journal
   alias FermixCore.Harness.MachineStore
   import FermixTestSupport.CodeNotices
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]

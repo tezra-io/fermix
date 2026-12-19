@@ -2,7 +2,7 @@ defmodule FermixCore.Coding.Activity do
   @moduledoc "A bounded view of a running turn. Native history is authoritative after the turn."
   require Logger
   alias FermixCoding.Items
-  alias FermixCore.Coding.Journal
+  alias FermixCore.Coding.Store.Journal
   alias FermixCore.Memory.Repo
 
   @window 48

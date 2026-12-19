@@ -1,13 +1,13 @@
-defmodule FermixCore.Coding.OneShot do
+defmodule FermixCore.Coding.Store.OneShot do
   @moduledoc """
   Machine half of a chat or scheduled run. The home owns the delivery
   projection. An execution claim exists before any CLI can be dispatched.
   The only transferable handle is a completed native thread in its lineage.
   """
 
-  alias FermixCore.Coding.Admission
-  alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Admission
+  alias FermixCore.Coding.Store.ConfigReview
   alias FermixCore.StoreSql, as: DB
 
   @active ~w(starting running submitting polling)

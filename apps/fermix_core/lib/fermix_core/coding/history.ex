@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.History do
   alias FermixCore.Coding.Files
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Reference
-  alias FermixCore.Coding.Segments
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.Coding.Transcript
   alias FermixCore.Coding.Watcher
   alias FermixCore.Harness.Vendors

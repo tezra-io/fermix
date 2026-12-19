@@ -1630,7 +1630,7 @@ worker and requires reconciliation. No supervisor retries a paid turn.
 The primary owns app consent, request receipts, project destinations and
 the notification inbox. It records consent only after the selected executor
 accepts Continue. `Coding.Route` sends a linked request over the existing
-computer connection. `Coding.Requests` preserves an uncertain result until
+computer connection. `Coding.Store.Requests` preserves an uncertain result until
 the original executor can answer a status query. On the execution computer
 `Coding.Index` tracks CLI history and `Coding.Live` owns the interactive
 turn. Disconnecting a subscriber leaves that turn running. Private project

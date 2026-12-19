@@ -4,8 +4,8 @@ defmodule FermixCore.Coding.ServiceTest do
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Store.Requests
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixCore.Sandbox.PathPolicy

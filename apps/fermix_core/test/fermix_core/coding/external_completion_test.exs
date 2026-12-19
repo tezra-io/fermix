@@ -1,8 +1,8 @@
 defmodule FermixCore.Coding.ExternalCompletionTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodeBriefs
   import FermixTestSupport.CodingDriver, only: [request: 2, request: 3]

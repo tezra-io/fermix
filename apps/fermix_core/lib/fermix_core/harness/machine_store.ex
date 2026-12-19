@@ -34,7 +34,7 @@ defmodule FermixCore.Harness.MachineStore do
   start, recorded beside each group dispatched; under `mix test` a fixed one
   unless the test passes its own, so no test spawns a host command) and
   `:timer_enabled` (dark under `mix test`, where a test delivers the
-  fence recheck by hand; see `Coding.Recovery`). A caller passes `server:` and may
+  fence recheck by hand; see `Coding.Store.Recovery`). A caller passes `server:` and may
   pass `timeout:`. A sign-in mark is never worth a run: a store process that
   does not answer in time, or is not running, answers the call
   `{:error, {:store_unavailable, :timeout | :not_running | reason}}`, which
@@ -48,23 +48,23 @@ defmodule FermixCore.Harness.MachineStore do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Activity
-  alias FermixCore.Coding.Admission
   alias FermixCore.Coding.Attachments
-  alias FermixCore.Coding.Binding
   alias FermixCore.Coding.BootIdentity
-  alias FermixCore.Coding.BriefStore
-  alias FermixCore.Coding.Catalog
-  alias FermixCore.Coding.ConfigReview
   alias FermixCore.Coding.Cutover
   alias FermixCore.Coding.Follow
-  alias FermixCore.Coding.Journal
-  alias FermixCore.Coding.LoginStatus
-  alias FermixCore.Coding.OneShot
-  alias FermixCore.Coding.Recovery
-  alias FermixCore.Coding.Restart
   alias FermixCore.Coding.ReviewPolicy
+  alias FermixCore.Coding.Store.Admission
+  alias FermixCore.Coding.Store.Binding
+  alias FermixCore.Coding.Store.BriefStore
+  alias FermixCore.Coding.Store.Catalog
+  alias FermixCore.Coding.Store.ConfigReview
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.LoginStatus
+  alias FermixCore.Coding.Store.OneShot
+  alias FermixCore.Coding.Store.Recovery
+  alias FermixCore.Coding.Store.Restart
+  alias FermixCore.Coding.Store.Turn
   alias FermixCore.Coding.Telemetry, as: CodingTelemetry
-  alias FermixCore.Coding.Turn
   alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Harness.MachineStore.Sql
   alias FermixCore.Harness.Vendors
@@ -707,7 +707,7 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   # A dispatched group is recorded with the boot it was started in, or none
-  # when this boot could not be read (`Coding.Recovery` then asks about the
+  # when this boot could not be read (`Coding.Store.Recovery` then asks about the
   # group by its number alone, as it did before boots were recorded).
   defp stamped({:dispatch, holder, generation, worker, pgid}, {:ok, boot}),
     do: {:dispatch, holder, generation, worker, pgid, boot}

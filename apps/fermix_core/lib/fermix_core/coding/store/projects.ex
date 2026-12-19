@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Projects do
+defmodule FermixCore.Coding.Store.Projects do
   @moduledoc """
   A home owns project names and destination references. Each computer
   owns the corresponding folder grants. A reference never grants access.

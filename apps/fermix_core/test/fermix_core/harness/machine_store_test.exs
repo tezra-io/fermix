@@ -7,8 +7,8 @@ defmodule FermixCore.Harness.MachineStoreTest do
   import ExUnit.CaptureLog
 
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.OneShot
-  alias FermixCore.Coding.Schema
+  alias FermixCore.Coding.Store.OneShot
+  alias FermixCore.Coding.Store.Schema
   alias FermixCore.Harness.MachineStore
   alias FermixCore.StoreFloor
   alias FermixTestSupport.SafeRm

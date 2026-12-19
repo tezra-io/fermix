@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.BriefGrants do
+defmodule FermixCore.Coding.Store.BriefGrants do
   @moduledoc """
   The primary holds consent and accounting only. A privacy change commits
   here before a remote erase. Unsynchronised changes remain queued across

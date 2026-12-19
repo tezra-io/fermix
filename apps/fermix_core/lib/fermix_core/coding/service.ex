@@ -17,10 +17,10 @@ defmodule FermixCore.Coding.Service do
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Native
-  alias FermixCore.Coding.Projects
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.Requests
   alias FermixCore.Coding.Route
+  alias FermixCore.Coding.Store.Projects
+  alias FermixCore.Coding.Store.Requests
   alias FermixCore.Coding.Sync
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.Config

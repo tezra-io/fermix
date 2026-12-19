@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Binding do
+defmodule FermixCore.Coding.Store.Binding do
   @moduledoc """
   Local link authority in the machine writer. A reconnect to the same
   computer and epoch preserves the revision. A replacement or a fresh

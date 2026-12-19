@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Restart do
+defmodule FermixCore.Coding.Store.Restart do
   @moduledoc """
   Serialized with admission in MachineStore. The revision identifies the
   exact local writers shown to the owner. A deferred restart is event driven:

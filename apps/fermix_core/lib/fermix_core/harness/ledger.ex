@@ -10,7 +10,7 @@ defmodule FermixCore.Harness.Ledger do
   """
 
   alias FermixCore.Coding.Cutover
-  alias FermixCore.Coding.OneShot
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Config
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.Workspace

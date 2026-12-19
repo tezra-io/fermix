@@ -6,8 +6,8 @@ defmodule FermixCore.Coding.NativeTurnTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Index
   alias FermixCore.Coding.Live
-  alias FermixCore.Coding.Segments
   alias FermixCore.Coding.Service
+  alias FermixCore.Coding.Store.Segments
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixTestSupport.CodingDriver

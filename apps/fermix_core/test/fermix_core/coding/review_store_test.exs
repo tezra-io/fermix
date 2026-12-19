@@ -4,8 +4,8 @@ defmodule FermixCore.Coding.ReviewStoreTest do
   # keeps the file anchor and severity it had against the reviewed files.
   use ExUnit.Case, async: true
 
-  alias FermixCore.Coding.ReviewStore
-  alias FermixCore.Coding.Schema
+  alias FermixCore.Coding.Store.ReviewStore
+  alias FermixCore.Coding.Store.Schema
   alias FermixCore.StoreSql, as: DB
 
   @manifest [%{"name" => "lib/retry.ex", "sha256" => "a1"}, %{"name" => "README.md"}]

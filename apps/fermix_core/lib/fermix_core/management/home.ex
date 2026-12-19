@@ -183,7 +183,7 @@ defmodule FermixCore.Management.Home do
   """
 
   alias FermixCore.BuildInfo
-  alias FermixCore.Coding.Restart, as: CodingRestart
+  alias FermixCore.Coding.Store.Restart, as: CodingRestart
   alias FermixCore.Computers
   alias FermixCore.Computers.Calls
   alias FermixCore.Computers.Computer

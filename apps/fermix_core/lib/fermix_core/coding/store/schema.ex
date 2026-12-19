@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Schema do
+defmodule FermixCore.Coding.Store.Schema do
   @moduledoc """
   Versioned separately by the two existing SQLite owners. Device tables are
   never copied with a home. Only the primary holds routes and delivery state.

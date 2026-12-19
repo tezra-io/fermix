@@ -1,14 +1,14 @@
-defmodule FermixCore.Coding.ConfigReview do
+defmodule FermixCore.Coding.Store.ConfigReview do
   @moduledoc """
   The executing computer checks project startup files, independently of
   the personal sandbox. Keep only fingerprints. The baseline is committed
   with admission and the comparison with settlement. Recovery without a
   final comparison leaves a pending check, even after the writer exits.
   """
-  alias FermixCore.Coding.Admission
-  alias FermixCore.Coding.Catalog
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.Admission
+  alias FermixCore.Coding.Store.Catalog
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Harness.VendorConfig
   alias FermixCore.Harness.Workspace

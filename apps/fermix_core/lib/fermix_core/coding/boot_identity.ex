@@ -10,7 +10,7 @@ defmodule FermixCore.Coding.BootIdentity do
   store starts through the command runner's one-shot path (the supervised
   command host starts later), bounded by a timeout; Linux through
   `/proc/sys/kernel/random/boot_id`. Elsewhere, or when either cannot be
-  read, it is an error with its reason, and `Coding.Recovery` holds a group
+  read, it is an error with its reason, and `Coding.Store.Recovery` holds a group
   recorded under a boot, logged as unverified, until this boot can be read.
   """
 

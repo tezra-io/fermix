@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Pages do
+defmodule FermixCore.Coding.Store.Pages do
   @moduledoc "Owner and profile scoped list pages. A change invalidates an old cursor explicitly."
   alias FermixCore.Coding.Folders
   alias FermixCore.Coding.Protocol

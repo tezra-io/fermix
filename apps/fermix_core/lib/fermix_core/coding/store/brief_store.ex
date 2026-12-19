@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.BriefStore do
+defmodule FermixCore.Coding.Store.BriefStore do
   @moduledoc """
   The coding writer commits observations with their source. There is one
   coalescing entry per task. Its random stamp fences a late response even

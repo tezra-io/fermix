@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Catalog do
+defmodule FermixCore.Coding.Store.Catalog do
   @moduledoc """
   Durable provider inventory in the executor writer. A source generation
   qualifies every scan, so a late reply cannot resurrect a revoked profile.
@@ -6,13 +6,13 @@ defmodule FermixCore.Coding.Catalog do
   """
 
   alias FermixCore.Coding.Folders
-  alias FermixCore.Coding.Inventory
-  alias FermixCore.Coding.LoginStatus
-  alias FermixCore.Coding.NativeOutcomes
-  alias FermixCore.Coding.Pages
   alias FermixCore.Coding.Protocol
-  alias FermixCore.Coding.ReviewStore
   alias FermixCore.Coding.Spec
+  alias FermixCore.Coding.Store.Inventory
+  alias FermixCore.Coding.Store.LoginStatus
+  alias FermixCore.Coding.Store.NativeOutcomes
+  alias FermixCore.Coding.Store.Pages
+  alias FermixCore.Coding.Store.ReviewStore
   alias FermixCore.StoreSql, as: DB
 
   @source "home=? AND owner=? AND vendor=? AND account_id=?"

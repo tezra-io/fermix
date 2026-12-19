@@ -3,7 +3,7 @@ defmodule FermixCore.Coding.CutoverTest do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Cutover
-  alias FermixCore.Coding.OneShot
+  alias FermixCore.Coding.Store.OneShot
   alias FermixCore.Harness.Ledger
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.Epoch

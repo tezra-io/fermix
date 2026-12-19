@@ -1,11 +1,11 @@
-defmodule FermixCore.Coding.Journal do
+defmodule FermixCore.Coding.Store.Journal do
   @moduledoc """
   Transactional change log for the execution computer. The primary commits
   each contiguous change before acknowledging it. Only the receipt and
   outcome cross this path. A dropped acknowledgement cannot relaunch a CLI.
   """
-  alias FermixCore.Coding.LoginStatus
   alias FermixCore.Coding.Protocol
+  alias FermixCore.Coding.Store.LoginStatus
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
   alias FermixCore.StoreSql, as: DB

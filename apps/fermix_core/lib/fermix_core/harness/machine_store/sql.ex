@@ -15,7 +15,7 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   import FermixCore.StoreSql, only: [execute: 3, query_all: 3]
 
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.Schema
+  alias FermixCore.Coding.Store.Schema
   alias FermixCore.StoreFloor
 
   # Each migration: its version, the floor it sets (`StoreFloor`: the

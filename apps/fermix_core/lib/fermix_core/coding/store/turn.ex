@@ -1,4 +1,4 @@
-defmodule FermixCore.Coding.Turn do
+defmodule FermixCore.Coding.Store.Turn do
   @moduledoc """
   Machine transactions for an authenticated, resolved task. The request
   receipt, primary thread and first turn commit with the workspace claim.
@@ -6,12 +6,12 @@ defmodule FermixCore.Coding.Turn do
   """
   require Logger
 
-  alias FermixCore.Coding.Admission
-  alias FermixCore.Coding.BriefStore
-  alias FermixCore.Coding.ConfigReview
-  alias FermixCore.Coding.Journal
-  alias FermixCore.Coding.Lifecycle
-  alias FermixCore.Coding.ReviewStore
+  alias FermixCore.Coding.Store.Admission
+  alias FermixCore.Coding.Store.BriefStore
+  alias FermixCore.Coding.Store.ConfigReview
+  alias FermixCore.Coding.Store.Journal
+  alias FermixCore.Coding.Store.Lifecycle
+  alias FermixCore.Coding.Store.ReviewStore
   alias FermixCore.StoreSql, as: DB
 
   @outcomes ~w(completed failed interrupted unknown)

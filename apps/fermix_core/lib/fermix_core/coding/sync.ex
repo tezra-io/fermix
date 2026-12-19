@@ -7,11 +7,11 @@ defmodule FermixCore.Coding.Sync do
   require Logger
 
   alias FermixCore.Coding.Activity
-  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Live
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Route
   alias FermixCore.Coding.Stops
+  alias FermixCore.Coding.Store.Journal
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
 

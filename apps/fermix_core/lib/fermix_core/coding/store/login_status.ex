@@ -1,12 +1,12 @@
-defmodule FermixCore.Coding.LoginStatus do
+defmodule FermixCore.Coding.Store.LoginStatus do
   @moduledoc """
   One accepted native account per owner and provider on this executor.
   The grant survives a temporary sign-out. A different account requires a
   fresh explicit choice. The clock can compare a known issuer deadline,
   never infer one or run a credential probe.
   """
-  alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Store.Journal
   alias FermixCore.StoreSql, as: DB
 
   @window 7 * 86_400

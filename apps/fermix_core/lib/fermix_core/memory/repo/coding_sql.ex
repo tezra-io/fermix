@@ -5,10 +5,10 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   read the inventory again after a crash without changing delivery ownership.
   """
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.BriefGrants
-  alias FermixCore.Coding.Projects
-  alias FermixCore.Coding.Requests
-  alias FermixCore.Coding.Schema
+  alias FermixCore.Coding.Store.BriefGrants
+  alias FermixCore.Coding.Store.Projects
+  alias FermixCore.Coding.Store.Requests
+  alias FermixCore.Coding.Store.Schema
   alias FermixCore.Memory.Repo.CodingDelivery
   alias FermixCore.Memory.Repo.CodingNotices
   alias FermixCore.StoreSql, as: DB
