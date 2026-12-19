@@ -819,6 +819,23 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert %{"last_result" => "failed", "failure" => "subscriber_stalled"} = detail(ctx, id)
   end
 
+  test "a worker's reason the contract has no word for fails the turn operation_failed, and the log names it",
+       ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt["task_id"]
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        worker_exit(ctx, id, {:error, :backpressure})
+        assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+      end)
+
+    assert %{"last_result" => "failed", "failure" => "operation_failed"} = view = detail(ctx, id)
+    assert view["failure_message"] == Protocol.failure_message("operation_failed")
+    assert log =~ "backpressure"
+  end
+
   test "a CLI that exits without a result leaves its last words, redacted, in the log", ctx do
     words = "error: unknown option '--permission-mode' (key sk-ant-api03-Zq8xVb2LmT4wRy7uNc5Pk1)"
 

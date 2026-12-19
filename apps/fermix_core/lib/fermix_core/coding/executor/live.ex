@@ -857,7 +857,7 @@ defmodule FermixCore.Coding.Executor.Live do
     record =
       Map.merge(s.r, %{
         usage: s.usage,
-        failure: reason,
+        failure: Protocol.failure(reason),
         # The provider's words travel only with the failure they explain.
         vendor_message: if(reason == s.reason, do: s.said),
         finding: s.finding,

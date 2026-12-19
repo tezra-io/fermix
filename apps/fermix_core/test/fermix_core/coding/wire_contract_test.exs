@@ -5,6 +5,7 @@ defmodule FermixCore.Coding.WireContractTest do
 
   alias FermixCoding.Claude
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.CodingStore
@@ -18,8 +19,10 @@ defmodule FermixCore.Coding.WireContractTest do
     "r2" => "coding_open_result",
     "r3" => "coding_history_result",
     "r4" => "coding_live_result",
-    "r5" => "coding_live_result"
+    "r5" => "coding_live_result",
+    "r6" => "coding_details_result"
   }
+  @protocol @priv |> Path.join("PROTOCOL.md") |> File.read!()
 
   defp frames(name) do
     @priv
@@ -34,9 +37,25 @@ defmodule FermixCore.Coding.WireContractTest do
   # The value as an app decodes it.
   defp wire(value), do: value |> Jason.encode!() |> Jason.decode!()
 
+  defp enum(name), do: get_in(@schema, ["$defs", name, "enum"]) || []
+
+  defp reply(id), do: Enum.find(frames("coding_replies.jsonl"), &(&1["request_id"] == id))
+
+  # PROTOCOL.md's table of turn failures: each word with its sentence, and
+  # whether it is an account issue.
+  defp failure_table do
+    [_, section] = String.split(@protocol, "\n### How a turn failed\n", parts: 2)
+    [section | _] = String.split(section, "\n### ", parts: 2)
+
+    for [_, word, sentence, account] <-
+          Regex.scan(~r/^\| `([a-z_]+)` \| (.+?) \| (yes|) \|$/m, section),
+        into: %{},
+        do: {word, {sentence, account == "yes"}}
+  end
+
   test "every golden reply holds to its schema, and a drifted one does not" do
     replies = frames("coding_replies.jsonl")
-    assert length(replies) == 6
+    assert length(replies) == 7
 
     for frame <- replies do
       case frame do
@@ -54,6 +73,44 @@ defmodule FermixCore.Coding.WireContractTest do
     said = &Map.put(opened, "vendor_message", String.duplicate("é", &1))
     assert errors(said.(250), "coding_open_result") == []
     refute errors(said.(251), "coding_open_result") == []
+  end
+
+  # The words the apps branch on are the code's own: a word the engine can
+  # send that the contract does not list fails here, and so does a listed
+  # word the engine never sends.
+  test "every word a turn's failure can be is in the contract, with its sentence and its kind" do
+    assert Protocol.failures() -- enum("coding_failure") == []
+    assert enum("coding_failure") -- Protocol.failures() == []
+
+    table = failure_table()
+    assert Enum.sort(Map.keys(table)) == Enum.sort(Protocol.failures())
+
+    for {word, {sentence, _}} <- table,
+        do: assert(sentence == Protocol.failure_message(word), word)
+
+    account = for {word, {_, true}} <- table, do: word
+    assert Enum.sort(account) == Enum.sort(Protocol.account_failures())
+  end
+
+  test "a turn's failure is one of the contract's words wherever an app reads it" do
+    word = "model_unavailable"
+    %{"result" => opened} = reply("r2")
+    said = %{"failure" => word, "failure_message" => Protocol.failure_message(word)}
+    assert errors(Map.merge(opened, said), "coding_open_result") == []
+    refute errors(Map.put(opened, "failure", "busy"), "coding_open_result") == []
+
+    %{"result" => details} = reply("r6")
+    assert Enum.any?(details["turns"], &(&1["failure"] in Protocol.account_failures()))
+    retyped = put_in(details, ["turns", Access.at(0), "failure"], "busy")
+    refute errors(retyped, "coding_details_result") == []
+
+    warning = %{"kind" => "warning", "item_id" => "w1", "status" => "failed", "failure" => word}
+    assert errors(warning, "coding_item") == []
+    assert errors(Map.put(warning, "seq", 1), "coding_live_item") == []
+    refute errors(%{warning | "failure" => "busy"}, "coding_item") == []
+
+    refute errors(Map.merge(warning, %{"failure" => "busy", "seq" => 1}), "coding_live_item") ==
+             []
   end
 
   test "the items a live view keeps hold to the live item schema, and a retired kind does not" do
@@ -189,6 +246,14 @@ defmodule FermixCore.Coding.WireContractTest do
     assert "external_writer" in words and "folder_unavailable" in words
     assert "folder_unreadable" in words and "verification_required" in words
     assert [%{"reason" => "list_failed"}] = wire(list.coverage)
+
+    # A terminal's turn, as the session's details give it.
+    observed = Map.put(entry(6, folder, "folder", "external"), :native_turn, "prompt-6")
+    assert {:ok, 1} = catalog.({:delta, s, [observed]})
+    assert {:ok, %{rows: rows}} = catalog.({:list, s, %{}})
+    task = Enum.find(rows, &(&1.title == "Session 6"))
+    assert {:ok, %{turns: [_]} = details} = catalog.({:details, task, 0, 10})
+    assert errors(wire(details), "coding_details_result") == []
   end
 
   defp entry(n, cwd, folder, holder) do

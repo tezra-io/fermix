@@ -18,6 +18,11 @@ defmodule FermixCoding.Wire do
                quota context_full sandbox_unavailable model_unavailable provider_busy
                incompatible permission_denied unsupported_decision input_failed native_error)
 
+  # The word `reason/1` gives a turn or a run the worker ended without the
+  # provider's own outcome, from the worker's exit.
+  @reasons ~w(output_limit incomplete_result subscriber_stalled timeout cleanup_unconfirmed) ++
+             Map.keys(@exits)
+
   # The vendor's own words for a failure travel as one line of at most this
   # many bytes: the type is Fermix's, the words are the vendor's.
   @vendor_bytes 500
@@ -48,6 +53,17 @@ defmodule FermixCoding.Wire do
 
   @spec max_frame() :: pos_integer()
   def max_frame, do: @max
+
+  @doc "Every failure the worker reports as the end of a turn (`failure/2`)."
+  @spec failures() :: [String.t(), ...]
+  def failures, do: @failures
+
+  @doc """
+  Every word `reason/1` gives for the worker's own exit. The engine's own
+  word for a worker it lost passes through `reason/1` as it came.
+  """
+  @spec reasons() :: [String.t(), ...]
+  def reasons, do: @reasons
 
   @doc """
   The event that ends a turn for `code`, with the provider's own `words`

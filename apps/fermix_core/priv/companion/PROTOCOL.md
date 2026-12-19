@@ -1829,7 +1829,7 @@ of `managed`, `external`, `idle` and `unknown`; read the hold from
 `activity` and `restriction`, which carry it as well. `coding.schema.json`
 holds the shape of a row (`coding_row`), an item (`coding_item`, its
 `kind` one of `coding_item_kind`), coverage and the list, rows, open,
-history and live replies, with a golden reply for each in
+history, live and details replies, with a golden reply for each in
 `fixtures/coding_replies.jsonl`. Every history item, a `gap` included,
 carries an `item_id`. A live item (`coding_live_item`, in a `coding_live`
 or `coding_open` answer) is an item as history gives it, with its `seq`;
@@ -2163,7 +2163,8 @@ provider on the named computer even if it has no associated task. A
 missing deadline conveys no assurance of uninterrupted service.
 
 On `coding_open` and in each `coding_details` entry, `failure` is the
-stable reason and `failure_message` is safe to show beside the computer
+stable reason, one of the words in *How a turn failed*, and
+`failure_message` is safe to show beside the computer
 name. `vendor_message`, null when the provider gave none, is the provider's
 own words for that failure, one line of at most 500 bytes: the type is
 Fermix's, the words are the vendor's. Choose the icon and the alert from
@@ -2184,6 +2185,73 @@ and `coding_login_cancel` in one action window. Only the status request
 returns a challenge. Keep it in volatile memory and cancel on revocation.
 When recovery is `host`, direct the owner to the named computer and
 the vendor CLI. Never ask for credentials in a draft or chat.
+
+### How a turn failed
+
+A turn that did not complete names why in `failure`, on `coding_open`, in
+each `coding_details` entry and on a `warning` item: one of the words
+below (`coding_failure` in `coding.schema.json`), with `failure_message`,
+its sentence, beside it. A stopped turn says who stopped it
+(`owner_stop`, `access_revoked`), and an `unknown` one what the computer
+lost (`worker_lost`, `cleanup_unconfirmed`, `stop_unconfirmed`). No other
+word is sent: a reason the computer has no word for arrives as
+`operation_failed`, and the computer's log names it. Choose the icon and
+the alert from `failure`, and draw a word this table does not list, from
+a later engine, as a failure with no recovery of its own. An account issue
+also raises a sign-in notice.
+
+| `failure` | `failure_message` | Account issue |
+|---|---|---|
+| `signed_out` | Sign in to the coding CLI on the selected computer, then check again. | yes |
+| `authentication_required` | Check the CLI account on the selected computer before resuming. | yes |
+| `forbidden` | The provider denied access. Check account and workspace permissions. |  |
+| `quota` | The provider’s usage or spending limit was reached. Check the plan before sending again. |  |
+| `rate_limited` | The provider is rate limiting this request. Check usage before trying again. |  |
+| `provider_busy` | The provider could not serve the request. Check the last result before retrying. |  |
+| `context_full` | The provider’s context is full. Review the last result before continuing. |  |
+| `model_unavailable` | The model is unavailable. Review the choices for this session. |  |
+| `sandbox_unavailable` | The provider reported a sandbox error. Check its setup on the execution computer. |  |
+| `permission_denied` | The requested operation is outside this session’s permissions. |  |
+| `incompatible` | The CLI did not confirm the chosen model or settings. Refresh the session options. |  |
+| `external_writer` | This session is active elsewhere. Follow it here and answer where it started. |  |
+| `unsupported_decision` | This request needs attention in the provider’s own interface. |  |
+| `input_failed` | The coding agent could not receive the prompt. Check the session before retrying. |  |
+| `native_error` | The coding agent reported an error. Check its history on the execution computer. |  |
+| `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
+| `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
+| `access_changed` | The project or its access changed before the prompt could be sent. |  |
+| `stale_spec` | The approved specification changed. Review the current file before building. |  |
+| `binding_mismatch` | The CLI opened a different session. Check the original session before resuming. |  |
+| `stale_preview` | The changes moved since this preview. Open the preview again. |  |
+| `invalid_finding` | The selected review findings changed. Reopen the review before sending. |  |
+| `cli_unavailable` | Install the coding CLI on the selected computer and check again. |  |
+| `launch_failed` | The coding agent could not start. Check the CLI and project access. |  |
+| `invalid_launch` | Fermix could not prepare the coding agent’s launch. Check the CLI and project on the execution computer. |  |
+| `start_failed` | The coding agent’s process did not start. Check the CLI on the execution computer. |  |
+| `unsupported_platform` | This computer’s system cannot run coding agents for Fermix. Use a Mac or a Linux computer. |  |
+| `open_failed` | Fermix could not ask the CLI to open the session. Check the native session before continuing. |  |
+| `handshake_timeout` | The CLI did not open its session in time, so the turn was stopped. Check the CLI on the execution computer. |  |
+| `resume_unconfirmed` | The CLI could not verify this saved session. Check its account, folder and active terminal. |  |
+| `invalid_event` | The CLI returned an unreadable event. Check its version on the execution computer. |  |
+| `incomplete_result` | The CLI closed without a final result. Check for partial changes. |  |
+| `output_limit` | The coding agent’s output passed its limit, so the turn was stopped. Check for partial changes. |  |
+| `subscriber_stalled` | Fermix fell behind the coding agent’s output and stopped the turn. Check for partial changes. |  |
+| `input_stalled` | The CLI stopped reading what Fermix sent, so the turn was stopped. Check for partial changes. |  |
+| `port_closed` | The CLI closed its input before the turn ended. Check for partial changes. |  |
+| `invalid_input` | Fermix could not pass its input to the CLI and stopped the turn. Check for partial changes. |  |
+| `timeout` | The coding agent ran past its time limit, so it was stopped. Check for partial changes. |  |
+| `cancelled` | The work was cancelled before it finished. Check the execution computer before trying again. |  |
+| `worker_lost` | Fermix lost contact with the coding worker. Check the native session before continuing. |  |
+| `worker_unavailable` | The coding worker is unavailable on this computer. Check the engine installation. |  |
+| `transport_timeout` | The coding worker stopped answering, so Fermix stopped it. Check the native session before continuing. |  |
+| `cleanup_unconfirmed` | Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing. |  |
+| `stop_unconfirmed` | Fermix could not confirm the stop. Check the original computer. |  |
+| `answer_unconfirmed` | Fermix could not confirm the answer. Reopen the native session. |  |
+| `pending_decision` | The provider stopped with an unanswered request. Check the native history. |  |
+| `too_many_decisions` | Too many requests are waiting for an answer. Check the native session. |  |
+| `review_too_large` | The review exceeded its output limit. Select a smaller set of changes. |  |
+| `review_not_isolated` | Review stopped because the requested read-only scope could not be verified. |  |
+| `operation_failed` | Code could not complete this request. Check the session status. |  |
 
 ### Projects
 

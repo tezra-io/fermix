@@ -212,6 +212,26 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  test "every word a turn's failure can be has a sentence of its own" do
+    generic = Protocol.failure_message("native_error")
+    worded = Protocol.failures() -- ["native_error"]
+    assert Enum.reject(worded, &(Protocol.failure_message(&1) != generic)) == []
+    assert Enum.all?(Protocol.failures(), &(&1 in Protocol.error_codes()))
+    assert Protocol.account_failures() -- Protocol.failures() == []
+  end
+
+  test "a turn's reason outside the contract's words is operation_failed, and the log names it" do
+    for word <- Protocol.failures(), do: assert(Protocol.failure(word) == word)
+    assert Protocol.failure(nil) == nil
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert Protocol.failure("backpressure") == "operation_failed"
+      end)
+
+    assert log =~ "backpressure"
+  end
+
   test "a CLI that never opens its session says so on the turn" do
     generic = Protocol.failure_message("native_error")
 

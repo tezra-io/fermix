@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Store.Journal do
   alias FermixCore.StoreSql, as: DB
 
   @page 100
+  @account Protocol.account_failures()
   @spec append(term(), map()) :: {:ok, map()} | {:error, term()}
   def append(conn, %{home: home, kind: kind} = change)
       when is_binary(home) and kind in ~w(result request resolved forgotten login login_cleared) do
@@ -31,8 +32,7 @@ defmodule FermixCore.Coding.Store.Journal do
          do: {:ok, event}
   end
 
-  defp login(conn, e, %{failure: reason, thread_id: thread})
-       when reason in ["signed_out", "authentication_required"] do
+  defp login(conn, e, %{failure: reason, thread_id: thread}) when reason in @account do
     sql = "SELECT vendor,account_id FROM coding_threads WHERE thread_id=? AND task_id=?"
 
     with {:ok, [[vendor, account]]} when vendor in ~w(codex claude) <-

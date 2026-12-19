@@ -61,6 +61,60 @@
         "unknown"
       ]
     },
+    "coding_failure": {
+      "enum": [
+        "access_changed",
+        "access_revoked",
+        "answer_unconfirmed",
+        "authentication_required",
+        "binding_mismatch",
+        "cancelled",
+        "cleanup_unconfirmed",
+        "cli_unavailable",
+        "context_full",
+        "external_writer",
+        "forbidden",
+        "handshake_timeout",
+        "incompatible",
+        "incomplete_result",
+        "input_failed",
+        "input_stalled",
+        "invalid_event",
+        "invalid_finding",
+        "invalid_input",
+        "invalid_launch",
+        "launch_failed",
+        "model_unavailable",
+        "native_error",
+        "open_failed",
+        "operation_failed",
+        "output_limit",
+        "owner_stop",
+        "pending_decision",
+        "permission_denied",
+        "port_closed",
+        "provider_busy",
+        "quota",
+        "rate_limited",
+        "resume_unconfirmed",
+        "review_not_isolated",
+        "review_too_large",
+        "sandbox_unavailable",
+        "signed_out",
+        "stale_preview",
+        "stale_spec",
+        "start_failed",
+        "stop_unconfirmed",
+        "subscriber_stalled",
+        "timeout",
+        "too_many_decisions",
+        "transport_timeout",
+        "unsupported_decision",
+        "unsupported_platform",
+        "worker_lost",
+        "worker_unavailable"
+      ]
+    },
     "coding_coverage": {
       "type": "object",
       "additionalProperties": false,
@@ -410,8 +464,7 @@
           }
         },
         "failure": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/coding_failure"
         },
         "vendor_message": {
           "type": "string",
@@ -459,8 +512,7 @@
           "type": "string"
         },
         "failure": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/coding_failure"
         },
         "vendor_message": {
           "type": "string",
@@ -623,6 +675,238 @@
         }
       }
     },
+    "coding_details_result": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "revision",
+        "turns"
+      ],
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "turns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/coding_details_turn"
+          }
+        }
+      }
+    },
+    "coding_details_turn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seq",
+        "turn_id",
+        "intent",
+        "agent",
+        "status",
+        "ended_at"
+      ],
+      "properties": {
+        "seq": {
+          "type": "integer"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "intent": {
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "primary",
+            "review",
+            "helper"
+          ]
+        },
+        "agent": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed",
+            "stopped",
+            "unknown",
+            "observed"
+          ]
+        },
+        "requested_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "observed_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "ended_at": {
+          "type": "integer"
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_failure"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "failure_message": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "vendor_message": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "x-max-bytes": 500
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "scope": {
+                  "enum": [
+                    "thread",
+                    "turn"
+                  ]
+                },
+                "input": {
+                  "type": "integer"
+                },
+                "output": {
+                  "type": "integer"
+                },
+                "cached": {
+                  "type": "integer"
+                },
+                "reasoning": {
+                  "type": "integer"
+                },
+                "total": {
+                  "type": "integer"
+                }
+              }
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "source_turn_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "review_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "previous_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "turn_ref": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      }
+    },
     "coding_open_result": {
       "type": "object",
       "required": [
@@ -662,6 +946,31 @@
           "anyOf": [
             {
               "$ref": "#/$defs/coding_restriction"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "failure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/coding_failure"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
+        "failure_message": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1
             },
             {
               "enum": [

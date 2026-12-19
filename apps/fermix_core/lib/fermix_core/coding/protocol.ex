@@ -56,6 +56,42 @@ defmodule FermixCore.Coding.Protocol do
   @spec outcome_statuses() :: %{String.t() => atom()}
   def outcome_statuses, do: Map.new(@outcomes, &{Atom.to_string(&1), &1})
 
+  # How a turn ended other than completed, as its `failure` says it: what
+  # the agent's worker reports (`FermixCoding.Wire.failures/0`), the
+  # worker's word for its own exit (`FermixCoding.Wire.reasons/0`), and the
+  # engine's own words below. A reason outside them is `operation_failed`.
+  @engine_failures ~w(owner_stop access_revoked access_changed stale_spec binding_mismatch
+                      stale_preview invalid_finding open_failed handshake_timeout invalid_event
+                      answer_unconfirmed resume_unconfirmed review_too_large review_not_isolated
+                      too_many_decisions pending_decision stop_unconfirmed worker_lost
+                      transport_timeout worker_unavailable operation_failed)
+  @failures Enum.uniq(
+              FermixCoding.Wire.failures() ++ FermixCoding.Wire.reasons() ++ @engine_failures
+            )
+  # The failures that are the CLI account's: a sign-in notice follows them.
+  @account_failures ~w(signed_out authentication_required)
+
+  @doc "Every word a turn's `failure` can be. The apps choose the icon and the alert from it."
+  @spec failures() :: [String.t(), ...]
+  def failures, do: @failures
+
+  @doc "The failures that mean the CLI's account needs the owner (`Coding.Store.Journal`)."
+  @spec account_failures() :: [String.t(), ...]
+  def account_failures, do: @account_failures
+
+  @doc """
+  `reason` as a turn records its `failure`: one of `failures/0`, or nil
+  for none. A reason outside them is `operation_failed`, and the log names it.
+  """
+  @spec failure(String.t() | nil) :: String.t() | nil
+  def failure(nil), do: nil
+  def failure(reason) when reason in @failures, do: reason
+
+  def failure(reason) when is_binary(reason) do
+    Logger.warning("A Code turn ended for a reason the contract has no word for: #{reason}")
+    "operation_failed"
+  end
+
   # Most reads are identified by the absence of a mutation revision in
   # the contract. Probes, consumed login results and uploads also change state.
   @reads for {{type, _}, {fields, _}} <- @commands,
