@@ -18,6 +18,80 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   @session CodingDriver.claude_session()
 
+  defmodule Relay do
+    @moduledoc """
+    Stands between a session and its machine store. Every request reaches
+    the store as it was sent, so the store sees each caller and answers it
+    itself, except the one each `{:hold, picks?}` rule holds for the test,
+    once an `{:after, seen?}` rule before it has seen its request pass. A
+    `{:pass, picks?}` rule tells the test once the store has served the
+    request it picks.
+    """
+    use GenServer
+
+    def start_link({store, test, rules}),
+      do: GenServer.start_link(__MODULE__, %{store: store, test: test, rules: rules})
+
+    @impl true
+    def init(state), do: {:ok, state}
+
+    @impl true
+    def handle_call(request, from, %{rules: [{:after, seen?} | rest]} = s) do
+      forward(s.store, from, request)
+      {:noreply, if(seen?.(request), do: %{s | rules: rest}, else: s)}
+    end
+
+    def handle_call(request, from, %{rules: [{:pass, picks?} | rest]} = s) do
+      forward(s.store, from, request)
+
+      if picks?.(request) do
+        _served = :sys.get_state(s.store)
+        send(s.test, {:passed, self(), request})
+        {:noreply, %{s | rules: rest}}
+      else
+        {:noreply, s}
+      end
+    end
+
+    def handle_call(request, from, %{rules: [{:hold, picks?} | rest]} = s) do
+      if picks?.(request) do
+        send(s.test, {:held, self(), from, request})
+        {:noreply, %{s | rules: rest}}
+      else
+        forward(s.store, from, request)
+        {:noreply, s}
+      end
+    end
+
+    def handle_call(request, from, s) do
+      forward(s.store, from, request)
+      {:noreply, s}
+    end
+
+    @impl true
+    def handle_cast(request, s) do
+      GenServer.cast(s.store, request)
+      {:noreply, s}
+    end
+
+    # The held request reaches the store, which answers its caller.
+    @impl true
+    def handle_info({:deliver, from, request}, s) do
+      forward(s.store, from, request)
+      {:noreply, s}
+    end
+
+    # The store commits the held request after its caller stopped waiting.
+    def handle_info({:time_out, {caller, _tag} = from, request}, s) do
+      forward(s.store, {caller, make_ref()}, request)
+      _committed = :sys.get_state(s.store)
+      GenServer.reply(from, {:error, {:store_unavailable, :timeout}})
+      {:noreply, s}
+    end
+
+    defp forward(store, from, request), do: send(store, {:"$gen_call", from, request})
+  end
+
   setup do
     root = SafeRm.make_tmp_dir!("coding-native")
     on_exit(fn -> SafeRm.rm_rf!(root) end)
@@ -619,6 +693,52 @@ defmodule FermixCore.Coding.NativeTurnTest do
     third = session("thread-C", [{:frame, done("turn-A", "thread-C")}, {:read, "next"}])
     assert {:error, :code_capacity_full} = new_turn(ctx, third, folder(ctx, "third"))
     assert {_running, nil} = owner(ctx, b)
+  end
+
+  # A second Send at the limit, through a relay that tells the test once
+  # the store has served its begin: the kept session is marked releasing by
+  # then, and its owner asked to unload.
+  defp next_session(ctx) do
+    begin? = &match?({:sql, :operation, [{:turn, {:begin, _}}]}, &1)
+    relay = start_supervised!({Relay, {ctx.s.store, self(), [{:pass, begin?}]}}, id: :next)
+    steps = session("thread-B", [{:frame, done("turn-A", "thread-B")}, {:read, "next"}])
+    folder = folder(ctx, "other")
+    next = Task.async(fn -> new_turn(%{ctx | s: %{ctx.s | store: relay}}, steps, folder) end)
+    assert_receive {:passed, ^relay, _begin}, 15_000
+    next
+  end
+
+  test "a Send at the limit waits for a kept session that is already unloading", ctx do
+    {_id, pid} = retained(ctx, resident())
+    %{rest: {:idle, token}, stream: %{ref: ref}} = :sys.get_state(pid)
+    # The owner's cancel comes to this test, standing in for its worker,
+    # which passes it on only once the Send waits.
+    test = self()
+    :sys.replace_state(pid, &put_in(&1.stream.host, test))
+    send(pid, {:expire, token})
+    assert_receive {:"$gen_call", from, {:cancel, ^ref}}
+    GenServer.reply(from, :ok)
+    assert %{rest: :unloading} = :sys.get_state(pid)
+    next = next_session(ctx)
+    send(ctx.s.opts[:worker], {:"$gen_call", {pid, make_ref()}, {:cancel, ref}})
+    assert {:ok, %{"task_id" => b}} = Task.await(next, 30_000)
+    assert_receive {:coding_activity, _, ^b, :completed}, 15_000
+  end
+
+  test "a Send at the limit unloads a session that settled idle and has not rested yet", ctx do
+    settle? = &match?({:sql, :operation, [{:turn, {:settle, _, _, :idle}}]}, &1)
+    pending? = &match?({:sql, :operation, [{:journal, {:pending, _}}]}, &1)
+    rules = [{:after, settle?}, {:hold, pending?}]
+    relay = start_supervised!({Relay, {ctx.s.store, self(), rules}})
+    # The owner settled its turn idle; it rests only after the outcome it
+    # publishes next, which the relay holds.
+    id = start(%{ctx | s: %{ctx.s | store: relay}}, "codex", resident())["task_id"]
+    assert_receive {:held, ^relay, from, request}, 15_000
+    assert {_pid, nil} = owner(ctx, id)
+    next = next_session(ctx)
+    send(relay, {:deliver, from, request})
+    assert {:ok, %{"task_id" => b}} = Task.await(next, 30_000)
+    assert_receive {:coding_activity, _, ^b, :completed}, 15_000
   end
 
   test "revoked access or coding turned off unloads a retained session", ctx do

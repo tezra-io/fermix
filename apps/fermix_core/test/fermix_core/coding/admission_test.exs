@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.AdmissionTest do
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.RestartGuard
   alias FermixCore.Coding.Executor.Supervisor, as: CodingSupervisor
+  alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
 
@@ -30,6 +31,54 @@ defmodule FermixCore.Coding.AdmissionTest do
   end
 
   defp exec(store, op), do: MachineStore.operation(op, server: store)
+
+  # A session a real Code turn left loaded: begun with the test as the owner
+  # the store watches, dispatched on `pgid`, and settled idle by the test.
+  defp kept_session(store, id, pgid, limit \\ 1) do
+    root = SafeRm.make_tmp_dir!("code-admission-" <> id)
+    on_exit(fn -> SafeRm.rm_rf!(root) end)
+    source = %{home: "home", owner: "owner", vendor: "codex", account_id: "a", generation: "p"}
+    folder = %{folder_id: "folder_" <> id, project_id: "project", cwd: root}
+    {:ok, :active} = exec(store, {:catalog, {:activate, source}})
+    {:ok, [_]} = exec(store, {:catalog, {:folders, source, [folder]}})
+    {:ok, :approved} = exec(store, {:catalog, {:grant, source, folder.folder_id, 1}})
+    claim = turn_claim(id, root, limit)
+    owner = Map.take(claim, [:home, :owner]) |> Map.put(:executor_id, "executor")
+    scope = Map.merge(owner, %{opts: [registry: nil], trace: Telemetry.metadata(claim)})
+    assert {:ok, {:new, r}} = exec(store, {:turn, {:begin, Map.put(claim, :observe, scope)}})
+    assert {:ok, :dispatching} = exec(store, {:dispatch, id, r.generation, "worker_1", pgid})
+    assert {:ok, %{outcome: "completed"}} = exec(store, {:turn, {:settle, r, "completed", :idle}})
+    r
+  end
+
+  defp turn_claim(id, root, limit) do
+    %{
+      actor: "phone_a",
+      home: "home",
+      owner: "owner",
+      source: :code,
+      roots: [root],
+      cwd: root,
+      folder_revision: 2,
+      vendor_config: %{},
+      profile: "p",
+      holder: id,
+      generation: "lease_" <> id,
+      request_id: "turn_request_" <> id,
+      action: "start",
+      digest: "turn_digest_" <> id,
+      limit: limit,
+      expected_rev: 0,
+      task_id: "task_" <> id,
+      turn_id: "turn_" <> id,
+      agent: "codex",
+      account_id: "a",
+      project_id: "project",
+      folder_id: "folder_" <> id,
+      title: "A small task"
+    }
+  end
+
   defp prove(ctx, pgid, answer), do: Agent.update(ctx.proofs, &Map.put(&1, pgid, answer))
   defp fences(store), do: :sys.get_state(store).fences
 
@@ -487,24 +536,26 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {:new, "c"}} = exec(s, {:reserve, full})
   end
 
-  test "at the limit an idle session is marked releasing and its slot reassigned only once its exact group is gone",
+  test "at the limit an idle session is marked releasing, its owner asked once, and its slot reassigned only once its exact group is gone",
        %{store: s} do
-    a = run("a", :code, "/repo")
+    %{generation: lease} = kept_session(s, "a", 321)
     b = run("b", :code, "/new")
-    assert {:ok, {:new, _}} = exec(s, {:reserve, a})
-    assert {:ok, :dispatching} = exec(s, {:dispatch, "a", "boot_1", "worker_1", 321})
-    assert {:ok, :idle} = exec(s, {:idle, "a", "boot_1"})
 
     # Roots are checked before any session is displaced.
     assert {:ok, {:new, "o"}} = exec(s, {:reserve, run("o", :one_shot, "/new")})
     assert {:error, {:workspace_locked, "/new"}} = exec(s, {:reserve, b})
     assert {:ok, :released} = exec(s, {:release, "o", "boot_1"})
+    refute_received {:unload, _}
 
-    assert {:error, {:displace, "a", "boot_1"}} = exec(s, {:reserve, b})
+    # The store names the owner it watches and asks it in the same call.
+    test = self()
+    assert {:error, {:displace, ^test}} = exec(s, {:reserve, b})
+    assert_received {:unload, ^lease}
     assert {:error, :code_capacity_full} = exec(s, {:reserve, b})
-    assert {:error, :stale_generation} = exec(s, {:reaped, "a", "boot_1", "worker_0", 321})
+    refute_received {:unload, _}
+    assert {:error, :stale_generation} = exec(s, {:reaped, "a", lease, "worker_0", 321})
     assert {:error, :code_capacity_full} = exec(s, {:reserve, b})
-    assert {:ok, :released} = exec(s, {:reaped, "a", "boot_1", "worker_1", 321})
+    assert {:ok, :released} = exec(s, {:reaped, "a", lease, "worker_1", 321})
     assert {:ok, {:new, "b"}} = exec(s, {:reserve, b})
   end
 

@@ -173,7 +173,7 @@ defmodule FermixCore.Coding.IndexTest do
     child = {Index, Keyword.put(ctx.index_opts, :registry, registry)}
     index = start_supervised!(Supervisor.child_spec(child, id: :signed_out))
     profile = {s.home, s.owner, s.vendor}
-    {:ok, _} = Registry.register(registry, :retained, {"thread", "lease", profile})
+    {:ok, _} = Registry.register(registry, :retained, profile)
     assert :ok = Index.activate(s, index)
     assert_receive {:reported, ^s, {:ok, _}}
     refute_received :release

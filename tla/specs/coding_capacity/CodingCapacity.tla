@@ -155,9 +155,10 @@ Grant(s) ==
   /\ UNCHANGED <<asking, seen, victim, acks, wgen, wup, reused>>
 
 (* At the limit, once per Send: the transaction rolls back and, in the    *)
-(* same store call, one idle session is marked releasing, still counted;  *)
-(* its owner is asked to unload it and the Send waits for that owner to   *)
-(* end (Admission.displacing/2; Execution.displaced/3 and retry/4).      *)
+(* same store call, one idle session is marked releasing, still counted,  *)
+(* and the owner the store watches for it is asked to unload it; the Send *)
+(* waits for that owner to end (Admission.displacing/2, machine_store.ex  *)
+(* displaced/2; Execution.retry/4).                                        *)
 Displace(s) ==
   /\ send[s] # "retry"
   /\ \E t \in Displaceable(s) :

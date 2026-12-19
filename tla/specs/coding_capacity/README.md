@@ -50,7 +50,12 @@ a holder that was loaded again.
 **Steps.** `Admit` is the begin's transaction with the launch folded in (the
 row counts from the commit, before any process exists); `ReadCount` and
 `Insert` split it when `CountUnderLock` is off. `Displace` is the rolled-back
-transaction plus `Admission.displacing/2` in the same store call;
+transaction plus `Admission.displacing/2` in the same store call, which also
+sends `{:unload, generation}` to the owner the store watches for that session
+and answers the Send with that owner (`machine_store.ex` `displaced/2`). The
+mark and the ask are one step in the code as in the model: an owner already
+unloading ignores the ask, one that settled idle and has not rested yet reads
+it once it rests, and a Send that never reads the answer leaves it delivered.
 `WaitDone`/`GiveUp` are `Execution.retry/4` and `unloaded?/1` with its 30 s
 bound. `FollowUp` is `Execution.reuse/5` with `Live.follow/5` and the
 `:resume` continuation. `EndIdle` is `Live.retain/1`; `Expire`, `Displaced`

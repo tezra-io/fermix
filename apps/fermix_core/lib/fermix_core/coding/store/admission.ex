@@ -93,8 +93,9 @@ defmodule FermixCore.Coding.Store.Admission do
   @doc """
   After an admission at the limit has rolled back, in the same call of the
   store: the idle session it named is marked releasing, still counted, and
-  its owner unloads it outside the transaction. Its slot frees only once
-  the worker confirms the exit of that session's own process group.
+  the store asks the owner it watches to unload it (`Harness.MachineStore`).
+  Its slot frees only once the worker confirms the exit of that session's
+  own process group.
   """
   @spec displacing({:ok, term()} | {:error, term()}, term()) :: {:ok, term()} | {:error, term()}
   def displacing({:error, {:displace, holder, generation}}, conn) do

@@ -270,7 +270,9 @@ defmodule FermixCore.Coding.Executor.Execution do
       {:ok, pid} ->
         case Live.admit(pid, s, c, req, program) do
           {:ok, receipt} -> {:ok, published(s, receipt)}
-          {:error, {:displace, holder, gen}} -> discard(c, displaced(s, holder, gen))
+          # The store marked one kept session releasing, still counted, and
+          # asked its owner to unload it: the Send waits for that owner.
+          {:error, {:displace, owner}} -> discard(c, {:unload, owner, :code_capacity_full})
           refused -> discard(c, refused)
         end
 
@@ -282,17 +284,6 @@ defmodule FermixCore.Coding.Executor.Execution do
     end
   catch
     :exit, {_, {GenServer, :call, _}} -> discard(c, {:error, :outcome_unknown})
-  end
-
-  # At the limit the store marked one kept session releasing, still
-  # counted: its owner unloads it, and the Send waits for that to finish.
-  defp displaced(s, holder, generation) do
-    registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
-
-    case Live.displace(registry, holder, generation) do
-      {:ok, pid} -> {:unload, pid, :code_capacity_full}
-      :error -> {:error, :code_capacity_full}
-    end
   end
 
   # The task's owner runs a turn, or keeps another session of it loaded

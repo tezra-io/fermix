@@ -367,7 +367,7 @@ defmodule FermixCore.Harness.MachineStore do
         else: execute(state.conn, stamped(op, state.boot))
 
     tracked = observe(state, pid, op, result)
-    {:reply, result, committed(tracked)}
+    {:reply, displaced(tracked, result), committed(tracked)}
   end
 
   defp serve({:sql, function, args}, _from, state),
@@ -411,18 +411,19 @@ defmodule FermixCore.Harness.MachineStore do
     Map.update(state, :observers, %{ref => {scope, r}}, &Map.put(&1, ref, {scope, r}))
   end
 
-  # A turn that leaves its session loaded is done with its copies. Its owner
-  # is watched on as the session's: an owner lost before the worker confirms
-  # the unload leaves the session releasing, still counted, for the fence
-  # check to prove gone.
-  defp observe(state, _, {:turn, {:settle, r, _, :idle}}, {:ok, _}) do
+  # A turn that leaves its session loaded is done with its copies. Its owner,
+  # the process settling it, is watched on as the session's: an owner lost
+  # before the worker confirms the unload leaves the session releasing, still
+  # counted, for the fence check to prove gone.
+  defp observe(state, pid, {:turn, {:settle, r, _, :idle}}, {:ok, _}) do
     case Enum.find(Map.get(state, :observers, %{}), fn {_, {_, seen}} ->
            seen.turn_id == r.turn_id
          end) do
       {ref, {scope, _}} ->
         ReviewPolicy.release(scope[:scratch])
         :ok = Attachments.release(scope[:attached])
-        loaded = Map.put(Map.get(state, :loaded, %{}), ref, {r.thread_id, r.generation})
+        kept = {r.thread_id, r.generation, pid}
+        loaded = Map.put(Map.get(state, :loaded, %{}), ref, kept)
         %{Map.put(state, :loaded, loaded) | observers: Map.delete(state.observers, ref)}
 
       nil ->
@@ -454,8 +455,8 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp observe(state, _, _, _), do: state
 
-  defp unwatch_loaded(%{loaded: loaded} = state, session) do
-    case Enum.find(loaded, fn {_, entry} -> entry == session end) do
+  defp unwatch_loaded(%{loaded: loaded} = state, {holder, generation}) do
+    case Enum.find(loaded, &match?({_, {^holder, ^generation, _}}, &1)) do
       {ref, _} ->
         Process.demonitor(ref, [:flush])
         %{state | loaded: Map.delete(loaded, ref)}
@@ -466,6 +467,28 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   defp unwatch_loaded(state, _session), do: state
+
+  # At the limit a begin marked the longest idle session releasing in this
+  # same call (`Admission.displacing/2`); its owner is asked here, before any
+  # other call, so a Send that never reads this answer still leaves the ask
+  # delivered. An owner already unloading ignores it, and the Send waits on
+  # the owner it is given either way.
+  defp displaced(state, {:error, {:displace, holder, generation}}) do
+    case Enum.find(Map.get(state, :loaded, %{}), &match?({_, {^holder, ^generation, _}}, &1)) do
+      {_ref, {_, _, owner}} ->
+        send(owner, {:unload, generation})
+        {:error, {:displace, owner}}
+
+      nil ->
+        Logger.error(
+          "coding agents: the kept session #{holder} had no owner to unload it; its slot stays counted until the fence check proves it gone"
+        )
+
+        {:error, :code_capacity_full}
+    end
+  end
+
+  defp displaced(_state, result), do: result
 
   @impl true
   def handle_info(message, state) do
@@ -498,7 +521,7 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp notice({:DOWN, ref, :process, _, _}, %{loaded: loaded} = state)
        when is_map_key(loaded, ref) do
-    {{holder, generation}, rest} = Map.pop(loaded, ref)
+    {{holder, generation, _owner}, rest} = Map.pop(loaded, ref)
 
     case Admission.execute(state.conn, {:releasing, holder, generation}) do
       {:ok, :releasing} ->

@@ -100,23 +100,7 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   defp release_kept(entries, profile),
-    do: for({pid, {_, _, ^profile}} <- entries, do: send(pid, :release))
-
-  @doc "Ask the owner of the idle session `{holder, generation}` to unload it."
-  @spec displace(atom(), String.t(), String.t()) :: {:ok, pid()} | :error
-  def displace(registry, holder, generation)
-      when is_atom(registry) and is_binary(holder) and is_binary(generation) do
-    case Enum.find(Registry.lookup(registry, :retained), fn {_, {h, g, _}} ->
-           h == holder and g == generation
-         end) do
-      {pid, _} ->
-        send(pid, {:unload, generation})
-        {:ok, pid}
-
-      nil ->
-        :error
-    end
-  end
+    do: for({pid, ^profile} <- entries, do: send(pid, :release))
 
   @spec control(map(), map()) :: {:ok, map()} | {:error, term()}
   def control(s, %{"task_id" => task, "turn_id" => turn} = req)
@@ -882,9 +866,10 @@ defmodule FermixCore.Coding.Executor.Live do
     :ok = flush(s)
     loaded = loaded_with(s)
     profile = {s.scope.home, s.scope.owner, s.c.agent}
-
-    {:ok, _} =
-      Registry.register(streams(s.scope), :retained, {s.r.thread_id, s.r.generation, profile})
+    # Only `release/2` reads this entry, by profile. A displacement needs no
+    # lookup: the store watches this owner and asks it to unload
+    # (`Harness.MachineStore`).
+    {:ok, _} = Registry.register(streams(s.scope), :retained, profile)
 
     {_, _} =
       Registry.update_value(registry(s.scope), key(s.scope, s.r.task_id), fn _ ->
