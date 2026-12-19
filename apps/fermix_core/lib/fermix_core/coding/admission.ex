@@ -302,8 +302,10 @@ defmodule FermixCore.Coding.Admission do
     end
   end
 
+  # Every row counts, a fenced one too: its group may outlive the worker
+  # that lost it, so its slot frees only once the fence check proves it gone.
   defp count(conn, claim) do
-    sql = "SELECT COUNT(*) FROM coding_reservations WHERE source=? AND state!='fenced'"
+    sql = "SELECT COUNT(*) FROM coding_reservations WHERE source=?"
 
     case DB.query_all(conn, sql, [Atom.to_string(claim.source)]) do
       {:ok, [[n]]} when n < claim.limit -> :ok

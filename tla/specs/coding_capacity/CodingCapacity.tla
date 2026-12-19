@@ -14,15 +14,15 @@
 (* worker's confirmation for the same lease and worker generation, or on   *)
 (* the fence check's proof that its process group is gone.                 *)
 (*                                                                         *)
+(* A turn whose worker dies while it runs or waits is settled unknown and  *)
+(* its row fenced. Its group may outlive the worker, so the fenced row     *)
+(* keeps its slot until the fence check proves the group gone.             *)
+(*                                                                         *)
 (* Not modelled:                                                           *)
 (*  - write roots and the workspace lock: an idle row holds none, and the  *)
 (*    roots check runs before a displacement in the same transaction       *)
 (*    (admission.ex capacity/2); admission_test covers it;                 *)
 (*  - one-shot (chat and job) reservations: their own count;               *)
-(*  - a running turn whose worker dies: Live settles it unknown and the    *)
-(*    ledger fences it, which holds roots but no slot. That path predates  *)
-(*    retention; WorkerDies is enabled only while no turn runs or waits,   *)
-(*    which is the "worker that dies mid-release" this spec is about;      *)
 (*  - the launch's own steps (begin, launch, handshake, bind) are folded   *)
 (*    into Admit: the row counts from the begin's commit on, before any    *)
 (*    process exists;                                                      *)
@@ -63,10 +63,11 @@ CONSTANTS
   AckMatchesGeneration, \* the worker's exit releases a row only for its lease, worker generation and group (admission.ex:139)
   ReleaseByProof,       \* an unload or a lost owner never deletes a row: confirmation or the fence check frees it (live.ex:972, machine_store.ex:491)
   ExpiryTimer,          \* a kept session's idle timer (live.ex:36, :943)
-  FenceCheck            \* the fence check releases a releasing row whose group is gone (recovery.ex:92, :212)
+  FenceCheck,           \* the fence check releases a releasing or fenced row whose group is gone (recovery.ex:92, :212)
+  FencedCounts          \* a fenced row counts against the limit until the fence check frees it (admission.ex count/2)
 
 VARIABLES
-  ledger,    \* coding_reservations row per session: "none" | "busy" (starting, running, waiting, stopping) | "idle" | "releasing"
+  ledger,    \* coding_reservations row per session: "none" | "busy" (starting, running, waiting, stopping) | "idle" | "releasing" | "fenced"
   lease,     \* the row's generation column: the lease of the latest cold start, 0 before any
   rowgen,    \* worker generation recorded with the row's process group
   owner,     \* the task's Live: "none" | "running" | "waiting" | "idle" | "unloading"
@@ -86,14 +87,18 @@ VARIABLES
 vars == <<ledger, lease, rowgen, owner, asking, alive, pgen, plea, send, seen, victim,
           unloadReq, acks, wgen, wup, reused>>
 
-Counted == {s \in Sessions : ledger[s] \in {"busy", "idle", "releasing"}}
+CountedStates == {"busy", "idle", "releasing"} \cup (IF FencedCounts THEN {"fenced"} ELSE {})
+Counted == {s \in Sessions : ledger[s] \in CountedStates}
+
+(* The session's CLI answers through the running worker.                  *)
+Serving(s) == wup /\ pgen[s] = wgen
 Room == Cardinality(Counted) < Limit
 Displaceable(s) ==
   {t \in Sessions \ {s} :
      IF IdleOnly THEN ledger[t] = "idle" ELSE ledger[t] \in {"busy", "idle"}}
 
 TypeOK ==
-  /\ ledger \in [Sessions -> {"none", "busy", "idle", "releasing"}]
+  /\ ledger \in [Sessions -> {"none", "busy", "idle", "releasing", "fenced"}]
   /\ lease \in [Sessions -> 0..MaxLease]
   /\ rowgen \in [Sessions -> 0..MaxGen]
   /\ owner \in [Sessions -> {"none", "running", "waiting", "idle", "unloading"}]
@@ -224,7 +229,7 @@ FollowUp(s) ==
                  acks, wgen, wup>>
 
 Ask(s) ==
-  /\ owner[s] = "running"
+  /\ owner[s] = "running" /\ Serving(s)
   /\ owner' = [owner EXCEPT ![s] = "waiting"]
   /\ asking' = [asking EXCEPT ![s] = TRUE]
   /\ UNCHANGED <<ledger, lease, rowgen, alive, pgen, plea, send, seen, victim, unloadReq,
@@ -240,7 +245,7 @@ Answer(s) ==
 (* The turn completed with nothing running: the outcome is recorded with  *)
 (* the row kept idle (Live.retain, live.ex:871; Admission.retire(:idle)). *)
 EndIdle(s) ==
-  /\ alive[s]
+  /\ alive[s] /\ Serving(s)
   /\ IF RetainOnlyQuiet THEN owner[s] = "running" ELSE owner[s] \in {"running", "waiting"}
   /\ owner' = [owner EXCEPT ![s] = "idle"]
   /\ ledger' = [ledger EXCEPT ![s] = IF @ = "busy" THEN "idle" ELSE @]
@@ -253,6 +258,7 @@ EndIdle(s) ==
 EndTurn(s) ==
   /\ \/ owner[s] = "running"
      \/ OwnersCanStop /\ owner[s] = "waiting"
+  /\ Serving(s)
   /\ owner' = [owner EXCEPT ![s] = "none"]
   /\ asking' = [asking EXCEPT ![s] = FALSE]
   /\ alive' = [alive EXCEPT ![s] = FALSE]
@@ -323,11 +329,22 @@ OwnerLost(s) ==
   /\ UNCHANGED <<lease, rowgen, asking, alive, pgen, plea, send, seen, victim, unloadReq, acks,
                  wgen, wup, reused>>
 
-(* The worker BEAM dies; each of its groups may outlive it. Casts it sent *)
-(* before dying still reach the store.                                     *)
+(* A running or waiting turn whose worker died: Live settles it unknown   *)
+(* and the ledger fences its row (Admission.retire(:fence)); the worker's  *)
+(* sweep may not have ended its group.                                     *)
+TurnLost(s) ==
+  /\ owner[s] \in {"running", "waiting"} /\ ~Serving(s)
+  /\ owner' = [owner EXCEPT ![s] = "none"]
+  /\ asking' = [asking EXCEPT ![s] = FALSE]
+  /\ ledger' = [ledger EXCEPT ![s] = "fenced"]
+  /\ UNCHANGED <<lease, rowgen, alive, pgen, plea, send, seen, victim, unloadReq, acks, wgen,
+                 wup, reused>>
+
+(* The worker BEAM dies, with turns running, waiting, kept or unloading;  *)
+(* each of its groups may outlive it. Casts it sent before dying still     *)
+(* reach the store.                                                        *)
 WorkerDies ==
   /\ WorkerCanDie /\ wup /\ wgen < MaxGen
-  /\ \A s \in Sessions : owner[s] \notin {"running", "waiting"}
   /\ wup' = FALSE
   /\ \E dead \in SUBSET {s \in Sessions : alive[s] /\ pgen[s] = wgen} :
        alive' = [s \in Sessions |-> IF s \in dead THEN FALSE ELSE alive[s]]
@@ -349,22 +366,23 @@ OrphanEnds(s) ==
   /\ UNCHANGED <<ledger, lease, rowgen, owner, asking, pgen, plea, send, seen, victim, unloadReq,
                  acks, wgen, wup, reused>>
 
-(* Recovery.pass (recovery.ex:92): a releasing row whose group is gone   *)
-(* (check_pgid: esrch, :212) is released; a present group stays held.      *)
+(* Recovery.pass (recovery.ex:92): a releasing or fenced row whose group  *)
+(* is gone (check_pgid: esrch, :212) is released; a present group stays    *)
+(* held.                                                                   *)
 Fence(s) ==
   /\ FenceCheck
-  /\ ledger[s] = "releasing" /\ ~alive[s]
+  /\ ledger[s] \in {"releasing", "fenced"} /\ ~alive[s]
   /\ ledger' = [ledger EXCEPT ![s] = "none"]
   /\ UNCHANGED <<lease, rowgen, owner, asking, alive, pgen, plea, send, seen, victim, unloadReq,
                  acks, wgen, wup, reused>>
 
 (* Every Send has been answered, every owner has ended, every exit has   *)
 (* reached the store, and each session has used its cold starts or holds  *)
-(* a releasing row, which stays counted until it is proven gone.           *)
+(* a releasing or fenced row, which stays counted until it is proven gone. *)
 Done ==
   /\ \A s \in Sessions :
        /\ owner[s] = "none" /\ send[s] = "none"
-       /\ ledger[s] = "releasing" \/ (lease[s] = MaxLease /\ ledger[s] = "none")
+       /\ ledger[s] \in {"releasing", "fenced"} \/ (lease[s] = MaxLease /\ ledger[s] = "none")
   /\ acks = {} /\ wup
 
 Next ==
@@ -372,7 +390,7 @@ Next ==
        \/ Admit(s) \/ ReadCount(s) \/ Insert(s) \/ WaitDone(s) \/ GiveUp(s)
        \/ FollowUp(s) \/ Ask(s) \/ Answer(s) \/ EndIdle(s) \/ EndTurn(s)
        \/ Expire(s) \/ Displaced(s) \/ Revoked(s) \/ Kill(s) \/ ProcExit(s)
-       \/ OwnerExit(s) \/ OwnerLost(s) \/ OrphanEnds(s) \/ Fence(s)
+       \/ OwnerExit(s) \/ OwnerLost(s) \/ TurnLost(s) \/ OrphanEnds(s) \/ Fence(s)
   \/ \E a \in acks : StoreReap(a)
   \/ WorkerDies \/ WorkerRestart
   \/ Done /\ UNCHANGED vars
@@ -382,7 +400,8 @@ Next ==
 Fairness ==
   /\ \A s \in Sessions :
        /\ WF_vars(Expire(s)) /\ WF_vars(Displaced(s)) /\ WF_vars(Kill(s))
-       /\ WF_vars(OwnerExit(s)) /\ WF_vars(OwnerLost(s)) /\ WF_vars(Fence(s))
+       /\ WF_vars(OwnerExit(s)) /\ WF_vars(OwnerLost(s)) /\ WF_vars(TurnLost(s))
+       /\ WF_vars(Fence(s))
   /\ \A a \in Sessions \X (0..MaxLease) \X (0..MaxGen) : WF_vars(StoreReap(a))
   /\ WF_vars(WorkerRestart)
 
@@ -404,17 +423,17 @@ ActiveNeverDisplaced ==
 (* its slot. An uncertain release stays counted until reconciled": every  *)
 (* CLI group that exists holds a counted row, so a stale or uncertain     *)
 (* release never frees a slot another session then takes.                  *)
-LiveProcessesCounted == \A s \in Sessions : alive[s] => ledger[s] \in {"busy", "idle", "releasing"}
+LiveProcessesCounted == \A s \in Sessions : alive[s] => s \in Counted
 
 (* "Count a retained agent as idle until unloaded ... The retention timer *)
 (* never limits active work": every idle session is eventually reused or  *)
 (* unloads.                                                                *)
 IdleEventuallyLeaves == \A s \in Sessions : (ledger[s] = "idle") ~> (ledger[s] # "idle")
 
-(* "An uncertain release stays counted until reconciled": a releasing    *)
-(* row whose group is gone is eventually released.                         *)
+(* "An uncertain release stays counted until reconciled": a releasing or *)
+(* fenced row whose group is gone is eventually released.                  *)
 ReleasingEventuallyFreed ==
-  \A s \in Sessions : (ledger[s] = "releasing" /\ ~alive[s]) ~> (ledger[s] = "none")
+  \A s \in Sessions : (ledger[s] \in {"releasing", "fenced"} /\ ~alive[s]) ~> (ledger[s] = "none")
 
 ---------------------------------------------------------------------------
 (* Witnesses: each is "the scenario never happens"; TLC breaking it shows *)
@@ -423,4 +442,5 @@ Witness_Displacement == \A s \in Sessions : send[s] # "wait"
 Witness_Reuse == ~reused
 Witness_LateAck == ~\E a \in acks : lease[a[1]] > a[2]
 Witness_WorkerDiesMidRelease == ~\E s \in Sessions : owner[s] = "unloading" /\ ~wup
+Witness_FencedTurnOutlives == ~\E s \in Sessions : ledger[s] = "fenced" /\ alive[s]
 =============================================================================

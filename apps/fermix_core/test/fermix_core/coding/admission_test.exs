@@ -224,7 +224,9 @@ defmodule FermixCore.Coding.AdmissionTest do
 
     assert length(String.split(log, "the writer of a (boot_1) could not be checked")) == 2
     assert {:ok, [["a", "boot_1", "w", 42, "test-boot"]]} = exec(ctx.store, :fences)
-    assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, run("c", :one_shot, "/two")})
+    # The unverified fence still holds a slot, so the next run needs a second.
+    assert {:ok, {:new, _}} =
+             exec(ctx.store, {:reserve, run("c", :one_shot, "/two", %{limit: 2})})
 
     assert {:error, {:workspace_locked, _}} =
              exec(ctx.store, {:reserve, run("d", :one_shot, "/one")})
@@ -398,6 +400,21 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:error, :stale_generation} = exec(s, {:reaped, "old", "boot_1", "worker_1", 322})
     assert {:ok, :released} = exec(s, {:reaped, "old", "boot_1", "worker_1", 321})
     assert {:ok, {:new, "other"}} = exec(s, {:reserve, other})
+  end
+
+  test "a fenced writer keeps its slot until its exact group is proven gone", %{store: s} do
+    for {id, source, pgid} <- [{"chat", :one_shot, 321}, {"code", :code, 322}] do
+      assert {:ok, {:new, _}} = exec(s, {:reserve, run(id, source, "/" <> id)})
+      assert {:ok, :dispatching} = exec(s, {:dispatch, id, "boot_1", "worker_1", pgid})
+      assert {:ok, :fenced} = exec(s, {:release, id, "boot_1"})
+    end
+
+    assert {:error, :max_active} = exec(s, {:reserve, run("chat2", :one_shot, "/c")})
+    assert {:error, :code_capacity_full} = exec(s, {:reserve, run("code2", :code, "/d")})
+    assert {:ok, :released} = exec(s, {:reaped, "chat", "boot_1", "worker_1", 321})
+    assert {:ok, :released} = exec(s, {:reaped, "code", "boot_1", "worker_1", 322})
+    assert {:ok, {:new, "chat2"}} = exec(s, {:reserve, run("chat2", :one_shot, "/c")})
+    assert {:ok, {:new, "code2"}} = exec(s, {:reserve, run("code2", :code, "/d")})
   end
 
   test "a retained session keeps its slot and its process but no roots, and its next turn reuses both",

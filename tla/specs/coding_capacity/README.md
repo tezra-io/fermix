@@ -18,10 +18,11 @@ a holder that was loaded again.
 - `OwnersCanStop`: the owner's Stop of a turn that waits for an answer. A
   running turn can always end (failed, stopped, or completed with work still
   running), and then its CLI exits and its row is released.
-- `WorkerCanDie`: the worker BEAM dies while no turn runs or waits, with
-  sessions kept or unloading. Each of its process groups may outlive it and
-  end later unseen (`OrphanEnds`); casts it sent before dying still reach the
-  store.
+- `WorkerCanDie`: the worker BEAM dies, with turns running, waiting, kept or
+  unloading. Each of its process groups may outlive it and end later unseen
+  (`OrphanEnds`); casts it sent before dying still reach the store. A turn
+  that was running or waiting is settled unknown and its row fenced
+  (`TurnLost`).
 - `ProcessesCanExit`: a kept CLI exits on its own; the worker confirms it.
 - `AccessCanBeRevoked`: a revoke, coding turned off or a sign-out unloads a
   kept session (`Live.revoke`, `Live.release`).
@@ -41,8 +42,10 @@ a holder that was loaded again.
   `machine_store.ex` the kept owner's `:DOWN`, which marks it releasing).
 - `ExpiryTimer`: a kept session's ten-minute idle timer (`live.ex`
   `@retain_ms`, `kept/2`).
-- `FenceCheck`: the fence check releases a releasing row whose group is gone
-  (`recovery.ex` `pass/1`, `check_pgid`).
+- `FenceCheck`: the fence check releases a releasing or fenced row whose
+  group is gone (`recovery.ex` `pass/1`, `check_pgid`).
+- `FencedCounts`: a fenced row counts against the limit until the fence check
+  frees it (`admission.ex` `count/2`).
 
 **Steps.** `Admit` is the begin's transaction with the launch folded in (the
 row counts from the commit, before any process exists); `ReadCount` and
@@ -60,24 +63,32 @@ and `Revoked` are `Live.unload/1`; `Kill` and `ProcExit` are the worker's
 
 | Check | Expect | States |
 |---|---|---|
-| 01 counted reservations within the limit, no running or waiting session displaced, every live CLI counted | holds | 19,131 |
-| 02 without `CountUnderLock` | violated (`CountedWithinLimit`) | 38 |
+| 01 counted reservations within the limit, no running or waiting session displaced, every live CLI counted | holds | 20,795 |
+| 02 without `CountUnderLock` | violated (`CountedWithinLimit`) | 50 |
 | 03 without `IdleOnly` | violated (`ActiveNeverDisplaced`) | 8 |
-| 04 without `RetainOnlyQuiet` | violated (`ActiveNeverDisplaced`) | 12 |
-| 05 without `AckMatchesGeneration` | violated (`LiveProcessesCounted`) | 2,698 |
-| 06 without `ReleaseByProof` | violated (`LiveProcessesCounted`) | 13 |
-| 07 every idle session reused or unloaded; every releasing row with no group freed | holds | 19,131 |
-| 08 without `ExpiryTimer` | violated (`IdleEventuallyLeaves`) | 19,131 |
-| 09 without `FenceCheck` | violated (`ReleasingEventuallyFreed`) | 9,667 |
-| 10 to 13 witnesses: a displacement wait, a reuse, a late exit from an older lease, the worker dying mid-release | reachable | 15, 12, 1,008, 37 |
+| 04 without `RetainOnlyQuiet` | violated (`ActiveNeverDisplaced`) | 16 |
+| 05 without `AckMatchesGeneration` | violated (`LiveProcessesCounted`) | 3,136 |
+| 06 without `ReleaseByProof` | violated (`LiveProcessesCounted`) | 19 |
+| 07 every idle session reused or unloaded; every releasing or fenced row with no group freed | holds | 20,795 |
+| 08 without `ExpiryTimer` | violated (`IdleEventuallyLeaves`) | 20,795 |
+| 09 without `FenceCheck` | violated (`ReleasingEventuallyFreed`) | 10,691 |
+| 10 to 13 witnesses: a displacement wait, a reuse, a late exit from an older lease, the worker dying mid-release | reachable | 21, 18, 1,189, 57 |
+| 14 without `FencedCounts` | violated (`LiveProcessesCounted`) | 27 |
+| 15 witness: the worker dies mid-turn and the fenced turn's group is still there | reachable | 27 |
 
 Check 05's counterexample is the stale acknowledgement: a kept CLI exits, the
 worker dies before the store takes its exit, the owner is lost and the row is
 marked releasing, the fence check frees it, the session is loaded again on a
 new lease in the next worker, and the old exit then arrives.
 
-With one more of each entity (3 sessions, limit 2, 3 cold starts, 3 worker
-generations), checks 01 and 07 found no violation in the states TLC explored
+Check 14's counterexample is the case WP6 found in the code: a turn runs, its
+worker dies, Live settles the turn unknown and the ledger fences its row, and
+the group outlives the worker; without `FencedCounts` the row no longer counts,
+so another Send can take the slot while that CLI still runs.
+
+Before the worker could die mid-turn in this model (the round that added
+retention), with one more of each entity (3 sessions, limit 2, 3 cold starts,
+3 worker generations), checks 01 and 07 found no violation in the states TLC explored
 before a 600 s bound on 4 workers, so neither run is exhaustive: check 01
 covered 126,311,806 distinct states (814,142,075 generated, depth 31); check 07
 found 3,903,752 distinct states (depth 19), and its last temporal pass, over a
@@ -90,9 +101,10 @@ exit, a worker's death and an orphan's end are never fair.
 
 **Not modelled:** write roots and the workspace lock (an idle row holds none,
 and the roots check runs before a displacement in the same transaction;
-`admission_test` covers it); one-shot reservations; a running turn whose
-worker dies (Live settles it unknown and the ledger fences it, which holds
-roots but no slot; that path predates retention); the launch's own steps; a
+`admission_test` covers it); one-shot reservations (their own count, under the
+same rule that a fenced row counts, `admission_test`); the launch's own steps; a
 follow-up's begin racing its process's exit; process-group id reuse.
 
-**Findings:** none.
+**Findings:** a fenced row held no slot (`admission.ex` `count/2` skipped
+`state='fenced'`), so a group that outlived its worker ran outside the limit;
+check 14 is that code. Fixed by counting every row.
