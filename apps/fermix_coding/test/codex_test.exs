@@ -62,6 +62,36 @@ defmodule FermixCoding.CodexTest do
     }
   end
 
+  test "a turn names the model Codex opened the thread with, and the one it reroutes to" do
+    s = Codex.new(Map.delete(@specimen, "model"))
+    assert {:ok, s, [_init]} = Codex.control(s, %{"type" => "open", "native_id" => nil})
+
+    assert {:ok, s, [_, _open]} =
+             Codex.native(s, %{"id" => 1, "result" => %{"userAgent" => "fermix/0.180.0"}})
+
+    assert {:ok, s, [{:event, %{"type" => "bound"}}]} =
+             Codex.native(s, %{"id" => 2, "result" => @opened})
+
+    assert {:ok, s, [_turn]} = Codex.control(s, %{"type" => "send", "text" => "brief"})
+
+    assert {:ok, s, [{:event, %{"type" => "started", "model" => "chosen"}}]} =
+             Codex.native(s, %{"id" => 3, "result" => %{"turn" => %{"id" => "turn-1"}}})
+
+    rerouted =
+      message("model/rerouted", %{
+        "fromModel" => "chosen",
+        "toModel" => "safer",
+        "reason" => "highRiskCyberActivity"
+      })
+
+    assert {:ok, s,
+            [{:event, %{"type" => "started", "native_turn" => "turn-1", "model" => "safer"}}]} =
+             Codex.native(s, rerouted)
+
+    other = put_in(rerouted, ["params", "turnId"], "turn-0")
+    assert {:ok, ^s, []} = Codex.native(s, other)
+  end
+
   test "a fork opens a new thread from the source's history and binds only that thread" do
     s = Codex.new(@specimen)
 

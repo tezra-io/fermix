@@ -99,6 +99,7 @@ defmodule FermixCoding.Codex do
       cwd: dir,
       policy: spec["permissions"] || %{},
       model: spec["model"],
+      ran: nil,
       effort: spec["effort"],
       provider: spec["model_provider"],
       requested: nil,
@@ -241,7 +242,7 @@ defmodule FermixCoding.Codex do
         "effective" => policy
       }
 
-      {:ok, %{s | stage: :bound, thread: id}, [{:event, bound}]}
+      {:ok, %{s | stage: :bound, thread: id, ran: result["model"]}, [{:event, bound}]}
     else
       _ -> {:error, :incompatible}
     end
@@ -363,7 +364,7 @@ defmodule FermixCoding.Codex do
 
   defp started(%{stage: :sent} = s, id) do
     {:ok, %{s | stage: :running, turn: id},
-     [{:event, %{"type" => "started", "native_turn" => id, "model" => s.model}}]}
+     [{:event, %{"type" => "started", "native_turn" => id, "model" => s.ran}}]}
   end
 
   defp started(%{turn: id} = s, id), do: {:ok, s, []}
@@ -373,6 +374,14 @@ defmodule FermixCoding.Codex do
     do: started(s, id)
 
   defp notification(s, _, %{"turnId" => other}) when other != s.turn, do: {:ok, s, []}
+
+  # The turn runs on another model than the thread opened with: the turn
+  # is started again under the model that runs it.
+  defp notification(%{stage: :running} = s, "model/rerouted", %{"toModel" => model})
+       when is_binary(model) do
+    event = %{"type" => "started", "native_turn" => s.turn, "model" => model}
+    {:ok, %{s | ran: model}, [{:event, event}]}
+  end
 
   defp notification(%{turn: id} = s, "turn/completed", %{
          "turn" => %{"id" => id, "status" => outcome} = turn

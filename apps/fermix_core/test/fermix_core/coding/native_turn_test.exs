@@ -225,6 +225,29 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert [%{"id" => 7, "result" => %{"decision" => "accept"}}] = lines(ctx, "answers")
   end
 
+  test "a Codex turn records the model it was rerouted to, not the one it asked for", ctx do
+    rerouted = %{
+      "turnId" => "turn-A",
+      "fromModel" => "fixture-model",
+      "toModel" => "fixture-safer",
+      "reason" => "highRiskCyberActivity"
+    }
+
+    done = %{"turn" => %{"id" => "turn-A", "status" => "completed"}}
+
+    steps = [
+      :handshake,
+      :started,
+      {:frame, codex("model/rerouted", rerouted)},
+      {:frame, codex("turn/completed", done)}
+    ]
+
+    receipt = start(ctx, "codex", steps)
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :completed}, 15_000
+    assert %{last_result: "completed", observed_model: "fixture-safer"} = detail(ctx, id)
+  end
+
   defp steer(ctx, receipt, text) do
     rev = detail(ctx, receipt.task_id).revision
 
