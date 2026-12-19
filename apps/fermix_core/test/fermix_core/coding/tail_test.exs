@@ -3,8 +3,12 @@ defmodule FermixCore.Coding.TailTest do
   alias FermixCore.Coding.Executor.History
   alias FermixCore.Coding.Executor.Tail
   alias FermixTestSupport.SafeRm
+  alias FermixTestSupport.WireSchema
 
   @id "70000000-0000-4000-8000-0000000000a1"
+  @schema Path.expand("../../../priv/companion/coding.schema.json", __DIR__)
+          |> File.read!()
+          |> Jason.decode!()
 
   setup do
     root = SafeRm.make_tmp_dir!("code-tail")
@@ -65,6 +69,23 @@ defmodule FermixCore.Coding.TailTest do
     refute_received {:coding_tail, _, _, _, _}
     assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
     assert tail(ctx) == tail
+  end
+
+  test "a message typed in the other app reaches the live view as history names it", ctx do
+    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    tail = tail(ctx)
+
+    File.write!(ctx.path, row("u2", %{type: "user", message: %{content: "Now the tax column"}}), [
+      :append
+    ])
+
+    tick(tail)
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 1}
+    assert {:ok, %{items: [item]}} = Tail.view(ctx.scope, "t1", 0)
+    assert %{"kind" => "user", "text" => "Now the tax column", "item_id" => id} = item
+    assert WireSchema.errors(item, WireSchema.ref("coding_live_item"), @schema) == []
+    assert {:ok, %{items: page}} = History.page(ctx.task, :desktop, %{}, ctx.opts)
+    assert %{kind: "user", item_id: ^id} = Enum.find(page, &(&1[:text] == "Now the tax column"))
   end
 
   test "while Fermix runs a turn the tail waits, then starts again after the turn's lines", ctx do

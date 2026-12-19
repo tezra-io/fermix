@@ -2363,9 +2363,12 @@ once the turn ends. A live item can also carry `phase` and `seq`, a Claude
 call its `status` (below) and a Codex helper its `calls`, which history
 does not keep. Only history, and a tail, which reads it, carry an
 `output_id`, the handle to a step's output: on a Codex `command`, and on
-the `tool_result` that answers a Claude call. Only
-history shows the owner's own message as a `user` item; on `coding_live`
-only an accepted steer is one. A line the agent wrote too long to read at
+the `tool_result` that answers a Claude call. History
+shows each of the owner's messages as a `user` item. On `coding_live`, a
+Fermix turn's view shows only an accepted steer as one (the message that
+started the turn is history's), and a tail shows a message the owner
+typed in the other app as history does, with history's `item_id`. A line
+the agent wrote too long to read at
 all is a live `gap` with an `item_id` of its own, which history names by
 its place in the transcript. A session's history comes oldest first for
 Claude Code and newest turn first for Codex, each turn's items in the
