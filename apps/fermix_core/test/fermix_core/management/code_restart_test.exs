@@ -1,10 +1,13 @@
 defmodule FermixCore.Management.CodeRestartTest do
   use ExUnit.Case, async: true
+  import ExUnit.CaptureLog
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Home.ServerRestart
+  alias FermixCore.Management.CodeRestart
   alias FermixCore.Management.Home
   alias FermixCore.Management.Lifecycle
   alias FermixCore.Management.Router
+  alias FermixTestSupport.CatalogStub
   alias FermixTestSupport.CodingStore
 
   alias FermixTestSupport.WireSchema
@@ -72,6 +75,25 @@ defmodule FermixCore.Management.CodeRestartTest do
   end
 
   defp release(c, id), do: MachineStore.operation({:release, id, id}, server: c.store)
+
+  test "a ledger fault while taking the restart hold is logged as a fault, not left as busy" do
+    view = %{revision: "r1", count: 0, waiting: 0, runs: []}
+
+    store =
+      CatalogStub.start!(fn
+        :restart_snapshot -> {:ok, view}
+        {:restart, :hold, "r1", _} -> {:error, {:store_unavailable, :disk_io}}
+      end)
+
+    log =
+      capture_log(fn ->
+        assert {:error, :busy} =
+                 CodeRestart.prepare(CodeRestart.new(coding_store: store), :ordinary)
+      end)
+
+    assert log =~ "coding ledger could not be checked"
+    assert log =~ "disk_io"
+  end
 
   test "an old client cannot restart over a Code writer, a new one gets a revision-checked decision",
        c do

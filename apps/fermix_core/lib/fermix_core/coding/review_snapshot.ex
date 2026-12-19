@@ -77,7 +77,8 @@ defmodule FermixCore.Coding.ReviewSnapshot do
          {:ok, text} <- Spec.verify(s, record) do
       {:ok, %{text: text, revision: record.source_revision, digest: record.digest}}
     else
-      _ -> {:error, :stale_spec}
+      false -> {:error, :stale_spec}
+      {:error, reason} -> {:error, reason}
     end
   end
 

@@ -151,10 +151,13 @@ defmodule FermixCore.Management.CodeRestart do
     end
   end
 
+  # Changed writers and another hold are the race `busy` names. A ledger
+  # fault is logged as one: the management contract answers `busy` for both.
   defp reserve(c, action, rev) do
     case MachineStore.operation({:restart, action, rev, self()}, server: c.store) do
       {:ok, _} -> :ok
-      {:error, _} -> {:error, :busy}
+      {:error, reason} when reason in [:writers_changed, :restart_pending] -> {:error, :busy}
+      {:error, reason} -> unavailable(reason)
     end
   end
 

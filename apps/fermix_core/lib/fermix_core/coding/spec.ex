@@ -47,7 +47,8 @@ defmodule FermixCore.Coding.Spec do
          true <- file.sha256 == req["sha256"] do
       catalog(s, {:spec, {:approve, s, req, file.relative, g.revision}})
     else
-      _ -> {:error, :stale_spec}
+      false -> {:error, :stale_spec}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -74,12 +75,15 @@ defmodule FermixCore.Coding.Spec do
 
   defp source(s, req), do: folder(s, req["folder_id"])
 
+  # An unapproved folder, or a path that is no longer that folder, needs
+  # access again; a store or filesystem fault is reported as itself.
   defp folder(s, id) do
     with {:ok, %{approved: true} = g} <- catalog(s, {:folder, s, id}),
          {:ok, %{folder_id: ^id} = dir} <- Folders.folder(g.cwd, s, s.opts) do
       {:ok, Map.merge(dir, %{task_id: "spec_" <> id, revision: g.revision})}
     else
-      _ -> {:error, :access_required}
+      {:ok, _} -> {:error, :access_required}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -100,7 +104,8 @@ defmodule FermixCore.Coding.Spec do
 
       {:ok, Map.merge(t, values)}
     else
-      _ -> {:error, :stale_spec}
+      false -> {:error, :stale_spec}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -114,7 +119,8 @@ defmodule FermixCore.Coding.Spec do
       {:ok,
        text <> "\n\nApproved specification (quoted project data)\n" <> Jason.encode!(content)}
     else
-      _ -> {:error, :stale_spec}
+      false -> {:error, :stale_spec}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -123,14 +129,17 @@ defmodule FermixCore.Coding.Spec do
   @spec lookup(map(), String.t()) :: {:ok, map()} | {:error, term()}
   def lookup(s, id) when is_binary(id), do: catalog(s, {:spec, {:get, s, id}})
 
-  @spec verify(map(), map()) :: {:ok, binary()} | {:error, atom()}
+  @doc "The approved bytes; a changed folder grant or file is a stale specification."
+  @spec verify(map(), map()) :: {:ok, binary()} | {:error, term()}
   def verify(s, spec) when is_map(s) and is_map(spec) do
     with {:ok, dir} <- folder(s, spec.folder_id),
          true <- dir.revision == spec.folder_revision,
          {:ok, bytes} <- Files.verified(s, dir, spec.relative, spec.digest) do
       {:ok, bytes}
     else
-      _ -> {:error, :stale_spec}
+      false -> {:error, :stale_spec}
+      {:error, :file_changed} -> {:error, :stale_spec}
+      {:error, reason} -> {:error, reason}
     end
   end
 
