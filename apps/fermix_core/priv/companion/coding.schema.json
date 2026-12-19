@@ -372,6 +372,87 @@
         }
       }
     },
+    "coding_changed_status": {
+      "enum": [
+        "completed",
+        "failed",
+        "needs_input",
+        "progress",
+        "resolved",
+        "running",
+        "stopped",
+        "stopping",
+        "tail_ended",
+        "unknown"
+      ]
+    },
+    "coding_changed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "coding_v",
+        "executor_id"
+      ],
+      "properties": {
+        "type": {
+          "const": "coding_changed"
+        },
+        "coding_v": {
+          "const": 1
+        },
+        "executor_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "status": {
+          "$ref": "#/$defs/coding_changed_status"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "resync": {
+          "const": true
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "task_id"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "progress"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "seq"
+            ]
+          }
+        }
+      ]
+    },
     "coding_coverage": {
       "type": "object",
       "additionalProperties": false,

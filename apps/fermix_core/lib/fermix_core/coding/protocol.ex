@@ -56,6 +56,37 @@ defmodule FermixCore.Coding.Protocol do
   @spec outcome_statuses() :: %{String.t() => atom()}
   def outcome_statuses, do: Map.new(@outcomes, &{Atom.to_string(&1), &1})
 
+  # What a turn announces while it runs, then its outcome when it settles
+  # (`Coding.Executor.Activity.publish/3`).
+  @turn_statuses ~w(running needs_input resolved stopping)a ++ @outcomes
+  @turn_words Enum.map(@turn_statuses, &Atom.to_string/1)
+
+  @doc "Every status a turn announces, while it runs and when it settles."
+  @spec turn_status_atoms() :: [atom(), ...]
+  def turn_status_atoms, do: @turn_statuses
+
+  @doc "Every status a turn announces, as a linked computer carries it home."
+  @spec turn_statuses() :: [String.t(), ...]
+  def turn_statuses, do: @turn_words
+
+  @doc """
+  Every status a `coding_changed` can carry: a turn's, in the apps' words
+  (`stopped` among them), and a session's tail that moved (`progress`) or
+  ended (`tail_ended`).
+  """
+  @spec changed_statuses() :: [String.t(), ...]
+  def changed_statuses, do: Enum.map(@turn_words, &outcome/1) ++ ~w(progress tail_ended)
+
+  @doc """
+  A turn's status, or its tail's end, as a `coding_changed` says it: a
+  turn the engine records `interrupted` reads `stopped`, as on every other
+  surface.
+  """
+  @spec changed_status(atom() | String.t()) :: String.t()
+  def changed_status(:tail_ended), do: "tail_ended"
+  def changed_status(status) when status in @turn_statuses, do: changed_status("#{status}")
+  def changed_status(status) when status in @turn_words, do: outcome(status)
+
   # How a turn ended other than completed, as its `failure` says it: what
   # the agent's worker reports (`FermixCoding.Wire.failures/0`), the
   # worker's word for its own exit (`FermixCoding.Wire.reasons/0`), and the

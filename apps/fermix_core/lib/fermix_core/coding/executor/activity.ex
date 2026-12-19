@@ -15,6 +15,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   # A status after which the journal is drained to a home on this computer:
   # a question, its answer, a stop, and every outcome a turn settles with.
   @drained [:needs_input, :resolved, :stopping | Map.values(Protocol.outcome_statuses())]
+  @turn_statuses Protocol.turn_status_atoms()
   @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope estimate
               digest category summary server steps role started_at ended_at calls command reason truncated
               failure vendor_message)
@@ -214,7 +215,7 @@ defmodule FermixCore.Coding.Executor.Activity do
 
   @spec publish(map(), map(), atom()) :: :ok
   def publish(scope, receipt, status)
-      when is_map(scope) and is_map(receipt) and is_atom(status) do
+      when is_map(scope) and is_map(receipt) and status in @turn_statuses do
     if scope[:repo] && status in @drained do
       flush(scope)
     end

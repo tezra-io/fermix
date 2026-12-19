@@ -19,7 +19,7 @@ defmodule FermixCore.Coding.Home.Sync do
   @max_signals Executor.Sync.max_signals()
   @outcomes Protocol.outcomes()
   # A turn's words: its live statuses, then the outcomes it settles with.
-  @relayed ~w(running resolved needs_input stopping) ++ @outcomes
+  @relayed Protocol.turn_statuses()
 
   @spec actionable(map(), map()) :: {:ok, boolean()} | {:error, term()}
   def actionable(%{peer: %{connected: false}}, %{kind: kind}) when kind in ~w(request login),

@@ -25,6 +25,11 @@ defmodule FermixChannels.Companion.CodeChannelTest do
   alias FermixTestSupport.ParentProcess
   alias FermixTestSupport.SafeRm
   alias FermixTestSupport.TelemetryCapture
+  alias FermixTestSupport.WireSchema
+
+  @schema Application.app_dir(:fermix_core, "priv/companion/coding.schema.json")
+          |> File.read!()
+          |> Jason.decode!()
 
   setup ctx do
     home = SafeRm.make_tmp_dir!("companion-code")
@@ -375,6 +380,14 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     Jason.decode!(line)
   end
 
+  # A `coding_changed` as the app decodes it, held to the shape the apps
+  # vendor.
+  defp changed!(line) do
+    frame = Jason.decode!(line)
+    assert WireSchema.errors(frame, WireSchema.ref("coding_changed"), @schema) == []
+    frame
+  end
+
   defp hello(ctx, version \\ 8),
     do:
       send_request(ctx, %{
@@ -650,13 +663,46 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
 
     assert %{"type" => "coding_changed", "task_id" => "t1", "status" => "progress", "seq" => 6} =
-             Jason.decode!(line)
+             changed!(line)
 
     send(connection, {:coding_tail, host, "t1", own, :ended})
     assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
 
     assert %{"type" => "coding_changed", "task_id" => "t1", "status" => "tail_ended"} =
-             Jason.decode!(line)
+             changed!(line)
+  end
+
+  test "a turn's status reaches the app in the contract's words, a stopped turn as stopped",
+       ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+
+    req = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 1,
+      executor_id: host,
+      binding_revision: target["binding_revision"]
+    }
+
+    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+
+    # The owner on this computer announces an atom; a linked computer's
+    # relay arrives as the string it carried home.
+    for {status, said} <-
+          [
+            running: "running",
+            interrupted: "stopped",
+            completed: "completed",
+            unknown: "unknown"
+          ] ++ [{"interrupted", "stopped"}, {"needs_input", "needs_input"}] do
+      send(connection, {:coding_activity, host, "t1", status})
+      assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+      assert %{"type" => "coding_changed", "task_id" => "t1", "status" => ^said} = changed!(line)
+    end
   end
 
   test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",
@@ -836,7 +882,7 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     assert {:ok, updated} = :gen_tcp.recv(ctx.socket, 0, 10_000)
 
     assert %{"type" => "coding_changed", "executor_id" => ^host, "resync" => true} =
-             Jason.decode!(updated)
+             changed!(updated)
 
     refute updated =~ "New task"
 

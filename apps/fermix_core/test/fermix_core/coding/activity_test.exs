@@ -1,9 +1,21 @@
 defmodule FermixCore.Coding.ActivityTest do
   use ExUnit.Case, async: true
   alias FermixCore.Coding.Executor.Activity
+  alias FermixCore.Coding.Protocol
 
   defp initial, do: %{seq: 0, items: [], cards: %{}, r: %{turn_id: "turn"}}
   defp row(s, kind, attrs), do: Activity.append(s, Map.put(attrs, "kind", kind))
+
+  test "a turn announces only a status the contract lists" do
+    scope = %{executor_id: "studio_02", home: "home", owner: "owner", opts: [registry: nil]}
+
+    for status <- Protocol.turn_status_atoms(),
+        do: assert(Activity.publish(scope, %{task_id: "task_01"}, status) == :ok)
+
+    assert_raise FunctionClauseError, fn ->
+      Activity.publish(scope, %{task_id: "task_01"}, :paused)
+    end
+  end
 
   test "hidden events never consume a phone cursor or replace the public item" do
     s = row(initial(), "reply", %{"text" => "first", "item_id" => "r1"})

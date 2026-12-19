@@ -447,7 +447,8 @@ defmodule FermixChannels.Companion.CodeChannel do
     visible = status != :progress or Map.has_key?(code.opened, {host, task})
 
     if visible and permitted?(state, host) do
-      frame = %{type: "coding_changed", executor_id: host, task_id: task, status: status}
+      said = Protocol.changed_status(status)
+      frame = %{type: "coding_changed", executor_id: host, task_id: task, status: said}
       with {:noreply, next} <- emit(state, frame), do: wake(next, host)
     else
       {:noreply, state}

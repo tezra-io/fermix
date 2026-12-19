@@ -111,6 +111,44 @@ defmodule FermixCore.Coding.WireContractTest do
         do: assert(errors(frame, "coding_error") == [], frame["code"])
   end
 
+  test "every status a coding_changed can carry is in the contract, and the notice is closed" do
+    assert Protocol.changed_statuses() -- enum("coding_changed_status") == []
+    assert enum("coding_changed_status") -- Protocol.changed_statuses() == []
+    refute "interrupted" in Protocol.changed_statuses()
+
+    for status <- Protocol.turn_statuses() do
+      said = %{
+        "type" => "coding_changed",
+        "coding_v" => 1,
+        "executor_id" => "studio_02",
+        "task_id" => "task_01",
+        "status" => Protocol.changed_status(status)
+      }
+
+      assert errors(said, "coding_changed") == [], status
+      assert Protocol.changed_status(String.to_existing_atom(status)) == said["status"]
+    end
+
+    assert Protocol.changed_status("interrupted") == "stopped"
+    assert Protocol.changed_status(:tail_ended) == "tail_ended"
+
+    for %{"type" => "coding_changed"} = frame <- frames("coding_session.jsonl"),
+        do: assert(errors(frame, "coding_changed") == [])
+
+    base = %{"type" => "coding_changed", "coding_v" => 1, "executor_id" => "studio_02"}
+    assert errors(Map.put(base, "resync", true), "coding_changed") == []
+
+    refute errors(Map.merge(base, %{"task_id" => "t", "status" => "busy"}), "coding_changed") ==
+             []
+
+    refute errors(Map.put(base, "status", "running"), "coding_changed") == []
+
+    refute errors(Map.merge(base, %{"task_id" => "t", "status" => "progress"}), "coding_changed") ==
+             []
+
+    refute errors(Map.put(base, "title", "Check totals"), "coding_changed") == []
+  end
+
   test "a turn's failure is one of the contract's words wherever an app reads it" do
     word = "model_unavailable"
     %{"result" => opened} = reply("r2")

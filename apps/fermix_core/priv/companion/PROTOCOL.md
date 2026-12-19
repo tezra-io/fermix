@@ -2024,6 +2024,16 @@ The reply to `coding_steer` waits for the agent: `accepted` means the agent
 took the message, and `steering_unavailable` means it never read it, so the
 live view shows no `user` item for it.
 
+A `coding_changed` (its shape is `coding_changed` in coding.schema.json)
+takes one of four forms. With only `executor_id`, that computer's list
+changed. With `resync: true`, read that list again. With `task_id` and
+`status`, the session changed: `running`; `needs_input` when a question
+waits; `resolved` when it no longer waits on one; `stopping` while a Stop
+takes effect; the turn's outcome, `completed`, `failed`, `stopped` or
+`unknown`, the words every other reply uses; or `tail_ended` when this
+connection's tail ended. With `status` `progress` it also carries `seq`,
+the newest position of the session's live view.
+
 `pending` holds live cards. If a card says `must_open`, fetch
 `coding_decision` using its ID before offering a response. Use only the
 displayed actions and field options. `coding_answer` must identify the
