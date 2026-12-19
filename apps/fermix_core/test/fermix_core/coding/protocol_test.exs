@@ -627,3 +627,20 @@ defmodule FermixCore.Coding.ProtocolTest do
     assert {:error, _} = Protocol.validate(Map.put(turn, "expected_rev", 0))
   end
 end
+
+defmodule FermixCore.Coding.ProtocolUnnamedFaultTest do
+  # An error reply for a fault that is no code, such as a listing's errno,
+  # leaves its name only in the log, so this module has the log to itself.
+  use ExUnit.Case, async: false
+  alias FermixCore.Coding.Protocol
+
+  test "a fault that is no code goes out as operation_failed and the log names it" do
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{code: "operation_failed"} = Protocol.error("r", {:errno, 5})
+        assert %{code: "operation_failed"} = Protocol.error("r", %{fault: "disk_io_5"})
+      end)
+
+    assert log =~ "{:errno, 5}" and log =~ "disk_io_5"
+  end
+end

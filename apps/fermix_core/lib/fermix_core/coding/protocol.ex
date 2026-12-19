@@ -543,7 +543,14 @@ defmodule FermixCore.Coding.Protocol do
     do: %{failure(id, "attachment_invalid") | message: sentence}
 
   def error(id, reason) when is_atom(reason), do: failure(id, Atom.to_string(reason))
-  def error(id, _), do: error(id, :operation_failed)
+
+  def error(id, reason) do
+    Logger.warning(
+      "Code answered a request with a failure that is not a code: #{inspect(reason)}"
+    )
+
+    error(id, :operation_failed)
+  end
 
   # Only a code with a sentence of its own reaches an app. Any other
   # reason goes out as `operation_failed`, and the log names it.
