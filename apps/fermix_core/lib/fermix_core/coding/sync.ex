@@ -4,6 +4,8 @@ defmodule FermixCore.Coding.Sync do
   is private to the authenticated computer link and follows the last home
   commit. Neither phone nor desktop can advance this cursor.
   """
+  require Logger
+
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Live
@@ -176,9 +178,13 @@ defmodule FermixCore.Coding.Sync do
       "binding_revision" => s.binding_revision
     }
 
+  # Queued Stops go first, and the journal is pulled whatever they answer:
+  # a Stop the computer does not answer stays queued for the next exchange
+  # and never holds back that computer's outcomes and notices.
   defp exchange(s, req) do
-    with :ok <- Stops.drain(s),
-         {:ok, %{"events" => events} = reply} when is_list(events) and length(events) <= 100 <-
+    :ok = stops(s)
+
+    with {:ok, %{"events" => events} = reply} when is_list(events) and length(events) <= 100 <-
            Route.call(s, req),
          true <- authorized?(s),
          :ok <- commit(s, events),
@@ -189,6 +195,18 @@ defmodule FermixCore.Coding.Sync do
       false -> {:error, :not_authorized}
       {:error, reason} -> {:error, reason}
       _ -> {:error, :invalid_change}
+    end
+  end
+
+  defp stops(s) do
+    case Stops.drain(s) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "coding: a queued Stop for #{s.executor_id} is not delivered yet: #{inspect(reason)}"
+        )
     end
   end
 

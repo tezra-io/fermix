@@ -2,6 +2,8 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
   # TwoEngines uses the VM-wide relay dial names.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
   alias FermixChannels.Test.TwoEngines
   alias FermixCore.Coding.Activity
   alias FermixCore.Coding.BriefBatch
@@ -903,6 +905,57 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
     assert {:ok, %{notices: [%{kind: "stopped"}]}} = Service.call(s, inbox)
     assert {:ok, %{status: "stopped"}} = Service.call(s, lookup)
     assert File.read!(Path.join(project, "starts")) == "opened\n"
+  end
+
+  @tag execution: true
+  test "a Stop the linked computer never answers does not hold back its journal", ctx do
+    {s, stop, _, inbox, _} = stop_linked(ctx)
+    task = stop["task_id"]
+    offline = unplug(ctx, s)
+    assert {:ok, %{status: "stop_pending"}} = Service.call(offline, stop)
+    :ok = reconnect_executor(ctx.e)
+    assert {:ok, next, _} = Service.open(ctx.identity, ctx.opts)
+    owner = self()
+
+    unanswered = fn
+      _peer, _cap, "cancel", _args, _actor, _opts ->
+        send(owner, :stop_unanswered)
+        {:error, :connection_lost}
+
+      peer, cap, op, args, actor, opts ->
+        Computers.call(peer, cap, op, args, actor, opts)
+    end
+
+    stuck = %{next | opts: Keyword.put(next.opts, :invoke, unanswered)}
+
+    open =
+      Map.merge(inbox, %{"type" => "coding_open", "request_id" => "reopen", "task_id" => task})
+
+    assert {:ok, %{"pending" => [card], "revision" => rev}} = Service.call(stuck, open)
+
+    answer =
+      Map.merge(open, %{
+        "type" => "coding_answer",
+        "request_id" => "answer",
+        "turn_id" => stop["turn_id"],
+        "decision_id" => card["decision_id"],
+        "digest" => card["digest"],
+        "choice_id" => hd(card["choices"])["id"],
+        "action_window" => next.window,
+        "expected_rev" => rev
+      })
+
+    assert {:ok, %{"accepted" => true}} = Service.call(stuck, answer)
+    assert_receive {:coding_activity, _, ^task, :completed}, 15_000
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{notices: notices}} = Service.call(stuck, inbox)
+        assert [%{kind: "completed"}] = Enum.filter(notices, &(&1.kind != "request"))
+      end)
+
+    assert_received :stop_unanswered
+    assert log =~ "a queued Stop for #{inbox["executor_id"]} is not delivered yet"
   end
 
   @tag execution: true
