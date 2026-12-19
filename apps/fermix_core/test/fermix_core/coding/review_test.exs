@@ -80,7 +80,7 @@ defmodule FermixCore.Coding.ReviewTest do
     s = scope(ctx, fn op -> flunk("unexpected catalog call #{inspect(op)}") end)
     id = ticket(s, original())
 
-    assert Review.call(s, gone(ctx), evidence(id, "d1")) == {:error, :no_commit}
+    assert Review.call(s, gone(ctx), evidence(id, "d1")) == {:error, :invalid_git_directory}
     assert Review.call(s, gone(ctx), evidence(id, "other")) == {:error, :stale_preview}
   end
 
@@ -103,7 +103,7 @@ defmodule FermixCore.Coding.ReviewTest do
     s = scope(ctx, fn {:review, {:read, _, "r1"}} -> {:error, @fault} end)
     review = %{source: gone(ctx), request: original(), fingerprint: "e1"}
 
-    assert Review.instruction(s, %{review: review}, "Check.") == {:error, :no_commit}
+    assert Review.instruction(s, %{review: review}, "Check.") == {:error, :invalid_git_directory}
 
     forward = Map.put(gone(ctx), :forward, {"r1", ["f1"]})
     assert Review.instruction(s, forward, "Fix.") == {:error, @fault}
@@ -150,8 +150,8 @@ defmodule FermixCore.Coding.ReviewTest do
     assert {:ok, %{stale: false}} = Review.call(s, t, findings)
     assert {:ok, %{forward: {"r1", ["f1"]}}} = Review.selection_for_send(s, t, send)
 
-    assert Review.call(s, gone(ctx), findings) == {:error, :no_commit}
-    assert Review.selection_for_send(s, gone(ctx), send) == {:error, :no_commit}
+    assert Review.call(s, gone(ctx), findings) == {:error, :invalid_git_directory}
+    assert Review.selection_for_send(s, gone(ctx), send) == {:error, :invalid_git_directory}
 
     path = Path.join(dir, "notes.txt")
     File.chmod!(path, 0o000)

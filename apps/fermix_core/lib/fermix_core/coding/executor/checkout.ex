@@ -72,7 +72,10 @@ defmodule FermixCore.Coding.Executor.Checkout do
          bytes: file.size
        }}
     else
-      _ -> {:error, :evidence_unavailable}
+      # A file whose committed or staged bytes are not text, or too many to
+      # review, has no evidence; a Git or comparison fault keeps its code.
+      false -> {:error, :evidence_unavailable}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -123,14 +126,34 @@ defmodule FermixCore.Coding.Executor.Checkout do
     end
   end
 
+  @doc """
+  The commit the checkout at `root` is on. A repository with no commit and
+  a folder outside Git are `no_commit`: there is nothing to compare with.
+  A repository Git cannot read is `invalid_git_directory`.
+  """
   @spec head(String.t()) :: {:ok, String.t()} | {:error, term()}
   def head(root) when is_binary(root) do
-    with {:ok, data} <- git(root, ~w(rev-parse --verify HEAD)),
-         name = String.trim(data),
-         true <- Regex.match?(@oid, name) do
-      {:ok, name}
-    else
-      _ -> {:error, :no_commit}
+    case run_git(root, ~w(rev-parse --verify --quiet HEAD)) do
+      {:ok, data} -> commit(String.trim(data))
+      # `--quiet` makes a HEAD that names no commit exit 1, saying nothing.
+      {:error, {:exit, 1}} -> {:error, :no_commit}
+      {:error, {:exit, 128}} -> outside(root)
+      {:error, {:exit, _code}} -> {:error, :invalid_git_directory}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp commit(name) do
+    if Regex.match?(@oid, name), do: {:ok, name}, else: {:error, :invalid_git_directory}
+  end
+
+  # Git finds no repository in a folder outside Git, which has no commit to
+  # compare with, and in one whose `.git` it cannot read, which is a fault.
+  defp outside(root) do
+    case File.lstat(Path.join(root, ".git")) do
+      {:error, :enoent} -> {:error, :no_commit}
+      {:ok, _unreadable} -> {:error, :invalid_git_directory}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -158,15 +181,29 @@ defmodule FermixCore.Coding.Executor.Checkout do
     end
   end
 
+  # Git ran and refused: a repository it cannot read, or an object or
+  # revision the repository lacks.
   defp git(root, args) do
-    with {:ok, binary} <- executable("git"),
-         {:ok, %{exit: 0, truncated?: false, stdout: data}} <-
-           CommandRunner.run(binary, @git ++ args, options(root)) do
-      {:ok, data}
-    else
-      {:ok, %{truncated?: true}} -> {:error, :file_too_large}
-      _ -> {:error, :git_unavailable}
+    case run_git(root, args) do
+      {:error, {:exit, _code}} -> {:error, :invalid_git_directory}
+      result -> result
     end
+  end
+
+  defp run_git(root, args) do
+    with {:ok, binary} <- executable("git") do
+      case CommandRunner.run(binary, @git ++ args, options(root)) do
+        {:ok, %{exit: 0, truncated?: false, stdout: data}} -> {:ok, data}
+        {:ok, %{truncated?: true}} -> {:error, :file_too_large}
+        {:ok, %{exit: code}} -> {:error, {:exit, code}}
+        {:error, reason} -> not_run(reason)
+      end
+    end
+  end
+
+  defp not_run(reason) do
+    Logger.warning("Code could not run git: #{inspect(reason)}")
+    {:error, :git_unavailable}
   end
 
   defp executable(tool) do
