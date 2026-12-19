@@ -1841,7 +1841,8 @@ of `managed`, `external`, `idle` and `unknown`; read the hold from
 holds the shape of a row (`coding_row`), an item (`coding_item`, its
 `kind` one of `coding_item_kind`, each kind with fields of its own and no
 others), coverage and the list, rows, open, history, live and details
-replies, with a golden reply for each in `fixtures/coding_replies.jsonl`;
+replies, each closed at its top as at every level below it, with a golden
+reply for each in `fixtures/coding_replies.jsonl`;
 the history reply is the page the engine gives for a Claude Code
 transcript. The same file has a golden, each the engine's own reply with
 its handles renamed, for the `coding_hello` frame and for the status,
@@ -1853,6 +1854,18 @@ live item (`coding_live_item`, in a `coding_live` or `coding_open` answer)
 is an item as history gives it, with its `seq`; a `progress` or `usage`
 item, a reply still streaming, a `gap` in place of such a reply, or the
 `user` item of an accepted steer, has no `item_id`.
+Beside the row's fields, all but `restricted`, `pinned` and `archived`, the
+`coding_open` reply carries `mode`, the agent's permission mode or sandbox;
+`effective`, the permissions the agent confirmed when Fermix last launched
+it (the values `coding_options` reports as `effective`); `observed_model`,
+`started_at`, `last_activity` and `ended_at` of the latest turn, in Unix
+seconds; `notify_when_finished`; `source_task` and `source_revision`, the
+session it was forked or built from; `spec_id` for a build; `purpose`, the
+intent that started it (`start`, `build` or `fork`); and the live view's
+`seq`, `items`, `pending` and `resync`, with `turn_id` while a Fermix turn
+runs. A `coding_live` reply carries `turn_id`, null when no Fermix turn
+runs, and, while one does, `observed_at`, when it last reported, in Unix
+seconds.
 The primary model stays attached to the task even during review. Unknown
 observations and handles are null. Pages carry `coverage` for each source
 with its agent, state and last observation in Unix seconds. An

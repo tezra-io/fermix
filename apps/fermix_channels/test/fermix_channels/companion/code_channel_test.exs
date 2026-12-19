@@ -861,7 +861,9 @@ defmodule FermixChannels.Companion.CodeChannelTest do
              "change_cursor" => next,
              "rows" => [%{"task_id" => task, "revision" => 1, "title" => "New task"}],
              "more" => false
-           } = Jason.decode!(line)
+           } = frame = Jason.decode!(line)
+
+    assert WireSchema.errors(frame, WireSchema.ref("coding_rows"), @schema) == []
 
     refute line =~ "native_secret"
     refute line =~ ctx.home

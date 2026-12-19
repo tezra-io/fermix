@@ -132,6 +132,20 @@ defmodule FermixCore.Coding.WireContractTest do
     refute errors(said.(251), "coding_open_result") == []
   end
 
+  # A reply is closed at its top as well as in its rows and items: a field
+  # the contract does not name, a native handle or a path, is refused.
+  test "every golden reply is closed at its top" do
+    for frame <- frames("coding_replies.jsonl") do
+      {value, name} =
+        case frame do
+          %{"type" => type} when type in ~w(coding_rows coding_hello) -> {frame, type}
+          %{"request_id" => id, "result" => result} -> {result, @replies[id]}
+        end
+
+      refute errors(Map.put(value, "native_id", "019a2b3c"), name) == [], name
+    end
+  end
+
   # The apps read the example exchanges as what the engine sends, so every
   # frame in them whose kind has a schema holds to it: a server frame by
   # its type, a request by the root, a reply by its request's type, a
