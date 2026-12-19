@@ -328,7 +328,8 @@ defmodule FermixCore.Coding.WorkerManager do
             timer: nil
         }
 
-        Enum.reduce(Map.keys(state.operations), ready, &dispatch(&2, &1))
+        waiting = for {id, %{spec: spec}} <- state.operations, is_map(spec), do: id
+        Enum.reduce(waiting, ready, &dispatch(&2, &1))
 
       {:error, reason} ->
         lost(state, reason)
@@ -417,8 +418,15 @@ defmodule FermixCore.Coding.WorkerManager do
 
   defp deliver(op, result), do: GenServer.reply(op.from, result)
 
-  defp owner_lost(%{stage: :booting} = state, id), do: complete(state, id, {:error, :cancelled})
-  defp owner_lost(state, id), do: cancel_once(state, id)
+  defp owner_lost(state, id) do
+    cond do
+      reported?({id, state.operations[id]}) -> state
+      state.stage == :booting -> complete(state, id, {:error, :cancelled})
+      true -> cancel_once(state, id)
+    end
+  end
+
+  defp reported?({_id, op}), do: match?(%{pending_exit: {_, _}}, op)
 
   defp cancel_once(state, id) do
     if state.operations[id].cancelled do
@@ -452,8 +460,12 @@ defmodule FermixCore.Coding.WorkerManager do
     end
   end
 
+  # An operation whose exit the worker already reported keeps waiting for
+  # its store's reap acknowledgement: the worker has no part in that.
   defp lost(state, reason) do
-    for {_id, op} <- state.operations do
+    {reported, interrupted} = Map.split_with(state.operations, &reported?/1)
+
+    for {_id, op} <- interrupted do
       Process.demonitor(op.ref, [:flush])
       sweep(op)
       deliver(op, {:error, reason})
@@ -461,16 +473,17 @@ defmodule FermixCore.Coding.WorkerManager do
 
     # No worker is left to report these groups reaped: each store checks
     # the fences they leave at its first wait.
-    stores = for {_id, %{lease: %{store: store}}} <- state.operations, uniq: true, do: store
+    stores = for {_id, %{lease: %{store: store}}} <- interrupted, uniq: true, do: store
     Enum.each(stores, &MachineStore.recheck/1)
 
-    stopped = shutdown(%{state | operations: %{}, refs: %{}})
+    refs = Map.filter(state.refs, fn {_ref, id} -> is_map_key(reported, id) end)
+    stopped = shutdown(%{state | operations: reported, refs: refs})
     budget = state.budget - 1
     timer = state.budget_timer || renew_budget()
     stage = if budget <= 0, do: :suspended, else: :stopped
 
     Logger.warning(
-      "Coding worker #{stage}: #{inspect(reason)}; #{map_size(state.operations)} operations interrupted"
+      "Coding worker #{stage}: #{inspect(reason)}; #{map_size(interrupted)} operations interrupted"
     )
 
     %{stopped | stage: stage, budget: budget, budget_timer: timer}

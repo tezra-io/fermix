@@ -333,10 +333,10 @@ defmodule FermixCore.Coding.Live do
     Process.demonitor(s.watch, [:flush])
 
     cond do
-      WorkerManager.unconfirmed?(result) -> settle(s, "unknown", "worker_lost")
+      WorkerManager.unconfirmed?(result) -> settle(s, "unknown", Wire.reason(result))
       s.outcome -> settle(s, s.outcome, s.reason)
       s.stopping -> settle(s, "interrupted", "owner_stop")
-      true -> settle(s, "failed", "incomplete_result")
+      true -> settle(s, "failed", ended(s, result))
     end
   end
 
@@ -617,6 +617,14 @@ defmodule FermixCore.Coding.Live do
       {:error, reason} -> {:unverified, reason}
     end
   end
+
+  # The exit code is not a word the apps know: it goes to the log.
+  defp ended(s, {:ok, %{exit: code}} = result) when is_integer(code) do
+    Logger.info("Coding turn #{s.r.turn_id}: the CLI exited #{code} without a result")
+    Wire.reason(result)
+  end
+
+  defp ended(_s, result), do: Wire.reason(result)
 
   defp settle(s, outcome, reason) do
     release = if outcome == "unknown", do: :fence, else: :release

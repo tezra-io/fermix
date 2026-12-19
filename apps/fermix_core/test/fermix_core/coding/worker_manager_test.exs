@@ -342,6 +342,27 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert_receive {:trace, ^store, :receive, {:"$gen_cast", :recheck_fences}}
   end
 
+  test "a lost worker leaves an exit it already reported to its reap acknowledgement" do
+    target = start_worker(restart_budget: 2)
+    spec = %{command("reported") | program: "/bin/sh", argv: ["-c", "read line"]}
+    store = spec.lease.store
+    session = :trace.session_create(:worker_lost_reported, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    assert {:ok, %{ref: ref} = stream} = WorkerManager.start(spec, target)
+    1 = :trace.process(session, store, true, [:receive])
+    :ok = :sys.suspend(store)
+    assert :ok = WorkerManager.input(stream, "done\n")
+    assert_receive {:trace, ^store, :receive, {:"$gen_cast", {:reaped, ^target, ^ref, _}}}, 10_000
+
+    %{port: port} = :sys.get_state(target)
+    send(target, {port, {:data, "invalid envelope"}})
+    assert %{status: :stopped} = WorkerManager.status(target)
+    refute_received {:command_host_exit, ^ref, _}
+
+    :ok = :sys.resume(store)
+    assert_receive {:command_host_exit, ^ref, {:ok, %{exit: 0}}}, 10_000
+  end
+
   test "a command finishes with its own output and inherited secrets absent" do
     target = start_worker()
     spec = %{command("probe") | program: "/usr/bin/env", mode: "probe", source: "setup"}

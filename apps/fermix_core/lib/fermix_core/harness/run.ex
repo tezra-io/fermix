@@ -44,6 +44,7 @@ defmodule FermixCore.Harness.Run do
 
   require Logger
 
+  alias FermixCoding.Wire
   alias FermixCore.Coding.Native
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Harness.Artifacts
@@ -649,11 +650,12 @@ defmodule FermixCore.Harness.Run do
   defp classify_host_result(_state, {:error, :cancelled}, _summary),
     do: {"cancelled", nil, %{}}
 
-  defp classify_host_result(_state, {:error, {:subscriber_stalled, _bytes}}, _summary),
-    do: {"failed", "subscriber_stalled", %{}}
-
-  defp classify_host_result(_state, {:error, reason}, _summary),
-    do: {"failed", "host_error:#{inspect(reason)}", %{}}
+  # Without proof that the process group is gone the run is interrupted, as
+  # when the worker manager itself is lost. The worker's word is the reason.
+  defp classify_host_result(_state, {:error, _} = result, _summary) do
+    status = if WorkerManager.unconfirmed?(result), do: "interrupted", else: "failed"
+    {status, Wire.reason(result), %{}}
+  end
 
   defp from_outcome(:completed, code), do: {"completed", nil, %{exit_code: code}}
 

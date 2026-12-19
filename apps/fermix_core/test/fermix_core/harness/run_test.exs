@@ -398,6 +398,29 @@ defmodule FermixCore.Harness.RunTest do
     end
   end
 
+  describe "worker loss" do
+    test "a worker lost under a live manager ends the run as a lost manager does", ctx do
+      stub =
+        FakeVendorCli.write!(ctx.stub_dir,
+          lines: [
+            ~s({"type":"thread.started","thread_id":"#{@codex_session}"}),
+            ~s({"type":"turn.started"})
+          ],
+          hang_after: 1
+        )
+
+      {run_id, pid} = start_run(ctx, CodexExec, stub, %{})
+      assert await_session_id(ctx.repo, run_id) == @codex_session
+
+      %{port: port} = :sys.get_state(ctx.worker)
+      send(ctx.worker, {port, {:data, "invalid envelope"}})
+
+      assert_receive {:harness_report_terminal, ^run_id, "interrupted", fields}, @arrival_ms
+      refute_run_alive(pid)
+      assert fields.reason == "worker_lost"
+    end
+  end
+
   describe "artifact spool bound" do
     test "a huge stream truncates the spool but the run completes", ctx do
       middle =

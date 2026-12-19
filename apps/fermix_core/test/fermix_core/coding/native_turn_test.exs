@@ -271,6 +271,32 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert [%{"id" => 4, "method" => "turn/steer"}] = lines(ctx, "steers")
   end
 
+  # Ends the running turn `id` with `result`, as its worker manager delivers it.
+  defp worker_exit(ctx, id, result) do
+    s = ctx.s
+    assert [{live, _}] = Registry.lookup(s.opts[:active], {s.home, s.executor_id, s.owner, id})
+    %{stream: %{ref: ref}} = :sys.get_state(live)
+    send(live, {:command_host_exit, ref, result})
+  end
+
+  test "the worker's own reason for ending a turn reaches the turn's row", ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    worker_exit(ctx, id, {:error, {:subscriber_stalled, 2_097_300}})
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+    assert %{last_result: "failed", failure: "subscriber_stalled"} = detail(ctx, id)
+  end
+
+  test "a cleanup the worker could not confirm leaves the turn unknown, in its words", ctx do
+    receipt = start(ctx, "claude", [:handshake, :started, {:read, "rest"}])
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :running}, 15_000
+    worker_exit(ctx, id, {:error, {:cleanup_unconfirmed, :process_group}})
+    assert_receive {:coding_activity, _, ^id, :unknown}, 15_000
+    assert %{last_result: "unknown", failure: "cleanup_unconfirmed"} = detail(ctx, id)
+  end
+
   test "a steer before the native turn starts is refused and reaches no agent" do
     s = %{
       r: %{turn_id: "turn"},

@@ -115,6 +115,21 @@ defmodule FermixCoding.Wire do
 
   def exit_result(_frame), do: {:error, {:cleanup_unconfirmed, :invalid_exit}}
 
+  @doc """
+  The word a turn or a run records when its operation ended without the
+  provider's own outcome: a CLI that closed without a result, a stall, a
+  limit, an unconfirmed cleanup, or the engine's word for a worker it lost.
+  """
+  @spec reason({:ok, map()} | {:error, atom() | {atom(), term()}}) :: String.t()
+  def reason({:ok, %{truncated?: true}}), do: "output_limit"
+  def reason({:ok, %{exit: _}}), do: "incomplete_result"
+
+  def reason({:error, {kind, _}})
+      when kind in [:subscriber_stalled, :timeout, :cleanup_unconfirmed],
+      do: Atom.to_string(kind)
+
+  def reason({:error, reason}) when is_atom(reason), do: Atom.to_string(reason)
+
   @doc "Port options remove the parent's environment including provider secrets."
   @spec environment(map()) :: [{charlist(), charlist() | false}]
   def environment(env) when is_map(env) do
