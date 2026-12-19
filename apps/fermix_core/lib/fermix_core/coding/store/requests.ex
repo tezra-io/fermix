@@ -6,8 +6,8 @@ defmodule FermixCore.Coding.Store.Requests do
   request from the first one's receipt. The home's side, which decides
   when to claim, is `Coding.Home.Requests`.
   """
-  alias FermixCore.Coding.Home.Stops
   alias FermixCore.Coding.Store.Projects
+  alias FermixCore.Coding.Store.Stops
   alias FermixCore.StoreSql, as: DB
 
   @safe ~w(upload_id login_id cancelled executor_id revision task_id thread_id turn_id status accepted folder_id approved
