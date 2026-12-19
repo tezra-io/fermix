@@ -6,6 +6,7 @@ defmodule FermixCore.Home.ReadableTest do
   alias FermixCore.Home.Archive.Manifest
   alias FermixCore.Home.Readable
   alias FermixCore.Memory.Repo
+  alias FermixCore.StoreFloor
   alias FermixTestSupport.SafeRm
 
   describe "readable?/2" do
@@ -161,16 +162,24 @@ defmodule FermixCore.Home.ReadableTest do
     # default fills: the format stays. That engine never moves the cursor, so
     # a newer engine started after it may push the newest unread row of the
     # last day once more.
-    # 79–84 (M61) add Code's home identity, routing, projects, brief grants,
-    # device permissions and notice receipts. The new triggers and indexes
-    # touch only those new tables. Older engines still read and write the
-    # same chat and harness columns. The machine settings and execution
-    # ledger stay on the computer, outside the portable home.
-    # 86 (WP5, the store's floor) adds a one-row table an engine at this
-    # format never reads. Its floor is 0 until a migration declares one, and a
-    # migration that does is one an older engine cannot read: it raises the
-    # format as well as the floor.
+    # 79–85 (M61) add Code's home identity, routing, projects, brief grants,
+    # device permissions, notice receipts, the routes that stop a turn and a
+    # notice's count of deferred sends (a whole number from 0 with a default,
+    # on a table of Code's own). The new triggers and indexes touch only those
+    # new tables. Older engines still read and write the same chat and harness
+    # columns. The machine settings and execution ledger stay on the computer,
+    # outside the portable home.
+    # 86 (WP5, the store's floors) adds a table, one row per floor, that an
+    # engine at this format never reads. It holds none until a migration
+    # declares one, and a migration that does is one an older engine cannot
+    # read: it raises the format as well (`@floors_by_format`).
     @migrations Enum.to_list(1..39) ++ [41, 42, 43] ++ Enum.to_list(45..86)
+    # Each home format with the memory.db floors (`StoreFloor`) its homes may
+    # hold. A floor is a migration an older engine cannot read, so a home
+    # whose store holds one that engine lacks is a home it cannot read either:
+    # a floor added raises the format, which gets a row of its own here. A
+    # released row never changes.
+    @floors_by_format %{1 => []}
     @manifest_keys ~w(created_at engine_version files format home_format home_root host links
                       primary_epoch)
     @entry_keys ~w(bytes mode path sha256)
@@ -202,6 +211,19 @@ defmodule FermixCore.Home.ReadableTest do
                "read a home a new one ran on (a column it uses renamed, dropped or retyped, a " <>
                "constraint its writes break), raise @home_format in FermixCore.Home.Readable; " <>
                "then list the migration here."
+    end
+
+    test "memory.db's floors are the ones the home format holds" do
+      floors = StoreFloor.required(Repo.migration_floors())
+      format = Readable.home_format()
+      held = Map.get(@floors_by_format, format)
+
+      assert held == floors,
+             "memory.db's floors are #{numbers(floors)}, and home format #{format} holds " <>
+               "#{inspect(held, charlists: :as_lists)}: an engine at an older format cannot " <>
+               "read a store holding a floor it lacks, so it must refuse an archive or a move " <>
+               "of that home too. Raise @home_format in FermixCore.Home.Readable and add its " <>
+               "row to @floors_by_format here; never change a released row."
     end
 
     test "every manifest key was decided" do
