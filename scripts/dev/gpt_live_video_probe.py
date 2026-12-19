@@ -27,6 +27,9 @@ Scenarios (`--only` picks some; all run by default):
   handoff      A hand-off raised while the picture is shared: does the
                delegation event carry anything about the picture?
   old_model    A video offer to gpt-live-1.1: the words of the refusal.
+  bare_offer   The offer a helper beside the engine would make: no data channel,
+               the session's text input carrying a greeting as the engine's
+               does. Does OpenAI take it, and does the voice greet?
 
 Each checker is proven to fail on a deliberately broken record first
 (`--self-test`, which spends nothing). A live run costs money: about $0.05 a
@@ -182,6 +185,18 @@ def check_old_model(status: int, body: str) -> tuple[bool, str]:
     return True, f"{status}: {body[:300]}"
 
 
+def check_bare_offer(record: Record) -> tuple[bool, str]:
+    responses = record.of("http.response")
+    if not responses or not 200 <= responses[0].get("status", 0) < 300:
+        return False, f"refused: {responses[0] if responses else 'no response'}"
+    if not record.of("session.started"):
+        return False, "accepted, but no session.started on the sideband"
+    said = record.assistant_text()
+    if not said.strip():
+        return False, "started, but the voice said nothing to its greeting"
+    return True, f"started without a data channel; greeted {said[:100]!r}"
+
+
 def parse_sdp(sdp: str) -> dict:
     """Per media kind: its port, direction and the codec names it lists."""
     sections: dict = {}
@@ -240,6 +255,16 @@ def self_test() -> int:
 
     if check_old_model(201, "{}")[0]:
         failures.append("old_model passed when the offer was accepted")
+
+    refused_bare = Record("t")
+    refused_bare.add("http", {"type": "http.response", "status": 400, "body": "no data channel"})
+    if check_bare_offer(refused_bare)[0]:
+        failures.append("bare_offer passed when the offer was refused")
+    mute_bare = Record("t")
+    mute_bare.add("http", {"type": "http.response", "status": 201, "body": {}})
+    mute_bare.add("sideband", {"type": "session.started", "session": {"id": "s"}})
+    if check_bare_offer(mute_bare)[0]:
+        failures.append("bare_offer passed when the voice never greeted")
 
     for failure in failures:
         print(f"FAIL {failure}")
@@ -397,23 +422,31 @@ def post_session(api_key: str, body: dict) -> tuple[int, dict | str]:
         return error.code, error.read().decode(errors="replace")
 
 
-def webrtc_body(model: str, sdp: str) -> dict:
-    return {"session": {"model": model, "instructions": INSTRUCTIONS,
-                        "audio": {"output": {"voice": "marin"}},
-                        "delegation": {"type": "client"}, "store": False},
-            "transport": {"type": "webrtc", "sdp": sdp}}
+GREETING = "Greet the owner in one short casual line, then listen."
+
+
+def webrtc_body(model: str, sdp: str, greet: bool = False) -> dict:
+    session = {"model": model, "instructions": INSTRUCTIONS, "audio": {"output": {"voice": "marin"}},
+               "delegation": {"type": "client"}, "store": False}
+    if greet:
+        session["input"] = [{"type": "message", "role": "developer",
+                             "content": [{"type": "input_text", "text": GREETING}]}]
+    return {"session": session, "transport": {"type": "webrtc", "sdp": sdp}}
 
 
 class RtcCall:
     """One WebRTC session: a peer connection, its data channel and a sideband."""
 
-    def __init__(self, api_key: str, record: Record, model: str, video_fps: float | None):
+    def __init__(self, api_key: str, record: Record, model: str, video_fps: float | None,
+                 data_channel: bool = True, greet: bool = False):
         from aiortc import RTCPeerConnection
 
         self.api_key = api_key
         self.record = record
         self.model = model
         self.video_fps = video_fps
+        self.data_channel = data_channel
+        self.greet = greet
         self.pc = RTCPeerConnection()
         Mic, Camera = media_tracks()
         self.mic = Mic()
@@ -433,11 +466,12 @@ class RtcCall:
         self.pc.addTrack(self.mic)
         if self.video_fps is not None:
             self.video = self.pc.addTransceiver("video", direction="sendonly")
-        self.channel = self.pc.createDataChannel("oai-events")
+        if self.data_channel:
+            self.channel = self.pc.createDataChannel("oai-events")
 
-        @self.channel.on("message")
-        def on_message(message):
-            self.record.add("dc", json.loads(message))
+            @self.channel.on("message")
+            def on_message(message):
+                self.record.add("dc", json.loads(message))
 
         @self.pc.on("track")
         def on_track(track):
@@ -463,7 +497,7 @@ class RtcCall:
         from aiortc import RTCSessionDescription
 
         status, body = await asyncio.to_thread(post_session, self.api_key,
-                                               webrtc_body(self.model, self.offer_sdp))
+                                               webrtc_body(self.model, self.offer_sdp, self.greet))
         shown = dict(body) if isinstance(body, dict) else body
         if isinstance(shown, dict) and isinstance(shown.get("transport"), dict):
             self.answer_sdp = shown["transport"].get("sdp", "")
@@ -567,6 +601,19 @@ async def rtc_codecs(api_key: str, record: Record) -> str:
     return call.answer_sdp
 
 
+async def rtc_bare_offer(api_key: str, record: Record) -> None:
+    call = RtcCall(api_key, record, MODEL, 1.0, data_channel=False, greet=True)
+    await call.offer()
+    status, body = await call.open()
+    if not 200 <= status < 300:
+        await call.pc.close()
+        return
+    await call.attach(body["session"]["id"])
+    await wait_for(record, ("session.started",), 15)
+    await asyncio.sleep(8)
+    await call.close()
+
+
 async def rtc_old_model(api_key: str, record: Record) -> tuple[int, str]:
     call = RtcCall(api_key, record, OLD_MODEL, 1.0)
     await call.offer()
@@ -636,12 +683,19 @@ async def run(api_key: str, out: Path, only: set[str]) -> int:
         record.write(out)
         report("old_model", check_old_model(status, body))
 
+    if "bare_offer" in only:
+        record = Record("bare_offer")
+        await rtc_bare_offer(api_key, record)
+        record.write(out)
+        report("bare_offer", check_bare_offer(record))
+
     (out / "summary.json").write_text(json.dumps(
         [{"scenario": name, "pass": ok, "detail": detail} for name, ok, detail in results], indent=2))
     return 0 if all(ok for _, ok, _ in results) else 1
 
 
-SCENARIOS = ["ws_audio", "voices", "codecs", "see_stills", "see_video", "handoff", "old_model"]
+SCENARIOS = ["ws_audio", "voices", "codecs", "see_stills", "see_video", "handoff", "old_model",
+             "bare_offer"]
 
 
 def main() -> int:
