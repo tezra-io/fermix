@@ -1999,7 +1999,9 @@ For `coding_error`, use `code` to choose recovery and `message` to
 explain it. A `stale_revision` also returns the current `revision`.
 `stale_preview`, `stale_spec` and `invalid_finding` mean the selection
 changed. A store, git or file fault keeps its own code, such as
-`store_unavailable` or `no_commit`. Every code arrives with a `message`
+`store_unavailable` or `invalid_git_directory`; `no_commit` means only
+that the checkout has no commit to compare with (a repository with none,
+or a folder outside Git). Every code arrives with a `message`
 of its own; a failure the computer has no sentence for arrives as
 `operation_failed`. coding.schema.json lists every code in
 `coding_error_code` and closes the reply as `coding_error`.
@@ -2500,7 +2502,12 @@ account and current grant. No absolute path is accepted.
 Validate the returned MIME, size and SHA-256. Pull `coding_blob` starting
 at offset zero, with its blob ID and digest, one chunk at a time. Use
 `next_offset` until `done`. Bytes are Base64. A mismatch, revoked grant
-or expiry discards the entire partial preview. A viewer can release early
+or expiry discards the entire partial preview. Each chunk comes only from
+the file the preview opened: once that file changed, `coding_blob`
+answers `file_changed`; when the computer could not check it, the fault's
+own code (`store_unavailable`, `invalid_git_directory`, or
+`operation_failed` for a file it could not look at), and the file may be
+unchanged. Either ends the preview. A viewer can release early
 with `coding_release`. Opening another preview on this device and executor
 or closing the task releases the prior snapshot. Fetching never changes
 the worktree or drives the agent.
@@ -2511,7 +2518,8 @@ In a design session pick a text file from `coding_files` and inspect its
 current digest. For an outside spec use `coding_spec_files` and
 `coding_spec_read` on an approved folder. Require the complete selected
 content before approving. `coding_approve_spec` confirms SHA-256 and
-the current project, folder and source revisions. The source revision
+the current project, folder and source revisions; a named task from
+another project is refused `wrong_project`. The source revision
 is the task revision when a task is named, or the grant revision for an
 outside spec.
 
