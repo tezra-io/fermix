@@ -3,10 +3,32 @@ defmodule FermixCore.Coding.Recovery do
   Check an interrupted writer's group without signalling a persisted OS
   identity. Only an absent group or a previously recorded reap releases
   the same reservation generation. This never changes the turn outcome.
+
+  The fence check runs only inside `Harness.MachineStore`, on one schedule
+  the store keeps in its state under `:fences`: at boot, on
+  `coding_check`/`coding_refresh` (`:recheck_fences`), soon after a worker
+  is lost (`MachineStore.recheck/1`), soon after a commit leaves a fence
+  that was not there before, and again while any fence is left, the wait
+  doubling from 1 s to a cap of 60 s, where it stays until the last fence
+  is released. Each fence is checked on its own: one whose
+  group cannot be checked is logged once when that starts and once when it
+  ends, stays fenced, and never stops the others.
   """
+  require Logger
+
   alias FermixCore.Coding.Admission
   alias FermixCore.Coding.NativeEvidence
   alias FermixCore.Harness.MachineStore
+
+  @first_ms 1_000
+  @cap_ms 60_000
+
+  @type counts :: %{
+          released: non_neg_integer(),
+          held: non_neg_integer(),
+          failed: %{optional({String.t(), String.t()}) => term()},
+          left: [list()]
+        }
 
   @spec notify(map(), map(), map()) :: {:ok, map()} | {:error, term()}
   def notify(s, t, %{"notify_when_finished" => on, "expected_rev" => rev})
@@ -58,27 +80,125 @@ defmodule FermixCore.Coding.Recovery do
 
   defp op(store, op), do: MachineStore.operation({:catalog, {:outcomes, op}}, server: store)
 
-  @spec writers(GenServer.server(), function()) :: {:ok, map()} | {:error, term()}
-  def writers(store, check \\ &FermixNif.check_pgid/1) when is_function(check, 1) do
-    reconcile(fn op -> MachineStore.operation(op, server: store) end, check)
+  @doc "The schedule a store starts with: no fence known, nothing armed."
+  @spec idle() :: map()
+  def idle, do: %{rows: [], wait: nil, token: nil, timer: nil, failed: %{}}
+
+  @doc """
+  Checks every fenced writer whose turn has settled, in the store's own
+  process, and schedules the next check while a fence is left.
+  """
+  @spec pass(map()) :: {{:ok, counts()} | {:error, term()}, map()}
+  def pass(%{status: :open, conn: conn, group_check: check} = state) do
+    result = reconcile(&Admission.execute(conn, &1), check)
+    {result, scheduled(state, result)}
   end
 
-  @doc "Called in the writer's boot continuation before opening admission."
-  @spec boot(term()) :: {:ok, map()} | {:error, term()}
-  def boot(conn), do: reconcile(&Admission.execute(conn, &1), &FermixNif.check_pgid/1)
+  @doc """
+  After each store commit: a fence that was not there before starts the
+  schedule at its first wait, and none left ends it.
+  """
+  @spec watch(map()) :: map()
+  def watch(%{status: :open} = state), do: listed(state, &(&1 -- state.fences.rows != []))
+  def watch(state), do: state
 
-  defp reconcile(execute, check) do
-    with {:ok, rows} <- execute.(:fences) do
-      Enum.reduce_while(rows, {:ok, %{released: 0, held: 0}}, &recover(&1, &2, execute, check))
+  @doc "A worker was lost: check the fences at the first wait."
+  @spec soon(map()) :: map()
+  def soon(%{status: :open} = state), do: listed(state, fn _rows -> true end)
+  def soon(state), do: state
+
+  @doc "The scheduled check, when `token` is still the armed one."
+  @spec due(map(), reference()) :: map()
+  def due(%{status: :open, fences: %{token: token}} = state, token) do
+    {_counts, next} = pass(state)
+    next
+  end
+
+  def due(state, _stale), do: state
+
+  # A list that cannot be read is armed anyway: the pass reads it again
+  # and reports a failure that lasts.
+  defp listed(state, restart?) do
+    case Admission.execute(state.conn, :fences) do
+      {:ok, []} -> ended(state)
+      {:ok, rows} -> if restart?.(rows), do: arm(state, rows, @first_ms), else: state
+      {:error, _unread} -> arm(state, state.fences.rows, @first_ms)
     end
   end
 
-  defp recover(row, {:ok, counts}, execute, check) do
+  defp scheduled(state, {:ok, %{left: [], failed: failed}}),
+    do: state |> reported(failed) |> ended()
+
+  defp scheduled(state, {:ok, %{left: left, failed: failed}}),
+    do: state |> reported(failed) |> arm(left, later(state.fences))
+
+  # The list itself could not be read: what was known about each fence stands.
+  defp scheduled(%{fences: fences} = state, {:error, reason}) do
+    state
+    |> reported(Map.put(fences.failed, :fences, reason))
+    |> arm(fences.rows, later(fences))
+  end
+
+  defp arm(%{fences: fences} = state, rows, wait) do
+    cancel(fences)
+    token = make_ref()
+    timer = if state.timer_enabled, do: Process.send_after(self(), {:recheck_fences, token}, wait)
+    %{state | fences: %{fences | rows: rows, wait: wait, token: token, timer: timer}}
+  end
+
+  defp ended(state) do
+    %{fences: fences} = reported(state, %{})
+    cancel(fences)
+    %{state | fences: idle()}
+  end
+
+  defp cancel(%{timer: nil}), do: :ok
+  defp cancel(%{timer: timer}), do: _left = Process.cancel_timer(timer)
+
+  defp later(%{wait: nil}), do: @first_ms
+  defp later(%{wait: wait}), do: min(wait * 2, @cap_ms)
+
+  # Logged once when a fence cannot be checked and once when it can again.
+  defp reported(%{fences: fences} = state, failed) do
+    for {key, reason} <- failed, not Map.has_key?(fences.failed, key) do
+      Logger.warning(
+        "coding: #{named(key)} could not be checked (#{inspect(reason)}); " <>
+          "its folder stays locked and is checked again"
+      )
+    end
+
+    for {key, _} <- fences.failed,
+        not Map.has_key?(failed, key),
+        do: Logger.info("coding: #{named(key)} could be checked again")
+
+    %{state | fences: %{fences | failed: failed}}
+  end
+
+  defp named(:fences), do: "the list of fenced writers"
+  defp named({holder, generation}), do: "the writer of #{holder} (#{generation})"
+
+  defp reconcile(execute, check) do
+    with {:ok, rows} <- execute.(:fences) do
+      counts = %{released: 0, held: 0, failed: %{}, left: []}
+      {:ok, Enum.reduce(rows, counts, &recover(&1, &2, execute, check))}
+    end
+  end
+
+  # One row's failure is that row's: it is reported and the rest go on.
+  defp recover([holder, generation | _] = row, counts, execute, check) do
     case proof(row, execute, check) do
-      {:ok, :released} -> {:cont, {:ok, %{counts | released: counts.released + 1}}}
-      :present -> {:cont, {:ok, %{counts | held: counts.held + 1}}}
-      {:error, :stale_generation} -> {:cont, {:ok, counts}}
-      {:error, reason} -> {:halt, {:error, reason}}
+      {:ok, :released} ->
+        %{counts | released: counts.released + 1}
+
+      :present ->
+        %{counts | held: counts.held + 1, left: [row | counts.left]}
+
+      {:error, :stale_generation} ->
+        counts
+
+      {:error, reason} ->
+        failed = Map.put(counts.failed, {holder, generation}, reason)
+        %{counts | failed: failed, left: [row | counts.left]}
     end
   end
 

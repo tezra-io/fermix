@@ -33,7 +33,7 @@ defmodule FermixCore.Coding.Executor do
   def call(scope, %{"type" => "coding_login_" <> _} = req), do: Challenge.call(scope, req)
 
   def call(scope, %{"type" => "coding_check", "agent" => vendor}) do
-    with {:ok, _} <- Recovery.writers(scope.store),
+    with {:ok, _} <- MachineStore.operation(:recheck_fences, server: scope.store),
          {:ok, [agent]} <- activate(scope, [vendor]),
          do: {:ok, agent}
   end
@@ -59,7 +59,7 @@ defmodule FermixCore.Coding.Executor do
   end
 
   def call(scope, %{"type" => "coding_refresh"}) do
-    with {:ok, _} <- Recovery.writers(scope.store),
+    with {:ok, _} <- MachineStore.operation(:recheck_fences, server: scope.store),
          {:ok, agents} <- activate(scope, ~w(codex claude)),
          do: {:ok, facts(scope, agents)}
   end

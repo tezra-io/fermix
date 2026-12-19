@@ -21,7 +21,17 @@ defmodule FermixCore.Coding.JournalTest do
   setup do
     project = SafeRm.make_tmp_dir!("code-journey")
     on_exit(fn -> SafeRm.rm_rf!(project) end)
-    store = CodingStore.start!()
+    # The test answers the process-group probe: present until it says
+    # otherwise, and no host group is ever asked about.
+    test = self()
+    proofs = start_supervised!(Supervisor.child_spec({Agent, fn -> %{} end}, id: :proofs))
+
+    check = fn pgid ->
+      send(test, {:probe, pgid})
+      Agent.get(proofs, &Map.get(&1, pgid, :ok))
+    end
+
+    store = CodingStore.start!(group_check: check)
 
     repo =
       start_supervised!(
@@ -75,10 +85,11 @@ defmodule FermixCore.Coding.JournalTest do
       title: "A small task"
     }
 
-    %{store: store, repo: repo, context: context, claim: claim, root: project}
+    %{store: store, repo: repo, context: context, claim: claim, root: project, proofs: proofs}
   end
 
   defp machine(ctx, op), do: MachineStore.operation(op, server: ctx.store)
+  defp prove(ctx, pgid, answer), do: Agent.update(ctx.proofs, &Map.put(&1, pgid, answer))
 
   test "malformed provider metadata cannot take down the machine or partially change a turn",
        ctx do
@@ -373,7 +384,8 @@ defmodule FermixCore.Coding.JournalTest do
     File.write!(Path.join(ctx.root, ".mcp.json"), "{}")
     assert {:ok, 1} = machine(ctx, {:turn, :recover})
     assert {:error, :workspace_locked} = machine(ctx, {:config_review, {:pending, ctx.root}})
-    assert {:ok, %{released: 1}} = Recovery.writers(ctx.store, fn 132 -> {:error, :esrch} end)
+    prove(ctx, 132, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(ctx, :recheck_fences)
 
     chat = %{
       ctx.claim
@@ -522,15 +534,17 @@ defmodule FermixCore.Coding.JournalTest do
     }
 
     for proof <- [:ok, {:error, :eperm}] do
-      assert {:ok, %{released: 0, held: 1}} = Recovery.writers(c.store, fn 222 -> proof end)
+      prove(c, 222, proof)
+      assert {:ok, %{released: 0, held: 1}} = machine(c, :recheck_fences)
+      assert_received {:probe, 222}
       assert {:error, {:workspace_locked, _}} = machine(c, {:turn, {:begin, next}})
     end
 
-    assert {:ok, %{released: 1, held: 0}} =
-             Recovery.writers(c.store, fn 222 -> {:error, :esrch} end)
-
-    assert {:ok, %{released: 0, held: 0}} =
-             Recovery.writers(c.store, fn _ -> flunk("checked twice") end)
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1, held: 0}} = machine(c, :recheck_fences)
+    assert_received {:probe, 222}
+    assert {:ok, %{released: 0, held: 0}} = machine(c, :recheck_fences)
+    refute_received {:probe, 222}, "checked twice"
 
     assert {:ok, "unknown"} = machine(c, {:turn, {:state, r}})
     assert {:ok, [%{outcome: "unknown"}]} = machine(c, {:journal, {:pending, c.claim.home}})
@@ -584,7 +598,8 @@ defmodule FermixCore.Coding.JournalTest do
 
     assert {:ok, 1} = machine(c, {:catalog, {:delta, s, [row]}})
     assert {:ok, 0} = Recovery.refresh(s, c.store)
-    assert {:ok, %{released: 1}} = Recovery.writers(c.store, fn 222 -> {:error, :esrch} end)
+    prove(c, 222, {:error, :esrch})
+    assert {:ok, %{released: 1}} = machine(c, :recheck_fences)
     assert {:ok, 1} = Recovery.refresh(s, c.store)
     assert {:ok, 0} = Recovery.refresh(s, c.store)
     assert {:ok, 1} = Journal.flush(c.context, server: c.repo)

@@ -6,11 +6,12 @@ defmodule FermixTestSupport.CodingStore do
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
 
-  @spec start!() :: pid()
-  def start! do
+  @doc "Store options pass through, such as a test's own `:group_check`."
+  @spec start!(keyword()) :: pid()
+  def start!(opts \\ []) when is_list(opts) do
     home = SafeRm.make_tmp_dir!("test-coding-executor")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
-    child = {MachineStore, name: nil, path: MachineStore.path(home), open?: true}
+    child = {MachineStore, [name: nil, path: MachineStore.path(home), open?: true] ++ opts}
     start_supervised!(Supervisor.child_spec(child, id: make_ref()))
   end
 end

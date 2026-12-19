@@ -1,8 +1,9 @@
 defmodule FermixCore.Coding.AdmissionTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Exqlite.Sqlite3
-  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.RestartGuard
   alias FermixCore.Coding.Supervisor, as: CodingSupervisor
   alias FermixCore.Harness.MachineStore
@@ -12,11 +13,25 @@ defmodule FermixCore.Coding.AdmissionTest do
     home = SafeRm.make_tmp_dir!("code-admission")
     on_exit(fn -> SafeRm.rm_rf!(home) end)
     file = MachineStore.path(home)
-    store = start_supervised!({MachineStore, name: nil, path: file, open?: true})
-    %{db_path: file, store: store}
+    # The test answers the process-group probe: a group is present until
+    # the test says otherwise, and no host group is ever asked about.
+    test = self()
+    proofs = start_supervised!(Supervisor.child_spec({Agent, fn -> %{} end}, id: :proofs))
+
+    check = fn pgid ->
+      send(test, {:probe, pgid})
+      Agent.get(proofs, &Map.get(&1, pgid, :ok))
+    end
+
+    store =
+      start_supervised!({MachineStore, name: nil, path: file, open?: true, group_check: check})
+
+    %{db_path: file, store: store, check: check, proofs: proofs}
   end
 
   defp exec(store, op), do: MachineStore.operation(op, server: store)
+  defp prove(ctx, pgid, answer), do: Agent.update(ctx.proofs, &Map.put(&1, pgid, answer))
+  defp fences(store), do: :sys.get_state(store).fences
 
   defmodule IsolatedSupervisor do
     def start_link(opts) do
@@ -141,12 +156,78 @@ defmodule FermixCore.Coding.AdmissionTest do
     assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, preset})
     assert {:ok, :dispatching} = exec(ctx.store, {:dispatch, "legacy", "boot_1", "w", 42})
     :ok = stop_supervised(MachineStore)
-    s = start_supervised!({MachineStore, name: nil, path: ctx.db_path, open?: true})
+
+    s =
+      start_supervised!(
+        {MachineStore, name: nil, path: ctx.db_path, open?: true, group_check: ctx.check}
+      )
+
     assert {:ok, _} = exec(s, {:turn, :recover})
-    assert {:ok, %{held: 1, released: 0}} = Recovery.writers(s, fn 42 -> :ok end)
-    assert {:ok, %{held: 0, released: 1}} = Recovery.writers(s, fn 42 -> {:error, :esrch} end)
+    assert {:ok, %{held: 1, released: 0}} = exec(s, :recheck_fences)
+    prove(ctx, 42, {:error, :esrch})
+    assert {:ok, %{held: 0, released: 1}} = exec(s, :recheck_fences)
     assert {:ok, %{count: 0}} = exec(s, :restart_snapshot)
     assert {:ok, {:new, _}} = exec(s, {:reserve, run("next", :code, "/repo")})
+  end
+
+  test "a fence left while the engine runs is checked again until its group is gone", ctx do
+    chat = run("chat", :one_shot, "/repo", %{action: "preset"})
+    assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, chat})
+    assert {:ok, :dispatching} = exec(ctx.store, {:dispatch, "chat", "boot_1", "w", 42})
+    assert {:ok, :fenced} = exec(ctx.store, {:finish_preset, "chat", "boot_1"})
+    next = run("next", :one_shot, "/repo")
+    assert {:error, {:workspace_locked, _}} = exec(ctx.store, {:reserve, next})
+
+    # While the group is present the folder stays locked, and the wait
+    # doubles from a second to a minute, where it stays.
+    for wait <- [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000] do
+      assert %{wait: ^wait, token: token} = fences(ctx.store)
+      send(ctx.store, {:recheck_fences, token})
+      assert_receive {:probe, 42}
+    end
+
+    assert %{wait: 60_000} = fences(ctx.store)
+    assert {:error, {:workspace_locked, _}} = exec(ctx.store, {:reserve, next})
+
+    # A lost worker starts it again at the first wait; an old token is ignored.
+    stale = fences(ctx.store).token
+    :ok = MachineStore.recheck(ctx.store)
+    assert %{wait: 1_000, token: token} = fences(ctx.store)
+    send(ctx.store, {:recheck_fences, stale})
+    assert %{wait: 1_000, token: ^token} = fences(ctx.store)
+    refute_received {:probe, 42}
+
+    prove(ctx, 42, {:error, :esrch})
+    send(ctx.store, {:recheck_fences, token})
+    assert_receive {:probe, 42}
+    assert %{rows: [], token: nil, timer: nil} = fences(ctx.store)
+    assert {:ok, {:new, "next"}} = exec(ctx.store, {:reserve, next})
+  end
+
+  test "a fence whose group cannot be checked holds only its own folder", ctx do
+    for {id, root, pgid} <- [{"a", "/one", 42}, {"b", "/two", 43}] do
+      preset = run(id, :one_shot, root, %{action: "preset", limit: 2})
+      assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, preset})
+      assert {:ok, :dispatching} = exec(ctx.store, {:dispatch, id, "boot_1", "w", pgid})
+      assert {:ok, :fenced} = exec(ctx.store, {:finish_preset, id, "boot_1"})
+    end
+
+    prove(ctx, 42, {:error, :einval})
+    prove(ctx, 43, {:error, :esrch})
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{released: 1, failed: failed}} = exec(ctx.store, :recheck_fences)
+        assert failed == %{{"a", "boot_1"} => {:group_unverified, :einval}}
+        assert {:ok, %{released: 0, failed: ^failed}} = exec(ctx.store, :recheck_fences)
+      end)
+
+    assert length(String.split(log, "the writer of a (boot_1) could not be checked")) == 2
+    assert {:ok, [["a", "boot_1", "w", 42]]} = exec(ctx.store, :fences)
+    assert {:ok, {:new, _}} = exec(ctx.store, {:reserve, run("c", :one_shot, "/two")})
+
+    assert {:error, {:workspace_locked, _}} =
+             exec(ctx.store, {:reserve, run("d", :one_shot, "/one")})
   end
 
   test "a settled preset drops its owner monitor even when the caller lives on", %{store: s} do

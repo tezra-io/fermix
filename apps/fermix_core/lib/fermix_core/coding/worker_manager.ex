@@ -459,6 +459,11 @@ defmodule FermixCore.Coding.WorkerManager do
       deliver(op, {:error, reason})
     end
 
+    # No worker is left to report these groups reaped: each store checks
+    # the fences they leave at its first wait.
+    stores = for {_id, %{lease: %{store: store}}} <- state.operations, uniq: true, do: store
+    Enum.each(stores, &MachineStore.recheck/1)
+
     stopped = shutdown(%{state | operations: %{}, refs: %{}})
     budget = state.budget - 1
     timer = state.budget_timer || renew_budget()

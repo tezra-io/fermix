@@ -28,7 +28,10 @@ defmodule FermixCore.Harness.MachineStore do
   and `delete_marks_at/2` clears on a read-write one of its own, opened and
   closed for that one write; SQLite serializes it with the process's writes.
   Options: `:path` (the file), `:name` (nil for none, a test's seam),
-  `:open?` (whether an agent can run here). A caller passes `server:` and may
+  `:open?` (whether an agent can run here), `:group_check` (the process
+  group probe, `FermixNif.check_pgid/1` unless a test passes its own) and
+  `:timer_enabled` (dark under `mix test`, where a test delivers the
+  fence recheck by hand; see `Coding.Recovery`). A caller passes `server:` and may
   pass `timeout:`. A sign-in mark is never worth a run: a store process that
   does not answer in time, or is not running, answers the call
   `{:error, {:store_unavailable, :timeout | :not_running | reason}}`, which
@@ -64,6 +67,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Timeouts
 
+  @compiled_env Mix.env()
   @file_name "coding.db"
   @vendors ~w(codex claude)
 
@@ -138,6 +142,10 @@ defmodule FermixCore.Harness.MachineStore do
   def operation(op, opts) when (is_atom(op) or is_tuple(op)) and is_list(opts),
     do: call({:sql, :operation, [op]}, opts)
 
+  @doc "A worker was lost: check the fences it may have left at the first wait."
+  @spec recheck(GenServer.server()) :: :ok
+  def recheck(server), do: GenServer.cast(server, :recheck_fences)
+
   @doc "Every sign-in mark, keyed by agent (`codex`, `claude`)."
   @spec marks(keyword()) :: {:ok, %{String.t() => mark()}} | {:error, term()}
   def marks(opts \\ []) when is_list(opts), do: call({:sql, :marks, []}, opts)
@@ -198,7 +206,14 @@ defmodule FermixCore.Harness.MachineStore do
   def init(opts) do
     file = Keyword.get_lazy(opts, :path, fn -> path(ConfigStore.fermix_home()) end)
 
-    state = %{conn: nil, path: file, status: :absent}
+    state = %{
+      conn: nil,
+      path: file,
+      status: :absent,
+      group_check: Keyword.get(opts, :group_check, &FermixNif.check_pgid/1),
+      timer_enabled: Keyword.get(opts, :timer_enabled, @compiled_env != :test),
+      fences: Recovery.idle()
+    }
 
     cond do
       not Keyword.get_lazy(opts, :open?, fn -> File.exists?(file) or agent_can_run?() end) ->
@@ -208,39 +223,42 @@ defmodule FermixCore.Harness.MachineStore do
         {:ok, state, {:continue, :recover}}
 
       true ->
-        {:ok, opened(file)}
+        {:ok, opened(state)}
     end
   end
 
   @impl true
-  def handle_continue(:recover, %{path: file}) do
-    state = opened(file)
+  def handle_continue(:recover, state) do
+    state = opened(state)
 
     case guarded(state.conn, :recover, fn -> recover(state) end) do
-      :ok ->
-        {:noreply, state}
+      {:ok, recovered} ->
+        {:noreply, recovered}
 
       {:error, reason} ->
         Logger.error("Coding recovery failed; admission is closed: #{inspect(reason)}")
-        {:noreply, %{state | status: {:unavailable, file, {:recovery, reason}}}}
+        {:noreply, %{state | status: {:unavailable, state.path, {:recovery, reason}}}}
     end
   end
 
-  defp recover(%{status: :open, conn: conn}) do
-    with {:ok, _} <- Turn.execute(conn, :recover),
-         {:ok, _} <- Recovery.boot(conn),
-         do: :ok
+  defp recover(%{status: :open, conn: conn} = state) do
+    with {:ok, _} <- Turn.execute(conn, :recover) do
+      case Recovery.pass(state) do
+        {{:ok, _counts}, checked} -> {:ok, checked}
+        {{:error, reason}, _checked} -> {:error, reason}
+      end
+    end
   end
 
-  defp recover(%{status: {:unavailable, _, _}}), do: :ok
+  defp recover(%{status: {:unavailable, _, _}} = state), do: {:ok, state}
 
   # A store that does not open (a full disk, a damaged file, a folder that
   # cannot be made) never stops the engine or the children after this one:
   # the process stays up holding the reason, logged once here.
-  defp opened(file) do
+  defp opened(%{path: file} = state) do
     case open(file) do
       {:ok, conn} ->
-        %{conn: conn, path: file, status: :open}
+        %{state | conn: conn, status: :open}
 
       {:error, reason} ->
         Logger.error(
@@ -248,7 +266,7 @@ defmodule FermixCore.Harness.MachineStore do
             "sign-in marks are not kept until Fermix starts again"
         )
 
-        %{conn: nil, path: file, status: {:unavailable, file, reason}}
+        %{state | conn: nil, status: {:unavailable, file, reason}}
     end
   end
 
@@ -283,7 +301,7 @@ defmodule FermixCore.Harness.MachineStore do
        do: {:reply, {:error, :restart_pending}, state}
 
   defp serve({:sql, :operation, [:activate_store]}, _from, %{status: :absent} = state) do
-    opened = opened(state.path)
+    opened = opened(state)
     {:reply, activation(opened.status), opened}
   end
 
@@ -322,6 +340,11 @@ defmodule FermixCore.Harness.MachineStore do
     {:reply, result, state}
   end
 
+  defp serve({:sql, :operation, [:recheck_fences]}, _from, state) do
+    {result, checked} = Recovery.pass(state)
+    {:reply, result, checked}
+  end
+
   defp serve({:sql, :operation, [op]}, {pid, _}, state) do
     result =
       if Map.has_key?(state, :drain) and launching?(op),
@@ -329,14 +352,21 @@ defmodule FermixCore.Harness.MachineStore do
         else: execute(state.conn, op)
 
     tracked = observe(state, pid, op, result)
-    {:reply, result, Restart.after_commit(tracked)}
+    {:reply, result, committed(tracked)}
   end
 
   defp serve({:sql, function, args}, _from, state),
     do: {:reply, apply(Sql, function, [state.conn | args]), state}
 
-  # The manager waits for this answer, a failed one included.
   @impl true
+  def handle_cast(:recheck_fences, state) do
+    case guarded(state.conn, :recheck_fences, fn -> Recovery.soon(state) end) do
+      {:error, {:store_failed, _}} -> {:noreply, state}
+      next -> {:noreply, next}
+    end
+  end
+
+  # The manager waits for this answer, a failed one included.
   def handle_cast({:reaped, manager, ref, operation}, state)
       when is_pid(manager) and is_reference(ref) do
     case guarded(state.conn, operation, fn -> reap(state, operation) end) do
@@ -351,7 +381,7 @@ defmodule FermixCore.Harness.MachineStore do
   end
 
   defp reap(%{status: :open} = state, operation),
-    do: {Admission.execute(state.conn, operation), Restart.after_commit(state)}
+    do: {Admission.execute(state.conn, operation), committed(state)}
 
   defp reap(state, _operation), do: {{:error, :store_unavailable}, state}
 
@@ -397,6 +427,9 @@ defmodule FermixCore.Harness.MachineStore do
     end
   end
 
+  defp notice({:recheck_fences, token}, state) when is_reference(token),
+    do: {:noreply, Recovery.due(state, token)}
+
   defp notice({:DOWN, ref, :process, _, _}, %{drain: %{watch: ref}} = state),
     do: {:noreply, Map.delete(state, :drain)}
 
@@ -412,7 +445,7 @@ defmodule FermixCore.Harness.MachineStore do
         Logger.error("Could not settle interrupted coding preset: #{inspect(reason)}")
     end
 
-    {:noreply, Restart.after_commit(%{state | presets: rest})}
+    {:noreply, committed(%{state | presets: rest})}
   end
 
   defp notice({:DOWN, ref, :process, _, _reason}, %{observers: observers} = state)
@@ -421,7 +454,7 @@ defmodule FermixCore.Harness.MachineStore do
     ReviewPolicy.release(scope[:scratch])
     :ok = Attachments.release(scope[:attached])
     :ok = abandoned(state.conn, scope, r)
-    {:noreply, Restart.after_commit(%{state | observers: rest})}
+    {:noreply, committed(%{state | observers: rest})}
   end
 
   defp notice(_other, state), do: {:noreply, state}
@@ -443,6 +476,10 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp outcome("interrupted"), do: :interrupted
   defp outcome("unknown"), do: :unknown
+
+  # After every commit: a deferred restart may be due, and a fence may
+  # need checking.
+  defp committed(state), do: state |> Restart.after_commit() |> Recovery.watch()
 
   defp activation(:open), do: {:ok, :open}
   defp activation({:unavailable, _file, reason}), do: {:error, {:store_unavailable, reason}}

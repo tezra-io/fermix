@@ -328,6 +328,20 @@ defmodule FermixCore.Coding.WorkerManagerTest do
     assert :ok = WorkerManager.cancel(fresh)
   end
 
+  test "a lost worker asks each operation's store to check its fences again" do
+    target = start_worker(restart_budget: 2)
+    spec = command("lost-writer")
+    store = spec.lease.store
+    session = :trace.session_create(:worker_lost_recheck, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    1 = :trace.process(session, store, true, [:receive])
+    assert {:ok, %{ref: ref}} = WorkerManager.start(spec, target)
+    %{port: port} = :sys.get_state(target)
+    send(target, {port, {:data, "invalid envelope"}})
+    assert_receive {:command_host_exit, ^ref, {:error, :worker_lost}}, 10_000
+    assert_receive {:trace, ^store, :receive, {:"$gen_cast", :recheck_fences}}
+  end
+
   test "a command finishes with its own output and inherited secrets absent" do
     target = start_worker()
     spec = %{command("probe") | program: "/usr/bin/env", mode: "probe", source: "setup"}

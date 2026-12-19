@@ -61,7 +61,6 @@ defmodule FermixCore.Harness.Manager do
   require Logger
 
   alias FermixCore.Coding.Native
-  alias FermixCore.Coding.Recovery
   alias FermixCore.Coding.WorkerManager
   alias FermixCore.Delivery.Continuation, as: DeliveryContinuation
   alias FermixCore.Harness.Adapters.CodexCloud
@@ -1597,15 +1596,10 @@ defmodule FermixCore.Harness.Manager do
       {:ok, []} ->
         state
 
+      # Terminalizing an interrupted run can fence its group after executor
+      # boot; the store checks that fence on its own (`Coding.Recovery`).
       {:ok, rows} ->
-        next = Enum.reduce(rows, state, &reconcile_row/2)
-        # Terminalizing interrupted runs can fence a group after executor boot.
-        with {:ok, store} <- Repo.coding(:store, opts),
-             {:ok, _} <- Recovery.writers(store, state.group_check) do
-          next
-        else
-          {:error, reason} -> log_reconcile_scan_error({:writers, reason}, next)
-        end
+        Enum.reduce(rows, state, &reconcile_row/2)
 
       {:error, reason} ->
         log_reconcile_scan_error(reason, state)
@@ -1776,7 +1770,6 @@ defmodule FermixCore.Harness.Manager do
       cloud_status_timeout_ms:
         Keyword.get(opts, :cloud_status_timeout_ms, @cloud_status_timeout_ms),
       default_find_executable: Keyword.get(opts, :find_executable, &System.find_executable/1),
-      group_check: Keyword.get(opts, :group_check, &FermixNif.check_pgid/1),
       home: Keyword.get(opts, :home),
       path: Keyword.get(opts, :path),
       user: Keyword.get(opts, :user),

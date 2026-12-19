@@ -102,12 +102,19 @@ defmodule FermixCore.Harness.ManagerTest do
     unique = System.unique_integer([:positive])
     db_path = Path.join(System.tmp_dir!(), "fermix-harness-manager-#{unique}.db")
     repo = :"harness_manager_repo_#{unique}"
+    # Every recorded group is gone, and the test hears each probe.
+    test = self()
+
+    group_check = fn pgid ->
+      send(test, {:probe, pgid})
+      {:error, :esrch}
+    end
 
     start_supervised!(
       {Repo,
        name: repo,
        enabled: true,
-       coding_store: FermixTestSupport.CodingStore.start!(),
+       coding_store: FermixTestSupport.CodingStore.start!(group_check: group_check),
        database_path: db_path}
     )
 
@@ -1042,30 +1049,25 @@ defmodule FermixCore.Harness.ManagerTest do
       assert {:ok, :dispatching} =
                MachineStore.operation({:dispatch, id, id, "previous", 777}, server: store)
 
-      manager =
-        start_manager(ctx, timer_enabled: true, group_check: fn 777 -> {:error, :esrch} end)
-
+      manager = start_manager(ctx, timer_enabled: true)
       _ = :sys.get_state(manager)
       assert {:ok, %{status: "interrupted"}} = Ledger.get(id, opts)
+      recheck_fences(store)
+      assert_received {:probe, 777}
       assert {:ok, []} = MachineStore.operation(:fences, server: store)
     end
 
-    test "boot rechecks the group of a run fenced during reconciliation", ctx do
+    test "the store rechecks the group of a run fenced during boot reconciliation", ctx do
       id = seed_active_run(ctx.repo, ctx.workspace)
       assert {:ok, store} = Repo.coding(:store, server: ctx.repo)
 
       assert {:ok, :dispatching} =
                MachineStore.operation({:dispatch, id, id, "previous", 778}, server: store)
 
-      parent = self()
-
-      group_check = fn pgid ->
-        send(parent, {:probe, pgid})
-        {:error, :esrch}
-      end
-
-      manager = start_manager(ctx, timer_enabled: true, group_check: group_check)
+      manager = start_manager(ctx, timer_enabled: true)
       _ = :sys.get_state(manager)
+      assert {:ok, [[^id, ^id, "previous", 778]]} = MachineStore.operation(:fences, server: store)
+      recheck_fences(store)
       assert_received {:probe, 778}
       assert {:ok, []} = MachineStore.operation(:fences, server: store)
     end
@@ -1296,6 +1298,13 @@ defmodule FermixCore.Harness.ManagerTest do
 
     start_supervised!(%{id: name, start: {Manager, :start_link, [opts]}})
     name
+  end
+
+  # The store's fence recheck, delivered by hand: its timer is dark under test.
+  defp recheck_fences(store) do
+    %{fences: %{token: token}} = :sys.get_state(store)
+    send(store, {:recheck_fences, token})
+    :sys.get_state(store)
   end
 
   defp default_artifacts_opts(ctx), do: [runs_root: ctx.runs_root, quota_gb: 1000, min_free_gb: 0]
