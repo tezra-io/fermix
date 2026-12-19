@@ -5,7 +5,8 @@ defmodule FermixCore.Coding.Home.Briefs do
   A changed route needs a new decision, even for the same provider name.
   """
 
-  alias FermixCore.Coding.Executor.BriefLink
+  alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Home.BriefLink
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.BriefGrants
   alias FermixCore.Harness.Config
@@ -129,7 +130,7 @@ defmodule FermixCore.Coding.Home.Briefs do
     end
   end
 
-  defp spend(s), do: home(s.opts, {:spend, BriefLink.now(s.opts)})
+  defp spend(s), do: home(s.opts, {:spend, Executor.BriefLink.now(s.opts)})
 
   @spec resolve(keyword(), String.t()) :: {:ok, tuple()} | {:error, term()}
   def resolve(opts, id) when is_binary(id) and is_list(opts) do

@@ -6,7 +6,8 @@ defmodule FermixCore.Coding.Home.BriefBatch do
   """
   require Logger
   alias FermixCore.Coding.BriefEvidence
-  alias FermixCore.Coding.Executor.BriefLink
+  alias FermixCore.Coding.Executor
+  alias FermixCore.Coding.Home.BriefLink
   alias FermixCore.Coding.Home.Briefs
   alias FermixCore.Coding.Home.Service
   alias FermixCore.Coding.Protocol
@@ -90,7 +91,7 @@ defmodule FermixCore.Coding.Home.BriefBatch do
       "code_brief_" <>
         Protocol.digest(%{executor: s.executor_id, project: g.project_id, attempt: key(job)})
 
-    now = BriefLink.now(s.opts)
+    now = Executor.BriefLink.now(s.opts)
 
     with {:ok, %{"status" => "current"}} <- BriefLink.call(s, g, "check", key(job)),
          :ok <- Briefs.current(s, g),

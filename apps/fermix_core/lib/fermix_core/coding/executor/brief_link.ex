@@ -2,29 +2,14 @@ defmodule FermixCore.Coding.Executor.BriefLink do
   @moduledoc """
   Private home to executor protocol. The owner API cannot submit summary
   results or forge a generation. A linked computer never receives a model
-  credential or the home agent's history.
+  credential or the home agent's history. This is the executor's end:
+  the check of a request and its operation on `Harness.MachineStore`;
+  the home's end is `Coding.Home.BriefLink`.
   """
-  alias FermixCore.Coding.Home.Route
   alias FermixCore.Harness.MachineStore
 
   @keys ~w(type project_id generation executor_id binding_revision action)
   @job ~w(task_id stamp revision)
-  @spec call(map(), map(), String.t(), map()) :: {:ok, map()} | {:error, term()}
-  def call(s, g, action, data \\ %{})
-      when is_map(s) and is_map(g) and is_binary(action) and is_map(data) do
-    fields = %{
-      "type" => "coding_brief_sync",
-      "executor_id" => s.executor_id,
-      "binding_revision" => s.binding_revision,
-      "project_id" => g.project_id,
-      "generation" => g.revision,
-      "action" => action
-    }
-
-    req = Map.merge(data, fields)
-    if valid?(req), do: Route.call(s, req), else: {:error, :invalid_brief}
-  end
-
   @spec valid?(map()) :: boolean()
   def valid?(
         %{

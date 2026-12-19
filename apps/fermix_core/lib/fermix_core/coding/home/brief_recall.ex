@@ -13,7 +13,7 @@ defmodule FermixCore.Coding.Home.BriefRecall do
   require Logger
   alias FermixCore.Capabilities.AccessGate
   alias FermixCore.Coding.BriefEvidence
-  alias FermixCore.Coding.Executor.BriefLink
+  alias FermixCore.Coding.Home.BriefLink
   alias FermixCore.Coding.Home.Briefs
   alias FermixCore.Coding.Home.Service
 
