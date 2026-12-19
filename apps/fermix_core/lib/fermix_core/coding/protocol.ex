@@ -344,7 +344,7 @@ defmodule FermixCore.Coding.Protocol do
     "invalid_offset" =>
       "This position is not one that computer gave for the file. Open it again from the start.",
     "folder_unreadable" =>
-      "That computer could not read this session's folder when it last looked. Refresh to check again.",
+      "That computer could not read this folder when it last looked. Refresh to check again.",
     "folder_changed" =>
       "This folder changed on that computer since it was chosen. Choose it again.",
     "unknown_folder" => "That computer no longer knows this folder. Browse to it again.",

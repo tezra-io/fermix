@@ -80,7 +80,8 @@ defmodule FermixCore.Coding.PreviewTest do
     %{dir: dir, s: s, task: task, fail_after_next: fail_after_next}
   end
 
-  test "a chunk names a file system fault as the file's; an edited file is changed", ctx do
+  test "a chunk names a folder the computer may not read as that; an edited file is changed",
+       ctx do
     docs = Path.join(ctx.dir, "docs")
     File.write!(Path.join(docs, "plan.md"), String.duplicate("Retry.\n", div(@large, 7)))
     File.write!(Path.join(docs, "note.md"), "The retry waits.\n")
@@ -90,13 +91,15 @@ defmodule FermixCore.Coding.PreviewTest do
     first = opened(ctx, file_id(ctx, "plan.md"), "file")
     assert {:ok, %{next_offset: middle}} = Preview.fetch(ctx.s, ctx.task, first)
     unsearchable(docs)
-    assert Preview.fetch(ctx.s, ctx.task, %{first | "offset" => middle}) == {:error, :eacces}
+
+    assert Preview.fetch(ctx.s, ctx.task, %{first | "offset" => middle}) ==
+             {:error, :folder_unreadable}
 
     # The first chunk, and every chunk of a small file, reads it again.
     File.chmod!(docs, 0o755)
     fetch = opened(ctx, note, "file")
     File.chmod!(docs, 0o000)
-    assert Preview.fetch(ctx.s, ctx.task, fetch) == {:error, :eacces}
+    assert Preview.fetch(ctx.s, ctx.task, fetch) == {:error, :folder_unreadable}
 
     File.chmod!(docs, 0o755)
     fetch = opened(ctx, note, "file")

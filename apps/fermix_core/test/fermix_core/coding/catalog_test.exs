@@ -954,4 +954,23 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:error, :protected_root} =
              Folders.folder(ctx.folder, ctx.source, home: "/elsewhere", protected: [ctx.folder])
   end
+
+  # A folder the computer may not read, such as behind a permission error,
+  # is `folder_unreadable` when it is chosen, looked inside or browsed: the
+  # word the session row already gives it, never a generic failure.
+  test "a folder the computer may not read is folder_unreadable when chosen or browsed", ctx do
+    opts = [home: "/elsewhere", protected: []]
+    outer = Path.join(ctx.folder, "outer")
+    inner = Path.join(outer, "inner")
+    File.mkdir_p!(inner)
+    assert {:ok, %{cwd: _}} = Folders.folder(inner, ctx.source, opts)
+
+    File.chmod!(outer, 0o000)
+    on_exit(fn -> File.chmod(outer, 0o755) end)
+    assert Folders.folder(inner, ctx.source, opts) == {:error, :folder_unreadable}
+    assert Folders.folder(outer, ctx.source, opts) == {:error, :folder_unreadable}
+
+    scope = Map.merge(ctx.source, %{store: ctx.store, opts: [os_home: outer] ++ opts})
+    assert Folders.page(scope, %{}) == {:error, :folder_unreadable}
+  end
 end

@@ -82,7 +82,8 @@ defmodule FermixCore.Coding.FilesTest do
   end
 
   # An approved file read again is changed only when its bytes moved or it
-  # is gone; a file the computer cannot read keeps its own fault.
+  # is gone; a file the computer cannot read keeps its own fault, and one
+  # inside a folder it may not read is that folder's.
   test "an approved file the computer cannot read keeps its fault; an edited or gone one changed",
        ctx do
     path = Path.join(ctx.dir, "spec.md")
@@ -105,7 +106,7 @@ defmodule FermixCore.Coding.FilesTest do
     File.mkdir_p!(docs)
     File.write!(Path.join(docs, "plan.md"), "The retry waits.\n")
     unsearchable(docs)
-    assert Files.verified(ctx.s, ctx.task, "docs/plan.md", digest) == {:error, :eacces}
+    assert Files.verified(ctx.s, ctx.task, "docs/plan.md", digest) == {:error, :folder_unreadable}
   end
 
   # A file a preview opened is checked again by its stamp alone.
@@ -121,7 +122,7 @@ defmodule FermixCore.Coding.FilesTest do
     assert Files.current(ctx.s, ctx.task, file) == :current
 
     unsearchable(docs)
-    assert Files.current(ctx.s, ctx.task, file) == {:error, :eacces}
+    assert Files.current(ctx.s, ctx.task, file) == {:error, :folder_unreadable}
 
     File.chmod!(docs, 0o755)
     File.write!(path, "The retry waits twice.\n")
@@ -129,6 +130,24 @@ defmodule FermixCore.Coding.FilesTest do
 
     SafeRm.rm!(path)
     assert Files.current(ctx.s, ctx.task, file) == :changed
+  end
+
+  # A folder the computer may not read, such as behind a permission error,
+  # is `folder_unreadable` wherever Code reads it, never a generic failure.
+  test "a folder the computer may not read lists and opens as folder_unreadable", ctx do
+    docs = Path.join(ctx.dir, "docs")
+    File.mkdir_p!(docs)
+    File.write!(Path.join(docs, "plan.md"), "The retry waits.\n")
+    assert {:ok, %{files: [folder]}} = Files.page(ctx.s, ctx.task, %{})
+    page = %{"directory_id" => folder.file_id}
+    assert {:ok, %{files: [plan]}} = Files.page(ctx.s, ctx.task, page)
+
+    unsearchable(docs)
+    assert Files.page(ctx.s, ctx.task, page) == {:error, :folder_unreadable}
+    assert Files.get(ctx.s, ctx.task, plan.file_id) == {:error, :folder_unreadable}
+
+    unsearchable(ctx.dir)
+    assert Files.page(ctx.s, ctx.task, %{}) == {:error, :folder_unreadable}
   end
 
   test "opening a file names a store fault as the store's, and a page cursor as no file", ctx do

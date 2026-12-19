@@ -2,6 +2,7 @@ defmodule FermixCore.Coding.Executor.Files do
   @moduledoc "Read explicit checkout files on the executor. Never open a client-supplied path."
   require Logger
   alias FermixCore.Coding.Executor.Checkout
+  alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Reference
   alias FermixCore.Sandbox.Config
   alias FermixCore.Sandbox.PathPolicy
@@ -17,7 +18,7 @@ defmodule FermixCore.Coding.Executor.Files do
 
     with {:ok, ctx} <- Reference.context(s, task),
          {:ok, dir, path} <- directory(ctx, task, req["directory_id"], s.opts),
-         {:ok, entries} <- FermixNif.directory_names(path),
+         {:ok, entries} <- Folders.names(path),
          names = entries |> Enum.filter(&visible?/1) |> Enum.sort(),
          digest = sha256(:erlang.term_to_binary({dir, names})),
          {:ok, index} <- offset(ctx, digest, req["cursor"]) do
@@ -150,8 +151,9 @@ defmodule FermixCore.Coding.Executor.Files do
 
   @doc """
   The physical path and status of `rel` inside the task's folder. A path
-  Code may not open, or one that is gone, is `access_required`; a fault that
-  kept the computer from looking keeps its own code.
+  Code may not open, or one that is gone, is `access_required`; a folder on
+  the way the OS will not let the computer look through is
+  `folder_unreadable`, and any other fault keeps its own code.
   """
   @spec locate(map(), String.t(), keyword()) ::
           {:ok, String.t(), File.Stat.t()} | {:error, atom()}
@@ -167,7 +169,7 @@ defmodule FermixCore.Coding.Executor.Files do
       {:ok, candidate, stat}
     else
       {:error, reason} when is_atom(reason) and reason not in [:enoent, :enotdir] ->
-        {:error, reason}
+        {:error, Folders.read_fault(reason)}
 
       _ ->
         {:error, :access_required}

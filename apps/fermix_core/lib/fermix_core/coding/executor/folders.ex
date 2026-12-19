@@ -18,7 +18,7 @@ defmodule FermixCore.Coding.Executor.Folders do
     limit = min(32, Map.get(request, "limit", 32))
 
     with {:ok, root} <- directory(scope, request["parent_id"]),
-         {:ok, names} <- FermixNif.directory_names(root),
+         {:ok, names} <- names(root),
          sorted = Enum.sort(names),
          {:ok, start} <- page_start(root, sorted, request["cursor"]),
          candidates = Enum.slice(sorted, start, limit),
@@ -73,6 +73,32 @@ defmodule FermixCore.Coding.Executor.Folders do
 
   defp catalog(s, op), do: MachineStore.operation({:catalog, op}, server: s.store)
 
+  @doc """
+  The names in the folder at `path`, as `FermixNif.directory_names/1` reads
+  them. A folder the OS will not let the computer read is
+  `folder_unreadable` (`read_fault/1`).
+  """
+  @spec names(String.t()) :: {:ok, [binary()]} | {:error, term()}
+  def names("/" <> _ = path) do
+    case FermixNif.directory_names(path) do
+      {:ok, names} -> {:ok, names}
+      {:error, reason} -> {:error, read_fault(reason)}
+    end
+  end
+
+  @doc """
+  A fault the OS gave while the computer read a folder, or looked through
+  one, as Code names it. A permission refusal is `folder_unreadable`, which
+  a later read clears once the folder may be read: `eacces` or `eperm`, or
+  the listing's errno for either (1 and 13 on macOS and Linux alike). Any
+  other fault keeps its own code.
+  """
+  @spec read_fault(term()) :: term()
+  def read_fault(reason) when reason in [:eacces, :eperm, {:errno, 1}, {:errno, 13}],
+    do: :folder_unreadable
+
+  def read_fault(reason), do: reason
+
   @spec folder(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def folder("/" <> _ = dir, %{executor_id: executor} = scope, opts)
       when is_binary(executor) and is_list(opts) do
@@ -113,7 +139,7 @@ defmodule FermixCore.Coding.Executor.Folders do
     else
       {:ok, _} -> {:error, :folder_unavailable}
       {:error, reason} when reason in [:enoent, :enotdir] -> {:error, :folder_unavailable}
-      {:error, reason} -> {:error, reason}
+      {:error, reason} -> {:error, read_fault(reason)}
     end
   end
 
@@ -167,7 +193,7 @@ defmodule FermixCore.Coding.Executor.Folders do
       {:ok, %{type: :regular, size: n}} when n <= 4096 -> worktree(dir, dot)
       {:ok, _} -> {:error, :invalid_git_directory}
       {:error, :enoent} -> ascend(dir, remaining)
-      {:error, reason} -> {:error, reason}
+      {:error, reason} -> {:error, read_fault(reason)}
     end
   end
 
