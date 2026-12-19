@@ -91,7 +91,7 @@ defmodule FermixCore.Coding.Protocol do
   # the agent's worker reports (`FermixCoding.Wire.failures/0`), the
   # worker's word for its own exit (`FermixCoding.Wire.reasons/0`), and the
   # engine's own words below. A reason outside them is `operation_failed`.
-  @engine_failures ~w(owner_stop access_revoked access_changed stale_spec binding_mismatch
+  @engine_failures ~w(owner_stop access_revoked access_changed folder_unreadable stale_spec binding_mismatch
                       stale_preview invalid_finding open_failed handshake_timeout invalid_event
                       answer_unconfirmed resume_unconfirmed review_too_large review_not_isolated
                       too_many_decisions pending_decision stop_unconfirmed worker_lost

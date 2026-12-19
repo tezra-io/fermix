@@ -183,6 +183,55 @@ defmodule FermixCore.Coding.ExecutionTest do
     end
   end
 
+  # The same check finds a folder the computer may not read, or project
+  # settings it cannot verify, with the grant intact: neither is changed
+  # access. The folder keeps its own word; a fault the turn has no word for
+  # is folded into the step's, and the log names it, while a steer is
+  # answered with the fault's own code.
+  test "a folder the computer may not read, or settings it cannot verify, is never changed access",
+       ctx do
+    outer = Path.join(ctx.project, "outer")
+    inner = Path.join(outer, "inner")
+    File.mkdir_p!(inner)
+    {:ok, folder} = Folders.folder(inner, ctx.phone, ctx.opts)
+    {:ok, config} = VendorConfig.project(folder.root, folder.cwd)
+    claim = Map.merge(folder, %{fingerprint: Protocol.digest(config), folder_revision: 1})
+    state = checked_state(ctx, claim, {:ok, %{approved: true, revision: 1}})
+    bound = Jason.encode!(%{type: "bound", native_id: "thread"}) <> "\n"
+    steer = %{"type" => "coding_steer", "text" => "Keep the retry.", "expected_rev" => 2}
+    running = %{state | bound: true, started: true}
+
+    steered = fn ->
+      Live.handle_call({:control, "main", "turn", steer}, {self(), make_ref()}, running)
+    end
+
+    File.chmod!(outer, 0o000)
+    on_exit(fn -> File.chmod(outer, 0o755) end)
+    assert {:stop, :normal, _} = Live.handle_continue({:launch, %{}}, state)
+    assert_received {:settled, "folder_unreadable"}
+    assert {:noreply, %{reason: "folder_unreadable"}} = Live.handle_continue(:resume, state)
+
+    assert {:noreply, %{reason: "folder_unreadable"}} =
+             Live.handle_info({:command_host_data, state.stream.ref, bound}, state)
+
+    assert {:reply, {:error, :folder_unreadable}, _} = steered.()
+
+    File.chmod!(outer, 0o755)
+    File.mkdir_p!(Path.join(inner, ".mcp.json"))
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:stop, :normal, _} = Live.handle_continue({:launch, %{}}, state)
+        assert_received {:settled, "launch_failed"}
+
+        assert {:noreply, %{reason: "input_failed"}} =
+                 Live.handle_info({:command_host_data, state.stream.ref, bound}, state)
+      end)
+
+    assert length(String.split(log, ":config_unverifiable")) == 3
+    assert {:reply, {:error, :config_unverifiable}, _} = steered.()
+  end
+
   # A build's prompt carries its approved specification and a forwarded
   # review its selected findings, both read from the store as the turn
   # binds. A store that cannot answer ends the turn as the store's fault.

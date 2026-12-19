@@ -1679,7 +1679,11 @@ provider's own words for that failure travel only as the turn's
 `vendor_message`, one line of at most 500 bytes
 (`FermixCoding.Wire.vendor_message/1`), never in an error reply, a notice
 or a push. A turn whose access the store could not check fails
-`store_unavailable`, never `access_changed`.
+`store_unavailable`, and one whose folder the computer may not read
+`folder_unreadable`, never `access_changed`, which `Live.authorized/1`
+keeps for a folder, grant or project settings that changed; any other
+fault of that check is logged and folded into the step's word
+(`launch_failed`, `input_failed`).
 
 `FermixCore.Coding.Executor.Supervisor` lives in the daemon ahead of the home Repo
 and personal agent. Primary and linked computers share this local runtime.

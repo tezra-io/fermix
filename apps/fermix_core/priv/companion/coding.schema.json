@@ -73,6 +73,7 @@
         "cli_unavailable",
         "context_full",
         "external_writer",
+        "folder_unreadable",
         "forbidden",
         "handshake_timeout",
         "incompatible",

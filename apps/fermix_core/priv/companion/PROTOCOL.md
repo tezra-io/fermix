@@ -2222,7 +2222,16 @@ its sentence, beside it. A stopped turn says who stopped it
 (`owner_stop`, `access_revoked`), and an `unknown` one what the computer
 lost (`worker_lost`, `cleanup_unconfirmed`, `stop_unconfirmed`). A turn
 whose access the computer's coding database could not check fails
-`store_unavailable`, never `access_changed`. No other word is sent: a reason the computer has no word for arrives as
+`store_unavailable`, never `access_changed`. The computer checks access
+again as a turn starts, before it sends the prompt, and before each steer
+or answer: `access_changed` means the folder moved, went or became one
+Code never opens, its project startup settings changed, or its grant was
+withdrawn or changed. A folder it may not read there, such as behind a
+permission error, fails the turn `folder_unreadable`. Any other fault, such
+as project startup settings it cannot verify, fails it `launch_failed` as
+it starts and `input_failed` at the prompt, and the computer's log names
+the fault; a steer or an answer refused there answers the fault's own
+code, such as `folder_unreadable` or `config_unverifiable`. No other word is sent: a reason the computer has no word for arrives as
 `operation_failed`, and the computer's log names it. That holds for a turn
 recorded before this list too: a stored word the list does not name is
 read as `operation_failed`. Choose the icon and
@@ -2250,6 +2259,7 @@ also raises a sign-in notice.
 | `owner_stop` | You stopped this turn. Check for partial changes before continuing. |  |
 | `access_revoked` | Code access was withdrawn. Check permissions on the execution computer. |  |
 | `access_changed` | The project or its access changed before the prompt could be sent. |  |
+| `folder_unreadable` | That computer could not read this folder when it last looked. Refresh to check again. |  |
 | `stale_spec` | The approved specification changed. Review the current file before building. |  |
 | `binding_mismatch` | The CLI opened a different session. Check the original session before resuming. |  |
 | `stale_preview` | The changes moved since this preview. Open the preview again. |  |

@@ -36,6 +36,9 @@ defmodule FermixCore.Coding.Executor.Live do
   # How long a session stays loaded after its turn, with nothing running.
   @retain_ms 600_000
   @outcomes Protocol.outcome_statuses()
+  # What the access check (`authorized/1`) finds changed: the folder moved,
+  # went or became one Code never opens, or its grant was forgotten.
+  @access_changes [:folder_changed, :folder_unavailable, :protected_root, :unknown_folder]
 
   @spec revoke(atom() | nil, :all | {String.t(), String.t()}) :: :ok
   def revoke(registry, match) when is_atom(registry) do
@@ -270,7 +273,7 @@ defmodule FermixCore.Coding.Executor.Live do
         {:noreply, %{s | launch: launch, handshake: token}}
 
       {:error, reason} ->
-        settle(s, "failed", refused(reason))
+        settle(s, "failed", refused(s, reason))
     end
   end
 
@@ -291,17 +294,27 @@ defmodule FermixCore.Coding.Executor.Live do
         {:error, _reason} -> halt(s, "failed", "invalid_event")
       end
     else
-      {:error, reason} -> halt(s, "failed", refused(reason))
+      {:error, reason} -> halt(s, "failed", refused(s, reason))
     end
   end
 
-  # A turn refused before its prompt: changed access, a store that could
-  # not answer, or a launch that failed for any other reason. A store fault
-  # is named as its error replies name it (`Protocol.error/2`).
-  defp refused(:access_changed), do: "access_changed"
-  defp refused({:store_unavailable, _}), do: "store_unavailable"
-  defp refused({:store_failed, _}), do: "operation_failed"
-  defp refused(_reason), do: "launch_failed"
+  # A turn refused before its prompt: changed access, a folder the computer
+  # may not read, a store that could not answer, or a launch that failed for
+  # any other reason, which the log names. A store fault is named as its
+  # error replies name it (`Protocol.error/2`).
+  defp refused(_s, reason) when reason in [:access_changed, :folder_unreadable],
+    do: Atom.to_string(reason)
+
+  defp refused(_s, {:store_unavailable, _}), do: "store_unavailable"
+  defp refused(_s, {:store_failed, _}), do: "operation_failed"
+  defp refused(s, reason), do: folded(s, reason, "launch_failed")
+
+  # A reason the turn has no word for ends it with the step's word; the log
+  # keeps what it was.
+  defp folded(s, reason, word) do
+    Logger.warning("Coding turn #{s.r.turn_id} failed #{word}: #{inspect(reason)}")
+    word
+  end
 
   defp launched(s, {:ok, stream}) do
     next = %{s | stream: stream, watch: Process.monitor(stream.host)}
@@ -592,7 +605,7 @@ defmodule FermixCore.Coding.Executor.Live do
       Activity.publish(s.scope, s.r, :running)
       {:ok, %{s | bound: true, prompt: nil, binding: ev}}
     else
-      {:error, reason} -> {:end_turn, s, "failed", bind_failure(reason)}
+      {:error, reason} -> {:end_turn, s, "failed", bind_failure(s, reason)}
     end
   end
 
@@ -699,9 +712,10 @@ defmodule FermixCore.Coding.Executor.Live do
 
   defp refused_steer(_s), do: {:error, :unexpected_event}
 
-  defp bind_failure(reason)
+  defp bind_failure(_s, reason)
        when reason in [
               :access_changed,
+              :folder_unreadable,
               :stale_spec,
               :binding_mismatch,
               :stale_preview,
@@ -709,10 +723,10 @@ defmodule FermixCore.Coding.Executor.Live do
             ],
        do: Atom.to_string(reason)
 
-  defp bind_failure(:invalid_transition), do: "invalid_event"
-  defp bind_failure({:store_unavailable, _}), do: "store_unavailable"
-  defp bind_failure({:store_failed, _}), do: "operation_failed"
-  defp bind_failure(_), do: "input_failed"
+  defp bind_failure(_s, :invalid_transition), do: "invalid_event"
+  defp bind_failure(_s, {:store_unavailable, _}), do: "store_unavailable"
+  defp bind_failure(_s, {:store_failed, _}), do: "operation_failed"
+  defp bind_failure(s, reason), do: folded(s, reason, "input_failed")
 
   defp verified(%{stopping: true} = s, _, _), do: {:noreply, s}
   defp verified(%{outcome: outcome} = s, _, _) when not is_nil(outcome), do: {:noreply, s}
@@ -781,6 +795,12 @@ defmodule FermixCore.Coding.Executor.Live do
     end
   end
 
+  # Access is checked again before a launch, a resume, the prompt, a steer
+  # and an answer. A folder or grant that changed (`@access_changes`),
+  # project settings that changed, or a grant withdrawn or moved on is
+  # changed access. Any other reason passes as it came, for each caller to
+  # name: a store fault, a folder the computer may not read, or settings it
+  # cannot verify, none of which is a change of access.
   defp authorized(s) do
     with :ok <- Folders.recheck(s.c, s.scope, s.scope.opts),
          {:ok, fingerprint} <- VendorConfig.project(s.c.root, s.c.cwd),
@@ -793,9 +813,10 @@ defmodule FermixCore.Coding.Executor.Live do
          true <- rev == s.c.folder_revision do
       :ok
     else
-      {:error, {:store_unavailable, _}} = fault -> fault
-      {:error, {:store_failed, _}} = fault -> fault
-      _ -> {:error, :access_changed}
+      false -> {:error, :access_changed}
+      {:ok, %{approved: false}} -> {:error, :access_changed}
+      {:error, reason} when reason in @access_changes -> {:error, :access_changed}
+      {:error, reason} -> {:error, reason}
     end
   end
 
