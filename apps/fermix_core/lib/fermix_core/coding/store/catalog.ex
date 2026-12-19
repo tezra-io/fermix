@@ -6,13 +6,13 @@ defmodule FermixCore.Coding.Store.Catalog do
   """
 
   alias FermixCore.Coding.Executor.Folders
-  alias FermixCore.Coding.Executor.Spec
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.LoginStatus
   alias FermixCore.Coding.Store.NativeOutcomes
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Coding.Store.ReviewStore
+  alias FermixCore.Coding.Store.Spec
   alias FermixCore.StoreSql, as: DB
 
   @source "home=? AND owner=? AND vendor=? AND account_id=?"
