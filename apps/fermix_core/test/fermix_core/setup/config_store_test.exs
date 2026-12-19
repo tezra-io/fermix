@@ -4325,6 +4325,86 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       end
     end
 
+    # Keys checked against each other (the voice engine against its model,
+    # voice and engine-only settings): one refused withholds the group, so
+    # none is checked against the default engine, and a save puts the group
+    # back as the newer file held it, a key it did not hold left out.
+    test "keys checked against each other are withheld, named and put back together", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "config.toml"), """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [fermix_core.realtime]
+      enabled = true
+      engine = "orchard_live"
+      voice = "eve"
+      camera_share = false
+      max_session_minutes = 20
+      input_audio_format = "opus"
+      persist_audio = true
+
+      [fermix_core.phone_calls]
+      engine = "orchard_voice"
+      voice = "eve"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      realtime = loaded.fermix_core[:realtime]
+      assert realtime[:engine] == "openai_realtime"
+      assert realtime[:voice] == "marin"
+      assert realtime[:max_session_minutes] == 20
+      assert loaded.fermix_core[:phone_calls] == []
+
+      {_boot_log, log} = boot_and_say()
+
+      assert log =~
+               ~s([fermix_core.phone_calls] engine = "orchard_voice", voice = "eve", ) <>
+                 ~s([fermix_core.realtime] camera_share = false, engine = "orchard_live", ) <>
+                 ~s(voice = "eve", [fermix_core.realtime] input_audio_format = "opus", ) <>
+                 ~s([fermix_core.realtime] persist_audio = true.),
+             log
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      config = File.read!(Path.join(home, "config.toml"))
+
+      for {table, key, raw} <- [
+            {"realtime", "engine", ~s("orchard_live")},
+            {"realtime", "voice", ~s("eve")},
+            {"realtime", "camera_share", "false"},
+            {"realtime", "max_session_minutes", "20"},
+            {"realtime", "input_audio_format", ~s("opus")},
+            {"realtime", "persist_audio", "true"},
+            {"phone_calls", "engine", ~s("orchard_voice")},
+            {"phone_calls", "voice", ~s("eve")}
+          ] do
+        assert ConfigText.value(config, "fermix_core.#{table}", key) == {:ok, raw}, config
+      end
+
+      for key <- ~w(provider model reasoning_effort screen_share),
+          do: assert(ConfigText.value(config, "fermix_core.realtime", key) == :absent, config)
+
+      chosen = Keyword.put(realtime, :voice, "cedar")
+
+      assert :ok =
+               ConfigStore.save_snapshot(%{
+                 loaded
+                 | fermix_core: Keyword.put(loaded.fermix_core, :realtime, chosen)
+               })
+
+      config = File.read!(Path.join(home, "config.toml"))
+
+      assert ConfigText.value(config, "fermix_core.realtime", "engine") ==
+               {:ok, ~s("openai_realtime")}
+
+      assert ConfigText.value(config, "fermix_core.realtime", "voice") == {:ok, ~s("cedar")}
+
+      assert ConfigText.value(config, "fermix_core.phone_calls", "engine") ==
+               {:ok, ~s("orchard_voice")}
+    end
+
     # Each kind of guard (a list, keys checked together, a table) withholds
     # only from a newer file: in one of this build's own it refuses as before.
     test "a file of this build's own still refuses each kind of guard's value", %{home: home} do
@@ -4484,7 +4564,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   # One refused value per kind of guard, each a table of its own.
   defp own_generation_refusals do
     [
-      {"fermix_core.computer_history", ~s(remote_summaries = ["openai", "orchard"])}
+      {"fermix_core.computer_history", ~s(remote_summaries = ["openai", "orchard"])},
+      {"fermix_core.realtime", ~s(engine = "orchard_live")}
     ]
   end
 

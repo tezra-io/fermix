@@ -772,6 +772,346 @@
           }
         }
       ],
+      "fermix_core.phone_calls": [
+        {
+          "withholds": [
+            "engine",
+            "voice"
+          ],
+          "accepts": {
+            "engine": {
+              "exact": [
+                "openai_live",
+                "xai_realtime"
+              ]
+            },
+            "voice": {
+              "by": "engine",
+              "default": "openai_live",
+              "domains": {
+                "openai_live": {
+                  "exact": [
+                    "alloy",
+                    "ash",
+                    "ballad",
+                    "beacon",
+                    "bossa",
+                    "cedar",
+                    "cinder",
+                    "coral",
+                    "delta",
+                    "echo",
+                    "gleam",
+                    "marin",
+                    "meridian",
+                    "quartz",
+                    "ripple",
+                    "sage",
+                    "shimmer",
+                    "stone",
+                    "tempo",
+                    "verse",
+                    "vesper",
+                    "willow"
+                  ]
+                },
+                "xai_realtime": {
+                  "exact": [
+                    "ara",
+                    "eve",
+                    "leo",
+                    "rex",
+                    "sal"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "fermix_core.realtime": [
+        {
+          "withholds": [
+            "camera_share",
+            "conversation",
+            "engine",
+            "max_response_output_tokens",
+            "model",
+            "provider",
+            "reasoning_effort",
+            "screen_share",
+            "transcription_model",
+            "voice"
+          ],
+          "accepts": {
+            "camera_share": {
+              "by": "engine",
+              "default": "openai_realtime",
+              "domains": {
+                "openai_live": {
+                  "exact": [
+                    false,
+                    true,
+                    "false",
+                    "true"
+                  ]
+                },
+                "openai_realtime": {
+                  "exact": []
+                },
+                "xai_realtime": {
+                  "exact": [
+                    false,
+                    true,
+                    "false",
+                    "true"
+                  ]
+                }
+              }
+            },
+            "conversation": {
+              "by": "engine",
+              "default": "openai_realtime",
+              "domains": {
+                "openai_live": {
+                  "exact": [
+                    "chat",
+                    "private"
+                  ]
+                },
+                "openai_realtime": {
+                  "exact": []
+                },
+                "xai_realtime": {
+                  "exact": [
+                    "chat",
+                    "private"
+                  ]
+                }
+              }
+            },
+            "engine": {
+              "exact": [
+                "openai_live",
+                "openai_realtime",
+                "xai_realtime"
+              ]
+            },
+            "max_response_output_tokens": {
+              "by": "engine",
+              "default": "openai_realtime",
+              "domains": {
+                "openai_live": {
+                  "exact": []
+                },
+                "openai_realtime": "any",
+                "xai_realtime": {
+                  "exact": []
+                }
+              }
+            },
+            "model": {
+              "by": "engine",
+              "default": "openai_realtime",
+              "domains": {
+                "openai_live": {
+                  "exact": [
+                    "gpt-live-1",
+                    "gpt-live-1.1"
+                  ]
+                },
+                "openai_realtime": {
+                  "exact": [
+                    "gpt-realtime-2",
+                    "gpt-realtime-2.1",
+                    "gpt-realtime-2.1-mini"
+                  ]
+                },
+                "xai_realtime": {
+                  "exact": [
+                    "grok-voice-3.0"
+                  ]
+                }
+              }
+            },
+            "provider": {
+              "by": "engine",
+              "default": "openai_realtime",
+              "domains": {
+                "openai_live": {
+                  "exact": [
+                    "openai"
+                  ]
+                },
+                "openai_realtime": {
+                  "exact": [
+                    "openai"
+                  ]
+                },
+                "xai_realtime": {
+                  "exact": [
+                    "xai"
+                  ]
+                }
+              }
+            },
+            "reasoning_effort": {
+              "by": "engine",
+              "default": "openai_realtime",
+              "domains": {
+                "openai_live": {
+                  "exact": []
+                },
+                "openai_realtime": {
+                  "exact": [
+                    "high",
+                    "low",
+                    "medium",
+                    "minimal",
+                    "xhigh"
+                  ]
+                },
+                "xai_realtime": {
+                  "exact": []
+                }
+              }
+            },
+            "screen_share": {
+              "by": "engine",
+              "default": "openai_realtime",
+              "domains": {
+                "openai_live": {
+                  "exact": [
+                    false,
+                    true,
+                    "false",
+                    "true"
+                  ]
+                },
+                "openai_realtime": {
+                  "exact": [
+                    false,
+                    true,
+                    "false",
+                    "true"
+                  ]
+                },
+                "xai_realtime": {
+                  "exact": [
+                    false,
+                    "false"
+                  ]
+                }
+              }
+            },
+            "transcription_model": {
+              "by": "engine",
+              "default": "openai_realtime",
+              "domains": {
+                "openai_live": {
+                  "exact": []
+                },
+                "openai_realtime": "any",
+                "xai_realtime": {
+                  "exact": []
+                }
+              }
+            },
+            "voice": {
+              "by": "engine",
+              "default": "openai_realtime",
+              "domains": {
+                "openai_live": {
+                  "exact": [
+                    "alloy",
+                    "ash",
+                    "ballad",
+                    "beacon",
+                    "bossa",
+                    "cedar",
+                    "cinder",
+                    "coral",
+                    "delta",
+                    "echo",
+                    "gleam",
+                    "marin",
+                    "meridian",
+                    "quartz",
+                    "ripple",
+                    "sage",
+                    "shimmer",
+                    "stone",
+                    "tempo",
+                    "verse",
+                    "vesper",
+                    "willow"
+                  ]
+                },
+                "openai_realtime": {
+                  "exact": [
+                    "alloy",
+                    "ash",
+                    "ballad",
+                    "cedar",
+                    "coral",
+                    "echo",
+                    "marin",
+                    "sage",
+                    "shimmer",
+                    "verse"
+                  ]
+                },
+                "xai_realtime": {
+                  "exact": [
+                    "ara",
+                    "eve",
+                    "leo",
+                    "rex",
+                    "sal"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "withholds": [
+            "input_audio_format"
+          ],
+          "accepts": {
+            "input_audio_format": {
+              "exact": [
+                "pcm16"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "output_audio_format"
+          ],
+          "accepts": {
+            "output_audio_format": {
+              "exact": [
+                "pcm16"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "persist_audio"
+          ],
+          "accepts": {
+            "persist_audio": {
+              "exact": [
+                false,
+                "false"
+              ]
+            }
+          }
+        }
+      ],
       "fermix_core.snapshots": [
         {
           "withholds": [

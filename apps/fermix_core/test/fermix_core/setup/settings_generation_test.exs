@@ -286,6 +286,33 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       assert SettingsGeneration.known(own, 2, registry, guards) == {own, []}
     end
 
+    # A key checked against another of its table takes the domain that key's
+    # value picks, its default's when absent; a value it names no domain for
+    # accepts nothing, and `:any` accepts every value.
+    test "a domain another key picks checks the value against that key's, or its default's" do
+      path = ["fermix_core", "voice"]
+      registry = Map.put(@registry, path, ["engine", "note", "voice"])
+
+      guards = %{
+        path => [
+          {["voice"],
+           %{"voice" => {:by, "engine", "lark", %{"lark" => {:exact, ["reed"]}, "heron" => :any}}}}
+        ]
+      }
+
+      left = fn voice ->
+        document = %{"fermix_core" => %{"settings" => %{"generation" => 3}, "voice" => voice}}
+        document |> SettingsGeneration.known(2, registry, guards) |> elem(1)
+      end
+
+      assert left.(%{"voice" => "reed"}) == []
+      assert left.(%{"engine" => "heron", "voice" => "anything"}) == []
+      assert [{:values, ^path, ["voice"], [{"voice", "wren"}]}] = left.(%{"voice" => "wren"})
+
+      assert [{:values, ^path, ["voice"], [{"voice", "reed"}]}] =
+               left.(%{"engine" => "orchard", "voice" => "reed"})
+    end
+
     # Keys checked against each other: one refused withholds them all, so
     # none is checked against a default it was not written for, and they
     # come back together, a key the newer file did not hold left out.
@@ -497,7 +524,18 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
   defp domain_json({kind, accepted}) when kind in [:exact, :folded],
     do: %{Atom.to_string(kind) => accepted}
 
+  defp domain_json(:any), do: "any"
   defp domain_json({:each, domain}), do: %{"each" => domain_json(domain)}
+
+  defp domain_json({:by, key, default, domains}) do
+    picked =
+      domains
+      |> Enum.map(fn {value, domain} -> {value, domain_json(domain)} end)
+      |> Enum.sort()
+      |> Jason.OrderedObject.new()
+
+    Jason.OrderedObject.new([{"by", key}, {"default", default}, {"domains", picked}])
+  end
 
   # Only a withheld value reads what the render would be for the file unchanged.
   defp unread_baseline, do: flunk("the baseline was read with no value withheld")

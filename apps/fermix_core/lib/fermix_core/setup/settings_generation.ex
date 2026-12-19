@@ -57,10 +57,16 @@ defmodule FermixCore.Setup.SettingsGeneration do
           | {:values, [String.t()], [String.t(), ...], [{String.t(), term()}, ...]}
   @typedoc """
   The values one key's guard accepts: as written, `:folded`, trimmed and
-  lowercased first, or, `:each`, a list each of whose items the domain
-  accepts.
+  lowercased first, `:any` (a key whose guard checks only its form), a list
+  each of whose items the domain accepts (`:each`), or the domain another
+  key of the same table picks with its value (`{:by, key, default, domains}`,
+  `default` when that key is absent; one it does not name accepts nothing).
   """
-  @type domain :: {:exact | :folded, [term()]} | {:each, domain()}
+  @type domain ::
+          {:exact | :folded, [term()]}
+          | :any
+          | {:each, domain()}
+          | {:by, String.t(), term(), %{term() => domain()}}
   @typedoc """
   A guard on one table: the keys a value it refuses withholds, together, and
   the domain of each key it checks. Keys checked against each other are one
@@ -159,7 +165,7 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp refuses?(table, domains) do
     Enum.any?(domains, fn {key, domain} ->
       case value_of(table, key) do
-        {:ok, value} -> not accepts?(domain, value)
+        {:ok, value} -> not accepts?(domain, value, table)
         :error -> false
       end
     end)
@@ -176,17 +182,25 @@ defmodule FermixCore.Setup.SettingsGeneration do
     end
   end
 
-  defp accepts?({:exact, accepted}, value), do: value in accepted
+  defp accepts?({:exact, accepted}, value, _table), do: value in accepted
 
-  defp accepts?({:folded, accepted}, value) when is_binary(value),
+  defp accepts?({:folded, accepted}, value, _table) when is_binary(value),
     do: String.downcase(String.trim(value)) in accepted
 
-  defp accepts?({:folded, _accepted}, _value), do: false
+  defp accepts?({:folded, _accepted}, _value, _table), do: false
+  defp accepts?(:any, _value, _table), do: true
 
-  defp accepts?({:each, domain}, values) when is_list(values),
-    do: Enum.all?(values, &accepts?(domain, &1))
+  defp accepts?({:each, domain}, values, table) when is_list(values),
+    do: Enum.all?(values, &accepts?(domain, &1, table))
 
-  defp accepts?({:each, _domain}, _value), do: false
+  defp accepts?({:each, _domain}, _value, _table), do: false
+
+  defp accepts?({:by, key, default, domains}, value, table) do
+    case Map.fetch(domains, Map.get(table, key, default)) do
+      {:ok, domain} -> accepts?(domain, value, table)
+      :error -> false
+    end
+  end
 
   @doc "Every key and table of a decoded settings file that `registry` does not hold."
   @spec unknown(map(), SettingsRegistry.t()) :: [entry()]

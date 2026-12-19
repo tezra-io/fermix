@@ -4309,7 +4309,8 @@ defmodule FermixCore.Setup.ConfigStore do
   table, one for each key whose reader refuses any other value and stops the
   boot: the keys a refused value withholds, with the values each key it
   checks accepts. A key withholds itself alone, unless its section's module
-  declares its guards beside its validator (`SandboxConfig.settings_guards/0`).
+  declares its guards beside its validator, as one whose keys are checked
+  against each other does (`RealtimeConfig.settings_guards/0`).
   Each domain is the list that guard reads, `{:folded, list}` where the guard
   trims and lowercases a value first (blank among them where blank means
   unset), `{:exact, list}` otherwise, and `{:each, domain}` for a list,
@@ -4333,7 +4334,12 @@ defmodule FermixCore.Setup.ConfigStore do
          for({key, domain} <- domains, do: {[to_string(key)], %{to_string(key) => domain}})}
       end)
 
-    [SandboxConfig.settings_guards(), CuesConfig.settings_guards()]
+    [
+      SandboxConfig.settings_guards(),
+      CuesConfig.settings_guards(),
+      RealtimeConfig.settings_guards(),
+      PhoneCallsConfig.settings_guards()
+    ]
     |> Enum.reduce(alone, &Map.merge(&2, &1, fn _table, a, b -> a ++ b end))
   end
 
