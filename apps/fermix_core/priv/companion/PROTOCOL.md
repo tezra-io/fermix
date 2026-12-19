@@ -2305,6 +2305,10 @@ Confirm its digest with `intent = "review_once"`. One child under the
 original task owns the review's receipt, turn and outcome. Get its ID
 from `coding_details` after reconnect. `coding_findings` returns the
 reviewer, selected-file anchors where recognized, and a stale flag.
+Each finding is one item of the reviewer's reply (a list item, a heading,
+or a paragraph opening with bold text or a severity tag) with the text
+under it, anchored when the review settled. A review keeps at most 32
+findings; the last holds any remaining text.
 Only a new, explicit continuation on the primary thread with a review
 ID, selected finding IDs and the owner’s instruction forwards current
 findings as quoted data.

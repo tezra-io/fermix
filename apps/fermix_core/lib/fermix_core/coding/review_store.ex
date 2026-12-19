@@ -3,6 +3,11 @@ defmodule FermixCore.Coding.ReviewStore do
   alias FermixCore.Coding.Native
   alias FermixCore.Memory.Repo.KeptSql, as: DB
 
+  @findings 32
+  @fence ~r/\A\s{0,3}(?:```|~~~)/u
+  @item ~r/\A(?:(?:[-*+]|\d{1,3}[.)])\s+\S|\#{1,6}\s+\S)/u
+  @titled ~r/\A(?:\*\*|\[P[0-3]\])/u
+
   @spec execute(term(), tuple()) :: {:ok, term()} | {:error, term()}
   def execute(conn, {:source, task, id}) when is_map(task) and is_binary(id) do
     sql = """
@@ -29,10 +34,6 @@ defmodule FermixCore.Coding.ReviewStore do
            DB.query_all(conn, sql, [task.task_id, id]),
          {:ok, manifest} when is_list(manifest) <- Jason.decode(files),
          {:ok, findings} when is_list(findings) <- Jason.decode(body || "[]") do
-      items =
-        for %{"text" => text, "id" => key} <- findings,
-            do: %{id: key, text: text, anchor: anchor(text, manifest), severity: severity(text)}
-
       {:ok,
        %{
          review_id: id,
@@ -44,10 +45,47 @@ defmodule FermixCore.Coding.ReviewStore do
          agent: vendor,
          model: model,
          status: status,
-         findings: items
+         findings: Enum.map(findings, &stored/1)
        }}
     else
-      _ -> {:error, :unknown_review}
+      {:ok, _} -> {:error, :unknown_review}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp stored(%{"id" => id, "text" => text} = f) do
+    anchor = with %{"file" => file, "line" => line} <- f["anchor"], do: %{file: file, line: line}
+    %{id: id, text: text, anchor: anchor, severity: f["severity"]}
+  end
+
+  # A finding starts at a top-level list item, a heading, or a paragraph that
+  # opens with bold text or a severity tag; every other line, including a
+  # fenced block, belongs to the finding above it. Text before the first is
+  # its own. The reply is at most 16 KiB; past the cap, the last finding keeps
+  # the rest so nothing is lost and the findings still fit one Code line.
+  defp findings(text, manifest) do
+    {parts, _} =
+      text |> String.split(~r/\R/u) |> Enum.reduce({[], %{fenced: false, blank: true}}, &line/2)
+
+    for part <- parts |> Enum.reverse() |> Enum.map(&String.trim/1) |> cap() do
+      %{id: Native.id(), text: part, anchor: anchor(part, manifest), severity: severity(part)}
+    end
+  end
+
+  defp line(line, {parts, at}) do
+    start? = parts == [] or (not at.fenced and opens?(line, at.blank))
+    parts = if start?, do: [line | parts], else: [hd(parts) <> "\n" <> line | tl(parts)]
+    fenced = if Regex.match?(@fence, line), do: not at.fenced, else: at.fenced
+    {parts, %{fenced: fenced, blank: String.trim(line) == ""}}
+  end
+
+  defp opens?(line, after_blank),
+    do: Regex.match?(@item, line) or (after_blank and Regex.match?(@titled, line))
+
+  defp cap(parts) do
+    case Enum.reject(parts, &(&1 == "")) do
+      kept when length(kept) <= @findings -> kept
+      kept -> Enum.take(kept, @findings - 1) ++ [Enum.join(Enum.drop(kept, @findings - 1), "\n")]
     end
   end
 
@@ -101,17 +139,23 @@ defmodule FermixCore.Coding.ReviewStore do
     ])
   end
 
+  @doc "Stores the reviewer's findings, each anchored against the files it reviewed."
   @spec finish(term(), map(), String.t()) :: :ok | {:error, term()}
   def finish(conn, %{action: "review_once", finding: text} = r, "completed")
       when is_binary(text) and text != "" do
-    findings =
-      for part <- String.split(text, "\n\n", parts: 16, trim: true),
-          do: %{id: Native.id(), text: part}
+    sql = "SELECT manifest FROM coding_reviews WHERE review_id=?"
 
-    DB.execute(conn, "UPDATE coding_reviews SET findings=? WHERE review_id=?", [
-      Jason.encode!(findings),
-      r.thread_id
-    ])
+    with {:ok, [[files]]} <- DB.query_all(conn, sql, [r.thread_id]),
+         {:ok, manifest} when is_list(manifest) <- Jason.decode(files) do
+      findings = findings(text, manifest)
+      sql = "UPDATE coding_reviews SET findings=? WHERE review_id=?"
+      DB.execute(conn, sql, [Jason.encode!(findings), r.thread_id])
+    else
+      # The review left with its task (forgotten meanwhile): nothing to keep.
+      {:ok, []} -> :ok
+      {:ok, _} -> {:error, :invalid_review}
+      {:error, reason} -> {:error, reason}
+    end
   end
 
   def finish(_conn, _r, _status), do: :ok
