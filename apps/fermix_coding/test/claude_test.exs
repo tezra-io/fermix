@@ -814,6 +814,52 @@ defmodule FermixCoding.ClaudeTest do
     end
   end
 
+  test "a plan Claude asks to start shows as the plan itself, approved or denied" do
+    plan = "## Plan\n\n1. Read `lib/a.ex`\n2. Add a \"retry\" step\n"
+    mode = %{"type" => "setMode", "mode" => "acceptEdits", "destination" => "session"}
+
+    for input <- [%{"plan" => plan}, %{"plan" => plan, "planFilePath" => "/p/plan.md"}] do
+      {s, _} = running("plan")
+
+      call = %{
+        "subtype" => "can_use_tool",
+        "tool_name" => "ExitPlanMode",
+        "tool_use_id" => "use-plan",
+        "input" => input,
+        "permission_suggestions" => [mode],
+        "requires_user_interaction" => true
+      }
+
+      request = %{"type" => "control_request", "request_id" => "req", "request" => call}
+      assert {:ok, _, [{:event, card}]} = Claude.native(s, request)
+      assert %{"kind" => "tool", "title" => "Review the plan", "detail" => ^plan} = card
+
+      assert Enum.map(card["choices"], &{&1["kind"], &1["label"]}) ==
+               [{"allow_once", "Approve plan"}, {"deny", "Deny"}, {"cancel", "Deny and stop"}]
+    end
+  end
+
+  test "a plan that asks for more than the plan shows every part of the request" do
+    {s, _} = running("plan")
+
+    for input <- [
+          %{"plan" => "Go", "allowedPrompts" => [%{"tool" => "Bash", "prompt" => "run tests"}]},
+          %{"plan" => " \n"}
+        ] do
+      call = %{
+        "subtype" => "can_use_tool",
+        "tool_name" => "ExitPlanMode",
+        "tool_use_id" => "use-plan",
+        "input" => input
+      }
+
+      request = %{"type" => "control_request", "request_id" => "req", "request" => call}
+      assert {:ok, _, [{:event, card}]} = Claude.native(s, request)
+      assert card["title"] == "ExitPlanMode"
+      assert Jason.decode!(card["detail"])["input"] == input
+    end
+  end
+
   test "only a background helper of the main agent holds the turn" do
     for extra <- [
           %{"is_backgrounded" => false},

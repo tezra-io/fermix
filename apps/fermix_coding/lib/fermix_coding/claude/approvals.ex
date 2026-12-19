@@ -55,7 +55,20 @@ defmodule FermixCoding.Claude.Approvals do
 
   defp describe("AskUserQuestion", _, _), do: {:error, :invalid_question}
 
-  defp describe(tool, input, call) do
+  # Approving a plan only lets Claude leave plan mode. An input with any
+  # other key, such as prompts it asks to be allowed, keeps the raw form.
+  defp describe("ExitPlanMode", %{"plan" => plan} = input, call) when is_binary(plan) do
+    if only?(input, ~w(plan planFilePath)) and String.trim(plan) != "" do
+      choices = [{"allow_once", "Approve plan", :allow} | @deny]
+      {:ok, "tool", %{title: "Review the plan", detail: plan, choices: choices}, []}
+    else
+      permission("ExitPlanMode", input, call)
+    end
+  end
+
+  defp describe(tool, input, call), do: permission(tool, input, call)
+
+  defp permission(tool, input, call) do
     updates = rules(tool, call["permission_suggestions"])
     options = [{"allow_once", "Allow once", :allow}] ++ updates ++ @deny
 
