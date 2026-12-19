@@ -708,10 +708,23 @@ defmodule FermixCoding.ClaudeTest do
       "model" => "actual"
     }
 
+  test "a turn held for a follow-up Claude never starts ends at its bound, completed" do
+    {s, id} = running()
+    assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
+    assert {:ok, held, [{:after, ms, expiry}]} = Claude.native(s, answered(id, 30))
+    assert ms >= 60_000
+
+    assert {:ok, %{stage: :done}, [_, {:event, %{"type" => "result", "outcome" => "completed"}}]} =
+             Claude.control(held, expiry)
+
+    assert {:ok, resumed, []} = Claude.native(held, follow_up(id))
+    assert {:ok, ^resumed, []} = Claude.control(resumed, expiry)
+  end
+
   test "a turn that started a helper ends once Claude has answered the helper's report" do
     {s, id} = running()
     assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
-    assert {:ok, s, []} = Claude.native(s, answered(id, 30))
+    assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
     assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
     assert {:ok, s, []} = Claude.native(s, follow_up(id))
 
@@ -724,7 +737,10 @@ defmodule FermixCoding.ClaudeTest do
 
   test "a report Claude has queued holds the turn, and one it took in during the turn does not" do
     {s, id} = running()
-    assert {:ok, s, []} = Claude.native(s, answered(id, 30, %{"queued_turn_count" => 1}))
+
+    assert {:ok, s, [{:after, _, _}]} =
+             Claude.native(s, answered(id, 30, %{"queued_turn_count" => 1}))
+
     assert {:ok, s, []} = Claude.native(s, follow_up(id))
     assert {:ok, %{stage: :done}, [_, {:event, _}]} = Claude.native(s, answered(id, 4))
 
@@ -737,7 +753,7 @@ defmodule FermixCoding.ClaudeTest do
   test "a helper can ask, and be answered, while the turn waits on it" do
     {s, id} = running()
     assert {:ok, s, []} = Claude.native(s, helper(id, "h1"))
-    assert {:ok, s, []} = Claude.native(s, answered(id, 30))
+    assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
 
     call = %{
       "subtype" => "can_use_tool",
@@ -792,7 +808,7 @@ defmodule FermixCoding.ClaudeTest do
       }
 
       assert {:ok, s, [{:write, _}]} = Claude.control(asking, answer)
-      assert {:ok, s, []} = Claude.native(s, answered(id, 30))
+      assert {:ok, s, [{:after, _, _}]} = Claude.native(s, answered(id, 30))
       assert {:ok, s, []} = Claude.native(s, reported(id, "h1"))
       assert elem(Claude.native(s, follow_up(id)), 0) == outcome
     end
@@ -827,7 +843,7 @@ defmodule FermixCoding.ClaudeTest do
 
     held =
       Enum.reduce(1..8, s, fn _, s ->
-        assert {:ok, s, []} = Claude.native(s, queued)
+        assert {:ok, s, [{:after, _, _}]} = Claude.native(s, queued)
         assert {:ok, s, []} = Claude.native(s, follow_up(id))
         s
       end)

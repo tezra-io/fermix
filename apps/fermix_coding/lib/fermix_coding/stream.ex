@@ -28,6 +28,13 @@ defmodule FermixCoding.Stream do
     end
   end
 
+  @doc "Hands a control the driver scheduled with `{:after, ms, control}` back to it."
+  @spec expired(t(), map()) :: {:ok, t(), [Driver.action()]} | {:error, atom()}
+  def expired(%{codec: codec} = s, control) when is_map(control) do
+    with {:ok, next, actions} <- codec.control(s.state, control),
+         do: {:ok, %{s | state: next}, actions}
+  end
+
   # Claude takes a picture's bytes inline. A picture is larger than the
   # engine's frame bound, so the engine names its stored copy and the bytes
   # are read here, next to the agent.

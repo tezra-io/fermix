@@ -14,6 +14,9 @@ defmodule FermixCoding.Claude do
   @images_bytes 20_000_000
   @image_types ~w(image/png image/jpeg image/gif image/webp)
   @follow_ups 8
+  # How long a turn waits for a follow-up Claude Code may never start, such
+  # as a helper's report when the helper died without one.
+  @hold_ms 1_800_000
   @helper_calls ~w(Agent Task)
   @reported %{
     "completed" => "completed",
@@ -75,6 +78,11 @@ defmodule FermixCoding.Claude do
       {:ok, %{s | stage: :sent}, [{:write, user}]}
     end
   end
+
+  def control(%{stage: :held, held: n} = s, %{"type" => "hold_expired", "held" => n}),
+    do: finish(s, "completed", nil)
+
+  def control(s, %{"type" => "hold_expired"}), do: {:ok, s, []}
 
   def control(s, %{"type" => "interrupt"}),
     do: {:ok, %{s | stopped: true}, [request(Driver.token(), "interrupt")]}
@@ -294,8 +302,14 @@ defmodule FermixCoding.Claude do
     waiting = map_size(s.helpers) > 0 or (m["queued_turn_count"] || 0) > 0
 
     if waiting and not s.stopped and s.held < @follow_ups,
-      do: {:ok, %{s | stage: :held, held: s.held + 1, usage: added(s.usage, m["usage"])}, []},
+      do: hold(s, m["usage"]),
       else: finish(s, "completed", m["usage"])
+  end
+
+  defp hold(s, usage) do
+    held = s.held + 1
+    expiry = {:after, @hold_ms, %{"type" => "hold_expired", "held" => held}}
+    {:ok, %{s | stage: :held, held: held, usage: added(s.usage, usage)}, [expiry]}
   end
 
   defp finish(s, outcome, usage) do

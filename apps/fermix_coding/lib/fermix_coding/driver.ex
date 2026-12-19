@@ -6,7 +6,11 @@ defmodule FermixCoding.Driver do
   """
   alias FermixCoding.Wire
 
-  @type action :: {:write, map()} | {:event, map()}
+  @typedoc """
+  A native message to the child, an event for the engine, or a control the
+  session hands back to the driver after `ms`: a pure driver's only clock.
+  """
+  @type action :: {:write, map()} | {:event, map()} | {:after, pos_integer(), map()}
   @typedoc """
   A new state and its actions, or an error that ends the turn: a provider
   frame the driver cannot read, or a control it cannot take. A control the

@@ -158,6 +158,10 @@ defmodule FermixCoding.Session do
     end
   end
 
+  def handle_info({:driver_after, control}, %{stopping: nil, driver: driver} = state)
+      when is_map(driver),
+      do: forward(state, NativeStream.expired(driver, control))
+
   def handle_info(:timeout, state), do: stop_group(state, "timeout")
   def handle_info(:kill, %{check: nil} = state), do: sweep(state, %{"error" => state.stopping})
   def handle_info(_other, state), do: {:noreply, state}
@@ -194,6 +198,11 @@ defmodule FermixCoding.Session do
   # ends the turn. A control the provider no longer takes is an event.
   defp forward(s, {:error, reason}),
     do: output(s, Jason.encode!(Wire.failure(reason)) <> "\n")
+
+  defp apply_action({:after, ms, control}, {:noreply, _state} = acc) do
+    Process.send_after(self(), {:driver_after, control}, ms)
+    {:cont, acc}
+  end
 
   defp apply_action({kind, packet}, {:noreply, state}) do
     line = Jason.encode!(packet) <> "\n"

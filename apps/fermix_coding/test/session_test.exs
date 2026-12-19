@@ -94,6 +94,29 @@ defmodule FermixCoding.SessionTest do
   end
 
   @tag :tmp_dir
+  test "a hold the driver bounded hands its expiry back and the turn ends completed",
+       %{tmp_dir: dir} do
+    script = ~S"""
+    IFS= read -r init
+    req=$(printf '%s' "$init" | sed -E 's/.*"request_id":"([^"]+)".*/\1/')
+    printf '{"type":"control_response","response":{"subtype":"success","request_id":"%s","response":{"current_permission_mode":"default","claude_code_version":"2.1.400"}}}\n' "$req"
+    IFS= read -r prompt
+    printf '{"type":"system","subtype":"init","session_id":"SESSION","cwd":"%s","permissionMode":"default","model":"m"}\n' "$PWD"
+    printf '{"type":"result","subtype":"success","is_error":false,"session_id":"SESSION","queued_turn_count":1}\n'
+    IFS= read -r never
+    """
+
+    {pid, id} = scripted(dir, script)
+    control(pid, %{"type" => "open", "native_id" => nil})
+    assert %{"type" => "bound", "native_id" => ^id} = event(pid)
+    control(pid, %{"type" => "send", "text" => "Go"})
+    assert %{"type" => "started"} = event(pid)
+    send(pid, {:driver_after, %{"type" => "hold_expired", "held" => 1}})
+    assert %{"type" => "result", "outcome" => "completed"} = event(pid)
+    GenServer.stop(pid)
+  end
+
+  @tag :tmp_dir
   test "an answer to a request Claude withdrew is refused, and the turn runs on to its result",
        %{tmp_dir: dir} do
     script = ~S"""
