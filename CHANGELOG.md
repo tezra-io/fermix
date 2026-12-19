@@ -8,6 +8,16 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **A home can go back to an older Fermix and come forward again without
+  losing a setting.** Every save now stamps `config.toml` and `machine.toml`
+  with a settings generation (`[fermix_core.settings]`). An older Fermix that
+  starts on a home a newer one saved runs without the settings it does not
+  know, names them once in the log and writes them back unchanged when it
+  saves, where it used to refuse to start on the first key it did not know.
+  `memory.db` and `device/coding.db` now record the oldest migration a reader
+  must have, and an engine without it refuses the store by name and changes
+  nothing in it. This is the first floor-aware release: rolling back below it
+  is not supported.
 - **OpenAI Codex on a ChatGPT sign-in now reads OpenAI's prompt cache.** That
   route keeps its prompt cache per `session-id` request header, and a request
   without the header reads and writes no cache. Fermix sent none, so every

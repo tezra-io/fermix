@@ -83,6 +83,18 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertEqual(len(source_bindings), 2)
         self.assertEqual(self.release.count('"$SOURCE_COMMIT"'), 2)
 
+    def test_every_release_rehearses_its_rollback_before_staging(self):
+        job = self.release.split("  rollback-rehearsal:\n", 1)[1].split("\n  stage-release:\n", 1)[0]
+        self.assertIn("needs: [preflight, verify-candidate, rollback-rehearsal]", self.release)
+        self.assertIn(
+            "uv run scripts/release/rollback_target.py scripts/release/rollback_target.json", job
+        )
+        self.assertIn('gh release download "$TARGET"', job)
+        self.assertIn("cosign verify-blob", job)
+        self.assertIn("refs/tags/${{ steps.target.outputs.tag }}", job)
+        self.assertIn("uv run scripts/release/verify_coding_rollback.py", job)
+        self.assertIn("mix compile --warnings-as-errors", job)
+
     def test_ci_runs_intel_and_release_script_tests_as_required_gates(self):
         self.assertIn("macos-15-intel", self.ci)
         self.assertIn('for t in scripts/release/test_*.py; do echo "== $t =="; uv run "$t" || exit 1; done', self.ci)

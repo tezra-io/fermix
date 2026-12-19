@@ -90,48 +90,92 @@ process cleanup with a local echo. On Linux it starts the packaged
 It needs no vendor installation or login.
 A failed probe blocks publication. Never substitute a different worker.
 
-### First Code rollout and rollback
+### Rollback
 
-Deploy a compatible reader before enabling the first Code clients.
-The reader must recognize the machine settings, use the shared checkout
-ledger and load the same data with Code channels withheld. The earliest
-reader verified for machine schema 15 on this branch is `aee898313`.
-It has no release tag. Earlier builds cannot read pending checks on
-changed provider settings. The version string alone cannot distinguish
-these builds. Record the exact published reader and candidate identities
-in the release record.
-Stock `v0.22.1` rejects `code_briefs` and cannot safely take over the
-new ledger. Keep paired worker and engine files together.
+**The rule.** A home can go back to the oldest release whose settings
+generation and store floors its data satisfy, and to no older one.
 
-Before rollout, run the rehearsal on the extracted app engines built
-from the pinned pre-Code tag, the compatibility reader and the candidate,
-respectively. Each executable must support the release `eval` command and
-carry its source commit. Run `MIX_ENV=test mix compile --warnings-as-errors`
-first to build the isolated secret writer used by the fixture.
+- **Settings.** Every save stamps `config.toml` and `machine.toml` with the
+  writer's settings generation (`generation` in `[fermix_core.settings]`,
+  `Setup.SettingsGeneration`), never lowering a stamp it found. An engine that
+  reads a file stamped above its own generation runs without every key and table
+  it does not know, names them once at warning, and writes them back unchanged
+  when it saves; a file at or below its generation is its own, and an unknown key
+  there is still refused as a typo. A change that adds or removes a settings key
+  raises `@generation` by one (`settings_generation_test.exs` fails until it does,
+  and prints the registry copy to check in).
+- **Stores.** `memory.db` and `device/coding.db` each hold a floor (the
+  `store_floor` table, `Memory.StoreFloor`): the newest migration a reader must
+  have to read the file safely. Each migration declares its own floor
+  (`Memory.Repo` `@migration_floors`, `Harness.MachineStore.Sql` `@migrations`):
+  0 for an additive change an older engine can read past, its own version when it
+  changes what existing rows mean. An engine that lacks the floor migration
+  refuses the store by name, changes nothing in it, and runs without it
+  (`memory.db` stops that engine's start; `coding.db` makes Code unavailable).
+  A migration that raises the `memory.db` floor also raises `Home.Readable`'s
+  `@home_format`, so an older engine refuses an archive or a move of that home too.
+- **The release notes.** A release that raises a floor or the settings
+  generation says so in its `CHANGELOG.md` entry: the store or the settings, the
+  new floor or generation, and the oldest release that still reads them. That
+  release is the new rollback target.
+- **The target and its rehearsal.** `scripts/release/rollback_target.json` names
+  the rollback target. `release.yml` runs `scripts/release/verify_coding_rollback.py`
+  in its own `rollback-rehearsal` job, which `stage-release` waits on: it seeds a
+  home with the target's published app engine (its checksum and signature checked
+  against the target's tag), starts the candidate on it, rolls back to the
+  target, which saves a setting, and starts the candidate twice more. It refuses a
+  stamp or a floor that went down, a newer setting the target did not write back,
+  and any change to the coding records. A target file that names no release fails
+  the run, unless it says the candidate is the first floor-aware release.
+
+Run the rehearsal by hand against extracted app engines (each must support the
+release `eval` command and carry its source commit), after
+`MIX_ENV=test mix compile --warnings-as-errors` has built the isolated secret
+writer the fixtures use:
 
 ```sh
 uv run scripts/release/verify_coding_rollback.py \
-  "$baseline/bin/fermix_app_engine" \
-  "$reader/bin/fermix_app_engine" \
+  "$target/bin/fermix_app_engine" \
+  "$target/bin/fermix_app_engine" \
   "$candidate/bin/fermix_app_engine"
 ```
 
-The check owns a temporary home and starts each release in a new process.
-It exercises an earlier one-shot session, a signed-out mark, settings,
-accepted devices, checkout fencing, a settled turn, a pending settings
-review and an unread delivery. The reader saves an unrelated setting
-while coding is paused. The candidate reopens twice with coding enabled.
-The check compares logical rows, receipt and executor identities and
-requires clean, consistent SQLite files. A failure blocks rollback.
-Before a planned rollback, stop admissions and drain active work while
-owners can still answer or stop it. Record the operator's harness setting.
-After draining, set `enabled = false` under `[fermix_core.harness]` in
-`config.toml` before starting the reader. This pauses both coding paths.
-Keep the machine's own consent and grants intact. Verify receipts and
-reservations on the reader before restoring the original setting on
-restart. If there is no verified reader, keep new launches paused and
-repair forward. Never discard the database or resend a turn
-to make the downgrade pass.
+**Before a planned rollback**, stop admissions and drain active work while owners
+can still answer or stop it, and set `enabled = false` under
+`[fermix_core.harness]` in `config.toml` before starting the older release, so
+neither coding path starts while the two releases change places. Keep the
+machine's own consent and grants intact, and restore the setting once the older
+release has started cleanly. Never discard a database or resend a turn to make a
+downgrade pass; with no release the data satisfies, keep new launches paused and
+repair forward.
+
+### First floor-aware release
+
+The mechanism ships in a release of its own, cut from `dev`, before any release
+that raises a floor or adds a settings key. Code (M61) does both: it adds
+`code_briefs` and `coding` (settings generation 2) and moves the one-shot runs
+into the machine ledger (`coding.db` floor 2). Rolling back below the first
+floor-aware release is not supported.
+
+To cut it from `dev`: take the commits that name every column a store read
+selects, the `memory.db` and `coding.db` floors and the settings generation (each
+generic, separate from Code's own floors and keys); port the `coding.db` floor to
+`dev`'s single-version `Harness.MachineStore`, and have the harness stop its
+one-shot runs when that store is refused; write the settings registry copy again
+from the failing `settings_generation_test.exs` at generation 1; set
+`scripts/release/rollback_target.json` to say the candidate is the first
+floor-aware release; then cut the release as any other. Code's release names
+that release as its rollback target.
+
+**`v0.22.1` cannot be made a safe target after the fact.** It is not
+floor-aware, it refuses two keys Code writes, and it cannot safely take over the
+coding ledger Code moved. Rolling back a home that ran Code to `v0.22.1` is not
+supported. If it has to be done: drain as above, set `enabled = false` under
+`[fermix_core.harness]` in `config.toml`, and remove by hand `code_briefs` from
+`[fermix_core.harness]` in `machine.toml` (written only once the owner turned
+project briefs on) and `coding` from `[fermix_core.computer]` in `machine.toml`
+(written by every save of this computer's switches), or `v0.22.1` refuses to start.
+Leave coding off on `v0.22.1`.
 
 ## Install paths to walk before announcing
 
