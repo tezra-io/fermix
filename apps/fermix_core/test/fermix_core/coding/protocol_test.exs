@@ -1,6 +1,8 @@
 defmodule FermixCore.Coding.ProtocolTest do
   use ExUnit.Case, async: true
 
+  alias FermixCoding.Claude.Approvals
+  alias FermixCore.Coding.Decision
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Route
   alias FermixCore.Computers.Capabilities.Coding
@@ -237,10 +239,10 @@ defmodule FermixCore.Coding.ProtocolTest do
     native = %{"request_id" => "req", "request" => call}
 
     assert {:ok, _, [{:event, card}]} =
-             FermixCoding.Claude.Approvals.receive_request(%{pending: %{}}, native)
+             Approvals.receive_request(%{pending: %{}}, native)
 
     run = %{thread_id: "thread", turn_id: shown["turn_id"], task_id: shown["task_id"]}
-    assert {:ok, %{view: view}} = FermixCore.Coding.Decision.issue(card, run, "worker")
+    assert {:ok, %{view: view}} = Decision.issue(card, run, "worker")
     ids = Enum.map(shown["choices"], & &1["id"])
     choices = Enum.zip_with(view.choices, ids, &%{&1 | id: &2})
     made = %{view | decision_id: shown["decision_id"], digest: shown["digest"], choices: choices}
