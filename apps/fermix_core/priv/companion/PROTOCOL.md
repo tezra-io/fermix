@@ -1829,7 +1829,11 @@ while another app holds the session or wrote to it in the last minute,
 else `idle`. A write counts when the session's native file grew more than
 five seconds after Fermix's own last turn there ended, since the agent
 writes a few rows after its own result, and the row changes again when
-that minute ends. A session another app keeps idle at its prompt writes
+that minute ends. A session that keeps growing changes its row when what
+the row shows changes (its activity, hold, model, title or turns), and
+otherwise at most once a minute, so `updated_at` can trail its last write
+by up to a minute until that minute ends and the row takes the time of the
+last write. A session another app keeps idle at its prompt writes
 nothing, so it reads `idle` unless a hold below marks it. An outcome
 is never an activity: `last_result` reports it. A turn's outcome, in
 `last_result`, a `coding_details` entry's `status`, the `status` of a

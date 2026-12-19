@@ -596,7 +596,8 @@ defmodule FermixCore.Coding.JournalTest do
       updated_at: 44
     }
 
-    assert {:ok, 1} = machine(c, {:catalog, {:delta, s, [row]}})
+    # The turn's own write changes nothing the row shows.
+    assert {:ok, 0} = machine(c, {:catalog, {:delta, s, [row]}})
     assert {:ok, 0} = Recovery.refresh(s, c.store)
     prove(c, 222, {:error, :esrch})
     assert {:ok, %{released: 1}} = machine(c, :recheck_fences)

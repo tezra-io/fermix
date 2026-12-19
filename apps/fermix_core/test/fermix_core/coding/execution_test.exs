@@ -1846,7 +1846,8 @@ defmodule FermixCore.Coding.ExecutionTest do
         updated_at: 31
       })
 
-    assert {:ok, 1} =
+    # The owner's label stays, so discovery has nothing to move.
+    assert {:ok, 0} =
              MachineStore.operation({:catalog, {:page, source, [row], nil, :complete}},
                server: ctx.store
              )

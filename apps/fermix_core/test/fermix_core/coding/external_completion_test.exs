@@ -155,7 +155,9 @@ defmodule FermixCore.Coding.ExternalCompletionTest do
     put(c.rollout, event)
     row = Map.put(c.entry, :stamp, to_string(File.stat!(c.rollout).size))
 
-    assert {:ok, 1} =
+    # Whether the growth moves the row is the list's concern; here only a
+    # completion the next recovery reads matters.
+    assert {:ok, _} =
              MachineStore.operation({:catalog, {:delta, c.source, [row]}}, server: c.store)
   end
 

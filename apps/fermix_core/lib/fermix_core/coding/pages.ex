@@ -354,15 +354,21 @@ defmodule FermixCore.Coding.Pages do
     with {:ok, [[due]]} <- DB.query_all(conn, sql, [now]), do: {:ok, due}
   end
 
+  @doc "Whether another app wrote to a session in the last minute, as SQL over `t` and `h`."
+  @spec written_now() :: String.t()
+  def written_now, do: String.replace(@written, "?", "unixepoch()")
+
   @doc """
-  End the minutes that closed after `since` and by `now` with a row change,
-  never on a session Fermix is running a turn on, whose row that turn moves.
-  Runs inside the caller's transaction.
+  End the minutes that closed after `since` and by `now` with a row change
+  that brings the row's time to the last write, never on a session Fermix
+  is running a turn on, whose row that turn moves. Runs inside the caller's
+  transaction.
   """
   @spec lapse(term(), integer(), integer()) :: {:ok, [map()]} | {:error, term()}
   def lapse(conn, since, now) when is_integer(since) and is_integer(now) do
     sql = """
-    UPDATE coding_tasks SET revision=revision+1 WHERE task_id IN (
+    UPDATE coding_tasks SET revision=revision+1,updated_at=MAX(updated_at,COALESCE((SELECT observed_at
+      FROM coding_threads WHERE thread_id=coding_tasks.primary_thread),0)) WHERE task_id IN (
       SELECT t.task_id FROM coding_tasks t JOIN coding_threads h ON h.thread_id=t.primary_thread
       WHERE #{@written} AND h.observed_at<=?-#{@written_s}
         AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=t.task_id AND v.ended_at IS NULL))

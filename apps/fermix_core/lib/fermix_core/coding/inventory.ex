@@ -3,9 +3,15 @@ defmodule FermixCore.Coding.Inventory do
   alias FermixCore.Coding.BriefStore
   alias FermixCore.Coding.Journal
   alias FermixCore.Coding.Native
+  alias FermixCore.Coding.Pages
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Segments
   alias FermixCore.Memory.Repo.KeptSql, as: DB
+
+  # A session that keeps growing moves its row's time at most this often.
+  @heartbeat_s 60
+  @title "CASE WHEN membership='manual' THEN title ELSE COALESCE(?1,title) END"
+  @archived "CASE WHEN membership='discovered' THEN ?3 ELSE archived END"
 
   @spec merge(term(), map(), list()) :: {:ok, non_neg_integer()} | {:error, term()}
   def merge(conn, s, rows) when is_map(s) and is_list(rows) and length(rows) <= 50 do
@@ -186,9 +192,11 @@ defmodule FermixCore.Coding.Inventory do
       {:ok, 0}
     else
       with {:ok, 0} <- own_observation(conn, row, thread),
+           {:ok, before} <- shown(conn, task, thread),
            :ok <- update_thread(conn, row, thread),
-           :ok <- Segments.observe(conn, task, thread, row) do
-        update_task(conn, row, task, role)
+           :ok <- Segments.observe(conn, task, thread, row),
+           {:ok, current} <- shown(conn, task, thread) do
+        update_task(conn, row, task, role, before != current)
       else
         {:ok, 1} -> released(conn, row, task, thread)
         {:error, why} -> {:error, why}
@@ -245,20 +253,45 @@ defmodule FermixCore.Coding.Inventory do
     ])
   end
 
-  defp update_task(conn, row, task, "primary") do
+  # What a row shows of a session besides its title, archive and time: its
+  # hold, model, the minute of another app's writes and its turns. A growth
+  # that changes none of these keeps the thread current and no revision.
+  defp shown(conn, task, thread) do
     sql = """
-    UPDATE coding_tasks SET title=CASE WHEN membership='manual' THEN title ELSE COALESCE(?,title) END,revision=revision+1,
-      updated_at=MAX(updated_at,?),archived=CASE WHEN membership='discovered' THEN ? ELSE archived END
-    WHERE task_id=?
+    SELECT h.holder,h.model,#{Pages.written_now()},
+      (SELECT MAX(seq) FROM coding_turns WHERE task_id=t.task_id),
+      (SELECT native_turn IS NOT NULL FROM coding_turns WHERE task_id=t.task_id ORDER BY seq DESC LIMIT 1)
+    FROM coding_tasks t JOIN coding_threads h ON h.thread_id=?2 WHERE t.task_id=?1
     """
 
-    with {:ok, n} <-
-           DB.execute_changes(conn, sql, [row[:title], row.updated_at, bool(row[:archived]), task]),
+    case DB.query_all(conn, sql, [task, thread]) do
+      {:ok, [values]} -> {:ok, values}
+      {:ok, []} -> {:error, :invalid_session}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The row moves when what it shows does, its title or archive included,
+  # or once its time is a minute behind: a session that keeps growing moves
+  # the list at most once a minute, and the end of its minute (`lapse`)
+  # brings the time to its last write.
+  defp update_task(conn, row, task, "primary", moved) do
+    sql = """
+    UPDATE coding_tasks SET title=#{@title},revision=revision+1,
+      updated_at=MAX(updated_at,?2),archived=#{@archived}
+    WHERE task_id=?4 AND (?5 OR ?2>=updated_at+#{@heartbeat_s}
+      OR title IS NOT #{@title} OR archived IS NOT #{@archived})
+    """
+
+    params = [row[:title], row.updated_at, bool(row[:archived]), task, bool(moved)]
+
+    with {:ok, n} <- DB.execute_changes(conn, sql, params),
          :ok <- capture(conn, task, row),
          do: {:ok, n}
   end
 
-  defp update_task(conn, _row, task, _role), do: bump(conn, task)
+  defp update_task(conn, _row, task, _role, true), do: bump(conn, task)
+  defp update_task(_conn, _row, _task, _role, false), do: {:ok, 0}
 
   defp capture(conn, task, row) do
     event = %{observed: "The provider saved new session activity.", agent: row[:title]}

@@ -116,10 +116,13 @@ defmodule FermixCore.Coding.CatalogTest do
       Jason.encode!(row) <> "\n"
     end
 
+    # The interrupt lines change nothing the row shows, so only the first
+    # observation moves it.
     observe = fn n ->
       assert {:ok, %{native_turn: turn}} = Transcript.header(path)
       row = Map.put(%{entry(n, ctx) | agent: "claude", native_id: id}, :native_turn, turn)
-      assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
+      moved = if n == 1, do: 1, else: 0
+      assert {:ok, ^moved} = catalog(ctx, {:delta, s, [row]})
       turn
     end
 
@@ -149,7 +152,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, :active} = catalog(ctx, {:activate, s})
     assert {:ok, 1} = catalog(ctx, {:page, s, [row], nil, :complete})
     passive = %{row | holder: nil, updated_at: 2}
-    assert {:ok, 1} = catalog(ctx, {:delta, s, [passive]})
+    assert {:ok, 0} = catalog(ctx, {:delta, s, [passive]})
     assert {:ok, %{rows: [%{holder: "external"}]}} = catalog(ctx, {:list, s, %{}})
     verified = %{passive | holder: "unknown"}
     assert {:ok, 1} = catalog(ctx, {:page, s, [verified], nil, :complete})
@@ -226,6 +229,52 @@ defmodule FermixCore.Coding.CatalogTest do
     assert changed.updated_at == now - 5
   end
 
+  test "a session's growth moves its row only when what the row shows changes, its time once a minute",
+       ctx do
+    s = ctx.source
+    now = System.os_time(:second)
+    assert {:ok, :active} = catalog(ctx, {:activate, s})
+
+    row =
+      Map.merge(entry(1, ctx), %{updated_at: now - 600, stamp: "1:10:1", source_path: "rollout"})
+
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [row]})
+    assert {:ok, :approved} = catalog(ctx, {:grant, s, "folder", 1})
+
+    assert {:ok, %{rows: [%{activity: "idle"} = task], change_cursor: cursor}} =
+             catalog(ctx, {:list, s, %{}})
+
+    # Another app starts writing: the row now reads open elsewhere.
+    wrote = %{row | updated_at: now - 50, stamp: "1:20:2"}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [wrote]})
+    assert {:ok, %{revision: rev, updated_at: at}} = catalog(ctx, {:open, s, task.task_id})
+    assert at == now - 50
+
+    # It keeps writing: nothing the row shows changes, so neither does the row.
+    more = %{wrote | updated_at: now - 20, stamp: "1:30:3"}
+    assert {:ok, 0} = catalog(ctx, {:delta, s, [more]})
+    assert {:ok, %{revision: ^rev, updated_at: ^at}} = catalog(ctx, {:open, s, task.task_id})
+
+    assert {:ok, %{rows: [%{activity: "open_elsewhere"}]}} =
+             catalog(ctx, {:changes, s, cursor, 50})
+
+    assert {:ok, %{rows: [_], change_cursor: quiet}} = catalog(ctx, {:changes, s, cursor, 50})
+    assert {:ok, %{rows: []}} = catalog(ctx, {:changes, s, quiet, 50})
+
+    # Its minute ends with the time of its last write.
+    due = now - 20 + 60
+    assert {:ok, ^due} = catalog(ctx, {:writes, now})
+    assert {:ok, [_]} = catalog(ctx, {:lapse, due - 1, due})
+    assert {:ok, %{rows: [ended]}} = catalog(ctx, {:changes, s, quiet, 50})
+    assert ended.updated_at == now - 20
+
+    # A minute after the time a row shows, it moves even while writing goes on.
+    later = %{more | updated_at: now - 20 + 60, stamp: "1:40:4"}
+    assert {:ok, 1} = catalog(ctx, {:delta, s, [later]})
+    assert {:ok, %{updated_at: moved}} = catalog(ctx, {:open, s, task.task_id})
+    assert moved == now + 40
+  end
+
   test "Claude's live list moves a hold both ways and settles a doubt, never Codex's or one just ended",
        ctx do
     s = %{ctx.source | vendor: "claude"}
@@ -292,7 +341,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert {:ok, %{turns: [initial]}} = catalog(ctx, {:details, task, 0, 10})
 
     more = %{row | stamp: "123:103:11", updated_at: 13}
-    assert {:ok, 1} = catalog(ctx, {:delta, s, [more]})
+    assert {:ok, 0} = catalog(ctx, {:delta, s, [more]})
     assert {:ok, %{turns: [current]}} = catalog(ctx, {:details, task, 0, 10})
     assert current.turn_id == initial.turn_id
     assert current.turn_ref == nil and current.status == "observed"
