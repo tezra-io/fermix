@@ -52,13 +52,15 @@ defmodule FermixCore.Setup.SettingsGeneration do
   What a newer file holds that this build runs without: a key or a table it
   does not know, or the values one guard withholds (the keys it withholds,
   with the value of each the file holds, and the switches its table runs
-  with meanwhile).
+  with meanwhile); or what it cannot run without, which stops the boot
+  (`:refuse`, the keys and the value of each the file holds).
   """
   @type entry ::
           {:key, [String.t()], String.t()}
           | {:table, [String.t()]}
           | {:values, [String.t()], [String.t(), ...], [{String.t(), term()}, ...],
              [{String.t(), term()}]}
+          | {:refuse, [String.t()], [String.t(), ...], [{String.t(), term()}, ...]}
   @typedoc """
   The values one key's guard accepts: as written, `:folded`, trimmed and
   lowercased first, `:any` (a key whose guard checks only its form), a list
@@ -80,11 +82,13 @@ defmodule FermixCore.Setup.SettingsGeneration do
   A guard whose keys' defaults would widen what the table shares, what it
   runs unasked or who receives its data names, third, the table's switches,
   each at the value that turns it off: while it withholds, the table runs
-  with them, so its section does not run.
+  with them, so its section does not run. One whose table has no switch and
+  no state where nothing is chosen says `:refuse`: a value outside it stops
+  the boot by name.
   """
   @type guard ::
           {[String.t(), ...] | :table, %{String.t() => domain()}}
-          | {[String.t(), ...], %{String.t() => domain()}, %{String.t() => term()}}
+          | {[String.t(), ...], %{String.t() => domain()}, %{String.t() => term()} | :refuse}
   @type guards :: %{[String.t()] => [guard()]}
 
   @doc "This build's settings generation."
@@ -119,19 +123,32 @@ defmodule FermixCore.Setup.SettingsGeneration do
   this build reads it, with the entries it took out: none for a file at or
   below this build's generation, every one `Setup.SettingsRegistry` does not
   hold for that file in a newer one. The registry is collected only for a
-  newer file.
+  newer file. A newer file holding what this build cannot run without
+  (`:refuse`) raises `ArgumentError` naming each such setting.
   """
   @spec known(map(), String.t()) :: {map(), [entry()]}
   def known(document, file) when is_map(document) and is_binary(file) do
-    if stamp(document) > @generation,
-      do:
-        known(
-          document,
-          @generation,
-          SettingsRegistry.tables(file),
-          SettingsRegistry.guards(file)
-        ),
-      else: {document, []}
+    if stamp(document) > @generation do
+      document
+      |> known(@generation, SettingsRegistry.tables(file), SettingsRegistry.guards(file))
+      |> refuse!(file, stamp(document))
+    else
+      {document, []}
+    end
+  end
+
+  defp refuse!({_known, left} = read, file, stamp) do
+    case for({:refuse, _path, _keys, _pairs} = entry <- left, do: entry) do
+      [] -> read
+      refused -> raise ArgumentError, refusal(file, stamp, refused)
+    end
+  end
+
+  defp refusal(file, stamp, refused) do
+    "#{file} was saved by a newer Fermix (settings generation #{stamp}; this one knows " <>
+      "#{@generation}), and this one cannot run without " <>
+      Enum.map_join(refused, ", ", &named/1) <>
+      ". Go back to the newer Fermix; this one will not boot on the file as it is."
   end
 
   @doc """
@@ -201,12 +218,14 @@ defmodule FermixCore.Setup.SettingsGeneration do
 
     if Enum.any?(refusing, &match?({:table, _domains, _off}, &1)),
       do: [{:table, path}],
-      else:
-        for(
-          {keys, _domains, off} <- refusing,
-          do: {:values, path, Enum.sort(keys), held(table, keys), Enum.sort(off)}
-        )
+      else: for({keys, _domains, off} <- refusing, do: withheld_values(path, table, keys, off))
   end
+
+  defp withheld_values(path, table, keys, :refuse),
+    do: {:refuse, path, Enum.sort(keys), held(table, keys)}
+
+  defp withheld_values(path, table, keys, off),
+    do: {:values, path, Enum.sort(keys), held(table, keys), Enum.sort(off)}
 
   defp with_off({withholds, domains}), do: {withholds, domains, %{}}
   defp with_off({_withholds, _domains, _off} = guard), do: guard
@@ -304,6 +323,9 @@ defmodule FermixCore.Setup.SettingsGeneration do
 
   defp without({:key, path, key}, document), do: delete_at(document, path, key)
 
+  defp without({:refuse, path, keys, pairs}, document),
+    do: without({:values, path, keys, pairs, []}, document)
+
   defp without({:values, path, _keys, pairs, off}, document) do
     cleared = Enum.reduce(pairs, document, fn {key, _value}, acc -> delete_at(acc, path, key) end)
     Enum.reduce(off, cleared, fn {key, value}, acc -> put_at(acc, path, key, value) end)
@@ -348,6 +370,8 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp named({:key, [], key}), do: key
   defp named({:key, path, key}), do: "[#{Enum.join(path, ".")}] #{key}"
   defp named({:table, path}), do: "[#{Enum.join(path, ".")}]"
+
+  defp named({:refuse, path, keys, pairs}), do: named({:values, path, keys, pairs, []})
 
   defp named({:values, path, _keys, pairs, off}),
     do:
@@ -403,7 +427,7 @@ defmodule FermixCore.Setup.SettingsGeneration do
              is_function(baseline, 0) and is_integer(generation) and is_map(registry) and
              is_map(guards) do
     entries = if stamp(old) > generation, do: withheld(old, registry, guards), else: []
-    base = if Enum.any?(entries, &match?({:values, _, _, _, _}, &1)), do: baseline.()
+    base = if Enum.any?(entries, &withheld_values?/1), do: baseline.()
 
     entries
     |> Enum.sort_by(&put_order/1)
@@ -411,10 +435,12 @@ defmodule FermixCore.Setup.SettingsGeneration do
     |> stamp_first(stamp_for(old, generation))
   end
 
+  defp withheld_values?(entry), do: elem(entry, 0) in [:values, :refuse]
+
   # A table first, whole, so a key put back into it later finds it there.
   defp put_order({:table, _path}), do: 0
   defp put_order({:key, _path, _key}), do: 1
-  defp put_order({:values, _path, _keys, _pairs, _off}), do: 2
+  defp put_order(_values), do: 2
 
   @doc """
   `text`, a settings file a writer changed in place, stamped with the larger
@@ -474,6 +500,9 @@ defmodule FermixCore.Setup.SettingsGeneration do
       do: Enum.reduce(keys, text, &restored(&2, table, &1, previous)),
       else: text
   end
+
+  defp put_back({:refuse, path, keys, pairs}, text, previous, renders),
+    do: put_back({:values, path, keys, pairs, []}, text, previous, renders)
 
   defp put_back({:table, path}, text, previous, _renders) do
     table = Enum.join(path, ".")

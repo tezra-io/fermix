@@ -599,11 +599,12 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
   # off, as strings in order.
   defp guard_keys({withholds, domains}), do: guard_keys({withholds, domains, %{}})
 
-  defp guard_keys({withholds, domains, off}) do
+  defp guard_keys({withholds, domains, action}) do
     names = &(&1 |> Enum.map(fn key -> to_string(key) end) |> Enum.sort())
+    switches = if action == :refuse, do: [], else: Map.keys(action)
 
     {if(withholds == :table, do: :table, else: names.(withholds)), names.(Map.keys(domains)),
-     names.(Map.keys(off))}
+     names.(switches)}
   end
 
   # The gate that keeps the generation honest: a key or table added to or

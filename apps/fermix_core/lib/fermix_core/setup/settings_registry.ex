@@ -87,10 +87,13 @@ defmodule FermixCore.Setup.SettingsRegistry do
 
   defp held?({withholds, domains}, keys), do: held?({withholds, domains, %{}}, keys)
 
-  defp held?({withholds, domains, off}, keys) do
-    named = withheld_keys(withholds) ++ Map.keys(domains) ++ Map.keys(off)
+  defp held?({withholds, domains, action}, keys) do
+    named = withheld_keys(withholds) ++ Map.keys(domains) ++ switches(action)
     Enum.all?(named, &(to_string(&1) in keys))
   end
+
+  defp switches(:refuse), do: []
+  defp switches(off), do: Map.keys(off)
 
   defp withheld_keys(:table), do: []
   defp withheld_keys(keys), do: keys
@@ -100,10 +103,13 @@ defmodule FermixCore.Setup.SettingsRegistry do
       {withheld_strings(withholds),
        Map.new(domains, fn {key, domain} -> {to_string(key), domain_sorted(domain)} end)}
 
-  defp guard_strings({withholds, domains, off}) do
+  defp guard_strings({withholds, domains, action}) do
     {withholds, domains} = guard_strings({withholds, domains})
-    {withholds, domains, Map.new(off, fn {key, value} -> {to_string(key), value} end)}
+    {withholds, domains, action_strings(action)}
   end
+
+  defp action_strings(:refuse), do: :refuse
+  defp action_strings(off), do: Map.new(off, fn {key, value} -> {to_string(key), value} end)
 
   defp withheld_strings(:table), do: :table
   defp withheld_strings(keys), do: strings(keys)

@@ -496,6 +496,22 @@
       "fermix_channels.discord": [
         {
           "withholds": [
+            "mode"
+          ],
+          "accepts": {
+            "mode": {
+              "exact": [
+                "gateway",
+                "listener",
+                "polling",
+                "subprocess",
+                "webhook"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
             "streaming"
           ],
           "accepts": {
@@ -570,6 +586,22 @@
       "fermix_channels.signal": [
         {
           "withholds": [
+            "mode"
+          ],
+          "accepts": {
+            "mode": {
+              "exact": [
+                "gateway",
+                "listener",
+                "polling",
+                "subprocess",
+                "webhook"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
             "streaming"
           ],
           "accepts": {
@@ -615,6 +647,22 @@
       "fermix_channels.telegram": [
         {
           "withholds": [
+            "mode"
+          ],
+          "accepts": {
+            "mode": {
+              "exact": [
+                "gateway",
+                "listener",
+                "polling",
+                "subprocess",
+                "webhook"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
             "streaming"
           ],
           "accepts": {
@@ -629,6 +677,22 @@
         }
       ],
       "fermix_channels.whatsapp": [
+        {
+          "withholds": [
+            "mode"
+          ],
+          "accepts": {
+            "mode": {
+              "exact": [
+                "gateway",
+                "listener",
+                "polling",
+                "subprocess",
+                "webhook"
+              ]
+            }
+          }
+        },
         {
           "withholds": [
             "streaming"
@@ -788,7 +852,99 @@
           }
         }
       ],
+      "fermix_core.jobs": [
+        {
+          "withholds": [
+            "confirm_sign_in_jobs"
+          ],
+          "accepts": {
+            "confirm_sign_in_jobs": {
+              "exact": [
+                false,
+                true,
+                "false",
+                "true"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "default_delivery_mode"
+          ],
+          "accepts": {
+            "default_delivery_mode": {
+              "exact": [
+                "channel",
+                "local",
+                "none",
+                "origin"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "network_readiness_enabled"
+          ],
+          "accepts": {
+            "network_readiness_enabled": {
+              "exact": [
+                false,
+                true,
+                "false",
+                "true"
+              ]
+            }
+          }
+        }
+      ],
       "fermix_core.meetings": [
+        {
+          "withholds": [
+            "announce"
+          ],
+          "accepts": {
+            "announce": {
+              "exact": [
+                false,
+                true,
+                "false",
+                "true"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "enabled"
+          ],
+          "accepts": {
+            "enabled": {
+              "exact": [
+                false,
+                true,
+                "false",
+                "true"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "retain_audio"
+          ],
+          "accepts": {
+            "retain_audio": {
+              "exact": [
+                false,
+                true,
+                "false",
+                "true"
+              ]
+            }
+          }
+        },
         {
           "withholds": [
             "transcription_backend"
@@ -859,6 +1015,265 @@
                   ]
                 }
               }
+            }
+          }
+        }
+      ],
+      "fermix_core.providers.anthropic": [
+        {
+          "withholds": [
+            "auth_mode"
+          ],
+          "accepts": {
+            "auth_mode": {
+              "exact": [
+                "api_key",
+                "oauth"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "fast"
+          ],
+          "accepts": {
+            "fast": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "primary"
+          ],
+          "accepts": {
+            "primary": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "reasoning_effort"
+          ],
+          "accepts": {
+            "reasoning_effort": {
+              "folded": [
+                "high",
+                "low",
+                "max",
+                "medium",
+                "minimal",
+                "none",
+                "xhigh"
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.providers.mistral": [
+        {
+          "withholds": [
+            "primary"
+          ],
+          "accepts": {
+            "primary": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.providers.ollama": [
+        {
+          "withholds": [
+            "primary"
+          ],
+          "accepts": {
+            "primary": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.providers.openai": [
+        {
+          "withholds": [
+            "fast"
+          ],
+          "accepts": {
+            "fast": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "primary"
+          ],
+          "accepts": {
+            "primary": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "reasoning_effort"
+          ],
+          "accepts": {
+            "reasoning_effort": {
+              "folded": [
+                "high",
+                "low",
+                "max",
+                "medium",
+                "minimal",
+                "none",
+                "xhigh"
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.providers.openai_codex": [
+        {
+          "withholds": [
+            "primary"
+          ],
+          "accepts": {
+            "primary": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "reasoning_effort"
+          ],
+          "accepts": {
+            "reasoning_effort": {
+              "folded": [
+                "high",
+                "low",
+                "max",
+                "medium",
+                "minimal",
+                "none",
+                "xhigh"
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.providers.openrouter": [
+        {
+          "withholds": [
+            "primary"
+          ],
+          "accepts": {
+            "primary": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.providers.venice": [
+        {
+          "withholds": [
+            "primary"
+          ],
+          "accepts": {
+            "primary": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.providers.vercel": [
+        {
+          "withholds": [
+            "primary"
+          ],
+          "accepts": {
+            "primary": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.providers.xai": [
+        {
+          "withholds": [
+            "auth_mode"
+          ],
+          "accepts": {
+            "auth_mode": {
+              "exact": [
+                "api_key",
+                "oauth"
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "primary"
+          ],
+          "accepts": {
+            "primary": {
+              "exact": [
+                false,
+                true
+              ]
+            }
+          }
+        },
+        {
+          "withholds": [
+            "reasoning_effort"
+          ],
+          "accepts": {
+            "reasoning_effort": {
+              "folded": [
+                "high",
+                "low",
+                "max",
+                "medium",
+                "minimal",
+                "none",
+                "xhigh"
+              ]
             }
           }
         }
@@ -1173,6 +1588,60 @@
                 "openai",
                 "openai_codex",
                 "xai"
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.tools.tool_search": [
+        {
+          "withholds": [
+            "enabled"
+          ],
+          "accepts": {
+            "enabled": {
+              "exact": [
+                false,
+                true,
+                "false",
+                "true"
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.tools.web_search": [
+        {
+          "withholds": [
+            "backend"
+          ],
+          "accepts": {
+            "backend": {
+              "exact": [
+                "brave",
+                "duckduckgo",
+                "exa",
+                "firecrawl",
+                "parallel",
+                "perplexity",
+                "tavily"
+              ]
+            }
+          }
+        }
+      ],
+      "fermix_core.transcription": [
+        {
+          "withholds": [
+            "local_offered"
+          ],
+          "accepts": {
+            "local_offered": {
+              "exact": [
+                false,
+                true,
+                "false",
+                "true"
               ]
             }
           }

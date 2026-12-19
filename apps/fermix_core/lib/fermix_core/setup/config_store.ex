@@ -100,6 +100,15 @@ defmodule FermixCore.Setup.ConfigStore do
   @slack_modes ~w(webhook socket)
   @mobile_modes ~w(listener)
   @push_environments ~w(development production)
+  # The lists the lax readers read, which leave out a value they do not take
+  # rather than refuse it: the same lists are their guards' domains, so a
+  # newer file's value outside one is named and kept, never dropped unsaid.
+  @web_search_backends ~w(duckduckgo tavily exa parallel brave perplexity firecrawl)a
+  @channel_modes ~w(polling webhook gateway subprocess listener)a
+  @delivery_modes ~w(none origin channel local)
+  @auth_modes ~w(api_key oauth)a
+  @booleans [true, false]
+  @boolean_words ~w(true false)
 
   # What a writer that re-renders the file from its own parse says when the
   # file carries a section the renderer would drop.
@@ -3214,9 +3223,8 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp tool_search_fields, do: [enabled: &normalize_boolean/1]
 
-  defp normalize_boolean(value) when is_boolean(value), do: value
-  defp normalize_boolean("true"), do: true
-  defp normalize_boolean("false"), do: false
+  defp normalize_boolean(value) when value in @booleans, do: value
+  defp normalize_boolean(value) when value in @boolean_words, do: value == "true"
   defp normalize_boolean(_other), do: nil
 
   # `{plugins, retired}`, the plugins this build retired dropped and named.
@@ -3381,22 +3389,16 @@ defmodule FermixCore.Setup.ConfigStore do
     |> PlaceSearchConfig.to_keyword()
   end
 
-  defp normalize_web_search_backend(nil), do: nil
-  defp normalize_web_search_backend(:duckduckgo), do: :duckduckgo
-  defp normalize_web_search_backend(:tavily), do: :tavily
-  defp normalize_web_search_backend(:exa), do: :exa
-  defp normalize_web_search_backend(:parallel), do: :parallel
-  defp normalize_web_search_backend(:brave), do: :brave
-  defp normalize_web_search_backend(:perplexity), do: :perplexity
-  defp normalize_web_search_backend(:firecrawl), do: :firecrawl
-  defp normalize_web_search_backend("duckduckgo"), do: :duckduckgo
-  defp normalize_web_search_backend("tavily"), do: :tavily
-  defp normalize_web_search_backend("exa"), do: :exa
-  defp normalize_web_search_backend("parallel"), do: :parallel
-  defp normalize_web_search_backend("brave"), do: :brave
-  defp normalize_web_search_backend("perplexity"), do: :perplexity
-  defp normalize_web_search_backend("firecrawl"), do: :firecrawl
-  defp normalize_web_search_backend(_value), do: nil
+  defp normalize_web_search_backend(value), do: listed_atom(value, @web_search_backends)
+
+  # A value of `listed`, given as the atom or its name, or nil for any other.
+  defp listed_atom(value, listed) when is_atom(value) and value != nil,
+    do: if(value in listed, do: value)
+
+  defp listed_atom(value, listed) when is_binary(value),
+    do: Enum.find(listed, &(Atom.to_string(&1) == value))
+
+  defp listed_atom(_value, _listed), do: nil
 
   # `[fermix_core.tools.generate_image]` (M15). Image generation has no keyless
   # degrade path, so config drift here must refuse boot rather than silently
@@ -3505,6 +3507,8 @@ defmodule FermixCore.Setup.ConfigStore do
   # validates at the public boundary, so misconfig surfaces cleanly.
   # `minimal` (removed from the enum) migrates up to `low` so an upgrade
   # with a persisted `minimal` keeps working instead of dropping to nil.
+  @retired_reasoning_effort "minimal"
+
   defp normalize_reasoning_effort(nil), do: nil
 
   defp normalize_reasoning_effort(value) do
@@ -3514,10 +3518,16 @@ defmodule FermixCore.Setup.ConfigStore do
     end
   end
 
-  defp migrate_reasoning_effort(value) when value in [:minimal, "minimal"], do: :low
+  defp migrate_reasoning_effort(:minimal), do: :low
+
+  defp migrate_reasoning_effort(value) when is_binary(value),
+    do: if(fold(value) == @retired_reasoning_effort, do: :low, else: value)
+
   defp migrate_reasoning_effort(value), do: value
 
-  defp normalize_bool(value) when is_boolean(value), do: value
+  defp fold(value), do: value |> String.trim() |> String.downcase()
+
+  defp normalize_bool(value) when value in @booleans, do: value
   defp normalize_bool(_value), do: nil
 
   defp has_provider_key?(config) when is_map(config) do
@@ -3815,14 +3825,10 @@ defmodule FermixCore.Setup.ConfigStore do
           "invalid memory.#{key} #{inspect(value)}; expected non-negative integer"
   end
 
-  defp normalize_delivery_mode(:none), do: "none"
-  defp normalize_delivery_mode(:origin), do: "origin"
-  defp normalize_delivery_mode(:channel), do: "channel"
-  defp normalize_delivery_mode(:local), do: "local"
-  defp normalize_delivery_mode("none"), do: "none"
-  defp normalize_delivery_mode("origin"), do: "origin"
-  defp normalize_delivery_mode("channel"), do: "channel"
-  defp normalize_delivery_mode("local"), do: "local"
+  defp normalize_delivery_mode(value) when is_atom(value) and value != nil,
+    do: normalize_delivery_mode(Atom.to_string(value))
+
+  defp normalize_delivery_mode(value) when value in @delivery_modes, do: value
   defp normalize_delivery_mode(_value), do: nil
 
   defp normalize_default_delivery_target(nil), do: nil
@@ -4218,23 +4224,9 @@ defmodule FermixCore.Setup.ConfigStore do
           "invalid mobile.push.environment #{inspect(value)}; expected development or production"
   end
 
-  defp normalize_auth_mode(:api_key), do: :api_key
-  defp normalize_auth_mode("api_key"), do: :api_key
-  defp normalize_auth_mode(:oauth), do: :oauth
-  defp normalize_auth_mode("oauth"), do: :oauth
-  defp normalize_auth_mode(_value), do: nil
+  defp normalize_auth_mode(value), do: listed_atom(value, @auth_modes)
 
-  defp normalize_mode(:polling), do: :polling
-  defp normalize_mode(:webhook), do: :webhook
-  defp normalize_mode(:gateway), do: :gateway
-  defp normalize_mode(:subprocess), do: :subprocess
-  defp normalize_mode(:listener), do: :listener
-  defp normalize_mode("polling"), do: :polling
-  defp normalize_mode("webhook"), do: :webhook
-  defp normalize_mode("gateway"), do: :gateway
-  defp normalize_mode("subprocess"), do: :subprocess
-  defp normalize_mode("listener"), do: :listener
-  defp normalize_mode(_value), do: nil
+  defp normalize_mode(value), do: listed_atom(value, @channel_modes)
 
   # Channel streaming opt-in (docs/design/CHANNEL_STREAMING.md §7). Shared by
   # every channel normalizer so a misconfigured opt-in on ANY channel is
@@ -4372,6 +4364,8 @@ defmodule FermixCore.Setup.ConfigStore do
       end)
 
     [
+      refusing_guards(),
+      switch_guards(),
       SandboxConfig.settings_guards(),
       HarnessConfig.settings_guards(),
       CuesConfig.settings_guards(),
@@ -4381,6 +4375,39 @@ defmodule FermixCore.Setup.ConfigStore do
     ]
     |> Enum.reduce(alone, &Map.merge(&2, &1, fn _table, a, b -> a ++ b end))
   end
+
+  # A provider's `primary` and `auth_mode` pick who receives its turns and on
+  # which account: a provider table has no switch, and nothing is chosen
+  # without them, so a newer value of either stops the boot by name.
+  defp refusing_guards do
+    for descriptor <- Descriptor.all(),
+        domains =
+          provider_domains(descriptor, primary: {:exact, @booleans}, auth_mode: auth_modes()),
+        domains != %{},
+        into: %{},
+        do:
+          {"fermix_core.providers.#{descriptor.id}",
+           for({key, domain} <- domains, do: {[key], %{key => domain}, :refuse})}
+  end
+
+  # Meetings' own switch: a newer value of it runs the section off.
+  defp switch_guards do
+    %{
+      "fermix_core.meetings" => [
+        {["enabled"], %{"enabled" => boolean_domain()}, %{"enabled" => false}}
+      ]
+    }
+  end
+
+  # The domains of `keys` that `descriptor`'s table holds, by name.
+  defp provider_domains(descriptor, keys) do
+    for {key, domain} <- keys, key in descriptor.config_keys, into: %{} do
+      {Atom.to_string(key), domain}
+    end
+  end
+
+  defp auth_modes, do: {:exact, Enum.map(@auth_modes, &Atom.to_string/1)}
+  defp boolean_domain, do: {:exact, @booleans ++ @boolean_words}
 
   defp settings_values do
     streaming =
@@ -4402,6 +4429,17 @@ defmodule FermixCore.Setup.ConfigStore do
       "fermix_core.tools.generate_image" => %{
         backend: {:folded, image_backend_names() ++ @retired_image_backends}
       },
+      "fermix_core.tools.web_search" => %{
+        backend: {:exact, Enum.map(@web_search_backends, &Atom.to_string/1)}
+      },
+      "fermix_core.tools.tool_search" => %{enabled: boolean_domain()},
+      "fermix_core.jobs" => %{
+        default_delivery_mode: {:exact, @delivery_modes},
+        network_readiness_enabled: boolean_domain(),
+        confirm_sign_in_jobs: boolean_domain()
+      },
+      "fermix_core.transcription" => %{local_offered: boolean_domain()},
+      "fermix_core.meetings" => %{announce: boolean_domain(), retain_audio: boolean_domain()},
       "fermix_core.compaction" => %{
         reasoning_effort: {:folded, Enum.map(ReasoningEffort.levels(), &Atom.to_string/1)}
       },
@@ -4419,5 +4457,32 @@ defmodule FermixCore.Setup.ConfigStore do
           {:each, {:exact, Enum.map(ComputerHistoryConfig.remote_providers(), &Atom.to_string/1)}}
       }
     }
+    |> Map.merge(channel_mode_values())
+    |> Map.merge(provider_values())
+  end
+
+  # The chat channels whose `mode` `normalize_mode/1` reads.
+  defp channel_mode_values do
+    for channel <- ~w(telegram whatsapp discord signal),
+        into: %{},
+        do:
+          {"fermix_channels.#{channel}",
+           %{mode: {:exact, Enum.map(@channel_modes, &Atom.to_string/1)}}}
+  end
+
+  # A provider's effort and fast mode, each the list its normalizer reads
+  # (`normalize_reasoning_effort/1` takes the retired `minimal` too).
+  defp provider_values do
+    efforts = Enum.map(ReasoningEffort.levels(), &Atom.to_string/1) ++ [@retired_reasoning_effort]
+
+    for descriptor <- Descriptor.all(),
+        domains =
+          provider_domains(descriptor,
+            reasoning_effort: {:folded, efforts},
+            fast: {:exact, @booleans}
+          ),
+        domains != %{},
+        into: %{},
+        do: {"fermix_core.providers.#{descriptor.id}", domains}
   end
 end

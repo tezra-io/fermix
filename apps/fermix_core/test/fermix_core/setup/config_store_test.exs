@@ -19,6 +19,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Setup.MachineFile
   alias FermixCore.Setup.SettingsGeneration
+  alias FermixCore.Setup.SettingsRegistry
   alias FermixCore.Tools.Media.Registry, as: MediaRegistry
   alias FermixCore.Tools.PlaceSearch.Config, as: PlaceSearchConfig
 
@@ -4450,7 +4451,7 @@ defmodule FermixCore.Setup.ConfigStoreTest do
         {_boot_log, log} = boot_and_say()
         refute enabled?.(), table
 
-        named = for {key, raw} <- rows, key != "enabled", do: "#{key} = #{raw}"
+        named = for {key, raw} <- rows, raw != "true", do: "#{key} = #{raw}"
 
         assert log =~
                  "[#{table}] #{Enum.join(named, ", ")} " <>
@@ -4690,6 +4691,33 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       assert ConfigText.value(machine, "sandbox.env", "mode") == {:ok, ~s("orchard")}
     end
 
+    # The class a value guard closes, held over every key either settings
+    # file holds: a value of a key's own form that this build does not read
+    # (a newer backend, mode, level or switch state) is refused at boot,
+    # withheld and named (then put back on save), or read as written. A key
+    # with a declared domain (`ConfigStore.settings_guards/0`) must do one of
+    # those with both probes; any other key must read one of them as written
+    # or refuse both. Only a normalizer that maps a value it does not know to
+    # absent or a default, with no domain declared, fails here.
+    test "no reader drops a newer value of a key's own form without a word", %{
+      home: home,
+      newer: newer
+    } do
+      silent =
+        for file <- SettingsRegistry.files(),
+            {path, keys} <- SettingsRegistry.tables(file),
+            is_list(keys),
+            key <- keys,
+            probed_key?(file, path, key),
+            outcomes = Enum.map(probes(), &probe(home, newer, file, path, key, &1)),
+            silent?(guarded?(file, path, key), outcomes),
+            do: {file, Enum.join(path, "."), key, outcomes}
+
+      assert silent == [],
+             "a newer value is dropped without a word (declare its domain in a guard):\n" <>
+               Enum.map_join(silent, "\n", &inspect/1)
+    end
+
     test "a port write keeps the newer file's own tables instead of refusing them", %{
       home: home,
       newer: newer
@@ -4752,6 +4780,146 @@ defmodule FermixCore.Setup.ConfigStoreTest do
     end
   end
 
+  # The two newer values each key is probed with: a word, and a list of one
+  # (an absolute path, so a key that expands a path reads it as written).
+  defp probes, do: [~s("/orchard-probe"), ~s(["/orchard-probe"])]
+
+  # A setting the newer-value probe reads past, each for its reason: a
+  # retired key (accepted, dropped and named once), an older spelling of a
+  # key the save writes under its own name, a key no build writes (each a
+  # round trip of its own, outside the rule), the stamp, and a key that
+  # names a table.
+  @written_elsewhere %{
+    "sandbox.commands" => ["enabled_presets"],
+    "sandbox.commands.explicit.*" => :every,
+    "sandbox.env.sources.*" => :every,
+    "sandbox" => ["home", "os_home"],
+    "fermix_core.realtime" => ["transcription_model"]
+  }
+
+  defp probed_key?(file, path, key) do
+    table = Enum.join(path, ".")
+    elsewhere = Map.get(@written_elsewhere, table, [])
+
+    table != "fermix_core.settings" and elsewhere != :every and key not in elsewhere and
+      key not in retired_setting_keys(table) and
+      not names_table?(SettingsRegistry.tables(file), path ++ [key])
+  end
+
+  defp names_table?(tables, prefix),
+    do: Enum.any?(Map.keys(tables), &(Enum.take(&1, length(prefix)) == prefix))
+
+  defp retired_setting_keys("fermix_core.computer_history"),
+    do: Enum.map(ComputerHistoryConfig.retired_keys(), &Atom.to_string/1)
+
+  defp retired_setting_keys("fermix_core.providers." <> id) do
+    case Enum.find(Descriptor.all(), &(Atom.to_string(&1.id) == id)) do
+      nil -> []
+      descriptor -> Enum.map(descriptor.retired_config_keys, &Atom.to_string/1)
+    end
+  end
+
+  defp retired_setting_keys(_table), do: []
+
+  defp guarded?(file, path, key) do
+    file
+    |> SettingsRegistry.guards()
+    |> Map.get(path, [])
+    |> Enum.any?(fn guard -> Map.has_key?(elem(guard, 1), key) end)
+  end
+
+  # A declared domain withholds or refuses what it does not take, so no probe
+  # may vanish; any other key reads one probe as written, or refuses both.
+  defp silent?(true, outcomes), do: :dropped in outcomes
+  defp silent?(false, outcomes), do: :kept not in outcomes and outcomes != [:refused, :refused]
+
+  # A newer pair of files, one key of `path` set to `raw` in `file`, loaded
+  # and saved: `:refused`, `:kept` (read as written, put back, or moved to
+  # the keyring as a secret is), or `:dropped`.
+  defp probe(home, newer, file, path, key, raw) do
+    table = Enum.map_join(path, ".", &probe_instance(path, &1))
+    baseline = probe_baseline(newer)
+    texts = Map.update!(baseline, file, &ConfigText.put(&1, table, key, raw))
+    for {name, text} <- texts, do: File.write!(Path.join(home, name), text)
+
+    case probe_load() do
+      :refused -> :refused
+      {:ok, loaded} -> saved_probe(home, file, table, key, raw, loaded)
+    end
+  end
+
+  # Whatever a normalizer raises stops the boot out loud, the one outcome the
+  # probe needs from it.
+  defp probe_load do
+    ConfigStore.load_runtime_config(resolve_secrets: false)
+  rescue
+    _stopped_the_boot -> :refused
+  end
+
+  defp saved_probe(home, file, table, key, raw, loaded) do
+    :ok = ConfigStore.save_snapshot(loaded)
+
+    case ConfigText.value(File.read!(Path.join(home, file)), table, key) do
+      {:ok, ^raw} -> :kept
+      {:ok, sentinel} when sentinel in [~s("@keyring"), ~s("@file")] -> :kept
+      _gone -> :dropped
+    end
+  end
+
+  # A valid pair of newer files with one of each table a wildcard names, so
+  # a probe into one is read in a table that otherwise loads.
+  defp probe_baseline(newer) do
+    stamp = "[fermix_core.settings]\ngeneration = #{newer}\n\n"
+    %{"config.toml" => stamp <> probe_config(), "machine.toml" => stamp <> probe_machine()}
+  end
+
+  defp probe_config do
+    """
+    [fermix_core.agent]
+    name = "Juniper"
+
+    [fermix_core.cues]
+    enabled = true
+
+    [fermix_core.cues.sources.orchard-feed]
+    preset = "rss"
+    url = "https://example.org/releases.atom"
+    interval = 300
+
+    [fermix_core.cues.mandates.orchard-issues]
+    job = "release_watch_4b1e"
+    mode = "approve"
+    approve_within = "30m"
+    tools = ["github_create_issue"]
+    """
+  end
+
+  defp probe_machine do
+    """
+    [sandbox.env.ORCHARD_TOKEN]
+    source = "env"
+    name = "ORCHARD_SOURCE"
+
+    [sandbox.env.sources.ORCHARD_KEY]
+    source = "env"
+    name = "ORCHARD_SOURCE"
+
+    [sandbox.commands.orchard]
+    command = "/bin/echo"
+
+    [sandbox.commands.explicit.lantern]
+    command = "/bin/echo"
+    """
+  end
+
+  defp probe_instance(["fermix_core", "cues", "sources", "*"], "*"), do: "orchard-feed"
+  defp probe_instance(["fermix_core", "cues", "mandates", "*"], "*"), do: "orchard-issues"
+  defp probe_instance(["sandbox", "env", "*"], "*"), do: "ORCHARD_TOKEN"
+  defp probe_instance(["sandbox", "env", "sources", "*"], "*"), do: "ORCHARD_KEY"
+  defp probe_instance(["sandbox", "commands", "*"], "*"), do: "orchard"
+  defp probe_instance(["sandbox", "commands", "explicit", "*"], "*"), do: "lantern"
+  defp probe_instance(_path, name), do: name
+
   # One value each value guard refuses, as the file holds it.
   defp refused_raw do
     [
@@ -4767,7 +4935,18 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       {"fermix_core.cues", "screen", ~s("orchard")},
       {"fermix_core.cues", "decision_provider", ~s("orchard")},
       {"fermix_core.snapshots", "s3_credentials", ~s("orchard")},
-      {"fermix_core.computer_history", "remote_summaries", ~s(["openai", "orchard"])}
+      {"fermix_core.computer_history", "remote_summaries", ~s(["openai", "orchard"])},
+      {"fermix_core.tools.web_search", "backend", ~s("orchard")},
+      {"fermix_core.tools.tool_search", "enabled", ~s("orchard")},
+      {"fermix_channels.whatsapp", "mode", ~s("orchard")},
+      {"fermix_core.jobs", "default_delivery_mode", ~s("orchard")},
+      {"fermix_core.jobs", "confirm_sign_in_jobs", ~s("orchard")},
+      {"fermix_core.jobs", "network_readiness_enabled", ~s("orchard")},
+      {"fermix_core.providers.openai", "reasoning_effort", ~s("orchard")},
+      {"fermix_core.providers.openai", "fast", ~s("orchard")},
+      {"fermix_core.transcription", "local_offered", ~s("orchard")},
+      {"fermix_core.meetings", "announce", ~s("orchard")},
+      {"fermix_core.meetings", "retain_audio", ~s("orchard")}
     ]
   end
 
@@ -4796,7 +4975,8 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       {:cues, [{"decision_provider", ~s("orchard")}, {"enabled", "true"}],
        &CuesConfig.enabled?/0},
       {:meetings, [{"enabled", "true"}, {"transcription_backend", ~s("orchard-ear")}],
-       &MeetingsConfig.enabled?/0}
+       &MeetingsConfig.enabled?/0},
+      {:meetings, [{"enabled", ~s("orchard")}], &MeetingsConfig.enabled?/0}
     ]
   end
 
@@ -4813,7 +4993,15 @@ defmodule FermixCore.Setup.ConfigStoreTest do
          |> Keyword.merge(&1.fermix_core[:transcription] || [])
          |> Keyword.get(:backend))},
       {"fermix_core.tools.place_search", "backend",
-       &PlaceSearchConfig.normalize(&1.fermix_core[:tools][:place_search])}
+       &PlaceSearchConfig.normalize(&1.fermix_core[:tools][:place_search])},
+      {"fermix_core.providers.anthropic", "primary",
+       &PrimaryConfig.primary_in(&1.fermix_core[:providers] || [], &1.fermix_core[:agent] || [])},
+      {"fermix_core.providers.xai", "auth_mode",
+       &Keyword.get(
+         &1.fermix_core[:providers][:xai] || [],
+         :auth_mode,
+         Descriptor.default_auth_mode(Descriptor.fetch!(:xai))
+       )}
     ]
   end
 
