@@ -25,13 +25,13 @@ defmodule FermixCore.Setup.SettingsGeneration do
   **Saving.** What a newer Fermix wrote stays in the file: a save renders the
   file from what this build knows, and `carried/5` puts back, verbatim, each
   key and table of the file it replaces that this build does not know, where
-  the render has none, and each value it withheld wherever the render writes
-  what this build renders for the file as it read it, its default among them,
-  so only a value someone chose on this build wins. A rollback followed by an
-  upgrade back loses nothing.
+  the render has none, and the keys each guard withheld wherever the render
+  writes them as it would for the file unchanged (a default it rendered for a
+  withheld value included), so a value someone chose on this build is never
+  turned back. A rollback followed by an upgrade back loses nothing.
 
   **Raising it.** By one, in the change that adds or removes a key or table
-  of the registry, or a value one of its guards accepts;
+  of the registry, or a value one of its guards accepts or a key it withholds;
   `settings_generation_test.exs` fails until it is raised and its copy of the
   registry is written again.
   """

@@ -102,10 +102,15 @@ generation and store floors its data satisfy, and to no older one.
   it does not know, and every value its boot guards refuse, names them once at
   warning, and writes them back unchanged when it saves; a file at or below its
   generation is its own, and an unknown key or refused value there is still
-  refused as a typo. The registry is kept per file, with the values each guard
-  accepts, so a change that adds or removes a settings key, moves one between
-  `config.toml` and `machine.toml`, or adds a value a boot guard accepts (a
-  provider, backend, mode or streaming kind) raises `@generation` by one
+  refused as a typo. A refused value that other keys are checked against
+  withholds them all, and one a cue or env source cannot run without withholds
+  that source, so nothing runs on a default it was not written for. The boot's
+  move of keys between the two files changes nothing while either is stamped
+  above the engine's generation. The registry is kept per file, with the values
+  each guard accepts, so a change that adds or removes a settings key, moves one
+  between `config.toml` and `machine.toml`, or adds a value a boot guard accepts
+  (a provider, backend, mode or streaming kind) or a key it withholds raises
+  `@generation` by one
   (`settings_generation_test.exs` fails until it does, and prints the registry
   copy to check in). A removed key stays readable as
   retired (accepted, dropped and named once at warning, as `sites` is in
