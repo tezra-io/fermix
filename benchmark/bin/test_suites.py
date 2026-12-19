@@ -1027,6 +1027,7 @@ def test_the_shipped_numbered_rubrics_parse():
                       "lantern_gray_notes": 3, "harbor_mist_todo_scan": 3,
                       # coding_harness.yaml
                       "claude_code_signed_out_run": 4,
+                      "start_work_on_shared_project": 3, "fix_on_shared_project": 3,
                       # grok_voice.yaml
                       "intake_on_the_thirteenth": 2, "van_on_the_twentieth": 2,
                       "curry_question_while_stocktake_runs": 3,
