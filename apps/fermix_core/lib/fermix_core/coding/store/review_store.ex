@@ -1,6 +1,6 @@
 defmodule FermixCore.Coding.Store.ReviewStore do
   @moduledoc "A review is an attributed child of an existing task. It never becomes the primary thread."
-  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Protocol
   alias FermixCore.StoreSql, as: DB
 
   @findings 32
@@ -68,7 +68,7 @@ defmodule FermixCore.Coding.Store.ReviewStore do
       text |> String.split(~r/\R/u) |> Enum.reduce({[], %{fenced: false, blank: true}}, &line/2)
 
     for part <- parts |> Enum.reverse() |> Enum.map(&String.trim/1) |> cap() do
-      %{id: Native.id(), text: part, anchor: anchor(part, manifest), severity: severity(part)}
+      %{id: Protocol.id(), text: part, anchor: anchor(part, manifest), severity: severity(part)}
     end
   end
 

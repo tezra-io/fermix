@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   """
   require Logger
   alias FermixCore.Coding.Executor.Files
-  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Protocol
   alias FermixCore.CommandRunner
 
   @limit 4_194_304
@@ -182,7 +182,7 @@ defmodule FermixCore.Coding.Executor.Checkout do
   defp compare(data, data, _rel), do: {:ok, ""}
 
   defp compare(old, new, rel) do
-    dir = Path.join(System.tmp_dir!(), "fermix-diff-" <> Native.id())
+    dir = Path.join(System.tmp_dir!(), "fermix-diff-" <> Protocol.id())
 
     with {:ok, exe} <- executable("diff"), :ok <- File.mkdir(dir) do
       try do

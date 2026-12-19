@@ -10,6 +10,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   alias FermixCore.Coding.Executor.ReviewPolicy
   alias FermixCore.Coding.Executor.Transcript
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Protocol
 
   @argv ~w(-p --verbose --input-format stream-json --output-format stream-json --include-partial-messages
            --permission-prompt-tool stdio --permission-prompts host)
@@ -144,7 +145,7 @@ defmodule FermixCore.Coding.Executor.ClaudeHost do
   end
 
   defp request(conn, method) do
-    id = Native.id()
+    id = Protocol.id()
     msg = %{type: "control_request", request_id: id, request: %{subtype: method}}
 
     with :ok <- WorkerManager.input(conn.stream, Jason.encode!(msg) <> "\n") do

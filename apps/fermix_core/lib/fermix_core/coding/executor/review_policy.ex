@@ -6,7 +6,6 @@ defmodule FermixCore.Coding.Executor.ReviewPolicy do
   A profile we cannot isolate is unavailable for review.
   """
   require Logger
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Identity
   alias FermixCore.Sandbox.PathPolicy
@@ -126,7 +125,7 @@ defmodule FermixCore.Coding.Executor.ReviewPolicy do
   @spec scratch() :: {:ok, String.t()} | {:error, term()}
   def scratch do
     with {:ok, tmp} <- PathPolicy.resolve_links(System.tmp_dir!()),
-         dir = Path.join(tmp, "fermix-review-" <> Native.id()),
+         dir = Path.join(tmp, "fermix-review-" <> Protocol.id()),
          :ok <- File.mkdir(dir) do
       case File.chmod(dir, 0o700) do
         :ok ->

@@ -6,9 +6,9 @@ defmodule FermixCore.Coding.Home.Dictation do
   """
   use GenServer, restart: :temporary
   require Logger
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Home.Clip
   alias FermixCore.Coding.Home.Route
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Transcription
 
@@ -72,7 +72,7 @@ defmodule FermixCore.Coding.Home.Dictation do
     do: Map.take(s, [:home, :owner, :actor, :device, :executor_id, :binding_revision, :window])
 
   defp start(s, req, provider, opts) do
-    id = Native.id()
+    id = Protocol.id()
     name = {:via, Registry, {active(s), {:dictation, id}}}
     sup = Keyword.get(s.opts, :sessions, FermixCore.Coding.Sessions)
 
@@ -183,7 +183,7 @@ defmodule FermixCore.Coding.Home.Dictation do
          {:ok, name, _} when name == s.provider <-
            backend(Keyword.get(s.s.opts, :transcription, [])) do
       opts =
-        Keyword.merge(s.opts, agent: "code_dictation", session_id: "dictation_" <> Native.id())
+        Keyword.merge(s.opts, agent: "code_dictation", session_id: "dictation_" <> Protocol.id())
 
       result = Transcription.transcribe(s.path, opts)
       if access?(s.s, s.request), do: text(result, s.request), else: {:error, :not_authorized}
@@ -205,7 +205,7 @@ defmodule FermixCore.Coding.Home.Dictation do
   defp access?(s, %{"task_id" => id} = req) do
     check = %{
       "type" => "coding_open",
-      "request_id" => Native.id(),
+      "request_id" => Protocol.id(),
       "coding_v" => 1,
       "task_id" => id,
       "executor_id" => s.executor_id,

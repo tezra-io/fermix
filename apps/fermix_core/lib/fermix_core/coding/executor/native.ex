@@ -5,11 +5,9 @@ defmodule FermixCore.Coding.Executor.Native do
   The manager never waits for a CLI reply in its callbacks.
   """
   alias FermixCore.Coding.Executor.WorkerManager
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Env
   alias FermixCore.Harness.Identity
-
-  @spec id() :: String.t()
-  def id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 
   @spec plan(String.t(), String.t(), [String.t()], keyword()) ::
           {:ok, Env.built()} | {:error, term()}
@@ -38,7 +36,7 @@ defmodule FermixCore.Coding.Executor.Native do
     with {:ok, cli} <- plan(vendor, program, argv, opts) do
       {:ok,
        spec(cli, %{
-         id: id(),
+         id: Protocol.id(),
          vendor: vendor,
          mode: "probe",
          source: "setup",

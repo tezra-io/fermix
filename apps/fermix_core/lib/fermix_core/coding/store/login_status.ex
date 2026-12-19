@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Store.LoginStatus do
   fresh explicit choice. The clock can compare a known issuer deadline,
   never infer one or run a credential probe.
   """
-  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Journal
   alias FermixCore.StoreSql, as: DB
 
@@ -113,7 +113,7 @@ defmodule FermixCore.Coding.Store.LoginStatus do
     with :ok <- warning(conn, s), do: {:ok, :changed}
   end
 
-  defp warning(conn, s), do: issue(conn, s, "login." <> s.vendor, Native.id())
+  defp warning(conn, s), do: issue(conn, s, "login." <> s.vendor, Protocol.id())
 
   @doc "A run failure and its alert are committed together."
   @spec issue(term(), map(), String.t(), String.t()) :: :ok | {:error, term()}

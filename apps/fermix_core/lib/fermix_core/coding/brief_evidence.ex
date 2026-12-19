@@ -7,9 +7,7 @@ defmodule FermixCore.Coding.BriefEvidence do
   stays out. The original task and turn handles remain on the execution
   computer.
   """
-
-  alias FermixCore.Coding.Executor.Native
-
+  alias FermixCore.Coding.Protocol
   @max 384
   # Words, numbers and ordinary punctuation only: a sentence holding a path,
   # link, inline code, markup or an identifier is left out whole.
@@ -75,7 +73,7 @@ defmodule FermixCore.Coding.BriefEvidence do
       when kind in ~w(observed owner agent) and
              is_binary(text) and is_integer(revision) and revision > 0 do
     %{
-      "id" => Native.id(),
+      "id" => Protocol.id(),
       "text" => text,
       "kind" => kind,
       "revision" => revision,

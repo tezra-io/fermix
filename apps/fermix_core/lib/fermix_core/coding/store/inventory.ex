@@ -1,7 +1,6 @@
 defmodule FermixCore.Coding.Store.Inventory do
   @moduledoc false
   alias FermixCore.Coding.Executor.Folders
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.BriefStore
   alias FermixCore.Coding.Store.Journal
@@ -120,8 +119,8 @@ defmodule FermixCore.Coding.Store.Inventory do
   end
 
   defp create(conn, s, row) do
-    task = Native.id()
-    thread = Native.id()
+    task = Protocol.id()
+    thread = Protocol.id()
 
     with {:ok, handle, moved} <- folder(conn, s, row),
          :ok <- insert_task(conn, s, %{row | folder_id: handle}, task, thread),
@@ -411,7 +410,7 @@ defmodule FermixCore.Coding.Store.Inventory do
   end
 
   defp add_helper(conn, s, row, task) do
-    with :ok <- insert_thread(conn, s, row, task, Native.id(), "helper"), do: bump(conn, task)
+    with :ok <- insert_thread(conn, s, row, task, Protocol.id(), "helper"), do: bump(conn, task)
   end
 
   defp attach_helpers(conn, s, parent, task) do

@@ -4,7 +4,7 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
   presentation and transport acceptance are independent. A lease bounds
   a delivery attempt only. It never changes provider execution.
   """
-  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Memory.Repo.CodingNotices
   alias FermixCore.StoreSql, as: DB
 
@@ -202,7 +202,7 @@ defmodule FermixCore.Memory.Repo.CodingDelivery do
       client: if(client == "phone", do: :phone, else: :desktop),
       epoch: epoch,
       binding_revision: binding,
-      lease: Native.id()
+      lease: Protocol.id()
     }
   end
 

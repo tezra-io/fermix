@@ -6,7 +6,7 @@ defmodule FermixCore.Coding.Store.Projects do
   This module is the records, run inside `Memory.Repo`; the requests that
   reach them are `Coding.Home.Projects`.
   """
-  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Protocol
   alias FermixCore.StoreSql, as: DB
 
   @key "home=? AND owner=? AND project_id=?"
@@ -84,7 +84,7 @@ defmodule FermixCore.Coding.Store.Projects do
   end
 
   defp write(conn, s, %{"type" => "coding_project_create", "label" => label}, folder),
-    do: insert(conn, s, Native.id(), label, folder)
+    do: insert(conn, s, Protocol.id(), label, folder)
 
   defp write(conn, s, req, folder) do
     with {:ok, p} <- project(conn, s, req["project_id"]),

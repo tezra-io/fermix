@@ -5,7 +5,7 @@ defmodule FermixCore.Coding.Store.BriefStore do
   after deletion and re-creation of a brief at the same revision.
   """
   alias FermixCore.Coding.BriefEvidence
-  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Protocol
   alias FermixCore.StoreSql, as: DB
 
   @key "home=? AND owner=? AND project_id=?"
@@ -98,7 +98,7 @@ defmodule FermixCore.Coding.Store.BriefStore do
 
     with {:ok, prior} <- prior(conn, key, id) do
       sources = Enum.take(prior ++ evidence(event, revision), -10)
-      data = [Native.id(), Jason.encode!(sources), at, at + @quiet]
+      data = [Protocol.id(), Jason.encode!(sources), at, at + @quiet]
       DB.execute(conn, sql, [id | key] ++ data)
     end
   end
@@ -174,7 +174,7 @@ defmodule FermixCore.Coding.Store.BriefStore do
     change(
       conn,
       sql,
-      [now + @quiet, Native.id()] ++ key ++ [job["task_id"], job["stamp"]],
+      [now + @quiet, Protocol.id()] ++ key ++ [job["task_id"], job["stamp"]],
       :failed
     )
   end
@@ -267,7 +267,7 @@ defmodule FermixCore.Coding.Store.BriefStore do
     with {:ok, [[source_rev]]} <-
            DB.query_all(conn, "SELECT revision FROM coding_tasks WHERE task_id=?", [id]),
          pin = BriefEvidence.source("owner", text, source_rev, nil),
-         data = [Jason.encode!(pin), Native.id(), now],
+         data = [Jason.encode!(pin), Protocol.id(), now],
          {:ok, :updated} <- change(conn, sql, data ++ key ++ [id, rev], :updated),
          row = %{"task_id" => id, "revision" => rev + 1, "sources" => [pin], "changed" => now},
          :ok <- publish(conn, key, row, [Map.take(pin, ~w(id kind text))], now) do
@@ -308,7 +308,7 @@ defmodule FermixCore.Coding.Store.BriefStore do
       WHERE #{@key} AND task_id=? AND stamp=?
     """
 
-    change(conn, sql, [Native.id()] ++ key ++ [row["task_id"], row["stamp"]], :saved)
+    change(conn, sql, [Protocol.id()] ++ key ++ [row["task_id"], row["stamp"]], :saved)
   end
 
   defp change(conn, sql, params, value) do

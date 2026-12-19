@@ -26,7 +26,7 @@ defmodule FermixCore.Coding.Executor.Preset do
       vendor = if name == "codex", do: "codex", else: "claude"
 
       command = %{
-        id: Native.id(),
+        id: Protocol.id(),
         vendor: vendor,
         mode: "one_shot",
         source: "preset",

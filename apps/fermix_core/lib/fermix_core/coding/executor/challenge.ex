@@ -6,7 +6,6 @@ defmodule FermixCore.Coding.Executor.Challenge do
   """
   use GenServer, restart: :temporary
   alias FermixCore.Coding.Executor.Login
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Protocol
 
   @spec call(map(), map()) :: {:ok, map()} | {:error, term()}
@@ -55,7 +54,7 @@ defmodule FermixCore.Coding.Executor.Challenge do
       })
 
   defp start(scope, req) do
-    id = Native.id()
+    id = Protocol.id()
     name = {:via, Registry, {active(scope), {:login, id}}}
     sup = Keyword.get(scope.opts, :sessions, FermixCore.Coding.Sessions)
 

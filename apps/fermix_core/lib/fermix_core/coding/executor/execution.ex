@@ -9,7 +9,6 @@ defmodule FermixCore.Coding.Executor.Execution do
   alias FermixCore.Coding.Executor.ConfigReview
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Live
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.Review
   alias FermixCore.Coding.Executor.Spec
@@ -77,8 +76,8 @@ defmodule FermixCore.Coding.Executor.Execution do
   defp target(_s, %{"intent" => kind} = req) when kind in ["start", "build"] do
     {:ok,
      %{
-       task_id: Native.id(),
-       thread_id: Native.id(),
+       task_id: Protocol.id(),
+       thread_id: Protocol.id(),
        agent: req["agent"],
        account_id: req["account_id"],
        folder_id: req["folder_id"],
@@ -120,8 +119,8 @@ defmodule FermixCore.Coding.Executor.Execution do
   # source was built from.
   defp fork(source) do
     Map.merge(source, %{
-      task_id: Native.id(),
-      thread_id: Native.id(),
+      task_id: Protocol.id(),
+      thread_id: Protocol.id(),
       native_id: nil,
       fork_of: source.native_id,
       source_task: source.task_id,
@@ -212,13 +211,13 @@ defmodule FermixCore.Coding.Executor.Execution do
       source: :code,
       roots: [task.root],
       holder: task.thread_id,
-      generation: Native.id(),
+      generation: Protocol.id(),
       request_id: req["request_id"],
       action: req["intent"],
       digest: Protocol.digest(req),
       limit: limit,
       expected_rev: if(req["intent"] == "fork", do: 0, else: req["expected_rev"]),
-      turn_id: Native.id(),
+      turn_id: Protocol.id(),
       model: program[:model] || task[:model],
       permissions: program[:permissions],
       effort: program[:effort],

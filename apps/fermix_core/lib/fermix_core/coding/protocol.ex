@@ -480,6 +480,10 @@ defmodule FermixCore.Coding.Protocol do
 
   def validate(_request), do: {:error, :unsupported_coding_version}
 
+  @doc "A fresh opaque handle: 16 random bytes in lowercase hex."
+  @spec id() :: String.t()
+  def id, do: Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
   @doc "Only the digest crosses into the ledger. Map order and the transport invocation ID play no role."
   @spec digest(map()) :: String.t()
   def digest(request) when is_map(request) do

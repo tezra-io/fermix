@@ -8,8 +8,8 @@ defmodule FermixCore.Coding.Executor.Preview do
   alias FermixCore.Coding.Executor.Checkout
   alias FermixCore.Coding.Executor.Files
   alias FermixCore.Coding.Executor.History
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Reference
+  alias FermixCore.Coding.Protocol
 
   @chunk 18_432
   @spec open(map(), map(), map()) :: {:ok, map()} | {:error, term()}
@@ -37,7 +37,7 @@ defmodule FermixCore.Coding.Executor.Preview do
   end
 
   defp start(s, t, aad, file) do
-    id = Native.id()
+    id = Protocol.id()
     registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
     sessions = Keyword.get(s.opts, :sessions, FermixCore.Coding.Sessions)
     name = {:via, Registry, {active(s), key(s)}}

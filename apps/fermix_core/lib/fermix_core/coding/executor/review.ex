@@ -5,7 +5,6 @@ defmodule FermixCore.Coding.Executor.Review do
   evidence set on confirmation. The review runs in its own native session.
   """
   use GenServer, restart: :temporary
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Executor.Options
   alias FermixCore.Coding.Executor.ReviewSnapshot
   alias FermixCore.Coding.Protocol
@@ -140,7 +139,7 @@ defmodule FermixCore.Coding.Executor.Review do
 
       {:ok,
        Map.merge(t, %{
-         thread_id: Native.id(),
+         thread_id: Protocol.id(),
          native_id: nil,
          agent: original["agent"],
          account_id: req["reviewer_id"],
@@ -208,7 +207,7 @@ defmodule FermixCore.Coding.Executor.Review do
   end
 
   defp ticket(s, req, digest) do
-    id = Native.id()
+    id = Protocol.id()
     key = {:review, s.actor, s.executor_id, req["task_id"]}
     reg = registry(s)
     name = {:via, Registry, {reg, key}}

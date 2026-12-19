@@ -4,12 +4,12 @@ defmodule FermixCore.Coding.Store.Spec do
   approve one file of an approved folder, and read an approval back while
   its source task still has the approved revision.
   """
-  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Protocol
   alias FermixCore.StoreSql, as: DB
 
   @spec execute(term(), tuple()) :: {:ok, map()} | {:error, term()}
   def execute(conn, {:approve, s, req, rel, rev}) do
-    id = Native.id()
+    id = Protocol.id()
 
     sql = """
     INSERT INTO coding_specs(spec_id,home,owner,project_id,folder_id,folder_revision,relative,

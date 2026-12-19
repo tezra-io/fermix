@@ -12,7 +12,6 @@ defmodule FermixCore.Coding.Home.Service do
   alias FermixCore.Coding.Executor.Host
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Home.Briefs
   alias FermixCore.Coding.Home.Cutover
   alias FermixCore.Coding.Home.Dictation
@@ -174,9 +173,9 @@ defmodule FermixCore.Coding.Home.Service do
       epoch: Keyword.get(opts, :epoch, 1),
       repo: repo,
       opts: opts,
-      window: Native.id(),
+      window: Protocol.id(),
       # This connection's own, naming its tails.
-      stream: Native.id(),
+      stream: Protocol.id(),
       expires_at: System.system_time(:second) + @window_s,
       generation: actor,
       binding_revision: Keyword.get(opts, :epoch, 1)
@@ -250,7 +249,7 @@ defmodule FermixCore.Coding.Home.Service do
   # Continue itself authorizes this one activation. The durable grant is
   # published only after the chosen computer has acknowledged the binding.
   defp perform(s, %{"type" => "coding_continue"} = request) do
-    token = Native.id()
+    token = Protocol.id()
 
     check = fn ->
       enabled(s.opts) == :ok and home(s, {:continuing, s, token}) == {:ok, true}

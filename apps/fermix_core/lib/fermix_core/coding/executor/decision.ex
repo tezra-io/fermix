@@ -3,7 +3,6 @@ defmodule FermixCore.Coding.Executor.Decision do
   A projection of one live provider request. Native ids and reply handles
   remain on the computer. No provider decision is implicit in a dismissal.
   """
-  alias FermixCore.Coding.Executor.Native
   alias FermixCore.Coding.Protocol
 
   @choices ~w(allow_once allow_session save_rule deny cancel submit)
@@ -27,12 +26,12 @@ defmodule FermixCore.Coding.Executor.Decision do
     with true <- byte_size(Jason.encode!(event)) <= @budget,
          true <- Enum.all?(choices, &choice?/1),
          {:ok, fields} <- fields(Map.get(event, "fields", [])) do
-      id = Native.id()
+      id = Protocol.id()
 
       digest =
         Protocol.digest(%{thread: r.thread_id, turn: r.turn_id, worker: worker, request: event})
 
-      options = Enum.map(choices, fn c -> {Native.id(), c} end)
+      options = Enum.map(choices, fn c -> {Protocol.id(), c} end)
 
       menu =
         for {key, c} <- options,
@@ -145,12 +144,12 @@ defmodule FermixCore.Coding.Executor.Decision do
   defp valid_options?(_, _), do: false
 
   defp field(key, label, f) do
-    id = Native.id()
+    id = Protocol.id()
 
     options =
       for %{"value" => value, "label" => word} <- Map.get(f, "options", []),
           is_binary(value) and is_binary(word),
-          do: {Native.id(), value, word}
+          do: {Protocol.id(), value, word}
 
     labels = for {choice, _, word} <- options, do: %{id: choice, label: word}
 

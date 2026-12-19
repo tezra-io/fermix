@@ -9,7 +9,7 @@ defmodule FermixCore.Coding.Executor.Login do
   use GenServer
   alias FermixCore.Coding.Executor.CodexRPC
   alias FermixCore.Coding.Executor.Host
-  alias FermixCore.Coding.Executor.Native
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Harness.Vendors
 
   @url "https://auth.openai.com/codex/device"
@@ -45,7 +45,7 @@ defmodule FermixCore.Coding.Executor.Login do
   @impl true
   def handle_call({:begin, device, opts}, {owner, _}, %{pending: nil} = state) do
     broker = self()
-    id = Native.id()
+    id = Protocol.id()
     task = Task.Supervisor.async_nolink(state.supervisor, fn -> attempt(broker, id, opts) end)
 
     pending = %{
