@@ -70,16 +70,16 @@ def snapshot(path: Path) -> str:
     return digest.hexdigest()
 
 
-def store_floor(path: Path) -> int:
-    """The floor a store records (StoreFloor)."""
+def store_floor(path: Path) -> frozenset[int]:
+    """The floors a store holds (StoreFloor): one row each, none for a store no migration raised."""
     with contextlib.closing(checkpointed(path)) as db:
         named = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_floor'")
         if named.fetchone() is None:
-            raise ValueError(f"{path.name} has no store floor")
+            raise ValueError(f"{path.name} has no store floor table")
         rows = db.execute("SELECT floor FROM store_floor").fetchall()
-    if len(rows) != 1 or not isinstance(rows[0][0], int):
-        raise ValueError(f"{path.name} has no single store floor")
-    return rows[0][0]
+    if not all(isinstance(floor, int) and floor > 0 for (floor,) in rows):
+        raise ValueError(f"{path.name} holds a store floor that is not a whole number above 0")
+    return frozenset(floor for (floor,) in rows)
 
 
 def settings_stamp(path: Path) -> int:
@@ -100,26 +100,30 @@ def settings_stamp(path: Path) -> int:
     return 0
 
 
-def marks(home: Path) -> dict[str, int]:
-    """Each settings file's stamp and each store's floor."""
+def marks(home: Path) -> dict[str, int | frozenset[int]]:
+    """Each settings file's stamp and each store's floors."""
     return {
         "config.toml": settings_stamp(home / "config.toml"),
         "machine.toml": settings_stamp(home / "machine.toml"),
         "memory.db": store_floor(home / "memory.db"),
         "coding.db": store_floor(home / "device/coding.db"),
+        "history.db": store_floor(home / "device/history.db"),
     }
 
 
-def stamped(found: dict[str, int]) -> None:
+def stamped(found: dict[str, int | frozenset[int]]) -> None:
     for name in ("config.toml", "machine.toml"):
         if found[name] < 1:
             raise ValueError(f"the candidate saved {name} without a settings generation")
 
 
-def never_lowered(before: dict[str, int], after: dict[str, int]) -> None:
+def never_lowered(before: dict, after: dict) -> None:
+    """A stamp never goes down, and a store's floors are only ever added to."""
     for name, value in before.items():
-        if after[name] < value:
+        if isinstance(value, int) and after[name] < value:
             raise ValueError(f"{name} went from {value} to {after[name]} across rollback")
+        if isinstance(value, frozenset) and not value <= after[name]:
+            raise ValueError(f"{name} lost floor(s) {sorted(value - after[name])} across rollback")
 
 
 def receipt(stage: str, output: str) -> tuple[str, ...]:

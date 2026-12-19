@@ -3,7 +3,9 @@ defmodule Fermix.CodingRollback do
   The candidate's half of the packaged rollback rehearsal, run inside an
   isolated release eval; the target's half is `coding_target.exs`.
   """
+  alias Exqlite.Sqlite3
   alias FermixCore.Coding.{Home.Cutover, Home.Sync, Protocol}
+  alias FermixCore.ComputerHistory.Spool
   alias FermixCore.Harness.{Config, Ledger, MachineStore, VendorConfig}
   alias FermixCore.Memory.Repo
   alias FermixCore.Setup.ConfigStore
@@ -13,6 +15,8 @@ defmodule Fermix.CodingRollback do
     {:ok, _} = Application.ensure_all_started(:exqlite)
     home = System.fetch_env!("FERMIX_HOME")
     settings(home, stage)
+    {:ok, history} = Spool.open(Spool.path(home))
+    :ok = Sqlite3.close(history)
     {:ok, store} = MachineStore.start_link(name: nil, path: MachineStore.path(home), open?: true)
 
     try do

@@ -1,6 +1,8 @@
 # This file runs only inside the rollback target, which may predate Code, so it
 # uses only what every floor-aware release has.
 [_, "seed"] = System.argv()
+alias Exqlite.Sqlite3
+alias FermixCore.ComputerHistory.Spool
 alias FermixCore.Harness.{Ledger, MachineStore}
 alias FermixCore.Memory.Repo
 {:ok, _} = Application.ensure_all_started(:exqlite)
@@ -15,6 +17,9 @@ File.write!(
 )
 
 File.write!(Path.join(root, "machine.toml"), "[fermix_core.harness]\napproved = false\n")
+# Every engine that records keeps device/history.db beside the coding store.
+{:ok, history} = Spool.open(Spool.path(root))
+:ok = Sqlite3.close(history)
 {:ok, store} = MachineStore.start_link(name: nil, path: file, open?: true)
 
 try do

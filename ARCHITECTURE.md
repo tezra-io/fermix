@@ -2963,12 +2963,12 @@ store floors its data satisfy (`docs/RELEASING.md`, *Rollback*). Every save
 stamps both settings files with `Setup.SettingsGeneration`'s generation; an
 engine that reads a file stamped above its own runs without the keys
 `Setup.SettingsRegistry` does not hold, names them once and writes them back
-unchanged. `memory.db` and `device/coding.db` each record a floor
-(`StoreFloor`), declared per migration in `Memory.Repo` and
-`Harness.MachineStore.Sql`; an engine that lacks the floor migration refuses
-the store by name and changes nothing in it. No store read selects `*`
-(`named_columns_test.exs`), so an added column never moves an older reader's
-row.
+unchanged. `memory.db`, `device/coding.db` and `device/history.db` each record
+a set of floors (`StoreFloor`), declared per migration in `Memory.Repo`,
+`Harness.MachineStore.Sql` and `ComputerHistory.Spool`; an engine that does not
+know every floor a store holds refuses the store by name and changes nothing in
+it. No store read selects `*` (`named_columns_test.exs`), so an added column
+never moves an older reader's row.
 
 ### Error Handling
 

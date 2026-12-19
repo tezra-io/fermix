@@ -18,11 +18,21 @@ CANDIDATE = ("computer", "notice", "memory", "coding")
 TARGET = (None, None, "memory", "coding")
 
 
-def floor_store(path, floor):
+# StoreFloor's table: one row per floor a store was raised to.
+def floor_store(path, floors):
     with contextlib.closing(sqlite3.connect(path)) as db:
-        db.execute("CREATE TABLE store_floor(singleton INTEGER PRIMARY KEY, floor INTEGER NOT NULL)")
-        db.execute("INSERT INTO store_floor VALUES (1, ?)", (floor,))
+        db.execute("CREATE TABLE store_floor (floor INTEGER PRIMARY KEY CHECK (floor > 0))")
+        db.executemany("INSERT INTO store_floor (floor) VALUES (?)", [(floor,) for floor in floors])
         db.commit()
+
+
+MARKS = {
+    "config.toml": 2,
+    "machine.toml": 2,
+    "memory.db": frozenset(),
+    "coding.db": frozenset({2}),
+    "history.db": frozenset(),
+}
 
 
 class RollbackTest(unittest.TestCase):
@@ -65,29 +75,42 @@ class RollbackTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not a whole number"):
                 drill.settings_stamp(path)
 
-    def test_a_store_floor_is_read_and_a_store_without_one_is_refused(self):
+    def test_a_store_holds_a_set_of_floors_and_a_store_without_the_table_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "coding.db"
-            floor_store(path, 2)
-            self.assertEqual(drill.store_floor(path), 2)
-            bare = Path(tmp) / "memory.db"
+            floor_store(path, [21, 2])
+            self.assertEqual(drill.store_floor(path), frozenset({2, 21}))
+            empty = Path(tmp) / "memory.db"
+            floor_store(empty, [])
+            self.assertEqual(drill.store_floor(empty), frozenset())
+            bare = Path(tmp) / "history.db"
             with contextlib.closing(sqlite3.connect(bare)) as db:
                 db.execute("CREATE TABLE coding_turns(id TEXT)")
             with self.assertRaisesRegex(ValueError, "no store floor"):
                 drill.store_floor(bare)
 
-    def test_the_candidate_stamps_both_settings_files(self):
-        drill.stamped({"config.toml": 2, "machine.toml": 2, "memory.db": 0, "coding.db": 2})
-        with self.assertRaisesRegex(ValueError, "machine.toml"):
-            drill.stamped({"config.toml": 2, "machine.toml": 0, "memory.db": 0, "coding.db": 2})
+    def test_every_store_the_home_holds_is_marked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / "device").mkdir()
+            floor_store(home / "memory.db", [])
+            floor_store(home / "device/coding.db", [2])
+            floor_store(home / "device/history.db", [])
+            found = drill.marks(home)
+        self.assertEqual(found, dict(MARKS, **{"config.toml": 0, "machine.toml": 0}))
 
-    def test_a_stamp_or_floor_the_target_lowered_does_not_pass(self):
-        before = {"config.toml": 2, "machine.toml": 2, "memory.db": 0, "coding.db": 2}
-        drill.never_lowered(before, dict(before, **{"config.toml": 3}))
-        for name in before:
-            lowered = dict(before, **{name: before[name] - 1})
+    def test_the_candidate_stamps_both_settings_files(self):
+        drill.stamped(MARKS)
+        with self.assertRaisesRegex(ValueError, "machine.toml"):
+            drill.stamped(dict(MARKS, **{"machine.toml": 0}))
+
+    def test_a_lowered_stamp_or_a_removed_floor_does_not_pass(self):
+        drill.never_lowered(MARKS, dict(MARKS, **{"config.toml": 3, "coding.db": frozenset({2, 21})}))
+        for name in ("config.toml", "machine.toml"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
-                drill.never_lowered(before, lowered)
+                drill.never_lowered(MARKS, dict(MARKS, **{name: 1}))
+        with self.assertRaisesRegex(ValueError, r"coding.db lost floor\(s\) \[2\]"):
+            drill.never_lowered(MARKS, dict(MARKS, **{"coding.db": frozenset({21})}))
 
     def test_uncheckpointed_writes_cannot_be_skipped_by_an_immutable_read(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -104,16 +104,22 @@ generation and store floors its data satisfy, and to no older one.
   there is still refused as a typo. A change that adds or removes a settings key
   raises `@generation` by one (`settings_generation_test.exs` fails until it does,
   and prints the registry copy to check in).
-- **Stores.** `memory.db` and `device/coding.db` each hold a floor (the
-  `store_floor` table, `StoreFloor`): the newest migration a reader must
-  have to read the file safely. Each migration declares its own floor
-  (`Memory.Repo` `@migration_floors`, `Harness.MachineStore.Sql` `@migrations`):
-  0 for an additive change an older engine can read past, its own version when it
-  changes what existing rows mean. An engine that lacks the floor migration
-  refuses the store by name, changes nothing in it, and runs without it
-  (`memory.db` stops that engine's start; `coding.db` makes Code unavailable).
-  A migration that raises the `memory.db` floor also raises `Home.Readable`'s
-  `@home_format`, so an older engine refuses an archive or a move of that home too.
+- **Stores.** `memory.db`, `device/coding.db` and `device/history.db` each hold
+  a set of floors (the `store_floor` table, one row per floor, `StoreFloor`):
+  each floor is a migration a reader must know to read the file safely. Each
+  migration declares its floor (`Memory.Repo` `@migration_floors`,
+  `Harness.MachineStore.Sql` `@migrations`, `ComputerHistory.Spool`
+  `@migration_floors`): 0 for an additive change an older engine can read past,
+  its own version when it changes what existing rows mean, and the store adds
+  that version to its floors once the migration has run. Floors are only added,
+  never removed. An engine opens a store only when it knows every floor the store
+  holds; otherwise it refuses the store by name, changes nothing in it, and runs
+  without it (`memory.db` stops that engine's start, `coding.db` makes Code
+  unavailable, `history.db` records nothing). A declared floor of 0 is checked
+  against the schema the store was released with (`store_schema_test.exs`). A
+  migration that raises a `memory.db` floor also raises `Home.Readable`'s
+  `@home_format` (`readable_test.exs` holds the two together), so an older engine
+  refuses an archive or a move of that home too.
 - **The release notes.** A release that raises a floor or the settings
   generation says so in its `CHANGELOG.md` entry: the store or the settings, the
   new floor or generation, and the oldest release that still reads them. That
@@ -124,9 +130,10 @@ generation and store floors its data satisfy, and to no older one.
   home with the target's published app engine (its checksum and signature checked
   against the target's tag), starts the candidate on it, rolls back to the
   target, which saves a setting, and starts the candidate twice more. It refuses a
-  stamp or a floor that went down, a newer setting the target did not write back,
-  and any change to the coding records. A target file that names no release fails
-  the run, unless it says the candidate is the first floor-aware release.
+  stamp that went down, a floor a store lost, a newer setting the target did not
+  write back, and any change to the coding records. A target file that names no
+  release fails the run, unless it says the candidate is the first floor-aware
+  release.
 
 Run the rehearsal by hand against extracted app engines (each must support the
 release `eval` command and carry its source commit), after
