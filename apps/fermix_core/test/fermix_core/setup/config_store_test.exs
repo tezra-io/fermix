@@ -4210,6 +4210,45 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       assert again.fermix_core[:agent] == [name: "Rowan"]
     end
 
+    # Each file has its own registry: what a newer Fermix moved into
+    # machine.toml, which this build reads only from config.toml, is left out
+    # of the machine file and kept there, never refused as a typo of it nor
+    # dropped on the next save.
+    test "a key or table a newer Fermix moved into machine.toml is left out and kept there", %{
+      home: home,
+      newer: newer
+    } do
+      File.write!(Path.join(home, "machine.toml"), """
+      [fermix_core.settings]
+      generation = #{newer}
+
+      [fermix_core.harness]
+      approved = true
+      default_vendor = "claude"
+
+      [fermix_core.agent]
+      name = "Elsewhere"
+      """)
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:harness][:approved] == true
+      assert loaded.fermix_core[:agent][:name] == "Juniper"
+
+      {_boot_log, log} = boot_and_say()
+
+      assert log =~
+               "keeps them in the file: [fermix_core.agent], [fermix_core.harness] default_vendor."
+
+      assert :ok = ConfigStore.save_snapshot(loaded)
+      machine = File.read!(Path.join(home, "machine.toml"))
+
+      assert ConfigText.value(machine, "fermix_core.harness", "default_vendor") ==
+               {:ok, ~s("claude")}
+
+      assert ConfigText.value(machine, "fermix_core.agent", "name") == {:ok, ~s("Elsewhere")}
+      refute File.read!(Path.join(home, "config.toml")) =~ "default_vendor"
+    end
+
     test "a port write keeps the newer file's own tables instead of refusing them", %{
       home: home,
       newer: newer

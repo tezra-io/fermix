@@ -1,479 +1,494 @@
 {
   "generation": 2,
-  "tables": {
-    "fermix_channels.accessories": [
-      "enabled"
-    ],
-    "fermix_channels.acp": [
-      "enabled"
-    ],
-    "fermix_channels.discord": [
-      "allowed_user_ids",
-      "bot_token",
-      "bot_user_id",
-      "command_allowlist",
-      "enabled",
-      "mode",
-      "owner_user_id",
-      "streaming"
-    ],
-    "fermix_channels.imessage": [
-      "allowed_sender_ids",
-      "command_allowlist",
-      "enabled",
-      "owner_user_id",
-      "posture",
-      "streaming"
-    ],
-    "fermix_channels.mobile": [
-      "advertise_mdns",
-      "bind",
-      "enabled",
-      "fcm",
-      "iroh",
-      "max_media_bytes",
-      "media_store_max_bytes",
-      "mode",
-      "port",
-      "push",
-      "streaming"
-    ],
-    "fermix_channels.mobile.fcm": "any",
-    "fermix_channels.mobile.push": [
-      "enabled",
-      "environment",
-      "key",
-      "key_id",
-      "team_id",
-      "topic"
-    ],
-    "fermix_channels.signal": [
-      "account",
-      "allowed_sender_ids",
-      "cli_path",
-      "command_allowlist",
-      "enabled",
-      "mode",
-      "owner_user_id",
-      "streaming"
-    ],
-    "fermix_channels.slack": [
-      "allowed_user_ids",
-      "app_token",
-      "bot_token",
-      "command_allowlist",
-      "enabled",
-      "mode",
-      "owner_user_id",
-      "signing_secret",
-      "streaming"
-    ],
-    "fermix_channels.telegram": [
-      "allowed_user_ids",
-      "bot_token",
-      "command_allowlist",
-      "enabled",
-      "mode",
-      "owner_user_id",
-      "streaming"
-    ],
-    "fermix_channels.whatsapp": [
-      "access_token",
-      "allowed_sender_ids",
-      "app_secret",
-      "command_allowlist",
-      "enabled",
-      "mode",
-      "owner_user_id",
-      "phone_number_id",
-      "streaming",
-      "verify_token"
-    ],
-    "fermix_core": [
-      "profile",
-      "secret_store"
-    ],
-    "fermix_core.agent": [
-      "name",
-      "provider"
-    ],
-    "fermix_core.always_on": "any",
-    "fermix_core.browser": [
-      "allowed_hosts",
-      "default_profile",
-      "launch_app",
-      "max_tabs"
-    ],
-    "fermix_core.compaction": [
-      "enabled",
-      "reasoning_effort",
-      "threshold"
-    ],
-    "fermix_core.computer": [
-      "browser",
-      "coding",
-      "computer_use",
-      "enabled",
-      "files_and_shell",
-      "imessage",
-      "places",
-      "reviewed"
-    ],
-    "fermix_core.computer_history": [
-      "apps",
-      "enabled",
-      "remote_summaries",
-      "sites",
-      "summarizer"
-    ],
-    "fermix_core.computer_use": [
-      "background",
-      "courtesy",
-      "courtesy_idle_ms",
-      "display",
-      "enabled",
-      "max_actions",
-      "max_retained_screenshots",
-      "screenshot_after"
-    ],
-    "fermix_core.cues": [
-      "decision_provider",
-      "door_port",
-      "enabled",
-      "mandates",
-      "mandates_enabled",
-      "screen",
-      "sources"
-    ],
-    "fermix_core.cues.mandates.*": [
-      "approve_within",
-      "enabled",
-      "idempotency_arg",
-      "interpreter",
-      "job",
-      "max_cue_age",
-      "mode",
-      "pin_args",
-      "read_tools",
-      "tools",
-      "unpinned",
-      "validator",
-      "validator_env"
-    ],
-    "fermix_core.cues.mandates.*.pin_args": "any",
-    "fermix_core.cues.sources.*": [
-      "algorithm",
-      "auth_message",
-      "daily_budget",
-      "enabled",
-      "error_types",
-      "handles",
-      "header",
-      "id",
-      "id_header",
-      "id_path",
-      "interval",
-      "item_types",
-      "items_path",
-      "key",
-      "key_header",
-      "kind",
-      "path_secret",
-      "prefix",
-      "preset",
-      "revision_path",
-      "secret",
-      "secret_header",
-      "subject_path",
-      "subscribe_message",
-      "time_path",
-      "token",
-      "type_header",
-      "type_path",
-      "url",
-      "verify"
-    ],
-    "fermix_core.engine": [
-      "role"
-    ],
-    "fermix_core.harness": [
-      "approved",
-      "artifact_quota_gb",
-      "artifact_retention_days",
-      "claude_config_dir",
-      "cloud_enabled",
-      "cloud_poll_max_minutes",
-      "cloud_poll_seconds",
-      "code_briefs",
-      "codex_home",
-      "default_timeout_minutes",
-      "default_vendor",
-      "delivery_max_age_hours",
-      "delivery_max_attempts",
-      "enabled",
-      "inactivity_minutes",
-      "max_active",
-      "max_event_bytes",
-      "max_framing_errors",
-      "max_run_artifact_mb",
-      "min_free_gb",
-      "prompt_argv_max_kb"
-    ],
-    "fermix_core.jobs": [
-      "confirm_sign_in_jobs",
-      "default_delivery_mode",
-      "every_tool_jobs",
-      "network_readiness_enabled"
-    ],
-    "fermix_core.jobs.default_delivery_target": [
-      "channel",
-      "channel_id",
-      "chat_id",
-      "message_thread_id",
-      "platform",
-      "recipient",
-      "reply_target",
-      "reply_to",
-      "target",
-      "thread_ts"
-    ],
-    "fermix_core.meetings": [
-      "announce",
-      "announce_message",
-      "bot_name",
-      "enabled",
-      "retain_audio",
-      "transcription_backend",
-      "zoom_account_id",
-      "zoom_client_id",
-      "zoom_client_secret",
-      "zoom_ws_subscription_id"
-    ],
-    "fermix_core.memory": [
-      "review_failure_backoff_ms",
-      "review_input_token_budget",
-      "review_interval_hours",
-      "review_max_messages"
-    ],
-    "fermix_core.network": [
-      "proxy",
-      "proxy_bypass"
-    ],
-    "fermix_core.oauth": "any",
-    "fermix_core.open_loops": [
-      "enabled"
-    ],
-    "fermix_core.personalization": [
-      "communication_style",
-      "timezone",
-      "user_name"
-    ],
-    "fermix_core.phone_calls": [
-      "caller_number",
-      "enabled",
-      "engine",
-      "sip_password",
-      "sip_username",
-      "voice"
-    ],
-    "fermix_core.plugin_secrets": "any",
-    "fermix_core.plugins": [
-      "dev_local",
-      "enabled"
-    ],
-    "fermix_core.plugins.*": "any",
-    "fermix_core.providers.anthropic": [
-      "api_key",
-      "auth_mode",
-      "base_url",
-      "default_model",
-      "fast",
-      "primary",
-      "reasoning_effort"
-    ],
-    "fermix_core.providers.mistral": [
-      "api_key",
-      "base_url",
-      "default_model",
-      "primary"
-    ],
-    "fermix_core.providers.ollama": [
-      "base_url",
-      "default_model",
-      "primary"
-    ],
-    "fermix_core.providers.openai": [
-      "api_key",
-      "base_url",
-      "default_model",
-      "fast",
-      "primary",
-      "reasoning_effort"
-    ],
-    "fermix_core.providers.openai_codex": [
-      "default_model",
-      "fast",
-      "primary",
-      "reasoning_effort"
-    ],
-    "fermix_core.providers.openrouter": [
-      "api_key",
-      "base_url",
-      "default_model",
-      "primary"
-    ],
-    "fermix_core.providers.venice": [
-      "api_key",
-      "base_url",
-      "default_model",
-      "primary"
-    ],
-    "fermix_core.providers.vercel": [
-      "api_key",
-      "base_url",
-      "default_model",
-      "primary"
-    ],
-    "fermix_core.providers.xai": [
-      "api_key",
-      "auth_mode",
-      "base_url",
-      "default_model",
-      "primary",
-      "reasoning_effort"
-    ],
-    "fermix_core.realtime": [
-      "camera_share",
-      "conversation",
-      "enabled",
-      "engine",
-      "input_audio_format",
-      "max_chunk_bytes",
-      "max_estimated_cost_cents_per_session",
-      "max_response_output_tokens",
-      "max_session_minutes",
-      "model",
-      "output_audio_format",
-      "persist_audio",
-      "persist_transcripts",
-      "provider",
-      "reasoning_effort",
-      "screen_share",
-      "transcription_model",
-      "voice"
-    ],
-    "fermix_core.routing": [
-      "cron_model",
-      "cron_provider",
-      "cron_reasoning_effort",
-      "filter_model",
-      "filter_provider",
-      "filter_reasoning_effort",
-      "meeting_model",
-      "meeting_provider",
-      "meeting_reasoning_effort",
-      "subagent_model",
-      "subagent_provider",
-      "subagent_reasoning_effort"
-    ],
-    "fermix_core.settings": [
-      "generation"
-    ],
-    "fermix_core.skill_curation": [
-      "enabled"
-    ],
-    "fermix_core.snapshots": [
-      "interval_hours",
-      "recipient",
-      "s3_access_key_id",
-      "s3_bucket",
-      "s3_credentials",
-      "s3_endpoint",
-      "s3_prefix",
-      "s3_region",
-      "s3_secret_access_key"
-    ],
-    "fermix_core.tools.generate_image": [
-      "backend",
-      "google_api_key",
-      "model",
-      "size"
-    ],
-    "fermix_core.tools.place_search": [
-      "backend"
-    ],
-    "fermix_core.tools.tool_search": [
-      "enabled"
-    ],
-    "fermix_core.tools.web_search": [
-      "backend",
-      "brave_api_key",
-      "exa_api_key",
-      "firecrawl_api_key",
-      "parallel_api_key",
-      "perplexity_api_key",
-      "tavily_api_key"
-    ],
-    "fermix_core.transcription": [
-      "backend",
-      "deepgram_api_key",
-      "local_offered",
-      "max_file_mb",
-      "model",
-      "openai_api_key",
-      "xai_api_key"
-    ],
-    "fermix_web": [
-      "port"
-    ],
-    "mcp": "any",
-    "sandbox": [
-      "allowed_roots",
-      "blocked_roots",
-      "home",
-      "mode",
-      "os_home",
-      "workspace_root"
-    ],
-    "sandbox.commands": [
-      "enabled_presets",
-      "presets",
-      "profile"
-    ],
-    "sandbox.commands.*": [
-      "args",
-      "command",
-      "description",
-      "enabled",
-      "pass_env",
-      "timeout_ms"
-    ],
-    "sandbox.commands.explicit.*": [
-      "args",
-      "command",
-      "description",
-      "enabled",
-      "pass_env",
-      "timeout_ms"
-    ],
-    "sandbox.env": [
-      "allow",
-      "deny",
-      "mode"
-    ],
-    "sandbox.env.*": [
-      "args",
-      "command",
-      "name",
-      "source",
-      "timeout_ms"
-    ],
-    "sandbox.env.sources.*": [
-      "args",
-      "command",
-      "name",
-      "source",
-      "timeout_ms"
-    ]
+  "files": {
+    "config.toml": {
+      "fermix_channels.acp": [
+        "enabled"
+      ],
+      "fermix_channels.discord": [
+        "allowed_user_ids",
+        "bot_token",
+        "bot_user_id",
+        "command_allowlist",
+        "enabled",
+        "mode",
+        "owner_user_id",
+        "streaming"
+      ],
+      "fermix_channels.imessage": [
+        "allowed_sender_ids",
+        "command_allowlist",
+        "enabled",
+        "owner_user_id",
+        "posture",
+        "streaming"
+      ],
+      "fermix_channels.mobile": [
+        "advertise_mdns",
+        "bind",
+        "enabled",
+        "fcm",
+        "iroh",
+        "max_media_bytes",
+        "media_store_max_bytes",
+        "mode",
+        "port",
+        "push",
+        "streaming"
+      ],
+      "fermix_channels.mobile.fcm": "any",
+      "fermix_channels.mobile.push": [
+        "enabled",
+        "environment",
+        "key",
+        "key_id",
+        "team_id",
+        "topic"
+      ],
+      "fermix_channels.signal": [
+        "account",
+        "allowed_sender_ids",
+        "cli_path",
+        "command_allowlist",
+        "enabled",
+        "mode",
+        "owner_user_id",
+        "streaming"
+      ],
+      "fermix_channels.slack": [
+        "allowed_user_ids",
+        "app_token",
+        "bot_token",
+        "command_allowlist",
+        "enabled",
+        "mode",
+        "owner_user_id",
+        "signing_secret",
+        "streaming"
+      ],
+      "fermix_channels.telegram": [
+        "allowed_user_ids",
+        "bot_token",
+        "command_allowlist",
+        "enabled",
+        "mode",
+        "owner_user_id",
+        "streaming"
+      ],
+      "fermix_channels.whatsapp": [
+        "access_token",
+        "allowed_sender_ids",
+        "app_secret",
+        "command_allowlist",
+        "enabled",
+        "mode",
+        "owner_user_id",
+        "phone_number_id",
+        "streaming",
+        "verify_token"
+      ],
+      "fermix_core": [
+        "profile",
+        "secret_store"
+      ],
+      "fermix_core.agent": [
+        "name",
+        "provider"
+      ],
+      "fermix_core.always_on": "any",
+      "fermix_core.compaction": [
+        "enabled",
+        "reasoning_effort",
+        "threshold"
+      ],
+      "fermix_core.computer_history": [
+        "remote_summaries",
+        "sites",
+        "summarizer"
+      ],
+      "fermix_core.cues": [
+        "decision_provider",
+        "door_port",
+        "enabled",
+        "mandates",
+        "mandates_enabled",
+        "screen",
+        "sources"
+      ],
+      "fermix_core.cues.mandates.*": [
+        "approve_within",
+        "enabled",
+        "idempotency_arg",
+        "interpreter",
+        "job",
+        "max_cue_age",
+        "mode",
+        "pin_args",
+        "read_tools",
+        "tools",
+        "unpinned",
+        "validator",
+        "validator_env"
+      ],
+      "fermix_core.cues.mandates.*.pin_args": "any",
+      "fermix_core.cues.sources.*": [
+        "algorithm",
+        "auth_message",
+        "daily_budget",
+        "enabled",
+        "error_types",
+        "handles",
+        "header",
+        "id",
+        "id_header",
+        "id_path",
+        "interval",
+        "item_types",
+        "items_path",
+        "key",
+        "key_header",
+        "kind",
+        "path_secret",
+        "prefix",
+        "preset",
+        "revision_path",
+        "secret",
+        "secret_header",
+        "subject_path",
+        "subscribe_message",
+        "time_path",
+        "token",
+        "type_header",
+        "type_path",
+        "url",
+        "verify"
+      ],
+      "fermix_core.engine": [
+        "role"
+      ],
+      "fermix_core.harness": [
+        "artifact_quota_gb",
+        "artifact_retention_days",
+        "cloud_enabled",
+        "cloud_poll_max_minutes",
+        "cloud_poll_seconds",
+        "default_timeout_minutes",
+        "default_vendor",
+        "delivery_max_age_hours",
+        "delivery_max_attempts",
+        "enabled",
+        "inactivity_minutes",
+        "max_active",
+        "max_event_bytes",
+        "max_framing_errors",
+        "max_run_artifact_mb",
+        "min_free_gb",
+        "prompt_argv_max_kb"
+      ],
+      "fermix_core.jobs": [
+        "confirm_sign_in_jobs",
+        "default_delivery_mode",
+        "every_tool_jobs",
+        "network_readiness_enabled"
+      ],
+      "fermix_core.jobs.default_delivery_target": [
+        "channel",
+        "channel_id",
+        "chat_id",
+        "message_thread_id",
+        "platform",
+        "recipient",
+        "reply_target",
+        "reply_to",
+        "target",
+        "thread_ts"
+      ],
+      "fermix_core.meetings": [
+        "announce",
+        "announce_message",
+        "bot_name",
+        "enabled",
+        "retain_audio",
+        "transcription_backend",
+        "zoom_account_id",
+        "zoom_client_id",
+        "zoom_client_secret",
+        "zoom_ws_subscription_id"
+      ],
+      "fermix_core.memory": [
+        "review_failure_backoff_ms",
+        "review_input_token_budget",
+        "review_interval_hours",
+        "review_max_messages"
+      ],
+      "fermix_core.network": [
+        "proxy",
+        "proxy_bypass"
+      ],
+      "fermix_core.oauth": "any",
+      "fermix_core.open_loops": [
+        "enabled"
+      ],
+      "fermix_core.personalization": [
+        "communication_style",
+        "timezone",
+        "user_name"
+      ],
+      "fermix_core.phone_calls": [
+        "caller_number",
+        "enabled",
+        "engine",
+        "sip_password",
+        "sip_username",
+        "voice"
+      ],
+      "fermix_core.plugin_secrets": "any",
+      "fermix_core.plugins": [
+        "enabled"
+      ],
+      "fermix_core.plugins.*": "any",
+      "fermix_core.providers.anthropic": [
+        "api_key",
+        "auth_mode",
+        "base_url",
+        "default_model",
+        "fast",
+        "primary",
+        "reasoning_effort"
+      ],
+      "fermix_core.providers.mistral": [
+        "api_key",
+        "base_url",
+        "default_model",
+        "primary"
+      ],
+      "fermix_core.providers.ollama": [
+        "base_url",
+        "default_model",
+        "primary"
+      ],
+      "fermix_core.providers.openai": [
+        "api_key",
+        "base_url",
+        "default_model",
+        "fast",
+        "primary",
+        "reasoning_effort"
+      ],
+      "fermix_core.providers.openai_codex": [
+        "default_model",
+        "fast",
+        "primary",
+        "reasoning_effort"
+      ],
+      "fermix_core.providers.openrouter": [
+        "api_key",
+        "base_url",
+        "default_model",
+        "primary"
+      ],
+      "fermix_core.providers.venice": [
+        "api_key",
+        "base_url",
+        "default_model",
+        "primary"
+      ],
+      "fermix_core.providers.vercel": [
+        "api_key",
+        "base_url",
+        "default_model",
+        "primary"
+      ],
+      "fermix_core.providers.xai": [
+        "api_key",
+        "auth_mode",
+        "base_url",
+        "default_model",
+        "primary",
+        "reasoning_effort"
+      ],
+      "fermix_core.realtime": [
+        "camera_share",
+        "conversation",
+        "enabled",
+        "engine",
+        "input_audio_format",
+        "max_chunk_bytes",
+        "max_estimated_cost_cents_per_session",
+        "max_response_output_tokens",
+        "max_session_minutes",
+        "model",
+        "output_audio_format",
+        "persist_audio",
+        "persist_transcripts",
+        "provider",
+        "reasoning_effort",
+        "screen_share",
+        "transcription_model",
+        "voice"
+      ],
+      "fermix_core.routing": [
+        "cron_model",
+        "cron_provider",
+        "cron_reasoning_effort",
+        "filter_model",
+        "filter_provider",
+        "filter_reasoning_effort",
+        "meeting_model",
+        "meeting_provider",
+        "meeting_reasoning_effort",
+        "subagent_model",
+        "subagent_provider",
+        "subagent_reasoning_effort"
+      ],
+      "fermix_core.settings": [
+        "generation"
+      ],
+      "fermix_core.skill_curation": [
+        "enabled"
+      ],
+      "fermix_core.snapshots": [
+        "interval_hours",
+        "recipient",
+        "s3_access_key_id",
+        "s3_bucket",
+        "s3_credentials",
+        "s3_endpoint",
+        "s3_prefix",
+        "s3_region",
+        "s3_secret_access_key"
+      ],
+      "fermix_core.tools.generate_image": [
+        "backend",
+        "google_api_key",
+        "model",
+        "size"
+      ],
+      "fermix_core.tools.place_search": [
+        "backend"
+      ],
+      "fermix_core.tools.tool_search": [
+        "enabled"
+      ],
+      "fermix_core.tools.web_search": [
+        "backend",
+        "brave_api_key",
+        "exa_api_key",
+        "firecrawl_api_key",
+        "parallel_api_key",
+        "perplexity_api_key",
+        "tavily_api_key"
+      ],
+      "fermix_core.transcription": [
+        "backend",
+        "deepgram_api_key",
+        "local_offered",
+        "max_file_mb",
+        "model",
+        "openai_api_key",
+        "xai_api_key"
+      ],
+      "fermix_web": [
+        "port"
+      ],
+      "mcp": "any"
+    },
+    "machine.toml": {
+      "fermix_channels.accessories": [
+        "enabled"
+      ],
+      "fermix_core.browser": [
+        "allowed_hosts",
+        "default_profile",
+        "launch_app",
+        "max_tabs"
+      ],
+      "fermix_core.computer": [
+        "browser",
+        "coding",
+        "computer_use",
+        "enabled",
+        "files_and_shell",
+        "imessage",
+        "places",
+        "reviewed"
+      ],
+      "fermix_core.computer_history": [
+        "apps",
+        "enabled",
+        "sites",
+        "summarizer"
+      ],
+      "fermix_core.computer_use": [
+        "background",
+        "courtesy",
+        "courtesy_idle_ms",
+        "display",
+        "enabled",
+        "max_actions",
+        "max_retained_screenshots",
+        "screenshot_after"
+      ],
+      "fermix_core.harness": [
+        "approved",
+        "claude_config_dir",
+        "code_briefs",
+        "codex_home"
+      ],
+      "fermix_core.plugins": [
+        "dev_local"
+      ],
+      "fermix_core.settings": [
+        "generation"
+      ],
+      "sandbox": [
+        "allowed_roots",
+        "blocked_roots",
+        "home",
+        "mode",
+        "os_home",
+        "workspace_root"
+      ],
+      "sandbox.commands": [
+        "enabled_presets",
+        "presets",
+        "profile"
+      ],
+      "sandbox.commands.*": [
+        "args",
+        "command",
+        "description",
+        "enabled",
+        "pass_env",
+        "timeout_ms"
+      ],
+      "sandbox.commands.explicit.*": [
+        "args",
+        "command",
+        "description",
+        "enabled",
+        "pass_env",
+        "timeout_ms"
+      ],
+      "sandbox.env": [
+        "allow",
+        "deny",
+        "mode"
+      ],
+      "sandbox.env.*": [
+        "args",
+        "command",
+        "name",
+        "source",
+        "timeout_ms"
+      ],
+      "sandbox.env.sources.*": [
+        "args",
+        "command",
+        "name",
+        "source",
+        "timeout_ms"
+      ]
+    }
   }
 }

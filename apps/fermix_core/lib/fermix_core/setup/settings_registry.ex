@@ -1,17 +1,20 @@
 defmodule FermixCore.Setup.SettingsRegistry do
   @moduledoc """
-  Every table the settings files (`config.toml` and `machine.toml`) may hold,
-  with the keys it takes: the one registry `Setup.SettingsGeneration` reads
-  to tell a setting this build knows from one a newer Fermix wrote.
+  Every table each settings file (`config.toml` and `machine.toml`) may hold,
+  with the keys it takes there: the one registry `Setup.SettingsGeneration`
+  reads to tell a setting this build knows from one a newer Fermix wrote.
 
   It copies no list. Each section's own module says its keys (the list its
   validator refuses an unknown key by, where it has one), and this collects
   them. `"*"` in a table's path stands for any name (a provider's, a cue
   source's, a sandbox command's), and `:any` marks a table whose own reader
   owns every key and table beneath it (the MCP servers, OAuth clients,
-  plugin secrets). The two files share the registry: a table either file may
-  hold is known in both, and `MachineFile` decides which file each key is
-  read from.
+  plugin secrets). Each file has its own, split as `MachineFile` places the
+  settings (`MachineFile.placement/0`): `machine.toml` holds the tables it
+  holds whole, the keys of a home table it holds (with that table's retired
+  keys, which either file may still carry) and the stamp, and `config.toml`
+  every other table and key. A key moved from one file to the other moves
+  both.
 
   `settings_generation_test.exs` holds this against a checked-in copy beside
   the settings generation, so a key added or removed without raising the
@@ -35,20 +38,64 @@ defmodule FermixCore.Setup.SettingsRegistry do
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.MachineFile
   alias FermixCore.Setup.SettingsGeneration
   alias FermixCore.SkillCuration.Config, as: SkillCurationConfig
   alias FermixCore.Tools.PlaceSearch.Config, as: PlaceSearchConfig
 
+  @files ~w(config.toml machine.toml)
+
   @type keys :: [String.t()] | :any
   @type t :: %{[String.t()] => keys()}
 
-  @doc "Every table path, split at its dots, with the keys it takes."
-  @spec tables() :: t()
-  def tables do
+  @doc "The settings files, each with a registry of its own."
+  @spec files() :: [String.t(), ...]
+  def files, do: @files
+
+  @doc "Every table path `file` may hold, split at its dots, with the keys it takes there."
+  @spec tables(String.t()) :: t()
+  def tables(file) when file in @files do
     [modules(), providers(), sandbox(), stamp(), ConfigStore.settings_keys()]
     |> Enum.reduce(%{}, &Map.merge(&2, &1, fn _path, a, b -> union(a, b) end))
-    |> Map.new(fn {path, keys} -> {String.split(path, "."), strings(keys)} end)
+    |> Map.new(fn {path, keys} -> {path, strings(keys)} end)
+    |> placed(file, MachineFile.placement())
+    |> Map.new(fn {path, keys} -> {String.split(path, "."), keys} end)
   end
+
+  # `config.toml`: every table but those the machine file holds whole, and no
+  # key the machine file holds alone; a table left with none is not its own.
+  defp placed(all, "config.toml", %{tables: whole, keys: keys}) do
+    for {path, names} = entry <- all,
+        not under?(entry, whole),
+        kept = home_keys(names, for({^path, key} <- keys, do: key)),
+        kept != [],
+        into: %{},
+        do: {path, kept}
+  end
+
+  # `machine.toml`: the tables it holds whole, the keys it holds of a home
+  # table with that table's retired keys, and the stamp.
+  defp placed(all, "machine.toml", %{tables: whole, keys: keys, copied: copied}) do
+    held =
+      (keys ++ copied)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Map.new(fn {table, names} -> {table, strings(names ++ retired(table))} end)
+
+    all
+    |> Map.filter(&under?(&1, whole))
+    |> Map.merge(held)
+    |> Map.merge(Map.new(stamp(), fn {path, names} -> {path, strings(names)} end))
+  end
+
+  defp home_keys(:any, _machine), do: :any
+  defp home_keys(names, machine), do: names -- machine
+
+  defp under?({path, _keys}, tables),
+    do: Enum.any?(tables, &(path == &1 or String.starts_with?(path, &1 <> ".")))
+
+  # The keys a home table still accepts in either file and no longer reads.
+  defp retired("fermix_core.computer_history"), do: ComputerHistoryConfig.retired_keys()
+  defp retired(_table), do: []
 
   defp modules do
     %{

@@ -1,6 +1,7 @@
 defmodule FermixCore.Setup.SettingsGenerationTest do
   use ExUnit.Case, async: true
 
+  alias FermixCore.Harness.Config, as: HarnessConfig
   alias FermixCore.Home.Archive.ConfigText
   alias FermixCore.Setup.SettingsGeneration
   alias FermixCore.Setup.SettingsRegistry
@@ -186,12 +187,12 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     end
   end
 
-  # Code's own keys: a file this build writes with them is stamped above the
-  # generation before Code, so a build of that generation runs without them
-  # instead of refusing the file as a typo.
+  # Code's own keys: a machine file this build writes with them is stamped
+  # above the generation before Code, so a build of that generation runs
+  # without them instead of refusing the file as a typo.
   test "a build of the generation before Code runs without Code's keys rather than refusing them" do
     before =
-      SettingsRegistry.tables()
+      SettingsRegistry.tables("machine.toml")
       |> Map.update!(["fermix_core", "harness"], &(&1 -- ["code_briefs"]))
       |> Map.update!(["fermix_core", "computer"], &(&1 -- ["coding"]))
 
@@ -214,24 +215,62 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
     assert known["fermix_core"]["computer"] == %{"enabled" => true}
   end
 
+  # Each file has its own registry, split as `MachineFile` places the
+  # settings: a key moved from one file to the other moves both.
+  describe "tables/1" do
+    test "machine.toml holds its own tables and keys, and config.toml every other" do
+      config = SettingsRegistry.tables("config.toml")
+      machine = SettingsRegistry.tables("machine.toml")
+      harness = ["fermix_core", "harness"]
+      machine_keys = Enum.map(HarnessConfig.machine_keys(), &Atom.to_string/1)
+
+      assert machine[harness] == Enum.sort(machine_keys)
+      assert config[harness] -- machine_keys == config[harness]
+      assert "default_vendor" in config[harness]
+
+      assert Map.has_key?(machine, ["fermix_core", "computer"])
+      refute Map.has_key?(config, ["fermix_core", "computer"])
+      assert Map.has_key?(machine, ["sandbox", "commands", "*"])
+      refute Map.has_key?(config, ["sandbox"])
+      assert Map.has_key?(config, ["fermix_core", "agent"])
+      refute Map.has_key?(machine, ["fermix_core", "agent"])
+      refute Map.has_key?(config, ["fermix_core", "browser"])
+
+      assert machine[["fermix_core", "plugins"]] == ["dev_local"]
+      refute "dev_local" in config[["fermix_core", "plugins"]]
+
+      history = ["fermix_core", "computer_history"]
+      assert machine[history] == ["apps", "enabled", "sites", "summarizer"]
+      assert config[history] == ["remote_summaries", "sites", "summarizer"]
+
+      for registry <- [config, machine],
+          do: assert(registry[["fermix_core", "settings"]] == ["generation"])
+    end
+  end
+
   # The gate that keeps the generation honest: a key or table added to or
   # removed from a section's own list changes the registry, and an older
   # build would then refuse a file this one writes, or read a newer file's
   # key as its own, unless the generation moves with it.
   test "the registry is the one this generation was released with" do
-    registry = registry_json(SettingsRegistry.tables())
+    registry =
+      Jason.OrderedObject.new(
+        for file <- SettingsRegistry.files(),
+            do: {file, registry_json(SettingsRegistry.tables(file))}
+      )
+
     snapshot = @snapshot |> File.read!() |> Jason.decode!()
 
     assert snapshot == %{
              "generation" => SettingsGeneration.generation(),
-             "tables" => Jason.decode!(Jason.encode!(registry))
+             "files" => Jason.decode!(Jason.encode!(registry))
            },
            """
            The settings registry changed without the settings generation.
            Raise @generation in FermixCore.Setup.SettingsGeneration by one, then write
            #{Path.relative_to_cwd(@snapshot)} again with:
 
-           #{Jason.encode!(%{"generation" => SettingsGeneration.generation() + 1, "tables" => registry}, pretty: true)}
+           #{Jason.encode!(Jason.OrderedObject.new([{"generation", SettingsGeneration.generation() + 1}, {"files", registry}]), pretty: true)}
            """
   end
 

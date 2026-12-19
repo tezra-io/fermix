@@ -14,13 +14,14 @@ defmodule FermixCore.Setup.SettingsGeneration do
   **Loading.** A file stamped at or below this build's generation is this
   build's own: a key it does not know is a typo, and the section's validator
   refuses it as it always did. A file stamped above it was saved by a newer
-  Fermix: every key and table `Setup.SettingsRegistry` does not hold is taken
-  out before any validator sees it, and the engine runs on what it knows. The
+  Fermix: every key and table `Setup.SettingsRegistry` does not hold for that
+  file is taken out before any validator sees it, and the engine runs on
+  what it knows. The
   boot read names what it left, once, at warning (`notice/3`,
   `ConfigStore.say_retired_settings/0`).
 
   **Saving.** What a newer Fermix wrote stays in the file: a save renders the
-  file from what this build knows, and `carried/3` puts back, verbatim, each
+  file from what this build knows, and `carried/4` puts back, verbatim, each
   key and table of the file it replaces that this build does not know, where
   the render has none. A rollback followed by an upgrade back loses nothing.
 
@@ -69,19 +70,20 @@ defmodule FermixCore.Setup.SettingsGeneration do
   end
 
   @doc """
-  A decoded settings file as this build reads it, with the entries it took
-  out: none for a file at or below this build's generation, every one
-  `Setup.SettingsRegistry` does not hold for a newer file. The registry is
-  collected only for a newer file.
+  A decoded settings file, `file` by name (`config.toml`, `machine.toml`), as
+  this build reads it, with the entries it took out: none for a file at or
+  below this build's generation, every one `Setup.SettingsRegistry` does not
+  hold for that file in a newer one. The registry is collected only for a
+  newer file.
   """
-  @spec known(map()) :: {map(), [entry()]}
-  def known(document) when is_map(document) do
+  @spec known(map(), String.t()) :: {map(), [entry()]}
+  def known(document, file) when is_map(document) and is_binary(file) do
     if stamp(document) > @generation,
-      do: known(document, @generation, SettingsRegistry.tables()),
+      do: known(document, @generation, SettingsRegistry.tables(file)),
       else: {document, []}
   end
 
-  @doc "`known/1` for a build of `generation` that knows `registry`."
+  @doc "`known/2` for a build of `generation` that knows `registry`, one file's."
   @spec known(map(), pos_integer(), SettingsRegistry.t()) :: {map(), [entry()]}
   def known(document, generation, registry)
       when is_map(document) and is_integer(generation) and is_map(registry) do
@@ -173,23 +175,23 @@ defmodule FermixCore.Setup.SettingsGeneration do
   defp named({:table, path}), do: "[#{Enum.join(path, ".")}]"
 
   @doc """
-  `rendered`, a settings file this build just rendered, with what a newer
-  Fermix wrote into `previous`, the file it replaces (`old`, decoded), put
-  back: each key and table this build does not know, verbatim, where
-  `rendered` has none, so nothing this build renders is ever turned back.
-  Stamped, as its first table, with the larger of this build's generation
-  and the one `old` carried. The registry is collected only for a newer
-  file.
+  `rendered`, a settings file this build just rendered, `file` by name, with
+  what a newer Fermix wrote into `previous`, the file it replaces (`old`,
+  decoded), put back: each key and table this build does not know in that
+  file, verbatim, where `rendered` has none, so nothing this build renders is
+  ever turned back. Stamped, as its first table, with the larger of this
+  build's generation and the one `old` carried. The registry is collected
+  only for a newer file.
   """
-  @spec carried(String.t(), String.t(), map()) :: String.t()
-  def carried(rendered, previous, old)
-      when is_binary(rendered) and is_binary(previous) and is_map(old) do
+  @spec carried(String.t(), String.t(), map(), String.t()) :: String.t()
+  def carried(rendered, previous, old, file)
+      when is_binary(rendered) and is_binary(previous) and is_map(old) and is_binary(file) do
     if stamp(old) > @generation,
-      do: carried(rendered, previous, old, @generation, SettingsRegistry.tables()),
+      do: carried(rendered, previous, old, @generation, SettingsRegistry.tables(file)),
       else: stamp_first(rendered, stamp_for(old, @generation))
   end
 
-  @doc "`carried/3` for a build of `generation` that knows `registry`."
+  @doc "`carried/4` for a build of `generation` that knows `registry`, one file's."
   @spec carried(String.t(), String.t(), map(), pos_integer(), SettingsRegistry.t()) ::
           String.t()
   def carried(rendered, previous, old, generation, registry)

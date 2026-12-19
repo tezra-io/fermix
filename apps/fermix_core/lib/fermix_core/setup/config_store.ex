@@ -297,7 +297,7 @@ defmodule FermixCore.Setup.ConfigStore do
   # none), which only the boot read keeps.
   defp known_document(contents, file) do
     document = decode_document(contents)
-    {known, left} = SettingsGeneration.known(document)
+    {known, left} = SettingsGeneration.known(document, file)
     {known, SettingsGeneration.notice(file, SettingsGeneration.stamp(document), left)}
   end
 
@@ -574,9 +574,14 @@ defmodule FermixCore.Setup.ConfigStore do
     file = MachineFile.path(home)
 
     case File.read(file) do
-      {:ok, contents} -> {:ok, contents |> known_table() |> get_in(String.split(table, "."))}
-      {:error, :enoent} -> {:ok, nil}
-      {:error, reason} -> {:error, {:config, file, reason}}
+      {:ok, contents} ->
+        {:ok, contents |> known_table("machine.toml") |> get_in(String.split(table, "."))}
+
+      {:error, :enoent} ->
+        {:ok, nil}
+
+      {:error, reason} ->
+        {:error, {:config, file, reason}}
     end
   end
 
@@ -642,7 +647,8 @@ defmodule FermixCore.Setup.ConfigStore do
   end
 
   defp decode_section(contents, file, section, normalize) do
-    {:ok, contents |> known_table() |> get_in(["fermix_core", section]) |> normalize.()}
+    {:ok,
+     contents |> known_table("config.toml") |> get_in(["fermix_core", section]) |> normalize.()}
   rescue
     error in [ArgumentError, BadMapError] -> {:error, {:config, file, Exception.message(error)}}
   end
@@ -839,19 +845,23 @@ defmodule FermixCore.Setup.ConfigStore do
          :ok <-
            write_atomic(
              MachineFile.path(fermix_home()),
-             carried(dump_machine(persisted), machine)
+             carried(dump_machine(persisted), machine, "machine.toml")
            ),
          :ok <-
-           File.write(path(), carried(dump_snapshot(Map.put(persisted, :mcp, mcp)), contents)) do
+           File.write(
+             path(),
+             carried(dump_snapshot(Map.put(persisted, :mcp, mcp)), contents, "config.toml")
+           ) do
       :ok = said_dropped(dropped)
       RestartState.record_persisted_baseline()
     end
   end
 
-  # A file a save renders, with what a newer Fermix wrote in the file it
-  # replaces kept and the generation stamped (`SettingsGeneration.carried/3`).
-  defp carried(rendered, previous),
-    do: SettingsGeneration.carried(rendered, previous, decode_document(previous))
+  # A file a save renders, `file` by name, with what a newer Fermix wrote in
+  # the file it replaces kept and the generation stamped
+  # (`SettingsGeneration.carried/4`).
+  defp carried(rendered, previous, file),
+    do: SettingsGeneration.carried(rendered, previous, decode_document(previous), file)
 
   # The machine file a save replaces, "" when there is none. One that cannot
   # be read is refused rather than replaced, as `config.toml` is.
@@ -1179,7 +1189,7 @@ defmodule FermixCore.Setup.ConfigStore do
          :ok <-
            File.write(
              home_document_path(home),
-             carried(render_document(parse_document(contents), servers), contents)
+             carried(render_document(parse_document(contents), servers), contents, "config.toml")
            ) do
       RestartState.record_persisted_baseline()
     end
@@ -1623,7 +1633,7 @@ defmodule FermixCore.Setup.ConfigStore do
   blocks their own reader returns. A settings file carrying any other section
   would lose it in a re-render, so this write **refuses** it and names the
   section instead, unless a newer Fermix saved the file: what that one wrote
-  is put back as it was (`SettingsGeneration.carried/3`). It runs under the
+  is put back as it was (`SettingsGeneration.carried/4`). It runs under the
   config lock, like every writer of the file.
   """
   @spec put_web_port(Path.t(), pos_integer()) :: :ok | {:error, term()}
@@ -1640,7 +1650,7 @@ defmodule FermixCore.Setup.ConfigStore do
 
       File.write(
         home_document_path(home),
-        carried(render_document(document, McpConfig.document(contents)), contents)
+        carried(render_document(document, McpConfig.document(contents)), contents, "config.toml")
       )
     end
   end
@@ -2485,15 +2495,16 @@ defmodule FermixCore.Setup.ConfigStore do
   # setting goes from the file as at a settings save; the boot read named it.
   defp parse_document(contents) do
     {snapshot, _retired} =
-      contents |> known_table() |> MachineFile.drop() |> normalize_document()
+      contents |> known_table("config.toml") |> MachineFile.drop() |> normalize_document()
 
     snapshot
   end
 
-  # A settings file decoded as this build reads it, for a reader that names
-  # nothing it leaves out (the boot read does, `known_document/2`).
-  defp known_table(contents) do
-    {known, _left} = contents |> decode_document() |> SettingsGeneration.known()
+  # A settings file, `file` by name, decoded as this build reads it, for a
+  # reader that names nothing it leaves out (the boot read does,
+  # `known_document/2`).
+  defp known_table(contents, file) do
+    {known, _left} = contents |> decode_document() |> SettingsGeneration.known(file)
     known
   end
 

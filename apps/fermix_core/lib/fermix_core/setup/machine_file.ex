@@ -166,6 +166,22 @@ defmodule FermixCore.Setup.MachineFile do
   @spec sections() :: %{String.t() => String.t()}
   def sections, do: @sections
 
+  @doc """
+  What the machine file holds (`Setup.SettingsRegistry`): the tables it holds
+  whole, each with every table beneath it; the keys of a home table it holds
+  alone, as `{table, key}`, which `config.toml` never does; and the keys it
+  holds that `config.toml` holds too (`copied/1`).
+  """
+  @spec placement() :: %{
+          tables: [String.t()],
+          keys: [{String.t(), String.t()}],
+          copied: [{String.t(), String.t()}]
+        }
+  def placement do
+    {table, key, _local} = @local_summarizer
+    %{tables: @tables, keys: @keys, copied: [{table, key}]}
+  end
+
   @doc "The sandbox mode an Always On server's new machine file starts with."
   @spec server_sandbox_mode() :: :open
   def server_sandbox_mode, do: @server_sandbox_mode
