@@ -66,6 +66,33 @@ defmodule FermixCore.Coding.CapacityTest do
              Capacity.linux(reader(Map.put(base, "/proc/self/cgroup", "0::/../../foreign")))
   end
 
+  test "the macOS boot measurement asks sysctl once through the bounded command runner" do
+    test = self()
+
+    run = fn answer ->
+      fn executable, args, opts ->
+        send(test, {:ran, executable, args, opts})
+        answer
+      end
+    end
+
+    sized = {:ok, %{exit: 0, stdout: "17179869184\n", truncated?: false}}
+    assert {:ok, bytes} = Capacity.macos(run.(sized))
+    assert bytes == 16 * @gib
+    assert_received {:ran, "/usr/sbin/sysctl", ["-n", "hw.memsize"], opts}
+    # Boot runs before the supervised command host exists.
+    assert opts[:supervised] == false
+    assert is_integer(opts[:timeout_ms]) and opts[:timeout_ms] <= 10_000
+
+    for answer <- [
+          {:ok, %{exit: 1, stdout: "unknown oid\n", truncated?: false}},
+          {:error, {:timeout, 5_000}},
+          {:error, {:executable_not_found, "/usr/sbin/sysctl"}}
+        ] do
+      assert {:error, :code_capacity_unavailable} = Capacity.macos(run.(answer))
+    end
+  end
+
   defp reader(files) do
     fn path ->
       case Map.get(files, path, {:error, :enoent}) do

@@ -1,6 +1,10 @@
 defmodule FermixCore.Coding.Capacity do
   @moduledoc "One measured memory size for each engine boot, independent of free memory and load."
+  alias FermixCore.CommandRunner
+
   @bytes_per_slot 2_147_483_648
+  @sysctl "/usr/sbin/sysctl"
+  @sysctl_timeout_ms 5_000
   @error {:error, :code_capacity_unavailable}
   @type measurement :: {:ok, pos_integer()} | {:error, :code_capacity_unavailable}
 
@@ -132,16 +136,23 @@ defmodule FermixCore.Coding.Capacity do
   defp finite_bound({:ok, n}, total), do: {:cont, {:ok, min(n, total)}}
   defp finite_bound(@error, _), do: {:halt, @error}
 
-  defp measure({:unix, :linux}), do: linux(&File.read/1)
+  @doc """
+  macOS reports the machine's RAM through `sysctl`, run once at engine boot
+  through the command runner's one-shot path (the supervised command host
+  starts later), bounded by a timeout.
+  """
+  @spec macos((String.t(), [String.t()], CommandRunner.opts() ->
+                 {:ok, CommandRunner.result()} | {:error, term()})) :: measurement()
+  def macos(run) when is_function(run, 3) do
+    opts = [timeout_ms: @sysctl_timeout_ms, supervised: false, stderr: :discard]
 
-  defp measure({:unix, :darwin}) do
-    case System.cmd("/usr/sbin/sysctl", ["-n", "hw.memsize"], stderr_to_stdout: true) do
-      {out, 0} -> parse(:macos, out)
-      {_output, _code} -> @error
+    case run.(@sysctl, ["-n", "hw.memsize"], opts) do
+      {:ok, %{exit: 0, stdout: out}} -> parse(:macos, out)
+      _failed -> @error
     end
-  rescue
-    ErlangError -> @error
   end
 
+  defp measure({:unix, :linux}), do: linux(&File.read/1)
+  defp measure({:unix, :darwin}), do: macos(&CommandRunner.run/3)
   defp measure(_os), do: @error
 end
