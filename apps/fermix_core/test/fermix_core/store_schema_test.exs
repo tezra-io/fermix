@@ -25,7 +25,12 @@ defmodule FermixCore.StoreSchemaTest do
 
   `memory.db`'s copy holds columns only: every `memory.db` migration is also
   decided by hand against the home format (`readable_test.exs`), a decision
-  that names the constraints an older engine's writes break.
+  that names the constraints an older engine's writes break. It also holds
+  the two tables Code's ledger move makes at run time, not by a migration
+  (`coding_ledger_fence` and `coding_legacy_runs`): an engine from before the
+  move refuses a one-shot run while the fence table exists
+  (docs/RELEASING.md, First floor-aware release), so the test's store makes
+  them through the same freeze before its schema is read.
   """
 
   use ExUnit.Case, async: true
@@ -53,6 +58,7 @@ defmodule FermixCore.StoreSchemaTest do
       path = Path.join(dir, "memory.db")
       name = :"store_schema_repo_#{System.unique_integer([:positive])}"
       start_supervised!({Repo, name: name, enabled: true, database_path: path}, id: name)
+      assert {:ok, %{phase: "copying"}} = Repo.coding({:prepare, "executor", 1}, server: name)
       :ok = stop_supervised(name)
 
       live = with_conn(path, &schema(&1, "memory.db"))

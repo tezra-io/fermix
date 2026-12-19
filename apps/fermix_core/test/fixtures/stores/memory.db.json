@@ -91,6 +91,25 @@
       "singleton": "INTEGER PRIMARY KEY 1",
       "home": "TEXT NOT NULL"
     },
+    "coding_ledger_fence": {
+      "singleton": "INTEGER PRIMARY KEY 1",
+      "executor_id": "TEXT NOT NULL",
+      "epoch": "INTEGER NOT NULL",
+      "source_id": "TEXT NOT NULL",
+      "phase": "TEXT NOT NULL",
+      "rows": "INTEGER NOT NULL"
+    },
+    "coding_legacy_runs": {
+      "id": "TEXT",
+      "vendor": "TEXT",
+      "status": "TEXT",
+      "worktree_root": "TEXT",
+      "lock_roots_json": "TEXT",
+      "vendor_session_id": "TEXT",
+      "created_at": "TEXT",
+      "pending_config": "",
+      "lineage": ""
+    },
     "coding_notice_delivery": {
       "notice_id": "TEXT NOT NULL PRIMARY KEY 1",
       "revision": "INTEGER NOT NULL PRIMARY KEY 2",
