@@ -697,6 +697,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
 
       {:ok,
        LivePrompt.compose(live_md, capabilities, context,
+         delegation: Config.delegation_wording(state.config),
          ends_on_goodbye: not is_nil(state.goodbye)
        )}
     end

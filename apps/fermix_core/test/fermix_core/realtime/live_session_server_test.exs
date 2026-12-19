@@ -6,6 +6,7 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
   alias FermixCore.Capabilities.Registry, as: CapabilityRegistry
   alias FermixCore.Memory.Repo
   alias FermixCore.Prompt.CurrentDate
+  alias FermixCore.Prompt.Defaults
   alias FermixCore.Realtime.CallLease
   alias FermixCore.Realtime.CallRegistry
   alias FermixCore.Realtime.CallSpeech
@@ -24,7 +25,6 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
 
   @moduletag :capture_log
 
-  @live_title "# LIVE.md — Live Voice Companion"
   @closed_seconds 120.5
   @uuid_v4 ~r/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   # This module's own registry, started fresh for every test: the daemon's is
@@ -384,8 +384,8 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
       :ok = SessionControl.call_start(session)
       [%{type: "session.start", session: payload}] = FakeLiveClient.events()
 
-      assert payload.instructions =~ @live_title
-      assert payload.instructions =~ "Backend tools:"
+      assert String.starts_with?(payload.instructions, String.trim(Defaults.live_md()))
+      assert payload.instructions =~ "Delegation policy:\nBackend tools:\n"
       assert payload.instructions =~ "read_file"
       assert payload.store == false
       assert payload.delegation == %{type: "client"}
@@ -396,6 +396,39 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
       assert Enum.sort(keys) == ~w(audio delegation input instructions model store)
       assert [%{role: "developer"} = greeting] = payload.input
       assert greeting?(greeting)
+    end
+
+    # OpenAI's *Prompting GPT-Live*: GPT-Live 1 hands work off by generating
+    # its marker and is told when in those words; the newer models are told in
+    # plain language. The call's own model picks them.
+    test "the instructions say when to hand work off in the words the call's model takes", %{
+      clock: clock
+    } do
+      registry = start_capability_registry()
+
+      for {model, delegate, other} <- [
+            {"gpt-live-1", "Generate <|SpawnThinking|> when:", "Delegate to the backend"},
+            {"gpt-live-1.1", "Delegate to the backend when:", "SpawnThinking"},
+            {"gpt-live-1.2", "Delegate to the backend when:", "SpawnThinking"}
+          ] do
+        session =
+          start_session(
+            clock: clock,
+            prompt: nil,
+            capability_registry: registry,
+            config: live_config(model: model)
+          )
+
+        :ok = SessionControl.call_start(session)
+
+        %{session: payload} =
+          FakeLiveClient.events() |> Enum.filter(&(&1.type == "session.start")) |> List.last()
+
+        assert payload.model == model
+        assert payload.instructions =~ delegate
+        refute payload.instructions =~ other
+        end_call(session)
+      end
     end
 
     # M56 §4.3 (D5): generated in code at the start of every call, after

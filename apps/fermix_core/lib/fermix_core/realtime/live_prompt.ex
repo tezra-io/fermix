@@ -4,9 +4,14 @@ defmodule FermixCore.Realtime.LivePrompt do
 
   Two prompts belong to a Live call and they are deliberately different
   documents. The FRONTEND prompt is `LIVE.md` — the owner-editable, versioned
-  bootstrap resource — plus a compact list of the backend's capability
-  categories, so the voice model knows what Fermix can be asked to do without
-  ever seeing a tool schema. The BACKEND addendum (`backend_addendum/1`) rides
+  bootstrap resource: the voice's persona and its backchannel and interruption
+  policies — plus the delegation policy generated here: a compact list of the
+  backend's capability categories, so the voice model knows what Fermix can be
+  asked to do without ever seeing a tool schema, and when to hand work to it,
+  in the words the call's model takes (`Config.delegation_wording/1`). That
+  policy is engine-owned because both halves of it are the call's own: its
+  tools, and its model's handoff wording, which an owner's copy of `LIVE.md`
+  could not follow. The BACKEND addendum (`backend_addendum/1`) rides
   along on Live-origin Core turns only; it never mutates the shared prompt
   that text conversations use.
 
@@ -71,6 +76,29 @@ defmodule FermixCore.Realtime.LivePrompt do
 
   @backend_heading "Backend tools:"
 
+  # A Live voice's delegation policy, in the structure of OpenAI's *Prompting
+  # GPT-Live*: its backend tools, when to hand work to Fermix and when not to,
+  # and the guide's two closing lines. GPT-Live 1 hands off by generating its
+  # marker, so the guide's labels name the marker for it.
+  @delegation_heading "Delegation policy:"
+
+  @delegate_when [
+    "The request needs a backend tool, current information, the owner's own files, " <>
+      "messages, schedule or computer, or careful reasoning.",
+    "The owner asks you to do something, or changes, confirms or cancels work you " <>
+      "already handed off."
+  ]
+
+  @answer_yourself_when [
+    "You can answer from the conversation or a still-current result.",
+    "You need a brief clarification to understand the request."
+  ]
+
+  @delegation_labels %{
+    plain: {"Delegate to the backend", "Do not delegate"},
+    spawn_thinking: {"Generate <|SpawnThinking|>", "Do not generate <|SpawnThinking|>"}
+  }
+
   # M56 §4.5, §4.6: told, after the capability names, only to a call whose
   # results can be shown in the chat, and whose tasks outlive it.
   @shown_in_chat "Fermix puts a result that is too long to say, or cannot be said (a link, " <>
@@ -116,11 +144,14 @@ defmodule FermixCore.Realtime.LivePrompt do
   # is told of each change to what the call shows instead, in the words of
   # OpenAI's video guide (*Keep the conversation in sync*), silently. A voice
   # told only not to announce a change still described the picture unasked,
-  # so it is told to speak of it only when asked.
+  # so it is told to speak of it only when asked; and, as *Prompting GPT-Live*
+  # tells a voice that missed a line, to ask to see what it cannot make out
+  # rather than guess.
   @sharing_on_note "with you now. Use new frames to describe the current view only when the " <>
-                     "owner asks about it; never describe or mention it unprompted. Hand off " <>
-                     "anything to be done with what it shows; your Fermix agent gets the " <>
-                     "newest picture. Don't announce this change."
+                     "owner asks; never mention it unprompted. If you can't make out what they " <>
+                     "ask about, ask to see it more clearly. Hand off anything to be done with " <>
+                     "what it shows; your Fermix agent gets the newest picture. Don't announce " <>
+                     "this change."
   @sharing_off_note "Treat earlier images as history. If asked what's visible now, say you " <>
                       "have no live view. Don't announce this change."
 
@@ -177,6 +208,12 @@ defmodule FermixCore.Realtime.LivePrompt do
   USER.md, and the omission is logged. Nothing else is cut, so a `live_md`
   that alone passes the bound is sent whole.
 
+  `opts[:delegation]` is a Live call's `Config.delegation_wording/1`
+  (`:plain` or `:spawn_thinking`): the tool categories then open its
+  delegation policy, which says in those words when to hand work to Fermix.
+  Without it the categories stand alone under their heading, as the Grok
+  voice reads them beside `GROK.md`'s own rules for `fermix_task`.
+
   `opts[:ends_on_goodbye]` (default `false`) adds `goodbye_rule/0` last: a
   call whose client hears the call end on a goodbye (M96 §5.4, §6.3).
   """
@@ -204,7 +241,7 @@ defmodule FermixCore.Realtime.LivePrompt do
       )
 
     tools = [
-      @backend_heading <> "\n" <> capability_lines(capabilities),
+      tools_block(capabilities, Keyword.get(opts, :delegation)),
       shown_in_chat(conversation),
       goodbye_line(Keyword.get(opts, :ends_on_goodbye, false))
     ]
@@ -447,6 +484,26 @@ defmodule FermixCore.Realtime.LivePrompt do
 
   defp separator_bytes([]), do: 0
   defp separator_bytes(_kept), do: 1
+
+  # The Grok voice reads the tool categories alone; a Live voice reads them as
+  # the opening of its delegation policy, in its model's labels.
+  defp tools_block(capabilities, nil),
+    do: @backend_heading <> "\n" <> capability_lines(capabilities)
+
+  defp tools_block(capabilities, wording) do
+    {delegate, do_not} = Map.fetch!(@delegation_labels, wording)
+
+    join([
+      @delegation_heading <> "\n" <> tools_block(capabilities, nil),
+      delegate <> " when:\n" <> bullets(@delegate_when),
+      do_not <> " when:\n" <> bullets(@answer_yourself_when),
+      delegate <>
+        " before giving an answer that depends on backend work.\n" <>
+        "Do not guess the result while waiting."
+    ])
+  end
+
+  defp bullets(lines), do: Enum.map_join(lines, "\n", &("- " <> &1))
 
   # A private call shows nothing in the chat (M56 §5), so it is told nothing.
   defp shown_in_chat("chat"), do: @shown_in_chat

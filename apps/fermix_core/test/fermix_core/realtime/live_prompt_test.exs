@@ -72,10 +72,67 @@ defmodule FermixCore.Realtime.LivePromptTest do
           @bare
         )
 
-      assert prompt =~ @title
+      assert String.starts_with?(prompt, String.trim(Defaults.live_md()))
       assert prompt =~ "\n\nBackend tools:\n"
       assert prompt =~ "- File & Code: read_file, write_file"
       assert prompt =~ "- Web: web_search"
+    end
+
+    # OpenAI's *Prompting GPT-Live*: the template's three policies by their
+    # headings, the backend's capabilities listed inside the delegation
+    # policy, and its two closing lines. The newer Live models are told in
+    # plain language when to hand work off.
+    test "a Live call's tools open its delegation policy, in plain words for the newer models" do
+      prompt =
+        LivePrompt.compose(@title, [capability("web_search", :web)], @bare, delegation: :plain)
+
+      assert String.ends_with?(
+               prompt,
+               "\n\nDelegation policy:\nBackend tools:\n- Web: web_search\n\n" <>
+                 "Delegate to the backend when:\n" <>
+                 "- The request needs a backend tool, current information, the owner's own " <>
+                 "files, messages, schedule or computer, or careful reasoning.\n" <>
+                 "- The owner asks you to do something, or changes, confirms or cancels work " <>
+                 "you already handed off.\n\n" <>
+                 "Do not delegate when:\n" <>
+                 "- You can answer from the conversation or a still-current result.\n" <>
+                 "- You need a brief clarification to understand the request.\n\n" <>
+                 "Delegate to the backend before giving an answer that depends on backend " <>
+                 "work.\nDo not guess the result while waiting."
+             )
+
+      refute prompt =~ "SpawnThinking"
+    end
+
+    # The same guide: GPT-Live 1 hands work off by generating its marker, so
+    # every label that says when names the marker, and none says "delegate".
+    test "GPT-Live 1's delegation policy names its marker in every label" do
+      prompt =
+        LivePrompt.compose(@title, [capability("web_search", :web)], @bare,
+          delegation: :spawn_thinking
+        )
+
+      assert prompt =~ "\n\nDelegation policy:\nBackend tools:\n- Web: web_search\n\n"
+      assert prompt =~ "\n\nGenerate <|SpawnThinking|> when:\n- The request needs"
+      assert prompt =~ "\n\nDo not generate <|SpawnThinking|> when:\n- You can answer"
+
+      assert prompt =~
+               "\n\nGenerate <|SpawnThinking|> before giving an answer that depends on " <>
+                 "backend work.\nDo not guess the result while waiting."
+
+      refute prompt =~ ~r/delegate/i
+    end
+
+    # LIVE.md is the owner's file once installed, so what depends on the call
+    # (its tools, its model's handoff words) is never written in it.
+    test "the shipped LIVE.md has the guide's other two policies and leaves delegation out" do
+      live_md = Defaults.live_md()
+
+      assert live_md =~ "\n\nBackchannel policy: "
+      assert live_md =~ "\n\nInterruption policy: "
+      refute live_md =~ ~r/delegat/i
+      refute live_md =~ "SpawnThinking"
+      refute live_md =~ "Backend tools"
     end
 
     test "carries no schemas, no realtime wire vocabulary, no screen share, and no JSON" do
@@ -579,7 +636,8 @@ defmodule FermixCore.Realtime.LivePromptTest do
 
         assert on =~ "The owner is sharing their #{name} with you now."
         assert on =~ "Use new frames to describe the current view only when the owner asks"
-        assert on =~ "never describe or mention it unprompted"
+        assert on =~ "never mention it unprompted"
+        assert on =~ "If you can't make out what they ask about, ask to see it more clearly."
         assert on =~ "Hand off anything to be done with what it shows"
         refute on =~ "cannot see"
 

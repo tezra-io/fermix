@@ -54,6 +54,12 @@ defmodule FermixCore.Realtime.Config do
   # list, not the vendor, keeps video from one.
   @seeing_models ~w(gpt-live-1.2)
 
+  # The Live model that hands work to Fermix by generating its
+  # `<|SpawnThinking|>` marker, so its prompt says when in those words; the
+  # newer models are told in plain language (OpenAI's *Prompting GPT-Live*,
+  # *Recommended prompt structure*).
+  @marker_models ~w(gpt-live-1)
+
   # Grok Voice is pinned to one model (M70 §06).
   @grok_models ~w(grok-voice-3.0)
 
@@ -254,6 +260,19 @@ defmodule FermixCore.Realtime.Config do
   @spec voice_sees?(t()) :: boolean()
   def voice_sees?(%__MODULE__{engine: engine, model: model}),
     do: engine == "openai_live" and model in @seeing_models
+
+  @doc """
+  How this Live config's voice is told to hand work to Fermix
+  (`Realtime.LivePrompt`'s delegation policy): `:spawn_thinking` for GPT-Live 1,
+  which hands off by generating its marker, `:plain` for the newer models.
+  Only a Live config has one.
+  """
+  @spec delegation_wording(t()) :: :plain | :spawn_thinking
+  def delegation_wording(%__MODULE__{engine: "openai_live", model: model})
+      when model in @marker_models,
+      do: :spawn_thinking
+
+  def delegation_wording(%__MODULE__{engine: "openai_live"}), do: :plain
 
   @doc """
   True when this config selects a task engine: one that hands every task to

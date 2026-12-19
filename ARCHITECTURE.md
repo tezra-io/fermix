@@ -2041,7 +2041,9 @@ and shown, hand-over at the end, the call's record and gist, is one
 wire. A Live call's instructions are `LIVE.md` (Grok's `GROK.md`) with what
 `LivePrompt` generates around it
 (the assistant's name, the owner's details, the date, the memory files in the
-`<memory-context>` frame `PromptComposer` owns), and a call in the chat starts
+`<memory-context>` frame `PromptComposer` owns, and the call's backend tools:
+on Live, inside a delegation policy worded for the call's model,
+`Config.delegation_wording/1`), and a call in the chat starts
 with the chat's newest messages as provider input, read through the bridge
 before the call has a handle and shaped by `LiveChat`, which masks Computer
 History content against the call's own voice provider. A call in the chat

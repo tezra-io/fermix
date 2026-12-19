@@ -227,6 +227,20 @@ defmodule FermixCore.Realtime.ConfigTest do
       assert Config.normalize([]).model == Config.default_model("openai_realtime")
     end
 
+    # OpenAI's *Prompting GPT-Live*: GPT-Live 1 hands off by generating its
+    # marker; the newer models are told when in plain language.
+    test "delegation_wording/1 is the marker for GPT-Live 1 and plain for the newer models" do
+      live = fn model -> Config.normalize(engine: "openai_live", model: model) end
+
+      assert Config.delegation_wording(live.("gpt-live-1")) == :spawn_thinking
+      assert Config.delegation_wording(live.("gpt-live-1.1")) == :plain
+      assert Config.delegation_wording(live.("gpt-live-1.2")) == :plain
+
+      assert_raise FunctionClauseError, fn ->
+        Config.delegation_wording(Config.normalize(engine: "xai_realtime"))
+      end
+    end
+
     # M117 Stage 3: of the voice models only GPT-Live 1.2 takes pictures.
     test "voice_sees?/1 is true for GPT-Live 1.2 only" do
       assert Config.voice_sees?(Config.normalize(engine: "openai_live", model: "gpt-live-1.2"))
