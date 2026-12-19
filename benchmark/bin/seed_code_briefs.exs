@@ -92,6 +92,7 @@ defmodule SeedCodeBriefs do
       cwd: Path.join(home, "eval-fixtures/Larkspur"),
       project_id: @project,
       name: "Larkspur",
+      worktree_name: nil,
       folder_revision: 2
     }
 
