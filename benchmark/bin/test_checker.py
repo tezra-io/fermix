@@ -1070,6 +1070,12 @@ def test_pytest_submitted_syntax_error_is_a_task_failure(tmp_path):
     assert result.score == 0.0 and result.error is None
 
 
+# A real checker run on a busy runner can take seconds. The test tells "stopped at the
+# dependency failure" (exit=2) from "kept polling" (a timeout) by the error, never by
+# the clock, so its bound only has to outlast a slow machine.
+DEPENDENCY_FAILURE_BOUND_S = 30
+
+
 @pytest.mark.parametrize("name", ["harness_delegated_fix.sh", "harness_delegated_feature.sh"])
 def test_harness_checker_dependency_failure_stops_polling(tmp_path, monkeypatch, name):
     (tmp_path / ".git").mkdir()
@@ -1079,7 +1085,8 @@ def test_harness_checker_dependency_failure_stops_polling(tmp_path, monkeypatch,
     _script(stub, "git", '#!/bin/sh\ncase "$1" in rev-list) echo 1 ;; esac\n')
     monkeypatch.setenv("PATH", str(stub) + os.pathsep + os.environ["PATH"])
     spec = {"script": f"suites/capability/checkers/{name}", "mode": "exit"}
-    result = checker.run_checker(BENCH, spec, str(tmp_path), "", str(tmp_path), timeout_s=2)
+    result = checker.run_checker(BENCH, spec, str(tmp_path), "", str(tmp_path),
+                                 timeout_s=DEPENDENCY_FAILURE_BOUND_S)
     assert result.error is not None and "exit=2" in result.error
 
 
