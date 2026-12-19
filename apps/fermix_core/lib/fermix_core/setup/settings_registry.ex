@@ -35,6 +35,7 @@ defmodule FermixCore.Setup.SettingsRegistry do
   alias FermixCore.Realtime.Config, as: RealtimeConfig
   alias FermixCore.Sandbox.Config, as: SandboxConfig
   alias FermixCore.Setup.ConfigStore
+  alias FermixCore.Setup.SettingsGeneration
   alias FermixCore.SkillCuration.Config, as: SkillCurationConfig
   alias FermixCore.Tools.PlaceSearch.Config, as: PlaceSearchConfig
 
@@ -44,7 +45,7 @@ defmodule FermixCore.Setup.SettingsRegistry do
   @doc "Every table path, split at its dots, with the keys it takes."
   @spec tables() :: t()
   def tables do
-    [modules(), providers(), sandbox(), ConfigStore.settings_keys()]
+    [modules(), providers(), sandbox(), stamp(), ConfigStore.settings_keys()]
     |> Enum.reduce(%{}, &Map.merge(&2, &1, fn _path, a, b -> union(a, b) end))
     |> Map.new(fn {path, keys} -> {String.split(path, "."), strings(keys)} end)
   end
@@ -91,6 +92,8 @@ defmodule FermixCore.Setup.SettingsRegistry do
       "sandbox.commands.explicit.*" => SandboxConfig.config_keys(:command)
     }
   end
+
+  defp stamp, do: Map.new([SettingsGeneration.stamp_table()])
 
   defp union(:any, _keys), do: :any
   defp union(_keys, :any), do: :any

@@ -45,6 +45,10 @@ defmodule FermixCore.Setup.SettingsGeneration do
   @spec generation() :: pos_integer()
   def generation, do: @generation
 
+  @doc "The table the stamp is written in, with its one key (`Setup.SettingsRegistry`)."
+  @spec stamp_table() :: {String.t(), [String.t(), ...]}
+  def stamp_table, do: {@stamp_section, [@stamp_key]}
+
   @doc """
   The generation a decoded settings file is stamped with: 0 when it has none.
   A stamp that is not a whole number raises `ArgumentError` naming it.

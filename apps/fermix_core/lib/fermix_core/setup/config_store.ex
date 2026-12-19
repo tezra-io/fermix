@@ -87,6 +87,10 @@ defmodule FermixCore.Setup.ConfigStore do
 
   @mobile_keys ~w(enabled iroh mode port bind advertise_mdns streaming max_media_bytes media_store_max_bytes push)
   @mobile_push_keys ~w(enabled team_id key_id key topic environment)
+  # Always On's retired test switch (`retired_always_on/1`).
+  @always_on ~w(fermix_core always_on)
+  # The iMessage key an earlier build wrote, refused by name (`normalize_imessage/1`).
+  @imessage_posture :posture
 
   # What a writer that re-renders the file from its own parse says when the
   # file carries a section the renderer would drop.
@@ -1685,17 +1689,14 @@ defmodule FermixCore.Setup.ConfigStore do
   # refusal the operator can act on, never a daemon quietly listening elsewhere.
   defp normalize_web(nil), do: []
 
-  defp normalize_web(config) when is_map(config) or is_list(config) do
-    case web_value(config) do
-      nil -> []
-      port -> [port: validated_web_port!(port)]
-    end
-  end
+  defp normalize_web(config) when is_map(config) or is_list(config),
+    do: read_fields(config, web_fields())
 
   defp normalize_web(_other), do: []
 
-  defp web_value(config) when is_map(config), do: Map.get(config, "port")
-  defp web_value(config) when is_list(config), do: Keyword.get(config, :port)
+  defp web_fields, do: [port: &validated_web_port!/1]
+
+  defp validated_web_port!(nil), do: nil
 
   defp validated_web_port!(port) do
     if WebListener.valid_configured_port?(port) do
@@ -1763,6 +1764,9 @@ defmodule FermixCore.Setup.ConfigStore do
     Application.put_env(:fermix_core, :profile, normalize_profile(profile))
     :ok
   end
+
+  # The keys of the `[fermix_core]` table itself; each always has a value.
+  defp root_fields, do: [profile: &normalize_profile/1, secret_store: &normalize_secret_store/1]
 
   # The profile names the secret namespace (keychain prefix). "general" (the
   # default and the unconfigured case) keeps the legacy bare `fermix:<ENV>`
@@ -2540,7 +2544,7 @@ defmodule FermixCore.Setup.ConfigStore do
       fermix_web: normalize_web(get_in(document, ["fermix_web"]))
     }
 
-    always_on = retired_always_on(get_in(document, ["fermix_core", "always_on"]))
+    always_on = retired_always_on(get_in(document, @always_on))
     {snapshot, always_on ++ core_retired ++ mobile_retired}
   end
 
@@ -2569,6 +2573,8 @@ defmodule FermixCore.Setup.ConfigStore do
     {plugin_secrets, secrets_retired} =
       normalize_plugin_secrets(get_in(document, ["fermix_core", "plugin_secrets"]))
 
+    root = Map.get(document, "fermix_core") || %{}
+
     core = [
       providers: providers,
       personalization:
@@ -2594,13 +2600,17 @@ defmodule FermixCore.Setup.ConfigStore do
       tools: tools,
       plugins: plugins,
       oauth: normalize_oauth(get_in(document, ["fermix_core", "oauth"])),
-      plugin_secrets: plugin_secrets,
-      profile: normalize_profile(get_in(document, ["fermix_core", "profile"])),
-      secret_store: normalize_secret_store(get_in(document, ["fermix_core", "secret_store"])),
-      engine: Role.normalize(get_in(document, ["fermix_core", "engine"])),
-      snapshots: SnapshotConfig.normalize(get_in(document, ["fermix_core", "snapshots"])),
-      computer: ComputerSwitches.normalize(get_in(document, ["fermix_core", "computer"]))
+      plugin_secrets: plugin_secrets
     ]
+
+    core =
+      core ++
+        Enum.reverse(read_fields(root, root_fields())) ++
+        [
+          engine: Role.normalize(get_in(document, ["fermix_core", "engine"])),
+          snapshots: SnapshotConfig.normalize(get_in(document, ["fermix_core", "snapshots"])),
+          computer: ComputerSwitches.normalize(get_in(document, ["fermix_core", "computer"]))
+        ]
 
     {core,
      providers_retired ++ history_retired ++ tools_retired ++ plugins_retired ++ secrets_retired}
@@ -3099,11 +3109,12 @@ defmodule FermixCore.Setup.ConfigStore do
   # at read time (config errors are boot errors).
   defp normalize_tool_search(nil), do: []
 
-  defp normalize_tool_search(config) when is_map(config) or is_list(config) do
-    put_if_present([], :enabled, normalize_boolean(lookup(config, "enabled", :enabled)))
-  end
+  defp normalize_tool_search(config) when is_map(config) or is_list(config),
+    do: read_fields(config, tool_search_fields())
 
   defp normalize_tool_search(_config), do: []
+
+  defp tool_search_fields, do: [enabled: &normalize_boolean/1]
 
   defp normalize_boolean(value) when is_boolean(value), do: value
   defp normalize_boolean("true"), do: true
@@ -3114,23 +3125,14 @@ defmodule FermixCore.Setup.ConfigStore do
   defp normalize_plugins(nil), do: {[], []}
 
   defp normalize_plugins(config) when is_map(config) or is_list(config) do
-    enabled = normalize_string_list(lookup(config, "enabled", :enabled))
-    dev_local = normalize_string(lookup(config, "dev_local", :dev_local))
+    read = read_fields(config, plugins_fields())
+    enabled = Keyword.get(read, :enabled)
 
     entries =
       config
       |> lookup("entries", :entries)
       |> normalize_named_sections([])
-      |> Map.merge(
-        normalize_named_sections(config, [
-          "enabled",
-          :enabled,
-          "entries",
-          :entries,
-          "dev_local",
-          :dev_local
-        ])
-      )
+      |> Map.merge(normalize_named_sections(config, plugin_table_keys()))
 
     # `enabled` is nil when the key is absent, which is not the same as an empty
     # list — `put_if_present` has to keep seeing nil — so the two are dropped apart.
@@ -3138,15 +3140,24 @@ defmodule FermixCore.Setup.ConfigStore do
       Enum.filter(Enum.uniq(List.wrap(enabled) ++ Map.keys(entries)), &Retired.retired?/1)
 
     plugins =
-      []
-      |> put_if_present(:enabled, drop_retired_names(enabled))
-      |> put_if_present(:dev_local, dev_local)
+      read
+      |> Keyword.replace(:enabled, drop_retired_names(enabled))
       |> put_if_present(:entries, Map.drop(entries, retired))
 
     {plugins, retired_plugins(retired)}
   end
 
   defp normalize_plugins(_config), do: {[], []}
+
+  defp plugins_fields, do: [enabled: &normalize_string_list/1, dev_local: &normalize_string/1]
+
+  # Every other key of `[fermix_core.plugins]` names a plugin's own table;
+  # `entries` is the older spelling of the same tables.
+  defp plugin_table_keys do
+    for key <- [:entries | Keyword.keys(plugins_fields())],
+        name <- [key, Atom.to_string(key)],
+        do: name
+  end
 
   # Dropped where the settings are read, so no caller starts a retired plugin,
   # and named by the read that drops it, so the operator learns the plugin is
@@ -3245,36 +3256,22 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_web_search_tool(nil), do: []
 
-  defp normalize_web_search_tool(config) when is_map(config) or is_list(config) do
-    []
-    |> put_if_present(:backend, normalize_web_search_backend(lookup(config, "backend", :backend)))
-    |> put_if_present(
-      :tavily_api_key,
-      normalize_string(lookup(config, "tavily_api_key", :tavily_api_key))
-    )
-    |> put_if_present(
-      :exa_api_key,
-      normalize_string(lookup(config, "exa_api_key", :exa_api_key))
-    )
-    |> put_if_present(
-      :parallel_api_key,
-      normalize_string(lookup(config, "parallel_api_key", :parallel_api_key))
-    )
-    |> put_if_present(
-      :brave_api_key,
-      normalize_string(lookup(config, "brave_api_key", :brave_api_key))
-    )
-    |> put_if_present(
-      :perplexity_api_key,
-      normalize_string(lookup(config, "perplexity_api_key", :perplexity_api_key))
-    )
-    |> put_if_present(
-      :firecrawl_api_key,
-      normalize_string(lookup(config, "firecrawl_api_key", :firecrawl_api_key))
-    )
-  end
+  defp normalize_web_search_tool(config) when is_map(config) or is_list(config),
+    do: read_fields(config, web_search_fields())
 
   defp normalize_web_search_tool(_config), do: []
+
+  defp web_search_fields do
+    [
+      backend: &normalize_web_search_backend/1,
+      tavily_api_key: &normalize_string/1,
+      exa_api_key: &normalize_string/1,
+      parallel_api_key: &normalize_string/1,
+      brave_api_key: &normalize_string/1,
+      perplexity_api_key: &normalize_string/1,
+      firecrawl_api_key: &normalize_string/1
+    ]
+  end
 
   # `[fermix_core.tools.place_search]` (M72 §14.1): the one backend choice. An
   # unknown key or backend refuses the load by name (there is no backend to
@@ -3479,50 +3476,33 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_personalization(nil), do: []
 
-  defp normalize_personalization(config) do
-    []
-    |> put_if_present(:user_name, normalize_string(lookup(config, "user_name", :user_name)))
-    |> put_if_present(:timezone, normalize_string(lookup(config, "timezone", :timezone)))
-    |> put_if_present(
-      :communication_style,
-      normalize_string(lookup(config, "communication_style", :communication_style))
-    )
+  defp normalize_personalization(config), do: read_fields(config, personalization_fields())
+
+  defp personalization_fields do
+    [
+      user_name: &normalize_string/1,
+      timezone: &normalize_string/1,
+      communication_style: &normalize_string/1
+    ]
   end
 
   defp normalize_agent(nil), do: []
+  defp normalize_agent(config), do: read_fields(config, agent_fields())
 
-  defp normalize_agent(config) do
-    []
-    |> put_if_present(:name, normalize_string(lookup(config, "name", :name)))
-    |> put_if_present(:provider, normalize_provider(lookup(config, "provider", :provider)))
-  end
+  defp agent_fields, do: [name: &normalize_string/1, provider: &normalize_provider/1]
 
   defp normalize_jobs(nil), do: []
+  defp normalize_jobs(config), do: read_fields(config, jobs_fields())
 
-  defp normalize_jobs(config) do
-    []
-    |> put_if_present(
-      :default_delivery_mode,
-      normalize_delivery_mode(lookup(config, "default_delivery_mode", :default_delivery_mode))
-    )
-    |> put_if_present(
-      :default_delivery_target,
-      normalize_default_delivery_target(
-        lookup(config, "default_delivery_target", :default_delivery_target)
-      )
-    )
-    |> put_if_present(
-      :network_readiness_enabled,
-      normalize_boolean(lookup(config, "network_readiness_enabled", :network_readiness_enabled))
-    )
-    |> put_if_present(
-      :confirm_sign_in_jobs,
-      normalize_boolean(lookup(config, "confirm_sign_in_jobs", :confirm_sign_in_jobs))
-    )
-    |> put_if_present(
-      :every_tool_jobs,
-      normalize_string(lookup(config, "every_tool_jobs", :every_tool_jobs))
-    )
+  # `default_delivery_target` is a table of its own (`delivery_target_fields/0`).
+  defp jobs_fields do
+    [
+      default_delivery_mode: &normalize_delivery_mode/1,
+      default_delivery_target: &normalize_default_delivery_target/1,
+      network_readiness_enabled: &normalize_boolean/1,
+      confirm_sign_in_jobs: &normalize_boolean/1,
+      every_tool_jobs: &normalize_string/1
+    ]
   end
 
   defp normalize_routing(nil), do: []
@@ -3532,56 +3512,14 @@ defmodule FermixCore.Setup.ConfigStore do
   # docs/design/SUBAGENT_MODEL_SELECTION.md for the rest);
   # kept lax strings here and validated at the consumption seam by
   # FermixCore.Providers.RoutingOverrides.
-  defp normalize_routing(config) do
-    []
-    |> put_if_present(
-      :subagent_provider,
-      normalize_string(lookup(config, "subagent_provider", :subagent_provider))
-    )
-    |> put_if_present(
-      :subagent_model,
-      normalize_string(lookup(config, "subagent_model", :subagent_model))
-    )
-    |> put_if_present(
-      :subagent_reasoning_effort,
-      normalize_string(lookup(config, "subagent_reasoning_effort", :subagent_reasoning_effort))
-    )
-    |> put_if_present(
-      :cron_provider,
-      normalize_string(lookup(config, "cron_provider", :cron_provider))
-    )
-    |> put_if_present(
-      :cron_model,
-      normalize_string(lookup(config, "cron_model", :cron_model))
-    )
-    |> put_if_present(
-      :cron_reasoning_effort,
-      normalize_string(lookup(config, "cron_reasoning_effort", :cron_reasoning_effort))
-    )
-    |> put_if_present(
-      :meeting_provider,
-      normalize_string(lookup(config, "meeting_provider", :meeting_provider))
-    )
-    |> put_if_present(
-      :meeting_model,
-      normalize_string(lookup(config, "meeting_model", :meeting_model))
-    )
-    |> put_if_present(
-      :meeting_reasoning_effort,
-      normalize_string(lookup(config, "meeting_reasoning_effort", :meeting_reasoning_effort))
-    )
-    |> put_if_present(
-      :filter_provider,
-      normalize_string(lookup(config, "filter_provider", :filter_provider))
-    )
-    |> put_if_present(
-      :filter_model,
-      normalize_string(lookup(config, "filter_model", :filter_model))
-    )
-    |> put_if_present(
-      :filter_reasoning_effort,
-      normalize_string(lookup(config, "filter_reasoning_effort", :filter_reasoning_effort))
-    )
+  defp normalize_routing(config), do: read_fields(config, routing_fields())
+
+  defp routing_fields do
+    for key <-
+          ~w(subagent_provider subagent_model subagent_reasoning_effort cron_provider
+             cron_model cron_reasoning_effort meeting_provider meeting_model
+             meeting_reasoning_effort filter_provider filter_model filter_reasoning_effort)a,
+        do: {key, &normalize_string/1}
   end
 
   defp normalize_compaction(config), do: CompactionConfig.normalize(config)
@@ -3737,36 +3675,17 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_memory(nil), do: []
 
-  defp normalize_memory(config) when is_map(config) or is_list(config) do
-    []
-    |> put_if_present(
-      :review_interval_hours,
-      normalize_non_negative_integer(
-        lookup(config, "review_interval_hours", :review_interval_hours),
-        :review_interval_hours
-      )
-    )
-    |> put_if_present(
-      :review_max_messages,
-      normalize_positive_memory_integer(
-        lookup(config, "review_max_messages", :review_max_messages),
-        :review_max_messages
-      )
-    )
-    |> put_if_present(
-      :review_input_token_budget,
-      normalize_positive_memory_integer(
-        lookup(config, "review_input_token_budget", :review_input_token_budget),
-        :review_input_token_budget
-      )
-    )
-    |> put_if_present(
-      :review_failure_backoff_ms,
-      normalize_non_negative_integer(
-        lookup(config, "review_failure_backoff_ms", :review_failure_backoff_ms),
-        :review_failure_backoff_ms
-      )
-    )
+  defp normalize_memory(config) when is_map(config) or is_list(config),
+    do: read_fields(config, memory_fields())
+
+  defp memory_fields do
+    [
+      review_interval_hours: &normalize_non_negative_integer(&1, :review_interval_hours),
+      review_max_messages: &normalize_positive_memory_integer(&1, :review_max_messages),
+      review_input_token_budget:
+        &normalize_positive_memory_integer(&1, :review_input_token_budget),
+      review_failure_backoff_ms: &normalize_non_negative_integer(&1, :review_failure_backoff_ms)
+    ]
   end
 
   defp normalize_positive_memory_integer(nil, _key), do: nil
@@ -3802,21 +3721,7 @@ defmodule FermixCore.Setup.ConfigStore do
   defp normalize_default_delivery_target(nil), do: nil
 
   defp normalize_default_delivery_target(target) when is_map(target) or is_list(target) do
-    [
-      platform: normalize_string(lookup(target, "platform", :platform)),
-      channel: normalize_string(lookup(target, "channel", :channel)),
-      chat_id: normalize_string(lookup(target, "chat_id", :chat_id)),
-      reply_target: normalize_string(lookup(target, "reply_target", :reply_target)),
-      target: normalize_string(lookup(target, "target", :target)),
-      recipient: normalize_string(lookup(target, "recipient", :recipient)),
-      channel_id: normalize_string(lookup(target, "channel_id", :channel_id)),
-      thread_ts: normalize_string(lookup(target, "thread_ts", :thread_ts)),
-      message_thread_id:
-        normalize_string(lookup(target, "message_thread_id", :message_thread_id)),
-      reply_to: normalize_string(lookup(target, "reply_to", :reply_to))
-    ]
-    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-    |> case do
+    case target |> read_fields(delivery_target_fields()) |> Enum.reverse() do
       [] -> nil
       values -> values
     end
@@ -3824,81 +3729,59 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_default_delivery_target(_target), do: nil
 
-  defp normalize_telegram(nil), do: []
-
-  defp normalize_telegram(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(:bot_token, normalize_string(lookup(config, "bot_token", :bot_token)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_user_ids,
-      lookup(config, "allowed_user_ids", :allowed_user_ids)
-    )
+  defp delivery_target_fields do
+    for key <-
+          ~w(platform channel chat_id reply_target target recipient channel_id thread_ts
+             message_thread_id reply_to)a,
+        do: {key, &normalize_string/1}
   end
 
-  defp normalize_whatsapp(nil), do: []
+  defp normalize_telegram(nil), do: []
 
-  defp normalize_whatsapp(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(
-      :access_token,
-      normalize_string(lookup(config, "access_token", :access_token))
-    )
-    |> put_if_present(
-      :phone_number_id,
-      normalize_string(lookup(config, "phone_number_id", :phone_number_id))
-    )
-    |> put_if_present(
-      :verify_token,
-      normalize_string(lookup(config, "verify_token", :verify_token))
-    )
-    |> put_if_present(:app_secret, normalize_string(lookup(config, "app_secret", :app_secret)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_sender_ids,
-      lookup(config, "allowed_sender_ids", :allowed_sender_ids)
+  defp normalize_telegram(config), do: read_fields(config, telegram_fields())
+
+  defp telegram_fields,
+    do: channel_fields(&normalize_mode/1, [bot_token: &normalize_string/1], :allowed_user_ids)
+
+  defp normalize_whatsapp(nil), do: []
+  defp normalize_whatsapp(config), do: read_fields(config, whatsapp_fields())
+
+  defp whatsapp_fields do
+    channel_fields(
+      &normalize_mode/1,
+      [
+        access_token: &normalize_string/1,
+        phone_number_id: &normalize_string/1,
+        verify_token: &normalize_string/1,
+        app_secret: &normalize_string/1
+      ],
+      :allowed_sender_ids
     )
   end
 
   defp normalize_discord(nil), do: []
+  defp normalize_discord(config), do: read_fields(config, discord_fields())
 
-  defp normalize_discord(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(:bot_token, normalize_string(lookup(config, "bot_token", :bot_token)))
-    |> put_if_present(:bot_user_id, normalize_string(lookup(config, "bot_user_id", :bot_user_id)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_user_ids,
-      lookup(config, "allowed_user_ids", :allowed_user_ids)
+  defp discord_fields do
+    channel_fields(
+      &normalize_mode/1,
+      [bot_token: &normalize_string/1, bot_user_id: &normalize_string/1],
+      :allowed_user_ids
     )
   end
 
   defp normalize_slack(nil), do: []
+  defp normalize_slack(config), do: read_fields(config, slack_fields())
 
-  defp normalize_slack(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_slack_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(:bot_token, normalize_string(lookup(config, "bot_token", :bot_token)))
-    |> put_if_present(
-      :signing_secret,
-      normalize_string(lookup(config, "signing_secret", :signing_secret))
-    )
-    |> put_if_present(:app_token, normalize_string(lookup(config, "app_token", :app_token)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_user_ids,
-      lookup(config, "allowed_user_ids", :allowed_user_ids)
+  defp slack_fields do
+    channel_fields(
+      &normalize_slack_mode/1,
+      [
+        bot_token: &normalize_string/1,
+        signing_secret: &normalize_string/1,
+        app_token: &normalize_string/1
+      ],
+      :allowed_user_ids
     )
   end
 
@@ -3918,28 +3801,34 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_signal(nil), do: []
 
-  defp normalize_signal(config) do
-    []
-    |> put_if_present(:enabled, lookup(config, "enabled", :enabled))
-    |> put_if_present(:mode, normalize_mode(lookup(config, "mode", :mode)))
-    |> put_streaming(config)
-    |> put_if_present(:account, normalize_string(lookup(config, "account", :account)))
-    |> put_if_present(:cli_path, normalize_string(lookup(config, "cli_path", :cli_path)))
-    |> put_command_auth(config)
-    |> put_ids_if_present(
-      :allowed_sender_ids,
-      lookup(config, "allowed_sender_ids", :allowed_sender_ids)
+  defp normalize_signal(config), do: read_fields(config, signal_fields())
+
+  defp signal_fields do
+    channel_fields(
+      &normalize_mode/1,
+      [account: &normalize_string/1, cli_path: &normalize_string/1],
+      :allowed_sender_ids
     )
+  end
+
+  # A chat channel's keys, in the order its reader reads them: whether it runs,
+  # how it connects (`mode`), its streaming opt-in, its own credentials
+  # (`own`), who may command it, and the key of the ids it takes messages from
+  # (`ids`).
+  defp channel_fields(mode, own, ids) do
+    [enabled: &Function.identity/1, mode: mode, streaming: &normalize_streaming/1] ++
+      own ++
+      [owner_user_id: &normalize_string/1, command_allowlist: &listed_ids/1] ++
+      [{ids, &listed_ids/1}]
   end
 
   # The ACP agent surface (M29 §4): `enabled` is the whole knob. It carries no
   # credential, no ingress list, no owner and no streaming opt-in (its `:raw`
   # tier is decided before the config consult), so nothing else is accepted.
   defp normalize_acp(nil), do: []
+  defp normalize_acp(config), do: read_fields(config, acp_fields())
 
-  defp normalize_acp(config) do
-    put_if_present([], :enabled, lookup(config, "enabled", :enabled))
-  end
+  defp acp_fields, do: [enabled: &Function.identity/1]
 
   # The accessory link (M91). `AccessoriesConfig.normalize/1` refuses a
   # non-boolean `enabled` by name and ignores keys it does not know (a later
@@ -3965,25 +3854,12 @@ defmodule FermixCore.Setup.ConfigStore do
   defp normalize_imessage(nil), do: []
 
   defp normalize_imessage(config) when is_map(config) or is_list(config) do
-    refuse_imessage_posture!(lookup(config, "posture", :posture))
+    refuse_imessage_posture!(lookup(config, Atom.to_string(@imessage_posture), @imessage_posture))
 
-    []
-    |> put_if_present(:enabled, imessage_enabled(lookup(config, "enabled", :enabled)))
-    |> put_if_present(
-      :owner_user_id,
-      imessage_owner(lookup(config, "owner_user_id", :owner_user_id))
-    )
-    |> put_if_present(
-      :allowed_sender_ids,
-      imessage_ids(lookup(config, "allowed_sender_ids", :allowed_sender_ids), :allowed_sender_ids)
-    )
-    |> put_if_present(
-      :command_allowlist,
-      imessage_ids(lookup(config, "command_allowlist", :command_allowlist), :command_allowlist)
-    )
-    |> put_streaming(config)
-    # `put_if_present/3` prepends; reversed, the section renders in the order
-    # the keys are documented in.
+    config
+    |> read_fields(imessage_fields())
+    # `read_fields/2` lists them last first; reversed, the section renders in
+    # the order the keys are documented in.
     |> Enum.reverse()
     |> validate_imessage!()
   end
@@ -3991,6 +3867,16 @@ defmodule FermixCore.Setup.ConfigStore do
   defp normalize_imessage(config) do
     raise ArgumentError,
           "invalid fermix_channels.imessage #{inspect(config)}; expected a table"
+  end
+
+  defp imessage_fields do
+    [
+      enabled: &imessage_enabled/1,
+      owner_user_id: &imessage_owner/1,
+      allowed_sender_ids: &imessage_ids(&1, :allowed_sender_ids),
+      command_allowlist: &imessage_ids(&1, :command_allowlist),
+      streaming: &normalize_streaming/1
+    ]
   end
 
   defp imessage_enabled(value) when is_nil(value) or is_boolean(value), do: value
@@ -4268,27 +4154,21 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp normalize_string(_value), do: nil
 
-  defp normalize_ids(ids) when is_list(ids), do: ids
-  defp normalize_ids(_ids), do: []
+  # A list of ids as written, `[]` for a value that is not a list; nil, for a
+  # key the table does not set, leaves the key out.
+  defp listed_ids(nil), do: nil
+  defp listed_ids(ids) when is_list(ids), do: ids
+  defp listed_ids(_ids), do: []
 
-  defp put_command_auth(keyword, config) do
-    keyword
-    |> put_if_present(
-      :owner_user_id,
-      normalize_string(lookup(config, "owner_user_id", :owner_user_id))
-    )
-    |> put_command_allowlist(config)
+  # A section as its reader reads it: each key of `fields`, the section's one
+  # key list (`settings_keys/0` returns the same), that the table sets,
+  # through that key's normalizer, which answers nil for a key it leaves out.
+  # `put_if_present/3` prepends, so the keyword lists them last first.
+  defp read_fields(config, fields) do
+    Enum.reduce(fields, [], fn {key, normalize}, acc ->
+      put_if_present(acc, key, normalize.(lookup(config, Atom.to_string(key), key)))
+    end)
   end
-
-  defp put_command_allowlist(keyword, config) do
-    case lookup(config, "command_allowlist", :command_allowlist) do
-      nil -> keyword
-      ids -> Keyword.put(keyword, :command_allowlist, normalize_ids(ids))
-    end
-  end
-
-  defp put_ids_if_present(keyword, _key, nil), do: keyword
-  defp put_ids_if_present(keyword, key, ids), do: Keyword.put(keyword, key, normalize_ids(ids))
 
   defp lookup(config, string_key, atom_key) when is_map(config) do
     Map.get(config, string_key, Map.get(config, atom_key))
@@ -4305,60 +4185,41 @@ defmodule FermixCore.Setup.ConfigStore do
   defp put_if_present(keyword, key, value), do: Keyword.put(keyword, key, value)
 
   # The keys of the sections this module reads itself, for
-  # `Setup.SettingsRegistry`; a strict section's list is the one its
-  # validator refuses an unknown key by. A retired key or table is in it
-  # too: this build still reads it, to name it retired.
-  @channel_keys ~w(enabled mode streaming owner_user_id command_allowlist)
-
+  # `Setup.SettingsRegistry`: each the list its reader reads, or for a strict
+  # section the one its validator refuses an unknown key by. A retired key or
+  # table is in it too: this build still reads it, to name it retired.
   @doc "The tables this module reads itself, each with the keys it takes."
-  @spec settings_keys() :: %{String.t() => [String.t()] | :any}
+  @spec settings_keys() :: %{String.t() => [atom() | String.t()] | :any}
   def settings_keys do
     %{
-      "fermix_core" => ~w(profile secret_store),
-      "fermix_core.always_on" => :any,
-      "fermix_core.settings" => ["generation"],
-      "fermix_core.agent" => ~w(name provider),
-      "fermix_core.personalization" => ~w(user_name timezone communication_style),
-      "fermix_core.jobs" =>
-        ~w(default_delivery_mode network_readiness_enabled confirm_sign_in_jobs every_tool_jobs),
-      "fermix_core.jobs.default_delivery_target" =>
-        ~w(platform channel chat_id reply_target target recipient channel_id thread_ts
-           message_thread_id reply_to),
-      "fermix_core.routing" =>
-        for(
-          use <- ~w(subagent cron meeting filter),
-          part <- ~w(provider model reasoning_effort),
-          do: "#{use}_#{part}"
-        ),
-      "fermix_core.memory" =>
-        ~w(review_interval_hours review_max_messages review_input_token_budget
-           review_failure_backoff_ms),
+      "fermix_core" => Keyword.keys(root_fields()),
+      Enum.join(@always_on, ".") => :any,
+      "fermix_core.agent" => Keyword.keys(agent_fields()),
+      "fermix_core.personalization" => Keyword.keys(personalization_fields()),
+      "fermix_core.jobs" => Keyword.keys(jobs_fields()) -- [:default_delivery_target],
+      "fermix_core.jobs.default_delivery_target" => Keyword.keys(delivery_target_fields()),
+      "fermix_core.routing" => Keyword.keys(routing_fields()),
+      "fermix_core.memory" => Keyword.keys(memory_fields()),
       "fermix_core.transcription" => @transcription_keys,
       "fermix_core.meetings" => @meetings_keys,
-      "fermix_core.tools.web_search" =>
-        ~w(backend tavily_api_key exa_api_key parallel_api_key brave_api_key perplexity_api_key
-           firecrawl_api_key),
-      "fermix_core.tools.tool_search" => ~w(enabled),
+      "fermix_core.tools.web_search" => Keyword.keys(web_search_fields()),
+      "fermix_core.tools.tool_search" => Keyword.keys(tool_search_fields()),
       "fermix_core.tools.generate_image" => @generate_image_keys,
-      "fermix_core.plugins" => ~w(enabled dev_local),
+      "fermix_core.plugins" => Keyword.keys(plugins_fields()),
       "fermix_core.plugins.*" => :any,
       "fermix_core.oauth" => :any,
       "fermix_core.plugin_secrets" => :any,
-      "fermix_channels.telegram" => @channel_keys ++ ~w(bot_token allowed_user_ids),
-      "fermix_channels.whatsapp" =>
-        @channel_keys ++
-          ~w(access_token phone_number_id verify_token app_secret allowed_sender_ids),
-      "fermix_channels.discord" => @channel_keys ++ ~w(bot_token bot_user_id allowed_user_ids),
-      "fermix_channels.slack" =>
-        @channel_keys ++ ~w(bot_token signing_secret app_token allowed_user_ids),
-      "fermix_channels.signal" => @channel_keys ++ ~w(account cli_path allowed_sender_ids),
-      "fermix_channels.acp" => ~w(enabled),
-      "fermix_channels.imessage" =>
-        ~w(posture enabled streaming owner_user_id allowed_sender_ids command_allowlist),
+      "fermix_channels.telegram" => Keyword.keys(telegram_fields()),
+      "fermix_channels.whatsapp" => Keyword.keys(whatsapp_fields()),
+      "fermix_channels.discord" => Keyword.keys(discord_fields()),
+      "fermix_channels.slack" => Keyword.keys(slack_fields()),
+      "fermix_channels.signal" => Keyword.keys(signal_fields()),
+      "fermix_channels.acp" => Keyword.keys(acp_fields()),
+      "fermix_channels.imessage" => [@imessage_posture | Keyword.keys(imessage_fields())],
       "fermix_channels.mobile" => ["fcm" | @mobile_keys],
       "fermix_channels.mobile.fcm" => :any,
       "fermix_channels.mobile.push" => @mobile_push_keys,
-      "fermix_web" => ~w(port),
+      "fermix_web" => Keyword.keys(web_fields()),
       "mcp" => :any
     }
   end
