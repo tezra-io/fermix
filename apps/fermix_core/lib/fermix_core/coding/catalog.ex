@@ -21,7 +21,8 @@ defmodule FermixCore.Coding.Catalog do
   @spec folder(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   defdelegate folder(dir, scope, opts), to: Folders
 
-  @spec execute(term(), tuple() | :sources | :seal_key) :: {:ok, term()} | {:error, term()}
+  @spec execute(term(), tuple() | :sources | :seal_key | :index_revision) ::
+          {:ok, term()} | {:error, term()}
   def execute(conn, {:outcomes, op}), do: NativeOutcomes.execute(conn, op)
 
   def execute(conn, {:review, op}), do: ReviewStore.execute(conn, op)
@@ -41,6 +42,16 @@ defmodule FermixCore.Coding.Catalog do
 
       {:error, reason} ->
         {:error, reason}
+    end
+  end
+
+  # The list's revision, which moves with every row change: a linked
+  # computer's standing watch compares it with the home's last answer.
+  def execute(conn, :index_revision) do
+    case DB.query_all(conn, "SELECT revision FROM coding_index", []) do
+      {:ok, [[rev]]} when is_integer(rev) -> {:ok, rev}
+      {:ok, _} -> {:error, :invalid_index}
+      {:error, reason} -> {:error, reason}
     end
   end
 

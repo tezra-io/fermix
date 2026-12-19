@@ -16,6 +16,10 @@ defmodule FermixCore.Coding.Sync do
   alias FermixCore.Memory.Repo
 
   @fields ~w(home owner kind task_id turn_id subject revision outcome seq event_id)a
+  # How long a standing watch waits for a signal, and how many more that
+  # queued behind the first it drains into the same answer.
+  @wait_ms 20_000
+  @drained 32
   @spec valid?(map()) :: boolean()
   def valid?(
         %{
@@ -38,6 +42,8 @@ defmodule FermixCore.Coding.Sync do
       when is_binary(id) and is_integer(rev) and rev > 0 do
     map_size(m) == 3 or
       (map_size(m) == 4 and m["after_seq"] in 0..9_007_199_254_740_991) or
+      (map_size(m) == 5 and m["after_seq"] in 0..9_007_199_254_740_991 and
+         m["index_rev"] in 0..9_007_199_254_740_991) or
       (map_size(m) == 5 and is_binary(m["event_id"]) and
          is_integer(m["through"]) and m["through"] > 0)
   end
@@ -83,13 +89,13 @@ defmodule FermixCore.Coding.Sync do
          do: {:ok, %{through: seq}}
   end
 
-  def watch(s, %{"after_seq" => cursor}) when is_integer(cursor) and cursor >= 0 do
+  def watch(s, %{"after_seq" => cursor} = req) when is_integer(cursor) and cursor >= 0 do
     registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
     topic = {:index, s.home, s.owner}
 
     with {:ok, _} <- Registry.register(registry, topic, :watch) do
       try do
-        page_or_wait(s, cursor)
+        page_or_wait(s, cursor, req["index_rev"])
       after
         Registry.unregister(registry, topic)
       end
@@ -97,32 +103,79 @@ defmodule FermixCore.Coding.Sync do
   end
 
   def watch(s, %{"type" => "coding_watch"}) do
-    with {:ok, events} <- journal(s, {:pending, s.home}), do: {:ok, %{events: events}}
+    with {:ok, events} <- journal(s, {:pending, s.home}),
+         do: {:ok, %{events: events, signals: []}}
   end
 
   # This is the isolated M97 invocation process, never an owner or
-  # GenServer. Register before reading the journal to cover the gap.
-  defp page_or_wait(s, cursor) do
-    case journal(s, {:pending, s.home}) do
-      {:ok, []} ->
-        if watch = s.opts[:watching], do: watch.(cursor)
-        signal = wait(s.executor_id)
+  # GenServer. Register before reading the journal and the list's revision
+  # to cover the gap: a list change since the home's last answer (`seen`)
+  # is answered at once, and the revision read here, before any wait, goes
+  # back, so a change whose signal comes after this answer is the next's.
+  defp page_or_wait(s, cursor, seen) do
+    with {:ok, rev} <- index_rev(s) do
+      case journal(s, {:pending, s.home}) do
+        {:ok, []} when rev != seen ->
+          answer(s, [%{kind: "index"}], rev)
 
-        with {:ok, events} <- journal(s, {:pending, s.home}),
-             do: {:ok, %{events: events, signal: signal}}
+        {:ok, []} ->
+          if watch = s.opts[:watching], do: watch.(cursor)
+          answer(s, signals(s.executor_id), rev)
 
-      {:ok, [%{seq: first} | _] = events} when first <= cursor + 1 ->
-        {:ok, %{events: events}}
+        {:ok, [%{seq: first} | _] = events} when first <= cursor + 1 ->
+          {:ok, %{events: events, signals: [], index_rev: rev}}
 
-      {:ok, _} ->
-        {:error, :change_gap}
+        {:ok, _} ->
+          {:error, :change_gap}
 
-      {:error, reason} ->
-        {:error, reason}
+        {:error, reason} ->
+          {:error, reason}
+      end
     end
   end
 
-  defp wait(id) do
+  defp answer(s, signals, rev) do
+    with {:ok, events} <- journal(s, {:pending, s.home}),
+         do: {:ok, %{events: events, signals: signals, index_rev: rev}}
+  end
+
+  defp index_rev(s), do: MachineStore.operation({:catalog, :index_revision}, server: s.store)
+
+  # The first signal, then every one already queued behind it, once each:
+  # the list once, a turn's words in order, a session's latest positions.
+  defp signals(id) do
+    case next_signal(id, @wait_ms) do
+      nil -> []
+      first -> drain(id, [first], @drained)
+    end
+  end
+
+  defp drain(id, seen, left) when left > 0 do
+    case next_signal(id, 0) do
+      nil -> coalesce(seen)
+      signal -> drain(id, [signal | seen], left - 1)
+    end
+  end
+
+  defp drain(_id, seen, 0), do: coalesce(seen)
+
+  defp coalesce(newest_first) do
+    newest_first
+    |> Enum.reverse()
+    |> Enum.reduce([], &merge_signal/2)
+    |> Enum.reverse()
+  end
+
+  defp merge_signal(%{kind: "progress", task: task} = signal, acc) do
+    case Enum.split_with(acc, &match?(%{kind: "progress", task: ^task}, &1)) do
+      {[], _} -> [signal | acc]
+      {[old], rest} -> [%{old | positions: Map.merge(old.positions, signal.positions)} | rest]
+    end
+  end
+
+  defp merge_signal(signal, acc), do: if(signal in acc, do: acc, else: [signal | acc])
+
+  defp next_signal(id, timeout) do
     receive do
       {:coding_index, ^id} ->
         %{kind: "index"}
@@ -133,7 +186,7 @@ defmodule FermixCore.Coding.Sync do
       {:coding_feed, ^id, task, positions} ->
         %{kind: "progress", task: task, positions: positions}
     after
-      20_000 -> nil
+      timeout -> nil
     end
   end
 
@@ -160,15 +213,27 @@ defmodule FermixCore.Coding.Sync do
   def actionable(_, %{kind: kind}) when kind in ~w(completed failed interrupted unknown),
     do: {:ok, true}
 
-  @spec follow(map()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def follow(%{peer: _, repo: repo} = s) do
-    with {:ok, cursor} <- Repo.coding({:sync_cursor, s}, server: repo) do
-      exchange(s, Map.put(message(s), "after_seq", cursor))
+  @doc """
+  One standing watch on a linked computer. `seen` is the list revision the
+  last answer carried, nil for none; the answer's comes back to be passed
+  to the next watch.
+  """
+  @spec follow(map(), non_neg_integer() | nil) ::
+          {:ok, non_neg_integer(), non_neg_integer()} | {:error, term()}
+  def follow(%{peer: _, repo: repo} = s, seen) when is_nil(seen) or is_integer(seen) do
+    with {:ok, cursor} <- Repo.coding({:sync_cursor, s}, server: repo),
+         req = Map.put(message(s), "after_seq", cursor),
+         req = if(seen, do: Map.put(req, "index_rev", seen), else: req),
+         {:ok, n, %{"index_rev" => rev}} when is_integer(rev) <- exchange(s, req) do
+      {:ok, n, rev}
+    else
+      {:ok, _, _} -> {:error, :invalid_change}
+      {:error, reason} -> {:error, reason}
     end
   end
 
   @spec pull(map()) :: {:ok, non_neg_integer()} | {:error, term()}
-  def pull(%{peer: _} = s), do: exchange(s, message(s))
+  def pull(%{peer: _} = s), do: with({:ok, n, _} <- exchange(s, message(s)), do: {:ok, n})
   def pull(%{repo: repo} = s), do: Journal.flush(s, server: repo)
 
   defp message(s),
@@ -184,13 +249,14 @@ defmodule FermixCore.Coding.Sync do
   defp exchange(s, req) do
     :ok = stops(s)
 
-    with {:ok, %{"events" => events} = reply} when is_list(events) and length(events) <= 100 <-
-           Route.call(s, req),
+    with {:ok, %{"events" => events, "signals" => signals} = reply}
+         when is_list(events) and length(events) <= 100 and is_list(signals) and
+                length(signals) <= @drained + 1 <- Route.call(s, req),
          true <- authorized?(s),
          :ok <- commit(s, events),
          :ok <- ack(s, message(s), List.last(events)) do
-      relay(s, reply["signal"])
-      {:ok, length(events)}
+      Enum.each(signals, &relay(s, &1))
+      {:ok, length(events), reply}
     else
       false -> {:error, :not_authorized}
       {:error, reason} -> {:error, reason}

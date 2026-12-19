@@ -99,28 +99,30 @@ defmodule FermixCore.Coding.Follow do
     end
   end
 
-  defp start(row, s) do
+  # `seen` is the list revision the computer's last answer carried, which
+  # the next watch hands back so a change between two watches is not lost.
+  defp start(row, s, seen \\ nil) do
     opts = s.opts
-    task = Task.async(fn -> follow(row, opts) end)
-    put_in(s.jobs[task.ref], %{row: row, task: task, pending: false})
+    task = Task.async(fn -> follow(row, opts, seen) end)
+    put_in(s.jobs[task.ref], %{row: row, task: task, pending: false, seen: seen})
   end
 
-  defp follow(row, opts) do
+  defp follow(row, opts, seen) do
     with {:ok, s} <- Service.resume(row, opts) do
       case s do
-        %{peer: _} -> remote(s)
+        %{peer: _} -> remote(s, seen)
         _ -> local(s)
       end
     end
   end
 
-  defp remote(s) do
+  defp remote(s, seen) do
     registry = Keyword.get(s.opts, :registry, FermixCore.Coding.Registry)
 
     with {:ok, _} <- Registry.register(registry, {:following, s.executor_id}, nil),
-         {:ok, _} <- Sync.follow(s),
+         {:ok, _, rev} <- Sync.follow(s, seen),
          :ok <- Activity.committed(s),
-         do: :renew
+         do: {:renew, rev}
   end
 
   defp local(s) do
@@ -133,9 +135,15 @@ defmodule FermixCore.Coding.Follow do
   defp finished(s, ref, result) do
     {job, jobs} = Map.pop(s.jobs, ref)
     next = settled(%{s | jobs: jobs}, result)
-    if job.pending or result == :renew, do: start(job.row, next), else: next
+
+    case result do
+      {:renew, rev} -> start(job.row, next, rev)
+      _ when job.pending or result == :renew -> start(job.row, next, job.seen)
+      _ -> next
+    end
   end
 
+  defp settled(s, {:renew, rev}) when is_integer(rev), do: s
   defp settled(s, result) when result in [:renew, :idle], do: s
 
   defp settled(s, {:error, why})
