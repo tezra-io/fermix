@@ -983,6 +983,58 @@ defmodule FermixCore.Coding.HistoryTest do
     assert %{kind: "reply", text: "A chart"} = reply
   end
 
+  test "a long message is read in growing steps, not in one read of the longest line", ctx do
+    data = Base.encode64(:crypto.strong_rand_bytes(450_000))
+    asked = user_line(data)
+
+    later =
+      String.duplicate(assistant("A chart"), div(3_000_000, byte_size(assistant("A chart"))))
+
+    File.write!(ctx.task.source_path, asked <> later)
+
+    # A process does not see its own calls traced, so a reader of the test's
+    # own reads the page.
+    test = self()
+
+    reader =
+      spawn_link(fn ->
+        receive do
+          :read -> send(test, {:page, History.page(ctx.task, :phone, %{}, ctx.opts)})
+        end
+      end)
+
+    session = :trace.session_create(:history_long_line_reads, self(), [])
+    on_exit(fn -> :trace.session_destroy(session) end)
+    assert :trace.function(session, {:file, :pread, 3}, true, [:local]) == 1
+    assert :trace.process(session, reader, true, [:call]) == 1
+    send(reader, :read)
+
+    assert_receive {:page, {:ok, %{items: [%{kind: "user"}], next_cursor: token}}}, 10_000
+    assert is_binary(token)
+    ref = :trace.delivered(session, :all)
+    assert_receive {:trace_delivered, :all, ^ref}, 10_000
+    lengths = read_lengths([])
+
+    # The bytes read stay near the line's own length, not the file's rest.
+    assert Enum.sum(lengths) < 2 * byte_size(asked)
+    assert Enum.max(lengths) <= 1_048_576
+  end
+
+  defp user_line(data) do
+    picture = %{type: "image", source: %{type: "base64", media_type: "image/png", data: data}}
+    content = [picture, %{type: "text", text: "What is this?"}]
+    row = %{sessionId: @id, type: "user", uuid: "user-1", message: %{content: content}}
+    Jason.encode!(row) <> "\n"
+  end
+
+  defp read_lengths(acc) do
+    receive do
+      {:trace, _, :call, {:file, :pread, [_, _, length]}} -> read_lengths([length | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   test "a line past the longest a read takes leaves a gap and later records remain reachable",
        ctx do
     huge = assistant(String.duplicate(@secret, 1_200_000))

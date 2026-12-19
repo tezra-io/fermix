@@ -405,23 +405,42 @@ defmodule FermixCore.Coding.History do
   # A line longer than one read, such as a message carrying pictures, is
   # read whole up to a bound. Past it, the line is a gap and the next read
   # starts after it.
-  defp whole({:long, offset, group}, fd, size, task, client) do
-    with {:ok, data} <- pread(fd, offset, min(size - offset, @line_cap)) do
-      case :binary.split(data, "\n") do
-        [line, _] ->
-          native_page([{offset, line}], task, client, group, offset + byte_size(line) + 1)
+  defp whole({:long, offset, group, held}, fd, size, task, client) do
+    case long_line(fd, offset, size, {held, byte_size(held)}) do
+      {:ok, line} ->
+        native_page([{offset, line}], task, client, group, offset + byte_size(line) + 1)
 
-        [_] when offset + byte_size(data) == size ->
-          {:error, :partial_history}
+      :partial ->
+        {:error, :partial_history}
 
-        [_] ->
-          gap = gap(task, offset, "item_too_large")
-          {:ok, {[{[offset, group], [gap]}], [offset + @line_cap, "discard"]}}
-      end
+      :too_long ->
+        gap = gap(task, offset, "item_too_large")
+        {:ok, {[{[offset, group], [gap]}], [offset + @line_cap, "discard"]}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
   defp whole(result, _fd, _size, _task, _client), do: result
+
+  # Each read doubles what is held, up to the bound, and only its own bytes
+  # are searched for the line's end: a line costs reads near its own length,
+  # never one read of the longest line. At most log2(@line_cap / @window)
+  # reads.
+  defp long_line(_fd, _offset, _size, {_held, length}) when length >= @line_cap, do: :too_long
+
+  defp long_line(fd, offset, size, {held, length}) do
+    start = offset + length
+
+    with {:ok, data} <- pread(fd, start, min(size - start, min(length, @line_cap - length))) do
+      case :binary.split(data, "\n") do
+        [rest, _] -> {:ok, IO.iodata_to_binary([held, rest])}
+        [_] when start + byte_size(data) == size -> :partial
+        [_] -> long_line(fd, offset, size, {[held, data], length + byte_size(data)})
+      end
+    end
+  end
 
   # A page that read to the end has no next page; a tail reads on from there.
   # So has a page that met only a line the agent is still writing: the
@@ -437,7 +456,7 @@ defmodule FermixCore.Coding.History do
     end
   end
 
-  # One bounded read per page, and one more for a line longer than it.
+  # One bounded read per page, and growing ones for a line longer than it.
   # Never decode the middle of a record or skip later replies because one
   # JSON line exceeded the read budget.
   defp window(data, offset, size, task, client, :discard) do
@@ -472,7 +491,7 @@ defmodule FermixCore.Coding.History do
         {:ok, {[], [offset, group]}}
 
       true ->
-        {:long, offset, group}
+        {:long, offset, group, data}
     end
   end
 
