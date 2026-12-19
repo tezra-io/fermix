@@ -38,13 +38,16 @@ defmodule FermixCore.Coding.Home.Service do
   # Picked out of the contract's request types (`Protocol.types/0`), which
   # `Protocol.subset!/1` checks as this module compiles: the requests that
   # change a session's place in the list, the ones that change which
-  # folders, grants or projects the list shows, the ones the home answers
-  # itself, and the project requests the home records.
+  # folders, grants or projects the list shows, the ones whose rows the
+  # home adds its own facts to, the ones the home answers itself, and the
+  # project requests the home records. `Coding.RequestRoutesTest` holds
+  # every contract type to one route and each list to its stated types.
   @index_changes Protocol.subset!(~w(coding_update coding_notify coding_forget))
   @refreshes Protocol.subset!(
                ~w(coding_grant coding_ungrant coding_acknowledge coding_rebind coding_project_attach
                   coding_project_detach coding_project_rename coding_project_remove)
              )
+  @enriched Protocol.subset!(~w(coding_list coding_changes coding_open))
   @home_answers Protocol.subset!(
                   ~w(coding_inbox coding_events coding_notice coding_read coding_presented
                      coding_status coding_cancel)
@@ -345,8 +348,7 @@ defmodule FermixCore.Coding.Home.Service do
     with {:ok, view} <- answer(scope, request), do: {:ok, Protocol.wire(view)}
   end
 
-  defp route(scope, %{"type" => type} = request)
-       when type in ["coding_list", "coding_changes", "coding_open"] do
+  defp route(scope, %{"type" => type} = request) when type in @enriched do
     with {:ok, view} <-
            Route.call(Map.put(scope, :authorized?, fn -> permitted?(scope) end), request) do
       enrich(scope, view)

@@ -14,6 +14,7 @@ defmodule FermixCore.Coding.Home.Requests do
   # Picked out of the contract's request types (`Protocol.types/0`), which
   # `Protocol.subset!/1` checks as this module compiles: the requests a
   # repeat must run again, and the ones that name a project destination.
+  # `Coding.RequestRoutesTest` holds each to the types it states.
   @repeated Protocol.subset!(~w(coding_read coding_presented coding_rule_preview))
   @selecting Protocol.subset!(~w(coding_turn coding_update coding_approve_spec))
 
