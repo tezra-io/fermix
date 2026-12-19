@@ -369,11 +369,7 @@ defmodule FermixCore.Computers.Capabilities.Screen do
   end
 
   # The acknowledgement the session reads: whether an action is still under way.
-  defp ack_view(ack) when is_map(ack) do
-    %{"in_flight_request_id" => ack[:in_flight_request_id] || ack["in_flight_request_id"]}
-  end
-
-  defp ack_view(_ack), do: %{"in_flight_request_id" => nil}
+  defp ack_view(%{in_flight_request_id: id}), do: %{"in_flight_request_id" => id}
 
   defp helper_sentence(reason) do
     Logger.warning("computer_use: the helper did not start for the server: #{inspect(reason)}")

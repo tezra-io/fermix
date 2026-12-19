@@ -274,6 +274,22 @@ defmodule FermixCore.Computers.Capabilities.ScreenTest do
 
       assert_received {:screen_helper_control, :pause}
     end
+
+    test "a control answers with the action the helper says is under way, read from its one shape",
+         %{context: context, knobs: knobs} do
+      control = %{"seat" => "cua_a", "control" => "pause"}
+      {:ok, _result, _png} = Screen.run("screen.look", request("screenshot"), nil, context)
+      ScreenHelperDouble.set(knobs, :ack, %{in_flight_request_id: "req-7"})
+
+      assert {:ok, %{"ack" => %{"in_flight_request_id" => "req-7"}}, nil} =
+               Screen.run("screen.control", control, nil, context)
+
+      ScreenHelperDouble.set(knobs, :ack, %{"in_flight_request_id" => "req-7"})
+
+      assert_raise FunctionClauseError, fn ->
+        Screen.run("screen.control", control, nil, context)
+      end
+    end
   end
 
   defp request(action, more \\ %{}),
