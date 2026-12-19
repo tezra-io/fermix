@@ -8,7 +8,7 @@ defmodule FermixCore.Coding.Executor.Activity do
   @window 48
   @budget 28_000
   @empty %{seq: 0, floor: 0, items: []}
-  @kinds ~w(progress plan checklist tool command files tool_result subagent reply warning usage summary attachment
+  @kinds ~w(progress plan checklist tool command files tool_result subagent reply warning usage summary
              compaction user gap)
   @status ~w(usage progress)
   @calls ~w(command files tool subagent)
@@ -17,8 +17,8 @@ defmodule FermixCore.Coding.Executor.Activity do
   @drained [:needs_input, :resolved, :stopping | Map.values(Protocol.outcome_statuses())]
   @turn_statuses Protocol.turn_status_atoms()
   @max_partial 12_288
-  @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope estimate
-              digest category summary server steps role started_at ended_at calls command reason truncated
+  @fields ~w(kind text item_id turn_ref phase status name files count total input output cached reasoning scope
+              category summary server steps role started_at ended_at calls command reason truncated
               failure vendor_message)
 
   @spec append(map(), map()) :: map()

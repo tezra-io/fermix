@@ -17,6 +17,12 @@ defmodule FermixCore.Coding.ActivityTest do
     end
   end
 
+  test "a kind the contract does not list never enters the view" do
+    for kind <- ~w(attachment edit) do
+      assert Activity.append(initial(), %{"kind" => kind, "item_id" => "a1"}) == initial()
+    end
+  end
+
   test "hidden events never consume a phone cursor or replace the public item" do
     s = row(initial(), "reply", %{"text" => "first", "item_id" => "r1"})
     assert %{seq: 1, items: [_]} = Activity.snapshot(s, :phone, 0)
