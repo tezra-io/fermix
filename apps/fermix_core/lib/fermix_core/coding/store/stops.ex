@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.Store.Stops do
   """
   alias FermixCore.Coding.Protocol
   alias FermixCore.StoreSql, as: DB
+  require Logger
 
   @batch 32
   @outcome_kinds Enum.map_join(Protocol.outcomes(), ",", &"'#{&1}'")
@@ -139,6 +140,53 @@ defmodule FermixCore.Coding.Store.Stops do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  @doc """
+  The keys of the Stops `device` queued that are marked not delivered, read
+  inside a change to its pairing before it is written: the
+  `coding_stop_unpair` and `coding_stop_replace` triggers reject them.
+  """
+  @spec marked(term(), String.t()) :: {:ok, [list()]} | {:error, term()}
+  def marked(conn, device) when is_binary(device) do
+    sql = """
+    SELECT home,actor,request_id,executor_id FROM coding_routes
+    WHERE state='stop_pending' AND json_extract(destination,'$.device')=?
+      AND json_extract(destination,'$.undelivered')=1
+    """
+
+    DB.query_all(conn, sql, [device])
+  end
+
+  @doc "Of the `marked/2` Stops, the computers of those the pairing change withdrew."
+  @spec withdrawn(term(), [list()]) :: {:ok, [String.t()]} | {:error, term()}
+  def withdrawn(conn, marked) when is_list(marked) do
+    sql =
+      "SELECT 1 FROM coding_routes WHERE home=? AND actor=? AND request_id=? AND state='rejected'"
+
+    Enum.reduce_while(marked, {:ok, []}, fn [home, actor, id, executor], {:ok, found} ->
+      case DB.query_all(conn, sql, [home, actor, id]) do
+        {:ok, [[1]]} -> {:cont, {:ok, [executor | found]}}
+        {:ok, []} -> {:cont, {:ok, found}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  @doc """
+  Once the pairing change committed: the closing line of each withdrawn
+  Stop's warning, which `Coding.Home.Stops` began when it was not delivered.
+  """
+  @spec closed([String.t()]) :: :ok
+  def closed(executors) when is_list(executors) do
+    for executor <- executors do
+      Logger.warning(
+        "coding: the queued Stop for #{executor} that was not delivered is withdrawn: " <>
+          "its device was unpaired or paired again"
+      )
+    end
+
+    :ok
   end
 
   # A watch can reconcile the route while the first reply is in flight.

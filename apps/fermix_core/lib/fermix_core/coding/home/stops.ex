@@ -58,7 +58,8 @@ defmodule FermixCore.Coding.Home.Stops do
   Delivers the queued Stops, oldest first, and stops at the first one its
   computer does not take. That one answers `{:error, {:undelivered, reason}}`
   and is logged here when it starts failing and again when it is answered,
-  never at every exchange in between.
+  never at every exchange in between; one that unpairing or pairing its
+  device again withdraws is closed there (`Coding.Store.Stops.closed/1`).
   """
   @spec drain(map()) :: :ok | {:error, term()}
   def drain(%{peer: _} = s) do

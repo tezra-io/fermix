@@ -9,6 +9,7 @@ defmodule FermixCore.Memory.Repo.CodingSql do
   alias FermixCore.Coding.Store.Projects
   alias FermixCore.Coding.Store.Requests
   alias FermixCore.Coding.Store.Schema
+  alias FermixCore.Coding.Store.Stops
   alias FermixCore.Memory.Repo.CodingDelivery
   alias FermixCore.Memory.Repo.CodingNotices
   alias FermixCore.StoreSql, as: DB
@@ -252,18 +253,28 @@ defmodule FermixCore.Memory.Repo.CodingSql do
          do: {:ok, rows == [[1]]}
   end
 
+  # A new pairing withdraws the device's queued Stops; the warning of one
+  # not delivered closes once the grant commits.
   def execute(conn, {:grant_device, scope, token}, _file) when is_binary(token) do
-    DB.in_transaction(conn, fn ->
-      sql = "DELETE FROM temp.code_checks WHERE device=? AND executor=? AND token=?"
+    granted =
+      DB.in_transaction(conn, fn ->
+        sql = "DELETE FROM temp.code_checks WHERE device=? AND executor=? AND token=?"
 
-      with :ok <- checks(conn),
-           {:ok, 1} <- DB.execute_changes(conn, sql, [scope.device, scope.executor_id, token]) do
-        grant(conn, scope)
-      else
-        {:ok, 0} -> {:error, :not_authorized}
-        {:error, reason} -> {:error, reason}
-      end
-    end)
+        with :ok <- checks(conn),
+             {:ok, 1} <- DB.execute_changes(conn, sql, [scope.device, scope.executor_id, token]),
+             {:ok, marked} <- Stops.marked(conn, scope.device),
+             {:ok, :granted} <- grant(conn, scope) do
+          Stops.withdrawn(conn, marked)
+        else
+          {:ok, 0} -> {:error, :not_authorized}
+          {:error, reason} -> {:error, reason}
+        end
+      end)
+
+    with {:ok, withdrawn} <- granted do
+      :ok = Stops.closed(withdrawn)
+      {:ok, :granted}
+    end
   end
 
   def execute(conn, {:device, scope}, _file) do
@@ -277,14 +288,24 @@ defmodule FermixCore.Memory.Repo.CodingSql do
     end
   end
 
+  # Unpairing withdraws the device's queued Stops; the warning of one not
+  # delivered closes once the revocation commits.
   def execute(conn, {:revoke_all, device}, _file) when is_binary(device) do
-    DB.in_transaction(conn, fn ->
-      with :ok <- checks(conn),
-           :ok <- DB.execute(conn, "DELETE FROM temp.code_checks WHERE device=?", [device]),
-           :ok <- DB.execute(conn, "DELETE FROM coding_devices WHERE device=?", [device]),
-           :ok <- DB.execute(conn, "DELETE FROM coding_notice_delivery WHERE device=?", [device]),
-           do: {:ok, :revoked}
-    end)
+    revoked =
+      DB.in_transaction(conn, fn ->
+        with :ok <- checks(conn),
+             {:ok, marked} <- Stops.marked(conn, device),
+             :ok <- DB.execute(conn, "DELETE FROM temp.code_checks WHERE device=?", [device]),
+             :ok <- DB.execute(conn, "DELETE FROM coding_devices WHERE device=?", [device]),
+             :ok <-
+               DB.execute(conn, "DELETE FROM coding_notice_delivery WHERE device=?", [device]),
+             do: Stops.withdrawn(conn, marked)
+      end)
+
+    with {:ok, withdrawn} <- revoked do
+      :ok = Stops.closed(withdrawn)
+      {:ok, :revoked}
+    end
   end
 
   def execute(_conn, _operation, _file), do: {:error, :unknown_operation}

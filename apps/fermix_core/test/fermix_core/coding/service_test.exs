@@ -1,6 +1,8 @@
 defmodule FermixCore.Coding.ServiceTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias FermixCore.Coding.Executor
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Index
@@ -218,6 +220,50 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:ok, ^pending} = Requests.once(offline, stop, never)
     lookup = request(scope, "coding_status", %{"original_request_id" => stop["request_id"]})
     assert {:ok, ^pending} = Requests.once(offline, lookup, never)
+  end
+
+  # A Stop queued for an offline computer, its delivery failed once and
+  # marked so, as `Home.Stops` marks it.
+  defp undelivered_stop(ctx) do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+    offline = Map.put(scope, :peer, %{connected: false})
+    fields = %{"task_id" => "task", "turn_id" => "turn", "expected_rev" => 1}
+    stop = request(scope, "coding_cancel", Map.put(fields, "action_window", scope.window))
+    never = fn _ -> flunk("a Stop for an offline computer was sent") end
+    assert {:ok, %{"status" => "stop_pending"}} = Requests.once(offline, stop, never)
+    stops = &Repo.coding({:route, {:stop, &1}}, server: scope.repo)
+    assert {:ok, [[actor, id, digest | _]]} = stops.({:pending, scope})
+    assert {:ok, true} = stops.({:undelivered, scope, %{actor: actor, id: id, digest: digest}})
+    scope
+  end
+
+  # The warning a Stop not delivered starts closes when an answer ends it,
+  # and also when unpairing or pairing its device again withdraws it.
+  test "a Stop not delivered that unpairing its device withdraws closes its warning", ctx do
+    scope = undelivered_stop(ctx)
+
+    log =
+      capture_log(fn ->
+        assert {:ok, :revoked} = Repo.coding({:revoke_all, scope.device}, server: scope.repo)
+      end)
+
+    assert log =~ "the queued Stop for #{scope.executor_id} that was not delivered is withdrawn"
+  end
+
+  test "a Stop not delivered that pairing its device again withdraws closes its warning", ctx do
+    scope = undelivered_stop(ctx)
+    assert {:ok, :pending} = Repo.coding({:begin_continue, scope, "again"}, server: scope.repo)
+    renewed = %{scope | generation: scope.generation <> "-renewed"}
+
+    log =
+      capture_log(fn ->
+        assert {:ok, :granted} =
+                 Repo.coding({:grant_device, renewed, "again"}, server: scope.repo)
+      end)
+
+    assert log =~ "the queued Stop for #{scope.executor_id} that was not delivered is withdrawn"
+    assert {:ok, []} = Repo.coding({:route, {:stop, {:pending, renewed}}}, server: scope.repo)
   end
 
   @linked "ex_" <> String.duplicate("a1", 16)
