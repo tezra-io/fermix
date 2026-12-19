@@ -638,6 +638,7 @@ defmodule FermixCore.Coding.ExecutionTest do
              detail(s, id)
 
     refute message =~ "private"
+    assert detail(s, id)["vendor_message"] == "private details"
     assert {:ok, %{"notices" => rows}} = Service.call(s, request(s, "inbox"))
     assert Enum.sort(Enum.map(rows, & &1["kind"])) == ["failed", "login"]
 

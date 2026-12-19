@@ -2160,7 +2160,14 @@ missing deadline conveys no assurance of uninterrupted service.
 
 On `coding_open` and in each `coding_details` entry, `failure` is the
 stable reason and `failure_message` is safe to show beside the computer
-name. Treat `signed_out` and `authentication_required` as account issues.
+name. `vendor_message`, null when the provider gave none, is the provider's
+own words for that failure, one line of at most 500 bytes: the type is
+Fermix's, the words are the vendor's. Choose the icon and the alert from
+`failure`, never from the words, and show the words as the provider's.
+No notice and no push carries them. A Claude Code turn whose login is
+missing or expired fails `signed_out` like a Codex one, and a missing
+cloud credential `authentication_required`.
+Treat `signed_out` and `authentication_required` as account issues.
 `forbidden`, `rate_limited` and `quota` have separate recovery steps.
 A retry or native authentication recovery progress item does not mean
 the turn failed or the account changed. Show sign-in alerts only for

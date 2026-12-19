@@ -652,6 +652,20 @@
             }
           ]
         },
+        "vendor_message": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "x-max-bytes": 500
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        },
         "holder": {
           "$ref": "#/$defs/coding_holder"
         },

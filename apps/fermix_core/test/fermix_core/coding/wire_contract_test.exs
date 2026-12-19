@@ -50,6 +50,10 @@ defmodule FermixCore.Coding.WireContractTest do
     refute errors(drifted, "coding_list_result") == []
     renamed = update_in(list, ["rows", Access.at(0)], &Map.put(&1, "source", "cli"))
     refute errors(renamed, "coding_list_result") == []
+    %{"result" => opened} = Enum.find(replies, &(&1["request_id"] == "r2"))
+    said = &Map.put(opened, "vendor_message", String.duplicate("é", &1))
+    assert errors(said.(250), "coding_open_result") == []
+    refute errors(said.(251), "coding_open_result") == []
   end
 
   test "the items a live view keeps hold to the live item schema, and a retired kind does not" do

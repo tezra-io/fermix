@@ -244,6 +244,7 @@ defmodule FermixCore.Coding.Executor.Live do
       interrupt: program[:interrupt] == true or is_binary(program[:driver]),
       outcome: nil,
       reason: nil,
+      said: nil,
       binding: nil,
       seen: nil,
       rest: nil,
@@ -300,6 +301,7 @@ defmodule FermixCore.Coding.Executor.Live do
       case event(%{s | handshake: token}, s.loaded.binding) do
         {:ok, next} -> {:noreply, next}
         {:end_turn, result, reason} -> halt(s, result, reason)
+        {:end_turn, result, reason, words} -> halt(%{s | said: words}, result, reason)
         {:error, _reason} -> halt(s, "failed", "invalid_event")
       end
     else
@@ -538,6 +540,7 @@ defmodule FermixCore.Coding.Executor.Live do
     else
       :rest -> {:cont, {:rest, s}}
       {:end_turn, result, reason} -> {:halt, halt(s, result, reason)}
+      {:end_turn, result, reason, words} -> {:halt, halt(%{s | said: words}, result, reason)}
       _ -> {:halt, halt(s, "failed", "invalid_event")}
     end
   end
@@ -679,9 +682,10 @@ defmodule FermixCore.Coding.Executor.Live do
       else: {:end_turn, status, nil}
   end
 
+  # The failure word is Fermix's; the words beside it are the provider's own.
   defp event(_, %{"type" => "error"} = ev) do
     case Wire.failure_code(ev) do
-      {:ok, code} -> {:end_turn, "failed", code}
+      {:ok, code} -> {:end_turn, "failed", code, Wire.failure_words(ev)}
       :error -> {:error, :unexpected_event}
     end
   end
@@ -715,6 +719,7 @@ defmodule FermixCore.Coding.Executor.Live do
     case event(%{s | resume_cli: nil}, ev) do
       {:ok, next} -> {:noreply, next}
       {:end_turn, result, reason} -> halt(s, result, reason)
+      {:end_turn, result, reason, words} -> halt(%{s | said: words}, result, reason)
       {:error, _reason} -> halt(s, "failed", "resume_unconfirmed")
     end
   end
@@ -847,6 +852,8 @@ defmodule FermixCore.Coding.Executor.Live do
       Map.merge(s.r, %{
         usage: s.usage,
         failure: reason,
+        # The provider's words travel only with the failure they explain.
+        vendor_message: if(reason == s.reason, do: s.said),
         finding: s.finding,
         brief: s.brief,
         after_config: current

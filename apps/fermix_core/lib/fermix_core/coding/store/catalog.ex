@@ -312,7 +312,7 @@ defmodule FermixCore.Coding.Store.Catalog do
   def execute(conn, {:details, task, after_seq, limit}) when is_map(task) and limit in 1..50 do
     sql = """
     SELECT v.seq,v.turn_id,v.intent,h.role,h.vendor,v.status,v.requested_model,v.observed_model,
-      v.started_at,v.ended_at,v.failure,v.usage, v.parent_turn,
+      v.started_at,v.ended_at,v.failure,v.vendor_message,v.usage, v.parent_turn,
       CASE WHEN h.role='review' THEN h.thread_id END,
       CASE WHEN v.intent='external' THEN v.actor ELSE 'code' END,v.cursor_start,
       CASE WHEN v.native_turn IS NOT NULL THEN v.cursor_end END
@@ -334,6 +334,7 @@ defmodule FermixCore.Coding.Store.Catalog do
               began,
               ended,
               failure,
+              said,
               usage,
               parent,
               review,
@@ -355,6 +356,7 @@ defmodule FermixCore.Coding.Store.Catalog do
             ended_at: ended,
             failure: failure,
             failure_message: Protocol.failure_message(failure),
+            vendor_message: said,
             usage: counts(usage),
             source_turn_id: parent,
             review_id: review,

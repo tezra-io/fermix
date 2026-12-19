@@ -261,12 +261,12 @@ defmodule FermixCore.Coding.Store.Lifecycle do
       end
 
     fail =
-      "UPDATE coding_turns SET failure=?,usage=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
+      "UPDATE coding_turns SET failure=?,vendor_message=?,usage=?,last_activity=unixepoch() WHERE turn_id=? AND ended_at IS NULL"
 
     with {:ok, usage} <- metadata(r[:usage]),
          :ok <- DB.execute(conn, expire, [r.turn_id]),
          :ok <- DB.execute(conn, thread, [holder, r.thread_id]) do
-      DB.execute(conn, fail, [r[:failure], usage, r.turn_id])
+      DB.execute(conn, fail, [r[:failure], r[:vendor_message], usage, r.turn_id])
     end
   end
 

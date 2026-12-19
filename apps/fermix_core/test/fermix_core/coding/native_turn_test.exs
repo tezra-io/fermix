@@ -7,6 +7,7 @@ defmodule FermixCore.Coding.NativeTurnTest do
   alias FermixCore.Coding.Executor.Index
   alias FermixCore.Coding.Executor.Live
   alias FermixCore.Coding.Home.Service
+  alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Store.Segments
   alias FermixCore.Harness.MachineStore
   alias FermixCore.Memory.Repo
@@ -142,6 +143,45 @@ defmodule FermixCore.Coding.NativeTurnTest do
 
   defp codex(method, params),
     do: %{"method" => method, "params" => Map.put(params, "threadId", "thread-A")}
+
+  # Claude Code 2.1.353's own frames for a login that expired and could not
+  # be refreshed, as captured: a retry on 401, the message tagged
+  # `authentication_failed`, and an error result with no HTTP status.
+  defp refused_frames do
+    Path.expand("../../fixtures/harness/claude_2_1_353_interactive_refused.jsonl", __DIR__)
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.map(&Jason.decode!/1)
+    |> Enum.filter(&(&1["type"] in ["assistant", "result"] or &1["subtype"] == "api_retry"))
+    |> Enum.map(&claude/1)
+  end
+
+  test "a Claude turn whose login expired fails signed_out, in Claude Code's words", ctx do
+    words = "Failed to authenticate: OAuth session expired and could not be refreshed"
+    frames = refused_frames()
+    assert [%{"subtype" => "api_retry"}, %{"error" => "authentication_failed"}, _] = frames
+    receipt = start(ctx, "claude", [:handshake, :started | Enum.map(frames, &{:frame, &1})])
+    id = receipt.task_id
+    assert_receive {:coding_activity, _, ^id, :failed}, 15_000
+
+    assert %{last_result: "failed", failure: "signed_out", failure_message: sentence} =
+             detail(ctx, id)
+
+    assert sentence == Protocol.failure_message("signed_out")
+    assert detail(ctx, id).vendor_message == words
+
+    assert {:ok, %{turns: [turn]}} =
+             Service.call(ctx.s, request(ctx.s, "details", %{"task_id" => id}))
+
+    assert turn.vendor_message == words
+    assert {:ok, %{notices: rows}} = Service.call(ctx.s, request(ctx.s, "inbox"))
+    assert Enum.sort(Enum.map(rows, & &1.kind)) == ["failed", "login"]
+    refute inspect(rows) =~ "OAuth"
+    assert length(lines(ctx, "sent")) == 1
+    check = request(ctx.s, "check", %{"agent" => "claude"})
+    assert {:ok, %{ready: true}} = Service.call(ctx.s, check)
+    assert {:ok, %{notices: [%{kind: "failed"}]}} = Service.call(ctx.s, request(ctx.s, "inbox"))
+  end
 
   test "a Claude helper's approved step resolves its card and the turn completes", ctx do
     helper = %{"type" => "tool_use", "id" => "task-1", "name" => "Task", "input" => %{}}

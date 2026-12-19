@@ -188,6 +188,7 @@ defmodule FermixCore.Coding.Executor do
           :mode,
           :effective,
           :failure,
+          :vendor_message,
           :observed_model,
           :started_at,
           :last_activity,

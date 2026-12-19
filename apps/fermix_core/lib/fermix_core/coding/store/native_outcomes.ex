@@ -132,7 +132,7 @@ defmodule FermixCore.Coding.Store.NativeOutcomes do
 
   defp settle(conn, r, status) do
     sql = """
-    UPDATE coding_turns SET status=?,outcome=?,failure=NULL,last_activity=unixepoch()
+    UPDATE coding_turns SET status=?,outcome=?,failure=NULL,vendor_message=NULL,last_activity=unixepoch()
     WHERE turn_id=? AND native_turn=? AND status='unknown'
     """
 
