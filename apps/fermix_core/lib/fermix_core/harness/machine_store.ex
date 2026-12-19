@@ -65,6 +65,7 @@ defmodule FermixCore.Harness.MachineStore do
   alias FermixCore.Harness.MachineStore.Sql
   alias FermixCore.Harness.Vendors
   alias FermixCore.Harness.Workspace
+  alias FermixCore.Memory.StoreFloor
   alias FermixCore.Setup.ConfigStore
   alias FermixCore.Timeouts
 
@@ -268,13 +269,17 @@ defmodule FermixCore.Harness.MachineStore do
         %{state | conn: conn, status: :open}
 
       {:error, reason} ->
-        Logger.error(
-          "coding agents: this machine's store #{file} did not open: #{inspect(reason)}; " <>
-            "sign-in marks are not kept until Fermix starts again"
-        )
-
+        Logger.error(unopened(file, reason))
         %{state | conn: nil, status: {:unavailable, file, reason}}
     end
+  end
+
+  defp unopened(file, {:store_too_new, _store, _floor} = refusal),
+    do: "coding agents: Code is unavailable here. #{StoreFloor.sentence(refusal)} (#{file})"
+
+  defp unopened(file, reason) do
+    "coding agents: this machine's store #{file} did not open: #{inspect(reason)}; " <>
+      "sign-in marks are not kept until Fermix starts again"
   end
 
   @impl true
@@ -627,7 +632,7 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp on_own_connection(file, mode, run) do
     with {:ok, conn} <- Sqlite3.open(file, mode: mode) do
-      result = with :ok <- busy_timeout(conn), :ok <- Sql.compatible(conn), do: run.(conn)
+      result = with :ok <- busy_timeout(conn), :ok <- Sql.readable(conn), do: run.(conn)
 
       case Sqlite3.close(conn) do
         :ok -> result

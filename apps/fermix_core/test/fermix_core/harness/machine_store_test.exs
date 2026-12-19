@@ -34,7 +34,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert MachineStore.status(server: store) == :open
       assert File.stat!(ctx.path).mode |> Bitwise.band(0o777) == 0o600
       assert File.stat!(Path.dirname(ctx.path)).mode |> Bitwise.band(0o777) == 0o700
-      assert versions(ctx.path) == Enum.to_list(1..17)
+      assert versions(ctx.path) == Enum.to_list(1..17) ++ [19]
     end
 
     test "opening it again runs the migrations again and changes nothing", ctx do
@@ -45,7 +45,7 @@ defmodule FermixCore.Harness.MachineStoreTest do
       again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
       assert MachineStore.status(server: again) == :open
-      assert versions(ctx.path) == Enum.to_list(1..17)
+      assert versions(ctx.path) == Enum.to_list(1..17) ++ [19]
       assert {:ok, %{"codex" => %{run_id: "hr_0a1b2c3d4e5f"}}} = MachineStore.marks(server: again)
     end
 
@@ -75,21 +75,45 @@ defmodule FermixCore.Harness.MachineStoreTest do
       end
     end
 
-    test "unknown versions block writes and preserve every recorded migration", ctx do
-      assert {:ok, conn} = MachineStore.open(ctx.path)
+    test "a newer engine's migration that keeps the floor is read past", ctx do
+      store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      :ok = MachineStore.put_mark("codex", mark("hr_0a1b2c3d4e5f"), server: store)
+      :ok = stop_supervised(MachineStore)
+      :ok = raw(ctx.path, "INSERT INTO schema_migrations VALUES (999)")
 
-      try do
-        assert :ok = Sqlite3.execute(conn, "INSERT INTO schema_migrations VALUES (999)")
-      after
-        :ok = Sqlite3.close(conn)
-      end
+      again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
+      assert MachineStore.status(server: again) == :open
+      assert {:ok, %{"codex" => _}} = MachineStore.marks(server: again)
+      assert {:ok, %{"codex" => _}} = MachineStore.marks_at(ctx.path)
+      assert 999 in versions(ctx.path)
+    end
+
+    test "a floor this engine does not know makes the store unavailable and leaves it as it was",
+         ctx do
+      store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+      :ok = MachineStore.put_mark("codex", mark("hr_0a1b2c3d4e5f"), server: store)
+      :ok = stop_supervised(MachineStore)
+
+      :ok = raw(ctx.path, "DELETE FROM schema_migrations WHERE version = 17")
+      :ok = raw(ctx.path, "UPDATE store_floor SET floor = 999")
       before = versions(ctx.path)
-      assert {:error, {:unsupported_coding_schema, 999}} = MachineStore.open(ctx.path)
+      refusal = {:store_too_new, "coding.db", 999}
+      path = ctx.path
 
-      assert {:error, {:unsupported_coding_schema, 999}} =
-               MachineStore.delete_marks_at(ctx.path, ["claude"])
+      log =
+        capture_log(fn ->
+          again = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
+          assert {:unavailable, ^path, ^refusal} = MachineStore.status(server: again)
 
+          assert {:error, {:store_unavailable, ^refusal}} =
+                   MachineStore.operation(:executor_id, server: again)
+        end)
+
+      assert log =~ "coding.db was last opened by a newer Fermix"
+      assert {:error, ^refusal} = MachineStore.open(ctx.path)
+      assert {:error, ^refusal} = MachineStore.marks_at(ctx.path)
+      assert {:error, ^refusal} = MachineStore.delete_marks_at(ctx.path, ["codex"])
       assert versions(ctx.path) == before
     end
 
@@ -255,6 +279,16 @@ defmodule FermixCore.Harness.MachineStoreTest do
 
       assert {:ok, :reserved} =
                MachineStore.operation({:one_shot, executor, {:start, run, claim}}, server: store)
+    end
+  end
+
+  defp raw(path, sql) do
+    {:ok, conn} = Sqlite3.open(path)
+
+    try do
+      Sqlite3.execute(conn, sql)
+    after
+      :ok = Sqlite3.close(conn)
     end
   end
 

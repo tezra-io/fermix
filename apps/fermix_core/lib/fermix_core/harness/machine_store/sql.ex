@@ -16,26 +16,34 @@ defmodule FermixCore.Harness.MachineStore.Sql do
 
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Schema
+  alias FermixCore.Memory.StoreFloor
 
+  # Each migration: its version, the floor it sets (`StoreFloor`: the
+  # migration an engine must know to read this store once it ran, or 0 when
+  # an older engine reads past it) and its DDL. 1, the sign-in marks, is the
+  # first schema and sets none. 19 makes the floor table itself.
   @migrations [
-    {2, &Schema.device/0},
-    {3, &Schema.catalog/0},
-    {4, &Schema.link/0},
-    {5, &Schema.execution/0},
-    {6, &Schema.permissions/0},
-    {7, &Schema.project_receipts/0},
-    {8, &Schema.details/0},
-    {9, &Schema.handoffs/0},
-    {10, &Schema.reviews/0},
-    {11, &Schema.briefs/0},
-    {12, &Schema.native_outcomes/0},
-    {13, &Schema.row_changes/0},
-    {14, &Schema.login_status/0},
-    {15, &Schema.config_reviews/0},
-    {16, &Schema.folder_grants/0},
-    {17, &Schema.coverage_reason/0}
+    {2, 0, &Schema.device/0},
+    {3, 0, &Schema.catalog/0},
+    {4, 0, &Schema.link/0},
+    {5, 0, &Schema.execution/0},
+    {6, 0, &Schema.permissions/0},
+    {7, 0, &Schema.project_receipts/0},
+    {8, 0, &Schema.details/0},
+    {9, 0, &Schema.handoffs/0},
+    {10, 0, &Schema.reviews/0},
+    {11, 0, &Schema.briefs/0},
+    {12, 0, &Schema.native_outcomes/0},
+    {13, 0, &Schema.row_changes/0},
+    {14, 0, &Schema.login_status/0},
+    {15, 0, &Schema.config_reviews/0},
+    {16, 0, &Schema.folder_grants/0},
+    {17, 0, &Schema.coverage_reason/0},
+    {19, 0, &StoreFloor.schema/0}
   ]
   @schema_version elem(List.last(@migrations), 0)
+  @floors Map.new([{1, 0} | Enum.map(@migrations, fn {v, floor, _ddl} -> {v, floor} end)])
+  @known_versions @floors |> Map.keys() |> Enum.sort()
 
   @schema_sql """
   CREATE TABLE IF NOT EXISTS coding_agent_marks (
@@ -47,39 +55,40 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   );
   """
 
-  # A rollback can keep reading the sign-in marks after the ledger moves.
-  # An unknown newer schema must be left untouched, even by a standalone check.
-  @max_readable_version @schema_version
-
-  @spec compatible(term()) :: :ok | {:error, term()}
-  def compatible(conn) do
-    case query_all(conn, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", []) do
-      {:ok, [[version]]} when version in 0..@max_readable_version -> :ok
-      {:ok, [[version]]} -> {:error, {:unsupported_coding_schema, version}}
-      {:error, reason} -> {:error, reason}
-    end
-  end
+  @doc """
+  `:ok` when this engine may read the store: its floor is 0 or names a
+  migration this engine knows (`StoreFloor`). Any other store a newer engine
+  left is refused before anything touches it, even by a standalone check, as
+  `{:store_too_new, "coding.db", floor}`.
+  """
+  @spec readable(term()) :: :ok | {:error, term()}
+  def readable(conn), do: StoreFloor.check(conn, "coding.db", @known_versions)
 
   @doc "The schema version this module writes."
   @spec schema_version() :: pos_integer()
   def schema_version, do: @schema_version
 
-  @doc "Advance an empty or v1 file without recreating its installation identity."
+  @doc """
+  Advance an empty or v1 file without recreating its installation identity,
+  and raise its floor to the one this engine's migrations set, all in the
+  caller's one transaction.
+  """
   @spec migrate(term()) :: :ok | {:error, term()}
   def migrate(conn) do
-    with :ok <- compatible(conn),
+    with :ok <- readable(conn),
          :ok <- Sqlite3.execute(conn, @schema_sql),
          :ok <- execute(conn, "INSERT OR IGNORE INTO schema_migrations VALUES (1)", []),
          {:ok, versions} <- query_all(conn, "SELECT version FROM schema_migrations", []),
-         :ok <- advance(conn, versions) do
+         :ok <- advance(conn, versions),
+         :ok <- StoreFloor.raise_to(conn, StoreFloor.required(@floors)) do
       verify_identity(conn)
     end
   end
 
   defp advance(conn, versions) do
-    pending = Enum.reject(@migrations, fn {v, _} -> [v] in versions end)
+    pending = Enum.reject(@migrations, fn {v, _floor, _ddl} -> [v] in versions end)
 
-    Enum.reduce_while(pending, :ok, fn {v, ddl}, :ok ->
+    Enum.reduce_while(pending, :ok, fn {v, _floor, ddl}, :ok ->
       case install(conn, v, ddl.()) do
         :ok -> {:cont, :ok}
         {:error, reason} -> {:halt, {:error, reason}}
