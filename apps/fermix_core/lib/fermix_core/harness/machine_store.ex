@@ -644,8 +644,11 @@ defmodule FermixCore.Harness.MachineStore do
     end
   end
 
+  # Before anything is written, journal mode included, as `memory.db` is: a
+  # store a newer engine left is refused by its floor (`StoreFloor`) as it is.
   defp ready(conn, file) do
-    with :ok <-
+    with :ok <- Sql.readable(conn),
+         :ok <-
            Sqlite3.execute(
              conn,
              "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;"

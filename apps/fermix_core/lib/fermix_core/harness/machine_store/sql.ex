@@ -83,12 +83,12 @@ defmodule FermixCore.Harness.MachineStore.Sql do
   @doc """
   Advance an empty or v1 file without recreating its installation identity,
   and record the floors this engine's migrations add, all in the caller's one
-  transaction.
+  transaction, on a store the caller found `readable/1` before it wrote
+  anything.
   """
   @spec migrate(term()) :: :ok | {:error, term()}
   def migrate(conn) do
-    with :ok <- readable(conn),
-         :ok <- Sqlite3.execute(conn, @schema_sql),
+    with :ok <- Sqlite3.execute(conn, @schema_sql),
          :ok <- execute(conn, "INSERT OR IGNORE INTO schema_migrations VALUES (1)", []),
          {:ok, versions} <- query_all(conn, "SELECT version FROM schema_migrations", []),
          :ok <- advance(conn, versions),

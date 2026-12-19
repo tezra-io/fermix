@@ -167,6 +167,18 @@ defmodule FermixCore.Harness.MachineStoreTest do
       assert versions(ctx.path) == before
     end
 
+    # memory.db is checked before anything is written, journal mode
+    # included, and so is this store: a store a newer engine left keeps the
+    # journal it had and gains no table.
+    test "a store a newer engine left is refused before anything is written to it", ctx do
+      File.mkdir_p!(Path.dirname(ctx.path))
+      :ok = raw(ctx.path, StoreFloor.schema() <> "INSERT INTO store_floor (floor) VALUES (999);")
+
+      assert {:error, {:store_too_new, "coding.db", 999}} = MachineStore.open(ctx.path)
+      assert rows(ctx.path, "PRAGMA journal_mode") == [["delete"]]
+      assert rows(ctx.path, "SELECT name FROM sqlite_master ORDER BY name") == [["store_floor"]]
+    end
+
     test "a mark is kept per agent, replaced by the next one, and deleted", ctx do
       store = start_supervised!({MachineStore, name: nil, path: ctx.path, open?: true})
 
@@ -342,13 +354,16 @@ defmodule FermixCore.Harness.MachineStoreTest do
     end
   end
 
-  defp versions(path) do
+  defp versions(path),
+    do: path |> rows("SELECT version FROM schema_migrations ORDER BY version") |> List.flatten()
+
+  defp rows(path, sql) do
     {:ok, conn} = Sqlite3.open(path, mode: :readonly)
-    {:ok, stmt} = Sqlite3.prepare(conn, "SELECT version FROM schema_migrations ORDER BY version")
+    {:ok, stmt} = Sqlite3.prepare(conn, sql)
     {:ok, rows} = Sqlite3.fetch_all(conn, stmt)
     :ok = Sqlite3.release(conn, stmt)
     :ok = Sqlite3.close(conn)
-    List.flatten(rows)
+    rows
   end
 
   # A sign-in mark is never worth a run: a store that does not answer in time,
