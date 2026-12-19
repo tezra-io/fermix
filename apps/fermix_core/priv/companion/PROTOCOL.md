@@ -2001,7 +2001,13 @@ explain it. A `stale_revision` also returns the current `revision`.
 changed. A store, git or file fault keeps its own code, such as
 `store_unavailable` or `invalid_git_directory`; `no_commit` means only
 that the checkout has no commit to compare with (a repository with none,
-or a folder outside Git). Every code arrives with a `message`
+or a folder outside Git). A computer without Git answers
+`git_unavailable`, and `diff_unavailable` means only that the comparison
+itself failed. A folder the computer may not read, such as behind a
+permission error, answers `folder_unreadable` wherever Code reads it:
+browsing or choosing it, listing it, or opening a file inside it. A later
+request finds it once the folder may be read. A file the computer may not
+read itself answers `operation_failed`. Every code arrives with a `message`
 of its own; a failure the computer has no sentence for arrives as
 `operation_failed`. coding.schema.json lists every code in
 `coding_error_code` and closes the reply as `coding_error`.
@@ -2494,7 +2500,9 @@ An expired or consumed transfer needs a new deliberate recording request.
 returned handle. A file carries `changed`, true when its bytes differ
 from the commit's as its diff against HEAD compares them, a file the
 commit lacks included; a directory, and every entry of a folder outside
-Git or of a repository with no commit, carries none. `coding_preview` opens the named file, its unified diff
+Git or of a repository with no commit, carries none. A `directory_id`
+that names no folder Code may list (a file's handle, a page cursor, or a
+folder since gone) answers `invalid_directory`. `coding_preview` opens the named file, its unified diff
 against HEAD, or a history row’s `output_id` with `view = "output"`.
 The opaque reference is valid only for this device, task, computer,
 account and current grant. No absolute path is accepted.
@@ -2505,9 +2513,9 @@ at offset zero, with its blob ID and digest, one chunk at a time. Use
 or expiry discards the entire partial preview. Each chunk comes only from
 the file the preview opened: once that file changed, `coding_blob`
 answers `file_changed`; when the computer could not check it, the fault's
-own code (`store_unavailable`, `invalid_git_directory`, or
-`operation_failed` for a file it could not look at), and the file may be
-unchanged. Either ends the preview. A viewer can release early
+own code (`store_unavailable`, `invalid_git_directory`,
+`folder_unreadable` for a folder it may not read, or `operation_failed`
+for any other file fault), and the file may be unchanged. Either ends the preview. A viewer can release early
 with `coding_release`. Opening another preview on this device and executor
 or closing the task releases the prior snapshot. Fetching never changes
 the worktree or drives the agent.
@@ -2524,7 +2532,8 @@ is the task revision when a task is named, or the grant revision for an
 outside spec.
 
 Use `intent = "build"` with the returned spec ID, digest, source revision,
-current project destination and a new instruction. The executor checks
+current project destination and a new instruction. A spec approved in
+another project is refused `wrong_project`. The executor checks
 the approved bytes at admission and again before sending input. The new
 numbered task has a fresh provider conversation. The source stays in its
 original project and its conversation is never forwarded.
@@ -2541,7 +2550,9 @@ account and model handles, an explicit instruction and up to eight text
 files. Read `coding_review_evidence` to display the exact snapshot. It
 contains the base revision, selected working text, staged and unstaged
 diffs, untracked indicators and the additional context, limited to 8 KiB.
-Other project files and conversational context are excluded. The preview
+Other project files and conversational context are excluded. A `spec_id`
+naming a specification approved in another project is refused
+`wrong_project`. The preview
 expires in fifteen minutes and belongs to that owner and device.
 
 Confirm its digest with `intent = "review_once"`. One child under the
