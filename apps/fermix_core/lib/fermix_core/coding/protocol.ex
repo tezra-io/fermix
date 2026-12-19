@@ -124,6 +124,8 @@ defmodule FermixCore.Coding.Protocol do
     "cleanup_unconfirmed" =>
       "Fermix could not confirm that the coding agent stopped. Check the execution computer before continuing.",
     "launch_failed" => "The coding agent could not start. Check the CLI and project access.",
+    "handshake_timeout" =>
+      "The CLI did not open its session in time, so the turn was stopped. Check the CLI on the execution computer.",
     "answer_unconfirmed" => "Fermix could not confirm the answer. Reopen the native session.",
     "invalid_event" =>
       "The CLI returned an unreadable event. Check its version on the execution computer.",

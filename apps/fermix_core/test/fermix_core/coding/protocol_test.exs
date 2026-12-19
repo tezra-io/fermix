@@ -145,6 +145,11 @@ defmodule FermixCore.Coding.ProtocolTest do
     end
   end
 
+  test "a CLI that never opens its session says so on the turn" do
+    generic = Protocol.failure_message("native_error")
+    refute Protocol.failure_message("handshake_timeout") == generic
+  end
+
   test "a folder no grant can cover says so rather than failing generically" do
     message = Protocol.error("r", :folder_unavailable).message
     refute message == Protocol.error("r", :operation_failed).message
