@@ -94,7 +94,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/memory/repo/phone_calls_sql.ex#handle,admit,admit_new,slot_free,attempts_left,insert,claim_dispatch,record_session,session_refusal,advance,consume,record_closure,closure_refusal,guarded_update,terminal_refusal,release_slot,mark_report,changed_or,update_returning,@holds_slot_sql,@non_terminal,@uncertain,@terminal,@table_body,@index_sql,@terminal_columns @ 2997544b4e0a
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/limits.ex#max_outstanding_calls,max_hangup_requests,hangup_resend_spacing_ms,cleanup_retry_ms,cleanup_window_ms,shutdown_hangup_wait_ms,shutdown_hangup_min_wait_ms,max_report_delivery_attempts,max_terminal_write_attempts,terminal_write_retry_ms,handoff_lease_ms,max_carrier_call_id_bytes,max_create_wait_ms,create_response_wait_ms,hangup_response_wait_ms,terminal_drain_ms,delivery_tick_ms,provider_lifetime_bound_ms,slot_hold_ms,hangup_wait_ms @ d270076cd6cb
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/call_transport.ex#cleanup_hangup,hangup_again?,hangup_answer,cleanup_answer,failed_answer,wired @ eb829f1466e0
-\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live.ex#create_session,hangup @ a7635e7a2cdf
+\* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live.ex#create_session,hangup @ a14a197a9645
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/openai_live/transport.ex#create_session,hangup,cleanup_hangup,send_hangup,cleanup_key @ e422116cdeb8
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/carrier_profile.ex#@profiles,fetch,fetch!,default @ 825200103947
 \* SOURCE: apps/fermix_core/lib/fermix_core/phone_calls/config.ex#profile,credentials @ 6717b9bf19b6
