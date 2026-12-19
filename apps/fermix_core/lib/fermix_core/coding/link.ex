@@ -104,6 +104,7 @@ defmodule FermixCore.Coding.Link do
          home: home,
          owner: "main",
          actor: args["actor"],
+         stream: args["stream"],
          project_grant: args["project_grant"],
          device: args["device"],
          client: if(args["client"] == "phone", do: :phone, else: :desktop),

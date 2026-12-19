@@ -605,6 +605,60 @@ defmodule FermixChannels.Companion.CodeChannelTest do
     assert_receive {:"$gen_cast", {:close, {_, _, "t1"}}}, 10_000
   end
 
+  test "a session's tail is this connection's: only its own position and end reach the app",
+       ctx do
+    %{"targets" => [target], "action_window" => window} = hello(ctx)
+    host = target["executor_id"]
+    binding = target["binding_revision"]
+
+    req = %{
+      type: "coding_continue",
+      request_id: "go",
+      action_window: window,
+      expected_rev: 0,
+      coding_v: 1,
+      executor_id: host,
+      binding_revision: binding
+    }
+
+    assert %{"type" => "coding_result"} = send_request(ctx, req)
+    [{connection, _}] = Registry.lookup(ctx.registry, {:code, "main"})
+    opened = make_ref()
+
+    :sys.replace_state(connection, fn state ->
+      pending = %{
+        "type" => "coding_open",
+        "request_id" => "open",
+        "executor_id" => host,
+        "task_id" => "t1",
+        "binding_revision" => binding
+      }
+
+      put_in(state, [:code, :pending, opened], pending)
+    end)
+
+    send(connection, {opened, {:ok, %{task_id: "t1"}}})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+    assert %{"request_id" => "open", "type" => "coding_result"} = Jason.decode!(line)
+    own = :sys.get_state(connection).code.scope.stream
+
+    # Another connection's tail on the same session, then this one's: only
+    # this one's reaches the socket, in order.
+    send(connection, {:coding_tail, host, "t1", "another-connection", 5})
+    send(connection, {:coding_tail, host, "t1", "another-connection", :ended})
+    send(connection, {:coding_tail, host, "t1", own, 6})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+
+    assert %{"type" => "coding_changed", "task_id" => "t1", "status" => "progress", "seq" => 6} =
+             Jason.decode!(line)
+
+    send(connection, {:coding_tail, host, "t1", own, :ended})
+    assert {:ok, line} = :gen_tcp.recv(ctx.socket, 0, 10_000)
+
+    assert %{"type" => "coding_changed", "task_id" => "t1", "status" => "tail_ended"} =
+             Jason.decode!(line)
+  end
+
   test "negotiated alerts reach a desktop socket and one presentation does not drain the inbox",
        ctx do
     hello =

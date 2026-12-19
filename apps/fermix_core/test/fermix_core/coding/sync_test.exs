@@ -66,6 +66,7 @@ defmodule FermixCore.Coding.SyncTest do
       home: "home",
       owner: "main",
       actor: "owner",
+      stream: "follow",
       device: "phone",
       client: :phone,
       epoch: 1,
@@ -79,16 +80,24 @@ defmodule FermixCore.Coding.SyncTest do
     Sync.pull(s)
   end
 
-  test "a linked computer's tail end reaches the owner's apps as a turn's words do", ctx do
-    for status <- ~w(completed tail_ended) do
-      signal = %{"kind" => "activity", "task" => "t1", "status" => status}
-      assert {:ok, 0} = pulled(ctx, [signal])
-      assert_received {:coding_activity, "lab", "t1", ^status}
+  test "a linked computer's turn words reach the owner's apps, and a tail's only its connection",
+       ctx do
+    signal = %{"kind" => "activity", "task" => "t1", "status" => "completed"}
+    assert {:ok, 0} = pulled(ctx, [signal])
+    assert_received {:coding_activity, "lab", "t1", "completed"}
+
+    for status <- ~w(unheard tail_ended) do
+      assert {:ok, 0} = pulled(ctx, [%{"kind" => "activity", "task" => "t1", "status" => status}])
+      refute_received {:coding_activity, _, _, _}
     end
 
-    unheard = %{"kind" => "activity", "task" => "t1", "status" => "unheard"}
-    assert {:ok, 0} = pulled(ctx, [unheard])
-    refute_received {:coding_activity, _, _, _}
+    fed = %{"kind" => "tail", "task" => "t1", "stream" => "conn-1", "seq" => 4}
+    ended = %{"kind" => "tail", "task" => "t1", "stream" => "conn-1", "status" => "tail_ended"}
+    assert {:ok, 0} = pulled(ctx, [fed, ended])
+    assert_received {:coding_tail, "lab", "t1", "conn-1", 4}
+    assert_received {:coding_tail, "lab", "t1", "conn-1", :ended}
+    assert {:ok, 0} = pulled(ctx, [%{fed | "seq" => 0}, %{fed | "stream" => 7}])
+    refute_received {:coding_tail, _, _, _, _}
   end
 
   test "every signal one watch answer carries reaches the owner's apps", ctx do
@@ -109,6 +118,9 @@ defmodule FermixCore.Coding.SyncTest do
     send(pid, {:coding_index, "lab"})
     send(pid, {:coding_feed, "lab", "t2", %{desktop: 3}})
     send(pid, {:coding_feed, "lab", "t2", %{desktop: 4}})
+    send(pid, {:coding_tail, "lab", "t2", "conn-1", 3})
+    send(pid, {:coding_tail, "lab", "t2", "conn-1", 4})
+    send(pid, {:coding_tail, "lab", "t2", "conn-2", :ended})
     send(pid, :go)
 
     assert {:ok, %{signals: signals, index_rev: 1}} = Task.await(watch, 10_000)
@@ -116,7 +128,9 @@ defmodule FermixCore.Coding.SyncTest do
     assert signals == [
              %{kind: "activity", task: "t1", status: "running"},
              %{kind: "index"},
-             %{kind: "progress", task: "t2", positions: %{desktop: 4}}
+             %{kind: "progress", task: "t2", positions: %{desktop: 4}},
+             %{kind: "tail", task: "t2", stream: "conn-1", seq: 4},
+             %{kind: "tail", task: "t2", stream: "conn-2", status: "tail_ended"}
            ]
   end
 

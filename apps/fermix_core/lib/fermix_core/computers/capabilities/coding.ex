@@ -10,7 +10,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
   alias FermixCore.Coding.Protocol
   alias FermixCore.Coding.Sync
 
-  @fields ~w(home actor client device peer_id project_grant request)
+  @fields ~w(home actor stream client device peer_id project_grant request)
   @labels %{
     "read" => "read Code sessions",
     "change" => "update a Code session",
@@ -71,7 +71,7 @@ defmodule FermixCore.Computers.Capabilities.Coding do
 
   defp valid?(args) do
     args["client"] in ~w(phone desktop) and
-      Enum.all?(~w(home actor device peer_id), fn k ->
+      Enum.all?(~w(home actor stream device peer_id), fn k ->
         is_binary(args[k]) and byte_size(args[k]) in 1..128
       end)
   end

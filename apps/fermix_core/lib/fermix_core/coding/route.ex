@@ -131,6 +131,7 @@ defmodule FermixCore.Coding.Route do
     args = %{
       "home" => s.home,
       "actor" => s.actor,
+      "stream" => s.stream,
       "device" => s.device,
       "peer_id" => peer.device_id,
       "client" => Atom.to_string(s.client),

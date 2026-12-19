@@ -175,6 +175,8 @@ defmodule FermixCore.Coding.Service do
       repo: repo,
       opts: opts,
       window: Native.id(),
+      # This connection's own, naming its tails.
+      stream: Native.id(),
       expires_at: System.system_time(:second) + @window_s,
       generation: actor,
       binding_revision: Keyword.get(opts, :epoch, 1)

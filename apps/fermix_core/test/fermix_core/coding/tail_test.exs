@@ -26,6 +26,7 @@ defmodule FermixCore.Coding.TailTest do
       owner: "main",
       executor_id: "lab",
       actor: "desk",
+      stream: "conn-1",
       client: :desktop,
       opts: [active: active, tails: tails, registry: registry]
     }
@@ -50,7 +51,7 @@ defmodule FermixCore.Coding.TailTest do
 
     File.write!(ctx.path, row("a1", reply("Done")), [:append])
     tick(tail)
-    assert_receive {:coding_progress, "lab", "t1", 1}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 1}
 
     assert {:ok, %{items: [item], seq: 1, resync: false, turn_id: nil}} =
              Tail.view(ctx.scope, "t1", 0)
@@ -61,7 +62,7 @@ defmodule FermixCore.Coding.TailTest do
     assert {:ok, %{items: [], resync: false}} = Tail.view(ctx.scope, "t1", 1)
 
     tick(tail)
-    refute_received {:coding_progress, _, _, _}
+    refute_received {:coding_tail, _, _, _, _}
     assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
     assert tail(ctx) == tail
   end
@@ -71,14 +72,14 @@ defmodule FermixCore.Coding.TailTest do
     tail = tail(ctx)
     File.write!(ctx.path, row("a1", reply("Before")), [:append])
     tick(tail)
-    assert_receive {:coding_progress, "lab", "t1", 1}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 1}
 
     turn = start_supervised!(Supervisor.child_spec({Agent, fn -> :ok end}, id: :turn))
     key = {"home", "lab", "main", "t1"}
     Agent.get(turn, fn _ -> Registry.register(ctx.active, key, nil) end)
     File.write!(ctx.path, row("a2", reply("Fermix's own turn")), [:append])
     tick(tail)
-    refute_received {:coding_progress, _, _, _}
+    refute_received {:coding_tail, _, _, _, _}
     # A tail waiting on Fermix's turn still runs: the app keeps it.
     assert Tail.kept?(ctx.scope, "t1")
 
@@ -89,7 +90,7 @@ defmodule FermixCore.Coding.TailTest do
 
     File.write!(ctx.path, row("a3", reply("After")), [:append])
     tick(tail)
-    assert_receive {:coding_progress, "lab", "t1", 2}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 2}
     assert {:ok, %{items: [%{"text" => "After"}], seq: 2}} = Tail.view(ctx.scope, "t1", 1)
   end
 
@@ -108,8 +109,11 @@ defmodule FermixCore.Coding.TailTest do
     Agent.update(ctx.clock, fn _ -> 1_200_000 end)
     send(tail, {:tick, elem(:sys.get_state(tail).tick, 0)})
     # The app hears of the end only once it can find no tail.
-    assert_receive {:coding_activity, "lab", "t1", :tail_ended}
-    assert Registry.lookup(ctx.active, {:tail, "home", "lab", "main", "desk", "t1"}) == []
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", :ended}
+
+    assert Registry.lookup(ctx.active, {:tail, "home", "lab", "main", "desk", "conn-1", "t1"}) ==
+             []
+
     assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
     refute Tail.kept?(ctx.scope, "t1")
     assert {:ok, %{items: [], seq: 0, resync: true}} = Tail.view(ctx.scope, "t1", 3)
@@ -119,7 +123,38 @@ defmodule FermixCore.Coding.TailTest do
     ref = Process.monitor(again)
     :ok = Tail.close(ctx.scope, "t1")
     assert_receive {:DOWN, ^ref, :process, ^again, :normal}
-    refute_received {:coding_activity, _, _, :tail_ended}
+    refute_received {:coding_tail, _, _, _, :ended}
+  end
+
+  test "each connection of one app follows its own tail, and hears only of its own", ctx do
+    other = %{ctx.scope | stream: "conn-2"}
+    assert :ok = Tail.open(ctx.scope, ctx.task, ctx.opts)
+    assert :ok = Tail.open(other, ctx.task, ctx.opts)
+    tail = tail(ctx)
+
+    [{second, _}] =
+      Registry.lookup(ctx.active, {:tail, "home", "lab", "main", "desk", "conn-2", "t1"})
+
+    refute second == tail
+
+    File.write!(ctx.path, row("a1", reply("Done")), [:append])
+    tick(tail)
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 1}
+    refute_received {:coding_tail, _, _, "conn-2", _}
+    assert {:ok, %{items: [_], seq: 1}} = Tail.view(ctx.scope, "t1", 0)
+    assert {:ok, %{items: [], seq: 0}} = Tail.view(other, "t1", 0)
+    tick(second)
+    assert_receive {:coding_tail, "lab", "t1", "conn-2", 1}
+
+    ref = Process.monitor(second)
+    Agent.update(ctx.clock, fn _ -> 1_200_000 end)
+    :ok = Tail.renew(ctx.scope, "t1")
+    :sys.get_state(tail)
+    send(second, {:tick, elem(:sys.get_state(second).tick, 0)})
+    assert_receive {:coding_tail, "lab", "t1", "conn-2", :ended}
+    assert_receive {:DOWN, ^ref, :process, ^second, :normal}
+    refute_received {:coding_tail, _, _, "conn-1", :ended}
+    assert Tail.kept?(ctx.scope, "t1")
   end
 
   @tag :capture_log
@@ -129,7 +164,7 @@ defmodule FermixCore.Coding.TailTest do
     ref = Process.monitor(tail)
     File.rename!(ctx.path, ctx.path <> ".moved")
     send(tail, {:tick, elem(:sys.get_state(tail).tick, 0)})
-    assert_receive {:coding_activity, "lab", "t1", :tail_ended}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", :ended}
     assert_receive {:DOWN, ^ref, :process, ^tail, :normal}
     refute Tail.kept?(ctx.scope, "t1")
   end
@@ -163,7 +198,7 @@ defmodule FermixCore.Coding.TailTest do
 
     turns.([asked, said, ran])
     tick(tail)
-    assert_receive {:coding_progress, "lab", "t1", 1}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 1}
     assert {:ok, %{items: [item], seq: 1}} = Tail.view(ctx.scope, "t1", 0)
 
     assert %{"kind" => "command", "item_id" => "c1", "status" => "completed", "turn_ref" => turn} =
@@ -174,7 +209,7 @@ defmodule FermixCore.Coding.TailTest do
 
     turns.([asked, said, ran])
     tick(tail)
-    refute_received {:coding_progress, _, _, _}
+    refute_received {:coding_tail, _, _, _, _}
     assert {:ok, %{items: [], seq: 1}} = Tail.view(ctx.scope, "t1", 1)
   end
 
@@ -191,11 +226,11 @@ defmodule FermixCore.Coding.TailTest do
 
     turns.([asked, started])
     tick(tail)
-    assert_receive {:coding_progress, "lab", "t1", 1}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 1}
 
     turns.([asked, started, ended])
     tick(tail)
-    assert_receive {:coding_progress, "lab", "t1", 2}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 2}
     assert {:ok, %{items: [item], seq: 2}} = Tail.view(ctx.scope, "t1", 0)
 
     assert %{
@@ -209,7 +244,7 @@ defmodule FermixCore.Coding.TailTest do
 
     turns.([asked, started, ended, said])
     tick(tail)
-    assert_receive {:coding_progress, "lab", "t1", 3}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 3}
     assert {:ok, %{items: [%{"kind" => "reply"}], seq: 3}} = Tail.view(ctx.scope, "t1", 2)
   end
 
@@ -222,7 +257,7 @@ defmodule FermixCore.Coding.TailTest do
     tail = tail(ctx)
     turns.([asked, said])
     tick(tail)
-    assert_receive {:coding_progress, "lab", "t1", 1}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 1}
 
     home = Keyword.fetch!(opts, :home)
     File.write!(Path.join(home, "hold"), "")
@@ -238,7 +273,7 @@ defmodule FermixCore.Coding.TailTest do
     ref = Process.monitor(reader)
     File.write!(Path.join(home, "go"), "")
     assert_receive {:DOWN, ^ref, :process, ^reader, :normal}, 10_000
-    assert_receive {:coding_progress, "lab", "t1", 2}
+    assert_receive {:coding_tail, "lab", "t1", "conn-1", 2}
   end
 
   # A Codex session in a home of its own, read by a stand-in app-server.
@@ -315,7 +350,9 @@ defmodule FermixCore.Coding.TailTest do
   end
 
   defp tail(ctx) do
-    [{pid, _}] = Registry.lookup(ctx.active, {:tail, "home", "lab", "main", "desk", "t1"})
+    [{pid, _}] =
+      Registry.lookup(ctx.active, {:tail, "home", "lab", "main", "desk", "conn-1", "t1"})
+
     pid
   end
 

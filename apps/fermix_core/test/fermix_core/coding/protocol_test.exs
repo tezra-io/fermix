@@ -95,6 +95,7 @@ defmodule FermixCore.Coding.ProtocolTest do
     scope = %{
       peer: %{device_id: "computer"},
       actor: "owner",
+      stream: "connection",
       client: :phone,
       epoch: 1,
       home: "home",
@@ -103,6 +104,42 @@ defmodule FermixCore.Coding.ProtocolTest do
     }
 
     Route.call(scope, %{"type" => op})
+  end
+
+  test "a linked request names the connection whose tail it reads, and one naming none is refused" do
+    test = self()
+
+    call = fn _, _, op, args, _, _ ->
+      send(test, {:sent, op, args})
+      {:ok, %Outcome{status: :ok, computer: "computer", result: %{"result" => %{}}}}
+    end
+
+    scope = %{
+      peer: %{device_id: "computer"},
+      actor: "owner",
+      stream: "connection",
+      client: :phone,
+      epoch: 1,
+      home: "home",
+      device: "phone",
+      opts: [invoke: call]
+    }
+
+    req = %{
+      "type" => "coding_live",
+      "coding_v" => 1,
+      "request_id" => "r",
+      "executor_id" => "lab",
+      "binding_revision" => 1,
+      "task_id" => "t1",
+      "after_seq" => 0
+    }
+
+    assert {:ok, %{}} = Route.call(scope, req)
+    assert_received {:sent, "read", %{"stream" => "connection"} = args}
+    assert :ok = Coding.validate("read", args)
+    assert {:error, _} = Coding.validate("read", Map.delete(args, "stream"))
+    assert {:error, _} = Coding.validate("read", %{args | "stream" => ""})
   end
 
   test "an unavailable executor has actionable copy distinct from an offline computer" do

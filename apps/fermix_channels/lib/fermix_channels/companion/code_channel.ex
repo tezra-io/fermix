@@ -202,30 +202,28 @@ defmodule FermixChannels.Companion.CodeChannel do
     end
   end
 
-  def handle_info({:coding_progress, host, task, seq}, %{code: code} = state) do
-    if Map.has_key?(code.opened, {host, task}) and permitted?(state, host) do
-      emit(state, %{
-        type: "coding_changed",
-        executor_id: host,
-        task_id: task,
-        seq: seq,
-        status: "progress"
-      })
-    else
-      {:noreply, state}
-    end
-  end
+  # A tail is one connection's: only the connection whose stream it is
+  # hears where it stands or that it ended.
+  def handle_info(
+        {:coding_tail, host, task, stream, seq},
+        %{code: %{scope: %{stream: stream}}} = state
+      )
+      when is_integer(seq),
+      do: progressed(state, host, task, seq)
 
-  def handle_info({:coding_activity, host, task, status}, %{code: code} = state) do
-    visible = status != :progress or Map.has_key?(code.opened, {host, task})
+  def handle_info(
+        {:coding_tail, host, task, stream, :ended},
+        %{code: %{scope: %{stream: stream}}} = state
+      ),
+      do: changed(state, host, task, :tail_ended)
 
-    if visible and permitted?(state, host) do
-      frame = %{type: "coding_changed", executor_id: host, task_id: task, status: status}
-      with {:noreply, next} <- emit(state, frame), do: wake(next, host)
-    else
-      {:noreply, state}
-    end
-  end
+  def handle_info({:coding_tail, _, _, _, _}, state), do: {:noreply, state}
+
+  def handle_info({:coding_progress, host, task, seq}, state),
+    do: progressed(state, host, task, seq)
+
+  def handle_info({:coding_activity, host, task, status}, state),
+    do: changed(state, host, task, status)
 
   def handle_info({:coding_index, host}, %{code: code} = state) do
     cond do
@@ -426,6 +424,31 @@ defmodule FermixChannels.Companion.CodeChannel do
     else
       false -> {:error, :reader_stalled}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp progressed(%{code: code} = state, host, task, seq) do
+    if Map.has_key?(code.opened, {host, task}) and permitted?(state, host) do
+      emit(state, %{
+        type: "coding_changed",
+        executor_id: host,
+        task_id: task,
+        seq: seq,
+        status: "progress"
+      })
+    else
+      {:noreply, state}
+    end
+  end
+
+  defp changed(%{code: code} = state, host, task, status) do
+    visible = status != :progress or Map.has_key?(code.opened, {host, task})
+
+    if visible and permitted?(state, host) do
+      frame = %{type: "coding_changed", executor_id: host, task_id: task, status: status}
+      with {:noreply, next} <- emit(state, frame), do: wake(next, host)
+    else
+      {:noreply, state}
     end
   end
 end

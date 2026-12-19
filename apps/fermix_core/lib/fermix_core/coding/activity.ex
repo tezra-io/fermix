@@ -194,6 +194,20 @@ defmodule FermixCore.Coding.Activity do
 
   defp notify(_pid, _client, _executor, _task, _positions), do: :not_following
 
+  @doc """
+  Tell the one connection whose tail this is (`stream`) that its tail
+  moved to `seq`, or that it ended. Every connection of the owner hears it,
+  as a linked computer's watch does, which carries it home; only the
+  connection with that stream acts on it.
+  """
+  @spec tail(map(), String.t(), String.t(), pos_integer() | :ended) :: :ok
+  def tail(scope, task, stream, event)
+      when is_binary(task) and is_binary(stream) and
+             (event == :ended or (is_integer(event) and event > 0)) do
+    event = {:coding_tail, scope.executor_id, task, stream, event}
+    signal(scope.opts, {:index, scope.home, scope.owner}, event)
+  end
+
   @spec publish(map(), map(), atom()) :: :ok
   def publish(scope, receipt, status)
       when is_map(scope) and is_map(receipt) and is_atom(status) do

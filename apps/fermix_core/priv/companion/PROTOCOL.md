@@ -1906,6 +1906,10 @@ Fermix turn. A tail that ends other than by `coding_close`, at its lease or
 on a read the computer cannot make, sends a row change for the session
 (`coding_changed` with `status` `tail_ended`) once it is gone, so the pull
 answers `tail: false`: open the session again, which starts a new tail.
+A tail belongs to one connection: two apps, or two connections of one app,
+that have the same session open each follow it with positions of their
+own, and a tail's progress signal and its `tail_ended` reach only the
+connection whose tail it is, on a linked computer as here.
 Without `tail`, read history again on a change. A connection that ends
 closes every session it had open, as `coding_close` would: an app that
 connects again opens the session again.

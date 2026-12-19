@@ -184,6 +184,13 @@ defmodule FermixCore.Coding.Sync do
     end
   end
 
+  defp merge_signal(%{kind: "tail", task: task, stream: stream, seq: _} = signal, acc) do
+    case Enum.split_with(acc, &match?(%{kind: "tail", task: ^task, stream: ^stream, seq: _}, &1)) do
+      {[], _} -> [signal | acc]
+      {[_old], rest} -> [signal | rest]
+    end
+  end
+
   defp merge_signal(signal, acc), do: if(signal in acc, do: acc, else: [signal | acc])
 
   defp next_signal(id, timeout) do
@@ -196,6 +203,12 @@ defmodule FermixCore.Coding.Sync do
 
       {:coding_feed, ^id, task, positions} ->
         %{kind: "progress", task: task, positions: positions}
+
+      {:coding_tail, ^id, task, stream, :ended} ->
+        %{kind: "tail", task: task, stream: stream, status: "tail_ended"}
+
+      {:coding_tail, ^id, task, stream, seq} ->
+        %{kind: "tail", task: task, stream: stream, seq: seq}
     after
       timeout -> nil
     end
@@ -302,9 +315,19 @@ defmodule FermixCore.Coding.Sync do
     Activity.progress(s, %{task_id: task}, counters)
   end
 
-  # A turn's words, and a tail's end, which asks the app to open the
-  # session again.
-  @relayed ~w(running resolved needs_input stopping completed interrupted failed unknown tail_ended)
+  # A tail is one connection's: where it stands, and its end, which asks
+  # that connection to open the session again, reach only it.
+  defp relay(s, %{"kind" => "tail", "task" => task, "stream" => stream} = signal)
+       when is_binary(task) and is_binary(stream) and byte_size(stream) in 1..128 do
+    case signal do
+      %{"seq" => seq} when seq in 1..9_007_199_254_740_991 -> Activity.tail(s, task, stream, seq)
+      %{"status" => "tail_ended"} -> Activity.tail(s, task, stream, :ended)
+      _ -> :quiet
+    end
+  end
+
+  # A turn's words.
+  @relayed ~w(running resolved needs_input stopping completed interrupted failed unknown)
 
   defp relay(s, %{"kind" => "activity", "task" => task, "status" => status})
        when is_binary(task) and status in @relayed do

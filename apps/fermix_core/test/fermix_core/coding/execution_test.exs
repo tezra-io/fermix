@@ -1501,7 +1501,7 @@ defmodule FermixCore.Coding.ExecutionTest do
     s = %{s | opts: Keyword.put(s.opts, :vendor_opts, claude_config_dir: profile)}
     assert {:ok, %{rows: [%{task_id: id}]}} = Service.call(s, request(s, "list"))
     assert %{tail: true} = detail(s, id)
-    key = {:tail, s.home, s.executor_id, s.owner, s.actor, id}
+    key = {:tail, s.home, s.executor_id, s.owner, s.actor, s.stream, id}
     assert [{tail, _}] = Registry.lookup(ctx.opts[:active], key)
 
     done = %{type: "assistant", message: %{content: [%{type: "text", text: "Done"}]}}

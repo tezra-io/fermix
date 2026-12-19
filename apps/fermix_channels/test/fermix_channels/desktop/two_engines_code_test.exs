@@ -209,6 +209,7 @@ defmodule FermixChannels.Desktop.TwoEnginesCodeTest do
       "request" => read,
       "home" => scope.home,
       "actor" => scope.actor,
+      "stream" => scope.stream,
       "client" => "phone",
       "device" => "phone",
       "peer_id" => ctx.e.device_id

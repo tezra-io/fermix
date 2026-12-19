@@ -1,7 +1,7 @@
 defmodule FermixCore.Coding.Tail do
   @moduledoc """
-  New items of a Claude or Codex session, for one app that has it open in
-  Code while Fermix runs no turn on it: what another app such as a
+  New items of a Claude or Codex session, for one connection of an app that
+  has it open in Code while Fermix runs no turn on it: what another app such as a
   terminal writes there. It starts at the end of the session's file (a
   Claude transcript, a Codex rollout) when the app opens the session, and
   each second the file has grown it reads on, shaping every item as that
@@ -15,7 +15,9 @@ defmodule FermixCore.Coding.Tail do
   takes its time. A tail that ends on its lease or on a read it cannot
   make leaves the registry and then tells the app with a row change
   (`tail_ended`), so the app's next `coding_live` finds no tail and the app
-  opens the session again. Close ends a tail without one.
+  opens the session again. Close ends a tail without one. Each connection
+  (`stream`) has a tail of its own, and only it hears where its tail
+  stands or that it ended.
   """
   use GenServer, restart: :temporary
   require Logger
@@ -218,7 +220,7 @@ defmodule FermixCore.Coding.Tail do
 
   defp took(%{scope: scope, task: task} = state, :read, {:ok, items, position}) do
     stream = Activity.trail(state.stream, items)
-    :ok = Activity.progress(scope, %{task_id: task.task_id}, %{scope.client => stream.seq})
+    :ok = Activity.tail(scope, task.task_id, scope.stream, stream.seq)
     {:ok, %{state | position: position, stream: stream}}
   end
 
@@ -238,7 +240,7 @@ defmodule FermixCore.Coding.Tail do
   # tail, reads its history again and opens a new one.
   defp gone(%{scope: scope, task: %{task_id: id}} = state) do
     :ok = Registry.unregister(active(scope), key(scope, id))
-    :ok = Activity.announce(scope, {:coding_activity, scope.executor_id, id, :tail_ended})
+    :ok = Activity.tail(scope, id, scope.stream, :ended)
     state
   end
 
@@ -254,6 +256,7 @@ defmodule FermixCore.Coding.Tail do
   defp active(scope), do: Keyword.get(scope.opts, :active, FermixCore.Coding.Active)
   defp tails(scope), do: Keyword.get(scope.opts, :tails, FermixCore.Coding.Tails)
 
-  defp key(%{home: h, executor_id: e, owner: o, actor: a}, id) when is_binary(id),
-    do: {:tail, h, e, o, a, id}
+  defp key(%{home: h, executor_id: e, owner: o, actor: a, stream: c}, id)
+       when is_binary(c) and is_binary(id),
+       do: {:tail, h, e, o, a, c, id}
 end
