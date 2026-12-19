@@ -13,6 +13,12 @@ defmodule FermixCore.Home.Archive.ConfigText do
   when it is the old root or begins with the old root followed by `/`; keys and
   comments are never rewritten. A file with a multi-line string, which
   `ConfigStore` cannot read either, is refused rather than guessed at.
+
+  A value written by hand over several lines (a multi-line string, or an
+  array or inline table left open at the end of its first line) is one entry
+  to `value/3`, `put/4`, `drop/3`, `tables/2` and `drop_tables/2`: no line
+  inside it is read as a key or a header, and it is read, replaced, dropped
+  and carried whole. One never closed is its first line alone.
   """
 
   alias FermixCore.Setup.SecretWriter
@@ -106,7 +112,7 @@ defmodule FermixCore.Home.Archive.ConfigText do
   def value(contents, section, key)
       when is_binary(contents) and is_binary(section) and is_binary(key) do
     case find_entry(String.split(contents, "\n"), section, key) do
-      {_index, line} -> {:ok, raw_value(line)}
+      {_index, entry} -> {:ok, raw_value(entry)}
       nil -> :absent
     end
   end
@@ -123,7 +129,7 @@ defmodule FermixCore.Home.Archive.ConfigText do
     lines = String.split(contents, "\n")
 
     case {find_entry(lines, section, key), find_header(lines, section)} do
-      {{index, line}, _header} -> List.replace_at(lines, index, replace_value(line, raw))
+      {{index, entry}, _header} -> replace_entry(lines, index, entry, raw)
       {nil, index} when is_integer(index) -> List.insert_at(lines, index + 1, "#{key} = #{raw}")
       {nil, nil} -> append_section(lines, section, key, raw)
     end
@@ -131,8 +137,8 @@ defmodule FermixCore.Home.Archive.ConfigText do
   end
 
   @doc """
-  The file without the line that sets `key` in `[section]`, and whether it had
-  one; every other line kept. For a value written on one line, as a string is.
+  The file without the line that sets `key` in `[section]` (every line of a
+  value written over several), and whether it had one; every other line kept.
   """
   @spec drop(String.t(), String.t(), String.t()) :: {String.t(), boolean()}
   def drop(contents, section, key)
@@ -141,7 +147,7 @@ defmodule FermixCore.Home.Archive.ConfigText do
     lines = String.split(contents, "\n")
 
     case find_entry(lines, section, key) do
-      {index, _line} -> {lines |> List.delete_at(index) |> Enum.join("\n"), true}
+      {index, entry} -> {lines |> without_entry(index, entry) |> Enum.join("\n"), true}
       nil -> {contents, false}
     end
   end
@@ -177,12 +183,13 @@ defmodule FermixCore.Home.Archive.ConfigText do
   # first header belong to the root table, named "".
   defp blocks(lines) do
     lines
+    |> entries()
     |> Enum.chunk_while(
       {"", []},
-      fn line, {name, acc} ->
+      fn {_index, [line | _rest] = entry_lines, _tail}, {name, acc} ->
         case header(line) do
           {:ok, next} -> {:cont, {name, Enum.reverse(acc)}, {next, [line]}}
-          :none -> {:cont, {name, [line | acc]}}
+          :none -> {:cont, {name, Enum.reverse(entry_lines, acc)}}
         end
       end,
       fn {name, acc} -> {:cont, {name, Enum.reverse(acc)}, nil} end
@@ -231,16 +238,17 @@ defmodule FermixCore.Home.Archive.ConfigText do
   defp foreign_path?(value, root),
     do: String.starts_with?(value, "/") and not under?(value, root)
 
-  # Each line with the section it sits in and the key it sets (`:header` for a
-  # section header, nil for a line that sets nothing).
+  # Each entry with the section it sits in and the key it sets (`:header` for
+  # a section header, nil for a line that sets nothing), as
+  # `{index, section, key, {lines, tail}}` (`entries/1`).
   defp located(lines) do
     {located, _section} =
       lines
-      |> Enum.with_index()
-      |> Enum.map_reduce("", fn {line, index}, section ->
+      |> entries()
+      |> Enum.map_reduce("", fn {index, [line | _rest] = entry_lines, tail}, section ->
         case header(line) do
-          {:ok, name} -> {{index, name, :header, line}, name}
-          :none -> {{index, section, key_of(line), line}, section}
+          {:ok, name} -> {{index, name, :header, {entry_lines, tail}}, name}
+          :none -> {{index, section, key_of(line), {entry_lines, tail}}, section}
         end
       end)
 
@@ -249,10 +257,110 @@ defmodule FermixCore.Home.Archive.ConfigText do
 
   defp find_entry(lines, section, key) do
     Enum.find_value(located(lines), fn
-      {index, ^section, ^key, line} -> {index, line}
+      {index, ^section, ^key, entry} -> {index, entry}
       _other -> nil
     end)
   end
+
+  # The file's lines as entries, `{index, lines, tail}`, one line each: but a
+  # value that opens a multi-line string, an array or an inline table and
+  # closes on a later line is one entry of every line up to its close, `tail`
+  # the text after the close on the last of them. A value never closed is its
+  # first line alone, as a line-by-line reader reads it. `tail` is nil for an
+  # entry of one line. Bounded by the file: each step takes at least a line.
+  defp entries(lines), do: entries(lines, 0, [])
+
+  defp entries([], _index, acc), do: Enum.reverse(acc)
+
+  defp entries([line | rest], index, acc) do
+    case continued(line, rest) do
+      {0, nil} ->
+        entries(rest, index + 1, [{index, [line], nil} | acc])
+
+      {more, tail} ->
+        {inside, after_value} = Enum.split(rest, more)
+        entries(after_value, index + 1 + more, [{index, [line | inside], tail} | acc])
+    end
+  end
+
+  # How many lines after `line` the value it sets continues over, with the
+  # text after the value's close on the last of them; `{0, nil}` for a value
+  # closed on its own line, or never closed.
+  defp continued(line, rest) do
+    with :none <- header(line),
+         key when is_binary(key) <- key_text(line),
+         value = binary_part(line, byte_size(key) + 1, byte_size(line) - byte_size(key) - 1),
+         {:open, state} <- open_value(String.trim_leading(value)) do
+      close_within(rest, state, 1)
+    else
+      _closed -> {0, nil}
+    end
+  end
+
+  defp close_within([], _state, _count), do: {0, nil}
+
+  defp close_within([line | rest], state, count) do
+    case step(line, state) do
+      {:closed, tail} -> {count, tail}
+      {:open, state} -> close_within(rest, state, count + 1)
+    end
+  end
+
+  # Whether a value, from its first character, is still open at the end of
+  # its line: a multi-line string, an array or an inline table not closed.
+  defp open_value(<<?", ?", ?", rest::binary>>), do: step(rest, {:basic_block, 0})
+  defp open_value(<<?', ?', ?', rest::binary>>), do: step(rest, {:literal_block, 0})
+  defp open_value(<<bracket, rest::binary>>) when bracket in ~c"[{", do: step(rest, {:within, 1})
+  defp open_value(_scalar), do: {:closed, ""}
+
+  # One line of a value from `state`: `{:closed, tail}` with the text after
+  # its close, or `{:open, state}` at the line's end. `:within` counts the
+  # brackets and braces still open, outside strings and comments; a string of
+  # one line (`:basic`, `:literal`) ends at the end of its line at the latest.
+  defp step("", {kind, depth}) when kind in [:basic, :literal], do: {:open, {:within, depth}}
+  defp step("", state), do: {:open, state}
+
+  defp step(<<?\\, _escaped, rest::binary>>, {kind, _depth} = state)
+       when kind in [:basic, :basic_block],
+       do: step(rest, state)
+
+  defp step(<<?", ?", ?", rest::binary>>, {:basic_block, depth}),
+    do: rest |> past_quotes(?") |> closed(depth)
+
+  defp step(<<?', ?', ?', rest::binary>>, {:literal_block, depth}),
+    do: rest |> past_quotes(?') |> closed(depth)
+
+  defp step(<<?", rest::binary>>, {:basic, depth}), do: step(rest, {:within, depth})
+  defp step(<<?', rest::binary>>, {:literal, depth}), do: step(rest, {:within, depth})
+
+  defp step(<<_char, rest::binary>>, {kind, _depth} = state) when kind != :within,
+    do: step(rest, state)
+
+  defp step(<<?#, _comment::binary>>, state), do: {:open, state}
+  defp step(<<?", ?", ?", rest::binary>>, {:within, depth}), do: step(rest, {:basic_block, depth})
+
+  defp step(<<?', ?', ?', rest::binary>>, {:within, depth}),
+    do: step(rest, {:literal_block, depth})
+
+  defp step(<<?", rest::binary>>, {:within, depth}), do: step(rest, {:basic, depth})
+  defp step(<<?', rest::binary>>, {:within, depth}), do: step(rest, {:literal, depth})
+
+  defp step(<<bracket, rest::binary>>, {:within, depth}) when bracket in ~c"[{",
+    do: step(rest, {:within, depth + 1})
+
+  defp step(<<bracket, rest::binary>>, {:within, depth}) when bracket in ~c"]}",
+    do: closed(rest, depth - 1)
+
+  defp step(<<_char, rest::binary>>, state), do: step(rest, state)
+
+  # A multi-line string may end in one or two of its own quotes, written
+  # just before its closing three.
+  defp past_quotes(<<a, b, rest::binary>>, quote) when a == quote and b == quote, do: rest
+  defp past_quotes(<<a, rest::binary>>, quote) when a == quote, do: rest
+  defp past_quotes(rest, _quote), do: rest
+
+  defp closed(rest, 0), do: {:closed, rest}
+  defp closed(rest, depth), do: step(rest, {:within, depth})
 
   defp find_header(lines, section) do
     Enum.find_value(located(lines), fn
@@ -261,13 +369,36 @@ defmodule FermixCore.Home.Archive.ConfigText do
     end)
   end
 
-  defp raw_value(line) do
+  defp raw_value({[line], nil}) do
     from = byte_size(key_text(line)) + 1
     to = comment_at(line) || byte_size(line)
     line |> binary_part(from, to - from) |> String.trim()
   end
 
-  defp replace_value(line, raw) do
+  # A value over several lines, from its first character to its close.
+  defp raw_value({[first | more], tail}) do
+    from = byte_size(key_text(first)) + 1
+    {inside, [last]} = Enum.split(more, -1)
+    head = first |> binary_part(from, byte_size(first) - from) |> String.trim_leading()
+    close = binary_part(last, 0, byte_size(last) - byte_size(tail))
+    Enum.join([head | inside] ++ [close], "\n")
+  end
+
+  # The entry's lines replaced by one `key = raw`, the comment after its
+  # value kept.
+  defp replace_entry(lines, index, entry, raw) do
+    {before, rest} = Enum.split(lines, index)
+    before ++ [replace_value(entry, raw) | Enum.drop(rest, entry_length(entry))]
+  end
+
+  defp without_entry(lines, index, entry) do
+    {before, rest} = Enum.split(lines, index)
+    before ++ Enum.drop(rest, entry_length(entry))
+  end
+
+  defp entry_length({entry_lines, _tail}), do: length(entry_lines)
+
+  defp replace_value({[line], nil}, raw) do
     comment =
       case comment_at(line) do
         nil -> ""
@@ -275,6 +406,16 @@ defmodule FermixCore.Home.Archive.ConfigText do
       end
 
     String.trim_trailing(key_text(line)) <> " = " <> raw <> comment
+  end
+
+  defp replace_value({[first | _more], tail}, raw) do
+    comment =
+      case String.trim(tail) do
+        "#" <> _text = comment -> " " <> comment
+        _none -> ""
+      end
+
+    String.trim_trailing(key_text(first)) <> " = " <> raw <> comment
   end
 
   # A file that ends in a newline keeps it after the new section.

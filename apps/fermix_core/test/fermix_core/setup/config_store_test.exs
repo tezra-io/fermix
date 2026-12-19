@@ -4180,6 +4180,36 @@ defmodule FermixCore.Setup.ConfigStoreTest do
       assert again.fermix_core[:agent][:name] == "Rowan"
     end
 
+    # A newer key hand-written over several lines, as a multi-line string and
+    # as an array, survives a save whole and the file still reads back.
+    test "a save keeps a newer key written over several lines whole, string and array alike", %{
+      home: home,
+      newer: newer
+    } do
+      notes = ~s(lantern_notes = """\nfirst line\nsecond line\n""")
+      rows = ~s(lantern_rows = [\n  "north",  # a comment\n  "south",\n])
+
+      File.write!(
+        Path.join(home, "config.toml"),
+        "[fermix_core.settings]\ngeneration = #{newer}\n\n[fermix_core.agent]\n" <>
+          ~s(name = "Juniper"\n) <> notes <> "\n" <> rows <> "\n"
+      )
+
+      assert {:ok, loaded} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert loaded.fermix_core[:agent] == [name: "Juniper"]
+
+      assert :ok =
+               ConfigStore.save_snapshot(put_in(loaded, [:fermix_core, :agent, :name], "Rowan"))
+
+      config = File.read!(Path.join(home, "config.toml"))
+      assert config =~ notes <> "\n"
+      assert config =~ rows <> "\n"
+      assert ConfigText.value(config, "fermix_core.agent", "name") == {:ok, ~s("Rowan")}
+
+      assert {:ok, again} = ConfigStore.load_runtime_config(resolve_secrets: false)
+      assert again.fermix_core[:agent] == [name: "Rowan"]
+    end
+
     test "a port write keeps the newer file's own tables instead of refusing them", %{
       home: home,
       newer: newer

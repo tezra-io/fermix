@@ -119,6 +119,52 @@ defmodule FermixCore.Setup.SettingsGenerationTest do
       assert ConfigText.value(carried, "fermix_core.orchard_newer", "rows") == {:ok, "9"}
     end
 
+    # A newer key written by hand over several lines, as a multi-line string
+    # or an array, comes back whole; the decoder reads only its first line.
+    test "puts back a newer key written over several lines whole, string and array alike" do
+      previous = ~S'''
+      [fermix_core.settings]
+      generation = 3
+
+      [fermix_core.agent]
+      name = "Juniper"
+      lantern = """
+      first line
+      [looks.like.a.header]
+      """
+      rows = [
+        "north",  # a comment
+        "south",
+      ]
+      '''
+
+      old = %{
+        "fermix_core" => %{
+          "settings" => %{"generation" => 3},
+          "agent" => %{"name" => "Juniper", "lantern" => ~s("), "rows" => "["}
+        }
+      }
+
+      carried =
+        SettingsGeneration.carried(
+          "[fermix_core.agent]\nname = \"Rowan\"\n",
+          previous,
+          old,
+          2,
+          @registry
+        )
+
+      assert ConfigText.value(carried, "fermix_core.agent", "lantern") ==
+               ConfigText.value(previous, "fermix_core.agent", "lantern")
+
+      assert ConfigText.value(carried, "fermix_core.agent", "rows") ==
+               ConfigText.value(previous, "fermix_core.agent", "rows")
+
+      assert carried =~ ~s(lantern = """\nfirst line\n[looks.like.a.header]\n"""\n)
+      assert carried =~ ~s(rows = [\n  "north",  # a comment\n  "south",\n]\n)
+      assert ConfigText.tables(carried, "looks.like.a.header") == []
+    end
+
     test "a file of this build's own is only stamped, as its first table" do
       rendered = "# Managed by Fermix\n\n[fermix_core.agent]\nname = \"Rowan\"\n"
       own = put_in(newer_document(), ["fermix_core", "settings", "generation"], 1)

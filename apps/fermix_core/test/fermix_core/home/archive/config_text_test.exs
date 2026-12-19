@@ -98,6 +98,89 @@ defmodule FermixCore.Home.Archive.ConfigTextTest do
     assert ConfigText.drop(@config, "fermix_core.harness", "approved") == {@config, false}
   end
 
+  # A value written over several lines (a multi-line string or array) is one
+  # entry: none of its lines is read as a key or a header, and it is read,
+  # replaced and dropped whole.
+  @several_lines ~S'''
+  [fermix_core.agent]
+  name = "Rowan"
+  notes = """
+  first line
+  [looks.like.a.header]
+  second = "line"
+  """
+  favorites = [
+    "apple",  # a comment
+    "pear ]",
+  ] # after
+  mood = "calm"
+
+  [fermix_core.later]
+  rows = 3
+  '''
+
+  @notes ~S'''
+  """
+  first line
+  [looks.like.a.header]
+  second = "line"
+  """
+  '''
+  @favorites ~s([\n  "apple",  # a comment\n  "pear ]",\n])
+
+  test "reads a value written over several lines whole, and no line inside it as a key" do
+    assert ConfigText.value(@several_lines, "fermix_core.agent", "notes") ==
+             {:ok, String.trim_trailing(@notes)}
+
+    assert ConfigText.value(@several_lines, "fermix_core.agent", "favorites") ==
+             {:ok, @favorites}
+
+    assert ConfigText.value(@several_lines, "fermix_core.agent", "mood") == {:ok, ~s("calm")}
+    assert ConfigText.value(@several_lines, "fermix_core.agent", "second") == :absent
+    assert ConfigText.value(@several_lines, "looks.like.a.header", "second") == :absent
+    assert ConfigText.tables(@several_lines, "looks.like.a.header") == []
+
+    assert [agent] = ConfigText.tables(@several_lines, "fermix_core.agent")
+    assert agent =~ ~s(mood = "calm")
+    assert ConfigText.value(@several_lines, "fermix_core.later", "rows") == {:ok, "3"}
+  end
+
+  test "puts, drops and carries a value written over several lines whole" do
+    {dropped, true} = ConfigText.drop(@several_lines, "fermix_core.agent", "notes")
+    assert dropped == String.replace(@several_lines, "notes = " <> @notes, "")
+
+    {dropped, true} = ConfigText.drop(@several_lines, "fermix_core.agent", "favorites")
+    assert dropped == String.replace(@several_lines, "favorites = #{@favorites} # after\n", "")
+
+    replaced = ConfigText.put(@several_lines, "fermix_core.agent", "favorites", ~s(["plum"]))
+
+    assert replaced ==
+             String.replace(
+               @several_lines,
+               "favorites = #{@favorites} # after",
+               ~s(favorites = ["plum"] # after)
+             )
+
+    carried =
+      ConfigText.put("[fermix_core.agent]\n", "fermix_core.agent", "favorites", @favorites)
+
+    assert ConfigText.value(carried, "fermix_core.agent", "favorites") == {:ok, @favorites}
+  end
+
+  test "a literal multi-line string is one entry too, and a value never closed is its one line" do
+    literal = "[fermix_core.agent]\nnotes = '''\nname = \"x\"\n'''\nmood = 1\n"
+
+    assert ConfigText.value(literal, "fermix_core.agent", "notes") ==
+             {:ok, "'''\nname = \"x\"\n'''"}
+
+    assert ConfigText.value(literal, "fermix_core.agent", "name") == :absent
+    assert ConfigText.value(literal, "fermix_core.agent", "mood") == {:ok, "1"}
+
+    open = "[fermix_core.agent]\nfavorites = [\n\"apple\"\nmood = 1\n"
+    assert ConfigText.value(open, "fermix_core.agent", "favorites") == {:ok, "["}
+    assert ConfigText.value(open, "fermix_core.agent", "mood") == {:ok, "1"}
+  end
+
   test "decodes a raw string value and refuses anything else" do
     assert ConfigText.string(~s("keyring")) == {:ok, "keyring"}
     assert ConfigText.string("'file'") == {:ok, "file"}
