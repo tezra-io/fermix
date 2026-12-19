@@ -12,6 +12,8 @@ delivered. The spec covers:
 - a Manager crash at any step, with its `:rest_for_one` restart and boot
   reconciliation;
 - the owner's cancel of an active row the Manager no longer tracks;
+- a failed terminal write, written again on the Manager's bounded repair
+  schedule;
 - sends and dispatches that fail, or that time out after the platform had
   already accepted them.
 
@@ -27,6 +29,7 @@ adds no new interleaving.
 idle --report/DOWN/cancel--> [terminal write] --ok--> writeback --> handoff --> idle
                                | error or :already_terminal -> idle
 crash --> reconcile --> reconciling --> [terminal write] --ok--> writeback --> ...
+idle with an outcome owed --repair--> [terminal write] --ok--> writeback --> ...
 ```
 
 The terminal write and the write-back are separate Repo calls. The UPDATE comes
@@ -152,7 +155,9 @@ send (`manager.ex:1271-1277`).
   platform or gateway had already accepted. The caller sees
   `{:error, :delivery_timeout}` and cannot tell the difference.
 - `TerminalWriteCanFail`: the terminal UPDATE returns an error (SQLite busy,
-  I/O or full).
+  I/O or full), at most `MaxWriteFailures` times. Every check but 35 and 36
+  allows one more failure than the repair has passes (`MaxRepairs`), so a
+  write can still fail for good.
 - `ReconcileScanCanFail`: the restarted Manager's boot scan
   (`Ledger.active_runs`) returns an error. It is only logged
   (`manager.ex:1453-1458`, `:1549-1552`), so an active row stays active and
@@ -199,6 +204,15 @@ least one check):
   not track terminalizes it `cancelled` (`cancel_untracked/3`,
   `manager.ex:1053-1069`). Off, it is the code before the fix:
   `terminal_cancel_reply/2` answered `:already_terminal` for any row it found.
+- `RepairsWrite`: a terminal write that fails is written again with the
+  outcome the run reported, on the Manager's own timer, `MaxRepairs` passes
+  in all (`@repair_waits`, eight passes over about four minutes in the code:
+  `after_terminalize_error/5`, `repair/2`, `repair_pass/1`). A failure while a
+  repair is armed joins it; a pass that writes the row, or finds it terminal,
+  ends the repair; after the last pass it gives up and logs once, and the row
+  waits for the owner or the next start. A Manager crash loses the repair,
+  and boot reconciliation takes the row. Off, it is the code before: a local
+  run's row stayed active.
 - `WorkerDeadLettersClient`: the worker dead-letters a client-owned row it
   selects as `:handoff_unrecorded` and sends nothing (`delivery_worker.ex:134-149`).
   Off, it is the code before the fix: the worker sent the row a text, which
@@ -278,13 +292,19 @@ failed terminal writes, failed boot scans and the owner cancelling to check
   a crash leaves a live, stale Run, a failed boot scan leaves its row untracked,
   and the owner's cancel finalizes the row of a run that is still executing.
 
+**A failed terminal write is repaired** (HARNESS-4, narrowed). Check 35 runs
+check 01's environment with terminal writes that fail, fewer times than the
+repair has passes: every ended run still gets its terminal row, with no owner
+action and no restart. This rests on `RepairsWrite` (check 36).
+
 The checks use `MaxAttempts = 2` and `MaxManagerCrashes = 1`. Every `holds`
 check was also run once by hand with `MaxAttempts = 3` and
 `MaxManagerCrashes = 2`, and all still hold:
 - checks 01, 07, 09 and 11: 3,269 distinct states each;
 - check 13: 132 distinct states;
 - checks 17 and 18: 9 distinct states each; check 19: 13;
-- check 29: 5,276 distinct states.
+- check 29: 31,325 distinct states (5,276 before the repair);
+- check 35: 10,165 distinct states.
 
 All three origins are in checks 01 to 16, 29 and 34. The run count is fixed at one
 (see above).
@@ -388,18 +408,21 @@ run `tla/bin/check.py harness_delivery` and open
 ### HARNESS-4: a failed terminal write strands the run until the next restart
 - **Severity:** low. It needs a SQLite write error. The outcome was silent and
   holds the run's locks.
-- **Status:** mitigated (d514e149). The owner's cancel now
-  recovers a stranded row; automatic recovery happens only at the next restart
-  (accepted residual). Checks 23 and 32 stay `violated HARNESS-4`, because
-  `EveryRunEndsTerminal` needs someone to act and an owner action gets no
-  fairness: the owner may never cancel.
+- **Status:** mitigated (d514e149), then narrowed by the repair while running
+  (`f48063834`). The owner's cancel recovers a stranded row, and a failed
+  terminal write is now written again for about four minutes (check 35). A
+  write error that outlasts the repair, and a failed boot scan, still wait for
+  the owner or the next restart (accepted residual). Checks 23 and 32 stay
+  `violated HARNESS-4`, because `EveryRunEndsTerminal` then needs someone to
+  act and an owner action gets no fairness: the owner may never cancel.
 - **Checks:** 23 (a failed terminal write) and 32 (a failed boot scan after a
   Manager crash), both liveness violations whose lasso length is not pinned.
   Check 29 holds for the cancel itself.
 - **Counterexample:**
   - Check 23: the Run reports; `Ledger.terminalize` returns an error; the
-    Manager logs and drops the run, then ignores its `:normal` DOWN. The row
-    stays active, and nothing runs for it unless the owner cancels.
+    Manager logs, drops the run and arms the repair, then ignores its
+    `:normal` DOWN. Each repair pass fails too, the last one gives up, and the
+    row stays active; nothing runs for it unless the owner cancels.
   - Check 32: the Manager crashes and `:rest_for_one` kills the Run; the
     restarted Manager's boot scan returns an error and is only logged. The row
     stays active and untracked the same way.
@@ -436,9 +459,13 @@ run `tla/bin/check.py harness_delivery` and open
 - **Tests:** `manager_test.exs`, describe "cancel": a stranded local row is
   cancelled (`:ok`, row `cancelled`, the text delivered, `active_runs` empty);
   an untracked active cloud row answers `vendor_cancel_unsupported`.
-- **Residual:** automatic recovery is still the next restart. A bounded retry
-  of the failed terminal write was considered and not taken: the Repo already
-  waits 5 s on a busy lock, so an error that surfaces is usually persistent.
+- **Residual:** a bounded retry of the failed terminal write was first
+  considered and not taken, on the reasoning that the Repo already waits 5 s
+  on a busy lock, so an error that surfaces is usually persistent. The M61
+  fix round (`f48063834`) took it: the terminal write now crosses the machine
+  store as well as the home, and a store that answered late (a coding-tree
+  restart inside its 60 s cooldown) is transient. A write error past the
+  repair's four minutes, and a failed boot scan, are still the next restart's.
 
 ## Designed behaviour
 
@@ -614,3 +641,16 @@ ingest names: the one the channel's own transport hands its turns to
 
 So a dispatch succeeds or fails as the spec says, and no check's setup or
 verdict moves.
+
+## Re-read for the M61 fix round (2026-12-18)
+
+`f48063834` and `388c4f35e` staled the `manager.ex` pin, pinned whole.
+- `f48063834` added the repair while running: a failed local terminal write
+  is no longer only logged and dropped, it is written again on a bounded
+  schedule, and a failed admission runs `Ledger.recover_pending` (admission,
+  not modelled). The spec gains `RepairsWrite`, `MaxRepairs`,
+  `MaxWriteFailures`, `MgrRepair` and checks 35 and 36; HARNESS-4 narrows.
+  Every earlier check keeps its verdict.
+- `388c4f35e` moved the fence check from the Manager's boot into the machine
+  store, which this spec does not model (see Not modelled); no delivery
+  changes.

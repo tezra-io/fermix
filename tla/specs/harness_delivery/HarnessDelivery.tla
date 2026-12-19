@@ -10,7 +10,8 @@
 (* active row the Manager no longer tracks, and sends that fail or time    *)
 (* out after they landed. The Manager can crash at every step, including  *)
 (* between the terminal write and the write-back, and during the           *)
-(* write-back itself (a second Repo call).                                 *)
+(* write-back itself (a second Repo call). A terminal write that fails is  *)
+(* written again on the Manager's bounded repair schedule.                 *)
 (*                                                                         *)
 (* Not modelled:                                                           *)
 (* - admission and its refusals (the row starts admitted, the Run started) *)
@@ -104,6 +105,9 @@ CONSTANTS
                     \*            continuation, else dead letter
     MaxAttempts,       \* the worker's dead-letter cap (delivery_max_attempts, default 20)
     MaxManagerCrashes, \* how many times the Manager may die in one behaviour
+    MaxRepairs,        \* the repair's passes after a failed terminal write
+                       \* (@repair_waits, eight in the code)
+    MaxWriteFailures,  \* how many terminal writes may fail in one behaviour
     \* Environment switches: what may happen.
     RunsCanCrash,            \* the Run raises before it reports (abnormal DOWN)
     ManagerCanCrash,         \* the Manager dies and its supervisor restarts it
@@ -151,6 +155,10 @@ CONSTANTS
     CancelsStrandedRow,    \* an owner cancel of an active local row the Manager does not
                            \* track terminalizes it cancelled (cancel_untracked/3,
                            \* manager.ex:1188-1204)
+    RepairsWrite,          \* a failed terminal write is written again on the Manager's
+                           \* bounded repair schedule (after_terminalize_error/5,
+                           \* repair/2, repair_pass/1); off, the code before: a local
+                           \* run's row stayed active until the owner or the next start
     WorkerDeadLettersClient \* the worker dead-letters a client-owned row it selects as
                            \* :handoff_unrecorded and sends nothing (process_row/3,
                            \* delivery_worker.ex:134-149; Delivery.client_owned?/1,
@@ -184,13 +192,18 @@ VARIABLES
     clientCause, \* history: the Manager named a client-owned row's cause (a failed
                  \* dispatch it saw, or an owner halt)
     confirmedTurn, \* history: the Manager saw its continuation dispatch answer :ok
-    lied         \* history: an owner cancel of an active row was answered :already_terminal
+    lied,        \* history: an owner cancel of an active row was answered :already_terminal
+    owed,        \* Manager state: the outcome its repair still owes the row ("none": no
+                 \* repair armed)
+    tries,       \* Manager state: the repair passes armed so far
+    fails        \* environment bound: terminal writes that failed so far
 
 \* History variables (reported, writes, clientCause, confirmedTurn, lied) are
 \* read by no process: they record what already happened so the properties
 \* can refer to the past.
 runVars   == <<rpc, runStale, reported>>
-mgrVars   == <<mbox, mpc, mgrCrashes, tracked>>
+repVars   == <<owed, tries, fails>>
+mgrVars   == <<mbox, mpc, mgrCrashes, tracked, repVars>>
 wkrVars   == <<wpc, wsnap>>
 sndVars   == <<snd, orphans>>
 rowVars   == <<status, delivery, attempts, lastError, leased>>
@@ -225,6 +238,8 @@ TypeOK ==
     /\ leased \in BOOLEAN
     /\ texts \in 0..2 /\ turns \in 0..2 /\ writes \in 0..2
     /\ clientCause \in BOOLEAN /\ confirmedTurn \in BOOLEAN /\ lied \in BOOLEAN
+    /\ owed \in {"none", "result", "crashed", "interrupted", "cancelled"}
+    /\ tries \in 0..MaxRepairs /\ fails \in 0..MaxWriteFailures
 
 -----------------------------------------------------------------------------
 Min(a, b) == IF a < b THEN a ELSE b
@@ -269,8 +284,8 @@ RunReports ==
     /\ rpc' = "gone"
     /\ reported' = TRUE
     /\ mbox' = IF runStale THEN mbox ELSE mbox \o <<"report", "down_normal">>
-    /\ UNCHANGED <<origin, runStale, mpc, mgrCrashes, tracked, wkrVars, sndVars,
-                   rowVars, seenVars, ghostVars>>
+    /\ UNCHANGED <<origin, runStale, mpc, mgrCrashes, tracked, repVars, wkrVars,
+                   sndVars, rowVars, seenVars, ghostVars>>
 
 \* The Run raises before its report: only an abnormal DOWN reaches the
 \* Manager (manager.ex:323-325). After report_and_stop it cannot crash:
@@ -280,8 +295,8 @@ RunCrashes ==
     /\ rpc = "running"
     /\ rpc' = "gone"
     /\ mbox' = IF runStale THEN mbox ELSE Append(mbox, "down_crash")
-    /\ UNCHANGED <<origin, runStale, reported, mpc, mgrCrashes, tracked, wkrVars,
-                   sndVars, rowVars, seenVars, ghostVars>>
+    /\ UNCHANGED <<origin, runStale, reported, mpc, mgrCrashes, tracked, repVars,
+                   wkrVars, sndVars, rowVars, seenVars, ghostVars>>
 
 -----------------------------------------------------------------------------
 (* The Harness.Manager process                                             *)
@@ -290,6 +305,7 @@ RunCrashes ==
 (*     ^                        | error, :already_terminal       handoff   *)
 (*     +------------------------+----------------------------------+       *)
 (*   crash --> reconcile --> reconciling --> [terminal write] ...          *)
+(*   idle with an outcome owed --repair--> [terminal write] ...            *)
 
 \* The Manager acts on a report or DOWN only for a run it still tracks,
 \* unless that layer is switched off.
@@ -303,12 +319,32 @@ Knows == tracked \/ ~IgnoresUntrackedRun
 \* and the first delivery lease together, guarded by active status. A worker
 \* cannot select the pending row until that lease ends. The three branches
 \* model failure before home commit, success and a prior terminal commit.
-TerminalWrite(st) ==
-    \/ /\ TerminalWriteCanFail
-       \* after_terminalize_error/4 for a local run: log and drop_run
-       \* (manager.ex:1266-1279, :1306-1309). The row stays active.
+\* What a failed write leaves owed (after_terminalize_error/5, repair/2): the
+\* outcome, which the repair writes again (MgrRepair). The first failure arms
+\* the repair's first pass; a failure while one is armed joins it with its
+\* outcome. A failed pass arms the next, and after its last pass the repair
+\* gives up and leaves the row to the next start (repaired/2).
+OweAfterFailure(st, repairing) ==
+    IF ~RepairsWrite THEN UNCHANGED <<owed, tries>>
+    ELSE IF ~repairing
+         THEN owed' = st /\ tries' = IF owed = "none" THEN 1 ELSE tries
+         ELSE IF tries < MaxRepairs
+              THEN tries' = tries + 1 /\ UNCHANGED owed
+              ELSE owed' = "none" /\ tries' = 0
+
+\* A pass that wrote the row, or found it terminal, ends the repair; any
+\* other write leaves an armed repair to find the row terminal on its pass.
+OweAfterWrite(repairing) ==
+    IF repairing THEN owed' = "none" /\ tries' = 0 ELSE UNCHANGED <<owed, tries>>
+
+TerminalWrite(st, repairing) ==
+    \/ /\ TerminalWriteCanFail /\ fails < MaxWriteFailures
+       \* after_terminalize_error/5 for a local run: log, drop_run and
+       \* repair/2 (manager.ex). The row stays active.
+       /\ fails' = fails + 1
        /\ mpc' = "idle"
        /\ tracked' = FALSE
+       /\ OweAfterFailure(st, repairing)
        /\ UNCHANGED <<status, writes, leased>>
     \/ /\ status = "active" \/ ~GuardedTerminalUpdate
        \* {:ok, row} -> post_terminal/5 (manager.ex:1256, :1283-1289).
@@ -316,15 +352,17 @@ TerminalWrite(st) ==
        /\ writes' = Sat(writes + 1)
        /\ leased' = LeasesFirstAttempt
        /\ mpc' = "writeback"
-       /\ UNCHANGED tracked
+       /\ OweAfterWrite(repairing)
+       /\ UNCHANGED <<tracked, fails>>
     \/ /\ status /= "active" /\ GuardedTerminalUpdate
        \* {:error, :already_terminal} -> resolve_after_race: drop, never
        \* re-deliver or re-continue (manager.ex:1257, :1299-1304).
        /\ mpc' = "idle"
        /\ tracked' = FALSE
-       /\ UNCHANGED <<status, writes, leased>>
+       /\ OweAfterWrite(repairing)
+       /\ UNCHANGED <<status, writes, leased, fails>>
 
-TerminalWriteKeeps == UNCHANGED <<mpc, status, writes, tracked, leased>>
+TerminalWriteKeeps == UNCHANGED <<mpc, status, writes, tracked, leased, repVars>>
 
 MgrKeeps == UNCHANGED <<origin, runVars, mgrCrashes, wkrVars, sndVars, delivery,
                         attempts, lastError, seenVars, clientCause, confirmedTurn, lied>>
@@ -335,7 +373,7 @@ MgrKeeps == UNCHANGED <<origin, runVars, mgrCrashes, wkrVars, sndVars, delivery,
 MgrReport ==
     /\ mpc = "idle" /\ mbox /= <<>> /\ Head(mbox) = "report"
     /\ mbox' = Tail(mbox)
-    /\ IF Knows THEN TerminalWrite("result") ELSE TerminalWriteKeeps
+    /\ IF Knows THEN TerminalWrite("result", FALSE) ELSE TerminalWriteKeeps
     /\ MgrKeeps
 
 \* handle_info({:DOWN, ...}) -> handle_down/3 (manager.ex:323-325, :1227-1233):
@@ -345,7 +383,7 @@ MgrCleanDown ==
     /\ mpc = "idle" /\ mbox /= <<>> /\ Head(mbox) = "down_normal"
     /\ mbox' = Tail(mbox)
     /\ IF Knows /\ ~CleanDownDropsOnly
-       THEN TerminalWrite("crashed")
+       THEN TerminalWrite("crashed", FALSE)
        ELSE TerminalWriteKeeps
     /\ MgrKeeps
 
@@ -355,7 +393,7 @@ MgrCrashDown ==
     /\ mpc = "idle" /\ mbox /= <<>> /\ Head(mbox) = "down_crash"
     /\ mbox' = Tail(mbox)
     /\ IF Knows /\ CrashDownTerminalizes
-       THEN TerminalWrite("crashed")
+       THEN TerminalWrite("crashed", FALSE)
        ELSE TerminalWriteKeeps
     /\ MgrKeeps
 
@@ -367,14 +405,26 @@ MgrReconcileScan ==
     /\ mpc = "reconcile"
     /\ \/ mpc' = IF ReconcilesAtBoot /\ status = "active" THEN "reconciling" ELSE "idle"
        \/ ReconcileScanCanFail /\ mpc' = "idle"
-    /\ UNCHANGED <<origin, runVars, mbox, mgrCrashes, tracked, wkrVars, sndVars,
-                   rowVars, seenVars, ghostVars>>
+    /\ UNCHANGED <<origin, runVars, mbox, mgrCrashes, tracked, repVars, wkrVars,
+                   sndVars, rowVars, seenVars, ghostVars>>
 
 \* reconcile_row/2 for a local starting/running row: terminalize it
 \* interrupted, then the same post_terminal (manager.ex:1615-1619,1283).
 MgrReconcileRow ==
     /\ mpc = "reconciling"
-    /\ TerminalWrite("interrupted")
+    /\ TerminalWrite("interrupted", FALSE)
+    /\ UNCHANGED mbox
+    /\ MgrKeeps
+
+\* handle_info({:harness_repair, token}) -> repair_pass/1 (manager.ex): the
+\* Manager's own timer, served between callbacks like a message. It writes
+\* the owed outcome again with no run info (write_again/2), and a written
+\* row goes on to the same write-back and hand-off. The pass first runs
+\* Ledger.recover_pending, which settles the claims of runs the home never
+\* published: admission, not modelled.
+MgrRepair ==
+    /\ mpc = "idle" /\ owed /= "none"
+    /\ TerminalWrite(owed, TRUE)
     /\ UNCHANGED mbox
     /\ MgrKeeps
 
@@ -399,8 +449,8 @@ MgrWriteback ==
        ELSE /\ mpc' = "handoff"
             /\ snd' = [snd EXCEPT !["mgr"] = "flying"]
             /\ UNCHANGED <<tracked, delivery, lastError, clientCause>>
-    /\ UNCHANGED <<origin, runVars, mbox, mgrCrashes, wkrVars, orphans, status,
-                   attempts, leased, seenVars, writes, confirmedTurn, lied>>
+    /\ UNCHANGED <<origin, runVars, mbox, mgrCrashes, repVars, wkrVars, orphans,
+                   status, attempts, leased, seenVars, writes, confirmedTurn, lied>>
 
 \* The sender answered :ok. mark_continued/2 or deliver_and_mark/2 then
 \* mark_delivered/2: one Repo call, an unguarded UPDATE by id
@@ -438,8 +488,8 @@ MgrResolve ==
     /\ snd' = [snd EXCEPT !["mgr"] = "none"]
     /\ mpc' = "idle"
     /\ tracked' = FALSE
-    /\ UNCHANGED <<origin, runVars, mbox, mgrCrashes, wkrVars, orphans, status,
-                   attempts, leased, seenVars, writes, lied>>
+    /\ UNCHANGED <<origin, runVars, mbox, mgrCrashes, repVars, wkrVars, orphans,
+                   status, attempts, leased, seenVars, writes, lied>>
 
 \* handle_call({:cancel, run_id, :owner}) for a run absent from the runs map
 \* -> cancel_untracked/3 (manager.ex:278-281, :1188-1204): Ledger.get, then for
@@ -458,7 +508,7 @@ OwnerCancelUntracked ==
     /\ OwnerCancels
     /\ mpc = "idle" /\ ~tracked /\ status = "active"
     /\ \/ /\ CancelsStrandedRow
-          /\ TerminalWrite("cancelled")
+          /\ TerminalWrite("cancelled", FALSE)
           /\ UNCHANGED lied
        \/ /\ ~CancelsStrandedRow
           /\ lied' = TRUE
@@ -500,7 +550,8 @@ MgrCrash ==
     /\ wsnap' = IF RestForOne THEN 0 ELSE wsnap
     /\ rpc' = IF RestForOne THEN "gone" ELSE rpc
     /\ runStale' = (~RestForOne /\ rpc = "running")
-    /\ UNCHANGED <<origin, reported, rowVars, seenVars, ghostVars>>
+    /\ owed' = "none" /\ tries' = 0
+    /\ UNCHANGED <<origin, reported, fails, rowVars, seenVars, ghostVars>>
 
 -----------------------------------------------------------------------------
 (* The hand-off lease and the clock *)
@@ -652,6 +703,7 @@ Init ==
     /\ leased = FALSE
     /\ texts = 0 /\ turns = 0
     /\ writes = 0 /\ clientCause = FALSE /\ confirmedTurn = FALSE /\ lied = FALSE
+    /\ owed = "none" /\ tries = 0 /\ fails = 0
 
 \* The legitimate end: every process has finished its work. The Run is gone,
 \* the Manager is idle with an empty mailbox, the worker has nothing due and
@@ -662,6 +714,7 @@ Done ==
     /\ rpc = "gone"
     /\ mbox = <<>>
     /\ mpc = "idle"
+    /\ owed = "none"
     /\ wpc = "idle"
     /\ ~WorkerCanSelect
     /\ orphans = [k \in Kinds |-> 0]
@@ -670,7 +723,7 @@ Terminated == Done /\ UNCHANGED vars
 
 MgrStep ==
     \/ MgrReport \/ MgrCleanDown \/ MgrCrashDown
-    \/ MgrReconcileScan \/ MgrReconcileRow \/ MgrWriteback \/ MgrResolve
+    \/ MgrReconcileScan \/ MgrReconcileRow \/ MgrRepair \/ MgrWriteback \/ MgrResolve
 
 WkrStep == WkrTick \/ WkrResolve \/ WkrDeadLetter
 
