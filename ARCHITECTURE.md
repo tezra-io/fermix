@@ -1586,9 +1586,11 @@ the receipt, all physical write roots and the appropriate capacity in one
 transaction. Interactive and one-shot work have separate limits and the
 same checkout locks. `Memory.Repo` keeps the home route, continuation and
 delivery projection. `Coding.Home.Cutover` freezes the legacy inventory and
-verifies the machine commit before enabling admission. Rollback requires
-the compatibility reader that honors the fence and preserves `code_briefs`.
-New work verifies the executor and its import marker against this home's
+verifies the machine commit before enabling admission. Rollback goes back
+only to a floor-aware release: it refuses `coding.db` by the ledger move's
+floor, admits no one-shot run while it does or wherever `memory.db` holds the
+ledger fence, and keeps Code's settings it does not know (`docs/RELEASING.md`,
+*Rollback* and *First floor-aware release*). New work verifies the executor and its import marker against this home's
 epoch. For an admitted run, the home looks up its original executor and the
 machine checks that identity inside its writer before recording the session,
 progress or outcome. This path needs no new admission or epoch file read.
