@@ -102,9 +102,13 @@ generation and store floors its data satisfy, and to no older one.
   it does not know, and every value its boot guards refuse, names them once at
   warning, and writes them back unchanged when it saves; a file at or below its
   generation is its own, and an unknown key or refused value there is still
-  refused as a typo. A refused value that other keys are checked against
-  withholds them all, and one a cue or env source cannot run without withholds
-  that source, so nothing runs on a default it was not written for. The boot's
+  refused as a typo. A withheld value counts as never chosen, so nothing runs
+  on a default it was not written for: one that other keys are checked against
+  withholds them all, one a cue source cannot run without withholds that
+  source, one whose default would widen what is shared or where data goes runs
+  its section with its own switch off, and one with neither a switch nor a
+  state where nothing is chosen (an agent provider, a transcription or place
+  search backend, an env source) still stops the boot. The boot's
   move of keys between the two files changes nothing while either is stamped
   above the engine's generation. The registry is kept per file, with the values
   each guard accepts, so a change that adds or removes a settings key, moves one
