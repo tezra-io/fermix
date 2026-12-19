@@ -468,10 +468,12 @@ jobs:
   # (docs/RELEASING.md, Rollback): that release's published app engine seeds a
   # home, the candidate upgrades it, the target takes it back and saves a
   # setting, and the candidate starts on it twice more. The target is named in
-  # scripts/release/rollback_target.json; the first floor-aware release names
-  # none, and any other file without a target fails here. A release that says it
-  # is the first floor-aware one rehearses nothing, so its claim (settings
-  # generation 1, no store floor declared) is checked against the code instead.
+  # scripts/release/rollback_target.json. Two releases name none, because no
+  # older release reads their data: the first floor-aware release, and one that
+  # raises a memory.db floor; any other file without a target fails here. Either
+  # rehearses nothing, so its claim is checked against the code instead
+  # (rollback_target_test.exs: settings generation 1 and no store floor declared;
+  # or this build's own version and a memory.db floor its migrations declare).
   rollback-rehearsal:
     name: Rehearse rollback to the target release
     needs: sign-candidate
@@ -507,7 +509,7 @@ jobs:
           mix deps.get
           mix compile --warnings-as-errors
 
-      - name: Check the first floor-aware claim
+      - name: Check the claim that no older release reads this candidate's data
         if: steps.target.outputs.tag == ''
         env:
           MIX_ENV: test

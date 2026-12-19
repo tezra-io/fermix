@@ -95,13 +95,15 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertIn("uv run scripts/release/verify_coding_rollback.py", job)
         self.assertIn("mix compile --warnings-as-errors", job)
 
-    # The first floor-aware release names no target and rehearses nothing, so
-    # its claim is held to the code by a step that fails, never by a notice alone.
-    def test_the_first_floor_aware_claim_is_checked_by_a_step_that_can_fail(self):
+    # A release no older release reads (the first floor-aware one, or one that
+    # raises a memory.db floor) names no target, and the target script prints an
+    # empty tag for it, so it rehearses nothing: its claim is held to the code by
+    # a step that fails, never by a notice alone.
+    def test_a_claim_that_no_older_release_reads_the_data_is_checked_by_a_step_that_can_fail(self):
         job = self.release.split("  rollback-rehearsal:\n", 1)[1].split("\n  stage-release:\n", 1)[0]
         steps = job.split("\n      - ")
         claim = [step for step in steps if "rollback_target_test.exs" in step]
-        self.assertEqual(len(claim), 1, "one step checks the first floor-aware claim")
+        self.assertEqual(len(claim), 1, "one step checks the claim that no older release reads the data")
         self.assertIn("if: steps.target.outputs.tag == ''", claim[0])
         self.assertIn(
             "mix test --warnings-as-errors apps/fermix_core/test/fermix_core/release/rollback_target_test.exs",
@@ -111,6 +113,15 @@ class ReleaseWorkflowTest(unittest.TestCase):
             if "erlef/setup-beam@" in step or "mix compile --warnings-as-errors" in step:
                 with self.subTest(step=step.splitlines()[0]):
                     self.assertNotIn("if:", step, "the claim check needs the build as much as the rehearsal")
+
+    def test_every_step_that_needs_a_target_skips_when_there_is_none(self):
+        job = self.release.split("  rollback-rehearsal:\n", 1)[1].split("\n  stage-release:\n", 1)[0]
+        needs_target = ("download-artifact@", "cosign-installer@", "gh release download", "verify_coding_rollback.py")
+        steps = [step for step in job.split("\n      - ") if any(use in step for use in needs_target)]
+        self.assertEqual(len(steps), 4)
+        for step in steps:
+            with self.subTest(step=step.splitlines()[0]):
+                self.assertIn("if: steps.target.outputs.tag != ''", step)
 
     def test_ci_runs_intel_and_release_script_tests_as_required_gates(self):
         self.assertIn("macos-15-intel", self.ci)
