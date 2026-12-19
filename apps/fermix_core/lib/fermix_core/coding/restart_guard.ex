@@ -2,13 +2,17 @@ defmodule FermixCore.Coding.RestartGuard do
   @moduledoc """
   Own one optional coding subsystem. The linked OTP supervisor handles
   ordinary failures. An exhausted restart budget delays its next start
-  locally instead of restarting the home or dropping Code for this boot.
+  locally instead of restarting the home: it is tried again once a minute,
+  at most 30 times, then it stays stopped until the engine restarts.
+  One failure is logged when it starts and once when it ends, whether the
+  subsystem runs again or the retries run out.
   Only infrastructure is restarted. A paid turn is never a child spec here.
   """
   use GenServer
   require Logger
 
   @cooldown_ms 60_000
+  @max_retries 30
 
   @spec start_link({module(), keyword()}) :: GenServer.on_start()
   def start_link({module, opts}) when is_atom(module) and is_list(opts),
@@ -17,33 +21,60 @@ defmodule FermixCore.Coding.RestartGuard do
   @impl true
   def init(target) do
     Process.flag(:trap_exit, true)
-    {:ok, start(target)}
+    {:ok, start(target, 0)}
   end
 
   @impl true
   def handle_info({:EXIT, child, reason}, %{child: child} = state) when is_pid(child),
-    do: {:noreply, pause(state.target, reason)}
+    do: {:noreply, failed(state.target, reason, 0)}
 
   def handle_info({:retry, token}, %{retry: token} = state) when is_reference(token),
-    do: {:noreply, start(state.target)}
+    do: {:noreply, start(state.target, state.retries)}
 
   def handle_info(_, state), do: {:noreply, state}
 
-  defp start({module, opts} = target) do
+  # `retries` counts the starts tried since this failure began; 0 is none.
+  defp start({module, opts} = target, retries) do
     case module.start_link(opts) do
-      {:ok, child} -> %{target: target, child: child}
-      {:error, reason} -> pause(target, reason)
+      {:ok, child} ->
+        :ok = recovered(module, retries)
+        %{target: target, child: child}
+
+      {:error, reason} ->
+        failed(target, reason, retries)
     end
   end
 
-  defp pause({module, _} = target, reason) do
+  defp recovered(_module, 0), do: :ok
+
+  defp recovered(module, retries) do
+    Logger.warning("#{inspect(module)} is running again after #{retries} retries")
+  end
+
+  defp failed({module, _} = target, reason, 0) do
     Logger.error(
-      "Pausing #{inspect(module)} after a coding infrastructure failure: #{inspect(reason, limit: 4)}"
+      "Pausing #{inspect(module)} after a coding infrastructure failure: #{inspect(reason, limit: 4)}; " <>
+        "trying again every minute, at most #{@max_retries} times"
     )
 
+    pause(target, 1)
+  end
+
+  defp failed({module, _} = target, reason, @max_retries) do
+    Logger.error(
+      "#{inspect(module)} failed #{@max_retries} retries, last with #{inspect(reason, limit: 4)}; " <>
+        "it stays stopped until the engine restarts"
+    )
+
+    %{target: target, stopped: reason}
+  end
+
+  defp failed(target, _reason, retries), do: pause(target, retries + 1)
+
+  defp pause(target, retries) do
     token = make_ref()
     Process.send_after(self(), {:retry, token}, @cooldown_ms)
-    %{target: target, retry: token}
+    %{target: target, retry: token, retries: retries}
   end
 
   @impl true

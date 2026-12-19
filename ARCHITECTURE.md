@@ -1604,7 +1604,9 @@ before answering calls. A writer failure restarts its dependents under
 `:rest_for_one`, so a stale lease or monitor cannot authorize another turn.
 Discovery has a separate restart budget. `Coding.RestartGuard` gives an
 exhausted subtree a local cooldown and starts its infrastructure again
-without restarting chat. Losing discovery alone leaves running work intact.
+without restarting chat, once a minute and at most 30 times; past that it
+stays stopped until the engine restarts. Losing discovery alone leaves
+running work intact.
 The private `WorkerManager` opens the packaged `erlexec` on demand with
 `coding.boot`, verifies the build and watches each operation owner. Only
 `fermix_coding` and its small dependency set start in that VM. Distribution
