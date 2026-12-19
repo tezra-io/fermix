@@ -4,7 +4,6 @@ defmodule FermixCore.Coding.CatalogTest do
   alias FermixCore.Coding.Executor.Discovery
   alias FermixCore.Coding.Executor.Folders
   alias FermixCore.Coding.Executor.Transcript
-  alias FermixCore.Coding.Store.Catalog
   alias FermixCore.Coding.Store.Inventory
   alias FermixCore.Coding.Store.Pages
   alias FermixCore.Harness.MachineStore
