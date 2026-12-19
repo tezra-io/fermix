@@ -1664,8 +1664,10 @@ container started again keeps the kernel's boot id). The fence check
 counts a group recorded under another boot as gone without asking about
 its number, which may since name another process. While this boot cannot
 be read, a group recorded under a boot stays fenced as
-`{:boot_unverified, reason}`, and each pass reads the boot again; a group
-recorded with no boot is asked about by its number alone.
+`{:boot_unverified, reason}`, and a pass reads the boot again in a process
+of its own whose answer the store takes as a message, so a read that hangs
+keeps no store call waiting, and a readable answer checks the fences at
+once; a group recorded with no boot is asked about by its number alone.
 `device/coding.db` carries store floors (*Configuration*, *Rollback*): an
 engine that does not know a floor the file holds leaves it as it is and
 finds the store unavailable.

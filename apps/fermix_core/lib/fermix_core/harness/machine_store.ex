@@ -31,8 +31,10 @@ defmodule FermixCore.Harness.MachineStore do
   `:open?` (whether an agent can run here), `:group_check` (the process
   group probe, `FermixNif.check_pgid/1` unless a test passes its own),
   `:read_boot` (how this boot's identity is read, `Coding.Executor.BootIdentity.read/0`:
-  read at start and recorded beside each group dispatched; under `mix test` a
-  fixed one unless the test passes its own, so no test spawns a host command),
+  read at start and recorded beside each group dispatched, and while it is
+  unread, again by the fence check in a process of its own
+  (`Coding.Store.Recovery`); under `mix test` a fixed one unless the test
+  passes its own, so no test spawns a host command),
   `:clock` (this computer's time in Unix seconds, `System.os_time(:second)`
   unless a test passes its own: every catalog operation runs at it, so a
   list, a session's details and an observation read another app's writes in
@@ -226,6 +228,7 @@ defmodule FermixCore.Harness.MachineStore do
       group_check: Keyword.get(opts, :group_check, &FermixNif.check_pgid/1),
       read_boot: read_boot,
       boot: read_boot.(),
+      reading_boot: nil,
       clock: Keyword.get(opts, :clock, fn -> System.os_time(:second) end),
       timer_enabled: Keyword.get(opts, :timer_enabled, @compiled_env != :test),
       fences: Recovery.idle()
@@ -505,6 +508,12 @@ defmodule FermixCore.Harness.MachineStore do
 
   defp notice({:recheck_fences, token}, state) when is_reference(token),
     do: {:noreply, Recovery.due(state, token)}
+
+  defp notice({:boot_read, tag, boot}, state) when is_reference(tag),
+    do: {:noreply, Recovery.boot_answered(state, tag, boot)}
+
+  defp notice({:DOWN, ref, :process, _, reason}, %{reading_boot: {_tag, ref}} = state),
+    do: {:noreply, Recovery.boot_lost(state, ref, reason)}
 
   defp notice({:DOWN, ref, :process, _, _}, %{drain: %{watch: ref}} = state),
     do: {:noreply, Map.delete(state, :drain)}

@@ -15,7 +15,8 @@ defmodule FermixCore.Coding.Executor.BootIdentity do
   every process in it, and its new first process starts later. Elsewhere, or
   when any of them cannot be read, it is an error with its reason, and
   `Coding.Store.Recovery` holds a group recorded under a boot, logged as
-  unverified, and reads the boot again on each pass until it can be read.
+  unverified, and reads the boot again beside the store, one read at a time,
+  until it can be read.
   """
 
   alias FermixCore.CommandRunner

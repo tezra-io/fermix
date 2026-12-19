@@ -6,6 +6,7 @@ defmodule FermixCore.Coding.AdmissionTest do
   alias Exqlite.Sqlite3
   alias FermixCore.Coding.Executor.RestartGuard
   alias FermixCore.Coding.Executor.Supervisor, as: CodingSupervisor
+  alias FermixCore.Coding.Store.Recovery
   alias FermixCore.Coding.Telemetry
   alias FermixCore.Harness.MachineStore
   alias FermixTestSupport.SafeRm
@@ -334,19 +335,31 @@ defmodule FermixCore.Coding.AdmissionTest do
       refute_received {:probe, 42}
     end
 
-    # A boot that could not be read is read again on each pass while it is
-    # unread, so the folder is not locked for the engine's whole life.
-    test "is released once this boot can be read again, with no restart", ctx do
+    # A boot that could not be read is read again while it is unread, so
+    # the folder is not locked for the engine's whole life. The read runs
+    # beside the store, so one that hangs keeps no call waiting, and a
+    # readable answer checks the fences at once.
+    test "is released once this boot can be read again, with no restart, and a read held open keeps no call waiting",
+         ctx do
       fence(ctx.store, "a", "/one", 42)
-      reads = start_supervised!(Supervisor.child_spec({Agent, fn -> [] end}, id: :boot_reads))
-      answers = start_supervised!(Supervisor.child_spec({Agent, fn -> :enoent end}, id: :boot))
+      test = self()
+      reads = start_supervised!(Supervisor.child_spec({Agent, fn -> :unread end}, id: :boot))
 
+      # The store's own read as it starts finds nothing; each later read is
+      # held for the test to answer.
       read_boot = fn ->
-        Agent.update(reads, &[:read | &1])
+        case Agent.get_and_update(reads, &{&1, :held}) do
+          :unread ->
+            {:error, :enoent}
 
-        case Agent.get(answers, & &1) do
-          :enoent -> {:error, :enoent}
-          boot -> {:ok, boot}
+          :held ->
+            send(test, {:reading, self()})
+
+            receive do
+              {:answer, boot} -> boot
+            after
+              30_000 -> {:error, :unanswered}
+            end
         end
       end
 
@@ -363,15 +376,41 @@ defmodule FermixCore.Coding.AdmissionTest do
         assert failed == %{{"a", "boot_1"} => {:boot_unverified, :enoent}}
       end)
 
-      Agent.update(answers, fn _ -> "boot-b" end)
-      assert {:ok, %{released: 1, failed: failed}} = exec(s, :recheck_fences)
+      assert_receive {:reading, reader}, 10_000
+      %{reading_boot: reading} = :sys.get_state(s)
+      assert {:ok, "ex_" <> _} = exec(s, :executor_id)
+      assert {:ok, %{released: 0}} = exec(s, :recheck_fences)
+      assert %{reading_boot: ^reading} = :sys.get_state(s)
+
+      prove(ctx, 42, {:error, :esrch})
+      send(reader, {:answer, {:ok, "boot-a"}})
+      assert_receive {:probe, 42}, 10_000
+      assert {:ok, %{released: 0, failed: failed}} = exec(s, :recheck_fences)
       assert failed == %{}
-      refute_received {:probe, 42}
+      assert {:ok, {:new, _}} = exec(s, {:reserve, run("next", :one_shot, "/one")})
 
       # Read once it answers, never again.
-      reads_then = length(Agent.get(reads, & &1))
-      assert {:ok, %{released: 0}} = exec(s, :recheck_fences)
-      assert length(Agent.get(reads, & &1)) == reads_then
+      assert %{boot: {:ok, "boot-a"}, reading_boot: nil} = :sys.get_state(s)
+    end
+
+    # A read that ends without an answer leaves the boot unread, for the
+    # next pass to read again; an answer from a read the store stopped
+    # waiting on changes nothing.
+    test "a read that ends without an answer is read again at the next check" do
+      tag = make_ref()
+      monitor = make_ref()
+      state = %{status: :open, boot: {:error, :enoent}, reading_boot: {tag, monitor}}
+
+      log =
+        capture_log(fn ->
+          assert %{boot: {:error, {:boot_read_lost, :killed}}, reading_boot: nil} =
+                   lost = Recovery.boot_lost(state, monitor, :killed)
+
+          assert Recovery.boot_answered(lost, tag, {:ok, "boot-b"}) == lost
+          assert Recovery.boot_answered(state, make_ref(), {:ok, "boot-b"}) == state
+        end)
+
+      assert log =~ "ended without an answer (:killed)"
     end
 
     test "one recorded without a boot is asked about by its number", ctx do
