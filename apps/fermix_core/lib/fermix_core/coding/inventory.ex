@@ -305,9 +305,10 @@ defmodule FermixCore.Coding.Inventory do
 
   @doc """
   Claude Code's live list decides who holds each Claude session Fermix is
-  not running: a listed one is open in another app, any other is free. A
-  session with a turn in flight, or one that ended since the list was
-  read, keeps its hold until the next read. Returns the tasks it moved.
+  not running: a listed one is open in another app, any other is free,
+  including one another app wrote to since the last read. A session with a
+  turn in flight, or one that ended since the list was read, keeps its hold
+  until the next read. Returns the tasks it moved.
   """
   @spec holders(term(), map(), [String.t()], integer()) :: {:ok, [String.t()]} | {:error, term()}
   def holders(conn, s, live, read_at) when is_map(s) and is_list(live) and is_integer(read_at) do
@@ -317,7 +318,7 @@ defmodule FermixCore.Coding.Inventory do
     sql = """
     UPDATE coding_threads SET holder=#{held}
     WHERE vendor='claude' AND role='primary' AND native_id IS NOT NULL
-      AND holder IN ('idle','external') AND holder!=#{held}
+      AND holder IN ('idle','external','unknown') AND holder!=#{held}
       AND task_id IN (SELECT task_id FROM coding_tasks WHERE home=?1 AND owner=?2)
       AND NOT EXISTS (SELECT 1 FROM coding_turns v WHERE v.task_id=coding_threads.task_id
         AND (v.ended_at IS NULL OR v.ended_at>=?4))

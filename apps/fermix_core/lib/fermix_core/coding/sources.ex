@@ -144,10 +144,13 @@ defmodule FermixCore.Coding.Sources do
        when is_binary(id) and byte_size(id) in 1..256 and is_binary(cwd) and is_integer(at) do
     location = location(cwd, source, opts)
 
+    # Another app-server reads a thread a terminal or editor has open as
+    # not loaded, so neither that nor idle shows a hold: Codex's resume
+    # refuses a second writer, and that refusal alone marks one.
     status =
       case row["status"] do
         %{"type" => "active"} -> "external"
-        %{"type" => "idle"} -> "idle"
+        %{"type" => type} when type in ["idle", "notLoaded"] -> "idle"
         _ -> "unknown"
       end
 

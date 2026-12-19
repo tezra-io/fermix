@@ -1842,7 +1842,8 @@ opens and every five seconds while it stays open, that is until
 `coding_close` or ten minutes after its last `coding_open`, `coding_live` or
 `coding_history`; a change arrives as a row change. A Codex session is
 `open_elsewhere` only after Codex refused a resume because another app was
-writing. It still offers `turn` as a try, and an accepted try clears it.
+writing: Codex shows no other app's hold, so it never reads as
+`verification_required` for one. It still offers `turn` as a try, and an accepted try clears it.
 A Claude turn that hands work to a helper in the background stays
 `running` until Claude has answered the helper's report, which it does in
 a turn of its own that Fermix counts as part of the same one; a stop ends it
@@ -1878,8 +1879,11 @@ Without `tail`, read history again on a change.
 
 Use `allowed_actions` to render the current controls. `restriction` explains
 blocked actions. Opening or following a row grants no launch authority.
-`verification_required` means native status must be checked through
-`coding_options` before continuing. `folder_unavailable` means the working
+`verification_required` means another app wrote to a Claude session
+since the computer last read Claude Code's live list, so who holds it is
+not known. The computer reads that list while the session is open and on
+`coding_refresh`, and the row then changes to a hold or a free session;
+`coding_options` checks nothing. `folder_unavailable` means the working
 directory is gone from that computer or is one Code never opens, such as the
 home folder itself, so no grant can cover it, not even one on a folder around
 it: only `forget` is offered, and opening it answers `folder_unavailable`.

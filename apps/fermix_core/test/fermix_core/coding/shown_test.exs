@@ -64,10 +64,13 @@ defmodule FermixCore.Coding.ShownTest do
          every_ms: @lease_ms * 2}
       )
 
-    %{store: store, source: s, id: id, live: live, clock: clock, shown: shown}
+    %{store: store, source: s, id: id, live: live, clock: clock, shown: shown, row: row}
   end
 
   defp catalog(store, op), do: MachineStore.operation({:catalog, op}, server: store)
+
+  defp base(ctx), do: ctx.row
+  defp row_cwd(ctx), do: ctx.row.cwd
 
   defp hold(ctx) do
     assert {:ok, %{rows: [row]}} = catalog(ctx.store, {:list, ctx.source, %{}})
@@ -104,6 +107,30 @@ defmodule FermixCore.Coding.ShownTest do
     tick(ctx)
     read(ctx)
     refute_received {:coding_index, _}
+  end
+
+  test "another app's write to an open session is settled by the next read, never left unverified",
+       ctx do
+    assert {:ok, :approved} = catalog(ctx.store, {:grant, ctx.source, "folder", 1})
+    :ok = Shown.open(ctx.shown, ctx.source, ctx.id)
+    read(ctx)
+    assert hold(ctx) == {"idle", "idle"}
+
+    assert {:ok, %{rows: [row]}} = catalog(ctx.store, {:list, ctx.source, %{}})
+    seen = %{native_id: "native_1", updated_at: 2, source: "cli", cwd: row_cwd(ctx), holder: nil}
+    assert {:ok, 1} = catalog(ctx.store, {:delta, ctx.source, [Map.merge(base(ctx), seen)]})
+
+    assert {:ok, %{rows: [%{holder: "unknown", restriction: "verification_required"}]}} =
+             catalog(ctx.store, {:list, ctx.source, %{}})
+
+    tick(ctx)
+    read(ctx)
+
+    assert {:ok, %{rows: [%{holder: "idle", restriction: nil} = settled]}} =
+             catalog(ctx.store, {:list, ctx.source, %{}})
+
+    assert "turn" in settled.allowed_actions
+    assert row.revision < settled.revision
   end
 
   test "Close, or a lease no read renews, ends the reads", ctx do

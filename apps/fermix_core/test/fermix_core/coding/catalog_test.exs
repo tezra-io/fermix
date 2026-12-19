@@ -226,7 +226,7 @@ defmodule FermixCore.Coding.CatalogTest do
     assert changed.updated_at == now - 5
   end
 
-  test "Claude's live list moves a hold both ways, never Codex's, a doubt or one just ended",
+  test "Claude's live list moves a hold both ways and settles a doubt, never Codex's or one just ended",
        ctx do
     s = %{ctx.source | vendor: "claude"}
     claude = &%{entry(&1, ctx) | agent: "claude", holder: &2}
@@ -245,11 +245,13 @@ defmodule FermixCore.Coding.CatalogTest do
 
     later = System.os_time(:second) + 60
     assert {:ok, moved} = catalog(ctx, {:holders, s, ~w(native_2 native_3 native_5), later})
-    assert length(moved) == 2
-    assert state.() == %{1 => free, 2 => open, 3 => doubt, 5 => open}
+    assert length(moved) == 3
+    assert state.() == %{1 => free, 2 => open, 3 => open, 5 => open}
     assert {:ok, %{rows: changed}} = catalog(ctx, {:changes, s, cursor, 50})
-    assert changed |> Enum.map(& &1.updated_at) |> Enum.sort() == [1, 2]
-    assert {:ok, []} = catalog(ctx, {:holders, s, ["native_2"], later})
+    assert changed |> Enum.map(& &1.updated_at) |> Enum.sort() == [1, 2, 3]
+    assert {:ok, []} = catalog(ctx, {:holders, s, ~w(native_2 native_3 native_5), later})
+    assert {:ok, [_]} = catalog(ctx, {:holders, s, ["native_2"], later})
+    assert %{3 => ^free} = state.()
 
     seen = Map.merge(claude.(2, nil), %{native_turn: "outside-turn", updated_at: 4})
     assert {:ok, _} = catalog(ctx, {:delta, s, [seen]})

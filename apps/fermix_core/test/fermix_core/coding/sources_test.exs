@@ -187,6 +187,19 @@ defmodule FermixCore.Coding.SourcesTest do
              Sources.codex_page(source, archived, %{"data" => data}, ctx.opts)
   end
 
+  test "Codex names no hold another app-server cannot see, so only its resume arbitrates", ctx do
+    source = %{ctx.source | vendor: "codex"}
+    params = Sources.codex_params(nil)
+    base = %{"cwd" => ctx.project, "updatedAt" => 1}
+
+    data =
+      for {id, status} <- [a: "notLoaded", b: "idle", c: "active", d: "systemError"],
+          do: Map.merge(base, %{"id" => "#{id}", "status" => %{"type" => status}})
+
+    assert {:ok, rows, _} = Sources.codex_page(source, params, %{"data" => data}, ctx.opts)
+    assert Enum.map(rows, & &1.holder) == ~w(idle idle external unknown)
+  end
+
   test "a Codex helper thread keeps its kind and the parent its source names", ctx do
     source = %{ctx.source | vendor: "codex"}
     params = Sources.codex_params(nil)
