@@ -280,7 +280,11 @@ home it cannot read. Making it stop at the first floor-aware release, or ask
 decision and is not built.
 
 **What to take from this branch.** The generic commits, by their ids on
-`feat/m61-code-engine`, in this order:
+`feat/m61-code-engine`, in this order. Every commit marked *copy* writes the
+settings registry copy (`apps/fermix_core/test/fixtures/settings/registry.json`)
+at generation 2, which holds Code's `coding` and `code_briefs` sections: take its
+code and tests, and write the copy once more after the last of them from the
+failing `settings_generation_test.exs` at generation 1.
 
 - `cb3941f97`: every `memory.db` read names its columns (`Memory.Repo`,
   `named_columns_test.exs`), so an added column never moves an older reader's
@@ -294,8 +298,9 @@ decision and is not built.
   `settings_generation_test.exs` at generation 1; `20d8cac5f` (generation 2,
   Code's keys) stays on Code's line, and `cba39af74` (the audit schema snapshot
   the registry staled) is written again on `dev`, not picked.
-- `14d179993`: this rule, `scripts/release/rollback_target.{py,json}` and their
-  tests, and the `rollback-rehearsal` job in `release.yml`.
+- `14d179993`: `scripts/release/rollback_target.{py,json}` and their tests, the
+  `rollback-rehearsal` job in `release.yml`, and an early text of this rule:
+  take the rule's text (*Rollback* above) from this branch's head, not from it.
 - `31741ae7b`, `e745e9aee`, `5f8424e4b`, `dbef80d56`: the shared SQL helpers move
   from `Memory.Repo.KeptSql` to `FermixCore.StoreSql` (the home's kept-kind
   receipts stay in `Memory.Repo.KeptSql`), `Memory.StoreFloor` becomes
@@ -316,12 +321,58 @@ decision and is not built.
   stores.
 - `21535d867`: `rollback_target_test.exs` and the release step that checks the
   first floor-aware claim.
+- `f01486f1d`: every key a section's reader reads is a key the registry holds.
+- `dde6e7113`: the boot's move of this computer's settings stamps the files it
+  writes.
+- `a4d73f0df`: a newer key written over several lines is put back whole.
+- `1e61d91bb` (*copy*): each settings file has its own registry; its copy names
+  Code's `coding` and `code_briefs` sections, so a port to a `dev` without Code
+  rewrites it.
+- `eb1f894eb` (*copy*): a value a newer release accepts is left out and put back,
+  not refused.
+- `c18f31575`: a line inside a multi-line value is never read as a setting.
+- `79f991a33`: the boot moves no setting out of a file stamped above it.
+- `daf914855` (*copy*): a newer value comes back over the default a save renders
+  for it, and the registry's value domains become guards.
+- `b4d2af3ea` (*copy*): a newer coding vendor, cue screen, snapshot sign-in or
+  summaries grant is withheld instead of stopping the boot.
+- `715717e92` (*copy*): keys checked against each other are withheld and put
+  back together.
+- `6829615c5` (*copy*): a source with a kind this build refuses is withheld
+  whole, the other sources running.
+- `1c2863878` (*copy*): a withheld value counts as never chosen (narrow state,
+  section off, or a refusal by name).
+- `137b340b3`: a newer provider table marked primary stops the boot; its special
+  case is replaced by the record in `3e6c899de`.
+- `f2961839a` (*copy*): every lax reader's list is its guard's domain, so no
+  newer value is dropped unsaid, and the `:refuse` guard.
+- `3e6c899de` (*copy*): the record of what a newer key requires, written beside
+  the stamp and applied by an older engine.
+- `9c4bbdf29`: `released.json`, `scripts/release/settings_released.py` and the
+  `preflight` step that refuses an unrecorded generation; the port's release
+  pull request records generation 1 with it.
+- `c31c647aa`: `raises_memory_floor` in `rollback_target.json`, checked against
+  the code.
+- `a287f316a`: the opener scan finds `Sqlite3` under another alias and through
+  `apply/3`.
+- `47a72242e`: the rollback claim reads every store the code declares
+  (`FermixTestSupport.DeclaredStores`).
+- `d453e3404`: the device stores' schema copies hold each table's SQL, indexes
+  and triggers; write the copies again from `dev`'s own stores.
+- `e0cbf1005`: a test holds the registry to every section module's own key list.
+- `a8e747e83`: a section turned back on over a withheld value stays on.
+- `1d515a49b`: the writers that change a settings file in place stamp it.
+- `331cf830b`: the rule's text naming every refusal and the record (taken from
+  the head, as above).
 
 `68c516b31`, `482d524ef` and `e29cf12a5` are `coding.db`'s floor on Code's
 multi-version store and Code's own floors; they do not apply to `dev`'s store,
 and the port below replaces them. The rehearsal's driver, fixtures and
-`rollback_rehearsal_test.exs` stay on Code's line: the candidate's fixture reads
-Code's stores, and the first floor-aware release rehearses nothing.
+`rollback_rehearsal_test.exs` stay on Code's line, with `a7cb6bad3` and
+`dff6bab4d`, which change them: the candidate's fixture reads Code's stores, and
+the first floor-aware release rehearses nothing. `f6718a870` (Code's run-time
+tables in `memory.db`'s copy) and `14de50814` (the management protocol's sentence
+about an engine from before Code) stay on Code's line too.
 
 **Three migration numbers are reserved.** The port gives each floor table the
 number it has on this branch, never `dev`'s next free one: `memory.db` 86
