@@ -302,37 +302,41 @@ defmodule FermixCore.Harness.Adapters.ClaudeHeadlessTest do
     end
   end
 
-  # M98 D10: Claude Code's words when it cannot sign in, as its terminal
-  # `result` event carries them ("Not logged in · Please run /login", quoted
-  # from the 2026-07-26 incident in `Harness.Run`; not yet captured from a
-  # current CLI).
-  describe "signed_out?/1" do
-    test "the words of a run that could not sign in" do
-      event = %{
+  # M98 D10: a run's type comes from Claude Code's structured signals only, by
+  # the rule a Code turn uses (`FermixCoding.Claude.failure/1`), over the
+  # streams Claude Code 2.1.353 printed with no sign-in and with a login it
+  # could not refresh. The last `:failure` an event names is the run's.
+  describe "extract/1 failure" do
+    test "a run that could not sign in ends on signed_out, its words its result" do
+      for {fixture, words} <- [
+            {"claude_2_1_353_not_logged_in.jsonl", "Not logged in · Please run /login"},
+            {"claude_2_1_353_login_expired.jsonl",
+             "Failed to authenticate: OAuth session expired and could not be refreshed"}
+          ] do
+        events = read_events(fixture)
+        assert last_failure(events) == "signed_out", fixture
+        assert extract_value(events, :result_text) == words
+      end
+    end
+
+    # The bad-model stream's result carries HTTP 404, which comes first and
+    # names nothing Fermix has a word for.
+    test "a result's HTTP status comes before its message's tag" do
+      events = read_events("claude_stream_failure.jsonl")
+      assert Enum.any?(events, &(&1["error"] == "model_not_found"))
+      assert last_failure(events) == "native_error"
+    end
+
+    test "words name no failure, and a completed stream names none" do
+      result = %{
         "type" => "result",
         "subtype" => "success",
         "is_error" => true,
         "result" => "Not logged in · Please run /login"
       }
 
-      assert ClaudeHeadless.signed_out?(ClaudeHeadless.extract(event).result_text)
-    end
-
-    # A failed run's `result` can be the model's own final prose, which may
-    # mention the words; only the vendor's sign-in failure leads with them.
-    test "the words inside the model's own prose are not a sign-in failure" do
-      refute ClaudeHeadless.signed_out?(
-               "The staging page showed Not logged in until the session cookie was set; " <>
-                 "the tests now pass."
-             )
-    end
-
-    test "words that are not about the sign-in are not" do
-      words = extract_value(read_events("claude_stream_failure.jsonl"), :result_text)
-
-      assert words =~ "issue with the selected model"
-      refute ClaudeHeadless.signed_out?(words)
-      refute ClaudeHeadless.signed_out?("")
+      refute Map.has_key?(ClaudeHeadless.extract(result), :failure)
+      assert last_failure(read_events("claude_stream_success.jsonl")) == nil
     end
   end
 
@@ -357,6 +361,12 @@ defmodule FermixCore.Harness.Adapters.ClaudeHeadlessTest do
 
   defp extract_value(events, key) do
     Enum.find_value(events, fn event -> Map.get(ClaudeHeadless.extract(event), key) end)
+  end
+
+  defp last_failure(events) do
+    Enum.reduce(events, nil, fn event, kept ->
+      Map.get(ClaudeHeadless.extract(event), :failure, kept)
+    end)
   end
 
   # The rendered option args: everything between the fixed prefix and the

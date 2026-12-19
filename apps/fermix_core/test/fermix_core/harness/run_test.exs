@@ -162,23 +162,15 @@ defmodule FermixCore.Harness.RunTest do
     # and (2026-07-31) backfill the row's own diagnostics tail with the same
     # words, so surfaces that read only the ledger can explain the failure.
     #
-    # The event below is the shape captured verbatim from that run's events.jsonl
-    # (note `subtype: "success"` alongside `is_error: true` — the classification
+    # The stream is Claude Code 2.1.353's own with no sign-in, as captured
+    # (note `subtype: "success"` alongside `is_error: true` — the outcome
     # rides the exit code, not either field).
     #
-    # M98 D10: those words are Claude Code's sign-in failure, so the run's
-    # reason is `signed_out`; the words stay its result.
+    # M98 D10: the message before the result is tagged `authentication_failed`,
+    # so the run's reason is `signed_out`; the words stay its result.
     test "a failed run persists the vendor's own error text as its result artifact", ctx do
-      stub =
-        FakeVendorCli.write!(ctx.stub_dir,
-          lines: [
-            ~s({"type":"system","subtype":"init","session_id":"#{@claude_session}"}),
-            ~s({"type":"result","subtype":"success","is_error":true,) <>
-              ~s("result":"Not logged in · Please run /login"})
-          ],
-          exit_code: 1
-        )
-
+      lines = fixture_lines("claude_2_1_353_not_logged_in.jsonl")
+      stub = FakeVendorCli.write!(ctx.stub_dir, lines: lines, exit_code: 1)
       {run_id, pid} = start_run(ctx, ClaudeHeadless, stub, %{})
 
       assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, 5_000
@@ -191,32 +183,91 @@ defmodule FermixCore.Harness.RunTest do
       assert File.read!(result_path(ctx.runs_root, run_id)) =~ "Not logged in"
     end
 
-    # The model's own prose on a failed run can mention the words; only a result
-    # that leads with them is the vendor's sign-in failure.
-    test "a claude result that mentions the words mid-text keeps its exit reason", ctx do
-      prose = "The login page read Not logged in, so I stopped before the form."
+    # A run's type comes from Claude Code's structured signals, never from its
+    # words: a failed result that says it is not logged in, with no tag and no
+    # status, keeps the reason its exit gave.
+    test "a claude result's words never type the run", ctx do
+      for words <- [
+            "The login page read Not logged in, so I stopped before the form.",
+            "Not logged in · Please run /login"
+          ] do
+        stub =
+          FakeVendorCli.write!(ctx.stub_dir,
+            lines: [
+              ~s({"type":"system","subtype":"init","session_id":"#{@claude_session}"}),
+              Jason.encode!(%{
+                "type" => "result",
+                "subtype" => "success",
+                "is_error" => true,
+                "result" => words
+              })
+            ],
+            exit_code: 1
+          )
 
-      stub =
-        FakeVendorCli.write!(ctx.stub_dir,
-          lines: [
-            ~s({"type":"system","subtype":"init","session_id":"#{@claude_session}"}),
-            Jason.encode!(%{
-              "type" => "result",
-              "subtype" => "success",
-              "is_error" => true,
-              "result" => prose
-            })
-          ],
-          exit_code: 1
-        )
+        {run_id, pid} = start_run(ctx, ClaudeHeadless, stub, %{})
 
+        assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, @arrival_ms
+        refute_run_alive(pid)
+
+        assert fields.reason == "exit_1"
+        assert fields.result_text == words
+      end
+    end
+
+    # Claude Code 2.1.353 with a login it could not refresh, as captured: no
+    # HTTP status, the message tagged `authentication_failed`.
+    test "a claude run whose login expired is signed_out, with Claude Code's words", ctx do
+      words = "Failed to authenticate: OAuth session expired and could not be refreshed"
+      lines = fixture_lines("claude_2_1_353_login_expired.jsonl")
+      stub = FakeVendorCli.write!(ctx.stub_dir, lines: lines, exit_code: 1)
       {run_id, pid} = start_run(ctx, ClaudeHeadless, stub, %{})
 
       assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, @arrival_ms
       refute_run_alive(pid)
 
-      assert fields.reason == "exit_1"
-      assert fields.result_text == prose
+      assert fields.reason == "signed_out"
+      assert fields.result_text == words
+      assert hd(fields.diagnostics_tail) == words
+    end
+
+    # The same rule as a Code turn's (`FermixCoding.Claude.failure/1`): the
+    # result's HTTP status first, then the tag of the latest message.
+    test "a claude result's HTTP status, else its message's tag, is the run's reason", ctx do
+      tagged = fn tag ->
+        Jason.encode!(%{
+          "type" => "assistant",
+          "error" => tag,
+          "message" => %{"content" => [%{"type" => "text", "text" => "Refused"}]}
+        })
+      end
+
+      result = fn status ->
+        Jason.encode!(%{
+          "type" => "result",
+          "subtype" => "success",
+          "is_error" => true,
+          "api_error_status" => status,
+          "result" => "Refused"
+        })
+      end
+
+      init = ~s({"type":"system","subtype":"init","session_id":"#{@claude_session}"})
+
+      for {lines, reason} <- [
+            {[init, result.(401)], "signed_out"},
+            {[init, tagged.("authentication_failed"), result.(403)], "forbidden"},
+            {[init, tagged.("rate_limit"), result.(nil)], "rate_limited"},
+            {[init, tagged.("rate_limit"), tagged.(nil), result.(nil)], "exit_1"}
+          ] do
+        stub = FakeVendorCli.write!(ctx.stub_dir, lines: lines, exit_code: 1)
+        {run_id, pid} = start_run(ctx, ClaudeHeadless, stub, %{})
+
+        assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, @arrival_ms
+        refute_run_alive(pid)
+        assert fields.reason == reason, inspect(lines)
+        assert fields.result_text == "Refused"
+      end
     end
 
     # 2026-11-03: Codex refused the model on `turn.failed` and wrote no `-o` result,
@@ -249,10 +300,12 @@ defmodule FermixCore.Harness.RunTest do
       assert File.read!(result_path(ctx.runs_root, run_id)) == message
     end
 
-    # M98 D10: the streams codex-cli 0.166.0 printed with no sign-in and with
-    # one it could not refresh (captured in a throwaway CODEX_HOME), through the
-    # real stream and adapter: `signed_out`, with Codex's words kept as the result.
-    test "a codex run that could not sign in is signed_out, with Codex's words", ctx do
+    # The streams codex-cli 0.166.0 printed with no sign-in and with one it
+    # could not refresh (captured in a throwaway CODEX_HOME), through the real
+    # stream and adapter. `codex exec --json` says why only in words, and words
+    # never type a run, so it keeps its exit reason, with Codex's words kept as
+    # the result.
+    test "a codex run that could not sign in keeps its exit reason, with Codex's words", ctx do
       for {fixture, words} <- [
             {"codex_0_166_0_refresh_failed.jsonl",
              "Your access token could not be refreshed. Please log out and sign in again."},
@@ -265,7 +318,7 @@ defmodule FermixCore.Harness.RunTest do
         assert_receive {:harness_report_terminal, ^run_id, "failed", fields}, @arrival_ms
         refute_run_alive(pid)
 
-        assert fields.reason == "signed_out", fixture
+        assert fields.reason == "exit_1", fixture
         assert fields.exit_code == 1
         assert fields.result_text =~ words
         assert File.read!(result_path(ctx.runs_root, run_id)) =~ words

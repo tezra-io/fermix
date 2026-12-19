@@ -946,7 +946,10 @@ defmodule FermixCore.Harness.ManagerTest do
       sign_in = [
         store: store,
         path: path,
-        vendor_opts: [codex_home: Path.join(ctx.home, "codex-home")],
+        vendor_opts: [
+          codex_home: Path.join(ctx.home, "codex-home"),
+          claude_config_dir: Path.join(ctx.home, "claude-config")
+        ],
         stat: fn _file -> {:ok, @stat} end,
         now: fn -> ~U[2026-03-14 09:26:53Z] end
       ]
@@ -956,24 +959,17 @@ defmodule FermixCore.Harness.ManagerTest do
 
     test "a run that failed to sign in is marked after its outcome is handed off", ctx do
       manager = start_manager(ctx, sign_in: ctx.sign_in)
-
-      stub =
-        FakeVendorCli.write!(ctx.stub_dir,
-          lines: fixture_lines("codex_0_166_0_refresh_failed.jsonl"),
-          exit_code: 1
-        )
-
-      {:ok, run_id} = Manager.start_run(chat_request(ctx, stub), manager)
+      {:ok, run_id} = Manager.start_run(expired_claude_request(ctx), manager)
 
       assert row = await_status(ctx.repo, run_id, "failed")
       assert row.reason == "signed_out"
 
       assert_receive {:delivered, "123", text}, @arrival_ms
-      assert text =~ "Please log out and sign in again"
-      assert text =~ "Codex is signed out on this"
+      assert text =~ "OAuth session expired and could not be refreshed"
+      assert text =~ "Claude Code is signed out on this"
 
       _barrier = :sys.get_state(manager)
-      assert {:ok, %{"codex" => %{run_id: ^run_id}}} = MachineStore.marks(server: ctx.store)
+      assert {:ok, %{"claude" => %{run_id: ^run_id}}} = MachineStore.marks(server: ctx.store)
     end
 
     test "a run that completes clears its agent's mark", ctx do
@@ -1008,7 +1004,8 @@ defmodule FermixCore.Harness.ManagerTest do
   describe "a coding store that does not answer" do
     test "leaves the Manager and another run alive", ctx do
       mute = start_supervised!(%{id: :mute_store, start: {Task, :start_link, [&never_answer/0]}})
-      sign_in = [store: mute, timeout: 0, vendor_opts: [codex_home: ctx.home]]
+      vendor_opts = [codex_home: ctx.home, claude_config_dir: ctx.home]
+      sign_in = [store: mute, timeout: 0, vendor_opts: vendor_opts]
       manager = start_manager(ctx, timer_enabled: true, sign_in: sign_in)
       pid = Process.whereis(manager)
       ref = Process.monitor(pid)
@@ -1021,13 +1018,7 @@ defmodule FermixCore.Harness.ManagerTest do
 
       assert await_active(ctx.repo, other)
 
-      stub =
-        FakeVendorCli.write!(ctx.stub_dir,
-          lines: fixture_lines("codex_0_166_0_refresh_failed.jsonl"),
-          exit_code: 1
-        )
-
-      {:ok, signed_out} = Manager.start_run(chat_request(ctx, stub), manager)
+      {:ok, signed_out} = Manager.start_run(expired_claude_request(ctx), manager)
       assert %{reason: "signed_out"} = await_status(ctx.repo, signed_out, "failed")
       assert_receive {:delivered, "123", _text}, @arrival_ms
 
@@ -1560,6 +1551,13 @@ defmodule FermixCore.Harness.ManagerTest do
   end
 
   # The next harness launch in the same root, by the other vendor.
+  # Claude Code 2.1.353 with a login it could not refresh, as captured.
+  defp expired_claude_request(ctx) do
+    lines = fixture_lines("claude_2_1_353_login_expired.jsonl")
+    stub = FakeVendorCli.write!(ctx.stub_dir, lines: lines, exit_code: 1)
+    %{chat_request(ctx, stub) | vendor: "claude", adapter: ClaudeHeadless}
+  end
+
   defp claude_request(ctx, overrides \\ []) do
     stub = FakeVendorCli.write!(ctx.stub_dir, lines: fixture_lines("claude_stream_success.jsonl"))
 

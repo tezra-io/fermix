@@ -4,11 +4,13 @@ defmodule FermixCore.Harness.SignIn do
 
   Fermix reads whether an agent's sign-in file is there (`Harness.Vendors`)
   and never asks the vendor, so a sign-in the vendor no longer accepts still
-  reads as found until a run fails on it. A run whose own words say it could
-  not sign in is classified `signed_out` (`Harness.Run`, from the adapter's
-  pinned words), and its agent is marked signed out in this machine's coding
-  store (`Harness.MachineStore`), with the stat of its sign-in file (size,
-  mtime, inode; never its bytes).
+  reads as found until a run fails on it. A run whose CLI said by a
+  structured signal that it could not sign in is classified `signed_out`
+  (`Harness.Run`, from `Adapter.extract/1`'s `:failure`; never from its
+  words, so a `codex exec` run, which says it only in words, is not), and its
+  agent is marked signed out in this machine's coding store
+  (`Harness.MachineStore`), with the stat of its sign-in file (size, mtime,
+  inode; never its bytes).
 
   A mark clears when a run of that agent completes here, when its sign-in
   file changed since the mark (it appeared, vanished or was rewritten: the

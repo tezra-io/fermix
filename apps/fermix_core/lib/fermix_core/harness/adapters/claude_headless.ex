@@ -26,6 +26,7 @@ defmodule FermixCore.Harness.Adapters.ClaudeHeadless do
 
   @behaviour FermixCore.Harness.Adapter
 
+  alias FermixCoding.Claude
   alias FermixCore.Harness.Adapter
 
   @cli "claude"
@@ -43,13 +44,6 @@ defmodule FermixCore.Harness.Adapters.ClaudeHeadless do
   # idiom Claude Code's own subagents use. Codex has no mirror rule for `.claude`,
   # which is what `Harness.VendorConfig` covers.
   @vendor_config_denials ~w[Edit(.codex/**) Edit(**/.codex/**) Edit(.agents/**) Edit(**/.agents/**)]
-
-  # Claude Code's words on its terminal `result` event when it cannot sign in
-  # (M98 D10): "Not logged in · Please run /login", from the 2026-07-26
-  # incident (`Harness.Run`). They lead the vendor's own failure; a failed
-  # run's `result` can also be the model's final prose, which may mention them
-  # anywhere, so only a result that starts with them counts.
-  @signed_out_phrase "Not logged in"
 
   @known_params ~w(model effort permission_mode allowed_tools disallowed_tools
                    dangerously_skip_permissions append_system_prompt append_system_prompt_file
@@ -93,15 +87,25 @@ defmodule FermixCore.Harness.Adapters.ClaudeHeadless do
   def extract(%{"type" => "result"} = event) do
     %{usage: result_usage(event)}
     |> maybe_put(:result_text, Map.get(event, "result"))
+    |> Map.merge(failure(event))
   end
 
-  def extract(%{"type" => "assistant"}), do: %{phase: "assistant"}
+  def extract(%{"type" => "assistant"} = event),
+    do: Map.merge(%{phase: "assistant"}, failure(event))
+
   def extract(_event), do: %{}
 
-  @impl true
-  @spec signed_out?(String.t()) :: boolean()
-  def signed_out?(text) when is_binary(text),
-    do: text |> String.trim_leading() |> String.starts_with?(@signed_out_phrase)
+  # The one rule a Code turn types a Claude API error by
+  # (`FermixCoding.Claude.failure/1`), from structured signals only: a
+  # failure word, nil once a later message cleared it, or no key for an event
+  # that says nothing of one (M98 D10).
+  defp failure(event) do
+    case Claude.failure(event) do
+      {:decided, nil} -> %{failure: nil}
+      {:decided, code} -> %{failure: Atom.to_string(code)}
+      :unchanged -> %{}
+    end
+  end
 
   @impl true
   @spec resume_hint(map()) :: String.t() | nil

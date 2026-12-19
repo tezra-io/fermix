@@ -375,6 +375,7 @@ defmodule FermixCore.Harness.Run do
     |> capture_usage(Map.get(fields, :usage))
     |> capture_result_text(Map.get(fields, :result_text))
     |> capture_failure_text(Map.get(fields, :failure_text))
+    |> capture_failure(fields)
   end
 
   defp capture_session(%{vendor_session_id: nil} = state, sid) when is_binary(sid) do
@@ -396,6 +397,11 @@ defmodule FermixCore.Harness.Run do
     do: %{state | streamed_failure_text: text}
 
   defp capture_failure_text(state, _text), do: state
+
+  # The failure word the vendor's latest structured signal names, or nil once
+  # a later one cleared it (`Adapter.extract/1`'s `:failure`).
+  defp capture_failure(state, %{failure: failure}), do: %{state | failure: failure}
+  defp capture_failure(state, _fields), do: state
 
   defp mark_activity(state) do
     state
@@ -507,21 +513,8 @@ defmodule FermixCore.Harness.Run do
     fields = terminal_fields(state, summary) |> Map.put(:reason, reason) |> Map.merge(extra)
     {status, fields} = persist_streamed_result(state, status, fields)
     {status, fields} = persist_vendor_failure(state, status, fields)
-    fields = classify_sign_in(fields, status, state.adapter)
     {status, backfill_diagnostics(status, fields)}
   end
-
-  # M98 D10: a failed run whose own words — settled only here, after the codex
-  # `turn.failed` text became its result — are the vendor's pinned sign-in
-  # failure is `signed_out`, so the Manager marks the agent and the notices
-  # name it. The words stay the result; words that match nothing keep the
-  # reason the exit gave.
-  defp classify_sign_in(%{result_text: text} = fields, "failed", adapter)
-       when is_binary(text) do
-    if adapter.signed_out?(text), do: %{fields | reason: "signed_out"}, else: fields
-  end
-
-  defp classify_sign_in(fields, _status, _adapter), do: fields
 
   # A vendor that reports its failure as well-formed JSON (claude's terminal
   # `result` event, codex's `turn.failed`) leaves the non-JSON diagnostics tail
@@ -642,8 +635,8 @@ defmodule FermixCore.Harness.Run do
   defp classify_host_result(_state, {:ok, %{truncated?: true}}, _summary),
     do: {"failed", "output_limit", %{}}
 
-  defp classify_host_result(_state, {:ok, %{exit: code}}, summary),
-    do: from_outcome(summary.outcome, code)
+  defp classify_host_result(state, {:ok, %{exit: code}}, summary),
+    do: from_outcome(summary.outcome, code, state.failure)
 
   defp classify_host_result(state, {:error, {:timeout, ms}}, _summary), do: on_timeout(state, ms)
 
@@ -657,12 +650,22 @@ defmodule FermixCore.Harness.Run do
     {status, Wire.reason(result), %{}}
   end
 
-  defp from_outcome(:completed, code), do: {"completed", nil, %{exit_code: code}}
+  defp from_outcome(:completed, code, _failure), do: {"completed", nil, %{exit_code: code}}
 
-  defp from_outcome({:failed, {:exit, code}}, _code),
-    do: {"failed", "exit_#{code}", %{exit_code: code}}
+  # M98 D10: a CLI that exited on an API error it typed by a structured signal
+  # (`Adapter.extract/1`'s `:failure`) ends with that type, so a `signed_out`
+  # run marks its agent and its message names the sign-in; the vendor's words
+  # stay its result. Words never type a run, and a type Fermix has no word for
+  # (`native_error`) leaves the reason the exit gave.
+  defp from_outcome({:failed, {:exit, code}}, _code, failure)
+       when failure in [nil, "native_error"],
+       do: {"failed", "exit_#{code}", %{exit_code: code}}
 
-  defp from_outcome({:failed, :protocol}, code), do: {"failed", "protocol", %{exit_code: code}}
+  defp from_outcome({:failed, {:exit, code}}, _code, failure) when is_binary(failure),
+    do: {"failed", failure, %{exit_code: code}}
+
+  defp from_outcome({:failed, :protocol}, code, _failure),
+    do: {"failed", "protocol", %{exit_code: code}}
 
   defp on_timeout(state, ms) do
     Timeouts.expired(:harness_wall_clock, ms, %{session_id: session_id(state)})
@@ -862,6 +865,7 @@ defmodule FermixCore.Harness.Run do
       vendor_session_id: nil,
       streamed_result_text: nil,
       streamed_failure_text: nil,
+      failure: nil,
       usage: nil,
       first_event_seen?: false,
       artifact_truncated: false,

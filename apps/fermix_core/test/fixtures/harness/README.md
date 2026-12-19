@@ -25,8 +25,7 @@ terminal-outcome matrix against real vendor output.
 - **codex-cli 0.166.0** for the `codex_0_166_0_*` sign-in fixtures (M98 D10), in
   a throwaway `CODEX_HOME` with invented values: one with no `auth.json`, one
   with invented, expired ChatGPT tokens. The file name carries the CLI version
-  because the words `CodexExec.signed_out?/1` pins are checked against them at
-  every bump; a new version's words get fixtures of their own.
+  because a new version's stream gets fixtures of its own.
 - **claude 2.1.353** for the `claude_2_1_353_*` sign-in fixtures, on a throwaway
   Ubuntu 24.04 VM, each case under `env -i` with a throwaway `HOME` and
   `CLAUDE_CONFIG_DIR`: one with no credential file, one with an invented, expired
@@ -107,7 +106,8 @@ in the output, and no account, email or organization is in them.
   never prints "Not logged in" (that is `codex login status`'s wording).
 - **codex with a sign-in it cannot refresh** ends on an `error` event and a
   `turn.failed` carrying the same sentence, "… Please log out and sign in
-  again." Both are `signed_out` runs (`Harness.Run`, `CodexExec.signed_out?/1`).
+  again." Neither carries a structured failure, and words never type a run, so
+  both end on their exit reason with Codex's words as the result.
 - **claude that cannot sign in** says so in two structured places and never by
   an HTTP status: a synthetic `assistant` event (`message.model` `<synthetic>`,
   `is_api_error_message: true`) tagged `error: "authentication_failed"` whose
