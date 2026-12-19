@@ -144,6 +144,35 @@ defmodule FermixCore.Coding.ServiceTest do
     assert {:error, :invalid_receipt} = Requests.once(linked, status, lookup)
   end
 
+  test "a local request left claimed is settled by a status check on its id", ctx do
+    {scope, hello} = open(ctx, ctx.identity)
+    first(scope, hello)
+
+    send_op =
+      request(scope, "coding_turn", %{"expected_rev" => 0, "action_window" => scope.window})
+
+    # The engine stopped between the home's claim and its record of the reply.
+    assert :engine_stopped = catch_throw(Requests.once(scope, send_op, &throw_stopped/1))
+    twice = fn _ -> flunk("dispatched twice") end
+    assert {:error, :outcome_unknown} = Requests.once(scope, send_op, twice)
+
+    # This computer's own status view, as `Execution.status/2` answers it.
+    view = %{
+      executor_id: scope.executor_id,
+      task_id: "task",
+      thread_id: "thread",
+      turn_id: "turn",
+      revision: 1,
+      status: "running"
+    }
+
+    status = request(scope, "coding_status", %{"original_request_id" => send_op["request_id"]})
+    assert {:ok, ^view} = Requests.once(scope, status, fn _ -> {:ok, view} end)
+    assert {:ok, %{task_id: "task", turn_id: "turn"}} = Requests.once(scope, send_op, twice)
+  end
+
+  defp throw_stopped(_scope), do: throw(:engine_stopped)
+
   test "a suggested Always On VM is distinct from an explicitly saved destination", ctx do
     {scope, hello} = open(ctx, ctx.identity)
     assert hello.preference == %{executor_id: nil, revision: 0}

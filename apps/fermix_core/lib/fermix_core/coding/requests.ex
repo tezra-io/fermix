@@ -25,12 +25,16 @@ defmodule FermixCore.Coding.Requests do
              is_function(run, 1),
       do: run.(s)
 
-  def once(%{peer: peer} = s, %{"type" => "coding_status", "original_request_id" => id}, run)
-      when is_function(run, 1) do
+  # The original computer's receipt settles a route the home left claimed
+  # or unknown, on a linked computer or this one.
+  def once(s, %{"type" => "coding_status", "original_request_id" => id}, run)
+      when is_map(s) and is_function(run, 1) do
     case home(s, {:stop, {:status, s, id}}) do
-      {:ok, :other} when not peer.connected -> {:error, :executor_offline}
-      {:ok, :other} -> reconcile(s, id, run.(s))
-      result -> result
+      {:ok, :other} ->
+        if offline?(s), do: {:error, :executor_offline}, else: reconcile(s, id, run.(s))
+
+      result ->
+        result
     end
   end
 
@@ -70,21 +74,25 @@ defmodule FermixCore.Coding.Requests do
 
   def once(s, req, run) when is_map(s) and is_map(req) and is_function(run, 1), do: run.(s)
 
-  defp reconcile(
-         %{executor_id: executor} = s,
-         id,
-         {:ok,
-          %{
-            "executor_id" => executor,
-            "task_id" => task,
-            "turn_id" => turn
-          } = view} = result
-       )
-       when is_binary(task) and is_binary(turn) do
-    receipt =
-      Map.take(view, ~w(executor_id task_id turn_id thread_id project_id revision review_id))
+  defp offline?(%{peer: peer}), do: not peer.connected
+  defp offline?(_local), do: false
 
-    with {:ok, :checked} <- home(s, {:reconcile, s, id, receipt}), do: result
+  # A linked computer's view arrives with string keys, this computer's own
+  # (`Execution.status/2`) with atom keys; the receipt is read from either.
+  defp reconcile(s, id, {:ok, %{} = view} = result) do
+    receipt =
+      view
+      |> Map.new(fn {key, value} -> {to_string(key), value} end)
+      |> Map.take(~w(executor_id task_id turn_id thread_id project_id revision review_id))
+
+    case receipt do
+      %{"executor_id" => executor, "task_id" => task, "turn_id" => turn}
+      when executor == s.executor_id and is_binary(task) and is_binary(turn) ->
+        with {:ok, :checked} <- home(s, {:reconcile, s, id, receipt}), do: result
+
+      _ ->
+        {:error, :invalid_receipt}
+    end
   end
 
   defp reconcile(_, _, {:error, reason}), do: {:error, reason}
