@@ -232,8 +232,19 @@ defmodule FermixCore.Coding.Executor.Activity do
       flush(scope)
     end
 
-    announce(scope, {:coding_activity, scope.executor_id, receipt.task_id, status})
+    announce_status(scope, receipt, status)
   end
+
+  @doc """
+  Tell every connection of the owner that the turn of `receipt` is now
+  `status`, and nothing else: a signal through `Coding.Registry`, never a
+  store call, so a store's own writer can send it (`Harness.MachineStore`,
+  for an owner it lost).
+  """
+  @spec announce_status(map(), map(), atom()) :: :ok
+  def announce_status(scope, receipt, status)
+      when is_map(scope) and is_map(receipt) and status in @turn_statuses,
+      do: announce(scope, {:coding_activity, scope.executor_id, receipt.task_id, status})
 
   @spec announce(map(), tuple()) :: :ok
   def announce(scope, event) when is_map(scope) and is_tuple(event) do

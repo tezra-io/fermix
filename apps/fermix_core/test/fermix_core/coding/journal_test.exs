@@ -735,6 +735,48 @@ defmodule FermixCore.Coding.JournalTest do
     assert_receive :reconcile
   end
 
+  # The store announces a lost owner's outcome from its own writer, so it
+  # only signals: draining the journal there would call a store, the store
+  # itself included, which waits on itself. The scope here names the test
+  # as its store and its home, so any such call would reach the test.
+  test "a lost owner's outcome is announced without the store calling a store its scope names",
+       ctx do
+    registry = :"code_owner_scope_#{System.unique_integer([:positive])}"
+    start_supervised!({Registry, keys: :duplicate, name: registry})
+    {:ok, _} = Registry.register(registry, :code_follow, nil)
+    {:ok, _} = Registry.register(registry, {:index, ctx.context.home, "owner"}, :watch)
+
+    observe = %{
+      executor_id: ctx.context.executor_id,
+      home: ctx.context.home,
+      owner: "owner",
+      opts: [registry: registry],
+      trace: Telemetry.metadata(ctx.claim),
+      scratch: nil,
+      attached: nil,
+      store: self(),
+      repo: self()
+    }
+
+    test = self()
+
+    owner =
+      spawn(fn ->
+        begun = machine(ctx, {:turn, {:begin, Map.put(ctx.claim, :observe, observe)}})
+        send(test, {:begun, begun})
+
+        receive do
+          :end -> :ok
+        end
+      end)
+
+    assert_receive {:begun, {:ok, {:new, _r}}}
+    Process.exit(owner, :kill)
+    assert_receive {:coding_activity, _, "task", :interrupted}
+    assert_receive :reconcile
+    refute_received {:"$gen_call", _from, _request}
+  end
+
   test "a pre-dispatch failure never acquires a fence or repeats launch on restart", ctx do
     assert {:ok, {:new, r}} = machine(ctx, {:turn, {:begin, ctx.claim}})
     assert {:ok, 1} = machine(ctx, {:turn, :recover})

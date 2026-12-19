@@ -581,10 +581,10 @@ defmodule FermixCore.Harness.MachineStore do
 
   # No owner is left to flush the journal to a home on this computer, so
   # the home is asked to pull it now, as for any outcome recorded here.
+  # Both are signals, whatever the scope holds: this runs in the writer,
+  # where draining the journal would call this process.
   defp announced(scope, r, status) do
-    if Process.whereis(scope.opts[:registry]),
-      do: Activity.publish(scope, r, Map.fetch!(@outcomes, status))
-
+    :ok = Activity.announce_status(scope, r, Map.fetch!(@outcomes, status))
     Follow.reconcile(scope.opts)
   end
 

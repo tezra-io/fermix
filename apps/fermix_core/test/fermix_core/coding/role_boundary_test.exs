@@ -17,9 +17,14 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   role module and no store process. `Coding.Executor` itself is the
   executor's entry point, which both routes reach.
 
+  The store processes' own code runs in their writers too:
+  `Harness.MachineStore` and its SQL, `Memory.Repo` and its coding files.
+  They call a home or executor module only through the few calls listed
+  here, each of which reaches no store.
+
   A module names another by an alias or by its full name. Both are read
-  from the parsed source with aliases resolved, so a doc string or comment
-  that mentions a module is prose and passes.
+  from the parsed source with aliases resolved, a chained alias included,
+  so a doc string or comment that mentions a module is prose and passes.
   """
 
   use ExUnit.Case, async: true
@@ -31,9 +36,29 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   @root ["brief_evidence.ex", "executor.ex", "protocol.ex", "telemetry.ex"]
   @shared ["brief_evidence.ex", "protocol.ex", "telemetry.ex"]
   @store_processes ["FermixCore.Harness.MachineStore", "FermixCore.Memory.Repo"]
+  @lib "apps/fermix_core/lib/fermix_core"
+  # The store processes' own code, which runs in their writers too:
+  # `MachineStore` and its SQL, `Memory.Repo` and its coding files.
+  @store_process_files [
+    "harness/machine_store.ex",
+    "harness/machine_store/sql.ex",
+    "memory/repo.ex"
+  ]
+  # The home and executor functions a store process calls from its writer.
+  # None reaches a store: a signal sent through `Coding.Registry`, a copy
+  # removed from disk, or this boot's identity read. The list only shrinks:
+  # a call not on it fails, and so does an entry no store process makes.
+  @writer_calls [
+    {"harness/machine_store.ex", "FermixCore.Coding.Executor.Activity", :announce_status},
+    {"harness/machine_store.ex", "FermixCore.Coding.Executor.Attachments", :release},
+    {"harness/machine_store.ex", "FermixCore.Coding.Executor.BootIdentity", :read},
+    {"harness/machine_store.ex", "FermixCore.Coding.Executor.ReviewPolicy", :release},
+    {"harness/machine_store.ex", "FermixCore.Coding.Home.Follow", :reconcile}
+  ]
 
   setup_all do
-    dir = Path.join(TestSourceScan.umbrella_root(), @coding)
+    root = TestSourceScan.umbrella_root()
+    dir = Path.join(root, @coding)
 
     parsed =
       for file <- TestSourceScan.files_under(dir, [".ex"]), into: %{} do
@@ -41,7 +66,22 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
         {Path.relative_to(file, dir), TestSourceScan.parse!(path, TestSourceScan.read!(file))}
       end
 
-    %{parsed: parsed}
+    lib = Path.join(root, @lib)
+
+    coding_repo =
+      lib
+      |> Path.join("memory/repo")
+      |> TestSourceScan.files_under([".ex"])
+      |> Enum.filter(&String.starts_with?(Path.basename(&1), "coding_"))
+      |> Enum.map(&Path.relative_to(&1, lib))
+
+    processes =
+      for file <- @store_process_files ++ coding_repo, into: %{} do
+        path = Path.join(@lib, file)
+        {file, TestSourceScan.parse!(path, TestSourceScan.read!(Path.join(root, path)))}
+      end
+
+    %{parsed: parsed, processes: processes}
   end
 
   test "no in-store module names a store process or a home or executor module", %{parsed: parsed} do
@@ -52,6 +92,59 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
              "process, or a home or executor module that reaches it, waits on itself. Move " <>
              "the code that reaches a store into Coding.Home or Coding.Executor:\n" <>
              Enum.join(found, "\n")
+  end
+
+  test "a store process calls a home or executor module only through the listed calls that reach no store",
+       %{processes: processes} do
+    made =
+      for {file, ast} <- processes,
+          {module, function} <- calls(ast),
+          role_module?(module, ["Home", "Executor"]),
+          uniq: true,
+          do: {file, module, function}
+
+    unlisted = Enum.sort(made -- @writer_calls)
+    unused = Enum.sort(@writer_calls -- made)
+
+    assert unlisted == [],
+           "A store process runs this in its own writer, where a home or executor module " <>
+             "that reaches a store waits on itself. Have the store's caller do it, or, if it " <>
+             "reaches no store, list it with why:\n" <> Enum.map_join(unlisted, "\n", &inspect/1)
+
+    assert unused == [],
+           "No store process makes these listed calls any more; take them off the list:\n" <>
+             Enum.map_join(unused, "\n", &inspect/1)
+  end
+
+  test "the call scan names each remote call and each module named outside a call" do
+    source = """
+    defmodule FermixCore.Harness.Planted do
+      alias FermixCore.Coding
+      alias Coding.Executor.Activity
+      alias FermixCore.Coding.Home.{Follow, Sync}
+
+      def a(scope), do: Activity.publish(scope, %{}, :completed)
+      def b(opts), do: Enum.each([opts], &Follow.reconcile/1)
+      def c, do: {Sync, :"Elixir.FermixCore.Coding.Executor.Live"}
+      def d(s), do: Coding.Home.Route.call(s, Activity.announce(s, {}))
+    end
+    """
+
+    found =
+      "planted.ex"
+      |> TestSourceScan.parse!(source)
+      |> calls()
+      |> Enum.filter(fn {module, _} -> role_module?(module, ["Home", "Executor"]) end)
+      |> Enum.sort()
+
+    assert found == [
+             {"FermixCore.Coding.Executor.Activity", :announce},
+             {"FermixCore.Coding.Executor.Activity", :publish},
+             {"FermixCore.Coding.Executor.Live", nil},
+             {"FermixCore.Coding.Home.Follow", :reconcile},
+             {"FermixCore.Coding.Home.Route", :call},
+             {"FermixCore.Coding.Home.Sync", nil}
+           ]
   end
 
   test "no shared module names a store process or a role module", %{parsed: parsed} do
@@ -107,6 +200,32 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     refute placed?("planted.ex", "FermixCore.Coding.Planted")
   end
 
+  test "the scan finds a store process and role module named through a chained alias" do
+    source = """
+    defmodule FermixCore.Coding.Store.Chained do
+      alias FermixCore.Harness
+      alias Harness.MachineStore
+      alias FermixCore.Coding
+      alias Coding.Home.Route
+      alias Coding.{Executor.Live, Store.Journal}
+      alias FermixCore.Memory, as: Stores
+      alias Stores.Repo, as: Home
+
+      def a, do: MachineStore.operation(:placement)
+      def b, do: {Route, Live, Journal, Home}
+    end
+    """
+
+    ast = TestSourceScan.parse!("chained.ex", source)
+
+    assert forbidden(ast, ["Home", "Executor"]) == [
+             "FermixCore.Coding.Executor.Live",
+             "FermixCore.Coding.Home.Route",
+             "FermixCore.Harness.MachineStore",
+             "FermixCore.Memory.Repo"
+           ]
+  end
+
   defp report(parsed, pick, roles) do
     for {file, ast} <- Enum.sort(parsed),
         pick.(file),
@@ -144,13 +263,13 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
   # Every module the source names, by alias, by full name or as an
   # `:"Elixir..."` atom, with the file's aliases resolved.
   defp named(ast) do
-    aliases = ast |> directives() |> Map.new()
+    found = directives(ast)
+    aliases = Map.new(found)
 
     {_ast, names} =
-      Macro.prewalk(ast, MapSet.new(), fn
-        {:alias, _, [_target | _]} = node, acc ->
-          full = node |> directives() |> Enum.map(fn {_short, name} -> name end)
-          {:alias_directive, Enum.into(full, acc)}
+      Macro.prewalk(ast, MapSet.new(found, fn {_short, name} -> name end), fn
+        {:alias, _, [_target | _]}, acc ->
+          {:alias_directive, acc}
 
         {:__aliases__, _, parts} = node, acc ->
           {node,
@@ -169,6 +288,41 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     MapSet.to_list(names)
   end
 
+  # `{module, function}` for each remote call in the source, a capture
+  # included, and `{module, nil}` for a module it names outside a call,
+  # with the file's aliases resolved. An alias directive names nothing
+  # here: an alias the code does not use is a compile warning.
+  defp calls(ast) do
+    aliases = ast |> directives() |> Map.new()
+
+    {_ast, found} =
+      Macro.prewalk(ast, MapSet.new(), fn
+        {:alias, _, [_target | _]}, acc ->
+          {:alias_directive, acc}
+
+        {{:., _, [{:__aliases__, _, parts}, function]}, _, args}, acc when is_atom(function) ->
+          {{:__block__, [], args}, put_named(acc, parts, aliases, function)}
+
+        {:__aliases__, _, parts} = node, acc ->
+          {node, put_named(acc, parts, aliases, nil)}
+
+        atom, acc when is_atom(atom) ->
+          {atom,
+           atom |> elixir_atom(MapSet.new()) |> Enum.reduce(acc, &MapSet.put(&2, {&1, nil}))}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    MapSet.to_list(found)
+  end
+
+  defp put_named(acc, parts, aliases, function) do
+    if Enum.all?(parts, &is_atom/1),
+      do: MapSet.put(acc, {resolve(parts, aliases), function}),
+      else: acc
+  end
+
   defp elixir_atom(atom, acc) do
     case Atom.to_string(atom) do
       "Elixir." <> name -> MapSet.put(acc, name)
@@ -176,24 +330,33 @@ defmodule FermixCore.Coding.RoleBoundaryTest do
     end
   end
 
-  # `{short, full}` for each module an `alias` directive in `ast` names.
+  # `{short, full}` for each module an `alias` directive in `ast` names, in
+  # source order, each target resolved against the aliases before it, as
+  # the compiler does: `alias FermixCore.Harness` then `alias
+  # Harness.MachineStore` names `FermixCore.Harness.MachineStore`.
   defp directives(ast) do
-    {_ast, found} =
-      Macro.prewalk(ast, [], fn
-        {:alias, _, [target | opts]} = node, acc -> {node, entries(target, opts) ++ acc}
-        node, acc -> {node, acc}
+    {_ast, {_aliases, found}} =
+      Macro.prewalk(ast, {%{}, []}, fn
+        {:alias, _, [target | opts]} = node, {aliases, found} ->
+          new = entries(target, opts, aliases)
+          {node, {Map.merge(aliases, Map.new(new)), found ++ new}}
+
+        node, acc ->
+          {node, acc}
       end)
 
     found
   end
 
-  defp entries({:__aliases__, _, parts}, [[as: {:__aliases__, _, [short]}]]),
-    do: [{short, join(parts)}]
+  defp entries({:__aliases__, _, parts}, [[as: {:__aliases__, _, [short]}]], aliases),
+    do: [{short, resolve(parts, aliases)}]
 
-  defp entries({:__aliases__, _, parts}, []), do: [{List.last(parts), join(parts)}]
+  defp entries({:__aliases__, _, parts}, [], aliases),
+    do: [{List.last(parts), resolve(parts, aliases)}]
 
-  defp entries({{:., _, [{:__aliases__, _, base}, :{}]}, _, children}, []) do
-    for {:__aliases__, _, parts} <- children, do: {List.last(parts), join(base ++ parts)}
+  defp entries({{:., _, [{:__aliases__, _, base}, :{}]}, _, children}, [], aliases) do
+    for {:__aliases__, _, parts} <- children,
+        do: {List.last(parts), resolve(base ++ parts, aliases)}
   end
 
   defp resolve([first | rest] = parts, aliases) do
