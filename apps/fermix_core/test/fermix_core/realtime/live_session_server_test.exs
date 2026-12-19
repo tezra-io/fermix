@@ -2037,9 +2037,9 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
       assert FakeLiveClient.url() == OpenAILiveRtc.url()
       assert_receive {:realtime, %{type: "call_ready", seen_by: "voice"}}
       assert_receive {:call_start, %{connection: "webrtc"}}
-      # It outlasts the connection's own 10 s bound from OpenAI's answer, so
-      # that end comes in its own words.
-      assert sync(session).start_deadline_ms == 20_000
+      # It outlasts every bound the connection ends a start by in its own
+      # words: the helper's start, the create and the connection.
+      assert sync(session).start_deadline_ms > OpenAILiveRtc.start_bound_ms()
     end
 
     test "a WebSocket call that can show says the agent sees", %{clock: clock, scope: scope} do
@@ -2117,6 +2117,41 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
       start_provider_session(session)
 
       assert appended_audio() == []
+    end
+
+    test "the pet is told to listen only once the voice is up, just before call_ready", ctx do
+      session = start_session(ctx.opts)
+      :ok = SessionControl.call_start(session)
+      sync(session)
+      refute_received {:realtime, %{type: "state", state: "listening"}}
+
+      start_provider_session(session)
+
+      assert [%{type: "state", state: "listening"}, %{type: "call_ready"}] =
+               frames_in_order(["state", "call_ready"])
+    end
+
+    test "an unmute before the voice is up says nothing, and listening follows once it is",
+         ctx do
+      session = start_session(ctx.opts)
+      :ok = SessionControl.call_start(session)
+      :ok = SessionControl.mute(session, true)
+      :ok = SessionControl.mute(session, false)
+
+      assert_received {:realtime, %{type: "state", state: "muted"}}
+      refute_received {:realtime, %{type: "state", state: "listening"}}
+      start_provider_session(session)
+      assert_received {:realtime, %{type: "state", state: "listening"}}
+    end
+
+    test "a call muted as the voice comes up stays muted", ctx do
+      session = start_session(ctx.opts)
+      :ok = SessionControl.call_start(session)
+      :ok = SessionControl.mute(session, true)
+      start_provider_session(session)
+
+      assert_received {:realtime, %{type: "call_ready"}}
+      refute_received {:realtime, %{type: "state", state: "listening"}}
     end
 
     test "the seconds a source is on are priced at the shown rate", %{clock: clock} = ctx do
@@ -3641,6 +3676,13 @@ defmodule FermixCore.Realtime.LiveSessionServerTest do
   defp speak(session, text, start_ms, end_ms) do
     send(session, {:openai_live_event, {:transcript_delta, :user, text, start_ms, end_ms}})
     sync(session)
+  end
+
+  # The frames of these types the session has sent so far, in the order it
+  # sent them, left in the mailbox.
+  defp frames_in_order(types) do
+    {:messages, messages} = Process.info(self(), :messages)
+    for {:realtime, %{type: type} = frame} <- messages, type in types, do: frame
   end
 
   # A synchronous round trip through the session's own mailbox: everything sent

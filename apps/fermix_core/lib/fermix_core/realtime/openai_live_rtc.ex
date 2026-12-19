@@ -45,7 +45,11 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
 
   Before `connected` only the one `session.start` is taken; any other event
   is `{:error, :provider_not_connected}`, which the session reports and goes
-  on. A picture before `connected` waits, the newest only, and goes as the
+  on. A create OpenAI refuses over the start's `session.input` is not an end:
+  the parent hears it as the WebSocket's `error` event naming that field (its
+  type, code and `param`, never OpenAI's message, which may quote the chat),
+  and the client takes one more `session.start`, which makes the create again
+  on the same offer, as the session's start without its input (M56 §8). A picture before `connected` waits, the newest only, and goes as the
   connection comes up.
 
   ## The microphone
@@ -74,8 +78,11 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
   that stopped reading) and the create's refusal in OpenAI's own words. A
   `failed` with `channel_closed` after OpenAI's `session.closed` is the
   session's own end and tells nothing. `close/1` writes `close`, gives the
-  helper its 2 s to exit, then kills its process group; the client ends
-  however the helper does, and its port closing is the helper's `close` too.
+  helper its 2 s to exit, then kills its process group, and returns once the
+  helper is gone (`PhoneLeg.stop/1` waits the same way): the session calls it
+  as it ends, and a client whose parent exits is ended at once. The client
+  ends however the helper does, and its port closing is the helper's `close`
+  too.
 
   ## What it keeps
 
@@ -97,16 +104,28 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
 
   @url OpenAILive.api_base_url()
   # The helper's own bounds (PROTOCOL.md): `hello` within 10 s of spawn, the
-  # offer within 5 s of `open`, `connected` (or `failed`) within 10 s of the
-  # answer, and an exit within 2 s of its last event or of `close`.
+  # offer (or `failed`) within 5 s of `open`, `connected` (or `failed`) within
+  # 10 s of the answer, and an exit within 2 s of its last event or of
+  # `close`. A bound the helper reports on itself is waited 2 s longer, so its
+  # own end is the one told. The create is the client's own: 10 s for OpenAI's
+  # answer.
   @hello_timeout_ms 10_000
-  @offer_timeout_ms 5_000
   @exit_grace_ms 2_000
+  @offer_timeout_ms 5_000 + @exit_grace_ms
+  @create_timeout_ms 10_000
   @connect_timeout_ms 10_000 + @exit_grace_ms
+  # A `close/1` waits out the helper's exit grace, and a moment for its kill.
+  @close_call_ms @exit_grace_ms + 1_000
   # What the helper may hold of the microphone, by the engine's clock (the
   # moduledoc's The microphone): a tenth of the helper's 2 s.
   @mic_hold_ms 200
   @mic_bytes_per_ms 48
+  # What the port may queue for the helper before it counts as busy: four of
+  # the protocol's longest lines. A still's line is longer than the pipe takes
+  # at once, so the port always queues some of it for a moment; only a helper
+  # that has stopped reading lets the queue reach this.
+  @port_busy_high 4 * Protocol.max_line_bytes()
+  @port_busy_low div(@port_busy_high, 2)
 
   @typedoc "Where the connection is, as far as the client has heard."
   @type phase :: :starting | :opened | :offered | :creating | :answered | :connected | :over
@@ -114,6 +133,15 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
   @doc "The API origin the create goes to."
   @spec url() :: String.t()
   def url, do: @url
+
+  @doc """
+  The longest a start can take before the client ends it in its own words:
+  the helper's `hello`, its offer, the create and the connection, each at its
+  bound. The session's own start deadline waits past it.
+  """
+  @spec start_bound_ms() :: pos_integer()
+  def start_bound_ms,
+    do: @hello_timeout_ms + @offer_timeout_ms + @create_timeout_ms + @connect_timeout_ms
 
   @doc "Where a build carries the helper."
   @spec default_binary_path() :: Path.t()
@@ -140,8 +168,8 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
   seams: `:egress` (default `Egress.active/0`), `:binary_path` (default
   `default_binary_path/0`), `:os_type` and `:shim_path` (the spawn plan's),
   `:clock` (milliseconds, default monotonic), and the bounds
-  `:hello_timeout_ms`, `:offer_timeout_ms`, `:connect_timeout_ms` and
-  `:exit_grace_ms`.
+  `:hello_timeout_ms`, `:offer_timeout_ms`, `:create_timeout_ms`,
+  `:connect_timeout_ms` and `:exit_grace_ms`.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts) when is_list(opts) do
@@ -165,9 +193,17 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
   def send_event(pid, event) when is_pid(pid) and is_map(event),
     do: GenServer.call(pid, {:event, event})
 
-  @doc "Closes the connection: `close`, then the helper's 2 s to exit."
+  @doc """
+  Closes the connection: `close`, then the helper's 2 s to exit, its process
+  group killed past them. Returns once the helper is gone, so a session that
+  ends right after still gives it that time; a client already gone is closed.
+  """
   @spec close(pid()) :: :ok
-  def close(pid) when is_pid(pid), do: GenServer.cast(pid, :close)
+  def close(pid) when is_pid(pid) do
+    GenServer.call(pid, :close, @close_call_ms)
+  catch
+    :exit, {reason, _call} when reason in [:noproc, :normal] -> :ok
+  end
 
   @doc """
   Shows the voice `jpeg`, whose own sides are `width` by `height`
@@ -200,12 +236,14 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
     reply(answer, state)
   end
 
+  def handle_call(:close, from, state),
+    do: noreply(close_op(%{state | closers: [from | state.closers]}))
+
   @impl true
   def handle_cast({:picture, jpeg, width, height}, state),
     do: noreply(picture_op(state, {jpeg, width, height}))
 
   def handle_cast(:picture_off, state), do: noreply(picture_op(state, nil))
-  def handle_cast(:close, state), do: noreply(close_op(state))
 
   @impl true
   def handle_info({port, {:data, {:noeol, chunk}}}, %{port: port} = state),
@@ -227,11 +265,13 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
 
   def handle_info({ref, result}, %{create: %Task{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])
-    noreply(created(%{state | create: nil}, result))
+    noreply(created(cancel(%{state | create: nil}, :create), result))
   end
 
-  def handle_info({:DOWN, ref, :process, _task, reason}, %{create: %Task{ref: ref}} = state),
-    do: noreply(created(%{state | create: nil}, {:error, {:create_crashed, reason}}))
+  def handle_info({:DOWN, ref, :process, _task, reason}, %{create: %Task{ref: ref}} = state) do
+    state = cancel(%{state | create: nil}, :create)
+    noreply(created(state, {:error, {:create_crashed, reason}}))
+  end
 
   def handle_info({:timeout, ref, kind}, state) when is_reference(ref),
     do: noreply(timer(state, kind, ref))
@@ -347,7 +387,7 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
     request = create_request(state, session, offer)
     opts = [base_url: state.url, egress: state.egress]
     task = Task.async(fn -> OpenAILive.create_session(request, opts) end)
-    %{state | phase: :creating, create: task}
+    arm(%{state | phase: :creating, create: task}, :create)
   end
 
   defp maybe_create(state), do: state
@@ -373,8 +413,32 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
   end
 
   defp created(%{phase: :creating} = state, {:ok, _created}), do: create_failed(state, :no_answer)
+
+  defp created(%{phase: :creating} = state, {:error, {:rejected, _status, vendor} = reason}) do
+    if input_refused?(state.session, vendor),
+      do: refused_input(state, vendor),
+      else: create_failed(state, reason)
+  end
+
   defp created(%{phase: :creating} = state, {:error, reason}), do: create_failed(state, reason)
   defp created(state, _result), do: state
+
+  defp input_refused?(%{input: [_ | _]}, vendor),
+    do: OpenAILiveClient.input_param?(Map.get(vendor, :param))
+
+  defp input_refused?(_session, _vendor), do: false
+
+  # OpenAI refused the chat the start carried (M56 §8). The session hears it
+  # as the WebSocket's `error` event, by its field and code alone (OpenAI's
+  # message may quote the chat), and starts again without the chat: its next
+  # `session.start` makes the create again on the same offer.
+  defp refused_input(state, vendor) do
+    error =
+      %{"type" => vendor.type, "code" => vendor.code, "param" => vendor.param}
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
+
+    tell(%{state | phase: :offered, session: nil}, {:openai_live_event, {:error, error}})
+  end
 
   # No answer for the helper: it is closed, the call never connected.
   defp create_failed(state, reason),
@@ -534,6 +598,11 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
   defp expired(state, :offer), do: crash(state, :no_offer)
   defp expired(state, :connect), do: crash(state, :no_connect)
 
+  defp expired(%{create: %Task{} = task} = state, :create) do
+    Task.shutdown(task, :brutal_kill)
+    create_failed(%{state | create: nil}, :timeout)
+  end
+
   defp expired(state, :exit) do
     close_port(state.port)
     kill_group(state.os_pid)
@@ -546,10 +615,17 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
   end
 
   defp noreply(%{down: nil} = state), do: {:noreply, state}
-  defp noreply(state), do: {:stop, :normal, state}
+  defp noreply(state), do: {:stop, :normal, answer_closers(state)}
 
   defp reply(answer, %{down: nil} = state), do: {:reply, answer, state}
-  defp reply(answer, state), do: {:stop, :normal, answer, state}
+  defp reply(answer, state), do: {:stop, :normal, answer, answer_closers(state)}
+
+  # A `close/1` is answered once the helper is gone: it exited, or its group
+  # was killed.
+  defp answer_closers(state) do
+    Enum.each(state.closers, &GenServer.reply(&1, :ok))
+    %{state | closers: []}
+  end
 
   # -- sentences ---------------------------------------------------------------------
 
@@ -594,6 +670,9 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
   def sentence({:create, {:unknown, reason}}),
     do: with_words("OpenAI's answer to the call's session request was lost.", describe(reason))
 
+  def sentence({:create, :timeout}),
+    do: "OpenAI did not answer the call's session request within 10 seconds."
+
   def sentence({:create, :no_answer}),
     do: "OpenAI started the call's session but sent no answer to the WebRTC offer."
 
@@ -634,7 +713,8 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
   # -- writes ------------------------------------------------------------------------
 
   # An op the session hears the outcome of, and one it does not. A port too
-  # busy to take a line holds a helper that stopped reading.
+  # busy to take a line (`@port_busy_high` queued) holds a helper that
+  # stopped reading.
   defp write_answer(state, {:ok, line}) do
     case write(state.port, line) do
       :ok -> {:ok, state}
@@ -699,6 +779,7 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
       mic_dropped: 0,
       session_closed?: false,
       closing?: false,
+      closers: [],
       told?: false,
       timers: %{},
       down: nil
@@ -719,6 +800,7 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
     %{
       hello: timeout!(opts, :hello_timeout_ms, @hello_timeout_ms),
       offer: timeout!(opts, :offer_timeout_ms, @offer_timeout_ms),
+      create: timeout!(opts, :create_timeout_ms, @create_timeout_ms),
       connect: timeout!(opts, :connect_timeout_ms, @connect_timeout_ms),
       exit: timeout!(opts, :exit_grace_ms, @exit_grace_ms)
     }
@@ -751,6 +833,7 @@ defmodule FermixCore.Realtime.OpenAILiveRtc do
       Port.open({:spawn_executable, executable}, [
         :binary,
         {:line, Protocol.max_line_bytes()},
+        {:busy_limits_port, {@port_busy_low, @port_busy_high}},
         :use_stdio,
         :exit_status,
         :hide,

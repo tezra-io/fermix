@@ -227,11 +227,15 @@ defmodule FermixCore.PhoneCalls.CallTransport do
           parent_session: String.t() | nil
         }
 
-  @typedoc "The provider's own words: each `nil` when it gave none."
+  @typedoc """
+  The provider's own words: each `nil` when it gave none, and `param`, the
+  field it named, only when it named one.
+  """
   @type vendor :: %{
-          message: String.t() | nil,
-          code: String.t() | nil,
-          type: String.t() | nil
+          required(:message) => String.t() | nil,
+          required(:code) => String.t() | nil,
+          required(:type) => String.t() | nil,
+          optional(:param) => String.t()
         }
 
   @type created :: %{

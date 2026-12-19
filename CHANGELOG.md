@@ -42,8 +42,10 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   call's cost limit follows that estimate. A WebRTC connection that fails
   ends the call with its own reason (a network that does not carry UDP to
   OpenAI, OpenAI refusing the session in its words, the helper failing);
-  nothing falls back to the WebSocket. Other models, Grok, an Always On
-  server and a build without the helper keep the blind voice.
+  nothing falls back to the WebSocket. A chat OpenAI refuses to start the call
+  with is left out, as on the WebSocket, and the call goes on. The app listens
+  once the voice is up, which greets you first. Other models, Grok, an Always
+  On server and a build without the helper keep the blind voice.
 
 ### Fixed
 

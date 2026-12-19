@@ -368,6 +368,12 @@ from that `listening` as it always does, and the daemon holds the audio, up to
 ten seconds of it, until `call_ready`, then passes it on in order. So the
 operator can speak as soon as the pet listens and the first words reach the
 voice. A start that fails after that `listening` says so with an `error`.
+A call whose voice sees (`seen_by: voice`) holds nothing: its connection plays
+the microphone on its own clock, so audio held while the call starts would
+stay as delay for the rest of the call. On it the daemon says `listening` only
+once the voice is up, just before `call_ready` (unless the call is muted by
+then), drops any audio before it, and an unmute before then says nothing until
+that `listening`.
 
 Live publishes no turn boundaries either, so the daemon reads the turn from the
 audio and words it relays: `thinking` once Live's recognition has stopped

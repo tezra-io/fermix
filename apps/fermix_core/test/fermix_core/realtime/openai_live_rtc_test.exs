@@ -9,6 +9,7 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
   use ExUnit.Case, async: false
 
   alias FermixCore.Net.Egress
+  alias FermixCore.Realtime.Config
   alias FermixCore.Realtime.OpenAILiveClient
   alias FermixCore.Realtime.OpenAILiveRtc
   alias FermixCore.Realtime.OpenAILiveRtc.Protocol
@@ -46,6 +47,22 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
     def init(opts), do: opts
 
     @impl true
+    def call(conn, %{test: test, hang: true}) do
+      {:ok, raw, conn} = read_body(conn)
+      send(test, {:openai_saw, conn.method, conn.request_path, conn.req_headers, raw})
+
+      # A create OpenAI never answers: the client's own bound ends it.
+      receive do
+        :never -> conn
+      end
+    end
+
+    # Each create takes the next reply, in order.
+    def call(conn, %{test: test, replies: replies}) do
+      {status, body} = Agent.get_and_update(replies, fn [reply | rest] -> {reply, rest} end)
+      call(conn, %{test: test, status: status, body: body})
+    end
+
     def call(conn, %{test: test, status: status, body: body}) do
       {:ok, raw, conn} = read_body(conn)
       send(test, {:openai_saw, conn.method, conn.request_path, conn.req_headers, raw})
@@ -61,21 +78,27 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
     %{log: Path.join(dir, "ops.log"), seen: Path.join(dir, "seen.txt"), clock: clock}
   end
 
-  defp openai!(status \\ 201, body \\ nil) do
-    body =
-      body ||
-        Jason.encode!(%{
-          "session" => %{"id" => "live_InventedRtc01"},
-          "transport" => %{"type" => "webrtc", "sdp" => @answer_sdp}
-        })
+  defp openai!(status \\ 201, body \\ nil),
+    do: serve!(%{test: self(), status: status, body: body || created_body()})
 
+  defp created_body do
+    Jason.encode!(%{
+      "session" => %{"id" => "live_InventedRtc01"},
+      "transport" => %{"type" => "webrtc", "sdp" => @answer_sdp}
+    })
+  end
+
+  defp replying_openai!(replies) do
+    agent = start_supervised!({Agent, fn -> replies end}, id: make_ref())
+    serve!(%{test: self(), replies: agent})
+  end
+
+  defp hanging_openai!, do: serve!(%{test: self(), hang: true})
+
+  defp serve!(plug_opts) do
     server =
       start_supervised!(
-        {Bandit,
-         plug: {FakeOpenAI, %{test: self(), status: status, body: body}},
-         ip: {127, 0, 0, 1},
-         port: 0,
-         startup_log: false},
+        {Bandit, plug: {FakeOpenAI, plug_opts}, ip: {127, 0, 0, 1}, port: 0, startup_log: false},
         id: make_ref()
       )
 
@@ -107,10 +130,13 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
       } elsif ($line =~ /^\\{"op":"answer"/) {
         #{say(Keyword.get(opts, :on_answer, [@connected]))}
         #{exit_after(Keyword.get(opts, :exit_after_answer))}
+        #{pause(Keyword.get(opts, :pause_after_answer_ms))}
       } elsif ($line =~ /^\\{"op":"send"/ && $line =~ /"type":"session\\.close"/) {
         #{say(Keyword.get(opts, :on_close, [@closed, @channel_closed]))}
         exit 0;
       } elsif ($line =~ /^\\{"op":"close"/) {
+        #{pause(Keyword.get(opts, :close_pause_ms))}
+        #{mark(Keyword.get(opts, :close_marker))}
         exit 0;
       }
     }
@@ -133,6 +159,14 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
   defp exit_after(nil), do: ""
   defp exit_after(code), do: "exit #{code};"
 
+  # A helper busy for a while (preparing a still) reads nothing meanwhile.
+  defp pause(nil), do: ""
+  defp pause(ms), do: "select(undef, undef, undef, #{ms / 1_000});"
+
+  # A file the stand-in writes as it exits by itself, which a killed one never does.
+  defp mark(nil), do: ""
+  defp mark(path), do: "open(my $mark, '>', q{#{path}}) or die; close($mark);"
+
   # Each line as hex, so no text a test hands the stand-in needs Perl quoting.
   defp say(lines) do
     Enum.map_join(lines, "\n", fn line ->
@@ -148,6 +182,12 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
   defp audio_event, do: Jason.encode!(%{"event" => "audio", "pcm" => @voice})
 
   defp start_client(ctx, fake_opts, opts \\ []) do
+    {:ok, client} = OpenAILiveRtc.start_link(client_opts(ctx, fake_opts, opts))
+    monitor!(client)
+    client
+  end
+
+  defp client_opts(ctx, fake_opts, opts) do
     defaults = [
       url: Keyword.get_lazy(opts, :url, fn -> openai!() end),
       headers: OpenAILiveClient.headers(@api_key),
@@ -158,13 +198,12 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
       clock: fn -> Agent.get(ctx.clock, & &1) end,
       hello_timeout_ms: @never_ms,
       offer_timeout_ms: @never_ms,
+      create_timeout_ms: @never_ms,
       connect_timeout_ms: @never_ms,
       exit_grace_ms: @never_ms
     ]
 
-    {:ok, client} = OpenAILiveRtc.start_link(Keyword.merge(defaults, Keyword.delete(opts, :url)))
-    monitor!(client)
-    client
+    Keyword.merge(defaults, Keyword.delete(opts, :url))
   end
 
   defp session_start do
@@ -179,6 +218,22 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
         store: false
       }
     }
+  end
+
+  defp session_start_with_input do
+    chat = [%{type: "message", role: "user", content: [%{type: "input_text", text: "Invented."}]}]
+    put_in(session_start(), [:session, :input], chat)
+  end
+
+  defp input_refusal(param) do
+    Jason.encode!(%{
+      "error" => %{
+        "message" => "Invented: the chat said something refused.",
+        "type" => "invalid_request_error",
+        "code" => "invented_input",
+        "param" => param
+      }
+    })
   end
 
   # A client through the create to `connected`.
@@ -205,10 +260,11 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
     assert_receive {:DOWN, _ref, :process, ^client, :normal}, @helper_ms
   end
 
-  # The ops the stand-in read, in order.
+  # The ops the stand-in read, in order: whole lines only, as it may be part
+  # way through writing a long one.
   defp ops(ctx) do
     case File.read(ctx.log) do
-      {:ok, text} -> text |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+      {:ok, text} -> text |> String.split("\n") |> Enum.drop(-1) |> Enum.map(&Jason.decode!/1)
       {:error, :enoent} -> []
     end
   end
@@ -265,6 +321,78 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
 
       assert %{"op" => "answer", "sdp" => @answer_sdp} =
                ctx |> await_op("answer") |> Enum.find(&(&1["op"] == "answer"))
+    end
+
+    test "a refused chat is told by its field alone, and the next start makes the create again",
+         ctx do
+      url = replying_openai!([{400, input_refusal("session.input[0]")}, {201, created_body()}])
+      client = start_client(ctx, [on_answer: [@connected, @started]], url: url)
+      await_op(ctx, "open")
+
+      assert :ok = OpenAILiveRtc.send_event(client, session_start_with_input())
+      assert_receive {:openai_saw, "POST", _path, _headers, first}, @helper_ms
+      assert %{"session" => %{"input" => [_item]}} = Jason.decode!(first)
+
+      assert_receive {:openai_live_event, {:error, refusal}}, @helper_ms
+
+      assert refusal == %{
+               "type" => "invalid_request_error",
+               "code" => "invented_input",
+               "param" => "session.input[0]"
+             }
+
+      refute_received {:openai_live_disconnect, _end}
+
+      assert :ok = OpenAILiveRtc.send_event(client, session_start())
+      assert_receive {:openai_saw, "POST", _path, _headers, second}, @helper_ms
+      refute Map.has_key?(Jason.decode!(second)["session"], "input")
+
+      assert_receive {:openai_live_event, {:session_started, _session}}, @helper_ms
+      assert ["open", "answer"] = ctx |> await_op("answer") |> Enum.map(& &1["op"])
+    end
+
+    test "a refusal of any other field, or of a start with no chat, is the call's end", ctx do
+      for {start, param, log} <- [
+            {session_start_with_input(), "session.instructions", "instructions.log"},
+            {session_start(), "session.input[0]", "no_chat.log"}
+          ] do
+        ctx = %{ctx | log: Path.join(ctx.tmp_dir, log)}
+        url = openai!(400, input_refusal(param))
+        client = start_client(ctx, [], url: url)
+        await_op(ctx, "open")
+
+        assert :ok = OpenAILiveRtc.send_event(client, start)
+
+        assert_receive {:openai_live_disconnect, %{reason: :provider_refused, detail: detail}},
+                       @helper_ms
+
+        assert detail =~ "OpenAI refused the call's session (HTTP 400)."
+        assert_down(client)
+      end
+    end
+
+    # The session is built once, by the WebSocket's `session.start`: what the
+    # create posts is that session, less the audio format WebRTC negotiates,
+    # so a field added there reaches this connection or fails here.
+    test "the create posts the session session.start opens, less its audio format", ctx do
+      config =
+        Config.normalize(
+          enabled: true,
+          engine: "openai_live",
+          model: "gpt-live-1.2",
+          voice: "cedar"
+        )
+
+      chat = session_start_with_input().session.input
+      start = OpenAILiveClient.session_start_event(config, "Invented rules.", input: chat)
+      client = start_client(ctx, [])
+      await_op(ctx, "open")
+
+      assert :ok = OpenAILiveRtc.send_event(client, start)
+      assert_receive {:openai_saw, "POST", _path, _headers, raw}, @helper_ms
+
+      session = start.session |> Map.update!(:audio, &Map.delete(&1, :format))
+      assert Jason.decode!(raw)["session"] == session |> Jason.encode!() |> Jason.decode!()
     end
 
     test "the helper runs with no arguments and an empty environment", ctx do
@@ -337,6 +465,63 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
       await_op(ctx, "picture_off")
     end
 
+    # A still near the wire's 60 KiB is a line longer than the pipe takes at
+    # once: while the helper is busy the port holds the rest, and the op
+    # right behind it waits for that rather than reading a helper that
+    # stopped reading.
+    test "a large still and the op right behind it both reach the helper", ctx do
+      client = connected_client(ctx, pause_after_answer_ms: 1_000)
+      {jpeg, width, height} = large_picture(61_000)
+      append = OpenAILiveClient.audio_append_event(:binary.copy(<<3, 0>>, 2_400))
+
+      :ok = OpenAILiveRtc.picture(client, jpeg, width, height)
+      assert :ok = OpenAILiveRtc.send_event(client, append)
+
+      ops = await_op(ctx, "audio")
+      assert [%{"jpeg" => sent}] = Enum.filter(ops, &(&1["op"] == "picture"))
+      assert Base.decode64!(sent) == jpeg
+      refute_received {:openai_live_disconnect, _status}
+    end
+
+    test "a helper that stopped reading is its own end", ctx do
+      client = connected_client(ctx, pause_after_answer_ms: 60_000)
+      {jpeg, width, height} = large_picture(61_000)
+
+      # Past four of the longest lines queued, the port is busy.
+      for _still <- 1..16, do: :ok = OpenAILiveRtc.picture(client, jpeg, width, height)
+
+      assert_receive {:openai_live_disconnect, %{reason: :provider_disconnected, detail: detail}},
+                     @helper_ms
+
+      assert detail == OpenAILiveRtc.sentence({:crashed, :not_reading})
+      assert_down(client)
+    end
+
+    # The session calls close as it ends, then exits; the helper still gets
+    # its time to close the connection itself (here 300 ms of it).
+    test "close returns once the helper has exited by itself", ctx do
+      marker = Path.join(ctx.tmp_dir, "closed")
+      test = self()
+      fake_opts = [on_answer: [@connected, @started], close_pause_ms: 300, close_marker: marker]
+      url = openai!()
+
+      spawn(fn ->
+        opts = client_opts(ctx, fake_opts, url: url, parent: self())
+        {:ok, client} = OpenAILiveRtc.start_link(opts)
+        ref = Process.monitor(client)
+        :ok = OpenAILiveRtc.send_event(client, session_start())
+        assert_receive {:openai_live_event, {:session_started, _session}}, @helper_ms
+        :ok = OpenAILiveRtc.close(client)
+        send(test, {:closed, File.exists?(marker)})
+        assert_receive {:DOWN, ^ref, :process, ^client, reason}, @helper_ms
+        send(test, {:client_down, reason})
+      end)
+
+      assert_receive {:closed, helper_gone?}, @helper_ms
+      assert helper_gone?
+      assert_receive {:client_down, :normal}, @helper_ms
+    end
+
     test "close writes close and the client ends with no word to the session", ctx do
       client = connected_client(ctx)
 
@@ -404,6 +589,23 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
                "OpenAI refused the call's session (HTTP 400). " <>
                  "Invented: this key cannot start video sessions."
 
+      await_op(ctx, "close")
+      assert_down(client)
+    end
+
+    test "a create OpenAI does not answer in time is its own end", ctx do
+      client = start_client(ctx, [], url: hanging_openai!())
+      await_op(ctx, "open")
+      assert :ok = OpenAILiveRtc.send_event(client, session_start())
+      assert_receive {:openai_saw, "POST", "/v1/live/sessions", _headers, _raw}, @helper_ms
+
+      %{timers: %{create: ref}} = :sys.get_state(client)
+      send(client, {:timeout, ref, :create})
+
+      assert_receive {:openai_live_disconnect, %{reason: :provider_refused, detail: detail}},
+                     @helper_ms
+
+      assert detail == OpenAILiveRtc.sentence({:create, :timeout})
       await_op(ctx, "close")
       assert_down(client)
     end
@@ -571,5 +773,14 @@ defmodule FermixCore.Realtime.OpenAILiveRtcTest do
       |> Jason.decode!()
 
     {Base.decode64!(jpeg), width, height}
+  end
+
+  # The fixture still grown to `size` bytes by a comment segment, which a
+  # JPEG reader skips: its sides stay the fixture's.
+  defp large_picture(size) do
+    {<<0xFF, 0xD8, rest::binary>>, width, height} = picture_fixture()
+    comment = size - byte_size(rest) - 6
+    segment = <<0xFF, 0xFE, comment + 2::16>> <> :binary.copy("x", comment)
+    {<<0xFF, 0xD8>> <> segment <> rest, width, height}
   end
 end

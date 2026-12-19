@@ -104,6 +104,8 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   @redacted SecretScrub.redacted()
   # The vendor's `error.code` and `error.type` are fixed identifiers.
   @identifier ~r/\A[a-z0-9_.]{1,64}\z/
+  # The field an error names, such as `session.input[2]`.
+  @param ~r/\A[a-z0-9_.\[\]]{1,128}\z/
   # OpenAI quotes a refused key back masked, with its first and last
   # characters: `sk-proj-ab****…****wxyz`.
   @masked_key ~r/sk-[A-Za-z0-9_\-]*\*{3,}[A-Za-z0-9_\-]*/
@@ -486,12 +488,13 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
       {:ok, %{"error" => %{"message" => message} = error}} when is_binary(message) ->
         code = identifier(error["code"])
 
-        {:envelope,
-         %{
-           message: words(status, code, message, secrets),
-           code: code,
-           type: identifier(error["type"])
-         }}
+        vendor = %{
+          message: words(status, code, message, secrets),
+          code: code,
+          type: identifier(error["type"])
+        }
+
+        {:envelope, put_param(vendor, error["param"])}
 
       _not_an_envelope ->
         {:other, %{message: words(status, nil, body, secrets), code: nil, type: nil}}
@@ -531,6 +534,14 @@ defmodule FermixCore.PhoneCalls.OpenAILive do
   end
 
   defp identifier(_value), do: nil
+
+  # The field the vendor named, only when it named one: a voice call's
+  # WebRTC create starts again without the chat when it is the input (M56 §8).
+  defp put_param(vendor, param) when is_binary(param) do
+    if Regex.match?(@param, param), do: Map.put(vendor, :param, param), else: vendor
+  end
+
+  defp put_param(vendor, _param), do: vendor
 
   defp vendor_text(text, secrets) when is_binary(text) and text != "" do
     text

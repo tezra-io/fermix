@@ -120,9 +120,9 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   # configures a ceiling and a max duration, not a protocol.
   @start_deadline_ms 5_000
   # A WebRTC start carries the helper's start, the create and the connection,
-  # whose own bound is 10 s from OpenAI's answer (`OpenAILiveRtc`): its own
-  # end, in its own words, comes before this one.
-  @rtc_start_deadline_ms 20_000
+  # each bounded by the client, which ends it in its own words
+  # (`OpenAILiveRtc.start_bound_ms/0`): this deadline waits past all of them.
+  @rtc_start_margin_ms 1_000
   @close_deadline_ms 15_000
   @usage_tick_ms 5_000
   # How long after its audio has had time to play a reply counts as over: the
@@ -392,7 +392,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   def handle_call({:mute, enabled?}, _from, state) do
     state =
       %{state | muted?: enabled?, turn: LiveTurn.muted(state.turn)}
-      |> notify_state(if(enabled?, do: "muted", else: "listening"))
+      |> notify_mute(enabled?)
       |> send_mute(enabled?)
 
     {:reply, :ok, state}
@@ -627,8 +627,21 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   # connect and the provider's session start, is over a second, so the pet
   # listens as soon as its microphone is up rather than after all of it. A
   # start that fails says so with an error frame, a local failure within
-  # moments.
+  # moments. The WebRTC connection holds nothing (`audio_route/2`), so its
+  # pet listens only once the voice is up (`listen_once_ready/1`).
+  defp listen_while_starting(%{connection: :webrtc} = state), do: state
   defp listen_while_starting(state), do: notify_state(state, "listening")
+
+  # A WebRTC call's `listening`, said as its voice comes up, before
+  # `call_ready`: unless the owner muted meanwhile.
+  defp listen_once_ready(%{connection: :webrtc, muted?: false} = state),
+    do: notify_state(state, "listening")
+
+  defp listen_once_ready(state), do: state
+
+  defp notify_mute(state, true), do: notify_state(state, "muted")
+  defp notify_mute(%{connection: :webrtc, provider_ready?: false} = state, false), do: state
+  defp notify_mute(state, false), do: notify_state(state, "listening")
 
   # The provider answered the handshake with a refusal — a 401 for a stale or
   # wrong key is the common one. Its own sentence is the only diagnosis anyone
@@ -732,7 +745,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   defp connection_url(:webrtc), do: OpenAILiveRtc.url()
 
   defp start_deadline_ms(:websocket), do: @start_deadline_ms
-  defp start_deadline_ms(:webrtc), do: @rtc_start_deadline_ms
+  defp start_deadline_ms(:webrtc), do: OpenAILiveRtc.start_bound_ms() + @rtc_start_margin_ms
 
   ## Provider events
 
@@ -756,6 +769,7 @@ defmodule FermixCore.Realtime.LiveSessionServer do
           |> say_sharing_rule()
           |> say_sight()
           |> say_greeting()
+          |> listen_once_ready()
           |> notify_call_ready()
           |> release_held_audio()
 
@@ -879,13 +893,11 @@ defmodule FermixCore.Realtime.LiveSessionServer do
   # M56 §8: a start the provider refused over its input. Before
   # `session.started` nothing but `session.start` can have been sent, and the
   # provider names the field it refused in `param`, so an error naming
-  # `session.input` is that refusal. Only a start that carried input matches,
-  # and the retry carries none, so it is sent once at most.
-  defp refused_input?(%{provider_ready?: false, start: %{input: [_ | _]}}, %{"param" => param})
-       when is_binary(param),
-       do:
-         param == "session.input" or
-           String.starts_with?(param, ["session.input[", "session.input."])
+  # `session.input` is that refusal (on WebRTC, the create's refusal told as
+  # this event). Only a start that carried input matches, and the retry
+  # carries none, so it is sent once at most.
+  defp refused_input?(%{provider_ready?: false, start: %{input: [_ | _]}}, error),
+    do: OpenAILiveClient.input_param?(Map.get(error, "param"))
 
   defp refused_input?(_state, _error), do: false
 

@@ -446,6 +446,25 @@ defmodule FermixCore.PhoneCalls.OpenAILiveTest do
                }}} = create_webrtc(base)
     end
 
+    # A call starts again without the chat when OpenAI refuses the input it
+    # carried (M56 §8), so the field a refusal names travels with it.
+    test "a refusal names the field OpenAI named, and only one it named" do
+      named =
+        ~s({"error":{"message":"Invented: an input item was refused.",) <>
+          ~s("type":"invalid_request_error","code":"invented_input","param":"session.input[2]"}})
+
+      unnamed = ~s({"error":{"message":"Invented.","type":"invalid_request_error"}})
+
+      read =
+        &OpenAILive.classify_create({:ok, Req.Response.new(status: 400, body: &1)}, [@api_key])
+
+      assert {:error, {:rejected, 400, %{param: "session.input[2]", code: "invented_input"}}} =
+               read.(named)
+
+      assert {:error, {:rejected, 400, vendor}} = read.(unnamed)
+      refute Map.has_key?(vendor, :param)
+    end
+
     test "a success with no answer carries no sdp, for the caller to refuse" do
       base =
         vendor!(201, ~s({"session":{"id":"live_InventedRtc02"},"transport":{"type":"webrtc"}}))

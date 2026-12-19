@@ -160,25 +160,36 @@ voice's audio as `audio` events of exactly **960 bytes** (20 ms), in order,
 silence included: OpenAI sends audio continuously, and the daemon tells
 silence from speech. A gap of 1 to 5 lost packets is filled before the next
 packet is decoded (the last missing packet from that packet's in-band FEC, the
-others by Opus loss concealment); a longer gap is not filled. A packet older
+others by Opus loss concealment); a longer gap, or one before the first packet
+that carries audio, is not filled. A packet older
 than the last one decoded is dropped. Audio that arrives before `connected` is
 not carried.
 
 ## Pictures
 
 The daemon sends the newest still it has as a `picture` op, on a connection
-opened with video, after `connected`. The helper decodes it, scales it to the
-largest size within 1,280 × 720 that keeps its aspect ratio (each side even,
-and at least 16), encodes it as an H.264 key frame and sends it at once, then
-sends it again once a second (as a frame that refers to the key frame) until
-the next `picture` or `picture_off`. RTP timestamps follow the time each frame
-is sent. Each PLI or FIR from OpenAI is answered with a key frame of the
-picture shown, at most one key frame every **300 ms** (a request that comes
-sooner is answered when the 300 ms are up); with no picture shown it is
-ignored. `picture_off` stops the frames; the video track stays negotiated, and
-the next `picture` is a key frame. A connection's pictures are the daemon's to
-announce to the voice (OpenAI's `session.instructions.append`, sent with
-`send`); the helper says nothing about them.
+opened with video, after `connected`. The helper decodes it and scales it to
+the largest size within 1,280 × 720 that keeps its aspect ratio (each side
+even, and at least 16); once it is ready, the helper encodes it as an H.264
+key frame and sends it at once, then sends it again once a second (as a frame
+that refers to the key frame) until a later still is shown or `picture_off`.
+It prepares one still at a time, and preparing one holds up neither the
+call's audio nor its events. A still is shown only if no later `picture` or
+`picture_off` has come by the time it is ready, so a `picture_off` is never
+undone by a still sent before it; a still that arrives while another is being
+prepared replaces any still waiting, which is then neither shown nor
+reported. RTP timestamps follow the time each frame is sent. Each PLI or FIR
+from OpenAI is answered with a key frame of the picture shown, at most one
+key frame every **300 ms** (a request that comes sooner is answered when the
+300 ms are up); with no picture shown it is ignored. `picture_off` stops the
+frames; the video track stays negotiated, and the next `picture` is a key
+frame. A still whose header holds (the `picture` row) but whose image data
+does not decode in full is not shown and ends nothing: the helper sends one
+`log` at level `warn` saying why (never the image's bytes), and the picture
+it was showing, if any, stays until a later still is shown or `picture_off`.
+A connection's pictures are the daemon's to announce to the voice (OpenAI's
+`session.instructions.append`, sent with `send`); the helper says nothing
+about them.
 
 ## Events the helper sends
 
@@ -223,6 +234,6 @@ announce to the voice (OpenAI's `session.instructions.append`, sent with
 | `answer` | `sdp` | OpenAI's answer to the offer, as its `transport.sdp` gave it: SDP text, 1 to 65,536 bytes. After `offer`, once; before `offer`, or a second one, is a `bad_request`. An answer the helper cannot apply or carry is `failed` with `answer_refused`. |
 | `send` | `payload` | One client event, sent as one text message on the event channel (**Control framing.**). The helper does not read it. Before `connected` it is a `bad_request`. |
 | `audio` | `pcm` | Microphone audio: whole samples, 2 to 16,384 bytes (**Audio.**). Before `connected` it is a `bad_request`, as is one that would take the helper past the 2 s it holds. |
-| `picture` | `jpeg`, `width`, `height` | The newest still (**Pictures.**): `jpeg` a baseline or progressive JPEG opening with the bytes `FF D8 FF`, at most 61,440 bytes (60 KiB) decoded, that decodes in full; `width` and `height` its own dimensions, each 1 to 4,096. Before `connected`, on a connection opened without video, or with values that do not hold, it is a `bad_request`. |
+| `picture` | `jpeg`, `width`, `height` | The newest still (**Pictures.**): `jpeg` a baseline or progressive JPEG opening with the bytes `FF D8 FF`, at most 61,440 bytes (60 KiB) decoded; `width` and `height` the sides its start-of-frame header gives, each 1 to 4,096. Before `connected`, on a connection opened without video, or with values that do not hold (a `jpeg` whose start-of-frame header does not read included), it is a `bad_request`. A still that holds all of these but whose image data does not decode in full is not a protocol error: it is not shown (**Pictures.**). |
 | `picture_off` | none | Stops sending frames (**Pictures.**). With no picture shown it does nothing. Before `connected`, or on a connection opened without video, it is a `bad_request`. |
 | `close` | none | Closes the connection: the helper reads no more ops, sends nothing more (but an `error` if closing faults) and exits `0` within **2 s**. Before `open` it is a `bad_request`. |
