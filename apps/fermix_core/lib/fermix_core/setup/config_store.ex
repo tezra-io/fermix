@@ -327,7 +327,10 @@ defmodule FermixCore.Setup.ConfigStore do
   the config lock. Run at every boot before any setting is read
   (`bootstrap_runtime_config/1`, which `config/runtime.exs` calls for the
   daemon and every CLI verb alike), so a boot stopped between the writes is
-  finished by the next. A home that is not there yet has nothing to move.
+  finished by the next. A home that is not there yet has nothing to move,
+  and neither has one whose `config.toml` or `machine.toml` a newer Fermix
+  saved (stamped above `SettingsGeneration.generation/0`): that Fermix placed
+  each key where it reads it, and this build reads both files as they are.
   The machine file's write also rewrites this computer's switches where an
   engine before M97 D27 wrote them (`Computers.Switches.upgrade/2`), once,
   and logs it once; an old key whose value is not a boolean stops the boot
@@ -387,11 +390,19 @@ defmodule FermixCore.Setup.ConfigStore do
   # refusal naming the home the app's engine migrates.
   defp refuse_if_pending(home, server?) do
     with {:ok, config} <- read_named(home_document_path(home)),
-         {:ok, machine} <- read_named(MachineFile.path(home)),
-         homeward = MachineFile.homeward(text(config), machine),
-         machine = homeward.machine || machine,
-         plan = MachineFile.migration(homeward.config || text(config), machine, server?),
-         {:ok, switches} <- upgraded_switches(home, plan.machine || machine) do
+         {:ok, machine} <- read_named(MachineFile.path(home)) do
+      if newer_settings?(config, machine),
+        do: :ok,
+        else: refuse_pending(home, text(config), machine, server?)
+    end
+  end
+
+  defp refuse_pending(home, config, machine, server?) do
+    homeward = MachineFile.homeward(config, machine)
+    machine = homeward.machine || machine
+    plan = MachineFile.migration(homeward.config || config, machine, server?)
+
+    with {:ok, switches} <- upgraded_switches(home, plan.machine || machine) do
       writes = [homeward.config, homeward.machine, plan.machine, plan.config, switches.machine]
       if Enum.all?(writes, &is_nil/1), do: :ok, else: {:error, {:app_managed, home}}
     end
@@ -399,17 +410,34 @@ defmodule FermixCore.Setup.ConfigStore do
 
   defp migrate_locked(home, server?) do
     with {:ok, config} <- read_named(home_document_path(home)),
-         {:ok, machine} <- read_named(MachineFile.path(home)),
-         {:ok, config, machine} <- homeward(home, text(config), machine),
+         {:ok, machine} <- read_named(MachineFile.path(home)) do
+      if newer_settings?(config, machine),
+        do: :ok,
+        else: move_locked(home, text(config), machine, server?)
+    end
+  end
+
+  defp move_locked(home, config, machine, server?) do
+    with {:ok, config, machine} <- homeward(home, config, machine),
          plan = MachineFile.migration(config, machine, server?),
          {:ok, switches} <- upgraded_switches(home, plan.machine || machine),
-         stamp = moved_stamp(config, machine),
-         :ok <- write_moved(MachineFile.path(home), switches.machine || plan.machine, stamp),
-         :ok <- write_moved(home_document_path(home), plan.config, stamp),
+         :ok <- write_moved(MachineFile.path(home), switches.machine || plan.machine),
+         :ok <- write_moved(home_document_path(home), plan.config),
          :ok <- record_server_sandbox(home, plan) do
       log_notice(switches.notice)
       log_notice(MachineFile.notice(plan))
     end
+  end
+
+  # A file a newer Fermix stamped holds each key where that Fermix reads it,
+  # so the boot moves nothing while either file is newer: this build then
+  # reads both as the settings generation says (`SettingsGeneration.known/2`),
+  # running without what it does not hold in each, and the newer engine finds
+  # every key where it left it.
+  defp newer_settings?(config, machine) do
+    Enum.any?([config, machine], fn contents ->
+      SettingsGeneration.stamp(decode_document(text(contents))) > SettingsGeneration.generation()
+    end)
   end
 
   # This computer's switches as an engine before M97 D27 wrote them,
@@ -427,10 +455,9 @@ defmodule FermixCore.Setup.ConfigStore do
   # to config.toml, which is written first (`MachineFile.homeward/2`).
   defp homeward(home, config, machine) do
     plan = MachineFile.homeward(config, machine)
-    stamp = moved_stamp(config, machine)
 
-    with :ok <- write_moved(home_document_path(home), plan.config, stamp),
-         :ok <- write_moved(MachineFile.path(home), plan.machine, stamp) do
+    with :ok <- write_moved(home_document_path(home), plan.config),
+         :ok <- write_moved(MachineFile.path(home), plan.machine) do
       if notice = MachineFile.homeward_notice(plan.moved), do: Logger.info(notice)
       {:ok, plan.config || config, plan.machine || machine}
     end
@@ -444,19 +471,11 @@ defmodule FermixCore.Setup.ConfigStore do
   defp record_server_sandbox(_home, _plan), do: :ok
 
   # The migration moves keys from one file to the other, so each file it
-  # writes is stamped as a save stamps it (`SettingsGeneration.stamped/3`),
-  # with the larger of this build's generation and both files' own: the
-  # stamp of the file that holds the larger, decoded.
-  defp moved_stamp(config, machine),
-    do:
-      [config, machine]
-      |> Enum.map(&decode_document(text(&1)))
-      |> Enum.max_by(&SettingsGeneration.stamp/1)
-
-  defp write_moved(_file, nil, _stamp), do: :ok
-
-  defp write_moved(file, text, stamp),
-    do: write_atomic(file, SettingsGeneration.stamped(text, stamp))
+  # writes is stamped as a save stamps it (`SettingsGeneration.stamped/3`):
+  # with this build's generation, since it moves nothing out of a newer file
+  # (`newer_settings?/2`).
+  defp write_moved(_file, nil), do: :ok
+  defp write_moved(file, text), do: write_atomic(file, SettingsGeneration.stamped(text, %{}))
 
   defp log_notice(nil), do: :ok
   defp log_notice({:info, sentence}), do: Logger.info(sentence)

@@ -324,16 +324,41 @@ defmodule FermixCore.Setup.ConfigStoreMachineTest do
       end
     end
 
-    test "a machine file it writes from a newer config.toml keeps the newer stamp", ctx do
+    # A newer Fermix placed each key in the file it reads it from, so the
+    # boot moves nothing while either file is stamped above this build's
+    # generation: it runs on what it knows, as the settings generation says,
+    # and the newer engine finds its keys where it left them.
+    test "moves nothing out of a newer config.toml, and the boot reads it as it is", ctx do
       newer = Integer.to_string(SettingsGeneration.generation() + 1)
       stamped = "[fermix_core.settings]\ngeneration = #{newer}\n\n" <> @old_config
       File.write!(Path.join(ctx.home, "config.toml"), stamped)
 
+      assert :ok =
+               ConfigStore.bootstrap_runtime_config(
+                 supervised: false,
+                 macos?: true,
+                 server?: false
+               )
+
+      assert File.read!(Path.join(ctx.home, "config.toml")) == stamped
+      refute File.exists?(MachineFile.path(ctx.home))
+      assert SandboxConfig.current().mode == SandboxConfig.default().mode
+    end
+
+    test "moves nothing back out of a newer machine.toml either", ctx do
+      newer = Integer.to_string(SettingsGeneration.generation() + 1)
+
+      machine =
+        "[fermix_core.settings]\ngeneration = #{newer}\n\n[sandbox]\nmode = \"strict\"\n\n" <>
+          "[fermix_channels.imessage]\nenabled = true\n"
+
+      File.write!(Path.join(ctx.home, "config.toml"), @old_config)
+      File.write!(MachineFile.path(ctx.home), machine)
+
       assert :ok = ConfigStore.migrate_machine_file(ctx.home, server?: false)
 
-      machine = File.read!(MachineFile.path(ctx.home))
-      assert ConfigText.value(machine, "fermix_core.settings", "generation") == {:ok, newer}
-      assert ConfigText.value(machine, "sandbox", "mode") == {:ok, ~s("strict")}
+      assert File.read!(Path.join(ctx.home, "config.toml")) == @old_config
+      assert File.read!(MachineFile.path(ctx.home)) == machine
     end
 
     # Interrupted between the two writes: both files hold the settings. The
