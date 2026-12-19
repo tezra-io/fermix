@@ -908,7 +908,10 @@ defmodule FermixCore.Coding.Executor.Live do
   end
 
   # A follow-up on a kept session: a new turn on the same lease, in the same
-  # loaded process. A refused one leaves the session kept as it was.
+  # loaded process. A refused one leaves the session kept as it was. A begin
+  # the store did not answer in time may have committed after all: the
+  # session unloads and this owner ends, as a cold start's does, so the store
+  # ends the turn it reserved.
   defp follow(scope, c, req, program, s) do
     case begin_turn(scope, c, streams(scope)) do
       {{:ok, {:new, r}}, c} ->
@@ -918,11 +921,18 @@ defmodule FermixCore.Coding.Executor.Live do
         :ok = Attachments.release(c[:attached])
         {:reply, {:ok, r}, s}
 
+      {{:error, {:store_unavailable, _} = reason}, c} ->
+        :ok = Attachments.release(c[:attached])
+        unanswered(unload(s), reason)
+
       {{:error, reason}, c} ->
         :ok = Attachments.release(c[:attached])
         {:reply, {:error, reason}, s}
     end
   end
+
+  defp unanswered({:noreply, s}, reason), do: {:reply, {:error, reason}, s}
+  defp unanswered({:stop, :normal, s}, reason), do: {:stop, :normal, {:error, reason}, s}
 
   defp resumed(scope, r, c, req, program, s) do
     :ok = Telemetry.start(c.trace)

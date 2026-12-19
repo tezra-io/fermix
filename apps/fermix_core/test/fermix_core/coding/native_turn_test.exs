@@ -759,6 +759,33 @@ defmodule FermixCore.Coding.NativeTurnTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
   end
 
+  test "a kept session whose follow-up the store took after it stopped waiting unloads, and that turn ends",
+       ctx do
+    settle? = &match?({:sql, :operation, [{:turn, {:settle, _, _, :idle}}]}, &1)
+    begin? = &match?({:sql, :operation, [{:turn, {:begin, _}}]}, &1)
+    rules = [{:after, settle?}, {:hold, begin?}]
+    relay = start_supervised!({Relay, {ctx.s.store, self(), rules}})
+    relayed = %{ctx | s: %{ctx.s | store: relay}}
+    {id, pid} = retained(relayed, resident())
+    ref = Process.monitor(pid)
+
+    fields = %{
+      "intent" => "continue",
+      "task_id" => id,
+      "text" => "And the tax",
+      "expected_rev" => detail(ctx, id)["revision"]
+    }
+
+    follow_up = Task.async(fn -> turn(relayed, "codex", resident(), fields) end)
+    # The store commits the follow-up's begin after the owner stopped waiting.
+    assert_receive {:held, ^relay, from, request}, 15_000
+    send(relay, {:time_out, from, request})
+    assert {:error, _unanswered} = Task.await(follow_up, 30_000)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 15_000
+    assert_receive {:coding_activity, _, ^id, :interrupted}, 15_000
+    assert %{"holder" => "idle", "last_result" => "stopped"} = detail(ctx, id)
+  end
+
   test "a retained session whose owner is lost unconfirmed stays counted until proven gone",
        ctx do
     {_id, pid} = retained(ctx, resident())
