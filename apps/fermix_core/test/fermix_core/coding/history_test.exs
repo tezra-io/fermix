@@ -161,6 +161,27 @@ defmodule FermixCore.Coding.HistoryTest do
     end
   end
 
+  # The row Claude Code 2.1.353 saved in its session for a login it could not
+  # refresh, as captured (ids, time and folder invented).
+  test "the row Claude Code saves for an expired login reads as a sign-out warning in its words" do
+    [row] =
+      "../../fixtures/harness/claude_2_1_353_transcript_login_expired.jsonl"
+      |> Path.expand(__DIR__)
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+
+    words = "Failed to authenticate: OAuth session expired and could not be refreshed"
+
+    for client <- [:phone, :desktop] do
+      assert [%{item_id: id} = item] = Items.claude(row, client)
+      assert is_binary(id)
+
+      assert Map.delete(item, :item_id) ==
+               %{kind: "warning", status: "failed", failure: "signed_out", vendor_message: words}
+    end
+  end
+
   test "a Claude step names its command and its file on the desktop only" do
     use = fn name, input ->
       block = %{"type" => "tool_use", "id" => "u1", "name" => name, "input" => input}

@@ -17,6 +17,7 @@ terminal-outcome matrix against real vendor output.
 | `claude_2_1_353_not_logged_in.jsonl` | `claude -p --output-format stream-json --verbose` (no sign-in at all) | 1 |
 | `claude_2_1_353_login_expired.jsonl` | `claude -p --output-format stream-json --verbose` (an expired sign-in it could not refresh) | 1 |
 | `claude_2_1_353_interactive_refused.jsonl` | Code's interactive `claude` (`ClaudeHost`'s arguments, stream-json in and out), an unexpired sign-in the API refused | 1 |
+| `claude_2_1_353_transcript_login_expired.jsonl` | the row Code's interactive `claude` saved in its session transcript for an expired sign-in it could not refresh (one line) | 1 |
 
 ## Recorded from
 
@@ -85,7 +86,9 @@ paths and the dash-encoded project-directory form). No account ids, emails, or o
 ids appear in the raw recordings; ephemeral thread/session UUIDs are kept as-is.
 The `claude_2_1_353_*` streams needed no edit and are byte-faithful: the VM's
 throwaway paths name no person, the credentials were invented and never appear
-in the output, and no account, email or organization is in them.
+in the output, and no account, email or organization is in them. The saved
+transcript row keeps every key and value Claude Code wrote except its ids,
+timestamp and working folder, which are invented.
 
 ## Protocol facts these recordings establish (asserted by the tests)
 
