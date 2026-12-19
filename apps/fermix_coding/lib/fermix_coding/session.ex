@@ -157,12 +157,15 @@ defmodule FermixCoding.Session do
   def handle_info(:kill, %{check: nil} = state), do: sweep(state, %{"error" => state.stopping})
   def handle_info(_other, state), do: {:noreply, state}
 
+  # The group is killed before its input is closed: closing can wait on a
+  # flush the CLI never reads, and a supervisor kill would skip the signal.
   @impl true
   def terminate(_reason, state) do
     if state.pgid && is_nil(state.check) do
+      result = state.signal.(state.pgid, :sigkill)
       close(state.port)
 
-      case state.signal.(state.pgid, :sigkill) do
+      case result do
         :ok -> :ok
         {:error, :esrch} -> :gone
         {:error, reason} -> exit({:worker_cleanup, reason})

@@ -26,6 +26,23 @@ defmodule FermixCoding.SessionTest do
                     %{"type" => "exit", "error" => "subscriber_stalled", "bytes" => 2_100_000}}
   end
 
+  test "a session ended by its supervisor kills the group before it closes the CLI's input" do
+    test = self()
+    port = Port.open({:spawn_executable, "/bin/cat"}, [:binary, :exit_status])
+    {:os_pid, pgid} = Port.info(port, :os_pid)
+
+    signal = fn group, sig ->
+      send(test, {:signalled, sig, Port.info(port) != nil})
+      FermixNif.kill_pgid(group, sig)
+    end
+
+    {:ok, initial, _} = Session.init({self(), "stream", %{}})
+    state = %{initial | port: port, pgid: pgid, signal: signal}
+    assert :ok = Session.terminate(:shutdown, state)
+    assert_received {:signalled, :sigkill, true}
+    refute Port.info(port)
+  end
+
   test "an unconfirmed group remains fenced and never produces a successful exit" do
     state = Map.put(stopped(), :probe, fn _ -> {:error, :eperm} end)
     assert {:noreply, state} = Session.handle_info(:kill, state)
