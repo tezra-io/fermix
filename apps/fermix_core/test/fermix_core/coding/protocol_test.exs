@@ -133,7 +133,8 @@ defmodule FermixCore.Coding.ProtocolTest do
       {:error, :input_stalled},
       {:error, :port_closed},
       {:error, :invalid_input},
-      {:error, :worker_lost}
+      {:error, :worker_lost},
+      {:error, :transport_timeout}
     ]
 
     generic = Protocol.failure_message("native_error")
