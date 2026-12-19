@@ -61,7 +61,8 @@
 (*    Losing it leaves the corresponding executor tasks running.         *)
 (*  - The primary daemon's opt-in brief sweep starts after the Repo.     *)
 (*    Its charges and privacy revisions never own a coding turn.          *)
-(*  - RestartGuard only restarts local infrastructure after a cooldown.  *)
+(*  - RestartGuard only restarts local infrastructure after a cooldown,  *)
+(*    at most 30 times, then leaves it stopped until the engine restarts.  *)
 (*    StartRails abstracts each usable rail's first reconciliation. A   *)
 (*    recovering or unavailable writer cannot accept Claim. No timing   *)
 (*    between an unrelated rail becoming available and the first call   *)
@@ -110,10 +111,10 @@
 (***************************************************************************)
 
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/supervisor.ex @ 5d4a32dbf59f
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/restart_guard.ex @ 94d39a270131
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ be709f89688e
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/turn.ex#recover,recover_row @ b8de766b8a04
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/recovery.ex#pass,reconcile,recover @ f46113b0932d
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/restart_guard.ex @ 8b2a4e230078
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ be904823a72d
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/turn.ex#recover,recover_row @ 636d6a91ea24
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/recovery.ex#pass,reconcile,recover @ cf8b8cd32255
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 984a79911735
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,code_dispatch,call_row_sweep @ 442695dd7fa7

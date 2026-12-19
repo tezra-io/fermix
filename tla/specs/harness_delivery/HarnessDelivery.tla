@@ -74,7 +74,7 @@
 (* up to its next call into another process, one Memory.Repo call for      *)
 (* the home projection, or one effect at a platform.                       *)
 (***************************************************************************)
-\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 10d294b25b13
+\* SOURCE: apps/fermix_core/lib/fermix_core/harness/manager.ex @ 8630a61d1cae
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/delivery_worker.ex @ b6da6ecba368
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation.ex @ bc1ba98e258f
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/continuation_dispatcher.ex @ 9f8f4fdff5b4
