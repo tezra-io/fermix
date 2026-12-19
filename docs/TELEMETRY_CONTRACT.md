@@ -326,7 +326,8 @@ The external CLI stream does not emit tool or provider calls. Actual
 project-summary calls and brief queries use the existing telemetry
 wrappers for those operations, with private content omitted.
 
-A primary summary call uses `code_brief` and one charged attempt ID. A
+A primary summary call uses `code_brief` and one charged attempt ID, its
+session `code_brief_<attempt digest>`. A
 personal provider call that sees shared facts uses `code_brief_reply` on
 the personal turn’s session. Mark its answer and the `coding_brief` tool
 event as withheld even with content capture enabled. The provider wrapper
@@ -341,9 +342,15 @@ late read cannot reopen the run. No device, pairing, address, payload or
 project information belongs in telemetry.
 
 Code dictation uses the configured file transcription service with agent
-`code_dictation` and its own session ID. Keep provider, status and timing,
+`code_dictation` and its own session ID, `dictation_<id>`. Keep provider, status and timing,
 withhold all content and replace a raw error with a safe category before
 logging. No transcript becomes a chat row or coding prompt automatically.
+
+Both are headless single provider calls with no bookends, like the
+computer-history summarizer: the provider span creates the session and the
+exporter keys the kind off the id prefix (`infer_kind("code_brief_" <> _) →
+:code_brief`, `infer_kind("dictation_" <> _) → :code_dictation`), so keep each
+prefix and its exporter clause in lockstep.
 
 ## Adding a new "run kind" (something that drives the agent loop)
 

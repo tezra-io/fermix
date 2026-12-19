@@ -1939,6 +1939,38 @@ defmodule FermixOpik.AggregationTest do
     assert trace.name == "computer_history_rollup"
   end
 
+  test "a project-summary call and a Code dictation are their own kinds, not subagents" do
+    # Both are headless single provider calls with no bookend events: the
+    # provider span creates the session, so the kind rides the id prefix
+    # (`Coding.BriefBatch`, `Coding.Dictation`).
+    {state, closed} =
+      run([
+        {[:fermix, :provider, :call], %{duration_ms: 700},
+         %{
+           provider: :openai,
+           model: "gpt-5.5",
+           status: :ok,
+           agent: "code_brief",
+           session_id: "code_brief_5d41402abc4b2a76b9719d911017c592",
+           tokens: %{prompt: 900, completion: 30}
+         }},
+        {[:fermix, :provider, :call], %{duration_ms: 1_100},
+         %{
+           provider: :openai,
+           model: "gpt-4o-transcribe",
+           status: :ok,
+           agent: "code_dictation",
+           session_id: "dictation_7d793037a0760186574b0282f2f435e7",
+           tokens: %{}
+         }}
+      ])
+
+    assert closed == []
+    traces = state.traces |> Map.values() |> Map.new(&{&1.tags, &1.name})
+    # The agent name already says what each is: no kind prefix on top.
+    assert traces == %{["code_brief"] => "code_brief", ["code_dictation"] => "code_dictation"}
+  end
+
   test "a soul-curation draft's synthetic command parent keeps it a standalone root" do
     # The draft's parent_session is the originating command id (never a registered
     # turn session), so it resolves to its own root trace — correlatable but

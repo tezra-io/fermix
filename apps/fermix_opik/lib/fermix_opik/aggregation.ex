@@ -2096,6 +2096,13 @@ defmodule FermixOpik.Aggregation do
   # cycle, parented to it: its own kind, so a rewrite of current work is never
   # read as one more window summary.
   defp infer_kind("computer_history_rollup:" <> _), do: :computer_history_rollup
+  # A project-summary call (`Coding.BriefBatch`, "code_brief_<attempt digest>")
+  # and a Code dictation (`Coding.Dictation`, "dictation_<id>") are headless
+  # single provider calls with no bookends, like the summarizer above: keep
+  # the prefixes in lockstep with those modules, or each reads as a
+  # `:subagent` phantom root.
+  defp infer_kind("code_brief_" <> _), do: :code_brief
+  defp infer_kind("dictation_" <> _), do: :code_dictation
   # A computer-use session. The prefix is minted in `ComputerUse.Session`; without
   # this clause a completion whose opener was missed reads as a `:subagent`
   # phantom root, which is what the voice-call clauses above exist to prevent.
@@ -2150,6 +2157,10 @@ defmodule FermixOpik.Aggregation do
   # Same shape: the agent name is "computer_history_rollup" and so is the session
   # prefix — the generic "<kind>:<name>" would say it twice.
   defp wrapper_name(:computer_history_rollup, name, session), do: name || session
+  # The agent names ("code_brief", "code_dictation") are the kinds; the
+  # session ids are opaque.
+  defp wrapper_name(:code_brief, name, session), do: name || session
+  defp wrapper_name(:code_dictation, name, session), do: name || session
   # A computer-use session's `agent` is the TURN's name ("main"), which says
   # nothing about which session it was — so the id identifies it, as for a voice
   # delegation. One conversation can run several sessions in a day.
