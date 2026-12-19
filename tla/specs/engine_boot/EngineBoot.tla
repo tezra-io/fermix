@@ -47,7 +47,7 @@
 (*    a daemon boot.                                                       *)
 (*  - The rails' boot reconciliation, one step for all of them:            *)
 (*    MachineStore.handle_continue(:recover) in the daemon-only Code     *)
-(*    tree (machine_store.ex:210). It settles abandoned claims before    *)
+(*    tree. It settles abandoned claims and checks the fences before     *)
 (*    the first operation can run, without starting a provider worker.   *)
 (*    Jobs.Scheduler.init/1 (reconcile_active_runs/1),                     *)
 (*    Temporal.Scheduler.init/1 (boot_sweep/1), Harness.Manager            *)
@@ -66,8 +66,10 @@
 (*    recovering or unavailable writer cannot accept Claim. No timing   *)
 (*    between an unrelated rail becoming available and the first call   *)
 (*    to the Code writer is assumed.                                     *)
-(*  - Recovery.writers/2 checks persisted writer groups for absence.     *)
-(*    It cannot signal a group, dispatch an agent or infer completion.    *)
+(*  - Recovery.pass/1 checks each fenced writer group for absence, at    *)
+(*    the store's start and again while a fence is left; a group it       *)
+(*    cannot check stays fenced and holds back no other. It cannot        *)
+(*    signal a group, dispatch an agent or infer completion.              *)
 (*  - Code index restoration observes previously authorized native       *)
 (*    metadata. It never claims a turn or resumes a provider command.      *)
 (*  - Coding.Shown starts with no open session and settles nothing at its  *)
@@ -111,7 +113,7 @@
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/restart_guard.ex @ 94d39a270131
 \* SOURCE: apps/fermix_core/lib/fermix_core/harness/machine_store.ex#init,handle_continue @ be709f89688e
 \* SOURCE: apps/fermix_core/lib/fermix_core/coding/turn.ex#recover,recover_row @ b8de766b8a04
-\* SOURCE: apps/fermix_core/lib/fermix_core/coding/recovery.ex#boot,reconcile,recover @ f46113b0932d
+\* SOURCE: apps/fermix_core/lib/fermix_core/coding/recovery.ex#pass,reconcile,recover @ f46113b0932d
 \* SOURCE: apps/fermix_core/lib/fermix_core/application.ex#start_supervision_tree,start_holding_home_lock,take_home_lock,acquire_home_lock,start_holding,release_home_lock,start_tree,stop,supervision_children,every_boot_children,plugin_reinstall,daemon_children,maybe_daemon_socket,daemon_boot? @ 984a79911735
 \* SOURCE: apps/fermix_core/lib/fermix_core/plugins/dist/installer.ex#init,boot_sweep @ 17212733a74a
 \* SOURCE: apps/fermix_channels/lib/fermix_channels/application.ex#start,boot_plan,children,code_dispatch,call_row_sweep @ 442695dd7fa7
