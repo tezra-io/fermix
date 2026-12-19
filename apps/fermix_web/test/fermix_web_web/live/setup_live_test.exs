@@ -3230,7 +3230,7 @@ defmodule FermixWebWeb.SetupLiveTest do
       assert option_values(view, "voice") ==
                FermixCore.Realtime.Config.valid_voices("openai_live")
 
-      assert length(option_values(view, "voice")) == 22
+      assert length(option_values(view, "voice")) == 48
       refute render(view) =~ ~s(name="realtime_form[reasoning_effort]")
 
       # A re-scope is a re-render, not a save: nothing reaches app env or disk

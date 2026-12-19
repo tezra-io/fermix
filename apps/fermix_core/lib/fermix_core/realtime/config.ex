@@ -42,9 +42,9 @@ defmodule FermixCore.Realtime.Config do
   # The Live frontend's models, newest first for the dropdown. A Live model under
   # the Realtime engine (or the reverse) is a configuration error with a named
   # remedy, never a silent substitution. Every Live model bills at
-  # `LiveLedger`'s one rate ($0.05 a session minute, the same for both as read
-  # 2026-11-24); a Live model priced otherwise needs its own rate there.
-  @live_models ~w(gpt-live-1.1 gpt-live-1)
+  # `LiveLedger`'s one rate ($0.05 a session minute, the same for all three as
+  # read 2026-12-18); a Live model priced otherwise needs its own rate there.
+  @live_models ~w(gpt-live-1.2 gpt-live-1.1 gpt-live-1)
 
   # Grok Voice is pinned to one model (M70 §06).
   @grok_models ~w(grok-voice-3.0)
@@ -57,9 +57,14 @@ defmodule FermixCore.Realtime.Config do
   # crash the upgrade. The dropdown just recommends the curated four up top.
   @realtime_voices ~w(marin sage verse cedar alloy ash ballad coral echo shimmer)
 
-  # Live's documented built-ins: the ten Realtime names plus twelve of its own.
-  @live_voices ~w(marin cedar sage verse alloy ash ballad coral echo shimmer beacon bossa
-                  cinder delta gleam meridian quartz ripple stone tempo vesper willow)
+  # Live's built-ins: the ten Realtime names, then the thirty-eight of OpenAI's
+  # Live voice table in its API spelling, alphabetical (read 2026-12-19; each of
+  # the table's newer voices tried starts a session on every Live model).
+  @live_voices ~w(marin cedar sage verse alloy ash ballad coral echo shimmer
+                  aabha bailin beacon bossa brise calandria cinder compas delta destello
+                  flitz gleam halo harema hornero juni lino luciernaga meridian nader nira
+                  noeul nuri orkun pearl quartz ripple sandeul senda shida sillage stone
+                  tanyang tempo vesper willow yaz yomna)
 
   # Grok's documented built-ins, the first one its default. Custom voices are
   # a separate, reviewed extension (M70 §06).

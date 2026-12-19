@@ -6,6 +6,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **GPT-Live-1.2 in Talk to Fermix, and OpenAI's newer Live voices.** The
+  Voice model menu offers `gpt-live-1.2`, OpenAI's newest GPT-Live model, above
+  `gpt-live-1.1`; a call on it hears, speaks and hands tasks to the Fermix agent
+  as on the other GPT-Live models, at the same price for its audio. Its live
+  video is not used yet: the voice stays blind, and the phone's camera still
+  reaches the agent as a still at each hand-off. A setup that names GPT-Live
+  without a model still lands on `gpt-live-1`. The GPT-Live voice menu, here and
+  for phone calls, now holds OpenAI's whole Live voice table, forty-eight voices
+  in all, each accepted by every GPT-Live model.
+
 ### Fixed
 
 - **OpenAI Codex on a ChatGPT sign-in now reads OpenAI's prompt cache.** That
